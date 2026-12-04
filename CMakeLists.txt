@@ -211,16 +211,31 @@ endif ()
 if (LESMA_BUILD_BENCHMARKS)
   message(STATUS "Building Lesma Benchmarks")
 
-  find_package(benchmark CONFIG REQUIRED)
+  # Google Benchmark via FetchContent: the pinned vcpkg port passes `-Werror=old-style-cast` as a
+  # CMake argument, which CMake 4 rejects as an unknown warning category.
+  set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+  include(FetchContent)
+  FetchContent_Declare(
+    googlebenchmark
+    GIT_REPOSITORY https://github.com/google/benchmark.git
+    GIT_TAG v1.9.4
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(googlebenchmark)
   find_package(CLI11 CONFIG REQUIRED)
 
-  set(BENCHMARKS_NAME benchmark)
+  set(BENCHMARKS_NAME lesma_benchmark)
   set(BENCHMARK_SOURCES benchmark/benchmark.cpp benchmark/benchmark_main.cpp
                           benchmark/SuiteWallClock.cpp)
 
   add_executable(${BENCHMARKS_NAME} ${BENCHMARK_SOURCES})
   target_include_directories(${BENCHMARKS_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/benchmark")
   target_link_libraries(${BENCHMARKS_NAME} PRIVATE ${LIB_NAME} benchmark::benchmark CLI11::CLI11)
+  # Target name differs from Google Benchmark's `benchmark` library; the binary keeps its name.
+  set_target_properties(${BENCHMARKS_NAME} PROPERTIES OUTPUT_NAME benchmark)
 endif ()
 
 # LSP server (lesma-lsp)

@@ -30,6 +30,20 @@ Lesma is a compiled, statically typed, imperative, object-oriented language that
 
 ---
 
+## Performance baselines (`scripts/bench.py`)
+
+**Every change that might affect performance** (parser, typechecker, codegen, emitted ARC/runtime calls, data-structure or ownership refactors) gets a before/after baseline committed to `benchmark/baselines/`. Docs, CI and test-script changes don't need one.
+
+```bash
+cmake --preset Bench && cmake --build --preset Bench        # optimized build with benchmarks (build/Bench)
+./scripts/bench.py record --label before-my-change          # on the base commit
+# ...make the change, rebuild Bench...
+./scripts/bench.py record --label my-change --note "what changed"
+./scripts/bench.py compare                                  # two most recent baselines
+```
+
+`record` runs the wall-clock suite (`lesma run -O3` on every success test) `--runs` times (default 3, ~80s) plus the micro-benchmarks, and stores medians with the git commit, machine and LLVM version. `compare` only flags deltas larger than both `--threshold` (default 5%) and the observed run-to-run spread. Wall-clock baselines are only comparable on the same machine: when a baseline from another machine is the latest one, record a fresh "before" first. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
+
 ## Wall-clock benchmark (`benchmark suite`)
 
 The **`benchmark`** executable can run an integration suite that measures **end-to-end wall time** for `lesma run` on each `.les` file (subprocess startup, compile/JIT, and the test program). Enable **`LESMA_BUILD_BENCHMARKS`** in CMake, build the **`benchmark`** target, then run from the **repository root** so paths like `tests/lesma/success/...` resolve:
