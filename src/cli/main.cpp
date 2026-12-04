@@ -31,6 +31,17 @@ namespace {
   }
 }
 
+// `lesma compile src/app.les` -> `./app`. A source without an extension gets `.out` appended so
+// the default can never overwrite the input file.
+auto defaultExecutableName(const std::string& sourceFile) -> std::string {
+  std::filesystem::path const source(sourceFile);
+  std::string const stem = source.stem().string();
+  if (stem.empty()) {
+    return "a.out";
+  }
+  return source.has_extension() ? stem : stem + ".out";
+}
+
 auto parseDebugFlags(const std::vector<std::string>& debugOptions) -> Debug {
   Debug flags = Debug::NONE;
   for (const auto& opt : debugOptions) {
@@ -52,7 +63,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   std::vector<std::filesystem::path> fmtPaths;
   bool runTimer = false;
   bool compileTimer = false;
-  std::string output = "output";
+  std::string output; // default: see defaultExecutableName()
   std::string file;
   int formatWidth = 100;
   int optimizationLevel = 3;
@@ -78,7 +89,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   run->add_option("file", file, "Lesma source filename")->required();
   compile->add_option("file", file, "Lesma source filename")->required();
   fmt->add_option("paths", fmtPaths, "Files or directories to format")->expected(0, -1);
-  compile->add_option("-o,--output", output, "Output filename");
+  compile->add_option("-o,--output", output,
+                      "Output executable (default: the source file name without its extension, "
+                      "in the current directory)");
   fmt->add_option("-w,--width", formatWidth, "Doc layout ribbon width")->check(CLI::PositiveNumber);
   run->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3)")
       ->check(CLI::Range(0, 3));
@@ -157,7 +170,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .command =
           fmt->parsed() ? CliCommand::Fmt : (run->parsed() ? CliCommand::Run : CliCommand::Compile),
       .file = file.empty() ? std::string{} : std::filesystem::absolute(file).string(),
-      .output = output,
+      .output = output.empty() ? defaultExecutableName(file) : output,
       .fmtPaths = std::move(fmtPaths),
       .debug = debug,
       .timer = timer,

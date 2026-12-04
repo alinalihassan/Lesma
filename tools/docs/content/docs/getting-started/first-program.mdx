@@ -21,15 +21,16 @@ lesma run hello.les
 
 `print` is part of the standard environment loaded for every program.
 
-## Compile to an object file
+## Compile to an executable
 
-To emit LLVM-backed object code instead of using the JIT:
+To build a native executable instead of using the JIT:
 
 ```bash
-lesma compile hello.les -o hello.o
+lesma compile hello.les   # writes ./hello
+./hello
 ```
 
-Exact linking steps depend on your platform; the compiler focuses on generating objects and driving LLVM.
+Use `-o <path>` to choose the output name. Linking uses the LLD linker bundled with the compiler; on macOS it needs the Xcode Command Line Tools SDK (or `SDKROOT`).
 
 ## Next steps
 
