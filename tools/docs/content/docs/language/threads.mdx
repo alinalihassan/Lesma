@@ -1,0 +1,52 @@
+---
+title: Threads
+description: |
+  OS threads, locks, condition variables, channels and atomic integers (`thread` module).
+category: Language
+---
+
+The **`thread`** standard library module runs closures on OS threads, in parallel.
+
+```les
+from thread import AtomicInt, Thread, spawn
+
+let counter = AtomicInt(0)
+var workers: list<Thread> = []
+for i in range(0, 4) {
+  workers.push(spawn(func() {
+    var k = 0
+    while k < 100000 {
+      counter.add(1)
+      k += 1
+    }
+  }))
+}
+for w in workers {
+  w.join()
+}
+print(counter.load())   // 400000
+```
+
+## API
+
+| Name | What it does |
+| --- | --- |
+| `spawn(body)` / `Thread(body)` | Starts `body: func() -> void` on a new thread. `join()` waits for it (joining twice is a no-op). |
+| `Task<T>(body)` | Runs `body: func() -> T` on a thread; `join()` returns its result. |
+| `Mutex` | `lock()`, `unlock()`, `tryLock() -> bool`, and `withLock(body)`, which unlocks on every path. |
+| `Condition` | `wait(mutex)`, `signal()`, `broadcast()`. |
+| `Channel<T>` | Unbounded multi-producer, multi-consumer queue: `send(v)`, `recv() -> T?` (blocks; `null` once closed and drained), `close()`, `len()`. |
+| `AtomicInt` | `load()`, `store(v)`, `add(d)` / `sub(d)` (return the new value), `compareExchange(expected, desired) -> bool`. |
+| `sleepMs(ms)`, `yieldThread()` | Sleep, or let other threads run. |
+
+## Sharing objects
+
+Objects can be shared between threads freely: once the first thread starts, reference counting switches to atomic operations, so retaining and releasing a shared object from several threads is safe. (Single-threaded programs keep plain, cheaper counts.)
+
+Mutating shared state still needs synchronization: guard it with a `Mutex` (`withLock`), hand values over through a `Channel`, or use an `AtomicInt`. Unsynchronized concurrent writes to the same object are a data race, as in Go, Swift or C++.
+
+## Notes
+
+- Join the threads you start. When the top-level code finishes the program exits and stops any threads still running. A `Thread` dropped without `join()` is detached.
+- Threads get 8 MB stacks (the main thread's default).
+- A thread's closure cannot throw; handle errors inside it with `try` / `catch`.

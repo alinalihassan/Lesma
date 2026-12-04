@@ -1,0 +1,31 @@
+// Threads run in parallel; AtomicInt updates are not lost.
+from thread import AtomicInt, Thread, spawn
+
+let counter = AtomicInt(0)
+var workers: list<Thread> = []
+for i in range(0, 4) {
+  workers.push(spawn(func() {
+          var k = 0
+          while k < 20000 {
+            counter.add(1)
+            k += 1
+          }
+        }))
+}
+for w in workers {
+  w.join()
+}
+if counter.load() != 80000 {
+  exit(1)
+}
+if counter.add(5) != 80005 or counter.sub(5) != 80000 {
+  exit(2)
+}
+if not counter.compareExchange(80000, 1) or counter.load() != 1 {
+  exit(3)
+}
+if counter.compareExchange(80000, 2) or counter.load() != 1 {
+  exit(4)
+}
+// Joining twice is a no-op.
+workers[0].join()

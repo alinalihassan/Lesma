@@ -1,0 +1,8 @@
+func f() throws {
+  throw Error("x")
+}
+
+func g() {
+  f()
+}
+g()

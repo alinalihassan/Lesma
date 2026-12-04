@@ -8,10 +8,12 @@
     "tuples",
     "functions",
     "control-flow",
+    "errors",
     "classes",
     "comments",
     "traits-generics",
     "modules",
+    "threads",
     "stdlib-overview",
     "reference"
   ]

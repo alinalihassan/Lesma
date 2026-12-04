@@ -809,6 +809,20 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     collectIndexFromStmt(defer->getStatement(), index, false, mainFilePath);
     return;
   }
+  if (auto const* throwStmt = dynamic_cast<const Throw*>(stmt)) {
+    collectIndexFromExpr(throwStmt->getValue(), index, mainFilePath);
+    return;
+  }
+  if (auto const* tryStmt = dynamic_cast<const Try*>(stmt)) {
+    collectIndexFromStmt(tryStmt->getBody(), index, false, mainFilePath);
+    for (const CatchClause& clause : tryStmt->getCatches()) {
+      collectIndexFromStmt(clause.body.get(), index, false, mainFilePath);
+    }
+    if (tryStmt->getFinally() != nullptr) {
+      collectIndexFromStmt(tryStmt->getFinally(), index, false, mainFilePath);
+    }
+    return;
+  }
   if (auto const* compound = dynamic_cast<const Compound*>(stmt)) {
     for (Statement* child : compound->getChildren()) {
       collectIndexFromStmt(child, index, false, mainFilePath);

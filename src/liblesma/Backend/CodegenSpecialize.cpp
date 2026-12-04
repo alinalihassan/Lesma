@@ -424,6 +424,7 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
     funcType->setGenericParamTraitBounds(
         std::vector<std::vector<std::string>>(t->getGenericParamTraitBounds()));
     funcType->setVarArgs(t->isVarArgs());
+    funcType->setThrows(t->getThrows());
     return cacheType(std::move(funcType));
   }
   if (t->is(BaseType::TY_TUPLE)) {
@@ -939,6 +940,7 @@ auto Codegen::specializeFunction(
       std::make_unique<Type>(BaseType::TY_FUNCTION, builder->getPtrTy(), std::move(fields));
   funcType->setReturnType(returnType);
   funcType->setVarArgs(node->getVarArgs());
+  funcType->setThrows(node->getThrows());
   auto* typePtr = cacheType(std::move(funcType));
   auto mangledName = getMangledName(node->getSpan(), node->getName(), concreteParamTypes,
                                     selfSymbol != nullptr && !node->getIsStatic());
@@ -964,6 +966,9 @@ auto Codegen::specializeFunction(
     llvmReturnType = builder->getPtrTy();
   } else {
     llvmReturnType = returnType->getLlvmType();
+  }
+  if (node->getThrows()) {
+    paramLLVMTypes.push_back(builder->getPtrTy()); // the caller's error slot
   }
   auto* llvmFuncType = FunctionType::get(llvmReturnType, paramLLVMTypes, node->getVarArgs());
   auto* llvmFunc = Function::Create(llvmFuncType, linkage, mangledName, *theModule);

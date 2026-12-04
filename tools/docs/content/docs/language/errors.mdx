@@ -1,0 +1,77 @@
+---
+title: Errors
+description: |
+  throw, try / catch / finally, and functions declared `throws`.
+category: Language
+---
+
+## Throwing
+
+A function or method that can fail declares **`throws`** after its parameters, and ends with **`throw value`**:
+
+```les
+class ParseError : Error {
+  var position: int
+
+  func new(message: str, position: int) {
+    super.new(self, message)
+    self.position = position
+  }
+}
+
+func parseDigit(s: str, at: int) throws -> int {
+  let n = s.toInt()
+  if s != "0" and n == 0 {
+    throw ParseError("not a digit: " + s, at)
+  }
+  return n
+}
+```
+
+Any value can be thrown (`throw "message"`, `throw 42`), but subclasses of the standard library's **`Error`** (which has a `message` and prints it) read best in a `catch`.
+
+## Catching
+
+```les
+try {
+  let total = parseDigit("4", 0) + parseDigit("x", 1)
+  print(total)
+} catch e: ParseError {
+  print("bad input at ${e.position}: " + e.message)
+} catch e: str {
+  print("a string error: " + e)
+} catch e {
+  print("something else")          // `e` is `any`
+} finally {
+  print("runs on every path")
+}
+```
+
+- Clauses are tried in order. **`catch e: T`** matches errors of type `T`, including instances of subclasses of `T`, even when the error was thrown through a variable of a base class type.
+- **`catch e`** (no type) catches everything, as an `any`; **`catch { ... }`** catches everything and drops the error. It must be the last clause.
+- An error no clause matches continues outwards (after `finally`).
+- **`finally`** runs whenever the statement finishes: normally, after a `catch`, when an error passes through, and on `return`, `break` or `continue` out of the `try`. A `finally` block cannot itself `return`, `break` or `continue`.
+
+## Errors must be handled
+
+A call to a throwing function (or a `throw`) must be either inside a `try` that has a catch-all clause, or in a function that is itself declared `throws`, which then passes the error to its caller. The compiler rejects anything else:
+
+```les
+func load() {
+  parseDigit("x", 0)   // error: 'parseDigit' throws, and its error is not handled here
+}
+```
+
+Top-level code may throw: an error that nothing catches prints `error: uncaught ParseError: not a digit: x` and exits with status 1.
+
+Defers run when a function leaves with an error, as on `return`, and locals are released.
+
+## Current limitations
+
+- Lambdas cannot throw: handle errors inside them with `try` / `catch`. For the same reason a throwing function cannot be used as a function value.
+- Constructors (`new`), `deinit`, operators, trait requirements and `extern` functions cannot be declared `throws`. Use a static factory method that throws instead of a throwing constructor.
+- Overrides must keep the `throws` of the method they override.
+
+## How it works
+
+Errors are values, not unwinding: a `throws` function gets a hidden parameter pointing at the caller's error slot, stores the error there and returns early. Each call to a throwing function is followed by one check of that slot. Calls to functions that do not throw cost nothing, and there is no runtime support library or unwind table involved, so errors work the same under `lesma run` and in compiled executables.

@@ -194,6 +194,8 @@ private:
   auto parseBreak() -> std::unique_ptr<Statement>;
   auto parseContinue() -> std::unique_ptr<Statement>;
   auto parseReturn() -> std::unique_ptr<Statement>;
+  auto parseTry() -> std::unique_ptr<Statement>;
+  auto parseThrow() -> std::unique_ptr<Statement>;
   auto parseDefer() -> std::unique_ptr<Statement>;
   auto parseType() -> std::unique_ptr<TypeExpr>;
   /** Parses `<` … `>` as a comma-separated list of types (caller ensures current token is `<`). */

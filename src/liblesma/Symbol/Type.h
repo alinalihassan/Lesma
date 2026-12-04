@@ -121,6 +121,8 @@ class Type {
   llvm::SMRange declarationSpan;
   std::string declarationFilePath;
   bool varArgs = false;
+  /** For TY_FUNCTION: declared `throws` (takes a hidden error out-parameter). */
+  bool throwsError = false;
   bool signedInt = true;
   /** For TY_INT when LLVM type is not yet set: 0 means default width (64). */
   std::uint16_t intWidth = 0;
@@ -179,6 +181,8 @@ public:
     return declarationFilePath;
   }
   [[nodiscard]] auto isVarArgs() const -> bool { return varArgs; }
+  [[nodiscard]] auto getThrows() const -> bool { return throwsError; }
+  auto setThrows(bool value) -> void { throwsError = value; }
   [[nodiscard]] auto isSigned() const -> bool { return signedInt; }
   /** Resolved integer width for TY_INT (defaults to 64 for plain `int`). */
   [[nodiscard]] auto getIntWidth() const -> unsigned {
@@ -728,6 +732,9 @@ public:
         result += field->name + ": " + field->type->toString() + "; ";
       }
       result += baseType == BaseType::TY_FUNCTION ? ")" : "}";
+      if (baseType == BaseType::TY_FUNCTION && throwsError) {
+        result += " throws";
+      }
     }
 
     if (returnType != nullptr) {

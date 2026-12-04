@@ -95,6 +95,18 @@ Parsing does not attach comments/blank-line trivia (only the formatter needs it)
 
 The formatter, the LSP completion walker, `AnalysisIndex` and the parser's trivia attacher walk the AST with `dynamic_cast` chains (only `Typechecker` and `Codegen` implement `ASTVisitor`): a new statement or expression node must be added to each of them, or it is silently skipped (the formatter aborts on an unknown statement).
 
+### Errors (`Backend/CodegenErrors.cpp`)
+
+`throw v` boxes `v` as `any`; a function or method declared `throws` gets a hidden last LLVM parameter, a pointer to the caller's error slot (an `any`). It stores the error there and returns early through the same cleanups as `return` (defers, ARC-owned locals); every call to a throwing function is followed by a check of the slot (`emitCallErrorCheck`, emitted after the call's temporaries are released). `Codegen::errorState` (per callable, swapped by `CallableErrorStateScope` around nested function/lambda bodies) holds the error slot, the out-parameter and the enclosing `try` frames: an error raised in a `try` body branches to its dispatch block (first matching `catch`, by type info, subclass-aware), errors raised in a `catch` run the `finally` and continue outwards. `finally` bodies are emitted inline on each exit path (normal, error, `return`, `break`/`continue`). The typechecker requires every throwing call and `throw` to be inside a `try` with a catch-all or in a `throws` callable (top-level code may throw: `__lesma_uncaught` in `base.les` reports and exits 1). Lambdas, constructors, `deinit`, operators, trait requirements and externs cannot throw; a throwing function cannot be used as a value.
+
+`any` type infos are `{ retain, release, base class type info, name }`; vtables are `{ type info, [methods] }` with objects pointing at the method array, so boxing a class value records its dynamic class.
+
+### Threads (`Backend/CodegenConcurrency.cpp`, `src/stdlib/thread.les`)
+
+`__thread_spawn(closure)` (stdlib-only intrinsic) copies the closure pair to the heap with its own reference to the environment and starts a pthread on the `__lesma_thread_entry` trampoline. Before that it sets the process-wide `__lesma_arc_threads_active` flag (linkonce_odr; the program module uses the imports' definition so there is exactly one): from then on `__lesma_arc_retain`/`__lesma_arc_release` use atomic read-modify-writes (relaxed increment, release decrement + acquire fence before destroying), otherwise plain loads and stores. `__thread_join/__thread_detach` and `__atomic_load/store/add/cas` (on 8-byte cells) are the other intrinsics; `Thread`, `Task<T>`, `Mutex`, `Condition`, `Channel<T>` and `AtomicInt` are written in Lesma on top of them and pthreads.
+
+Classes may declare `func deinit()`: the class's ARC destroy function calls it (most-derived class first, then each base) with the refcount set back to 1, before releasing the fields.
+
 ### Generic code from other modules
 
 Generic classes and functions are instantiated in the module that uses them, with that module's scopes. Names the template's own module declares (but the importer did not import) are found through `specializationHomeScopes` and the imported scopes (`lookupClassStructSymbol`, `findGenericClassAstForTemplateType`); functions defined in another LLVM module are called through a local declaration (`localizeFunctionValue`). Templates should still only use names that are exported (non-exported functions have private linkage in their module).
@@ -202,6 +214,7 @@ The codebase follows consistent C++ style. Respect it when editing.
 - **Pipeline:** Source → Lexer → Parser → Typecheck (each import once) → Codegen (imports linked into one module) → object cache / parallel codegen → ORC JIT or LLD.
 - **Object cache:** `~/.lesma/cache` (`LESMA_CACHE_DIR`); set `LESMA_NO_CACHE=1` when timing cold compiles.
 - **Defaults:** `lesma run` compiles at `-O0` (dev loop), `lesma compile` at `-O3`; the benchmark suite passes `-O3` explicitly.
+- **Errors / threads:** see "Errors" and "Threads" under the compilation pipeline (`CodegenErrors.cpp`, `CodegenConcurrency.cpp`, `src/stdlib/thread.les`).
 - **Buffer IDs:** LLVM `SourceMgr` uses 1-based buffer IDs; use `getNumBuffers()` as the ID for the last-added buffer; store `AddNewSourceBuffer()`’s return value for the main file in error reporting.
 - **Build:** CMake (presets use the in-tree vcpkg toolchain); build the `lesma` target.
 - **LLVM 23 API notes:** `BasicBlock::getTerminator()` now asserts on unterminated blocks; use `hasTerminator()` for checks or `getTerminatorOrNull()` when a nullable pointer is needed. `TargetRegistry::lookupTarget` takes an `llvm::Triple`, not a string.

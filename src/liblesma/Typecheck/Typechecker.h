@@ -80,6 +80,12 @@ class Typechecker final : public ASTVisitor {
   SymbolTable* currentMethodInsertScope = nullptr;
   bool inTopLevel = true;
   bool declarationPass = false;
+  /** Per callable: for each `try` body enclosing the current statement, whether it catches every
+   *  error (innermost last). An error raised where none does must leave a `throws` function. */
+  std::vector<bool> tryBodyCatchesAll;
+  /** Per callable: depth of `finally` blocks around the current statement (they cannot jump out).
+   */
+  unsigned finallyDepth = 0U;
   std::unordered_map<std::string, Type*> currentGenericTypes;
   std::size_t lambdaCounter = 0U;
   std::vector<SymbolTable*> functionScopeStack;
@@ -328,6 +334,9 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
+  /** `__thread_*` / `__atomic_*` stdlib intrinsics; false when \p node is not one of them. */
+  auto visitConcurrencyIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes)
+      -> bool;
   auto visitListIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes) -> bool;
   auto visitListMethodCall(Type* listType, const DotOp* node, const FuncCall* call) -> bool;
   /** Map compound-assignment operator to the corresponding binary operator; nullopt if not
@@ -531,6 +540,31 @@ public:
   auto visit(const Continue* node) -> void override;
   auto visit(const Return* node) -> void override;
   auto visit(const Defer* node) -> void override;
+  auto visit(const Try* node) -> void override;
+  auto visit(const Throw* node) -> void override;
+  /** \p what (a throwing call or a `throw`) may raise an error here: it must be caught by an
+   *  enclosing exhaustive `try`, or leave a `throws` function (or the top level). */
+  auto checkErrorIsHandled(llvm::SMRange span, const std::string& what) -> void;
+  /** Saves and clears the per-callable try/finally state for a nested function or lambda body. */
+  struct CallableErrorContextGuard {
+    Typechecker& tc;
+    std::vector<bool> savedTry;
+    unsigned savedFinally;
+    explicit CallableErrorContextGuard(Typechecker& checker)
+        : tc(checker), savedTry(std::move(checker.tryBodyCatchesAll)),
+          savedFinally(checker.finallyDepth) {
+      tc.tryBodyCatchesAll.clear();
+      tc.finallyDepth = 0U;
+    }
+    ~CallableErrorContextGuard() {
+      tc.tryBodyCatchesAll = std::move(savedTry);
+      tc.finallyDepth = savedFinally;
+    }
+    CallableErrorContextGuard(const CallableErrorContextGuard&) = delete;
+    auto operator=(const CallableErrorContextGuard&) -> CallableErrorContextGuard& = delete;
+    CallableErrorContextGuard(CallableErrorContextGuard&&) = delete;
+    auto operator=(CallableErrorContextGuard&&) -> CallableErrorContextGuard& = delete;
+  };
   auto visit(const UnimplementedStatement* node) -> void override;
   auto visit(const ExpressionStatement* node) -> void override;
 

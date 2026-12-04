@@ -1,0 +1,88 @@
+// try/catch/finally basics: typed catch (with subclasses), catch-all, errors of any type, finally on
+// both paths, and a function that throws through another.
+class ParseError : Error {
+  var position: int
+
+  func new(message: str, position: int) {
+    super.new(self, message)
+    self.position = position
+  }
+}
+
+func parseDigit(s: str, at: int) throws -> int {
+  let n = s.toInt()
+  if s != "0" and n == 0 {
+    throw ParseError("not a digit: " + s, at)
+  }
+  return n
+}
+
+func sum(xs: list<str>) throws -> int {
+  var total = 0
+  var at = 0
+  for x in xs {
+    total += parseDigit(x, at)
+    at += 1
+  }
+  return total
+}
+
+try {
+  if sum(["1", "2", "3"]) != 6 {
+    exit(1)
+  }
+  sum(["1", "x", "3"])
+  exit(2)
+} catch e: ParseError {
+  if e.message != "not a digit: x" or e.position != 1 {
+    exit(3)
+  }
+}
+
+// Any value can be thrown; `catch e` (no type) catches everything as `any`.
+func risky(n: int) throws -> str {
+  if n == 1 {
+    throw "a string"
+  }
+  if n == 2 {
+    throw 42
+  }
+  return "fine"
+}
+var finallyRuns = 0
+var strings = 0
+var others = 0
+for n in range(0, 3) {
+  try {
+    risky(n)
+  } catch e: str {
+    if e != "a string" {
+      exit(4)
+    }
+    strings += 1
+  } catch e {
+    if e is not int or e as int != 42 {
+      exit(5)
+    }
+    others += 1
+  } finally {
+    finallyRuns += 1
+  }
+}
+if strings != 1 or others != 1 or finallyRuns != 3 {
+  exit(6)
+}
+
+// A catch for a base class sees subclass errors; a clause without a name drops the error.
+var sawBase = false
+try {
+  parseDigit("q", 0)
+} catch e: Error {
+  sawBase = e.message == "not a digit: q"
+}
+if not sawBase {
+  exit(7)
+}
+try {
+  throw Error("ignored")
+} catch {}

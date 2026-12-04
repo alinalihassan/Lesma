@@ -417,6 +417,20 @@ private:
     }
     if (auto* deferStmt = dynamic_cast<Defer*>(statement); deferStmt != nullptr) {
       attachNested(deferStmt->getStatement());
+      return;
+    }
+    if (auto* throwStmt = dynamic_cast<Throw*>(statement); throwStmt != nullptr) {
+      attachExpression(throwStmt->getValue());
+      return;
+    }
+    if (auto* tryStmt = dynamic_cast<Try*>(statement); tryStmt != nullptr) {
+      attachCompound(tryStmt->getBody(), lineOf(srcMgr, tryStmt->getBody()->getStart()));
+      for (const CatchClause& clause : tryStmt->getCatches()) {
+        attachCompound(clause.body.get(), lineOf(srcMgr, clause.body->getStart()));
+      }
+      if (tryStmt->getFinally() != nullptr) {
+        attachCompound(tryStmt->getFinally(), lineOf(srcMgr, tryStmt->getFinally()->getStart()));
+      }
     }
   }
 };
@@ -1537,6 +1551,10 @@ auto Parser::parseLambda() -> std::unique_ptr<Expression> {
   auto paramList = parseParameterList(false);
   std::vector<std::unique_ptr<Parameter>> parameters = std::move(paramList.parameters);
   consume(TokenType::RIGHT_PAREN);
+  if (check(TokenType::THROWS)) {
+    error(peek(), "Lambdas cannot be declared `throws`; handle errors inside with try/catch");
+    return nullptr;
+  }
 
   std::unique_ptr<TypeExpr> returnType;
   if (advanceIfMatchAny<TokenType::ARROW>()) {
@@ -2061,6 +2079,65 @@ auto Parser::parseDefer() -> std::unique_ptr<Statement> {
   return std::make_unique<Defer>(llvm::SMRange{loc.Start, val->getEnd()}, std::move(val));
 }
 
+auto Parser::parseThrow() -> std::unique_ptr<Statement> {
+  auto loc = consume(TokenType::THROW)->span;
+  if (check(TokenType::NEWLINE) || check(TokenType::RIGHT_BRACE) ||
+      peek()->type == TokenType::EOF_TOKEN) {
+    error(previous(), "`throw` needs a value to throw");
+    return nullptr;
+  }
+  auto value = parseExpression();
+  consumeNewlineOrBlockEnd();
+  return std::make_unique<Throw>(llvm::SMRange{loc.Start, value->getEnd()}, std::move(value));
+}
+
+auto Parser::parseTry() -> std::unique_ptr<Statement> {
+  auto loc = consume(TokenType::TRY)->span;
+  auto body = parseBlock();
+  llvm::SMLoc end = body->getEnd();
+  std::vector<CatchClause> catches;
+  auto skipNewlinesBefore = [this](TokenType keyword) -> bool {
+    unsigned long offset = 0;
+    while (check(TokenType::NEWLINE, offset)) {
+      ++offset;
+    }
+    if (!check(keyword, offset)) {
+      return false;
+    }
+    while (check(TokenType::NEWLINE)) {
+      advance();
+    }
+    return true;
+  };
+  while (skipNewlinesBefore(TokenType::CATCH)) {
+    Token* catchTok = consume(TokenType::CATCH);
+    CatchClause clause;
+    if (check(TokenType::IDENTIFIER)) {
+      Token* nameTok = consume(TokenType::IDENTIFIER);
+      clause.name = nameTok->lexeme;
+      clause.nameSpan = nameTok->span;
+      if (advanceIfMatchAny<TokenType::COLON>()) {
+        clause.type = parseType();
+      }
+    }
+    clause.body = parseBlock();
+    clause.span = llvm::SMRange{catchTok->getStart(), clause.body->getEnd()};
+    end = clause.body->getEnd();
+    catches.push_back(std::move(clause));
+  }
+  std::unique_ptr<Compound> finallyBody;
+  if (skipNewlinesBefore(TokenType::FINALLY)) {
+    consume(TokenType::FINALLY);
+    finallyBody = parseBlock();
+    end = finallyBody->getEnd();
+  }
+  if (catches.empty() && finallyBody == nullptr) {
+    error(llvm::SMRange{loc.Start, end}, "`try` needs at least one `catch` or a `finally` block");
+  }
+  return std::make_unique<Try>(llvm::SMRange{loc.Start, end}, std::move(body), std::move(catches),
+                               std::move(finallyBody));
+}
+
 auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   while (check(TokenType::NEWLINE)) {
     advance();
@@ -2123,6 +2200,15 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   }
   if (check(TokenType::DEFER)) {
     return parseDefer();
+  }
+  if (check(TokenType::TRY)) {
+    return parseTry();
+  }
+  if (check(TokenType::THROW)) {
+    return parseThrow();
+  }
+  if (checkAny<TokenType::CATCH, TokenType::FINALLY>()) {
+    error(peek(), "`catch` and `finally` must follow a `try` block");
   }
   if (checkAnyInLine<TokenType::EQUAL, TokenType::PLUS_EQUAL, TokenType::MINUS_EQUAL,
                      TokenType::STAR_EQUAL, TokenType::SLASH_EQUAL, TokenType::MOD_EQUAL,
@@ -2305,6 +2391,15 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   std::vector<std::unique_ptr<Parameter>> parameters = std::move(paramList.parameters);
   bool varargs = paramList.varargs;
   consume(TokenType::RIGHT_PAREN);
+  bool const declaresThrows = advanceIfMatchAny<TokenType::THROWS>();
+  if (declaresThrows && externFunc) {
+    error(previous(), "Extern functions cannot be declared `throws`");
+    return nullptr;
+  }
+  if (declaresThrows && pendingOverloadOperatorToken.has_value()) {
+    error(previous(), "Operators cannot be declared `throws`");
+    return nullptr;
+  }
 
   if (pendingOverloadOperatorToken.has_value()) {
     const TokenType opKind = *pendingOverloadOperatorToken;
@@ -2350,10 +2445,12 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   isExported = savedExported;
   auto funcEnd = body ? body->getEnd() : returnType->getEnd();
 
-  return std::make_unique<FuncDecl>(
+  auto decl = std::make_unique<FuncDecl>(
       llvm::SMRange{loc.Start, funcEnd}, functionName, functionNameSpan, overloadGlyphSpan,
       std::move(genericParams), std::move(returnType), std::move(parameters), std::move(body),
       false, funcExported, methodIsPrivate, declaresInheritanceOverload, methodIsStatic);
+  decl->setThrows(declaresThrows);
+  return decl;
 }
 
 auto Parser::parseExport() -> std::unique_ptr<Statement> {
@@ -2661,6 +2758,9 @@ auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
   auto traitParamList = parseParameterList(false);
   std::vector<std::unique_ptr<Parameter>> parameters = std::move(traitParamList.parameters);
   consume(TokenType::RIGHT_PAREN);
+  if (check(TokenType::THROWS)) {
+    error(peek(), "Trait requirements cannot be declared `throws` yet");
+  }
   std::unique_ptr<TypeExpr> returnType;
   if (advanceIfMatchAny<TokenType::ARROW>()) {
     returnType = parseType();

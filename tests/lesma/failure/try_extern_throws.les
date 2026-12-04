@@ -1,0 +1,1 @@
+func extern foo() throws

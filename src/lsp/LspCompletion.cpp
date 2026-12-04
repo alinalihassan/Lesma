@@ -837,6 +837,16 @@ void appendMatchWalkStmt(const AnalysisResult& result, unsigned offset,
     appendMatchWalkExpr(result, offset, out, seen, ret->getValue());
   } else if (auto const* defer = dynamic_cast<const Defer*>(stmt)) {
     appendMatchWalkStmt(result, offset, out, seen, defer->getStatement());
+  } else if (auto const* throwStmt = dynamic_cast<const Throw*>(stmt)) {
+    appendMatchWalkExpr(result, offset, out, seen, throwStmt->getValue());
+  } else if (auto const* tryStmt = dynamic_cast<const Try*>(stmt)) {
+    appendMatchWalkStmt(result, offset, out, seen, tryStmt->getBody());
+    for (const CatchClause& clause : tryStmt->getCatches()) {
+      appendMatchWalkStmt(result, offset, out, seen, clause.body.get());
+    }
+    if (tryStmt->getFinally() != nullptr) {
+      appendMatchWalkStmt(result, offset, out, seen, tryStmt->getFinally());
+    }
   } else if (auto const* compound = dynamic_cast<const Compound*>(stmt)) {
     for (Statement* child : compound->getChildren()) {
       appendMatchWalkStmt(result, offset, out, seen, child);
@@ -1075,6 +1085,22 @@ auto findClassDeclarationInStatement(Statement* stmt, llvm::SMRange declarationS
   if (auto* defer = dynamic_cast<Defer*>(stmt)) {
     return findClassDeclarationInStatement(defer->getStatement(), declarationSpan, srcMgr,
                                            bufferId);
+  }
+  if (auto* tryStmt = dynamic_cast<Try*>(stmt)) {
+    if (Class* found =
+            findClassDeclarationInCompound(tryStmt->getBody(), declarationSpan, srcMgr, bufferId)) {
+      return found;
+    }
+    for (const CatchClause& clause : tryStmt->getCatches()) {
+      if (Class* found = findClassDeclarationInCompound(clause.body.get(), declarationSpan, srcMgr,
+                                                        bufferId)) {
+        return found;
+      }
+    }
+    if (tryStmt->getFinally() != nullptr) {
+      return findClassDeclarationInCompound(tryStmt->getFinally(), declarationSpan, srcMgr,
+                                            bufferId);
+    }
   }
   return nullptr;
 }
@@ -1469,11 +1495,11 @@ void appendReturnEnumVariants(const InnermostFunc& cursorContext, SymbolTable* r
 }
 
 void appendKeywords(std::vector<CompletionCandidate>& out, std::unordered_set<std::string>& seen) {
-  static constexpr std::array<std::string_view, 29> keywords = {
-      "and",    "as",     "break", "class", "continue", "defer",    "else",    "enum",
-      "export", "extern", "for",   "func",  "from",     "if",       "import",  "in",
-      "is",     "let",    "match", "not",   "or",       "overload", "private", "return",
-      "static", "super",  "this",  "var",   "while",
+  static constexpr std::array<std::string_view, 34> keywords = {
+      "and",    "as",     "break",   "catch",  "class", "continue", "defer",   "else",   "enum",
+      "export", "extern", "finally", "for",    "func",  "from",     "if",      "import", "in",
+      "is",     "let",    "match",   "not",    "or",    "overload", "private", "return", "static",
+      "super",  "this",   "throw",   "throws", "try",   "var",      "while",
   };
   static constexpr std::array<std::string_view, 3> literals = {"false", "null", "true"};
   static constexpr std::array<std::string_view, 11> builtinTypes = {

@@ -703,6 +703,12 @@ private:
     if (auto const* deferStmt = dynamic_cast<const Defer*>(node); deferStmt != nullptr) {
       return docs({docText("defer "), formatStatement(deferStmt->getStatement())});
     }
+    if (auto const* throwStmt = dynamic_cast<const Throw*>(node); throwStmt != nullptr) {
+      return docs({docText("throw "), formatExpression(throwStmt->getValue())});
+    }
+    if (auto const* tryStmt = dynamic_cast<const Try*>(node); tryStmt != nullptr) {
+      return formatTry(tryStmt);
+    }
     if (auto const* unimplemented = dynamic_cast<const UnimplementedStatement*>(node);
         unimplemented != nullptr) {
       return docText(unimplemented->getMessage());
@@ -961,6 +967,27 @@ private:
     return docs(std::move(parts));
   }
 
+  [[nodiscard]] auto formatTry(const Try* node) -> Doc {
+    std::vector<Doc> parts{docText("try "), formatBlock(node->getBody())};
+    for (const CatchClause& clause : node->getCatches()) {
+      parts.push_back(docText(" catch "));
+      if (!clause.name.empty()) {
+        parts.push_back(docText(clause.name));
+        if (clause.type != nullptr) {
+          parts.push_back(docText(": "));
+          parts.push_back(formatType(clause.type.get()));
+        }
+        parts.push_back(docText(" "));
+      }
+      parts.push_back(formatBlock(clause.body.get()));
+    }
+    if (node->getFinally() != nullptr) {
+      parts.push_back(docText(" finally "));
+      parts.push_back(formatBlock(node->getFinally()));
+    }
+    return docs(std::move(parts));
+  }
+
   [[nodiscard]] auto formatIf(const If* node) -> Doc {
     std::vector<Expression*> conds = node->getConds();
     std::vector<Compound*> blocks = node->getBlocks();
@@ -1030,6 +1057,9 @@ private:
     parts.push_back(formatFunctionName(node->getName(), node->getOverloadGlyphSpan().isValid()));
     parts.push_back(formatGenericParams(node->getGenericParamDecls()));
     parts.push_back(formatParameters(node->getParameters(), node->getVarArgs()));
+    if (node->getThrows()) {
+      parts.push_back(docText(" throws"));
+    }
     if (!isVoidType(node->getReturnType())) {
       parts.push_back(docText(" -> "));
       parts.push_back(formatType(node->getReturnType()));

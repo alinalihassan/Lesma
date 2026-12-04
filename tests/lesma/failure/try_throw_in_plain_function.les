@@ -1,0 +1,4 @@
+func g() {
+  throw Error("x")
+}
+g()

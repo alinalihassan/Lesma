@@ -1,0 +1,272 @@
+// Threads, locks, condition variables, channels and atomic integers.
+//
+// Threads are OS threads (pthreads) that run in parallel. Once the first thread starts, reference
+// counting switches to atomic operations, so any object can be shared between threads; mutating
+// shared state still needs a `Mutex` (or an `AtomicInt`), exactly as in Go, Swift or C++.
+//
+//   from thread import *
+//   let counter = AtomicInt(0)
+//   var workers: list<Thread> = []
+//   for i in range(0, 4) {
+//     workers.push(spawn(func() { counter.add(1) }))
+//   }
+//   for w in workers {
+//     w.join()
+//   }
+//
+// Join every thread you start: the program exits (and stops its threads) when `main` finishes.
+func extern free(ptr: *int8)
+
+// The attribute arguments are always null, passed as 0 (Lesma has no null pointer literal for
+// extern parameters; both are a zero in an integer register on every supported ABI).
+func extern pthread_mutex_init(mutex: *int8, attr: int) -> int32
+
+func extern pthread_mutex_destroy(mutex: *int8) -> int32
+
+func extern pthread_mutex_lock(mutex: *int8) -> int32
+
+func extern pthread_mutex_trylock(mutex: *int8) -> int32
+
+func extern pthread_mutex_unlock(mutex: *int8) -> int32
+
+func extern pthread_cond_init(cond: *int8, attr: int) -> int32
+
+func extern pthread_cond_destroy(cond: *int8) -> int32
+
+func extern pthread_cond_wait(cond: *int8, mutex: *int8) -> int32
+
+func extern pthread_cond_signal(cond: *int8) -> int32
+
+func extern pthread_cond_broadcast(cond: *int8) -> int32
+
+func extern sched_yield() -> int32
+
+func extern usleep(usec: int) -> int32
+
+/**
+ * An OS thread running a closure. Call `join()` to wait for it to finish.
+ */
+export class Thread {
+  var handle: int
+  var joined: bool
+
+  func new(body: func()) {
+    self.handle = __thread_spawn(body)
+    self.joined = false
+  }
+  /** Waits until the thread's closure has returned. Joining twice is a no-op. */
+  func join() {
+    if not self.joined {
+      __thread_join(self.handle)
+      self.joined = true
+    }
+  }
+  func deinit() {
+    // Never joined: let the thread release its own resources when it finishes.
+    if not self.joined {
+      __thread_detach(self.handle)
+    }
+  }
+}
+
+/**
+ * Starts `body` on a new thread.
+ */
+export func spawn(body: func()) -> Thread {
+  return Thread(body)
+}
+
+/**
+ * A thread that produces a value: `Task<int>(func() -> int { ... }).join()` returns it.
+ */
+export class Task<T> {
+  var thread: Thread
+  // Holds the result once the thread is done (joining orders the write before the read). A list
+  // rather than a helper class: generic code may only use names its importers can see.
+  var result: list<T>
+
+  func new(body: func() -> T) {
+    self.result = []
+    let task = self
+    self.thread = Thread(func() {
+        task.result.push(body())
+      })
+  }
+  /** Waits for the task and returns its result. */
+  func join() -> T {
+    self.thread.join()
+    return self.result[0]
+  }
+}
+
+/**
+ * Mutual exclusion lock. Prefer `withLock`, which also unlocks on every path out of the closure.
+ */
+export class Mutex {
+  var handle: *int8
+
+  func new() {
+    // pthread_mutex_t is 64 bytes on macOS and 40 on Linux.
+    self.handle = calloc(1, 64)
+    pthread_mutex_init(self.handle, 0)
+  }
+  func lock() {
+    pthread_mutex_lock(self.handle)
+  }
+  /** Takes the lock if it is free; returns whether it did. */
+  func tryLock() -> bool {
+    return pthread_mutex_trylock(self.handle) == 0
+  }
+  func unlock() {
+    pthread_mutex_unlock(self.handle)
+  }
+  /** Runs `body` while holding the lock. */
+  func withLock(body: func()) {
+    pthread_mutex_lock(self.handle)
+    defer pthread_mutex_unlock(self.handle)
+    body()
+  }
+  func deinit() {
+    pthread_mutex_destroy(self.handle)
+    free(self.handle)
+  }
+}
+
+/**
+ * Condition variable: lets threads sleep until another thread signals that state changed.
+ */
+export class Condition {
+  var handle: *int8
+
+  func new() {
+    // pthread_cond_t is 48 bytes on macOS and Linux.
+    self.handle = calloc(1, 64)
+    pthread_cond_init(self.handle, 0)
+  }
+  /** Atomically unlocks `mutex` and sleeps until signalled; holds `mutex` again on return. */
+  func wait(mutex: Mutex) {
+    pthread_cond_wait(self.handle, mutex.handle)
+  }
+  /** Wakes one waiting thread. */
+  func signal() {
+    pthread_cond_signal(self.handle)
+  }
+  /** Wakes every waiting thread. */
+  func broadcast() {
+    pthread_cond_broadcast(self.handle)
+  }
+  func deinit() {
+    pthread_cond_destroy(self.handle)
+    free(self.handle)
+  }
+}
+
+/**
+ * Integer updated atomically (sequentially consistent), without a lock.
+ */
+export class AtomicInt {
+  var cell: *int8
+
+  func new(value: int) {
+    self.cell = calloc(1, 8)
+    __atomic_store(self.cell, value)
+  }
+  func load() -> int {
+    return __atomic_load(self.cell)
+  }
+  func store(value: int) {
+    __atomic_store(self.cell, value)
+  }
+  /** Adds `delta` and returns the new value. */
+  func add(delta: int) -> int {
+    return __atomic_add(self.cell, delta) + delta
+  }
+  /** Subtracts `delta` and returns the new value. */
+  func sub(delta: int) -> int {
+    return __atomic_add(self.cell, 0 - delta) - delta
+  }
+  /** Replaces the value with `desired` if it is `expected`; returns whether it did. */
+  func compareExchange(expected: int, desired: int) -> bool {
+    return __atomic_cas(self.cell, expected, desired)
+  }
+  func deinit() {
+    free(self.cell)
+  }
+}
+
+/**
+ * Unbounded multi-producer, multi-consumer queue for handing values between threads.
+ * `recv()` blocks until a value arrives and returns null once the channel is closed and drained.
+ */
+export class Channel<T> {
+  var items: list<T>
+  var head: int
+  var closed: bool
+  var lock: Mutex
+  var ready: Condition
+
+  func new() {
+    self.items = []
+    self.head = 0
+    self.closed = false
+    self.lock = Mutex()
+    self.ready = Condition()
+  }
+  /** Queues `value` and wakes a receiver. Sending on a closed channel is a no-op. */
+  func send(value: T) {
+    self.lock.lock()
+    if not self.closed {
+      self.items.push(value)
+      self.ready.signal()
+    }
+    self.lock.unlock()
+  }
+  /** Next value, waiting for one if the channel is empty; null when closed and drained. */
+  func recv() -> T? {
+    self.lock.lock()
+    while self.head >= self.items.len() and not self.closed {
+      self.ready.wait(self.lock)
+    }
+    if self.head >= self.items.len() {
+      self.lock.unlock()
+      return null
+    }
+    let value = self.items[self.head]
+    self.head += 1
+    if self.head == self.items.len() {
+      // Drained: drop the consumed prefix so a long-lived channel does not grow forever.
+      self.items.clear()
+      self.head = 0
+    }
+    self.lock.unlock()
+    return value
+  }
+  /** Number of values waiting to be received. */
+  func len() -> int {
+    self.lock.lock()
+    let n = self.items.len() - self.head
+    self.lock.unlock()
+    return n
+  }
+  /** Stops accepting values and wakes every waiting receiver. */
+  func close() {
+    self.lock.lock()
+    self.closed = true
+    self.ready.broadcast()
+    self.lock.unlock()
+  }
+}
+
+/**
+ * Lets other threads run.
+ */
+export func yieldThread() {
+  sched_yield()
+}
+
+/**
+ * Sleeps the calling thread for `ms` milliseconds.
+ */
+export func sleepMs(ms: int) {
+  usleep(ms * 1000)
+}

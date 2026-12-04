@@ -14,6 +14,8 @@ Reserved identifiers come from the compiler’s keyword table (everything below 
 
 **Control flow:** `if`, `else` (and **`else if`** as two tokens), `match`, `while`, `for`, `break`, `continue`, `return`, `defer` (deferred statements run when the enclosing function or module finishes, **LIFO**—last `defer` first—after the `return` value is computed). Example with C **`fopen`/`fclose`**: [Control flow → Defer](/docs/language/control-flow#defer).
 
+**Errors:** `throw`, `try`, `catch`, `finally`, and `throws` on a function or method declaration. See [Errors](/docs/language/errors).
+
 **Bindings and declarations:** `let`, `var`, `func` (named functions, **`func(...)`** function types, and **`func(`**…**`) =>`** / **`func(`**…**`) {`** … **`}`** [lambdas](/docs/language/functions#lambdas)), `class`, `enum`, `trait`, `impl`, `type`.
 
 **Class and enum members:** `private` (field, method, or constructor visible only in the class that declares it), `static` (member belongs to the type rather than an instance), `overload` (mark a method that **replaces** a superclass method with the same name; without `overload`, reusing the name is an error). See [Classes → Private and overload](/docs/language/classes#private-and-overload).

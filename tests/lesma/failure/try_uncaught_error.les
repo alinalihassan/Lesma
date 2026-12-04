@@ -1,0 +1,5 @@
+// An error nothing catches at the top level stops the program with status 1.
+func fail() throws {
+  throw Error("nobody catches this")
+}
+fail()
