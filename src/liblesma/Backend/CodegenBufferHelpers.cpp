@@ -344,6 +344,43 @@ auto Codegen::emitRetainLoadedValue(lesma::Type* type, llvm::Value* value, bool 
   }
 }
 
+auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee)
+    -> void {
+  // `Foo(args)` resolves to the class; its constructor carries the parameter list.
+  if (callee != nullptr && callee->getConstructor() != nullptr &&
+      (callee->getType() == nullptr || !callee->getType()->is(BaseType::TY_FUNCTION))) {
+    callee = callee->getConstructor();
+  }
+  if (callee == nullptr || callee->getType() == nullptr ||
+      !callee->getType()->is(BaseType::TY_FUNCTION)) {
+    return;
+  }
+  // Parameters line up with the trailing arguments (methods may carry a leading `self`).
+  std::vector<Field*> const params = callee->getType()->getFields();
+  if (params.size() < args.size()) {
+    return;
+  }
+  size_t const offset = params.size() - args.size();
+  for (size_t i = 0; i < args.size(); ++i) {
+    lesma::Value* arg = args[i];
+    if (arg == nullptr || !arg->getArcOwnedValue() || arg->getLlvmValue() == nullptr ||
+        !TypeUtils::containsArcManagedValue(arg->getType())) {
+      continue;
+    }
+    lesma::Type* paramTy = params[offset + i]->type;
+    if (paramTy == nullptr || !paramTy->isEqual(arg->getType())) {
+      continue; // converted at the call: ownership moved into the converted value
+    }
+    llvm::Value* value = arg->getLlvmValue();
+    bool const isPair = arg->getType()->is(BaseType::TY_FUNCTION) && arg->getStoresFuncValuePair();
+    if (isPair && value->getType()->isPointerTy()) {
+      // Closure literals are owned pair slots; release the loaded pair's env.
+      value = builder->CreateLoad(getFuncValuePairLlvmType(), value, "arg.fnpair.release");
+    }
+    emitReleaseLoadedValue(arg->getType(), value, isPair);
+  }
+}
+
 auto Codegen::emitReleaseLoadedValue(lesma::Type* type, llvm::Value* value,
                                      bool storesFuncValuePair) -> void {
   if (type == nullptr || value == nullptr) {

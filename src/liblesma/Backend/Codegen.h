@@ -683,6 +683,12 @@ protected:
   auto emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name) -> llvm::Value*;
   /** Function parameters take a pointer to the closure pair; spill pair aggregates (e.g. a call
    *  that returns a closure, passed straight through) into temporaries to match \p calleeTy. */
+  /** Callees borrow their parameters, so the caller releases arguments that were owned temporaries
+   *  (e.g. `f(makeClosure())`) once the call returns. Only arguments passed without conversion to
+   *  \p callee's parameter type are released: converting an owned value (union, optional, `any`,
+   *  trait boxing) moves its ownership into the converted value. */
+  auto emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee)
+      -> void;
   auto spillFuncValuePairArgs(llvm::FunctionType* calleeTy, std::vector<llvm::Value*>& args)
       -> void;
   /** Load an aggregate field/slot value using the ABI-lowered storage type. */

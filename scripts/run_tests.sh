@@ -38,6 +38,10 @@ LESMA_TEST_VERBOSE="${LESMA_TEST_VERBOSE:-0}"
 # (expects exit 0). Off by default for fast local iteration (~4x slower); ctest and CI turn it on.
 LESMA_TEST_COMPILE="${LESMA_TEST_COMPILE:-0}"
 # LESMA_TEST_FILTER=<substring> runs only tests whose file name contains it (e.g. "closure").
+# Timeout for running each compiled executable. macOS assesses every freshly linked binary on its
+# first launch, which takes seconds when many start at once, so this is much larger than
+# LESMA_TEST_TIMEOUT. The AOT stage checks correctness, not speed.
+LESMA_TEST_AOT_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT:-20}"
 LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
 case "${LESMA_TEST_TIMEOUT}" in
 '' | *[!0-9]*) LESMA_TEST_TIMEOUT=2 ;;
@@ -47,6 +51,9 @@ case "${LESMA_TEST_VERBOSE}" in
 esac
 case "${LESMA_TEST_COMPILE}" in
 '' | *[!0-9]*) LESMA_TEST_COMPILE=0 ;;
+esac
+case "${LESMA_TEST_AOT_TIMEOUT}" in
+'' | *[!0-9]*) LESMA_TEST_AOT_TIMEOUT=20 ;;
 esac
 LESMA_TEST_TIMEOUT=$((10#${LESMA_TEST_TIMEOUT}))
 LESMA_TEST_VERBOSE=$((10#${LESMA_TEST_VERBOSE}))
@@ -191,7 +198,8 @@ run_single_test() {
     elif [ "${ret}" -ne 0 ]; then
       printf 'fail-compile %s %s\n' "${name}" "${ret}" >"${result_file}"
     else
-      run_with_watchdog out "${bin}"
+      # Temporary assignment: bash applies it only while the function runs.
+      LESMA_TEST_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT}" run_with_watchdog out "${bin}"
       ret=$?
       if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
         printf 'fail-timeout %s\n' "${name}" >"${result_file}"

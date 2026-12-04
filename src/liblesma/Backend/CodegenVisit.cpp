@@ -5128,6 +5128,7 @@ void Codegen::emitClassStaticMethodCall(const DotOp* node, Type* classTy, const 
   setDebugLoc(node->getSpan());
   result = callMethodByName(node->getSpan(), recvHolder.get(), method->getName(), args,
                             explicitTypeArgs, method->getResolvedSymbol(), method);
+  emitReleaseOwnedCallArgs(args, method->getResolvedSymbol());
 }
 
 void Codegen::emitClassInstanceMethodCall(const DotOp* node, lesma::Value* receiver,
@@ -5140,6 +5141,7 @@ void Codegen::emitClassInstanceMethodCall(const DotOp* node, lesma::Value* recei
   setDebugLoc(node->getSpan());
   result = callMethodByName(node->getSpan(), receiver, method->getName(), args, explicitTypeArgs,
                             method->getResolvedSymbol(), method);
+  emitReleaseOwnedCallArgs(args, method->getResolvedSymbol());
 }
 
 void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
@@ -8817,8 +8819,10 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
         llvm::Value* selectedFnPtr =
             builder->CreateSelect(useVirtual, fnPtrVal, directFnPtr, "dispatch.fn.ptr");
         llvm::Value* callee = builder->CreateBitCast(selectedFnPtr, calleeFn->getType());
+        spillFuncValuePairArgs(ft, finalParams);
         callResult = builder->CreateCall(llvm::FunctionCallee(ft, callee), finalParams);
       } else {
+        spillFuncValuePairArgs(directFn->getFunctionType(), finalParams);
         callResult = builder->CreateCall(directFn, finalParams);
       }
       currentGenericTypes = std::move(savedGenerics);
@@ -8921,7 +8925,9 @@ auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>
   if (isListIntrinsicName(node->getName())) {
     return genListIntrinsicCall(node, paramTypes, paramsLLVM);
   }
-  return callNamedFunction(node->getSpan(), node->getName(), paramTypes, paramsLLVM,
-                           explicitTypeArgs, node->getResolvedSymbol(),
-                           node->getAllocatedClassMonomorph(), &node->getGenericBindingEnv());
+  auto callResult = callNamedFunction(
+      node->getSpan(), node->getName(), paramTypes, paramsLLVM, explicitTypeArgs,
+      node->getResolvedSymbol(), node->getAllocatedClassMonomorph(), &node->getGenericBindingEnv());
+  emitReleaseOwnedCallArgs(posArgs, node->getResolvedSymbol());
+  return callResult;
 }

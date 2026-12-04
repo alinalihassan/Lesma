@@ -612,6 +612,48 @@ if current is null {
   EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
+TEST(ArcDebugRuntimeTests, ClosureTemporariesPassedAsArgumentsReportZero) {
+  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_closure_args");
+  std::filesystem::path const mainPath = scratchDir / "main.les";
+  writeScratchFile(mainPath, R"(func makeAdder(n: int) -> func(int) -> int {
+  return func(x: int) => x + n
+}
+
+func callIt(f: func(int) -> int) -> int {
+  return f(1)
+}
+
+class Pipe {
+  var stage: func(int) -> int
+
+  func new(stage: func(int) -> int) {
+    self.stage = stage
+  }
+
+  func run(f: func(int) -> int) -> int {
+    return f(2)
+  }
+}
+
+if callIt(makeAdder(5)) != 6 {
+  exit(1)
+}
+var p = Pipe(makeAdder(7))
+if p.run(makeAdder(1)) != 3 {
+  exit(2)
+}
+var i = 0
+while i < 10 {
+  p.stage = makeAdder(i)
+  i = i + 1
+}
+)");
+
+  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
+  EXPECT_EQ(exitCode, 0);
+  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
+}
+
 TEST(ArcDebugRuntimeTests, MixedTupleBorrowedAndOwnedArcElementsReportZero) {
   std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_tuple_mixed_zero");
   std::filesystem::path const mainPath = scratchDir / "main.les";
