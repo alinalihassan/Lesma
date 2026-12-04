@@ -1,0 +1,15 @@
+from "import_diamond_shared_mod.les" import Shape, Counter
+
+export func makeShape(n: int) -> Shape {
+  return Shape.Square(n)
+}
+
+export func countInts(n: int) -> int {
+  var c = Counter<int>()
+  var i: int = 0
+  while i < n {
+    c.add(i)
+    i += 1
+  }
+  return c.count()
+}

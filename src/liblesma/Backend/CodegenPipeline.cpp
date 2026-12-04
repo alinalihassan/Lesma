@@ -30,6 +30,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/Linker/Linker.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Pass.h>
 #include <llvm/Passes/OptimizationLevel.h>
@@ -48,6 +49,7 @@
 #include <llvm/TargetParser/SubtargetFeature.h>
 #include <llvm/Transforms/IPO/GlobalDCE.h>
 #include <llvm/Transforms/IPO/Inliner.h>
+#include <llvm/Transforms/IPO/Internalize.h>
 #include <llvm/Transforms/IPO/StripDeadPrototypes.h>
 #include <llvm/Transforms/Scalar/ADCE.h>
 #include <llvm/Transforms/Scalar/DeadStoreElimination.h>
@@ -59,10 +61,11 @@
 #include <llvm/Transforms/Vectorize/LoopVectorize.h>
 
 #include "Codegen.h"
+
+#ifdef LESMA_LLD_SHIM
+#include <dlfcn.h>
+#else
 #include <lld/Common/Driver.h>
-
-#include "liblesma/AST/AST.h"
-
 #ifdef __APPLE__
 LLD_HAS_DRIVER(macho)
 #elif defined(_WIN32)
@@ -70,7 +73,9 @@ LLD_HAS_DRIVER(coff)
 #else
 LLD_HAS_DRIVER(elf)
 #endif
+#endif
 
+#include "liblesma/AST/AST.h"
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Common/LesmaVersion.h"
@@ -311,47 +316,16 @@ auto Codegen::initializeModule() -> std::unique_ptr<Module> {
   return mod;
 }
 
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 auto Codegen::initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine> {
-  // Configure output target
-  auto targetTriple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
-
-  // Search after selected target
-  std::string error;
-  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(targetTriple, error);
-  if (target == nullptr) {
-    throw CodegenError({}, "Target not available:\n{}", error);
-  }
-
-  llvm::TargetOptions const opt;
-  llvm::Reloc::Model rm = llvm::Reloc::Model();
-  llvm::CodeGenOptLevel codegenOptLevel =
-      emitArcDebug ? llvm::CodeGenOptLevel::None : llvm::CodeGenOptLevel::Default;
-
-  std::string cpu(llvm::sys::getHostCPUName());
-  if (cpu.empty()) {
-    cpu = "generic";
-  }
-  std::string featuresStr;
-  if (cpu != "generic") {
-    SubtargetFeatures feat;
-    for (const auto& entry : llvm::sys::getHostCPUFeatures()) {
-      feat.AddFeature(entry.getKey(), entry.getValue());
-    }
-    featuresStr = feat.getString();
-  }
-
-  return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-      targetTriple, cpu, featuresStr, opt, rm, std::nullopt, codegenOptLevel));
+  // The codegen level is set once the optimization level is known (see the constructor).
+  return createHostTargetMachine(llvm::CodeGenOptLevel::Default);
 }
 
-auto Codegen::initializeJit() -> std::unique_ptr<LLLazyJIT> {
-  llvm::orc::LLLazyJITBuilder jitBuilder{};
+auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
+  llvm::orc::LLJITBuilder jitBuilder{};
   jitBuilder.setDataLayout(theModule->getDataLayout());
+  // Programs reach the JIT as object files (see buildObjects), so its IR compiler is unused.
   llvm::orc::JITTargetMachineBuilder jitTargetMachineBuilder(targetMachine->getTargetTriple());
-  if (emitArcDebug) {
-    jitTargetMachineBuilder.setCodeGenOptLevel(llvm::CodeGenOptLevel::None);
-  }
   jitBuilder.setJITTargetMachineBuilder(std::move(jitTargetMachineBuilder));
   auto jitOrErr = jitBuilder.create();
   if (!jitOrErr) {
@@ -415,84 +389,52 @@ auto Codegen::verifyIrModuleOrThrow(const std::string& contextLabel) const -> vo
 
 auto Codegen::optimize(OptimizationLevel opt) -> void {
   if (opt == OptimizationLevel::O0) {
-    // Strip unused function declarations (e.g. bulk-imported stdlib symbols that are never
-    // called) so -O0 IR dumps and object codegen are not dominated by dead declares.
-    llvm::PassBuilder pb(&*targetMachine);
-    llvm::ModuleAnalysisManager mam;
-    pb.registerModuleAnalyses(mam);
-    llvm::ModulePassManager mpm;
-    mpm.addPass(llvm::StripDeadPrototypesPass());
-    mpm.run(*theModule, mam);
     return;
   }
-
   llvm::LoopAnalysisManager lam;
   llvm::FunctionAnalysisManager fam;
   llvm::CGSCCAnalysisManager cgam;
   llvm::ModuleAnalysisManager mam;
-
   llvm::PassBuilder pb(&*targetMachine);
-
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cgam);
   pb.registerFunctionAnalyses(fam);
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
-
-  // Add custom passes to LoopPassManager
-  llvm::LoopPassManager lpm;
-  lpm.addPass(llvm::LoopFullUnrollPass());
-
-  // Add custom passes to FunctionPassManager
-  llvm::FunctionPassManager fpm;
-  // Split promotable aggregate allocas, then mem2reg: reduces stack traffic and dead lifetime slots
-  // left after inlining (e.g. unused this/arg spill allocas in inlined callees).
-  fpm.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
-  fpm.addPass(llvm::PromotePass());
-  fpm.addPass(llvm::ADCEPass());
-  fpm.addPass(llvm::GVNPass());
-  fpm.addPass(llvm::DSEPass());
-  fpm.addPass(llvm::LoopVectorizePass());
-  fpm.addPass(llvm::createFunctionToLoopPassAdaptor(std::move(lpm)));
-
-  // Add custom passes to CGSCCPassManager
-  llvm::CGSCCPassManager cgpm;
-  cgpm.addPass(llvm::InlinerPass());
-
-  // Add custom pass managers to ModulePassManager
-  llvm::ModulePassManager mpm =
-      pb.buildModuleOptimizationPipeline(opt, ThinOrFullLTOPhase::FullLTOPreLink);
-  mpm.addPass(llvm::createModuleToPostOrderCGSCCPassAdaptor(std::move(cgpm)));
-  mpm.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(fpm)));
-  mpm.addPass(llvm::StripDeadPrototypesPass());
-  mpm.addPass(llvm::GlobalDCEPass());
-
+  // LLVM's standard pipeline: function simplification and CGSCC inlining (across the stdlib too,
+  // since it is linked in), then loop and vectorization passes.
+  llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(opt);
   mpm.run(*theModule, mam);
 }
 
-auto Codegen::writeToObjectFile(const std::string& output) -> void {
-  emitObjectFile(output + ".o");
-}
-
-auto Codegen::emitObjectFile(const std::string& objPath) -> void {
-  std::error_code err;
-  llvm::raw_fd_ostream out(objPath, err);
-
-  if (err) {
-    throw CodegenError({}, "Error opening file {} for writing: {}", objPath, err.message());
+auto Codegen::writeAndLinkExecutable(const std::string& output,
+                                     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects)
+    -> void {
+  auto writeObject = [](const std::string& path, const llvm::MemoryBuffer& obj) -> void {
+    std::error_code err;
+    llvm::raw_fd_ostream out(path, err);
+    if (err) {
+      throw CodegenError({}, "Error opening file {} for writing: {}", path, err.message());
+    }
+    out << obj.getBuffer();
+  };
+  // The first partition is `<output>.o` (kept next to the executable for -g debug maps); the
+  // others go to unique temporary files so concurrent compiles cannot collide.
+  std::string const mainObject = output + ".o";
+  writeObject(mainObject, *objects.front());
+  for (size_t i = 1; i < objects.size(); ++i) {
+    llvm::SmallString<128> objPath;
+    if (std::error_code const ec = llvm::sys::fs::createTemporaryFile("lesma-part", "o", objPath)) {
+      throw CodegenError({}, "Could not create temporary object file: {}", ec.message());
+    }
+    objectFiles.emplace_back(objPath.str());
+    writeObject(objectFiles.back(), *objects[i]);
   }
-
-  llvm::legacy::PassManager passManager;
-  if (targetMachine->addPassesToEmitFile(passManager, out, nullptr,
-                                         llvm::CodeGenFileType::ObjectFile)) {
-    throw CodegenError({}, "Target Machine can't emit an object file");
+  if (performanceTimer != nullptr) {
+    performanceTimer->measure("Linking", [&]() -> void { linkObjectFileWithLld(mainObject); });
+  } else {
+    linkObjectFileWithLld(mainObject);
   }
-  // Emit object file
-  passManager.run(*theModule);
-
-  // Flush and close the file
-  out.flush();
-  out.close();
 }
 
 auto Codegen::darwinSdkLibDir() -> std::string {
@@ -568,35 +510,60 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   args.push_back("-lSystem");
 #endif
 
-  // Run the LLD linker using lldMain
-#ifdef __APPLE__
-  lld::Result result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Darwin, .d = &lld::macho::link}});
-#elif defined(_WIN32)
-  lld::Result result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::WinLink, .d = &lld::coff::link}});
-#else
-  lld::Result result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Gnu, .d = &lld::elf::link}});
-#endif
-
+  int const retCode = runLld(args);
   removeIntermediateObjects(objFilename);
-  if (result.retCode != 0) {
+  if (retCode != 0) {
     throw CodegenError({}, "Linking Failed");
   }
 }
 
-auto Codegen::linkObjectFile(const std::string& objFilename) -> void {
-  linkObjectFileWithLld(objFilename);
+auto Codegen::runLld(const std::vector<const char*>& args) -> int {
+#ifdef LESMA_LLD_SHIM
+  // LLD lives in a module next to the compiler (see LldShim.cpp) so that runs which never link
+  // do not load it, or the second copy of LLVM it depends on.
+  using LinkFn = int(int, const char* const*);
+  static LinkFn* linkFn = []() -> LinkFn* {
+    std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+    std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
+    std::string errors;
+    for (const auto& candidate :
+         {exeDir / LESMA_LLD_SHIM_FILE, exeDir / ".." / "lib" / LESMA_LLD_SHIM_FILE}) {
+      void* handle = dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
+      if (handle == nullptr) {
+        errors += fmt::format("\n  {}: {}", candidate.string(), dlerror());
+        continue;
+      }
+      if (void* sym = dlsym(handle, "lesmaLldLink"); sym != nullptr) {
+        return reinterpret_cast<LinkFn*>(
+            sym); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+      }
+      errors += fmt::format("\n  {}: missing lesmaLldLink", candidate.string());
+    }
+    throw CodegenError({}, "Could not load the LLD linker module:{}", errors);
+  }();
+  return linkFn(static_cast<int>(args.size()), args.data());
+#else
+#ifdef __APPLE__
+  lld::Result const result =
+      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Darwin, .d = &lld::macho::link}});
+#elif defined(_WIN32)
+  lld::Result const result =
+      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::WinLink, .d = &lld::coff::link}});
+#else
+  lld::Result const result =
+      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Gnu, .d = &lld::elf::link}});
+#endif
+  return result.retCode;
+#endif
 }
 
-auto Codegen::prepareJit() -> void {
-  llvm::Error addModuleErr =
-      theJit->addIRModule(ThreadSafeModule(std::move(theModule), *theContext));
-  if (addModuleErr) {
-    // Concatenate: LLVM error text may contain characters that break fmt::format placeholders.
-    throw CodegenError({}, std::string("JIT addIRModule failed: ") +
-                               llvmErrorToString(std::move(addModuleErr)));
+auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void {
+  for (auto& obj : objects) {
+    if (llvm::Error addErr = theJit->addObjectFile(std::move(obj))) {
+      // Concatenate: LLVM error text may contain characters that break fmt::format placeholders.
+      throw CodegenError({}, std::string("JIT addObjectFile failed: ") +
+                                 llvmErrorToString(std::move(addErr)));
+    }
   }
   Expected<ExecutorAddr> mainFuncOrErr = theJit->lookup(topLevelFunc->getName());
   if (!mainFuncOrErr) {
@@ -605,19 +572,6 @@ auto Codegen::prepareJit() -> void {
                                "': " + llvmErrorToString(mainFuncOrErr.takeError()));
   }
   mainFuncAddress = mainFuncOrErr->toPtr<MainFnTy>();
-
-  if (pendingModuleInits != nullptr) {
-    for (const std::string& sym : *pendingModuleInits) {
-      Expected<ExecutorAddr> initAddr = theJit->lookup(sym);
-      if (!initAddr) {
-        throw CodegenError({}, std::string("JIT could not resolve module initializer ") + sym +
-                                   ": " + llvmErrorToString(initAddr.takeError()));
-      }
-      using ModuleInitTy = int64_t();
-      std::ignore = initAddr->toPtr<ModuleInitTy>()();
-    }
-    pendingModuleInits->clear();
-  }
 }
 
 auto Codegen::executeJit() -> int {
@@ -798,9 +752,7 @@ auto Codegen::run() -> void {
   llvm::Function* cleanupFn = getOrCreateModuleCleanupFunction();
   if (isMain) {
     emitCallPendingModuleFinis();
-    if (!isJit) {
-      emitCallPendingModuleInits();
-    }
+    emitCallPendingModuleInits();
     if (cleanupFn != nullptr) {
       builder->CreateCall(cleanupFn);
     }
@@ -812,6 +764,51 @@ auto Codegen::run() -> void {
   popArcOwnedSlotFrame(false);
 
   finalizeDebugMetadata();
+  if (isMain) {
+    linkImportedModules();
+  }
+}
+
+auto Codegen::markOdrDefinitions(llvm::Module& mod) -> void {
+  // Generic instantiations (mangled with a `|<type args>` binding suffix) and per-type ARC
+  // helpers are emitted by every module that needs them. Modules share their Lesma types, so the
+  // same mangled name always denotes the same code: let the linker keep one copy, as C++ does
+  // for template instantiations.
+  for (llvm::Function& fn : mod) {
+    if (fn.isDeclaration()) {
+      continue;
+    }
+    llvm::StringRef const name = fn.getName();
+    if (name.starts_with("__lesma_arc_") || name.contains('|')) {
+      fn.setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+      fn.setVisibility(llvm::GlobalValue::HiddenVisibility);
+    }
+  }
+}
+
+auto Codegen::linkImportedModules() -> void {
+  markOdrDefinitions(*theModule);
+  llvm::Linker linker(*theModule);
+  for (auto& mod : linkedImports) {
+    markOdrDefinitions(*mod);
+    if (linker.linkInModule(std::move(mod))) {
+      throw CodegenError({}, "Internal error: could not link imported module IR");
+    }
+  }
+  linkedImports.clear();
+  // The program is one module now and `main` is its only entry point (it runs the module
+  // initializers too), so everything else may be inlined, specialized or dropped when unused.
+  llvm::internalizeModule(
+      *theModule, [](const llvm::GlobalValue& gv) -> bool { return gv.getName() == "main"; });
+  // Drop the parts of the stdlib (and of other imports) the program never reaches before any
+  // further work: hashing, optimization and code generation then only see reachable code.
+  llvm::ModuleAnalysisManager mam;
+  llvm::PassBuilder pb(&*targetMachine);
+  pb.registerModuleAnalyses(mam);
+  llvm::ModulePassManager mpm;
+  mpm.addPass(llvm::GlobalDCEPass());
+  mpm.addPass(llvm::StripDeadPrototypesPass());
+  mpm.run(*theModule, mam);
 }
 
 auto Codegen::dump() -> void { theModule->print(outs(), nullptr); }

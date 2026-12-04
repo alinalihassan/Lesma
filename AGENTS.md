@@ -45,13 +45,13 @@ cmake --preset Bench && cmake --build --preset Bench        # optimized build wi
 To decide whether a change really moved performance, prefer the **interleaved A/B**, which is robust to machine drift (on a busy laptop, sequential baselines drifted ~8% over an hour while the code got faster):
 
 ```bash
-git worktree add --detach /tmp/lesma-base <base-commit>   # symlink vcpkg into it, then build its Bench preset
+git worktree add --detach /tmp/lesma-base <base-commit>   # symlink vcpkg into it (ln -s "$PWD/vcpkg" /tmp/lesma-base/vcpkg), then build its Bench preset
 ./scripts/bench.py ab /tmp/lesma-base/build/Bench/lesma build/Bench/lesma --rounds 4
 ```
 
-Builds sync `src/stdlib` into the shared `~/.lesma/stdlib`, so only A/B two commits whose stdlib is identical (or rebuild the side under test last).
+Builds sync `src/stdlib` into the shared `~/.lesma/stdlib`. To measure an older build against its own stdlib, copy that stdlib to `<dir>/.lesma/stdlib` and pass `--home <dir>` to `record` (or `--home-a`/`--home-b` to `ab`): lesma then runs with `HOME=<dir>`. `record --repo-root <worktree>` runs the suite on that checkout's tests, so a base build is not failed by tests added later; `compare` then also reports the total over the tests both baselines ran.
 
-`record` runs the wall-clock suite (`lesma run -O3` on every success test) `--runs` times (default 3, ~80s) plus the micro-benchmarks, and stores medians with the git commit, machine and LLVM version. `compare` only flags deltas larger than both `--threshold` (default 5%) and the observed run-to-run spread. Wall-clock baselines are only comparable on the same machine: when a baseline from another machine is the latest one, record a fresh "before" first. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
+`record` runs the wall-clock suite (`lesma run -O3` on every success test) `--runs` times with the object cache disabled (`suite`: cold compiles, comparable with baselines from before the cache existed), then against a primed cache (`suite_warm`: re-running unchanged programs), times the execution-heavy programs in `benchmark/programs/` (`programs`, primed cache, 30s timeout each; failures are recorded rather than fatal), and runs the micro-benchmarks (~3 min in all). It stores medians with the git commit, machine and LLVM version. `compare` only flags deltas larger than both `--threshold` (default 5%) and the observed run-to-run spread. Wall-clock baselines are only comparable on the same machine: when a baseline from another machine is the latest one, record a fresh "before" first. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
 
 ## Wall-clock benchmark (`benchmark suite`)
 
@@ -84,9 +84,14 @@ npx -p vega-lite vl2svg suite.vl.json > chart.svg
 1. **Driver** (`Driver/Driver.cpp`) — Reads source (file or string), creates `SourceMgr`, adds the main buffer, then runs:
 2. **Lexer** — Scans the buffer into tokens. Uses LLVM `SourceMgr`; **buffer IDs are 1-based**: the “current” buffer ID is `srcMgr->getNumBuffers()` (not `getNumBuffers() - 1`).
 3. **Parser** — Builds an AST from tokens (visitor-style).
-4. **Codegen** — Walks the AST and emits LLVM IR; handles imports by compiling other modules and merging symbols. Can output object files or run via JIT.
+4. **Typecheck** — `Typechecker` checks the main unit; every import (the implicit `base.les` too) is parsed and typechecked **once per program**: sub-typecheckers share a `ProgramImportRegistry` and the main unit's `SourceMgr`, so all modules see the same `Type` objects and any span resolves in that one `SourceMgr`.
+5. **Codegen** — Walks the AST and emits LLVM IR. Imports reuse their analysis from the registry (no second parse/typecheck) and each gets its own `Codegen`/`llvm::Module`; the main module then **links them all into one module** (`Codegen::linkImportedModules`), internalizes everything but `main` (which also runs module initializers) and drops unreachable code with GlobalDCE. Generic instantiations (names with a `|` binding suffix) and `__lesma_arc_*` helpers are `linkonce_odr`, since several modules may emit them.
+6. **Objects** (`Backend/CodegenObjects.cpp`, `Codegen::buildObjects`) — The linked IR plus compiler build, target and `-O` level are hashed into a key for the **object cache** (`$LESMA_CACHE_DIR`, default `~/.lesma/cache`; `LESMA_NO_CACHE=1` disables it, `-d ir` bypasses it). On a miss the module is verified, optimized with LLVM's standard per-module pipeline and code-generated, split across threads (`SplitModule`) when large. `lesma run` adds the objects to ORC (`LLJIT::addObjectFile`); `lesma compile` writes and links them. Debug builds (`LESMA_VERIFY_IR`) reject invalid IR; release builds code-generate such a module unsplit.
+7. **Linking** — On Homebrew, LLD exists only as dylibs that pull in a second `libLLVM.dylib`, so it is built into a separate module (`liblesma_lld`, `Backend/LldShim.cpp`) that `lesma compile` `dlopen`s next to the executable (or `../lib`); `lesma run` never loads it.
 
-When reporting errors, the Driver and Codegen use `showInline()` in `Common/Utils.cpp` with a **buffer ID**: the main file’s ID is the value returned by `AddNewSourceBuffer()` (stored in Driver as `mainBufferId`). For imported modules, Codegen uses the `fileId` returned when that module’s buffer was added. Using the wrong ID (e.g. 0 when IDs are 1-based) triggers LLVM’s `isValidBufferID` assertion in `getMemoryBuffer()`.
+When reporting errors, the Driver and Codegen use `showInline()` in `Common/Utils.cpp` with a **buffer ID**: the main file’s ID is the value returned by `AddNewSourceBuffer()` (stored in Driver as `mainBufferId`). For imported modules, Codegen uses the `fileId` returned when that module’s buffer was added. Using the wrong ID (e.g. 0 when IDs are 1-based) triggers LLVM’s `isValidBufferID` assertion in `getMemoryBuffer()`. `showInline()` re-derives the buffer (and the displayed path) from the span when the span lies in another buffer of the same `SourceMgr`, so errors inside imported files point at that file.
+
+Parsing does not attach comments/blank-line trivia (only the formatter needs it): use `Parser::parseWithTrivia()` for formatting.
 
 ---
 
@@ -188,7 +193,8 @@ The codebase follows consistent C++ style. Respect it when editing.
 
 ## Summary
 
-- **Pipeline:** Source → Lexer → Parser → Codegen (Driver + SourceMgr, then Lexer, Parser, Backend).
+- **Pipeline:** Source → Lexer → Parser → Typecheck (each import once) → Codegen (imports linked into one module) → object cache / parallel codegen → ORC JIT or LLD.
+- **Object cache:** `~/.lesma/cache` (`LESMA_CACHE_DIR`); set `LESMA_NO_CACHE=1` when timing cold compiles.
 - **Buffer IDs:** LLVM `SourceMgr` uses 1-based buffer IDs; use `getNumBuffers()` as the ID for the last-added buffer; store `AddNewSourceBuffer()`’s return value for the main file in error reporting.
 - **Build:** CMake (presets use the in-tree vcpkg toolchain); build the `lesma` target.
 - **LLVM 23 API notes:** `BasicBlock::getTerminator()` now asserts on unterminated blocks; use `hasTerminator()` for checks or `getTerminatorOrNull()` when a nullable pointer is needed. `TargetRegistry::lookupTarget` takes an `llvm::Triple`, not a string.

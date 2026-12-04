@@ -1,0 +1,15 @@
+var xs: list<int> = []
+var i: int = 0
+while i < 1000000 {
+  xs.push(i)
+  i += 1
+}
+var total: int = 0
+var r: int = 0
+while r < 5 {
+  let ys = xs.map(func(v: int) => v * 3)
+  let zs = ys.filter(func(v: int) => v % 2 == 0)
+  total += zs.reduce(func(a: int, b: int) => a + b, 0)
+  r += 1
+}
+print(total)

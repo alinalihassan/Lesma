@@ -83,7 +83,20 @@ struct ImportedModuleAnalysis {
   ImportAliasMap importAliasToPath;
   ImportedNameSourceMap importedNameToSource;
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModules;
+
+  /** Specializations this module's typecheck created (also merged into each importer), so
+   *  codegen can reuse this analysis instead of typechecking the module again. */
+  std::unordered_map<Type*, std::unordered_map<std::string, Type*>> specializedTypeEnv;
+  std::unordered_map<Type*, Type*> specializedTypeToTemplate;
+  std::unordered_map<std::string, Type*> specializedClassTypes;
+  /** Set once codegen has taken the AST and scope out of this analysis. */
+  bool consumedByCodegen = false;
 };
+
+/** Every module analyzed for one program, by normalized path. Shared by all typecheckers of the
+ *  program so each file is parsed and typechecked once, and importers see the same types. */
+using ProgramImportRegistry =
+    std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>;
 
 /**
  * Result of running the compiler pipeline up to (and including) typecheck,
@@ -115,6 +128,9 @@ struct AnalysisResult {
   ImportAliasMap importAliasToPath;
   ImportedNameSourceMap importedNameToSource;
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModules;
+  /** Every module analyzed for the program (nested and implicit imports too); codegen reuses
+   *  these instead of typechecking imports again. */
+  std::shared_ptr<ProgramImportRegistry> programImports;
 
   [[nodiscard]] auto hasErrors() const -> bool {
     for (const auto& d : diagnostics) {

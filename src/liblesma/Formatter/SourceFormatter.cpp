@@ -1368,7 +1368,7 @@ auto lesma::parseFileForFormatting(const std::filesystem::path& path)
 
     auto parser =
         std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceMgr, mainBufferId, filePath);
-    parser->parse();
+    parser->parseWithTrivia();
     return FormattingParseResult{
         .sourceMgr = std::move(sourceMgr),
         .mainBufferId = mainBufferId,
@@ -1411,7 +1411,7 @@ auto lesma::parseSourceForFormatting(std::string source, std::string logicalPath
 
     auto parser =
         std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceMgr, mainBufferId, logicalPath);
-    parser->parse();
+    parser->parseWithTrivia();
     return FormattingParseResult{
         .sourceMgr = std::move(sourceMgr),
         .mainBufferId = mainBufferId,

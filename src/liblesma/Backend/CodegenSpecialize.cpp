@@ -250,6 +250,7 @@ auto Codegen::emitClassMonomorph(Type* specialized, const Class* templateAst) ->
     elementLLVMTypes.push_back(builder->getInt8Ty());
   }
   structType->setBody(elementLLVMTypes, false);
+  specialized->setLlvmType(unifySharedStruct(concreteName, structType));
 
   if (specialized->getClassVtableMethodOrder().empty()) {
     if (auto* tmplSym = scope->lookupStruct(templateAst->getIdentifier());
@@ -1343,6 +1344,7 @@ auto Codegen::specializeClass(const Class* node,
     elementLLVMTypes.push_back(builder->getInt8Ty());
   }
   structType->setBody(elementLLVMTypes, /*isPacked=*/false);
+  typePtr->setLlvmType(unifySharedStruct(concreteName, structType));
   typePtr->setDisplayName(std::move(displayName));
   typePtr->setImplTraitNames(std::vector<std::string>(node->getImplTraitNames()));
 

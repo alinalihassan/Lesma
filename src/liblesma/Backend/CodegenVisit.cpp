@@ -53,16 +53,6 @@
 #include <llvm/Transforms/Utils/ValueMapper.h>
 
 #include "Codegen.h"
-#include <lld/Common/Driver.h>
-
-// Declare LLD driver functions using the macro from Driver.h
-#ifdef __APPLE__
-LLD_HAS_DRIVER(macho)
-#elif defined(_WIN32)
-LLD_HAS_DRIVER(coff)
-#else
-LLD_HAS_DRIVER(elf)
-#endif
 #include <nameof.hpp>
 
 #include "liblesma/AST/AST.h"
@@ -187,7 +177,7 @@ using namespace lesma;
 Codegen::Codegen(
     std::shared_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcMgr, const std::string& filename,
     std::vector<std::string> imports, bool jit, bool main, std::string alias,
-    const std::shared_ptr<ThreadSafeContext>& context, std::shared_ptr<LLLazyJIT> sharedJit,
+    const std::shared_ptr<ThreadSafeContext>& context, std::shared_ptr<LLJIT> sharedJit,
     std::shared_ptr<std::vector<std::string>> sharedModules,
     std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>> sharedScopes,
     std::shared_ptr<std::vector<ImportedSpecializationState>> sharedImportedSpecializationStates,
@@ -213,7 +203,7 @@ Codegen::Codegen(
   theModule = initializeModule();
   if (jit) {
     theJit = sharedJit != nullptr ? std::move(sharedJit)
-                                  : std::shared_ptr<LLLazyJIT>(initializeJit().release());
+                                  : std::shared_ptr<LLJIT>(initializeJit().release());
   }
 
   builder = std::make_unique<IRBuilder<>>(theModule->getContext());
@@ -265,6 +255,7 @@ Codegen::Codegen(
   emitArcDebug = emitArcDebugArg || emitArcTraceArg;
   emitArcTrace = emitArcTraceArg;
   optimizationLevelForDebug = optimizationLevelForDebugArg;
+  targetMachine->setOptLevel(codegenOptLevelFor(optimizationLevelForDebug, emitArcDebug));
   initializeDebugMetadata();
   topLevelFunc = initializeTopLevel();
   // base.les is loaded at the start of run() so we don't load it during
@@ -612,10 +603,9 @@ auto Codegen::defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) 
 
 auto Codegen::getFuncValuePairLlvmType() -> llvm::StructType* {
   if (funcValuePairLlvmType == nullptr) {
-    funcValuePairLlvmType = llvm::StructType::create(
-        theModule->getContext(),
-        std::array<llvm::Type*, 3>{builder->getPtrTy(), builder->getPtrTy(), builder->getInt1Ty()},
-        "lesma.funcval");
+    funcValuePairLlvmType = getOrCreateSharedStruct(
+        "lesma.funcval",
+        std::array<llvm::Type*, 3>{builder->getPtrTy(), builder->getPtrTy(), builder->getInt1Ty()});
   }
   return funcValuePairLlvmType;
 }
@@ -633,6 +623,42 @@ auto Codegen::visit(const Compound* node) -> void {
   for (auto* elem : node->getChildren()) {
     elem->accept(*this);
   }
+}
+
+auto Codegen::releaseDiscardedCallResult(const Expression* expression) -> void {
+  // `f()` / `obj.m()` as a statement: nothing takes the owned (+1) result, so release it here
+  // (it leaked once per execution, i.e. every iteration in a loop).
+  const auto* call = dynamic_cast<const FuncCall*>(expression);
+  if (call == nullptr) {
+    if (const auto* dot = dynamic_cast<const DotOp*>(expression); dot != nullptr) {
+      call = dynamic_cast<const FuncCall*>(dot->getRight());
+    }
+  }
+  if (call == nullptr || result == nullptr || !result->getArcOwnedValue() ||
+      result->getLlvmValue() == nullptr || result->getType() == nullptr ||
+      !TypeUtils::containsArcManagedValue(result->getType()) ||
+      builder->GetInsertBlock() == nullptr || builder->GetInsertBlock()->hasTerminator()) {
+    return;
+  }
+  llvm::Value* value = result->getLlvmValue();
+  bool const isPair =
+      result->getType()->is(BaseType::TY_FUNCTION) && result->getStoresFuncValuePair();
+  if (isPair && value->getType()->isPointerTy()) {
+    value = builder->CreateLoad(getFuncValuePairLlvmType(), value, "discard.fnpair");
+  }
+  emitReleaseLoadedValue(result->getType(), value, isPair);
+  result->setArcOwnedValue(false);
+}
+
+auto Codegen::releaseLoopSlotBeforeReinit(llvm::Value* slot, lesma::Type* type,
+                                          bool storesFuncValuePair) -> void {
+  // A declaration inside a loop reuses one entry-block slot every iteration: release what the
+  // previous iteration stored (null the first time) before the new value replaces it. Otherwise
+  // only the last iteration's value was released, at function exit.
+  if (breakBlocks.empty()) {
+    return;
+  }
+  emitReleaseTrackedSlot(ArcTrackedSlot{slot, type, storesFuncValuePair});
 }
 
 namespace {
@@ -1111,6 +1137,8 @@ auto Codegen::visit(const VarDecl* node) -> void {
       }
       registerArcOwnedSlot(ptr, storedType,
                            existing != nullptr && existing->getStoresFuncValuePair());
+      releaseLoopSlotBeforeReinit(ptr, storedType,
+                                  existing != nullptr && existing->getStoresFuncValuePair());
       auto unpacked = std::make_unique<Value>("", storedType, ev);
       llvm::Instruction* st =
           emitSimpleClassPtrOrCastStore(node->getSpan(), ptr, unpacked, storedType, false,
@@ -1212,6 +1240,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
     existing->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
     existing->setMutable(node->getMutability());
     registerArcOwnedSlot(ptr, storedType, existing->getStoresFuncValuePair());
+    releaseLoopSlotBeforeReinit(ptr, storedType, existing->getStoresFuncValuePair());
     if (valueResult != nullptr) {
       llvm::Instruction* const st = emitExistingVarSlotInitializerStore(
           node, ptr, valueResult, storedType, name, existing->getStoresFuncValuePair());
@@ -1268,6 +1297,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
   symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
   symbol->setMutable(node->getMutability());
   registerArcOwnedSlot(ptr, type, symbol->getStoresFuncValuePair());
+  releaseLoopSlotBeforeReinit(ptr, type, symbol->getStoresFuncValuePair());
   scope->insertSymbol(std::move(symbol));
 
   if (node->getValue() != nullptr) {
@@ -2821,12 +2851,12 @@ auto Codegen::getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astN
   }
 
   llvm::Constant* init = llvm::ConstantArray::get(arrTy, elems);
-  // LinkOnceODR + hidden keeps one definition across ORC JIT modules and survives GlobalDCE better
-  // than private linkage when stores reference the vtable by symbol name after inlining.
+  // LinkOnceODR + hidden keeps one definition when several modules emit the same class; they are
+  // all linked into the program module. Not pinned in llvm.compiler.used: a class that is never
+  // constructed never stores its vtable, so GlobalDCE can drop it together with its methods.
   auto* gv = new llvm::GlobalVariable(*theModule, arrTy, true,
                                       llvm::GlobalValue::LinkOnceODRLinkage, init, vn);
   gv->setVisibility(llvm::GlobalValue::HiddenVisibility);
-  llvm::appendToCompilerUsed(*theModule, {gv});
   classVtableGlobals[classTy] = gv;
   return gv;
 }
@@ -3619,6 +3649,7 @@ auto Codegen::visit(const UnimplementedStatement* node) -> void {
 auto Codegen::visit(const ExpressionStatement* node) -> void {
   setDebugLoc(node->getSpan());
   node->getExpression()->accept(*this);
+  releaseDiscardedCallResult(node->getExpression());
   if (expressionCallsStdlibBaseLesExit(node->getExpression()) && currentFunction != nullptr) {
     isReturn = true;
     setDebugLoc(node->getSpan());
@@ -8817,7 +8848,14 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
         callResult = builder->CreateCall(directFn, finalParams);
       }
       currentGenericTypes = std::move(savedGenerics);
-      return std::make_unique<Value>("", returnTy, callResult);
+      auto methodResult = std::make_unique<Value>("", returnTy, callResult);
+      // Calls return +1 (a borrowed return is retained in the callee), as genFuncCall marks for
+      // functions: without this, binding a method result retained it again and a discarded one
+      // was never released.
+      if (returnTy != nullptr && TypeUtils::containsArcManagedValue(returnTy)) {
+        methodResult->setArcOwnedValue(true);
+      }
+      return methodResult;
     } catch (...) {
       currentGenericTypes = std::move(savedGenerics);
       throw;

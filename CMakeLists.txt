@@ -51,6 +51,15 @@ if (LESMA_SANITIZE_ADDRESS)
   message(STATUS "AddressSanitizer and LeakSanitizer enabled (memory and leak detection)")
 endif ()
 
+# Drop unreferenced code and dylibs from the compiler binaries: LLVM's static libraries list
+# dependencies (e.g. libz3) that Lesma never calls, and every listed dylib costs dyld time on each
+# `lesma` invocation. JIT-ed programs only resolve libc symbols from the process, never ours.
+if (APPLE)
+  add_link_options(LINKER:-dead_strip LINKER:-dead_strip_dylibs)
+elseif (UNIX)
+  add_link_options(LINKER:--as-needed)
+endif ()
+
 # External dependencies
 find_package(fmt CONFIG REQUIRED)
 find_package(nameof CONFIG REQUIRED)
@@ -94,7 +103,7 @@ message(STATUS "Using LLVMConfig.cmake from ${LLVM_DIR}")
 list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
 include(HandleLLVMOptions)
 add_definitions(${LLVM_DEFINITIONS})
-llvm_map_components_to_libnames(LLVM_LIBS core support demangle native orcjit)
+llvm_map_components_to_libnames(LLVM_LIBS core support demangle native orcjit linker ipo passes bitreader bitwriter transformutils)
 
 # LLD configuration
 find_package(LLD CONFIG REQUIRED)
@@ -103,6 +112,17 @@ if (DEFINED LLD_VERSION AND NOT LLD_VERSION VERSION_EQUAL LLVM_PACKAGE_VERSION)
   message(WARNING "LLD ${LLD_VERSION} does not match LLVM ${LLVM_PACKAGE_VERSION}; use the same release for both")
 endif ()
 set(LLD_LIBS lldCommon lldELF lldCOFF lldMachO)
+
+# When LLD is only available as shared libraries (Homebrew), those libraries load a second copy
+# of LLVM (libLLVM.dylib). Keep them out of the compiler binary and put the linker behind a small
+# module that `lesma compile` dlopens on demand, so `lesma run` does not pay for loading them.
+get_target_property(LESMA_LLD_COMMON_KIND lldCommon TYPE)
+if (LESMA_LLD_COMMON_KIND STREQUAL "SHARED_LIBRARY" AND NOT WIN32)
+  set(LESMA_LLD_SHIM ON)
+else ()
+  set(LESMA_LLD_SHIM OFF)
+endif ()
+message(STATUS "LLD shim module: ${LESMA_LLD_SHIM}")
 
 # Do not use -isystem for LLVM/LLD before the C++ standard library: with -isystem, Clang
 # searches LLVM's tree before /usr/include, so <cxxabi.h> resolves to LLVM's header and
@@ -131,6 +151,7 @@ set(COMMON_SOURCES
   src/liblesma/Backend/CodegenVisit.cpp
   src/liblesma/Backend/CodegenImport.cpp
   src/liblesma/Backend/CodegenPipeline.cpp
+  src/liblesma/Backend/CodegenObjects.cpp
   src/liblesma/Backend/CodegenBufferHelpers.cpp
   src/liblesma/Backend/CodegenTypesTraits.cpp
   src/liblesma/Backend/CodegenSpecialize.cpp
@@ -151,7 +172,11 @@ add_custom_target(lesma_stdlib ALL
   VERBATIM)
 
 # Libraries required for the compiler itself
-set(COMMON_LIBS ${LLVM_LIBS} ${LLD_LIBS} fmt::fmt nameof::nameof)
+if (LESMA_LLD_SHIM)
+  set(COMMON_LIBS ${LLVM_LIBS} fmt::fmt nameof::nameof ${CMAKE_DL_LIBS})
+else ()
+  set(COMMON_LIBS ${LLVM_LIBS} ${LLD_LIBS} fmt::fmt nameof::nameof)
+endif ()
 set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 
 # Lesma Library
@@ -160,6 +185,25 @@ set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 add_library(${LIB_NAME} ${COMMON_SOURCES})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
 add_dependencies(${LIB_NAME} lesma_stdlib)
+# Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
+target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
+
+if (LESMA_LLD_SHIM)
+  # Placed next to the compiler executables; Codegen::loadLldShim looks there, then in ../lib.
+  add_library(lesma_lld MODULE src/liblesma/Backend/LldShim.cpp)
+  target_include_directories(lesma_lld PRIVATE ${LLD_INCLUDE_DIRS})
+  if (APPLE)
+    target_link_libraries(lesma_lld PRIVATE lldCommon lldMachO LLVM)
+  else ()
+    target_link_libraries(lesma_lld PRIVATE lldCommon lldELF LLVM)
+  endif ()
+  set_target_properties(lesma_lld PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    CXX_VISIBILITY_PRESET hidden)
+  target_compile_definitions(${LIB_NAME} PUBLIC LESMA_LLD_SHIM=1
+    LESMA_LLD_SHIM_FILE="$<TARGET_FILE_NAME:lesma_lld>")
+  add_dependencies(${LIB_NAME} lesma_lld)
+endif ()
 
 target_include_directories(${LIB_NAME} PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
@@ -266,6 +310,9 @@ if (LESMA_BUILD_DIST)
   include(InstallRequiredSystemLibraries)
 
   install(TARGETS ${CLI_NAME} RUNTIME DESTINATION bin)
+  if (LESMA_LLD_SHIM)
+    install(TARGETS lesma_lld LIBRARY DESTINATION lib)
+  endif ()
   install(DIRECTORY ${SRC_DIR}/stdlib DESTINATION .)
 
   set(CPACK_GENERATOR "TGZ")

@@ -1,0 +1,9 @@
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+if fib(32) != 2178309 {
+  exit(1)
+}

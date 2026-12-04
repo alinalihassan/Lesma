@@ -80,9 +80,8 @@ auto Codegen::getOrCreateListStructType(lesma::Type* listType) -> llvm::StructTy
   if (existing != listStructTypes.end()) {
     return existing->second;
   }
-  auto* structType = llvm::StructType::create(
-      theModule->getContext(), {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()},
-      typeName, false);
+  auto* structType = getOrCreateSharedStruct(
+      typeName, {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()});
   listStructTypes[typeName] = structType;
   return structType;
 }
@@ -138,9 +137,8 @@ auto Codegen::emitFree(llvm::Value* ptr) -> void {
 
 auto Codegen::getOrCreateArcHeaderType() -> llvm::StructType* {
   if (arcHeaderLlvmType == nullptr) {
-    arcHeaderLlvmType = llvm::StructType::create(theModule->getContext(),
-                                                 {builder->getInt64Ty(), builder->getPtrTy()},
-                                                 "lesma.arc.header", false);
+    arcHeaderLlvmType =
+        getOrCreateSharedStruct("lesma.arc.header", {builder->getInt64Ty(), builder->getPtrTy()});
   }
   return arcHeaderLlvmType;
 }
@@ -1192,7 +1190,7 @@ auto Codegen::emitCallPendingModuleInits() -> void {
   if (pendingModuleInits == nullptr || pendingModuleInits->empty()) {
     return;
   }
-  // Same order as the JIT's prepareJit: dependencies finish compiling (and are pushed) first.
+  // Dependencies finish compiling (and are pushed) first, so they initialize first.
   auto savedIp = builder->saveIP();
   llvm::BasicBlock& entry = topLevelFunc->getEntryBlock();
   builder->SetInsertPoint(&entry, entry.getFirstInsertionPt());

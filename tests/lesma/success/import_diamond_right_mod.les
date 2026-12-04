@@ -1,0 +1,15 @@
+from "import_diamond_shared_mod.les" import Shape, Counter, area
+
+export func shapeArea(s: Shape) -> int {
+  return area(s)
+}
+
+export func countStrs(n: int) -> int {
+  var c = Counter<str>()
+  var i: int = 0
+  while i < n {
+    c.add("x")
+    i += 1
+  }
+  return c.count()
+}

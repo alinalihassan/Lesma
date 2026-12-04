@@ -597,7 +597,8 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_get" || functionName == "__buffer_set" ||
          functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
          functionName == "__str_concat" || functionName == "__str_slice" ||
-         functionName == "__cstr_index_of" || functionName == "__cstr_offset";
+         functionName == "__cstr_index_of" || functionName == "__cstr_offset" ||
+         functionName == "__hash" || functionName == "__hashable";
 }
 
 auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes)
@@ -605,7 +606,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
   if (!isListIntrinsicName(node->getName())) {
     return false;
   }
-  if (!isStdlibSourcePath(mainFilePath)) {
+  if (!mainFileIsStdlib()) {
     throw TypeCheckError(node->getSpan(),
                          "Compiler intrinsic `{}` is only available in the standard library",
                          node->getName());
@@ -673,6 +674,21 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
     if (argTypes[0] == nullptr || !argTypes[0]->is(BaseType::TY_STRING) || argTypes[1] == nullptr ||
         !argTypes[1]->is(BaseType::TY_STRING)) {
       throw TypeCheckError(node->getSpan(), "__cstr_index_of requires cstr arguments");
+    }
+    auto intRet = std::make_unique<Type>(BaseType::TY_INT);
+    intRet->setIntWidth(64);
+    result = std::make_unique<Value>(cacheType(std::move(intRet)));
+    return true;
+  }
+  if (node->getName() == "__hash" || node->getName() == "__hashable") {
+    // __hash(v): int hash consistent with `==` for the key types __hashable(v) accepts (integers,
+    // bool, floats, str); __hashable(v) is a compile-time constant for v's type.
+    if (argTypes.size() != 1U || argTypes[0] == nullptr) {
+      throw TypeCheckError(node->getSpan(), "{} expects exactly one argument", node->getName());
+    }
+    if (node->getName() == "__hashable") {
+      result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+      return true;
     }
     auto intRet = std::make_unique<Type>(BaseType::TY_INT);
     intRet->setIntWidth(64);
@@ -2089,7 +2105,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
     }
     for (Type* t : unique) {
       if (t->is(BaseType::TY_ARRAY)) {
-        if (!isStdlibSourcePath(mainFilePath)) {
+        if (!mainFileIsStdlib()) {
           throw TypeCheckError(node->getSpan(),
                                "`__buffer<…>` is not allowed as a union member outside the "
                                "standard library (use `list<…>` or another class type instead)",
@@ -3839,6 +3855,15 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   if (it != importedModuleCache.end()) {
     return it->second != nullptr ? it->second->rootScope.get() : nullptr;
   }
+  // Another module of this program already analyzed it (every module imports base.les, for
+  // one): reuse that analysis so the file is typechecked once and all importers share its types.
+  if (auto shared = programImports->find(normPath); shared != programImports->end() &&
+                                                    shared->second != nullptr &&
+                                                    shared->second->rootScope != nullptr) {
+    mergeImportedSpecializations(*shared->second);
+    importedModuleCache[normPath] = shared->second;
+    return shared->second->rootScope.get();
+  }
   TypecheckImportActiveGuard const activeGuard(normPath);
   auto buffer =
       phaseTimer != nullptr
@@ -3850,7 +3875,11 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   if (!buffer) {
     return nullptr;
   }
-  auto srcMgr = std::make_shared<llvm::SourceMgr>();
+  if (programSourceMgr == nullptr) {
+    programSourceMgr = diagnosticUnitSourceMgr != nullptr ? diagnosticUnitSourceMgr
+                                                          : std::make_shared<llvm::SourceMgr>();
+  }
+  std::shared_ptr<llvm::SourceMgr> srcMgr = programSourceMgr;
   unsigned const bufferId = srcMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
   auto lexer = std::make_unique<Lexer>(srcMgr);
   if (phaseTimer != nullptr) {
@@ -3869,6 +3898,9 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
     return nullptr;
   }
   Typechecker sub(normPath, getExports, warningDiagnostics, srcMgr, bufferId, phaseTimer);
+  sub.programImports = programImports;
+  sub.programSourceMgr = programSourceMgr;
+  sub.buildImportIndexes = buildImportIndexes;
   if (phaseTimer != nullptr) {
     phaseTimer->measureFile("Typecheck", normPath, [&]() -> void { sub.run(ast); });
   } else {
@@ -3881,33 +3913,38 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   imported->parser = std::move(parser);
   imported->typeCache = sub.takeTypeCache();
   imported->rootScope = sub.takeRootScope();
-  {
-    auto subEnv = sub.takeSpecializedTypeEnv();
-    auto subTemplateOf = sub.takeSpecializedTypeToTemplate();
-    auto subClassTypes = sub.takeSpecializedClassTypes();
-    for (auto& [ty, env] : subEnv) {
-      if (ty->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-        specializedTraitExistentialEnv[ty] = std::move(env);
-      } else {
-        specializedTypeEnv[ty] = std::move(env);
-      }
-    }
-    for (const auto& [specPtr, tmplPtr] : subTemplateOf) {
-      specializedTypeToTemplate[specPtr] = tmplPtr;
-    }
-    for (const auto& kv : subClassTypes) {
-      specializedClassTypes[kv.first] = kv.second;
-    }
+  imported->specializedTypeEnv = sub.takeSpecializedTypeEnv();
+  imported->specializedTypeToTemplate = sub.takeSpecializedTypeToTemplate();
+  imported->specializedClassTypes = sub.takeSpecializedClassTypes();
+  mergeImportedSpecializations(*imported);
+  if (buildImportIndexes) {
+    imported->index = buildAnalysisIndex(
+        imported->parser != nullptr ? imported->parser->getAst() : nullptr,
+        imported->sourceMgr.get(), imported->mainBufferId, imported->mainFilePath);
   }
-  imported->index =
-      buildAnalysisIndex(imported->parser != nullptr ? imported->parser->getAst() : nullptr,
-                         imported->sourceMgr.get(), imported->mainBufferId, imported->mainFilePath);
   imported->importAliasToPath = sub.takeImportAliasToPath();
   imported->importedNameToSource = sub.takeImportedNameToSource();
   imported->importedModules = sub.takeImportedModules();
   SymbolTable* scopePtr = imported->rootScope.get();
+  (*programImports)[normPath] = imported;
   importedModuleCache[normPath] = std::move(imported);
   return scopePtr;
+}
+
+auto Typechecker::mergeImportedSpecializations(const ImportedModuleAnalysis& imported) -> void {
+  for (const auto& [ty, env] : imported.specializedTypeEnv) {
+    if (ty->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+      specializedTraitExistentialEnv[ty] = env;
+    } else {
+      specializedTypeEnv[ty] = env;
+    }
+  }
+  for (const auto& [specPtr, tmplPtr] : imported.specializedTypeToTemplate) {
+    specializedTypeToTemplate[specPtr] = tmplPtr;
+  }
+  for (const auto& kv : imported.specializedClassTypes) {
+    specializedClassTypes[kv.first] = kv.second;
+  }
 }
 
 auto Typechecker::run(const Compound* ast) -> void {
@@ -4026,11 +4063,19 @@ void Typechecker::appendSemanticDiagnostic(llvm::SMRange span, std::string messa
                                                    .spanDisplayPath = mainFilePath});
 }
 
+auto Typechecker::mainFileIsStdlib() -> bool {
+  if (!mainFileIsStdlibMemo.has_value() || mainFileIsStdlibMemo->first != mainFilePath) {
+    mainFileIsStdlibMemo.emplace(mainFilePath,
+                                 !mainFilePath.empty() && isStdlibSourcePath(mainFilePath));
+  }
+  return mainFileIsStdlibMemo->second;
+}
+
 void Typechecker::emitWarning(llvm::SMRange span, std::string message) {
   if (warningDiagnostics == nullptr || !span.isValid()) {
     return;
   }
-  if (!mainFilePath.empty() && isStdlibSourcePath(mainFilePath)) {
+  if (mainFileIsStdlib()) {
     return;
   }
   for (const AnalysisDiagnostic& existing : *warningDiagnostics) {
@@ -4049,7 +4094,7 @@ void Typechecker::recoverFromTypeError(const TypeCheckError& err) {
   if (warningDiagnostics == nullptr) {
     throw err;
   }
-  if (!mainFilePath.empty() && isStdlibSourcePath(mainFilePath)) {
+  if (mainFileIsStdlib()) {
     throw TypeCheckError(err.getSpan(), std::string(err.what()));
   }
   llvm::SMRange const span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange();

@@ -40,8 +40,20 @@ struct LeadingTriviaBlock {
 
 class TriviaAttacher {
 public:
-  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& tokens)
-      : srcMgr(srcMgr), tokens(tokens) {}
+  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& tokens) : srcMgr(srcMgr) {
+    if (srcMgr == nullptr) {
+      return;
+    }
+    // Resolve comment lines once: every statement queries the comments around it, and scanning
+    // all tokens per query made parsing quadratic (most of the parse time for the stdlib).
+    for (Token* token : tokens) {
+      if (isCommentToken(token->type)) {
+        comments.push_back(CommentLines{.token = token,
+                                        .startLine = lineOf(srcMgr, token->span),
+                                        .endLine = lineOf(srcMgr, token->span, true)});
+      }
+    }
+  }
 
   auto attach(Compound* root) -> void {
     if (root == nullptr || srcMgr == nullptr) {
@@ -51,21 +63,29 @@ public:
   }
 
 private:
+  struct CommentLines {
+    Token* token = nullptr;
+    unsigned startLine = 0;
+    unsigned endLine = 0;
+  };
+
   llvm::SourceMgr* srcMgr = nullptr;
-  const std::vector<Token*>& tokens;
+  /// Comment tokens in source order, so start lines are non-decreasing.
+  std::vector<CommentLines> comments;
+
+  /** First comment whose start line is greater than \p line. */
+  [[nodiscard]] auto firstCommentAfterLine(unsigned line) const
+      -> std::vector<CommentLines>::const_iterator {
+    return std::ranges::upper_bound(comments, line, {}, &CommentLines::startLine);
+  }
 
   [[nodiscard]] auto commentTokensBetween(unsigned previousEndLine, unsigned currentStartLine) const
       -> std::vector<Token*> {
     std::vector<Token*> out;
-    for (Token* token : tokens) {
-      if (!isCommentToken(token->type)) {
-        continue;
-      }
-      unsigned const tokenStartLine = lineOf(srcMgr, token->span);
-      unsigned const tokenEndLine = lineOf(srcMgr, token->span, true);
-      if (tokenStartLine > previousEndLine && tokenStartLine < currentStartLine &&
-          tokenEndLine < currentStartLine) {
-        out.push_back(token);
+    for (auto it = firstCommentAfterLine(previousEndLine);
+         it != comments.end() && it->startLine < currentStartLine; ++it) {
+      if (it->endLine < currentStartLine) {
+        out.push_back(it->token);
       }
     }
     return out;
@@ -108,21 +128,19 @@ private:
   }
 
   [[nodiscard]] auto findTrailingComment(llvm::SMLoc endLoc) const -> std::optional<CommentTrivia> {
+    if (comments.empty()) {
+      return std::nullopt;
+    }
     unsigned const targetLine = lineOf(srcMgr, endLoc);
     const char* const endPtr = endLoc.getPointer();
-    for (Token* token : tokens) {
-      if (!isCommentToken(token->type)) {
-        continue;
-      }
-      if (lineOf(srcMgr, token->getStart()) != targetLine) {
-        continue;
-      }
-      if (token->getStart().getPointer() <= endPtr) {
+    for (auto it = firstCommentAfterLine(targetLine - 1U);
+         it != comments.end() && it->startLine == targetLine; ++it) {
+      if (it->token->getStart().getPointer() <= endPtr) {
         continue;
       }
       return CommentTrivia{
-          .text = token->lexeme,
-          .span = token->span,
+          .text = it->token->lexeme,
+          .span = it->token->span,
           .blankLinesBefore = 0U,
       };
     }
@@ -2835,7 +2853,9 @@ auto Parser::attachTrivia() -> void {
   attacher.attach(tree.get());
 }
 
-auto Parser::parse() -> void {
-  tree = parseCompound();
+auto Parser::parse() -> void { tree = parseCompound(); }
+
+auto Parser::parseWithTrivia() -> void {
+  parse();
   attachTrivia();
 }

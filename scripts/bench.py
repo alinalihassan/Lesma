@@ -8,8 +8,13 @@
 
 `record` runs, from the Bench preset build (`cmake --preset Bench && cmake --build --preset Bench`):
   * the wall-clock suite (`benchmark suite lesma`: `lesma run -O3` on every success test) --runs
-    times, keeping the per-test and total medians, and
+    times with the object cache disabled (`suite`: cold compiles), keeping per-test and total
+    medians, then --runs more times against a primed cache (`suite_warm`: unchanged programs),
+  * the runtime programs in benchmark/programs (`programs`: `lesma run -O3`, primed cache, so
+    the time is mostly execution), and
   * the Google Benchmark micro-benchmarks with --runs repetitions (median and stddev).
+`--home DIR` runs lesma with HOME=DIR, i.e. with DIR/.lesma/stdlib, to measure an older build
+against its own stdlib.
 
 Wall-clock numbers are only comparable on the same machine; each baseline records the machine,
 LLVM version and git commit. `compare` flags a change only when it exceeds both the relative
@@ -28,6 +33,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -35,8 +41,74 @@ BASELINES = REPO / "benchmark" / "baselines"
 SCHEMA = 1
 
 
-def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=REPO, check=False, text=True, capture_output=True, **kw)
+def run(cmd: list[str], env: dict[str, str] | None = None, **kw) -> subprocess.CompletedProcess:
+    full_env = None if env is None else {**os.environ, **env}
+    return subprocess.run(cmd, cwd=REPO, check=False, text=True, capture_output=True, env=full_env,
+                          **kw)
+
+
+PROGRAMS = REPO / "benchmark" / "programs"
+PROGRAM_TIMEOUT_S = 30
+
+
+def lesma_env(args: argparse.Namespace, **extra: str) -> dict[str, str]:
+    env = dict(extra)
+    if getattr(args, "home", None):
+        env["HOME"] = str(Path(args.home).resolve())
+    return env
+
+
+def run_suite(bench: Path, lesma: Path, runs: int, env: dict[str, str], tmp: str,
+              tag: str, root: Path = REPO) -> tuple[list[float], dict[str, list[float]]] | None:
+    totals: list[float] = []
+    per_test: dict[str, list[float]] = {}
+    for i in range(runs):
+        out = Path(tmp) / f"{tag}{i}.json"
+        print(f"{tag} suite run {i + 1}/{runs} ...", flush=True)
+        res = run([str(bench), "suite", str(lesma), "--repo-root", str(root), "--json-out",
+                   str(out)], env=env)
+        if res.returncode != 0 or not out.exists():
+            print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
+            return None
+        data = json.loads(out.read_text())
+        if data["aggregate"].get("failures"):
+            print(f"error: {data['aggregate']['failures']} suite programs failed; "
+                  "fix them before recording a baseline", file=sys.stderr)
+            return None
+        totals.append(data["aggregate"]["total_wall_milliseconds"])
+        for row in data["tests"]:
+            if row.get("milliseconds") is not None:
+                per_test.setdefault(row["file"], []).append(row["milliseconds"])
+    return totals, per_test
+
+
+def run_programs(lesma: Path, runs: int, env: dict[str, str]) -> dict[str, dict] | None:
+    results: dict[str, dict] = {}
+    for prog in sorted(PROGRAMS.glob("*.les")):
+        times: list[float] = []
+        failure = None
+        for i in range(runs + 1):  # first run primes the object cache and is not counted
+            start = time.perf_counter()
+            try:
+                res = run([str(lesma), "run", "-O3", str(prog)], env=env,
+                          timeout=PROGRAM_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                failure = f"timeout after {PROGRAM_TIMEOUT_S}s"
+                break
+            elapsed = (time.perf_counter() - start) * 1000.0
+            if res.returncode != 0:
+                failure = f"exit {res.returncode}"
+                break
+            if i > 0:
+                times.append(elapsed)
+        if failure is not None:
+            # Recorded rather than fatal: an older build may not survive every program.
+            results[prog.name] = {"error": failure}
+            print(f"  {prog.name:20s} FAILED ({failure})", flush=True)
+            continue
+        results[prog.name] = spread(times)
+        print(f"  {prog.name:20s} {results[prog.name]['median']:9.1f} ms", flush=True)
+    return results
 
 
 def git(*args: str) -> str:
@@ -85,25 +157,22 @@ def record(args: argparse.Namespace) -> int:
     # Capture tree state before running: edits made while recording don't affect the binaries.
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
     commit = git("rev-parse", "--short", "HEAD")
-    totals: list[float] = []
-    per_test: dict[str, list[float]] = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for i in range(args.runs):
-            out = Path(tmp) / f"suite{i}.json"
-            print(f"suite run {i + 1}/{args.runs} ...", flush=True)
-            res = run([str(bench), "suite", str(lesma), "--json-out", str(out)])
-            if res.returncode != 0 or not out.exists():
-                print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
-                return 1
-            data = json.loads(out.read_text())
-            if data["aggregate"].get("failures"):
-                print(f"error: {data['aggregate']['failures']} suite programs failed; "
-                      "fix them before recording a baseline", file=sys.stderr)
-                return 1
-            totals.append(data["aggregate"]["total_wall_milliseconds"])
-            for row in data["tests"]:
-                if row.get("milliseconds") is not None:
-                    per_test.setdefault(row["file"], []).append(row["milliseconds"])
+        root = Path(args.repo_root).resolve() if args.repo_root else REPO
+        cold = run_suite(bench, lesma, args.runs, lesma_env(args, LESMA_NO_CACHE="1"), tmp, "cold",
+                         root)
+        if cold is None:
+            return 1
+        totals, per_test = cold
+        warm_env = lesma_env(args, LESMA_CACHE_DIR=str(Path(tmp) / "cache"))
+        warm = run_suite(bench, lesma, args.runs + 1, warm_env, tmp, "warm", root)
+        if warm is None:
+            return 1
+        warm_totals = warm[0][1:]  # the first pass populated the cache
+        print("runtime programs ...", flush=True)
+        programs = run_programs(lesma, args.runs, warm_env)
+        if programs is None:
+            return 1
 
         print("micro-benchmarks ...", flush=True)
         micro_out = Path(tmp) / "micro.json"
@@ -135,6 +204,8 @@ def record(args: argparse.Namespace) -> int:
             "total_ms": spread(totals),
             "tests_median_ms": {k: round(statistics.median(v), 3) for k, v in sorted(per_test.items())},
         },
+        "suite_warm": {"total_ms": spread(warm_totals)},
+        "programs": programs,
         "micro": micro,
     }
 
@@ -164,7 +235,8 @@ def compare(args: argparse.Namespace) -> int:
     a, b = (json.loads(f.read_text()) for f in files)
     print(f"A: {files[0].name}  [{a['git']['commit']}{'*' if a['git']['dirty'] else ''}] {a['label']}")
     print(f"B: {files[1].name}  [{b['git']['commit']}{'*' if b['git']['dirty'] else ''}] {b['label']}")
-    if a["machine"] != b["machine"] or a.get("llvm") != b.get("llvm"):
+    llvm_a, llvm_b = a.get("llvm"), b.get("llvm")
+    if a["machine"] != b["machine"] or (llvm_a and llvm_b and llvm_a != llvm_b):
         print("warning: different machine or LLVM version; wall-clock deltas are not comparable")
 
     ta, tb = a["suite"]["total_ms"], b["suite"]["total_ms"]
@@ -175,6 +247,31 @@ def compare(args: argparse.Namespace) -> int:
     print(f"\nsuite total (median of {a['runs']}/{b['runs']} runs): "
           f"{ta['median']:.0f} ms -> {tb['median']:.0f} ms  ({d:+.1f}%, run spread {noise:.1f}%)"
           f"  {verdict}")
+
+    ca, cb = a["suite"]["tests_median_ms"], b["suite"]["tests_median_ms"]
+    common = sorted(set(ca) & set(cb))
+    if len(common) != len(ca) or len(common) != len(cb):
+        sa, sb = sum(ca[t] for t in common), sum(cb[t] for t in common)
+        print(f"suite over the {len(common)} tests both ran (sum of per-test medians): "
+              f"{sa:.0f} ms -> {sb:.0f} ms ({pct(sb, sa):+.1f}%, {sa / sb:.1f}x)")
+    wa, wb = a.get("suite_warm"), b.get("suite_warm")
+    if wa and wb:
+        print(f"suite total, warm object cache: {wa['total_ms']['median']:.0f} ms -> "
+              f"{wb['total_ms']['median']:.0f} ms ({pct(wb['total_ms']['median'], wa['total_ms']['median']):+.1f}%)")
+    pa, pb = a.get("programs") or {}, b.get("programs") or {}
+    if pa or pb:
+        print("\nruntime programs (median wall ms):")
+        for name in sorted(set(pa) | set(pb)):
+            va, vb = pa.get(name), pb.get(name)
+            if not va or not vb:
+                print(f"  {name:32s} only in {'B' if vb else 'A'}")
+                continue
+            if "error" in va or "error" in vb:
+                fmt_side = lambda v: v.get("error") or f"{v['median']:.1f} ms"  # noqa: E731
+                print(f"  {name:32s} {fmt_side(va):>13s} -> {fmt_side(vb)}")
+                continue
+            print(f"  {name:32s} {va['median']:10.1f} ms -> {vb['median']:10.1f} ms "
+                  f"({pct(vb['median'], va['median']):+6.1f}%, {va['median'] / vb['median']:.1f}x)")
 
     print("\nmicro-benchmarks (median):")
     for name in sorted(set(a["micro"]) | set(b["micro"])):
@@ -202,8 +299,8 @@ def compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def suite_total(bench: Path, lesma: Path, out: Path) -> float | None:
-    res = run([str(bench), "suite", str(lesma), "--json-out", str(out)])
+def suite_total(bench: Path, lesma: Path, out: Path, env: dict[str, str]) -> float | None:
+    res = run([str(bench), "suite", str(lesma), "--json-out", str(out)], env=env)
     if res.returncode != 0 or not out.exists():
         print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
         return None
@@ -229,7 +326,11 @@ def ab(args: argparse.Namespace) -> int:
             order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
             for side, exe in order:
                 print(f"round {r + 1}/{args.rounds}: {side} ...", flush=True)
-                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json")
+                env = {"LESMA_NO_CACHE": "1"}
+                home = args.home_a if side == "A" else args.home_b
+                if home:
+                    env["HOME"] = str(Path(home).resolve())
+                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json", env)
                 if t is None:
                     return 1
                 totals[side].append(t)
@@ -261,6 +362,9 @@ def main() -> int:
     r.add_argument("--note", default="", help="free-form note stored with the baseline")
     r.add_argument("--runs", type=int, default=3, help="suite passes / micro repetitions (default 3)")
     r.add_argument("--bench-dir", default="build/Bench", help="Bench preset build directory")
+    r.add_argument("--home", help="run lesma with HOME=DIR (uses DIR/.lesma/stdlib)")
+    r.add_argument("--repo-root", help="checkout whose tests/lesma/success the suite runs "
+                   "(default: this one), e.g. an older worktree")
     r.set_defaults(func=record)
     c = sub.add_parser("compare", help="compare two baselines (default: the two most recent)")
     c.add_argument("files", nargs="*")
@@ -274,6 +378,8 @@ def main() -> int:
     x.add_argument("b", help="candidate lesma binary")
     x.add_argument("--rounds", type=int, default=4, help="A/B pairs, order alternates (default 4)")
     x.add_argument("--bench-dir", default="build/Bench", help="build dir providing `benchmark`")
+    x.add_argument("--home-a", help="HOME for A (its own ~/.lesma/stdlib)")
+    x.add_argument("--home-b", help="HOME for B")
     x.set_defaults(func=ab)
     args = p.parse_args()
     return args.func(args)

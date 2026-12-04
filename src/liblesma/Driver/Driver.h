@@ -52,6 +52,8 @@ struct Options {
   bool arcDebug = false;
   /** Emit verbose ARC retain/release/alloc/free trace lines in generated code. */
   bool arcTrace = false;
+  /** Build AnalysisResult::index (symbol occurrences for the LSP). `run`/`compile` skip it. */
+  bool buildIndex = true;
 };
 
 class Driver {

@@ -110,7 +110,7 @@ class Codegen final : public ASTVisitor {
   std::unique_ptr<Module> theModule;
   std::unique_ptr<IRBuilder<>> builder;
 
-  std::shared_ptr<LLLazyJIT> theJit;
+  std::shared_ptr<LLJIT> theJit;
   /// Mangled per-import init symbols (shared across nested imports). The JIT runs them from
   /// \c prepareJit; compiled executables call them at the start of the main module's \c main.
   std::shared_ptr<std::vector<std::string>> pendingModuleInits;
@@ -138,6 +138,9 @@ class Codegen final : public ASTVisitor {
   lesma::Value* currentFunction = nullptr;
 
   std::vector<std::string> objectFiles;
+  /// IR of every imported module, dependencies first. The main module links them into itself
+  /// (\c linkImportedModules) before optimization.
+  std::vector<std::unique_ptr<llvm::Module>> linkedImports;
   std::shared_ptr<std::vector<std::string>> importedModules;
   std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>>
       importedScopes; // Shared so child (e.g. B) sees parent's (A) imports
@@ -150,6 +153,13 @@ class Codegen final : public ASTVisitor {
   /** Maps `import "m"` alias -> absolute path of `m` (for resolving exported globals). */
   std::unordered_map<std::string, std::string> importAliasToModulePath;
   std::unordered_map<std::string, llvm::StructType*> listStructTypes;
+  /// Named LLVM struct types by name, shared by the main module and every import (they share one
+  /// LLVMContext). Lowering a Lesma type in two modules must give one LLVM type: otherwise calls
+  /// across modules pass layout-identical but distinct types, which is invalid IR once the
+  /// modules are linked into one program.
+  std::shared_ptr<std::unordered_map<std::string, std::vector<llvm::StructType*>>>
+      sharedStructTypes =
+          std::make_shared<std::unordered_map<std::string, std::vector<llvm::StructType*>>>();
   std::vector<std::tuple<lesma::Value*, const FuncDecl*, Value*>> prototypes;
   /** Class AST + constructor symbol for default `new` bodies (no FuncDecl). */
   std::vector<std::pair<lesma::Value*, const Class*>> syntheticConstructorBodies;
@@ -263,7 +273,7 @@ public:
   Codegen(std::shared_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcMgr,
           const std::string& filename, std::vector<std::string> imports, bool jit, bool main,
           std::string alias = "", const std::shared_ptr<ThreadSafeContext>& = nullptr,
-          std::shared_ptr<LLLazyJIT> sharedJit = nullptr,
+          std::shared_ptr<LLJIT> sharedJit = nullptr,
           std::shared_ptr<std::vector<std::string>> sharedModules = nullptr,
           std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>> sharedScopes = nullptr,
           std::shared_ptr<std::vector<ImportedSpecializationState>>
@@ -291,21 +301,48 @@ public:
   auto dump() -> void;
   [[nodiscard]] auto moduleToString() const -> std::string;
   auto run() -> void;
-  auto prepareJit() -> void;
+  /** Object code for the program module: reused from the object cache when this exact IR was
+   *  compiled before with the same settings, otherwise optimized at \p opt and code-generated
+   *  (in parallel for large modules). \p dumpIr prints the optimized IR and bypasses the cache. */
+  auto buildObjects(OptimizationLevel opt, bool dumpIr)
+      -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  auto prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
   auto executeJit() -> int;
-  auto writeToObjectFile(const std::string& output) -> void;
-  auto linkObjectFile(const std::string& objFilename) -> void;
+  /** Write \p objects next to \p output and link them into the executable \p output. */
+  auto writeAndLinkExecutable(const std::string& output,
+                              std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
   auto optimize(OptimizationLevel opt) -> void;
 
-  /** Verify the current module's IR (JIT imports). The main program module is not verified: it
-   *  may reference Function values owned by other modules in the same LLVMContext, which the IR
-   *  verifier rejects while ORC still loads those modules together correctly. */
+  /** Verify the current module's IR; throws CodegenError with the verifier's report. */
   auto verifyIrModuleOrThrow(const std::string& contextLabel) const -> void;
 
 protected:
+  [[nodiscard]] static auto codegenOptLevelFor(llvm::OptimizationLevel opt, bool arcDebug)
+      -> llvm::CodeGenOptLevel;
+  [[nodiscard]] static auto hostTargetCpuAndFeatures()
+      -> const std::pair<std::string, std::string>&;
+  [[nodiscard]] static auto createHostTargetMachine(llvm::CodeGenOptLevel level)
+      -> std::unique_ptr<llvm::TargetMachine>;
+  /** `$LESMA_CACHE_DIR`, else `~/.lesma/cache`; none when `$LESMA_NO_CACHE` is set. */
+  [[nodiscard]] static auto objectCacheDir() -> std::optional<std::string>;
+  [[nodiscard]] static auto compilerBuildIdentity() -> const std::string&;
+  [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
+      -> std::string;
+  [[nodiscard]] static auto readCachedObjects(const std::string& path)
+      -> std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>>;
+  static auto writeCachedObjects(const std::string& dir, const std::string& path,
+                                 const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects)
+      -> void;
+  [[nodiscard]] static auto emitObjectBuffer(llvm::Module& mod, llvm::TargetMachine& tm)
+      -> std::unique_ptr<llvm::MemoryBuffer>;
+  /** Code-generate the (optimized) module, split across threads when it is large and
+   *  \p allowSplit (the IR verified). */
+  auto codegenPartitions(llvm::CodeGenOptLevel level, bool allowSplit)
+      -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
-  auto initializeJit() -> std::unique_ptr<LLLazyJIT>;
+  auto initializeJit() -> std::unique_ptr<LLJIT>;
   auto initializeTopLevel() -> llvm::Function*;
 
   auto initializeDebugMetadata() -> void;
@@ -367,13 +404,39 @@ protected:
   auto emitAnyIsCheck(llvm::SMRange span, lesma::Value* value, lesma::Type* testType, bool negate)
       -> std::unique_ptr<lesma::Value>;
 
-  /** Emit the current module as an object file at exactly \p objPath. */
-  auto emitObjectFile(const std::string& objPath) -> void;
   auto linkObjectFileWithLld(const std::string& objFilename) -> void;
   /** Remove import objects (and \p mainObject) after linking, unless kept for DWARF debug maps. */
   auto removeIntermediateObjects(const std::string& mainObject) -> void;
   /** macOS SDK `usr/lib` for `-lSystem`: $SDKROOT, else Command Line Tools, else Xcode. */
   [[nodiscard]] static auto darwinSdkLibDir() -> std::string;
+  /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
+  /** Release the owned result of a call used as a statement (`f()`, `obj.m()`). */
+  auto releaseDiscardedCallResult(const Expression* expression) -> void;
+  /** Before a declaration inside a loop stores into its slot, release the previous iteration's
+   *  value. */
+  auto releaseLoopSlotBeforeReinit(llvm::Value* slot, lesma::Type* type, bool storesFuncValuePair)
+      -> void;
+  /** How `__hash` hashes a value of a type (None: not hashable, `__hashable` is false). */
+  enum class HashKeyKind : std::uint8_t { None, Integer, Float, String };
+  [[nodiscard]] static auto hashKeyKind(lesma::Type* type) -> HashKeyKind;
+  /** 64-bit hash of \p value consistent with `==` (see hashKeyKind). */
+  auto emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Value*;
+  auto getOrCreateCstrHashFunction() -> llvm::Function*;
+  /** The LLVM struct for a class/enum declaration, shared by every Type object that views it
+   *  (\p reused: an existing one was returned, its body is set or being set elsewhere). */
+  auto getOrCreateDeclaredStruct(lesma::Type* type, bool& reused) -> llvm::StructType*;
+  /** A struct named \p name with exactly \p elements, shared across the program's modules. */
+  auto getOrCreateSharedStruct(llvm::StringRef name, llvm::ArrayRef<llvm::Type*> elements)
+      -> llvm::StructType*;
+  /** \p fresh (named \p name, body already set) or an identical struct another module made
+   *  under the same name; registers \p fresh when it is the first. */
+  auto unifySharedStruct(const std::string& name, llvm::StructType* fresh) -> llvm::StructType*;
+  /** Give compiler-generated ODR definitions (generic instantiations, ARC helpers) linkonce_odr
+   *  linkage so identical copies from several modules merge when linked. */
+  static auto markOdrDefinitions(llvm::Module& mod) -> void;
+  /** Link \c linkedImports into the main module and internalize all but `main`. */
+  auto linkImportedModules() -> void;
+  [[nodiscard]] static auto runLld(const std::vector<const char*>& args) -> int;
 
   auto compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
                      const std::string& alias, bool importAll, bool importToScope,

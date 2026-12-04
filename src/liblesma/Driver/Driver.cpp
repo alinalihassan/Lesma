@@ -66,6 +66,7 @@ void displayWarnings(const lesma::AnalysisResult& result) {
 auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> AnalysisResult {
   AnalysisResult result;
   result.suppressWarnings = options->suppressWarnings;
+  bool const buildIndex = options->buildIndex;
   if (options->sourceType == SourceType::FILE) {
     result.mainFilePath = options->source;
   } else {
@@ -178,6 +179,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
         return discoverExportedTopLevelNames(path, isStd, main);
       },
       &result.diagnostics, srcMgr, mainBufferId, phaseTimer);
+  typechecker.setBuildImportIndexes(buildIndex);
   try {
     maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
                    [&]() -> void { typechecker.run(parser->getAst()); });
@@ -192,9 +194,12 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
     result.importAliasToPath = typechecker.takeImportAliasToPath();
     result.importedNameToSource = typechecker.takeImportedNameToSource();
     result.importedModules = typechecker.takeImportedModules();
-    result.index =
-        buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
-                           result.sourceMgr.get(), result.mainBufferId, result.mainFilePath);
+    result.programImports = typechecker.getProgramImports();
+    if (buildIndex) {
+      result.index =
+          buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
+                             result.sourceMgr.get(), result.mainBufferId, result.mainFilePath);
+    }
     return result;
   } catch (const LesmaError& err) {
     result.diagnostics.push_back(AnalysisDiagnostic{
@@ -217,9 +222,12 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
     result.importAliasToPath = typechecker.takeImportAliasToPath();
     result.importedNameToSource = typechecker.takeImportedNameToSource();
     result.importedModules = typechecker.takeImportedModules();
-    result.index =
-        buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
-                           result.sourceMgr.get(), result.mainBufferId, result.mainFilePath);
+    result.programImports = typechecker.getProgramImports();
+    if (buildIndex) {
+      result.index =
+          buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
+                             result.sourceMgr.get(), result.mainBufferId, result.mainFilePath);
+    }
     return result;
   }
 }
@@ -233,6 +241,7 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
   bool const emitArcDebug = options->arcDebug || options->arcTrace;
   bool const emitArcTrace = options->arcTrace;
   bool const timerEnabled = options->timer;
+  options->buildIndex = false;
 
   auto result = analyze(std::move(options), timerEnabled ? &timer : nullptr);
 
@@ -263,29 +272,20 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
                 nullptr, nullptr, nullptr, nullptr, nullptr, std::move(result.rootScope),
                 std::move(result.typeCache), std::move(result.specializedTypeEnv),
                 std::move(result.specializedTypeToTemplate),
-                std::move(result.specializedClassTypes), std::move(result.importedModules), &timer,
-                emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
+                std::move(result.specializedClassTypes),
+                result.programImports != nullptr ? *result.programImports : ProgramImportRegistry{},
+                &timer, emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
             cg->run();
             return cg;
           });
 
-      timer.measure("Optimizing", [&]() -> void { codegen->optimize(effectiveOptLevel); });
-
-      if ((debugFlags & Debug::IR) != Debug::NONE) {
-        lesma::print(LogType::DEBUG, "LLVM IR (after optimization):\n");
-        std::fflush(stdout);
-        codegen->dump();
-      }
+      auto objects =
+          codegen->buildObjects(effectiveOptLevel, (debugFlags & Debug::IR) != Debug::NONE);
 
       if (!jit) {
-        timer.measureFile("Writing Object File", result.mainFilePath,
-                          [&]() -> void { codegen->writeToObjectFile(outputFilename); });
-        timer.measure("Linking", [&]() -> void {
-          codegen->linkObjectFile(fmt::format("{}.o", outputFilename));
-        });
+        codegen->writeAndLinkExecutable(outputFilename, std::move(objects));
       } else {
-        timer.measureFile("JIT", result.mainFilePath,
-                          [&]() -> void { codegen->prepareJit(); });
+        timer.measure("JIT", [&]() -> void { codegen->prepareJit(std::move(objects)); });
         exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(); });
       }
     }

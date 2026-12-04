@@ -1,0 +1,25 @@
+export enum Shape {
+  Circle(int)
+  Square(int)
+}
+
+export func area(s: Shape) -> int {
+  return match s {
+    Shape.Circle(r) => 3 * r * r
+    Shape.Square(w) => w * w
+  }
+}
+
+export class Counter<T> {
+  var items: list<T>
+
+  func new() {
+    self.items = []
+  }
+  func add(v: T) {
+    self.items.push(v)
+  }
+  func count() -> int {
+    return self.items.len()
+  }
+}

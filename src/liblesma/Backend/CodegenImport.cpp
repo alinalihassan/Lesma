@@ -35,16 +35,6 @@ using namespace lesma;
 using namespace llvm;
 using namespace llvm::orc;
 
-namespace {
-
-[[nodiscard]] auto jitErrorToString(Error err) -> std::string {
-  std::string msg;
-  handleAllErrors(std::move(err), [&](const ErrorInfoBase& ei) { msg = ei.message(); });
-  return msg.empty() ? "unknown error" : msg;
-}
-
-} // namespace
-
 auto Codegen::getExportsFromFile(const std::string& filepath, bool isStd,
                                  const std::string& mainFilePath) -> ExportDiscoveryResult {
   return discoverExportedTopLevelNames(filepath, isStd, mainFilePath);
@@ -297,19 +287,50 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
   }
   compiling.insert(canonicalPath);
 
-  auto buffer = performanceTimer != nullptr
-                    ? performanceTimer->measureFile(
-                          "Reading", canonicalPath,
-                          [&]() -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> {
-                            return MemoryBuffer::getFile(canonicalPath);
-                          })
-                    : MemoryBuffer::getFile(canonicalPath);
-  if (std::error_code ec = buffer.getError()) {
-    compiling.erase(canonicalPath);
-    throw LesmaError(llvm::SMRange(), "Could not read file: {}", canonicalPath);
+  // The program's analysis already parsed and typechecked every module it imports: reuse it, so
+  // the file is not processed again and this module's codegen lowers the very types its
+  // importers were checked against (separately typechecked copies gave each module its own LLVM
+  // struct types for the same Lesma type).
+  std::shared_ptr<ImportedModuleAnalysis> analysis;
+  if (auto found = importedModuleAnalyses.find(canonicalPath);
+      found != importedModuleAnalyses.end() && found->second != nullptr &&
+      !found->second->consumedByCodegen && found->second->parser != nullptr &&
+      found->second->rootScope != nullptr) {
+    analysis = found->second;
+    analysis->consumedByCodegen = true;
   }
 
-  auto fileId = sourceManager->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
+  std::shared_ptr<llvm::SourceMgr> moduleSourceMgr = sourceManager;
+  unsigned fileId = 0;
+  if (analysis != nullptr) {
+    moduleSourceMgr = analysis->sourceMgr;
+    fileId = analysis->mainBufferId;
+    // Codegen resolves spans of imported templates (generic specializations) through the
+    // importer's SourceMgr. When the analysis kept the file elsewhere, register a non-owning
+    // view of it here: spans are pointers into that memory, which the analysis keeps alive.
+    if (moduleSourceMgr != sourceManager && moduleSourceMgr != nullptr &&
+        sourceManager != nullptr) {
+      const llvm::MemoryBuffer* buffer = moduleSourceMgr->getMemoryBuffer(fileId);
+      fileId = sourceManager->AddNewSourceBuffer(
+          llvm::MemoryBuffer::getMemBuffer(buffer->getMemBufferRef(),
+                                           /*RequiresNullTerminator=*/false),
+          llvm::SMLoc());
+      moduleSourceMgr = sourceManager;
+    }
+  } else {
+    auto buffer = performanceTimer != nullptr
+                      ? performanceTimer->measureFile(
+                            "Reading", canonicalPath,
+                            [&]() -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> {
+                              return MemoryBuffer::getFile(canonicalPath);
+                            })
+                      : MemoryBuffer::getFile(canonicalPath);
+    if (std::error_code ec = buffer.getError()) {
+      compiling.erase(canonicalPath);
+      throw LesmaError(llvm::SMRange(), "Could not read file: {}", canonicalPath);
+    }
+    fileId = sourceManager->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
+  }
   importedModules->push_back(canonicalPath);
   auto importIdx = importedModules->size() - 1U;
   if (importedScopes->size() <= importIdx) {
@@ -320,51 +341,72 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
   }
 
   try {
-    // Lexer
-    auto lexer = std::make_unique<Lexer>(sourceManager);
-    if (performanceTimer != nullptr) {
-      performanceTimer->measureFile("Lexing", canonicalPath, [&]() -> void { lexer->scanAll(); });
+    std::unique_ptr<Parser> parser;
+    std::unique_ptr<SymbolTable> preScope;
+    std::vector<std::unique_ptr<lesma::Type>> preTypeCache;
+    std::unordered_map<lesma::Type*, std::unordered_map<std::string, lesma::Type*>> preSpecEnv;
+    std::unordered_map<lesma::Type*, lesma::Type*> preTemplateOf;
+    std::unordered_map<std::string, lesma::Type*> preSpecializedClassTypes;
+    std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
+        preImportedModuleAnalyses;
+    if (analysis != nullptr) {
+      // Types stay owned by the main analysis' type cache (moved there by takeTypeCache).
+      parser = std::move(analysis->parser);
+      preScope = std::move(analysis->rootScope);
+      preSpecEnv = analysis->specializedTypeEnv;
+      preTemplateOf = analysis->specializedTypeToTemplate;
+      preSpecializedClassTypes = analysis->specializedClassTypes;
+      preImportedModuleAnalyses = importedModuleAnalyses;
+      for (const auto& [path, nested] : analysis->importedModules) {
+        preImportedModuleAnalyses.try_emplace(path, nested);
+      }
     } else {
-      lexer->scanAll();
-    }
+      // Lexer
+      auto lexer = std::make_unique<Lexer>(sourceManager);
+      if (performanceTimer != nullptr) {
+        performanceTimer->measureFile("Lexing", canonicalPath, [&]() -> void { lexer->scanAll(); });
+      } else {
+        lexer->scanAll();
+      }
 
-    // Parser
-    auto parser =
-        std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceManager, fileId, canonicalPath);
-    if (performanceTimer != nullptr) {
-      performanceTimer->measureFile("Parsing", canonicalPath, [&]() -> void { parser->parse(); });
-    } else {
-      parser->parse();
+      // Parser
+      parser = std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceManager, fileId,
+                                        canonicalPath);
+      if (performanceTimer != nullptr) {
+        performanceTimer->measureFile("Parsing", canonicalPath, [&]() -> void { parser->parse(); });
+      } else {
+        parser->parse();
+      }
+      if (parser->getAst() == nullptr) {
+        throw CodegenError(span, "Unable to parse imported module {}", filepath);
+      }
+      auto typechecked =
+          performanceTimer != nullptr
+              ? performanceTimer->measureFile(
+                    "Typecheck", canonicalPath,
+                    [&]() -> decltype(typecheckModule(parser->getAst(), canonicalPath)) {
+                      return typecheckModule(parser->getAst(), canonicalPath);
+                    })
+              : typecheckModule(parser->getAst(), canonicalPath);
+      preScope = std::move(std::get<0>(typechecked));
+      preTypeCache = std::move(std::get<1>(typechecked));
+      preSpecEnv = std::move(std::get<2>(typechecked));
+      preTemplateOf = std::move(std::get<3>(typechecked));
+      preSpecializedClassTypes = std::move(std::get<4>(typechecked));
+      preImportedModuleAnalyses = std::move(std::get<5>(typechecked));
     }
-    Compound* ast = parser->getAst();
-    if (ast == nullptr) {
+    if (parser == nullptr || parser->getAst() == nullptr) {
       throw CodegenError(span, "Unable to parse imported module {}", filepath);
     }
 
-    auto [preScope, preTypeCache, preSpecEnv, preTemplateOf, preSpecializedClassTypes,
-          preImportedModuleAnalyses] =
-        performanceTimer != nullptr
-            ? performanceTimer->measureFile(
-                  "Typecheck", canonicalPath,
-                  [&]() -> std::tuple<
-                            std::unique_ptr<SymbolTable>, std::vector<std::unique_ptr<lesma::Type>>,
-                            std::unordered_map<lesma::Type*,
-                                               std::unordered_map<std::string, lesma::Type*>>,
-                            std::unordered_map<lesma::Type*, lesma::Type*>,
-                            std::unordered_map<std::string, lesma::Type*>,
-                            std::unordered_map<std::string,
-                                               std::shared_ptr<ImportedModuleAnalysis>>> {
-                    return typecheckModule(ast, canonicalPath);
-                  })
-            : typecheckModule(ast, canonicalPath);
-
     auto codegen = std::make_unique<Codegen>(
-        std::move(parser), sourceManager, canonicalPath, std::vector<std::string>{}, isJit, false,
+        std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
         !importToScope ? moduleAlias : "", theContext, theJit, importedModules, importedScopes,
         importedSpecializationStates, std::move(preScope), std::move(preTypeCache),
         std::move(preSpecEnv), std::move(preTemplateOf), std::move(preSpecializedClassTypes),
         std::move(preImportedModuleAnalyses), performanceTimer, emitDebugInfo, emitArcDebug,
         emitArcTrace, OptimizationLevel::O0, pendingModuleInits, pendingModuleFinis);
+    codegen->sharedStructTypes = sharedStructTypes;
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
     } else {
@@ -387,9 +429,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       }
     }
 
-    // Imported modules run optimize(O0) (no-op). For JIT, promote PrivateLinkage so Mach-O
-    // JITLink can resolve symbols across ORC modules at -O0 (see prepareJit / addIRModule).
-    codegen->optimize(OptimizationLevel::O0);
+    // Imports are not optimized on their own: the main module links them in and optimizes the
+    // whole program (see Codegen::linkImportedModules).
     codegen->theModule->setModuleIdentifier(filepath);
 
     insertImportAlias(moduleAlias, importToScope, canonicalPath);
@@ -439,25 +480,15 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       // Do not promote private GlobalVariables (string literals, etc.): Mach-O JITLink reports
       // "Unexpected definitions" for anonymous ___unnamed_* symbols when they become external.
 
-      if (isJit) {
-        llvm::Error jitErr =
-            theJit->addIRModule(ThreadSafeModule(std::move(codegen->theModule), *theContext));
-        if (jitErr) {
-          throw CodegenError(span, std::string("Failed adding import to JIT: ") + canonicalPath +
-                                       ": " + jitErrorToString(std::move(jitErr)));
-        }
-        codegen->theModule = codegen->initializeModule();
-      } else {
-        // Unique per-process temp file: fixed names in the cwd collided across concurrent
-        // `lesma compile` runs and clobbered user files.
-        llvm::SmallString<128> objPath;
-        if (std::error_code const ec =
-                llvm::sys::fs::createTemporaryFile("lesma-import", "o", objPath)) {
-          throw CodegenError(span, "Could not create temporary object file: {}", ec.message());
-        }
-        objectFiles.emplace_back(objPath.str());
-        codegen->emitObjectFile(objectFiles.back());
+      // Hand the import's IR (and that of its own imports, dependencies first) to the importer;
+      // the main module links everything into one module so the optimizer sees the whole
+      // program and the backend emits one object.
+      for (auto& nested : codegen->linkedImports) {
+        linkedImports.push_back(std::move(nested));
       }
+      codegen->linkedImports.clear();
+      linkedImports.push_back(std::move(codegen->theModule));
+      codegen->theModule = codegen->initializeModule();
       if (!moduleInitSymbol.empty() && pendingModuleInits != nullptr) {
         pendingModuleInits->push_back(moduleInitSymbol);
       }
@@ -467,8 +498,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     };
 
     if (performanceTimer != nullptr) {
-      performanceTimer->measureFile(isJit ? "JIT" : "Writing Object File", canonicalPath,
-                                    addImportToBackend);
+      performanceTimer->measureFile("Compiling", canonicalPath, addImportToBackend);
     } else {
       addImportToBackend();
     }
@@ -480,7 +510,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     if (!err.getSpan().isValid()) {
       lesma::print(LogType::ERROR, "{}", std::string_view(err.what()));
     } else {
-      showInline(sourceManager.get(), fileId, err.getSpan(), canonicalPath, true, err.what());
+      showInline(moduleSourceMgr.get(), fileId, err.getSpan(), canonicalPath, true, err.what());
     }
 
     throw CodegenError(span, "Unable to import {} due to errors", filepath);
