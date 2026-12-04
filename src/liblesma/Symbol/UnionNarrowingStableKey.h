@@ -19,24 +19,30 @@ struct UnionNarrowingStableKey {
   const Value* fallbackAnchor = nullptr;
   std::string accessPath;
 
-  [[nodiscard]] friend bool operator==(UnionNarrowingStableKey a,
-                                       UnionNarrowingStableKey b) noexcept {
+  /** Same declaration root, ignoring \c accessPath. */
+  [[nodiscard]] static auto rootsEqual(const UnionNarrowingStableKey& a,
+                                       const UnionNarrowingStableKey& b) noexcept -> bool {
     const bool aLoc = a.declarationSpan.isValid();
     const bool bLoc = b.declarationSpan.isValid();
     if (aLoc && bLoc) {
       return a.declarationFilePath == b.declarationFilePath &&
              a.declarationSpan.Start == b.declarationSpan.Start &&
-             a.declarationSpan.End == b.declarationSpan.End && a.accessPath == b.accessPath;
+             a.declarationSpan.End == b.declarationSpan.End;
     }
     if (!aLoc && !bLoc) {
-      return a.fallbackAnchor == b.fallbackAnchor && a.accessPath == b.accessPath;
+      return a.fallbackAnchor == b.fallbackAnchor;
     }
     return false;
+  }
+
+  [[nodiscard]] friend bool operator==(const UnionNarrowingStableKey& a,
+                                       const UnionNarrowingStableKey& b) noexcept {
+    return rootsEqual(a, b) && a.accessPath == b.accessPath;
   }
 };
 
 struct UnionNarrowingStableKeyHash {
-  [[nodiscard]] auto operator()(UnionNarrowingStableKey k) const noexcept -> std::size_t {
+  [[nodiscard]] auto operator()(const UnionNarrowingStableKey& k) const noexcept -> std::size_t {
     if (k.declarationSpan.isValid()) {
       std::size_t h = std::hash<std::string_view>{}(k.declarationFilePath);
       h ^= std::hash<const void*>{}(k.declarationSpan.Start.getPointer()) + 0x9e3779b9U +
@@ -53,8 +59,8 @@ struct UnionNarrowingStableKeyHash {
 };
 
 struct UnionNarrowingStableKeyEq {
-  [[nodiscard]] auto operator()(UnionNarrowingStableKey a, UnionNarrowingStableKey b) const noexcept
-      -> bool {
+  [[nodiscard]] auto operator()(const UnionNarrowingStableKey& a,
+                                const UnionNarrowingStableKey& b) const noexcept -> bool {
     return a == b;
   }
 };
@@ -82,11 +88,10 @@ struct UnionNarrowingStableKeyEq {
   return key;
 }
 
-[[nodiscard]] inline auto unionNarrowingSameRoot(UnionNarrowingStableKey a,
-                                                 UnionNarrowingStableKey b) noexcept -> bool {
-  a.accessPath.clear();
-  b.accessPath.clear();
-  return a == b;
+[[nodiscard]] inline auto unionNarrowingSameRoot(const UnionNarrowingStableKey& a,
+                                                 const UnionNarrowingStableKey& b) noexcept
+    -> bool {
+  return UnionNarrowingStableKey::rootsEqual(a, b);
 }
 
 } // namespace lesma

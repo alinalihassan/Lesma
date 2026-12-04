@@ -7461,8 +7461,9 @@ auto Typechecker::visit(const CastOp* node) -> void {
   }
   if (!isAssignableTo(from, to) && !(from != nullptr && from->is(BaseType::TY_ANY) &&
                                      to != nullptr && !to->is(BaseType::TY_VOID))) {
-    throw TypeCheckError(node->getSpan(), "Cannot cast from {} to {}", from->toString(),
-                         to->toString());
+    throw TypeCheckError(node->getSpan(), "Cannot cast from {} to {}",
+                         from != nullptr ? from->toString() : "<unknown>",
+                         to != nullptr ? to->toString() : "<unknown>");
   }
   result = std::make_unique<Value>(to);
 }

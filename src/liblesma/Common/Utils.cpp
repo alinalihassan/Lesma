@@ -95,8 +95,8 @@ auto getStdDir() -> std::string {
   }
   return fmt::format("{}\\.lesma\\stdlib\\", homedir);
 #else
-  if (getenv("HOME") != nullptr) {
-    homedir = getenv("HOME");
+  if (const char* home = getenv("HOME"); home != nullptr) {
+    homedir = home;
   } else {
     struct passwd* pw = getpwuid(getuid());
     if (pw != nullptr && pw->pw_dir != nullptr) {

@@ -271,24 +271,12 @@ Codegen::Codegen(
   // constructor re-entrancy when creating Codegens for imported modules.
 }
 
-auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node, Value* clsSymbol) -> void {
+auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node) -> void {
   bool const isMethod = value->getDeclarationKind() == ValueDeclarationKind::METHOD;
   auto const fieldsForParams = value->getType()->getFields();
   bool const usesImplicitSelfParam = isMethod && !value->isStaticMethod() &&
                                      !fieldsForParams.empty() &&
                                      fieldsForParams.front()->name == "self";
-  if (clsSymbol == nullptr && isMethod) {
-    auto fields = value->getType()->getFields();
-    if (!fields.empty() && fields.front()->type != nullptr &&
-        fields.front()->type->is(BaseType::TY_PTR) &&
-        fields.front()->type->getElementType() != nullptr) {
-      auto* selfClassType = fields.front()->type->getElementType();
-      if (auto it = specializedClassSymbolsByType.find(selfClassType);
-          it != specializedClassSymbolsByType.end()) {
-        clsSymbol = it->second;
-      }
-    }
-  }
   SymbolTable* savedScope = scope;
   SymbolTable* templateBodyScope = value->getBodyScope();
   auto savedGenerics = currentGenericTypes;
@@ -1261,6 +1249,9 @@ auto Codegen::visit(const VarDecl* node) -> void {
   if (node->getType() != nullptr) {
     node->getType()->accept(*this);
     type = result->getType();
+  }
+  if (type == nullptr) {
+    throw CodegenError(node->getSpan(), "Cannot determine the type of '{}'", name);
   }
 
   getOrCreateLlvmType(type);
@@ -5872,7 +5863,7 @@ auto Codegen::visit(const IsOp* node) -> void {
 
   setDebugLoc(node->getSpan());
   llvm::Value* val = nullptr;
-  bool typesEqual = leftType->isEqual(rightType);
+  bool typesEqual = leftType != nullptr && leftType->isEqual(rightType);
   if (!typesEqual && leftType != nullptr && rightType != nullptr &&
       leftType->getBaseType() == rightType->getBaseType() &&
       TypeUtils::isNominalTypeForIdentity(leftType)) {

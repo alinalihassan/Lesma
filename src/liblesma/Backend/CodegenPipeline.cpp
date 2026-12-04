@@ -722,7 +722,7 @@ auto Codegen::run() -> void {
     if (auto* cls = std::get<2>(prototypes[pi]); cls != nullptr) {
       selfSymbol = cls;
     }
-    defineFunction(fn, std::get<1>(prototypes[pi]), std::get<2>(prototypes[pi]));
+    defineFunction(fn, std::get<1>(prototypes[pi]));
     selfSymbol = savedSelfForFnBody;
     currentGenericTypes = std::move(savedGenerics);
   }

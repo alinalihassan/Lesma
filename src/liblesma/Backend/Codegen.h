@@ -508,7 +508,7 @@ protected:
    */
   [[nodiscard]] auto llvmGlobalForClassStaticField(lesma::Type* classTy,
                                                    const std::string& fieldName) -> llvm::Value*;
-  auto defineFunction(lesma::Value* value, const FuncDecl* node, Value* clsSymbol) -> void;
+  auto defineFunction(lesma::Value* value, const FuncDecl* node) -> void;
   auto declareSynthesizedClassConstructor(const Class* astNode, lesma::Type* classType,
                                           lesma::Value* classStructSym) -> lesma::Value*;
   auto defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Class* astNode) -> void;
