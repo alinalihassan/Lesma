@@ -42,6 +42,15 @@ cmake --preset Bench && cmake --build --preset Bench        # optimized build wi
 ./scripts/bench.py compare                                  # two most recent baselines
 ```
 
+To decide whether a change really moved performance, prefer the **interleaved A/B**, which is robust to machine drift (on a busy laptop, sequential baselines drifted ~8% over an hour while the code got faster):
+
+```bash
+git worktree add --detach /tmp/lesma-base <base-commit>   # symlink vcpkg into it, then build its Bench preset
+./scripts/bench.py ab /tmp/lesma-base/build/Bench/lesma build/Bench/lesma --rounds 4
+```
+
+Builds sync `src/stdlib` into the shared `~/.lesma/stdlib`, so only A/B two commits whose stdlib is identical (or rebuild the side under test last).
+
 `record` runs the wall-clock suite (`lesma run -O3` on every success test) `--runs` times (default 3, ~80s) plus the micro-benchmarks, and stores medians with the git commit, machine and LLVM version. `compare` only flags deltas larger than both `--threshold` (default 5%) and the observed run-to-run spread. Wall-clock baselines are only comparable on the same machine: when a baseline from another machine is the latest one, record a fresh "before" first. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
 
 ## Wall-clock benchmark (`benchmark suite`)

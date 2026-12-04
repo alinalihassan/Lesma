@@ -4,6 +4,7 @@
   scripts/bench.py record --label <name> [--runs 3]   # writes benchmark/baselines/<n>-<label>.json
   scripts/bench.py compare [A.json [B.json]]           # default: the two most recent baselines
   scripts/bench.py list
+  scripts/bench.py ab OLD/lesma NEW/lesma [--rounds 4]  # interleaved A/B, robust to machine drift
 
 `record` runs, from the Bench preset build (`cmake --preset Bench && cmake --build --preset Bench`):
   * the wall-clock suite (`benchmark suite lesma`: `lesma run -O3` on every success test) --runs
@@ -201,6 +202,49 @@ def compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def suite_total(bench: Path, lesma: Path, out: Path) -> float | None:
+    res = run([str(bench), "suite", str(lesma), "--json-out", str(out)])
+    if res.returncode != 0 or not out.exists():
+        print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
+        return None
+    data = json.loads(out.read_text())
+    if data["aggregate"].get("failures"):
+        print(f"error: {data['aggregate']['failures']} suite programs failed with {lesma}",
+              file=sys.stderr)
+        return None
+    return data["aggregate"]["total_wall_milliseconds"]
+
+
+def ab(args: argparse.Namespace) -> int:
+    """Interleaved A/B of two lesma binaries: machine drift hits both sides equally."""
+    bench = (REPO / args.bench_dir / "benchmark").resolve()
+    a, b = Path(args.a).resolve(), Path(args.b).resolve()
+    for exe in (bench, a, b):
+        if not exe.exists():
+            print(f"error: {exe} not found", file=sys.stderr)
+            return 1
+    totals: dict[str, list[float]] = {"A": [], "B": []}
+    with tempfile.TemporaryDirectory() as tmp:
+        for r in range(args.rounds):
+            order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
+            for side, exe in order:
+                print(f"round {r + 1}/{args.rounds}: {side} ...", flush=True)
+                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json")
+                if t is None:
+                    return 1
+                totals[side].append(t)
+    ma, mb = statistics.median(totals["A"]), statistics.median(totals["B"])
+    print(f"\nA {a}\n  runs: {', '.join(f'{t:.0f}' for t in totals['A'])} ms  median {ma:.0f} ms")
+    print(f"B {b}\n  runs: {', '.join(f'{t:.0f}' for t in totals['B'])} ms  median {mb:.0f} ms")
+    paired = [pct(tb, ta) for ta, tb in zip(totals["A"], totals["B"])]
+    print(f"\nB vs A: {pct(mb, ma):+.1f}% (median); per-round: "
+          f"{', '.join(f'{d:+.1f}%' for d in paired)}")
+    consistent = all(d > 0 for d in paired) or all(d < 0 for d in paired)
+    print("direction consistent across rounds" if consistent else
+          "direction flips between rounds: difference is within noise")
+    return 0
+
+
 def list_baselines(_: argparse.Namespace) -> int:
     for f in baseline_files():
         d = json.loads(f.read_text())
@@ -225,6 +269,12 @@ def main() -> int:
     c.add_argument("--top", type=int, default=8, help="per-test rows to show at each end")
     c.set_defaults(func=compare)
     sub.add_parser("list", help="list recorded baselines").set_defaults(func=list_baselines)
+    x = sub.add_parser("ab", help="interleaved A/B of two lesma binaries (robust to drift)")
+    x.add_argument("a", help="baseline lesma binary (e.g. from a worktree of the old commit)")
+    x.add_argument("b", help="candidate lesma binary")
+    x.add_argument("--rounds", type=int, default=4, help="A/B pairs, order alternates (default 4)")
+    x.add_argument("--bench-dir", default="build/Bench", help="build dir providing `benchmark`")
+    x.set_defaults(func=ab)
     args = p.parse_args()
     return args.func(args)
 
