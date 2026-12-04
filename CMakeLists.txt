@@ -36,7 +36,7 @@ elseif (CMAKE_BUILD_TYPE MATCHES Release)
 endif ()
 
 set(CMAKE_CXX_STANDARD 23)
-add_definitions(${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic -frtti)
+add_compile_options(-Wall -Wextra -Wpedantic -frtti)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
 # AddressSanitizer + LeakSanitizer (works on macOS Apple Silicon and Linux; use instead of Valgrind on macOS)
@@ -74,12 +74,6 @@ configure_file(
 include_directories(${SRC_DIR})
 include_directories(${LIB_DIR})
 
-# Look for local dependencies
-if (EXISTS "${LLVM_DIR}" AND IS_DIRECTORY "${LLVM_DIR}") # Prefer local LLVM installation
-  message(STATUS "Found local installation of LLVM")
-  set(LLVM_DIR ./llvm/build-release/lib/cmake/llvm)
-endif ()
-
 # Optional in-tree LLVM (e.g. llvm/build-release from a local LLVM build) when vcpkg did not set LLVM_DIR
 set(LESMA_IN_TREE_LLVM_CMAKE "${ROOT_DIR}/llvm/build-release/lib/cmake/llvm")
 if(EXISTS "${LESMA_IN_TREE_LLVM_CMAKE}/LLVMConfig.cmake" AND NOT LLVM_DIR)
@@ -88,7 +82,11 @@ if(EXISTS "${LESMA_IN_TREE_LLVM_CMAKE}/LLVMConfig.cmake" AND NOT LLVM_DIR)
 endif()
 
 # LLVM configuration
+set(LESMA_MIN_LLVM_VERSION_MAJOR 23)
 find_package(LLVM CONFIG REQUIRED)
+if (LLVM_VERSION_MAJOR LESS LESMA_MIN_LLVM_VERSION_MAJOR)
+  message(FATAL_ERROR "Lesma requires LLVM ${LESMA_MIN_LLVM_VERSION_MAJOR} or newer, found ${LLVM_PACKAGE_VERSION} in ${LLVM_DIR}")
+endif ()
 
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "Using LLVMConfig.cmake from ${LLVM_DIR}")
@@ -101,6 +99,9 @@ llvm_map_components_to_libnames(LLVM_LIBS core support demangle native orcjit)
 # LLD configuration
 find_package(LLD CONFIG REQUIRED)
 message(STATUS "Found LLDConfig.cmake in ${LLD_CMAKE_DIR}")
+if (DEFINED LLD_VERSION AND NOT LLD_VERSION VERSION_EQUAL LLVM_PACKAGE_VERSION)
+  message(WARNING "LLD ${LLD_VERSION} does not match LLVM ${LLVM_PACKAGE_VERSION}; use the same release for both")
+endif ()
 set(LLD_LIBS lldCommon lldELF lldCOFF lldMachO)
 
 # Do not use -isystem for LLVM/LLD before the C++ standard library: with -isystem, Clang
@@ -142,8 +143,12 @@ set(COMMON_SOURCES
   src/liblesma/Driver/FormatCommand.cpp
   )
 
-# Move Lesma Standard Library
-file(COPY ${STDLIB_DIR} DESTINATION $ENV{HOME}/.lesma/)
+# Sync the Lesma standard library to ~/.lesma/stdlib (where getStdDir() looks) on every build,
+# so edits under src/stdlib take effect without reconfiguring.
+add_custom_target(lesma_stdlib ALL
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${STDLIB_DIR} $ENV{HOME}/.lesma/stdlib
+  COMMENT "Syncing Lesma stdlib to $ENV{HOME}/.lesma/stdlib"
+  VERBATIM)
 
 # Libraries required for the compiler itself
 set(COMMON_LIBS ${LLVM_LIBS} ${LLD_LIBS} fmt::fmt nameof::nameof)
@@ -154,6 +159,7 @@ set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 ## Create Library
 add_library(${LIB_NAME} ${COMMON_SOURCES})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
+add_dependencies(${LIB_NAME} lesma_stdlib)
 
 target_include_directories(${LIB_NAME} PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
@@ -247,9 +253,9 @@ if (LESMA_BUILD_DIST)
 
   set(CPACK_GENERATOR "TGZ")
   set(CPACK_PACKAGE_VENDOR Lesma)
-  set(CPACK_PACKAGE_VERSION_MAJOR ${VERSION_MAJOR})
-  set(CPACK_PACKAGE_VERSION_MINOR ${VERSION_MINOR})
-  set(CPACK_PACKAGE_VERSION_PATCH ${VERSION_PATCH})
+  set(CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
+  set(CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
+  set(CPACK_PACKAGE_VERSION_PATCH ${PROJECT_VERSION_PATCH})
   set(CPACK_PACKAGE_FILE_NAME "${PROJECT_NAME}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
   set(CPACK_PACKAGE_HOMEPAGE_URL "https://lesma-lang.com/")
   set(CPACK_PACKAGE_ICON "${CMAKE_CURRENT_SOURCE_DIR}/tools/docs/src/assets/logo.svg")

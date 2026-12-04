@@ -723,8 +723,9 @@ auto Parser::parseType() -> std::unique_ptr<TypeExpr> {
     lexeme += " | ";
     lexeme += arms[i]->getName();
   }
-  return TypeExpr::makeUnionType(llvm::SMRange{arms.front()->getStart(), arms.back()->getEnd()},
-                                 std::move(lexeme), std::move(arms));
+  // Compute the span before moving `arms`: argument evaluation order is unspecified.
+  llvm::SMRange const unionSpan{arms.front()->getStart(), arms.back()->getEnd()};
+  return TypeExpr::makeUnionType(unionSpan, std::move(lexeme), std::move(arms));
 }
 
 auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
@@ -734,9 +735,10 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
       std::vector<std::unique_ptr<TypeExpr>> arms;
       arms.push_back(std::move(baseType));
       arms.push_back(std::make_unique<TypeExpr>(question->span, "null", TokenType::NIL));
-      baseType =
-          TypeExpr::makeUnionType(llvm::SMRange{arms.front()->getStart(), question->getEnd()},
-                                  arms.front()->getName() + "?", std::move(arms));
+      // Compute span and name before moving `arms`: argument evaluation order is unspecified.
+      llvm::SMRange const optionalSpan{arms.front()->getStart(), question->getEnd()};
+      std::string optionalName = arms.front()->getName() + "?";
+      baseType = TypeExpr::makeUnionType(optionalSpan, std::move(optionalName), std::move(arms));
     }
     return baseType;
   };
@@ -2570,8 +2572,7 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
           // Class fields reuse parseVarDecl; do not inherit `export` from `export class …`.
           bool const savedExported = isExported;
           isExported = false;
-          auto restoreExported =
-              llvm::make_scope_exit([this, savedExported] { isExported = savedExported; });
+          llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
           auto stmt = parseVarDecl(memberPrivate, memberStatic);
           auto* varDecl = dynamic_cast<VarDecl*>(stmt.get());
           if (varDecl != nullptr) {
@@ -2584,8 +2585,7 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
           // class …`.
           bool const savedExported = isExported;
           isExported = false;
-          auto restoreExported =
-              llvm::make_scope_exit([this, savedExported] { isExported = savedExported; });
+          llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
           auto stmt = parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic);
           auto* funcDecl = dynamic_cast<FuncDecl*>(stmt.get());
           if (funcDecl != nullptr) {

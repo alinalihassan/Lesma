@@ -1,0 +1,79 @@
+// Function-typed class fields hold the closure pair inline. Covers explicit and synthesized
+// constructors, field defaults, capturing closures (ARC retain/release on store and reassign),
+// calls through a method, inheritance, and closures returned by a call passed straight through.
+func inc(v: int) -> int {
+  return v + 1
+}
+
+func makeAdder(n: int) -> func(int) -> int {
+  return func(x: int) => x + n
+}
+
+func callIt(f: func(int) -> int) -> int {
+  return f(1)
+}
+
+class Box {
+  var op: func(int) -> int = inc
+  var scale: int = 2
+}
+
+class Pipe {
+  var stage: func(int) -> int
+
+  func new(stage: func(int) -> int) {
+    self.stage = stage
+  }
+
+  func apply(v: int) -> int {
+    let s = self.stage
+    return s(v)
+  }
+}
+
+class LoudPipe : Pipe {
+  func new(stage: func(int) -> int) {
+    super.new(self, stage)
+  }
+}
+
+var b = Box()
+let op = b.op
+if op(1) != 2 {
+  exit(1)
+}
+b.op = makeAdder(100)
+let op2 = b.op
+if op2(1) != 101 {
+  exit(2)
+}
+
+let adder = makeAdder(5)
+var p = Pipe(adder)
+if p.apply(1) != 6 {
+  exit(3)
+}
+p.stage = inc
+if p.apply(1) != 2 {
+  exit(4)
+}
+var i = 0
+while i < 50 {
+  p.stage = makeAdder(i)
+  i = i + 1
+}
+if p.apply(0) != 49 {
+  exit(5)
+}
+
+var direct = Pipe(makeAdder(7))
+if direct.apply(1) != 8 {
+  exit(6)
+}
+var child = LoudPipe(makeAdder(9))
+if child.apply(1) != 10 {
+  exit(7)
+}
+if callIt(makeAdder(5)) != 6 {
+  exit(8)
+}

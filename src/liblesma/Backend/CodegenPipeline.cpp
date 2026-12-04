@@ -1,6 +1,8 @@
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -299,22 +301,10 @@ auto Codegen::emitEntryNullInit(llvm::AllocaInst* slot, llvm::Type* storageTy) -
 
 auto Codegen::initializeModule() -> std::unique_ptr<Module> {
   std::unique_ptr<Module> mod;
-#if LLVM_VERSION_MAJOR >= 21
   theContext->withContextDo([&mod](LLVMContext* ctx) {
     mod = std::make_unique<Module>(std::string{codegen::runtime::LLVM_MODULE_NAME}, *ctx);
   });
-#else
-  {
-    auto lock = theContext->getLock();
-    LLVMContext* ctx = theContext->getContext();
-    mod = std::make_unique<Module>(std::string{codegen::runtime::LLVM_MODULE_NAME}, *ctx);
-  }
-#endif
-#if LLVM_VERSION_MAJOR >= 21
   mod->setTargetTriple(targetMachine->getTargetTriple());
-#else
-  mod->setTargetTriple(targetMachine->getTargetTriple().str());
-#endif
   mod->setDataLayout(targetMachine->createDataLayout());
   mod->setSourceFileName(filename);
 
@@ -328,7 +318,7 @@ auto Codegen::initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine> 
 
   // Search after selected target
   std::string error;
-  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(targetTriple.getTriple(), error);
+  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(targetTriple, error);
   if (target == nullptr) {
     throw CodegenError({}, "Target not available:\n{}", error);
   }
@@ -351,15 +341,8 @@ auto Codegen::initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine> 
     featuresStr = feat.getString();
   }
 
-  std::unique_ptr<llvm::TargetMachine> targetMachine(
-#if LLVM_VERSION_MAJOR >= 21
-      target->createTargetMachine(targetTriple, cpu, featuresStr, opt, rm, std::nullopt,
-                                  codegenOptLevel));
-#else
-      target->createTargetMachine(targetTriple.str(), cpu, featuresStr, opt, rm, std::nullopt,
-                                  codegenOptLevel));
-#endif
-  return targetMachine;
+  return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
+      targetTriple, cpu, featuresStr, opt, rm, std::nullopt, codegenOptLevel));
 }
 
 auto Codegen::initializeJit() -> std::unique_ptr<LLLazyJIT> {
@@ -488,11 +471,15 @@ auto Codegen::optimize(OptimizationLevel opt) -> void {
 }
 
 auto Codegen::writeToObjectFile(const std::string& output) -> void {
+  emitObjectFile(output + ".o");
+}
+
+auto Codegen::emitObjectFile(const std::string& objPath) -> void {
   std::error_code err;
-  llvm::raw_fd_ostream out(output + ".o", err);
+  llvm::raw_fd_ostream out(objPath, err);
 
   if (err) {
-    throw CodegenError({}, "Error opening file {} for writing: {}", output, err.message());
+    throw CodegenError({}, "Error opening file {} for writing: {}", objPath, err.message());
   }
 
   llvm::legacy::PassManager passManager;
@@ -508,8 +495,41 @@ auto Codegen::writeToObjectFile(const std::string& output) -> void {
   out.close();
 }
 
+auto Codegen::darwinSdkLibDir() -> std::string {
+  if (const char* sdkRoot = std::getenv("SDKROOT"); sdkRoot != nullptr && *sdkRoot != '\0') {
+    return (std::filesystem::path(sdkRoot) / "usr" / "lib").string();
+  }
+  for (const char* sdk :
+       {"/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/"
+        "MacOSX.sdk"}) {
+    std::error_code ec;
+    if (std::filesystem::is_directory(sdk, ec)) {
+      return (std::filesystem::path(sdk) / "usr" / "lib").string();
+    }
+  }
+  throw CodegenError({}, "Could not find the macOS SDK; install the Xcode Command Line Tools "
+                         "(xcode-select --install) or set SDKROOT");
+}
+
+auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
+  // Mach-O link leaves a debug map pointing at these .o paths; removing them
+  // breaks lldb/dsymutil. Keep them when DWARF was requested.
+  if (emitDebugInfo) {
+    return;
+  }
+  std::ignore = llvm::sys::fs::remove(mainObject);
+  for (const auto& obj : objectFiles) {
+    std::ignore = llvm::sys::fs::remove(obj);
+  }
+}
+
 void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
-  std::string output = getBasename(objFilename);
+  // The executable goes next to its object: `out/app.o` -> `out/app`. (Using the basename
+  // here dropped the directory, so `-o dir/app` linked into the current directory.)
+  llvm::StringRef outputRef(objFilename);
+  outputRef.consume_back(".o");
+  std::string const output = outputRef.str();
 
   std::vector<const char*> args;
 
@@ -535,14 +555,16 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
 
 #ifdef __APPLE__
   // Add macOS-specific linker arguments
+  std::string const arch = targetMachine->getTargetTriple().getArchName().str();
+  std::string const sdkLibDir = darwinSdkLibDir();
   args.push_back("-arch");
-  args.push_back("arm64");
+  args.push_back(arch.c_str());
   args.push_back("-platform_version");
   args.push_back("macos"); // platform
   args.push_back("11.0");  // min version
   args.push_back("11.0");  // sdk version
   args.push_back("-L");
-  args.push_back("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib");
+  args.push_back(sdkLibDir.c_str());
   args.push_back("-lSystem");
 #endif
 
@@ -558,17 +580,9 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
       lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Gnu, .d = &lld::elf::link}});
 #endif
 
+  removeIntermediateObjects(objFilename);
   if (result.retCode != 0) {
     throw CodegenError({}, "Linking Failed");
-  }
-
-  // Mach-O link leaves a debug map pointing at these .o paths; removing them
-  // breaks lldb/dsymutil. Keep them when DWARF was requested.
-  if (!emitDebugInfo) {
-    std::ignore = llvm::sys::fs::remove(objFilename);
-    for (const auto& obj : objectFiles) {
-      std::ignore = llvm::sys::fs::remove(obj);
-    }
   }
 }
 
@@ -592,8 +606,8 @@ auto Codegen::prepareJit() -> void {
   }
   mainFuncAddress = mainFuncOrErr->toPtr<MainFnTy>();
 
-  if (pendingJitModuleInits != nullptr) {
-    for (const std::string& sym : *pendingJitModuleInits) {
+  if (pendingModuleInits != nullptr) {
+    for (const std::string& sym : *pendingModuleInits) {
       Expected<ExecutorAddr> initAddr = theJit->lookup(sym);
       if (!initAddr) {
         throw CodegenError({}, std::string("JIT could not resolve module initializer ") + sym +
@@ -602,7 +616,7 @@ auto Codegen::prepareJit() -> void {
       using ModuleInitTy = int64_t();
       std::ignore = initAddr->toPtr<ModuleInitTy>()();
     }
-    pendingJitModuleInits->clear();
+    pendingModuleInits->clear();
   }
 }
 
@@ -763,7 +777,7 @@ auto Codegen::run() -> void {
       llvm::BasicBlock::Create(theModule->getContext(), "top.level.return", topLevelFunc);
   bool wiredFinalBlock = false;
   for (llvm::BasicBlock& block : *topLevelFunc) {
-    if (&block == finalBlock || block.getTerminator() != nullptr) {
+    if (&block == finalBlock || block.hasTerminator()) {
       continue;
     }
     builder->SetInsertPoint(&block);
@@ -773,7 +787,7 @@ auto Codegen::run() -> void {
   if (!wiredFinalBlock) {
     llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
     if (currentBlock != nullptr && currentBlock->getParent() == topLevelFunc &&
-        currentBlock->getTerminator() == nullptr) {
+        !currentBlock->hasTerminator()) {
       builder->CreateBr(finalBlock);
       wiredFinalBlock = true;
     }
@@ -783,8 +797,9 @@ auto Codegen::run() -> void {
   emitReleaseCurrentArcOwnedSlots();
   llvm::Function* cleanupFn = getOrCreateModuleCleanupFunction();
   if (isMain) {
-    if (isJit) {
-      emitCallPendingJitModuleFinis();
+    emitCallPendingModuleFinis();
+    if (!isJit) {
+      emitCallPendingModuleInits();
     }
     if (cleanupFn != nullptr) {
       builder->CreateCall(cleanupFn);

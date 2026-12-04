@@ -126,9 +126,14 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   try {
     app.parse(argc, argv);
   } catch (const CLI::ParseError& e) {
-    if ((app.get_subcommands().empty() && argc == 1) ||
-        (!app.get_subcommands().empty() && argc == 2)) {
-      lesma::print(app.help());
+    // Bare `lesma` or `lesma <subcommand>`: show the relevant help instead of a parse error.
+    // Help text contains `{...}` (e.g. option choices), so it must not be used as a format string.
+    if (app.get_subcommands().empty() && argc == 1) {
+      lesma::print("{}", app.help());
+      std::exit(0);
+    }
+    if (!app.get_subcommands().empty() && argc == 2) {
+      lesma::print("{}", app.get_subcommands().front()->help());
       std::exit(0);
     } else {
       std::exit(app.exit(e));

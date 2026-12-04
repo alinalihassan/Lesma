@@ -784,9 +784,10 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
     unsigned const structIdx = TypeUtils::classDataFieldStructIndex(type, i);
     auto* slot = builder->CreateStructGEP(classTy, object, structIdx, "arc.field.ptr");
     if (TypeUtils::containsArcManagedValue(fieldTy)) {
-      llvm::Type* storageTy = getStoredAggregateFieldLlvmType(fieldTy);
+      bool const isFunctionField = fieldTy->is(BaseType::TY_FUNCTION);
+      llvm::Type* storageTy = getClassFieldStorageLlvmType(fieldTy);
       emitReleaseLoadedValue(fieldTy, builder->CreateLoad(storageTy, slot, "arc.field.load"),
-                             false);
+                             isFunctionField);
       continue;
     }
     if (type->isBuiltinStringClass() && fieldTy != nullptr && fieldTy->is(BaseType::TY_STRING)) {
@@ -1136,18 +1137,33 @@ auto Codegen::getOrCreateModuleCleanupFunction() -> llvm::Function* {
   return fn;
 }
 
-auto Codegen::emitCallPendingJitModuleFinis() -> void {
-  if (pendingJitModuleFinis == nullptr) {
+auto Codegen::emitCallPendingModuleFinis() -> void {
+  if (pendingModuleFinis == nullptr) {
     return;
   }
   auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {}, false);
-  for (auto it = pendingJitModuleFinis->rbegin(); it != pendingJitModuleFinis->rend(); ++it) {
+  for (auto it = pendingModuleFinis->rbegin(); it != pendingModuleFinis->rend(); ++it) {
     if (it->empty()) {
       continue;
     }
     auto finiFn = theModule->getOrInsertFunction(*it, fnTy);
     builder->CreateCall(finiFn);
   }
+}
+
+auto Codegen::emitCallPendingModuleInits() -> void {
+  if (pendingModuleInits == nullptr || pendingModuleInits->empty()) {
+    return;
+  }
+  // Same order as the JIT's prepareJit: dependencies finish compiling (and are pushed) first.
+  auto savedIp = builder->saveIP();
+  llvm::BasicBlock& entry = topLevelFunc->getEntryBlock();
+  builder->SetInsertPoint(&entry, entry.getFirstInsertionPt());
+  auto* initTy = llvm::FunctionType::get(builder->getInt64Ty(), {}, false);
+  for (const std::string& sym : *pendingModuleInits) {
+    builder->CreateCall(theModule->getOrInsertFunction(sym, initTy));
+  }
+  builder->restoreIP(savedIp);
 }
 
 auto Codegen::emitListLength(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value* {

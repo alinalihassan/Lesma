@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <unordered_set>
 #include <vector>
 
+#include <llvm/ADT/SmallString.h>
 #include <llvm/ExecutionEngine/Orc/Core.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
@@ -12,6 +14,7 @@
 #include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/Support/Error.h>
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SourceMgr.h>
 
@@ -361,7 +364,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
         importedSpecializationStates, std::move(preScope), std::move(preTypeCache),
         std::move(preSpecEnv), std::move(preTemplateOf), std::move(preSpecializedClassTypes),
         std::move(preImportedModuleAnalyses), performanceTimer, emitDebugInfo, emitArcDebug,
-        emitArcTrace, OptimizationLevel::O0, pendingJitModuleInits, pendingJitModuleFinis);
+        emitArcTrace, OptimizationLevel::O0, pendingModuleInits, pendingModuleFinis);
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
     } else {
@@ -403,51 +406,63 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     }
     mergeImportedSpecializationState(importedState);
 
-    std::string jitModuleInitSymbol;
-    std::string jitModuleFiniSymbol;
+    std::string moduleInitSymbol;
+    std::string moduleFiniSymbol;
     auto addImportToBackend = [&]() -> void {
       if (isJit) {
         codegen->verifyIrModuleOrThrow(fmt::format("import {}", filepath));
-        if (llvm::Function* importMain = codegen->theModule->getFunction("main");
-            importMain != nullptr && importMain->hasInternalLinkage()) {
-          jitModuleInitSymbol = MangleUtils::getImportedModuleInitSymbolName(canonicalPath);
-          importMain->setName(jitModuleInitSymbol);
-          importMain->setLinkage(llvm::GlobalValue::ExternalLinkage);
-          importMain->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      }
+      // Expose the import's initializer, finalizer and private helpers to the importing module.
+      // Both backends need this: the JIT resolves them by name, and compiled executables link
+      // each import as a separate object file.
+      if (llvm::Function* importMain = codegen->theModule->getFunction("main");
+          importMain != nullptr && importMain->hasInternalLinkage()) {
+        moduleInitSymbol = MangleUtils::getImportedModuleInitSymbolName(canonicalPath);
+        importMain->setName(moduleInitSymbol);
+        importMain->setLinkage(llvm::GlobalValue::ExternalLinkage);
+        importMain->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      }
+      moduleFiniSymbol = MangleUtils::getImportedModuleFiniSymbolName(canonicalPath);
+      if (llvm::Function* importFini = codegen->theModule->getFunction(moduleFiniSymbol);
+          importFini != nullptr) {
+        importFini->setLinkage(llvm::GlobalValue::ExternalLinkage);
+        importFini->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      } else {
+        moduleFiniSymbol.clear();
+      }
+      for (llvm::Function& fn : *codegen->theModule) {
+        if (fn.hasPrivateLinkage()) {
+          fn.setLinkage(llvm::GlobalValue::ExternalLinkage);
+          fn.setVisibility(llvm::GlobalValue::HiddenVisibility);
         }
-        jitModuleFiniSymbol = MangleUtils::getImportedModuleFiniSymbolName(canonicalPath);
-        if (llvm::Function* importFini = codegen->theModule->getFunction(jitModuleFiniSymbol);
-            importFini != nullptr) {
-          importFini->setLinkage(llvm::GlobalValue::ExternalLinkage);
-          importFini->setVisibility(llvm::GlobalValue::HiddenVisibility);
-        } else {
-          jitModuleFiniSymbol.clear();
-        }
-        for (llvm::Function& fn : *codegen->theModule) {
-          if (fn.hasPrivateLinkage()) {
-            fn.setLinkage(llvm::GlobalValue::ExternalLinkage);
-            fn.setVisibility(llvm::GlobalValue::HiddenVisibility);
-          }
-        }
-        // Do not promote private GlobalVariables (string literals, etc.): Mach-O JITLink reports
-        // "Unexpected definitions" for anonymous ___unnamed_* symbols when they become external.
+      }
+      // Do not promote private GlobalVariables (string literals, etc.): Mach-O JITLink reports
+      // "Unexpected definitions" for anonymous ___unnamed_* symbols when they become external.
+
+      if (isJit) {
         llvm::Error jitErr =
             theJit->addIRModule(ThreadSafeModule(std::move(codegen->theModule), *theContext));
         if (jitErr) {
           throw CodegenError(span, std::string("Failed adding import to JIT: ") + canonicalPath +
                                        ": " + jitErrorToString(std::move(jitErr)));
         }
-        if (!jitModuleInitSymbol.empty() && pendingJitModuleInits != nullptr) {
-          pendingJitModuleInits->push_back(jitModuleInitSymbol);
-        }
-        if (!jitModuleFiniSymbol.empty() && pendingJitModuleFinis != nullptr) {
-          pendingJitModuleFinis->push_back(jitModuleFiniSymbol);
-        }
         codegen->theModule = codegen->initializeModule();
       } else {
-        std::string objFile = fmt::format("tmp{}", objectFiles.size());
-        codegen->writeToObjectFile(objFile);
-        objectFiles.push_back(fmt::format("{}.o", objFile));
+        // Unique per-process temp file: fixed names in the cwd collided across concurrent
+        // `lesma compile` runs and clobbered user files.
+        llvm::SmallString<128> objPath;
+        if (std::error_code const ec =
+                llvm::sys::fs::createTemporaryFile("lesma-import", "o", objPath)) {
+          throw CodegenError(span, "Could not create temporary object file: {}", ec.message());
+        }
+        objectFiles.emplace_back(objPath.str());
+        codegen->emitObjectFile(objectFiles.back());
+      }
+      if (!moduleInitSymbol.empty() && pendingModuleInits != nullptr) {
+        pendingModuleInits->push_back(moduleInitSymbol);
+      }
+      if (!moduleFiniSymbol.empty() && pendingModuleFinis != nullptr) {
+        pendingModuleFinis->push_back(moduleFiniSymbol);
       }
     };
 
@@ -463,7 +478,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
   } catch (const LesmaError& err) {
     compiling.erase(canonicalPath);
     if (!err.getSpan().isValid()) {
-      lesma::print(LogType::ERROR, err.what());
+      lesma::print(LogType::ERROR, "{}", std::string_view(err.what()));
     } else {
       showInline(sourceManager.get(), fileId, err.getSpan(), canonicalPath, true, err.what());
     }

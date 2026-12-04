@@ -200,8 +200,8 @@ Codegen::Codegen(
         preImportedModuleAnalyses,
     Timer* performanceTimer, bool emitDebug, bool emitArcDebugArg, bool emitArcTraceArg,
     llvm::OptimizationLevel optimizationLevelForDebugArg,
-    std::shared_ptr<std::vector<std::string>> sharedPendingJitModuleInits,
-    std::shared_ptr<std::vector<std::string>> sharedPendingJitModuleFinis) {
+    std::shared_ptr<std::vector<std::string>> sharedPendingModuleInits,
+    std::shared_ptr<std::vector<std::string>> sharedPendingModuleFinis) {
   InitializeNativeTarget();
   InitializeNativeTargetAsmPrinter();
   InitializeNativeTargetAsmParser();
@@ -238,15 +238,15 @@ Codegen::Codegen(
   isMain = main;
   isJit = jit;
 
-  if (sharedPendingJitModuleInits != nullptr) {
-    pendingJitModuleInits = std::move(sharedPendingJitModuleInits);
-  } else if (jit) {
-    pendingJitModuleInits = std::make_shared<std::vector<std::string>>();
+  if (sharedPendingModuleInits != nullptr) {
+    pendingModuleInits = std::move(sharedPendingModuleInits);
+  } else {
+    pendingModuleInits = std::make_shared<std::vector<std::string>>();
   }
-  if (sharedPendingJitModuleFinis != nullptr) {
-    pendingJitModuleFinis = std::move(sharedPendingJitModuleFinis);
-  } else if (jit) {
-    pendingJitModuleFinis = std::make_shared<std::vector<std::string>>();
+  if (sharedPendingModuleFinis != nullptr) {
+    pendingModuleFinis = std::move(sharedPendingModuleFinis);
+  } else {
+    pendingModuleFinis = std::make_shared<std::vector<std::string>>();
   }
 
   if (sharedModules && sharedScopes) {
@@ -410,7 +410,7 @@ auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node, Value* c
   node->getBody()->accept(*this);
 
   if (llvm::BasicBlock* cur = builder->GetInsertBlock();
-      cur != nullptr && cur->getTerminator() == nullptr && cur->empty()) {
+      cur != nullptr && !cur->hasTerminator() && cur->empty()) {
     lesma::Type* rt = value->getType()->getReturnType();
     if (rt != nullptr && rt->is(BaseType::TY_VOID)) {
       emitReleaseCurrentArcOwnedSlots();
@@ -431,8 +431,7 @@ auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node, Value* c
   // Check for well-formness of all BBs. In particular, look for
   // any unterminated BB and try to add a Return to it.
   for (BasicBlock& bb : *f) {
-    Instruction* terminator = bb.getTerminator();
-    if (terminator != nullptr) {
+    if (bb.hasTerminator()) {
       continue; // Well-formed
     }
 
@@ -580,7 +579,7 @@ auto Codegen::defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) 
     }
   } else if (node->getBlockBody() != nullptr) {
     node->getBlockBody()->accept(*this);
-    if (builder->GetInsertBlock()->getTerminator() == nullptr) {
+    if (!builder->GetInsertBlock()->hasTerminator()) {
       Type* rt = value->getType()->getReturnType();
       if (rt != nullptr && rt->is(BaseType::TY_VOID)) {
         flushDeferredFramesForReturn();
@@ -596,7 +595,7 @@ auto Codegen::defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) 
   deferBaselineStack.pop();
 
   for (BasicBlock& bb : *f) {
-    if (bb.getTerminator() != nullptr) {
+    if (bb.hasTerminator()) {
       continue;
     }
     if (value->getType()->getReturnType()->is(BaseType::TY_VOID)) {
@@ -1077,8 +1076,7 @@ void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* nod
   node->getBlock()->accept(*this);
   scope = outerScope;
 
-  if (builder->GetInsertBlock() != nullptr &&
-      builder->GetInsertBlock()->getTerminator() == nullptr) {
+  if (builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator()) {
     finishLoopDeferFrameIfAny();
     builder->CreateBr(bInc);
   }
@@ -2144,7 +2142,7 @@ auto Codegen::visit(const If* node) -> void {
     UnionNarrowingScope const unionNarrowScope{unionNarrowVariantStack, std::move(narrowMap)};
     node->getBlocks().at(i)->accept(*this);
 
-    if (!isBreak && builder->GetInsertBlock()->getTerminator() == nullptr) {
+    if (!isBreak && !builder->GetInsertBlock()->hasTerminator()) {
       builder->CreateBr(bEnd);
     }
 
@@ -2190,8 +2188,7 @@ auto Codegen::visit(const While* node) -> void {
 
   // Fall-through paths (e.g. an if's false branch followed by i++) still need the per-iteration
   // defer flush and the back-edge; break/continue already terminated their block.
-  if (builder->GetInsertBlock() != nullptr &&
-      builder->GetInsertBlock()->getTerminator() == nullptr) {
+  if (builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator()) {
     finishLoopDeferFrameIfAny();
     builder->CreateBr(bCond);
   }
@@ -2687,6 +2684,15 @@ auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Cla
     layoutIdx++;
     if (v->getValue() != nullptr) {
       v->getValue()->accept(*this);
+      if (storageTy->is(BaseType::TY_FUNCTION)) {
+        llvm::Value* pair = emitFuncValuePairAggregate(result->getLlvmValue(),
+                                                       v->getIdentifier()->getValue() + ".fnpair");
+        if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storageTy)) {
+          emitRetainLoadedValue(storageTy, pair, true);
+        }
+        builder->CreateStore(pair, slotPtr);
+        continue;
+      }
       auto rhs = cast(v->getValue()->getSpan(), result.get(), storageTy);
       if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storageTy)) {
         emitRetainLoadedValue(storageTy, rhs->getLlvmValue(), result->getStoresFuncValuePair());
@@ -2699,6 +2705,20 @@ auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Cla
                            v->getIdentifier()->getValue());
       }
       getOrCreateLlvmType(storageTy);
+      if (storageTy->is(BaseType::TY_FUNCTION)) {
+        // The parameter slot is either the pair itself or holds a pointer to one.
+        llvm::Value* pairSrc = ps->getStoresFuncValuePair()
+                                   ? ps->getLlvmValue()
+                                   : builder->CreateLoad(builder->getPtrTy(), ps->getLlvmValue(),
+                                                         v->getIdentifier()->getValue() + ".arg");
+        llvm::Value* pair =
+            emitFuncValuePairAggregate(pairSrc, v->getIdentifier()->getValue() + ".fnpair");
+        if (TypeUtils::containsArcManagedValue(storageTy)) {
+          emitRetainLoadedValue(storageTy, pair, true);
+        }
+        builder->CreateStore(pair, slotPtr);
+        continue;
+      }
       llvm::Value* loaded =
           loadStoredAggregateFieldValue(ps->getLlvmValue(), storageTy,
                                         llvm::Twine(v->getIdentifier()->getValue()).concat(".arg"));
@@ -2717,8 +2737,7 @@ auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Cla
   deferBaselineStack.pop();
 
   for (BasicBlock& bb : *f) {
-    Instruction* terminator = bb.getTerminator();
-    if (terminator != nullptr) {
+    if (bb.hasTerminator()) {
       continue;
     }
     builder->SetInsertPoint(&bb);
@@ -3391,11 +3410,16 @@ auto Codegen::visit(const Assignment* node) -> void {
     if (rhsAgg->getType()->isPointerTy()) {
       rhsAgg = builder->CreateLoad(pt, rhsAgg, "fnval.assign");
     }
-    if (!result->getArcOwnedValue()) {
-      emitRetainLoadedValue(lhs->getType(), rhsAgg, true);
+    // Field lvalues are typed as pointer-to-function; ARC needs the function type itself,
+    // otherwise the retain/release below are silently skipped (double free at teardown).
+    lesma::Type* fnTy = lhs->getType();
+    if (fnTy != nullptr && fnTy->is(BaseType::TY_PTR) && fnTy->getElementType() != nullptr) {
+      fnTy = fnTy->getElementType();
     }
-    emitReleaseLoadedValue(lhs->getType(),
-                           builder->CreateLoad(pt, lhs->getLlvmValue(), "fnval.old"), true);
+    if (!result->getArcOwnedValue()) {
+      emitRetainLoadedValue(fnTy, rhsAgg, true);
+    }
+    emitReleaseLoadedValue(fnTy, builder->CreateLoad(pt, lhs->getLlvmValue(), "fnval.old"), true);
     builder->CreateStore(rhsAgg, lhs->getLlvmValue());
     lhs->setClosureCalleeUsesEnvParameter(result->getClosureCalleeUsesEnvParameter());
     return;
@@ -4202,7 +4226,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
     }
   } else if (node->getBlockBody() != nullptr) {
     node->getBlockBody()->accept(*this);
-    if (builder->GetInsertBlock()->getTerminator() == nullptr) {
+    if (!builder->GetInsertBlock()->hasTerminator()) {
       flushDeferredFramesForReturn();
       if (retType->is(BaseType::TY_VOID)) {
         emitReleaseCurrentArcOwnedSlots();
@@ -5067,17 +5091,27 @@ auto Codegen::emitClassInstanceDataField(Value* classStructSym, llvm::Value* obj
   unsigned const structIdx =
       TypeUtils::classDataFieldStructIndex(structTy, static_cast<unsigned>(index));
   auto* ptr = builder->CreateStructGEP(structTy->getLlvmType(), fieldBasePtr, structIdx);
+  // Function fields store the closure pair inline (see getClassFieldStorageLlvmType).
+  bool const isFunctionField = type->is(BaseType::TY_FUNCTION);
+  bool const usesEnv = isFunctionField && dataField != nullptr &&
+                       dataField->getDeclarationSymbol() != nullptr &&
+                       dataField->getDeclarationSymbol()->getClosureCalleeUsesEnvParameter();
   if (isAssignment) {
     lesma::Type* ptrToField =
         cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), type));
     auto out = std::make_unique<Value>("", ptrToField, ptr);
-    if (type->is(BaseType::TY_FUNCTION) && dataField != nullptr &&
-        dataField->getDeclarationSymbol() != nullptr &&
-        dataField->getDeclarationSymbol()->getStoresFuncValuePair()) {
+    if (isFunctionField) {
       out->setStoresFuncValuePair(true);
-      out->setClosureCalleeUsesEnvParameter(
-          dataField->getDeclarationSymbol()->getClosureCalleeUsesEnvParameter());
+      out->setClosureCalleeUsesEnvParameter(usesEnv);
     }
+    return out;
+  }
+  if (isFunctionField) {
+    // Like a local function variable: the value is the address of its pair storage.
+    auto out = std::make_unique<Value>("", type, ptr);
+    out->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+    out->setStoresFuncValuePair(true);
+    out->setClosureCalleeUsesEnvParameter(usesEnv);
     return out;
   }
   return std::make_unique<Value>("", type, loadStoredAggregateFieldValue(ptr, type));
@@ -6006,7 +6040,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
     auto armValue = std::move(result);
     scope = savedScope;
     if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
-        currentBlock != nullptr && currentBlock->getTerminator() != nullptr) {
+        currentBlock != nullptr && currentBlock->hasTerminator()) {
       return;
     }
     if (expressionCallsStdlibBaseLesExit(arm.body.get()) && currentFunction != nullptr) {
@@ -6129,8 +6163,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
       emitArmBody(arm, armBlock, nullptr);
     }
 
-    if (builder->GetInsertBlock() == currentTestBlock &&
-        currentTestBlock->getTerminator() == nullptr) {
+    if (builder->GetInsertBlock() == currentTestBlock && !currentTestBlock->hasTerminator()) {
       builder->SetInsertPoint(currentTestBlock);
       builder->CreateUnreachable();
     }
@@ -6175,7 +6208,7 @@ auto Codegen::visit(const BlockExpr* node) -> void {
     node->getBody()->accept(*this);
   }
   if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
-      currentBlock != nullptr && currentBlock->getTerminator() != nullptr) {
+      currentBlock != nullptr && currentBlock->hasTerminator()) {
     result = std::make_unique<Value>(
         "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
     scope = savedScope;
@@ -8094,8 +8127,10 @@ auto Codegen::callNamedFunction(
       std::vector<llvm::Value*> withEnv;
       withEnv.push_back(envArgForCall);
       withEnv.insert(withEnv.end(), callParamsLLVM.begin(), callParamsLLVM.end());
+      spillFuncValuePairArgs(func->getFunctionType(), withEnv);
       callInst = builder->CreateCall(func, withEnv);
     } else {
+      spillFuncValuePairArgs(func->getFunctionType(), callParamsLLVM);
       callInst = builder->CreateCall(func, callParamsLLVM);
     }
   } else {

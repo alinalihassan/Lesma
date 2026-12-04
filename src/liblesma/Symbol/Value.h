@@ -53,26 +53,26 @@ public:
   explicit Value(std::unique_ptr<Type> type)
       : ownedType(std::move(type)), state(SymbolState::INITIALIZED) {}
 
+  // `mangledName` starts empty ("not mangled yet"); codegen sets it via setMangledName(). The
+  // constructors used to read the moved-from `name` parameter, which left it empty as well.
   Value(std::string name, std::unique_ptr<Type> type)
-      : name(std::move(name)), mangledName(name), ownedType(std::move(type)),
-        state(SymbolState::INITIALIZED) {}
+      : name(std::move(name)), ownedType(std::move(type)), state(SymbolState::INITIALIZED) {}
 
   Value(std::string name, std::unique_ptr<Type> type, llvm::Value* value)
-      : name(std::move(name)), mangledName(name), ownedType(std::move(type)),
-        state(SymbolState::INITIALIZED), llvmValue(value) {}
+      : name(std::move(name)), ownedType(std::move(type)), state(SymbolState::INITIALIZED),
+        llvmValue(value) {}
 
   // Constructors with non-owning Type reference (existing behavior)
   explicit Value(Type* type) : type(type), state(SymbolState::INITIALIZED) {}
 
   Value(std::string name, Type* type)
-      : name(std::move(name)), mangledName(name), type(type), state(SymbolState::INITIALIZED) {}
+      : name(std::move(name)), type(type), state(SymbolState::INITIALIZED) {}
 
   Value(std::string name, Type* type, llvm::Value* value)
-      : name(std::move(name)), mangledName(name), type(type), state(SymbolState::INITIALIZED),
-        llvmValue(value) {}
+      : name(std::move(name)), type(type), state(SymbolState::INITIALIZED), llvmValue(value) {}
 
   Value(std::string name, Type* type, SymbolState state)
-      : name(std::move(name)), mangledName(name), type(type), state(state) {}
+      : name(std::move(name)), type(type), state(state) {}
 
   Value(std::string name, Type* type, SymbolState state, bool mutableVar, bool signedVar)
       : name(std::move(name)), type(type), state(state), mutableVar(mutableVar),
@@ -155,7 +155,10 @@ public:
   auto setName(const std::string& value) -> void { name = value; }
   auto setMangledName(const std::string& value) -> void { mangledName = value; }
   auto setType(Type* value) -> void {
-    ownedType.reset();
+    // Re-setting the owned type must not free it (callers may pass back getType()).
+    if (value != ownedType.get()) {
+      ownedType.reset();
+    }
     type = value;
   }
   auto setUsed(bool value) -> void { used = value; }

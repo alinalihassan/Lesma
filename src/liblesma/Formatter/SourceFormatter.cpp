@@ -45,10 +45,6 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
          dynamic_cast<const Enum*>(node) != nullptr;
 }
 
-auto formatBlock(const Compound* block) -> Doc;
-auto formatBlockExpr(const BlockExpr* block) -> Doc;
-auto formatExpression(const Expression* expr, int parentPrecedence) -> Doc;
-
 [[nodiscard]] auto operatorSpelling(TokenType type) -> std::string_view {
   switch (type) {
   case TokenType::PLUS:

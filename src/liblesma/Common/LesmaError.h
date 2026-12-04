@@ -14,9 +14,11 @@ class LesmaError : public std::exception {
 public:
   LesmaError() = delete;
 
-  template <typename S, typename... Args>
-  explicit LesmaError(llvm::SMRange span, const S& formatStr, const Args&... args)
-      : reason(fmt::format(fmt::runtime(formatStr), args...)), span(span){};
+  // Format strings are checked at compile time; a single std::string is used verbatim.
+  template <typename... Args>
+  explicit LesmaError(llvm::SMRange span, fmt::format_string<const Args&...> formatStr,
+                      const Args&... args)
+      : reason(fmt::format(formatStr, args...)), span(span) {};
   explicit LesmaError(llvm::SMRange span, std::string what)
       : reason(std::move(what)), span(span) {};
 
@@ -27,9 +29,6 @@ public:
   [[nodiscard]] auto getExitCode() const -> uint8_t { return exitCode; }
 
 protected:
-  template <typename S, typename... Args>
-  explicit LesmaError(llvm::SMRange span, uint8_t exitCode, const S& formatStr, const Args&... args)
-      : reason(fmt::format(fmt::runtime(formatStr), args...)), span(span), exitCode(exitCode){};
   explicit LesmaError(llvm::SMRange span, uint8_t exitCode, std::string what)
       : reason(std::move(what)), span(span), exitCode(exitCode) {};
 
@@ -42,9 +41,10 @@ private:
 template <uint8_t DEFAULT_EXIT_CODE>
 class LesmaErrorWithExitCode : public LesmaError {
 public:
-  template <typename S, typename... Args>
-  explicit LesmaErrorWithExitCode(llvm::SMRange span, const S& formatStr, const Args&... args)
-      : LesmaError(span, DEFAULT_EXIT_CODE, fmt::format(fmt::runtime(formatStr), args...)){};
+  template <typename... Args>
+  explicit LesmaErrorWithExitCode(llvm::SMRange span, fmt::format_string<const Args&...> formatStr,
+                                  const Args&... args)
+      : LesmaError(span, DEFAULT_EXIT_CODE, fmt::format(formatStr, args...)) {};
   explicit LesmaErrorWithExitCode(llvm::SMRange span, const std::string& what)
       : LesmaError(span, DEFAULT_EXIT_CODE, what) {};
   explicit LesmaErrorWithExitCode(llvm::SMRange span, std::string&& what)

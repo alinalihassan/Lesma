@@ -25,7 +25,7 @@ Lesma is a compiled, statically typed, imperative, object-oriented language that
   - **`src/lsp/`** — `lesma-lsp` (when `LESMA_BUILD_LSP` is ON). Advertises **UTF-8 position encoding** (`PositionEncodingKind::UTF8`); clients must send `Position.character` as UTF-8 code units (bytes) from the line start. Enables vcpkg feature **`lsp`** (**libgit2**, minimal: `pcre2` only, no HTTPS/SSH) for workspace-wide `.les` discovery in Git work trees without shelling out to `git`.
 - **`tests/lesma/success/`** — Programs that must compile and run (exit 0).
 - **`tests/lesma/failure/`** — Programs that must be rejected (expected to fail).
-- **`scripts/run_tests.sh`** — Runs the compiler on all success/failure cases (run + compile for each).
+- **`scripts/run_tests.sh`** — Runs the compiler on all success/failure cases (JIT `run` for every case; success cases are also built with `compile` and the executable is run).
 - **`benchmark/`** — Google Benchmark targets plus the **`benchmark suite`** integration harness (`benchmark/SuiteWallClock.cpp`).
 
 ---
@@ -69,7 +69,7 @@ When reporting errors, the Driver and Codegen use `showInline()` in `Common/Util
 
 ## How to compile the project
 
-- **Prerequisites:** A **C++23** compiler (Clang from the same LLVM generation as the libraries is recommended), **CMake 3.24+**, **Ninja**, **LLVM 21**, and **LLD**. On macOS, `brew install cmake ninja llvm@21 lld@21` and set `LLVM_DIR` / `LLD_DIR` to those prefixes’ CMake config paths (see [apt.llvm.org](https://apt.llvm.org/) or your distro for Linux). Lesma vendors **vcpkg** under `vcpkg/`; clone with submodules and run `./bootstrap-vcpkg.sh` inside `vcpkg` once so CMake can use `vcpkg.json` (fmt, nameof, CLI11, libgit2 for LSP, etc.). **LLVM and LLD** are discovered with `find_package` and are **not** supplied by that manifest. Optional: `-DLESMA_BUILD_LLVM=ON` enables the vcpkg `build-llvm` feature and builds LLVM from source (slow).
+- **Prerequisites:** A **C++23** compiler (Clang from the same LLVM generation as the libraries is recommended), **CMake 3.24+**, **Ninja**, **LLVM 23+** (enforced in `CMakeLists.txt`), and **LLD** from the same release. On macOS, `brew install cmake ninja llvm@23 lld@23` and set `LLVM_DIR` / `LLD_DIR` to those prefixes’ CMake config paths (see [apt.llvm.org](https://apt.llvm.org/) or your distro for Linux). Lesma vendors **vcpkg** under `vcpkg/`; clone with submodules and run `./bootstrap-vcpkg.sh` inside `vcpkg` once so CMake can use `vcpkg.json` (fmt, nameof, CLI11, libgit2 for LSP, etc.). **LLVM and LLD** are discovered with `find_package` and are **not** supplied by that manifest. Optional: `-DLESMA_BUILD_LLVM=ON` enables the vcpkg `build-llvm` feature and builds LLVM from source (slow).
 - **Configure (example):** From the repo root, prefer **`cmake --preset Debug`** (uses the in-tree vcpkg toolchain). Alternatively, pass the toolchain explicitly:
   ```bash
   cmake -B build -S . \
@@ -99,8 +99,8 @@ After any change to the compiler or tests, **rebuild first**, then run the Lesma
   You must compile before running tests; otherwise the test script may run an outdated binary and results will be misleading.
 - **Formatting pass before signoff:** If the change touches Lesma source files or `.les` tests, run `./build/Debug/lesma fmt <dir-or-file>` on the affected directory or file after the first green test run, then rerun `./scripts/run_tests.sh` (or the relevant test command) to verify the formatted result still passes.
 - The script auto-detects the compiler: it looks for `build/Debug/lesma` then `build/lesma`. You can still pass the path explicitly: `./scripts/run_tests.sh build/Debug/lesma`.
-- **What it does:** For each `.les` file in `tests/lesma/success/` it runs `lesma run` and `lesma compile` and expects exit code 0. For each file in `tests/lesma/failure/` it expects the compiler to fail (non-zero exit).
-- **Success criterion:** The script should report **0 failures** and 44 successes (or the current total number of tests). Any failing test should be fixed before considering the change complete.
+- **What it does:** For each `.les` file in `tests/lesma/success/` it runs `lesma run`, then `lesma compile -o <tmp>` and executes the result, expecting exit code 0 from both (the AOT stage covers object emission, LLD linking and imported-module initializers, which the JIT does not exercise). For each file in `tests/lesma/failure/` it expects `lesma run` to fail (non-zero exit). Set `LESMA_TEST_COMPILE=0` to skip the AOT stage, `LESMA_TEST_TIMEOUT=<s>` to change the per-invocation timeout (default 2), and `LESMA_TEST_JOBS=<n>` to control parallelism.
+- **Success criterion:** The script should report **0 failures**; every success and failure case is counted (352 at the time of the LLVM 23 migration). Any failing test should be fixed before considering the change complete.
 
 ---
 
@@ -167,6 +167,7 @@ The codebase follows consistent C++ style. Respect it when editing.
 - **Pipeline:** Source → Lexer → Parser → Codegen (Driver + SourceMgr, then Lexer, Parser, Backend).
 - **Buffer IDs:** LLVM `SourceMgr` uses 1-based buffer IDs; use `getNumBuffers()` as the ID for the last-added buffer; store `AddNewSourceBuffer()`’s return value for the main file in error reporting.
 - **Build:** CMake (presets use the in-tree vcpkg toolchain); build the `lesma` target.
+- **LLVM 23 API notes:** `BasicBlock::getTerminator()` now asserts on unterminated blocks; use `hasTerminator()` for checks or `getTerminatorOrNull()` when a nullable pointer is needed. `TargetRegistry::lookupTarget` takes an `llvm::Triple`, not a string.
 - **Validation:** Always run `scripts/run_tests.sh <path-to-lesma>` and ensure 0 failures.
 - **Wall-clock benchmark:** With `LESMA_BUILD_BENCHMARKS`, `./build/Debug/benchmark suite … --json-out` / `--vega-lite-out`; timings in JSON are **milliseconds**; SVG via `npx -p vega-lite vl2svg suite.vl.json > chart.svg`.
 - **Memory:** Use the **Debug_Asan** preset (AddressSanitizer + LeakSanitizer) on macOS and Linux; Valgrind is Linux-only and not supported on Apple Silicon.

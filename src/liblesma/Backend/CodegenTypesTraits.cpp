@@ -544,7 +544,7 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
     std::vector<llvm::Type*> elementTypes;
     elementTypes.push_back(builder->getPtrTy());
     for (auto* f : type->getFields()) {
-      elementTypes.push_back(getStoredAggregateFieldLlvmType(f->type));
+      elementTypes.push_back(getClassFieldStorageLlvmType(f->type));
     }
     if (elementTypes.size() == 1U) {
       elementTypes.push_back(builder->getInt8Ty());
@@ -673,6 +673,42 @@ auto Codegen::getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::T
     return builder->getPtrTy();
   }
   return fieldType->getLlvmType();
+}
+
+auto Codegen::getClassFieldStorageLlvmType(lesma::Type* fieldType) -> llvm::Type* {
+  // Field reads, assignments and ARC release all treat function fields as closure pairs; a
+  // pointer-sized slot here let `self.f = g` write 24 bytes into 8 (heap overflow).
+  if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
+    return getFuncValuePairLlvmType();
+  }
+  return getStoredAggregateFieldLlvmType(fieldType);
+}
+
+auto Codegen::emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name)
+    -> llvm::Value* {
+  llvm::StructType* pairTy = getFuncValuePairLlvmType();
+  if (fnValue == nullptr) {
+    return llvm::ConstantAggregateZero::get(pairTy);
+  }
+  if (fnValue->getType()->isPointerTy()) {
+    return builder->CreateLoad(pairTy, fnValue, name);
+  }
+  return fnValue;
+}
+
+auto Codegen::spillFuncValuePairArgs(llvm::FunctionType* calleeTy, std::vector<llvm::Value*>& args)
+    -> void {
+  llvm::StructType* pairTy = getFuncValuePairLlvmType();
+  for (unsigned i = 0; i < args.size() && i < calleeTy->getNumParams(); ++i) {
+    if (args[i] == nullptr || args[i]->getType() != pairTy ||
+        !calleeTy->getParamType(i)->isPointerTy()) {
+      continue;
+    }
+    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+    llvm::AllocaInst* slot = createAllocaInEntry(parentFn, pairTy, "fnpair.arg");
+    builder->CreateStore(args[i], slot);
+    args[i] = slot;
+  }
 }
 
 auto Codegen::loadStoredAggregateFieldValue(llvm::Value* slotPtr, lesma::Type* fieldType,

@@ -111,10 +111,11 @@ class Codegen final : public ASTVisitor {
   std::unique_ptr<IRBuilder<>> builder;
 
   std::shared_ptr<LLLazyJIT> theJit;
-  /// JIT: mangled per-import init symbols; run from \c prepareJit (shared across nested imports).
-  std::shared_ptr<std::vector<std::string>> pendingJitModuleInits;
-  /// JIT: mangled per-import fini symbols; called by the main module in reverse init order.
-  std::shared_ptr<std::vector<std::string>> pendingJitModuleFinis;
+  /// Mangled per-import init symbols (shared across nested imports). The JIT runs them from
+  /// \c prepareJit; compiled executables call them at the start of the main module's \c main.
+  std::shared_ptr<std::vector<std::string>> pendingModuleInits;
+  /// Mangled per-import fini symbols; called by the main module in reverse init order.
+  std::shared_ptr<std::vector<std::string>> pendingModuleFinis;
   std::unique_ptr<llvm::TargetMachine> targetMachine;
   std::shared_ptr<Parser> parser;
   std::shared_ptr<SourceMgr> sourceManager;
@@ -278,8 +279,8 @@ public:
           Timer* performanceTimer = nullptr, bool emitDebug = false, bool emitArcDebug = false,
           bool emitArcTrace = false,
           llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3,
-          std::shared_ptr<std::vector<std::string>> sharedPendingJitModuleInits = nullptr,
-          std::shared_ptr<std::vector<std::string>> sharedPendingJitModuleFinis = nullptr);
+          std::shared_ptr<std::vector<std::string>> sharedPendingModuleInits = nullptr,
+          std::shared_ptr<std::vector<std::string>> sharedPendingModuleFinis = nullptr);
   ~Codegen() override;
 
   Codegen(const Codegen&) = delete;
@@ -366,7 +367,13 @@ protected:
   auto emitAnyIsCheck(llvm::SMRange span, lesma::Value* value, lesma::Type* testType, bool negate)
       -> std::unique_ptr<lesma::Value>;
 
+  /** Emit the current module as an object file at exactly \p objPath. */
+  auto emitObjectFile(const std::string& objPath) -> void;
   auto linkObjectFileWithLld(const std::string& objFilename) -> void;
+  /** Remove import objects (and \p mainObject) after linking, unless kept for DWARF debug maps. */
+  auto removeIntermediateObjects(const std::string& mainObject) -> void;
+  /** macOS SDK `usr/lib` for `-lSystem`: $SDKROOT, else Command Line Tools, else Xcode. */
+  [[nodiscard]] static auto darwinSdkLibDir() -> std::string;
 
   auto compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
                      const std::string& alias, bool importAll, bool importToScope,
@@ -626,7 +633,9 @@ protected:
   auto emitArcDebugValidateRefcount(llvm::Value* refCount, std::string_view message) -> void;
   auto emitArcDebugTraceModuleRoot(const ModuleArcTrackedRoot& tracked) -> void;
   auto getOrCreateModuleCleanupFunction() -> llvm::Function*;
-  auto emitCallPendingJitModuleFinis() -> void;
+  auto emitCallPendingModuleFinis() -> void;
+  /** AOT: call every imported module initializer at the top of the main module's \c main. */
+  auto emitCallPendingModuleInits() -> void;
   auto emitListLength(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value*;
   auto emitListCapacity(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value*;
   auto emitListDataPtr(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value*;
@@ -668,6 +677,14 @@ protected:
   [[nodiscard]] auto getOrCreateUnionTagLlvmType(lesma::Type* unionTy) -> llvm::Type*;
   /** LLVM storage type for aggregate fields/slots after ABI lowering. */
   [[nodiscard]] auto getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::Type*;
+  /** Storage for a class instance field: function fields hold the full closure pair inline. */
+  [[nodiscard]] auto getClassFieldStorageLlvmType(lesma::Type* fieldType) -> llvm::Type*;
+  /** Function value (pair aggregate, pointer to a pair, or null) as a pair aggregate. */
+  auto emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name) -> llvm::Value*;
+  /** Function parameters take a pointer to the closure pair; spill pair aggregates (e.g. a call
+   *  that returns a closure, passed straight through) into temporaries to match \p calleeTy. */
+  auto spillFuncValuePairArgs(llvm::FunctionType* calleeTy, std::vector<llvm::Value*>& args)
+      -> void;
   /** Load an aggregate field/slot value using the ABI-lowered storage type. */
   auto loadStoredAggregateFieldValue(llvm::Value* slotPtr, lesma::Type* fieldType,
                                      const llvm::Twine& name = "") -> llvm::Value*;
