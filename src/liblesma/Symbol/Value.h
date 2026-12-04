@@ -257,7 +257,6 @@ private:
   bool signedVar = true;
   // For functions
   bool exported = false;
-  bool referencedFromFunction = false;
   // For classes
   lesma::Value* constructor = nullptr;
   const void* genericClassTemplate = nullptr;
@@ -275,5 +274,7 @@ private:
   bool arcOwnedValue = false;
   bool closureCalleeUsesEnvParameter = false;
   bool staticMethod = false;
+  /** Top-level variable read or written inside a function (needs module storage). */
+  bool referencedFromFunction = false;
 };
 } // namespace lesma

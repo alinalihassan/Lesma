@@ -151,7 +151,7 @@ if bad_condition {
 
 **`defer`** takes a single statement and schedules it when the **current function** exits (every `return` path and fall-through). You can **`defer`** at **module** top level too; it runs when that initial codegen pass finishes (see the [language reference](/docs/language/reference)).
 
-Deferred statements run in **LIFO** order (the **last** `defer` registered runs **first**). They run **before** the **`return`** expression is evaluated, so cleanup still sees the function’s locals.
+Deferred statements run in **LIFO** order (the **last** `defer` registered runs **first**). They run **after** the **`return`** value is computed (as in Go, Swift and Zig), so `defer r.close()` followed by `return r.read()` reads before closing, and a deferred statement cannot change the returned value. A `defer` inside a loop body runs at the end of every iteration.
 
 A common pattern with C APIs is to acquire a handle, **`defer`** the matching release, then **`return`** early on errors without leaking. The standard library treats `FILE *` from `fopen` as an opaque **`\*int8`** handle—the same representation used in **`base.les`** for file I/O:
 

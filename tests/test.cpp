@@ -660,6 +660,18 @@ func opt(k: int) -> str? {
 func pair(k: int) -> (str, P) {
   return ("p", P(k))
 }
+class Named {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+class Sub : Named {
+  func new(name: str) {
+    super.new(self, name + "!")
+  }
+}
 let a = P(1)
 let s0 = "ab"
 var i: int = 0
@@ -682,6 +694,9 @@ while i < 5 {
       {"compound_assign_operator", "  var q = P(1)\n  q += P(2)\n"},
       {"temporary_list_receiver", "  let n = boxes().len()\n"},
       {"union_argument", "  let k = either(a)\n"},
+      {"constructor_temporary_argument", "  let n = Named(\"x${i}\")\n"},
+      {"super_constructor_temporary", "  let n = Sub(\"y\")\n"},
+      {"class_reassignment", "  var r = Named(\"a\")\n  r = Named(\"b\")\n"},
   };
   for (const auto& [name, body] : bodies) {
     runArcPatternReportsZero(name, prelude + body + "  i += 1\n}\n");

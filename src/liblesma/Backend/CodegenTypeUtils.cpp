@@ -138,9 +138,24 @@ auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder
     }
   }
 
-  if (type->is(BaseType::TY_PTR) && val->getType()->is(BaseType::TY_PTR)) {
+  // A class value is already lowered to an object pointer (e.g. a constructor call), so it converts
+  // to a pointer to that class or to one of its bases like a pointer does.
+  bool const fromClassObject = val->getType()->is(BaseType::TY_CLASS) &&
+                               val->getLlvmValue() != nullptr &&
+                               val->getLlvmValue()->getType()->isPointerTy();
+  if (fromClassObject && type->is(BaseType::TY_CLASS)) {
+    for (Type* t = val->getType()->getClassSuperclass(); t != nullptr;
+         t = t->getClassSuperclass()) {
+      if (t->isEqual(type)) {
+        auto out = std::make_unique<Value>("", type, val->getLlvmValue());
+        out->setArcOwnedValue(val->getArcOwnedValue());
+        return out;
+      }
+    }
+  }
+  if (type->is(BaseType::TY_PTR) && (val->getType()->is(BaseType::TY_PTR) || fromClassObject)) {
     Type* toElem = type->getElementType();
-    Type* fromElem = val->getType()->getElementType();
+    Type* fromElem = fromClassObject ? val->getType() : val->getType()->getElementType();
     if (fromElem != nullptr && toElem != nullptr && fromElem->is(BaseType::TY_CLASS) &&
         toElem->is(BaseType::TY_CLASS)) {
       for (Type* t = fromElem; t != nullptr; t = t->getClassSuperclass()) {
@@ -187,8 +202,7 @@ auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder
     return out;
   }
 
-  throw CodegenError(span, "Unsupported Cast between {} and {}",
-                     MangleUtils::getTypeMangledName(span, val->getType()),
-                     MangleUtils::getTypeMangledName(span, type));
+  throw CodegenError(span, "Unsupported Cast between {} and {}", val->getType()->toString(),
+                     type->toString());
 }
 } // namespace lesma::CodegenTypeUtils

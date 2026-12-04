@@ -1,35 +1,96 @@
-// Deferred bodies run in LIFO order (last defer first), before the return expression is evaluated.
-func lifo_order() -> int {
-  var x = 0
-  defer x = x * 10 + 2
-  defer x = x * 10 + 1
-  return x
+// Deferred bodies run in LIFO order (last defer first), after the return value is computed, on every
+// path out of the function (early returns, fall-through, loop iterations).
+class Log {
+  var text: str
+
+  func new() {
+    self.text = ""
+  }
+  func add(s: str) {
+    self.text = self.text + s
+  }
 }
-if lifo_order() != 12 {
+
+func lifo_order(log: Log) {
+  defer log.add("2")
+  defer log.add("1")
+  log.add("0")
+}
+let order = Log()
+lifo_order(order)
+if order.text != "012" {
   exit(1)
 }
-func return_after_defer_assigns() -> int {
-  var x = 0
+
+// The return value is computed before the defers run, so they cannot change it.
+func return_value_before_defer() -> int {
+  var x = 1
   defer x = 100
   return x
 }
-if return_after_defer_assigns() != 100 {
-  exit(1)
+if return_value_before_defer() != 1 {
+  exit(2)
 }
-func early_branch(b: bool) -> int {
-  var x = 0
-  defer x = 7
-  if b {
-    return x
+
+class Resource {
+  var open: bool
+
+  func new() {
+    self.open = true
   }
-  return x
+  func close() {
+    self.open = false
+  }
+  func read() -> int {
+    if self.open {
+      return 42
+    }
+    return -1
+  }
 }
-if early_branch(true) != 7 {
-  exit(1)
+
+func read_then_close(r: Resource) -> int {
+  defer r.close()
+  return r.read()
 }
-if early_branch(false) != 7 {
-  exit(1)
+let res = Resource()
+if read_then_close(res) != 42 or res.open {
+  exit(3)
 }
+
+// An early return on one path must not drop the defers of the fall-through path.
+func early_branch(b: bool, log: Log) {
+  defer log.add("d")
+  if b {
+    log.add("r")
+    return
+  }
+  log.add("f")
+}
+let branches = Log()
+early_branch(true, branches)
+early_branch(false, branches)
+if branches.text != "rdfd" {
+  exit(4)
+}
+
+// A conditional return inside a loop keeps the loop's defers for the other iterations.
+func loop_with_return(n: int, log: Log) {
+  var i = 0
+  while i < n {
+    defer log.add("i")
+    if i == 10 {
+      return
+    }
+    i += 1
+  }
+}
+let loops = Log()
+loop_with_return(3, loops)
+if loops.text != "iii" {
+  exit(5)
+}
+
 class Counter {
   var n: int
 
@@ -39,25 +100,14 @@ class Counter {
   func run() -> int {
     defer self.n = self.n + 2
     defer self.n = self.n * 10
+    self.n = 1
     return self.n
   }
 }
 var c = Counter()
-if c.run() != 2 {
-  exit(1)
+if c.run() != 1 or c.n != 12 {
+  exit(6)
 }
-func void_fallthrough() {
-  var x = 0
-  defer x = 1
-}
-
-func void_via_return() {
-  var x = 0
-  defer x = 2
-  return
-}
-void_fallthrough()
-void_via_return()
 
 func no_op() -> int {
   return 0

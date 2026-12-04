@@ -195,6 +195,8 @@ class Typechecker final : public ASTVisitor {
   void validateParameterDefaultOrdering(llvm::SMRange span, const std::vector<Parameter*>& params);
   void registerEnumSyntheticMembers(const Enum* node, Type* enumTypePtr, SymbolTable* outerScope);
   [[nodiscard]] auto currentFunctionRootScope() const -> SymbolTable*;
+  /** Capture shadow for \p sym when it is an enclosing function's local used in a lambda. */
+  auto lambdaCaptureShadowFor(Value* sym, const std::string& name, llvm::SMRange span) -> Value*;
   auto getOrCreateLambdaCaptureShadow(Value* outerSym, const std::string& name, llvm::SMRange span)
       -> Value*;
   /** Get or create a specialized class type by substituting env into template's

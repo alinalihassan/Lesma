@@ -843,16 +843,16 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
       }
     }
 
-    consume(TokenType::RIGHT_PAREN);
+    Token* closeParen = consume(TokenType::RIGHT_PAREN);
     lexeme += ")";
 
     if (advanceIfMatchAny<TokenType::ARROW>()) {
       ret = parseType();
       lexeme += " -> " + ret->getName();
     } else {
-      ret = std::make_unique<TypeExpr>(
-          llvm::SMRange{params.back()->getEnd(), params.back()->getEnd()}, "void",
-          TokenType::VOID_TYPE);
+      // `func()` / `func(int)`: no `->` means void (the formatter writes void function types so).
+      ret = std::make_unique<TypeExpr>(llvm::SMRange{closeParen->getEnd(), closeParen->getEnd()},
+                                       "void", TokenType::VOID_TYPE);
     }
 
     // Function types are nominal (like classes): values are function pointers in LLVM, but the

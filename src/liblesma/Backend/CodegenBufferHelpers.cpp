@@ -419,8 +419,15 @@ auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, l
         !TypeUtils::containsArcManagedValue(arg->getType())) {
       continue;
     }
-    lesma::Type* paramTy = params[offset + i]->type;
-    if (paramTy == nullptr || !paramTy->isEqual(arg->getType())) {
+    // A class object passed for a `*Class` parameter is the same pointer, not a conversion.
+    auto objectType = [](lesma::Type* t) -> lesma::Type* {
+      return t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+                     t->getElementType()->is(BaseType::TY_CLASS)
+                 ? t->getElementType()
+                 : t;
+    };
+    lesma::Type* paramTy = objectType(params[offset + i]->type);
+    if (paramTy == nullptr || !paramTy->isEqual(objectType(arg->getType()))) {
       continue; // converted at the call: ownership moved into the converted value
     }
     llvm::Value* value = arg->getLlvmValue();
@@ -921,9 +928,10 @@ auto Codegen::getOrCreateArcClosureDestroyFunction(const std::string& key,
       continue;
     }
     auto* slot = builder->CreateStructGEP(envStructTy, env, i, "arc.env.slot");
-    llvm::Type* storageTy = getStoredAggregateFieldLlvmType(captureTypes[i]);
+    bool const isClosure = captureTypes[i]->is(BaseType::TY_FUNCTION);
+    llvm::Type* storageTy = getClassFieldStorageLlvmType(captureTypes[i]);
     emitReleaseLoadedValue(captureTypes[i], builder->CreateLoad(storageTy, slot, "arc.env.load"),
-                           false);
+                           isClosure);
   }
   emitArcFreePayload(env);
   builder->CreateRetVoid();
@@ -1518,6 +1526,37 @@ auto Codegen::lookupClassStructSymbol(lesma::Type* classTy) -> Value* {
         if (Value* v = scope->lookupStruct(st->getName().str())) {
           return v;
         }
+      }
+    }
+  }
+  // Not visible from here: a class that generic code from another module uses (`Condition` inside
+  // `Channel<T>` when only `Channel` was imported). Types are shared between modules, so match the
+  // class itself in the template's home scope and the imported modules.
+  if (!classTy->getDisplayName().empty()) {
+    auto findIn = [&](SymbolTable* table) -> Value* {
+      if (table == nullptr) {
+        return nullptr;
+      }
+      Value* v = table->lookupStruct(classTy->getDisplayName());
+      if (v == nullptr || v->getType() == nullptr) {
+        return nullptr;
+      }
+      // Importers may hold their own copy of an imported class type; the declaration identifies
+      // the class.
+      llvm::SMLoc const declared = classTy->getDeclarationSpan().Start;
+      bool const sameClass =
+          v->getType() == classTy ||
+          (declared.isValid() && v->getType()->getDeclarationSpan().Start == declared);
+      return sameClass ? v : nullptr;
+    };
+    if (!specializationHomeScopes.empty()) {
+      if (Value* v = findIn(specializationHomeScopes.back())) {
+        return v;
+      }
+    }
+    for (const auto& imported : *importedScopes) {
+      if (Value* v = findIn(imported.get())) {
+        return v;
       }
     }
   }

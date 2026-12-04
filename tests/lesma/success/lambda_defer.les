@@ -1,17 +1,28 @@
-// Lambda runs deferred statements before return (expression and fallthrough void).
-func f() -> int {
+// Lambdas run deferred statements after computing the return value, and on void fall-through.
+class Cell {
+  var v: int
+
+  func new() {
+    self.v = 0
+  }
+}
+
+func f(cell: Cell) -> int {
   let g = func() -> int {
-    var x = 0
-    defer x = x + 5
-    return x
+    defer cell.v = cell.v + 5
+    cell.v = 1
+    return cell.v
   }
   return g()
 }
-if f() != 5 {
+let cell = Cell()
+if f(cell) != 1 or cell.v != 6 {
   exit(1)
 }
 let h = func() {
-  var y = 0
-  defer y = 1
+  defer cell.v = 100
 }
 h()
+if cell.v != 100 {
+  exit(2)
+}

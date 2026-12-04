@@ -1,0 +1,32 @@
+// A branch that breaks or continues must not stop the other branches (or the code after the loop).
+var sum = 0
+var i = 0
+while true {
+  i += 1
+  if i > 10 {
+    break
+  } else if i % 2 == 0 {
+    continue
+  } else {
+    sum += i
+  }
+}
+if sum != 25 or i != 11 {
+  exit(1)
+}
+
+func first_negative(xs: list<int>) -> int {
+  var found = 0
+  for x in xs {
+    if x < 0 {
+      found = x
+      break
+    } else {
+      found = found + 0
+    }
+  }
+  return found
+}
+if first_negative([3, 4, -2, -5]) != -2 {
+  exit(2)
+}

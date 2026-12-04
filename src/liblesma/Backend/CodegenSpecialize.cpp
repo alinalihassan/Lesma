@@ -25,10 +25,22 @@ auto Codegen::findGenericClassAstForTemplateType(Type* classTemplateTy) const ->
   if (classTemplateTy == nullptr) {
     return nullptr;
   }
+  auto declares = [classTemplateTy](SymbolTable* table, const std::string& id) -> bool {
+    lesma::Value* sym = table != nullptr ? table->lookupStruct(id) : nullptr;
+    return sym != nullptr && sym->getType() != nullptr && sym->getType()->isEqual(classTemplateTy);
+  };
   for (const auto& [id, ast] : genericClasses) {
-    lesma::Value* sym = rootScope->lookupStruct(id);
-    if (sym != nullptr && sym->getType() != nullptr && sym->getType()->isEqual(classTemplateTy)) {
+    if (declares(rootScope.get(), id)) {
       return ast;
+    }
+  }
+  // A template this module did not import by name (a private helper of an imported generic,
+  // e.g. `__TaskSlot<T>` inside `Task<T>`) lives in its own module's scope.
+  for (const auto& [id, ast] : genericClasses) {
+    for (const auto& imported : *importedScopes) {
+      if (declares(imported.get(), id)) {
+        return ast;
+      }
     }
   }
   return nullptr;
@@ -205,6 +217,9 @@ auto Codegen::emitClassMonomorph(Type* specialized, const Class* templateAst) ->
   auto saved = currentGenericTypes;
   auto* savedSelfSymbol = selfSymbol;
   currentGenericTypes = env;
+  // The monomorph and its methods belong to the module, not to the body being emitted when the
+  // instantiation is first needed (`self.items.has(k)` inside another class's method).
+  ScopeRestore const moduleScope{scope, rootScope.get()};
 
   for (const auto& [name, ty] : env) {
     (void) name;
@@ -244,7 +259,8 @@ auto Codegen::emitClassMonomorph(Type* specialized, const Class* templateAst) ->
   std::vector<llvm::Type*> elementLLVMTypes;
   elementLLVMTypes.push_back(builder->getPtrTy());
   for (Field* field : specialized->getFields()) {
-    elementLLVMTypes.push_back(getStoredAggregateFieldLlvmType(field->type));
+    // Function fields hold (code, env) pairs, as in non-generic classes.
+    elementLLVMTypes.push_back(getClassFieldStorageLlvmType(field->type));
   }
   if (elementLLVMTypes.size() == 1U) {
     elementLLVMTypes.push_back(builder->getInt8Ty());
@@ -942,7 +958,9 @@ auto Codegen::specializeFunction(
   func->setExported(node->isExported());
   auto linkage = node->isExported() ? Function::ExternalLinkage : Function::PrivateLinkage;
   llvm::Type* llvmReturnType = nullptr;
-  if (returnType->is(BaseType::TY_PTR) || returnType->is(BaseType::TY_CLASS)) {
+  if (returnType->is(BaseType::TY_FUNCTION)) {
+    llvmReturnType = getFuncValuePairLlvmType(); // closures are returned as (code, env) pairs
+  } else if (returnType->is(BaseType::TY_PTR) || returnType->is(BaseType::TY_CLASS)) {
     llvmReturnType = builder->getPtrTy();
   } else {
     llvmReturnType = returnType->getLlvmType();
@@ -1059,7 +1077,9 @@ auto Codegen::specializeLambda(const LambdaExpr* node, const std::vector<lesma::
   func->setDeclarationKind(ValueDeclarationKind::FUNCTION);
   func->setMangledName(mangledName);
   llvm::Type* llvmReturnType = nullptr;
-  if (returnType->is(BaseType::TY_PTR) || returnType->is(BaseType::TY_CLASS)) {
+  if (returnType->is(BaseType::TY_FUNCTION)) {
+    llvmReturnType = getFuncValuePairLlvmType(); // closures are returned as (code, env) pairs
+  } else if (returnType->is(BaseType::TY_PTR) || returnType->is(BaseType::TY_CLASS)) {
     llvmReturnType = builder->getPtrTy();
   } else {
     llvmReturnType = returnType->getLlvmType();
@@ -1247,6 +1267,7 @@ auto Codegen::specializeClass(const Class* node,
   auto saved = currentGenericTypes;
   auto* savedSelfSymbol = selfSymbol;
   currentGenericTypes = env;
+  ScopeRestore const moduleScope{scope, rootScope.get()}; // see emitClassMonomorph
 
   for (auto* constructorArgType : constructorArgTypes) {
     if (constructorArgType != nullptr) {
@@ -1325,7 +1346,7 @@ auto Codegen::specializeClass(const Class* node,
       } else {
         field->getValue()->accept(*this);
       }
-      elementLLVMTypes.push_back(getStoredAggregateFieldLlvmType(result->getType()));
+      elementLLVMTypes.push_back(getClassFieldStorageLlvmType(result->getType()));
       std::unique_ptr<Value> defaultVal;
       if (field->getValue() != nullptr) {
         defaultVal = std::move(result);

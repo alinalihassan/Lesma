@@ -93,6 +93,12 @@ When reporting errors, the Driver and Codegen use `showInline()` in `Common/Util
 
 Parsing does not attach comments/blank-line trivia (only the formatter needs it): use `Parser::parseWithTrivia()` for formatting.
 
+The formatter, the LSP completion walker, `AnalysisIndex` and the parser's trivia attacher walk the AST with `dynamic_cast` chains (only `Typechecker` and `Codegen` implement `ASTVisitor`): a new statement or expression node must be added to each of them, or it is silently skipped (the formatter aborts on an unknown statement).
+
+### Generic code from other modules
+
+Generic classes and functions are instantiated in the module that uses them, with that module's scopes. Names the template's own module declares (but the importer did not import) are found through `specializationHomeScopes` and the imported scopes (`lookupClassStructSymbol`, `findGenericClassAstForTemplateType`); functions defined in another LLVM module are called through a local declaration (`localizeFunctionValue`). Templates should still only use names that are exported (non-exported functions have private linkage in their module).
+
 ---
 
 ## How to compile the project

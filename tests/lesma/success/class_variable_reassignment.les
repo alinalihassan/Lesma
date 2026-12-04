@@ -1,0 +1,34 @@
+// Reassigning a class-typed variable (top level and in functions) releases the old object.
+class Base {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+
+class Child : Base {
+  func new(name: str) {
+    super.new(self, name)
+  }
+}
+
+var b = Base("b1")
+b = Base("b2")
+if b.name != "b2" {
+  exit(1)
+}
+var typed: Base = Base("t1")
+typed = Child("t2")
+if typed.name != "t2" {
+  exit(2)
+}
+
+func reassign() -> str {
+  var c = Base("c1")
+  c = Base("c2")
+  return c.name
+}
+if reassign() != "c2" {
+  exit(3)
+}

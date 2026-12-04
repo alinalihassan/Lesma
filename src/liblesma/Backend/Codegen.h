@@ -132,10 +132,27 @@ class Codegen final : public ASTVisitor {
 
   std::stack<llvm::BasicBlock*> breakBlocks;
   std::stack<llvm::BasicBlock*> continueBlocks;
-  std::stack<std::vector<Statement*>> deferStack;
+  std::vector<std::vector<Statement*>> deferStack;
   /** \c deferStack.size() after \c deferStack.emplace() for the current module/callable unit. */
   std::stack<size_t> deferBaselineStack;
   lesma::Value* currentFunction = nullptr;
+  /** Set by callNamedFunction: the function it called (the constructor for a class call). */
+  lesma::Value* lastCalledFunctionSymbol = nullptr;
+  /** Sets \p ref to \p value and restores the previous value when it goes out of scope. */
+  struct ScopeRestore {
+    SymbolTable*& ref;
+    SymbolTable* saved;
+    ScopeRestore(SymbolTable*& target, SymbolTable* value) : ref(target), saved(target) {
+      ref = value;
+    }
+    ~ScopeRestore() { ref = saved; }
+    ScopeRestore(const ScopeRestore&) = delete;
+    auto operator=(const ScopeRestore&) -> ScopeRestore& = delete;
+    ScopeRestore(ScopeRestore&&) = delete;
+    auto operator=(ScopeRestore&&) -> ScopeRestore& = delete;
+  };
+  /** Per defineFunction: the scope a specialized template was declared in (null otherwise). */
+  std::vector<SymbolTable*> specializationHomeScopes;
 
   std::vector<std::string> objectFiles;
   /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
@@ -511,7 +528,11 @@ protected:
   auto pushDeferBaseline() -> void;
   /** Run defers for all active loop frames, then this callable's defer list (for \c return). */
   auto flushDeferredFramesForReturn() -> void;
-  /** End of loop iteration / \c break / \c continue: run and pop one loop defer frame if any. */
+  /** Run every defer frame from the innermost down to \p lowestFrame (inclusive), keeping them. */
+  auto runDeferredFramesDownTo(size_t lowestFrame) -> void;
+  /** Defers, then ARC-owned locals: everything a callable runs before \c ret. */
+  auto emitReturnExitCleanups() -> void;
+  /** End of loop iteration / \c break / \c continue: run the innermost loop defer frame if any. */
   auto finishLoopDeferFrameIfAny() -> void;
   auto visit(const UnimplementedStatement* node) -> void override;
   auto visit(const ExpressionStatement* node) -> void override;
@@ -671,6 +692,10 @@ protected:
       -> llvm::Value*;
   auto emitArcRetain(llvm::Value* payloadPtr) -> void;
   auto emitArcRetainInline(llvm::Value* payloadPtr) -> void;
+  /** Closure value (stored pair, pair value or named function) as a `lesma.funcval` pair. */
+  auto emitClosurePairValue(llvm::Value* closure) -> llvm::Value*;
+  /** \p value, or a declaration in this module when it is a function defined in another one. */
+  auto localizeFunctionValue(llvm::Value* value) -> llvm::Value*;
   auto emitArcReleaseInline(llvm::Value* payloadPtr) -> void;
   auto emitArcReleaseNullableInline(llvm::Value* payloadPtr) -> void;
   /** Shared null-safe `__lesma_arc_retain` / `__lesma_arc_release` for this module. */

@@ -1,0 +1,66 @@
+// A lambda can call a closure it captured (a parameter or local of the enclosing function); the
+// captured closure keeps its own environment.
+func wrap(f: func() -> int) -> func() -> int {
+  return func() -> int {
+    return f() + 1
+  }
+}
+
+func twice(f: func(int) -> int) -> func(int) -> int {
+  return func(x: int) -> int {
+    return f(f(x))
+  }
+}
+
+var offset = 40
+let g = wrap(func() -> int {
+    return offset + 1
+  })
+offset = 100
+if g() != 102 {
+  exit(1)
+}
+let h = wrap(g)
+if h() != 103 {
+  exit(2)
+}
+
+func seven() -> int {
+  return 7
+}
+let w = wrap(seven)
+if w() != 8 {
+  exit(3)
+}
+
+func make_adder(n: int) -> func(int) -> int {
+  return func(x: int) -> int {
+    return x + n
+  }
+}
+let add3 = make_adder(3)
+let add6 = twice(add3)
+if add6(1) != 7 {
+  exit(4)
+}
+
+class Box<T> {
+  var make: func() -> T
+
+  func new(make: func() -> T) {
+    self.make = make
+  }
+}
+
+func lazy<T>(make: func() -> T) -> Box<T> {
+  return Box<T>(func() -> T {
+      return make()
+    })
+}
+let boxed = lazy<int>(func() -> int {
+    return 5
+  })
+let make = boxed.make
+if make() != 5 {
+  exit(5)
+}

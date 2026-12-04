@@ -740,6 +740,23 @@ auto Codegen::getClassFieldStorageLlvmType(lesma::Type* fieldType) -> llvm::Type
   return getStoredAggregateFieldLlvmType(fieldType);
 }
 
+auto Codegen::emitClosurePairValue(llvm::Value* closure) -> llvm::Value* {
+  llvm::StructType* pairTy = getFuncValuePairLlvmType();
+  if (closure->getType() == pairTy) {
+    return closure;
+  }
+  if (auto* fn = llvm::dyn_cast<llvm::Function>(closure)) {
+    // A named function: no environment.
+    llvm::Value* pair = llvm::UndefValue::get(pairTy);
+    pair = builder->CreateInsertValue(pair, fn, {0U});
+    pair =
+        builder->CreateInsertValue(pair, llvm::ConstantPointerNull::get(builder->getPtrTy()), {1U});
+    return builder->CreateInsertValue(pair, builder->getFalse(), {2U}, "closure.pair");
+  }
+  // Function-typed parameters and locals are stored pairs.
+  return builder->CreateLoad(pairTy, closure, "closure.pair");
+}
+
 auto Codegen::emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name)
     -> llvm::Value* {
   llvm::StructType* pairTy = getFuncValuePairLlvmType();

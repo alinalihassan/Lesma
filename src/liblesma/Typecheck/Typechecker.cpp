@@ -427,6 +427,36 @@ auto Typechecker::getOrCreateLambdaCaptureShadow(Value* outerSym, const std::str
   return raw;
 }
 
+auto Typechecker::lambdaCaptureShadowFor(Value* sym, const std::string& name, llvm::SMRange span)
+    -> Value* {
+  // A variable or parameter of an enclosing function (not a module global) used inside a lambda
+  // is captured: the lambda reads it through a shadow slot filled from its environment.
+  if (sym == nullptr || currentFunction == nullptr ||
+      !currentFunction->getName().starts_with("__lambda_") ||
+      (sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
+       sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER)) {
+    return nullptr;
+  }
+  SymbolTable* foundScope = nullptr;
+  for (SymbolTable* s = scope; s != nullptr && foundScope == nullptr; s = s->getParent()) {
+    for (Value* candidate : s->getSymbols()) {
+      if (candidate == sym) {
+        foundScope = s;
+        break;
+      }
+    }
+  }
+  if (foundScope == nullptr || foundScope->getParent() == nullptr) {
+    return nullptr;
+  }
+  for (SymbolTable* s = foundScope; s != nullptr; s = s->getParent()) {
+    if (s == currentFunctionRootScope()) {
+      return nullptr; // declared inside this lambda
+    }
+  }
+  return getOrCreateLambdaCaptureShadow(sym, name, span);
+}
+
 auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& methodName,
                                             const std::vector<Type*>& argTypes, llvm::SMRange span)
     -> ResolvedMethodCallInfo {
@@ -2463,7 +2493,10 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
           std::make_unique<Field>(field->name, substituteInType(field->type, env, active)));
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
-    funcType->setReturnType(substituteInType(t->getReturnType(), env, active));
+    // Class results are returned by pointer; `func() -> T` with T a class must say so too, as a
+    // function declared to return that class does.
+    funcType->setReturnType(
+        wrapReturnTypeIfNominal(substituteInType(t->getReturnType(), env, active)));
     funcType->setGenericParams(t->getGenericParams());
     funcType->setGenericParamTraitBounds(
         std::vector<std::vector<std::string>>(t->getGenericParamTraitBounds()));
@@ -3492,6 +3525,26 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   if (from->isEqual(to)) {
     return true;
   }
+  // Class values are object references: an instance of a subclass is a value of its base class.
+  auto classOf = [](Type* t) -> Type* {
+    if (t->is(BaseType::TY_CLASS)) {
+      return t;
+    }
+    if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+        t->getElementType()->is(BaseType::TY_CLASS)) {
+      return t->getElementType();
+    }
+    return nullptr;
+  };
+  if (Type* fromCls = classOf(from); fromCls != nullptr) {
+    if (Type* toCls = classOf(to); toCls != nullptr) {
+      for (Type* t = fromCls->getClassSuperclass(); t != nullptr; t = t->getClassSuperclass()) {
+        if (t->isEqual(toCls)) {
+          return true;
+        }
+      }
+    }
+  }
   if (from->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
       to->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
     Type* fromTemplate = from;
@@ -4198,6 +4251,31 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
       warnedUnusedVariableDecl;
   std::unordered_set<std::string> warnedUnusedParameter;
   std::unordered_set<std::string> warnedUnusedImport;
+  // `from m import *` binds every exported name to the same import statement: it is used if any of
+  // them is, and is reported once otherwise.
+  auto isImportStub = [](Value* v) {
+    return v->getCategory() == ValueCategory::MODULE_SYMBOL && v->getType() != nullptr &&
+           v->getType()->is(BaseType::TY_IMPORT);
+  };
+  std::unordered_set<llvm::SMRange, UnusedVarDeclSpanHash, UnusedVarDeclSpanEq> usedImportSpans;
+  // The name to report for each import statement: the module's own binding when there is one.
+  std::unordered_map<llvm::SMRange, std::string, UnusedVarDeclSpanHash, UnusedVarDeclSpanEq>
+      importReportName;
+  for (Value* v : blockScope->getSymbols()) {
+    if (!isImportStub(v)) {
+      continue;
+    }
+    if (v->isUsed()) {
+      usedImportSpans.insert(v->getDeclarationSpan());
+    }
+    std::string const moduleName =
+        std::filesystem::path(v->getType()->getDeclarationFilePath()).stem().string();
+    auto [it, inserted] = importReportName.try_emplace(v->getDeclarationSpan(), v->getName());
+    if (!inserted && v->getName() == moduleName) {
+      it->second = v->getName();
+    }
+  }
+  std::unordered_set<llvm::SMRange, UnusedVarDeclSpanHash, UnusedVarDeclSpanEq> warnedImportSpans;
   for (Value* v : blockScope->getSymbols()) {
     const std::string& n = v->getName();
     if (!n.empty() && n[0] == '_') {
@@ -4225,10 +4303,14 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
       }
       continue;
     }
-    if (v->getCategory() == ValueCategory::MODULE_SYMBOL && v->getType() != nullptr &&
-        v->getType()->is(BaseType::TY_IMPORT) && !v->isUsed()) {
-      if (warnedUnusedImport.insert(n).second) {
-        emitWarning(v->getDeclarationSpan(), "Unused import '" + n + "'");
+    if (isImportStub(v) && !v->isUsed()) {
+      llvm::SMRange const span = v->getDeclarationSpan();
+      if (usedImportSpans.contains(span) || !warnedImportSpans.insert(span).second) {
+        continue;
+      }
+      std::string const& reported = importReportName.contains(span) ? importReportName[span] : n;
+      if (warnedUnusedImport.insert(reported).second) {
+        emitWarning(span, "Unused import '" + reported + "'");
       }
     }
   }
@@ -6228,6 +6310,9 @@ auto Typechecker::visit(const Assignment* node) -> void {
       throw TypeCheckError(node->getSpan(), "Cannot assign to immutable variable {}",
                            lit->getValue());
     }
+    // A top-level variable assigned inside a function or lambda lives in module storage, as when
+    // it is read there.
+    noteModuleVariableUse(lit->getValue(), sym);
     if (binaryOp.has_value()) {
       markValueRead(sym);
     }
@@ -6655,6 +6740,11 @@ auto Typechecker::visit(const FuncCall* node) -> void {
   }
   if (!callee->getType()->is(BaseType::TY_FUNCTION)) {
     throw TypeCheckError(node->getSpan(), "Not a function: {}", node->getName());
+  }
+  // Calling a closure held by an enclosing function's variable or parameter captures it too.
+  if (Value* shadow = lambdaCaptureShadowFor(callee, node->getName(), node->getSpan())) {
+    markValueRead(callee);
+    callee = shadow;
   }
   node->setResolvedSymbol(callee);
   if (Type* expected = currentExpectedType(); expected != nullptr) {
@@ -8423,40 +8513,16 @@ auto Typechecker::visit(const Literal* node) -> void {
         }
       }
     }
-    if (currentFunction != nullptr && currentFunction->getName().starts_with("__lambda_")) {
-      SymbolTable* foundScope = nullptr;
-      for (SymbolTable* s = scope; s != nullptr && foundScope == nullptr; s = s->getParent()) {
-        for (Value* candidate : s->getSymbols()) {
-          if (candidate == sym) {
-            foundScope = s;
-            break;
-          }
-        }
+    if (Value* shadow = lambdaCaptureShadowFor(sym, node->getValue(), node->getSpan())) {
+      markValueRead(sym);
+      node->setResolvedSymbol(shadow);
+      result = std::make_unique<Value>(*shadow);
+      node->setLspFlowSensitiveType(nullptr);
+      if (Type* n = lookupUnionNarrowedType(node)) {
+        result->setType(n);
+        node->setLspFlowSensitiveType(n);
       }
-      if (foundScope != nullptr &&
-          (sym->getDeclarationKind() == ValueDeclarationKind::VARIABLE ||
-           sym->getDeclarationKind() == ValueDeclarationKind::PARAMETER) &&
-          foundScope->getParent() != nullptr) {
-        bool declaredInsideLambda = false;
-        for (SymbolTable* s = foundScope; s != nullptr; s = s->getParent()) {
-          if (s == currentFunctionRootScope()) {
-            declaredInsideLambda = true;
-            break;
-          }
-        }
-        if (!declaredInsideLambda) {
-          Value* shadow = getOrCreateLambdaCaptureShadow(sym, node->getValue(), node->getSpan());
-          markValueRead(sym);
-          node->setResolvedSymbol(shadow);
-          result = std::make_unique<Value>(*shadow);
-          node->setLspFlowSensitiveType(nullptr);
-          if (Type* n = lookupUnionNarrowedType(node)) {
-            result->setType(n);
-            node->setLspFlowSensitiveType(n);
-          }
-          break;
-        }
-      }
+      break;
     }
     node->setResolvedSymbol(sym);
     markValueRead(sym);

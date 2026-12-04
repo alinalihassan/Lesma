@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -621,7 +622,7 @@ auto Codegen::run() -> void {
     }
   }
 
-  deferStack.emplace();
+  deferStack.emplace_back();
   pushDeferBaseline();
   pushArcOwnedSlotFrame();
   if (parser->getAst() != nullptr) {
@@ -629,8 +630,8 @@ auto Codegen::run() -> void {
   }
   parser->getAst()->accept(*this);
 
-  auto instrs = deferStack.top();
-  deferStack.pop();
+  auto instrs = deferStack.back();
+  deferStack.pop_back();
   deferBaselineStack.pop();
 
   runDeferredStatements(instrs);
@@ -862,12 +863,29 @@ auto Codegen::dropDefinitionsImportsProvide() -> void {
   // compiled and cached with the import, instead of optimizing another one in every program.
   // Small ones come back as available_externally bodies for inlining.
   llvm::StringSet<> provided;
+  llvm::StringSet<> providedGlobals;
   for (auto& mod : linkedImports) {
     for (const llvm::Function& fn : *mod) {
       if (!fn.isDeclaration() && fn.hasWeakODRLinkage()) {
         provided.insert(fn.getName());
       }
     }
+    for (const llvm::GlobalVariable& gv : mod->globals()) {
+      if (!gv.isDeclaration() && gv.hasWeakODRLinkage()) {
+        providedGlobals.insert(gv.getName());
+      }
+    }
+  }
+  // ODR globals (type infos, vtables) must be one object program-wide: `is` compares type info
+  // addresses. The program would otherwise internalize its own copy.
+  for (llvm::GlobalVariable& gv : theModule->globals()) {
+    if (gv.isDeclaration() || !gv.hasLinkOnceODRLinkage() ||
+        !providedGlobals.contains(gv.getName())) {
+      continue;
+    }
+    gv.setInitializer(nullptr);
+    gv.setLinkage(llvm::GlobalValue::ExternalLinkage);
+    gv.setVisibility(llvm::GlobalValue::HiddenVisibility);
   }
   if (provided.empty()) {
     return;
