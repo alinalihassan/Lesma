@@ -81,6 +81,9 @@ def record(args: argparse.Namespace) -> int:
                   "cmake --build --preset Bench", file=sys.stderr)
             return 1
 
+    # Capture tree state before running: edits made while recording don't affect the binaries.
+    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    commit = git("rev-parse", "--short", "HEAD")
     totals: list[float] = []
     per_test: dict[str, list[float]] = {}
     with tempfile.TemporaryDirectory() as tmp:
@@ -117,13 +120,12 @@ def record(args: argparse.Namespace) -> int:
             scale = {"ns": 1, "us": 1e3, "ms": 1e6, "s": 1e9}[b["time_unit"]]
             micro.setdefault(b["run_name"], {})[f"{agg}_ns"] = round(b["real_time"] * scale, 1)
 
-    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
     baseline = {
         "schema": SCHEMA,
         "label": args.label,
         "note": args.note,
         "created": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "git": {"commit": git("rev-parse", "--short", "HEAD"),
+        "git": {"commit": commit,
                 "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "dirty": dirty},
         "machine": machine_info(),
         "llvm": llvm_version(bench_dir),
