@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -21,6 +22,7 @@
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringExtras.h>
+#include <llvm/ADT/StringSet.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/Config/llvm-config.h>
@@ -97,7 +99,12 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
     throw CodegenError({}, "Target not available:\n{}", error);
   }
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
-  llvm::TargetOptions const opt;
+  llvm::TargetOptions opt;
+#if !defined(__APPLE__) && !defined(_WIN32)
+  // Lets the ELF linker's --gc-sections drop unused functions (Mach-O already splits per symbol).
+  opt.FunctionSections = true;
+  opt.DataSections = true;
+#endif
   return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
       targetTriple, cpu, features, opt, llvm::Reloc::Model(), std::nullopt, level));
 }
@@ -254,10 +261,11 @@ auto Codegen::emitObjectBuffer(llvm::Module& mod, llvm::TargetMachine& tm)
                                                          /*RequiresNullTerminator=*/false);
 }
 
-auto Codegen::codegenPartitions(llvm::CodeGenOptLevel level, bool allowSplit)
+auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool allowSplit,
+                            const std::string& moduleTag, llvm::TargetMachine* reuseTm)
     -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
   size_t instructionCount = 0;
-  for (const llvm::Function& fn : *theModule) {
+  for (const llvm::Function& fn : mod) {
     instructionCount += fn.getInstructionCount();
   }
   // Below a few thousand instructions, splitting and the bitcode round trip into per-thread
@@ -269,16 +277,43 @@ auto Codegen::codegenPartitions(llvm::CodeGenOptLevel level, bool allowSplit)
 
   std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
   if (partitions <= 1U || !allowSplit) {
-    targetMachine->setOptLevel(level);
-    objects.push_back(emitObjectBuffer(*theModule, *targetMachine));
+    if (reuseTm != nullptr) {
+      reuseTm->setOptLevel(level);
+      objects.push_back(emitObjectBuffer(mod, *reuseTm));
+    } else {
+      auto tm = createHostTargetMachine(level);
+      objects.push_back(emitObjectBuffer(mod, *tm));
+    }
     return objects;
+  }
+
+  // SplitModule makes local symbols external (hidden) so partitions can reference each other.
+  // Every module of the program is split on its own, so rename those symbols in each partition
+  // with a module-unique prefix, or two modules' objects would define the same names
+  // (`__llvmsplit_unnamed.N`, or a helper both have privately). Same rule in every partition,
+  // so references between them still match. (\p moduleTag, not the module's identifier: modules
+  // read back from bitcode all have the same one.)
+  llvm::XXH128_hash_t const tagHash =
+      llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(moduleTag.data()), moduleTag.size());
+  std::string const prefix = fmt::format("__lesma_m{:016x}.", tagHash.low64);
+  llvm::StringSet<> localNames;
+  for (const llvm::GlobalValue& gv : mod.global_values()) {
+    if (gv.hasLocalLinkage() && gv.hasName()) {
+      localNames.insert(gv.getName());
+    }
   }
 
   // LLVMContext is not thread-safe: hand each partition to its worker as bitcode.
   std::vector<llvm::SmallVector<char, 0>> partBitcode;
   llvm::SplitModule(
-      *theModule, partitions,
-      [&partBitcode](std::unique_ptr<llvm::Module> part) -> void {
+      mod, partitions,
+      [&partBitcode, &localNames, &prefix](std::unique_ptr<llvm::Module> part) -> void {
+        for (llvm::GlobalValue& gv : part->global_values()) {
+          if (gv.hasName() && (localNames.contains(gv.getName()) ||
+                               gv.getName().starts_with("__llvmsplit_unnamed"))) {
+            gv.setName(prefix + gv.getName().str());
+          }
+        }
         llvm::SmallVector<char, 0>& buffer = partBitcode.emplace_back();
         llvm::raw_svector_ostream out(buffer);
         llvm::WriteBitcodeToFile(*part, out);
@@ -317,53 +352,158 @@ auto Codegen::codegenPartitions(llvm::CodeGenOptLevel level, bool allowSplit)
   return objects;
 }
 
+auto Codegen::optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt,
+                                        llvm::CodeGenOptLevel level, const std::string& moduleTag)
+    -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
+  llvm::LLVMContext ctx;
+  llvm::MemoryBufferRef const ref(llvm::StringRef(bitcode.data(), bitcode.size()), "lesma-module");
+  auto modOrErr = llvm::parseBitcodeFile(ref, ctx);
+  if (!modOrErr) {
+    throw CodegenError({}, std::string("Could not read module bitcode: ") +
+                               llvm::toString(modOrErr.takeError()));
+  }
+  auto tm = createHostTargetMachine(level);
+  runOptimizationPipeline(**modOrErr, *tm, opt);
+  return codegenModule(**modOrErr, level, /*allowSplit=*/true, moduleTag);
+}
+
 auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
   auto timed = [this](const char* phase, auto&& fn) -> decltype(auto) {
     return performanceTimer != nullptr ? performanceTimer->measure(phase, fn) : fn();
   };
+  llvm::CodeGenOptLevel const level = codegenOptLevelFor(opt, emitArcDebug);
 
-  std::optional<std::string> const cacheDir = dumpIr ? std::nullopt : objectCacheDir();
-  std::string cachePath;
-  if (cacheDir.has_value()) {
-    std::string const key = timed("Hashing", [&]() -> std::string {
-      llvm::SmallVector<char, 0> bitcode;
-      llvm::raw_svector_ostream out(bitcode);
-      llvm::WriteBitcodeToFile(*theModule, out);
-      return objectCacheKey(bitcode, opt);
-    });
-    cachePath = *cacheDir + "/llvmcache-" + key;
-    auto cached = timed("Object Cache",
-                        [&]() -> std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>> {
-                          return readCachedObjects(cachePath);
-                        });
-    if (cached.has_value()) {
-      return std::move(*cached);
-    }
+  // One object set per module: the program, then each import (stdlib included). Imports do not
+  // depend on the program, so their objects come from the cache for every program after the
+  // first; only the program module is optimized and code-generated again.
+  struct ModuleJob {
+    llvm::Module* mod = nullptr;
+    std::string label;
+    bool validIr = true;
+    llvm::SmallVector<char, 0> bitcode;
+    std::string cachePath;
+    std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+    bool fromCache = false;
+    std::string error;
+  };
+  std::deque<ModuleJob> jobs; // never relocates (ModuleJob is not cheaply movable)
+  jobs.push_back(ModuleJob{.mod = theModule.get(), .label = "program"});
+  for (auto& imported : linkedImports) {
+    jobs.push_back(ModuleJob{.mod = imported.get(), .label = imported->getModuleIdentifier()});
   }
 
-  // Splitting the module for parallel codegen round-trips it through bitcode, which rejects
-  // invalid IR. Debug builds treat that as the compiler bug it is; release builds code-generate
-  // such a module whole, which (like before) tolerates layout-compatible type mismatches.
-  bool const validIr =
-      timed("Verifying", [&]() -> bool { return !llvm::verifyModule(*theModule, nullptr); });
-#ifdef LESMA_VERIFY_IR
-  if (!validIr) {
-    verifyIrModuleOrThrow("program");
-  }
-#endif
-  timed("Optimizing", [&]() -> void { optimize(opt); });
+  // -d ir prints the optimized IR: compile in place and skip the cache.
   if (dumpIr) {
-    lesma::print(LogType::DEBUG, "LLVM IR (after optimization):\n");
-    std::fflush(stdout);
-    dump();
+    std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+    for (ModuleJob& job : jobs) {
+      runOptimizationPipeline(*job.mod, *targetMachine, opt);
+      lesma::print(LogType::DEBUG, "LLVM IR (after optimization) of {}:\n", job.label);
+      std::fflush(stdout);
+      job.mod->print(llvm::outs(), nullptr);
+      llvm::outs().flush();
+      for (auto& obj :
+           codegenModule(*job.mod, level, /*allowSplit=*/false, job.label, targetMachine.get())) {
+        objects.push_back(std::move(obj));
+      }
+    }
+    return objects;
   }
-  auto objects =
-      timed("Code Generation", [&]() -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
-        return codegenPartitions(codegenOptLevelFor(opt, emitArcDebug), /*allowSplit=*/validIr);
-      });
-  if (cacheDir.has_value()) {
-    writeCachedObjects(*cacheDir, cachePath, objects);
+
+  std::optional<std::string> const cacheDir = objectCacheDir();
+  // The cache key is a hash of each module's bitcode. Modules compiled on worker threads also
+  // travel as bitcode (LLVMContext is not thread-safe); invalid IR does not survive that round
+  // trip: debug builds reject it as the compiler bug it is, release builds compile it in place.
+  auto writeBitcode = [](ModuleJob& job) -> void {
+    if (job.bitcode.empty()) {
+      llvm::raw_svector_ostream out(job.bitcode);
+      llvm::WriteBitcodeToFile(*job.mod, out);
+    }
+  };
+  timed("Hashing", [&]() -> void {
+    for (ModuleJob& job : jobs) {
+      job.validIr = !llvm::verifyModule(*job.mod, nullptr);
+#ifdef LESMA_VERIFY_IR
+      if (!job.validIr) {
+        std::string err;
+        llvm::raw_string_ostream os(err);
+        llvm::verifyModule(*job.mod, &os);
+        throw CodegenError({}, std::string("Invalid LLVM IR (") + job.label + "):\n" + err);
+      }
+#endif
+      if (cacheDir.has_value()) {
+        writeBitcode(job);
+        job.cachePath = *cacheDir + "/llvmcache-" + objectCacheKey(job.bitcode, opt);
+      }
+    }
+  });
+  timed("Object Cache", [&]() -> void {
+    for (ModuleJob& job : jobs) {
+      if (!job.cachePath.empty()) {
+        if (auto cached = readCachedObjects(job.cachePath)) {
+          job.objects = std::move(*cached);
+          job.fromCache = true;
+        }
+      }
+    }
+  });
+
+  timed("Optimizing + Code Generation", [&]() -> void {
+    std::vector<ModuleJob*> misses;
+    for (ModuleJob& job : jobs) {
+      if (job.objects.empty()) {
+        misses.push_back(&job);
+      }
+    }
+    // One module to build (the usual case: the program, its imports cached or linked in):
+    // compile it in place, no bitcode round trip; its codegen still splits across threads.
+    auto compileInPlace = [&](ModuleJob& job) -> void {
+      timed("Optimizing",
+            [&]() -> void { runOptimizationPipeline(*job.mod, *targetMachine, opt); });
+      job.objects =
+          timed("Code Generation", [&]() -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
+            return codegenModule(*job.mod, level, /*allowSplit=*/job.validIr, job.label,
+                                 targetMachine.get());
+          });
+    };
+    std::vector<ModuleJob*> parallel;
+    for (ModuleJob* job : misses) {
+      if (misses.size() == 1U || !job->validIr) {
+        compileInPlace(*job);
+      } else {
+        writeBitcode(*job);
+        parallel.push_back(job);
+      }
+    }
+    if (!parallel.empty()) {
+      llvm::DefaultThreadPool pool(llvm::hardware_concurrency(parallel.size()));
+      for (ModuleJob* job : parallel) {
+        pool.async([job, opt, level]() -> void {
+          try {
+            job->objects = optimizeAndCodegenBitcode(job->bitcode, opt, level, job->label);
+          } catch (const LesmaError& err) {
+            job->error = err.what();
+          }
+        });
+      }
+      pool.wait();
+    }
+    for (ModuleJob* job : parallel) {
+      if (!job->error.empty()) {
+        throw CodegenError({}, std::string("Code generation failed for ") + job->label + ": " +
+                                   job->error);
+      }
+    }
+  });
+
+  std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+  for (ModuleJob& job : jobs) {
+    if (!job.cachePath.empty() && !job.fromCache && !job.objects.empty()) {
+      writeCachedObjects(*cacheDir, job.cachePath, job.objects);
+    }
+    for (auto& obj : job.objects) {
+      objects.push_back(std::move(obj));
+    }
   }
   return objects;
 }

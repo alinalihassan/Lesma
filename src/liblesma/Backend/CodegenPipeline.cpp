@@ -7,7 +7,9 @@
 #include <vector>
 
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
+#include <llvm/ADT/StringSet.h>
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/BinaryFormat/Dwarf.h>
@@ -19,6 +21,7 @@
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DIBuilder.h>
+#include <llvm/IR/DebugInfo.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
@@ -57,7 +60,9 @@
 #include <llvm/Transforms/Scalar/LoopPassManager.h>
 #include <llvm/Transforms/Scalar/LoopUnrollPass.h>
 #include <llvm/Transforms/Scalar/SROA.h>
+#include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/Mem2Reg.h>
+#include <llvm/Transforms/Utils/ValueMapper.h>
 #include <llvm/Transforms/Vectorize/LoopVectorize.h>
 
 #include "Codegen.h"
@@ -388,6 +393,11 @@ auto Codegen::verifyIrModuleOrThrow(const std::string& contextLabel) const -> vo
 }
 
 auto Codegen::optimize(OptimizationLevel opt) -> void {
+  runOptimizationPipeline(*theModule, *targetMachine, opt);
+}
+
+auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
+                                      OptimizationLevel opt) -> void {
   if (opt == OptimizationLevel::O0) {
     return;
   }
@@ -395,16 +405,16 @@ auto Codegen::optimize(OptimizationLevel opt) -> void {
   llvm::FunctionAnalysisManager fam;
   llvm::CGSCCAnalysisManager cgam;
   llvm::ModuleAnalysisManager mam;
-  llvm::PassBuilder pb(&*targetMachine);
+  llvm::PassBuilder pb(&tm);
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cgam);
   pb.registerFunctionAnalyses(fam);
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
-  // LLVM's standard pipeline: function simplification and CGSCC inlining (across the stdlib too,
-  // since it is linked in), then loop and vectorization passes.
+  // LLVM's standard pipeline: function simplification and CGSCC inlining (including the stdlib
+  // functions imported available_externally), then loop and vectorization passes.
   llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(opt);
-  mpm.run(*theModule, mam);
+  mpm.run(mod, mam);
 }
 
 auto Codegen::writeAndLinkExecutable(const std::string& output,
@@ -487,6 +497,13 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
 
   // Suppress linker warnings
   args.push_back("-w");
+  // Each import (stdlib included) is its own object holding all of its code; drop what the
+  // program does not reach.
+#ifdef __APPLE__
+  args.push_back("-dead_strip");
+#elif !defined(_WIN32)
+  args.push_back("--gc-sections");
+#endif
   // Files
   args.push_back("-o");
   args.push_back(output.c_str());
@@ -769,43 +786,67 @@ auto Codegen::run() -> void {
 
   finalizeDebugMetadata();
   if (isMain) {
-    linkImportedModules();
+    prepareProgramModules();
   }
 }
 
 auto Codegen::markOdrDefinitions(llvm::Module& mod) -> void {
-  // Generic instantiations (mangled with a `|<type args>` binding suffix) and per-type ARC
-  // helpers are emitted by every module that needs them. Modules share their Lesma types, so the
-  // same mangled name always denotes the same code: let the linker keep one copy, as C++ does
-  // for template instantiations.
+  // Generic instantiations (mangled with a `|<type args>` binding suffix), per-type ARC helpers,
+  // vtables and type infos are emitted by every module that needs them. Modules share their
+  // Lesma types, so the same name always denotes the same code: weak_odr lets the linker keep
+  // one copy (as for C++ template instantiations) while a module optimized on its own still
+  // emits it for the other objects that reference it (linkonce_odr would let it drop them).
+  auto isOdr = [](llvm::StringRef name) -> bool {
+    return name.starts_with("__lesma_arc_") || name.contains('|') ||
+           name.starts_with("lesma.vt.") || name.starts_with("lesma.any.typeinfo");
+  };
   for (llvm::Function& fn : mod) {
-    if (fn.isDeclaration()) {
-      continue;
-    }
-    llvm::StringRef const name = fn.getName();
-    if (name.starts_with("__lesma_arc_") || name.contains('|')) {
-      fn.setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+    if (!fn.isDeclaration() && (isOdr(fn.getName()) || fn.hasLinkOnceODRLinkage())) {
+      fn.setLinkage(llvm::GlobalValue::WeakODRLinkage);
       fn.setVisibility(llvm::GlobalValue::HiddenVisibility);
+    }
+  }
+  for (llvm::GlobalVariable& gv : mod.globals()) {
+    if (!gv.isDeclaration() && gv.hasLinkOnceODRLinkage()) {
+      gv.setLinkage(llvm::GlobalValue::WeakODRLinkage);
+      gv.setVisibility(llvm::GlobalValue::HiddenVisibility);
     }
   }
 }
 
-auto Codegen::linkImportedModules() -> void {
-  markOdrDefinitions(*theModule);
-  llvm::Linker linker(*theModule);
+auto Codegen::prepareProgramModules() -> void {
   for (auto& mod : linkedImports) {
     markOdrDefinitions(*mod);
-    if (linker.linkInModule(std::move(mod))) {
-      throw CodegenError({}, "Internal error: could not link imported module IR");
-    }
   }
-  linkedImports.clear();
-  // The program is one module now and `main` is its only entry point (it runs the module
-  // initializers too), so everything else may be inlined, specialized or dropped when unused.
+  // Separate objects pay off when the imports' objects are reused from the cache: at -O2/-O3 an
+  // edited program then only re-optimizes its own module. Without the cache, or at -O0/-O1
+  // where optimizing is cheap, one linked module is faster: dead-code elimination drops the
+  // stdlib the program does not use before anything is compiled.
+  bool const perModule = optimizationLevelForDebug != OptimizationLevel::O0 &&
+                         optimizationLevelForDebug != OptimizationLevel::O1 &&
+                         objectCacheDir().has_value();
+  if (!perModule) {
+    markOdrDefinitions(*theModule);
+    llvm::Linker linker(*theModule);
+    for (auto& mod : linkedImports) {
+      if (linker.linkInModule(std::move(mod))) {
+        throw CodegenError({}, "Internal error: could not link imported module IR");
+      }
+    }
+    linkedImports.clear();
+  } else {
+    dropDefinitionsImportsProvide();
+  }
+  // `main` is the program's only entry point (it runs the module initializers too), so the rest
+  // of the program module may be inlined or dropped.
   llvm::internalizeModule(
       *theModule, [](const llvm::GlobalValue& gv) -> bool { return gv.getName() == "main"; });
-  // Drop the parts of the stdlib (and of other imports) the program never reaches before any
-  // further work: hashing, optimization and code generation then only see reachable code.
+  if (perModule && !emitDebugInfo) {
+    importInlinableDefinitions();
+    // Cloning across modules adds an (empty) llvm.dbg.cu, which reads back from bitcode as
+    // malformed debug info and prints a warning; there is no debug info without -g anyway.
+    llvm::StripDebugInfo(*theModule);
+  }
   llvm::ModuleAnalysisManager mam;
   llvm::PassBuilder pb(&*targetMachine);
   pb.registerModuleAnalyses(mam);
@@ -813,6 +854,179 @@ auto Codegen::linkImportedModules() -> void {
   mpm.addPass(llvm::GlobalDCEPass());
   mpm.addPass(llvm::StripDeadPrototypesPass());
   mpm.run(*theModule, mam);
+}
+
+auto Codegen::dropDefinitionsImportsProvide() -> void {
+  // Generic instantiations and ARC helpers the program shares with an import (both emit
+  // `dict<str, JsonValue>` methods, say) are identical code: use the import's copy, which is
+  // compiled and cached with the import, instead of optimizing another one in every program.
+  // Small ones come back as available_externally bodies for inlining.
+  llvm::StringSet<> provided;
+  for (auto& mod : linkedImports) {
+    for (const llvm::Function& fn : *mod) {
+      if (!fn.isDeclaration() && fn.hasWeakODRLinkage()) {
+        provided.insert(fn.getName());
+      }
+    }
+  }
+  if (provided.empty()) {
+    return;
+  }
+  auto isOdrName = [](llvm::StringRef name) -> bool {
+    return name.starts_with("__lesma_arc_") || name.contains('|');
+  };
+  for (llvm::Function& fn : *theModule) {
+    if (fn.isDeclaration() || !isOdrName(fn.getName()) || !provided.contains(fn.getName())) {
+      continue;
+    }
+    fn.deleteBody();
+    fn.setLinkage(llvm::GlobalValue::ExternalLinkage);
+    fn.setVisibility(llvm::GlobalValue::HiddenVisibility);
+  }
+}
+
+auto Codegen::collectReferencedGlobals(const llvm::Function& fn,
+                                       llvm::SmallPtrSetImpl<const llvm::GlobalValue*>& out)
+    -> void {
+  llvm::SmallVector<const llvm::Constant*, 16> pending;
+  llvm::SmallPtrSet<const llvm::Constant*, 32> seen;
+  for (const llvm::BasicBlock& bb : fn) {
+    for (const llvm::Instruction& inst : bb) {
+      for (const llvm::Value* op : inst.operands()) {
+        if (const auto* c = llvm::dyn_cast<llvm::Constant>(op)) {
+          pending.push_back(c);
+        }
+      }
+    }
+  }
+  while (!pending.empty()) {
+    const llvm::Constant* c = pending.pop_back_val();
+    if (!seen.insert(c).second) {
+      continue;
+    }
+    if (const auto* gv = llvm::dyn_cast<llvm::GlobalValue>(c)) {
+      out.insert(gv);
+      continue;
+    }
+    for (const llvm::Value* op : c->operands()) {
+      if (const auto* inner = llvm::dyn_cast<llvm::Constant>(op)) {
+        pending.push_back(inner);
+      }
+    }
+  }
+}
+
+auto Codegen::importInlinableDefinitions() -> void {
+  // ThinLTO-style function import: the program calls into imports through declarations, which
+  // keeps the stdlib objects independent of the program (and cacheable) but hides small helpers
+  // (`str.len`, `print`, list accessors) from the inliner. Copy the bodies of small callees into
+  // the program as available_externally: the optimizer may inline them and then drops the
+  // copies; calls it keeps go to the import's own object.
+  constexpr unsigned MAX_IMPORTED_INSTRUCTIONS = 60;
+  constexpr int IMPORT_ROUNDS = 2; // also bring in what imported bodies call
+  llvm::Module& dest = *theModule;
+  for (int round = 0; round < IMPORT_ROUNDS; ++round) {
+    bool importedAny = false;
+    for (auto& srcPtr : linkedImports) {
+      for (llvm::Function& srcFn : *srcPtr) {
+        if (srcFn.isDeclaration() || srcFn.hasLocalLinkage() ||
+            srcFn.getInstructionCount() > MAX_IMPORTED_INSTRUCTIONS) {
+          continue;
+        }
+        llvm::Function* destFn = dest.getFunction(srcFn.getName());
+        if (destFn == nullptr || !destFn->isDeclaration() ||
+            destFn->getFunctionType() != srcFn.getFunctionType()) {
+          continue;
+        }
+        importedAny |= importDefinitionInto(srcFn, *destFn);
+      }
+    }
+    if (!importedAny) {
+      break;
+    }
+  }
+}
+
+auto Codegen::importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn) -> bool {
+  llvm::Module& dest = *destFn.getParent();
+  llvm::SmallPtrSet<const llvm::GlobalValue*, 16> referenced;
+  collectReferencedGlobals(srcFn, referenced);
+  llvm::ValueToValueMapTy vmap;
+  // Map every global the body uses into the program first; give up on anything that cannot be
+  // referenced from another module (local functions, non-constant local data, aliases).
+  for (const llvm::GlobalValue* gv : referenced) {
+    if (const auto* fn = llvm::dyn_cast<llvm::Function>(gv)) {
+      if (fn->hasLocalLinkage()) {
+        return false;
+      }
+      // Intrinsics too: a declaration with the same (mangled) name is the same intrinsic.
+      llvm::Function* existing = dest.getFunction(fn->getName());
+      if (existing != nullptr && existing->getFunctionType() != fn->getFunctionType()) {
+        return false;
+      }
+      if (existing == nullptr) {
+        existing = llvm::Function::Create(fn->getFunctionType(), llvm::GlobalValue::ExternalLinkage,
+                                          fn->getName(), dest);
+        existing->setAttributes(fn->getAttributes());
+        existing->setCallingConv(fn->getCallingConv());
+      }
+      vmap[fn] = existing;
+      continue;
+    }
+    const auto* var = llvm::dyn_cast<llvm::GlobalVariable>(gv);
+    if (var == nullptr) {
+      return false;
+    }
+    if (var->hasLocalLinkage()) {
+      // String literals and other private constants: give the program its own copy.
+      if (!var->isConstant() || !var->hasInitializer()) {
+        return false;
+      }
+      llvm::SmallPtrSet<const llvm::GlobalValue*, 4> nested;
+      llvm::SmallVector<const llvm::Constant*, 4> stack{var->getInitializer()};
+      while (!stack.empty()) {
+        const llvm::Constant* c = stack.pop_back_val();
+        if (llvm::isa<llvm::GlobalValue>(c)) {
+          return false;
+        }
+        for (const llvm::Value* op : c->operands()) {
+          stack.push_back(llvm::cast<llvm::Constant>(op));
+        }
+      }
+      auto* copy = new llvm::GlobalVariable(
+          dest, var->getValueType(), true, llvm::GlobalValue::PrivateLinkage,
+          const_cast<llvm::Constant*>(
+              var->getInitializer()), // NOLINT(cppcoreguidelines-pro-type-const-cast)
+          var->getName());
+      copy->setUnnamedAddr(var->getUnnamedAddr());
+      copy->setAlignment(var->getAlign());
+      vmap[var] = copy;
+      continue;
+    }
+    llvm::GlobalVariable* existing = dest.getGlobalVariable(var->getName(), true);
+    if (existing != nullptr && existing->getValueType() != var->getValueType()) {
+      return false;
+    }
+    if (existing == nullptr) {
+      existing =
+          new llvm::GlobalVariable(dest, var->getValueType(), var->isConstant(),
+                                   llvm::GlobalValue::ExternalLinkage, nullptr, var->getName());
+      existing->setAlignment(var->getAlign());
+      existing->setThreadLocalMode(var->getThreadLocalMode());
+    }
+    vmap[var] = existing;
+  }
+  auto destArg = destFn.arg_begin();
+  for (const llvm::Argument& arg : srcFn.args()) {
+    destArg->setName(arg.getName());
+    vmap[&arg] = &*destArg++;
+  }
+  llvm::SmallVector<llvm::ReturnInst*, 4> returns;
+  llvm::CloneFunctionInto(&destFn, &srcFn, vmap, llvm::CloneFunctionChangeType::DifferentModule,
+                          returns);
+  destFn.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+  destFn.setVisibility(llvm::GlobalValue::DefaultVisibility);
+  return true;
 }
 
 auto Codegen::dump() -> void { theModule->print(outs(), nullptr); }

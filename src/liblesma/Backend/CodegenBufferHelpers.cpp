@@ -181,7 +181,45 @@ auto Codegen::emitArcFreePayload(llvm::Value* payloadPtr) -> void {
   emitFree(raw);
 }
 
+auto Codegen::getOrCreateArcRefcountHelper(bool release) -> llvm::Function* {
+  // Retain/release as one shared (null-safe) function each instead of a few blocks at every use:
+  // ARC sites are everywhere, and inlining them made the IR (and -O0 code generation) much
+  // larger. Optimized builds inline them back where it pays.
+  llvm::StringRef const name = release ? "__lesma_arc_release" : "__lesma_arc_retain";
+  if (llvm::Function* existing = theModule->getFunction(name)) {
+    return existing;
+  }
+  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
+  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::LinkOnceODRLinkage, name, *theModule);
+  fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  fn->addFnAttr(llvm::Attribute::NoUnwind);
+  fn->addFnAttr(llvm::Attribute::InlineHint);
+  auto savedIp = builder->saveIP();
+  auto savedLoc = builder->getCurrentDebugLocation();
+  builder->SetCurrentDebugLocation(llvm::DebugLoc());
+  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
+  builder->SetInsertPoint(entry);
+  llvm::Value* payload = fn->getArg(0);
+  if (release) {
+    emitArcReleaseNullableInline(payload);
+  } else {
+    emitArcRetainInline(payload);
+  }
+  builder->CreateRetVoid();
+  builder->restoreIP(savedIp);
+  builder->SetCurrentDebugLocation(savedLoc);
+  return fn;
+}
+
 auto Codegen::emitArcRetain(llvm::Value* payloadPtr) -> void {
+  if (emitArcDebug || emitArcTrace) {
+    emitArcRetainInline(payloadPtr);
+    return;
+  }
+  builder->CreateCall(getOrCreateArcRefcountHelper(false), {payloadPtr});
+}
+
+auto Codegen::emitArcRetainInline(llvm::Value* payloadPtr) -> void {
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
   auto* retainBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.retain", parentFn);
   auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.retain.done", parentFn);
@@ -214,6 +252,14 @@ auto Codegen::emitArcRetain(llvm::Value* payloadPtr) -> void {
 // Precondition: `payloadPtr` is non-null. Callers that may have a null payload must route through
 // `emitArcReleaseNullable()`, which performs the null check before delegating here.
 auto Codegen::emitArcRelease(llvm::Value* payloadPtr) -> void {
+  if (emitArcDebug || emitArcTrace) {
+    emitArcReleaseInline(payloadPtr);
+    return;
+  }
+  builder->CreateCall(getOrCreateArcRefcountHelper(true), {payloadPtr});
+}
+
+auto Codegen::emitArcReleaseInline(llvm::Value* payloadPtr) -> void {
   auto* headerTy = getOrCreateArcHeaderType();
   auto* headerSize =
       builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
@@ -248,6 +294,14 @@ auto Codegen::emitArcRelease(llvm::Value* payloadPtr) -> void {
 }
 
 auto Codegen::emitArcReleaseNullable(llvm::Value* payloadPtr) -> void {
+  if (emitArcDebug || emitArcTrace) {
+    emitArcReleaseNullableInline(payloadPtr);
+    return;
+  }
+  builder->CreateCall(getOrCreateArcRefcountHelper(true), {payloadPtr});
+}
+
+auto Codegen::emitArcReleaseNullableInline(llvm::Value* payloadPtr) -> void {
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
   auto* releaseBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.release", parentFn);
   auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.release.done", parentFn);
@@ -255,7 +309,7 @@ auto Codegen::emitArcReleaseNullable(llvm::Value* payloadPtr) -> void {
       builder->CreateICmpEQ(payloadPtr, llvm::ConstantPointerNull::get(builder->getPtrTy())),
       doneBlock, releaseBlock);
   builder->SetInsertPoint(releaseBlock);
-  emitArcRelease(payloadPtr);
+  emitArcReleaseInline(payloadPtr);
   builder->CreateBr(doneBlock);
   builder->SetInsertPoint(doneBlock);
 }

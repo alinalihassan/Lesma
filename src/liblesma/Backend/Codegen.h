@@ -138,8 +138,8 @@ class Codegen final : public ASTVisitor {
   lesma::Value* currentFunction = nullptr;
 
   std::vector<std::string> objectFiles;
-  /// IR of every imported module, dependencies first. The main module links them into itself
-  /// (\c linkImportedModules) before optimization.
+  /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
+  /// own, see buildObjects); the main module references their symbols.
   std::vector<std::unique_ptr<llvm::Module>> linkedImports;
   std::shared_ptr<std::vector<std::string>> importedModules;
   std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>>
@@ -153,6 +153,8 @@ class Codegen final : public ASTVisitor {
   /** Maps `import "m"` alias -> absolute path of `m` (for resolving exported globals). */
   std::unordered_map<std::string, std::string> importAliasToModulePath;
   std::unordered_map<std::string, llvm::StructType*> listStructTypes;
+  /// `*Class` argument type per class, for call lowering (appendCallableArgument).
+  std::unordered_map<lesma::Type*, lesma::Type*> pointerTypeForClass;
   /// Named LLVM struct types by name, shared by the main module and every import (they share one
   /// LLVMContext). Lowering a Lesma type in two modules must give one LLVM type: otherwise calls
   /// across modules pass layout-identical but distinct types, which is invalid IR once the
@@ -335,10 +337,19 @@ protected:
       -> void;
   [[nodiscard]] static auto emitObjectBuffer(llvm::Module& mod, llvm::TargetMachine& tm)
       -> std::unique_ptr<llvm::MemoryBuffer>;
-  /** Code-generate the (optimized) module, split across threads when it is large and
+  /** Code-generate the (optimized) \p mod, split across threads when it is large and
    *  \p allowSplit (the IR verified). */
-  auto codegenPartitions(llvm::CodeGenOptLevel level, bool allowSplit)
+  [[nodiscard]] static auto codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level,
+                                          bool allowSplit, const std::string& moduleTag,
+                                          llvm::TargetMachine* reuseTm = nullptr)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  /** Optimize and code-generate a module given as bitcode, in its own LLVMContext. */
+  [[nodiscard]] static auto
+  optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt,
+                            llvm::CodeGenOptLevel level, const std::string& moduleTag)
+      -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  static auto runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
+                                      OptimizationLevel opt) -> void;
 
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
@@ -436,11 +447,23 @@ protected:
   /** \p fresh (named \p name, body already set) or an identical struct another module made
    *  under the same name; registers \p fresh when it is the first. */
   auto unifySharedStruct(const std::string& name, llvm::StructType* fresh) -> llvm::StructType*;
-  /** Give compiler-generated ODR definitions (generic instantiations, ARC helpers) linkonce_odr
-   *  linkage so identical copies from several modules merge when linked. */
+  /** Give compiler-generated ODR definitions (generic instantiations, ARC helpers, vtables)
+   *  weak_odr linkage so identical copies from several modules merge when linked. */
   static auto markOdrDefinitions(llvm::Module& mod) -> void;
-  /** Link \c linkedImports into the main module and internalize all but `main`. */
-  auto linkImportedModules() -> void;
+  /** Ready the program for code generation: at -O2/-O3 with the object cache, keep imports as
+   *  separate modules (ODR linkage, small callees imported for inlining); otherwise link them
+   *  into the program module. Then internalize all but `main` and drop dead code. */
+  auto prepareProgramModules() -> void;
+  /** Turn the program's copies of ODR functions an import also defines into declarations. */
+  auto dropDefinitionsImportsProvide() -> void;
+  /** Copy small import functions the program calls into it as available_externally. */
+  auto importInlinableDefinitions() -> void;
+  /** Clone \p srcFn's body into the declaration \p destFn (another module); false if it uses
+   *  something another module cannot reference. */
+  static auto importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn) -> bool;
+  static auto collectReferencedGlobals(const llvm::Function& fn,
+                                       llvm::SmallPtrSetImpl<const llvm::GlobalValue*>& out)
+      -> void;
   [[nodiscard]] static auto runLld(const std::vector<const char*>& args) -> int;
 
   auto compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
@@ -647,6 +670,11 @@ protected:
   auto emitArcAlloc(llvm::Value* payloadSize, llvm::Function* destroyFn, const llvm::Twine& name)
       -> llvm::Value*;
   auto emitArcRetain(llvm::Value* payloadPtr) -> void;
+  auto emitArcRetainInline(llvm::Value* payloadPtr) -> void;
+  auto emitArcReleaseInline(llvm::Value* payloadPtr) -> void;
+  auto emitArcReleaseNullableInline(llvm::Value* payloadPtr) -> void;
+  /** Shared null-safe `__lesma_arc_retain` / `__lesma_arc_release` for this module. */
+  auto getOrCreateArcRefcountHelper(bool release) -> llvm::Function*;
   auto emitArcRelease(llvm::Value* payloadPtr) -> void;
   auto emitArcReleaseNullable(llvm::Value* payloadPtr) -> void;
   auto emitArcFreePayload(llvm::Value* payloadPtr) -> void;

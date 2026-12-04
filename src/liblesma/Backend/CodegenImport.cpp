@@ -429,8 +429,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       }
     }
 
-    // Imports are not optimized on their own: the main module links them in and optimizes the
-    // whole program (see Codegen::linkImportedModules).
+    // Imports are optimized and code-generated as their own modules once the program is
+    // generated (see Codegen::buildObjects).
     codegen->theModule->setModuleIdentifier(filepath);
 
     insertImportAlias(moduleAlias, importToScope, canonicalPath);

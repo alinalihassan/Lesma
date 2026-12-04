@@ -7582,19 +7582,14 @@ auto Codegen::appendCallableArgument(lesma::Value* arg, std::vector<lesma::Type*
   lesma::Type* argType = originalLesmaType;
   llvm::Value* llvmArg = arg->getLlvmValue();
   if (originalLesmaType != nullptr && originalLesmaType->is(BaseType::TY_CLASS)) {
-    lesma::Type* ptrType = nullptr;
-    for (auto& t : typeCache) {
-      if (t->is(BaseType::TY_PTR) && t->getElementType() == originalLesmaType) {
-        ptrType = t.get();
-        break;
-      }
-    }
-    if (ptrType != nullptr) {
-      argType = ptrType;
-    } else {
-      argType = cacheType(
+    // One pointer type per class (scanning the whole type cache for it made every call with a
+    // class argument linear in the number of types).
+    lesma::Type*& ptrType = pointerTypeForClass[originalLesmaType];
+    if (ptrType == nullptr) {
+      ptrType = cacheType(
           std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), originalLesmaType));
     }
+    argType = ptrType;
     if (llvmArg != nullptr && !llvmArg->getType()->isPointerTy()) {
       llvm::Type* st = getOrCreateLlvmType(originalLesmaType);
       llvm::Value* slot = builder->CreateAlloca(st);
