@@ -7955,6 +7955,16 @@ auto Typechecker::visit(const ListLiteral* node) -> void {
     return getOrCreateSpecializedClassType(listTemplate, listTemplate->getGenericParams(), env);
   };
   auto resolveExpectedListShape = [this](Type* type) -> Type* {
+    // Return contexts wrap nominal types (`list<T>` arrives as ptr list<T>), as for dict literals;
+    // the literal resolves to the class itself (`return [a, b]` failed in codegen otherwise).
+    auto unwrapNominal = [](Type* t) -> Type* {
+      while (t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+             t->getElementType()->is(BaseType::TY_CLASS)) {
+        t = t->getElementType();
+      }
+      return t;
+    };
+    type = unwrapNominal(type);
     if (type == nullptr) {
       return nullptr;
     }
@@ -7966,6 +7976,7 @@ auto Typechecker::visit(const ListLiteral* node) -> void {
     }
     Type* resolved = nullptr;
     for (Type* member : type->getUnionMembers()) {
+      member = unwrapNominal(member);
       if (member == nullptr) {
         continue;
       }

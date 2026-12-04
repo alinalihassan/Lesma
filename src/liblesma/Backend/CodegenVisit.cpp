@@ -7572,6 +7572,12 @@ auto Codegen::emitCompoundAssign(llvm::SMRange span, TokenType op, lesma::Value*
       receiver = receiverAdapter.get();
     }
     newVal = callMethodByName(span, receiver, std::string{*operatorName}, {value});
+    // `a op= b` replaces a's value with the operator's (+1) result: release the old value the
+    // call borrowed (it leaked; also right when the operator returns `self`, retained).
+    if (newVal != nullptr && newVal->getArcOwnedValue() &&
+        TypeUtils::containsArcManagedValue(receiver->getType())) {
+      emitReleaseLoadedValue(receiver->getType(), receiver->getLlvmValue(), false);
+    }
   }
   builder->CreateStore(newVal->getLlvmValue(), lhs->getLlvmValue());
 }
@@ -8085,6 +8091,10 @@ auto Codegen::callNamedFunction(
   }
 
   std::vector<llvm::Value*> callParamsLLVM = localParamsLLVM;
+  // Conversions start from a borrowed view of the argument, so one that had to retain (wrapping
+  // a class value into a union parameter, say) yields an owned temporary: released after the
+  // call, which only borrows its parameters.
+  std::vector<std::unique_ptr<Value>> convertedTemps;
   if (callableLesmaType->is(BaseType::TY_FUNCTION)) {
     std::vector<Field*> const fields = callableLesmaType->getFields();
     if (fields.size() == localParamsLLVM.size()) {
@@ -8093,6 +8103,9 @@ auto Codegen::callNamedFunction(
         auto holder = std::make_unique<Value>("", localParamTypes[i], localParamsLLVM[i]);
         auto casted = cast(span, holder.get(), fields[i]->type);
         callParamsLLVM.push_back(casted->getLlvmValue());
+        if (casted->getLlvmValue() != localParamsLLVM[i] && casted->getArcOwnedValue()) {
+          convertedTemps.push_back(std::move(casted));
+        }
       }
     }
   }
@@ -8264,6 +8277,9 @@ auto Codegen::callNamedFunction(
     callInst = emitIndirectCall(calleePtr, nullptr);
   }
 
+  for (auto& temp : convertedTemps) {
+    releaseOwnedTemporary(temp.get());
+  }
   if (classSym != nullptr && classSym->getType()->is(BaseType::TY_CLASS)) {
     selfSymbol = selfSymbolTmp;
     auto out = std::make_unique<Value>("", classSym->getType(), classPtr);
@@ -8659,7 +8675,15 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
   }
   if (receiverType->is(BaseType::TY_CLASS) && classHasSingleBufferStorageField(receiverType) &&
       isBuiltinListBuiltinMethodName(methodName)) {
-    return callListMethodByName(span, receiver, methodName, args, explicitTypeArgs);
+    auto listResult = callListMethodByName(span, receiver, methodName, args, explicitTypeArgs);
+    // A temporary list (`d["k"].len()`) is released once the builtin is done with it, unless the
+    // result is a borrowed reference into it.
+    if (listResult == nullptr || listResult->getType() == nullptr ||
+        !TypeUtils::containsArcManagedValue(listResult->getType()) ||
+        listResult->getArcOwnedValue()) {
+      releaseOwnedTemporary(receiver);
+    }
+    return listResult;
   }
   if (!receiverType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
     throw CodegenError(span, "Method {} requires class or enum receiver", methodName);
@@ -8886,11 +8910,15 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
       // Which parameters reached the callee as the value itself (no conversion that took over
       // ownership, e.g. boxing into a union): those owned temporaries are released after the call.
       std::vector<bool> passedAsIs(paramsLLVM.size(), false);
+      std::vector<std::unique_ptr<Value>> convertedTemps;
       for (size_t i = 0; i < paramsLLVM.size(); ++i) {
         auto paramVal = std::make_unique<Value>("", paramTypes[i], paramsLLVM[i]);
         auto castVal = cast(span, paramVal.get(), fields[i]->type);
         passedAsIs[i] = castVal->getLlvmValue() == paramsLLVM[i];
         finalParams.push_back(castVal->getLlvmValue());
+        if (!passedAsIs[i] && castVal->getArcOwnedValue()) {
+          convertedTemps.push_back(std::move(castVal)); // retained by the conversion
+        }
       }
       lesma::Type* returnTy = directMethod->getType()->getReturnType();
       if (returnTy != nullptr && !currentGenericTypes.empty() &&
@@ -8962,11 +8990,11 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
       // (`a.f().g()`, `s + t + u` and string interpolation leaked one object per call). A result
       // that may point into the receiver's raw storage (`(a + b).cstr()`, `"ab".iter()`) keeps
       // the receiver alive instead.
-      size_t const argOffset = staticCall ? 0U : 1U;
-      for (size_t i = 0; i < args.size() && argOffset + i < passedAsIs.size(); ++i) {
-        if (passedAsIs[argOffset + i]) {
-          releaseOwnedTemporary(args[i]);
-        }
+      for (auto& temp : convertedTemps) {
+        releaseOwnedTemporary(temp.get());
+      }
+      for (lesma::Value* arg : args) {
+        releaseOwnedTemporary(arg);
       }
       if (!staticCall && !passedAsIs.empty() && passedAsIs[0] &&
           !TypeUtils::mayBorrowRawStorage(returnTy)) {

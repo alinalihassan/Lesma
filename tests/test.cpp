@@ -638,6 +638,15 @@ TEST(ArcDebugRuntimeTests, OwnedTemporaryPatternsReportZero) {
   func take(o: P) -> int {
     return o.x
   }
+  func operator +(o: P) -> P {
+    return P(self.x + o.x)
+  }
+}
+func either(v: P | str) -> int {
+  return 1
+}
+func boxes() -> list<P> {
+  return [P(1), P(2)]
 }
 func mk(v: int) -> P {
   return P(v)
@@ -670,6 +679,9 @@ while i < 5 {
       {"destructuring", "  let w, q = pair(i)\n"},
       {"temporary_iterable",
        "  for c in \"ab\" {\n    let b = c\n  }\n  for v in [1, 2] {\n    let u = v\n  }\n"},
+      {"compound_assign_operator", "  var q = P(1)\n  q += P(2)\n"},
+      {"temporary_list_receiver", "  let n = boxes().len()\n"},
+      {"union_argument", "  let k = either(a)\n"},
   };
   for (const auto& [name, body] : bodies) {
     runArcPatternReportsZero(name, prelude + body + "  i += 1\n}\n");
