@@ -66,7 +66,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   std::string output; // default: see defaultExecutableName()
   std::string file;
   int formatWidth = 100;
-  int optimizationLevel = 3;
+  // Unset (-1) means the subcommand's default: `run` is the edit-run loop and compiles at -O0
+  // (like Zig and Odin debug builds); `compile` produces the executable you ship, at -O3.
+  int optimizationLevel = -1;
   bool emitDebugInfo = false;
   bool suppressWarnings = false;
   bool arcDebug = false;
@@ -93,9 +95,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                       "Output executable (default: the source file name without its extension, "
                       "in the current directory)");
   fmt->add_option("-w,--width", formatWidth, "Doc layout ribbon width")->check(CLI::PositiveNumber);
-  run->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3)")
+  run->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3, default 0)")
       ->check(CLI::Range(0, 3));
-  compile->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3)")
+  compile->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3, default 3)")
       ->check(CLI::Range(0, 3));
   auto addDebugInfoFlag = [&](CLI::App* sub) -> void {
     sub->add_flag_callback(
@@ -176,7 +178,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .timer = timer,
       .jit = run->parsed(),
       .formatWidth = formatWidth,
-      .optimizationLevel = optimizationLevel,
+      .optimizationLevel = optimizationLevel >= 0 ? optimizationLevel : (run->parsed() ? 0 : 3),
       .emitDebugInfo = emitDebugInfo,
       .suppressWarnings = suppressWarnings,
       .arcDebug = arcDebug,

@@ -67,6 +67,9 @@ class Typechecker final : public ASTVisitor {
   /** isStdlibSourcePath(mainFilePath), memoized: it canonicalizes paths with filesystem calls
    * and is consulted on hot paths (warnings, intrinsic checks). */
   auto mainFileIsStdlib() -> bool;
+  /** Mark \p sym when a function (or lambda) uses this module's top-level variable \p name, so
+   *  codegen gives it module storage instead of a slot in the top-level code. */
+  auto noteModuleVariableUse(const std::string& name, Value* sym) -> void;
 
   Value* currentFunction = nullptr;
   Type* currentClassType = nullptr; // Set when visiting class methods, for self

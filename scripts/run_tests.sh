@@ -43,6 +43,12 @@ LESMA_TEST_COMPILE="${LESMA_TEST_COMPILE:-0}"
 # LESMA_TEST_TIMEOUT. The AOT stage checks correctness, not speed.
 LESMA_TEST_AOT_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT:-20}"
 LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
+# LESMA_TEST_OPT=<0-3> passes -O<n> to every `lesma run` (default: run's own default, -O0).
+LESMA_TEST_OPT="${LESMA_TEST_OPT:-}"
+case "${LESMA_TEST_OPT}" in
+'' | [0-3]) ;;
+*) LESMA_TEST_OPT= ;;
+esac
 case "${LESMA_TEST_TIMEOUT}" in
 '' | *[!0-9]*) LESMA_TEST_TIMEOUT=2 ;;
 esac
@@ -155,6 +161,9 @@ test_compiler() {
   local compiler_path="$3"
   local quiet="${4:-}"
   shift $(($# < 4 ? $# : 4))
+  if [ "${mode}" = "run" ] && [ -n "${LESMA_TEST_OPT}" ]; then
+    set -- "-O${LESMA_TEST_OPT}" "$@"
+  fi
   run_with_watchdog "${quiet}" "${compiler_path}" "${mode}" --no-warnings "$@" "${file}"
 }
 

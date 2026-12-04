@@ -1194,6 +1194,9 @@ auto Codegen::emitCallPendingModuleInits() -> void {
   auto savedIp = builder->saveIP();
   llvm::BasicBlock& entry = topLevelFunc->getEntryBlock();
   builder->SetInsertPoint(&entry, entry.getFirstInsertionPt());
+  // With -g every call to a definition needs a location: imports are linked into this module.
+  setDebugLoc(parser != nullptr && parser->getAst() != nullptr ? parser->getAst()->getSpan()
+                                                               : llvm::SMRange());
   auto* initTy = llvm::FunctionType::get(builder->getInt64Ty(), {}, false);
   for (const std::string& sym : *pendingModuleInits) {
     builder->CreateCall(theModule->getOrInsertFunction(sym, initTy));

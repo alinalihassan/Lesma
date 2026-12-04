@@ -722,10 +722,11 @@ auto Codegen::run() -> void {
     currentGenericTypes = std::move(savedGenerics);
   }
 
-  // Return 0 for top-level function (location must match topLevelFunc's DISubprogram)
-  if (parser->getAst() != nullptr) {
-    setDebugLoc(parser->getAst()->getSpan());
-  }
+  // Return 0 for top-level function. Debug locations must use topLevelFunc's DISubprogram:
+  // setDebugLoc takes the scope from the insert block, which until now may still be in the last
+  // method defined above (a synthesized enum method), so set it only once inside topLevelFunc.
+  llvm::SMRange const topLevelSpan =
+      parser->getAst() != nullptr ? parser->getAst()->getSpan() : llvm::SMRange();
   auto savedIp = builder->saveIP();
   auto* finalBlock =
       llvm::BasicBlock::Create(theModule->getContext(), "top.level.return", topLevelFunc);
@@ -735,6 +736,7 @@ auto Codegen::run() -> void {
       continue;
     }
     builder->SetInsertPoint(&block);
+    setDebugLoc(topLevelSpan);
     builder->CreateBr(finalBlock);
     wiredFinalBlock = true;
   }
@@ -742,12 +744,14 @@ auto Codegen::run() -> void {
     llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
     if (currentBlock != nullptr && currentBlock->getParent() == topLevelFunc &&
         !currentBlock->hasTerminator()) {
+      setDebugLoc(topLevelSpan);
       builder->CreateBr(finalBlock);
       wiredFinalBlock = true;
     }
   }
   builder->restoreIP(savedIp);
   builder->SetInsertPoint(finalBlock);
+  setDebugLoc(topLevelSpan);
   emitReleaseCurrentArcOwnedSlots();
   llvm::Function* cleanupFn = getOrCreateModuleCleanupFunction();
   if (isMain) {

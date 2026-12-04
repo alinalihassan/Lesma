@@ -611,6 +611,71 @@ if current is null {
   EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
+// Each program exercises one owned-temporary pattern that used to leak once per execution; the
+// loops make a leak show up as several live objects.
+auto runArcPatternReportsZero(const std::string& name, const std::string& source) -> void {
+  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_pattern_" + name);
+  std::filesystem::path const mainPath = scratchDir / "main.les";
+  writeScratchFile(mainPath, source);
+  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
+  EXPECT_EQ(exitCode, 0) << name;
+  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << name << "\n" << output;
+}
+
+TEST(ArcDebugRuntimeTests, OwnedTemporaryPatternsReportZero) {
+  std::string const prelude = R"(class P {
+  var x: int
+
+  func new(x: int) {
+    self.x = x
+  }
+  func me() -> P {
+    return P(self.x)
+  }
+  func get() -> int {
+    return self.x
+  }
+  func take(o: P) -> int {
+    return o.x
+  }
+}
+func mk(v: int) -> P {
+  return P(v)
+}
+func opt(k: int) -> str? {
+  if k > 2 {
+    return null
+  }
+  return "o"
+}
+func pair(k: int) -> (str, P) {
+  return ("p", P(k))
+}
+let a = P(1)
+let s0 = "ab"
+var i: int = 0
+while i < 5 {
+)";
+  std::vector<std::pair<std::string, std::string>> const bodies = {
+      {"method_result_binding", "  let s = a.me()\n"},
+      {"discarded_method_result", "  a.me()\n"},
+      {"discarded_function_result", "  mk(3)\n"},
+      {"loop_body_binding", "  let s = P(5)\n"},
+      {"receiver_temporary", "  let n = a.me().get()\n"},
+      {"argument_temporary", "  let n = a.take(P(3))\n"},
+      {"chained_concat", "  let t = s0 + s0 + s0\n"},
+      {"interpolation", "  let t = \"v${i}\"\n"},
+      {"optional_binding", "  let o = opt(i)\n"},
+      {"nil_coalescing", "  let o = opt(i) ?? \"z\"\n"},
+      {"destructuring", "  let w, q = pair(i)\n"},
+      {"temporary_iterable",
+       "  for c in \"ab\" {\n    let b = c\n  }\n  for v in [1, 2] {\n    let u = v\n  }\n"},
+  };
+  for (const auto& [name, body] : bodies) {
+    runArcPatternReportsZero(name, prelude + body + "  i += 1\n}\n");
+  }
+}
+
 TEST(ArcDebugRuntimeTests, ClosureTemporariesPassedAsArgumentsReportZero) {
   std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_closure_args");
   std::filesystem::path const mainPath = scratchDir / "main.les";

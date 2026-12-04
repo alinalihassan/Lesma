@@ -634,20 +634,54 @@ auto Codegen::releaseDiscardedCallResult(const Expression* expression) -> void {
       call = dynamic_cast<const FuncCall*>(dot->getRight());
     }
   }
-  if (call == nullptr || result == nullptr || !result->getArcOwnedValue() ||
-      result->getLlvmValue() == nullptr || result->getType() == nullptr ||
-      !TypeUtils::containsArcManagedValue(result->getType()) ||
+  if (call != nullptr) {
+    releaseOwnedTemporary(result.get());
+  }
+}
+
+auto Codegen::releaseOwnedTemporary(lesma::Value* value) -> void {
+  if (value == nullptr || !value->getArcOwnedValue() || value->getLlvmValue() == nullptr ||
+      value->getType() == nullptr || !TypeUtils::containsArcManagedValue(value->getType()) ||
       builder->GetInsertBlock() == nullptr || builder->GetInsertBlock()->hasTerminator()) {
     return;
   }
-  llvm::Value* value = result->getLlvmValue();
+  llvm::Value* loaded = value->getLlvmValue();
   bool const isPair =
-      result->getType()->is(BaseType::TY_FUNCTION) && result->getStoresFuncValuePair();
-  if (isPair && value->getType()->isPointerTy()) {
-    value = builder->CreateLoad(getFuncValuePairLlvmType(), value, "discard.fnpair");
+      value->getType()->is(BaseType::TY_FUNCTION) && value->getStoresFuncValuePair();
+  if (isPair && loaded->getType()->isPointerTy()) {
+    loaded = builder->CreateLoad(getFuncValuePairLlvmType(), loaded, "temp.fnpair");
   }
-  emitReleaseLoadedValue(result->getType(), value, isPair);
-  result->setArcOwnedValue(false);
+  emitReleaseLoadedValue(value->getType(), loaded, isPair);
+  // Released: callers that would release it too (emitReleaseOwnedCallArgs) now skip it.
+  value->setArcOwnedValue(false);
+}
+
+auto Codegen::callClassComparisonOverload(const BinaryOp* node, lesma::Value* left,
+                                          lesma::Value* right) -> std::unique_ptr<lesma::Value> {
+  // Mirrors the typechecker: comparisons on a class value use the class's operator method when it
+  // has one, identity otherwise. Two `str` variables compared their pointers here (only a
+  // literal operand reached the overload), so equal strings compared unequal.
+  auto const operatorName = OperatorUtils::getBinaryOperatorName(node->getOperator());
+  if (!operatorName.has_value() || left == nullptr || right == nullptr ||
+      left->getType() == nullptr || right->getType() == nullptr ||
+      right->getType()->is(BaseType::TY_NULL)) {
+    return nullptr;
+  }
+  lesma::Type* classTy = left->getType();
+  if (classTy->is(BaseType::TY_PTR)) {
+    classTy = classTy->getElementType();
+  }
+  if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS)) {
+    return nullptr;
+  }
+  std::vector<lesma::Type*> paramTypes;
+  std::vector<llvm::Value*> paramsLLVM;
+  appendCallableArgument(left, paramTypes, paramsLLVM);
+  appendCallableArgument(right, paramTypes, paramsLLVM);
+  if (scope->lookupFunction(std::string{*operatorName}, paramTypes) == nullptr) {
+    return nullptr;
+  }
+  return callMethodByName(node->getSpan(), left, std::string{*operatorName}, {right});
 }
 
 auto Codegen::releaseLoopSlotBeforeReinit(llvm::Value* slot, lesma::Type* type,
@@ -1140,6 +1174,10 @@ auto Codegen::visit(const VarDecl* node) -> void {
       releaseLoopSlotBeforeReinit(ptr, storedType,
                                   existing != nullptr && existing->getStoresFuncValuePair());
       auto unpacked = std::make_unique<Value>("", storedType, ev);
+      // Destructuring an owned tuple (a call's +1 result) moves each element into its binding;
+      // a borrowed one (a variable) is retained by the store.
+      unpacked->setArcOwnedValue(valueResult->getArcOwnedValue() &&
+                                 TypeUtils::containsArcManagedValue(elemTy));
       llvm::Instruction* st =
           emitSimpleClassPtrOrCastStore(node->getSpan(), ptr, unpacked, storedType, false,
                                         existing != nullptr && existing->getStoresFuncValuePair());
@@ -1211,13 +1249,19 @@ auto Codegen::visit(const VarDecl* node) -> void {
     lesma::Type* storedType = existing->getType();
     llvm::Type* storageLlvmTy = llvmStorageTypeForVarSlot(storedType, existing);
 
-    if (node->isExported()) {
+    // Exported variables, and top-level ones functions use, live in module globals: a slot in
+    // the top-level code is not reachable from other functions.
+    bool const needsModuleStorage = existing->isReferencedFromFunction() &&
+                                    builder->GetInsertBlock() != nullptr &&
+                                    builder->GetInsertBlock()->getParent() == topLevelFunc;
+    if (node->isExported() || needsModuleStorage) {
       std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
           filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name);
       llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
       if (gv == nullptr) {
         gv = new llvm::GlobalVariable(*theModule, storageLlvmTy, false,
-                                      llvm::GlobalValue::ExternalLinkage,
+                                      node->isExported() ? llvm::GlobalValue::ExternalLinkage
+                                                         : llvm::GlobalValue::InternalLinkage,
                                       llvm::Constant::getNullValue(storageLlvmTy), mangled);
       }
       existing->setLlvmValue(gv);
@@ -2304,6 +2348,11 @@ auto Codegen::visit(const ForIn* node) -> void {
       builder->CreateStore(iteratorValue->getLlvmValue(), iteratorSlot);
       registerArcOwnedSlot(iteratorSlot, iteratorValue->getType(), false);
     }
+    // `next()` is called on this value every iteration: it must not count as an owned
+    // temporary (the slot owns the iterator and releases it after the loop).
+    if (iteratorValue != nullptr) {
+      iteratorValue->setArcOwnedValue(false);
+    }
   } else {
     getOrCreateLlvmType(listType);
     indexPtr = createAllocaInEntry(parentFct, builder->getInt64Ty(), "for.index");
@@ -2402,6 +2451,10 @@ auto Codegen::visit(const ForIn* node) -> void {
     emitArcReleaseNullable(builder->CreateLoad(builder->getPtrTy(), iteratorSlot, "for.iter"));
     builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), iteratorSlot);
   }
+  // A temporary iterable (`for x in [1, 2]`, `for c in "ab"`) stays alive for the whole loop: the
+  // indexed path reads the list directly and a str iterator borrows the string's bytes. Release
+  // it once the loop is done (no-op when `iter()` already released it).
+  releaseOwnedTemporary(iterable.get());
   breakBlocks.pop();
   continueBlocks.pop();
 
@@ -4404,13 +4457,35 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     llvm::BasicBlock* rightIncoming = builder->GetInsertBlock();
     builder->CreateBr(mergeBlock);
 
+    // Both arms must hand over the same ownership. The left payload comes out of the optional:
+    // it is owned when the optional was (a call's +1 result). Retain whichever arm is borrowed so
+    // the result is always +1 (it was +1 only when both were, so mixed cases leaked one).
+    bool const arcPayload = TypeUtils::containsArcManagedValue(payloadType);
+    bool const leftOwned = leftPayload->getArcOwnedValue() || left->getArcOwnedValue();
+    bool const rightOwned = right != nullptr && right->getArcOwnedValue();
+    bool const isPairPayload = payloadType->is(BaseType::TY_FUNCTION);
+    // The retain branches on null, so it ends in a new block: re-terminate the arm from there.
+    auto retainArmValue = [&](llvm::BasicBlock*& incoming, llvm::Value* value) -> void {
+      incoming->getTerminator()->eraseFromParent();
+      builder->SetInsertPoint(incoming);
+      emitRetainLoadedValue(payloadType, value, isPairPayload);
+      incoming = builder->GetInsertBlock();
+      builder->CreateBr(mergeBlock);
+    };
+    if (arcPayload && (leftOwned || rightOwned)) {
+      if (!leftOwned) {
+        retainArmValue(leftIncoming, leftValue);
+      }
+      if (!rightOwned) {
+        retainArmValue(rightIncoming, rightValue);
+      }
+    }
     builder->SetInsertPoint(mergeBlock);
     auto* phi = builder->CreatePHI(phiType, 2U, "coalesce.result");
     phi->addIncoming(leftValue, leftIncoming);
     phi->addIncoming(rightValue, rightIncoming);
     result = std::make_unique<Value>("", payloadType, phi);
-    if (TypeUtils::containsArcManagedValue(payloadType) && leftPayload->getArcOwnedValue() &&
-        (right != nullptr && right->getArcOwnedValue())) {
+    if (arcPayload && (leftOwned || rightOwned)) {
       result->setArcOwnedValue(true);
     }
     if (payloadType->is(BaseType::TY_FUNCTION)) {
@@ -4605,6 +4680,10 @@ auto Codegen::visit(const BinaryOp* node) -> void {
         return;
       }
     }
+    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+      result = std::move(overloaded);
+      return;
+    }
     left = cast(node->getSpan(), left.get(), finalType);
     right = cast(node->getSpan(), right.get(), finalType);
 
@@ -4698,6 +4777,10 @@ auto Codegen::visit(const BinaryOp* node) -> void {
         return;
       }
     }
+    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+      result = std::move(overloaded);
+      return;
+    }
     left = cast(node->getSpan(), left.get(), finalType);
     right = cast(node->getSpan(), right.get(), finalType);
 
@@ -4754,6 +4837,10 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     break;
   }
   case TokenType::GREATER:
+    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+      result = std::move(overloaded);
+      return;
+    }
     left = cast(node->getSpan(), left.get(), finalType);
     right = cast(node->getSpan(), right.get(), finalType);
 
@@ -4779,6 +4866,10 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     break;
   case TokenType::GREATER_EQUAL:
+    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+      result = std::move(overloaded);
+      return;
+    }
     left = cast(node->getSpan(), left.get(), finalType);
     right = cast(node->getSpan(), right.get(), finalType);
 
@@ -4804,6 +4895,10 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     break;
   case TokenType::LESS:
+    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+      result = std::move(overloaded);
+      return;
+    }
     left = cast(node->getSpan(), left.get(), finalType);
     right = cast(node->getSpan(), right.get(), finalType);
 
@@ -4829,6 +4924,10 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     break;
   case TokenType::LESS_EQUAL:
+    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+      result = std::move(overloaded);
+      return;
+    }
     left = cast(node->getSpan(), left.get(), finalType);
     right = cast(node->getSpan(), right.get(), finalType);
 
@@ -7114,7 +7213,12 @@ auto Codegen::cast(llvm::SMRange span, lesma::Value* val, lesma::Type* type)
           phi->addIncoming(pr.first, pr.second);
         }
         auto out = std::make_unique<lesma::Value>("", type, phi);
-        out->setArcOwnedValue(sawWrappedArc && (allSameWrappedArc ? firstWrappedArc : anyWrappedArc));
+        // The arms move the source's payload references into the widened union without retaining
+        // them, so it owns them exactly when the source did (e.g. a call's +1 result). Dropping
+        // that made the store retain once more and leak.
+        bool const wrappedOwns =
+            sawWrappedArc && (allSameWrappedArc ? firstWrappedArc : anyWrappedArc);
+        out->setArcOwnedValue(wrappedOwns || (!anyWrappedArc && val->getArcOwnedValue()));
         return out;
       }
     }
@@ -8784,9 +8888,13 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
       std::vector<llvm::Value*> finalParams;
       auto fields = directMethod->getType()->getFields();
       finalParams.reserve(paramsLLVM.size());
+      // Which parameters reached the callee as the value itself (no conversion that took over
+      // ownership, e.g. boxing into a union): those owned temporaries are released after the call.
+      std::vector<bool> passedAsIs(paramsLLVM.size(), false);
       for (size_t i = 0; i < paramsLLVM.size(); ++i) {
         auto paramVal = std::make_unique<Value>("", paramTypes[i], paramsLLVM[i]);
         auto castVal = cast(span, paramVal.get(), fields[i]->type);
+        passedAsIs[i] = castVal->getLlvmValue() == paramsLLVM[i];
         finalParams.push_back(castVal->getLlvmValue());
       }
       lesma::Type* returnTy = directMethod->getType()->getReturnType();
@@ -8854,6 +8962,20 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
       // was never released.
       if (returnTy != nullptr && TypeUtils::containsArcManagedValue(returnTy)) {
         methodResult->setArcOwnedValue(true);
+      }
+      // The callee only borrows `self` and its arguments: release owned temporaries passed in
+      // (`a.f().g()`, `s + t + u` and string interpolation leaked one object per call). A result
+      // that may point into the receiver's raw storage (`(a + b).cstr()`, `"ab".iter()`) keeps
+      // the receiver alive instead.
+      size_t const argOffset = staticCall ? 0U : 1U;
+      for (size_t i = 0; i < args.size() && argOffset + i < passedAsIs.size(); ++i) {
+        if (passedAsIs[argOffset + i]) {
+          releaseOwnedTemporary(args[i]);
+        }
+      }
+      if (!staticCall && !passedAsIs.empty() && passedAsIs[0] &&
+          !TypeUtils::mayBorrowRawStorage(returnTy)) {
+        releaseOwnedTemporary(receiver);
       }
       return methodResult;
     } catch (...) {

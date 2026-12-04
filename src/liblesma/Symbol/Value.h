@@ -87,11 +87,11 @@ public:
         bodyScope(other.bodyScope), declarationKind(other.declarationKind),
         declarationSpan(other.declarationSpan), declarationFilePath(other.declarationFilePath),
         privateMember(other.privateMember), memberDeclaredInClass(other.memberDeclaredInClass),
-        closureCaptureOuters(other.closureCaptureOuters),
-        closureSlotOuter(other.closureSlotOuter), storesFuncValuePair(other.storesFuncValuePair),
-        originLambdaExpr(other.originLambdaExpr), arcOwnedValue(other.arcOwnedValue),
+        closureCaptureOuters(other.closureCaptureOuters), closureSlotOuter(other.closureSlotOuter),
+        storesFuncValuePair(other.storesFuncValuePair), originLambdaExpr(other.originLambdaExpr),
+        arcOwnedValue(other.arcOwnedValue),
         closureCalleeUsesEnvParameter(other.closureCalleeUsesEnvParameter),
-        staticMethod(other.staticMethod) {}
+        staticMethod(other.staticMethod), referencedFromFunction(other.referencedFromFunction) {}
 
   ~Value() = default;
   auto operator=(const Value& other) -> Value& {
@@ -122,6 +122,7 @@ public:
       arcOwnedValue = other.arcOwnedValue;
       closureCalleeUsesEnvParameter = other.closureCalleeUsesEnvParameter;
       staticMethod = other.staticMethod;
+      referencedFromFunction = other.referencedFromFunction;
     }
     return *this;
   }
@@ -144,6 +145,10 @@ public:
    */
   [[nodiscard]] auto getGenericClassTemplate() const -> const void* { return genericClassTemplate; }
   [[nodiscard]] auto isExported() const -> bool { return exported; }
+  /** Module-level variable read or written inside a function: it needs module storage (a global),
+   *  not a slot in the module's top-level code. */
+  [[nodiscard]] auto isReferencedFromFunction() const -> bool { return referencedFromFunction; }
+  auto setReferencedFromFunction(bool value) -> void { referencedFromFunction = value; }
   [[nodiscard]] auto isUsed() const -> bool { return used; }
   /** Declaration location for LSP go-to-definition. */
   [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
@@ -252,6 +257,7 @@ private:
   bool signedVar = true;
   // For functions
   bool exported = false;
+  bool referencedFromFunction = false;
   // For classes
   lesma::Value* constructor = nullptr;
   const void* genericClassTemplate = nullptr;

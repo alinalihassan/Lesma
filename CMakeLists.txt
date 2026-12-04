@@ -246,6 +246,10 @@ if (LESMA_BUILD_TESTS)
     # ctest runs the thorough mode: also compile each success test and run the executable.
     set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                          ENVIRONMENT "LESMA_TEST_COMPILE=1")
+    # `lesma run` defaults to -O0 (and `compile` to -O3); also run the JIT suite optimized.
+    add_test(test_lesma_sources_O3 ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    set_tests_properties(test_lesma_sources_O3 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                         ENVIRONMENT "LESMA_TEST_OPT=3")
   endif (BASH_PROGRAM)
 
   add_test(AllTestsInMain ${TESTS_NAME})

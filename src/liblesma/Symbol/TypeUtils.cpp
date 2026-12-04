@@ -140,6 +140,40 @@ auto containsArcManagedValue(Type const* t, std::unordered_set<Type const*>& vis
   }
 }
 
+auto isRawPointerLike(Type const* t) -> bool {
+  if (t == nullptr) {
+    return false;
+  }
+  if (t->is(BaseType::TY_STRING)) {
+    return true;
+  }
+  return t->is(BaseType::TY_PTR) &&
+         (t->getElementType() == nullptr || !t->getElementType()->is(BaseType::TY_CLASS));
+}
+
+auto mayBorrowRawStorage(Type const* t) -> bool {
+  if (t == nullptr) {
+    return false;
+  }
+  if (isRawPointerLike(t)) {
+    return true;
+  }
+  if (t->is(BaseType::TY_UNION)) {
+    return std::ranges::any_of(t->getUnionMembers(), [](Type const* member) -> bool {
+      return mayBorrowRawStorage(member);
+    });
+  }
+  Type const* classTy = t;
+  if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
+    classTy = t->getElementType();
+  }
+  if (!classTy->is(BaseType::TY_CLASS) || classTy->isBuiltinStringClass()) {
+    return false;
+  }
+  return std::ranges::any_of(classTy->getFields(),
+                             [](Field const* f) -> bool { return isRawPointerLike(f->type); });
+}
+
 auto containsArcManagedValue(Type const* t) -> bool {
   std::unordered_set<Type const*> visited;
   return containsArcManagedValue(t, visited);

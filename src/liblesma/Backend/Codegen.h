@@ -410,6 +410,11 @@ protected:
   /** macOS SDK `usr/lib` for `-lSystem`: $SDKROOT, else Command Line Tools, else Xcode. */
   [[nodiscard]] static auto darwinSdkLibDir() -> std::string;
   /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
+  /** Release \p value if it is an owned (+1) temporary, and mark it released. */
+  auto releaseOwnedTemporary(lesma::Value* value) -> void;
+  /** Comparison on a class value through its operator method, or nullptr when it has none. */
+  auto callClassComparisonOverload(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+      -> std::unique_ptr<lesma::Value>;
   /** Release the owned result of a call used as a statement (`f()`, `obj.m()`). */
   auto releaseDiscardedCallResult(const Expression* expression) -> void;
   /** Before a declaration inside a loop stores into its slot, release the previous iteration's

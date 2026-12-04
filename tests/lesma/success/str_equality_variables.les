@@ -1,0 +1,23 @@
+// `==`/`!=` on two str variables compare contents (they compared pointers when neither side was a
+// literal).
+let x: str = "seed"
+let y: str = "se" + "ed"
+if x != y {
+  exit(1)
+}
+if not (x == y) {
+  exit(2)
+}
+func pair() -> (str, int) {
+  return ("seed", 1)
+}
+let a,
+n = pair()
+let c,
+m = pair()
+if a != c or n != m {
+  exit(3)
+}
+if a == "other" {
+  exit(4)
+}

@@ -36,6 +36,12 @@ auto findStaticFieldInClass(Type* classType, const std::string& field) -> Field*
 [[nodiscard]] auto isArcReferenceType(Type const* t) -> bool;
 /** Type storage may contain ARC-managed references transitively. */
 [[nodiscard]] auto containsArcManagedValue(Type const* t) -> bool;
+/** Raw (non-ARC) pointer types: `cstr` and pointers to non-class values. */
+[[nodiscard]] auto isRawPointerLike(Type const* t) -> bool;
+/** A value of this type may hold a raw pointer into another object's storage: a raw pointer, or
+ *  a class (other than the builtin `str`, which owns its bytes) with a raw-pointer field, e.g.
+ *  `str_iter`. Optionals/unions are checked through their members. */
+[[nodiscard]] auto mayBorrowRawStorage(Type const* t) -> bool;
 /** Stable specialization registry key shared by typecheck and codegen. */
 auto makeSpecializedClassKey(Type* classTemplate, const std::vector<std::string>& genericParamNames,
                              const std::unordered_map<std::string, Type*>& env) -> std::string;

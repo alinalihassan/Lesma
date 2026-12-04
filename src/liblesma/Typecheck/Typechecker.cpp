@@ -4063,6 +4063,17 @@ void Typechecker::appendSemanticDiagnostic(llvm::SMRange span, std::string messa
                                                    .spanDisplayPath = mainFilePath});
 }
 
+auto Typechecker::noteModuleVariableUse(const std::string& name, Value* sym) -> void {
+  if (currentFunction == nullptr || sym == nullptr || rootScope == nullptr ||
+      sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE) {
+    return;
+  }
+  // Only the module's own top-level binding (not a local that shadows it).
+  if (rootScope->lookup(name) == sym) {
+    sym->setReferencedFromFunction(true);
+  }
+}
+
 auto Typechecker::mainFileIsStdlib() -> bool {
   if (!mainFileIsStdlibMemo.has_value() || mainFileIsStdlibMemo->first != mainFilePath) {
     mainFileIsStdlibMemo.emplace(mainFilePath,
@@ -8364,6 +8375,7 @@ auto Typechecker::visit(const Literal* node) -> void {
     if (sym == nullptr) {
       throw TypeCheckError(node->getSpan(), "Unknown name: {}", node->getValue());
     }
+    noteModuleVariableUse(node->getValue(), sym);
     // Bare `ErrMsg` after `return`: same as `PairOrErr<int, str>.ErrMsg` when the expected type is a
     // matching specialized enum and the variant has no payload (constructors are registered as
     // zero-arg callables, so lookup would otherwise yield a function value).
