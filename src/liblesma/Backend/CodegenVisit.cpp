@@ -334,6 +334,11 @@ auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node) -> void 
 
   BasicBlock* entry = BasicBlock::Create(theModule->getContext(), "entry", f);
   builder->SetInsertPoint(entry);
+  CallableErrorStateScope const errorStateScope{errorState};
+  if (node->getThrows() && f->arg_size() > 0U) {
+    errorState.errorOut = f->getArg(f->arg_size() - 1U);
+    errorState.errorOut->setName("err.out");
+  }
   setDebugLoc(node->getBody()->getSpan());
 
   llvm::DIFile* declFile = moduleDiFile;
@@ -477,6 +482,7 @@ auto Codegen::remapCodegenTemplateBodyScope(SymbolTable* t) const -> SymbolTable
 }
 
 auto Codegen::defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) -> void {
+  CallableErrorStateScope const errorStateScope{errorState};
   SymbolTable* savedScope = scope;
   scope = value->getBodyScope();
   if (scope != nullptr) {
@@ -1791,20 +1797,26 @@ auto Codegen::getOrCreateAnyTypeInfoGlobal(lesma::Type* type) -> llvm::GlobalVar
     anyTypeInfoGlobals[typeName] = existing;
     return existing;
   }
-  auto* typeInfoTy = llvm::StructType::getTypeByName(theModule->getContext(), "lesma.any.typeinfo");
-  if (typeInfoTy == nullptr) {
-    typeInfoTy = llvm::StructType::create(
-        theModule->getContext(), {builder->getPtrTy(), builder->getPtrTy()}, "lesma.any.typeinfo");
-  }
-  llvm::Constant* retainFn = llvm::ConstantExpr::getBitCast(
-      getOrCreateArcStorageRetainFunction(type), builder->getPtrTy());
-  llvm::Constant* releaseFn = llvm::ConstantExpr::getBitCast(
-      getOrCreateArcStorageReleaseFunction(type), builder->getPtrTy());
-  auto* init = llvm::ConstantStruct::get(typeInfoTy, {retainFn, releaseFn});
+  auto* typeInfoTy = getOrCreateAnyTypeInfoStructType();
+  // Registered before the base's type info is built, so a class hierarchy cannot recurse here.
   auto* gv = new llvm::GlobalVariable(*theModule, typeInfoTy, true,
-                                      llvm::GlobalValue::LinkOnceODRLinkage, init, globalName);
+                                      llvm::GlobalValue::LinkOnceODRLinkage, nullptr, globalName);
   gv->setAlignment(theModule->getDataLayout().getABITypeAlign(typeInfoTy));
   anyTypeInfoGlobals[typeName] = gv;
+  // Classes link to their base's type info, so `is Base`, `as Base` and `catch e: Base` accept
+  // subclass instances (see emitAnyTypeInfoMatches).
+  llvm::Constant* superInfo = llvm::ConstantPointerNull::get(builder->getPtrTy());
+  lesma::Type* classType = isLesmaPtrToClass(type) ? type->getElementType() : type;
+  if (classType != nullptr && classType->is(BaseType::TY_CLASS) &&
+      classType->getClassSuperclass() != nullptr) {
+    superInfo = getOrCreateAnyTypeInfoGlobal(classType->getClassSuperclass());
+  }
+  std::string displayName = classType != nullptr && !classType->getDisplayName().empty()
+                                ? classType->getDisplayName()
+                                : type->toString();
+  llvm::Constant* nameStr =
+      builder->CreateGlobalString(displayName, globalName + ".name", 0U, theModule.get());
+  gv->setInitializer(llvm::ConstantStruct::get(typeInfoTy, {superInfo, nameStr}));
   return gv;
 }
 
@@ -1838,6 +1850,76 @@ auto Codegen::emitAnyTypeInfoPtr(lesma::Type* type) -> llvm::Value* {
                                 "any.typeinfo");
 }
 
+auto Codegen::emitDynamicClassTypeInfo(lesma::Type* classTy, llvm::Value* object,
+                                       llvm::Value* staticTypeInfo) -> llvm::Value* {
+  // A `Base` value may hold a subclass instance: its vtable starts with the actual class's type
+  // info. Classes without methods have no vtable (null): their static type is all there is.
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classTy));
+  llvm::Value* vptr = builder->CreateLoad(builder->getPtrTy(),
+                                          builder->CreateStructGEP(st, object, 0U), "box.vptr");
+  llvm::Function* fn = builder->GetInsertBlock()->getParent();
+  llvm::BasicBlock* before = builder->GetInsertBlock();
+  auto* fromVtable = llvm::BasicBlock::Create(theModule->getContext(), "box.dyn.ti", fn);
+  auto* merge = llvm::BasicBlock::Create(theModule->getContext(), "box.ti", fn);
+  builder->CreateCondBr(builder->CreateIsNotNull(vptr), fromVtable, merge);
+  builder->SetInsertPoint(fromVtable);
+  llvm::Value* tiSlot =
+      builder->CreateInBoundsGEP(builder->getInt8Ty(), vptr, builder->getInt64(-8), "box.ti.slot");
+  llvm::Value* dynamic = builder->CreateLoad(builder->getPtrTy(), tiSlot, "box.dyn");
+  builder->CreateBr(merge);
+  builder->SetInsertPoint(merge);
+  llvm::PHINode* phi = builder->CreatePHI(builder->getPtrTy(), 2U, "box.typeinfo");
+  phi->addIncoming(staticTypeInfo, before);
+  phi->addIncoming(dynamic, fromVtable);
+  return phi;
+}
+
+auto Codegen::getOrCreateAnyTypeInfoStructType() -> llvm::StructType* {
+  // { base class type info (or null), type name }. Boxes release their payload through their own
+  // ARC destroy function, so the type info carries no code.
+  return getOrCreateSharedStruct("lesma.any.typeinfo", {builder->getPtrTy(), builder->getPtrTy()});
+}
+
+auto Codegen::getOrCreateAnyIsaFunction() -> llvm::Function* {
+  // i1 __lesma_any_isa(ptr typeInfo, ptr target): typeInfo is target or one of its subclasses.
+  llvm::StringRef const name = "__lesma_arc_any_isa";
+  if (llvm::Function* existing = theModule->getFunction(name)) {
+    return existing;
+  }
+  auto* fnTy = llvm::FunctionType::get(builder->getInt1Ty(),
+                                       {builder->getPtrTy(), builder->getPtrTy()}, false);
+  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::LinkOnceODRLinkage, name, *theModule);
+  fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  auto savedIp = builder->saveIP();
+  auto savedLoc = builder->getCurrentDebugLocation();
+  builder->SetCurrentDebugLocation(llvm::DebugLoc());
+  auto& ctx = theModule->getContext();
+  auto* entry = llvm::BasicBlock::Create(ctx, "entry", fn);
+  auto* loop = llvm::BasicBlock::Create(ctx, "walk", fn);
+  auto* check = llvm::BasicBlock::Create(ctx, "check", fn);
+  auto* yes = llvm::BasicBlock::Create(ctx, "yes", fn);
+  auto* no = llvm::BasicBlock::Create(ctx, "no", fn);
+  builder->SetInsertPoint(entry);
+  builder->CreateBr(loop);
+  builder->SetInsertPoint(loop);
+  llvm::PHINode* cur = builder->CreatePHI(builder->getPtrTy(), 2U, "ti");
+  cur->addIncoming(fn->getArg(0U), entry);
+  builder->CreateCondBr(builder->CreateICmpEQ(cur, fn->getArg(1U)), yes, check);
+  builder->SetInsertPoint(check);
+  auto* superSlot = builder->CreateStructGEP(getOrCreateAnyTypeInfoStructType(), cur, 0U);
+  llvm::Value* next = builder->CreateLoad(builder->getPtrTy(), superSlot, "super");
+  cur->addIncoming(next, check);
+  builder->CreateCondBr(
+      builder->CreateICmpEQ(next, llvm::ConstantPointerNull::get(builder->getPtrTy())), no, loop);
+  builder->SetInsertPoint(yes);
+  builder->CreateRet(builder->getTrue());
+  builder->SetInsertPoint(no);
+  builder->CreateRet(builder->getFalse());
+  builder->restoreIP(savedIp);
+  builder->SetCurrentDebugLocation(savedLoc);
+  return fn;
+}
+
 auto Codegen::emitAnyTypeInfoMatches(llvm::Value* typeInfo, lesma::Type* candidate,
                                      const llvm::Twine& name) -> llvm::Value* {
   if (candidate == nullptr) {
@@ -1854,11 +1936,19 @@ auto Codegen::emitAnyTypeInfoMatches(llvm::Value* typeInfo, lesma::Type* candida
     }
     return match;
   }
-  llvm::Value* match = builder->CreateICmpEQ(typeInfo, emitAnyTypeInfoPtr(candidate), name);
   lesma::Type* canonicalCandidate = candidate;
   if (canonicalCandidate->is(BaseType::TY_PTR) && canonicalCandidate->getElementType() != nullptr &&
       canonicalCandidate->getElementType()->is(BaseType::TY_CLASS)) {
     canonicalCandidate = canonicalCandidate->getElementType();
+  }
+  llvm::Value* match = nullptr;
+  if (canonicalCandidate->is(BaseType::TY_CLASS) && !canonicalCandidate->isBuiltinStringClass() &&
+      canonicalCandidate->getClassHasDerivedClass()) {
+    // A subclass instance is also an instance of every base class.
+    match = builder->CreateCall(getOrCreateAnyIsaFunction(),
+                                {typeInfo, emitAnyTypeInfoPtr(candidate)}, name);
+  } else {
+    match = builder->CreateICmpEQ(typeInfo, emitAnyTypeInfoPtr(candidate), name);
   }
   if (canonicalCandidate->isBuiltinStringClass()) {
     auto* cstrType = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
@@ -1976,9 +2066,15 @@ auto Codegen::emitBoxToAny(llvm::SMRange span, lesma::Value* value, lesma::Type*
     builder->CreateCall(retainTy, retainFn, {payloadPtr});
   }
 
+  llvm::Value* typeInfo = emitAnyTypeInfoPtr(value->getType());
+  lesma::Type* boxedClass =
+      isLesmaPtrToClass(value->getType()) ? value->getType()->getElementType() : value->getType();
+  if (boxedClass != nullptr && boxedClass->is(BaseType::TY_CLASS) &&
+      boxedClass->getClassHasDerivedClass() && storageValue->getType()->isPointerTy()) {
+    typeInfo = emitDynamicClassTypeInfo(boxedClass, storageValue, typeInfo);
+  }
   llvm::Value* anyAgg = llvm::UndefValue::get(anyType->getLlvmType());
-  anyAgg = builder->CreateInsertValue(anyAgg, emitAnyTypeInfoPtr(value->getType()), {0U},
-                                      "any.box.typeinfo");
+  anyAgg = builder->CreateInsertValue(anyAgg, typeInfo, {0U}, "any.box.typeinfo");
   anyAgg = builder->CreateInsertValue(anyAgg, payloadPtr, {1U}, "any.box.payload");
   auto out = std::make_unique<Value>("", anyType, anyAgg);
   out->setArcOwnedValue(true);
@@ -2683,6 +2779,7 @@ auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Ty
 
 auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Class* astNode)
     -> void {
+  CallableErrorStateScope const errorStateScope{errorState};
   SymbolTable* savedScope = scope;
   scope = ctorSym->getBodyScope();
   if (scope == nullptr) {
@@ -2865,6 +2962,44 @@ auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
                                 fn->getName(), *theModule);
 }
 
+auto Codegen::emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) -> void {
+  // `func deinit()` runs when the last reference goes away, most-derived class first, before the
+  // fields are released. The count is set back to 1 for the call, so references the body takes
+  // and drops again (e.g. calling a method on `self`) cannot free the object a second time.
+  bool countRestored = false;
+  for (lesma::Type* cls = classTy; cls != nullptr; cls = cls->getClassSuperclass()) {
+    const Class* ast = nullptr;
+    if (auto it = codegenClassAstByType.find(cls); it != codegenClassAstByType.end()) {
+      ast = it->second;
+    } else if (auto dit = codegenClassAstByDisplayName.find(cls->getDisplayName());
+               dit != codegenClassAstByDisplayName.end()) {
+      ast = dit->second;
+    }
+    if (ast == nullptr) {
+      continue;
+    }
+    for (FuncDecl* method : ast->getMethods()) {
+      if (method->getName() != "deinit" || method->getIsStatic() ||
+          !method->getParameters().empty()) {
+        continue;
+      }
+      llvm::Constant* fn = materializeVtableFunctionPointer(
+          theModule.get(), llvm::cast<llvm::PointerType>(builder->getPtrTy()),
+          method->getResolvedSymbol());
+      if (fn == nullptr) {
+        continue;
+      }
+      if (!countRestored) {
+        builder->CreateStore(builder->getInt64(1), emitArcRefSlot(object, 0U, "arc.deinit.count"));
+        countRestored = true;
+      }
+      builder->CreateCall(
+          llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false), fn,
+          {object});
+    }
+  }
+}
+
 auto Codegen::getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astNode)
     -> llvm::GlobalVariable* {
   auto it = classVtableGlobals.find(classTy);
@@ -2902,7 +3037,13 @@ auto Codegen::getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astN
     }
     llvm::GlobalVariable* pg = getOrEmitClassVtableGlobal(sup, supAst);
     if (pg != nullptr && pg->hasInitializer()) {
-      if (auto* carr = llvm::dyn_cast<llvm::ConstantArray>(pg->getInitializer())) {
+      // { type info, [methods] } (see below): inherit the base's method slots.
+      llvm::Constant* baseInit = pg->getInitializer();
+      if (auto* cs = llvm::dyn_cast<llvm::ConstantStruct>(baseInit);
+          cs != nullptr && cs->getNumOperands() == 2U) {
+        baseInit = cs->getOperand(1U);
+      }
+      if (auto* carr = llvm::dyn_cast<llvm::ConstantArray>(baseInit)) {
         for (unsigned i = 0; i < carr->getNumOperands() && i < elems.size(); ++i) {
           elems[i] = remapVtableSlotConstant(theModule.get(), ptrTyTyped,
                                              llvm::cast<llvm::Constant>(carr->getOperand(i)));
@@ -2934,12 +3075,17 @@ auto Codegen::getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astN
     }
   }
 
-  llvm::Constant* init = llvm::ConstantArray::get(arrTy, elems);
+  // The class's type info sits just before the method slots (objects point at the slots), so
+  // boxing a `Base` value as `any` can record the object's actual class (emitBoxToAny).
+  auto* vtTy = llvm::StructType::get(theModule->getContext(), {ptrTy, arrTy});
+  llvm::Constant* typeInfo = llvm::cast<llvm::Constant>(emitAnyTypeInfoPtr(classTy));
+  llvm::Constant* init =
+      llvm::ConstantStruct::get(vtTy, {typeInfo, llvm::ConstantArray::get(arrTy, elems)});
   // LinkOnceODR + hidden keeps one definition when several modules emit the same class; they are
   // all linked into the program module. Not pinned in llvm.compiler.used: a class that is never
   // constructed never stores its vtable, so GlobalDCE can drop it together with its methods.
-  auto* gv = new llvm::GlobalVariable(*theModule, arrTy, true,
-                                      llvm::GlobalValue::LinkOnceODRLinkage, init, vn);
+  auto* gv = new llvm::GlobalVariable(*theModule, vtTy, true, llvm::GlobalValue::LinkOnceODRLinkage,
+                                      init, vn);
   gv->setVisibility(llvm::GlobalValue::HiddenVisibility);
   classVtableGlobals[classTy] = gv;
   return gv;
@@ -2963,7 +3109,12 @@ auto Codegen::emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* obje
   auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classTy));
   llvm::Value* slot = builder->CreateStructGEP(st, objectPtr, 0, "vptr.slot");
   if (vtGlobal != nullptr) {
-    builder->CreateStore(vtGlobal, slot);
+    // Point at the method slots, past the type info.
+    builder->CreateStore(
+        llvm::ConstantExpr::getInBoundsGetElementPtr(
+            vtGlobal->getValueType(), vtGlobal,
+            llvm::ArrayRef<llvm::Constant*>{builder->getInt32(0), builder->getInt32(1)}),
+        slot);
   } else {
     builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), slot);
   }
@@ -3149,6 +3300,9 @@ auto Codegen::visit(const FuncDecl* node) -> void {
   } else {
     llvmReturnType = returnType->getLlvmType();
   }
+  if (node->getThrows()) {
+    paramLLVMTypes.push_back(builder->getPtrTy()); // the caller's error slot (see CodegenErrors)
+  }
   llvm::FunctionType* funcType =
       FunctionType::get(llvmReturnType, paramLLVMTypes, node->getVarArgs());
   Function* f = Function::Create(funcType, linkage, mangledName, *theModule);
@@ -3165,6 +3319,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
     loweredType->setGenericParamTraitBounds(std::move(tb));
   }
   loweredType->setVarArgs(node->getVarArgs());
+  loweredType->setThrows(node->getThrows());
   if (existingFunc != nullptr) {
     existingFunc->setType(cacheType(std::move(loweredType)));
     existingFunc->setLlvmValue(f);
@@ -3580,6 +3735,10 @@ auto Codegen::visit(const Break* node) -> void {
   auto* block = breakBlocks.top();
   isBreak = true;
 
+  emitFinallyBlocksForExit(breakBlocks.size());
+  if (builder->GetInsertBlock()->hasTerminator()) {
+    return;
+  }
   finishLoopDeferFrameIfAny();
   builder->CreateBr(block);
 }
@@ -3593,6 +3752,10 @@ auto Codegen::visit(const Continue* node) -> void {
   auto* block = continueBlocks.top();
   isBreak = true;
 
+  emitFinallyBlocksForExit(continueBlocks.size());
+  if (builder->GetInsertBlock()->hasTerminator()) {
+    return;
+  }
   finishLoopDeferFrameIfAny();
   builder->CreateBr(block);
 }
@@ -3707,9 +3870,15 @@ auto Codegen::runDeferredStatements(std::vector<Statement*> const& stmts) -> voi
   }
 }
 
-auto Codegen::emitReturnExitCleanups() -> void {
+auto Codegen::emitReturnExitCleanups(bool runFinallyBlocks) -> void {
   // The returned value is computed (and retained) before this runs, so a deferred statement cannot
   // change or free it.
+  if (runFinallyBlocks) {
+    emitFinallyBlocksForExit(0U);
+    if (builder->GetInsertBlock()->hasTerminator()) {
+      return;
+    }
+  }
   flushDeferredFramesForReturn();
   emitReleaseCurrentArcOwnedSlots();
 }
@@ -4166,6 +4335,7 @@ auto Codegen::declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const En
 }
 
 auto Codegen::defineSyntheticEnumMethod(const SyntheticEnumMethodBody& body) -> void {
+  CallableErrorStateScope const errorStateScope{errorState};
   if (body.symbol == nullptr || body.enumType == nullptr ||
       body.symbol->getLlvmValue() == nullptr) {
     return;
@@ -4311,6 +4481,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
   deferStack.emplace_back();
   pushDeferBaseline();
   pushArcOwnedSlotFrame();
+  auto lambdaErrorState = std::make_unique<CallableErrorStateScope>(errorState);
   BasicBlock* entry = BasicBlock::Create(theModule->getContext(), "entry", f);
   builder->SetInsertPoint(entry);
   setDebugLoc(node->getSpan());
@@ -4409,6 +4580,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
   deferStack.pop_back();
   deferBaselineStack.pop();
   popArcOwnedSlotFrame(false);
+  lambdaErrorState.reset();
   builder->SetInsertPoint(resumeBlock);
   builder->SetCurrentDebugLocation(llvm::DebugLoc());
 
@@ -5480,11 +5652,18 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
     if (returnTy != nullptr) {
       getOrCreateLlvmType(returnTy);
     }
-    // The base class may live in another module (subclassing an imported class).
+    // The base class may live in another module (`class ParseError : Error`).
     auto* calleeFn = llvm::cast<llvm::Function>(localizeFunctionValue(resolved->getLlvmValue()));
+    bool const superThrows = resolved->getType() != nullptr && resolved->getType()->getThrows();
+    if (superThrows) {
+      finalParams.push_back(getOrCreateErrorSlot());
+    }
     llvm::Value* callResult = builder->CreateCall(calleeFn, finalParams);
     // The callee only borrows its arguments: release owned temporaries (`super.new(self, a + b)`).
     emitReleaseOwnedCallArgs(args, resolved);
+    if (superThrows) {
+      emitCallErrorCheck();
+    }
     currentGenericTypes = std::move(savedGenerics);
     result = std::make_unique<Value>("", returnTy, callResult);
     if (returnTy != nullptr && TypeUtils::containsArcManagedValue(returnTy)) {
@@ -8389,6 +8568,13 @@ auto Codegen::callNamedFunction(
   } else if (auto* func = llvm::dyn_cast<Function>(callableValue)) {
     llvm::Value* const envArgForCall =
         symbol->getClosureCalleeUsesEnvParameter() ? loadedClosureEnv : nullptr;
+    // `throws` callees take this callable's error slot last; the caller checks it once the
+    // call's temporaries are released (flushPendingCallErrorCheck).
+    bool const calleeThrows =
+        !callableLesmaType->is(BaseType::TY_CLASS) && callableLesmaType->getThrows();
+    if (calleeThrows) {
+      callParamsLLVM.push_back(getOrCreateErrorSlot());
+    }
     if (envArgForCall != nullptr) {
       std::vector<llvm::Value*> withEnv;
       withEnv.push_back(envArgForCall);
@@ -8399,7 +8585,12 @@ auto Codegen::callNamedFunction(
       spillFuncValuePairArgs(func->getFunctionType(), callParamsLLVM);
       callInst = builder->CreateCall(func, callParamsLLVM);
     }
+    pendingCallErrorCheck = pendingCallErrorCheck || calleeThrows;
   } else {
+    if (callableLesmaType->getThrows()) {
+      throw CodegenError(span, "Internal error: indirect call to throwing function {}",
+                         functionName);
+    }
     llvm::Value* calleePtr = callableValue;
     if (symbol->getCategory() == ValueCategory::ADDRESSABLE_STORAGE) {
       calleePtr = builder->CreateLoad(builder->getPtrTy(), callableValue, functionName + ".fn");
@@ -9083,6 +9274,11 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
         }
       }
       unsigned vtableArrayLen = static_cast<unsigned>(vtOrder.size());
+      bool const methodThrows =
+          directMethod->getType() != nullptr && directMethod->getType()->getThrows();
+      if (methodThrows) {
+        finalParams.push_back(getOrCreateErrorSlot());
+      }
       const bool canUseVirtual = receiverType->is(BaseType::TY_CLASS) && methodName != "new" &&
                                  vtableSlot != ~0U && !vtOrder.empty() &&
                                  vtableSlot < vtableArrayLen &&
@@ -9134,6 +9330,9 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
           !TypeUtils::mayBorrowRawStorage(returnTy)) {
         releaseOwnedTemporary(receiver);
       }
+      if (methodThrows) {
+        emitCallErrorCheck(); // after the temporaries, which both outcomes release
+      }
       return methodResult;
     } catch (...) {
       currentGenericTypes = std::move(savedGenerics);
@@ -9144,7 +9343,15 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
   auto resultValue = callNamedFunction(span, methodName, paramTypes, paramsLLVM, explicitTypeArgs,
                                        resolvedCallee, nullptr, callSiteGenericBindings);
   selfSymbol = savedSelfSymbol;
+  flushPendingCallErrorCheck();
   return resultValue;
+}
+
+auto Codegen::flushPendingCallErrorCheck() -> void {
+  if (pendingCallErrorCheck) {
+    pendingCallErrorCheck = false;
+    emitCallErrorCheck();
+  }
 }
 
 auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>& extraParams = {})
@@ -9240,5 +9447,6 @@ auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>
   emitReleaseOwnedCallArgs(posArgs, lastCalledFunctionSymbol != nullptr
                                         ? lastCalledFunctionSymbol
                                         : node->getResolvedSymbol());
+  flushPendingCallErrorCheck();
   return callResult;
 }

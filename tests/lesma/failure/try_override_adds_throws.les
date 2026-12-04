@@ -1,0 +1,19 @@
+class A {
+  var x: int
+
+  func new() {
+    self.x = 1
+  }
+  func m() -> int {
+    return 1
+  }
+}
+
+class B : A {
+  func new() {
+    super.new(self)
+  }
+  overload func m() throws -> int {
+    throw Error("x")
+  }
+}

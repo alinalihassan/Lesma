@@ -1,0 +1,221 @@
+// Errors through functions, methods (instance, static, overridden), generics and nested try.
+class NotFound : Error {
+  func new(what: str) {
+    super.new(self, what + " not found")
+  }
+}
+
+class Log {
+  var items: list<str>
+
+  func new() {
+    self.items = []
+  }
+  func push(s: str) {
+    self.items.push(s)
+  }
+  func len() -> int {
+    return self.items.len()
+  }
+}
+
+class Store {
+  var items: dict<str, int>
+
+  func new() {
+    self.items = {"a": 1}
+  }
+  func get(key: str) throws -> int {
+    if not self.items.has(key) {
+      throw NotFound(key)
+    }
+    return self.items[key]
+  }
+  static func make(n: int) throws -> Store {
+    if n < 0 {
+      throw Error("negative")
+    }
+    return Store()
+  }
+}
+
+class Shape {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+  func area() throws -> float {
+    throw Error("abstract")
+  }
+}
+
+class Square : Shape {
+  var side: float
+
+  func new(side: float) {
+    super.new(self, "square")
+    self.side = side
+  }
+  overload func area() throws -> float {
+    if self.side < 0.0 {
+      throw Error("negative side")
+    }
+    return self.side * self.side
+  }
+}
+
+func lookup(s: Store, key: str) -> int {
+  try {
+    return s.get(key)
+  } catch e: NotFound {
+    return -1
+  } catch {
+    return -2
+  }
+}
+
+func withFinally(log: Log, fail: bool) throws -> int {
+  try {
+    if fail {
+      throw Error("boom")
+    }
+    return 1
+  } finally {
+    log.push("finally")
+  }
+}
+
+func loopControl(log: Log) {
+  var i = 0
+  while i < 5 {
+    i += 1
+    try {
+      if i == 2 {
+        continue
+      }
+      if i == 4 {
+        break
+      }
+      log.push("body${i}")
+    } catch {
+      log.push("never")
+    } finally {
+      log.push("f${i}")
+    }
+  }
+}
+
+func rethrow() throws {
+  try {
+    throw NotFound("x")
+  } catch e: NotFound {
+    throw Error("wrapped: " + e.message)
+  }
+}
+
+func generic<T>(value: T, fail: bool) throws -> T {
+  if fail {
+    throw Error("generic failure")
+  }
+  return value
+}
+
+let s = Store()
+if lookup(s, "a") != 1 or lookup(s, "zz") != -1 {
+  exit(1)
+}
+try {
+  let st = Store.make(-1)
+  exit(2)
+} catch e {
+  if e is not Error {
+    exit(3)
+  }
+}
+let shapes: list<Shape> = [Square(3.0), Square(-1.0), Shape("blob")]
+var areas = 0.0
+var failures = 0
+for sh in shapes {
+  try {
+    areas += sh.area()
+  } catch e: Error {
+    failures += 1
+  }
+}
+if areas != 9.0 or failures != 2 {
+  exit(4)
+}
+let log = Log()
+try {
+  if withFinally(log, false) != 1 {
+    exit(5)
+  }
+  withFinally(log, true)
+  exit(6)
+} catch e: Error {
+  if e.message != "boom" {
+    exit(7)
+  }
+}
+if log.len() != 2 {
+  exit(8)
+}
+let log2 = Log()
+loopControl(log2)
+if log2.len() != 6
+  or log2.items[0] != "body1"
+  or log2.items[1] != "f1"
+  or log2.items[2] != "f2"
+  or log2.items[5] != "f4" {
+  print(log2.len())
+  exit(9)
+}
+try {
+  rethrow()
+} catch e: NotFound {
+  exit(10)
+} catch e: Error {
+  if e.message != "wrapped: x not found" {
+    exit(11)
+  }
+}
+try {
+  if generic<int>(5, false) != 5 {
+    exit(12)
+  }
+  let g = generic<str>("x", true)
+  exit(13)
+} catch e: Error {
+  if e.message != "generic failure" {
+    exit(14)
+  }
+}
+var nested = ""
+try {
+  try {
+    throw "inner"
+  } catch e: int {
+    nested = "wrong"
+  } finally {
+    nested = nested + "inner-finally;"
+  }
+} catch e: str {
+  nested = nested + "outer:" + e
+}
+if nested != "inner-finally;outer:inner" {
+  print(nested)
+  exit(15)
+}
+var errors = 0
+for k in range(0, 100) {
+  try {
+    s.get("missing${k}")
+  } catch e: NotFound {
+    errors += 1
+  }
+}
+if errors != 100 {
+  exit(16)
+}
+print("all ok")

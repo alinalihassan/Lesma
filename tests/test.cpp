@@ -672,6 +672,17 @@ class Sub : Named {
     super.new(self, name + "!")
   }
 }
+class Failure : Error {
+  func new(what: str) {
+    super.new(self, what + " failed")
+  }
+}
+func fails(k: int) throws -> P {
+  if k % 2 == 0 {
+    throw Failure("step ${k}")
+  }
+  return P(k)
+}
 let a = P(1)
 let s0 = "ab"
 var i: int = 0
@@ -697,6 +708,10 @@ while i < 5 {
       {"constructor_temporary_argument", "  let n = Named(\"x${i}\")\n"},
       {"super_constructor_temporary", "  let n = Sub(\"y\")\n"},
       {"class_reassignment", "  var r = Named(\"a\")\n  r = Named(\"b\")\n"},
+      {"caught_errors",
+       "  try {\n    let p = fails(i)\n  } catch e: Failure {\n    let m = e.message\n  }\n"},
+      {"caught_error_any",
+       "  try {\n    fails(i)\n  } catch e {\n  } finally {\n    let f = P(9)\n  }\n"},
   };
   for (const auto& [name, body] : bodies) {
     runArcPatternReportsZero(name, prelude + body + "  i += 1\n}\n");

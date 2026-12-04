@@ -1,0 +1,55 @@
+// `deinit` runs when the last reference goes away: most-derived class first, then each base.
+class Log {
+  var text: str
+
+  func new() {
+    self.text = ""
+  }
+  func add(s: str) {
+    self.text = self.text + s
+  }
+}
+
+let log = Log()
+
+class Base {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+  func tag() -> str {
+    return self.name
+  }
+  func deinit() {
+    log.add("base:" + self.name + ";")
+  }
+}
+
+class Child : Base {
+  func new(name: str) {
+    super.new(self, name)
+  }
+  func deinit() {
+    // Methods on self are fine here: the object is freed only after every deinit returns.
+    log.add("child:" + self.tag() + ";")
+  }
+}
+
+func scope() {
+  let a = Base("a")
+  let c = Child("c")
+  if a.name != "a" or c.name != "c" {
+    exit(1)
+  }
+}
+scope()
+if log.text != "child:c;base:c;base:a;" {
+  exit(2)
+}
+
+var b: Base = Base("b1")
+b = Base("b2")
+if log.text != "child:c;base:c;base:a;base:b1;" {
+  exit(3)
+}

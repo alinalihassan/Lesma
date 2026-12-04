@@ -1,0 +1,7 @@
+func f() throws -> int {
+  return 1
+}
+let h = func() -> int {
+  return f()
+}
+print(h())

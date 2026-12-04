@@ -219,24 +219,63 @@ auto Codegen::emitArcRetain(llvm::Value* payloadPtr) -> void {
   builder->CreateCall(getOrCreateArcRefcountHelper(false), {payloadPtr});
 }
 
+auto Codegen::getOrCreateArcThreadsActiveFlag() -> llvm::GlobalVariable* {
+  // One flag per process: set before the first thread starts (while that thread is still the only
+  // one), never cleared. Every module emits it linkonce_odr so they all share one definition.
+  llvm::StringRef const name = "__lesma_arc_threads_active";
+  if (llvm::GlobalVariable* existing = theModule->getGlobalVariable(name, true)) {
+    return existing;
+  }
+  auto* flag =
+      new llvm::GlobalVariable(*theModule, builder->getInt8Ty(), false,
+                               llvm::GlobalValue::LinkOnceODRLinkage, builder->getInt8(0), name);
+  flag->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  return flag;
+}
+
+auto Codegen::emitArcThreadsActive() -> llvm::Value* {
+  // Monotonic is a plain load on every target; it only rules out the (benign) data race with the
+  // store in a later `__thread_spawn` on another thread.
+  auto* load = builder->CreateLoad(builder->getInt8Ty(), getOrCreateArcThreadsActiveFlag(),
+                                   "arc.threads.active");
+  load->setAtomic(llvm::AtomicOrdering::Monotonic);
+  load->setAlignment(llvm::Align(1));
+  return builder->CreateICmpNE(load, builder->getInt8(0), "arc.threads.on");
+}
+
+auto Codegen::emitArcRefSlot(llvm::Value* payloadPtr, unsigned field, const llvm::Twine& name)
+    -> llvm::Value* {
+  auto* headerTy = getOrCreateArcHeaderType();
+  auto* headerSize =
+      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
+  auto* raw = builder->CreateInBoundsGEP(builder->getInt8Ty(), payloadPtr,
+                                         builder->CreateNeg(headerSize), name + ".raw");
+  return builder->CreateStructGEP(headerTy, raw, field, name);
+}
+
 auto Codegen::emitArcRetainInline(llvm::Value* payloadPtr) -> void {
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto* retainBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.retain", parentFn);
-  auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.retain.done", parentFn);
+  auto& ctx = theModule->getContext();
+  auto* retainBlock = llvm::BasicBlock::Create(ctx, "arc.retain", parentFn);
+  auto* atomicBlock = llvm::BasicBlock::Create(ctx, "arc.retain.atomic", parentFn);
+  auto* plainBlock = llvm::BasicBlock::Create(ctx, "arc.retain.plain", parentFn);
+  auto* doneBlock = llvm::BasicBlock::Create(ctx, "arc.retain.done", parentFn);
   builder->CreateCondBr(
       builder->CreateICmpEQ(payloadPtr, llvm::ConstantPointerNull::get(builder->getPtrTy())),
       doneBlock, retainBlock);
 
   builder->SetInsertPoint(retainBlock);
-  auto* headerTy = getOrCreateArcHeaderType();
-  auto* headerSize =
-      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
-  auto* raw = builder->CreateInBoundsGEP(builder->getInt8Ty(),
-                                         builder->CreateBitCast(payloadPtr, builder->getPtrTy()),
-                                         builder->CreateNeg(headerSize), "arc.retain.raw");
-  auto* headerPtr = builder->CreateBitCast(raw, llvm::PointerType::get(headerTy->getContext(), 0U),
-                                           "arc.retain.header");
-  auto* refSlot = builder->CreateStructGEP(headerTy, headerPtr, 0U);
+  auto* refSlot = emitArcRefSlot(payloadPtr, 0U, "arc.retain.slot");
+  builder->CreateCondBr(emitArcThreadsActive(), atomicBlock, plainBlock);
+
+  // Once threads exist any object may be shared: counts change atomically (relaxed suffices for an
+  // increment, as in std::shared_ptr; the decrement that may free the object orders the rest).
+  builder->SetInsertPoint(atomicBlock);
+  builder->CreateAtomicRMW(llvm::AtomicRMWInst::Add, refSlot, builder->getInt64(1), llvm::Align(8),
+                           llvm::AtomicOrdering::Monotonic);
+  builder->CreateBr(doneBlock);
+
+  builder->SetInsertPoint(plainBlock);
   auto* refCount = builder->CreateLoad(builder->getInt64Ty(), refSlot, "arc.retain.count");
   if (emitArcDebug) {
     emitArcDebugValidateRefcount(refCount, "[arc] retain on zero-count object\n");
@@ -260,16 +299,29 @@ auto Codegen::emitArcRelease(llvm::Value* payloadPtr) -> void {
 }
 
 auto Codegen::emitArcReleaseInline(llvm::Value* payloadPtr) -> void {
-  auto* headerTy = getOrCreateArcHeaderType();
-  auto* headerSize =
-      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
-  auto* raw = builder->CreateInBoundsGEP(builder->getInt8Ty(),
-                                         builder->CreateBitCast(payloadPtr, builder->getPtrTy()),
-                                         builder->CreateNeg(headerSize), "arc.release.raw");
-  auto* headerPtr = builder->CreateBitCast(raw, llvm::PointerType::get(headerTy->getContext(), 0U),
-                                           "arc.release.header");
-  auto* refSlot = builder->CreateStructGEP(headerTy, headerPtr, 0U);
-  auto* destroySlot = builder->CreateStructGEP(headerTy, headerPtr, 1U);
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  auto& ctx = theModule->getContext();
+  auto* atomicBlock = llvm::BasicBlock::Create(ctx, "arc.release.atomic", parentFn);
+  auto* plainBlock = llvm::BasicBlock::Create(ctx, "arc.release.plain", parentFn);
+  auto* checkBlock = llvm::BasicBlock::Create(ctx, "arc.release.check", parentFn);
+  auto* refSlot = emitArcRefSlot(payloadPtr, 0U, "arc.release.slot");
+  builder->CreateCondBr(emitArcThreadsActive(), atomicBlock, plainBlock);
+
+  // Release ordering publishes this thread's writes to the object before the count drops; the
+  // thread that frees it synchronizes with all of them through the acquire fence below.
+  builder->SetInsertPoint(atomicBlock);
+  auto* old = builder->CreateAtomicRMW(llvm::AtomicRMWInst::Sub, refSlot, builder->getInt64(1),
+                                       llvm::Align(8), llvm::AtomicOrdering::Release);
+  auto* atomicNext = builder->CreateSub(old, builder->getInt64(1), "arc.release.anext");
+  auto* fenceBlock = llvm::BasicBlock::Create(ctx, "arc.release.fence", parentFn);
+  auto* doneBlock = llvm::BasicBlock::Create(ctx, "arc.release.done", parentFn);
+  builder->CreateCondBr(builder->CreateICmpEQ(atomicNext, builder->getInt64(0)), fenceBlock,
+                        doneBlock);
+  builder->SetInsertPoint(fenceBlock);
+  builder->CreateFence(llvm::AtomicOrdering::Acquire);
+  builder->CreateBr(checkBlock);
+
+  builder->SetInsertPoint(plainBlock);
   auto* refCount = builder->CreateLoad(builder->getInt64Ty(), refSlot, "arc.release.count");
   if (emitArcDebug) {
     emitArcDebugValidateRefcount(refCount, "[arc] release on zero-count object\n");
@@ -277,14 +329,10 @@ auto Codegen::emitArcReleaseInline(llvm::Value* payloadPtr) -> void {
   auto* next = builder->CreateSub(refCount, builder->getInt64(1), "arc.release.next");
   builder->CreateStore(next, refSlot);
   emitArcDebugTraceCounts("[arc] release", payloadPtr, refCount, next);
+  builder->CreateCondBr(builder->CreateICmpEQ(next, builder->getInt64(0)), checkBlock, doneBlock);
 
-  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto* destroyBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "arc.release.destroy", parentFn);
-  auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.release.done", parentFn);
-  builder->CreateCondBr(builder->CreateICmpEQ(next, builder->getInt64(0)), destroyBlock, doneBlock);
-
-  builder->SetInsertPoint(destroyBlock);
+  builder->SetInsertPoint(checkBlock);
+  auto* destroySlot = emitArcRefSlot(payloadPtr, 1U, "arc.release.destroyslot");
   auto* destroyPtr = builder->CreateLoad(builder->getPtrTy(), destroySlot, "arc.release.destroyfn");
   auto* destroyTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
   builder->CreateCall(destroyTy, destroyPtr, {payloadPtr});
@@ -874,6 +922,7 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
   auto* classTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
   auto* object = builder->CreateBitCast(payload, llvm::PointerType::get(classTy->getContext(), 0U),
                                         "arc.class.obj");
+  emitClassDeinitCalls(type, object);
   auto fields = type->getFields();
   for (unsigned i = 0; i < fields.size(); ++i) {
     Type* fieldTy = fields[i]->type;
@@ -984,9 +1033,10 @@ auto Codegen::getOrCreateArcDebugDeltaFunction() -> llvm::Function* {
   auto savedIp = builder->saveIP();
   auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
   builder->SetInsertPoint(entry);
-  auto* current = builder->CreateLoad(builder->getInt64Ty(), liveCount, "arc.debug.live.current");
+  // Atomic: threads allocate and free concurrently (a debug-only cost).
+  auto* current = builder->CreateAtomicRMW(llvm::AtomicRMWInst::Add, liveCount, fn->getArg(0U),
+                                           llvm::Align(8), llvm::AtomicOrdering::Monotonic);
   auto* next = builder->CreateAdd(current, fn->getArg(0U), "arc.debug.live.next");
-  builder->CreateStore(next, liveCount);
   builder->CreateRet(next);
   builder->restoreIP(savedIp);
   return fn;

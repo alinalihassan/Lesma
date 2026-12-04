@@ -101,7 +101,8 @@ void insertGenericParamSymbols(SymbolTable* genericsScope,
 [[nodiscard]] auto isControlFlowTerminator(const Statement* stmt) -> bool {
   return stmt != nullptr && (dynamic_cast<const Return*>(stmt) != nullptr ||
                              dynamic_cast<const Break*>(stmt) != nullptr ||
-                             dynamic_cast<const Continue*>(stmt) != nullptr);
+                             dynamic_cast<const Continue*>(stmt) != nullptr ||
+                             dynamic_cast<const Throw*>(stmt) != nullptr);
 }
 
 /** Compares override soundness for a vtable slot: same trailing parameters and return type as the
@@ -114,6 +115,10 @@ void insertGenericParamSymbols(SymbolTable* genericsScope,
     return false;
   }
   if (!derivedFn->functionGenericSignatureEqual(baseFn)) {
+    return false;
+  }
+  // Callers through the base pass (or not) the error out-parameter: overrides must agree.
+  if (derivedFn->getThrows() != baseFn->getThrows()) {
     return false;
   }
   auto df = derivedFn->getFields();
@@ -330,8 +335,23 @@ auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& sta
     return true;
   };
   Statement* s = statements[index];
-  if (dynamic_cast<Return*>(s) != nullptr) {
-    return false; // this path returns
+  if (dynamic_cast<Return*>(s) != nullptr || dynamic_cast<Throw*>(s) != nullptr) {
+    return false; // this path returns (or leaves with an error)
+  }
+  if (auto* tryStmt = dynamic_cast<Try*>(s)) {
+    // A `finally` that always leaves ends every path; otherwise the body and every catch must.
+    if (tryStmt->getFinally() != nullptr &&
+        !pathLeadsToEndWithoutReturn(tryStmt->getFinally()->getChildren(), 0)) {
+      return false;
+    }
+    bool fallsThrough = pathLeadsToEndWithoutReturn(tryStmt->getBody()->getChildren(), 0);
+    for (const CatchClause& clause : tryStmt->getCatches()) {
+      fallsThrough = fallsThrough || pathLeadsToEndWithoutReturn(clause.body->getChildren(), 0);
+    }
+    if (fallsThrough) {
+      return pathLeadsToEndWithoutReturn(statements, index + 1);
+    }
+    return false;
   }
   if (auto* exprStmt = dynamic_cast<ExpressionStatement*>(s)) {
     if (!expressionFallsThrough(exprStmt->getExpression())) {
@@ -628,7 +648,78 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
          functionName == "__str_concat" || functionName == "__str_slice" ||
          functionName == "__cstr_index_of" || functionName == "__cstr_offset" ||
-         functionName == "__hash" || functionName == "__hashable";
+         functionName == "__hash" || functionName == "__hashable" ||
+         functionName == "__thread_spawn" || functionName == "__thread_join" ||
+         functionName == "__thread_detach" || functionName == "__atomic_load" ||
+         functionName == "__atomic_store" || functionName == "__atomic_add" ||
+         functionName == "__atomic_cas" || functionName == "__any_type_name";
+}
+
+auto Typechecker::visitConcurrencyIntrinsicCall(const FuncCall* node,
+                                                const std::vector<Type*>& argTypes) -> bool {
+  std::string const& name = node->getName();
+  auto requireArgs = [&](size_t count) {
+    if (argTypes.size() != count ||
+        std::ranges::any_of(argTypes, [](Type* t) { return t == nullptr; })) {
+      throw TypeCheckError(node->getSpan(), "{} expects {} argument(s)", name, count);
+    }
+  };
+  auto intType = [this]() {
+    auto t = std::make_unique<Type>(BaseType::TY_INT);
+    t->setIntWidth(64);
+    return cacheType(std::move(t));
+  };
+  auto requireInt = [&](size_t index) {
+    if (!argTypes[index]->is(BaseType::TY_INT)) {
+      throw TypeCheckError(node->getSpan(), "{} argument {} must be int", name, index + 1U);
+    }
+  };
+  if (name == "__any_type_name") {
+    // __any_type_name(value: any) -> cstr: the boxed value's type name.
+    requireArgs(1U);
+    if (!argTypes[0]->is(BaseType::TY_ANY)) {
+      throw TypeCheckError(node->getSpan(), "__any_type_name expects an any value");
+    }
+    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_STRING)));
+    return true;
+  }
+  if (name == "__thread_spawn") {
+    // __thread_spawn(body: func() -> void) -> int (pthread handle)
+    requireArgs(1U);
+    Type* fn = argTypes[0];
+    if (!fn->is(BaseType::TY_FUNCTION) || !fn->getFields().empty() ||
+        (fn->getReturnType() != nullptr && !fn->getReturnType()->is(BaseType::TY_VOID))) {
+      throw TypeCheckError(node->getSpan(), "__thread_spawn expects a func() -> void closure");
+    }
+    result = std::make_unique<Value>(intType());
+    return true;
+  }
+  if (name == "__thread_join" || name == "__thread_detach") {
+    requireArgs(1U);
+    requireInt(0U);
+    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    return true;
+  }
+  if (!name.starts_with("__atomic_")) {
+    return false;
+  }
+  // __atomic_*(cell: *T, ...) on an 8-byte, 8-aligned cell (e.g. from calloc).
+  size_t const arity = name == "__atomic_load" ? 1U : name == "__atomic_cas" ? 3U : 2U;
+  requireArgs(arity);
+  if (!argTypes[0]->is(BaseType::TY_PTR)) {
+    throw TypeCheckError(node->getSpan(), "{} expects a pointer to an 8-byte cell first", name);
+  }
+  for (size_t i = 1; i < arity; ++i) {
+    requireInt(i);
+  }
+  if (name == "__atomic_store") {
+    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+  } else if (name == "__atomic_cas") {
+    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+  } else {
+    result = std::make_unique<Value>(intType());
+  }
+  return true;
 }
 
 auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes)
@@ -723,6 +814,9 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
     auto intRet = std::make_unique<Type>(BaseType::TY_INT);
     intRet->setIntWidth(64);
     result = std::make_unique<Value>(cacheType(std::move(intRet)));
+    return true;
+  }
+  if (visitConcurrencyIntrinsicCall(node, argTypes)) {
     return true;
   }
   if (node->getName() == "__cstr_offset") {
@@ -1902,6 +1996,7 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     funcType->setGenericParamTraitBounds(
         std::vector<std::vector<std::string>>(type->getGenericParamTraitBounds()));
     funcType->setVarArgs(type->isVarArgs());
+    funcType->setThrows(type->getThrows());
     Type* copy = cacheType(std::move(funcType));
     importedTypeCopies[type] = copy;
     return copy;
@@ -2397,6 +2492,7 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
   aliasStub->replaceStaticFields(cloneFields(resolvedType->getStaticFields()));
   aliasStub->replaceEnumVariants(cloneVariants(resolvedType->getEnumVariants()));
   aliasStub->setVarArgs(resolvedType->isVarArgs());
+  aliasStub->setThrows(resolvedType->getThrows());
   aliasStub->setSigned(resolvedType->isSigned());
   aliasStub->setIntWidth(static_cast<std::uint16_t>(resolvedType->getIntWidth()));
   aliasStub->setUnionMembers(std::vector<Type*>(resolvedType->getUnionMembers().begin(),
@@ -2501,6 +2597,7 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
     funcType->setGenericParamTraitBounds(
         std::vector<std::vector<std::string>>(t->getGenericParamTraitBounds()));
     funcType->setVarArgs(t->isVarArgs());
+    funcType->setThrows(t->getThrows());
     return cacheType(std::move(funcType));
   }
   if (t->is(BaseType::TY_ENUM)) {
@@ -4436,6 +4533,9 @@ void Typechecker::diagnoseUnusedNonExportedClassMembers(const Class* classNode) 
     if (method->isExported() || classNode->isExported()) {
       continue;
     }
+    if (method->getName() == "deinit") {
+      continue; // called by the runtime
+    }
     if (method->getName() == "new" && classNode->getBaseType() != nullptr) {
       // Calls may bind to specialized `new` overloads; the template symbol stays unmarked.
       continue;
@@ -5684,6 +5784,17 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
     }
   }
   for (FuncDecl* m : node->getMethods()) {
+    if (m->getName() == "deinit") {
+      // Every class in the chain runs its own `deinit` (see Codegen::emitClassDeinitCalls), so it
+      // is not virtual and does not override the base's.
+      if (m->getIsStatic() || !m->getParameters().empty() || !m->getGenericParams().empty() ||
+          m->getReturnType()->getType() != TokenType::VOID_TYPE) {
+        throw TypeCheckError(m->getNameSpan(),
+                             "`deinit` must be declared as `func deinit()` (no parameters, no "
+                             "return type, not static)");
+      }
+      continue;
+    }
     if (m->getName() == "new" || m->getIsStatic()) {
       continue;
     }
@@ -5961,6 +6072,13 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   if (node->getIsStatic() && node->getName() == "new") {
     throw TypeCheckError(node->getNameSpan(), "Constructor `new` cannot be declared `static`");
   }
+  if (node->getThrows() && (currentClassType != nullptr || currentEnumType != nullptr) &&
+      (node->getName() == "new" || node->getName() == "deinit")) {
+    throw TypeCheckError(node->getNameSpan(),
+                         "`{}` cannot be declared `throws`; use a static "
+                         "factory method that throws instead",
+                         node->getName());
+  }
   node->getReturnType()->accept(*this);
   Type* returnType = wrapReturnTypeIfNominal(result->getType());
   std::vector<std::unique_ptr<Field>> paramFields;
@@ -6009,6 +6127,7 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(returnType);
   funcType->setVarArgs(node->getVarArgs());
+  funcType->setThrows(node->getThrows());
   Type* funcTypePtr = cacheType(std::move(funcType));
   funcTypePtr->setGenericParams(node->getGenericParams());
   {
@@ -6119,6 +6238,7 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
       currentGenericParamTraitBounds[p.name] = p.traitBounds;
     }
     if (node->getBody() != nullptr) {
+      CallableErrorContextGuard const errorContext{*this};
       node->getBody()->accept(*this);
     }
     checkUnusedBindingsInScope(scope);
@@ -6518,15 +6638,119 @@ auto Typechecker::visit(const Assignment* node) -> void {
   throw TypeCheckError(node->getSpan(), "Invalid assignment target");
 }
 auto Typechecker::visit(const Break* node) -> void {
-  (void) node;
   // We don't track break targets in typecheck; Codegen will enforce.
+  if (finallyDepth > 0U) {
+    throw TypeCheckError(node->getSpan(), "Cannot `break` out of a `finally` block");
+  }
 }
 
-auto Typechecker::visit(const Continue* node) -> void { (void) node; }
+auto Typechecker::visit(const Continue* node) -> void {
+  if (finallyDepth > 0U) {
+    throw TypeCheckError(node->getSpan(), "Cannot `continue` out of a `finally` block");
+  }
+}
+
+auto Typechecker::checkErrorIsHandled(llvm::SMRange span, const std::string& what) -> void {
+  if (std::ranges::any_of(tryBodyCatchesAll, [](bool catchesAll) { return catchesAll; })) {
+    return;
+  }
+  if (currentFunction == nullptr) {
+    return; // top-level code: an uncaught error reports itself and stops the program
+  }
+  if (currentFunction->getType() != nullptr && currentFunction->getType()->getThrows()) {
+    return;
+  }
+  throw TypeCheckError(span,
+                       "{} not handled here: catch it with a `try` that has a catch-all "
+                       "`catch e`, or declare the enclosing function `throws`",
+                       what);
+}
+
+auto Typechecker::visit(const Throw* node) -> void {
+  node->getValue()->accept(*this);
+  Type* thrown = result != nullptr ? result->getType() : nullptr;
+  if (thrown == nullptr || thrown->is(BaseType::TY_VOID)) {
+    throw TypeCheckError(node->getValue()->getSpan(), "Cannot throw a value of type void");
+  }
+  if (thrown->is(BaseType::TY_NULL) || isNullableType(thrown)) {
+    throw TypeCheckError(node->getValue()->getSpan(), "Cannot throw a value that may be null ({})",
+                         thrown->toString());
+  }
+  checkErrorIsHandled(node->getSpan(), "The error thrown here is");
+}
+
+auto Typechecker::visit(const Try* node) -> void {
+  const std::vector<CatchClause>& catches = node->getCatches();
+  for (size_t i = 0; i + 1 < catches.size(); ++i) {
+    if (catches[i].type == nullptr) {
+      throw TypeCheckError(catches[i + 1].span,
+                           "Unreachable `catch`: an earlier clause already catches every error");
+    }
+  }
+  tryBodyCatchesAll.push_back(node->hasCatchAll());
+  try {
+    node->getBody()->accept(*this);
+  } catch (...) {
+    tryBodyCatchesAll.pop_back();
+    throw;
+  }
+  tryBodyCatchesAll.pop_back();
+
+  for (const CatchClause& clause : catches) {
+    Type* caught = nullptr;
+    if (clause.type != nullptr) {
+      clause.type->accept(*this);
+      caught = result != nullptr ? result->getType() : nullptr;
+      if (caught == nullptr || caught->isOneOf({BaseType::TY_VOID, BaseType::TY_NULL})) {
+        throw TypeCheckError(clause.type->getSpan(), "Cannot catch errors of type {}",
+                             caught != nullptr ? caught->toString() : "?");
+      }
+    } else {
+      caught = cacheType(std::make_unique<Type>(BaseType::TY_ANY));
+    }
+    clause.resolvedType = caught;
+    SymbolTable* child = scope->createChildBlock("catch");
+    clause.bodyScope = child;
+    SymbolTable* savedScope = scope;
+    scope = child;
+    if (!clause.name.empty()) {
+      auto binding = std::make_unique<Value>(clause.name, caught, SymbolState::INITIALIZED);
+      binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+      binding->setMutable(false);
+      binding->setDeclarationSpan(clause.nameSpan);
+      binding->setDeclarationFilePath(mainFilePath);
+      clause.resolvedSymbol = binding.get();
+      warnShadowingFromEnclosing(clause.name, clause.nameSpan);
+      scope->insertSymbol(std::move(binding));
+    }
+    try {
+      clause.body->accept(*this);
+    } catch (...) {
+      scope = savedScope;
+      throw;
+    }
+    scope = savedScope;
+  }
+
+  if (node->getFinally() != nullptr) {
+    ++finallyDepth;
+    try {
+      node->getFinally()->accept(*this);
+    } catch (...) {
+      --finallyDepth;
+      throw;
+    }
+    --finallyDepth;
+  }
+}
 
 auto Typechecker::visit(const Return* node) -> void {
   if (currentFunction == nullptr) {
     throw TypeCheckError(node->getSpan(), "Return not allowed outside function");
+  }
+  if (finallyDepth > 0U) {
+    throw TypeCheckError(node->getSpan(), "Cannot `return` from a `finally` block");
   }
   Type* expected = currentFunction->getType()->getReturnType();
   if (node->getValue() == nullptr) {
@@ -6745,6 +6969,10 @@ auto Typechecker::visit(const FuncCall* node) -> void {
   if (Value* shadow = lambdaCaptureShadowFor(callee, node->getName(), node->getSpan())) {
     markValueRead(callee);
     callee = shadow;
+  }
+  if (callee->getType()->getThrows() && !declarationPass) {
+    checkErrorIsHandled(node->getSpan(),
+                        fmt::format("'{}' throws, and its error is", node->getName()));
   }
   node->setResolvedSymbol(callee);
   if (Type* expected = currentExpectedType(); expected != nullptr) {
@@ -7064,7 +7292,11 @@ auto Typechecker::visit(const LambdaExpr* node) -> void {
       returnType = cacheType(std::make_unique<Type>(BaseType::TY_VOID));
       lambdaSymbolPtr->getType()->setReturnType(returnType);
     }
-    node->getBlockBody()->accept(*this);
+    {
+      // A lambda cannot throw: an enclosing `try` does not catch errors raised when it runs.
+      CallableErrorContextGuard const errorContext{*this};
+      node->getBlockBody()->accept(*this);
+    }
     if (returnType != nullptr && !returnType->is(BaseType::TY_VOID) &&
         !blockAlwaysReturns(node->getBlockBody())) {
       throw TypeCheckError(node->getSpan(), "Non-void lambda may reach end without returning");
@@ -7315,6 +7547,10 @@ void Typechecker::typecheckDotOpSuperDispatch(const DotOp* node) {
   if (method == nullptr) {
     throw TypeCheckError(node->getSpan(), "Super method not found: {}", fc->getName());
   }
+  if (method->getType() != nullptr && method->getType()->getThrows()) {
+    checkErrorIsHandled(node->getSpan(),
+                        fmt::format("'super.{}' throws, and its error is", fc->getName()));
+  }
   fc->setResolvedSymbol(method);
   fc->setSuperDispatch(true);
   enforcePrivateMemberReadable(node->getSpan(), method);
@@ -7390,6 +7626,10 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type*
                            "Cannot call instance method `{}` on a type name; call it on a value, "
                            "or declare the method `static`",
                            fc->getName());
+    }
+    if (method->getType() != nullptr && method->getType()->getThrows()) {
+      checkErrorIsHandled(node->getSpan(),
+                          fmt::format("'{}' throws, and its error is", fc->getName()));
     }
     fc->setResolvedSymbol(method);
     enforcePrivateMemberReadable(node->getSpan(), method);
@@ -8524,6 +8764,13 @@ auto Typechecker::visit(const Literal* node) -> void {
       }
       break;
     }
+    if (sym->getType() != nullptr && sym->getType()->is(BaseType::TY_FUNCTION) &&
+        sym->getType()->getThrows() && sym->getCategory() == ValueCategory::CALLABLE_SYMBOL) {
+      throw TypeCheckError(node->getSpan(),
+                           "'{}' throws and cannot be used as a function value (closures cannot "
+                           "throw yet); wrap the call in a lambda that handles the error",
+                           node->getValue());
+    }
     node->setResolvedSymbol(sym);
     markValueRead(sym);
     result = std::make_unique<Value>(*sym);
@@ -8870,6 +9117,12 @@ auto Typechecker::checkTraitImplementation(const Class* classNode, Type* classTy
         throw TypeCheckError(classNode->getNameSpan(),
                              "Class {} does not implement trait method '{}' required by {}",
                              classNode->getIdentifier(), req->getName(), traitName);
+      }
+      if (methodSym->getType() != nullptr && methodSym->getType()->getThrows()) {
+        throw TypeCheckError(methodSym->getDeclarationSpan(),
+                             "'{}' implements trait {} and cannot be declared `throws` (trait "
+                             "requirements cannot throw yet)",
+                             req->getName(), traitName);
       }
       if (traitName == "Iterable" && req->getName() == "iter") {
         const auto& traitGenParams = trait->getGenericParamDecls();

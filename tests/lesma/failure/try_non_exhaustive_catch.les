@@ -1,0 +1,10 @@
+func f() throws {
+  throw Error("x")
+}
+
+func g() {
+  try {
+    f()
+  } catch e: Error {}
+}
+g()

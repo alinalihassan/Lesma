@@ -20,6 +20,8 @@ class Break;
 class Continue;
 class Return;
 class Defer;
+class Try;
+class Throw;
 class UnimplementedStatement;
 class Expression;
 class Literal;
@@ -67,6 +69,8 @@ public:
   virtual auto visit(const Continue* node) -> void = 0;
   virtual auto visit(const Return* node) -> void = 0;
   virtual auto visit(const Defer* node) -> void = 0;
+  virtual auto visit(const Try* node) -> void = 0;
+  virtual auto visit(const Throw* node) -> void = 0;
   virtual auto visit(const UnimplementedStatement* node) -> void = 0;
 
   virtual auto visit(const Expression* node) -> void = 0;

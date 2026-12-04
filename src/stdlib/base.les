@@ -784,6 +784,46 @@ export class file {
  */
 export func extern exit(code: int)
 
+func extern dprintf(fd: int, fmt: cstr, ...) -> int
+
+// The stream is always null (flush every stream), passed as 0.
+func extern fflush(stream: int) -> int
+
+/**
+ * Base class for errors: `throw Error("message")`, or subclass it to let `catch e: MyError`
+ * select it.
+ */
+export class Error impl Display {
+  var message: str
+
+  func new(message: str) {
+    self.message = message
+  }
+  func str() -> str {
+    return self.message
+  }
+}
+
+/**
+ * Reports an error nothing caught and exits with status 1 (called by the compiler for errors
+ * thrown by top-level code).
+ */
+export func __lesma_uncaught(error: any) {
+  // Output printed before the error comes first.
+  fflush(0)
+  let typeName = __any_type_name(error)
+  if error is Error {
+    let e = error as Error
+    dprintf(2, "error: uncaught %s: %s\n", typeName, e.message.cstr())
+  } else if error is str {
+    let text = error as str
+    dprintf(2, "error: uncaught %s: %s\n", typeName, text.cstr())
+  } else {
+    dprintf(2, "error: uncaught %s\n", typeName)
+  }
+  exit(1)
+}
+
 /**
  * Reads a line from standard input with no prompt.
  *

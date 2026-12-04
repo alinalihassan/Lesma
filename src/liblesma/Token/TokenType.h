@@ -136,6 +136,11 @@ enum class TokenType : std::uint8_t {
   PRIVATE,
   OVERLOAD,
   STATIC,
+  TRY,
+  CATCH,
+  FINALLY,
+  THROW,
+  THROWS,
 
   // Special tokens
   EOF_TOKEN,

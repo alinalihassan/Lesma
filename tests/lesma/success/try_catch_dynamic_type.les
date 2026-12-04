@@ -1,0 +1,32 @@
+// An error held through its base class still matches a catch for its actual class, and `any`
+// boxes keep the actual class of subclass instances.
+class NotFound : Error {
+  func new(w: str) {
+    super.new(self, w + " not found")
+  }
+}
+
+func make() -> Error {
+  return NotFound("thing")
+}
+
+var matched = ""
+try {
+  throw make()
+} catch e: NotFound {
+  matched = "NotFound: " + e.message
+} catch e: Error {
+  matched = "Error"
+}
+if matched != "NotFound: thing not found" {
+  exit(1)
+}
+
+let boxed: any = make()
+if boxed is not NotFound or boxed is not Error {
+  exit(2)
+}
+let back = boxed as Error
+if back.message != "thing not found" {
+  exit(3)
+}

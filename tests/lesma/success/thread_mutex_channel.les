@@ -1,0 +1,66 @@
+// Mutex-protected shared state and a producer/consumer channel.
+from thread import Channel, Mutex, Thread, spawn
+
+class Account {
+  var balance: int
+  var log: list<str>
+
+  func new() {
+    self.balance = 0
+    self.log = []
+  }
+}
+
+let account = Account()
+let lock = Mutex()
+var threads: list<Thread> = []
+for t in range(0, 4) {
+  threads.push(spawn(func() {
+          var k = 0
+          while k < 500 {
+            lock.withLock(func() {
+                  account.balance += 1
+                  account.log.push("deposit")
+                })
+            k += 1
+          }
+        }))
+}
+for th in threads {
+  th.join()
+}
+if account.balance != 2000 or account.log.len() != 2000 {
+  exit(1)
+}
+if not lock.tryLock() {
+  exit(2)
+}
+lock.unlock()
+
+let ch = Channel<str>()
+let producer = spawn(func() {
+    for i in range(0, 101) {
+      ch.send("${i}")
+    }
+    ch.close()
+  })
+var sum = 0
+var received = 0
+while true {
+  let got = ch.recv()
+  if got is null {
+    break
+  } else {
+    sum += got.toInt()
+    received += 1
+  }
+}
+producer.join()
+if sum != 5050 or received != 101 or ch.len() != 0 {
+  exit(3)
+}
+// A closed channel drops sends and keeps returning null.
+ch.send("late")
+if ch.recv() is not null {
+  exit(4)
+}

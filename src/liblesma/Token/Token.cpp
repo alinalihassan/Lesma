@@ -60,6 +60,11 @@ static const std::unordered_map<std::string_view, TokenType> KEYWORDS = {
     {"private", TokenType::PRIVATE},
     {"overload", TokenType::OVERLOAD},
     {"static", TokenType::STATIC},
+    {"try", TokenType::TRY},
+    {"catch", TokenType::CATCH},
+    {"finally", TokenType::FINALLY},
+    {"throw", TokenType::THROW},
+    {"throws", TokenType::THROWS},
     // Type keywords
     {"int", TokenType::INT_TYPE},
     {"int64", TokenType::INT_TYPE},

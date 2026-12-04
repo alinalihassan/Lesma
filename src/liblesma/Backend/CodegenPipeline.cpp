@@ -837,6 +837,7 @@ auto Codegen::prepareProgramModules() -> void {
     linkedImports.clear();
   } else {
     dropDefinitionsImportsProvide();
+    foldThreadsFlagWhenSingleThreaded();
   }
   // `main` is the program's only entry point (it runs the module initializers too), so the rest
   // of the program module may be inlined or dropped.
@@ -855,6 +856,40 @@ auto Codegen::prepareProgramModules() -> void {
   mpm.addPass(llvm::GlobalDCEPass());
   mpm.addPass(llvm::StripDeadPrototypesPass());
   mpm.run(*theModule, mam);
+}
+
+auto Codegen::foldThreadsFlagWhenSingleThreaded() -> void {
+  // Only `__thread_spawn` sets the ARC threads flag. When no module of the program can, the
+  // program module may read it as the constant 0: its retains and releases are then plain
+  // increments and decrements again, which also lets LLVM delete short-lived allocations (an
+  // atomic path keeps the object escaping).
+  llvm::StringRef const name = "__lesma_arc_threads_active";
+  auto storesFlag = [name](llvm::Module& mod) -> bool {
+    llvm::GlobalVariable* flag = mod.getGlobalVariable(name, true);
+    return flag != nullptr && std::ranges::any_of(flag->users(), [](llvm::User* user) {
+             return llvm::isa<llvm::StoreInst>(user);
+           });
+  };
+  if (storesFlag(*theModule) ||
+      std::ranges::any_of(linkedImports, [&](auto& mod) { return storesFlag(*mod); })) {
+    return;
+  }
+  // Every module then reads its own constant: the imports too, whose objects are cached in a
+  // single-threaded and a threaded variant (the IR differs, so does the cache key).
+  auto fold = [name, this](llvm::Module& mod) {
+    llvm::GlobalVariable* flag = mod.getGlobalVariable(name, true);
+    if (flag == nullptr) {
+      return;
+    }
+    flag->setInitializer(builder->getInt8(0));
+    flag->setConstant(true);
+    flag->setLinkage(llvm::GlobalValue::InternalLinkage);
+    flag->setVisibility(llvm::GlobalValue::DefaultVisibility);
+  };
+  fold(*theModule);
+  for (auto& mod : linkedImports) {
+    fold(*mod);
+  }
 }
 
 auto Codegen::dropDefinitionsImportsProvide() -> void {
@@ -876,8 +911,9 @@ auto Codegen::dropDefinitionsImportsProvide() -> void {
       }
     }
   }
-  // ODR globals (type infos, vtables) must be one object program-wide: `is` compares type info
-  // addresses. The program would otherwise internalize its own copy.
+  // ODR globals (type infos, vtables, the ARC threads flag) must be one object program-wide:
+  // `is` compares type info addresses, and `__thread_spawn` in one module switches every module's
+  // refcounting through the shared flag. The program would otherwise internalize its own copy.
   for (llvm::GlobalVariable& gv : theModule->globals()) {
     if (gv.isDeclaration() || !gv.hasLinkOnceODRLinkage() ||
         !providedGlobals.contains(gv.getName())) {

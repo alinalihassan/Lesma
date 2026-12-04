@@ -1,0 +1,80 @@
+// Defers, finally and loops on every way out: errors thrown by finally or catch, loop defers.
+class Log {
+  var text: str
+
+  func new() {
+    self.text = ""
+  }
+  func add(s: str) {
+    self.text = self.text + s
+  }
+}
+let log = Log()
+
+func deferred(fail: bool) throws -> int {
+  defer log.add("d;")
+  if fail {
+    throw Error("x")
+  }
+  return 1
+}
+
+func finallyThrows() throws {
+  try {
+    log.add("body;")
+  } finally {
+    throw Error("from finally")
+  }
+}
+
+func catchThrowsWithFinally() throws {
+  try {
+    throw Error("first")
+  } catch e {
+    log.add("catch;")
+    throw Error("second")
+  } finally {
+    log.add("finally;")
+  }
+}
+
+func loopDefers() throws {
+  var i = 0
+  while i < 3 {
+    defer log.add("loop${i};")
+    i += 1
+    if i == 2 {
+      throw Error("in loop")
+    }
+  }
+}
+
+try {
+  deferred(true)
+} catch {
+  log.add("c1;")
+}
+if deferred(false) != 1 {
+  exit(1)
+}
+try {
+  finallyThrows()
+} catch e: Error {
+  log.add(e.message + ";")
+}
+try {
+  catchThrowsWithFinally()
+} catch e: Error {
+  log.add(e.message + ";")
+}
+try {
+  loopDefers()
+} catch e: Error {
+  log.add(e.message + ";")
+}
+let expected = "d;c1;d;body;from finally;catch;finally;second;loop1;loop2;in loop;"
+if log.text != expected {
+  print(log.text)
+  exit(2)
+}
+print("ok")

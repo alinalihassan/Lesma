@@ -25,8 +25,12 @@
 - [x] Automatic Reference Counting (no cycles detection yet)
 - [x] Add optional types
 - [x] Enums v2 (in type unions, enums with methods, traits and associated values)
-- [ ] Multithreading with LLVM coroutines (async await)
-- [ ] Try catch and Errors
+- [x] Multithreading (OS threads, `thread` module: Thread/Task, Mutex, Condition, Channel, AtomicInt; atomic refcounting once threads exist)
+- [ ] async/await on LLVM coroutines (could build on the thread module)
+- [x] Try catch and Errors (`throws`, `throw`, `try`/`catch`/`finally`, `Error` base class)
+- [x] Class `deinit`
+- [ ] Throwing lambdas, constructors and trait requirements
+- [ ] Cycle collection or weak references
 - [x] Formatter
 
 ## LSP

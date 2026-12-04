@@ -1,0 +1,27 @@
+// Task<T> runs a closure on a thread and hands back its result.
+from thread import Task
+
+let greeting = Task<str>(func() -> str {
+    return "computed"
+  })
+let squares = Task<list<int>>(func() -> list<int> {
+    var out: list<int> = []
+    for i in range(0, 10) {
+      out.push(i * i)
+    }
+    return out
+  })
+let base = 40
+let answer = Task<int>(func() -> int {
+    return base + 2
+  })
+if greeting.join() != "computed" {
+  exit(1)
+}
+let sq = squares.join()
+if sq.len() != 10 or sq[9] != 81 {
+  exit(2)
+}
+if answer.join() != 42 {
+  exit(3)
+}

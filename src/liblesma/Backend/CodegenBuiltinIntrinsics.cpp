@@ -32,6 +32,11 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
   BufferPop,
   Hash,
   Hashable,
+  ThreadSpawn,
+  ThreadJoin,
+  ThreadDetach,
+  Atomic,
+  AnyTypeName,
 };
 
 [[nodiscard]] auto classifyBuiltinIntrinsic(std::string_view name)
@@ -53,6 +58,14 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
       {"__buffer_pop", BuiltinIntrinsicKind::BufferPop},
       {"__hash", BuiltinIntrinsicKind::Hash},
       {"__hashable", BuiltinIntrinsicKind::Hashable},
+      {"__thread_spawn", BuiltinIntrinsicKind::ThreadSpawn},
+      {"__thread_join", BuiltinIntrinsicKind::ThreadJoin},
+      {"__thread_detach", BuiltinIntrinsicKind::ThreadDetach},
+      {"__atomic_load", BuiltinIntrinsicKind::Atomic},
+      {"__atomic_store", BuiltinIntrinsicKind::Atomic},
+      {"__atomic_add", BuiltinIntrinsicKind::Atomic},
+      {"__atomic_cas", BuiltinIntrinsicKind::Atomic},
+      {"__any_type_name", BuiltinIntrinsicKind::AnyTypeName},
   };
   auto const it = kTable.find(name);
   if (it == kTable.end()) {
@@ -77,7 +90,56 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
   }
   BuiltinIntrinsicKind const kind = *kindOpt;
 
+  auto makeIntValue = [this](llvm::Value* v) {
+    auto* intTy = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
+    intTy->setIntWidth(64);
+    intTy->setSigned(true);
+    return std::make_unique<Value>("", intTy, v);
+  };
+  auto makeVoidValue = [this]() {
+    return std::make_unique<Value>(
+        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+  };
+
   switch (kind) {
+  case BuiltinIntrinsicKind::AnyTypeName: {
+    if (paramsLLVM.size() != 1U || paramsLLVM[0] == nullptr) {
+      throw CodegenError(node->getSpan(), "__any_type_name expects one any value");
+    }
+    llvm::Value* boxed = paramsLLVM[0];
+    if (boxed->getType()->isPointerTy()) {
+      boxed = builder->CreateLoad(getAnyLesmaType()->getLlvmType(), boxed, "any.load");
+    }
+    llvm::Value* typeInfo = builder->CreateExtractValue(boxed, {0U}, "any.typeinfo");
+    llvm::Value* nameSlot =
+        builder->CreateStructGEP(getOrCreateAnyTypeInfoStructType(), typeInfo, 1U, "any.name.ptr");
+    auto* cstrTy = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+    return std::make_unique<Value>("", cstrTy,
+                                   builder->CreateLoad(builder->getPtrTy(), nameSlot, "any.name"));
+  }
+  case BuiltinIntrinsicKind::ThreadSpawn:
+    if (paramsLLVM.size() != 1U || paramsLLVM[0] == nullptr) {
+      throw CodegenError(node->getSpan(), "__thread_spawn expects one closure");
+    }
+    return makeIntValue(emitThreadSpawn(paramsLLVM[0]));
+  case BuiltinIntrinsicKind::ThreadJoin:
+  case BuiltinIntrinsicKind::ThreadDetach:
+    if (paramsLLVM.size() != 1U) {
+      throw CodegenError(node->getSpan(), "{} expects a thread handle", node->getName());
+    }
+    emitThreadJoinOrDetach(paramsLLVM[0], kind == BuiltinIntrinsicKind::ThreadJoin);
+    return makeVoidValue();
+  case BuiltinIntrinsicKind::Atomic: {
+    llvm::Value* out = emitAtomicCellOp(node->getName(), paramsLLVM);
+    if (node->getName() == "__atomic_store") {
+      return makeVoidValue();
+    }
+    if (node->getName() == "__atomic_cas") {
+      auto* boolTy = cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty()));
+      return std::make_unique<Value>("", boolTy, out);
+    }
+    return makeIntValue(out);
+  }
   case BuiltinIntrinsicKind::Hashable: {
     if (paramTypes.size() != 1U) {
       throw CodegenError(node->getSpan(), "__hashable expects one argument");

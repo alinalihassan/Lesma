@@ -753,6 +753,8 @@ class FuncDecl : public Statement {
   bool declaresOverload = false;
   /** Class body: no implicit `self` (`static func`). */
   bool isStatic = false;
+  /** Declared `throws`: may end with an error instead of a value (see `Try`). */
+  bool throws = false;
   /** Set by typechecker: the symbol for this overload (used by LSP for hover/definition). */
   mutable Value* resolvedSymbol = nullptr;
   mutable SymbolTable* genericScope = nullptr;
@@ -775,6 +777,8 @@ public:
   [[nodiscard]] auto getIsPrivate() const -> bool { return isPrivate; }
   [[nodiscard]] auto getDeclaresOverload() const -> bool { return declaresOverload; }
   [[nodiscard]] auto getIsStatic() const -> bool { return isStatic; }
+  [[nodiscard]] auto getThrows() const -> bool { return throws; }
+  auto setThrows(bool value) -> void { throws = value; }
   [[nodiscard]] auto getOverloadGlyphSpan() const -> llvm::SMRange { return overloadGlyphSpan; }
   [[nodiscard]] [[maybe_unused]] auto getGenericParams() const -> std::vector<std::string> {
     std::vector<std::string> result;
@@ -1658,6 +1662,70 @@ public:
         srcMgr->getLineAndColumn(getStart()).first, srcMgr->getLineAndColumn(getEnd()).first,
         srcMgr->getLineAndColumn(getStart()).second, srcMgr->getLineAndColumn(getEnd()).second,
         value ? value->toString(srcMgr, prefix, true) : "void");
+  }
+};
+
+/** `throw value`: ends the current `try` body or `throws` function with \c value as the error. */
+class Throw : public Statement {
+  std::unique_ptr<Expression> value;
+
+public:
+  Throw(llvm::SMRange loc, std::unique_ptr<Expression> value)
+      : Statement(loc), value(std::move(value)) {}
+  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+
+  [[nodiscard]] auto getValue() const -> Expression* { return value.get(); }
+
+  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
+      -> std::string override {
+    return fmt::format("{}{}Throw[Line({}-{})]: {}\n", prefix, isTail ? "└──" : "├──",
+                       srcMgr->getLineAndColumn(getStart()).first,
+                       srcMgr->getLineAndColumn(getEnd()).first,
+                       value->toString(srcMgr, prefix, true));
+  }
+};
+
+/** One `catch [name[: Type]] { ... }` clause of a `Try`. No type catches every error. */
+struct CatchClause {
+  std::string name;
+  llvm::SMRange nameSpan;
+  std::unique_ptr<TypeExpr> type;
+  std::unique_ptr<Compound> body;
+  llvm::SMRange span;
+  /** Set by typechecker: the binding for `name` (null without a name), the matched type, and the
+   *  scope holding the binding (the body's statements resolve in it). */
+  mutable Value* resolvedSymbol = nullptr;
+  mutable Type* resolvedType = nullptr;
+  mutable SymbolTable* bodyScope = nullptr;
+};
+
+/** `try { ... } catch e: T { ... } catch { ... } finally { ... }`. */
+class Try : public Statement {
+  std::unique_ptr<Compound> body;
+  std::vector<CatchClause> catches;
+  std::unique_ptr<Compound> finallyBody;
+
+public:
+  Try(llvm::SMRange loc, std::unique_ptr<Compound> body, std::vector<CatchClause> catches,
+      std::unique_ptr<Compound> finallyBody)
+      : Statement(loc), body(std::move(body)), catches(std::move(catches)),
+        finallyBody(std::move(finallyBody)) {}
+  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+
+  [[nodiscard]] auto getBody() const -> Compound* { return body.get(); }
+  [[nodiscard]] auto getCatches() const -> const std::vector<CatchClause>& { return catches; }
+  [[nodiscard]] auto getFinally() const -> Compound* { return finallyBody.get(); }
+  /** True when some clause catches every error (no type). */
+  [[nodiscard]] auto hasCatchAll() const -> bool {
+    return std::ranges::any_of(catches, [](const CatchClause& c) { return c.type == nullptr; });
+  }
+
+  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
+      -> std::string override {
+    return fmt::format("{}{}Try[Line({}-{})]: {} catch clause(s){}\n", prefix,
+                       isTail ? "└──" : "├──", srcMgr->getLineAndColumn(getStart()).first,
+                       srcMgr->getLineAndColumn(getEnd()).first, catches.size(),
+                       finallyBody ? ", finally" : "");
   }
 };
 

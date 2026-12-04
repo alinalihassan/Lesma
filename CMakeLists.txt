@@ -156,6 +156,8 @@ set(COMMON_SOURCES
   src/liblesma/Backend/CodegenTypesTraits.cpp
   src/liblesma/Backend/CodegenSpecialize.cpp
   src/liblesma/Backend/CodegenBuiltinIntrinsics.cpp
+  src/liblesma/Backend/CodegenConcurrency.cpp
+  src/liblesma/Backend/CodegenErrors.cpp
   src/liblesma/Backend/CodegenTypeUtils.cpp
   src/liblesma/Backend/MangleUtils.cpp
   src/liblesma/Symbol/SymbolTable.cpp

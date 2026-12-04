@@ -98,6 +98,25 @@ struct ArcTrackedSlot {
   bool storesFuncValuePair = false;
 };
 
+/** An enclosing `try` statement while its body or catch clauses are emitted. */
+struct CodegenTryFrame {
+  /** Where errors raised in the body go; null once the catch clauses are being emitted. */
+  llvm::BasicBlock* dispatch = nullptr;
+  const Compound* finallyBody = nullptr;
+  /** deferStack / breakBlocks sizes at the `try`: loops entered inside it have larger ones. */
+  size_t deferDepth = 0U;
+  size_t loopDepth = 0U;
+};
+
+/** Error-handling state of the callable being emitted (saved around nested callables). */
+struct CallableErrorState {
+  /** `throws` callables: the caller's error slot (the hidden last parameter). */
+  llvm::Value* errorOut = nullptr;
+  /** This callable's slot for errors from its calls and `throw`s (created on first use). */
+  llvm::AllocaInst* errorSlot = nullptr;
+  std::vector<CodegenTryFrame> tryFrames;
+};
+
 struct ModuleArcTrackedRoot {
   llvm::GlobalVariable* slot = nullptr;
   lesma::Type* type = nullptr;
@@ -150,6 +169,24 @@ class Codegen final : public ASTVisitor {
     auto operator=(const ScopeRestore&) -> ScopeRestore& = delete;
     ScopeRestore(ScopeRestore&&) = delete;
     auto operator=(ScopeRestore&&) -> ScopeRestore& = delete;
+  };
+  CallableErrorState errorState;
+  /** Set by callNamedFunction after calling a `throws` function; see flushPendingCallErrorCheck. */
+  bool pendingCallErrorCheck = false;
+  lesma::Type* anyLesmaType = nullptr;
+  /** Swaps in a fresh CallableErrorState for a nested callable body and restores the outer one. */
+  struct CallableErrorStateScope {
+    CallableErrorState& current;
+    CallableErrorState saved;
+    explicit CallableErrorStateScope(CallableErrorState& state)
+        : current(state), saved(std::move(state)) {
+      current = CallableErrorState{};
+    }
+    ~CallableErrorStateScope() { current = std::move(saved); }
+    CallableErrorStateScope(const CallableErrorStateScope&) = delete;
+    auto operator=(const CallableErrorStateScope&) -> CallableErrorStateScope& = delete;
+    CallableErrorStateScope(CallableErrorStateScope&&) = delete;
+    auto operator=(CallableErrorStateScope&&) -> CallableErrorStateScope& = delete;
   };
   /** Per defineFunction: the scope a specialized template was declared in (null otherwise). */
   std::vector<SymbolTable*> specializationHomeScopes;
@@ -472,6 +509,9 @@ protected:
    *  into the program module. Then internalize all but `main` and drop dead code. */
   auto prepareProgramModules() -> void;
   /** Turn the program's copies of ODR functions an import also defines into declarations. */
+  /** Per-module layout: read the ARC threads flag as 0 in the program module when no module can
+   *  start a thread. */
+  auto foldThreadsFlagWhenSingleThreaded() -> void;
   auto dropDefinitionsImportsProvide() -> void;
   /** Copy small import functions the program calls into it as available_externally. */
   auto importInlinableDefinitions() -> void;
@@ -522,6 +562,26 @@ protected:
   auto visit(const Continue* node) -> void override;
   auto visit(const Return* node) -> void override;
   auto visit(const Defer* node) -> void override;
+  auto visit(const Try* node) -> void override;
+  auto visit(const Throw* node) -> void override;
+  auto getAnyLesmaType() -> lesma::Type*;
+  /** This callable's error slot (an `any`), created zeroed in the entry block on first use. */
+  auto getOrCreateErrorSlot() -> llvm::Value*;
+  /** After a call to a throwing function: branch to emitPropagateError when it threw. */
+  auto emitCallErrorCheck() -> void;
+  /** Emits the error check callNamedFunction left pending (after the call's argument releases). */
+  auto flushPendingCallErrorCheck() -> void;
+  /** The error in the error slot leaves the current statement: to the enclosing `try`'s catch
+   *  clauses, out of this `throws` callable, or (top level) to the uncaught-error report. */
+  auto emitPropagateError() -> void;
+  /** Emit the `finally` of errorState.tryFrames[frameIndex] with that frame (and inner ones)
+   *  inactive. */
+  auto emitFinallyOfFrame(size_t frameIndex) -> void;
+  /** `finally` blocks run when leaving through return (loopDepth 0) or break/continue. */
+  auto emitFinallyBlocksForExit(size_t loopDepth) -> void;
+  auto emitUncaughtErrorReport(llvm::Value* error) -> void;
+  auto emitCatchBinding(const CatchClause& clause, SymbolTable* clauseScope,
+                        llvm::Value* errorValue) -> void;
   /** Emit deferred statements in LIFO order (last \c defer registered runs first). */
   auto runDeferredStatements(std::vector<Statement*> const& stmts) -> void;
   /** Call after \c deferStack.emplace() for module / function / lambda / ctor bodies. */
@@ -530,8 +590,9 @@ protected:
   auto flushDeferredFramesForReturn() -> void;
   /** Run every defer frame from the innermost down to \p lowestFrame (inclusive), keeping them. */
   auto runDeferredFramesDownTo(size_t lowestFrame) -> void;
-  /** Defers, then ARC-owned locals: everything a callable runs before \c ret. */
-  auto emitReturnExitCleanups() -> void;
+  /** `finally` blocks (unless already run), defers, then ARC-owned locals: everything a callable
+   *  runs before \c ret. Stops early when a `finally` throws (the block is then terminated). */
+  auto emitReturnExitCleanups(bool runFinallyBlocks = true) -> void;
   /** End of loop iteration / \c break / \c continue: run the innermost loop defer frame if any. */
   auto finishLoopDeferFrameIfAny() -> void;
   auto visit(const UnimplementedStatement* node) -> void override;
@@ -694,8 +755,32 @@ protected:
   auto emitArcRetainInline(llvm::Value* payloadPtr) -> void;
   /** Closure value (stored pair, pair value or named function) as a `lesma.funcval` pair. */
   auto emitClosurePairValue(llvm::Value* closure) -> llvm::Value*;
+  /** `void* (void*)` pthread start routine: calls the boxed closure, releases it, frees the box. */
+  auto getOrCreateThreadEntryFunction() -> llvm::Function*;
+  /** Start a thread running \p closure; returns its pthread handle as i64. */
+  auto emitThreadSpawn(llvm::Value* closure) -> llvm::Value*;
+  auto emitThreadJoinOrDetach(llvm::Value* handle, bool join) -> void;
+  /** `__atomic_load/store/add/cas` on an 8-byte cell (sequentially consistent). */
+  auto emitAtomicCellOp(const std::string& op, const std::vector<llvm::Value*>& args)
+      -> llvm::Value*;
+  /** Type info of \p object's actual class (from its vtable), else \p staticTypeInfo. */
+  auto emitDynamicClassTypeInfo(lesma::Type* classTy, llvm::Value* object,
+                                llvm::Value* staticTypeInfo) -> llvm::Value*;
+  /** `lesma.any.typeinfo`: { base class type info, type name }. */
+  auto getOrCreateAnyTypeInfoStructType() -> llvm::StructType*;
+  /** `i1 (typeInfo, target)`: whether typeInfo is target or derives from it. */
+  auto getOrCreateAnyIsaFunction() -> llvm::Function*;
   /** \p value, or a declaration in this module when it is a function defined in another one. */
   auto localizeFunctionValue(llvm::Value* value) -> llvm::Value*;
+  /** Call the `deinit()` methods of \p classTy and its bases on \p object (in its destroy fn). */
+  auto emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) -> void;
+  /** Process-wide flag set once a second thread may exist; switches refcounting to atomics. */
+  auto getOrCreateArcThreadsActiveFlag() -> llvm::GlobalVariable*;
+  /** i1: whether refcount updates must be atomic (see getOrCreateArcThreadsActiveFlag). */
+  auto emitArcThreadsActive() -> llvm::Value*;
+  /** Address of ARC header field \p field (0 = refcount, 1 = destroy fn) of \p payloadPtr. */
+  auto emitArcRefSlot(llvm::Value* payloadPtr, unsigned field, const llvm::Twine& name)
+      -> llvm::Value*;
   auto emitArcReleaseInline(llvm::Value* payloadPtr) -> void;
   auto emitArcReleaseNullableInline(llvm::Value* payloadPtr) -> void;
   /** Shared null-safe `__lesma_arc_retain` / `__lesma_arc_release` for this module. */

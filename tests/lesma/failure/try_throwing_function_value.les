@@ -1,0 +1,4 @@
+func f() throws -> int {
+  return 1
+}
+let h = f

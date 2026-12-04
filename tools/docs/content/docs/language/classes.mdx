@@ -215,6 +215,27 @@ var c = Child(2, 3)
 
 Deeper inheritance works the same way: each subclass that redefines `bump` uses **`overload func bump()`**. Method lookup picks the **most specific** receiver type that matches the call.
 
+## Deinitializers
+
+A class may declare **`func deinit()`** (no parameters, no return type). It runs when the last reference to an object goes away, before the fields are released: use it to free resources the class owns outside Lesma, such as C handles. Each class in a hierarchy runs its own `deinit`, the most-derived class first, so a subclass does not mark it `overload`.
+
+```les
+func extern free(ptr: *int8)
+
+class Handle {
+  var raw: *int8
+
+  func new() {
+    self.raw = calloc(1, 64)
+  }
+  func deinit() {
+    free(self.raw)
+  }
+}
+```
+
+Objects are reference counted, without cycle collection: two objects that refer to each other are never freed (and never deinitialized).
+
 ## Next steps
 
 - [Types](/docs/language/types) for unions, optionals, and type aliases used in fields and APIs.
