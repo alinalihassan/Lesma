@@ -1,7 +1,7 @@
 # Lesma Makefile
 # Shortcuts for common development tasks
 
-.PHONY: all debug release configure-debug configure-release build test clean \
+.PHONY: all debug release configure-debug configure-release build test quick clean \
         format tidy fix lint help
 
 # Default target
@@ -49,6 +49,11 @@ build-release:
 ## Run tests (debug)
 test: debug
 	ctest --test-dir build/Debug --output-on-failure
+
+## Fast loop: rebuild only the CLI and run the JIT suite (FILTER=name to narrow)
+quick:
+	cmake --build build/Debug --target lesmac
+	LESMA_TEST_FILTER="$(FILTER)" ./scripts/run_tests.sh build/Debug/lesma
 
 ## Run tests (release)
 test-release: release
@@ -137,6 +142,7 @@ help:
 	@echo ""
 	@echo "Test targets:"
 	@echo "  test             Run tests (debug)"
+	@echo "  quick            Rebuild CLI + JIT tests only (FILTER=name to narrow)"
 	@echo "  test-release     Run tests (release)"
 	@echo ""
 	@echo "Code quality:"

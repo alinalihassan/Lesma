@@ -25,7 +25,7 @@ Lesma is a compiled, statically typed, imperative, object-oriented language that
   - **`src/lsp/`** — `lesma-lsp` (when `LESMA_BUILD_LSP` is ON). Advertises **UTF-8 position encoding** (`PositionEncodingKind::UTF8`); clients must send `Position.character` as UTF-8 code units (bytes) from the line start. Enables vcpkg feature **`lsp`** (**libgit2**, minimal: `pcre2` only, no HTTPS/SSH) for workspace-wide `.les` discovery in Git work trees without shelling out to `git`.
 - **`tests/lesma/success/`** — Programs that must compile and run (exit 0).
 - **`tests/lesma/failure/`** — Programs that must be rejected (expected to fail).
-- **`scripts/run_tests.sh`** — Runs the compiler on all success/failure cases (JIT `run` for every case; success cases are also built with `compile` and the executable is run).
+- **`scripts/run_tests.sh`** — Runs the compiler on all success/failure cases (JIT `run`; `LESMA_TEST_COMPILE=1` also compiles success cases and runs the executables).
 - **`benchmark/`** — Google Benchmark targets plus the **`benchmark suite`** integration harness (`benchmark/SuiteWallClock.cpp`).
 
 ---
@@ -97,9 +97,10 @@ After any change to the compiler or tests, **rebuild first**, then run the Lesma
   cmake --build --preset Debug && ./scripts/run_tests.sh
   ```
   You must compile before running tests; otherwise the test script may run an outdated binary and results will be misleading.
+- **Fast inner loop:** `cmake --build build/Debug --target lesmac` rebuilds only the CLI (skips the LSP and gtest targets), and `LESMA_TEST_FILTER=<name> ./scripts/run_tests.sh` runs just the relevant tests. Run the full suite, plus `LESMA_TEST_COMPILE=1` when the change touches codegen, before finishing.
 - **Formatting pass before signoff:** If the change touches Lesma source files or `.les` tests, run `./build/Debug/lesma fmt <dir-or-file>` on the affected directory or file after the first green test run, then rerun `./scripts/run_tests.sh` (or the relevant test command) to verify the formatted result still passes.
 - The script auto-detects the compiler: it looks for `build/Debug/lesma` then `build/lesma`. You can still pass the path explicitly: `./scripts/run_tests.sh build/Debug/lesma`.
-- **What it does:** For each `.les` file in `tests/lesma/success/` it runs `lesma run`, then `lesma compile -o <tmp>` and executes the result, expecting exit code 0 from both (the AOT stage covers object emission, LLD linking and imported-module initializers, which the JIT does not exercise). For each file in `tests/lesma/failure/` it expects `lesma run` to fail (non-zero exit). Set `LESMA_TEST_COMPILE=0` to skip the AOT stage, `LESMA_TEST_TIMEOUT=<s>` to change the per-invocation timeout (default 2), and `LESMA_TEST_JOBS=<n>` to control parallelism.
+- **What it does:** For each `.les` file in `tests/lesma/success/` it runs `lesma run` and expects exit code 0; for each file in `tests/lesma/failure/` it expects `lesma run` to fail (non-zero exit). With `LESMA_TEST_COMPILE=1` it also builds every success test with `lesma compile -o <tmp>` and runs the executable (covers object emission, LLD linking and imported-module initializers, which the JIT does not exercise; ~4x slower). That thorough mode is **off by default for fast local iteration** and **on in ctest and CI**: run it once before finishing a change that touches codegen, imports, linking or the runtime. `LESMA_TEST_FILTER=<substring>` runs only matching test files (e.g. `LESMA_TEST_FILTER=closure`); `LESMA_TEST_TIMEOUT=<s>` sets the per-invocation timeout (default 2); `LESMA_TEST_JOBS=<n>` sets parallelism.
 - **Success criterion:** The script should report **0 failures**; every success and failure case is counted (352 at the time of the LLVM 23 migration). Any failing test should be fixed before considering the change complete.
 
 ---

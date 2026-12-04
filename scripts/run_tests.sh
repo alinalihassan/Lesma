@@ -34,9 +34,11 @@ failed_tests=()
 LESMA_TEST_TIMEOUT="${LESMA_TEST_TIMEOUT:-2}"
 # Success tests hide JIT program stdout by default. Set LESMA_TEST_VERBOSE=1 to print it.
 LESMA_TEST_VERBOSE="${LESMA_TEST_VERBOSE:-0}"
-# Success tests are also built with `lesma compile` and the executable is run (expects exit 0).
-# Set LESMA_TEST_COMPILE=0 to test only the JIT (`lesma run`).
-LESMA_TEST_COMPILE="${LESMA_TEST_COMPILE:-1}"
+# LESMA_TEST_COMPILE=1 also builds each success test with `lesma compile` and runs the executable
+# (expects exit 0). Off by default for fast local iteration (~4x slower); ctest and CI turn it on.
+LESMA_TEST_COMPILE="${LESMA_TEST_COMPILE:-0}"
+# LESMA_TEST_FILTER=<substring> runs only tests whose file name contains it (e.g. "closure").
+LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
 case "${LESMA_TEST_TIMEOUT}" in
 '' | *[!0-9]*) LESMA_TEST_TIMEOUT=2 ;;
 esac
@@ -44,7 +46,7 @@ case "${LESMA_TEST_VERBOSE}" in
 '' | *[!0-9]*) LESMA_TEST_VERBOSE=0 ;;
 esac
 case "${LESMA_TEST_COMPILE}" in
-'' | *[!0-9]*) LESMA_TEST_COMPILE=1 ;;
+'' | *[!0-9]*) LESMA_TEST_COMPILE=0 ;;
 esac
 LESMA_TEST_TIMEOUT=$((10#${LESMA_TEST_TIMEOUT}))
 LESMA_TEST_VERBOSE=$((10#${LESMA_TEST_VERBOSE}))
@@ -363,6 +365,23 @@ mkdir -p "${AOT_DIR}"
 # shellcheck disable=SC2086
 success_files=("${SCRIPT_DIR}"/../tests/lesma/success/*.les)
 failure_files=("${SCRIPT_DIR}"/../tests/lesma/failure/*.les)
+
+if [ -n "${LESMA_TEST_FILTER}" ]; then
+  # bash 3.2 (macOS) has no mapfile; rebuild the arrays by hand.
+  filtered=()
+  for f in "${success_files[@]}"; do
+    case "$(basename -- "${f}")" in *"${LESMA_TEST_FILTER}"*) filtered+=("${f}") ;; esac
+  done
+  success_files=("${filtered[@]}")
+  filtered=()
+  for f in "${failure_files[@]}"; do
+    case "$(basename -- "${f}")" in *"${LESMA_TEST_FILTER}"*) filtered+=("${f}") ;; esac
+  done
+  failure_files=("${filtered[@]}")
+fi
+if [ "${LESMA_TEST_COMPILE}" -eq 0 ]; then
+  printf 'Note: JIT only; set LESMA_TEST_COMPILE=1 to also compile and run executables.\n'
+fi
 
 run_suite_parallel "${TMPDIR_RESULTS}" 0 "${success_files[@]}"
 
