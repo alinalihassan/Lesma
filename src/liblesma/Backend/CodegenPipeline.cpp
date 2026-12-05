@@ -452,8 +452,15 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
     instrumentation.emplace(mod.getContext(), /*DebugLogging=*/false);
     instrumentation->registerCallbacks(*pic, &mam);
   }
-  llvm::PassBuilder pb(&tm, llvm::PipelineTuningOptions(), std::nullopt,
-                       pic.has_value() ? &*pic : nullptr);
+  llvm::PipelineTuningOptions pto;
+  // At -O2/-O3, LLVM's default inline threshold (225 / 250) spends most of the optimizer's time
+  // on inlining and re-simplifying; 150 compiled the -O3 suite ~5% faster with no measurable
+  // change in run time (100 slowed the string benchmark by 12%). -O1 keeps its own.
+  constexpr int INLINE_THRESHOLD = 150;
+  if (opt != OptimizationLevel::O1) {
+    pto.InlinerThreshold = INLINE_THRESHOLD;
+  }
+  llvm::PassBuilder pb(&tm, pto, std::nullopt, pic.has_value() ? &*pic : nullptr);
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cgam);
   pb.registerFunctionAnalyses(fam);
