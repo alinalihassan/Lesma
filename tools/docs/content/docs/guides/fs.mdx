@@ -47,8 +47,7 @@ a `list<uint8>`, which stores one byte per element (as Swift's `[UInt8]` does).
 ```les
 import fs
 
-let blob: list<uint8> = [0, 255, 10, 0]
-fs.writeBytes("blob.bin", blob)
+fs.writeBytes("blob.bin", [0, 255, 10, 0])
 let bytes = fs.readBytes("blob.bin") ?? []
 print(bytes.len())                           // 4
 ```

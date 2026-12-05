@@ -73,10 +73,9 @@ at a decoded 0 byte. For binary data, use the `...Bytes` variants, which work on
 import base64
 
 let bytes: list<uint8> = base64.decodeBytes("AAEC/w==") ?? []
-print("${bytes.len()}")                     // 4: [0, 1, 2, 255]
+print(bytes)                                // [0, 1, 2, 255]
 print(base64.encodeBytes(bytes))            // AAEC/w==
-let hi: list<uint8> = [104, 105]
-print(base64.encodeBytes(hi))               // aGk=
+print(base64.encodeBytes([104, 105]))       // aGk=
 ```
 
 This pairs with the [`hash`](/docs/guides/hashing) module's `digestBytes()`:

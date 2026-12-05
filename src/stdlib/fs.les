@@ -69,7 +69,7 @@ export func readText(path: str) -> str? {
   if isDir(path) {
     return null
   }
-  return file(path.cstr()).text()
+  return file(path).text()
 }
 
 /**
