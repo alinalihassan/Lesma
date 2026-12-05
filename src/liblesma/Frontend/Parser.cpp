@@ -1665,6 +1665,21 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
     if (advanceIfMatchAny<TokenType::DOT>()) {
       auto* op = previous();
       auto expr = parseTerm();
+      // `m.Pair<int>`: a generic type of module `m`, spelled as type annotations spell it, so
+      // `m.Pair<int>.of(5)` is the static call `Pair<int>.of(5)` is (a value has no member
+      // types).
+      if (auto* typeArgsType = llvm::dyn_cast_if_present<TypeExpr>(expr.get());
+          typeArgsType != nullptr && typeArgsType->getType() == TokenType::CUSTOM_TYPE &&
+          !typeArgsType->getTypeArgs().empty()) {
+        if (auto* module = llvm::dyn_cast_if_present<Literal>(left.get());
+            module != nullptr && module->getType() == TokenType::IDENTIFIER) {
+          llvm::SMRange const span{left->getStart(), expr->getEnd()};
+          std::string qualified = module->getValue() + "." + typeArgsType->getName();
+          left = std::make_unique<TypeExpr>(span, std::move(qualified), TokenType::CUSTOM_TYPE,
+                                            typeArgsType->takeTypeArgs());
+          continue;
+        }
+      }
       left = std::make_unique<DotOp>(llvm::SMRange{left->getStart(), expr->getEnd()},
                                      std::move(left), op->type, std::move(expr));
       continue;

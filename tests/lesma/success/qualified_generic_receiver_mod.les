@@ -1,0 +1,21 @@
+// Helper module for qualified_generic_receiver.les.
+export class Pair<T> {
+  var a: T
+  var b: T
+
+  func new(a: T, b: T) {
+    self.a = a
+    self.b = b
+  }
+  static func of(x: T) -> Pair<T> {
+    return Pair<T>(x, x)
+  }
+  static func count() -> int {
+    return 2
+  }
+}
+
+export enum Maybe<T> {
+  Some(T)
+  None
+}

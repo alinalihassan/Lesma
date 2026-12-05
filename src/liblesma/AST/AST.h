@@ -395,6 +395,8 @@ public:
   }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
+  /** Hands over the type arguments (`int` of `Pair<int>`), for a parser that rebuilds the type. */
+  auto takeTypeArgs() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(typeArgs); }
   /// Base identifier for symbol lookup (e.g. `Pair` for `Pair<int>`). Plain `getName()` keeps the
   /// full generic spelling for display and diagnostics.
   [[nodiscard]] auto getLookupName() const -> std::string {

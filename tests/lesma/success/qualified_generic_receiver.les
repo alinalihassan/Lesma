@@ -1,0 +1,24 @@
+// Explicit type arguments on a type named through its module: `m.Pair<int>.of(5)`, as
+// `Pair<int>.of(5)` works for an imported name.
+import "qualified_generic_receiver_mod.les" as m
+
+let p = m.Pair<int>.of(5)
+if p.a + p.b != 10 or m.Pair<int>.count() != 2 {
+  exit(1)
+}
+let words = m.Pair<str>("x", "y")
+if words.a + words.b != "xy" {
+  exit(2)
+}
+let some = m.Maybe<int>.Some(3)
+let got = match some {
+  Some(v) => v
+  None => 0
+}
+if got != 3 {
+  exit(3)
+}
+let typed: m.Pair<float> = m.Pair<float>.of(1.5)
+if typed.b != 1.5 {
+  exit(4)
+}
