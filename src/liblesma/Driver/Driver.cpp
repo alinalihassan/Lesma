@@ -11,10 +11,13 @@
 #include <vector>
 
 #include "llvm/Support/SourceMgr.h"
+#include <llvm/IR/PassTimingInfo.h>
 #include <llvm/Passes/OptimizationLevel.h>
+#include <llvm/Support/Error.h>
 #include <llvm/Support/ManagedStatic.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SMLoc.h>
+#include <llvm/Support/TimeProfiler.h>
 
 #include <fmt/format.h>
 
@@ -37,6 +40,7 @@ void lesma::Driver::maybeTimed(Timer* timerPtr, const std::string& label, F&& fn
   if (timerPtr != nullptr) {
     timerPtr->measure(label, std::forward<F>(fn));
   } else {
+    llvm::TimeTraceScope const traceScope(label);
     std::forward<F>(fn)();
   }
 }
@@ -47,6 +51,7 @@ void lesma::Driver::maybeTimedFile(Timer* timerPtr, const std::string& phase,
   if (timerPtr != nullptr) {
     timerPtr->measureFile(phase, fileLabel, std::forward<F>(fn));
   } else {
+    llvm::TimeTraceScope const traceScope(phase, fileLabel);
     std::forward<F>(fn)();
   }
 }
@@ -234,7 +239,24 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
 
 auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> int {
   Timer timer(options->timer);
+  std::string const timeTraceFile = options->timeTraceFile;
+  if (options->timePasses) {
+    llvm::TimePassesIsEnabled = true;
+  }
+  if (!timeTraceFile.empty()) {
+    llvm::timeTraceProfilerInitialize(TIME_TRACE_GRANULARITY_US, "lesma");
+  }
   int const exitCode = compileProgram(std::move(options), jit, timer);
+  if (!timeTraceFile.empty()) {
+    if (llvm::Error err = llvm::timeTraceProfilerWrite(timeTraceFile, timeTraceFile)) {
+      lesma::print(LogType::ERROR, "Could not write the time trace: {}\n",
+                   llvm::toString(std::move(err)));
+    }
+    llvm::timeTraceProfilerCleanup();
+  }
+  if (llvm::TimePassesIsEnabled) {
+    llvm::reportAndResetTimings(); // code generation (legacy pass manager) timers
+  }
   llvm::llvm_shutdown();
   timer.printReport();
   return exitCode;

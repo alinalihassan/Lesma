@@ -47,6 +47,7 @@
 #include <llvm/Support/SmallVectorMemoryBuffer.h>
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
+#include <llvm/Support/TimeProfiler.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Support/xxhash.h>
 #include <llvm/Target/TargetMachine.h>
@@ -441,8 +442,10 @@ auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool
   std::vector<std::string> errors(partBitcode.size());
   {
     llvm::DefaultThreadPool pool(llvm::hardware_concurrency(partitions));
+    bool const trace = llvm::timeTraceProfilerEnabled();
     for (size_t i = 0; i < partBitcode.size(); ++i) {
-      pool.async([&, i]() -> void {
+      pool.async([&, i, trace]() -> void {
+        ThreadTimeTrace const threadTrace(trace, "lesma-codegen");
         try {
           llvm::LLVMContext ctx;
           llvm::MemoryBufferRef const ref(
@@ -487,7 +490,11 @@ auto Codegen::optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::Opti
 auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
   auto timed = [this](const char* phase, auto&& fn) -> decltype(auto) {
-    return performanceTimer != nullptr ? performanceTimer->measure(phase, fn) : fn();
+    if (performanceTimer != nullptr) {
+      return performanceTimer->measure(phase, fn);
+    }
+    llvm::TimeTraceScope const scope(phase);
+    return fn();
   };
   llvm::CodeGenOptLevel const level = codegenOptLevelFor(opt, emitArcDebug);
 
@@ -603,8 +610,11 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     }
     if (!parallel.empty()) {
       llvm::DefaultThreadPool pool(llvm::hardware_concurrency(parallel.size()));
+      bool const trace = llvm::timeTraceProfilerEnabled();
       for (ModuleJob* job : parallel) {
-        pool.async([job, opt, level]() -> void {
+        pool.async([job, opt, level, trace]() -> void {
+          ThreadTimeTrace const threadTrace(trace, "lesma-module");
+          llvm::TimeTraceScope const scope("Module", job->label);
           try {
             job->objects = optimizeAndCodegenBitcode(job->bitcode, opt, level, job->label);
           } catch (const LesmaError& err) {

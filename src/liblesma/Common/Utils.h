@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "llvm/Support/SourceMgr.h"
+#include <llvm/ADT/StringRef.h>
 #include <llvm/Support/SMLoc.h>
+#include <llvm/Support/TimeProfiler.h>
 
 #include "fmt/color.h"
 #include "fmt/core.h"
@@ -44,6 +46,37 @@ struct CLIOptions {
   bool arcDebug = false;
   /** Emit verbose ARC retain/release/alloc/free trace lines in generated code. */
   bool arcTrace = false;
+  /** Print LLVM's per-pass timing report (`--time-passes`). */
+  bool timePasses = false;
+  /** Write a Chrome trace of the compile to this file (`--time-trace`); empty: off. */
+  std::string timeTraceFile;
+};
+
+/** Smallest event (microseconds) a `--time-trace` keeps; Lesma's programs compile in
+ *  milliseconds, so this is far finer than clang's 500us default. */
+constexpr unsigned TIME_TRACE_GRANULARITY_US = 20U;
+
+/** Records a worker thread's `--time-trace` events: the profiler is per thread, so a task run on
+ *  a thread pool starts its own and hands it back to the process-wide trace when done. */
+class ThreadTimeTrace {
+private:
+  bool active;
+
+public:
+  ThreadTimeTrace(bool enable, llvm::StringRef threadName) : active(enable) {
+    if (active) {
+      llvm::timeTraceProfilerInitialize(TIME_TRACE_GRANULARITY_US, threadName);
+    }
+  }
+  ThreadTimeTrace(const ThreadTimeTrace&) = delete;
+  ThreadTimeTrace(ThreadTimeTrace&&) = delete;
+  auto operator=(const ThreadTimeTrace&) -> ThreadTimeTrace& = delete;
+  auto operator=(ThreadTimeTrace&&) -> ThreadTimeTrace& = delete;
+  ~ThreadTimeTrace() {
+    if (active) {
+      llvm::timeTraceProfilerFinishThread();
+    }
+  }
 };
 
 // Format strings are checked at compile time; pass dynamic text as an argument ("{}", text).
@@ -123,6 +156,7 @@ private:
   template <typename F>
   auto measureImpl(const std::string& phase, const std::string* detailLabel, F&& func)
       -> decltype(auto) {
+    llvm::TimeTraceScope const traceScope(phase, detailLabel != nullptr ? *detailLabel : "");
     auto start = std::chrono::steady_clock::now();
     activeScopes.push_back(ActiveScope{});
     if constexpr (std::is_void_v<std::invoke_result_t<F>>) {

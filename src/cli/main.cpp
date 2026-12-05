@@ -73,6 +73,8 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   bool suppressWarnings = false;
   bool arcDebug = false;
   bool arcTrace = false;
+  bool timePasses = false;
+  std::string timeTraceFile;
 
   CLI::App app{"Lesma programming language", "lesma"};
   app.set_version_flag("-v,--version", LESMA_VERSION, "Print the Lesma version");
@@ -135,6 +137,16 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   addArcDebugFlags(run);
   addArcDebugFlags(compile);
 #endif
+  auto addProfilingFlags = [&](CLI::App* sub) -> void {
+    sub->add_flag_callback(
+        "--time-passes", [&timePasses]() -> void { timePasses = true; },
+        "Print how long each LLVM pass took (stderr)");
+    sub->add_option("--time-trace", timeTraceFile,
+                    "Write a Chrome trace of the compile (phases and LLVM passes, every thread) "
+                    "to this file; open it in ui.perfetto.dev");
+  };
+  addProfilingFlags(run);
+  addProfilingFlags(compile);
   CLI::Option* const runDebugOpt = addDebugOption(run);
   // add_flag(bool&) uses lexical_cast on flag values; it fails with "--timer = true" on CLI11 2.6.
   run->add_flag_callback(
@@ -195,6 +207,8 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .suppressWarnings = suppressWarnings,
       .arcDebug = arcDebug,
       .arcTrace = arcTrace,
+      .timePasses = timePasses,
+      .timeTraceFile = timeTraceFile,
   });
 }
 
@@ -229,6 +243,8 @@ auto main(int argc, char** argv) -> int {
       .suppressWarnings = options->suppressWarnings,
       .arcDebug = options->arcDebug,
       .arcTrace = options->arcTrace,
+      .timePasses = options->timePasses,
+      .timeTraceFile = options->timeTraceFile,
   });
   int const exitCode = options->jit ? Driver::run(std::move(driverOptions))
                                     : Driver::compile(std::move(driverOptions));

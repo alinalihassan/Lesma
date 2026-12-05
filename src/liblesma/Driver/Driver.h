@@ -52,6 +52,10 @@ struct Options {
   bool arcDebug = false;
   /** Emit verbose ARC retain/release/alloc/free trace lines in generated code. */
   bool arcTrace = false;
+  /** Print LLVM's per-pass timing report to stderr. */
+  bool timePasses = false;
+  /** Write a Chrome trace (chrome://tracing, ui.perfetto.dev) of the compile here; empty: off. */
+  std::string timeTraceFile;
   /** Build AnalysisResult::index (symbol occurrences for the LSP). `run`/`compile` skip it. */
   bool buildIndex = true;
   /** `lesma build-stdlib-objects`: compile the stdlib modules the program imports into this
