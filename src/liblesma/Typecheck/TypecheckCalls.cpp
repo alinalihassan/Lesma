@@ -20,6 +20,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
@@ -522,9 +523,7 @@ auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Typ
                          call->getName());
   }
 
-  const auto listModulePath =
-      std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les").lexically_normal();
-  SymbolTable* importedScope = getOrTypecheckImport(listModulePath.string());
+  SymbolTable* importedScope = getOrTypecheckImport(Stdlib::preludePath());
   Value* callee =
       importedScope != nullptr ? importedScope->lookupFunction(call->getName(), argTypes) : nullptr;
   if (callee == nullptr || !callee->getType()->is(BaseType::TY_FUNCTION)) {

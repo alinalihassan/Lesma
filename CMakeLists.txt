@@ -139,6 +139,7 @@ set(LIB_NAME lesma)
 
 set(COMMON_SOURCES
   src/liblesma/Common/Utils.cpp
+  src/liblesma/Common/Stdlib.cpp
   src/liblesma/Common/ExportDiscovery.cpp
   src/liblesma/Common/IntegerLiteralParse.cpp
   src/liblesma/Formatter/PrettyDoc.cpp
@@ -188,11 +189,22 @@ set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 # Lesma Library
 
 ## Create Library
-add_library(${LIB_NAME} ${COMMON_SOURCES})
+# The compiler carries its own copy of the stdlib (Common/Stdlib.h), regenerated whenever a stdlib
+# file changes.
+file(GLOB STDLIB_SOURCES CONFIGURE_DEPENDS "${STDLIB_DIR}/*.les")
+set(EMBEDDED_STDLIB_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/EmbeddedStdlib.cpp")
+add_custom_command(
+  OUTPUT "${EMBEDDED_STDLIB_CPP}"
+  COMMAND ${CMAKE_COMMAND} -DSTDLIB_DIR=${STDLIB_DIR} -DOUTPUT=${EMBEDDED_STDLIB_CPP}
+          -P ${ROOT_DIR}/cmake/EmbedStdlib.cmake
+  DEPENDS ${STDLIB_SOURCES} ${ROOT_DIR}/cmake/EmbedStdlib.cmake
+  COMMENT "Embedding the Lesma stdlib"
+  VERBATIM)
+add_library(${LIB_NAME} ${COMMON_SOURCES} ${EMBEDDED_STDLIB_CPP})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
-# The stdlib is read in place (see getStdDir): a compiler run from this build tree uses this
-# checkout's src/stdlib, so stdlib edits apply without a rebuild and worktrees stay separate.
-set_property(SOURCE ${SRC_DIR}/liblesma/Common/Utils.cpp APPEND PROPERTY
+# A compiler run from this build tree prefers this checkout's src/stdlib (see Stdlib::resolve):
+# stdlib edits apply without a rebuild and worktrees stay separate.
+set_property(SOURCE ${SRC_DIR}/liblesma/Common/Stdlib.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS "LESMA_SOURCE_STDLIB_DIR=\"${STDLIB_DIR}\"")
 # Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
 target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
@@ -259,6 +271,10 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources_O3 ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_O3 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                          ENVIRONMENT "LESMA_TEST_OPT=3")
+    # The stdlib built into the compiler (what a lone `lesma` binary uses) must behave the same.
+    add_test(test_lesma_sources_embedded_stdlib ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    set_tests_properties(test_lesma_sources_embedded_stdlib PROPERTIES
+                         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "LESMA_STDLIB=embedded")
   endif (BASH_PROGRAM)
 
   add_test(AllTestsInMain ${TESTS_NAME})

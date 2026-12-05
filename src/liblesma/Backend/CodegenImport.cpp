@@ -26,6 +26,7 @@
 #include "liblesma/Backend/MangleUtils.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Common/LesmaError.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
@@ -322,9 +323,9 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
                       ? performanceTimer->measureFile(
                             "Reading", canonicalPath,
                             [&]() -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> {
-                              return MemoryBuffer::getFile(canonicalPath);
+                              return Stdlib::openFile(canonicalPath);
                             })
-                      : MemoryBuffer::getFile(canonicalPath);
+                      : Stdlib::openFile(canonicalPath);
     if (std::error_code ec = buffer.getError()) {
       compiling.erase(canonicalPath);
       throw LesmaError(llvm::SMRange(), "Could not read file: {}", canonicalPath);

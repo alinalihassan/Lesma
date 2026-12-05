@@ -21,6 +21,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
@@ -1940,21 +1941,14 @@ auto Typechecker::isStdStrClassType(Type* type) const -> bool {
 }
 
 auto Typechecker::getStdStrType(llvm::SMRange span) -> Type* {
-  const auto basePath =
-      std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les").lexically_normal();
-  auto const mainNorm =
-      mainFilePath.empty()
-          ? std::filesystem::path()
-          : std::filesystem::absolute(std::filesystem::path(mainFilePath)).lexically_normal();
-  std::error_code ec;
-  if (!mainFilePath.empty() && std::filesystem::equivalent(mainNorm, basePath, ec)) {
+  if (mainFileIsPrelude()) {
     Value* strSym = scope->lookupStruct("str");
     if (strSym != nullptr && strSym->getType()->is(BaseType::TY_CLASS)) {
       return strSym->getType();
     }
     throw TypeCheckError(span, "Stdlib str class not found");
   }
-  SymbolTable* baseScope = getOrTypecheckImport(basePath.string());
+  SymbolTable* baseScope = getOrTypecheckImport(Stdlib::preludePath());
   if (baseScope == nullptr) {
     throw TypeCheckError(span, "Unable to load stdlib str class");
   }

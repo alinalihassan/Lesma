@@ -202,12 +202,6 @@ auto showAnalysisDiagnostic(const AnalysisResult& result, const AnalysisDiagnost
 auto getBasename(const std::string& filePath) -> std::string;
 /** Home directory (HOME, or the passwd entry; USERPROFILE on Windows). */
 auto getHomeDir() -> std::string;
-/** Standard library root, with a trailing separator: $LESMA_STDLIB, else <prefix>/stdlib (or
- *  <prefix>/share/lesma/stdlib) beside the compiler's bin/, else the source tree the compiler was
- *  built from. */
-auto getStdDir() -> std::string;
-/** True if \p path resolves under the stdlib root directory ([getStdDir]()). */
-[[nodiscard]] auto isStdlibSourcePath(const std::string& path) -> bool;
 /** Canonical absolute path for identity (matches import cache / weakly_canonical). */
 [[nodiscard]] auto normalizeResolvedFilesystemPath(const std::string& path) -> std::string;
 /** Resolved absolute path for an import relative to \p mainModulePath's directory. */

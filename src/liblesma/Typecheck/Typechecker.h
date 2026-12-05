@@ -96,12 +96,16 @@ class Typechecker final : public ASTVisitor {
   std::string mainFilePath;
   /// Memo for mainFileIsStdlib(): the path it was computed for, and the answer.
   std::optional<std::pair<std::string, bool>> mainFileIsStdlibMemo;
+  std::optional<std::pair<std::string, bool>> mainFileIsPreludeMemo;
   GetExportsFn getExports;
   Timer* phaseTimer = nullptr;
 
-  /** isStdlibSourcePath(mainFilePath), memoized: it canonicalizes paths with filesystem calls
+  /** Stdlib::contains(mainFilePath), memoized: it canonicalizes paths with filesystem calls
    * and is consulted on hot paths (warnings, intrinsic checks). */
   auto mainFileIsStdlib() -> bool;
+  /** Whether this unit is the prelude (base.les): it declares `str`, `list` and `dict` itself
+   *  and does not import itself. */
+  auto mainFileIsPrelude() -> bool;
   /** Mark \p sym when a function (or lambda) uses this module's top-level variable \p name, so
    *  codegen gives it module storage instead of a slot in the top-level code. */
   auto noteModuleVariableUse(const std::string& name, Value* sym) -> void;

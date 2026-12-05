@@ -85,6 +85,7 @@ LLD_HAS_DRIVER(elf)
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Common/LesmaVersion.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 
 using namespace lesma;
@@ -612,18 +613,11 @@ auto Codegen::run() -> void {
   // modules.
   std::vector<std::string> const implicitStdlibModules = {
       std::string{codegen::runtime::IMPLICIT_STDLIB_MODULE}};
-  auto const currentPath = normalizeResolvedFilesystemPath(filename);
-  auto const basePath =
-      normalizeResolvedFilesystemPath((std::filesystem::path(getStdDir()) / "base.les").string());
-  const bool mainIsStdlibEntry = !filename.empty() && currentPath == basePath;
-  if (!mainIsStdlibEntry || filename.empty()) {
+  // The prelude does not import itself.
+  if (!Stdlib::isPrelude(filename)) {
     for (const auto& moduleName : implicitStdlibModules) {
-      auto const modulePath = normalizeResolvedFilesystemPath(
-          (std::filesystem::path(getStdDir()) / moduleName).string());
-      if (currentPath == modulePath) {
-        continue;
-      }
-      compileModule(llvm::SMRange(), getStdDir() + moduleName, true, moduleName, true, true, {});
+      compileModule(llvm::SMRange(), Stdlib::modulePath(moduleName), true, std::string(moduleName),
+                    true, true, {});
     }
   }
 

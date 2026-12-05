@@ -10,6 +10,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/LesmaError.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
 
@@ -21,7 +22,7 @@ auto discoverExportedTopLevelNames(const std::string& filepath, bool isStd,
       isStd ? filepath
             : fmt::format("{}/{}", std::filesystem::absolute(mainFilePath).parent_path().string(),
                           filepath);
-  auto buffer = llvm::MemoryBuffer::getFile(absolutePath);
+  auto buffer = Stdlib::openFile(absolutePath);
   if (!buffer) {
     return ExportDiscoveryResult{
         .names = {},

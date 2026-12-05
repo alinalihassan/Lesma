@@ -20,6 +20,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
@@ -351,22 +352,18 @@ Typechecker::Typechecker(std::string mainFilePath, GetExportsFn getExports,
       diagnosticUnitBufferId(diagnosticUnitBufferIdIn) {}
 
 void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
-  const auto basePath =
-      std::filesystem::absolute(std::filesystem::path(getStdDir()) / moduleFilename)
-          .lexically_normal();
-  if (!mainFilePath.empty() &&
-      std::filesystem::absolute(std::filesystem::path(mainFilePath)).lexically_normal() ==
-          basePath) {
+  const std::string basePath = Stdlib::modulePath(moduleFilename);
+  if (!mainFilePath.empty() && normalizeResolvedFilesystemPath(mainFilePath) == basePath) {
     return;
   }
 
-  SymbolTable* baseScope = getOrTypecheckImport(basePath.string());
+  SymbolTable* baseScope = getOrTypecheckImport(basePath);
   if (baseScope == nullptr) {
     return;
   }
 
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
-  importType->setDeclarationFilePath(basePath.string());
+  importType->setDeclarationFilePath(basePath);
   for (auto* sym : baseScope->getSymbols()) {
     if (!sym->isExported()) {
       continue;
@@ -402,7 +399,7 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
     auto symbol = std::make_unique<Value>(name, importType);
     symbol->setCategory(ValueCategory::MODULE_SYMBOL);
     scope->insertSymbol(std::move(symbol));
-    importedNameToSource[name] = std::make_pair(basePath.string(), name);
+    importedNameToSource[name] = std::make_pair(basePath, name);
   }
   // Non-exported classes/enums may appear in exported members' signatures; resolve them
   // via the same module path as for exported types (not added as top-level module names).
@@ -417,7 +414,7 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
     if (importedNameToSource.contains(name)) {
       continue;
     }
-    importedNameToSource[name] = std::make_pair(basePath.string(), name);
+    importedNameToSource[name] = std::make_pair(basePath, name);
   }
 }
 
@@ -436,22 +433,10 @@ void Typechecker::validateParameterDefaultOrdering(llvm::SMRange span,
 
 auto Typechecker::run(const Compound* ast) -> void {
   std::unique_ptr<lesma::Value> result;
-  const auto currentPath =
-      mainFilePath.empty()
-          ? std::filesystem::path()
-          : std::filesystem::absolute(std::filesystem::path(mainFilePath)).lexically_normal();
-  const auto basePath =
-      std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les").lexically_normal();
-  std::error_code ec;
-  const bool mainIsStdlibEntry =
-      !mainFilePath.empty() && std::filesystem::equivalent(currentPath, basePath, ec);
-  if (!mainIsStdlibEntry || mainFilePath.empty()) {
-    if (mainFilePath.empty() || !std::filesystem::equivalent(currentPath, basePath, ec)) {
-      loadImplicitStdModule("base.les");
-    }
-    if (mainFilePath.empty() || !std::filesystem::equivalent(currentPath, basePath, ec)) {
-      registerTraitsFromImportedModule(result, basePath.string());
-    }
+  // Every module sees the prelude, except the prelude itself.
+  if (!mainFileIsPrelude()) {
+    loadImplicitStdModule(std::string(Stdlib::PRELUDE_FILE));
+    registerTraitsFromImportedModule(result, Stdlib::preludePath());
   }
   classesPendingUnusedMemberDiagnosis.clear();
   declarationPass = true;
@@ -2190,9 +2175,7 @@ auto Typechecker::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value
   std::unique_ptr<lesma::Value> result;
   Type* expectedType = currentExpectedType();
   auto getStdListType = [this, node](Type* elementType) -> Type* {
-    const auto listPath = std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les")
-                              .lexically_normal();
-    SymbolTable* listScope = getOrTypecheckImport(listPath.string());
+    SymbolTable* listScope = getOrTypecheckImport(Stdlib::preludePath());
     if (listScope == nullptr) {
       throw TypeCheckError(node->getSpan(), "Unable to load stdlib list class");
     }
@@ -2353,9 +2336,7 @@ auto Typechecker::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value
     return nullptr;
   };
   auto getStdDictType = [this, node](Type* keyType, Type* valueType) -> Type* {
-    const auto dictPath = std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les")
-                              .lexically_normal();
-    SymbolTable* dictScope = getOrTypecheckImport(dictPath.string());
+    SymbolTable* dictScope = getOrTypecheckImport(Stdlib::preludePath());
     if (dictScope == nullptr) {
       throw TypeCheckError(node->getSpan(), "Unable to load stdlib dict class");
     }

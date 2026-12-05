@@ -21,6 +21,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
@@ -121,9 +122,9 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
       phaseTimer != nullptr
           ? phaseTimer->measureFile("Reading", normPath,
                                     [&]() -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> {
-                                      return llvm::MemoryBuffer::getFile(normPath);
+                                      return Stdlib::openFile(normPath);
                                     })
-          : llvm::MemoryBuffer::getFile(normPath);
+          : Stdlib::openFile(normPath);
   if (!buffer) {
     return nullptr;
   }
@@ -265,10 +266,8 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
   const std::string resolvedPath = resolveImportPath(node->getFilePath(), node->isStd());
   if (node->isStd()) {
-    importType->setDeclarationFilePath(
-        std::filesystem::absolute(std::filesystem::path(getStdDir()) / node->getFilePath())
-            .lexically_normal()
-            .string());
+    // The parser already resolved `import math` to its stdlib path.
+    importType->setDeclarationFilePath(normalizeResolvedFilesystemPath(node->getFilePath()));
   } else {
     importType->setDeclarationFilePath(
         std::filesystem::absolute(std::filesystem::path(resolvedPath)).lexically_normal().string());

@@ -1,7 +1,9 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include "liblesma/Backend/Codegen.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Driver/Driver.h"
 #include "liblesma/Formatter/SourceFormatter.h"
@@ -2108,4 +2111,32 @@ TEST(TypeIdentity, FunctionTraitBoundsAffectEquality) {
 auto main(int argc, char** argv) -> int {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+// The stdlib built into the compiler is generated from src/stdlib at build time; a build-tree
+// compiler reads src/stdlib itself, so the two must agree file for file.
+TEST(StdlibTests, EmbeddedCopyMatchesTheStdlibOnDisk) {
+  ASSERT_FALSE(lesma::Stdlib::isEmbedded()) << "tests run from the build tree read src/stdlib";
+  std::set<std::string> onDisk;
+  for (const auto& entry : std::filesystem::directory_iterator(lesma::Stdlib::root())) {
+    if (entry.path().extension() == ".les") {
+      onDisk.insert(entry.path().filename().string());
+    }
+  }
+  std::set<std::string> embedded;
+  for (const auto& file : lesma::Stdlib::embeddedFiles()) {
+    embedded.insert(std::string(file.name));
+    std::ifstream in(lesma::Stdlib::root() + std::string(file.name), std::ios::binary);
+    std::string const disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(disk, file.contents) << file.name;
+    auto buffer =
+        lesma::Stdlib::openFile(std::string(lesma::Stdlib::EMBEDDED_ROOT) + std::string(file.name));
+    ASSERT_TRUE(buffer) << file.name;
+    EXPECT_EQ((*buffer)->getBuffer().str(), std::string(file.contents));
+    EXPECT_EQ(*(*buffer)->getBufferEnd(), '\0');
+  }
+  EXPECT_EQ(onDisk, embedded);
+  EXPECT_TRUE(lesma::Stdlib::isPrelude(lesma::Stdlib::preludePath()));
+  EXPECT_TRUE(lesma::Stdlib::contains(lesma::Stdlib::modulePath("math.les")));
+  EXPECT_FALSE(lesma::Stdlib::contains("/tmp/not-the-stdlib.les"));
 }

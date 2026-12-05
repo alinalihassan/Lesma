@@ -20,6 +20,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
@@ -56,10 +57,16 @@ auto Typechecker::noteModuleVariableUse(const std::string& name, Value* sym) -> 
 
 auto Typechecker::mainFileIsStdlib() -> bool {
   if (!mainFileIsStdlibMemo.has_value() || mainFileIsStdlibMemo->first != mainFilePath) {
-    mainFileIsStdlibMemo.emplace(mainFilePath,
-                                 !mainFilePath.empty() && isStdlibSourcePath(mainFilePath));
+    mainFileIsStdlibMemo.emplace(mainFilePath, Stdlib::contains(mainFilePath));
   }
   return mainFileIsStdlibMemo->second;
+}
+
+auto Typechecker::mainFileIsPrelude() -> bool {
+  if (!mainFileIsPreludeMemo.has_value() || mainFileIsPreludeMemo->first != mainFilePath) {
+    mainFileIsPreludeMemo.emplace(mainFilePath, Stdlib::isPrelude(mainFilePath));
+  }
+  return mainFileIsPreludeMemo->second;
 }
 
 void Typechecker::emitWarning(llvm::SMRange span, std::string message) {

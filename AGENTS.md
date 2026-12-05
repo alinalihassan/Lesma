@@ -92,13 +92,16 @@ npx -p vega-lite vl2svg suite.vl.json > chart.svg
 
 ### Standard library location
 
-`getStdDir()` (`Common/Utils.cpp`) resolves the stdlib root once per process, in the same spirit as `GOROOT` or Zig's lib dir:
+`Common/Stdlib.h` is the one place that knows where the stdlib is and which files belong to it. The compiler carries its own copy of `src/stdlib` (generated into the binary by `cmake/EmbedStdlib.cmake`, regenerated whenever a stdlib file changes), so a lone `lesma` executable works; a stdlib on disk takes precedence. `Stdlib::root()` resolves once per process:
 
-1. **`$LESMA_STDLIB`** — explicit override.
-2. **Beside the compiler** — `<prefix>/stdlib` or `<prefix>/share/lesma/stdlib` for `<prefix>/bin/lesma` (release archives, `cmake --install`, and `get-lesma.sh`'s `~/.lesma/bin` + `~/.lesma/stdlib`).
-3. **The source tree it was built from** — `LESMA_SOURCE_STDLIB_DIR`, baked in by CMake. A compiler run from `build/<preset>/` therefore reads this checkout's `src/stdlib` in place: stdlib edits apply without a rebuild, and worktrees never share a stdlib.
+1. **`$LESMA_STDLIB`** — a directory, or `embedded` to force the built-in copy.
+2. **Beside the compiler** — `<prefix>/stdlib` or `<prefix>/share/lesma/stdlib` for `<prefix>/bin/lesma` (release archives, `cmake --install`, `get-lesma.sh`).
+3. **The source tree it was built from** — baked in by CMake, so a compiler run from `build/<preset>/` reads this checkout's `src/stdlib` in place: stdlib edits apply without a rebuild, and worktrees never share a stdlib.
+4. **The built-in copy** — its files have paths under the virtual root `/<lesma-stdlib>/` (diagnostics show those) and are read from memory.
 
-Nothing is copied into `~/.lesma` any more; only the object cache lives there (`~/.lesma/cache`).
+Read source files through `Stdlib::openFile` (it serves the built-in copy), build stdlib paths with `Stdlib::modulePath` / `Stdlib::preludePath`, and ask `Stdlib::isPrelude(path)` / `Stdlib::contains(path)` (the typechecker memoizes both for its unit as `mainFileIsPrelude()` / `mainFileIsStdlib()`) instead of comparing hand-built paths. The LSP calls `Stdlib::useOnDiskCopy()` at startup: editors need real files for go-to-definition, so the built-in copy is written once to `~/.lesma/cache/stdlib-<hash>/`. `ctest` runs the suite against the built-in copy too (`test_lesma_sources_embedded_stdlib`), and `StdlibTests` checks it matches `src/stdlib`.
+
+Nothing is copied into `~/.lesma` at build time; the object cache lives in `~/.lesma/cache`.
 
 When reporting errors, the Driver and Codegen use `showInline()` in `Common/Utils.cpp` with a **buffer ID**: the main file’s ID is the value returned by `AddNewSourceBuffer()` (stored in Driver as `mainBufferId`). For imported modules, Codegen uses the `fileId` returned when that module’s buffer was added. Using the wrong ID (e.g. 0 when IDs are 1-based) triggers LLVM’s `isValidBufferID` assertion in `getMemoryBuffer()`. `showInline()` re-derives the buffer (and the displayed path) from the span when the span lies in another buffer of the same `SourceMgr`, so errors inside imported files point at that file.
 

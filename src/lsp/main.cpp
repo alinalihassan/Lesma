@@ -29,6 +29,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Driver/Driver.h"
@@ -3316,6 +3317,9 @@ auto tryResolveDeclarationLocation(AnalysisResult& result, unsigned line, unsign
 } // namespace
 
 auto main() -> int {
+  // Editors open go-to-definition targets as files: with the built-in stdlib in use, put it on disk
+  // once (~/.lesma/cache/stdlib-<hash>/) and work with that copy.
+  lesma::Stdlib::useOnDiskCopy();
   try {
     auto connection = ::lsp::Connection(::lsp::io::standardIO());
     auto messageHandler = ::lsp::MessageHandler(connection);

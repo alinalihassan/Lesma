@@ -16,6 +16,7 @@
 #include <fmt/format.h>
 
 #include "liblesma/AST/AST.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Symbol/Value.h"
@@ -110,67 +111,6 @@ auto getHomeDir() -> std::string {
   return ".";
 }
 
-auto getStdDir() -> std::string {
-  // Like GOROOT or ZIG_LIB_DIR: an explicit override first, then the toolchain's own copy.
-  static std::string const stdDir = []() -> std::string {
-    if (const char* env = getenv("LESMA_STDLIB"); env != nullptr && *env != '\0') {
-      return (std::filesystem::absolute(env) / "").string();
-    }
-    std::vector<std::filesystem::path> candidates;
-    // Next to the compiler, as release archives and installs lay it out: <prefix>/bin/lesma with
-    // <prefix>/stdlib (~/.lesma/bin/lesma and ~/.lesma/stdlib from get-lesma.sh).
-    std::string const exe = llvm::sys::fs::getMainExecutable(
-        nullptr, reinterpret_cast<void*>(&getStdDir)); // NOLINT(*-reinterpret-cast)
-    if (!exe.empty()) {
-      std::filesystem::path const prefix = std::filesystem::path(exe).parent_path().parent_path();
-      candidates.push_back(prefix / "stdlib");
-      candidates.push_back(prefix / "share" / "lesma" / "stdlib");
-    }
-#ifdef LESMA_SOURCE_STDLIB_DIR
-    // A compiler run from its build tree reads the stdlib straight from the source tree it was
-    // built from: edits apply without a rebuild, and each checkout uses its own stdlib.
-    candidates.emplace_back(LESMA_SOURCE_STDLIB_DIR);
-#endif
-    std::error_code ec;
-    for (const auto& dir : candidates) {
-      if (std::filesystem::is_regular_file(dir / "base.les", ec)) {
-        return (dir.lexically_normal() / "").string();
-      }
-    }
-    fmt::print(fg(fmt::color::yellow),
-               "Warning: Lesma standard library not found next to the compiler; set "
-               "LESMA_STDLIB to its directory\n");
-    return "stdlib/";
-  }();
-  return stdDir;
-}
-
-auto isStdlibSourcePath(const std::string& path) -> bool {
-  if (path.empty()) {
-    return false;
-  }
-  std::error_code ec;
-  const std::filesystem::path absPath =
-      std::filesystem::weakly_canonical(std::filesystem::absolute(path), ec);
-  if (ec) {
-    return false;
-  }
-  const std::filesystem::path stdRoot =
-      std::filesystem::weakly_canonical(std::filesystem::absolute(getStdDir()), ec);
-  if (ec) {
-    return false;
-  }
-  if (absPath == stdRoot) {
-    return true;
-  }
-  std::filesystem::path rel = std::filesystem::relative(absPath, stdRoot, ec);
-  if (ec || rel.empty()) {
-    return false;
-  }
-  const std::string relStr = rel.generic_string();
-  return relStr.rfind("..", 0) != 0;
-}
-
 auto normalizeResolvedFilesystemPath(const std::string& path) -> std::string {
   const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::path(path));
   std::error_code ec;
@@ -210,12 +150,7 @@ auto resolvedFuncCallIsStdlibBaseLesExit(const FuncCall* call) -> bool {
   if (declPath.empty()) {
     return false;
   }
-  const std::string baseLesExpected =
-      std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les")
-          .lexically_normal()
-          .string();
-  return normalizeResolvedFilesystemPath(declPath) ==
-         normalizeResolvedFilesystemPath(baseLesExpected);
+  return Stdlib::isPrelude(declPath);
 }
 
 auto expressionCallsStdlibBaseLesExit(Expression* expr) -> bool {

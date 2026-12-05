@@ -16,6 +16,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Token/Token.h"
 #include "liblesma/Token/TokenType.h"
@@ -2410,7 +2411,7 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
     filepath = token->lexeme;
   } else if (peek()->type == TokenType::IDENTIFIER) {
     token = consume(TokenType::IDENTIFIER);
-    filepath = getStdDir() + token->lexeme + ".les";
+    filepath = Stdlib::modulePath(token->lexeme + ".les");
   } else {
     error(peek(), "Imports must be either strings for files or identifiers for "
                   "standard library");

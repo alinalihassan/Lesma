@@ -568,13 +568,7 @@ auto Typechecker::declareClassStub(const Class* node, SymbolTable* outerScope) -
   stub->setDisplayName(node->getIdentifier() + makeGenericDisplaySuffix(node->getGenericParams()));
   stub->setDeclarationSpan(node->getNameSpan());
   stub->setDeclarationFilePath(mainFilePath);
-  const auto stdBasePath =
-      std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les").lexically_normal();
-  const auto declPath =
-      std::filesystem::absolute(std::filesystem::path(mainFilePath)).lexically_normal();
-  std::error_code builtinStrEc;
-  stub->setBuiltinStringClass(node->getIdentifier() == "str" &&
-                              std::filesystem::equivalent(declPath, stdBasePath, builtinStrEc));
+  stub->setBuiltinStringClass(node->getIdentifier() == "str" && mainFileIsPrelude());
   stub->setGenericParams(node->getGenericParams());
   stub->setImplTraitNames(node->getImplTraitNames());
   Type* classTypePtr = stub.get();
