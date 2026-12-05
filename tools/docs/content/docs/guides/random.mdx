@@ -1,7 +1,7 @@
 ---
 title: Random
 description: |
-  Seedable, reproducible pseudorandom numbers from the `random` module: bounded ints, floats, coin flips, Gaussian samples, shuffling, sampling, and hex tokens.
+  Seedable, reproducible pseudorandom numbers from the `random` module: bounded ints, floats, Gaussian samples, random bytes, shuffling, and sampling.
 category: Guides
 ---
 
@@ -14,9 +14,8 @@ results stay well distributed in tight loops, and it can be **seeded** for repro
 import random
 
 let roll = random.randInt(1, 6) // 1..6, both ends included
-let coin = random.chance(0.5)
 let x = random.randFloat() // [0, 1)
-print("rolled ${roll}, heads: ${coin}, x = ${x}")
+print("rolled ${roll}, x = ${x}")
 ```
 
 The module-level functions share one generator, seeded from the operating system
@@ -52,7 +51,6 @@ the same for the shared generator. `Random()` without a seed draws one from the 
 | `randBelow(n)` | int in `[0, n)` (`0` when `n <= 0`) |
 | `randFloat()` | float in `[0, 1)`, a multiple of 2^-53 |
 | `uniform(low, high)` | float in `[low, high)` |
-| `chance(p)` | `true` with probability `p` |
 | `gauss(mean, stddev)` | normally distributed float |
 | `nextUint64()` | the raw 64 random bits |
 
@@ -97,8 +95,7 @@ print(", ".join(hand))
 `sample(items, k)` clamps `k` to the list's length, so asking for more than there is returns the
 whole list in random order.
 
-The element type can be a class too. `permutation(n)` returns `0, 1, ..., n - 1` in random order,
-for visiting several lists in the same random order:
+The element type can be a class too:
 
 ```les
 import random
@@ -113,22 +110,16 @@ let top = random.choice(cards) // Card?: null for an empty list
 if top is not null {
   print("top card: ${top.name}")
 }
-let order = random.permutation(cards.len()) // e.g. [2, 0, 1]
-print("first index ${order[0]}")
 ```
 
-## Bytes and tokens
+## Bytes
 
 ```les
 import random
 
-let id = random.hexToken(16) // 32 lowercase hex digits
 let bytes = random.randBytes(4) // list<int>, each 0..255
-print("${id} ${bytes.len()}")
+print(bytes.len())
 ```
-
-`hexToken` is handy for ids that only need to be unique, such as request ids or temporary file
-names.
 
 <Callout type="warn">
 This generator is **not cryptographically secure**: a few observed outputs are enough to predict

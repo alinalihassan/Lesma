@@ -196,10 +196,6 @@ export class NetError impl Display {
   }
 }
 
-/**
- * A TCP connection. Create one with `net.connect(host, port)` (or get one from
- * `TcpListener.accept()`), and `close()` it when done.
- */
 // Text of bytes (up to the first zero byte, where a str ends).
 func textOfBytes(bytes: list<int>) -> str {
   let n = bytes.len()
@@ -215,6 +211,10 @@ func textOfBytes(bytes: list<int>) -> str {
   return text
 }
 
+/**
+ * A TCP connection. Create one with `net.connect(host, port)` (or get one from
+ * `TcpListener.accept()`), and `close()` it when done.
+ */
 export class TcpStream impl Display {
   private var fd: int32
   // Received bytes that no read has handed out yet (readLine reads ahead).
@@ -282,11 +282,6 @@ export class TcpStream impl Display {
     }
     free(buffer)
     return ok
-  }
-
-  /** Sends line followed by "\r\n" (the line ending of text protocols such as HTTP). */
-  func writeLine(line: str) -> bool {
-    return self.write(line + "\r\n")
   }
 
   // One recv of at most maxBytes, appended to pending: the number of bytes received, 0 at the
@@ -389,8 +384,7 @@ export class TcpStream impl Display {
 
   /** Reads bytes until the peer closes the connection. */
   func readAllBytes() -> list<int> {
-    while self.receiveMore(65536) > 0 {
-    }
+    while self.receiveMore(65536) > 0 {}
     return self.takePending(self.pending.len())
   }
 
@@ -518,16 +512,11 @@ export func resolve(host: str) -> list<str> {
 /**
  * Connects to host:port over TCP (a host name or an address; IPv4 and IPv6).
  *
+ * @param timeout Seconds that the connect and every later read and write may take; 0 (the
+ *   default) waits forever.
  * @returns The connection, or why it failed.
  */
-export func connect(host: str, port: int) -> Result<TcpStream, NetError> {
-  return connect(host, port, 0.0)
-}
-
-/**
- * Connects with a timeout in seconds that also applies to every later read and write.
- */
-export func connect(host: str, port: int, timeout: float) -> Result<TcpStream, NetError> {
+export func connect(host: str, port: int, timeout: float = 0.0) -> Result<TcpStream, NetError> {
   let opened = openConnection(host, port, timeout)
   return match opened {
     Ok(fd) => Result<TcpStream, NetError>.Ok(TcpStream(fd))

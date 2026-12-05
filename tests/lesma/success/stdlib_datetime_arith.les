@@ -4,7 +4,7 @@ if Duration.seconds(90).totalNanos() != 90000000000
   or Duration.minutes(2) != Duration.seconds(120) {
   exit(1)
 }
-if Duration.hours(1).wholeMinutes() != 60 or Duration.days(2).wholeHours() != 48 {
+if Duration.hours(1).totalMinutes() != 60.0 or Duration.days(2).totalSeconds() as int != 172800 {
   exit(2)
 }
 if Duration.weeks(1) != Duration.days(7) or Duration.millis(1500).totalSeconds() != 1.5 {
@@ -66,20 +66,21 @@ if (start + Duration.hours(1)).isoFormat() != "2024-02-29T00:30:00Z" {
 if (start + Duration.days(2)).isoFormat() != "2024-03-01T23:30:00Z" {
   exit(18)
 }
-if start.subtract(Duration.days(59)).isoFormat() != "2023-12-31T23:30:00Z" {
+if (start - Duration.days(59)).isoFormat() != "2023-12-31T23:30:00Z" {
   exit(19)
 }
 if (start - Duration.millis(1)).isoFormat() != "2024-02-28T23:29:59.999Z" {
   exit(20)
 }
-if start.add(Duration.nanos(1)).nanosecond() != 1 {
+if (start + Duration.nanos(1)).nanosecond() != 1
+  or (start - Duration.nanos(1)).nanosecond() != 999999999 {
   exit(21)
 }
 
 // Differences between date-times.
 let newYear = DateTime(2025, 1, 1)
 let xmas = DateTime(2024, 12, 25)
-if newYear - xmas != Duration.days(7) or xmas.until(newYear) != Duration.days(7) {
+if newYear - xmas != Duration.days(7) or newYear.since(xmas) != Duration.days(7) {
   exit(22)
 }
 if xmas.since(newYear) != Duration.days(-7) {
@@ -117,7 +118,8 @@ if DateTime(2024, 1, 15).addMonths(-13).isoFormat() != "2022-12-15T00:00:00Z" {
 if DateTime(2024, 2, 29).addYears(1).isoFormat() != "2025-02-28T00:00:00Z" {
   exit(31)
 }
-if DateTime(2024, 12, 30, 8).addDays(3).isoFormat() != "2025-01-02T08:00:00Z" {
+if (DateTime(2024, 12, 30, 8, 0, 0, 0, 3600) + Duration.days(3)).isoFormat()
+  != "2025-01-02T08:00:00+01:00" {
   exit(32)
 }
 if DateTime(2024, 3, 1, 15, 45, 12, 5, 3600).startOfDay().isoFormat()

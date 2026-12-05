@@ -1,4 +1,4 @@
-// Message digests (SHA-1, SHA-256, SHA-512, MD5), HMAC, CRC-32 and FNV-1a, in pure Lesma.
+// Message digests (SHA-1, SHA-256, SHA-512, MD5), HMAC and CRC-32, in pure Lesma.
 //
 // A Lesma `str` is NUL-terminated, so a raw digest (which may contain a 0 byte) is never returned
 // as a `str`: digests come back as lowercase hex (`hexDigest`) or as a list of byte values 0-255
@@ -1223,25 +1223,4 @@ export func crc32(text: str) -> int {
     i += 1
   }
   return (crc ^ 0xffffffff) as int
-}
-
-/**
- * The 64-bit FNV-1a hash of text's bytes: a fast, non-cryptographic hash for hash tables,
- * sharding and fingerprints.
- *
- * @param text Input bytes.
- * @returns The 64-bit hash as an int (the bits of the unsigned value, so it may be negative).
- */
-export func fnv1a(text: str) -> int {
-  let p: cstr = text.cstr()
-  let n: int = text.len()
-  var h: uint64 = 0xcbf29ce4 as uint64 << 32
-  h = h | 0x84222325
-  let prime: uint64 = 0x100000001b3
-  var i: int = 0
-  while i < n {
-    h = (h ^ __cstr_byte_at(p, i) as uint64) * prime
-    i += 1
-  }
-  return h as int
 }

@@ -79,8 +79,17 @@ while i < deck.len() {
 }
 
 // Bytes are taken little-endian from each 64-bit draw.
-if Random(42).hexToken(8) != "16c72e0c2e0b7815" {
+let wantBytes = [22, 199, 46, 12, 46, 11, 120, 21] // 0x16 0xc7 0x2e 0x0c 0x2e 0x0b 0x78 0x15
+let gotBytes = Random(42).randBytes(8)
+if gotBytes.len() != 8 {
   exit(14)
+}
+i = 0
+while i < 8 {
+  if gotBytes[i] != wantBytes[i] {
+    exit(14)
+  }
+  i += 1
 }
 
 // Two generators with one seed agree; seed() rewinds.

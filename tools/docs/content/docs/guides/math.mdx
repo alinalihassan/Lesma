@@ -90,14 +90,12 @@ print("${isClose(0.0, tiny)} ${isClose(0.0, tiny, 1e-9, 1e-6)}") // false true
 ## Integers
 
 ```les
-from math import gcd, lcm, factorial, isPrime
+from math import gcd, lcm, factorial
 
-print("${gcd(12, 18)} ${lcm(4, 6)} ${factorial(10)}")
-print("${isPrime(97)} ${isPrime(1000000007)} ${isPrime(561)}")
+print("${gcd(12, 18)} ${lcm(4, 6)} ${factorial(10)}") // 6 12 3628800
 ```
 
-`isPrime` is exact for every `int`: trial division by small primes, then a deterministic
-Miller-Rabin test. `factorial(n)` fits in an `int` up to `n = 20`.
+`factorial(n)` fits in an `int` up to `n = 20`.
 
 ## Statistics over lists
 

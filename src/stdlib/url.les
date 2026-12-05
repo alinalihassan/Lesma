@@ -134,11 +134,24 @@ export func encodeQuery(params: dict<str, str>) -> str {
 }
 
 /**
- * Parses a query string ("a=1&b=two+words", with or without a leading "?"). Keys without "="
- * get "", malformed escapes are kept as written, and a repeated key keeps its last value.
+ * Builds a query string (no leading "?") from pairs in order, repeated keys included:
+ * `[("tag", "a"), ("tag", "b c")]` gives "tag=a&tag=b+c".
  */
-export func parseQuery(query: str) -> dict<str, str> {
-  var out: dict<str, str> = {}
+export func encodeQuery(params: list<(str, str)>) -> str {
+  var parts: list<str> = []
+  for pair in params {
+    parts.push(percentEncode(pair[0], "", true) + "=" + percentEncode(pair[1], "", true))
+  }
+  return "&".join(parts)
+}
+
+/**
+ * Parses a query string ("a=1&b=two+words", with or without a leading "?") into its decoded
+ * (key, value) pairs in order; a repeated key appears once per occurrence. Keys without "="
+ * get "", and malformed escapes are kept as written.
+ */
+export func parseQuery(query: str) -> list<(str, str)> {
+  var out: list<(str, str)> = []
   var text = query
   if text.startsWith("?") {
     text = text.slice(1)
@@ -157,49 +170,41 @@ export func parseQuery(query: str) -> dict<str, str> {
       key = pair.slice(0, eq)
       value = pair.slice(eq + 1)
     }
-    out[percentDecode(key, true) ?? key] = percentDecode(value, true) ?? value
+    out.push((percentDecode(key, true) ?? key, percentDecode(value, true) ?? value))
   }
   return out
 }
 
 /**
  * A parsed URL: `scheme://username:password@host:port/path?query#fragment`. Fields hold the
- * text as written (still percent-encoded); empty when absent.
+ * text as written (still percent-encoded); empty when absent (`port` is null then).
  */
 export class Url impl Display {
   var scheme: str
   var username: str
   var password: str
   var host: str
-  /** -1 when the URL names no port (see `effectivePort`). */
-  var port: int
+  /** Null when the URL names no port. */
+  var port: int?
   var path: str
   /** Without the leading "?". */
   var query: str
   /** Without the leading "#". */
   var fragment: str
 
-  /** The port, or the scheme's default (80 for http/ws, 443 for https/wss, 21 for ftp), else -1. */
-  func effectivePort() -> int {
-    if self.port >= 0 {
-      return self.port
-    }
-    let s = self.scheme.toLower()
-    if s == "http" or s == "ws" {
-      return 80
-    }
-    if s == "https" or s == "wss" {
-      return 443
-    }
-    if s == "ftp" {
-      return 21
-    }
-    return -1
+  /** The decoded query parameters as (key, value) pairs, in order (see `parseQuery`). */
+  func params() -> list<(str, str)> {
+    return parseQuery(self.query)
   }
 
-  /** The decoded query parameters. */
-  func params() -> dict<str, str> {
-    return parseQuery(self.query)
+  /** The decoded value of the first query parameter called name, or null if there is none. */
+  func param(name: str) -> str? {
+    for pair in parseQuery(self.query) {
+      if pair[0] == name {
+        return pair[1]
+      }
+    }
+    return null
   }
 
   /** host, or host:port when a port is given (IPv6 hosts in brackets). */
@@ -208,8 +213,9 @@ export class Url impl Display {
     if self.host.contains(":") {
       hostPart = "[" + self.host + "]"
     }
-    if self.port >= 0 {
-      return "${hostPart}:${self.port}"
+    let port = self.port
+    if port is not null {
+      return "${hostPart}:${port}"
     }
     return hostPart
   }
@@ -288,7 +294,7 @@ export func parse(text: str) -> Url? {
   var username = ""
   var password = ""
   var host = ""
-  var port: int = -1
+  var port: int? = null
   if rest.startsWith("//") {
     rest = rest.slice(2)
     var authority = rest

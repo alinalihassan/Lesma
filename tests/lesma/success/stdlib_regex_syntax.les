@@ -129,3 +129,11 @@ check(digits.pattern() == "(\\d)(\\d)?" and digits.str() == "(\\d)(\\d)?", 69)
 check(digits.groupCount() == 2, 70)
 check(digits.test("a1") and not digits.test("ab"), 71)
 check(regex.test("\\d", "x9") and not regex.test("\\d", "xy"), 72)
+// flags defaults to "" (no flags); passing "" explicitly is the same.
+let plain = regex.compile("^a.b\$").unwrap()
+let noFlags = regex.compile("^a.b\$", "").unwrap()
+let allFlags = regex.compile("^a.b\$", "ims").unwrap()
+if plain is null or noFlags is null or allFlags is null {
+  exit(73)
+}
+check(not plain.test("A\nb") and not noFlags.test("A\nb") and allFlags.test("x\nA\nb"), 74)

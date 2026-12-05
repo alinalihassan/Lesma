@@ -1,4 +1,4 @@
-// Base64 (RFC 4648 standard and URL-safe alphabets) and hex encoding.
+// Base64 (RFC 4648 standard and URL-safe alphabets).
 //
 // Encoders take a `str` (its UTF-8 bytes) or a `list<int>` of byte values. A Lesma `str` ends at
 // its first 0 byte, so the `str`-returning decoders truncate output at a decoded 0 byte: use the
@@ -10,8 +10,6 @@ func extern free(ptr: cstr)
 let standardAlphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 let urlAlphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-
-let hexDigits: str = "0123456789abcdef"
 
 // Byte value -> sextet for one alphabet, -1 for bytes outside it.
 func decodeTable(alphabet: str) -> list<int> {
@@ -203,8 +201,7 @@ export func encodeBytes(bytes: list<int>) -> str {
  *   `=` padding, wrong padding, or a length that no encoding produces.
  */
 export func decode(text: str) -> str? {
-  let buf,
-  n = decodeBuffer(text, standardTable)
+  let buf, n = decodeBuffer(text, standardTable)
   if n < 0 {
     return null
   }
@@ -218,8 +215,7 @@ export func decode(text: str) -> str? {
  * @returns The decoded bytes, or null when text is not valid Base64.
  */
 export func decodeBytes(text: str) -> list<int>? {
-  let buf,
-  n = decodeBuffer(text, standardTable)
+  let buf, n = decodeBuffer(text, standardTable)
   if n < 0 {
     return null
   }
@@ -233,7 +229,7 @@ export func decodeBytes(text: str) -> list<int>? {
  * @param text Input bytes (UTF-8).
  * @returns The unpadded URL-safe Base64 text.
  */
-export func urlEncode(text: str) -> str {
+export func encodeUrlSafe(text: str) -> str {
   return encodeBuffer(text.cstr(), text.len(), urlAlphabet, false)
 }
 
@@ -243,7 +239,7 @@ export func urlEncode(text: str) -> str {
  * @param bytes Byte values 0-255.
  * @returns The unpadded URL-safe Base64 text.
  */
-export func urlEncodeBytes(bytes: list<int>) -> str {
+export func encodeUrlSafeBytes(bytes: list<int>) -> str {
   let buf: cstr = bufferOf(bytes)
   let out: str = encodeBuffer(buf, bytes.len(), urlAlphabet, false)
   free(buf)
@@ -252,15 +248,14 @@ export func urlEncodeBytes(bytes: list<int>) -> str {
 
 /**
  * Decodes URL-safe Base64, with or without padding (whitespace is skipped). Like `decode`, the
- * `str` result is truncated at a decoded 0 byte; use `urlDecodeBytes` for binary data.
+ * `str` result is truncated at a decoded 0 byte; use `decodeUrlSafeBytes` for binary data.
  *
  * @param text URL-safe Base64 text.
  * @returns The decoded text, or null when text is not valid URL-safe Base64 (`+` and `/` are
  *   rejected).
  */
-export func urlDecode(text: str) -> str? {
-  let buf,
-  n = decodeBuffer(text, urlTable)
+export func decodeUrlSafe(text: str) -> str? {
+  let buf, n = decodeBuffer(text, urlTable)
   if n < 0 {
     return null
   }
@@ -273,111 +268,8 @@ export func urlDecode(text: str) -> str? {
  * @param text URL-safe Base64 text.
  * @returns The decoded bytes, or null when text is not valid URL-safe Base64.
  */
-export func urlDecodeBytes(text: str) -> list<int>? {
-  let buf,
-  n = decodeBuffer(text, urlTable)
-  if n < 0 {
-    return null
-  }
-  return takeBytes(buf, n)
-}
-
-func hexBuffer(p: cstr, n: int) -> str {
-  let digits: cstr = hexDigits.cstr()
-  var buf: cstr = malloc(n * 2 + 1) as cstr
-  var i: int = 0
-  while i < n {
-    let b: int = __cstr_byte_at(p, i) as int
-    __cstr_byte_set(buf, i * 2, __cstr_byte_at(digits, b >> 4))
-    __cstr_byte_set(buf, i * 2 + 1, __cstr_byte_at(digits, b & 15))
-    i += 1
-  }
-  return takeStr(buf, n * 2)
-}
-
-func hexValue(b: int) -> int {
-  if b >= 48 and b <= 57 {
-    return b - 48
-  }
-  if b >= 97 and b <= 102 {
-    return b - 87
-  }
-  if b >= 65 and b <= 70 {
-    return b - 55
-  }
-  return -1
-}
-
-func hexDecodeBuffer(text: str) -> (cstr, int) {
-  let p: cstr = text.cstr()
-  let n: int = text.len()
-  var buf: cstr = malloc(n / 2 + 1) as cstr
-  if n % 2 != 0 {
-    free(buf)
-    return (buf, -1)
-  }
-  var i: int = 0
-  while i < n {
-    let hi: int = hexValue(__cstr_byte_at(p, i) as int)
-    let lo: int = hexValue(__cstr_byte_at(p, i + 1) as int)
-    if hi < 0 or lo < 0 {
-      free(buf)
-      return (buf, -1)
-    }
-    __cstr_byte_set(buf, i / 2, (hi << 4 | lo) as uint8)
-    i += 2
-  }
-  return (buf, n / 2)
-}
-
-/**
- * Encodes text's bytes as lowercase hex, two digits per byte.
- *
- * @param text Input bytes (UTF-8).
- * @returns The hex text, e.g. hexEncode("hi") is "6869".
- */
-export func hexEncode(text: str) -> str {
-  return hexBuffer(text.cstr(), text.len())
-}
-
-/**
- * Encodes byte values (each taken modulo 256) as lowercase hex.
- *
- * @param bytes Byte values 0-255.
- * @returns The hex text.
- */
-export func hexEncodeBytes(bytes: list<int>) -> str {
-  let buf: cstr = bufferOf(bytes)
-  let out: str = hexBuffer(buf, bytes.len())
-  free(buf)
-  return out
-}
-
-/**
- * Decodes hex (upper or lower case, no separators or whitespace). The `str` result is truncated
- * at a decoded 0 byte; use `hexDecodeBytes` for binary data.
- *
- * @param text Hex text with an even number of digits.
- * @returns The decoded text, or null for an odd length or a non-hex character.
- */
-export func hexDecode(text: str) -> str? {
-  let buf,
-  n = hexDecodeBuffer(text)
-  if n < 0 {
-    return null
-  }
-  return takeStr(buf, n)
-}
-
-/**
- * Decodes hex into byte values 0-255 (binary-safe).
- *
- * @param text Hex text with an even number of digits.
- * @returns The decoded bytes, or null for an odd length or a non-hex character.
- */
-export func hexDecodeBytes(text: str) -> list<int>? {
-  let buf,
-  n = hexDecodeBuffer(text)
+export func decodeUrlSafeBytes(text: str) -> list<int>? {
+  let buf, n = decodeBuffer(text, urlTable)
   if n < 0 {
     return null
   }

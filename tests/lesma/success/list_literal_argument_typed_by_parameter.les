@@ -69,6 +69,6 @@ if overloaded([1]) != 1 or overloaded(["a"]) != 2 {
 // A generic class's method, with the receiver's type argument.
 let bytes = Set<uint8>()
 bytes.addAll([1, 2, 2])
-if bytes.len() != 2 or not bytes.has(2 as uint8) {
+if bytes.len() != 2 or not bytes.contains(2 as uint8) {
   exit(7)
 }

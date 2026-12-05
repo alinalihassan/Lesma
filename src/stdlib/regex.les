@@ -1034,26 +1034,22 @@ export class Match impl Display {
     return rxSlice(self.source.cstr(), self.caps[0], self.caps[1])
   }
 
-  /** Byte offset where the match starts. */
-  func start() -> int {
-    return self.caps[0]
-  }
-
-  /** Byte offset just past the end of the match. */
-  func end() -> int {
-    return self.caps[1]
-  }
-
-  /** Byte offset where a group starts, or -1 when it did not take part (or does not exist). */
-  func start(group: int) -> int {
+  /**
+   * Byte offset where group `group` starts (0, the default, is the whole match), or -1 when it
+   * did not take part (or does not exist).
+   */
+  func start(group: int = 0) -> int {
     if group < 0 or group * 2 >= self.caps.len() {
       return -1
     }
     return self.caps[group * 2]
   }
 
-  /** Byte offset just past a group, or -1 when it did not take part (or does not exist). */
-  func end(group: int) -> int {
+  /**
+   * Byte offset just past group `group` (0, the default, is the whole match), or -1 when it did
+   * not take part (or does not exist).
+   */
+  func end(group: int = 0) -> int {
     if group < 0 or group * 2 >= self.caps.len() {
       return -1
     }
@@ -1101,33 +1097,6 @@ export class Match impl Display {
     return out
   }
 
-  /** Matches are equal when they cover the same text with the same groups. */
-  func operator ==(rhs: Match) -> bool {
-    if self.source != rhs.source or self.caps.len() != rhs.caps.len() {
-      return false
-    }
-    var j: int = 0
-    while j < self.caps.len() {
-      if self.caps[j] != rhs.caps[j] {
-        return false
-      }
-      j += 1
-    }
-    return true
-  }
-
-  func operator !=(rhs: Match) -> bool {
-    return not (self == rhs)
-  }
-
-  /** Orders matches by position: start offset, then end offset. */
-  func operator <(rhs: Match) -> bool {
-    if self.caps[0] != rhs.caps[0] {
-      return self.caps[0] < rhs.caps[0]
-    }
-    return self.caps[1] < rhs.caps[1]
-  }
-
   /** The whole matched text. */
   func str() -> str {
     return self.text()
@@ -1154,7 +1123,11 @@ export class Regex impl Display {
   private var memoLo: int = 0
   private var memoHi: int = -1
 
-  private func new(pattern: str, compiler: RegexCompiler, prog: list<int>) {
+  /**
+   * Used by `regex.compile`, which is how a Regex is made: RegexCompiler is not exported, so
+   * other modules cannot call this.
+   */
+  func new(pattern: str, compiler: RegexCompiler, prog: list<int>) {
     self.source = pattern
     self.code = prog
     self.classData = compiler.classData
@@ -1181,34 +1154,6 @@ export class Regex impl Display {
       pc += 1
     }
     self.analyze()
-  }
-
-  /**
-   * Same as `regex.compile(pattern, flags)`. flags is a string of letters: "i" ignore ASCII
-   * case, "m" multiline (`^` and `$` also match at line breaks), "s" dotAll (`.` also matches
-   * "\n").
-   */
-  static func withFlags(pattern: str, flags: str) -> Result<Regex, RegexError> {
-    let compiler = RegexCompiler(pattern)
-    var j: int = 0
-    while j < flags.len() {
-      let f = flags.byteAt(j)
-      if f == 105 {
-        compiler.ignoreCase = true
-      } else if f == 109 {
-        compiler.multiline = true
-      } else if f == 115 {
-        compiler.dotAll = true
-      } else {
-        return Result<Regex, RegexError>.Err(RegexError("unknown flag '${flags[j]}'", -1))
-      }
-      j += 1
-    }
-    let prog = compiler.compileAll()
-    if compiler.failed {
-      return Result<Regex, RegexError>.Err(RegexError(compiler.errText, compiler.errPos))
-    }
-    return Result<Regex, RegexError>.Ok(Regex(pattern, compiler, prog))
   }
 
   // Finds the bytes a match can start with (when it cannot be empty) and whether every match
@@ -1587,13 +1532,11 @@ export class Regex impl Display {
     return self.exec(text.cstr(), text.len(), 0, 0)
   }
 
-  /** The first match anywhere in text, or null. */
-  func search(text: str) -> Match? {
-    return self.search(text, 0)
-  }
-
-  /** The first match starting at or after byte offset start, or null. */
-  func search(text: str, start: int) -> Match? {
+  /**
+   * The first match starting at or after byte offset start (0, the default: anywhere in text),
+   * or null. start is clamped to the text.
+   */
+  func search(text: str, start: int = 0) -> Match? {
     let n = text.len()
     if self.exec(text.cstr(), n, self.clampStart(start, n), 0) {
       return Match(text, self.caps.copy(), self.names)
@@ -1636,22 +1579,6 @@ export class Regex impl Display {
     return out
   }
 
-  /** Number of non-overlapping matches in text. */
-  func count(text: str) -> int {
-    let cs = text.cstr()
-    let n = text.len()
-    var total: int = 0
-    var pos: int = 0
-    while pos <= n {
-      if not self.exec(cs, n, pos, 0) {
-        break
-      }
-      total += 1
-      pos = self.resumeAfter(cs, n)
-    }
-    return total
-  }
-
   // Where the next search starts after the match in self.caps.
   private func resumeAfter(cs: cstr, n: int) -> int {
     if self.caps[1] > self.caps[0] {
@@ -1661,47 +1588,27 @@ export class Regex impl Display {
   }
 
   /**
-   * Replaces every match. In replacement, `$0` is the whole match, `$1`...`$99` a group,
-   * `$<name>` a named group and `$$` a literal `$` (write "\$1" in a Lesma string literal or
-   * plain "$1"). Groups that did not take part insert nothing; unknown references stay literal.
+   * Replaces the first limit matches, left to right (every match when limit < 0, the default;
+   * `replace(text, r, 1)` replaces the first). In replacement, `$0` is the whole match,
+   * `$1`...`$99` a group, `$<name>` a named group and `$$` a literal `$` (write "\$1" in a Lesma
+   * string literal or plain "$1"). Groups that did not take part insert nothing; unknown
+   * references stay literal.
    */
-  func replace(text: str, replacement: str) -> str {
-    return self.replaceN(text, replacement, -1)
-  }
-
-  /** Replaces the first match only (same replacement syntax as replace). */
-  func replaceFirst(text: str, replacement: str) -> str {
-    return self.replaceN(text, replacement, 1)
-  }
-
-  /** Replaces at most limit matches (every match when limit < 0). */
-  func replaceN(text: str, replacement: str, limit: int) -> str {
+  func replace(text: str, replacement: str, limit: int = -1) -> str {
     if replacement.indexOf("\$") is null {
       let constant: func(Match) -> str = func(unused: Match) -> str => replacement
-      return self.replaceUsing(text, constant, limit)
+      return self.replace(text, constant, limit)
     }
     let template = self.parseTemplate(replacement)
     let expand: func(Match) -> str = func(m: Match) -> str => Regex.expandTemplate(template, m)
-    return self.replaceUsing(text, expand, limit)
+    return self.replace(text, expand, limit)
   }
 
-  /** Replaces every match with what f returns for it. */
-  func replace(text: str, f: func(Match) -> str) -> str {
-    return self.replaceUsing(text, f, -1)
-  }
-
-  /** Replaces the first match only with what f returns for it. */
-  func replaceFirst(text: str, f: func(Match) -> str) -> str {
-    return self.replaceUsing(text, f, 1)
-  }
-
-  /** Replaces at most limit matches (every match when limit < 0) with what f returns for each. */
-  func replaceN(text: str, f: func(Match) -> str, limit: int) -> str {
-    return self.replaceUsing(text, f, limit)
-  }
-
-  /** Same as replaceN(text, f, limit). */
-  func replaceUsing(text: str, f: func(Match) -> str, limit: int) -> str {
+  /**
+   * Replaces the first limit matches (every match when limit < 0, the default) with what f
+   * returns for each; f is called once per replaced match, left to right.
+   */
+  func replace(text: str, f: func(Match) -> str, limit: int = -1) -> str {
     let cs = text.cstr()
     let n = text.len()
     let out = StringBuilder()
@@ -1808,16 +1715,11 @@ export class Regex impl Display {
     return out.str()
   }
 
-  /** Splits text around every match. Capture groups are not included in the result. */
-  func split(text: str) -> list<str> {
-    return self.split(text, 0)
-  }
-
   /**
-   * Splits text around at most limit matches (every match when limit <= 0); the rest of the
-   * text is the last element.
+   * Splits text around the first limit matches (every match when limit <= 0, the default); the
+   * rest of the text is the last element. Capture groups are not included in the result.
    */
-  func split(text: str, limit: int) -> list<str> {
+  func split(text: str, limit: int = 0) -> list<str> {
     let cs = text.cstr()
     let n = text.len()
     var out: list<str> = []
@@ -1865,19 +1767,32 @@ class RegexTemplate {
 }
 
 /**
- * Compiles a pattern (Python `re` / JavaScript-style syntax). Errors report the problem and
- * its byte offset in the pattern.
+ * Compiles a pattern (Python `re` / JavaScript-style syntax). flags is a string of letters, in
+ * any combination (e.g. "im"): "i" ignore ASCII case, "m" multiline (`^` and `$` also match at
+ * line breaks), "s" dotAll (`.` also matches "\n"); "" (the default) sets none. Errors report
+ * the problem and its byte offset in the pattern (-1 for an unknown flag).
  */
-export func compile(pattern: str) -> Result<Regex, RegexError> {
-  return Regex.withFlags(pattern, "")
-}
-
-/**
- * Compiles a pattern with flags: "i" ignore ASCII case, "m" multiline, "s" dotAll (any
- * combination, e.g. "im").
- */
-export func compile(pattern: str, flags: str) -> Result<Regex, RegexError> {
-  return Regex.withFlags(pattern, flags)
+export func compile(pattern: str, flags: str = "") -> Result<Regex, RegexError> {
+  let compiler = RegexCompiler(pattern)
+  var j: int = 0
+  while j < flags.len() {
+    let f = flags.byteAt(j)
+    if f == 105 {
+      compiler.ignoreCase = true
+    } else if f == 109 {
+      compiler.multiline = true
+    } else if f == 115 {
+      compiler.dotAll = true
+    } else {
+      return Result<Regex, RegexError>.Err(RegexError("unknown flag '${flags[j]}'", -1))
+    }
+    j += 1
+  }
+  let prog = compiler.compileAll()
+  if compiler.failed {
+    return Result<Regex, RegexError>.Err(RegexError(compiler.errText, compiler.errPos))
+  }
+  return Result<Regex, RegexError>.Ok(Regex(pattern, compiler, prog))
 }
 
 /** Escapes every regex metacharacter in text so it matches literally. */
@@ -1913,7 +1828,7 @@ func cachedRegex(pattern: str) -> Regex? {
   if hit is not null {
     return hit
   }
-  let compiled = Regex.withFlags(pattern, "")
+  let compiled = compile(pattern)
   return match compiled {
     Result.Ok(re) => {
       if regexCache.len() >= 64 {
@@ -1971,63 +1886,40 @@ export func findAll(pattern: str, text: str) -> list<Match> {
   return []
 }
 
-/** Replaces every match of pattern in text (text unchanged for an invalid pattern). */
-export func replaceAll(pattern: str, text: str, replacement: str) -> str {
+/**
+ * Replaces the first limit matches of pattern in text (every match when limit < 0, the
+ * default), like Python's `re.sub`; replacement uses the syntax of `Regex.replace` (`$1` inserts
+ * group 1). text is returned unchanged for an invalid pattern.
+ */
+export func replace(pattern: str, text: str, replacement: str, limit: int = -1) -> str {
   let re = cachedRegex(pattern)
   if re is not null {
-    return re.replace(text, replacement)
+    return re.replace(text, replacement, limit)
   }
   return text
 }
 
 /**
- * Replaces every match of pattern in text with what f returns for it (text unchanged for an
- * invalid pattern).
+ * Replaces the first limit matches of pattern in text (every match when limit < 0, the
+ * default) with what f returns for each. text is returned unchanged for an invalid pattern.
  */
-export func replaceAll(pattern: str, text: str, f: func(Match) -> str) -> str {
+export func replace(pattern: str, text: str, f: func(Match) -> str, limit: int = -1) -> str {
   let re = cachedRegex(pattern)
   if re is not null {
-    return re.replaceUsing(text, f, -1)
+    return re.replace(text, f, limit)
   }
   return text
 }
 
-/** Replaces every match of a compiled Regex with what f returns for it (same as re.replace). */
-export func replaceWith(re: Regex, text: str, f: func(Match) -> str) -> str {
-  return re.replaceUsing(text, f, -1)
-}
-
-/** Replaces at most limit matches (every match when limit < 0) with what f returns for each. */
-export func replaceWith(re: Regex, text: str, f: func(Match) -> str, limit: int) -> str {
-  return re.replaceUsing(text, f, limit)
-}
-
-/** Splits text around every match of pattern ([text] for an invalid pattern). */
-export func splitAll(pattern: str, text: str) -> list<str> {
+/**
+ * Splits text around the first limit matches of pattern (every match when limit <= 0, the
+ * default), like Python's `re.split`: `regex.split("\\s*,\\s*", "a , b,c")` is ["a", "b", "c"].
+ * [text] for an invalid pattern.
+ */
+export func split(pattern: str, text: str, limit: int = 0) -> list<str> {
   let re = cachedRegex(pattern)
   if re is not null {
-    return re.split(text)
+    return re.split(text, limit)
   }
   return [text]
-}
-
-/**
- * Splits text around every match of pattern ([text] for an invalid pattern), like Python's
- * `re.split`: `regex.split("\\s*,\\s*", "a , b,c")` is ["a", "b", "c"].
- */
-export func split(pattern: str, text: str) -> list<str> {
-  return splitAll(pattern, text)
-}
-
-/**
- * Replaces every match of pattern in text (text unchanged for an invalid pattern), like Python's
- * `re.sub`; `$1` in replacement inserts group 1.
- */
-export func replace(pattern: str, text: str, replacement: str) -> str {
-  return replaceAll(pattern, text, replacement)
-}
-
-/** Replaces every match of pattern in text with what f returns for it. */
-export func replace(pattern: str, text: str, f: func(Match) -> str) -> str {
-  return replaceAll(pattern, text, f)
 }

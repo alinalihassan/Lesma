@@ -179,8 +179,7 @@ func startServer() -> (int, int32) {
   return (port, pid)
 }
 
-let port,
-pid = startServer()
+let port, pid = startServer()
 let base = "http://127.0.0.1:${port}"
 
 let hello = requests.get(base + "/hello")
@@ -214,8 +213,9 @@ if sentJson.text != "{\"name\":\"lesma\",\"count\":2}"
   exit(6)
 }
 
-let form = requests.postForm(base + "/echo", {"q": "a b", "x": "1&2"})
-if form.text != "q=a+b&x=1%262" {
+let form = Request("POST", base + "/echo").form({"q": "a b", "x": "1&2"}).send()
+if form.text != "q=a+b&x=1%262"
+  or form.header("x-content-type") ?? "" != "application/x-www-form-urlencoded" {
   exit(7)
 }
 
@@ -272,7 +272,7 @@ let authed = Request("GET", base + "/auth").auth("ada", "secret").header("X-Api-
 if authed.text != "Basic YWRhOnNlY3JldA==|k1" {
   exit(18)
 }
-let bearer = Request("GET", base + "/auth").bearer("tok").send()
+let bearer = Request("GET", base + "/auth").header("Authorization", "Bearer tok").send()
 if not bearer.text.startsWith("Bearer tok|") {
   exit(19)
 }
@@ -286,6 +286,22 @@ session.get("/setcookie")
 let withCookie = session.get("/cookie")
 if withCookie.text != "sid=abc123" {
   exit(21)
+}
+let sessionPatch = session.patch("/echo", "change")
+if sessionPatch.status != 201
+  or sessionPatch.text != "change"
+  or sessionPatch.header("x-method") ?? "" != "PATCH" {
+  exit(32)
+}
+let sessionHead = session.head("/hello")
+if sessionHead.status != 200
+  or sessionHead.text != ""
+  or sessionHead.header("content-length") ?? "" != "5" {
+  exit(33)
+}
+// The session's handle is reset per request: a GET after a HEAD has a body again.
+if session.get("/hello").text != "hello" {
+  exit(34)
 }
 session.close()
 if requests.get(base + "/cookie").text != "-" {

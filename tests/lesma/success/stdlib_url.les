@@ -22,22 +22,36 @@ check(query == "q=hello+world&lang=en%26fr&empty=", 7)
 let back = url.parseQuery("?" + query)
 check(
   back.len() == 3
-    and back["q"] == "hello world"
-    and back["lang"] == "en&fr"
-    and back["empty"] == "",
+    and back[0][0] == "q"
+    and back[0][1] == "hello world"
+    and back[1][0] == "lang"
+    and back[1][1] == "en&fr"
+    and back[2][0] == "empty"
+    and back[2][1] == "",
   8,
 )
+// Repeated keys are kept, in order.
 let flags = url.parseQuery("a&b=1&a=2&&c=%zz")
-check(flags["a"] == "2" and flags["b"] == "1" and flags["c"] == "%zz", 9)
+check(flags.len() == 4 and flags[0][0] == "a" and flags[0][1] == "" and flags[1][1] == "1", 9)
+check(flags[2][0] == "a" and flags[2][1] == "2" and flags[3][0] == "c" and flags[3][1] == "%zz", 34)
+check(url.parseQuery("").len() == 0 and url.parseQuery("?").len() == 0, 35)
+let pairs: list<(str, str)> = [("tag", "a b"), ("n", "1"), ("tag", "x&y")]
+check(url.encodeQuery(pairs) == "tag=a+b&n=1&tag=x%26y", 36)
+let roundTrip = url.parseQuery(url.encodeQuery(pairs))
+check(roundTrip.len() == 3 and roundTrip[2][0] == "tag" and roundTrip[2][1] == "x&y", 37)
+let noPairs: list<(str, str)> = []
+check(url.encodeQuery(noPairs) == "", 38)
 
 let full = url.parse("https://user:pa%20ss@Example.com:8443/a/b%20c?x=1&y=two+words#top")
 if full is null {
   exit(10)
 }
 check(full.scheme == "https" and full.username == "user" and full.password == "pa%20ss", 11)
-check(full.host == "Example.com" and full.port == 8443 and full.effectivePort() == 8443, 12)
+check(full.host == "Example.com" and full.port ?? 0 == 8443, 12)
 check(full.path == "/a/b%20c" and full.query == "x=1&y=two+words" and full.fragment == "top", 13)
-check(full.params()["y"] == "two words", 14)
+check(full.params().len() == 2 and full.params()[1][1] == "two words", 14)
+check(full.param("y") ?? "" == "two words" and full.param("x") ?? "" == "1", 39)
+check(full.param("z") is null, 40)
 check(full.str() == "https://user:pa%20ss@Example.com:8443/a/b%20c?x=1&y=two+words#top", 15)
 check(full.authority() == "Example.com:8443", 16)
 
@@ -46,12 +60,24 @@ if plain is null {
   exit(17)
 }
 check(
-  plain.port == -1
-    and plain.effectivePort() == 80
+  plain.port is null
+    and plain.authority() == "example.com"
     and plain.path == ""
     and plain.str() == "http://example.com",
   18,
 )
+check(plain.params().len() == 0 and plain.param("q") is null, 41)
+let repeated = url.parse("https://a.com/s?tag=x&tag=y+z&id=3")
+if repeated is null {
+  exit(42)
+}
+check(repeated.param("tag") ?? "" == "x" and repeated.params().len() == 3, 43)
+check(repeated.params()[1][0] == "tag" and repeated.params()[1][1] == "y z", 44)
+let zeroPort = url.parse("http://h:0/")
+if zeroPort is null {
+  exit(45)
+}
+check(zeroPort.port ?? -1 == 0 and zeroPort.str() == "http://h:0/", 46)
 
 let v6 = url.parse("http://[::1]:8080/x")
 if v6 is null {
@@ -79,3 +105,5 @@ check(url.join("https://a.com/x/y?q=1", "#frag") == "https://a.com/x/y?q=1#frag"
 check(url.join("https://a.com/x/y", "http://b.org/p") == "http://b.org/p", 31)
 check(url.join("https://a.com/x/y", "//cdn.net/lib.js") == "https://cdn.net/lib.js", 32)
 check(url.join("https://a.com/x/y/", "./") == "https://a.com/x/y/", 33)
+check(url.join("http://a.com:8080/x/y", "z") == "http://a.com:8080/x/z", 47)
+check(url.join("http://a.com:8080/x", "//b.com/p") == "http://b.com/p", 48)

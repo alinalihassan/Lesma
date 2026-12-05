@@ -16,7 +16,7 @@ if datetime.daysInYear(2024) != 366 or datetime.daysInYear(2100) != 365 {
 
 // Construction, fields and Unix time.
 let epoch = DateTime(1970, 1, 1)
-if epoch.unixSeconds() != 0 or epoch.timestamp() != 0.0 or epoch.weekday() != 3 {
+if epoch.unixSeconds() != 0 or epoch.timestamp() != 0.0 or epoch.weekday() != 4 {
   exit(5)
 }
 let d = DateTime(2024, 3, 1, 12, 30, 0, 0, 7200)
@@ -50,7 +50,7 @@ while y <= 2800 {
   if dec31.dayOfYear() != datetime.daysInYear(y) {
     exit(13)
   }
-  if (dec31 - jan1).wholeDays() != datetime.daysInYear(y) - 1 {
+  if (dec31 - jan1).totalDays() as int != datetime.daysInYear(y) - 1 {
     exit(14)
   }
   y += 37
@@ -74,13 +74,36 @@ if not DateTime.isValid(2024, 2, 29)
   or DateTime.isValid(2024, 1, 1, 24, 0, 0) {
   exit(19)
 }
+// The time parts default to 0; any of them may be passed.
+if not DateTime.isValid(2024, 1, 1, 23)
+  or not DateTime.isValid(2024, 1, 1, 23, 59)
+  or not DateTime.isValid(2024, 1, 1, 23, 59, 59)
+  or DateTime.isValid(2024, 1, 1, 0, 60)
+  or DateTime.isValid(2024, 1, 1, 0, 0, -1)
+  or DateTime.isValid(2024, 4, 31) {
+  exit(29)
+}
 
 // Weekdays and days of year.
-if DateTime(1900, 1, 1).weekday() != 0 or DateTime(2024, 2, 29).weekday() != 3 {
+// ISO 8601 numbering: 1 = Monday ... 7 = Sunday.
+if DateTime(1900, 1, 1).weekday() != 1 or DateTime(2024, 2, 29).weekday() != 4 {
   exit(20)
 }
-if DateTime(2024, 3, 3).weekday() != 6 or DateTime(2024, 3, 3).isoWeekday() != 7 {
+if DateTime(2024, 3, 3).weekday() != 7 or DateTime(2024, 3, 4).weekday() != 1 {
   exit(21)
+}
+// The weekday follows the offset's calendar day.
+if DateTime(2024, 3, 3, 23, 0, 0, 0, -3600).weekday() != 7
+  or DateTime(2024, 3, 3, 23, 0, 0, 0, -3600).toUtc().weekday() != 1 {
+  exit(30)
+}
+var wd = 1
+while wd <= 7 {
+  let day = DateTime(2024, 3, 3 + wd)
+  if day.weekday() != wd or datetime.weekdayName(day.weekday()) != day.format("%A") {
+    exit(31)
+  }
+  wd += 1
 }
 if DateTime(2023, 12, 31).dayOfYear() != 365 or DateTime(2024, 12, 31).dayOfYear() != 366 {
   exit(22)
@@ -89,7 +112,10 @@ if DateTime(2024, 3, 1).dayOfYear() != 61 {
   exit(23)
 }
 if datetime.monthName(2) != "February"
-  or datetime.weekdayName(6) != "Sunday"
+  or datetime.weekdayName(7) != "Sunday"
+  or datetime.weekdayName(1) != "Monday"
+  or datetime.weekdayName(0) != ""
+  or datetime.weekdayName(8) != ""
   or datetime.monthName(0) != "" {
   exit(24)
 }

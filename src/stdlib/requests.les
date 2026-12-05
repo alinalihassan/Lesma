@@ -23,8 +23,6 @@ func extern "curl" curl_slist_append(list: *int8, item: cstr) -> *int8
 
 func extern "curl" curl_slist_free_all(list: *int8)
 
-func extern "curl" curl_version() -> cstr
-
 func extern open_memstream(buffer: *int, size: *int) -> *int8
 
 func extern fopen(path: cstr, mode: cstr) -> *int8
@@ -157,8 +155,10 @@ export class Response impl Display {
   var error: str?
   /** Seconds from start to finish. */
   var elapsed: float
-  /** The body's bytes (each 0 to 255), all of them: for images, archives and other binary
-   *  data. Empty after `download`, which writes the body to a file instead. */
+  /**
+   * The body's bytes (each 0 to 255), all of them: for images, archives and other binary data.
+   * Empty after `download`, which writes the body to a file instead.
+   */
   var content: list<int>
 
   /** True when a response arrived with a 2xx status. */
@@ -171,12 +171,15 @@ export class Response impl Display {
     return self.headers.get(name.toLower())
   }
 
-  /** The body parsed as a JSON object or array (`Json.parse<User>(response.text)` decodes into
+  /**
+   * The body parsed as a JSON object or array (`Json.parse<User>(response.text)` decodes it into
+   * a class of your own instead).
    */
   func json() -> Result<JsonRoot, JsonErr> {
     return Json.parse(self.text)
   }
 
+  /** "<Response [200]>", or "<Response [error: ...]>" when no response arrived. */
   func str() -> str {
     let failure = self.error
     if failure is not null {
@@ -191,7 +194,7 @@ export class Response impl Display {
  *
  *     let r = Request("PUT", "https://api.example.com/items/1")
  *       .header("X-Trace", "abc")
- *       .bearer(token)
+ *       .header("Authorization", "Bearer " + token)
  *       .json(item)
  *       .timeout(5.0)
  *       .send()
@@ -303,11 +306,6 @@ export class Request {
     return self
   }
 
-  /** `Authorization: Bearer <token>`. */
-  func bearer(token: str) -> Request {
-    return self.header("Authorization", "Bearer " + token)
-  }
-
   /** Gives up after this many seconds (default 30; 0 waits forever). */
   func timeout(seconds: float) -> Request {
     self.seconds = seconds
@@ -352,7 +350,8 @@ export class Request {
     return self.sendTo(path)
   }
 
-  func sendTo(savePath: str?) -> Response {
+  // Sends the request on a handle of its own, collecting the body or writing it to savePath.
+  private func sendTo(savePath: str?) -> Response {
     let handle = curl_easy_init()
     if handle as int == 0 {
       return failedResponse(self.target, "libcurl could not start")
@@ -362,8 +361,11 @@ export class Request {
     return response
   }
 
-  // Configures handle for this request, performs it and collects the response (or writes its
-  // body to savePath).
+  /**
+   * Configures handle for this request, performs it and collects the response (or writes its
+   * body to savePath, when given). Used by Session to send over its own handle; prefer
+   * `send()` or `Session.send(request)`.
+   */
   func perform(handle: *int8, savePath: str?) -> Response {
     let address = self.fullUrl()
     setText(handle, OPT_URL, address)
@@ -560,9 +562,13 @@ export class Session {
     return self.sendTo(self.request("GET", target), path)
   }
 
-  func sendTo(request: Request, savePath: str?) -> Response {
+  // Sends request over the session's handle (or one of its own if the session has none).
+  private func sendTo(request: Request, savePath: str?) -> Response {
     if self.handle as int == 0 {
-      return request.sendTo(savePath)
+      if savePath is not null {
+        return request.download(savePath)
+      }
+      return request.send()
     }
     curl_easy_reset(self.handle)
     // An empty cookie file turns the cookie engine on, keeping cookies across requests.
@@ -570,24 +576,39 @@ export class Session {
     return request.perform(self.handle, savePath)
   }
 
+  /** Sends a GET request. */
   func get(target: str) -> Response {
     return self.send(self.request("GET", target))
   }
 
+  /** Sends a POST request with a text body. */
   func post(target: str, body: str) -> Response {
     return self.send(self.request("POST", target).body(body))
   }
 
+  /** Sends a POST request with a JSON object body. */
   func postJson(target: str, value: dict<str, JsonValue>) -> Response {
     return self.send(self.request("POST", target).json(value))
   }
 
+  /** Sends a PUT request with a text body. */
   func put(target: str, body: str) -> Response {
     return self.send(self.request("PUT", target).body(body))
   }
 
+  /** Sends a PATCH request with a text body. */
+  func patch(target: str, body: str) -> Response {
+    return self.send(self.request("PATCH", target).body(body))
+  }
+
+  /** Sends a DELETE request. */
   func delete(target: str) -> Response {
     return self.send(self.request("DELETE", target))
+  }
+
+  /** Sends a HEAD request (headers only). */
+  func head(target: str) -> Response {
+    return self.send(self.request("HEAD", target))
   }
 
   /** Closes the session's connections. */
@@ -629,11 +650,6 @@ export func postJson(target: str, value: dict<str, JsonValue>) -> Response {
   return Request("POST", target).json(value).send()
 }
 
-/** Sends a POST request with form fields (`application/x-www-form-urlencoded`). */
-export func postForm(target: str, fields: dict<str, str>) -> Response {
-  return Request("POST", target).form(fields).send()
-}
-
 /** Sends a PUT request with a text body. */
 export func put(target: str, body: str) -> Response {
   return Request("PUT", target).body(body).send()
@@ -661,9 +677,4 @@ export func download(target: str, path: str) -> Response {
 /** Sends a HEAD request (headers only). */
 export func head(target: str) -> Response {
   return Request("HEAD", target).send()
-}
-
-/** The libcurl version and features this module runs on. */
-export func backendVersion() -> str {
-  return str(curl_version())
 }

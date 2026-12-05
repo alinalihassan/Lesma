@@ -1,12 +1,13 @@
 ---
 title: Base64
 description: |
-  Encode and decode Base64 (standard and URL-safe) and hex with the standard `base64` module.
+  Encode and decode Base64 (standard and URL-safe) with the standard `base64` module.
 category: Guides
 ---
 
 The **`base64`** module converts bytes to and from text: **Base64** in the standard and URL-safe
-alphabets of RFC 4648, and **hex**.
+alphabets of RFC 4648. For hex, the [`hash`](/docs/guides/hashing) digests already come as
+lowercase hex (`hexDigest()`).
 
 ## Encode and decode
 
@@ -42,31 +43,31 @@ if text is null {
 
 ## URL-safe Base64
 
-`urlEncode` uses `-` and `_` instead of `+` and `/` and leaves out the padding, the form JWTs and
-URL parameters use. `urlDecode` accepts input with or without padding, and rejects `+` and `/`.
+`encodeUrlSafe` uses `-` and `_` instead of `+` and `/` and leaves out the padding, the form JWTs
+and URL parameters use (as Python's `urlsafe_b64encode`). `decodeUrlSafe` accepts input with or
+without padding, and rejects `+` and `/`. This is still Base64: for percent-encoding, use
+[`url.encode`](/docs/guides/url).
 
 ```les
 import base64
 
 print(base64.encode("fo?>"))      // Zm8/Pg==
-print(base64.urlEncode("fo?>"))   // Zm8_Pg
-print(base64.urlDecode("Zm8_Pg") ?? "")
+print(base64.encodeUrlSafe("fo?>"))   // Zm8_Pg
+print(base64.decodeUrlSafe("Zm8_Pg") ?? "")
 ```
 
 ## Binary data
 
-A Lesma `str` ends at its first 0 byte, so `decode`, `urlDecode` and `hexDecode` **truncate** their
-result at a decoded 0 byte. For binary data, use the `...Bytes` variants, which work on
+A Lesma `str` ends at its first 0 byte, so `decode` and `decodeUrlSafe` **truncate** their result
+at a decoded 0 byte. For binary data, use the `...Bytes` variants, which work on
 `list<int>` values 0-255:
 
 | Text in / out | Bytes in / out |
 | --- | --- |
 | `encode(str) -> str` | `encodeBytes(list<int>) -> str` |
 | `decode(str) -> str?` | `decodeBytes(str) -> list<int>?` |
-| `urlEncode(str) -> str` | `urlEncodeBytes(list<int>) -> str` |
-| `urlDecode(str) -> str?` | `urlDecodeBytes(str) -> list<int>?` |
-| `hexEncode(str) -> str` | `hexEncodeBytes(list<int>) -> str` |
-| `hexDecode(str) -> str?` | `hexDecodeBytes(str) -> list<int>?` |
+| `encodeUrlSafe(str) -> str` | `encodeUrlSafeBytes(list<int>) -> str` |
+| `decodeUrlSafe(str) -> str?` | `decodeUrlSafeBytes(str) -> list<int>?` |
 
 ```les
 import base64
@@ -83,18 +84,6 @@ import base64
 from hash import Sha256
 
 print(base64.encodeBytes(Sha256().update("abc").digestBytes()))
-```
-
-## Hex
-
-`hexEncode` writes two lowercase digits per byte; `hexDecode` accepts upper or lower case, with no
-separators, and returns `null` for an odd length or a non-hex character.
-
-```les
-import base64
-
-print(base64.hexEncode("hi"))               // 6869
-print(base64.hexDecode("48656C6C6F") ?? "") // Hello
 ```
 
 ## Next steps

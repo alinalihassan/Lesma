@@ -56,10 +56,10 @@ check(foundWithFlags("É", "i", "é") == "<none>", 14)
 
 // Empty matches advance a whole character, so findAll / replace / split never cut one.
 check(regex.findAll("", "é€").len() == 3, 15)
-check(regex.replaceAll("", "é€", "-") == "-é-€-", 16)
-let pieces = regex.splitAll("", "aé")
+check(regex.replace("", "é€", "-") == "-é-€-", 16)
+let pieces = regex.split("", "aé")
 check(pieces.len() == 4 and pieces[1] == "a" and pieces[2] == "é", 17)
-check(regex.replaceAll("x*", "éx€", "-") == "-é--€-", 18)
+check(regex.replace("x*", "éx€", "-") == "-é--€-", 18)
 
 // Non-ASCII text in groups and replacement templates.
 let pair = regex.compile("(\\w+)=(.+)").unwrap()
@@ -73,6 +73,6 @@ check(
 )
 let kv = pair.search("name=Zoë")
 check(kv is not null and kv.group(2) ?? "" == "Zoë", 21)
-check(regex.replaceAll("ö", "Göteborg ö", "o") == "Goteborg o", 22)
+check(regex.replace("ö", "Göteborg ö", "o", 1) == "Goteborg ö", 22)
 check(everyMatch("[äöü]", "Müller Öl schön") == "ü|ö", 23)
 check(found("[\\é]", "\\é") == "é" and found("\\é+", "éé") == "éé", 24)

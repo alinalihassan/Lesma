@@ -8,7 +8,7 @@ if os.args().len() != 0 {
 if os.program() == "" {
   exit(2)
 }
-if os.env("LESMA_STDLIB_OS_UNSET") is not null or os.env("LESMA_STDLIB_OS_UNSET", "x") != "x" {
+if os.env("LESMA_STDLIB_OS_UNSET") is not null or os.env("LESMA_STDLIB_OS_UNSET") ?? "x" != "x" {
   exit(3)
 }
 if not os.setEnv("LESMA_STDLIB_OS_VAR", "v1") or os.env("LESMA_STDLIB_OS_VAR") ?? "" != "v1" {

@@ -1,5 +1,5 @@
-// Container types beyond the prelude's list and dict: Set, Deque, Counter, PriorityQueue,
-// DefaultDict and LruCache. Element and key types need `==` (and a hash for O(1) lookups:
+// Container types beyond the prelude's list and dict: Set, Deque, Counter, PriorityQueue and
+// DefaultDict. Element and key types need `==` (and a hash for O(1) lookups:
 // int, float, bool and str have one; other keys are scanned linearly, as in dict).
 
 /**
@@ -71,11 +71,6 @@ export class Set<K> impl Iterable<K> {
   }
 
   /** Whether the set contains value. */
-  func has(value: K) -> bool {
-    return self.items.getOr(value, false)
-  }
-
-  /** Same as `has`. */
   func contains(value: K) -> bool {
     return self.items.getOr(value, false)
   }
@@ -137,7 +132,7 @@ export class Set<K> impl Iterable<K> {
     let mine = self.toList()
     var i = 0
     while i < mine.len() {
-      if other.has(mine[i]) {
+      if other.contains(mine[i]) {
         out.add(mine[i])
       }
       i += 1
@@ -151,7 +146,7 @@ export class Set<K> impl Iterable<K> {
     let mine = self.toList()
     var i = 0
     while i < mine.len() {
-      if not other.has(mine[i]) {
+      if not other.contains(mine[i]) {
         out.add(mine[i])
       }
       i += 1
@@ -174,7 +169,7 @@ export class Set<K> impl Iterable<K> {
     let mine = self.toList()
     var i = 0
     while i < mine.len() {
-      if not other.has(mine[i]) {
+      if not other.contains(mine[i]) {
         return false
       }
       i += 1
@@ -192,7 +187,7 @@ export class Set<K> impl Iterable<K> {
     let mine = self.toList()
     var i = 0
     while i < mine.len() {
-      if other.has(mine[i]) {
+      if other.contains(mine[i]) {
         return false
       }
       i += 1
@@ -201,8 +196,13 @@ export class Set<K> impl Iterable<K> {
   }
 
   /** Whether both sets have the same elements. */
-  func equals(other: Set<K>) -> bool {
-    return self.live == other.len() and self.isSubset(other)
+  func operator ==(rhs: Set<K>) -> bool {
+    return self.live == rhs.len() and self.isSubset(rhs)
+  }
+
+  /** Whether the sets differ in some element. */
+  func operator !=(rhs: Set<K>) -> bool {
+    return not (self == rhs)
   }
 }
 
@@ -448,16 +448,11 @@ export class Counter<K> impl Iterable<K> {
     return self.counts.values()
   }
 
-  /** The values from most to least common; equal counts keep first-insertion order. */
-  func mostCommon() -> list<K> {
-    return self.mostCommon(self.counts.len())
-  }
-
   /**
-   * The n most common values, most common first; equal counts keep first-insertion order.
-   * Use `get` for their counts.
+   * The n most common values with their counts, most common first, as (value, count) pairs;
+   * equal counts keep first-insertion order. A negative n (the default) returns every value.
    */
-  func mostCommon(n: int) -> list<K> {
+  func mostCommon(n: int = -1) -> list<(K, int)> {
     let keys = self.counts.keys()
     let vals = self.counts.values()
     var order: list<int> = []
@@ -467,14 +462,14 @@ export class Counter<K> impl Iterable<K> {
       i += 1
     }
     order.sort(func(a: int, b: int) -> bool => vals[a] > vals[b])
-    var out: list<K> = []
+    var out: list<(K, int)> = []
     var limit = n
-    if limit > keys.len() {
+    if limit < 0 or limit > keys.len() {
       limit = keys.len()
     }
     var j = 0
     while j < limit {
-      __buffer_push(out.storage, keys[order[j]])
+      out.push((keys[order[j]], vals[order[j]]))
       j += 1
     }
     return out
@@ -516,22 +511,6 @@ export class PriorityQueue<T> {
   func new(less: func(T, T) -> bool) {
     self.heap = []
     self.less = less
-  }
-
-  /**
-   * Orders the queue by less(a, b) ("a comes out before b") from now on, re-ordering the values
-   * already queued; returns the queue.
-   */
-  func orderBy(less: func(T, T) -> bool) -> PriorityQueue<T> {
-    self.less = less
-    let values = self.heap
-    self.heap = []
-    var i = 0
-    while i < values.len() {
-      self.push(values[i])
-      i += 1
-    }
-    return self
   }
 
   private func before(a: T, b: T) -> bool {
@@ -723,205 +702,5 @@ export class DefaultDict<K, V> impl Iterable<K> {
   /** Visits the keys in insertion order. */
   func iter() -> list_iter<K> {
     return self.items.keys().iter()
-  }
-}
-
-/**
- * A fixed-capacity cache that evicts the least recently used entry. `get` and `set` count as
- * uses; `peek` and `has` do not. All operations are amortized O(1) for hashable keys.
- */
-export class LruCache<K, V> {
-  private var cap: int
-  // key -> slot, or -1 for an evicted key that is still in the table (see `forget`).
-  private var index: dict<K, int>
-  private var stale: int = 0
-  // Slots form a doubly linked list from most (head) to least (tail) recently used.
-  private var keyAt: list<K>
-  private var valueAt: list<V>
-  private var prev: list<int>
-  private var next: list<int>
-  private var head: int = -1
-  private var tail: int = -1
-  private var freeSlots: list<int>
-
-  /** An empty cache holding at most capacity entries (at least 1). */
-  func new(capacity: int) {
-    self.cap = capacity
-    if self.cap < 1 {
-      self.cap = 1
-    }
-    self.index = dict<K, int>()
-    self.keyAt = []
-    self.valueAt = []
-    self.prev = []
-    self.next = []
-    self.freeSlots = []
-  }
-
-  /** The maximum number of entries. */
-  func capacity() -> int {
-    return self.cap
-  }
-
-  /** Number of entries. */
-  func len() -> int {
-    return self.index.len() - self.stale
-  }
-
-  /** Whether the cache is empty. */
-  func isEmpty() -> bool {
-    return self.len() == 0
-  }
-
-  private func slotOf(key: K) -> int {
-    return self.index.getOr(key, -1)
-  }
-
-  private func unlink(slot: int) {
-    let p = self.prev[slot]
-    let n = self.next[slot]
-    if p >= 0 {
-      self.next[p] = n
-    } else {
-      self.head = n
-    }
-    if n >= 0 {
-      self.prev[n] = p
-    } else {
-      self.tail = p
-    }
-  }
-
-  private func linkFront(slot: int) {
-    self.prev[slot] = -1
-    self.next[slot] = self.head
-    if self.head >= 0 {
-      self.prev[self.head] = slot
-    }
-    self.head = slot
-    if self.tail < 0 {
-      self.tail = slot
-    }
-  }
-
-  // Drops key from the index: marked -1 now, removed for real when the table is rebuilt, which
-  // happens once stale entries outnumber live ones (dict.remove is O(n)).
-  private func forget(key: K) {
-    self.index.set(key, -1)
-    self.stale += 1
-    if self.stale > 8 and self.stale > self.index.len() - self.stale {
-      let keys = self.index.keys()
-      let slots = self.index.values()
-      let fresh = dict<K, int>()
-      var i = 0
-      while i < keys.len() {
-        if slots[i] >= 0 {
-          fresh.set(keys[i], slots[i])
-        }
-        i += 1
-      }
-      self.index = fresh
-      self.stale = 0
-    }
-  }
-
-  /** The value for key, marking it most recently used (null when absent). */
-  func get(key: K) -> V? {
-    let slot = self.slotOf(key)
-    if slot < 0 {
-      return null
-    }
-    if slot != self.head {
-      self.unlink(slot)
-      self.linkFront(slot)
-    }
-    return self.valueAt[slot]
-  }
-
-  /** The value for key without marking it used (null when absent). */
-  func peek(key: K) -> V? {
-    let slot = self.slotOf(key)
-    if slot < 0 {
-      return null
-    }
-    return self.valueAt[slot]
-  }
-
-  /** Whether key is cached (does not mark it used). */
-  func has(key: K) -> bool {
-    return self.slotOf(key) >= 0
-  }
-
-  /** Stores value for key as the most recently used entry, evicting the least recently used one if full. */
-  func set(key: K, value: V) {
-    let existing = self.slotOf(key)
-    if existing >= 0 {
-      __buffer_set(self.valueAt.storage, existing, value)
-      if existing != self.head {
-        self.unlink(existing)
-        self.linkFront(existing)
-      }
-      return
-    }
-    var slot = -1
-    if self.len() >= self.cap {
-      slot = self.tail
-      self.unlink(slot)
-      self.forget(self.keyAt[slot])
-      __buffer_set(self.keyAt.storage, slot, key)
-      __buffer_set(self.valueAt.storage, slot, value)
-    } else if self.freeSlots.len() > 0 {
-      slot = self.freeSlots.pop() ?? -1
-      __buffer_set(self.keyAt.storage, slot, key)
-      __buffer_set(self.valueAt.storage, slot, value)
-    } else {
-      slot = self.keyAt.len()
-      __buffer_push(self.keyAt.storage, key)
-      __buffer_push(self.valueAt.storage, value)
-      self.prev.push(-1)
-      self.next.push(-1)
-    }
-    if self.index.has(key) {
-      // A forgotten key coming back: its stale table entry becomes live again.
-      self.stale -= 1
-    }
-    self.index.set(key, slot)
-    self.linkFront(slot)
-  }
-
-  /** Removes key; returns its value (null when absent). */
-  func remove(key: K) -> V? {
-    let slot = self.slotOf(key)
-    if slot < 0 {
-      return null
-    }
-    self.unlink(slot)
-    self.forget(key)
-    self.freeSlots.push(slot)
-    return self.valueAt[slot]
-  }
-
-  /** The keys from most to least recently used. */
-  func keys() -> list<K> {
-    var out: list<K> = []
-    var s = self.head
-    while s >= 0 {
-      __buffer_push(out.storage, self.keyAt[s])
-      s = self.next[s]
-    }
-    return out
-  }
-
-  /** Removes every entry. */
-  func clear() {
-    self.index = dict<K, int>()
-    self.stale = 0
-    self.keyAt = []
-    self.valueAt = []
-    self.prev = []
-    self.next = []
-    self.freeSlots = []
-    self.head = -1
-    self.tail = -1
   }
 }

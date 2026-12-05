@@ -53,6 +53,10 @@ if d.format("") != ""
 if DateTime(2024, 3, 3).format("%a %A %w %u") != "Sun Sunday 0 7" {
   exit(15)
 }
+if DateTime(2024, 3, 4).format("%a %A %w %u") != "Mon Monday 1 1"
+  or DateTime(2024, 3, 9).format("%a %A %w %u") != "Sat Saturday 6 6" {
+  exit(26)
+}
 
 // Parsing.
 let p1 = DateTime.parse("2024-03-01") ?? DateTime(1, 1, 1)

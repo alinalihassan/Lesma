@@ -1,7 +1,7 @@
 ---
 title: Dates and Times
 description: |
-  Clocks and stopwatches from the `time` module, and calendar dates, durations, parsing, and formatting from `datetime`.
+  Clocks from the `time` module, and calendar dates, durations, parsing, and formatting from `datetime`.
 category: Guides
 ---
 
@@ -17,48 +17,45 @@ import time
 let started = time.now()          // seconds since 1970-01-01 UTC, as a float
 let ms = time.nowMillis()         // the same clock, in whole milliseconds
 
-let t0 = time.nanos()             // monotonic clock, in nanoseconds
+let t0 = time.monotonic()         // monotonic clock, in seconds
 time.sleep(0.05)
-print("slept ${(time.nanos() - t0) / 1000000} ms")
+print("slept ${time.monotonic() - t0} s")
+
+let n0 = time.monotonicNanos()    // the same clock, in whole nanoseconds
+time.sleep(0.01)
+print("slept ${(time.monotonicNanos() - n0) / 1000000} ms")
 ```
 
 The wall clock (`now`, `nowMillis`, `nowNanos`) can jump when the system clock is adjusted. The
-monotonic clock (`monotonic` in seconds, `millis`, `micros`, `nanos`) only moves forward, so use
-it for timing. Its readings only mean something relative to each other.
-
-## Stopwatch
-
-```les
-from time import Stopwatch, sleep
-
-let sw = Stopwatch()              // starts running
-sleep(0.01)
-print("first lap: ${sw.lap()} s")
-sleep(0.02)
-print("second lap: ${sw.lap()} s")
-sw.stop()
-print("total: ${sw.elapsedMillis()} ms")
-```
-
-`stop` pauses the stopwatch and `start` resumes it. `reset` sets it back to zero, and `restart`
-sets it to zero and starts it running.
+monotonic clock (`monotonic` in seconds, `monotonicNanos` in nanoseconds) only moves forward, so
+use it for timing: subtract two readings to get the elapsed time. Its readings only mean
+something relative to each other.
 
 ## Making a DateTime
 
 ```les
+import time
 from datetime import DateTime
 
 let launch = DateTime(2024, 3, 1, 12, 30)                 // 2024-03-01T12:30:00Z
 let paris = DateTime(2024, 3, 1, 12, 30, 0, 0, 3600)      // UTC offset in seconds: +01:00
 let now = DateTime.now()                                  // local time, with the current offset
 let utc = DateTime.utcNow()
-let fromUnix = DateTime.fromTimestamp(1709289000)         // also takes a float, e.g. time.now()
+let fromUnix = DateTime.fromUnix(1709289000)             // 2024-03-01T10:30:00Z
+let atOffset = DateTime.fromUnix(1709289000, 0, 3600)     // same instant, shown at +01:00
+let fromFloat = DateTime.fromTimestamp(time.now())        // fractional seconds, as time.now()
 ```
 
 The constructor takes year, month, day, then optional hour, minute, second, nanosecond, and
 offset. A part that is out of range carries over into the next one, the way a calendar does:
 `DateTime(2024, 13, 1)` is January 1st 2025, and day 0 is the last day of the previous month.
-Use `DateTime.isValid(y, m, d)` to check parts first, or parse text, which rejects bad dates.
+Use `DateTime.isValid(y, m, d)` (or `isValid(y, m, d, hour, minute, second)`) to check parts
+first, or parse text, which rejects bad dates.
+
+`DateTime.fromUnix(seconds, nanosecond, offset)` builds the instant a Unix time names; the
+nanosecond and the offset default to 0 (UTC). `fromUnixMillis`, `fromUnixNanos`, and
+`fromTimestamp` (float seconds) do the same from other units, and `unixSeconds()`,
+`unixMillis()`, `unixNanos()`, and `timestamp()` convert back.
 
 A `DateTime` is one instant. `==`, `<`, and subtraction compare instants, so `12:30+01:00` equals
 `11:30Z`. Read the fields with `year()`, `month()`, `day()`, `hour()`, `minute()`, `second()`,
@@ -74,7 +71,7 @@ let meeting = DateTime(2024, 2, 28, 23, 30)
 let later = meeting + Duration.hours(1)            // 2024-02-29T00:30:00Z (leap day)
 let gap = DateTime(2025, 1, 1) - DateTime(2024, 12, 25)
 print(gap.str())                                   // 7d
-print("${gap.wholeDays()} days, ${gap.totalHours()} hours")
+print("${gap.totalDays() as int} days, ${gap.totalHours()} hours")
 
 let timeout = Duration.seconds(1.5) + Duration.millis(250)
 if timeout > Duration.seconds(1) {
@@ -84,12 +81,16 @@ if timeout > Duration.seconds(1) {
 
 You create a `Duration` with `nanos`, `micros`, `millis`, `seconds` (int or float), `minutes`,
 `hours`, `days`, or `weeks`. It supports `+`, `-`, `*` and `/` (by a number, or by another
-duration for a ratio), and the comparison operators. Convert it back with `totalSeconds()` and
-the other `total…` methods, which return a float, or with `wholeMinutes()` and the other
-`whole…` methods, which round toward zero.
+duration for a ratio), and the comparison operators. Convert it back with `totalNanos()`,
+`totalMicros()`, or `totalMillis()`, which return a whole number, or with `totalSeconds()`,
+`totalMinutes()`, `totalHours()`, or `totalDays()`, which return a float (`d.totalSeconds() as int`
+for whole seconds).
 
-`addDays`, `addMonths`, and `addYears` keep the wall-clock time and step through the calendar.
-When the target month is shorter, the day is clamped to its last day:
+Adding or subtracting a `Duration` moves a `DateTime` by that exact span, and subtracting two
+date-times gives the `Duration` between them (`a - b` is the same as `a.since(b)`). With a fixed
+UTC offset, `d + Duration.days(1)` is the same time of day on the next day. `addMonths` and
+`addYears` step through the calendar instead, keeping the wall-clock time. When the target
+month is shorter, the day is clamped to its last day:
 
 ```les
 from datetime import DateTime
@@ -141,7 +142,7 @@ from datetime import DateTime
 print(datetime.isLeapYear(2024))                  // true
 print(datetime.daysInMonth(2023, 2))              // 28
 let d = DateTime(2024, 3, 3)
-print("${d.weekday()} ${d.dayOfYear()}")          // 6 63  (Monday = 0)
+print("${d.weekday()} ${d.dayOfYear()}")          // 7 63  (ISO 8601: Monday = 1, Sunday = 7)
 print(datetime.weekdayName(d.weekday()))          // Sunday
 ```
 

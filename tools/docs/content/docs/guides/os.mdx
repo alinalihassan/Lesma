@@ -34,8 +34,8 @@ print("Hello, ${args[0]}!")
 ```les
 import os
 
-let home = os.env("HOME") ?? "/"
-let level = os.env("LOG_LEVEL", "info")     // with a fallback
+let home = os.env("HOME")                  // str?: null when it is not set
+let level = os.env("LOG_LEVEL") ?? "info"  // with a fallback
 os.setEnv("APP_MODE", "test")              // also seen by commands run below
 os.unsetEnv("APP_MODE")
 ```

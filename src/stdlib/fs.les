@@ -352,23 +352,34 @@ export func walk(dir: str) -> list<str> {
 }
 
 /**
- * Joins two path parts with one "/" (an absolute second part replaces the first, as in Python).
+ * Joins two path parts with exactly one "/" between them, as Node's `path.join` and Swift's
+ * `appendingPathComponent` do: `join("a/", "b")` is "a/b", and an absolute second part is still
+ * appended (`join("/a", "/b")` is "/a/b", unlike Python's `os.path.join`).
+ *
+ * @param base The leading part; when it is "", the result is part unchanged.
+ * @param part The part to append; when it is "" (or only slashes), the result is base unchanged.
  */
 export func join(base: str, part: str) -> str {
-  if part.startsWith("/") or base == "" {
+  if base == "" {
     return part
   }
-  if part == "" {
+  var tail = part
+  while tail.startsWith("/") {
+    tail = tail.slice(1)
+  }
+  if tail == "" {
     return base
   }
-  if base.endsWith("/") {
-    return base + part
+  var head = base
+  while head.endsWith("/") {
+    head = head.slice(0, -1)
   }
-  return base + "/" + part
+  return head + "/" + tail
 }
 
 /**
- * Joins several path parts: `fs.join(["a", "b", "c.txt"])` is "a/b/c.txt".
+ * Joins several path parts the same way, left to right: `fs.join(["a", "b", "c.txt"])` is
+ * "a/b/c.txt" and `fs.join(["/srv", "/www/"])` is "/srv/www/".
  */
 export func join(parts: list<str>) -> str {
   var out: str = ""

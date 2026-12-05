@@ -35,7 +35,7 @@ if DateTime.fromTimestamp(0.0).isoFormat() != "1970-01-01T00:00:00Z" {
 if DateTime.fromTimestamp(-1.5).isoFormat() != "1969-12-31T23:59:58.500Z" {
   exit(8)
 }
-if DateTime.fromTimestamp(1709289000).isoFormat() != "2024-03-01T10:30:00Z" {
+if DateTime.fromUnix(1709289000).isoFormat() != "2024-03-01T10:30:00Z" {
   exit(9)
 }
 if DateTime.fromTimestamp(1709289000.25).millisecond() != 250 {
@@ -51,6 +51,17 @@ let exact = DateTime(2024, 3, 1, 10, 30, 0, 123456789)
 if DateTime.fromUnixNanos(exact.unixNanos()) != exact or exact.unixMillis() != 1709289000123 {
   exit(13)
 }
+// fromUnix: nanosecond and offset default to 0; passed explicitly they are honoured.
 if DateTime.fromUnix(0, 0, 3600).hour() != 1 or DateTime.fromUnix(0, -1).second() != 59 {
   exit(14)
+}
+let atOffset = DateTime.fromUnix(1709289000, 250000000, -5 * 3600)
+if atOffset.isoFormat() != "2024-03-01T05:30:00.250-05:00"
+  or atOffset != DateTime.fromUnix(1709289000, 250000000)
+  or DateTime.fromUnix(1709289000).offset() != 0
+  or DateTime.fromUnix(1709289000, 1).nanosecond() != 1 {
+  exit(15)
+}
+if DateTime.fromUnix(0, 1500000000).isoFormat() != "1970-01-01T00:00:01.500Z" {
+  exit(16)
 }

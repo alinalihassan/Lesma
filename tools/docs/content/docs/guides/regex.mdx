@@ -40,7 +40,8 @@ match regex.compile("(\\d+") {
 }
 ```
 
-`regex.compile(pattern, flags)` takes flag letters in a string:
+`regex.compile(pattern, flags)` takes flag letters in a string (`flags` defaults to `""`, no
+flags; an unknown letter is an error):
 
 | Flag | Meaning |
 | --- | --- |
@@ -56,16 +57,17 @@ The same flags can be set inside a pattern: `(?i)` for the rest of the enclosing
 | Method | Returns |
 | --- | --- |
 | `re.test(text)` | `bool`: is there a match anywhere? |
-| `re.search(text)` / `re.search(text, start)` | The first match (at or after `start`), or `null`. |
+| `re.search(text, start = 0)` | The first match at or after byte offset `start`, or `null`. |
 | `re.prefixMatch(text)` | A match that starts at offset 0 (it need not reach the end), or `null`. |
 | `re.fullMatch(text)` | A match covering the whole text, or `null`. |
-| `re.findAll(text)` | Every non-overlapping match, as `list<Match>`. |
-| `re.count(text)` | The number of non-overlapping matches. |
+| `re.findAll(text)` | Every non-overlapping match, as `list<Match>` (`.len()` counts them). |
 
 A **`Match`** has `text()` (also its `str()`), `start()` and `end()` (byte offsets), and its
 capture groups: `group(i)` (0 is the whole match) and `group("name")` return `str?` (null when the
-group did not take part), `start(i)` / `end(i)` (-1 when it did not), `groups()` (groups 1..n as
-`list<str>`, "" for groups that did not take part), and `groupCount()`.
+group did not take part), `start(i)` / `end(i)` (`i` defaults to 0, the whole match; -1 when the
+group did not take part), `groups()` (groups 1..n as `list<str>`, "" for groups that did not take
+part), and `groupCount()`. Matches have no `==` or `<`: compare their `text()`, `start()` and
+`end()`.
 
 ```les
 import regex
@@ -80,8 +82,9 @@ if pair is not null {
 
 ## Replacing and splitting
 
-`re.replace(text, replacement)` replaces every match; `replaceFirst` only the first, and
-`replaceN(text, replacement, limit)` at most `limit`. In the replacement, `$0` is the whole match,
+`re.replace(text, replacement, limit = -1)` replaces the first `limit` matches, or every match
+when `limit` is negative (the default), like the `count` of Python's `re.sub`:
+`re.replace(text, r, 1)` replaces only the first. In the replacement, `$0` is the whole match,
 `$1`...`$99` a group, `$<name>` a named group, and `$$` a literal `$`. (Inside a Lesma string, `$1`
 can be written as is; only `${` starts interpolation.)
 
@@ -90,14 +93,14 @@ import regex
 
 let email = regex.compile("(\\w+)@(\\w+)\\.com").unwrap()
 if email is not null {
-  print(email.replace("joe@home.com, ann@work.com", "$2:$1")) // home:joe, work:ann
+  print(email.replace("joe@home.com, ann@work.com", "$2:$1"))    // home:joe, work:ann
+  print(email.replace("joe@home.com, ann@work.com", "$2:$1", 1)) // home:joe, ann@work.com
 }
 ```
 
-To compute each replacement, pass a function instead of a string: **`re.replace(text, f)`**,
-`re.replaceFirst(text, f)` and `re.replaceN(text, f, limit)` call `f` with each `Match`
-(`regex.replace(pattern, text, f)` and `regex.replaceWith(re, text, f)` do the same as free
-functions):
+To compute each replacement, pass a function instead of a string:
+**`re.replace(text, f, limit = -1)`** calls `f` with each replaced `Match`, left to right
+(`regex.replace(pattern, text, f, limit)` does the same as a free function):
 
 ```les
 import regex
@@ -112,15 +115,17 @@ if numbers is not null {
 }
 ```
 
-`re.split(text)` splits around every match (`re.split(text, limit)` around at most `limit`
-matches); capture groups are not included in the result.
+`re.split(text, limit = 0)` splits around the first `limit` matches, or every match when `limit`
+is 0 or less (the default); the rest of the text is the last element, and capture groups are not
+included in the result.
 
 ```les
 import regex
 
 let comma = regex.compile("\\s*,\\s*").unwrap()
 if comma is not null {
-  print(" | ".join(comma.split("a , b,c ,  d"))) // a | b | c | d
+  print(" | ".join(comma.split("a , b,c ,  d")))    // a | b | c | d
+  print(" | ".join(comma.split("a , b,c ,  d", 1))) // a | b,c ,  d
 }
 ```
 
@@ -142,9 +147,9 @@ print(regex.split("[,;]", "a,b;c").len())              // 3
 print(regex.escape("1+1=2?"))                         // 1\+1=2\?
 ```
 
-`regex.replace` and `regex.split` work like Python's `re.sub` and `re.split` (`replaceAll` and
-`splitAll` are the same functions under their older names). `regex.search`, `prefixMatch`,
-`fullMatch` and `findAll` mirror the methods. **`regex.escape`**
+`regex.replace` and `regex.split` work like Python's `re.sub` and `re.split`, and take the same
+optional `limit` as the methods. `regex.test`, `regex.search`, `prefixMatch`, `fullMatch` and
+`findAll` mirror the methods. **`regex.escape`**
 backslash-escapes every metacharacter so any text matches literally.
 
 ## Pattern syntax

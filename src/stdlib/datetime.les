@@ -37,7 +37,7 @@ let MONTH_NAMES: list<str> = [
 // Division and remainder rounding toward negative infinity (Lesma's `/` and `%` truncate).
 func floorDiv(a: int, b: int) -> int {
   let q = a / b
-  if a % b != 0 and a < 0 != (b < 0) {
+  if a % b != 0 and (a < 0) != (b < 0) {
     return q - 1
   }
   return q
@@ -318,26 +318,6 @@ export class Duration impl Display {
     return self.ns as float / 86400000000000.0
   }
 
-  /** Whole seconds (truncated toward zero). */
-  func wholeSeconds() -> int {
-    return self.ns / NANOS_PER_SECOND
-  }
-
-  /** Whole minutes (truncated toward zero). */
-  func wholeMinutes() -> int {
-    return self.ns / (60 * NANOS_PER_SECOND)
-  }
-
-  /** Whole hours (truncated toward zero). */
-  func wholeHours() -> int {
-    return self.ns / (3600 * NANOS_PER_SECOND)
-  }
-
-  /** Whole days (truncated toward zero). */
-  func wholeDays() -> int {
-    return self.ns / (SECONDS_PER_DAY * NANOS_PER_SECOND)
-  }
-
   /** Whether the duration is zero. */
   func isZero() -> bool {
     return self.ns == 0
@@ -493,7 +473,7 @@ export class DateTime impl Display {
   /**
    * Builds a date and time from its parts. Out-of-range parts carry over like a calendar
    * would (month 13 is January of the next year, day 0 the last day of the previous month,
-   * minute 60 the next hour); use `DateTime.parse` or `isValidDate` to reject them.
+   * minute 60 the next hour); use `DateTime.isValid` or `DateTime.parse` to reject them.
    *
    * @param year Year, e.g. 2024.
    * @param month Month 1..12.
@@ -556,9 +536,9 @@ export class DateTime impl Display {
    *
    * @param unixSeconds Seconds since 1970-01-01T00:00:00Z.
    * @param nanosecond Extra nanoseconds; values outside 0..999999999 carry into the seconds.
-   * @param offset UTC offset in seconds for the wall-clock fields.
+   * @param offset UTC offset in seconds for the wall-clock fields (0 is UTC).
    */
-  static func fromUnix(unixSeconds: int, nanosecond: int, offset: int) -> DateTime {
+  static func fromUnix(unixSeconds: int, nanosecond: int = 0, offset: int = 0) -> DateTime {
     var dt = DateTime(1970, 1, 1)
     dt
       .setInstant(
@@ -569,28 +549,15 @@ export class DateTime impl Display {
     return dt
   }
 
-  // Default arguments on static methods are not filled in by the compiler yet, so the shorter
-  // forms are overloads.
-  /** The instant unixSeconds + nanosecond, in UTC. */
-  static func fromUnix(unixSeconds: int, nanosecond: int) -> DateTime {
-    return DateTime.fromUnix(unixSeconds, nanosecond, 0)
-  }
-
-  /** The instant unixSeconds, in UTC. */
-  static func fromUnix(unixSeconds: int) -> DateTime {
-    return DateTime.fromUnix(unixSeconds, 0, 0)
-  }
-
   /** The instant `nanoseconds` after the Unix epoch, in UTC. */
   static func fromUnixNanos(nanoseconds: int) -> DateTime {
     return DateTime
-      .fromUnix(floorDiv(nanoseconds, NANOS_PER_SECOND), floorMod(nanoseconds, NANOS_PER_SECOND), 0)
+      .fromUnix(floorDiv(nanoseconds, NANOS_PER_SECOND), floorMod(nanoseconds, NANOS_PER_SECOND))
   }
 
   /** The instant `milliseconds` after the Unix epoch, in UTC. */
   static func fromUnixMillis(milliseconds: int) -> DateTime {
-    return DateTime
-      .fromUnix(floorDiv(milliseconds, 1000), floorMod(milliseconds, 1000) * 1000000, 0)
+    return DateTime.fromUnix(floorDiv(milliseconds, 1000), floorMod(milliseconds, 1000) * 1000000)
   }
 
   /**
@@ -607,12 +574,7 @@ export class DateTime impl Display {
       whole += 1
       micros -= 1000000
     }
-    return DateTime.fromUnix(whole, micros * 1000, 0)
-  }
-
-  /** The instant `seconds` after the Unix epoch, in UTC. */
-  static func fromTimestamp(seconds: int) -> DateTime {
-    return DateTime.fromUnix(seconds, 0, 0)
+    return DateTime.fromUnix(whole, micros * 1000)
   }
 
   /** The current time in the system's local time zone (the offset in effect now). */
@@ -624,7 +586,7 @@ export class DateTime impl Display {
   /** The current time in UTC. */
   static func utcNow() -> DateTime {
     let t = realtimeNow()
-    return DateTime.fromUnix(t[0], t[1], 0)
+    return DateTime.fromUnix(t[0], t[1])
   }
 
   /**
@@ -728,19 +690,24 @@ export class DateTime impl Display {
     return DateTime(year, month, day, hour, minute, second, nanosecond, offset)
   }
 
-  /** Whether year/month/day name a real calendar date. */
-  static func isValid(year: int, month: int, day: int) -> bool {
-    return DateTime.isValid(year, month, day, 0, 0, 0)
-  }
-
-  /** Whether year/month/day hour:minute:second name a real calendar moment. */
+  /**
+   * Whether the parts name a real calendar date and time of day, with no carrying over (see
+   * the constructor): `isValid(2023, 2, 29)` and `isValid(2024, 1, 1, 24)` are false.
+   *
+   * @param year The year.
+   * @param month Month, valid in 1..12.
+   * @param day Day of the month, valid from 1 to the month's length.
+   * @param hour Hour, valid in 0..23.
+   * @param minute Minute, valid in 0..59.
+   * @param second Second, valid in 0..59.
+   */
   static func isValid(
     year: int,
     month: int,
     day: int,
-    hour: int,
-    minute: int,
-    second: int,
+    hour: int = 0,
+    minute: int = 0,
+    second: int = 0,
   ) -> bool {
     return month >= 1
       and month <= 12
@@ -809,14 +776,9 @@ export class DateTime impl Display {
     return self.off == 0
   }
 
-  /** Day of the week: 0 = Monday ... 6 = Sunday (as Python's `weekday()`). */
+  /** ISO 8601 day of the week: 1 = Monday ... 7 = Sunday (as Temporal's `dayOfWeek`). */
   func weekday() -> int {
-    return floorMod(daysFromCivil(self.yr, self.mon, self.dy) + 3, 7)
-  }
-
-  /** ISO day of the week: 1 = Monday ... 7 = Sunday. */
-  func isoWeekday() -> int {
-    return self.weekday() + 1
+    return floorMod(daysFromCivil(self.yr, self.mon, self.dy) + 3, 7) + 1
   }
 
   /** Day of the year: 1 (January 1st) to 365 or 366. */
@@ -846,7 +808,7 @@ export class DateTime impl Display {
 
   /** The same instant at UTC (offset 0). */
   func toUtc() -> DateTime {
-    return DateTime.fromUnix(self.unixSecs, self.nano, 0)
+    return DateTime.fromUnix(self.unixSecs, self.nano)
   }
 
   /** The same instant at another UTC offset (seconds east of UTC). */
@@ -864,35 +826,9 @@ export class DateTime impl Display {
     return DateTime(self.yr, self.mon, self.dy, 0, 0, 0, 0, self.off)
   }
 
-  /** The date-time a duration later (earlier for a negative duration). */
-  func add(d: Duration) -> DateTime {
-    let total = self.nano + d.totalNanos()
-    return DateTime
-      .fromUnix(
-        self.unixSecs + floorDiv(total, NANOS_PER_SECOND),
-        floorMod(total, NANOS_PER_SECOND),
-        self.off,
-      )
-  }
-
-  /** The date-time a duration earlier. */
-  func subtract(d: Duration) -> DateTime {
-    return self.add(-d)
-  }
-
   /** The duration from other to this date-time (negative when other is later). */
   func since(other: DateTime) -> Duration {
     return Duration((self.unixSecs - other.unixSecs) * NANOS_PER_SECOND + self.nano - other.nano)
-  }
-
-  /** The duration from this date-time to other (negative when other is earlier). */
-  func until(other: DateTime) -> Duration {
-    return other.since(self)
-  }
-
-  /** The same wall-clock time n days later (n may be negative). */
-  func addDays(n: int) -> DateTime {
-    return DateTime(self.yr, self.mon, self.dy + n, self.hr, self.mn, self.sc, self.nano, self.off)
   }
 
   /**
@@ -916,12 +852,16 @@ export class DateTime impl Display {
     return self.addMonths(n * 12)
   }
 
+  /** The date-time a duration later (earlier for a negative duration), at the same offset. */
   func operator +(d: Duration) -> DateTime {
-    return self.add(d)
+    // fromUnix carries nanoseconds outside 0..999999999 into the seconds.
+    return DateTime.fromUnix(self.unixSecs, self.nano + d.totalNanos(), self.off)
   }
+  /** The date-time a duration earlier, at the same offset. */
   func operator -(d: Duration) -> DateTime {
-    return self.add(-d)
+    return self + -d
   }
+  /** The duration from other to this date-time, as `since`. */
   func operator -(other: DateTime) -> Duration {
     return self.since(other)
   }
@@ -1044,17 +984,17 @@ export class DateTime impl Display {
       } else if c == "j" {
         appendPadded(sb, self.dayOfYear(), 3)
       } else if c == "a" {
-        sb.append(WEEKDAY_NAMES[self.weekday()].slice(0, 3))
+        sb.append(WEEKDAY_NAMES[self.weekday() - 1].slice(0, 3))
       } else if c == "A" {
-        sb.append(WEEKDAY_NAMES[self.weekday()])
+        sb.append(WEEKDAY_NAMES[self.weekday() - 1])
       } else if c == "b" or c == "h" {
         sb.append(MONTH_NAMES[self.mon - 1].slice(0, 3))
       } else if c == "B" {
         sb.append(MONTH_NAMES[self.mon - 1])
       } else if c == "u" {
-        sb.append("${self.weekday() + 1}")
+        sb.append("${self.weekday()}")
       } else if c == "w" {
-        sb.append("${(self.weekday() + 1) % 7}")
+        sb.append("${self.weekday() % 7}")
       } else if c == "z" {
         appendOffset(sb, self.off, false)
       } else if c == ":" and i < n and pattern[i] == "z" {
@@ -1104,10 +1044,10 @@ export func monthName(month: int) -> str {
   return MONTH_NAMES[month - 1]
 }
 
-/** Full English name of a weekday, 0 = Monday ... 6 = Sunday ("" outside that range). */
+/** Full English name of an ISO weekday, 1 = Monday ... 7 = Sunday ("" outside that range). */
 export func weekdayName(weekday: int) -> str {
-  if weekday < 0 or weekday > 6 {
+  if weekday < 1 or weekday > 7 {
     return ""
   }
-  return WEEKDAY_NAMES[weekday]
+  return WEEKDAY_NAMES[weekday - 1]
 }

@@ -24,9 +24,13 @@ match net.connect("example.com", 80, 5.0) {      // 5 s timeout for connect, rea
 }
 ```
 
-A **`TcpStream`** has `write(text) -> bool`, `writeLine(line)` (adds `"\r\n"`), `read(maxBytes)`
-(`""` at end of stream, `null` on error or timeout), `readLine()` (without the line ending, `null`
-at the end), `readAll()`, `setTimeout(seconds)`, `closeWrite()`, `peerAddress()` and `close()`.
+`net.connect(host, port, timeout)` takes the timeout in seconds; leave it out (or pass `0.0`) to
+wait forever.
+
+A **`TcpStream`** has `write(text) -> bool`, `read(maxBytes)` (`""` at end of stream, `null` on
+error or timeout), `readLine()` (without the line ending, `null` at the end), `readAll()`,
+`setTimeout(seconds)`, `closeWrite()`, `peerAddress()` and `close()`. There is no `writeLine`:
+text protocols such as HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`.
 Text stops at a zero byte, so binary protocols use `writeBytes(bytes)`, `readBytes(maxBytes)` and
 `readAllBytes()`, with `list<int>` bytes (0 to 255); they mix freely with `readLine`, whose
 read-ahead keeps every byte.
@@ -44,7 +48,7 @@ func serve(listener: TcpListener) {
         let conn = listener.accept()
         if conn is not null {
             let line = conn.readLine() ?? ""
-            conn.writeLine("you said: " + line)
+            conn.write("you said: " + line + "\r\n")
             conn.close()
         }
     }

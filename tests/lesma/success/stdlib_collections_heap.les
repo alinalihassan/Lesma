@@ -53,15 +53,13 @@ var tasks = PriorityQueue<Task>()
 tasks.push(Task("write", 2))
 tasks.push(Task("plan", 1))
 tasks.push(Task("ship", 3))
-var byName = PriorityQueue<Task>().orderBy(func(a: Task, b: Task) -> bool => a.name < b.name)
+var byName = PriorityQueue<Task>(func(a: Task, b: Task) -> bool => a.name < b.name)
 byName.push(Task("write", 2))
 byName.push(Task("plan", 1))
 byName.push(Task("audit", 3))
 if (byName.peek() ?? Task("", 0)).name != "audit" or byName.toSortedList()[2].name != "write" {
   exit(14)
 }
-// orderBy re-orders the values already queued.
-byName.orderBy(func(a: Task, b: Task) -> bool => a.priority > b.priority)
 if (byName.pop() ?? Task("", 0)).name != "audit" or byName.len() != 2 {
   exit(15)
 }

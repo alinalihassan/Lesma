@@ -1,17 +1,16 @@
-// collections: constructors that take a list (explicit and inferred type arguments), a priority
-// queue ordered by a function over a class without `<`, and LruCache with a value type other
-// than its index's.
-from collections import Set, Deque, Counter, PriorityQueue, LruCache
+// collections: constructors that take a list (explicit and inferred type arguments), and a
+// priority queue ordered by a function over a class without `<`.
+from collections import Set, Deque, Counter, PriorityQueue
 
 let a = Set([1, 2, 2, 3])
 let b = Set<int>([3, 4])
-if a.len() != 3 or a.union(b).len() != 4 or not a.has(2) {
+if a.len() != 3 or a.union(b).len() != 4 or not a.contains(2) {
   exit(1)
 }
 
 var d = Deque(["x", "y"])
 d.pushFront("w")
-if d.len() != 3 or (d.popFront() ?? "") != "w" or (d.popBack() ?? "") != "y" {
+if d.len() != 3 or d.popFront() ?? "" != "w" or d.popBack() ?? "" != "y" {
   exit(2)
 }
 
@@ -44,6 +43,7 @@ if first.name != "hotfix" {
 // Natural order goes through the element type's `<`.
 class Task {
   var priority: int
+
   func operator <(other: Task) -> bool {
     return self.priority < other.priority
   }
@@ -55,14 +55,6 @@ if (tasks.peek() ?? Task(0)).priority != 2 {
   exit(7)
 }
 var ints = PriorityQueue<int>().pushAll([5, 1, 4])
-if (ints.pop() ?? -1) != 1 {
+if ints.pop() ?? -1 != 1 {
   exit(8)
-}
-
-var cache = LruCache<str, float>(2)
-cache.set("a", 1.5)
-cache.set("b", 2.5)
-cache.set("c", 3.5)
-if cache.has("a") or (cache.get("c") ?? 0.0) != 3.5 {
-  exit(9)
 }

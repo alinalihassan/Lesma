@@ -1,7 +1,8 @@
 from fs import join, basename, dirname, extension, stem, normalize, isAbsolute, absolute
 import os
 
-if join("a", "b") != "a/b" or join("a/", "b") != "a/b" or join("a", "/b") != "/b" {
+// join puts exactly one "/" between parts; an absolute second part is appended, not substituted.
+if join("a", "b") != "a/b" or join("a/", "b") != "a/b" or join("a", "/b") != "a/b" {
   exit(1)
 }
 if join("", "b") != "b" or join("a", "") != "a" or join(["a", "b", "c.txt"]) != "a/b/c.txt" {
@@ -36,4 +37,20 @@ if not isAbsolute("/x") or isAbsolute("x") {
 }
 if absolute("x/../y") != normalize(os.cwd() + "/y") {
   exit(12)
+}
+if join("/a", "/b") != "/a/b" or join("a//", "//b") != "a/b" or join("/", "b") != "/b" {
+  exit(13)
+}
+if join("/", "/b") != "/b"
+  or join("", "/b") != "/b"
+  or join("a", "/") != "a"
+  or join("a", "b/") != "a/b/" {
+  exit(14)
+}
+if join(["/srv", "/www/", "index.html"]) != "/srv/www/index.html" or join(["a", "", "b"]) != "a/b" {
+  exit(15)
+}
+let none: list<str> = []
+if join(none) != "" or join(["/"]) != "/" or join(["", "x"]) != "x" {
+  exit(16)
 }

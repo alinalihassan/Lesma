@@ -1,5 +1,5 @@
-// random: choice, shuffle, sample and permutation on lists.
-from random import Random, choice, shuffle, sample, permutation
+// random: choice, shuffle and sample on lists.
+from random import Random, choice, shuffle, sample
 import random
 
 let rng = Random(31337)
@@ -123,28 +123,6 @@ if rng.sample(source, 0).len() != 0 or rng.sample(source, -3).len() != 0 {
 let letters = sample(["x", "y", "z"], 2)
 if letters.len() != 2 or letters[0] == letters[1] {
   exit(20)
-}
-
-// permutation: 0..n-1 in some order; it shuffles lists of any element type through indices.
-let order = rng.permutation(8)
-let sortedOrder = order.sorted()
-i = 0
-while i < 8 {
-  if sortedOrder[i] != i {
-    exit(21)
-  }
-  i += 1
-}
-if rng.permutation(0).len() != 0 {
-  exit(22)
-}
-let names = ["ann", "bo", "cy"]
-var reordered: list<str> = []
-for k in permutation(3) {
-  reordered.push(names[k])
-}
-if reordered.len() != 3 or ", ".join(reordered.sorted()) != "ann, bo, cy" {
-  exit(23)
 }
 
 // Module-level versions draw from the shared generator; seed() makes them reproducible.

@@ -27,10 +27,11 @@ if data is null {
 
 ## Write text to a path
 
-`file.write` is a static-style call: the first argument is the path, the second is the content.
+`file.write` is a static-style call: the first argument is the path (a `cstr`, so convert a `str`
+with `.cstr()`), the second is the content.
 
 ```les
-file.write("out.txt", "hello\n")
+file.write("out.txt".cstr(), "hello\n")
 ```
 
 You can also copy a file by reading `text()` from one path and writing that string to another, or

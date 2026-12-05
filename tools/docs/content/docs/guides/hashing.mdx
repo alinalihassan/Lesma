@@ -1,13 +1,13 @@
 ---
 title: Hashing
 description: |
-  Compute SHA-256, SHA-512, SHA-1 and MD5 digests, HMACs, CRC-32 checksums and FNV-1a hashes with the standard `hash` module.
+  Compute SHA-256, SHA-512, SHA-1 and MD5 digests, HMACs and CRC-32 checksums with the standard `hash` module.
 category: Guides
 ---
 
 The **`hash`** module implements the common message digests in pure Lesma, with no external
-libraries: **SHA-256**, **SHA-512**, **SHA-1** and **MD5**, **HMAC** over the SHA functions, the
-**CRC-32** checksum and the fast non-cryptographic **FNV-1a** hash.
+libraries: **SHA-256**, **SHA-512**, **SHA-1** and **MD5**, **HMAC** over the SHA functions, and
+the **CRC-32** checksum.
 
 ## One-shot digests
 
@@ -84,18 +84,16 @@ print(mac)
 
 When comparing a received MAC with one you computed, compare the full hex strings.
 
-## Checksums and fast hashes
+## Checksums
 
-`crc32(text)` is the IEEE CRC-32 used by zlib, gzip and PNG; it returns a non-negative `int`
-below 2^32. `fnv1a(text)` is the 64-bit FNV-1a hash, a fast non-cryptographic hash for hash
-tables, sharding and cache keys; it returns the 64 bits as an `int`, so the value may be negative.
+`crc32(text)` is the IEEE CRC-32 used by zlib, gzip and PNG (Python's `zlib.crc32`); it returns a
+non-negative `int` below 2^32.
 
 ```les
-from hash import crc32, fnv1a
+from hash import crc32
 
 print("${crc32("123456789")}")   // 3421780262 (0xcbf43926)
-print("${fnv1a("foobar")}")
-let shard = fnv1a("user:42") & 15   // a bucket in 0..15
+let shard = crc32("user:42") % 16   // a bucket in 0..15
 print("${shard}")
 ```
 
@@ -113,7 +111,6 @@ SHA instructions.
 | `sha256(text)`, `sha512(text)`, `sha1(text)`, `md5(text)` | lowercase hex digest |
 | `hmacSha256(key, msg)`, `hmacSha512(key, msg)`, `hmacSha1(key, msg)` | lowercase hex MAC |
 | `crc32(text)` | `int` in `0..2^32-1` |
-| `fnv1a(text)` | 64-bit hash as `int` |
 | `Sha256()`, `Sha512()`, `Sha1()`, `Md5()` | hasher: `update(str)`, `updateBytes(list<int>)`, `hexDigest()`, `digestBytes()` |
 
 ## Next steps

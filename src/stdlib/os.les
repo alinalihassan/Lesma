@@ -101,7 +101,7 @@ export func program() -> str {
  * Reads an environment variable.
  *
  * @param name Variable name.
- * @returns Its value, or null when it is not set.
+ * @returns Its value, or null when it is not set (`os.env(name) ?? fallback` gives a default).
  */
 export func env(name: str) -> str? {
   let value = getenv(name.cstr())
@@ -109,16 +109,6 @@ export func env(name: str) -> str? {
     return null
   }
   return str(value as cstr)
-}
-
-/**
- * Reads an environment variable, with a fallback.
- *
- * @param name Variable name.
- * @param fallback Returned when the variable is not set.
- */
-export func env(name: str, fallback: str) -> str {
-  return env(name) ?? fallback
 }
 
 /**
@@ -213,14 +203,14 @@ export func cpuCount() -> int {
  * The user's home directory ($HOME).
  */
 export func homeDir() -> str {
-  return env("HOME", "/")
+  return env("HOME") ?? "/"
 }
 
 /**
  * The directory for temporary files ($TMPDIR, else /tmp), without a trailing slash.
  */
 export func tempDir() -> str {
-  let dir = env("TMPDIR", "/tmp")
+  let dir = env("TMPDIR") ?? "/tmp"
   if dir.len() > 1 and dir.endsWith("/") {
     return dir.slice(0, -1)
   }

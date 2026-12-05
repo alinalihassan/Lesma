@@ -63,8 +63,7 @@ export func sleep(seconds: int) {
  * @returns Seconds since the epoch.
  */
 export func now() -> float {
-  let secs,
-  ns = readClock(0 as int32)
+  let secs, ns = readClock(0 as int32)
   return secs as float + ns as float / 1000000000.0
 }
 
@@ -74,8 +73,7 @@ export func now() -> float {
  * @returns Nanoseconds since the epoch.
  */
 export func nowNanos() -> int {
-  let secs,
-  ns = readClock(0 as int32)
+  let secs, ns = readClock(0 as int32)
   return secs * 1000000000 + ns
 }
 
@@ -85,8 +83,7 @@ export func nowNanos() -> int {
  * @returns Milliseconds since the epoch.
  */
 export func nowMillis() -> int {
-  let secs,
-  ns = readClock(0 as int32)
+  let secs, ns = readClock(0 as int32)
   return secs * 1000 + ns / 1000000
 }
 
@@ -97,126 +94,17 @@ export func nowMillis() -> int {
  * @returns Seconds on the monotonic clock.
  */
 export func monotonic() -> float {
-  let secs,
-  ns = readClock(monotonicClock())
+  let secs, ns = readClock(monotonicClock())
   return secs as float + ns as float / 1000000000.0
 }
 
 /**
- * Returns a monotonic clock reading in whole nanoseconds (see `monotonic`).
+ * Returns a monotonic clock reading in whole nanoseconds (see `monotonic`). Subtract two
+ * readings to measure elapsed time without the rounding of a float.
  *
  * @returns Nanoseconds on the monotonic clock.
  */
-export func nanos() -> int {
-  let secs,
-  ns = readClock(monotonicClock())
+export func monotonicNanos() -> int {
+  let secs, ns = readClock(monotonicClock())
   return secs * 1000000000 + ns
-}
-
-/**
- * Returns a monotonic clock reading in whole microseconds (see `monotonic`).
- *
- * @returns Microseconds on the monotonic clock.
- */
-export func micros() -> int {
-  let secs,
-  ns = readClock(monotonicClock())
-  return secs * 1000000 + ns / 1000
-}
-
-/**
- * Returns a monotonic clock reading in whole milliseconds (see `monotonic`).
- *
- * @returns Milliseconds on the monotonic clock.
- */
-export func millis() -> int {
-  let secs,
-  ns = readClock(monotonicClock())
-  return secs * 1000 + ns / 1000000
-}
-
-/**
- * Measures elapsed time on the monotonic clock. A new stopwatch is running; `stop` pauses it,
- * `start` resumes it, `reset` zeroes it and `lap` returns the time since the previous lap.
- */
-export class Stopwatch {
-  private var startedAt: int
-  private var accumulated: int
-  private var lastLap: int
-  private var running: bool
-
-  /** Creates a running stopwatch. */
-  func new() {
-    let t = nanos()
-    self.startedAt = t
-    self.accumulated = 0
-    self.lastLap = 0
-    self.running = true
-  }
-
-  /** Starts a stopped stopwatch (resuming from the time it already measured). */
-  func start() -> Stopwatch {
-    if not self.running {
-      self.startedAt = nanos()
-      self.running = true
-    }
-    return self
-  }
-
-  /** Pauses the stopwatch; `elapsed` stops advancing until `start`. */
-  func stop() -> Stopwatch {
-    if self.running {
-      self.accumulated = self.accumulated + (nanos() - self.startedAt)
-      self.running = false
-    }
-    return self
-  }
-
-  /** Zeroes the measured time (and lap mark), keeping the stopwatch running or stopped. */
-  func reset() -> Stopwatch {
-    self.accumulated = 0
-    self.lastLap = 0
-    self.startedAt = nanos()
-    return self
-  }
-
-  /** Zeroes the measured time and starts the stopwatch. */
-  func restart() -> Stopwatch {
-    self.accumulated = 0
-    self.lastLap = 0
-    self.startedAt = nanos()
-    self.running = true
-    return self
-  }
-
-  /** Whether the stopwatch is currently running. */
-  func isRunning() -> bool {
-    return self.running
-  }
-
-  /** Measured time in nanoseconds. */
-  func elapsedNanos() -> int {
-    if self.running {
-      return self.accumulated + (nanos() - self.startedAt)
-    }
-    return self.accumulated
-  }
-
-  /** Measured time in milliseconds. */
-  func elapsedMillis() -> int {
-    return self.elapsedNanos() / 1000000
-  }
-
-  /** Measured time in seconds. */
-  func elapsed() -> float {
-    return self.elapsedNanos() as float / 1000000000.0
-  }
-
-  /** Seconds measured since the previous `lap` (or since the start), and marks a new lap. */
-  func lap() -> float {
-    let total = self.elapsedNanos()
-    let delta = total - self.lastLap
-    self.lastLap = total
-    return delta as float / 1000000000.0
-  }
 }

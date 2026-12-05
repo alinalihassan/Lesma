@@ -72,5 +72,9 @@ Path helpers only look at the text; they never touch the disk.
 | `normalize(p)` | `"a/./b/../c"` becomes `"a/c"` |
 | `absolute(p)`, `isAbsolute(p)` | relative to `os.cwd()` |
 
+`join` puts exactly one `/` between parts, as Node's `path.join` and Swift's
+`appendingPathComponent` do: `join("a/", "b")` is `"a/b"`, and `join("/a", "/b")` is `"/a/b"`.
+Unlike Python's `os.path.join`, an absolute second part does not replace the first.
+
 The prelude's [`file`](/docs/guides/working-with-files) type remains available for code that
 already uses it.

@@ -34,12 +34,12 @@ check(spanList("aa", "aaaaa") == "0:2 2:4", 9)
 check(spanList("\\b", "hi yo") == "0:0 2:2 3:3 5:5", 10)
 check(regex.findAll("z", "abc").len() == 0, 11)
 
-// count.
+// Counting matches.
 let vowel = regex.compile("[aeiou]").unwrap()
 if vowel is null {
   exit(12)
 }
-check(vowel.count("regular expression") == 7 and vowel.count("xyz") == 0, 13)
+check(vowel.findAll("regular expression").len() == 7 and vowel.findAll("xyz").len() == 0, 13)
 
 // replace with a template: $0, $1..$99, $<name>, $$.
 let at = regex.compile("(\\w+)@(?<site>\\w+)").unwrap()
@@ -53,9 +53,11 @@ check(at.replace("joe@home", "\$\$1 costs \$\$") == "\$1 costs \$", 18)
 // Unknown groups and a trailing $ stay literal.
 check(at.replace("joe@home", "\$9 \$<nope> \$") == "\$9 \$<nope> \$", 19)
 check(at.replace("no match here", "\$1") == "no match here", 20)
-check(at.replaceFirst("a@b c@d", "<\$1>") == "<a> c@d", 21)
-check(at.replaceN("a@b c@d e@f", "#", 2) == "# # e@f", 22)
-check(at.replaceN("a@b c@d", "#", 0) == "a@b c@d", 23)
+// limit: the first limit matches; every match when it is negative (the default).
+check(at.replace("a@b c@d", "<\$1>", 1) == "<a> c@d", 21)
+check(at.replace("a@b c@d e@f", "#", 2) == "# # e@f", 22)
+check(at.replace("a@b c@d", "#", 0) == "a@b c@d", 23)
+check(at.replace("a@b c@d", "#", -1) == "# #" and at.replace("a@b", "#", 5) == "#", 60)
 // Two-digit references only when that group exists.
 let ten = regex.compile("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)").unwrap()
 if ten is null {
@@ -64,46 +66,47 @@ if ten is null {
 check(ten.replace("abcdefghij", "\$10-\$11") == "j-a1", 25)
 
 // Groups that did not take part insert nothing.
-check(regex.replaceAll("(a)|(b)", "ab", "[\$1\$2]") == "[a][b]", 26)
+check(regex.replace("(a)|(b)", "ab", "[\$1\$2]") == "[a][b]", 26)
 
 // replace with a function.
 let numbers = regex.compile("\\d+").unwrap()
 if numbers is null {
   exit(27)
 }
-let doubled = regex.replaceWith(numbers, "a1 b22 c3", func(m: Match) -> str {
+let doubled = numbers.replace("a1 b22 c3", func(m: Match) -> str {
       let n = m.text().parseInt() ?? 0
       return "${n * 2}"
     })
 check(doubled == "a2 b44 c6", 28)
+check(numbers.replace("1 2 3", func(m: Match) -> str => "(${m.text()})", 1) == "(1) 2 3", 29)
 check(
-  regex.replaceWith(numbers, "1 2 3", func(m: Match) -> str => "(${m.text()})", 1) == "(1) 2 3",
-  29,
-)
-check(
-  regex.replaceAll("[aeiou]", "banana", func(m: Match) -> str => m.text().toUpper()) == "bAnAnA",
+  regex.replace("[aeiou]", "banana", func(m: Match) -> str => m.text().toUpper()) == "bAnAnA",
   30,
 )
 
-// The same as methods, called from this module.
+// A function replacement with and without a limit.
 check(numbers.replace("x7 y8", func(m: Match) -> str => "<${m.text()}>") == "x<7> y<8>", 57)
-check(numbers.replaceFirst("7 8", func(m: Match) -> str => "_") == "_ 8", 58)
-check(numbers.replaceN("1 2 3", func(m: Match) -> str => m.text() + m.text(), 2) == "11 22 3", 59)
+check(numbers.replace("7 8", func(m: Match) -> str => "_", 1) == "_ 8", 58)
+check(numbers.replace("1 2 3", func(m: Match) -> str => m.text() + m.text(), 2) == "11 22 3", 59)
+check(numbers.replace("1 2", func(m: Match) -> str => "_", -1) == "_ _", 61)
+// The module-level replace takes the same limit.
+check(
+  regex.replace("\\d", "1 2 3", "#", 2) == "# # 3"
+    and regex.replace("\\d", "1 2", "#", -1) == "# #",
+  62,
+)
+check(regex.replace("\\d", "1 2 3", func(m: Match) -> str => "<${m.text()}>", 1) == "<1> 2 3", 63)
 
 // A callback may use the same (cached) pattern again.
 let nested = regex
-  .replaceAll(
-    "\\d+",
-    "1 22",
-    func(m: Match) -> str => regex.replaceAll("\\d+", m.text() + "!", "<\$0>"),
-  )
+  .replace("\\d+", "1 22", func(m: Match) -> str => regex.replace("\\d+", m.text() + "!", "<\$0>"))
 check(nested == "<1>! <22>!", 56)
 
 // Replacing empty matches (same results as Python's re.sub).
-check(regex.replaceAll("x*", "abxd", "-") == "-a-b--d-", 31)
-check(regex.replaceAll("", "abc", "-") == "-a-b-c-", 32)
-check(regex.replaceAll("a|", "bab", "-") == "-b--b-", 33)
-check(regex.replaceAll("\\b", "hi yo", "|") == "|hi| |yo|", 34)
+check(regex.replace("x*", "abxd", "-") == "-a-b--d-", 31)
+check(regex.replace("", "abc", "-") == "-a-b-c-", 32)
+check(regex.replace("a|", "bab", "-") == "-b--b-", 33)
+check(regex.replace("\\b", "hi yo", "|") == "|hi| |yo|", 34)
 let lineStart = regex.compile("^", "m").unwrap()
 if lineStart is null {
   exit(35)
@@ -119,17 +122,27 @@ check(joined(comma.split("a , b,c ,  d")) == "[a|b|c|d]", 38)
 check(joined(comma.split("abc")) == "[abc]", 39)
 check(joined(comma.split("")) == "[]", 40)
 check(comma.split("").len() == 1, 41)
-check(joined(regex.splitAll(",", "a,b,,c")) == "[a|b||c]", 42)
-check(joined(regex.splitAll("a", "a")) == "[|]", 43)
-check(joined(regex.splitAll("x*", "abxd")) == "[|a|b||d|]", 44)
-check(joined(regex.splitAll("", "abc")) == "[|a|b|c|]", 45)
+check(joined(regex.split(",", "a,b,,c")) == "[a|b||c]", 42)
+check(joined(regex.split("a", "a")) == "[|]", 43)
+check(joined(regex.split("x*", "abxd")) == "[|a|b||d|]", 44)
+check(joined(regex.split("", "abc")) == "[|a|b|c|]", 45)
 let digit = regex.compile("\\d").unwrap()
 if digit is null {
   exit(46)
 }
 check(joined(digit.split("a1b2c3", 2)) == "[a|b|c3]", 47)
 check(joined(digit.split("a1b2c3", 0)) == "[a|b|c|]", 48)
-check(joined(regex.splitAll("(-)", "a-b")) == "[a|b]", 49)
+check(
+  joined(digit.split("a1b2c3", 5)) == "[a|b|c|]" and joined(digit.split("a1b2", -1)) == "[a|b|]",
+  64,
+)
+check(joined(regex.split("(-)", "a-b")) == "[a|b]", 49)
+// The module-level split takes the same limit.
+check(
+  joined(regex.split(",", "a,b,c", 1)) == "[a|b,c]"
+    and joined(regex.split(",", "a,b", 0)) == "[a|b]",
+  65,
+)
 
 // Long inputs: linear time, no quadratic string building.
 let sb = StringBuilder()
@@ -139,7 +152,7 @@ while i < 2000 {
   i += 1
 }
 let big = sb.str()
-check(numbers.count(big) == 2000, 50)
+check(numbers.findAll(big).len() == 2000, 50)
 check(comma.split(big).len() == 2001, 51)
 let tagged = numbers.replace(big, "<\$0>")
 check(tagged.len() == big.len() + 4000 and tagged.startsWith("item<0>, item<1>"), 52)
@@ -148,7 +161,7 @@ check(tagged.len() == big.len() + 4000 and tagged.startsWith("item<0>, item<1>")
 let literal = regex.escape("1+1=2? (yes) [a-z] {x} ^\$ | \\ . *")
 check(regex.test(literal, "so 1+1=2? (yes) [a-z] {x} ^\$ | \\ . * ok"), 53)
 check(regex.escape("plain text") == "plain text", 54)
-check(regex.replaceAll(regex.escape("a.b"), "a.b axb", "!") == "! axb", 55)
+check(regex.replace(regex.escape("a.b"), "a.b axb", "!") == "! axb", 55)
 
 // The names of Python's re.split / re.sub.
 if regex.split("\\s*,\\s*", "a , b,c").len() != 3 {

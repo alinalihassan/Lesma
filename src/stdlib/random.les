@@ -126,11 +126,6 @@ export class Random {
     return (a as uint64 + self.below(span)) as int
   }
 
-  /** Returns true with probability p (false for p <= 0, true for p >= 1). */
-  func chance(p: float) -> bool {
-    return self.randFloat() < p
-  }
-
   /**
    * Returns a normally distributed float with the given mean and standard deviation
    * (Box-Muller transform).
@@ -182,21 +177,6 @@ export class Random {
     return picked
   }
 
-  /**
-   * Returns 0, 1, ..., n - 1 in random order (e.g. to visit several parallel lists in the same
-   * random order).
-   */
-  func permutation(n: int) -> list<int> {
-    var order: list<int> = []
-    var i = 0
-    while i < n {
-      order.push(i)
-      i += 1
-    }
-    self.shuffle(order)
-    return order
-  }
-
   /** Returns count random bytes, each in 0..255. */
   func randBytes(count: int) -> list<int> {
     var out: list<int> = []
@@ -211,20 +191,6 @@ export class Random {
       i += 1
     }
     return out
-  }
-
-  /**
-   * Returns a string of 2 * nbytes lowercase hex digits built from nbytes random bytes, e.g. for
-   * ids. Not cryptographically secure.
-   */
-  func hexToken(nbytes: int) -> str {
-    let digits = "0123456789abcdef"
-    var parts: list<str> = []
-    for b in self.randBytes(nbytes) {
-      parts.push(digits[b >> 4])
-      parts.push(digits[b & 15])
-    }
-    return "".join(parts)
   }
 
   // Uniform value in [0, n) for n > 0: rejects the 2^64 mod n lowest draws so that every
@@ -308,11 +274,6 @@ export func randInt(low: int, high: int) -> int {
   return generator().randInt(low, high)
 }
 
-/** Returns true with probability p. */
-export func chance(p: float) -> bool {
-  return generator().chance(p)
-}
-
 /** Returns a normally distributed float with the given mean and standard deviation. */
 export func gauss(mean: float, stddev: float) -> float {
   return generator().gauss(mean, stddev)
@@ -333,20 +294,7 @@ export func sample<T>(items: list<T>, k: int) -> list<T> {
   return generator().sample(items, k)
 }
 
-/** Returns 0, 1, ..., n - 1 in random order. */
-export func permutation(n: int) -> list<int> {
-  return generator().permutation(n)
-}
-
 /** Returns count random bytes, each in 0..255. */
 export func randBytes(count: int) -> list<int> {
   return generator().randBytes(count)
-}
-
-/**
- * Returns 2 * nbytes lowercase hex digits made from nbytes random bytes. Not cryptographically
- * secure.
- */
-export func hexToken(nbytes: int) -> str {
-  return generator().hexToken(nbytes)
 }

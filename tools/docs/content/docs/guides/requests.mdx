@@ -49,6 +49,7 @@ The other verbs work the same way: `requests.post(url, body)`, `requests.put`, `
 
 ```les
 import requests
+from requests import Request
 from json import JsonValue
 
 var user: dict<str, JsonValue> = {}
@@ -61,10 +62,12 @@ match created.json() {
     Err(err) => print(err)
 }
 
-let login = requests.postForm("https://httpbin.org/post", {"user": "ada", "remember": "yes"})
+let login = Request("POST", "https://httpbin.org/post")
+    .form({"user": "ada", "remember": "yes"})
+    .send()
 ```
 
-`postJson` sends `Content-Type: application/json`; `postForm` encodes the fields as
+`postJson` sends `Content-Type: application/json`; `.form(fields)` encodes the fields as
 `application/x-www-form-urlencoded`. To decode a reply into your own type, use
 `Json.parse<User>(response.text)` with a [`Serializable`](/docs/guides/json) class.
 
@@ -78,7 +81,7 @@ from requests import Request
 let r = Request("GET", "https://httpbin.org/get")
     .param("q", "lesma lang")          // ?q=lesma+lang
     .header("Accept", "application/json")
-    .bearer("my-token")                // or .auth("user", "password") for basic auth
+    .header("Authorization", "Bearer my-token")  // or .auth("user", "password") for basic auth
     .timeout(5.0)                      // seconds; default 30
     .followRedirects(false)
     .send()
@@ -118,6 +121,9 @@ let second = api.get("/cookies")        // sends session=abc
 let custom = api.send(api.request("PUT", "/put").body("data"))
 api.close()
 ```
+
+A session has the module's verbs too: `get`, `post`, `postJson`, `put`, `patch`, `delete`, `head`
+and `download`, with URLs relative to its base.
 
 ## Limitations
 

@@ -125,8 +125,22 @@ let second = digit.search("1a2b3", 1)
 check(second is not null and second.start() == 2, 50)
 check(digit.search("1a2b3", 5) is null and digit.search("1a2b", -4) is not null, 51)
 
-// Matches compare by position.
+// search's start defaults to 0; matches are compared through their text and offsets.
+let first = digit.search("1a2b3")
+let fromZero = digit.search("1a2b3", 0)
+if first is null or fromZero is null {
+  exit(52)
+}
+check(first.start() == 0 and first.text() == fromZero.text() and first.end() == fromZero.end(), 53)
 let pair = regex.findAll("\\w", "ab")
-check(pair.len() == 2 and pair[0] < pair[1] and pair[0] != pair[1], 52)
-let again = regex.search("\\w", "ab")
-check(again is not null and again == pair[0], 53)
+check(
+  pair.len() == 2 and pair[0].start() < pair[1].start() and pair[0].text() != pair[1].text(),
+  54,
+)
+// start() and end() default to group 0, the whole match.
+let span = regex.search("x(\\d+)", "ax12")
+if span is null {
+  exit(55)
+}
+check(span.start() == 1 and span.start() == span.start(0) and span.end() == span.end(0), 57)
+check(span.start(1) == 2 and span.end(1) == 4 and span.start(2) == -1, 56)
