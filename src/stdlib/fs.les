@@ -86,12 +86,12 @@ export func readLines(path: str) -> list<str>? {
 }
 
 /**
- * Reads a whole file as bytes (each 0 to 255), for binary files: images, archives, anything
- * that may contain zero bytes, which text stops at.
+ * Reads a whole file as bytes, for binary files: images, archives, anything that may contain
+ * zero bytes, which text stops at.
  *
  * @returns The bytes, or null if the file cannot be read.
  */
-export func readBytes(path: str) -> list<int>? {
+export func readBytes(path: str) -> list<uint8>? {
   if isDir(path) {
     return null
   }
@@ -99,7 +99,7 @@ export func readBytes(path: str) -> list<int>? {
   if stream as int == 0 {
     return null
   }
-  var bytes: list<int> = []
+  var bytes: list<uint8> = []
   let chunk = malloc(65536)
   while true {
     let got = fread(chunk as cstr, 1, 65536, stream)
@@ -109,7 +109,7 @@ export func readBytes(path: str) -> list<int>? {
     let base = chunk as int
     var i: int = 0
     while i < got {
-      bytes.push(*((base + i) as *uint8) as int)
+      bytes.push(*((base + i) as *uint8))
       i += 1
     }
   }
@@ -119,12 +119,11 @@ export func readBytes(path: str) -> list<int>? {
 }
 
 /**
- * Writes bytes (each 0 to 255; only the low 8 bits are written) to a file, replacing what was
- * there.
+ * Writes bytes to a file, replacing what was there.
  *
  * @returns False if the file cannot be written.
  */
-export func writeBytes(path: str, bytes: list<int>) -> bool {
+export func writeBytes(path: str, bytes: list<uint8>) -> bool {
   let stream = fopen(path.cstr(), "wb")
   if stream as int == 0 {
     return false
@@ -136,7 +135,7 @@ export func writeBytes(path: str, bytes: list<int>) -> bool {
     let base = buffer as int
     var i: int = 0
     while i < n {
-      *((base + i) as *uint8) = (bytes[i] & 255) as uint8
+      *((base + i) as *uint8) = bytes[i]
       i += 1
     }
     written = fwrite(buffer as cstr, 1, n, stream)

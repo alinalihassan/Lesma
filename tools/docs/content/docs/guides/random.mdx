@@ -5,7 +5,7 @@ description: |
 category: Guides
 ---
 
-The **`random`** module is a fast pseudorandom number generator,
+The **`random`** module is a pseudorandom number generator,
 [xoshiro256\*\*](https://prng.di.unimi.it/), seeded through splitmix64. Unlike the prelude's
 `random(a, b)`, which re-seeds from the clock on every call, it keeps its state between calls, so
 results stay well distributed in tight loops, and it can be **seeded** for reproducible runs.
@@ -117,7 +117,7 @@ if top is not null {
 ```les
 import random
 
-let bytes = random.randBytes(4) // list<int>, each 0..255
+let bytes = random.randBytes(4) // list<uint8>
 print(bytes.len())
 ```
 

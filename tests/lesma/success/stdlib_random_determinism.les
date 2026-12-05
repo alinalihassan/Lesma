@@ -78,8 +78,8 @@ while i < deck.len() {
   i += 1
 }
 
-// Bytes are taken little-endian from each 64-bit draw.
-let wantBytes = [22, 199, 46, 12, 46, 11, 120, 21] // 0x16 0xc7 0x2e 0x0c 0x2e 0x0b 0x78 0x15
+// Bytes are taken little-endian from each 64-bit draw: 0x16 0xc7 0x2e 0x0c 0x2e 0x0b 0x78 0x15.
+let wantBytes: list<uint8> = [22, 199, 46, 12, 46, 11, 120, 21]
 let gotBytes = Random(42).randBytes(8)
 if gotBytes.len() != 8 {
   exit(14)

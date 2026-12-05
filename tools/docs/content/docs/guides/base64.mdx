@@ -60,21 +60,23 @@ print(base64.decodeUrlSafe("Zm8_Pg") ?? "")
 
 A Lesma `str` ends at its first 0 byte, so `decode` and `decodeUrlSafe` **truncate** their result
 at a decoded 0 byte. For binary data, use the `...Bytes` variants, which work on
-`list<int>` values 0-255:
+`list<uint8>`:
 
 | Text in / out | Bytes in / out |
 | --- | --- |
-| `encode(str) -> str` | `encodeBytes(list<int>) -> str` |
-| `decode(str) -> str?` | `decodeBytes(str) -> list<int>?` |
-| `encodeUrlSafe(str) -> str` | `encodeUrlSafeBytes(list<int>) -> str` |
-| `decodeUrlSafe(str) -> str?` | `decodeUrlSafeBytes(str) -> list<int>?` |
+| `encode(str) -> str` | `encodeBytes(list<uint8>) -> str` |
+| `decode(str) -> str?` | `decodeBytes(str) -> list<uint8>?` |
+| `encodeUrlSafe(str) -> str` | `encodeUrlSafeBytes(list<uint8>) -> str` |
+| `decodeUrlSafe(str) -> str?` | `decodeUrlSafeBytes(str) -> list<uint8>?` |
 
 ```les
 import base64
 
-let bytes: list<int> = base64.decodeBytes("AAEC/w==") ?? []
+let bytes: list<uint8> = base64.decodeBytes("AAEC/w==") ?? []
 print("${bytes.len()}")                     // 4: [0, 1, 2, 255]
 print(base64.encodeBytes(bytes))            // AAEC/w==
+let hi: list<uint8> = [104, 105]
+print(base64.encodeBytes(hi))               // aGk=
 ```
 
 This pairs with the [`hash`](/docs/guides/hashing) module's `digestBytes()`:

@@ -177,16 +177,16 @@ export class Random {
     return picked
   }
 
-  /** Returns count random bytes, each in 0..255. */
-  func randBytes(count: int) -> list<int> {
-    var out: list<int> = []
+  /** Returns count random bytes. */
+  func randBytes(count: int) -> list<uint8> {
+    var out: list<uint8> = []
     var word: uint64 = 0 as uint64
     var i = 0
     while i < count {
       if i % 8 == 0 {
         word = self.nextUint64()
       }
-      out.push((word & 255 as uint64) as int)
+      out.push(word as uint8)
       word = word >> 8 as uint64
       i += 1
     }
@@ -294,7 +294,7 @@ export func sample<T>(items: list<T>, k: int) -> list<T> {
   return generator().sample(items, k)
 }
 
-/** Returns count random bytes, each in 0..255. */
-export func randBytes(count: int) -> list<int> {
+/** Returns count random bytes. */
+export func randBytes(count: int) -> list<uint8> {
   return generator().randBytes(count)
 }

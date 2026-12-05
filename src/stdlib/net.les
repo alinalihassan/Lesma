@@ -197,13 +197,13 @@ export class NetError impl Display {
 }
 
 // Text of bytes (up to the first zero byte, where a str ends).
-func textOfBytes(bytes: list<int>) -> str {
+func textOfBytes(bytes: list<uint8>) -> str {
   let n = bytes.len()
   let buffer = calloc(n + 1, 1)
   let base = buffer as int
   var i: int = 0
   while i < n {
-    *((base + i) as *uint8) = (bytes[i] & 255) as uint8
+    *((base + i) as *uint8) = bytes[i]
     i += 1
   }
   let text = str(buffer as cstr)
@@ -218,7 +218,7 @@ func textOfBytes(bytes: list<int>) -> str {
 export class TcpStream impl Display {
   private var fd: int32
   // Received bytes that no read has handed out yet (readLine reads ahead).
-  private var pending: list<int>
+  private var pending: list<uint8>
   private var open: bool = true
 
   /** Wraps a connected socket descriptor. */
@@ -250,12 +250,11 @@ export class TcpStream impl Display {
   }
 
   /**
-   * Sends bytes (each 0 to 255; only the low 8 bits are sent): binary data, zero bytes included,
-   * which `write` (text) stops at.
+   * Sends bytes: binary data, zero bytes included, which `write` (text) stops at.
    *
    * @returns False if the connection is closed or the peer went away.
    */
-  func writeBytes(bytes: list<int>) -> bool {
+  func writeBytes(bytes: list<uint8>) -> bool {
     if not self.open {
       return false
     }
@@ -267,7 +266,7 @@ export class TcpStream impl Display {
     let base = buffer as int
     var i: int = 0
     while i < n {
-      *((base + i) as *uint8) = (bytes[i] & 255) as uint8
+      *((base + i) as *uint8) = bytes[i]
       i += 1
     }
     var sent: int = 0
@@ -295,7 +294,7 @@ export class TcpStream impl Display {
     let base = buffer as int
     var i: int = 0
     while i < got {
-      self.pending.push(*((base + i) as *uint8) as int)
+      self.pending.push(*((base + i) as *uint8))
       i += 1
     }
     free(buffer)
@@ -306,7 +305,7 @@ export class TcpStream impl Display {
   }
 
   // Removes and returns the first n pending bytes.
-  private func takePending(n: int) -> list<int> {
+  private func takePending(n: int) -> list<uint8> {
     let head = self.pending.slice(0, n)
     self.pending = self.pending.slice(n)
     return head
@@ -314,7 +313,7 @@ export class TcpStream impl Display {
 
   // Pending bytes, or what one recv brings when there are none: up to maxBytes; empty at the end
   // of the stream; null on error or timeout.
-  private func nextBytes(maxBytes: int) -> list<int>? {
+  private func nextBytes(maxBytes: int) -> list<uint8>? {
     if self.pending.len() == 0 {
       let got = self.receiveMore(maxBytes)
       if got < 0 {
@@ -342,12 +341,12 @@ export class TcpStream impl Display {
   }
 
   /**
-   * Reads what is available as bytes (each 0 to 255), up to maxBytes, waiting for at least one:
-   * for binary data, which text stops at the first zero byte of.
+   * Reads what is available as bytes, up to maxBytes, waiting for at least one: for binary
+   * data, which text stops at the first zero byte of.
    *
    * @returns The bytes; empty when the peer closed the connection; null on error or timeout.
    */
-  func readBytes(maxBytes: int) -> list<int>? {
+  func readBytes(maxBytes: int) -> list<uint8>? {
     return self.nextBytes(maxBytes)
   }
 
@@ -383,7 +382,7 @@ export class TcpStream impl Display {
   }
 
   /** Reads bytes until the peer closes the connection. */
-  func readAllBytes() -> list<int> {
+  func readAllBytes() -> list<uint8> {
     while self.receiveMore(65536) > 0 {}
     return self.takePending(self.pending.len())
   }

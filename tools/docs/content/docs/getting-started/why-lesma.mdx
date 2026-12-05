@@ -12,9 +12,8 @@ Lesma is a **compiled**, **statically typed**, **imperative** language with **cl
 ## Native code via LLVM
 
 The compiler lowers to **LLVM IR**, then **`lesma run`** can JIT and **`lesma compile`** can emit an
-object file. As with Cargo, builds are **debug** by default (fastest to compile) and optimized with
-**`--release`** ([CLI reference](/docs/tooling/cli)). You get predictable performance for typical loops and data structures
-without a Lesma-owned VM in the hot path.
+object file. As with Cargo, builds are **debug** by default and optimized with **`--release`**
+([CLI reference](/docs/tooling/cli)). Programs run as native code, with no Lesma-owned VM.
 
 ## Static types and familiar OOP
 

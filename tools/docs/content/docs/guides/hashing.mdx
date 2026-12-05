@@ -25,7 +25,7 @@ print(hash.md5("abc"))    // 900150983cd24fb0d6963f7d28e17f72
 
 Digests come back as hex rather than raw bytes because a Lesma `str` ends at its first 0 byte, and
 a raw digest can contain one. When you need the bytes themselves, use a hasher's `digestBytes()`
-(below), which returns a `list<int>` of values 0-255.
+(below), which returns the bytes as a `list<uint8>`.
 
 SHA-1 and MD5 are broken for collision resistance. Use them only to interoperate with formats that
 require them (Git object ids, legacy checksums), and SHA-256 or SHA-512 for anything new.
@@ -43,11 +43,11 @@ let h = Sha256()
 h.update("hello ").update("world")
 print(h.hexDigest())          // same as hash.sha256("hello world")
 
-let raw = h.digestBytes()     // 32 values in 0..255
+let raw = h.digestBytes()     // list<uint8>, 32 bytes
 print("${raw.len()} ${raw[0]}")
 ```
 
-`updateBytes(list<int>)` feeds raw byte values, including 0, which a `str` cannot hold. For
+`updateBytes(list<uint8>)` feeds raw bytes, including 0, which a `str` cannot hold. For
 example, a double SHA-256:
 
 ```les
@@ -97,13 +97,6 @@ let shard = crc32("user:42") % 16   // a bucket in 0..15
 print("${shard}")
 ```
 
-## Performance
-
-The compression functions work on `uint32`/`uint64` words in local variables. Built with `-O3`,
-SHA-256 of a 1 MB string takes about 2.5 ms on an Apple-silicon laptop (about 400 MB/s), and
-SHA-512 about 1.7 ms. That is several times slower than OpenSSL, which uses the CPU's dedicated
-SHA instructions.
-
 ## API summary
 
 | Function / class | Returns |
@@ -111,7 +104,7 @@ SHA instructions.
 | `sha256(text)`, `sha512(text)`, `sha1(text)`, `md5(text)` | lowercase hex digest |
 | `hmacSha256(key, msg)`, `hmacSha512(key, msg)`, `hmacSha1(key, msg)` | lowercase hex MAC |
 | `crc32(text)` | `int` in `0..2^32-1` |
-| `Sha256()`, `Sha512()`, `Sha1()`, `Md5()` | hasher: `update(str)`, `updateBytes(list<int>)`, `hexDigest()`, `digestBytes()` |
+| `Sha256()`, `Sha512()`, `Sha1()`, `Md5()` | hasher: `update(str)`, `updateBytes(list<uint8>)`, `hexDigest()`, `digestBytes() -> list<uint8>` |
 
 ## Next steps
 

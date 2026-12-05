@@ -27,11 +27,11 @@ func pieces(sizes: list<int>) -> list<str> {
   return out
 }
 
-func hexOf(bytes: list<int>) -> str {
+func hexOf(bytes: list<uint8>) -> str {
   let digits = "0123456789abcdef"
   var sb = StringBuilder()
   for b in bytes {
-    sb.append(digits[b >> 4]).append(digits[b & 15])
+    sb.append(digits[(b >> 4) as int]).append(digits[(b & 15) as int])
   }
   return sb.str()
 }
@@ -290,22 +290,22 @@ if Md5().digestBytes().len() != 16 or Sha512().digestBytes().len() != 64 {
 }
 
 check(
-  Sha256().updateBytes([0, 1, 2, 255, 256, 128]).update("abc").hexDigest(),
+  Sha256().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
   "fdeea798fdff8bb71431ca038fe625574eeebf9a0ecde65faa53179ecfd1ba3d",
   53,
 )
 check(
-  Sha1().updateBytes([0, 1, 2, 255, 256, 128]).update("abc").hexDigest(),
+  Sha1().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
   "65364544ab182535b80c9912833ea59fc1581d5e",
   54,
 )
 check(
-  Md5().updateBytes([0, 1, 2, 255, 256, 128]).update("abc").hexDigest(),
+  Md5().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
   "c57f22b8b84283f0ca7fc47c5ecfb419",
   55,
 )
 check(
-  Sha512().updateBytes([0, 1, 2, 255, 256, 128]).update("abc").hexDigest(),
+  Sha512().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
   "f42f4e6a3011d5ec75b1f93e3102febee1a0c7b8263329d643d80ce888a0bfc296864ef9dba5396f95bd9c7e12f12880c6a2e8e83bddd2f78fe81133d2358258",
   56,
 )

@@ -32,8 +32,8 @@ error or timeout), `readLine()` (without the line ending, `null` at the end), `r
 `setTimeout(seconds)`, `closeWrite()`, `peerAddress()` and `close()`. There is no `writeLine`:
 text protocols such as HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`.
 Text stops at a zero byte, so binary protocols use `writeBytes(bytes)`, `readBytes(maxBytes)` and
-`readAllBytes()`, with `list<int>` bytes (0 to 255); they mix freely with `readLine`, whose
-read-ahead keeps every byte.
+`readAllBytes()`, with `list<uint8>` bytes; they mix freely with `readLine`, whose read-ahead
+keeps every byte.
 
 ## A server
 

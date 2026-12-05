@@ -17,7 +17,7 @@ func checkNull(got: str?, code: int) {
   }
 }
 
-func sameBytes(got: list<int>?, want: list<int>, code: int) {
+func sameBytes(got: list<uint8>?, want: list<uint8>, code: int) {
   if got is null {
     print("check ${code} failed: got null")
     exit(code)
@@ -29,7 +29,7 @@ func sameBytes(got: list<int>?, want: list<int>, code: int) {
     var i = 0
     while i < want.len() {
       if got[i] != want[i] {
-        print("check ${code} failed at byte ${i}: ${got[i]}, want ${want[i]}")
+        print("check ${code} failed at byte ${i}: ${got[i] as int}, want ${want[i] as int}")
         exit(code)
       }
       i += 1
@@ -37,11 +37,11 @@ func sameBytes(got: list<int>?, want: list<int>, code: int) {
   }
 }
 
-let none: list<int> = []
-var all: list<int> = []
+let none: list<uint8> = []
+var all: list<uint8> = []
 var b = 0
 while b < 256 {
-  all.push(b)
+  all.push(b as uint8)
   b += 1
 }
 
@@ -85,8 +85,8 @@ check(
 )
 sameBytes(decodeBytes(encodeBytes(all)), all, 31)
 sameBytes(decodeUrlSafeBytes(encodeUrlSafeBytes(all)), all, 32)
-check(encodeBytes([0, 15, 16, 255, 256, 511]), "AA8Q/wD/", 33)
-check(encodeUrlSafeBytes([0, 15, 16, 255, 256, 511]), "AA8Q_wD_", 34)
+check(encodeBytes([0, 15, 16, 255]), "AA8Q/w==", 33)
+check(encodeUrlSafeBytes([0, 15, 16, 255]), "AA8Q_w", 34)
 sameBytes(decodeBytes("AAEC/w=="), [0, 1, 2, 255], 35)
 if decodeBytes("A") is not null or decodeUrlSafeBytes("+") is not null {
   exit(36)

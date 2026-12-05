@@ -1,7 +1,7 @@
 // Message digests (SHA-1, SHA-256, SHA-512, MD5), HMAC and CRC-32, in pure Lesma.
 //
 // A Lesma `str` is NUL-terminated, so a raw digest (which may contain a 0 byte) is never returned
-// as a `str`: digests come back as lowercase hex (`hexDigest`) or as a list of byte values 0-255
+// as a `str`: digests come back as lowercase hex (`hexDigest`) or as a `list<uint8>`
 // (`digestBytes`). The hashers buffer at most one block, so `update` can be fed a large input
 // piece by piece.
 func extern malloc(size: int) -> *int8
@@ -425,8 +425,8 @@ func hexOfWords32(words: list<uint32>, count: int, bigEndian: bool) -> str {
   return out
 }
 
-func bytesOfWords32(words: list<uint32>, count: int, bigEndian: bool) -> list<int> {
-  var out: list<int> = []
+func bytesOfWords32(words: list<uint32>, count: int, bigEndian: bool) -> list<uint8> {
+  var out: list<uint8> = []
   var i: int = 0
   while i < count {
     let w: uint32 = words[i]
@@ -436,7 +436,7 @@ func bytesOfWords32(words: list<uint32>, count: int, bigEndian: bool) -> list<in
       if not bigEndian {
         shift = (j * 8) as uint32
       }
-      out.push((w >> shift & 0xff) as int)
+      out.push((w >> shift) as uint8)
       j += 1
     }
     i += 1
@@ -444,15 +444,15 @@ func bytesOfWords32(words: list<uint32>, count: int, bigEndian: bool) -> list<in
   return out
 }
 
-func hexOfBytes(bytes: list<int>) -> str {
+func hexOfBytes(bytes: list<uint8>) -> str {
   let n: int = bytes.len()
   var buf: cstr = malloc(n * 2 + 1) as cstr
   let digits: cstr = hexDigits.cstr()
   var i: int = 0
   while i < n {
-    let b: int = bytes[i] & 255
-    __cstr_byte_set(buf, i * 2, __cstr_byte_at(digits, b >> 4))
-    __cstr_byte_set(buf, i * 2 + 1, __cstr_byte_at(digits, b & 15))
+    let b: uint8 = bytes[i]
+    __cstr_byte_set(buf, i * 2, __cstr_byte_at(digits, (b >> 4) as int))
+    __cstr_byte_set(buf, i * 2 + 1, __cstr_byte_at(digits, (b & 15) as int))
     i += 1
   }
   __cstr_byte_set(buf, n * 2, 0 as uint8)
@@ -665,12 +665,12 @@ export class Sha256 {
     return self
   }
 
-  /** Feeds raw byte values (each taken modulo 256), e.g. another digest's `digestBytes()`. */
-  func updateBytes(bytes: list<int>) -> Sha256 {
+  /** Feeds raw bytes, e.g. another digest's `digestBytes()`. */
+  func updateBytes(bytes: list<uint8>) -> Sha256 {
     var i: int = 0
     let n: int = bytes.len()
     while i < n {
-      self.feedByte((bytes[i] & 255) as uint32)
+      self.feedByte(bytes[i] as uint32)
       i += 1
     }
     self.total += n
@@ -682,8 +682,8 @@ export class Sha256 {
     return hexOfWords32(self.finished(), 8, true)
   }
 
-  /** The digest of everything fed so far, as 32 byte values 0-255. */
-  func digestBytes() -> list<int> {
+  /** The digest of everything fed so far, as 32 bytes. */
+  func digestBytes() -> list<uint8> {
     return bytesOfWords32(self.finished(), 8, true)
   }
 
@@ -772,12 +772,12 @@ export class Sha1 {
     return self
   }
 
-  /** Feeds raw byte values (each taken modulo 256). */
-  func updateBytes(bytes: list<int>) -> Sha1 {
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Sha1 {
     var i: int = 0
     let n: int = bytes.len()
     while i < n {
-      self.feedByte((bytes[i] & 255) as uint32)
+      self.feedByte(bytes[i] as uint32)
       i += 1
     }
     self.total += n
@@ -789,8 +789,8 @@ export class Sha1 {
     return hexOfWords32(self.finished(), 5, true)
   }
 
-  /** The digest of everything fed so far, as 20 byte values 0-255. */
-  func digestBytes() -> list<int> {
+  /** The digest of everything fed so far, as 20 bytes. */
+  func digestBytes() -> list<uint8> {
     return bytesOfWords32(self.finished(), 5, true)
   }
 
@@ -878,12 +878,12 @@ export class Md5 {
     return self
   }
 
-  /** Feeds raw byte values (each taken modulo 256). */
-  func updateBytes(bytes: list<int>) -> Md5 {
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Md5 {
     var i: int = 0
     let n: int = bytes.len()
     while i < n {
-      self.feedByte((bytes[i] & 255) as uint32)
+      self.feedByte(bytes[i] as uint32)
       i += 1
     }
     self.total += n
@@ -895,8 +895,8 @@ export class Md5 {
     return hexOfWords32(self.finished(), 4, false)
   }
 
-  /** The digest of everything fed so far, as 16 byte values 0-255. */
-  func digestBytes() -> list<int> {
+  /** The digest of everything fed so far, as 16 bytes. */
+  func digestBytes() -> list<uint8> {
     return bytesOfWords32(self.finished(), 4, false)
   }
 
@@ -962,8 +962,7 @@ export class Md5 {
 }
 
 /**
- * Incremental SHA-512 (FIPS 180-4): 128-byte blocks over 64-bit words; often faster than SHA-256
- * on 64-bit machines.
+ * Incremental SHA-512 (FIPS 180-4): 128-byte blocks over 64-bit words.
  */
 export class Sha512 {
   private var h: list<uint64>
@@ -983,12 +982,12 @@ export class Sha512 {
     return self
   }
 
-  /** Feeds raw byte values (each taken modulo 256). */
-  func updateBytes(bytes: list<int>) -> Sha512 {
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Sha512 {
     var i: int = 0
     let n: int = bytes.len()
     while i < n {
-      self.feedByte((bytes[i] & 255) as uint64)
+      self.feedByte(bytes[i] as uint64)
       i += 1
     }
     self.total += n
@@ -1000,15 +999,15 @@ export class Sha512 {
     return hexOfBytes(self.digestBytes())
   }
 
-  /** The digest of everything fed so far, as 64 byte values 0-255. */
-  func digestBytes() -> list<int> {
+  /** The digest of everything fed so far, as 64 bytes. */
+  func digestBytes() -> list<uint8> {
     let h = self.finished()
-    var out: list<int> = []
+    var out: list<uint8> = []
     var i: int = 0
     while i < 8 {
       var shift: int = 56
       while shift >= 0 {
-        out.push((h[i] >> shift as uint64 & 0xff) as int)
+        out.push((h[i] >> shift as uint64) as uint8)
         shift -= 8
       }
       i += 1
@@ -1126,8 +1125,8 @@ export func sha512(text: str) -> str {
 }
 
 // The HMAC key block: the key (hashed first when longer than the block), zero-padded.
-func hmacKeyBlock(key: str, blockSize: int, hashedKey: list<int>) -> list<int> {
-  var out: list<int> = []
+func hmacKeyBlock(key: str, blockSize: int, hashedKey: list<uint8>) -> list<uint8> {
+  var out: list<uint8> = []
   if key.len() > blockSize {
     out = hashedKey
   } else {
@@ -1135,7 +1134,7 @@ func hmacKeyBlock(key: str, blockSize: int, hashedKey: list<int>) -> list<int> {
     let n: int = key.len()
     var i: int = 0
     while i < n {
-      out.push(__cstr_byte_at(p, i) as int)
+      out.push(__cstr_byte_at(p, i))
       i += 1
     }
   }
@@ -1145,8 +1144,8 @@ func hmacKeyBlock(key: str, blockSize: int, hashedKey: list<int>) -> list<int> {
   return out
 }
 
-func xorAll(bytes: list<int>, mask: int) -> list<int> {
-  var out: list<int> = []
+func xorAll(bytes: list<uint8>, mask: uint8) -> list<uint8> {
+  var out: list<uint8> = []
   var i: int = 0
   while i < bytes.len() {
     out.push(bytes[i] ^ mask)
@@ -1163,13 +1162,13 @@ func xorAll(bytes: list<int>, mask: int) -> list<int> {
  * @returns The hex MAC.
  */
 export func hmacSha256(key: str, message: str) -> str {
-  var hashedKey: list<int> = []
+  var hashedKey: list<uint8> = []
   if key.len() > 64 {
     hashedKey = Sha256().update(key).digestBytes()
   }
   let block = hmacKeyBlock(key, 64, hashedKey)
-  let inner = Sha256().updateBytes(xorAll(block, 0x36)).update(message).digestBytes()
-  return Sha256().updateBytes(xorAll(block, 0x5c)).updateBytes(inner).hexDigest()
+  let inner = Sha256().updateBytes(xorAll(block, 0x36 as uint8)).update(message).digestBytes()
+  return Sha256().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).hexDigest()
 }
 
 /**
@@ -1180,13 +1179,13 @@ export func hmacSha256(key: str, message: str) -> str {
  * @returns The hex MAC.
  */
 export func hmacSha512(key: str, message: str) -> str {
-  var hashedKey: list<int> = []
+  var hashedKey: list<uint8> = []
   if key.len() > 128 {
     hashedKey = Sha512().update(key).digestBytes()
   }
   let block = hmacKeyBlock(key, 128, hashedKey)
-  let inner = Sha512().updateBytes(xorAll(block, 0x36)).update(message).digestBytes()
-  return Sha512().updateBytes(xorAll(block, 0x5c)).updateBytes(inner).hexDigest()
+  let inner = Sha512().updateBytes(xorAll(block, 0x36 as uint8)).update(message).digestBytes()
+  return Sha512().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).hexDigest()
 }
 
 /**
@@ -1197,13 +1196,13 @@ export func hmacSha512(key: str, message: str) -> str {
  * @returns The hex MAC.
  */
 export func hmacSha1(key: str, message: str) -> str {
-  var hashedKey: list<int> = []
+  var hashedKey: list<uint8> = []
   if key.len() > 64 {
     hashedKey = Sha1().update(key).digestBytes()
   }
   let block = hmacKeyBlock(key, 64, hashedKey)
-  let inner = Sha1().updateBytes(xorAll(block, 0x36)).update(message).digestBytes()
-  return Sha1().updateBytes(xorAll(block, 0x5c)).updateBytes(inner).hexDigest()
+  let inner = Sha1().updateBytes(xorAll(block, 0x36 as uint8)).update(message).digestBytes()
+  return Sha1().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).hexDigest()
 }
 
 /**

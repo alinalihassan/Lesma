@@ -66,7 +66,7 @@ if fs.remove(root) {
 
 // Binary files: zero bytes and bytes above 127 survive a round trip.
 let blob = fs.join(os.tempDir(), "lesma_fs_bytes_${os.pid()}.bin")
-let written: list<int> = [0, 255, 10, 0, 128, 7, 300]
+let written: list<uint8> = [0, 255, 10, 0, 128, 7, 1]
 if not fs.writeBytes(blob, written) or fs.size(blob) ?? -1 != 7 {
   exit(17)
 }
@@ -74,13 +74,12 @@ let back = fs.readBytes(blob)
 if back is null {
   exit(18)
 }
-let expected: list<int> = [0, 255, 10, 0, 128, 7, 44]
-if back.len() != expected.len() {
+if back.len() != written.len() {
   exit(19)
 }
 var k: int = 0
-while k < expected.len() {
-  if back[k] != expected[k] {
+while k < written.len() {
+  if back[k] != written[k] {
     exit(20)
   }
   k += 1

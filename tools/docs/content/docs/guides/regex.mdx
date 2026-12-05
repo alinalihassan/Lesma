@@ -185,14 +185,8 @@ ASCII, so `é` is a `\W` character.
 `$` matches only at the very end of the text (or of a line with `"m"`), as in JavaScript; Python's
 `$` also matches before a final `"\n"`.
 
-## Performance
-
-A pattern is compiled once into a small program, and matching works on byte offsets, so no string
-is allocated per character. The matcher backtracks like Python's and JavaScript's, but it
-remembers every (branch, position) pair that failed and never retries it. Patterns that take
-exponential time elsewhere, like `(a*)*b` or `(a|aa)+$` on a long run of `a`, finish in linear
-time here. A side effect: a loop iteration that matches the empty string is discarded, so
-`(a*)+b` on `"aab"` leaves group 1 as `"aa"` (as in JavaScript; Python reports `""`).
+A repetition whose iteration matches the empty string ends there, so `(a*)+b` on `"aab"` leaves
+group 1 as `"aa"` (as in JavaScript; Python reports `""`).
 
 ## Next steps
 

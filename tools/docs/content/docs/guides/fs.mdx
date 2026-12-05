@@ -32,14 +32,26 @@ if lines is not null {
 | --- | --- |
 | `readText(path)` | `str?`: the contents, `null` if unreadable |
 | `readLines(path)` | `list<str>?` without line endings |
-| `readBytes(path)` | `list<int>?`: every byte (0 to 255), for binary files |
-| `writeBytes(path, bytes)` | `bool`: writes the low 8 bits of each element |
+| `readBytes(path)` | `list<uint8>?`: every byte, for binary files |
+| `writeBytes(path, bytes)` | `bool`: writes a `list<uint8>` as is |
 | `writeText(path, text)`, `appendText(path, text)`, `writeLines(path, lines)` | `bool` |
 | `copy(from, to)`, `move(from, to)` | `bool` |
 | `size(path)` | `int?` bytes |
 | `exists(path)`, `isFile(path)`, `isDir(path)` | `bool` |
 | `remove(path)` | `bool`: a file or an empty directory |
 | `removeAll(path)` | `bool`: a directory and everything in it |
+
+Text stops at a zero byte, so binary files go through `readBytes` and `writeBytes`. Their bytes are
+a `list<uint8>`, which stores one byte per element (as Swift's `[UInt8]` does).
+
+```les
+import fs
+
+let blob: list<uint8> = [0, 255, 10, 0]
+fs.writeBytes("blob.bin", blob)
+let bytes = fs.readBytes("blob.bin") ?? []
+print(bytes.len())                           // 4
+```
 
 ## Directories
 

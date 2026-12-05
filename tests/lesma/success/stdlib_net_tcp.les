@@ -17,7 +17,8 @@ func listenLocal() -> TcpListener {
 }
 
 func serve(server: TcpListener) {
-  // Two connections: a line-based exchange, then one that sends a large payload.
+  // Three connections: a line-based exchange, one that sends a large payload, then one that
+  // echoes bytes back.
   let first = server.accept()
   if first is not null {
     let greeting = first.readLine() ?? "<none>"
@@ -29,6 +30,11 @@ func serve(server: TcpListener) {
   if bulk is not null {
     bulk.write("x".repeat(200000))
     bulk.close()
+  }
+  let echo = server.accept()
+  if echo is not null {
+    echo.writeBytes(echo.readAllBytes())
+    echo.close()
   }
   server.close()
   exit(0)
@@ -96,6 +102,34 @@ match bulk {
     stream.close()
   }
   Err(_) => exit(22)
+}
+// Binary data: zero bytes and bytes above 127 survive a round trip.
+let sentBytes: list<uint8> = [0, 255, 10, 0, 128, 13, 7]
+match net.connect("127.0.0.1", port) {
+  Ok(stream) => {
+    if not stream.writeBytes(sentBytes) {
+      exit(27)
+    }
+    stream.closeWrite()
+    let first = stream.readBytes(3) ?? []
+    if first.len() == 0 or first.len() > 3 or first[0] != 0 as uint8 {
+      exit(28)
+    }
+    var echoed = first
+    echoed.extend(stream.readAllBytes())
+    if echoed.len() != sentBytes.len() {
+      exit(29)
+    }
+    var i: int = 0
+    while i < sentBytes.len() {
+      if echoed[i] != sentBytes[i] {
+        exit(30)
+      }
+      i += 1
+    }
+    stream.close()
+  }
+  Err(_) => exit(31)
 }
 waitpid(pid, &status, 0 as int32)
 if status != 0 {

@@ -104,11 +104,11 @@ func takeStream(stream: *int8, buffer: *int, size: *int) -> str {
 }
 
 // The bytes of an open_memstream buffer that is still to be freed (by takeStream).
-func streamBytes(data: int, size: int) -> list<int> {
-  var bytes: list<int> = []
+func streamBytes(data: int, size: int) -> list<uint8> {
+  var bytes: list<uint8> = []
   var i: int = 0
   while i < size {
-    bytes.push(*((data + i) as *uint8) as int)
+    bytes.push(*((data + i) as *uint8))
     i += 1
   }
   return bytes
@@ -156,10 +156,10 @@ export class Response impl Display {
   /** Seconds from start to finish. */
   var elapsed: float
   /**
-   * The body's bytes (each 0 to 255), all of them: for images, archives and other binary data.
+   * The body's bytes, all of them: for images, archives and other binary data.
    * Empty after `download`, which writes the body to a file instead.
    */
-  var content: list<int>
+  var content: list<uint8>
 
   /** True when a response arrived with a 2xx status. */
   func ok() -> bool {
@@ -206,7 +206,7 @@ export class Request {
   private var headerValues: list<str>
   private var queryParams: dict<str, str>
   private var payload: str?
-  private var binaryPayload: list<int>?
+  private var binaryPayload: list<uint8>?
   private var credentials: str?
   private var seconds: float = 30.0
   private var redirects: bool = true
@@ -268,8 +268,8 @@ export class Request {
     return self
   }
 
-  /** Sends bytes (each 0 to 255) as the body, e.g. a file read with `fs.readBytes`. */
-  func body(bytes: list<int>) -> Request {
+  /** Sends bytes as the body, e.g. a file read with `fs.readBytes`. */
+  func body(bytes: list<uint8>) -> Request {
     self.binaryPayload = bytes
     self.payload = null
     return self
@@ -399,7 +399,7 @@ export class Request {
       let base = buffer as int
       var b: int = 0
       while b < n {
-        *((base + b) as *uint8) = (bytes[b] & 255) as uint8
+        *((base + b) as *uint8) = bytes[b]
         b += 1
       }
       setLong(handle, OPT_POSTFIELDSIZE_LARGE, n)
@@ -456,7 +456,7 @@ export class Request {
     let code = curl_easy_perform(handle)
 
     var text = ""
-    var content: list<int> = []
+    var content: list<uint8> = []
     if savePath is not null {
       fclose(bodySink)
     } else {
@@ -499,7 +499,7 @@ export class Request {
 // A response for a request that never got one.
 func failedResponse(address: str, reason: str) -> Response {
   let noHeaders: dict<str, str> = {}
-  let noContent: list<int> = []
+  let noContent: list<uint8> = []
   return Response(0, "", noHeaders, address, reason, 0.0, noContent)
 }
 
