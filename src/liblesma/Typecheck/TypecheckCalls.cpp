@@ -907,6 +907,13 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
       if (importScope != nullptr) {
         std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
         Value* func = importScope->lookupFunction(fc->getName(), argTypes);
+        // `m.f([1, 2])` with `f(xs: list<uint8>)`: type the literal by f's parameter, as for an
+        // unqualified call.
+        if (func == nullptr &&
+            retypeLiteralArgsForCandidates(
+                result, fc, importScope->functionsNamedInChain(fc->getName()), argTypes)) {
+          func = importScope->lookupFunction(fc->getName(), argTypes);
+        }
         if (func == nullptr) {
           Value* sym = importScope->lookup(fc->getName());
           if (sym != nullptr && sym->getType()->is(BaseType::TY_FUNCTION)) {
