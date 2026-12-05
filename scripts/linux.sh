@@ -19,7 +19,8 @@
 # and a Linux checkout of vcpkg (the submodule's binary is a macOS one) live in the volumes
 # lesma-linux-build and lesma-linux-vcpkg, so later runs are incremental.
 #
-# Environment: LESMA_LINUX_CPUS (default: all cores), LESMA_LINUX_MEMORY (default 8G),
+# Environment: LESMA_LINUX_CPUS (default: all cores), LESMA_LINUX_MEMORY (default: half the
+# Mac's RAM, at most 32G), LESMA_LINUX_JOBS (default: one per 1.5G of VM memory),
 # LESMA_LINUX_LLVM (LLVM major version for `image`, default 23).
 set -euo pipefail
 
@@ -29,7 +30,15 @@ IMAGE="lesma-linux:llvm${LLVM_VERSION}"
 BUILD_VOLUME="lesma-linux-build"
 VCPKG_VOLUME="lesma-linux-vcpkg"
 CPUS="${LESMA_LINUX_CPUS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
-MEMORY="${LESMA_LINUX_MEMORY:-8G}"
+# Half the Mac's RAM (at most 32G): a Debug compile of the larger Codegen files takes ~0.7G per job,
+# and the VM has no swap, so an 8G VM running a job per core thrashed.
+HOST_GB=$(($(sysctl -n hw.memsize 2>/dev/null || echo 17179869184) / 1073741824))
+MEM_GB=$((HOST_GB / 2 > 32 ? 32 : HOST_GB / 2))
+MEMORY="${LESMA_LINUX_MEMORY:-${MEM_GB}G}"
+# One build job per ~1.5G of VM memory, at most one per CPU.
+JOBS=$((MEM_GB * 2 / 3))
+JOBS=$((JOBS < 1 ? 1 : (JOBS > CPUS ? CPUS : JOBS)))
+JOBS="${LESMA_LINUX_JOBS:-$JOBS}"
 
 die() {
   echo "linux.sh: $*" >&2
@@ -85,10 +94,10 @@ in_container() {
       env_args+=(--env "$var=${!var}")
     fi
   done
-  container run --rm "${tty_args[@]}" --cpus "$CPUS" --memory "$MEMORY" \
+  container run --rm ${tty_args[@]+"${tty_args[@]}"} --cpus "$CPUS" --memory "$MEMORY" \
     --volume "$REPO:/src" --volume "$BUILD_VOLUME:/build" --volume "$VCPKG_VOLUME:/opt/vcpkg" \
     --env "LESMA_CACHE_DIR=/build/.object-cache" --env "CONFIG=$config" \
-    --env "CMAKE_FLAGS=$flags" --env "TARGETS=$targets" "${env_args[@]}" \
+    --env "CMAKE_FLAGS=$flags" --env "TARGETS=$targets" --env "CMAKE_BUILD_PARALLEL_LEVEL=$JOBS" ${env_args[@]+"${env_args[@]}"} \
     --workdir /src "$IMAGE" bash -c '
 set -euo pipefail
 # A Linux vcpkg at the submodule'"'"'s commit, with its binary cache, in the vcpkg volume.

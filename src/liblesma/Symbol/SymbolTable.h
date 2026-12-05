@@ -10,6 +10,9 @@
 #include <utility>
 #include <vector>
 
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/SmallVector.h>
+
 #include "Value.h"
 
 #include "liblesma/Symbol/Type.h"
@@ -85,7 +88,7 @@ public:
   [[nodiscard]] auto getSymbols() -> std::vector<Value*> {
     std::vector<Value*> result;
     result.reserve(symbols.size());
-    for (const auto& [key, val] : symbols) {
+    for (const auto& val : symbols) {
       result.push_back(val.get());
     }
     return result;
@@ -93,7 +96,7 @@ public:
   [[nodiscard]] auto getSymbols() const -> std::vector<const Value*> {
     std::vector<const Value*> result;
     result.reserve(symbols.size());
-    for (const auto& [key, val] : symbols) {
+    for (const auto& val : symbols) {
       result.push_back(val.get());
     }
     return result;
@@ -149,7 +152,7 @@ public:
 
   [[nodiscard]] auto toString(int ind) -> std::string {
     std::string res;
-    for (const auto& [key, symbol] : symbols) {
+    for (const auto& symbol : symbols) {
       res += std::string(ind, ' ') + "Symbols: \n";
       res += std::string(ind + 2, ' ') + symbol->toString() + '\n';
     }
@@ -201,7 +204,17 @@ private:
   SymbolTable* parent;
   /** Owning types and symbols: destroy symbols before types (Values may point into \c types). */
   std::unordered_map<std::string, std::unique_ptr<Type>> types;
-  std::unordered_multimap<std::string, std::unique_ptr<Value>> symbols;
+  /** In insertion order. Lookups that find several symbols of one name (overloads, a `self`
+   *  re-declared by codegen) see them oldest first on every platform: an unordered_multimap left
+   *  equal keys in library-specific order (libstdc++ differs from libc++), which made Linux
+   *  resolve `self` to a stale slot. */
+  std::vector<std::unique_ptr<Value>> symbols;
+  std::unordered_map<std::string, llvm::SmallVector<Value*, 1>> symbolsByName;
+  [[nodiscard]] auto symbolsNamed(const std::string& name) const -> llvm::ArrayRef<Value*> {
+    auto it = symbolsByName.find(name);
+    return it == symbolsByName.end() ? llvm::ArrayRef<Value*>{}
+                                     : llvm::ArrayRef<Value*>(it->second);
+  }
   // Non-owning references to imported Types (must outlive this SymbolTable)
   std::unordered_map<std::string, Type*> typeRefs;
   /** Child scopes last so they are destroyed before this table's types/symbols. */

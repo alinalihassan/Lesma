@@ -165,7 +165,7 @@ scripts/linux.sh test asan                          # ASan/LSan build; also: rel
 scripts/linux.sh unit                               # gtest binary; scripts/linux.sh shell for a shell
 ```
 
-The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; the repository is mounted at `/src`, so runs always see the working tree. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default 8G) size the VM.
+The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; the repository is mounted at `/src`, so runs always see the working tree. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default: half the Mac's RAM, at most 32G) size the VM, and `LESMA_LINUX_JOBS` the build parallelism (default: one job per 1.5G, since the VM has no swap).
 
 ## Memory and leak checking
 

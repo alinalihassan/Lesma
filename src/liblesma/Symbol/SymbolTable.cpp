@@ -56,8 +56,8 @@ auto Field::setDeclarationSymbol(std::unique_ptr<Value> value) -> void {
  * @param symbol Symbol Table Entry (takes ownership)
  */
 auto SymbolTable::insertSymbol(std::unique_ptr<Value> symbol) -> void {
-  auto name = symbol->getName();
-  symbols.emplace(std::move(name), std::move(symbol));
+  symbolsByName[symbol->getName()].push_back(symbol.get());
+  symbols.push_back(std::move(symbol));
 }
 
 /**
@@ -464,35 +464,35 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
                                  FunctionLookupKind lookupKind, Type* excludeFormalReceiverClass,
                                  Type* requiredDeclaredInClass,
                                  std::optional<size_t> requiredGenericArity) -> Value* {
-  auto range = symbols.equal_range(name);
+  auto const range = symbolsNamed(name);
   Value* bestCandidate = nullptr;
   std::vector<int> bestRanks;
 
-  for (auto it = range.first; it != range.second; ++it) {
-    if (!it->second->getType()->is(BaseType::TY_FUNCTION)) {
+  for (Value* const sym : range) {
+    if (!sym->getType()->is(BaseType::TY_FUNCTION)) {
       continue;
     }
     if (excludeFormalReceiverClass != nullptr) {
-      Type* recvCls = SymbolTable::receiverClassTypeForMethodFn(it->second->getType());
+      Type* recvCls = SymbolTable::receiverClassTypeForMethodFn(sym->getType());
       if (recvCls != nullptr && recvCls->isEqual(excludeFormalReceiverClass)) {
         continue;
       }
     }
     if (requiredDeclaredInClass != nullptr) {
-      Type* declaredIn = it->second->getMemberDeclaredInClass();
+      Type* declaredIn = sym->getMemberDeclaredInClass();
       if (declaredIn == nullptr || !declaredIn->isEqual(requiredDeclaredInClass)) {
         continue;
       }
     }
     if (requiredGenericArity.has_value() &&
-        it->second->getType()->getGenericParams().size() != requiredGenericArity.value()) {
+        sym->getType()->getGenericParams().size() != requiredGenericArity.value()) {
       continue;
     }
 
     bool paramsMatch = true;
     std::vector<int> candidateRanks;
     std::unordered_map<std::string, Type*> genericBindings;
-    std::vector<Field*> funcParamTypes = it->second->getType()->getFields();
+    std::vector<Field*> funcParamTypes = sym->getType()->getFields();
     size_t const numParams = std::max(funcParamTypes.size(), paramTypes.size());
 
     for (size_t i = 0; i < numParams; ++i) {
@@ -511,7 +511,7 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
       } else if (i < funcParamTypes.size() && funcParamTypes[i]->defaultValue != nullptr) {
         candidateRanks.push_back(SymbolTable::RANK_DEFAULTED);
       } else if (i >= funcParamTypes.size()) {
-        if (it->second->getType()->isVarArgs()) {
+        if (sym->getType()->isVarArgs()) {
           candidateRanks.push_back(SymbolTable::RANK_VARARG);
           break;
         }
@@ -533,7 +533,7 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
       bool const ranksEqual =
           std::equal(candidateRanks.begin(), candidateRanks.end(), bestRanks.begin());
       if (ranksEqual) {
-        Value* candSym = it->second.get();
+        Value* candSym = sym;
         if (candSym->getLlvmValue() != nullptr && bestCandidate->getLlvmValue() == nullptr) {
           candidateWins = true;
         } else if (!requiredGenericArity.has_value()) {
@@ -547,7 +547,7 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
     }
     if (candidateWins) {
       bestRanks = std::move(candidateRanks);
-      bestCandidate = it->second.get();
+      bestCandidate = sym;
     }
   }
 
@@ -568,15 +568,15 @@ auto SymbolTable::lookupSuperClassMethod(
     const std::function<bool(Type* formalReceiverClass)>& receiverMatches,
     Type* staticSuperclassType, const std::unordered_map<std::string, Type*>* seedGenericBindings)
     -> Value* {
-  auto range = symbols.equal_range(name);
+  auto const range = symbolsNamed(name);
   Value* bestCandidate = nullptr;
   std::vector<int> bestRanks;
 
-  for (auto it = range.first; it != range.second; ++it) {
-    if (!it->second->getType()->is(BaseType::TY_FUNCTION)) {
+  for (Value* const sym : range) {
+    if (!sym->getType()->is(BaseType::TY_FUNCTION)) {
       continue;
     }
-    Type* recvCls = SymbolTable::receiverClassTypeForMethodFn(it->second->getType());
+    Type* recvCls = SymbolTable::receiverClassTypeForMethodFn(sym->getType());
     if (recvCls == nullptr || !receiverMatches(recvCls)) {
       continue;
     }
@@ -587,7 +587,7 @@ auto SymbolTable::lookupSuperClassMethod(
     if (seedGenericBindings != nullptr) {
       genericBindings = *seedGenericBindings;
     }
-    std::vector<Field*> funcParamTypes = it->second->getType()->getFields();
+    std::vector<Field*> funcParamTypes = sym->getType()->getFields();
     size_t const numParams = std::max(funcParamTypes.size(), paramTypes.size());
 
     for (size_t i = 0; i < numParams; ++i) {
@@ -612,7 +612,7 @@ auto SymbolTable::lookupSuperClassMethod(
       } else if (i < funcParamTypes.size() && funcParamTypes[i]->defaultValue != nullptr) {
         candidateRanks.push_back(SymbolTable::RANK_DEFAULTED);
       } else if (i >= funcParamTypes.size()) {
-        if (it->second->getType()->isVarArgs()) {
+        if (sym->getType()->isVarArgs()) {
           candidateRanks.push_back(SymbolTable::RANK_VARARG);
           break;
         }
@@ -634,7 +634,7 @@ auto SymbolTable::lookupSuperClassMethod(
       bool const ranksEqual =
           std::equal(candidateRanks.begin(), candidateRanks.end(), bestRanks.begin());
       if (ranksEqual) {
-        Value* candSym = it->second.get();
+        Value* candSym = sym;
         if (candSym->getLlvmValue() != nullptr && bestCandidate->getLlvmValue() == nullptr) {
           candidateWins = true;
         }
@@ -642,15 +642,15 @@ auto SymbolTable::lookupSuperClassMethod(
     }
     if (candidateWins) {
       bestRanks = std::move(candidateRanks);
-      bestCandidate = it->second.get();
+      bestCandidate = sym;
     }
   }
 
   if (bestCandidate != nullptr && bestCandidate->getLlvmValue() == nullptr) {
     Value* withLlvm = nullptr;
     std::vector<int> withLlvmRanks;
-    for (auto it = range.first; it != range.second; ++it) {
-      Value* cand = it->second.get();
+    for (Value* const sym : range) {
+      Value* cand = sym;
       if (cand->getLlvmValue() == nullptr) {
         continue;
       }
@@ -741,12 +741,11 @@ auto SymbolTable::lookupSuperClassMethod(
  * @return Desired symbol / nullptr if the symbol was not found
  */
 auto SymbolTable::lookup(const std::string& name) -> Value* {
-  auto [it, end] = symbols.equal_range(name);
+  auto const named = symbolsNamed(name);
   Value* typeNominal = nullptr;
   Value* importStub = nullptr;
   Value* fallback = nullptr;
-  for (auto i = it; i != end; ++i) {
-    Value* v = i->second.get();
+  for (Value* const v : named) {
     if (v->getLlvmValue() != nullptr) {
       return v; // Prefer symbol that has LLVM value (from codegen)
     }
@@ -792,9 +791,8 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
 }
 
 auto SymbolTable::lookupImportModuleSymbol(const std::string& name) -> Value* {
-  auto [it, end] = symbols.equal_range(name);
-  for (auto i = it; i != end; ++i) {
-    Value* v = i->second.get();
+  auto const named = symbolsNamed(name);
+  for (Value* const v : named) {
     if (v->getCategory() == ValueCategory::MODULE_SYMBOL && v->getType() != nullptr &&
         v->getType()->is(BaseType::TY_IMPORT)) {
       return v;
@@ -807,10 +805,9 @@ auto SymbolTable::lookupImportModuleSymbol(const std::string& name) -> Value* {
 }
 
 auto SymbolTable::lookupShallow(const std::string& name) -> Value* {
-  auto [it, end] = symbols.equal_range(name);
+  auto const named = symbolsNamed(name);
   Value* fallback = nullptr;
-  for (auto i = it; i != end; ++i) {
-    Value* v = i->second.get();
+  for (Value* const v : named) {
     if (v->getLlvmValue() != nullptr) {
       return v;
     }
@@ -830,7 +827,7 @@ auto SymbolTable::lookupShallow(const std::string& name) -> Value* {
  */
 auto SymbolTable::lookupStruct(const std::string& name) -> Value* {
   Value* nameFallback = nullptr;
-  for (const auto& [key, sym] : symbols) {
+  for (const auto& sym : symbols) {
     if (!sym->getType()->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
       continue;
     }
@@ -847,7 +844,7 @@ auto SymbolTable::lookupStruct(const std::string& name) -> Value* {
     if (!stTy->getDisplayName().empty() && stTy->getDisplayName() == name) {
       return sym.get();
     }
-    if (key == name) {
+    if (sym->getName() == name) {
       if (llvmTy != nullptr) {
         return sym.get();
       }
@@ -968,8 +965,7 @@ auto SymbolTable::cloneSubtreeForCodegen(SymbolTable* newParent,
   SymbolTable* dst = owned.get();
   oldToNew[this] = dst;
 
-  for (const auto& [key, sym] : symbols) {
-    (void) key;
+  for (const auto& sym : symbols) {
     auto c = std::make_unique<Value>(*sym);
     c->setLlvmValue(nullptr);
     dst->insertSymbol(std::move(c));
