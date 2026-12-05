@@ -605,6 +605,7 @@ auto Codegen::executeJit() -> int {
 }
 
 auto Codegen::run() -> void {
+  std::unique_ptr<lesma::Value> result;
   collectTraitMetadataFromAst();
   // Load implicit stdlib modules once so every module has base (including list) helpers.
   // Done here (not in constructor) to avoid re-entrancy when creating Codegens for imported
@@ -632,7 +633,7 @@ auto Codegen::run() -> void {
   if (parser->getAst() != nullptr) {
     setDebugLoc(parser->getAst()->getSpan());
   }
-  parser->getAst()->accept(*this);
+  result = parser->getAst()->accept(*this);
 
   auto instrs = deferStack.back();
   deferStack.pop_back();
@@ -698,7 +699,7 @@ auto Codegen::run() -> void {
     if (auto* cls = std::get<2>(prototypes[pi]); cls != nullptr) {
       selfSymbol = cls;
     }
-    defineFunction(fn, std::get<1>(prototypes[pi]));
+    defineFunction(result, fn, std::get<1>(prototypes[pi]));
     selfSymbol = savedSelfForFnBody;
     currentGenericTypes = std::move(savedGenerics);
   }
@@ -710,7 +711,7 @@ auto Codegen::run() -> void {
     if (auto env = specializationEnvs.find(fn); env != specializationEnvs.end()) {
       currentGenericTypes = env->second;
     }
-    defineLambdaFunction(fn, lam);
+    defineLambdaFunction(result, fn, lam);
     currentGenericTypes = std::move(savedGenerics);
   }
 
@@ -731,16 +732,16 @@ auto Codegen::run() -> void {
         }
       }
     }
-    defineSynthesizedClassConstructor(ctorSym, cls);
+    defineSynthesizedClassConstructor(result, ctorSym, cls);
     currentGenericTypes = std::move(savedGenerics);
   }
   for (size_t ei = 0; ei < syntheticEnumMethodBodies.size(); ++ei) {
     auto savedGenerics = currentGenericTypes;
-    if (const auto* env = specializedNominalEnvFor(syntheticEnumMethodBodies[ei].enumType);
+    if (const auto* env = specializedNominalEnvFor(result, syntheticEnumMethodBodies[ei].enumType);
         env != nullptr) {
       currentGenericTypes = *env;
     }
-    defineSyntheticEnumMethod(syntheticEnumMethodBodies[ei]);
+    defineSyntheticEnumMethod(result, syntheticEnumMethodBodies[ei]);
     currentGenericTypes = std::move(savedGenerics);
   }
 

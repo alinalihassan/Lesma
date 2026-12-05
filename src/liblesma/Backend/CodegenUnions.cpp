@@ -265,7 +265,8 @@ auto Codegen::emitEnumPayloadLoadFromSlot(llvm::Value* enumAllocaPtr, lesma::Typ
   return builder->CreateLoad(payloadLt, typedPtr, "enum.payload");
 }
 
-auto Codegen::emitEnumConstructValue(llvm::SMRange span, lesma::Type* enumTy, unsigned variantIndex,
+auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                     lesma::Type* enumTy, unsigned variantIndex,
                                      const std::vector<lesma::Value*>& payloadValues)
     -> std::unique_ptr<lesma::Value> {
   if (enumTy == nullptr || !enumTy->is(BaseType::TY_ENUM)) {
@@ -292,7 +293,7 @@ auto Codegen::emitEnumConstructValue(llvm::SMRange span, lesma::Type* enumTy, un
     Type* aggregatePayloadType = getEnumVariantAggregatePayloadType(enumTy, variantIndex);
     llvm::Value* payloadValue = nullptr;
     if (variant->payloadTypes.size() == 1U) {
-      auto casted = cast(span, payloadValues.front(), aggregatePayloadType);
+      auto casted = cast(result, span, payloadValues.front(), aggregatePayloadType);
       payloadValue = casted->getLlvmValue();
       if (TypeUtils::containsArcManagedValue(aggregatePayloadType) && !casted->getArcOwnedValue()) {
         emitRetainLoadedValue(aggregatePayloadType, payloadValue, casted->getStoresFuncValuePair());
@@ -304,7 +305,7 @@ auto Codegen::emitEnumConstructValue(llvm::SMRange span, lesma::Type* enumTy, un
       getOrCreateLlvmType(aggregatePayloadType);
       payloadValue = llvm::UndefValue::get(aggregatePayloadType->getLlvmType());
       for (size_t i = 0; i < payloadValues.size(); ++i) {
-        auto casted = cast(span, payloadValues[i], variant->payloadTypes[i]);
+        auto casted = cast(result, span, payloadValues[i], variant->payloadTypes[i]);
         if (TypeUtils::containsArcManagedValue(variant->payloadTypes[i]) &&
             !casted->getArcOwnedValue()) {
           emitRetainLoadedValue(variant->payloadTypes[i], casted->getLlvmValue(),
@@ -899,17 +900,20 @@ auto Codegen::emitAnyIsCheck(llvm::SMRange span, lesma::Value* value, lesma::Typ
   return makeBoolCompareResult(cmp);
 }
 
-auto Codegen::visit(const CastOp* node) -> void {
+auto Codegen::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  auto expr = evaluate(node->getExpression());
-  auto* castType = typeOf(node->getType());
+  auto expr = node->getExpression()->accept(*this);
+  auto* castType = (result = node->getType()->accept(*this))->getType();
   setDebugLoc(node->getSpan());
-  result = cast(node->getSpan(), expr.get(), castType);
+  result = cast(result, node->getSpan(), expr.get(), castType);
+  return result;
 }
 
-auto Codegen::visit(const IsOp* node) -> void {
+auto Codegen::visit(const IsOp* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  auto leftOwner = evaluate(node->getLeft());
+  auto leftOwner = node->getLeft()->accept(*this);
   // `make() is str` only reads the temporary's tag: release it once the check is emitted.
   auto releaseLeft = llvm::scope_exit([this, &leftOwner]() -> void {
     if (std::uncaught_exceptions() == 0) {
@@ -925,7 +929,7 @@ auto Codegen::visit(const IsOp* node) -> void {
   if (leftType != nullptr && leftType->is(BaseType::TY_ANY)) {
     result = emitAnyIsCheck(node->getSpan(), leftOwner.get(), rightType,
                             node->getOperator() == TokenType::IS_NOT);
-    return;
+    return result;
   }
 
   if (leftType != nullptr && leftType->is(BaseType::TY_UNION)) {
@@ -1003,7 +1007,7 @@ auto Codegen::visit(const IsOp* node) -> void {
     }
     result =
         std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()), val);
-    return;
+    return result;
   }
 
   if (leftType != nullptr && leftType->is(BaseType::TY_PTR) &&
@@ -1033,10 +1037,11 @@ auto Codegen::visit(const IsOp* node) -> void {
 
   result =
       std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()), val);
+  return result;
 }
 
-auto Codegen::cast(llvm::SMRange span, lesma::Value* val, lesma::Type* type)
-    -> std::unique_ptr<lesma::Value> {
+auto Codegen::cast(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, lesma::Value* val,
+                   lesma::Type* type) -> std::unique_ptr<lesma::Value> {
   // Every function value is the same closure pair at run time, so converting between function
   // types the typechecker accepted (e.g. `func() -> *str` for `func() -> T`, T = str) is free.
   if (type != nullptr && type->is(BaseType::TY_FUNCTION) && val != nullptr &&
@@ -1084,8 +1089,8 @@ auto Codegen::cast(llvm::SMRange span, lesma::Value* val, lesma::Type* type)
       }
       return displayName;
     };
-    auto unionArmAccepts = [this, &nominalTemplateName](auto&& self, lesma::Type* from,
-                                                        lesma::Type* to) -> bool {
+    auto unionArmAccepts = [this, &nominalTemplateName, &result](auto&& self, lesma::Type* from,
+                                                                 lesma::Type* to) -> bool {
       if (from == nullptr || to == nullptr) {
         return false;
       }
@@ -1139,8 +1144,8 @@ auto Codegen::cast(llvm::SMRange span, lesma::Value* val, lesma::Type* type)
         if (genericNames.empty()) {
           return true;
         }
-        const auto* fromEnv = specializedNominalEnvFor(from);
-        const auto* toEnv = specializedNominalEnvFor(to);
+        const auto* fromEnv = specializedNominalEnvFor(result, from);
+        const auto* toEnv = specializedNominalEnvFor(result, to);
         if (fromEnv == nullptr || toEnv == nullptr) {
           return true;
         }

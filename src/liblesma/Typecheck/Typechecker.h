@@ -92,7 +92,6 @@ class Typechecker final : public ASTVisitor {
   /** Shared primitive/pointer types, owned by \c typeCache (see TypeInterner). */
   TypeInterner types{
       [this](std::unique_ptr<Type> type) -> Type* { return cacheType(std::move(type)); }};
-  std::unique_ptr<Value> result; // Last expression type (type only, no LLVM value)
 
   std::string mainFilePath;
   /// Memo for mainFileIsStdlib(): the path it was computed for, and the answer.
@@ -301,24 +300,19 @@ class Typechecker final : public ASTVisitor {
                             std::set<std::pair<Type*, Type*>>& activePairs) -> void;
 
   auto cacheType(std::unique_ptr<Type> type) -> Type*;
-  /** Visit \p node and return its result's type (\c result stays set for callers that need more).
-   */
-  auto typeOf(const AST* node) -> Type*;
-  template <typename Node>
-  auto typeOf(const std::unique_ptr<Node>& node) -> Type* {
-    return typeOf(node.get());
-  }
   auto materializeImportedType(Type* type) -> Type*;
   /** Deep-copy a field graph for \c materializeImportedType (declaration symbols included). */
   [[nodiscard]] auto cloneImportedField(Field* field) -> std::unique_ptr<Field>;
   /** Primitive, pointer, function, tuple, and union type expressions; nullptr only for
    *  \c CUSTOM_TYPE. */
-  [[nodiscard]] auto tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type*;
-  auto resolveCustomTypeExpr(const TypeExpr* node) -> Type*;
-  auto resolveTypeAlias(const std::string& aliasName, llvm::SMRange span) -> Type*;
+  [[nodiscard]] auto tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& result,
+                                                 const TypeExpr* node) -> Type*;
+  auto resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, const TypeExpr* node) -> Type*;
+  auto resolveTypeAlias(std::unique_ptr<lesma::Value>& result, const std::string& aliasName,
+                        llvm::SMRange span) -> Type*;
   auto finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType, const std::string& aliasName)
       -> Type*;
-  auto resolveType(const TypeExpr* node) -> Type*;
+  auto resolveType(std::unique_ptr<lesma::Value>& result, const TypeExpr* node) -> Type*;
   /** Returns the unified type for binary ops, or nullptr if incompatible. */
   auto getExtendedType(Type* left, Type* right) -> Type*;
   /** Widen two types for a common supertype (nominal generics, assignability, recursive class
@@ -338,7 +332,8 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] static auto isSupportedUnionMemberType(Type* t) -> bool;
   [[nodiscard]] auto lookupUnionNarrowedType(Value* sym) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(const Expression* expr) const -> Type*;
-  [[nodiscard]] auto resolvedTypeIgnoringFlowNarrowing(const Expression* expr) -> Type*;
+  [[nodiscard]] auto resolvedTypeIgnoringFlowNarrowing(std::unique_ptr<lesma::Value>& result,
+                                                       const Expression* expr) -> Type*;
   [[nodiscard]] auto isStableSubscriptNarrowingIndex(const Expression* expr) const -> bool;
   auto appendUnionNarrowingExprKey(std::string& out, const Expression* expr) const -> bool;
   [[nodiscard]] auto tryGetUnionNarrowingKey(const Expression* expr) const
@@ -346,29 +341,30 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto tryGetIsOpUnionNarrowingKey(const IsOp* is) const
       -> std::optional<UnionNarrowingStableKey>;
   auto fillUnionNarrowingForIfBlock(
-      const If* node, unsigned blockIndex,
+      std::unique_ptr<lesma::Value>& result, const If* node, unsigned blockIndex,
       std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
                          UnionNarrowingStableKeyEq>& out) -> void;
   auto fillUnionNarrowingForFollowingStatements(
-      const If* node,
+      std::unique_ptr<lesma::Value>& result, const If* node,
       std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
                          UnionNarrowingStableKeyEq>& out) -> void;
   auto collectUnionNarrowingForConditionAssumption(
-      const Expression* cond, bool assumeTrue,
+      std::unique_ptr<lesma::Value>& result, const Expression* cond, bool assumeTrue,
       std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
                          UnionNarrowingStableKeyEq>& out) -> bool;
   [[nodiscard]] static auto rhsTypeIsUnionMember(Type* unionTy, Type* rhs) -> bool;
   [[nodiscard]] static auto unionCanSatisfyIsCheck(Type* unionTy, Type* rhs) -> bool;
-  void appendExcludedTypesFromPriorIsArms(const If* node, unsigned blockIndex,
-                                          const UnionNarrowingStableKey& key, Type* unionTy,
-                                          std::vector<Type*>& excluded);
+  void appendExcludedTypesFromPriorIsArms(std::unique_ptr<lesma::Value>& result, const If* node,
+                                          unsigned blockIndex, const UnionNarrowingStableKey& key,
+                                          Type* unionTy, std::vector<Type*>& excluded);
   /** Drop narrowing rooted at \p sym from every active frame (e.g. after assignment through it). */
   void invalidateUnionNarrowingForSymbol(Value* sym);
   /** Outermost identifier-like storage for an assignment LHS (for invalidating narrowing on `a.b`
    *  or `a[i]`). */
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;
   /** Declared/storage type for a dot-assignment target, not the flow-narrowed read type. */
-  [[nodiscard]] auto assignmentStorageTypeForDotLhs(const DotOp* lhs, Type* fallbackType) -> Type*;
+  [[nodiscard]] auto assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& result,
+                                                    const DotOp* lhs, Type* fallbackType) -> Type*;
   /** Remove union arms equal to types in \p toExclude (each match removes at most one arm).
    *  Returns nullptr if no arm was removed or no arm would remain. */
   auto narrowUnionByExcludingMembers(Type* unionTy, const std::vector<Type*>& toExclude) -> Type*;
@@ -378,27 +374,32 @@ class Typechecker final : public ASTVisitor {
    */
   auto typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* rightTy, llvm::SMRange span)
       -> Type*;
-  auto visitExprWithExpectedType(const Expression* node, Type* expected) -> void;
+  auto visitExprWithExpectedType(std::unique_ptr<lesma::Value>& result, const Expression* node,
+                                 Type* expected) -> void;
   [[nodiscard]] auto currentExpectedType() const -> Type*;
   [[nodiscard]] auto resolveMethodWithTraitEnv(Type* baseType, const std::string& methodName,
                                                const std::vector<Type*>& argTypes,
                                                llvm::SMRange span) -> ResolvedMethodCallInfo;
   auto resolveMethodReturnType(Type* baseType, const std::string& methodName,
                                const std::vector<Type*>& argTypes, llvm::SMRange span) -> Type*;
-  auto isMutableListReceiver(const Expression* expr) -> bool;
+  auto isMutableListReceiver(std::unique_ptr<lesma::Value>& result, const Expression* expr) -> bool;
   [[nodiscard]] auto isMutatingListFunction(const std::string& functionName) const -> bool;
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
-  auto visitListIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes) -> bool;
-  auto visitListMethodCall(Type* listType, const DotOp* node, const FuncCall* call) -> bool;
+  auto visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
+                              const std::vector<Type*>& argTypes) -> bool;
+  auto visitListMethodCall(std::unique_ptr<lesma::Value>& result, Type* listType, const DotOp* node,
+                           const FuncCall* call) -> bool;
   /** Map compound-assignment operator to the corresponding binary operator; nullopt if not
    * compound. */
   auto compoundToBinaryOp(TokenType op) -> std::optional<TokenType>;
 
   [[nodiscard]] auto typeAsPtrIfClassForOverload(Type* t) -> Type*;
-  [[nodiscard]] auto overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*>;
-  void collectExplicitTypesFromCallByVisit(const FuncCall* call, std::vector<Type*>& out);
+  [[nodiscard]] auto overloadArgTypesFromCall(std::unique_ptr<lesma::Value>& result,
+                                              const FuncCall* fc) -> std::vector<Type*>;
+  void collectExplicitTypesFromCallByVisit(std::unique_ptr<lesma::Value>& result,
+                                           const FuncCall* call, std::vector<Type*>& out);
   [[nodiscard]] auto lookupFunctionInScopeThenImportedModuleCaches(
       const std::string& name, const std::vector<Type*>& methodArgTypes,
       Type* requiredDeclaredInClass = nullptr,
@@ -416,19 +417,24 @@ class Typechecker final : public ASTVisitor {
       const std::vector<Type*>& argTypes, const std::unordered_map<std::string, Type*>* superSeed)
       -> Value*;
   void finalizeResolvedMethodCallTyping(
-      FuncCall* fc, Value* method, std::unordered_map<std::string, Type*>& methodTypeEnv,
+      std::unique_ptr<lesma::Value>& result, FuncCall* fc, Value* method,
+      std::unordered_map<std::string, Type*>& methodTypeEnv,
       const std::vector<Type*>& methodArgTypes, llvm::SMRange span,
       const std::function<void(std::unordered_map<std::string, Type*>&)>& afterExplicitBindings =
           {});
-  void handleDotOpTyImportReceiver(const DotOp* node);
-  void typecheckDotOpSuperDispatch(const DotOp* node);
-  void typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type* base,
+  void handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  void typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  void typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::Value>& result,
+                                             const DotOp* node, Type* base,
                                              bool dotLeftDenotesTypeName);
-  void tryPeelDotReceiverFromNamedImportStub(const DotOp* node, Type*& base,
+  void tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::Value>& result,
+                                             const DotOp* node, Type*& base,
                                              bool& dotLeftDenotesTypeName);
-  void typecheckDotUnionMethodCall(Type* unionTy, const DotOp* node, FuncCall* fc);
-  [[nodiscard]] auto maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* node,
-                                                                 std::vector<Type*>& argTypes)
+  void typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& result, Type* unionTy,
+                                   const DotOp* node, FuncCall* fc);
+  [[nodiscard]] auto
+  maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<lesma::Value>& result,
+                                              const FuncCall* node, std::vector<Type*>& argTypes)
       -> bool;
   [[nodiscard]] auto materializeForCallSite(Type* t, SymbolTable* importedScope) -> Type*;
   /** If true (generic class only), \c tryFinishGenericClassCallWithInferredTypeArgs is skipped so
@@ -438,25 +444,28 @@ class Typechecker final : public ASTVisitor {
   void visitCallArgumentsIgnoringResult(const FuncCall* fc);
   /** If lookup missed, resolve imports / class value / string-literal repair. Returns true if
    *  \c visit(FuncCall) should return immediately (result may be set). */
-  auto resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node, std::vector<Type*>& argTypes,
+  auto resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Value>& result,
+                                          const FuncCall* node, std::vector<Type*>& argTypes,
                                           SymbolTable*& importedScope,
                                           bool& funcCallResolvedViaImportedNameBinding,
                                           Value*& callee) -> bool;
   void retypeCallArgumentsWithExpectedParams(
-      const FuncCall* node, Type* funcType,
+      std::unique_ptr<lesma::Value>& result, const FuncCall* node, Type* funcType,
       const std::unordered_map<std::string, Type*>& genericBindings, std::vector<Type*>& argTypes);
-  void completeOrdinaryFuncCallTyping(const FuncCall* node, Value* callee,
-                                      SymbolTable* importedScope, std::vector<Type*> argTypes);
+  void completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
+                                      Value* callee, SymbolTable* importedScope,
+                                      std::vector<Type*> argTypes);
   void finishGenericClassCallWithExplicitTypeArgs(
-      const FuncCall* callSite, Type* classType, const std::vector<Type*>& argTypes,
-      SymbolTable* ctorLookupScope, bool markConstructorSymbolRead,
-      const std::function<void()>& afterSpecialize = {});
+      std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
+      const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
+      bool markConstructorSymbolRead, const std::function<void()>& afterSpecialize = {});
   [[nodiscard]] auto tryFinishGenericClassCallWithInferredTypeArgs(
-      const FuncCall* callSite, Type* classType, const std::vector<Type*>& argTypes,
-      SymbolTable* ctorLookupScope, bool markConstructorSymbolRead,
-      const std::function<void()>& afterSuccess) -> bool;
+      std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
+      const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
+      bool markConstructorSymbolRead, const std::function<void()>& afterSuccess) -> bool;
   void typecheckExplicitResolvedMethodTypeArgsIfPresent(
-      const FuncCall* fc, Type* methodType, std::unordered_map<std::string, Type*>& methodTypeEnv,
+      std::unique_ptr<lesma::Value>& result, const FuncCall* fc, Type* methodType,
+      std::unordered_map<std::string, Type*>& methodTypeEnv,
       const std::vector<Type*>& methodArgTypes, llvm::SMRange span);
   void mergeMethodGenericParamsFromArgumentsWhenNoExplicitTypeArgs(
       const FuncCall* fc, Type* methodType, const std::vector<Type*>& methodArgTypes,
@@ -465,7 +474,8 @@ class Typechecker final : public ASTVisitor {
                                     const std::unordered_map<std::string, Type*>& inferredBindings,
                                     llvm::SMRange span,
                                     const std::vector<std::string>* allowedGenericNames = nullptr);
-  [[nodiscard]] auto traitRequirementParamLookupTypes(Type* selfPtr, const FuncDecl* req)
+  [[nodiscard]] auto traitRequirementParamLookupTypes(std::unique_ptr<lesma::Value>& result,
+                                                      Type* selfPtr, const FuncDecl* req)
       -> std::vector<Type*>;
 
   /** Returns true if some path through the statements reaches end of block without a return. */
@@ -473,23 +483,27 @@ class Typechecker final : public ASTVisitor {
   /** Returns true if the block always returns on every path. */
   auto blockAlwaysReturns(const Compound* body) -> bool;
 
-  auto buildMethodFunctionType(FuncDecl* decl, Type* classType) -> Type*;
-  auto registerTraitDefaultMethodSymbol(SymbolTable* insertScope, Type* classType, FuncDecl* req)
+  auto buildMethodFunctionType(std::unique_ptr<lesma::Value>& result, FuncDecl* decl,
+                               Type* classType) -> Type*;
+  auto registerTraitDefaultMethodSymbol(std::unique_ptr<lesma::Value>& result,
+                                        SymbolTable* insertScope, Type* classType, FuncDecl* req)
       -> void;
-  auto typecheckTraitDefaultBodies(const Class* classNode, Type* classType,
-                                   SymbolTable* methodInsertScope) -> void;
-  auto checkTraitImplementation(const Class* classNode, Type* classType,
-                                SymbolTable* methodInsertScope) -> void;
+  auto typecheckTraitDefaultBodies(std::unique_ptr<lesma::Value>& result, const Class* classNode,
+                                   Type* classType, SymbolTable* methodInsertScope) -> void;
+  auto checkTraitImplementation(std::unique_ptr<lesma::Value>& result, const Class* classNode,
+                                Type* classType, SymbolTable* methodInsertScope) -> void;
   /** Replace `currentGenericTypes` with a copy that includes bindings for the trait's generic
    * parameters from `impl Trait<...>` (e.g. `Iterable<T>` or `Iterable<int>`). */
-  auto mergeTraitImplTypeArgsIntoCurrentGenericEnv(const Class* classNode, size_t traitClauseIndex,
+  auto mergeTraitImplTypeArgsIntoCurrentGenericEnv(std::unique_ptr<lesma::Value>& result,
+                                                   const Class* classNode, size_t traitClauseIndex,
                                                    const TraitDecl* trait) -> void;
   auto verifyGenericTraitBounds(Value* callee, const std::unordered_map<std::string, Type*>& subs,
                                 llvm::SMRange span) -> void;
   auto classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool;
 
   /** Register trait AST nodes from an imported file so `impl Trait` resolves in the importer. */
-  auto registerTraitsFromImportedModule(const std::string& absolutePath) -> void;
+  auto registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>& result,
+                                        const std::string& absolutePath) -> void;
 
   /** `Iterator<int>` -> `Iterator` for trait registry / implTraitNames lookup. */
   [[nodiscard]] auto traitExistentialBaseName(const std::string& displayName) -> std::string;
@@ -574,50 +588,50 @@ public:
   auto takeImportedModules()
       -> std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>;
 
-  auto visit(const Statement* node) -> void override;
-  auto visit(const Compound* node) -> void override;
-  auto visit(const VarDecl* node) -> void override;
-  auto visit(const If* node) -> void override;
-  auto visit(const While* node) -> void override;
-  auto visit(const ForIn* node) -> void override;
-  auto visit(const Import* node) -> void override;
-  auto visit(const TypeAlias* node) -> void override;
-  auto visit(const Enum* node) -> void override;
-  auto visit(const Class* node) -> void override;
+  auto visit(const Statement* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Compound* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const If* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const While* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ForIn* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Import* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Enum* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Class* node) -> std::unique_ptr<lesma::Value> override;
   auto declareClassStub(const Class* node, SymbolTable* outerScope) -> Type*;
   auto hoistClassDeclarations(const Compound* node) -> void;
-  auto runPendingTraitImplChecks() -> void;
-  auto visit(const TraitDecl* node) -> void override;
-  auto visit(const FuncDecl* node) -> void override;
-  auto visit(const ExternFuncDecl* node) -> void override;
-  auto visit(const Assignment* node) -> void override;
-  auto visit(const Break* node) -> void override;
-  auto visit(const Continue* node) -> void override;
-  auto visit(const Return* node) -> void override;
-  auto visit(const Defer* node) -> void override;
-  auto visit(const UnimplementedStatement* node) -> void override;
-  auto visit(const ExpressionStatement* node) -> void override;
+  auto runPendingTraitImplChecks(std::unique_ptr<lesma::Value>& result) -> void;
+  auto visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Assignment* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Break* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Continue* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Return* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Defer* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const UnimplementedStatement* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> override;
 
-  auto visit(const Expression* node) -> void override;
-  auto visit(const FuncCall* node) -> void override;
-  auto visit(const LambdaExpr* node) -> void override;
-  auto visit(const BinaryOp* node) -> void override;
-  auto visit(const SubscriptOp* node) -> void override;
-  auto visit(const DotOp* node) -> void override;
-  auto visit(const CastOp* node) -> void override;
-  auto visit(const IsOp* node) -> void override;
-  auto visit(const MatchExpr* node) -> void override;
-  auto visit(const BlockExpr* node) -> void override;
-  auto visit(const UnaryOp* node) -> void override;
-  auto visit(const Literal* node) -> void override;
-  auto visit(const SuperExpr* node) -> void override;
-  auto visit(const StringInterpolation* node) -> void override;
-  auto visit(const ListLiteral* node) -> void override;
-  auto visit(const DictLiteral* node) -> void override;
-  auto visit(const TupleLiteral* node) -> void override;
-  auto visit(const Else* node) -> void override;
+  auto visit(const Expression* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const SubscriptOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const DotOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const CastOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const IsOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Literal* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const StringInterpolation* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Else* node) -> std::unique_ptr<lesma::Value> override;
 
-  auto visit(const TypeExpr* node) -> void override;
+  auto visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> override;
 
   [[nodiscard]] auto isAllowedStringInterpolationExprType(Type* t) const -> bool;
   auto getStdStrType(llvm::SMRange span) -> Type*;

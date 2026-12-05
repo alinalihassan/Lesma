@@ -217,7 +217,8 @@ void Typechecker::markImportNameStubUsedForQualifiedAccess(const std::string& mo
   }
 }
 
-auto Typechecker::registerTraitsFromImportedModule(const std::string& absolutePath) -> void {
+auto Typechecker::registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>& result,
+                                                   const std::string& absolutePath) -> void {
   if (absolutePath.empty()) {
     return;
   }
@@ -246,7 +247,7 @@ auto Typechecker::registerTraitsFromImportedModule(const std::string& absolutePa
         for (FuncDecl* req : tr->getRequirements()) {
           if (traitTy != nullptr) {
             traitMethodSignatures[tr->getIdentifier()][req->getName()].push_back(
-                buildMethodFunctionType(req, traitTy));
+                buildMethodFunctionType(result, req, traitTy));
           }
         }
         currentGenericTypes = std::move(savedImpTraitG);
@@ -256,9 +257,10 @@ auto Typechecker::registerTraitsFromImportedModule(const std::string& absolutePa
   scope = savedScope;
 }
 
-auto Typechecker::visit(const Import* node) -> void {
+auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   if (!declarationPass) {
-    return;
+    return result;
   }
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
   const std::string resolvedPath = resolveImportPath(node->getFilePath(), node->isStd());
@@ -271,7 +273,7 @@ auto Typechecker::visit(const Import* node) -> void {
     importType->setDeclarationFilePath(
         std::filesystem::absolute(std::filesystem::path(resolvedPath)).lexically_normal().string());
   }
-  registerTraitsFromImportedModule(importType->getDeclarationFilePath());
+  registerTraitsFromImportedModule(result, importType->getDeclarationFilePath());
   auto addImportSymbol = [this, &importType](const std::string& name, llvm::SMRange declSpan) {
     if (!name.empty()) {
       auto symbol = std::make_unique<Value>(name, importType);
@@ -291,7 +293,7 @@ auto Typechecker::visit(const Import* node) -> void {
         throw TypeCheckError(node->getSpan(), msg);
       }
       recoverFromTypeError(TypeCheckError(node->getSpan(), msg));
-      return;
+      return result;
     }
     for (const std::string& name : discovery.names) {
       if (importedNameToSource.contains(name)) {
@@ -308,7 +310,7 @@ auto Typechecker::visit(const Import* node) -> void {
     addImportSymbol(aliasName,
                     node->getAliasSpan().isValid() ? node->getAliasSpan() : node->getSpan());
     importAliasToPath[aliasName] = resolvedPath;
-    return;
+    return result;
   }
   if (node->getImportedNames().empty()) {
     std::string aliasName =
@@ -316,7 +318,7 @@ auto Typechecker::visit(const Import* node) -> void {
     addImportSymbol(aliasName,
                     node->getAliasSpan().isValid() ? node->getAliasSpan() : node->getSpan());
     importAliasToPath[aliasName] = resolvedPath;
-    return;
+    return result;
   }
   for (const ImportedNameBinding& binding : node->getImportedNames()) {
     const std::string& name = binding.name;
@@ -330,6 +332,7 @@ auto Typechecker::visit(const Import* node) -> void {
     importedNameToSource[localName] = std::make_pair(resolvedPath, name);
     insertImportedVariableAlias(resolvedPath, name, localName);
   }
+  return result;
 }
 
 } // namespace lesma

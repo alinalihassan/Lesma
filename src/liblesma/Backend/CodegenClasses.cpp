@@ -174,7 +174,8 @@ auto Codegen::classTypeDeclaresIterable(lesma::Type* classTy) const -> bool {
                              [](const std::string& n) -> bool { return n == "Iterable"; });
 }
 
-auto Codegen::buildClassMethodParamTypesForLookup(const FuncDecl* node)
+auto Codegen::buildClassMethodParamTypesForLookup(std::unique_ptr<lesma::Value>& result,
+                                                  const FuncDecl* node)
     -> std::vector<lesma::Type*> {
   std::vector<lesma::Type*> paramTypes;
   if (selfSymbol != nullptr && !node->getIsStatic()) {
@@ -185,11 +186,11 @@ auto Codegen::buildClassMethodParamTypesForLookup(const FuncDecl* node)
     std::unique_ptr<lesma::Value> defaultValResult;
 
     if (param->type) {
-      param->type->accept(*this);
+      result = param->type->accept(*this);
       typeResult = std::move(result);
     }
     if (param->defaultVal) {
-      param->defaultVal->accept(*this);
+      result = param->defaultVal->accept(*this);
       defaultValResult = std::move(result);
       if (!typeResult) {
         typeResult = std::make_unique<Value>(*defaultValResult);
@@ -372,9 +373,9 @@ auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Ty
   return existingFunc;
 }
 
-auto Codegen::emitFieldDefaultStore(const VarDecl* field, lesma::Type* storageTy,
-                                    llvm::Value* slotPtr) -> void {
-  field->getValue()->accept(*this);
+auto Codegen::emitFieldDefaultStore(std::unique_ptr<lesma::Value>& result, const VarDecl* field,
+                                    lesma::Type* storageTy, llvm::Value* slotPtr) -> void {
+  result = field->getValue()->accept(*this);
   if (storageTy->is(BaseType::TY_FUNCTION)) {
     llvm::Value* pair = emitFuncValuePairAggregate(result->getLlvmValue(),
                                                    field->getIdentifier()->getValue() + ".fnpair");
@@ -384,14 +385,15 @@ auto Codegen::emitFieldDefaultStore(const VarDecl* field, lesma::Type* storageTy
     builder->CreateStore(pair, slotPtr);
     return;
   }
-  auto rhs = cast(field->getValue()->getSpan(), result.get(), storageTy);
+  auto rhs = cast(result, field->getValue()->getSpan(), result.get(), storageTy);
   if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storageTy)) {
     emitRetainLoadedValue(storageTy, rhs->getLlvmValue(), result->getStoresFuncValuePair());
   }
   builder->CreateStore(rhs->getLlvmValue(), slotPtr);
 }
 
-auto Codegen::emitExplicitConstructorFieldDefaults(lesma::Value* ctorSym, const FuncDecl* node)
+auto Codegen::emitExplicitConstructorFieldDefaults(std::unique_ptr<lesma::Value>& result,
+                                                   lesma::Value* ctorSym, const FuncDecl* node)
     -> void {
   // `var label: str = "x"` initializes the field before an explicit `func new` body runs (as
   // property initializers do in Swift and TypeScript); without this only synthesized
@@ -437,11 +439,12 @@ auto Codegen::emitExplicitConstructorFieldDefaults(lesma::Value* ctorSym, const 
     auto const layoutIdx = static_cast<unsigned>(layoutIt - layoutFields.begin());
     unsigned const structIdx = TypeUtils::classDataFieldStructIndex(classType, layoutIdx);
     llvm::Value* slotPtr = builder->CreateStructGEP(structTy, selfPtr, structIdx, name + ".ptr");
-    emitFieldDefaultStore(v, (*layoutIt)->type, slotPtr);
+    emitFieldDefaultStore(result, v, (*layoutIt)->type, slotPtr);
   }
 }
 
-auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Class* astNode)
+auto Codegen::defineSynthesizedClassConstructor(std::unique_ptr<lesma::Value>& result,
+                                                lesma::Value* ctorSym, const Class* astNode)
     -> void {
   SymbolTable* savedScope = scope;
   scope = ctorSym->getBodyScope();
@@ -534,7 +537,7 @@ auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Cla
                                                     v->getIdentifier()->getValue() + ".ptr");
     layoutIdx++;
     if (v->getValue() != nullptr) {
-      emitFieldDefaultStore(v, storageTy, slotPtr);
+      emitFieldDefaultStore(result, v, storageTy, slotPtr);
     } else {
       Value* ps = scope->lookup(v->getIdentifier()->getValue());
       if (ps == nullptr) {
@@ -701,11 +704,14 @@ auto Codegen::emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* obje
   }
 }
 
-auto Codegen::visit(const TraitDecl* /*node*/) -> void {
+auto Codegen::visit(const TraitDecl* /*node*/) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   // Trait declarations are typechecking-only; witnesses are emitted per impl site when used.
+  return result;
 }
 
-auto Codegen::visit(const Class* node) -> void {
+auto Codegen::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   if (!node->getGenericParams().empty()) {
     genericClasses[node->getIdentifier()] = node;
@@ -714,10 +720,10 @@ auto Codegen::visit(const Class* node) -> void {
       genericSymbol->setGenericClassTemplate(node);
       // Globals must exist before `Box.tag`-style use that precedes any specialization.
       if (genericSymbol->getType() != nullptr) {
-        emitClassStaticFieldGlobals(genericSymbol->getType(), node);
+        emitClassStaticFieldGlobals(result, genericSymbol->getType(), node);
       }
     }
-    return;
+    return result;
   }
 
   lesma::Value* existingStruct = scope->lookupStruct(node->getIdentifier());
@@ -741,10 +747,11 @@ auto Codegen::visit(const Class* node) -> void {
   selfSymbol = methodSelfSymbols.back().get();
   auto hasConstructor = false;
   for (auto* func : node->getMethods()) {
-    func->accept(*this);
+    result = func->accept(*this);
     if (func->getName() == "new") {
       hasConstructor = true;
-      std::vector<lesma::Type*> constructorParams = buildClassMethodParamTypesForLookup(func);
+      std::vector<lesma::Type*> constructorParams =
+          buildClassMethodParamTypesForLookup(result, func);
       auto* constructor = scope->lookupFunction("new", constructorParams);
       existingStruct->setConstructor(constructor);
     }
@@ -767,7 +774,7 @@ auto Codegen::visit(const Class* node) -> void {
         if (explicitMethodNames.contains(req->getName())) {
           continue;
         }
-        req->accept(*this);
+        result = req->accept(*this);
       }
     }
   }
@@ -777,14 +784,16 @@ auto Codegen::visit(const Class* node) -> void {
     existingStruct->setConstructor(synthCtor);
   }
 
-  emitClassStaticFieldGlobals(type, node);
+  emitClassStaticFieldGlobals(result, type, node);
 
   getOrEmitClassVtableGlobal(type, node);
 
   selfSymbol = nullptr;
+  return result;
 }
 
-auto Codegen::emitClassStaticFieldGlobals(lesma::Type* classTy, const Class* astNode) -> void {
+auto Codegen::emitClassStaticFieldGlobals(std::unique_ptr<lesma::Value>& result,
+                                          lesma::Type* classTy, const Class* astNode) -> void {
   if (classTy == nullptr || astNode == nullptr) {
     return;
   }
@@ -829,7 +838,7 @@ auto Codegen::emitClassStaticFieldGlobals(lesma::Type* classTy, const Class* ast
     sym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
     registerModuleArcRoot(gv, fieldTy, gvName, sym->getStoresFuncValuePair());
     if (vd->getValue() != nullptr) {
-      vd->getValue()->accept(*this);
+      result = vd->getValue()->accept(*this);
       auto* valueResult = result.get();
       const bool funcPairStorage =
           fieldTy->is(BaseType::TY_FUNCTION) && sym->getStoresFuncValuePair();
@@ -851,7 +860,7 @@ auto Codegen::emitClassStaticFieldGlobals(lesma::Type* classTy, const Class* ast
           }
           builder->CreateStore(loaded, gv);
         } else {
-          auto rhs = cast(vd->getValue()->getSpan(), valueResult, fieldTy);
+          auto rhs = cast(result, vd->getValue()->getSpan(), valueResult, fieldTy);
           if (!valueResult->getArcOwnedValue() && TypeUtils::containsArcManagedValue(fieldTy)) {
             emitRetainLoadedValue(fieldTy, rhs->getLlvmValue(), false);
           }
@@ -869,7 +878,7 @@ auto Codegen::emitClassStaticFieldGlobals(lesma::Type* classTy, const Class* ast
           sym->setClosureCalleeUsesEnvParameter(true);
         }
       } else {
-        auto rhs = cast(vd->getValue()->getSpan(), valueResult, fieldTy);
+        auto rhs = cast(result, vd->getValue()->getSpan(), valueResult, fieldTy);
         if (!valueResult->getArcOwnedValue() && TypeUtils::containsArcManagedValue(fieldTy)) {
           emitRetainLoadedValue(fieldTy, rhs->getLlvmValue(), false);
         }
@@ -894,7 +903,8 @@ auto Codegen::llvmGlobalForClassStaticField(lesma::Type* classTy, const std::str
   return tf->getDeclarationSymbol()->getLlvmValue();
 }
 
-auto Codegen::visit(const Enum* node) -> void {
+auto Codegen::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   if (!node->getGenericParams().empty()) {
     genericEnums[node->getIdentifier()] = node;
@@ -916,12 +926,12 @@ auto Codegen::visit(const Enum* node) -> void {
       selfSymbol = methodSelfSymbols.back().get();
       for (FuncDecl* func : node->getMethods()) {
         if (!func->getGenericParams().empty()) {
-          func->accept(*this);
+          result = func->accept(*this);
         }
       }
       selfSymbol = nullptr;
     }
-    return;
+    return result;
   }
   lesma::Value* existingEnum = scope->lookupStruct(node->getIdentifier());
   if (existingEnum == nullptr) {
@@ -938,7 +948,7 @@ auto Codegen::visit(const Enum* node) -> void {
   methodSelfSymbols.back()->setExported(node->isExported());
   selfSymbol = methodSelfSymbols.back().get();
   for (FuncDecl* func : node->getMethods()) {
-    func->accept(*this);
+    result = func->accept(*this);
   }
   auto variants = type->getEnumVariants();
   for (unsigned i = 0; i < variants.size(); ++i) {
@@ -949,6 +959,7 @@ auto Codegen::visit(const Enum* node) -> void {
                                        SyntheticEnumMethodKind::CONSTRUCTOR);
   }
   selfSymbol = nullptr;
+  return result;
 }
 
 auto Codegen::emitEnumMonomorph(lesma::Type* specialized, const Enum* templateAst)
@@ -1079,7 +1090,8 @@ auto Codegen::declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const En
   return existing;
 }
 
-auto Codegen::defineSyntheticEnumMethod(const SyntheticEnumMethodBody& body) -> void {
+auto Codegen::defineSyntheticEnumMethod(std::unique_ptr<lesma::Value>& result,
+                                        const SyntheticEnumMethodBody& body) -> void {
   if (body.symbol == nullptr || body.enumType == nullptr ||
       body.symbol->getLlvmValue() == nullptr) {
     return;
@@ -1115,7 +1127,7 @@ auto Codegen::defineSyntheticEnumMethod(const SyntheticEnumMethodBody& body) -> 
       payloadStorage.push_back(std::make_unique<Value>("", loweredParam, args[i]));
       payloadValues.push_back(payloadStorage.back().get());
     }
-    auto constructed = emitEnumConstructValue(variant->getDeclarationSpan(), body.enumType,
+    auto constructed = emitEnumConstructValue(result, variant->getDeclarationSpan(), body.enumType,
                                               body.variantIndex, payloadValues);
     builder->CreateRet(constructed->getLlvmValue());
     break;

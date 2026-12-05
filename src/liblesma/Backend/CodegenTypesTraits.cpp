@@ -53,7 +53,8 @@ auto Codegen::roundUnionTagToSupportedBitWidth(unsigned minBits) -> unsigned {
   return 0;
 }
 
-auto Codegen::visit(const TypeExpr* node) -> void {
+auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   // For primitive types, cache them so they survive beyond result's lifetime
   // This is needed because setReturnType and similar store raw Type* pointers
   if (node->getType() == TokenType::INT_TYPE) {
@@ -99,7 +100,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
     auto* type = types.primitive(BaseType::TY_NULL, builder->getPtrTy());
     result = std::make_unique<Value>(type);
   } else if (node->getType() == TokenType::PTR_TYPE) {
-    node->getElementType()->accept(*this);
+    result = node->getElementType()->accept(*this);
     // Function type is already a pointer at LLVM level; `*func(...)` is optional
     // sugar for the same nominal type, so do not add another pointer layer.
     if (!result->getType()->is(BaseType::TY_FUNCTION)) {
@@ -107,12 +108,12 @@ auto Codegen::visit(const TypeExpr* node) -> void {
       result = std::make_unique<Value>(type);
     }
   } else if (node->getType() == TokenType::FUNC_TYPE) {
-    auto retType = evaluate(node->getReturnType());
+    auto retType = node->getReturnType()->accept(*this);
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<lesma::Type*> paramTypes;
     std::vector<llvm::Type*> paramLLVMTypes;
     for (auto* paramType : node->getParams()) {
-      paramType->accept(*this);
+      result = paramType->accept(*this);
       paramLLVMTypes.push_back(result->getType()->getLlvmType());
       paramTypes.push_back(result->getType());
       fields.push_back(std::make_unique<Field>(result->getName(), result->getType()));
@@ -129,7 +130,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
     std::vector<std::unique_ptr<Field>> fields;
     std::string displayName = "tuple<";
     for (TypeExpr* param : node->getParams()) {
-      Type* elemTy = typeOf(param);
+      Type* elemTy = (result = param->accept(*this))->getType();
       if (!fields.empty()) {
         displayName += ", ";
       }
@@ -146,7 +147,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
     std::vector<Type*> members;
     members.reserve(node->getParams().size());
     for (TypeExpr* param : node->getParams()) {
-      param->accept(*this);
+      result = param->accept(*this);
       members.push_back(result->getType());
     }
     auto [unique, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
@@ -173,11 +174,11 @@ auto Codegen::visit(const TypeExpr* node) -> void {
     if (git != currentGenericTypes.end()) {
       result = std::make_unique<Value>(git->second);
       result->setCategory(ValueCategory::TYPE_SYMBOL);
-      return;
+      return result;
     }
     std::vector<lesma::Type*> explicitTypeArgs;
     for (auto* typeArg : node->getTypeArgs()) {
-      typeArg->accept(*this);
+      result = typeArg->accept(*this);
       explicitTypeArgs.push_back(result->getType());
     }
     if (Value* resolvedSym = node->getResolvedSymbol();
@@ -186,7 +187,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
       getOrCreateLlvmType(resolvedSym->getType());
       result = std::make_unique<Value>(*resolvedSym);
       result->setType(resolvedSym->getType());
-      return;
+      return result;
     }
     if (lookupName == "__buffer") {
       if (explicitTypeArgs.size() != 1U) {
@@ -197,7 +198,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
       type->setDisplayName(node->getName());
       getOrCreateLlvmType(type);
       result = std::make_unique<Value>(type);
-      return;
+      return result;
     }
     auto* typ = scope->lookupType(lookupName);
     auto* sym = scope->lookupStruct(lookupName);
@@ -212,7 +213,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
       } else {
         result = std::make_unique<Value>(typ);
       }
-      return;
+      return result;
     }
     if (sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
@@ -232,7 +233,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
                            node->getName());
       }
       if (templateClass != nullptr) {
-        sym = specializeClass(templateClass, {}, explicitTypeArgs);
+        sym = specializeClass(result, templateClass, {}, explicitTypeArgs);
         typ = sym->getType();
       } else {
         Type* templateType = sym->getType();
@@ -313,6 +314,7 @@ auto Codegen::visit(const TypeExpr* node) -> void {
   } else {
     throw CodegenError(node->getSpan(), "Unimplemented type {}", NAMEOF_ENUM(node->getType()));
   }
+  return result;
 }
 
 auto Codegen::pushGenericTypeFallback(const std::unordered_map<std::string, lesma::Type*>* env)
@@ -876,7 +878,7 @@ auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::s
   std::vector<lesma::Type*> lookupArgs = {selfPtr};
   for (Parameter* p : req->getParameters()) {
     if (p->type != nullptr) {
-      lesma::Type* pt = typeOf(p->type);
+      lesma::Type* pt = p->type->accept(*this)->getType();
       if (pt->is(BaseType::TY_CLASS)) {
         pt = types.pointerTo(pt, builder->getPtrTy());
       }
@@ -1054,12 +1056,12 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
   try {
     for (Parameter* p : req->getParameters()) {
       if (p->type != nullptr) {
-        lesma::Type* pt = typeOf(p->type);
+        lesma::Type* pt = p->type->accept(*this)->getType();
         getOrCreateLlvmType(pt);
         tparams.push_back(pt->getLlvmType());
       }
     }
-    retLesma = typeOf(req->getReturnType());
+    retLesma = req->getReturnType()->accept(*this)->getType();
     getOrCreateLlvmType(retLesma);
   } catch (...) {
     currentGenericTypes = std::move(savedGenerics);

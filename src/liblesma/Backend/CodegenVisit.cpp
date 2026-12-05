@@ -146,17 +146,8 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
   // constructor re-entrancy when creating Codegens for imported modules.
 }
 
-auto Codegen::evaluate(const AST* node) -> std::unique_ptr<lesma::Value> {
-  node->accept(*this);
-  return std::move(result);
-}
-
-auto Codegen::typeOf(const AST* node) -> lesma::Type* {
-  node->accept(*this);
-  return result->getType();
-}
-
-auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node) -> void {
+auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value* value,
+                             const FuncDecl* node) -> void {
   bool const isMethod = value->getDeclarationKind() == ValueDeclarationKind::METHOD;
   auto const fieldsForParams = value->getType()->getFields();
   bool const usesImplicitSelfParam = isMethod && !value->isStaticMethod() &&
@@ -291,9 +282,9 @@ auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node) -> void 
   // object's vtable and break dynamic dispatch (traits / overrides).
 
   if (usesImplicitSelfParam && node->getName() == "new") {
-    emitExplicitConstructorFieldDefaults(value, node);
+    emitExplicitConstructorFieldDefaults(result, value, node);
   }
-  node->getBody()->accept(*this);
+  result = node->getBody()->accept(*this);
 
   // Falling off the end of the body: run the defers there too (an earlier `return` elsewhere in the
   // body ran them only on its own path).
@@ -372,7 +363,8 @@ auto Codegen::remapCodegenTemplateBodyScope(SymbolTable* t) const -> SymbolTable
   return t;
 }
 
-auto Codegen::defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) -> void {
+auto Codegen::defineLambdaFunction(std::unique_ptr<lesma::Value>& result, lesma::Value* value,
+                                   const LambdaExpr* node) -> void {
   SymbolTable* savedScope = scope;
   scope = value->getBodyScope();
   if (scope != nullptr) {
@@ -453,7 +445,7 @@ auto Codegen::defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) 
   }
 
   if (node->isExpressionBody()) {
-    node->getExpressionBody()->accept(*this);
+    result = node->getExpressionBody()->accept(*this);
     llvm::Value* rv = result != nullptr ? result->getLlvmValue() : nullptr;
     Type* rt = value->getType()->getReturnType();
     flushDeferredFramesForReturn();
@@ -471,7 +463,7 @@ auto Codegen::defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) 
       builder->CreateRet(rv);
     }
   } else if (node->getBlockBody() != nullptr) {
-    node->getBlockBody()->accept(*this);
+    result = node->getBlockBody()->accept(*this);
     if (!builder->GetInsertBlock()->hasTerminator()) {
       Type* rt = value->getType()->getReturnType();
       if (rt != nullptr && rt->is(BaseType::TY_VOID)) {
@@ -524,19 +516,25 @@ auto Codegen::getFuncValuePairLlvmType() -> llvm::StructType* {
   return funcValuePairLlvmType;
 }
 
-auto Codegen::visit(const Statement* node) -> void {
+auto Codegen::visit(const Statement* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   lesma::print("Visited a blank statement\n{}", node->toString(sourceManager.get(), "", true));
+  return result;
 }
 
-auto Codegen::visit(const Expression* node) -> void {
+auto Codegen::visit(const Expression* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   lesma::print("Visited a blank expression\n{}", node->toString(sourceManager.get(), "", true));
+  return result;
 }
 
-auto Codegen::visit(const Compound* node) -> void {
+auto Codegen::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   for (auto* elem : node->getChildren()) {
-    elem->accept(*this);
+    result = elem->accept(*this);
   }
+  return result;
 }
 
 auto Codegen::typeContainsUnboundGenericImpl(lesma::Type* type,
@@ -623,7 +621,8 @@ auto Codegen::llvmStorageTypeForVarSlot(lesma::Type* storedType, lesma::Value* e
   return storageLlvmTy;
 }
 
-auto Codegen::emitSimpleClassPtrOrCastStore(llvm::SMRange span, llvm::Value* destPtr,
+auto Codegen::emitSimpleClassPtrOrCastStore(std::unique_ptr<lesma::Value>& result,
+                                            llvm::SMRange span, llvm::Value* destPtr,
                                             std::unique_ptr<lesma::Value>& valueResult,
                                             lesma::Type* storedType, bool releasePrevious,
                                             bool destStoresFuncValuePair) -> llvm::Instruction* {
@@ -656,7 +655,7 @@ auto Codegen::emitSimpleClassPtrOrCastStore(llvm::SMRange span, llvm::Value* des
     storedValue = valueForStore->getLlvmValue();
   } else {
     lesma::Type* castTarget = ptrToClass ? storedType->getElementType() : storedType;
-    auto castVal = cast(span, valueForStore, castTarget);
+    auto castVal = cast(result, span, valueForStore, castTarget);
     storedValue = castVal->getLlvmValue();
     storedOwnsArcValue = castVal->getArcOwnedValue();
   }
@@ -683,12 +682,10 @@ auto Codegen::emitSimpleClassPtrOrCastStore(llvm::SMRange span, llvm::Value* des
   return builder->CreateStore(storedValue, destPtr);
 }
 
-auto Codegen::emitExistingVarSlotInitializerStore(const VarDecl* node, llvm::Value* destPtr,
-                                                  std::unique_ptr<lesma::Value>& valueResult,
-                                                  lesma::Type* storedType,
-                                                  const std::string& dbgName,
-                                                  bool destStoresFuncValuePair)
-    -> llvm::Instruction* {
+auto Codegen::emitExistingVarSlotInitializerStore(
+    std::unique_ptr<lesma::Value>& result, const VarDecl* node, llvm::Value* destPtr,
+    std::unique_ptr<lesma::Value>& valueResult, lesma::Type* storedType, const std::string& dbgName,
+    bool destStoresFuncValuePair) -> llvm::Instruction* {
   const bool ptrToClass = isLesmaPtrToClass(storedType);
   llvm::Value* storedValue = nullptr;
   bool storedOwnsArcValue = valueResult->getArcOwnedValue();
@@ -706,7 +703,7 @@ auto Codegen::emitExistingVarSlotInitializerStore(const VarDecl* node, llvm::Val
     storedValue = valueResult->getLlvmValue();
   } else {
     lesma::Type* castTarget = ptrToClass ? storedType->getElementType() : storedType;
-    auto castVal = cast(node->getSpan(), valueResult.get(), castTarget);
+    auto castVal = cast(result, node->getSpan(), valueResult.get(), castTarget);
     storedValue = castVal->getLlvmValue();
     storedOwnsArcValue = castVal->getArcOwnedValue();
   }
@@ -723,13 +720,14 @@ auto Codegen::emitExistingVarSlotInitializerStore(const VarDecl* node, llvm::Val
   return builder->CreateStore(storedValue, destPtr);
 }
 
-auto Codegen::visit(const VarDecl* node) -> void {
+auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   std::vector<Literal*> const unpackNames = node->getVarLiterals();
   if (unpackNames.size() > 1U) {
     std::unique_ptr<lesma::Value> valueResult;
     if (node->getValue() != nullptr) {
-      node->getValue()->accept(*this);
+      result = node->getValue()->accept(*this);
       valueResult = std::move(result);
     }
     if (valueResult == nullptr || valueResult->getType() == nullptr ||
@@ -770,7 +768,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
       unpacked->setArcOwnedValue(valueResult->getArcOwnedValue() &&
                                  TypeUtils::containsArcManagedValue(elemTy));
       llvm::Instruction* st =
-          emitSimpleClassPtrOrCastStore(node->getSpan(), ptr, unpacked, storedType, false,
+          emitSimpleClassPtrOrCastStore(result, node->getSpan(), ptr, unpacked, storedType, false,
                                         existing != nullptr && existing->getStoresFuncValuePair());
       emitAutoVarDebugDeclare(llvm::cast<llvm::AllocaInst>(ptr), elemName, node->getSpan(), st);
       if (existing != nullptr) {
@@ -779,7 +777,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
         existing->setMutable(node->getMutability());
       }
     }
-    return;
+    return result;
   }
 
   const std::string name = node->getIdentifier()->getValue();
@@ -797,7 +795,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
     lesma::Type* type = existing->getType();
     std::unique_ptr<lesma::Value> valueResult;
     if (node->getValue() != nullptr) {
-      node->getValue()->accept(*this);
+      result = node->getValue()->accept(*this);
       valueResult = std::move(result);
       if (type->is(BaseType::TY_CLASS) && valueResult->getType() != nullptr &&
           valueResult->getType()->is(BaseType::TY_CLASS)) {
@@ -861,10 +859,10 @@ auto Codegen::visit(const VarDecl* node) -> void {
       registerModuleArcRoot(gv, storedType, filename + "::" + name,
                             existing->getStoresFuncValuePair());
       if (valueResult != nullptr) {
-        emitSimpleClassPtrOrCastStore(node->getSpan(), gv, valueResult, storedType, false,
+        emitSimpleClassPtrOrCastStore(result, node->getSpan(), gv, valueResult, storedType, false,
                                       existing->getStoresFuncValuePair());
       }
-      return;
+      return result;
     }
 
     llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
@@ -877,7 +875,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
     releaseLoopSlotBeforeReinit(ptr, storedType, existing->getStoresFuncValuePair());
     if (valueResult != nullptr) {
       llvm::Instruction* const st = emitExistingVarSlotInitializerStore(
-          node, ptr, valueResult, storedType, name, existing->getStoresFuncValuePair());
+          result, node, ptr, valueResult, storedType, name, existing->getStoresFuncValuePair());
       emitAutoVarDebugDeclare(llvm::cast<llvm::AllocaInst>(ptr), name, node->getSpan(), st);
     } else {
       builder->CreateStore(llvm::Constant::getNullValue(storageLlvmTy), ptr);
@@ -897,20 +895,20 @@ auto Codegen::visit(const VarDecl* node) -> void {
         existing->setClosureCalleeUsesEnvParameter(true);
       }
     }
-    return;
+    return result;
   }
 
   lesma::Type* type = nullptr;
   std::unique_ptr<lesma::Value> val;
 
   if (node->getValue() != nullptr) {
-    node->getValue()->accept(*this);
+    result = node->getValue()->accept(*this);
     val = std::move(result);
     type = val->getType();
   }
 
   if (node->getType() != nullptr) {
-    type = typeOf(node->getType());
+    type = (result = node->getType()->accept(*this))->getType();
   }
   if (type == nullptr) {
     throw CodegenError(node->getSpan(), "Cannot determine the type of '{}'", name);
@@ -935,15 +933,17 @@ auto Codegen::visit(const VarDecl* node) -> void {
 
   if (node->getValue() != nullptr) {
     llvm::Instruction* const st =
-        emitSimpleClassPtrOrCastStore(node->getSpan(), ptr, val, type, false, false);
+        emitSimpleClassPtrOrCastStore(result, node->getSpan(), ptr, val, type, false, false);
     emitAutoVarDebugDeclare(llvm::cast<llvm::AllocaInst>(ptr), name, node->getSpan(), st);
   } else {
     builder->CreateStore(llvm::Constant::getNullValue(type->getLlvmType()), ptr);
     emitAutoVarDebugDeclare(llvm::cast<llvm::AllocaInst>(ptr), name, node->getSpan(), nullptr);
   }
+  return result;
 }
 
-auto Codegen::visit(const FuncDecl* node) -> void {
+auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   if (!node->getGenericParams().empty()) {
     auto savedGenerics = currentGenericTypes;
@@ -960,7 +960,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
       genericFunctions[genericKey] = node;
     }
     currentGenericTypes = std::move(savedGenerics);
-    return;
+    return result;
   }
   if (selfSymbol != nullptr && node->getName() == "new" &&
       node->getReturnType()->getType() != TokenType::VOID_TYPE) {
@@ -968,7 +968,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
                        node->getReturnType()->getName());
   }
   if (node->getBody() == nullptr) {
-    return;
+    return result;
   }
 
   std::vector<std::unique_ptr<Field>> fields;
@@ -984,7 +984,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
         ownerType = ownerType->getElementType();
       }
       if (ownerType->is(BaseType::TY_CLASS)) {
-        if (Value* ownerSym = lookupClassStructSymbol(ownerType); ownerSym != nullptr) {
+        if (Value* ownerSym = lookupClassStructSymbol(result, ownerType); ownerSym != nullptr) {
           shouldExport = ownerSym->isExported();
         }
       }
@@ -1003,11 +1003,11 @@ auto Codegen::visit(const FuncDecl* node) -> void {
 
     // Check if it has either a type or a value or both
     if (param->type) {
-      param->type->accept(*this);
+      result = param->type->accept(*this);
       typeResult = std::move(result);
     }
     if (param->defaultVal) {
-      param->defaultVal->accept(*this);
+      result = param->defaultVal->accept(*this);
       defaultValResult = std::move(result);
       if (!typeResult) {
         // Default value determines type - make a copy
@@ -1035,7 +1035,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
     fields.push_back(std::make_unique<Field>(param->name, paramType, std::move(defaultValResult)));
   }
 
-  node->getReturnType()->accept(*this);
+  result = node->getReturnType()->accept(*this);
   lesma::Type* returnType = wrapNominalReturnAsPointer(result->getType());
   getOrCreateLlvmType(returnType);
 
@@ -1081,7 +1081,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
   }
   if (existingFunc != nullptr && existingFunc->getLlvmValue() != nullptr) {
     result = std::make_unique<Value>(*existingFunc);
-    return;
+    return result;
   }
 
   auto mangledName =
@@ -1108,7 +1108,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
                                                           it->second != nullptr &&
                                                           it->second->getLlvmValue() != nullptr) {
       result = std::make_unique<Value>(*it->second);
-      return;
+      return result;
     }
   }
   auto linkage = shouldExport ? Function::ExternalLinkage : Function::PrivateLinkage;
@@ -1166,7 +1166,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
       specializationEnvs[existingFunc] = currentGenericTypes;
     }
     result = std::make_unique<Value>(*existingFunc);
-    return;
+    return result;
   }
 
   auto funcSymbol = std::make_unique<Value>(node->getName(), cacheType(std::move(loweredType)), f);
@@ -1197,9 +1197,11 @@ auto Codegen::visit(const FuncDecl* node) -> void {
     specializationEnvs[funcSymbolPtr] = currentGenericTypes;
   }
   result = std::make_unique<Value>(*funcSymbolPtr);
+  return result;
 }
 
-auto Codegen::visit(const ExternFuncDecl* node) -> void {
+auto Codegen::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   std::vector<std::unique_ptr<Field>> fields;
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Type*> paramLLVMTypes;
@@ -1210,11 +1212,11 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
 
     // Check if it has either a type or a value or both
     if (param->type) {
-      param->type->accept(*this);
+      result = param->type->accept(*this);
       typeResult = std::move(result);
     }
     if (param->defaultVal) {
-      param->defaultVal->accept(*this);
+      result = param->defaultVal->accept(*this);
       defaultValResult = std::move(result);
       if (!typeResult) {
         // Default value determines type - make a copy
@@ -1242,7 +1244,7 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
     fields.push_back(std::make_unique<Field>(param->name, paramType, std::move(defaultValResult)));
   }
 
-  node->getReturnType()->accept(*this);
+  result = node->getReturnType()->accept(*this);
   lesma::Type* retType = nullptr;
   if (!result) {
     retType = types.primitive(BaseType::TY_VOID, builder->getVoidTy());
@@ -1258,7 +1260,7 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
                        node->getName());
   }
   if (existingFunc->getLlvmValue() != nullptr) {
-    return;
+    return result;
   }
 
   Function* f = nullptr;
@@ -1291,21 +1293,23 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
   existingFunc->setLlvmValue(f);
   existingFunc->setCategory(ValueCategory::CALLABLE_SYMBOL);
   existingFunc->setMangledName(node->getName());
+  return result;
 }
 
-auto Codegen::visit(const Assignment* node) -> void {
+auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide())) {
-    auto baseValue = evaluate(subscript->getLeft());
+    auto baseValue = subscript->getLeft()->accept(*this);
     if (baseValue != nullptr && baseValue->getType() != nullptr) {
       const TokenType assignOp = node->getOperator();
       if (assignOp == TokenType::EQUAL) {
-        auto indexValue = evaluate(subscript->getIndex());
-        auto rhsValue = evaluate(node->getRightHandSide());
-        result = callMethodByName(node->getSpan(), baseValue.get(),
+        auto indexValue = subscript->getIndex()->accept(*this);
+        auto rhsValue = node->getRightHandSide()->accept(*this);
+        result = callMethodByName(result, node->getSpan(), baseValue.get(),
                                   std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
                                   {indexValue.get(), rhsValue.get()});
-        return;
+        return result;
       }
       if (assignOp == TokenType::PLUS_EQUAL || assignOp == TokenType::MINUS_EQUAL ||
           assignOp == TokenType::SLASH_EQUAL || assignOp == TokenType::STAR_EQUAL ||
@@ -1313,23 +1317,23 @@ auto Codegen::visit(const Assignment* node) -> void {
           assignOp == TokenType::AMPERSAND_EQUAL || assignOp == TokenType::PIPE_EQUAL ||
           assignOp == TokenType::XOR_EQUAL || assignOp == TokenType::SHIFT_LEFT_EQUAL ||
           assignOp == TokenType::SHIFT_RIGHT_EQUAL) {
-        auto indexValue = evaluate(subscript->getIndex());
+        auto indexValue = subscript->getIndex()->accept(*this);
         result =
-            callMethodByName(node->getSpan(), baseValue.get(),
+            callMethodByName(result, node->getSpan(), baseValue.get(),
                              std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
         auto currentElem = std::move(result);
-        auto rhsValue = evaluate(node->getRightHandSide());
-        auto newValue = emitCompoundSubscriptNewValue(node->getSpan(), assignOp, currentElem.get(),
-                                                      rhsValue.get());
-        result = callMethodByName(node->getSpan(), baseValue.get(),
+        auto rhsValue = node->getRightHandSide()->accept(*this);
+        auto newValue = emitCompoundSubscriptNewValue(result, node->getSpan(), assignOp,
+                                                      currentElem.get(), rhsValue.get());
+        result = callMethodByName(result, node->getSpan(), baseValue.get(),
                                   std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
                                   {indexValue.get(), newValue.get()});
-        return;
+        return result;
       }
       if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-        auto indexValue = evaluate(subscript->getIndex());
+        auto indexValue = subscript->getIndex()->accept(*this);
         result =
-            callMethodByName(node->getSpan(), baseValue.get(),
+            callMethodByName(result, node->getSpan(), baseValue.get(),
                              std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
         auto currentElem = std::move(result);
         lesma::Type* optionalType = currentElem != nullptr ? currentElem->getType() : nullptr;
@@ -1371,9 +1375,9 @@ auto Codegen::visit(const Assignment* node) -> void {
         builder->CreateCondBr(isNull, assignBlock, mergeBlock);
 
         builder->SetInsertPoint(assignBlock);
-        auto rhsValue = evaluate(node->getRightHandSide());
-        auto valueToSet = cast(node->getSpan(), rhsValue.get(), optionalType);
-        result = callMethodByName(node->getSpan(), baseValue.get(),
+        auto rhsValue = node->getRightHandSide()->accept(*this);
+        auto valueToSet = cast(result, node->getSpan(), rhsValue.get(), optionalType);
+        result = callMethodByName(result, node->getSpan(), baseValue.get(),
                                   std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
                                   {indexValue.get(), valueToSet.get()});
         builder->CreateBr(mergeBlock);
@@ -1381,7 +1385,7 @@ auto Codegen::visit(const Assignment* node) -> void {
         builder->SetInsertPoint(mergeBlock);
         result = std::make_unique<Value>(
             "", types.primitive(BaseType::TY_VOID, builder->getVoidTy()), nullptr);
-        return;
+        return result;
       }
     }
   }
@@ -1403,7 +1407,7 @@ auto Codegen::visit(const Assignment* node) -> void {
     lhs = symbol;
   } else if (llvm::dyn_cast_if_present<DotOp>(node->getLeftHandSide()) != nullptr ||
              llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide()) != nullptr) {
-    node->getLeftHandSide()->accept(*this);
+    result = node->getLeftHandSide()->accept(*this);
     lhsOwner = std::move(result);
     lhs = lhsOwner.get();
     isPtr = true;
@@ -1450,8 +1454,8 @@ auto Codegen::visit(const Assignment* node) -> void {
     builder->CreateCondBr(isNull, assignBlock, mergeBlock);
 
     builder->SetInsertPoint(assignBlock);
-    node->getRightHandSide()->accept(*this);
-    auto storedValue = cast(node->getSpan(), result.get(), targetType);
+    result = node->getRightHandSide()->accept(*this);
+    auto storedValue = cast(result, node->getSpan(), result.get(), targetType);
     if (!storedValue->getArcOwnedValue() && TypeUtils::containsArcManagedValue(targetType)) {
       emitRetainLoadedValue(targetType, storedValue->getLlvmValue(), lhs->getStoresFuncValuePair());
     }
@@ -1469,10 +1473,10 @@ auto Codegen::visit(const Assignment* node) -> void {
     builder->SetInsertPoint(mergeBlock);
     result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
                                      nullptr);
-    return;
+    return result;
   }
 
-  node->getRightHandSide()->accept(*this);
+  result = node->getRightHandSide()->accept(*this);
   if (lhs->getStoresFuncValuePair() && result != nullptr && result->getStoresFuncValuePair()) {
     llvm::StructType* pt = getFuncValuePairLlvmType();
     llvm::Value* rhsAgg = result->getLlvmValue();
@@ -1491,13 +1495,13 @@ auto Codegen::visit(const Assignment* node) -> void {
     emitReleaseLoadedValue(fnTy, builder->CreateLoad(pt, lhs->getLlvmValue(), "fnval.old"), true);
     builder->CreateStore(rhsAgg, lhs->getLlvmValue());
     lhs->setClosureCalleeUsesEnvParameter(result->getClosureCalleeUsesEnvParameter());
-    return;
+    return result;
   }
 
   setDebugLoc(node->getSpan());
   switch (node->getOperator()) {
   case TokenType::EQUAL: {
-    auto value = cast(node->getSpan(), result.get(),
+    auto value = cast(result, node->getSpan(), result.get(),
                       isPtr ? lhs->getType()->getElementType() : lhs->getType());
     lesma::Type* storeType = isPtr ? lhs->getType()->getElementType() : lhs->getType();
     if (!value->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storeType)) {
@@ -1525,7 +1529,7 @@ auto Codegen::visit(const Assignment* node) -> void {
   case TokenType::XOR_EQUAL:
   case TokenType::SHIFT_LEFT_EQUAL:
   case TokenType::SHIFT_RIGHT_EQUAL:
-    emitCompoundAssign(node->getSpan(), node->getOperator(), lhs, result.get());
+    emitCompoundAssign(result, node->getSpan(), node->getOperator(), lhs, result.get());
     break;
   case TokenType::NULL_COALESCE_EQUAL:
     throw CodegenError(node->getSpan(),
@@ -1533,16 +1537,19 @@ auto Codegen::visit(const Assignment* node) -> void {
   default:
     throw CodegenError(node->getSpan(), "Invalid operator: {}", NAMEOF_ENUM(node->getOperator()));
   }
+  return result;
 }
 
-auto Codegen::visit(const UnimplementedStatement* node) -> void {
+auto Codegen::visit(const UnimplementedStatement* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   throw CodegenError(node->getSpan(), "{}", node->getMessage());
 }
 
-auto Codegen::visit(const ExpressionStatement* node) -> void {
+auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  node->getExpression()->accept(*this);
-  releaseDiscardedCallResult(node->getExpression());
+  result = node->getExpression()->accept(*this);
+  releaseDiscardedCallResult(result, node->getExpression());
   if (expressionCallsStdlibBaseLesExit(node->getExpression()) && currentFunction != nullptr) {
     isReturn = true;
     setDebugLoc(node->getSpan());
@@ -1564,19 +1571,25 @@ auto Codegen::visit(const ExpressionStatement* node) -> void {
   }
   result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
                                    nullptr);
+  return result;
 }
 
-auto Codegen::visit(const Import* node) -> void {
+auto Codegen::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   compileModule(node->getSpan(), node->getFilePath(), node->isStd(), node->getAlias(),
                 node->getImportAll(), node->getImportScope(), node->getImportedNames());
+  return result;
 }
 
-auto Codegen::visit(const TypeAlias* /*node*/) -> void {
+auto Codegen::visit(const TypeAlias* /*node*/) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   // Type aliases are compile-time only.
+  return result;
 }
 
-auto Codegen::visit(const LambdaExpr* node) -> void {
+auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   Value* resolved = node->getResolvedSymbol();
   if (resolved == nullptr || resolved->getType() == nullptr ||
@@ -1587,7 +1600,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
     genericLambdas[resolved->getName()] = node;
     resolved->setLlvmValue(nullptr);
     result = std::make_unique<Value>(*resolved);
-    return;
+    return result;
   }
 
   Type* fnType = resolved->getType();
@@ -1731,7 +1744,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
   }
 
   if (node->isExpressionBody()) {
-    node->getExpressionBody()->accept(*this);
+    result = node->getExpressionBody()->accept(*this);
     llvm::Value* rv = result != nullptr ? result->getLlvmValue() : nullptr;
     flushDeferredFramesForReturn();
     if (retType->is(BaseType::TY_VOID)) {
@@ -1748,7 +1761,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
       builder->CreateRet(rv);
     }
   } else if (node->getBlockBody() != nullptr) {
-    node->getBlockBody()->accept(*this);
+    result = node->getBlockBody()->accept(*this);
     if (!builder->GetInsertBlock()->hasTerminator()) {
       flushDeferredFramesForReturn();
       if (retType->is(BaseType::TY_VOID)) {
@@ -1839,6 +1852,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
   out->setClosureCalleeUsesEnvParameter(!caps.empty());
   out->setArcOwnedValue(!caps.empty());
   result = std::move(out);
+  return result;
 }
 
 auto Codegen::symbolUsesDirectLlvmValue(const lesma::Value* symbol) const -> bool {

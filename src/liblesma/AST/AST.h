@@ -20,6 +20,7 @@
 #include "nameof.hpp"
 
 #include "liblesma/AST/ASTVisitor.h"
+#include "liblesma/Symbol/Value.h"
 #include "liblesma/Token/TokenType.h"
 
 namespace lesma {
@@ -84,7 +85,8 @@ public:
   auto operator=(const AST&) -> AST& = delete;
   AST(AST&&) = default;
   auto operator=(AST&&) -> AST& = default;
-  virtual void accept(ASTVisitor& visitor) const = 0;
+  /** Visit this node; returns what the visitor produced for it (null for statements). */
+  virtual auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> = 0;
   [[nodiscard]] virtual auto getKind() const -> ASTKind = 0;
 
   [[nodiscard]] [[maybe_unused]] auto getSpan() const -> llvm::SMRange { return loc; }
@@ -113,7 +115,9 @@ private:
 
 public:
   explicit Expression(llvm::SMRange loc) : AST(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getLspFlowSensitiveType() const -> Type* { return lspFlowSensitiveType; }
   auto setLspFlowSensitiveType(Type* t) const -> void { lspFlowSensitiveType = t; }
@@ -141,7 +145,9 @@ private:
 
 public:
   explicit Statement(llvm::SMRange loc) : AST(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getLeadingComments() const -> const std::vector<CommentTrivia>& {
     return leadingComments;
@@ -190,7 +196,9 @@ private:
 public:
   Literal(llvm::SMRange loc, std::string value, TokenType type)
       : Expression(loc), value(std::move(value)), type(type) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getValue() const -> std::string { return value; }
   [[nodiscard]] [[maybe_unused]] auto getType() const -> TokenType { return type; }
@@ -235,7 +243,9 @@ public:
     assert(this->chunks.size() == this->exprs.size() + 1U &&
            "StringInterpolation requires exactly one more chunk than expression");
   }
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getChunks() const -> const std::vector<std::string>& { return chunks; }
   [[nodiscard]] auto getExprs() const -> std::vector<Expression*> {
@@ -285,7 +295,9 @@ public:
   explicit Compound(llvm::SMRange loc) : Statement(loc) {}
   explicit Compound(llvm::SMRange loc, std::vector<std::unique_ptr<Statement>> children)
       : Statement(loc), children(std::move(children)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getChildren() const -> std::vector<Statement*> {
     std::vector<Statement*> result;
@@ -361,7 +373,9 @@ public:
     return std::make_unique<TypeExpr>(loc, std::move(displayName), TokenType::UNION_TYPE,
                                       std::move(arms), std::unique_ptr<TypeExpr>(nullptr));
   }
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   /// Base identifier for symbol lookup (e.g. `Pair` for `Pair<int>`). Plain `getName()` keeps the
@@ -456,7 +470,9 @@ public:
        std::vector<GenericParamDecl> genericParams, std::vector<EnumValueDecl> values,
        std::vector<std::unique_ptr<FuncDecl>> methods, bool exported);
   ~Enum();
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -545,7 +561,9 @@ public:
       : Statement(loc), filePath(std::move(filePath)), alias(std::move(alias)),
         aliasSpan(aliasSpan), importedNames(std::move(importedNames)), std(std),
         importAll(importAll), importToScope(importToScope) {};
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getFilePath() const -> std::string { return filePath; }
   [[nodiscard]] [[maybe_unused]] auto getAlias() const -> std::string { return alias; }
@@ -585,7 +603,9 @@ public:
             std::unique_ptr<TypeExpr> aliasedType, bool exported)
       : Statement(loc), identifier(std::move(identifier)), nameSpan(nameSpan),
         aliasedType(std::move(aliasedType)), exported(exported) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -629,7 +649,9 @@ public:
       : Statement(loc), vars(std::move(vars)), type(std::move(type)), expr(std::move(expr)),
         isMutable(isMutable), exported(exportedArg), isPrivate(privateField),
         isStatic(staticField) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getIdentifier() const -> Literal* {
     if (vars.empty()) {
@@ -706,7 +728,9 @@ public:
       : Statement(loc), conds(std::move(conds)), blocks(std::move(blocks)),
         branchLeadingComments(this->conds.size()),
         branchExtraBlankLinesBefore(this->conds.size(), 0U) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getConds() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -782,7 +806,9 @@ private:
 public:
   While(llvm::SMRange loc, std::unique_ptr<Expression> cond, std::unique_ptr<Compound> block)
       : Statement(loc), cond(std::move(cond)), block(std::move(block)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getCond() const -> Expression* { return cond.get(); }
   [[nodiscard]] [[maybe_unused]] auto getBlock() const -> Compound* { return block.get(); }
@@ -814,7 +840,9 @@ public:
         std::unique_ptr<Compound> block)
       : Statement(loc), var(std::move(var)), iterable(std::move(iterable)),
         block(std::move(block)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getIdentifier() const -> Literal* { return var.get(); }
   [[nodiscard]] auto getIterable() const -> Expression* { return iterable.get(); }
@@ -894,7 +922,9 @@ public:
         returnType(std::move(returnType)), parameters(std::move(parameters)), body(std::move(body)),
         varargs(varargs), exported(exported), isPrivate(methodPrivate),
         declaresOverload(inheritanceOverload), isStatic(methodStatic) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -1020,7 +1050,9 @@ public:
       : Statement(loc), identifier(std::move(identifier)), nameSpan(nameSpan),
         genericParams(std::move(genericParams)), requirements(std::move(requirements)),
         exported(exported) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -1089,7 +1121,9 @@ public:
         genericParams(std::move(genericParams)), returnType(std::move(returnType)),
         parameters(std::move(parameters)), varargs(varargs), exported(exported) {}
 
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -1169,7 +1203,9 @@ public:
       : Expression(loc), genericParams(std::move(genericParams)), parameters(std::move(parameters)),
         returnType(std::move(returnType)), expressionBody(std::move(expressionBody)),
         blockBody(std::move(blockBody)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getGenericParamDecls() const -> const std::vector<GenericParamDecl>& {
     return genericParams;
@@ -1250,7 +1286,9 @@ public:
            std::vector<std::unique_ptr<Expression>> arguments)
       : Expression(loc), name(std::move(name)), explicitTypeArgs(std::move(explicitTypeArgs)),
         arguments(std::move(arguments)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
@@ -1311,7 +1349,9 @@ public:
 private:
 public:
   explicit SuperExpr(llvm::SMRange loc) : Expression(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
@@ -1333,7 +1373,9 @@ public:
   Assignment(llvm::SMRange loc, std::unique_ptr<Expression> lhs, TokenType op,
              std::unique_ptr<Expression> rhs)
       : Statement(loc), lhs(std::move(lhs)), op(op), rhs(std::move(rhs)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeftHandSide() const -> Expression* { return lhs.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1363,7 +1405,9 @@ private:
 public:
   ExpressionStatement(llvm::SMRange loc, std::unique_ptr<Expression> expr)
       : Statement(loc), expr(std::move(expr)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getExpression() const -> Expression* { return expr.get(); }
 
@@ -1391,7 +1435,9 @@ public:
   BinaryOp(llvm::SMRange loc, std::unique_ptr<Expression> left, TokenType op,
            std::unique_ptr<Expression> right)
       : Expression(loc), left(std::move(left)), op(op), right(std::move(right)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1417,7 +1463,9 @@ public:
   SubscriptOp(llvm::SMRange loc, std::unique_ptr<Expression> left,
               std::unique_ptr<Expression> index)
       : Expression(loc), left(std::move(left)), index(std::move(index)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] auto getIndex() const -> Expression* { return index.get(); }
@@ -1445,7 +1493,9 @@ public:
   IsOp(llvm::SMRange loc, std::unique_ptr<Expression> left, TokenType op,
        std::unique_ptr<TypeExpr> right)
       : Expression(loc), left(std::move(left)), op(op), right(std::move(right)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1472,7 +1522,9 @@ private:
 public:
   CastOp(llvm::SMRange loc, std::unique_ptr<Expression> expr, std::unique_ptr<TypeExpr> type)
       : Expression(loc), expr(std::move(expr)), type(std::move(type)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getExpression() const -> Expression* { return expr.get(); }
   [[nodiscard]] [[maybe_unused]] auto getType() const -> TypeExpr* { return type.get(); }
@@ -1523,7 +1575,9 @@ private:
 public:
   MatchExpr(llvm::SMRange loc, std::unique_ptr<Expression> scrutinee, std::vector<MatchArm> arms)
       : Expression(loc), scrutinee(std::move(scrutinee)), arms(std::move(arms)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getScrutinee() const -> Expression* { return scrutinee.get(); }
   [[nodiscard]] auto getArms() const -> const std::vector<MatchArm>& { return arms; }
@@ -1621,7 +1675,9 @@ private:
 public:
   BlockExpr(llvm::SMRange loc, std::unique_ptr<Compound> body, std::unique_ptr<Expression> tailExpr)
       : Expression(loc), body(std::move(body)), tailExpr(std::move(tailExpr)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getBody() const -> Compound* { return body.get(); }
   [[nodiscard]] auto getTailExpr() const -> Expression* { return tailExpr.get(); }
@@ -1650,7 +1706,9 @@ private:
 public:
   UnaryOp(llvm::SMRange loc, TokenType op, std::unique_ptr<Expression> expr)
       : Expression(loc), op(op), expr(std::move(expr)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
   [[nodiscard]] [[maybe_unused]] auto getExpression() const -> Expression* { return expr.get(); }
@@ -1673,7 +1731,9 @@ private:
 public:
   ListLiteral(llvm::SMRange loc, std::vector<std::unique_ptr<Expression>> elements)
       : Expression(loc), elements(std::move(elements)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getElements() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -1716,7 +1776,9 @@ public:
       : Expression(loc), keys(std::move(keyExprs)), values(std::move(valueExprs)) {
     assert(keys.size() == values.size() && "DictLiteral requires equal number of keys and values");
   }
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getKeys() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -1766,7 +1828,9 @@ private:
 public:
   TupleLiteral(llvm::SMRange loc, std::vector<std::unique_ptr<Expression>> elements)
       : Expression(loc), elements(std::move(elements)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getElements() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -1810,7 +1874,9 @@ public:
   DotOp(llvm::SMRange loc, std::unique_ptr<Expression> left, TokenType op,
         std::unique_ptr<Expression> right)
       : Expression(loc), left(std::move(left)), op(op), right(std::move(right)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1830,7 +1896,9 @@ public:
 private:
 public:
   explicit Else(llvm::SMRange loc) : Expression(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
@@ -1846,7 +1914,9 @@ public:
 private:
 public:
   explicit Break(llvm::SMRange loc) : Statement(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -1865,7 +1935,9 @@ public:
 private:
 public:
   explicit Continue(llvm::SMRange loc) : Statement(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -1887,7 +1959,9 @@ private:
 public:
   Return(llvm::SMRange loc, std::unique_ptr<Expression> value)
       : Statement(loc), value(std::move(value)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getValue() const -> Expression* { return value.get(); }
 
@@ -1912,7 +1986,9 @@ private:
 public:
   Defer(llvm::SMRange loc, std::unique_ptr<Statement> stmt)
       : Statement(loc), stmt(std::move(stmt)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getStatement() const -> Statement* { return stmt.get(); }
 
@@ -1939,7 +2015,9 @@ private:
 public:
   UnimplementedStatement(llvm::SMRange loc, std::string message)
       : Statement(loc), message(std::move(message)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getMessage() const -> const std::string& { return message; }
 
@@ -1990,7 +2068,9 @@ public:
         implTraitSpans(std::move(implTraitSpans)), implTraitTypeArgs(std::move(implTraitTypeArgs)),
         baseType(std::move(baseType)), baseTypeSpan(baseTypeSpan), fields(std::move(fields)),
         methods(std::move(methods)), exported(exported) {};
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }

@@ -64,7 +64,7 @@ auto Codegen::isListIntrinsicName(const std::string& functionName) const -> bool
   return classifyBuiltinIntrinsic(functionName).has_value();
 }
 
-auto Codegen::genListIntrinsicCall(const FuncCall* node,
+auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                                    const std::vector<lesma::Type*>& paramTypes,
                                    const std::vector<llvm::Value*>& paramsLLVM)
     -> std::unique_ptr<lesma::Value> {
@@ -239,7 +239,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     if (explicitTypeArgs.size() != 1U) {
       throw CodegenError(node->getSpan(), "__buffer_new<T>() expects exactly one type argument");
     }
-    explicitTypeArgs.front()->accept(*this);
+    result = explicitTypeArgs.front()->accept(*this);
     auto* listType =
         cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, result->getType()));
     listType->setDisplayName("__buffer");
@@ -284,7 +284,8 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     return std::make_unique<Value>("", lenTy, emitListLength(listType, listHandle));
   }
   case BuiltinIntrinsicKind::BufferCopy: {
-    auto out = std::make_unique<Value>("", listType, emitListDeepCopy(listType, listHandle));
+    auto out =
+        std::make_unique<Value>("", listType, emitListDeepCopy(result, listType, listHandle));
     out->setArcOwnedValue(true);
     return out;
   }
@@ -350,7 +351,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
                            emitListDataPtr(listType, listHandle), length, "list.push.ptr");
     Value pushedArg("", paramTypes[1], paramsLLVM[1]);
     bool elementOwned = false;
-    auto* storedElement = getListStoredElementValue(node->getSpan(), &pushedArg,
+    auto* storedElement = getListStoredElementValue(result, node->getSpan(), &pushedArg,
                                                     listType->getElementType(), elementOwned);
     if (!elementOwned && TypeUtils::containsArcManagedValue(listType->getElementType())) {
       emitRetainLoadedValue(listType->getElementType(), storedElement,
@@ -377,7 +378,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
     Value setArg("", paramTypes[2], paramsLLVM[2]);
     bool elementOwned = false;
-    auto* storedElement = getListStoredElementValue(node->getSpan(), &setArg,
+    auto* storedElement = getListStoredElementValue(result, node->getSpan(), &setArg,
                                                     listType->getElementType(), elementOwned);
     if (TypeUtils::containsArcManagedValue(listType->getElementType())) {
       if (!elementOwned) {
@@ -435,7 +436,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
     emitStoreListLength(listType, listHandle, newLength);
     Value popped("", listType->getElementType(), poppedValue);
-    auto poppedWrapped = cast(node->getSpan(), &popped, popType);
+    auto poppedWrapped = cast(result, node->getSpan(), &popped, popType);
     if (TypeUtils::containsArcManagedValue(listType->getElementType()) &&
         poppedWrapped != nullptr) {
       poppedWrapped->setArcOwnedValue(true);

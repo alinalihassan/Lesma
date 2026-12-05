@@ -106,7 +106,8 @@ void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* nod
   isBreak = false;
 }
 
-auto Codegen::visit(const If* node) -> void {
+auto Codegen::visit(const If* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   auto* parentFct = builder->GetInsertBlock()->getParent();
   auto* bStart = llvm::BasicBlock::Create(theModule->getContext(), "if.start");
@@ -125,7 +126,7 @@ auto Codegen::visit(const If* node) -> void {
       bIfFalse->insertInto(parentFct);
     }
 
-    node->getConds().at(i)->accept(*this);
+    result = node->getConds().at(i)->accept(*this);
     builder->CreateCondBr(result->getLlvmValue(), bIfTrue, bIfFalse);
     builder->SetInsertPoint(bIfTrue);
 
@@ -134,7 +135,7 @@ auto Codegen::visit(const If* node) -> void {
         narrowMap;
     fillCodegenUnionNarrowVariantMap(node, static_cast<unsigned>(i), narrowMap);
     UnionNarrowingScope const unionNarrowScope{unionNarrowVariantStack, std::move(narrowMap)};
-    node->getBlocks().at(i)->accept(*this);
+    result = node->getBlocks().at(i)->accept(*this);
 
     // Each branch decides for itself: one ending in `break`/`return` must not stop the others
     // from reaching the end of the `if`.
@@ -149,9 +150,11 @@ auto Codegen::visit(const If* node) -> void {
   // When every branch left (break/continue/return), `if.end` has no predecessors; code after the
   // `if` lands in it as dead code and the enclosing body terminates it.
   builder->SetInsertPoint(bEnd);
+  return result;
 }
 
-auto Codegen::visit(const While* node) -> void {
+auto Codegen::visit(const While* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
 
@@ -169,7 +172,7 @@ auto Codegen::visit(const While* node) -> void {
   // Fill condition block
   bCond->insertInto(parentFct);
   builder->SetInsertPoint(bCond);
-  node->getCond()->accept(*this);
+  result = node->getCond()->accept(*this);
   builder->CreateCondBr(result->getLlvmValue(), bLoop, bEnd);
 
   // Fill while body block
@@ -177,7 +180,7 @@ auto Codegen::visit(const While* node) -> void {
   builder->SetInsertPoint(bLoop);
   size_t const deferDepthBeforeLoop = deferStack.size();
   deferStack.emplace_back();
-  node->getBlock()->accept(*this);
+  result = node->getBlock()->accept(*this);
 
   // Fall-through paths (e.g. an if's false branch followed by i++) still need the per-iteration
   // defer flush and the back-edge; break/continue already terminated their block.
@@ -197,11 +200,13 @@ auto Codegen::visit(const While* node) -> void {
   while (deferStack.size() > deferDepthBeforeLoop) {
     deferStack.pop_back();
   }
+  return result;
 }
 
-auto Codegen::visit(const ForIn* node) -> void {
+auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  node->getIterable()->accept(*this);
+  result = node->getIterable()->accept(*this);
   std::unique_ptr<lesma::Value> iterable = std::move(result);
   lesma::Type* listType = iterable->getType();
   llvm::Value* listHandle = iterable->getLlvmValue();
@@ -260,7 +265,7 @@ auto Codegen::visit(const ForIn* node) -> void {
   llvm::AllocaInst* iteratorSlot = nullptr;
   llvm::AllocaInst* indexPtr = nullptr;
   if (!useArrayIndex) {
-    iteratorValue = callMethodByName(node->getSpan(), iterable.get(), "iter");
+    iteratorValue = callMethodByName(result, node->getSpan(), iterable.get(), "iter");
     if (iteratorValue != nullptr && TypeUtils::isArcReferenceType(iteratorValue->getType())) {
       iteratorSlot = createAllocaInEntry(parentFct, builder->getPtrTy(), "for.iter.slot");
       emitEntryNullInit(iteratorSlot, builder->getPtrTy());
@@ -316,7 +321,7 @@ auto Codegen::visit(const ForIn* node) -> void {
   } else {
     bCond->insertInto(parentFct);
     builder->SetInsertPoint(bCond);
-    auto nextValue = callMethodByName(node->getSpan(), iteratorValue.get(), "next");
+    auto nextValue = callMethodByName(result, node->getSpan(), iteratorValue.get(), "next");
     if (nextValue == nullptr || nextValue->getType() == nullptr) {
       throw CodegenError(node->getSpan(), "For-in iterator next() produced no value");
     }
@@ -358,7 +363,7 @@ auto Codegen::visit(const ForIn* node) -> void {
       // next() returns its item +1 (`return self.one` retains): the loop variable takes that
       // reference instead of retaining again, which leaked one reference per item.
       unwrapped->setArcOwnedValue(nextValue->getArcOwnedValue());
-      emitSimpleClassPtrOrCastStore(node->getSpan(), loopVar->getLlvmValue(), unwrapped,
+      emitSimpleClassPtrOrCastStore(result, node->getSpan(), loopVar->getLlvmValue(), unwrapped,
                                     loopVar->getType(), true, loopVar->getStoresFuncValuePair());
     });
 
@@ -383,9 +388,11 @@ auto Codegen::visit(const ForIn* node) -> void {
   while (deferStack.size() > deferDepthBeforeLoop) {
     deferStack.pop_back();
   }
+  return result;
 }
 
-auto Codegen::visit(const Break* node) -> void {
+auto Codegen::visit(const Break* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   if (breakBlocks.empty()) {
     throw CodegenError(node->getSpan(), "Cannot break without being in a loop");
@@ -396,9 +403,11 @@ auto Codegen::visit(const Break* node) -> void {
 
   finishLoopDeferFrameIfAny();
   builder->CreateBr(block);
+  return result;
 }
 
-auto Codegen::visit(const Continue* node) -> void {
+auto Codegen::visit(const Continue* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   if (continueBlocks.empty()) {
     throw CodegenError(node->getSpan(), "Cannot continue without being in a loop");
@@ -409,9 +418,11 @@ auto Codegen::visit(const Continue* node) -> void {
 
   finishLoopDeferFrameIfAny();
   builder->CreateBr(block);
+  return result;
 }
 
-auto Codegen::visit(const Return* node) -> void {
+auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   // Check if it's top-level
   if (builder->GetInsertBlock()->getParent() == topLevelFunc) {
@@ -433,13 +444,13 @@ auto Codegen::visit(const Return* node) -> void {
                          currentFunction->getType()->getReturnType()->toString());
     }
   } else {
-    node->getValue()->accept(*this);
+    result = node->getValue()->accept(*this);
     getOrCreateLlvmType(result->getType());
     lesma::Type* actualType = result->getType();
     lesma::Type* declaredReturnType = currentFunction->getType()->getReturnType();
     if (declaredReturnType != nullptr && declaredReturnType->is(BaseType::TY_UNION) &&
         actualType != nullptr && !actualType->isEqual(declaredReturnType)) {
-      result = cast(node->getSpan(), result.get(), declaredReturnType);
+      result = cast(result, node->getSpan(), result.get(), declaredReturnType);
       actualType = result != nullptr ? result->getType() : actualType;
     }
     if (result != nullptr && result->getStoresFuncValuePair() &&
@@ -456,7 +467,7 @@ auto Codegen::visit(const Return* node) -> void {
       if (!builder->GetInsertBlock()->hasTerminator()) {
         builder->CreateRet(toRet);
       }
-      return;
+      return result;
     }
     if (actualType != nullptr && actualType->is(BaseType::TY_PTR) &&
         actualType->getElementType() != nullptr &&
@@ -509,10 +520,13 @@ auto Codegen::visit(const Return* node) -> void {
                          result->getType()->toString());
     }
   }
+  return result;
 }
 
-auto Codegen::visit(const Defer* node) -> void {
+auto Codegen::visit(const Defer* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   deferStack.back().push_back(node->getStatement());
+  return result;
 }
 
 auto Codegen::runDeferredStatements(std::vector<Statement*> const& stmts) -> void {
@@ -635,23 +649,24 @@ auto Codegen::mergeMatchPhiArmMetadataIntoResult(std::vector<std::unique_ptr<Val
   }
 }
 
-auto Codegen::visit(const MatchExpr* node) -> void {
+auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  auto scrutinee = evaluate(node->getScrutinee());
+  auto scrutinee = node->getScrutinee()->accept(*this);
   Type* scrutineeType = scrutinee != nullptr ? scrutinee->getType() : nullptr;
   if (scrutineeType == nullptr) {
     throw CodegenError(node->getSpan(), "match requires a scrutinee with a known type");
   }
 
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto specializeMatchType = [this, scrutineeType](Type* type) -> Type* {
+  auto specializeMatchType = [this, scrutineeType, &result](Type* type) -> Type* {
     if (type == nullptr) {
       return nullptr;
     }
     if (!currentGenericTypes.empty()) {
       return substituteTypeForSpecializationEnv(type, currentGenericTypes);
     }
-    if (const auto* env = specializedNominalEnvFor(scrutineeType); env != nullptr) {
+    if (const auto* env = specializedNominalEnvFor(result, scrutineeType); env != nullptr) {
       return substituteTypeForSpecializationEnv(type, *env);
     }
     return type;
@@ -707,7 +722,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
         }
       }
     }
-    auto armValue = evaluate(arm.body);
+    auto armValue = arm.body->accept(*this);
     scope = savedScope;
     if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
         currentBlock != nullptr && currentBlock->hasTerminator()) {
@@ -727,7 +742,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
       return;
     }
     if (matchType != nullptr && !matchType->is(BaseType::TY_VOID)) {
-      auto casted = cast(node->getSpan(), armValue.get(), matchType);
+      auto casted = cast(result, node->getSpan(), armValue.get(), matchType);
       // Every arm yields an owned value, so the result is owned whichever arm ran (a binding
       // borrowed from the scrutinee's payload outlives the scrutinee, released below).
       if (!casted->getArcOwnedValue() && !casted->getStoresFuncValuePair() &&
@@ -794,7 +809,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
         throw CodegenError(node->getSpan(), "Invalid value match comparison");
       }
       Type* compareType = leftValue->getType();
-      auto rightCasted = cast(node->getSpan(), rightValue, compareType);
+      auto rightCasted = cast(result, node->getSpan(), rightValue, compareType);
       if (compareType->is(BaseType::TY_ENUM)) {
         llvm::Value* leftTag = builder->CreateExtractValue(leftValue->getLlvmValue(), {0U});
         llvm::Value* rightTag = builder->CreateExtractValue(rightCasted->getLlvmValue(), {0U});
@@ -830,7 +845,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
         llvm::BasicBlock* nextBlock =
             llvm::BasicBlock::Create(theModule->getContext(), "match.next", parentFn);
         builder->SetInsertPoint(currentTestBlock);
-        auto patternValue = evaluate(arm.pattern.valueExpr);
+        auto patternValue = arm.pattern.valueExpr->accept(*this);
         llvm::Value* cmp =
             emitValueMatchEquals(scrutinee.get(), patternValue.get(), patternValue->getType());
         builder->CreateCondBr(cmp, armBlock, nextBlock);
@@ -871,39 +886,44 @@ auto Codegen::visit(const MatchExpr* node) -> void {
     }
     // `match make() { ... }`: the temporary scrutinee is done once an arm has run.
     releaseOwnedTemporary(scrutinee.get());
-    return;
+    return result;
   }
 
   releaseOwnedTemporary(scrutinee.get());
   result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
                                    nullptr);
+  return result;
 }
 
-auto Codegen::visit(const BlockExpr* node) -> void {
+auto Codegen::visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   SymbolTable* savedScope = scope;
   scope = scope->createChildBlock("block_expr");
   if (node->getBody() != nullptr) {
-    node->getBody()->accept(*this);
+    result = node->getBody()->accept(*this);
   }
   if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
       currentBlock != nullptr && currentBlock->hasTerminator()) {
     result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
                                      nullptr);
     scope = savedScope;
-    return;
+    return result;
   }
   if (node->getTailExpr() != nullptr) {
-    node->getTailExpr()->accept(*this);
+    result = node->getTailExpr()->accept(*this);
     scope = savedScope;
-    return;
+    return result;
   }
   result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
                                    nullptr);
   scope = savedScope;
+  return result;
 }
 
-auto Codegen::visit(const Else* /*node*/) -> void {
+auto Codegen::visit(const Else* /*node*/) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   auto* type = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
   result = std::make_unique<Value>("", type, llvm::ConstantInt::getTrue(theModule->getContext()));
+  return result;
 }

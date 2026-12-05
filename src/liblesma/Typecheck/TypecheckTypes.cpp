@@ -319,7 +319,8 @@ auto Typechecker::cloneImportedField(Field* field) -> std::unique_ptr<Field> {
   return fieldCopy;
 }
 
-auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
+auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& result,
+                                              const TypeExpr* node) -> Type* {
   const TokenType tt = node->getType();
   switch (tt) {
   case TokenType::INT_TYPE:
@@ -386,18 +387,18 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
   case TokenType::NIL:
     return types.primitive(BaseType::TY_NULL);
   case TokenType::PTR_TYPE: {
-    Type* elem = typeOf(node->getElementType());
+    Type* elem = (result = node->getElementType()->accept(*this))->getType();
     if (elem->is(BaseType::TY_FUNCTION)) {
       return elem;
     }
     return types.pointerTo(elem);
   }
   case TokenType::FUNC_TYPE: {
-    node->getReturnType()->accept(*this);
+    result = node->getReturnType()->accept(*this);
     Type* retType = wrapReturnTypeIfNominal(result->getType());
     std::vector<std::unique_ptr<Field>> fields;
     for (TypeExpr* param : node->getParams()) {
-      param->accept(*this);
+      result = param->accept(*this);
       fields.push_back(std::make_unique<Field>(result->getName(), result->getType()));
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
@@ -409,7 +410,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
     std::string displayName = "tuple<";
     for (size_t i = 0; i < node->getParams().size(); ++i) {
       TypeExpr* param = node->getParams()[i];
-      Type* elemTy = typeOf(param);
+      Type* elemTy = (result = param->accept(*this))->getType();
       if (i > 0) {
         displayName += ", ";
       }
@@ -424,7 +425,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
   case TokenType::UNION_TYPE: {
     std::vector<Type*> flat;
     for (TypeExpr* arm : node->getParams()) {
-      Type* t = resolveType(arm);
+      Type* t = resolveType(result, arm);
       if (t->is(BaseType::TY_UNION)) {
         for (Type* inner : t->getUnionMembers()) {
           flat.push_back(inner);
@@ -484,7 +485,8 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
   }
 }
 
-auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
+auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
+    -> Type* {
   const std::string lookupName = node->getLookupName();
   auto genericIt = currentGenericTypes.find(lookupName);
   if (genericIt != currentGenericTypes.end()) {
@@ -495,7 +497,7 @@ auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
   }
   std::vector<Type*> explicitTypeArgs;
   for (TypeExpr* typeArg : node->getTypeArgs()) {
-    typeArg->accept(*this);
+    result = typeArg->accept(*this);
     explicitTypeArgs.push_back(result->getType());
   }
   if (lookupName == "__buffer") {
@@ -559,7 +561,8 @@ auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
   }
   if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE &&
       explicitTypeArgs.empty()) {
-    if (Type* aliasType = resolveTypeAlias(lookupName, node->getSpan()); aliasType != nullptr) {
+    if (Type* aliasType = resolveTypeAlias(result, lookupName, node->getSpan());
+        aliasType != nullptr) {
       node->setResolvedSymbol(sym);
       return aliasType;
     }
@@ -621,7 +624,8 @@ auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
   return getOrCreateSpecializedClassType(classTemplate, genericParamNames, env);
 }
 
-auto Typechecker::resolveTypeAlias(const std::string& aliasName, llvm::SMRange span) -> Type* {
+auto Typechecker::resolveTypeAlias(std::unique_ptr<lesma::Value>& result,
+                                   const std::string& aliasName, llvm::SMRange span) -> Type* {
   auto aliasIt = typeAliasRegistry.find(aliasName);
   if (aliasIt == typeAliasRegistry.end()) {
     return nullptr;
@@ -639,7 +643,7 @@ auto Typechecker::resolveTypeAlias(const std::string& aliasName, llvm::SMRange s
     return aliasSymbol->getType();
   }
   typeAliasesResolving.insert(aliasName);
-  Type* resolvedType = resolveType(aliasIt->second->getAliasedType());
+  Type* resolvedType = resolveType(result, aliasIt->second->getAliasedType());
   typeAliasesResolving.erase(aliasName);
   if (recursiveTypeAliases.contains(aliasName)) {
     resolvedType = finalizeRecursiveTypeAlias(
@@ -1882,14 +1886,16 @@ auto Typechecker::wrapReturnTypeIfNominal(Type* returnType) -> Type* {
   return returnType;
 }
 
-auto Typechecker::resolveType(const TypeExpr* node) -> Type* {
-  if (Type* nonCustom = tryResolveNonCustomTypeExpr(node)) {
+auto Typechecker::resolveType(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
+    -> Type* {
+  if (Type* nonCustom = tryResolveNonCustomTypeExpr(result, node)) {
     return nonCustom;
   }
-  return resolveCustomTypeExpr(node);
+  return resolveCustomTypeExpr(result, node);
 }
 
-auto Typechecker::visit(const TypeAlias* node) -> void {
+auto Typechecker::visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   const std::string& aliasName = node->getIdentifier();
   if (declarationPass) {
     typeAliasRegistry[aliasName] = node;
@@ -1911,11 +1917,12 @@ auto Typechecker::visit(const TypeAlias* node) -> void {
     aliasSymbol->setDeclarationFilePath(mainFilePath);
     scope->insertSymbol(std::move(aliasSymbol));
     node->setResolvedSymbol(scope->lookup(aliasName));
-    std::ignore = resolveTypeAlias(aliasName, node->getSpan());
-    return;
+    std::ignore = resolveTypeAlias(result, aliasName, node->getSpan());
+    return result;
   }
 
-  std::ignore = resolveTypeAlias(aliasName, node->getSpan());
+  std::ignore = resolveTypeAlias(result, aliasName, node->getSpan());
+  return result;
 }
 
 auto Typechecker::isStdStrClassType(Type* type) const -> bool {
@@ -1960,19 +1967,21 @@ auto Typechecker::getStdStrType(llvm::SMRange span) -> Type* {
   return strTemplate;
 }
 
-auto Typechecker::visit(const TypeExpr* node) -> void {
-  Type* type = resolveType(node);
+auto Typechecker::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  Type* type = resolveType(result, node);
   if (Value* resolvedSym = node->getResolvedSymbol();
       resolvedSym != nullptr && resolvedSym->getCategory() == ValueCategory::TYPE_SYMBOL) {
     auto out = std::make_unique<Value>(*resolvedSym);
     out->setType(type);
     result = std::move(out);
-    return;
+    return result;
   }
   result = std::make_unique<Value>(type);
   if (type != nullptr && node->getType() == TokenType::CUSTOM_TYPE) {
     result->setCategory(ValueCategory::TYPE_SYMBOL);
   }
+  return result;
 }
 
 } // namespace lesma

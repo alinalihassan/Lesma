@@ -81,12 +81,12 @@ auto Codegen::makeBoolCompareResult(llvm::Value* cmpVal) -> std::unique_ptr<lesm
                                  cmpVal);
 }
 
-auto Codegen::emitPromotedArithmetic(llvm::SMRange span, TokenType op,
-                                     std::unique_ptr<lesma::Value>& left,
+auto Codegen::emitPromotedArithmetic(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                     TokenType op, std::unique_ptr<lesma::Value>& left,
                                      std::unique_ptr<lesma::Value>& right, lesma::Type* finalType)
     -> std::unique_ptr<lesma::Value> {
-  left = cast(span, left.get(), finalType);
-  right = cast(span, right.get(), finalType);
+  left = cast(result, span, left.get(), finalType);
+  right = cast(result, span, right.get(), finalType);
   if (finalType == nullptr) {
     return nullptr;
   }
@@ -133,24 +133,24 @@ auto Codegen::emitPromotedArithmetic(llvm::SMRange span, TokenType op,
   return nullptr;
 }
 
-auto Codegen::emitPromotedBitwise(llvm::SMRange span, TokenType op,
-                                  std::unique_ptr<lesma::Value>& left,
+auto Codegen::emitPromotedBitwise(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                  TokenType op, std::unique_ptr<lesma::Value>& left,
                                   std::unique_ptr<lesma::Value>& right, lesma::Type* finalType)
     -> std::unique_ptr<lesma::Value> {
-  left = cast(span, left.get(), finalType);
+  left = cast(result, span, left.get(), finalType);
   if (finalType == nullptr || !finalType->is(BaseType::TY_INT)) {
     return nullptr;
   }
   llvm::Value* const l = left->getLlvmValue();
   switch (op) {
   case TokenType::AMPERSAND:
-    right = cast(span, right.get(), finalType);
+    right = cast(result, span, right.get(), finalType);
     return std::make_unique<Value>("", finalType, builder->CreateAnd(l, right->getLlvmValue()));
   case TokenType::PIPE:
-    right = cast(span, right.get(), finalType);
+    right = cast(result, span, right.get(), finalType);
     return std::make_unique<Value>("", finalType, builder->CreateOr(l, right->getLlvmValue()));
   case TokenType::XOR:
-    right = cast(span, right.get(), finalType);
+    right = cast(result, span, right.get(), finalType);
     return std::make_unique<Value>("", finalType, builder->CreateXor(l, right->getLlvmValue()));
   case TokenType::SHIFT_LEFT:
   case TokenType::SHIFT_RIGHT: {
@@ -185,7 +185,7 @@ auto Codegen::emitPromotedBitwise(llvm::SMRange span, TokenType op,
     builder->CreateUnreachable();
 
     builder->SetInsertPoint(validBlock);
-    right = cast(span, right.get(), finalType);
+    right = cast(result, span, right.get(), finalType);
     llvm::Value* const r = right->getLlvmValue();
     llvm::Value* shift =
         op == TokenType::SHIFT_LEFT
@@ -198,11 +198,12 @@ auto Codegen::emitPromotedBitwise(llvm::SMRange span, TokenType op,
   }
 }
 
-auto Codegen::emitPowerOperation(llvm::SMRange span, std::unique_ptr<lesma::Value>& left,
+auto Codegen::emitPowerOperation(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                 std::unique_ptr<lesma::Value>& left,
                                  std::unique_ptr<lesma::Value>& right, lesma::Type* finalType)
     -> std::unique_ptr<lesma::Value> {
-  left = cast(span, left.get(), finalType);
-  right = cast(span, right.get(), finalType);
+  left = cast(result, span, left.get(), finalType);
+  right = cast(result, span, right.get(), finalType);
   if (finalType == nullptr || (!finalType->is(BaseType::TY_INT) && !finalType->isFloatingPoint())) {
     return nullptr;
   }
@@ -285,9 +286,10 @@ auto Codegen::emitPowerOperation(llvm::SMRange span, std::unique_ptr<lesma::Valu
   return std::make_unique<Value>("", finalType, powVal);
 }
 
-auto Codegen::visit(const BinaryOp* node) -> void {
+auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  auto left = evaluate(node->getLeft());
+  auto left = node->getLeft()->accept(*this);
   if (node->getOperator() == TokenType::NULL_COALESCE) {
     lesma::Type* optionalType = left != nullptr ? left->getType() : nullptr;
     lesma::Type* payloadType = getOptionalPayloadType(optionalType);
@@ -334,9 +336,9 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     builder->CreateBr(mergeBlock);
 
     builder->SetInsertPoint(useDefaultBlock);
-    auto right = evaluate(node->getRight());
+    auto right = node->getRight()->accept(*this);
     if (right != nullptr && !right->getType()->isEqual(payloadType)) {
-      right = cast(node->getSpan(), right.get(), payloadType);
+      right = cast(result, node->getSpan(), right.get(), payloadType);
     }
     if (payloadType->is(BaseType::TY_FUNCTION) && right != nullptr &&
         right->getStoresFuncValuePair() && right->getLlvmValue() != nullptr &&
@@ -402,9 +404,9 @@ auto Codegen::visit(const BinaryOp* node) -> void {
           leftPayload->getClosureCalleeUsesEnvParameter() ||
           (right != nullptr && right->getClosureCalleeUsesEnvParameter()));
     }
-    return;
+    return result;
   }
-  auto right = evaluate(node->getRight());
+  auto right = node->getRight()->accept(*this);
   setDebugLoc(node->getSpan());
   lesma::Type* finalType =
       (node->getOperator() == TokenType::SHIFT_LEFT ||
@@ -415,8 +417,9 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       right->getType()->is(BaseType::TY_ENUM) && left->getType()->isEqual(right->getType())) {
     finalType = left->getType();
   }
-  auto emitUnionScalarEquality = [this, node](lesma::Value* unionValue, lesma::Value* scalarValue,
-                                              bool isEqual) -> std::unique_ptr<lesma::Value> {
+  auto emitUnionScalarEquality = [this, node,
+                                  &result](lesma::Value* unionValue, lesma::Value* scalarValue,
+                                           bool isEqual) -> std::unique_ptr<lesma::Value> {
     lesma::Type* unionTy = unionValue != nullptr ? unionValue->getType() : nullptr;
     lesma::Type* scalarTy = scalarValue != nullptr ? scalarValue->getType() : nullptr;
     if (unionTy == nullptr || scalarTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
@@ -470,7 +473,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     builder->SetInsertPoint(activeBlock);
     llvm::Value* payload = emitUnionPayloadLoadFromSlot(unionPtr, unionTy, memberTy);
-    auto scalarCasted = cast(node->getSpan(), scalarValue, memberTy);
+    auto scalarCasted = cast(result, node->getSpan(), scalarValue, memberTy);
     llvm::Value* payloadEq = nullptr;
     if (memberTy->isFloatingPoint()) {
       payloadEq = builder->CreateFCmpOEQ(payload, scalarCasted->getLlvmValue());
@@ -530,11 +533,11 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     TokenType const arithOp = node->getOperator();
     std::unique_ptr<lesma::Value> arith =
         arithOp == TokenType::POWER
-            ? emitPowerOperation(node->getSpan(), left, right, finalType)
-            : emitPromotedArithmetic(node->getSpan(), arithOp, left, right, finalType);
+            ? emitPowerOperation(result, node->getSpan(), left, right, finalType)
+            : emitPromotedArithmetic(result, node->getSpan(), arithOp, left, right, finalType);
     if (arith) {
       result = std::move(arith);
-      return;
+      return result;
     }
     break;
   }
@@ -543,10 +546,10 @@ auto Codegen::visit(const BinaryOp* node) -> void {
   case TokenType::XOR:
   case TokenType::SHIFT_LEFT:
   case TokenType::SHIFT_RIGHT:
-    if (auto bitwise =
-            emitPromotedBitwise(node->getSpan(), node->getOperator(), left, right, finalType)) {
+    if (auto bitwise = emitPromotedBitwise(result, node->getSpan(), node->getOperator(), left,
+                                           right, finalType)) {
       result = std::move(bitwise);
-      return;
+      return result;
     }
     break;
   case TokenType::EQUAL_EQUAL: {
@@ -555,17 +558,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     if (ltyEq != nullptr && rtyEq != nullptr) {
       if (auto nullCmp = emitNullEquality(left.get(), right.get(), true); nullCmp != nullptr) {
         result = std::move(nullCmp);
-        return;
+        return result;
       }
       if (auto unionCmp = emitUnionScalarEquality(left.get(), right.get(), true);
           unionCmp != nullptr) {
         result = std::move(unionCmp);
-        return;
+        return result;
       }
       if (auto unionCmp = emitUnionScalarEquality(right.get(), left.get(), true);
           unionCmp != nullptr) {
         result = std::move(unionCmp);
-        return;
+        return result;
       }
     }
     if (ltyEq != nullptr && rtyEq != nullptr) {
@@ -575,7 +578,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
         result =
             std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                     builder->CreateICmpEQ(lv, rv));
-        return;
+        return result;
       }
       if (rtyEq->is(BaseType::TY_PTR) && ltyEq->is(BaseType::TY_INT)) {
         llvm::Value* rv = builder->CreatePtrToInt(right->getLlvmValue(), builder->getInt64Ty());
@@ -583,15 +586,15 @@ auto Codegen::visit(const BinaryOp* node) -> void {
         result =
             std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                     builder->CreateICmpEQ(lv, rv));
-        return;
+        return result;
       }
     }
-    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+    if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
-      return;
+      return result;
     }
-    left = cast(node->getSpan(), left.get(), finalType);
-    right = cast(node->getSpan(), right.get(), finalType);
+    left = cast(result, node->getSpan(), left.get(), finalType);
+    right = cast(result, node->getSpan(), right.get(), finalType);
 
     if (finalType == nullptr) {
       break;
@@ -612,35 +615,35 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       llvm::Value* rightVal = builder->CreateExtractValue(right->getLlvmValue(), {0});
       result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                        builder->CreateICmpEQ(leftVal, rightVal));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_PTR)) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpEQ(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOEQ(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpEQ(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_BOOL)) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpEQ(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     break;
@@ -651,17 +654,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     if (ltyNe != nullptr && rtyNe != nullptr) {
       if (auto nullCmp = emitNullEquality(left.get(), right.get(), false); nullCmp != nullptr) {
         result = std::move(nullCmp);
-        return;
+        return result;
       }
       if (auto unionCmp = emitUnionScalarEquality(left.get(), right.get(), false);
           unionCmp != nullptr) {
         result = std::move(unionCmp);
-        return;
+        return result;
       }
       if (auto unionCmp = emitUnionScalarEquality(right.get(), left.get(), false);
           unionCmp != nullptr) {
         result = std::move(unionCmp);
-        return;
+        return result;
       }
     }
     if (ltyNe != nullptr && rtyNe != nullptr) {
@@ -671,7 +674,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
         result =
             std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                     builder->CreateICmpNE(lv, rv));
-        return;
+        return result;
       }
       if (rtyNe->is(BaseType::TY_PTR) && ltyNe->is(BaseType::TY_INT)) {
         llvm::Value* rv = builder->CreatePtrToInt(right->getLlvmValue(), builder->getInt64Ty());
@@ -679,15 +682,15 @@ auto Codegen::visit(const BinaryOp* node) -> void {
         result =
             std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                     builder->CreateICmpNE(lv, rv));
-        return;
+        return result;
       }
     }
-    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+    if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
-      return;
+      return result;
     }
-    left = cast(node->getSpan(), left.get(), finalType);
-    right = cast(node->getSpan(), right.get(), finalType);
+    left = cast(result, node->getSpan(), left.get(), finalType);
+    right = cast(result, node->getSpan(), right.get(), finalType);
 
     if (finalType == nullptr) {
       break;
@@ -708,45 +711,45 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       llvm::Value* rightVal = builder->CreateExtractValue(right->getLlvmValue(), {0});
       result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                        builder->CreateICmpNE(leftVal, rightVal));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_PTR)) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpNE(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpONE(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpNE(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_BOOL)) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpNE(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
     break;
   }
   case TokenType::GREATER:
-    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+    if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
-      return;
+      return result;
     }
-    left = cast(node->getSpan(), left.get(), finalType);
-    right = cast(node->getSpan(), right.get(), finalType);
+    left = cast(result, node->getSpan(), left.get(), finalType);
+    right = cast(result, node->getSpan(), right.get(), finalType);
 
     if (finalType == nullptr) {
       break;
@@ -756,7 +759,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOGT(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
@@ -765,17 +768,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
                              : builder->CreateICmpUGT(left->getLlvmValue(), right->getLlvmValue());
       result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                        cmp);
-      return;
+      return result;
     }
 
     break;
   case TokenType::GREATER_EQUAL:
-    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+    if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
-      return;
+      return result;
     }
-    left = cast(node->getSpan(), left.get(), finalType);
-    right = cast(node->getSpan(), right.get(), finalType);
+    left = cast(result, node->getSpan(), left.get(), finalType);
+    right = cast(result, node->getSpan(), right.get(), finalType);
 
     if (finalType == nullptr) {
       break;
@@ -785,7 +788,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOGE(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
@@ -794,17 +797,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
                              : builder->CreateICmpUGE(left->getLlvmValue(), right->getLlvmValue());
       result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                        cmp);
-      return;
+      return result;
     }
 
     break;
   case TokenType::LESS:
-    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+    if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
-      return;
+      return result;
     }
-    left = cast(node->getSpan(), left.get(), finalType);
-    right = cast(node->getSpan(), right.get(), finalType);
+    left = cast(result, node->getSpan(), left.get(), finalType);
+    right = cast(result, node->getSpan(), right.get(), finalType);
 
     if (finalType == nullptr) {
       break;
@@ -814,7 +817,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOLT(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
@@ -823,17 +826,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
                              : builder->CreateICmpULT(left->getLlvmValue(), right->getLlvmValue());
       result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                        cmp);
-      return;
+      return result;
     }
 
     break;
   case TokenType::LESS_EQUAL:
-    if (auto overloaded = callClassComparisonOverload(node, left.get(), right.get())) {
+    if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
-      return;
+      return result;
     }
-    left = cast(node->getSpan(), left.get(), finalType);
-    right = cast(node->getSpan(), right.get(), finalType);
+    left = cast(result, node->getSpan(), left.get(), finalType);
+    right = cast(result, node->getSpan(), right.get(), finalType);
 
     if (finalType == nullptr) {
       break;
@@ -843,7 +846,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOLE(left->getLlvmValue(), right->getLlvmValue()));
-      return;
+      return result;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
@@ -852,7 +855,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
                              : builder->CreateICmpULE(left->getLlvmValue(), right->getLlvmValue());
       result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
                                        cmp);
-      return;
+      return result;
     }
 
     break;
@@ -866,7 +869,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     result = std::make_unique<Value>(
         "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
         builder->CreateLogicalAnd(left->getLlvmValue(), right->getLlvmValue()));
-    return;
+    return result;
   case TokenType::OR:
     if (!left->getType()->is(BaseType::TY_BOOL) && !right->getType()->is(BaseType::TY_BOOL)) {
       throw CodegenError(node->getSpan(), "Cannot use non-booleans for or: {} - {}",
@@ -877,7 +880,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     result = std::make_unique<Value>(
         "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
         builder->CreateLogicalOr(left->getLlvmValue(), right->getLlvmValue()));
-    return;
+    return result;
   default:
     throw CodegenError(node->getSpan(), "Unimplemented binary operator: {}",
                        NAMEOF_ENUM(node->getOperator()));
@@ -895,7 +898,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     bool const rightIsNullLiteral = isNullLiteralExpr(node->getRight());
     if (leftIsNullLiteral && rightIsNullLiteral) {
       result = makeBoolCompareResult(isEqual ? builder->getTrue() : builder->getFalse());
-      return;
+      return result;
     }
     lesma::Value* nonNullSide = leftIsNullLiteral ? right.get() : left.get();
     llvm::Value* nonNullValue = nonNullSide != nullptr ? nonNullSide->getLlvmValue() : nullptr;
@@ -904,17 +907,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
           builder->CreateIsNull(nonNullValue, isEqual ? "cmp.ast.null.eq" : "cmp.ast.null.ne");
       result = makeBoolCompareResult(isEqual ? isNullPtr
                                              : builder->CreateNot(isNullPtr, "cmp.ast.null.not"));
-      return;
+      return result;
     }
     result = makeBoolCompareResult(isEqual ? builder->getFalse() : builder->getTrue());
-    return;
+    return result;
   }
 
   if (auto operatorName = OperatorUtils::getBinaryOperatorName(node->getOperator());
       operatorName.has_value()) {
-    result =
-        callMethodByName(node->getSpan(), left.get(), std::string{*operatorName}, {right.get()});
-    return;
+    result = callMethodByName(result, node->getSpan(), left.get(), std::string{*operatorName},
+                              {right.get()});
+    return result;
   }
 
   throw CodegenError(node->getSpan(), "Operator {} is not supported for types {} and {}",
@@ -922,8 +925,9 @@ auto Codegen::visit(const BinaryOp* node) -> void {
                      right->getType()->toString());
 }
 
-auto Codegen::visit(const SubscriptOp* node) -> void {
-  auto applyFlowNarrowing = [this, node]() {
+auto Codegen::visit(const SubscriptOp* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  auto applyFlowNarrowing = [this, node, &result]() {
     if (Type* flowType = node->getLspFlowSensitiveType();
         flowType != nullptr && result != nullptr && result->getType() != nullptr &&
         result->getType()->is(BaseType::TY_UNION) && !flowType->isEqual(result->getType())) {
@@ -931,8 +935,8 @@ auto Codegen::visit(const SubscriptOp* node) -> void {
     }
   };
   setDebugLoc(node->getSpan());
-  auto listValue = evaluate(node->getLeft());
-  auto indexValue = evaluate(node->getIndex());
+  auto listValue = node->getLeft()->accept(*this);
+  auto indexValue = node->getIndex()->accept(*this);
   setDebugLoc(node->getSpan());
   if (listValue != nullptr && listValue->getType() != nullptr &&
       listValue->getType()->is(BaseType::TY_TUPLE)) {
@@ -964,28 +968,30 @@ auto Codegen::visit(const SubscriptOp* node) -> void {
     llvm::Value* ev = builder->CreateExtractValue(agg, static_cast<unsigned>(idx), "tuple.sub");
     result = std::make_unique<Value>("", tf[idx]->type, ev);
     applyFlowNarrowing();
-    return;
+    return result;
   }
   if (listValue != nullptr && listValue->getType() != nullptr &&
       listValue->getType()->is(BaseType::TY_ARRAY)) {
     if (isAssignment) {
       throw CodegenError(node->getSpan(), "Operator [] assignment requires operator []=");
     }
-    result = callMethodByName(node->getSpan(), listValue.get(),
+    result = callMethodByName(result, node->getSpan(), listValue.get(),
                               std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
     applyFlowNarrowing();
-    return;
+    return result;
   }
   if (isAssignment) {
     throw CodegenError(node->getSpan(), "Operator [] assignment requires operator []=");
   }
-  result = callMethodByName(node->getSpan(), listValue.get(),
+  result = callMethodByName(result, node->getSpan(), listValue.get(),
                             std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
-  releaseSubscriptedTemporary(listValue.get());
+  releaseSubscriptedTemporary(result, listValue.get());
   applyFlowNarrowing();
+  return result;
 }
 
-auto Codegen::releaseSubscriptedTemporary(lesma::Value* container) -> void {
+auto Codegen::releaseSubscriptedTemporary(std::unique_ptr<lesma::Value>& result,
+                                          lesma::Value* container) -> void {
   // `mk()[0]`, `d["k"][1]`: the element is borrowed from a temporary container that nothing else
   // holds. Take a reference to the element, then release the container (it leaked whole).
   if (container == nullptr || !container->getArcOwnedValue() || result == nullptr ||
@@ -1004,8 +1010,9 @@ auto Codegen::releaseSubscriptedTemporary(lesma::Value* container) -> void {
   releaseOwnedTemporary(container);
 }
 
-auto Codegen::visit(const DotOp* node) -> void {
-  auto applyFlowNarrowing = [this, node]() {
+auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  auto applyFlowNarrowing = [this, node, &result]() {
     if (Type* flowType = node->getLspFlowSensitiveType();
         flowType != nullptr && result != nullptr && result->getType() != nullptr &&
         result->getType()->is(BaseType::TY_UNION) && !flowType->isEqual(result->getType())) {
@@ -1014,11 +1021,11 @@ auto Codegen::visit(const DotOp* node) -> void {
   };
   setDebugLoc(node->getSpan());
   if (llvm::dyn_cast_if_present<SuperExpr>(node->getLeft()) != nullptr) {
-    lowerDotOpSuperMethodCall(node);
-    return;
+    lowerDotOpSuperMethodCall(result, node);
+    return result;
   }
 
-  auto leftValue = evaluate(node->getLeft());
+  auto leftValue = node->getLeft()->accept(*this);
   if (leftValue != nullptr && leftValue->getType() != nullptr &&
       leftValue->getType()->is(BaseType::TY_IMPORT)) {
     if (auto* leftIdent = llvm::dyn_cast_if_present<Literal>(node->getLeft());
@@ -1042,13 +1049,13 @@ auto Codegen::visit(const DotOp* node) -> void {
     }
     std::vector<std::unique_ptr<lesma::Value>> argStorage;
     std::vector<lesma::Value*> args;
-    evaluateCallArgValues(call, argStorage, args);
+    evaluateCallArgValues(result, call, argStorage, args);
     std::vector<lesma::Type*> explicitTypeArgs;
-    evaluateCallExplicitTypeArgs(call, explicitTypeArgs);
+    evaluateCallExplicitTypeArgs(result, call, explicitTypeArgs);
     setDebugLoc(node->getSpan());
-    result =
-        callMethodByName(node->getSpan(), leftValue.get(), call->getName(), args, explicitTypeArgs);
-    return;
+    result = callMethodByName(result, node->getSpan(), leftValue.get(), call->getName(), args,
+                              explicitTypeArgs);
+    return result;
   }
 
   if (leftValue != nullptr && leftValue->getType() != nullptr &&
@@ -1059,14 +1066,14 @@ auto Codegen::visit(const DotOp* node) -> void {
     }
     std::vector<std::unique_ptr<lesma::Value>> argStorage;
     std::vector<lesma::Value*> args;
-    evaluateCallArgValues(method, argStorage, args);
+    evaluateCallArgValues(result, method, argStorage, args);
     std::vector<lesma::Type*> explicitTypeArgs;
-    evaluateCallExplicitTypeArgs(method, explicitTypeArgs);
+    evaluateCallExplicitTypeArgs(result, method, explicitTypeArgs);
     setDebugLoc(node->getSpan());
-    result = emitUnionClassMethodDispatch(node->getSpan(), leftValue.get(), method->getName(), args,
-                                          explicitTypeArgs);
+    result = emitUnionClassMethodDispatch(result, node->getSpan(), leftValue.get(),
+                                          method->getName(), args, explicitTypeArgs);
     applyFlowNarrowing();
-    return;
+    return result;
   }
 
   if (leftValue != nullptr && leftValue->getType() != nullptr) {
@@ -1081,13 +1088,13 @@ auto Codegen::visit(const DotOp* node) -> void {
       }
       std::vector<std::unique_ptr<lesma::Value>> argStorage;
       std::vector<lesma::Value*> args;
-      evaluateCallArgValues(call, argStorage, args);
+      evaluateCallArgValues(result, call, argStorage, args);
       std::vector<lesma::Type*> explicitTypeArgs;
-      evaluateCallExplicitTypeArgs(call, explicitTypeArgs);
+      evaluateCallExplicitTypeArgs(result, call, explicitTypeArgs);
       setDebugLoc(node->getSpan());
-      result = callMethodByName(node->getSpan(), leftValue.get(), call->getName(), args,
+      result = callMethodByName(result, node->getSpan(), leftValue.get(), call->getName(), args,
                                 explicitTypeArgs, call->getResolvedSymbol());
-      return;
+      return result;
     }
   }
 
@@ -1103,8 +1110,8 @@ auto Codegen::visit(const DotOp* node) -> void {
         }
         if (auto* method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
             method != nullptr && receiverType->is(BaseType::TY_CLASS)) {
-          emitClassStaticMethodCall(node, receiverType, method);
-          return;
+          emitClassStaticMethodCall(result, node, receiverType, method);
+          return result;
         }
       }
     }
@@ -1139,30 +1146,30 @@ auto Codegen::visit(const DotOp* node) -> void {
                                "Payload-bearing enum variant {} must be called with arguments",
                                field);
           }
-          result = emitEnumConstructValue(node->getSpan(), receiverType,
+          result = emitEnumConstructValue(result, node->getSpan(), receiverType,
                                           static_cast<unsigned>(variantIndex), {});
-          return;
+          return result;
         }
         if (method != nullptr) {
           std::vector<std::unique_ptr<lesma::Value>> argStorage;
           std::vector<lesma::Value*> args;
-          evaluateCallArgValues(method, argStorage, args);
+          evaluateCallArgValues(result, method, argStorage, args);
           std::vector<lesma::Type*> explicitTypeArgs;
-          evaluateCallExplicitTypeArgs(method, explicitTypeArgs);
-          result = callMethodByName(node->getSpan(), leftValue.get(), method->getName(), args,
-                                    explicitTypeArgs, method->getResolvedSymbol(), method);
-          return;
+          evaluateCallExplicitTypeArgs(result, method, explicitTypeArgs);
+          result = callMethodByName(result, node->getSpan(), leftValue.get(), method->getName(),
+                                    args, explicitTypeArgs, method->getResolvedSymbol(), method);
+          return result;
         }
       }
       if (method != nullptr) {
         std::vector<std::unique_ptr<lesma::Value>> argStorage;
         std::vector<lesma::Value*> args;
-        evaluateCallArgValues(method, argStorage, args);
+        evaluateCallArgValues(result, method, argStorage, args);
         std::vector<lesma::Type*> explicitTypeArgs;
-        evaluateCallExplicitTypeArgs(method, explicitTypeArgs);
-        result = callMethodByName(node->getSpan(), leftValue.get(), method->getName(), args,
+        evaluateCallExplicitTypeArgs(result, method, explicitTypeArgs);
+        result = callMethodByName(result, node->getSpan(), leftValue.get(), method->getName(), args,
                                   explicitTypeArgs, method->getResolvedSymbol(), method);
-        return;
+        return result;
       }
       throw CodegenError(node->getSpan(), "Enums do not expose fields via dot access");
     }
@@ -1186,7 +1193,7 @@ auto Codegen::visit(const DotOp* node) -> void {
         method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       }
 
-      auto* cls = lookupClassStructSymbol(receiverType);
+      auto* cls = lookupClassStructSymbol(result, receiverType);
       if (cls == nullptr) {
         throw CodegenError(node->getLeft()->getSpan(), "Cannot find related class {}",
                            receiverType->getDisplayName().empty() ? "(unknown)"
@@ -1196,22 +1203,22 @@ auto Codegen::visit(const DotOp* node) -> void {
         if (!field.empty()) {
           result = emitClassStaticFieldValue(receiverType, field, node->getRight()->getSpan(),
                                              node->getSpan());
-          return;
+          return result;
         }
         if (method != nullptr) {
-          emitClassStaticMethodCall(node, receiverType, method);
-          return;
+          emitClassStaticMethodCall(result, node, receiverType, method);
+          return result;
         }
       }
       if (!field.empty()) {
         result = emitClassInstanceDataField(cls, leftValue->getLlvmValue(), field,
                                             node->getRight()->getSpan(), true);
         applyFlowNarrowing();
-        return;
+        return result;
       }
       if (method != nullptr) {
-        emitClassInstanceMethodCall(node, leftValue.get(), method);
-        return;
+        emitClassInstanceMethodCall(result, node, leftValue.get(), method);
+        return result;
       }
     }
   }
@@ -1257,19 +1264,20 @@ auto Codegen::visit(const DotOp* node) -> void {
                                    "Payload-bearing enum variant {} must be called with arguments",
                                    field);
               }
-              result = emitEnumConstructValue(node->getSpan(), nominalType,
+              result = emitEnumConstructValue(result, node->getSpan(), nominalType,
                                               static_cast<unsigned>(variantIndex), {});
-              return;
+              return result;
             }
             if (method != nullptr) {
               std::vector<std::unique_ptr<lesma::Value>> argStorage;
               std::vector<lesma::Value*> args;
-              evaluateCallArgValues(method, argStorage, args);
+              evaluateCallArgValues(result, method, argStorage, args);
               std::vector<lesma::Type*> explicitTypeArgs;
-              evaluateCallExplicitTypeArgs(method, explicitTypeArgs);
-              result = callMethodByName(node->getSpan(), nominalSym, method->getName(), args,
-                                        explicitTypeArgs, method->getResolvedSymbol(), method);
-              return;
+              evaluateCallExplicitTypeArgs(result, method, explicitTypeArgs);
+              result =
+                  callMethodByName(result, node->getSpan(), nominalSym, method->getName(), args,
+                                   explicitTypeArgs, method->getResolvedSymbol(), method);
+              return result;
             }
           } else if (nominalType->is(BaseType::TY_CLASS)) {
             std::string field;
@@ -1291,11 +1299,11 @@ auto Codegen::visit(const DotOp* node) -> void {
             if (!field.empty()) {
               result = emitClassStaticFieldValue(nominalType, field, node->getRight()->getSpan(),
                                                  node->getSpan());
-              return;
+              return result;
             }
             if (method != nullptr) {
-              emitClassStaticMethodCall(node, nominalType, method);
-              return;
+              emitClassStaticMethodCall(result, node, nominalType, method);
+              return result;
             }
           }
         }
@@ -1337,7 +1345,7 @@ auto Codegen::visit(const DotOp* node) -> void {
         auto* enumVal = builder->CreateLoad(structVal->getType()->getLlvmType(), enumPtr);
 
         result = std::make_unique<Value>("", structVal->getType(), enumVal);
-        return;
+        return result;
       }
 
       if (typeSym->is(BaseType::TY_IMPORT)) {
@@ -1401,10 +1409,10 @@ auto Codegen::visit(const DotOp* node) -> void {
                   ptrToVal = types.pointerTo(memTy, builder->getPtrTy());
                 }
                 result = std::make_unique<Value>("", ptrToVal, gv);
-                return;
+                return result;
               }
               result = std::make_unique<Value>("", memTy, builder->CreateLoad(storageTy, gv));
-              return;
+              return result;
             }
           }
           throw CodegenError(node->getRight()->getSpan(), "Unknown module member '{}'", field);
@@ -1413,14 +1421,14 @@ auto Codegen::visit(const DotOp* node) -> void {
         if (method != nullptr) {
           auto tmpAlias = alias;
           alias = left->getValue();
-          result = genFuncCall(method, {});
+          result = genFuncCall(result, method, {});
           alias = tmpAlias;
-          return;
+          return result;
         }
       }
     } else {
       // Assuming it's a class instance
-      left->accept(*this);
+      result = left->accept(*this);
       setDebugLoc(node->getSpan());
       // We refer to the class type, if it's a pointer, we get the result
       lesma::Type* lesmaType = result->getType();
@@ -1453,7 +1461,7 @@ auto Codegen::visit(const DotOp* node) -> void {
         method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       }
 
-      auto* cls = lookupClassStructSymbol(lesmaType);
+      auto* cls = lookupClassStructSymbol(result, lesmaType);
       if (cls == nullptr) {
         throw CodegenError(node->getLeft()->getSpan(), "Cannot find related class {}",
                            lesmaType->getDisplayName().empty() ? "(unknown)"
@@ -1468,21 +1476,21 @@ auto Codegen::visit(const DotOp* node) -> void {
           if (!field.empty()) {
             result = emitClassStaticFieldValue(lesmaType, field, node->getRight()->getSpan(),
                                                node->getSpan());
-            return;
+            return result;
           }
           if (method != nullptr) {
-            emitClassStaticMethodCall(node, lesmaType, method);
-            return;
+            emitClassStaticMethodCall(result, node, lesmaType, method);
+            return result;
           }
         }
         if (!field.empty()) {
           result = emitClassInstanceDataField(cls, result->getLlvmValue(), field,
                                               node->getRight()->getSpan(), false);
-          return;
+          return result;
         }
         if (method != nullptr) {
-          emitClassInstanceMethodCall(node, result.get(), method);
-          return;
+          emitClassInstanceMethodCall(result, node, result.get(), method);
+          return result;
         }
       }
     }
@@ -1491,9 +1499,10 @@ auto Codegen::visit(const DotOp* node) -> void {
                      node->toString(sourceManager.get(), "", true));
 }
 
-auto Codegen::visit(const UnaryOp* node) -> void {
+auto Codegen::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  auto operand = evaluate(node->getExpression());
+  auto operand = node->getExpression()->accept(*this);
   setDebugLoc(node->getSpan());
 
   llvm::Value* val = nullptr;
@@ -1507,27 +1516,27 @@ auto Codegen::visit(const UnaryOp* node) -> void {
       val = builder->CreateFNeg(operand->getLlvmValue());
     } else {
       result =
-          callMethodByName(node->getSpan(), operand.get(),
+          callMethodByName(result, node->getSpan(), operand.get(),
                            std::string{*OperatorUtils::getUnaryOperatorName(node->getOperator())});
-      return;
+      return result;
     }
   } else if (node->getOperator() == TokenType::NOT || node->getOperator() == TokenType::BANG) {
     if (operand->getType()->is(BaseType::TY_BOOL)) {
       val = builder->CreateNot(operand->getLlvmValue());
     } else {
       result =
-          callMethodByName(node->getSpan(), operand.get(),
+          callMethodByName(result, node->getSpan(), operand.get(),
                            std::string{*OperatorUtils::getUnaryOperatorName(node->getOperator())});
-      return;
+      return result;
     }
   } else if (node->getOperator() == TokenType::TILDE) {
     if (operand->getType()->is(BaseType::TY_INT)) {
       val = builder->CreateNot(operand->getLlvmValue());
     } else {
       result =
-          callMethodByName(node->getSpan(), operand.get(),
+          callMethodByName(result, node->getSpan(), operand.get(),
                            std::string{*OperatorUtils::getUnaryOperatorName(node->getOperator())});
-      return;
+      return result;
     }
   } else if (node->getOperator() == TokenType::STAR) {
     if (operand->getType()->is(BaseType::TY_PTR)) {
@@ -1558,9 +1567,11 @@ auto Codegen::visit(const UnaryOp* node) -> void {
   } else {
     result = std::make_unique<Value>("", type, val);
   }
+  return result;
 }
 
-auto Codegen::visit(const ListLiteral* node) -> void {
+auto Codegen::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   lesma::Type* listType = node->getResolvedType();
   if (listType != nullptr && !currentGenericTypes.empty() && typeContainsUnboundGeneric(listType)) {
@@ -1599,12 +1610,12 @@ auto Codegen::visit(const ListLiteral* node) -> void {
           elements.size());
       dataPtr = emitMalloc(byteSize, "list.data");
       for (size_t i = 0; i < elements.size(); ++i) {
-        elements[i]->accept(*this);
+        result = elements[i]->accept(*this);
         setDebugLoc(node->getSpan());
         auto* elementPtr =
             builder->CreateGEP(elementLlvmType, dataPtr, builder->getInt64(i), "list.elem.ptr");
         bool elementOwned = false;
-        auto* storedElement = getListStoredElementValue(node->getSpan(), result.get(),
+        auto* storedElement = getListStoredElementValue(result, node->getSpan(), result.get(),
                                                         bufferType->getElementType(), elementOwned);
         if (!elementOwned && TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
           emitRetainLoadedValue(bufferType->getElementType(), storedElement,
@@ -1620,7 +1631,7 @@ auto Codegen::visit(const ListLiteral* node) -> void {
     builder->CreateStore(bufferHandle, storagePtr);
     result = std::make_unique<Value>("", listType, classHandle);
     result->setArcOwnedValue(true);
-    return;
+    return result;
   }
   if (listType == nullptr || !listType->is(BaseType::TY_ARRAY) ||
       listType->getElementType() == nullptr) {
@@ -1645,12 +1656,12 @@ auto Codegen::visit(const ListLiteral* node) -> void {
     dataPtr = emitMalloc(byteSize, "list.data");
 
     for (size_t i = 0; i < elements.size(); ++i) {
-      elements[i]->accept(*this);
+      result = elements[i]->accept(*this);
       setDebugLoc(node->getSpan());
       auto* elementPtr =
           builder->CreateGEP(elementLlvmType, dataPtr, builder->getInt64(i), "list.elem.ptr");
       bool elementOwned = false;
-      auto* storedElement = getListStoredElementValue(elements[i]->getSpan(), result.get(),
+      auto* storedElement = getListStoredElementValue(result, elements[i]->getSpan(), result.get(),
                                                       elementType, elementOwned);
       if (!elementOwned && TypeUtils::containsArcManagedValue(elementType)) {
         emitRetainLoadedValue(elementType, storedElement, result->getStoresFuncValuePair());
@@ -1665,9 +1676,11 @@ auto Codegen::visit(const ListLiteral* node) -> void {
   emitStoreListCapacity(listType, listHandle, count);
   result = std::make_unique<Value>("", listType, listHandle);
   result->setArcOwnedValue(true);
+  return result;
 }
 
-auto Codegen::visit(const DictLiteral* node) -> void {
+auto Codegen::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   lesma::Type* dictType = node->getResolvedType();
   if (dictType == nullptr || !dictType->is(BaseType::TY_CLASS)) {
@@ -1731,25 +1744,25 @@ auto Codegen::visit(const DictLiteral* node) -> void {
         "dict.vals.data");
 
     for (size_t i = 0; i < pairCount; ++i) {
-      keys[i]->accept(*this);
+      result = keys[i]->accept(*this);
       setDebugLoc(node->getSpan());
       auto* keyPtr = builder->CreateGEP(keysElementLlvmType, keysDataPtr, builder->getInt64(i),
                                         "dict.key.elem.ptr");
       bool keyOwned = false;
-      auto* storedKey =
-          getListStoredElementValue(keys[i]->getSpan(), result.get(), keyElemType, keyOwned);
+      auto* storedKey = getListStoredElementValue(result, keys[i]->getSpan(), result.get(),
+                                                  keyElemType, keyOwned);
       if (!keyOwned && TypeUtils::containsArcManagedValue(keyElemType)) {
         emitRetainLoadedValue(keyElemType, storedKey, result->getStoresFuncValuePair());
       }
       builder->CreateStore(storedKey, keyPtr);
 
-      values[i]->accept(*this);
+      result = values[i]->accept(*this);
       setDebugLoc(node->getSpan());
       auto* valPtr = builder->CreateGEP(valsElementLlvmType, valsDataPtr, builder->getInt64(i),
                                         "dict.val.elem.ptr");
       bool valOwned = false;
-      auto* storedVal =
-          getListStoredElementValue(values[i]->getSpan(), result.get(), valElemType, valOwned);
+      auto* storedVal = getListStoredElementValue(result, values[i]->getSpan(), result.get(),
+                                                  valElemType, valOwned);
       if (!valOwned && TypeUtils::containsArcManagedValue(valElemType)) {
         emitRetainLoadedValue(valElemType, storedVal, result->getStoresFuncValuePair());
       }
@@ -1768,9 +1781,11 @@ auto Codegen::visit(const DictLiteral* node) -> void {
   builder->CreateStore(valsHeader, valsFieldPtr);
   result = std::make_unique<Value>("", dictType, classHandle);
   result->setArcOwnedValue(true);
+  return result;
 }
 
-auto Codegen::visit(const TupleLiteral* node) -> void {
+auto Codegen::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   lesma::Type* tupleType = node->getResolvedType();
   if (tupleType == nullptr || !tupleType->is(BaseType::TY_TUPLE)) {
@@ -1787,7 +1802,7 @@ auto Codegen::visit(const TupleLiteral* node) -> void {
     throw CodegenError(node->getSpan(), "Tuple literal element count mismatch");
   }
   for (size_t i = 0; i < elements.size(); ++i) {
-    elements[i]->accept(*this);
+    result = elements[i]->accept(*this);
     setDebugLoc(node->getSpan());
     llvm::Value* ev = result->getLlvmValue();
     bool const elementOwned = result != nullptr && result->getArcOwnedValue();
@@ -1803,9 +1818,11 @@ auto Codegen::visit(const TupleLiteral* node) -> void {
   }
   result = std::make_unique<Value>("", tupleType, agg);
   result->setArcOwnedValue(tupleOwnsArcValue);
+  return result;
 }
 
-auto Codegen::visit(const Literal* node) -> void {
+auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   // Cache Types to prevent dangling pointers when result is reassigned
   if (node->getType() == TokenType::DOUBLE) {
@@ -1851,9 +1868,9 @@ auto Codegen::visit(const Literal* node) -> void {
         if (vidx >= 0) {
           EnumVariant* variant = enumTy->getEnumVariants()[static_cast<size_t>(vidx)];
           if (variant != nullptr && variant->payloadTypes.empty()) {
-            result =
-                emitEnumConstructValue(node->getSpan(), enumTy, static_cast<unsigned>(vidx), {});
-            return;
+            result = emitEnumConstructValue(result, node->getSpan(), enumTy,
+                                            static_cast<unsigned>(vidx), {});
+            return result;
           }
         }
       }
@@ -1903,7 +1920,7 @@ auto Codegen::visit(const Literal* node) -> void {
                 materializeNarrowedUnionValue(val, flowType, "literal.union.narrow.tmp");
             narrowedValue != nullptr) {
           result = std::move(narrowedValue);
-          return;
+          return result;
         }
       }
       result = materializeSymbolValue(val);
@@ -1911,9 +1928,11 @@ auto Codegen::visit(const Literal* node) -> void {
   } else {
     throw CodegenError(node->getSpan(), "Unknown literal {}", node->getValue());
   }
+  return result;
 }
 
-auto Codegen::emitCompoundAssignArithmetic(llvm::SMRange span, TokenType compoundOp,
+auto Codegen::emitCompoundAssignArithmetic(std::unique_ptr<lesma::Value>& result,
+                                           llvm::SMRange span, TokenType compoundOp,
                                            lesma::Value* loaded, lesma::Value* rhs)
     -> std::unique_ptr<lesma::Value> {
   lesma::Type* targetType = loaded->getType();
@@ -1921,7 +1940,7 @@ auto Codegen::emitCompoundAssignArithmetic(llvm::SMRange span, TokenType compoun
     throw CodegenError(span, "Invalid operator: {}", NAMEOF_ENUM(compoundOp));
   }
   auto left = std::make_unique<Value>("", targetType, loaded->getLlvmValue());
-  auto right = cast(span, rhs, targetType);
+  auto right = cast(result, span, rhs, targetType);
 
   switch (compoundOp) {
   case TokenType::PLUS_EQUAL:
@@ -1949,14 +1968,14 @@ auto Codegen::emitCompoundAssignArithmetic(llvm::SMRange span, TokenType compoun
     default:
       break;
     }
-    auto arith = emitPromotedArithmetic(span, arithOp, left, right, targetType);
+    auto arith = emitPromotedArithmetic(result, span, arithOp, left, right, targetType);
     if (arith == nullptr) {
       throw CodegenError(span, "Invalid compound operator: {}", NAMEOF_ENUM(compoundOp));
     }
     return arith;
   }
   case TokenType::POWER_EQUAL: {
-    auto power = emitPowerOperation(span, left, right, targetType);
+    auto power = emitPowerOperation(result, span, left, right, targetType);
     if (power == nullptr) {
       throw CodegenError(span, "Invalid compound operator: {}", NAMEOF_ENUM(compoundOp));
     }
@@ -1987,7 +2006,7 @@ auto Codegen::emitCompoundAssignArithmetic(llvm::SMRange span, TokenType compoun
     default:
       break;
     }
-    auto bitwise = emitPromotedBitwise(span, bitwiseOp, left, right, targetType);
+    auto bitwise = emitPromotedBitwise(result, span, bitwiseOp, left, right, targetType);
     if (bitwise == nullptr) {
       throw CodegenError(span, "Invalid compound operator: {}", NAMEOF_ENUM(compoundOp));
     }
@@ -1998,7 +2017,8 @@ auto Codegen::emitCompoundAssignArithmetic(llvm::SMRange span, TokenType compoun
   }
 }
 
-auto Codegen::emitCompoundSubscriptNewValue(llvm::SMRange span, TokenType compoundOp,
+auto Codegen::emitCompoundSubscriptNewValue(std::unique_ptr<lesma::Value>& result,
+                                            llvm::SMRange span, TokenType compoundOp,
                                             lesma::Value* currentElem, lesma::Value* rhs)
     -> std::unique_ptr<lesma::Value> {
   TokenType binOp = TokenType::PLUS;
@@ -2049,11 +2069,11 @@ auto Codegen::emitCompoundSubscriptNewValue(llvm::SMRange span, TokenType compou
       lhsTy->isEqual(rhsTy)) {
     finalType = lhsTy;
   }
-  auto left = cast(span, currentElem, finalType);
+  auto left = cast(result, span, currentElem, finalType);
   auto right = std::make_unique<Value>(*rhs);
   if (compoundOp == TokenType::POWER_EQUAL) {
-    right = cast(span, right.get(), finalType);
-    auto power = emitPowerOperation(span, left, right, finalType);
+    right = cast(result, span, right.get(), finalType);
+    auto power = emitPowerOperation(result, span, left, right, finalType);
     if (power != nullptr) {
       return power;
     }
@@ -2065,14 +2085,14 @@ auto Codegen::emitCompoundSubscriptNewValue(llvm::SMRange span, TokenType compou
     case TokenType::STAR_EQUAL:
     case TokenType::SLASH_EQUAL:
     case TokenType::MOD_EQUAL:
-      right = cast(span, right.get(), finalType);
-      return emitCompoundAssignArithmetic(span, compoundOp, left.get(), right.get());
+      right = cast(result, span, right.get(), finalType);
+      return emitCompoundAssignArithmetic(result, span, compoundOp, left.get(), right.get());
     case TokenType::AMPERSAND_EQUAL:
     case TokenType::PIPE_EQUAL:
     case TokenType::XOR_EQUAL:
     case TokenType::SHIFT_LEFT_EQUAL:
     case TokenType::SHIFT_RIGHT_EQUAL: {
-      auto bitwise = emitPromotedBitwise(span, binOp, left, right, finalType);
+      auto bitwise = emitPromotedBitwise(result, span, binOp, left, right, finalType);
       if (bitwise != nullptr) {
         return bitwise;
       }
@@ -2083,14 +2103,14 @@ auto Codegen::emitCompoundSubscriptNewValue(llvm::SMRange span, TokenType compou
     }
   }
   if (auto operatorName = OperatorUtils::getBinaryOperatorName(binOp); operatorName.has_value()) {
-    return callMethodByName(span, left.get(), std::string{*operatorName}, {right.get()});
+    return callMethodByName(result, span, left.get(), std::string{*operatorName}, {right.get()});
   }
   throw CodegenError(span, "Operator {} is not supported for compound subscript assignment",
                      NAMEOF_ENUM(compoundOp));
 }
 
-auto Codegen::emitCompoundAssign(llvm::SMRange span, TokenType op, lesma::Value* lhs,
-                                 lesma::Value* value) -> void {
+auto Codegen::emitCompoundAssign(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                 TokenType op, lesma::Value* lhs, lesma::Value* value) -> void {
   lesma::Type* originalLhsType = lhs->getType();
   lesma::Type* targetType = lhs->getType();
   if (targetType != nullptr && targetType->is(BaseType::TY_PTR) &&
@@ -2104,7 +2124,7 @@ auto Codegen::emitCompoundAssign(llvm::SMRange span, TokenType op, lesma::Value*
   if (targetType->isFloatingPoint() || targetType->is(BaseType::TY_INT)) {
     auto* varVal = builder->CreateLoad(targetType->getLlvmType(), lhs->getLlvmValue());
     auto loaded = std::make_unique<Value>("", targetType, varVal);
-    newVal = emitCompoundAssignArithmetic(span, op, loaded.get(), value);
+    newVal = emitCompoundAssignArithmetic(result, span, op, loaded.get(), value);
   } else {
     TokenType binOp = TokenType::NULL_TOKEN;
     switch (op) {
@@ -2167,7 +2187,7 @@ auto Codegen::emitCompoundAssign(llvm::SMRange span, TokenType op, lesma::Value*
       receiverAdapter = std::make_unique<lesma::Value>("", targetType, varVal);
       receiver = receiverAdapter.get();
     }
-    newVal = callMethodByName(span, receiver, std::string{*operatorName}, {value});
+    newVal = callMethodByName(result, span, receiver, std::string{*operatorName}, {value});
     // `a op= b` replaces a's value with the operator's (+1) result: release the old value the
     // call borrowed (it leaked; also right when the operator returns `self`, retained).
     if (newVal != nullptr && newVal->getArcOwnedValue() &&

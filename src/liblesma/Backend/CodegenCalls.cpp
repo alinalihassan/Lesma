@@ -105,7 +105,8 @@ auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std:
   return makeCallableSignatureKey(symbol->getName(), lookupArgs);
 }
 
-auto Codegen::releaseDiscardedCallResult(const Expression* expression) -> void {
+auto Codegen::releaseDiscardedCallResult(std::unique_ptr<lesma::Value>& result,
+                                         const Expression* expression) -> void {
   // `f()` / `obj.m()` as a statement: nothing takes the owned (+1) result, so release it here
   // (it leaked once per execution, i.e. every iteration in a loop).
   const auto* call = llvm::dyn_cast_if_present<FuncCall>(expression);
@@ -136,7 +137,8 @@ auto Codegen::releaseOwnedTemporary(lesma::Value* value) -> void {
   value->setArcOwnedValue(false);
 }
 
-auto Codegen::callClassComparisonOverload(const BinaryOp* node, lesma::Value* left,
+auto Codegen::callClassComparisonOverload(std::unique_ptr<lesma::Value>& result,
+                                          const BinaryOp* node, lesma::Value* left,
                                           lesma::Value* right) -> std::unique_ptr<lesma::Value> {
   // Mirrors the typechecker: comparisons on a class value use the class's operator method when it
   // has one, identity otherwise. Two `str` variables compared their pointers here (only a
@@ -161,7 +163,7 @@ auto Codegen::callClassComparisonOverload(const BinaryOp* node, lesma::Value* le
   if (scope->lookupFunction(std::string{*operatorName}, paramTypes) == nullptr) {
     return nullptr;
   }
-  return callMethodByName(node->getSpan(), left, std::string{*operatorName}, {right});
+  return callMethodByName(result, node->getSpan(), left, std::string{*operatorName}, {right});
 }
 
 auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
@@ -178,39 +180,42 @@ auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
                                 fn->getName(), *theModule);
 }
 
-auto Codegen::visit(const FuncCall* node) -> void {
+auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  result = genFuncCall(node, {});
+  result = genFuncCall(result, node, {});
+  return result;
 }
 
-void Codegen::emitClassStaticMethodCall(const DotOp* node, Type* classTy, const FuncCall* method) {
+void Codegen::emitClassStaticMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                        Type* classTy, const FuncCall* method) {
   auto recvHolder = std::make_unique<lesma::Value>("", classTy, static_cast<llvm::Value*>(nullptr));
   recvHolder->setCategory(ValueCategory::TYPE_SYMBOL);
   std::vector<std::unique_ptr<lesma::Value>> argStorage;
   std::vector<lesma::Value*> args;
-  evaluateCallArgValues(method, argStorage, args);
+  evaluateCallArgValues(result, method, argStorage, args);
   std::vector<lesma::Type*> explicitTypeArgs;
-  evaluateCallExplicitTypeArgs(method, explicitTypeArgs);
+  evaluateCallExplicitTypeArgs(result, method, explicitTypeArgs);
   setDebugLoc(node->getSpan());
-  result = callMethodByName(node->getSpan(), recvHolder.get(), method->getName(), args,
+  result = callMethodByName(result, node->getSpan(), recvHolder.get(), method->getName(), args,
                             explicitTypeArgs, method->getResolvedSymbol(), method);
   emitReleaseOwnedCallArgs(args, method->getResolvedSymbol());
 }
 
-void Codegen::emitClassInstanceMethodCall(const DotOp* node, lesma::Value* receiver,
-                                          const FuncCall* method) {
+void Codegen::emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                          lesma::Value* receiver, const FuncCall* method) {
   std::vector<std::unique_ptr<lesma::Value>> argStorage;
   std::vector<lesma::Value*> args;
-  evaluateCallArgValues(method, argStorage, args);
+  evaluateCallArgValues(result, method, argStorage, args);
   std::vector<lesma::Type*> explicitTypeArgs;
-  evaluateCallExplicitTypeArgs(method, explicitTypeArgs);
+  evaluateCallExplicitTypeArgs(result, method, explicitTypeArgs);
   setDebugLoc(node->getSpan());
-  result = callMethodByName(node->getSpan(), receiver, method->getName(), args, explicitTypeArgs,
-                            method->getResolvedSymbol(), method);
+  result = callMethodByName(result, node->getSpan(), receiver, method->getName(), args,
+                            explicitTypeArgs, method->getResolvedSymbol(), method);
   emitReleaseOwnedCallArgs(args, method->getResolvedSymbol());
 }
 
-void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
+void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node) {
   auto* method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
   if (method == nullptr) {
     throw CodegenError(node->getSpan(), "Expected super.method(...)");
@@ -226,7 +231,7 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
   }
   std::vector<std::unique_ptr<lesma::Value>> argStorage;
   std::vector<lesma::Value*> args;
-  evaluateCallArgValues(method, argStorage, args);
+  evaluateCallArgValues(result, method, argStorage, args);
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
   std::unique_ptr<lesma::Value> implicitSelfValue;
@@ -260,7 +265,7 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
     Type* superTy = curCls != nullptr ? curCls->getClassSuperclass() : nullptr;
     const std::unordered_map<std::string, Type*>* superSeed = nullptr;
     if (superTy != nullptr) {
-      superSeed = specializedClassEnvFor(superTy);
+      superSeed = specializedClassEnvFor(result, superTy);
     }
     Value* superPick = nullptr;
     if (superTy != nullptr) {
@@ -286,7 +291,7 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
              fields[0]->type->is(BaseType::TY_PTR) &&
              fields[0]->type->getElementType() != nullptr) {
     Type* baseTy = fields[0]->type->getElementType();
-    if (const auto* envPtr = specializedClassEnvFor(baseTy); envPtr != nullptr) {
+    if (const auto* envPtr = specializedClassEnvFor(result, baseTy); envPtr != nullptr) {
       currentGenericTypes = *envPtr;
     }
   }
@@ -301,7 +306,7 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
     finalParams.reserve(fields.size());
     for (size_t i = 0; i < paramsLLVM.size(); ++i) {
       auto paramVal = std::make_unique<Value>("", paramTypes[i], paramsLLVM[i]);
-      auto castVal = cast(node->getSpan(), paramVal.get(), fields[i]->type);
+      auto castVal = cast(result, node->getSpan(), paramVal.get(), fields[i]->type);
       finalParams.push_back(castVal->getLlvmValue());
     }
     for (size_t i = paramsLLVM.size(); i < fields.size(); ++i) {
@@ -310,7 +315,7 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
         throw CodegenError(node->getSpan(),
                            "Super call missing arguments without defaults for callee parameters");
       }
-      auto castVal = cast(node->getSpan(), pf->defaultValue.get(), pf->type);
+      auto castVal = cast(result, node->getSpan(), pf->defaultValue.get(), pf->type);
       finalParams.push_back(castVal->getLlvmValue());
     }
     lesma::Type* returnTy = resolved->getType()->getReturnType();
@@ -341,7 +346,8 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
   }
 }
 
-auto Codegen::visit(const SuperExpr* node) -> void {
+auto Codegen::visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   throw CodegenError(node->getSpan(), "`super` must be used as super.method(...)");
 }
 
@@ -377,7 +383,7 @@ auto Codegen::appendCallableArgument(lesma::Value* arg, std::vector<lesma::Type*
   paramsLLVM.push_back(llvmArg);
 }
 
-auto Codegen::evaluateCallArgValues(const FuncCall* call,
+auto Codegen::evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                                     std::vector<std::unique_ptr<lesma::Value>>& storage,
                                     std::vector<lesma::Value*>& argsOut) -> void {
   storage.clear();
@@ -388,26 +394,27 @@ auto Codegen::evaluateCallArgValues(const FuncCall* call,
   std::vector<Expression*> const operands = call->getArguments();
   storage.reserve(operands.size());
   for (Expression* arg : operands) {
-    arg->accept(*this);
+    result = arg->accept(*this);
     storage.push_back(std::move(result));
     argsOut.push_back(storage.back().get());
   }
 }
 
-auto Codegen::evaluateCallExplicitTypeArgs(const FuncCall* call,
+auto Codegen::evaluateCallExplicitTypeArgs(std::unique_ptr<lesma::Value>& result,
+                                           const FuncCall* call,
                                            std::vector<lesma::Type*>& typesOut) -> void {
   typesOut.clear();
   if (call == nullptr) {
     return;
   }
   for (TypeExpr* ta : call->getExplicitTypeArgs()) {
-    ta->accept(*this);
+    result = ta->accept(*this);
     typesOut.push_back(result->getType());
   }
 }
 
 auto Codegen::callNamedFunction(
-    llvm::SMRange span, const std::string& functionName,
+    std::unique_ptr<lesma::Value>& result, llvm::SMRange span, const std::string& functionName,
     const std::vector<lesma::Type*>& paramTypes, const std::vector<llvm::Value*>& paramsLLVM,
     const std::vector<lesma::Type*>& explicitTypeArgs, Value* typecheckCalleeFallback,
     Type* allocatedClassMonomorph,
@@ -477,7 +484,7 @@ auto Codegen::callNamedFunction(
           }
         }
         if (complete) {
-          selfSymbol = specializeClass(git->second, {}, {}, &envFromHint);
+          selfSymbol = specializeClass(result, git->second, {}, {}, &envFromHint);
         }
       }
     }
@@ -523,7 +530,7 @@ auto Codegen::callNamedFunction(
     }
     std::unordered_map<std::string, lesma::Type*> env = freeCallGenericEnvFromHint();
     if (env.empty()) {
-      env = computeGenericFunctionBindingEnv(genericFuncTemplateForLookup, localParamTypes,
+      env = computeGenericFunctionBindingEnv(result, genericFuncTemplateForLookup, localParamTypes,
                                              genericNames, explicitTypeArgs);
     }
     appendGenericBindingSuffix(span, out, genericNames, env);
@@ -537,14 +544,14 @@ auto Codegen::callNamedFunction(
       if (selfTy->is(BaseType::TY_PTR) && selfTy->getElementType() != nullptr) {
         selfTy = selfTy->getElementType();
       }
-      if (const auto* classEnv = specializedClassEnvFor(selfTy); classEnv != nullptr) {
+      if (const auto* classEnv = specializedClassEnvFor(result, selfTy); classEnv != nullptr) {
         env = *classEnv;
       }
     } else if (genericBindingHint != nullptr) {
       env = hintedGenericBindings();
     }
-    auto inferred = computeGenericFunctionBindingEnv(templateDecl, localParamTypes, genericNames,
-                                                     explicitTypeArgs);
+    auto inferred = computeGenericFunctionBindingEnv(result, templateDecl, localParamTypes,
+                                                     genericNames, explicitTypeArgs);
     env.insert(inferred.begin(), inferred.end());
     for (const auto& [name, ty] : inferred) {
       env[name] = ty;
@@ -569,7 +576,7 @@ auto Codegen::callNamedFunction(
       genericFuncTemplateForLookup != nullptr) {
     std::vector<std::string> genericNames = genericFuncTemplateForLookup->getGenericParams();
     auto bindingEnv = buildFunctionSpecializationEnv(genericFuncTemplateForLookup, genericNames);
-    symbol = specializeFunction(genericFuncTemplateForLookup, localParamTypes, genericNames,
+    symbol = specializeFunction(result, genericFuncTemplateForLookup, localParamTypes, genericNames,
                                 explicitTypeArgs, bindingEnv.empty() ? nullptr : &bindingEnv);
   }
 
@@ -597,9 +604,9 @@ auto Codegen::callNamedFunction(
                                    });
       };
       if (allocatedClassMonomorph != nullptr && monomorphEnvIsConcrete(allocatedClassMonomorph)) {
-        classSym = emitClassMonomorph(allocatedClassMonomorph, templateClass);
+        classSym = emitClassMonomorph(result, allocatedClassMonomorph, templateClass);
       } else {
-        classSym = specializeClass(templateClass, localParamTypes, explicitTypeArgs);
+        classSym = specializeClass(result, templateClass, localParamTypes, explicitTypeArgs);
       }
     }
   }
@@ -717,7 +724,7 @@ auto Codegen::callNamedFunction(
   if (symbol == nullptr && genericFuncTemplateForLookup != nullptr) {
     std::vector<std::string> genericNames = genericFuncTemplateForLookup->getGenericParams();
     auto bindingEnv = buildFunctionSpecializationEnv(genericFuncTemplateForLookup, genericNames);
-    symbol = specializeFunction(genericFuncTemplateForLookup, localParamTypes, genericNames,
+    symbol = specializeFunction(result, genericFuncTemplateForLookup, localParamTypes, genericNames,
                                 explicitTypeArgs, bindingEnv.empty() ? nullptr : &bindingEnv);
   }
   if (symbol == nullptr && classSym == nullptr && !specializationHomeScopes.empty() &&
@@ -797,8 +804,8 @@ auto Codegen::callNamedFunction(
     if (templateDecl != nullptr) {
       std::vector<std::string> genericNames = templateDecl->getGenericParams();
       auto bindingEnv = buildFunctionSpecializationEnv(templateDecl, genericNames);
-      symbol = specializeFunction(templateDecl, localParamTypes, genericNames, explicitTypeArgs,
-                                  bindingEnv.empty() ? nullptr : &bindingEnv);
+      symbol = specializeFunction(result, templateDecl, localParamTypes, genericNames,
+                                  explicitTypeArgs, bindingEnv.empty() ? nullptr : &bindingEnv);
     } else if (symbol->getOriginLambdaExpr() != nullptr) {
       const LambdaExpr* lamNode = symbol->getOriginLambdaExpr();
       Value* lamSym = lamNode->getResolvedSymbol();
@@ -806,7 +813,7 @@ auto Codegen::callNamedFunction(
           !lamSym->getType()->getGenericParams().empty()) {
         std::vector<std::string> genericNames = lamSym->getType()->getGenericParams();
         std::unordered_map<std::string, lesma::Type*> bindingEnv = freeCallGenericEnvFromHint();
-        symbol = specializeLambda(lamNode, localParamTypes, genericNames, explicitTypeArgs,
+        symbol = specializeLambda(result, lamNode, localParamTypes, genericNames, explicitTypeArgs,
                                   bindingEnv.empty() ? nullptr : &bindingEnv);
       }
     }
@@ -872,7 +879,7 @@ auto Codegen::callNamedFunction(
       callParamsLLVM.clear();
       for (size_t i = 0; i < fields.size(); ++i) {
         auto holder = std::make_unique<Value>("", localParamTypes[i], localParamsLLVM[i]);
-        auto casted = cast(span, holder.get(), fields[i]->type);
+        auto casted = cast(result, span, holder.get(), fields[i]->type);
         callParamsLLVM.push_back(casted->getLlvmValue());
         if (casted->getLlvmValue() != localParamsLLVM[i] && casted->getArcOwnedValue()) {
           convertedTemps.push_back(std::move(casted));
@@ -1090,8 +1097,8 @@ auto Codegen::classHasSingleBufferStorageField(lesma::Type* classTy) const -> bo
   return fields.front()->type != nullptr && fields.front()->type->is(BaseType::TY_ARRAY);
 }
 
-auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
-                                   const std::string& methodName,
+auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                   lesma::Value* receiver, const std::string& methodName,
                                    const std::vector<lesma::Value*>& args,
                                    const std::vector<lesma::Type*>& explicitTypeArgs)
     -> std::unique_ptr<lesma::Value> {
@@ -1195,8 +1202,8 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
         builder->CreateGEP(getListStoredElementType(bufferType),
                            emitListDataPtr(bufferType, bufferHandle), length, "list.push.ptr");
     bool elementOwned = false;
-    auto* storedElement =
-        getListStoredElementValue(span, args[0], bufferType->getElementType(), elementOwned);
+    auto* storedElement = getListStoredElementValue(result, span, args[0],
+                                                    bufferType->getElementType(), elementOwned);
     if (!elementOwned && TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
       emitRetainLoadedValue(bufferType->getElementType(), storedElement,
                             args[0]->getStoresFuncValuePair());
@@ -1250,7 +1257,7 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
     emitStoreListLength(bufferType, bufferHandle, newLength);
     Value popped("", bufferType->getElementType(), poppedValue);
-    auto poppedWrapped = cast(span, &popped, popType);
+    auto poppedWrapped = cast(result, span, &popped, popType);
     if (TypeUtils::containsArcManagedValue(bufferType->getElementType()) &&
         poppedWrapped != nullptr) {
       poppedWrapped->setArcOwnedValue(true);
@@ -1269,7 +1276,7 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
     return out;
   }
   if (methodName == "copy") {
-    auto* copiedBuffer = emitListDeepCopy(bufferType, bufferHandle);
+    auto* copiedBuffer = emitListDeepCopy(result, bufferType, bufferHandle);
     if (listClassType == nullptr) {
       auto out = std::make_unique<Value>("", bufferType, copiedBuffer);
       out->setArcOwnedValue(true);
@@ -1306,8 +1313,8 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
     auto* elementPtr =
         emitListElementPointer(span, bufferType, bufferHandle, args[0]->getLlvmValue());
     bool elementOwned = false;
-    auto* storedElement =
-        getListStoredElementValue(span, args[1], bufferType->getElementType(), elementOwned);
+    auto* storedElement = getListStoredElementValue(result, span, args[1],
+                                                    bufferType->getElementType(), elementOwned);
     if (!elementOwned && TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
       emitRetainLoadedValue(bufferType->getElementType(), storedElement,
                             args[1]->getStoresFuncValuePair());
@@ -1324,7 +1331,8 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
   throw CodegenError(span, "Function {} not in current scope.", methodName);
 }
 
-auto Codegen::emitUnionClassMethodDispatch(llvm::SMRange span, lesma::Value* unionValue,
+auto Codegen::emitUnionClassMethodDispatch(std::unique_ptr<lesma::Value>& result,
+                                           llvm::SMRange span, lesma::Value* unionValue,
                                            const std::string& methodName,
                                            const std::vector<lesma::Value*>& args,
                                            const std::vector<lesma::Type*>& explicitTypeArgs)
@@ -1395,7 +1403,7 @@ auto Codegen::emitUnionClassMethodDispatch(llvm::SMRange span, lesma::Value* uni
     llvm::Value* payloadVal = emitUnionPayloadLoadFromSlot(unionPtr, unionTy, members[i]);
     auto recv = std::make_unique<lesma::Value>("", members[i], payloadVal);
     std::unique_ptr<lesma::Value> out =
-        callMethodByName(span, recv.get(), methodName, args, explicitTypeArgs);
+        callMethodByName(result, span, recv.get(), methodName, args, explicitTypeArgs);
     llvm::BasicBlock* currentBB = builder->GetInsertBlock();
     if (currentBB == nullptr) {
       currentBB = caseBB;
@@ -1430,14 +1438,14 @@ auto Codegen::emitUnionClassMethodDispatch(llvm::SMRange span, lesma::Value* uni
   return out;
 }
 
-auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
-                               const std::string& methodName,
+auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                               lesma::Value* receiver, const std::string& methodName,
                                const std::vector<lesma::Value*>& args,
                                const std::vector<lesma::Type*>& explicitTypeArgs,
                                lesma::Value* resolvedCallee, const FuncCall* callSiteForGenericEnv)
     -> std::unique_ptr<lesma::Value> {
   if (receiver->getType()->is(BaseType::TY_ARRAY)) {
-    return callListMethodByName(span, receiver, methodName, args, explicitTypeArgs);
+    return callListMethodByName(result, span, receiver, methodName, args, explicitTypeArgs);
   }
 
   lesma::Type* receiverType = receiver->getType();
@@ -1449,7 +1457,8 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
   }
   if (receiverType->is(BaseType::TY_CLASS) && classHasSingleBufferStorageField(receiverType) &&
       isBuiltinListBuiltinMethodName(methodName)) {
-    auto listResult = callListMethodByName(span, receiver, methodName, args, explicitTypeArgs);
+    auto listResult =
+        callListMethodByName(result, span, receiver, methodName, args, explicitTypeArgs);
     // A temporary list (`d["k"].len()`) is released once the builtin is done with it, unless the
     // result is a borrowed reference into it.
     if (listResult == nullptr || listResult->getType() == nullptr ||
@@ -1510,8 +1519,8 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
       emittedEnumMonomorph = true;
     }
   }
-  auto* cls =
-      receiverType->is(BaseType::TY_CLASS) ? lookupClassStructSymbol(receiverType) : nullptr;
+  auto* cls = receiverType->is(BaseType::TY_CLASS) ? lookupClassStructSymbol(result, receiverType)
+                                                   : nullptr;
   if (receiverType->is(BaseType::TY_CLASS) && cls == nullptr) {
     throw CodegenError(span, "Cannot find related class {}",
                        receiverType->getDisplayName().empty() ? "(unknown)"
@@ -1521,7 +1530,7 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
   if (receiverType->is(BaseType::TY_CLASS) && cls != nullptr && cls->getType() != nullptr) {
     canonicalReceiverType = cls->getType();
   }
-  const auto* receiverClassEnv = specializedNominalEnvFor(receiverType);
+  const auto* receiverClassEnv = specializedNominalEnvFor(result, receiverType);
   std::vector<std::pair<std::string, lesma::Type*>> receiverGenericBindingsStorage;
   const std::vector<std::pair<std::string, lesma::Type*>>* callSiteGenericBindings =
       (callSiteForGenericEnv != nullptr && !callSiteForGenericEnv->getGenericBindingEnv().empty())
@@ -1591,9 +1600,9 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
     if (receiverType->is(BaseType::TY_CLASS) && receiver->getType()->is(BaseType::TY_PTR) &&
         receiver->getType()->getElementType() != nullptr) {
       lesma::Type* elemTy = receiver->getType()->getElementType();
-      if (Value* structSym = lookupClassStructSymbol(elemTy); structSym != nullptr &&
-                                                              structSym->getType() != nullptr &&
-                                                              structSym->getType() != elemTy) {
+      if (Value* structSym = lookupClassStructSymbol(result, elemTy);
+          structSym != nullptr && structSym->getType() != nullptr &&
+          structSym->getType() != elemTy) {
         lesma::Type* specClassTy = structSym->getType();
         lesma::Type* ptrToSpec = types.pointerTo(specClassTy, builder->getPtrTy());
         receiverAdapter = std::make_unique<lesma::Value>("", ptrToSpec, receiver->getLlvmValue());
@@ -1642,7 +1651,7 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
               }
             }
             directMethod =
-                specializeFunction(templateDecl, paramTypes, genericNames, explicitTypeArgs,
+                specializeFunction(result, templateDecl, paramTypes, genericNames, explicitTypeArgs,
                                    bindingEnv.empty() ? nullptr : &bindingEnv);
           }
         }
@@ -1651,8 +1660,8 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
   }
   if (directMethod != nullptr && directMethod->getLlvmValue() != nullptr) {
     // Method symbols may retain template types with TY_GENERIC; call sites are not inside
-    // defineFunction(), so currentGenericTypes is often empty. Prefer the env recorded for this
-    // specialization, else the receiver’s class env, else the FuncCall’s binding list (static
+    // defineFunction(result), so currentGenericTypes is often empty. Prefer the env recorded for
+    // this specialization, else the receiver’s class env, else the FuncCall’s binding list (static
     // generic methods), so getOrCreateLlvmType / return substitution see concrete `T`.
     auto savedGenerics = currentGenericTypes;
     if (auto genIt = specializationEnvs.find(directMethod); genIt != specializationEnvs.end()) {
@@ -1674,8 +1683,8 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
             enumCtorType = substituteTypeForSpecializationEnv(enumCtorType, currentGenericTypes);
           }
           currentGenericTypes = std::move(savedGenerics);
-          return emitEnumConstructValue(span, enumCtorType, static_cast<unsigned>(variantIndex),
-                                        args);
+          return emitEnumConstructValue(result, span, enumCtorType,
+                                        static_cast<unsigned>(variantIndex), args);
         }
       }
       std::vector<llvm::Value*> finalParams;
@@ -1687,7 +1696,7 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
       std::vector<std::unique_ptr<Value>> convertedTemps;
       for (size_t i = 0; i < paramsLLVM.size(); ++i) {
         auto paramVal = std::make_unique<Value>("", paramTypes[i], paramsLLVM[i]);
-        auto castVal = cast(span, paramVal.get(), fields[i]->type);
+        auto castVal = cast(result, span, paramVal.get(), fields[i]->type);
         passedAsIs[i] = castVal->getLlvmValue() == paramsLLVM[i];
         finalParams.push_back(castVal->getLlvmValue());
         if (!passedAsIs[i] && castVal->getArcOwnedValue()) {
@@ -1781,13 +1790,15 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
     }
   }
   selfSymbol = cls;
-  auto resultValue = callNamedFunction(span, methodName, paramTypes, paramsLLVM, explicitTypeArgs,
-                                       resolvedCallee, nullptr, callSiteGenericBindings);
+  auto resultValue =
+      callNamedFunction(result, span, methodName, paramTypes, paramsLLVM, explicitTypeArgs,
+                        resolvedCallee, nullptr, callSiteGenericBindings);
   selfSymbol = savedSelfSymbol;
   return resultValue;
 }
 
-auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>& extraParams = {})
+auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
+                          const std::vector<lesma::Value*>& extraParams = {})
     -> std::unique_ptr<lesma::Value> {
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
@@ -1799,12 +1810,12 @@ auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>
 
   std::vector<std::unique_ptr<lesma::Value>> posArgStorage;
   std::vector<lesma::Value*> posArgs;
-  evaluateCallArgValues(node, posArgStorage, posArgs);
+  evaluateCallArgValues(result, node, posArgStorage, posArgs);
   for (auto* arg : posArgs) {
     appendCallableArgument(arg, paramTypes, paramsLLVM);
   }
 
-  evaluateCallExplicitTypeArgs(node, explicitTypeArgs);
+  evaluateCallExplicitTypeArgs(result, node, explicitTypeArgs);
 
   if (Type* contextualEnum = node->getContextualEnumMonomorph(); contextualEnum != nullptr) {
     Type* enumType = contextualEnum;
@@ -1863,7 +1874,7 @@ auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>
           payloadStorage.push_back(std::make_unique<lesma::Value>(*arg));
           payloadValues.push_back(payloadStorage.back().get());
         }
-        return emitEnumConstructValue(node->getSpan(), enumType,
+        return emitEnumConstructValue(result, node->getSpan(), enumType,
                                       static_cast<unsigned>(variantIndex), payloadValues);
       }
     }
@@ -1871,11 +1882,11 @@ auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>
 
   setDebugLoc(node->getSpan());
   if (isListIntrinsicName(node->getName())) {
-    return genListIntrinsicCall(node, paramTypes, paramsLLVM);
+    return genListIntrinsicCall(result, node, paramTypes, paramsLLVM);
   }
   lastCalledFunctionSymbol = nullptr;
   auto callResult = callNamedFunction(
-      node->getSpan(), node->getName(), paramTypes, paramsLLVM, explicitTypeArgs,
+      result, node->getSpan(), node->getName(), paramTypes, paramsLLVM, explicitTypeArgs,
       node->getResolvedSymbol(), node->getAllocatedClassMonomorph(), &node->getGenericBindingEnv());
   emitReleaseOwnedCallArgs(posArgs,
                            lastCalledFunctionSymbol != nullptr ? lastCalledFunctionSymbol

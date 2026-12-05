@@ -138,7 +138,8 @@ auto Typechecker::resolveMethodReturnType(Type* baseType, const std::string& met
   return resolveMethodWithTraitEnv(baseType, methodName, argTypes, span).returnType;
 }
 
-auto Typechecker::isMutableListReceiver(const Expression* expr) -> bool {
+auto Typechecker::isMutableListReceiver(std::unique_ptr<lesma::Value>& result,
+                                        const Expression* expr) -> bool {
   if (expr == nullptr) {
     return true;
   }
@@ -150,7 +151,7 @@ auto Typechecker::isMutableListReceiver(const Expression* expr) -> bool {
     return symbol == nullptr || symbol->getMutability();
   }
   if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
-    return isMutableListReceiver(sub->getLeft());
+    return isMutableListReceiver(result, sub->getLeft());
   }
   if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight());
@@ -159,7 +160,7 @@ auto Typechecker::isMutableListReceiver(const Expression* expr) -> bool {
     }
     std::unique_ptr<Value> savedResult = std::move(result);
     try {
-      dot->getLeft()->accept(*this);
+      result = dot->getLeft()->accept(*this);
     } catch (...) {
       result = std::move(savedResult);
       throw;
@@ -200,7 +201,8 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__hash" || functionName == "__hashable";
 }
 
-auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes)
+auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
+                                         const FuncCall* node, const std::vector<Type*>& argTypes)
     -> bool {
   if (!isListIntrinsicName(node->getName())) {
     return false;
@@ -305,7 +307,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
     Type* elementType = nullptr;
     auto explicitTypeArgs = node->getExplicitTypeArgs();
     if (explicitTypeArgs.size() == 1U) {
-      elementType = typeOf(explicitTypeArgs.front());
+      elementType = (result = explicitTypeArgs.front()->accept(*this))->getType();
     } else if (!argTypes.empty() && argTypes.front() != nullptr) {
       elementType = argTypes.front();
     }
@@ -390,8 +392,8 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
   return false;
 }
 
-auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const FuncCall* call)
-    -> bool {
+auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Type* listType,
+                                      const DotOp* node, const FuncCall* call) -> bool {
   if (listType == nullptr || !listType->is(BaseType::TY_ARRAY) || call == nullptr) {
     return false;
   }
@@ -408,7 +410,7 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
     return true;
   }
   if (call->getName() == "clear" && call->getArguments().empty()) {
-    if (!isMutableListReceiver(node->getLeft())) {
+    if (!isMutableListReceiver(result, node->getLeft())) {
       throw TypeCheckError(node->getSpan(),
                            "Cannot call mutating list method {} on immutable value",
                            call->getName());
@@ -420,7 +422,7 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
     if (!call->getArguments().empty()) {
       throw TypeCheckError(call->getSpan(), "pop expects no arguments");
     }
-    if (!isMutableListReceiver(node->getLeft())) {
+    if (!isMutableListReceiver(result, node->getLeft())) {
       throw TypeCheckError(node->getSpan(),
                            "Cannot call mutating list method {} on immutable value",
                            call->getName());
@@ -450,12 +452,12 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
     if (call->getArguments().size() != 1U) {
       throw TypeCheckError(call->getSpan(), "push expects one argument");
     }
-    if (!isMutableListReceiver(node->getLeft())) {
+    if (!isMutableListReceiver(result, node->getLeft())) {
       throw TypeCheckError(node->getSpan(),
                            "Cannot call mutating list method {} on immutable value",
                            call->getName());
     }
-    Type* argType = typeOf(call->getArguments()[0]);
+    Type* argType = (result = call->getArguments()[0]->accept(*this))->getType();
     if (argType != nullptr && argType->is(BaseType::TY_CLASS)) {
       argType = types.pointerTo(argType);
     }
@@ -472,7 +474,7 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
     if (call->getArguments().size() != 1U) {
       throw TypeCheckError(call->getSpan(), "operator [] expects one argument");
     }
-    Type* idxType = typeOf(call->getArguments()[0]);
+    Type* idxType = (result = call->getArguments()[0]->accept(*this))->getType();
     if (idxType == nullptr || !idxType->is(BaseType::TY_INT)) {
       throw TypeCheckError(call->getSpan(), "operator [] index must be int");
     }
@@ -486,16 +488,16 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
     if (call->getArguments().size() != 2U) {
       throw TypeCheckError(call->getSpan(), "operator []= expects two arguments");
     }
-    if (!isMutableListReceiver(node->getLeft())) {
+    if (!isMutableListReceiver(result, node->getLeft())) {
       throw TypeCheckError(node->getSpan(),
                            "Cannot call mutating list method {} on immutable value",
                            call->getName());
     }
-    Type* idxType = typeOf(call->getArguments()[0]);
+    Type* idxType = (result = call->getArguments()[0]->accept(*this))->getType();
     if (idxType == nullptr || !idxType->is(BaseType::TY_INT)) {
       throw TypeCheckError(call->getSpan(), "operator []= index must be int");
     }
-    Type* valType = typeOf(call->getArguments()[1]);
+    Type* valType = (result = call->getArguments()[1]->accept(*this))->getType();
     if (valType != nullptr && valType->is(BaseType::TY_CLASS)) {
       valType = types.pointerTo(valType);
     }
@@ -509,13 +511,13 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
   }
   std::vector<Type*> argTypes = {listType};
   for (Expression* arg : call->getArguments()) {
-    Type* argType = typeOf(arg);
+    Type* argType = (result = arg->accept(*this))->getType();
     if (argType != nullptr && argType->is(BaseType::TY_CLASS)) {
       argType = types.pointerTo(argType);
     }
     argTypes.push_back(argType);
   }
-  if (isMutatingListFunction(call->getName()) && !isMutableListReceiver(node->getLeft())) {
+  if (isMutatingListFunction(call->getName()) && !isMutableListReceiver(result, node->getLeft())) {
     throw TypeCheckError(node->getSpan(), "Cannot call mutating list method {} on immutable value",
                          call->getName());
   }
@@ -535,7 +537,7 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
   auto fields = funcType->getFields();
   if (!call->getExplicitTypeArgs().empty()) {
     std::vector<Type*> explicitTypes;
-    collectExplicitTypesFromCallByVisit(call, explicitTypes);
+    collectExplicitTypesFromCallByVisit(result, call, explicitTypes);
     const std::vector<std::string>& genericParamNames = getDeclaredGenericParams(funcType);
     if (explicitTypes.size() != genericParamNames.size()) {
       throw TypeCheckError(
@@ -581,24 +583,26 @@ auto Typechecker::typeAsPtrIfClassForOverload(Type* t) -> Type* {
   return t;
 }
 
-auto Typechecker::overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*> {
+auto Typechecker::overloadArgTypesFromCall(std::unique_ptr<lesma::Value>& result,
+                                           const FuncCall* fc) -> std::vector<Type*> {
   std::vector<Type*> argTypes;
   if (fc == nullptr) {
     return argTypes;
   }
   argTypes.reserve(fc->getArguments().size());
   for (Expression* arg : fc->getArguments()) {
-    visitExprWithExpectedType(arg, nullptr);
+    visitExprWithExpectedType(result, arg, nullptr);
     argTypes.push_back(typeAsPtrIfClassForOverload(result->getType()));
   }
   return argTypes;
 }
 
-void Typechecker::collectExplicitTypesFromCallByVisit(const FuncCall* call,
+void Typechecker::collectExplicitTypesFromCallByVisit(std::unique_ptr<lesma::Value>& result,
+                                                      const FuncCall* call,
                                                       std::vector<Type*>& out) {
   out.clear();
   for (TypeExpr* texpr : call->getExplicitTypeArgs()) {
-    texpr->accept(*this);
+    result = texpr->accept(*this);
     out.push_back(result->getType());
   }
 }
@@ -744,12 +748,13 @@ auto Typechecker::lookupSuperDispatchMethodInScopeThenImports(
 }
 
 void Typechecker::finalizeResolvedMethodCallTyping(
-    FuncCall* fc, Value* method, std::unordered_map<std::string, Type*>& methodTypeEnv,
-    const std::vector<Type*>& methodArgTypes, llvm::SMRange span,
+    std::unique_ptr<lesma::Value>& result, FuncCall* fc, Value* method,
+    std::unordered_map<std::string, Type*>& methodTypeEnv, const std::vector<Type*>& methodArgTypes,
+    llvm::SMRange span,
     const std::function<void(std::unordered_map<std::string, Type*>&)>& afterExplicitBindings) {
   Type* methodType = method->getType();
-  typecheckExplicitResolvedMethodTypeArgsIfPresent(fc, methodType, methodTypeEnv, methodArgTypes,
-                                                   span);
+  typecheckExplicitResolvedMethodTypeArgsIfPresent(result, fc, methodType, methodTypeEnv,
+                                                   methodArgTypes, span);
   if (static_cast<bool>(afterExplicitBindings)) {
     afterExplicitBindings(methodTypeEnv);
   }
@@ -792,7 +797,8 @@ void Typechecker::finalizeResolvedMethodCallTyping(
   result = std::make_unique<Value>(retType);
 }
 
-void Typechecker::handleDotOpTyImportReceiver(const DotOp* node) {
+void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result,
+                                              const DotOp* node) {
   if (auto* leftLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
       leftLit != nullptr && leftLit->getType() == TokenType::IDENTIFIER) {
     if (Value* modSym = scope->lookup(leftLit->getValue())) {
@@ -826,7 +832,7 @@ void Typechecker::handleDotOpTyImportReceiver(const DotOp* node) {
     if (pathIt != importAliasToPath.end()) {
       SymbolTable* importScope = getOrTypecheckImport(pathIt->second);
       if (importScope != nullptr) {
-        std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
+        std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
         Value* func = importScope->lookupFunction(fc->getName(), argTypes);
         if (func == nullptr) {
           Value* sym = importScope->lookup(fc->getName());
@@ -837,12 +843,12 @@ void Typechecker::handleDotOpTyImportReceiver(const DotOp* node) {
             Type* classType = materializeImportedType(sym->getType());
             if (!fc->getExplicitTypeArgs().empty()) {
               finishGenericClassCallWithExplicitTypeArgs(
-                  fc, classType, argTypes, importScope, false,
+                  result, fc, classType, argTypes, importScope, false,
                   [&] { markImportNameStubUsedForQualifiedAccess(pathIt->second, fc->getName()); });
               return;
             }
             if (tryFinishGenericClassCallWithInferredTypeArgs(
-                    fc, classType, argTypes, importScope, false, [&] {
+                    result, fc, classType, argTypes, importScope, false, [&] {
                       markImportNameStubUsedForQualifiedAccess(pathIt->second, fc->getName());
                     })) {
               return;
@@ -871,7 +877,8 @@ void Typechecker::handleDotOpTyImportReceiver(const DotOp* node) {
   result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
 }
 
-auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* node,
+auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<lesma::Value>& result,
+                                                              const FuncCall* node,
                                                               std::vector<Type*>& argTypes)
     -> bool {
   bool hasStringLit = false;
@@ -890,10 +897,10 @@ auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* no
     if (auto* lit = llvm::dyn_cast_if_present<Literal>(arg);
         lit != nullptr && lit->getType() == TokenType::STRING) {
       Type* cstrT = types.primitive(BaseType::TY_STRING);
-      visitExprWithExpectedType(lit, cstrT);
+      visitExprWithExpectedType(result, lit, cstrT);
       lit->setResolvedStrClassType(nullptr);
     } else {
-      arg->accept(*this);
+      result = arg->accept(*this);
     }
     argTypes.push_back(typeAsPtrIfClassForOverload(result->getType()));
   }
@@ -944,7 +951,8 @@ void Typechecker::visitCallArgumentsIgnoringResult(const FuncCall* fc) {
   }
 }
 
-void Typechecker::tryPeelDotReceiverFromNamedImportStub(const DotOp* node, Type*& base,
+void Typechecker::tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::Value>& result,
+                                                        const DotOp* node, Type*& base,
                                                         bool& dotLeftDenotesTypeName) {
   auto* leftLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
   if (leftLit == nullptr || leftLit->getType() != TokenType::IDENTIFIER ||
@@ -980,12 +988,13 @@ void Typechecker::tryPeelDotReceiverFromNamedImportStub(const DotOp* node, Type*
   }
 }
 
-void Typechecker::typecheckDotUnionMethodCall(Type* unionTy, const DotOp* node, FuncCall* fc) {
+void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& result, Type* unionTy,
+                                              const DotOp* node, FuncCall* fc) {
   if (!fc->getExplicitTypeArgs().empty()) {
     throw TypeCheckError(node->getSpan(),
                          "Explicit type arguments are not supported on union method calls");
   }
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
   Type* commonRet = nullptr;
   Value* resolvedSymbol = nullptr;
   for (Type* mem : unionTy->getUnionMembers()) {
@@ -1015,12 +1024,12 @@ void Typechecker::typecheckDotUnionMethodCall(Type* unionTy, const DotOp* node, 
 }
 
 void Typechecker::finishGenericClassCallWithExplicitTypeArgs(
-    const FuncCall* callSite, Type* classType, const std::vector<Type*>& argTypes,
-    SymbolTable* ctorLookupScope, bool markConstructorSymbolRead,
-    const std::function<void()>& afterSpecialize) {
+    std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
+    const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
+    bool markConstructorSymbolRead, const std::function<void()>& afterSpecialize) {
   const std::vector<std::string>& genericParamNames = getDeclaredGenericParams(classType);
   std::vector<Type*> explicitTypes;
-  collectExplicitTypesFromCallByVisit(callSite, explicitTypes);
+  collectExplicitTypesFromCallByVisit(result, callSite, explicitTypes);
   if (explicitTypes.size() != genericParamNames.size()) {
     throw TypeCheckError(callSite->getSpan(),
                          "Explicit type argument count {} does not match "
@@ -1105,9 +1114,9 @@ void Typechecker::finishGenericClassCallWithExplicitTypeArgs(
 }
 
 auto Typechecker::tryFinishGenericClassCallWithInferredTypeArgs(
-    const FuncCall* callSite, Type* classType, const std::vector<Type*>& argTypes,
-    SymbolTable* ctorLookupScope, bool markConstructorSymbolRead,
-    const std::function<void()>& afterSuccess) -> bool {
+    std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
+    const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
+    bool markConstructorSymbolRead, const std::function<void()>& afterSuccess) -> bool {
   if (argTypes.empty()) {
     return false;
   }
@@ -1140,8 +1149,9 @@ auto Typechecker::tryFinishGenericClassCallWithInferredTypeArgs(
 }
 
 void Typechecker::typecheckExplicitResolvedMethodTypeArgsIfPresent(
-    const FuncCall* fc, Type* methodType, std::unordered_map<std::string, Type*>& methodTypeEnv,
-    const std::vector<Type*>& methodArgTypes, llvm::SMRange span) {
+    std::unique_ptr<lesma::Value>& result, const FuncCall* fc, Type* methodType,
+    std::unordered_map<std::string, Type*>& methodTypeEnv, const std::vector<Type*>& methodArgTypes,
+    llvm::SMRange span) {
   if (fc->getExplicitTypeArgs().empty()) {
     return;
   }
@@ -1149,7 +1159,7 @@ void Typechecker::typecheckExplicitResolvedMethodTypeArgsIfPresent(
   std::vector<TypeExpr*> const tas = fc->getExplicitTypeArgs();
   explicitTypes.reserve(tas.size());
   for (TypeExpr* texpr : tas) {
-    explicitTypes.push_back(resolveType(texpr));
+    explicitTypes.push_back(resolveType(result, texpr));
   }
   const std::vector<std::string>& genericParamNames = getDeclaredGenericParams(methodType);
   if (explicitTypes.size() != genericParamNames.size()) {
@@ -1298,7 +1308,8 @@ auto Typechecker::lookupZeroArgConstructorForAllocatedClass(SymbolTable* tab, Ty
   return nullptr;
 }
 
-auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
+auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Value>& result,
+                                                     const FuncCall* node,
                                                      std::vector<Type*>& argTypes,
                                                      SymbolTable*& importedScope,
                                                      bool& funcCallResolvedViaImportedNameBinding,
@@ -1337,7 +1348,8 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
       Type* classType = materializeForCallSite(sym->getType(), importedScope);
       if (!node->getExplicitTypeArgs().empty()) {
         SymbolTable* ctorScope = importedScope != nullptr ? importedScope : scope;
-        finishGenericClassCallWithExplicitTypeArgs(node, classType, argTypes, ctorScope, true,
+        finishGenericClassCallWithExplicitTypeArgs(result, node, classType, argTypes, ctorScope,
+                                                   true,
                                                    [&] { markImportStubIfCalleeWasNamedImport(); });
         return true;
       }
@@ -1358,7 +1370,7 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
           }
         }
         if (callee == nullptr && tryFinishGenericClassCallWithInferredTypeArgs(
-                                     node, classType, argTypes, ctorScope, true,
+                                     result, node, classType, argTypes, ctorScope, true,
                                      [&] { markImportStubIfCalleeWasNamedImport(); })) {
           return true;
         }
@@ -1386,7 +1398,7 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
       return true;
     }
   }
-  if (callee == nullptr && maybeRetypeCallArgsForStringLiteralOverload(node, argTypes)) {
+  if (callee == nullptr && maybeRetypeCallArgsForStringLiteralOverload(result, node, argTypes)) {
     std::optional<size_t> const explicitGenericArity =
         node->getExplicitTypeArgs().empty()
             ? std::nullopt
@@ -1453,20 +1465,22 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
   return false;
 }
 
-auto Typechecker::visit(const FuncCall* node) -> void {
+auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   node->clearGenericBindingEnv();
   node->setContextualEnumMonomorph(nullptr);
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(node);
-  if (visitListIntrinsicCall(node, argTypes)) {
-    return;
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, node);
+  if (visitListIntrinsicCall(result, node, argTypes)) {
+    return result;
   }
   if (!node->getExplicitTypeArgs().empty()) {
     Value* classSym = scope->lookup(node->getName());
     if (classSym != nullptr && classSym->getType()->is(BaseType::TY_CLASS)) {
       node->setResolvedSymbol(classSym);
       Type* classType = classSym->getType();
-      finishGenericClassCallWithExplicitTypeArgs(node, classType, argTypes, scope, true, {});
-      return;
+      finishGenericClassCallWithExplicitTypeArgs(result, node, classType, argTypes, scope, true,
+                                                 {});
+      return result;
     }
   }
 
@@ -1478,9 +1492,9 @@ auto Typechecker::visit(const FuncCall* node) -> void {
   Value* callee = scope->lookupFunction(node->getName(), argTypes, FunctionLookupKind::VALUE,
                                         nullptr, nullptr, explicitGenericArity);
   bool funcCallResolvedViaImportedNameBinding = false;
-  if (resolveFuncCallCalleeOrEarlyReturn(node, argTypes, importedScope,
+  if (resolveFuncCallCalleeOrEarlyReturn(result, node, argTypes, importedScope,
                                          funcCallResolvedViaImportedNameBinding, callee)) {
-    return;
+    return result;
   }
   if (!callee->getType()->is(BaseType::TY_FUNCTION)) {
     throw TypeCheckError(node->getSpan(), "Not a function: {}", node->getName());
@@ -1523,10 +1537,12 @@ auto Typechecker::visit(const FuncCall* node) -> void {
     }
   }
 
-  completeOrdinaryFuncCallTyping(node, callee, importedScope, argTypes);
+  completeOrdinaryFuncCallTyping(result, node, callee, importedScope, argTypes);
+  return result;
 }
 
-void Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* callee,
+void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& result,
+                                                 const FuncCall* node, Value* callee,
                                                  SymbolTable* importedScope,
                                                  std::vector<Type*> argTypes) {
   auto* funcType = callee->getType();
@@ -1534,7 +1550,7 @@ void Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* ca
 
   if (!node->getExplicitTypeArgs().empty()) {
     std::vector<Type*> explicitTypes;
-    collectExplicitTypesFromCallByVisit(node, explicitTypes);
+    collectExplicitTypesFromCallByVisit(result, node, explicitTypes);
     const std::vector<std::string>& genericParamNames = getDeclaredGenericParams(funcType);
     if (explicitTypes.size() != genericParamNames.size()) {
       throw TypeCheckError(node->getSpan(),
@@ -1546,7 +1562,7 @@ void Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* ca
     for (size_t i = 0; i < genericParamNames.size(); ++i) {
       explicitSubst[genericParamNames[i]] = explicitTypes[i];
     }
-    retypeCallArgumentsWithExpectedParams(node, funcType, explicitSubst, argTypes);
+    retypeCallArgumentsWithExpectedParams(result, node, funcType, explicitSubst, argTypes);
     for (size_t i = 0; i < fields.size() && i < argTypes.size(); ++i) {
       Type* expected = substituteInType(fields[i]->type, explicitSubst);
       if (expected != nullptr && !isLosslesslyAssignableTo(argTypes[i], expected)) {
@@ -1605,7 +1621,7 @@ void Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* ca
   if (expectedShape != nullptr && patternForExpectedInference != nullptr) {
     inferGenericBindings(patternForExpectedInference, expectedShape, localGenericTypes,
                          node->getSpan());
-    retypeCallArgumentsWithExpectedParams(node, funcType, localGenericTypes, argTypes);
+    retypeCallArgumentsWithExpectedParams(result, node, funcType, localGenericTypes, argTypes);
   }
   size_t fieldBegin = 0;
   if (!fields.empty() && fields[0]->name == "self") {
@@ -1667,7 +1683,7 @@ void Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* ca
 }
 
 void Typechecker::retypeCallArgumentsWithExpectedParams(
-    const FuncCall* node, Type* funcType,
+    std::unique_ptr<lesma::Value>& result, const FuncCall* node, Type* funcType,
     const std::unordered_map<std::string, Type*>& genericBindings, std::vector<Type*>& argTypes) {
   if (node == nullptr || funcType == nullptr || genericBindings.empty()) {
     return;
@@ -1691,7 +1707,7 @@ void Typechecker::retypeCallArgumentsWithExpectedParams(
         expectedParamType->getElementType()->is(BaseType::TY_CLASS)) {
       expectedParamType = expectedParamType->getElementType();
     }
-    visitExprWithExpectedType(node->getArguments()[i], expectedParamType);
+    visitExprWithExpectedType(result, node->getArguments()[i], expectedParamType);
     if (i < argTypes.size()) {
       argTypes[i] = typeAsPtrIfClassForOverload(result->getType());
     } else {
@@ -1700,7 +1716,8 @@ void Typechecker::retypeCallArgumentsWithExpectedParams(
   }
 }
 
-void Typechecker::typecheckDotOpSuperDispatch(const DotOp* node) {
+void Typechecker::typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result,
+                                              const DotOp* node) {
   if (currentClassType == nullptr || currentClassType->getClassSuperclass() == nullptr) {
     throw TypeCheckError(node->getSpan(),
                          "`super` is only valid in a method of a class that has a superclass");
@@ -1710,7 +1727,7 @@ void Typechecker::typecheckDotOpSuperDispatch(const DotOp* node) {
     throw TypeCheckError(node->getSpan(), "`super` must be used in a call: super.method(...)");
   }
   Type* superTy = currentClassType->getClassSuperclass();
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
   SymbolTable* insertScope =
       currentMethodInsertScope != nullptr ? currentMethodInsertScope : scope->getParent();
   if (insertScope == nullptr) {
@@ -1734,14 +1751,15 @@ void Typechecker::typecheckDotOpSuperDispatch(const DotOp* node) {
       specializedIt != specializedTypeEnv.end()) {
     methodTypeEnv = specializedIt->second;
   }
-  finalizeResolvedMethodCallTyping(fc, method, methodTypeEnv, argTypes, node->getSpan());
+  finalizeResolvedMethodCallTyping(result, fc, method, methodTypeEnv, argTypes, node->getSpan());
 }
 
-void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type* base,
+void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::Value>& result,
+                                                        const DotOp* node, Type* base,
                                                         bool dotLeftDenotesTypeName) {
   if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
     if (isStdListClassType(base) && isMutatingListFunction(fc->getName()) &&
-        !isMutableListReceiver(node->getLeft())) {
+        !isMutableListReceiver(result, node->getLeft())) {
       throw TypeCheckError(node->getSpan(),
                            "Cannot call mutating list method {} on immutable value", fc->getName());
     }
@@ -1754,7 +1772,7 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type*
                              elemType->toString());
       }
     }
-    std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
+    std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
     Type* receiverForLookup = base;
     auto templateIt = specializedTypeToTemplate.find(base);
     if (templateIt != specializedTypeToTemplate.end()) {
@@ -1804,7 +1822,7 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type*
     markValueRead(method);
     Type* methodType = method->getType();
     finalizeResolvedMethodCallTyping(
-        fc, method, methodTypeEnv, methodArgTypes, node->getSpan(),
+        result, fc, method, methodTypeEnv, methodArgTypes, node->getSpan(),
         [&](std::unordered_map<std::string, Type*>& subs) {
           if (typeNameReceiver && fc->getName() != "new" && method->isStaticMethod() &&
               receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
@@ -1876,14 +1894,15 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type*
   result = std::make_unique<Value>(field->type);
 }
 
-auto Typechecker::visit(const DotOp* node) -> void {
+auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   node->setLspFlowSensitiveType(nullptr);
   if (llvm::dyn_cast_if_present<SuperExpr>(node->getLeft()) != nullptr) {
-    typecheckDotOpSuperDispatch(node);
-    return;
+    typecheckDotOpSuperDispatch(result, node);
+    return result;
   }
 
-  auto applyFlowNarrowing = [this, node]() {
+  auto applyFlowNarrowing = [this, node, &result]() {
     node->setLspFlowSensitiveType(nullptr);
     if (result != nullptr) {
       if (Type* narrowed = lookupUnionNarrowedType(node)) {
@@ -1893,10 +1912,10 @@ auto Typechecker::visit(const DotOp* node) -> void {
     }
   };
 
-  node->getLeft()->accept(*this);
+  result = node->getLeft()->accept(*this);
   bool dotLeftDenotesTypeName = result->getCategory() == ValueCategory::TYPE_SYMBOL;
   Type* base = result->getType();
-  tryPeelDotReceiverFromNamedImportStub(node, base, dotLeftDenotesTypeName);
+  tryPeelDotReceiverFromNamedImportStub(result, node, base, dotLeftDenotesTypeName);
   if (base == nullptr) {
     throw TypeCheckError(node->getSpan(), "Dot operator on unknown type");
   }
@@ -1905,18 +1924,18 @@ auto Typechecker::visit(const DotOp* node) -> void {
       visitCallArgumentsIgnoringResult(fc);
     }
     result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
-    return;
+    return result;
   }
   if (base->is(BaseType::TY_IMPORT)) {
-    handleDotOpTyImportReceiver(node);
-    return;
+    handleDotOpTyImportReceiver(result, node);
+    return result;
   }
   if (base->is(BaseType::TY_PTR) && base->getElementType() != nullptr) {
     base = base->getElementType();
   }
   if (base->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
-      std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
+      std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
       Type* retType = resolveMethodReturnType(base, fc->getName(), argTypes, node->getSpan());
       if (retType == nullptr) {
         throw TypeCheckError(node->getSpan(), "Method '{}' not found on trait '{}'", fc->getName(),
@@ -1925,7 +1944,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
       fc->setResolvedSymbol(nullptr);
       result = std::make_unique<Value>(retType);
       applyFlowNarrowing();
-      return;
+      return result;
     }
     throw TypeCheckError(node->getSpan(), "Expected method call after dot on trait value");
   }
@@ -1935,15 +1954,15 @@ auto Typechecker::visit(const DotOp* node) -> void {
       throw TypeCheckError(node->getSpan(),
                            "Dot on a union requires a method call (fields are not supported)");
     }
-    typecheckDotUnionMethodCall(base, node, fc);
+    typecheckDotUnionMethodCall(result, base, node, fc);
     applyFlowNarrowing();
-    return;
+    return result;
   }
   if (base->is(BaseType::TY_ARRAY)) {
     if (auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
-      if (visitListMethodCall(base, node, call)) {
+      if (visitListMethodCall(result, base, node, call)) {
         applyFlowNarrowing();
-        return;
+        return result;
       }
     }
     throw TypeCheckError(node->getSpan(), "Expected supported list method after dot");
@@ -1953,7 +1972,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
       const std::string& gname = base->getGenericName();
       auto bit = currentGenericParamTraitBounds.find(gname);
       if (bit != currentGenericParamTraitBounds.end()) {
-        std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
+        std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
         for (const std::string& traitName : bit->second) {
           auto trIt = traitMethodSignatures.find(traitName);
           if (trIt == traitMethodSignatures.end()) {
@@ -1974,7 +1993,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
             fc->setResolvedSymbol(nullptr);
             result = std::make_unique<Value>(matched->getReturnType());
             applyFlowNarrowing();
-            return;
+            return result;
           }
         }
         if (dotLeftDenotesTypeName) {
@@ -1993,11 +2012,13 @@ auto Typechecker::visit(const DotOp* node) -> void {
     throw TypeCheckError(node->getSpan(), "Dot operator requires class or enum type, got {}",
                          base->toString());
   }
-  typecheckDotOpClassOrEnumMemberAccess(node, base, dotLeftDenotesTypeName);
+  typecheckDotOpClassOrEnumMemberAccess(result, node, base, dotLeftDenotesTypeName);
   applyFlowNarrowing();
+  return result;
 }
 
-auto Typechecker::visit(const SuperExpr* node) -> void {
+auto Typechecker::visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   throw TypeCheckError(node->getSpan(), "`super` must be used as super.method(...)");
 }
 

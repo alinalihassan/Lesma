@@ -197,7 +197,6 @@ class Codegen final : public ASTVisitor {
   SymbolTable* scope{};                   // Non-owning navigation pointer
   std::string filename;
   std::string alias;
-  std::unique_ptr<lesma::Value> result;
 
   std::stack<llvm::BasicBlock*> breakBlocks;
   std::stack<llvm::BasicBlock*> continueBlocks;
@@ -481,7 +480,8 @@ protected:
       -> lesma::Type*;
   auto emitEnumPayloadLoadFromSlot(llvm::Value* enumAllocaPtr, lesma::Type* enumTy,
                                    unsigned variantIndex) -> llvm::Value*;
-  auto emitEnumConstructValue(llvm::SMRange span, lesma::Type* enumTy, unsigned variantIndex,
+  auto emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                              lesma::Type* enumTy, unsigned variantIndex,
                               const std::vector<lesma::Value*>& payloadValues)
       -> std::unique_ptr<lesma::Value>;
   [[nodiscard]] auto getOptionalPayloadType(lesma::Type* type) const -> lesma::Type*;
@@ -507,10 +507,12 @@ protected:
   /** Release \p value if it is an owned (+1) temporary, and mark it released. */
   auto releaseOwnedTemporary(lesma::Value* value) -> void;
   /** Comparison on a class value through its operator method, or nullptr when it has none. */
-  auto callClassComparisonOverload(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+  auto callClassComparisonOverload(std::unique_ptr<lesma::Value>& result, const BinaryOp* node,
+                                   lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;
   /** Release the owned result of a call used as a statement (`f()`, `obj.m()`). */
-  auto releaseDiscardedCallResult(const Expression* expression) -> void;
+  auto releaseDiscardedCallResult(std::unique_ptr<lesma::Value>& result,
+                                  const Expression* expression) -> void;
   /** Before a declaration inside a loop stores into its slot, release the previous iteration's
    *  value. */
   auto releaseLoopSlotBeforeReinit(llvm::Value* slot, lesma::Type* type, bool storesFuncValuePair)
@@ -570,24 +572,24 @@ protected:
                              bool importToScope,
                              const std::vector<ImportedNameBinding>& importedNames) -> void;
 
-  auto visit(const Statement* node) -> void override;
-  auto visit(const Compound* node) -> void override;
-  auto visit(const VarDecl* node) -> void override;
-  auto visit(const If* node) -> void override;
-  auto visit(const While* node) -> void override;
-  auto visit(const ForIn* node) -> void override;
-  auto visit(const Import* node) -> void override;
-  auto visit(const TypeAlias* node) -> void override;
-  auto visit(const Enum* node) -> void override;
-  auto visit(const Class* node) -> void override;
-  auto visit(const TraitDecl* node) -> void override;
-  auto visit(const FuncDecl* node) -> void override;
-  auto visit(const ExternFuncDecl* node) -> void override;
-  auto visit(const Assignment* node) -> void override;
-  auto visit(const Break* node) -> void override;
-  auto visit(const Continue* node) -> void override;
-  auto visit(const Return* node) -> void override;
-  auto visit(const Defer* node) -> void override;
+  auto visit(const Statement* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Compound* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const If* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const While* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ForIn* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Import* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Enum* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Class* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Assignment* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Break* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Continue* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Return* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Defer* node) -> std::unique_ptr<lesma::Value> override;
   /** Emit deferred statements in LIFO order (last \c defer registered runs first). */
   auto runDeferredStatements(std::vector<Statement*> const& stmts) -> void;
   /** Call after \c deferStack.emplace() for module / function / lambda / ctor bodies. */
@@ -600,57 +602,57 @@ protected:
   auto emitReturnExitCleanups() -> void;
   /** End of loop iteration / \c break / \c continue: run the innermost loop defer frame if any. */
   auto finishLoopDeferFrameIfAny() -> void;
-  auto visit(const UnimplementedStatement* node) -> void override;
-  auto visit(const ExpressionStatement* node) -> void override;
+  auto visit(const UnimplementedStatement* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> override;
 
-  auto visit(const Expression* node) -> void override;
-  auto visit(const FuncCall* node) -> void override;
-  auto visit(const LambdaExpr* node) -> void override;
-  auto visit(const BinaryOp* node) -> void override;
-  auto visit(const SubscriptOp* node) -> void override;
-  auto visit(const DotOp* node) -> void override;
-  void lowerDotOpSuperMethodCall(const DotOp* node);
-  auto visit(const CastOp* node) -> void override;
-  auto visit(const IsOp* node) -> void override;
-  auto visit(const MatchExpr* node) -> void override;
-  auto visit(const BlockExpr* node) -> void override;
-  auto visit(const UnaryOp* node) -> void override;
-  auto visit(const Literal* node) -> void override;
-  auto visit(const SuperExpr* node) -> void override;
-  auto visit(const StringInterpolation* node) -> void override;
-  auto visit(const ListLiteral* node) -> void override;
-  auto visit(const DictLiteral* node) -> void override;
-  auto visit(const TupleLiteral* node) -> void override;
-  auto visit(const Else* node) -> void override;
+  auto visit(const Expression* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const SubscriptOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const DotOp* node) -> std::unique_ptr<lesma::Value> override;
+  void lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  auto visit(const CastOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const IsOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Literal* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const StringInterpolation* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const Else* node) -> std::unique_ptr<lesma::Value> override;
 
-  auto visit(const TypeExpr* node) -> void override;
+  auto visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> override;
 
-  auto cast(llvm::SMRange span, lesma::Value* val, lesma::Type* type)
-      -> std::unique_ptr<lesma::Value>;
+  auto cast(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, lesma::Value* val,
+            lesma::Type* type) -> std::unique_ptr<lesma::Value>;
 
   auto getMangledName(llvm::SMRange span, std::string funcName,
                       const std::vector<lesma::Type*>& paramTypes, bool isMethod = false,
                       std::string alias = "") -> std::string;
 
-  auto genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>& extraParams)
-      -> std::unique_ptr<lesma::Value>;
+  auto genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
+                   const std::vector<lesma::Value*>& extraParams) -> std::unique_ptr<lesma::Value>;
   auto appendCallableArgument(lesma::Value* arg, std::vector<lesma::Type*>& paramTypes,
                               std::vector<llvm::Value*>& paramsLLVM) -> void;
   /** Visit positional args; \p storage owns values, \p argsOut holds raw pointers into it. */
-  auto evaluateCallArgValues(const FuncCall* call,
+  auto evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                              std::vector<std::unique_ptr<lesma::Value>>& storage,
                              std::vector<lesma::Value*>& argsOut) -> void;
-  auto evaluateCallExplicitTypeArgs(const FuncCall* call, std::vector<lesma::Type*>& typesOut)
-      -> void;
+  auto evaluateCallExplicitTypeArgs(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
+                                    std::vector<lesma::Type*>& typesOut) -> void;
   auto callNamedFunction(
-      llvm::SMRange span, const std::string& functionName,
+      std::unique_ptr<lesma::Value>& result, llvm::SMRange span, const std::string& functionName,
       const std::vector<lesma::Type*>& paramTypes, const std::vector<llvm::Value*>& paramsLLVM,
       const std::vector<lesma::Type*>& explicitTypeArgs = {},
       Value* typecheckCalleeFallback = nullptr, lesma::Type* allocatedClassMonomorph = nullptr,
       const std::vector<std::pair<std::string, lesma::Type*>>* genericBindingHint = nullptr)
       -> std::unique_ptr<lesma::Value>;
-  auto callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
-                            const std::string& methodName,
+  auto callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                            lesma::Value* receiver, const std::string& methodName,
                             const std::vector<lesma::Value*>& args = {},
                             const std::vector<lesma::Type*>& explicitTypeArgs = {})
       -> std::unique_ptr<lesma::Value>;
@@ -659,12 +661,13 @@ protected:
   /** True when class layout matches stdlib list (single __buffer field; not dict keys+vals). */
   [[nodiscard]] auto classHasSingleBufferStorageField(lesma::Type* classTy) const -> bool;
   /** `unionValue.method(...)` when every union member is a class with a compatible method. */
-  auto emitUnionClassMethodDispatch(llvm::SMRange span, lesma::Value* unionValue,
-                                    const std::string& methodName,
+  auto emitUnionClassMethodDispatch(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                    lesma::Value* unionValue, const std::string& methodName,
                                     const std::vector<lesma::Value*>& args,
                                     const std::vector<lesma::Type*>& explicitTypeArgs)
       -> std::unique_ptr<lesma::Value>;
-  auto callMethodByName(llvm::SMRange span, lesma::Value* receiver, const std::string& methodName,
+  auto callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                        lesma::Value* receiver, const std::string& methodName,
                         const std::vector<lesma::Value*>& args = {},
                         const std::vector<lesma::Type*>& explicitTypeArgs = {},
                         lesma::Value* resolvedCallee = nullptr,
@@ -678,31 +681,37 @@ protected:
   auto emitClassInstanceDataField(Value* classStructSym, llvm::Value* objectBase,
                                   const std::string& field, llvm::SMRange span,
                                   bool baseMayBeNonPointer) -> std::unique_ptr<lesma::Value>;
-  void emitClassStaticMethodCall(const DotOp* node, Type* classTy, const FuncCall* method);
-  void emitClassInstanceMethodCall(const DotOp* node, lesma::Value* receiver,
-                                   const FuncCall* method);
-  auto emitClassStaticFieldGlobals(lesma::Type* classTy, const Class* astNode) -> void;
+  void emitClassStaticMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                 Type* classTy, const FuncCall* method);
+  void emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                   lesma::Value* receiver, const FuncCall* method);
+  auto emitClassStaticFieldGlobals(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy,
+                                   const Class* astNode) -> void;
   /** LLVM global for a static field; uses the class template symbol when \p classTy is specialized.
    */
   [[nodiscard]] auto llvmGlobalForClassStaticField(lesma::Type* classTy,
                                                    const std::string& fieldName) -> llvm::Value*;
-  auto defineFunction(lesma::Value* value, const FuncDecl* node) -> void;
+  auto defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value* value,
+                      const FuncDecl* node) -> void;
   auto declareSynthesizedClassConstructor(const Class* astNode, lesma::Type* classType,
                                           lesma::Value* classStructSym) -> lesma::Value*;
-  auto defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Class* astNode) -> void;
-  auto emitFieldDefaultStore(const VarDecl* field, lesma::Type* storageTy, llvm::Value* slotPtr)
+  auto defineSynthesizedClassConstructor(std::unique_ptr<lesma::Value>& result,
+                                         lesma::Value* ctorSym, const Class* astNode) -> void;
+  auto emitFieldDefaultStore(std::unique_ptr<lesma::Value>& result, const VarDecl* field,
+                             lesma::Type* storageTy, llvm::Value* slotPtr) -> void;
+  auto emitExplicitConstructorFieldDefaults(std::unique_ptr<lesma::Value>& result,
+                                            lesma::Value* ctorSym, const FuncDecl* node) -> void;
+  auto releaseSubscriptedTemporary(std::unique_ptr<lesma::Value>& result, lesma::Value* container)
       -> void;
-  auto emitExplicitConstructorFieldDefaults(lesma::Value* ctorSym, const FuncDecl* node) -> void;
-  auto releaseSubscriptedTemporary(lesma::Value* container) -> void;
   auto getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astNode)
       -> llvm::GlobalVariable*;
   auto emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* objectPtr) -> void;
-  auto computeGenericFunctionBindingEnv(const FuncDecl* node,
+  auto computeGenericFunctionBindingEnv(std::unique_ptr<lesma::Value>& result, const FuncDecl* node,
                                         const std::vector<lesma::Type*>& paramTypes,
                                         const std::vector<std::string>& genericNames,
                                         const std::vector<lesma::Type*>& explicitTypeArgs)
       -> std::unordered_map<std::string, lesma::Type*>;
-  auto computeGenericLambdaBindingEnv(const LambdaExpr* node,
+  auto computeGenericLambdaBindingEnv(std::unique_ptr<lesma::Value>& result, const LambdaExpr* node,
                                       const std::vector<lesma::Type*>& paramTypes,
                                       const std::vector<std::string>& genericNames,
                                       const std::vector<lesma::Type*>& explicitTypeArgs)
@@ -711,31 +720,38 @@ protected:
                                   const std::vector<std::string>& genericNames,
                                   const std::unordered_map<std::string, lesma::Type*>& env) -> void;
   auto
-  specializeFunction(const FuncDecl* node, const std::vector<lesma::Type*>& paramTypes,
+  specializeFunction(std::unique_ptr<lesma::Value>& result, const FuncDecl* node,
+                     const std::vector<lesma::Type*>& paramTypes,
                      const std::vector<std::string>& genericNames,
                      const std::vector<lesma::Type*>& explicitTypeArgs = {},
                      const std::unordered_map<std::string, lesma::Type*>* bindingEnvHint = nullptr)
       -> lesma::Value*;
   auto
-  specializeLambda(const LambdaExpr* node, const std::vector<lesma::Type*>& paramTypes,
+  specializeLambda(std::unique_ptr<lesma::Value>& result, const LambdaExpr* node,
+                   const std::vector<lesma::Type*>& paramTypes,
                    const std::vector<std::string>& genericNames,
                    const std::vector<lesma::Type*>& explicitTypeArgs = {},
                    const std::unordered_map<std::string, lesma::Type*>* bindingEnvHint = nullptr)
       -> lesma::Value*;
-  auto defineLambdaFunction(lesma::Value* value, const LambdaExpr* node) -> void;
+  auto defineLambdaFunction(std::unique_ptr<lesma::Value>& result, lesma::Value* value,
+                            const LambdaExpr* node) -> void;
   [[nodiscard]] auto getFuncValuePairLlvmType() -> llvm::StructType*;
   auto
-  specializeClass(const Class* node, const std::vector<lesma::Type*>& constructorArgTypes,
+  specializeClass(std::unique_ptr<lesma::Value>& result, const Class* node,
+                  const std::vector<lesma::Type*>& constructorArgTypes,
                   const std::vector<lesma::Type*>& explicitTypeArgs = {},
                   const std::unordered_map<std::string, lesma::Type*>* prebuiltClassEnv = nullptr)
       -> lesma::Value*;
-  auto emitClassMonomorph(lesma::Type* specialized, const Class* templateAst) -> lesma::Value*;
+  auto emitClassMonomorph(std::unique_ptr<lesma::Value>& result, lesma::Type* specialized,
+                          const Class* templateAst) -> lesma::Value*;
   auto emitEnumMonomorph(lesma::Type* specialized, const Enum* templateAst) -> lesma::Value*;
   auto declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const Enum* astNode,
                                           EnumVariant* variant, unsigned variantIndex,
                                           SyntheticEnumMethodKind kind) -> lesma::Value*;
-  auto defineSyntheticEnumMethod(const SyntheticEnumMethodBody& body) -> void;
-  [[nodiscard]] auto specializedNominalEnvFor(lesma::Type* nominalTy)
+  auto defineSyntheticEnumMethod(std::unique_ptr<lesma::Value>& result,
+                                 const SyntheticEnumMethodBody& body) -> void;
+  [[nodiscard]] auto specializedNominalEnvFor(std::unique_ptr<lesma::Value>& result,
+                                              lesma::Type* nominalTy)
       -> const std::unordered_map<std::string, lesma::Type*>*;
   [[nodiscard]] auto wrapNominalReturnAsPointer(Type* t) -> Type*;
   /** Match `super` callee receiver type (mirrors Typechecker::superMethodReceiverMatchesFormal). */
@@ -743,20 +759,22 @@ protected:
                                                              lesma::Type* staticSuperType) const
       -> bool;
 
-  auto emitCompoundAssign(llvm::SMRange span, TokenType op, lesma::Value* lhs, lesma::Value* value)
-      -> void;
-  auto emitCompoundAssignArithmetic(llvm::SMRange span, TokenType compoundOp, lesma::Value* loaded,
-                                    lesma::Value* rhs) -> std::unique_ptr<lesma::Value>;
-  auto emitCompoundSubscriptNewValue(llvm::SMRange span, TokenType compoundOp,
-                                     lesma::Value* currentElem, lesma::Value* rhs)
+  auto emitCompoundAssign(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, TokenType op,
+                          lesma::Value* lhs, lesma::Value* value) -> void;
+  auto emitCompoundAssignArithmetic(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                    TokenType compoundOp, lesma::Value* loaded, lesma::Value* rhs)
       -> std::unique_ptr<lesma::Value>;
+  auto emitCompoundSubscriptNewValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                     TokenType compoundOp, lesma::Value* currentElem,
+                                     lesma::Value* rhs) -> std::unique_ptr<lesma::Value>;
   auto getOrCreateListStructType(lesma::Type* listType) -> llvm::StructType*;
   auto getListStoredElementType(lesma::Type* listType) -> llvm::Type*;
   /** \p value converted to a buffer element. \p ownsResult is set when the element already
    *  carries its own reference (an owned value, or a conversion that retained a borrowed one),
    *  so the caller must not retain it again. */
-  auto getListStoredElementValue(llvm::SMRange span, lesma::Value* value, lesma::Type* elementType,
-                                 bool& ownsResult) -> llvm::Value*;
+  auto getListStoredElementValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                 lesma::Value* value, lesma::Type* elementType, bool& ownsResult)
+      -> llvm::Value*;
   auto emitCalloc(llvm::Value* count, llvm::Value* size, const llvm::Twine& name = "calloc.tmp")
       -> llvm::Value*;
   auto emitMalloc(llvm::Value* size, const llvm::Twine& name = "malloc.tmp") -> llvm::Value*;
@@ -806,11 +824,11 @@ protected:
       -> std::unique_ptr<lesma::Value>;
   auto emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,
                                  lesma::Type* strClass) -> std::unique_ptr<lesma::Value>;
-  auto emitInterpolationExprToBoxedStr(llvm::SMRange span, const Expression* expr,
-                                       lesma::Type* exprTy, lesma::Type* strClass)
-      -> std::unique_ptr<lesma::Value>;
-  auto emitInterpolationExprToCstr(llvm::SMRange span, const Expression* expr, lesma::Type* exprTy)
-      -> llvm::Value*;
+  auto emitInterpolationExprToBoxedStr(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                       const Expression* expr, lesma::Type* exprTy,
+                                       lesma::Type* strClass) -> std::unique_ptr<lesma::Value>;
+  auto emitInterpolationExprToCstr(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                   const Expression* expr, lesma::Type* exprTy) -> llvm::Value*;
   auto emitRealloc(llvm::Value* ptr, llvm::Value* size, const llvm::Twine& name = "realloc.tmp")
       -> llvm::Value*;
   auto emitFree(llvm::Value* ptr) -> void;
@@ -845,9 +863,11 @@ protected:
                               llvm::Value* index) -> llvm::Value*;
   auto emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,
                               llvm::Value* minCapacity) -> void;
-  auto emitListDeepCopy(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value*;
+  auto emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Type* listType,
+                        llvm::Value* listHandle) -> llvm::Value*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
-  auto genListIntrinsicCall(const FuncCall* node, const std::vector<lesma::Type*>& paramTypes,
+  auto genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
+                            const std::vector<lesma::Type*>& paramTypes,
                             const std::vector<llvm::Value*>& paramsLLVM)
       -> std::unique_ptr<lesma::Value>;
   auto symbolUsesDirectLlvmValue(const lesma::Value* symbol) const -> bool;
@@ -855,18 +875,6 @@ protected:
   /** True if class type lists `impl Iterable` (used for buffer-backed for-in lowering). */
   [[nodiscard]] auto classTypeDeclaresIterable(lesma::Type* classTy) const -> bool;
 
-  /** Visit \p node and take its result (the value it lowered to). */
-  auto evaluate(const AST* node) -> std::unique_ptr<lesma::Value>;
-  template <typename Node>
-  auto evaluate(const std::unique_ptr<Node>& node) -> std::unique_ptr<lesma::Value> {
-    return evaluate(node.get());
-  }
-  /** Visit \p node and return its result's type (\c result stays set). */
-  auto typeOf(const AST* node) -> lesma::Type*;
-  template <typename Node>
-  auto typeOf(const std::unique_ptr<Node>& node) -> lesma::Type* {
-    return typeOf(node.get());
-  }
   // Cache a type to keep it alive - returns raw pointer to the cached type
   auto cacheType(std::unique_ptr<lesma::Type> type) -> lesma::Type* {
     typeCache.push_back(std::move(type));
@@ -906,12 +914,15 @@ protected:
 
   /** Resolve the class template symbol for codegen; prefers Type display name (imported classes may
    * not have a named LLVM struct yet). */
-  auto lookupClassStructSymbol(lesma::Type* classTy) -> Value*;
-  [[nodiscard]] auto specializedClassEnvFor(lesma::Type* classTy)
+  auto lookupClassStructSymbol(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
+      -> Value*;
+  [[nodiscard]] auto specializedClassEnvFor(std::unique_ptr<lesma::Value>& result,
+                                            lesma::Type* classTy)
       -> const std::unordered_map<std::string, lesma::Type*>*;
   [[nodiscard]] auto specializedTraitExistentialEnvFor(lesma::Type* existentialTy)
       -> const std::unordered_map<std::string, lesma::Type*>*;
-  [[nodiscard]] auto lookupClassVtableGlobal(lesma::Type* classTy) -> llvm::GlobalVariable*;
+  [[nodiscard]] auto lookupClassVtableGlobal(std::unique_ptr<lesma::Value>& result,
+                                             lesma::Type* classTy) -> llvm::GlobalVariable*;
 
   auto collectTraitMetadataFromAst() -> void;
   auto mergeImportedTraitMetadata(ImportedSpecializationState const& imported) -> void;
@@ -937,13 +948,15 @@ protected:
   /** Populate \p env by structurally matching declared (TypeExpr) vs actual
    * (lesma::Type), binding generic names from \p genericNameSet. If \p bindingConflict
    * is non-null, a conflicting second binding for the same generic is reported there. */
-  auto bindGenericsFromTypePair(const TypeExpr* declared, lesma::Type* actual,
+  auto bindGenericsFromTypePair(std::unique_ptr<lesma::Value>& result, const TypeExpr* declared,
+                                lesma::Type* actual,
                                 const std::unordered_set<std::string>& genericNameSet,
                                 std::unordered_map<std::string, lesma::Type*>& env,
                                 bool* bindingConflict = nullptr) -> void;
 
   /** Self + parameter types for class method overload resolution; must match \c visit(FuncDecl). */
-  auto buildClassMethodParamTypesForLookup(const FuncDecl* node) -> std::vector<lesma::Type*>;
+  auto buildClassMethodParamTypesForLookup(std::unique_ptr<lesma::Value>& result,
+                                           const FuncDecl* node) -> std::vector<lesma::Type*>;
 
   [[nodiscard]] auto findGenericClassAstForTemplateType(lesma::Type* classTemplateTy) const
       -> const Class*;
@@ -981,12 +994,14 @@ private:
   [[nodiscard]] auto llvmStorageTypeForVarSlot(lesma::Type* storedType, lesma::Value* existing)
       -> llvm::Type*;
   /** Ptr-to-class direct store vs cast-then-store (shared by globals and simple locals). */
-  auto emitSimpleClassPtrOrCastStore(llvm::SMRange span, llvm::Value* destPtr,
+  auto emitSimpleClassPtrOrCastStore(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                     llvm::Value* destPtr,
                                      std::unique_ptr<lesma::Value>& valueResult,
                                      lesma::Type* storedType, bool releasePrevious = false,
                                      bool destStoresFuncValuePair = false) -> llvm::Instruction*;
   /** Initial store when reusing a typecheck symbol (generic func pair, ptr-to-class, etc.). */
-  auto emitExistingVarSlotInitializerStore(const VarDecl* node, llvm::Value* destPtr,
+  auto emitExistingVarSlotInitializerStore(std::unique_ptr<lesma::Value>& result,
+                                           const VarDecl* node, llvm::Value* destPtr,
                                            std::unique_ptr<lesma::Value>& valueResult,
                                            lesma::Type* storedType, const std::string& dbgName,
                                            bool destStoresFuncValuePair = false)
@@ -999,14 +1014,15 @@ private:
       const std::function<void(lesma::Type*, llvm::Value*)>& callback) -> void;
   [[nodiscard]] auto makeBoolCompareResult(llvm::Value* cmpVal) -> std::unique_ptr<lesma::Value>;
   [[nodiscard]] auto
-  emitPromotedArithmetic(llvm::SMRange span, TokenType op, std::unique_ptr<lesma::Value>& left,
-                         std::unique_ptr<lesma::Value>& right, lesma::Type* finalType)
-      -> std::unique_ptr<lesma::Value>;
-  [[nodiscard]] auto emitPromotedBitwise(llvm::SMRange span, TokenType op,
-                                         std::unique_ptr<lesma::Value>& left,
+  emitPromotedArithmetic(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, TokenType op,
+                         std::unique_ptr<lesma::Value>& left, std::unique_ptr<lesma::Value>& right,
+                         lesma::Type* finalType) -> std::unique_ptr<lesma::Value>;
+  [[nodiscard]] auto emitPromotedBitwise(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                         TokenType op, std::unique_ptr<lesma::Value>& left,
                                          std::unique_ptr<lesma::Value>& right,
                                          lesma::Type* finalType) -> std::unique_ptr<lesma::Value>;
-  [[nodiscard]] auto emitPowerOperation(llvm::SMRange span, std::unique_ptr<lesma::Value>& left,
+  [[nodiscard]] auto emitPowerOperation(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                        std::unique_ptr<lesma::Value>& left,
                                         std::unique_ptr<lesma::Value>& right,
                                         lesma::Type* finalType) -> std::unique_ptr<lesma::Value>;
   void emitForInLoopIteration(llvm::Function* parentFct, const ForIn* node, SymbolTable* outerScope,

@@ -237,13 +237,14 @@ auto Codegen::emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerm
   return out;
 }
 
-auto Codegen::emitInterpolationExprToCstr(llvm::SMRange span, const Expression* expr,
-                                          lesma::Type* exprTy) -> llvm::Value* {
-  expr->accept(*this);
+auto Codegen::emitInterpolationExprToCstr(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                          const Expression* expr, lesma::Type* exprTy)
+    -> llvm::Value* {
+  result = expr->accept(*this);
   std::unique_ptr<lesma::Value> v = std::move(result);
   setDebugLoc(span);
   if (isStrBoxLesmaType(exprTy)) {
-    std::unique_ptr<lesma::Value> cstrV = callMethodByName(span, v.get(), "cstr", {});
+    std::unique_ptr<lesma::Value> cstrV = callMethodByName(result, span, v.get(), "cstr", {});
     return cstrV->getLlvmValue();
   }
   if (exprTy->is(BaseType::TY_STRING)) {
@@ -263,19 +264,21 @@ auto Codegen::emitInterpolationExprToCstr(llvm::SMRange span, const Expression* 
   throw CodegenError(span, "Unsupported string interpolation type");
 }
 
-auto Codegen::emitInterpolationExprToBoxedStr(llvm::SMRange span, const Expression* expr,
+auto Codegen::emitInterpolationExprToBoxedStr(std::unique_ptr<lesma::Value>& result,
+                                              llvm::SMRange span, const Expression* expr,
                                               lesma::Type* exprTy, lesma::Type* strClass)
     -> std::unique_ptr<lesma::Value> {
   if (isStrBoxLesmaType(exprTy)) {
-    expr->accept(*this);
+    result = expr->accept(*this);
     setDebugLoc(span);
     return std::move(result);
   }
-  llvm::Value* c = emitInterpolationExprToCstr(span, expr, exprTy);
+  llvm::Value* c = emitInterpolationExprToCstr(result, span, expr, exprTy);
   return emitBoxedStrWithCstrField(span, c, strClass);
 }
 
-auto Codegen::visit(const StringInterpolation* node) -> void {
+auto Codegen::visit(const StringInterpolation* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   std::vector<std::string> const& chunks = node->getChunks();
   std::vector<Expression*> exprs = node->getExprs();
@@ -290,25 +293,26 @@ auto Codegen::visit(const StringInterpolation* node) -> void {
     std::string const opPlus = std::string{*OperatorUtils::getBinaryOperatorName(TokenType::PLUS)};
     for (size_t i = 0; i < exprs.size(); ++i) {
       std::unique_ptr<Value> rhs =
-          emitInterpolationExprToBoxedStr(node->getSpan(), exprs[i], exprTys[i], strClass);
+          emitInterpolationExprToBoxedStr(result, node->getSpan(), exprs[i], exprTys[i], strClass);
       setDebugLoc(node->getSpan());
-      acc = callMethodByName(node->getSpan(), acc.get(), opPlus, {rhs.get()});
+      acc = callMethodByName(result, node->getSpan(), acc.get(), opPlus, {rhs.get()});
       std::unique_ptr<Value> tail =
           emitBoxedStrLiteralText(node->getSpan(), chunks[i + 1], strClass);
       setDebugLoc(node->getSpan());
-      acc = callMethodByName(node->getSpan(), acc.get(), opPlus, {tail.get()});
+      acc = callMethodByName(result, node->getSpan(), acc.get(), opPlus, {tail.get()});
     }
     result = std::move(acc);
-    return;
+    return result;
   }
 
   llvm::Value* acc = builder->CreateGlobalString(chunks[0]);
   for (size_t i = 0; i < exprs.size(); ++i) {
-    llvm::Value* part = emitInterpolationExprToCstr(node->getSpan(), exprs[i], exprTys[i]);
+    llvm::Value* part = emitInterpolationExprToCstr(result, node->getSpan(), exprs[i], exprTys[i]);
     acc = emitCstrConcatValues(node->getSpan(), acc, part);
     llvm::Value* tailG = builder->CreateGlobalString(chunks[i + 1]);
     acc = emitCstrConcatValues(node->getSpan(), acc, tailG);
   }
   auto* ty = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
   result = std::make_unique<Value>("", ty, acc);
+  return result;
 }

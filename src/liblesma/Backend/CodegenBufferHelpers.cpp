@@ -95,14 +95,14 @@ auto Codegen::getListStoredElementType(lesma::Type* listType) -> llvm::Type* {
   return getOrCreateLlvmType(elementType);
 }
 
-auto Codegen::getListStoredElementValue(llvm::SMRange span, lesma::Value* value,
-                                        lesma::Type* elementType, bool& ownsResult)
-    -> llvm::Value* {
+auto Codegen::getListStoredElementValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                        lesma::Value* value, lesma::Type* elementType,
+                                        bool& ownsResult) -> llvm::Value* {
   if (elementType != nullptr && elementType->is(BaseType::TY_CLASS)) {
     ownsResult = value->getArcOwnedValue();
     return value->getLlvmValue();
   }
-  auto castVal = cast(span, value, elementType);
+  auto castVal = cast(result, span, value, elementType);
   ownsResult = castVal->getArcOwnedValue();
   return castVal->getLlvmValue();
 }
@@ -1426,7 +1426,8 @@ auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHan
   emitStoreListCapacity(listType, listHandle, finalCapacity);
 }
 
-auto Codegen::emitListDeepCopy(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value* {
+auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Type* listType,
+                               llvm::Value* listHandle) -> llvm::Value* {
   auto* structType = getOrCreateListStructType(listType);
   auto* headerSize =
       builder->getInt64(theModule->getDataLayout().getTypeAllocSize(structType).getFixedValue());
@@ -1485,10 +1486,10 @@ auto Codegen::emitListDeepCopy(lesma::Type* listType, llvm::Value* listHandle) -
     auto* oldElement = builder->CreateLoad(elementLlvmType, oldElementPtr);
     llvm::Value* copiedElement = nullptr;
     if (elementType->is(BaseType::TY_ARRAY)) {
-      copiedElement = emitListDeepCopy(elementType, oldElement);
+      copiedElement = emitListDeepCopy(result, elementType, oldElement);
     } else if (isNestedListLike()) {
       lesma::Value oldValue("", elementType, oldElement);
-      auto copiedValue = callMethodByName({}, &oldValue, "copy");
+      auto copiedValue = callMethodByName(result, {}, &oldValue, "copy");
       copiedElement = copiedValue->getLlvmValue();
     } else {
       copiedElement = oldElement;
@@ -1518,7 +1519,8 @@ auto Codegen::emitListDeepCopy(lesma::Type* listType, llvm::Value* listHandle) -
   return newHandle;
 }
 
-auto Codegen::lookupClassStructSymbol(lesma::Type* classTy) -> Value* {
+auto Codegen::lookupClassStructSymbol(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
+    -> Value* {
   if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS)) {
     return nullptr;
   }
@@ -1544,7 +1546,7 @@ auto Codegen::lookupClassStructSymbol(lesma::Type* classTy) -> Value* {
       }
       if (const Class* templateAst = findGenericClassAstForTemplateType(templateTy);
           templateAst != nullptr) {
-        return emitClassMonomorph(classTy, templateAst);
+        return emitClassMonomorph(result, classTy, templateAst);
       }
     }
   }
@@ -1607,7 +1609,7 @@ auto Codegen::lookupClassStructSymbol(lesma::Type* classTy) -> Value* {
   return nullptr;
 }
 
-auto Codegen::specializedClassEnvFor(lesma::Type* classTy)
+auto Codegen::specializedClassEnvFor(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
     -> const std::unordered_map<std::string, lesma::Type*>* {
   if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS)) {
     return nullptr;
@@ -1615,7 +1617,8 @@ auto Codegen::specializedClassEnvFor(lesma::Type* classTy)
   if (auto it = specializedClassTypeEnvs.find(classTy); it != specializedClassTypeEnvs.end()) {
     return &it->second;
   }
-  if (Value* sym = lookupClassStructSymbol(classTy); sym != nullptr && sym->getType() != nullptr) {
+  if (Value* sym = lookupClassStructSymbol(result, classTy);
+      sym != nullptr && sym->getType() != nullptr) {
     if (auto it = specializedClassTypeEnvs.find(sym->getType());
         it != specializedClassTypeEnvs.end()) {
       return &it->second;
@@ -1624,14 +1627,15 @@ auto Codegen::specializedClassEnvFor(lesma::Type* classTy)
   return nullptr;
 }
 
-auto Codegen::specializedNominalEnvFor(lesma::Type* nominalTy)
+auto Codegen::specializedNominalEnvFor(std::unique_ptr<lesma::Value>& result,
+                                       lesma::Type* nominalTy)
     -> const std::unordered_map<std::string, lesma::Type*>* {
   if (nominalTy == nullptr || !nominalTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM,
                                                    BaseType::TY_TRAIT_EXISTENTIAL})) {
     return nullptr;
   }
   if (nominalTy->is(BaseType::TY_CLASS)) {
-    return specializedClassEnvFor(nominalTy);
+    return specializedClassEnvFor(result, nominalTy);
   }
   if (nominalTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return specializedTraitExistentialEnvFor(nominalTy);
@@ -1656,14 +1660,16 @@ auto Codegen::specializedTraitExistentialEnvFor(lesma::Type* existentialTy)
   return nullptr;
 }
 
-auto Codegen::lookupClassVtableGlobal(lesma::Type* classTy) -> llvm::GlobalVariable* {
+auto Codegen::lookupClassVtableGlobal(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
+    -> llvm::GlobalVariable* {
   if (classTy == nullptr) {
     return nullptr;
   }
   if (auto it = classVtableGlobals.find(classTy); it != classVtableGlobals.end()) {
     return it->second;
   }
-  if (Value* sym = lookupClassStructSymbol(classTy); sym != nullptr && sym->getType() != nullptr) {
+  if (Value* sym = lookupClassStructSymbol(result, classTy);
+      sym != nullptr && sym->getType() != nullptr) {
     if (auto it = classVtableGlobals.find(sym->getType()); it != classVtableGlobals.end()) {
       return it->second;
     }
