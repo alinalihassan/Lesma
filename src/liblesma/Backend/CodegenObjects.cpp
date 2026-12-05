@@ -48,6 +48,7 @@
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
 #include <llvm/Support/TimeProfiler.h>
+#include <llvm/Support/VersionTuple.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Support/xxhash.h>
 #include <llvm/Target/TargetMachine.h>
@@ -73,6 +74,29 @@ auto Codegen::codegenOptLevelFor(BuildProfile profile, bool arcDebug) -> llvm::C
     return llvm::CodeGenOptLevel::None;
   }
   return llvm::CodeGenOptLevel::Aggressive;
+}
+
+auto Codegen::macosDeploymentTarget() -> const std::string& {
+  static const std::string version = []() -> std::string {
+    llvm::VersionTuple parsed;
+    if (const char* env = std::getenv("MACOSX_DEPLOYMENT_TARGET");
+        env != nullptr && *env != '\0' && !parsed.tryParse(env)) {
+      return parsed.getAsString();
+    }
+    return LESMA_MACOS_DEPLOYMENT_TARGET;
+  }();
+  return version;
+}
+
+auto Codegen::targetTriple() -> const llvm::Triple& {
+  static const llvm::Triple triple = []() -> llvm::Triple {
+    llvm::Triple host(llvm::sys::getDefaultTargetTriple());
+    if (host.isOSDarwin()) {
+      host.setOSName("macosx" + macosDeploymentTarget());
+    }
+    return host;
+  }();
+  return triple;
 }
 
 auto Codegen::hostTargetCpuAndFeatures() -> const std::pair<std::string, std::string>& {
@@ -104,9 +128,9 @@ auto Codegen::hostTargetCpuAndFeatures() -> const std::pair<std::string, std::st
 
 auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
     -> std::unique_ptr<llvm::TargetMachine> {
-  auto targetTriple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
+  const llvm::Triple& triple = targetTriple();
   std::string error;
-  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(targetTriple, error);
+  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, error);
   if (target == nullptr) {
     throw CodegenError({}, "Target not available:\n{}", error);
   }
@@ -118,7 +142,7 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
   opt.DataSections = true;
 #endif
   return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-      targetTriple, cpu, features, opt, llvm::Reloc::Model(), std::nullopt, level));
+      triple, cpu, features, opt, llvm::Reloc::Model(), std::nullopt, level));
 }
 
 auto Codegen::objectCacheDir() -> std::optional<std::string> {

@@ -73,6 +73,7 @@ lesma compile --release path/to/app.les -o bin/app
 | `LESMA_STDLIB` | Directory of the standard library to compile against, or `embedded` for the copy built into `lesma`. By default `lesma` uses a `stdlib` directory next to its `bin/` directory if there is one (for a compiler run from its build tree, the repository's `src/stdlib`), and otherwise its built-in copy, so the `lesma` executable works on its own. |
 | `LESMA_CACHE_DIR` | Where compiled objects are cached (default `~/.lesma/cache`). |
 | `LESMA_NO_CACHE` | Set to any value to disable the object cache. |
+| `MACOSX_DEPLOYMENT_TARGET` | Oldest macOS that executables from `lesma compile` run on (default `13.0`), as for clang and rustc. Linking needs no Xcode or SDK. |
 
 ## Next steps
 

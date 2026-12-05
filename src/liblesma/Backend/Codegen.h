@@ -260,6 +260,8 @@ private:
   std::vector<SymbolTable*> specializationHomeScopes;
 
   std::vector<std::string> objectFiles;
+  /// macOS: the libSystem stub the executable links against (darwinSystemStub), removed after.
+  std::string systemStubFile;
   /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
   /// own, see buildObjects); the main module references their symbols.
   std::vector<std::unique_ptr<llvm::Module>> linkedImports;
@@ -461,6 +463,12 @@ public:
 protected:
   [[nodiscard]] static auto codegenOptLevelFor(BuildProfile profile, bool arcDebug)
       -> llvm::CodeGenOptLevel;
+  /** The oldest macOS that executables run on: $MACOSX_DEPLOYMENT_TARGET (as clang and rustc
+   *  read it), else the compiler's own (LESMA_MACOS_DEPLOYMENT_TARGET). */
+  [[nodiscard]] static auto macosDeploymentTarget() -> const std::string&;
+  /** The host's target triple; on macOS with the deployment target as its OS version, so objects
+   *  and executables agree on it. */
+  [[nodiscard]] static auto targetTriple() -> const llvm::Triple&;
   [[nodiscard]] static auto hostTargetCpuAndFeatures()
       -> const std::pair<std::string, std::string>&;
   [[nodiscard]] static auto createHostTargetMachine(llvm::CodeGenOptLevel level)
@@ -581,8 +589,13 @@ protected:
   auto linkObjectFileWithLld(const std::string& objFilename) -> void;
   /** Remove import objects (and \p mainObject) after linking, unless kept for DWARF debug maps. */
   auto removeIntermediateObjects(const std::string& mainObject) -> void;
-  /** macOS SDK `usr/lib` for `-lSystem`: $SDKROOT, else Command Line Tools, else Xcode. */
-  [[nodiscard]] static auto darwinSdkLibDir() -> std::string;
+  /** A text stub (TBD) of libSystem exporting exactly the symbols \p objects leave undefined:
+   *  macOS executables link only libSystem, so the linker needs no SDK. dyld binds them in
+   *  libSystem.B.dylib and its re-exported libraries, and a name it lacks fails at launch, as it
+   *  does under `lesma run`. */
+  [[nodiscard]] static auto
+  darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
+                   const llvm::Triple& triple) -> std::string;
   /** The C runtime around a Linux (glibc) executable: what goes before the program's objects
    *  (dynamic loader, crt1.o, crti.o, crtbegin.o) and after them (libc, libm, libgcc, crtend.o,
    *  crtn.o), found the way a C compiler driver finds them. */

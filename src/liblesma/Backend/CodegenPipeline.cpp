@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -39,6 +40,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/ObjectFile.h>
 #include <llvm/Pass.h>
 #include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -494,6 +496,21 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
     objectFiles.emplace_back(objPath.str());
     writeObject(objectFiles.back(), *objects[i]);
   }
+  if (targetMachine->getTargetTriple().isOSDarwin()) {
+    llvm::SmallString<128> stubPath;
+    if (std::error_code const ec =
+            llvm::sys::fs::createTemporaryFile("lesma-libSystem", "tbd", stubPath)) {
+      throw CodegenError({}, "Could not create temporary file: {}", ec.message());
+    }
+    systemStubFile = stubPath.str().str();
+    std::error_code err;
+    llvm::raw_fd_ostream out(systemStubFile, err);
+    if (err) {
+      throw CodegenError({}, "Error opening file {} for writing: {}", systemStubFile,
+                         err.message());
+    }
+    out << darwinSystemStub(objects, targetMachine->getTargetTriple());
+  }
   if (performanceTimer != nullptr) {
     performanceTimer->measure("Linking", [&]() -> void { linkObjectFileWithLld(mainObject); });
   } else {
@@ -501,21 +518,53 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
   }
 }
 
-auto Codegen::darwinSdkLibDir() -> std::string {
-  if (const char* sdkRoot = std::getenv("SDKROOT"); sdkRoot != nullptr && *sdkRoot != '\0') {
-    return (std::filesystem::path(sdkRoot) / "usr" / "lib").string();
-  }
-  for (const char* sdk :
-       {"/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
-        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/"
-        "MacOSX.sdk"}) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(sdk, ec)) {
-      return (std::filesystem::path(sdk) / "usr" / "lib").string();
+auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
+                               const llvm::Triple& triple) -> std::string {
+  llvm::StringSet<> defined;
+  std::set<std::string> undefined; // sorted: the stub (and so the link) is deterministic
+  for (const auto& object : objects) {
+    auto fileOrErr = llvm::object::ObjectFile::createObjectFile(object->getMemBufferRef());
+    if (!fileOrErr) {
+      throw CodegenError({}, "Cannot read an object file to link: {}",
+                         llvm::toString(fileOrErr.takeError()));
+    }
+    for (const llvm::object::SymbolRef& sym : (*fileOrErr)->symbols()) {
+      llvm::Expected<uint32_t> flags = sym.getFlags();
+      llvm::Expected<llvm::StringRef> name = sym.getName();
+      if (!flags || !name) {
+        llvm::consumeError(flags.takeError());
+        llvm::consumeError(name.takeError());
+        continue;
+      }
+      if ((*flags & llvm::object::SymbolRef::SF_Undefined) != 0U) {
+        undefined.insert(name->str());
+      } else {
+        defined.insert(*name);
+      }
     }
   }
-  throw CodegenError({}, "Could not find the macOS SDK; install the Xcode Command Line Tools "
-                         "(xcode-select --install) or set SDKROOT");
+  // Lazy binding (without chained fixups) goes through dyld_stub_binder.
+  undefined.insert("dyld_stub_binder");
+  std::string const target = triple.getArchName().str() + "-macos";
+  std::string stub = fmt::format("--- !tapi-tbd\ntbd-version: 4\ntargets: [ {} ]\n"
+                                 "install-name: '/usr/lib/libSystem.B.dylib'\n"
+                                 "current-version: 1\ncompatibility-version: 1\n"
+                                 "exports:\n  - targets: [ {} ]\n    symbols: [ ",
+                                 target, target);
+  bool first = true;
+  for (const std::string& name : undefined) {
+    if (defined.contains(name)) {
+      continue;
+    }
+    std::string quoted;
+    for (char c : name) {
+      quoted += c == '\'' ? std::string("''") : std::string(1, c);
+    }
+    stub += fmt::format("{}'{}'", first ? "" : ", ", quoted);
+    first = false;
+  }
+  stub += " ]\n...\n";
+  return stub;
 }
 
 auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
@@ -655,21 +704,22 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
 #endif
 
 #ifdef __APPLE__
-  // Add macOS-specific linker arguments
+  // The executable runs on macOS macosDeploymentTarget() and up, and links only libSystem: the
+  // stub generated for it (no SDK needed). There is no SDK version either: use the minimum.
   std::string const arch = targetMachine->getTargetTriple().getArchName().str();
-  std::string const sdkLibDir = darwinSdkLibDir();
   args.push_back("-arch");
   args.push_back(arch.c_str());
   args.push_back("-platform_version");
-  args.push_back("macos"); // platform
-  args.push_back("11.0");  // min version
-  args.push_back("11.0");  // sdk version
-  args.push_back("-L");
-  args.push_back(sdkLibDir.c_str());
-  args.push_back("-lSystem");
+  args.push_back("macos");
+  args.push_back(macosDeploymentTarget().c_str());
+  args.push_back(macosDeploymentTarget().c_str());
+  args.push_back(systemStubFile.c_str());
 #endif
 
   int const retCode = runLld(args);
+  if (!systemStubFile.empty()) {
+    std::ignore = llvm::sys::fs::remove(systemStubFile);
+  }
   removeIntermediateObjects(objFilename);
   if (retCode != 0) {
     throw CodegenError({}, "Linking Failed");

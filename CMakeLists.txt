@@ -266,6 +266,9 @@ target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
 # stdlib edits apply without a rebuild and worktrees stay separate.
 set_property(SOURCE ${SRC_DIR}/liblesma/Common/Stdlib.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS "LESMA_SOURCE_STDLIB_DIR=\"${STDLIB_DIR}\"")
+# The oldest macOS that compiled Lesma programs run on, unless MACOSX_DEPLOYMENT_TARGET says.
+set_property(SOURCE ${SRC_DIR}/liblesma/Backend/CodegenObjects.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS "LESMA_MACOS_DEPLOYMENT_TARGET=\"${LESMA_TOOLCHAIN_LESMA_MACOS_DEPLOYMENT_TARGET}\"")
 # Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
 target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
 
