@@ -1,5 +1,4 @@
 // A list or dict literal passed straight to a call takes its type from the parameter.
-from collections import Set
 
 class Sink {
   var total: int = 0
@@ -66,9 +65,25 @@ if Sink.count([1, 2, 3]) != 3 {
 if overloaded([1]) != 1 or overloaded(["a"]) != 2 {
   exit(6)
 }
+class Bag<T> {
+  var items: list<T>
+
+  func new() {
+    self.items = []
+  }
+
+  func addAll(values: list<T>) {
+    self.items.extend(values)
+  }
+
+  func len() -> int {
+    return self.items.len()
+  }
+}
+
 // A generic class's method, with the receiver's type argument.
-let bytes = Set<uint8>()
+let bytes = Bag<uint8>()
 bytes.addAll([1, 2, 2])
-if bytes.len() != 2 or not bytes.has(2 as uint8) {
+if bytes.len() != 3 or bytes.items[1] != 2 as uint8 {
   exit(7)
 }

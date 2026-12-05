@@ -65,12 +65,10 @@ print(str(zlibVersion()))
 
 A library is used only if the program calls one of its functions: `lesma run` loads it the first
 time such a call is linked, and an executable from `lesma compile` loads it at launch only if its
-code calls into it, so importing a module that could call a library (`requests` and libcurl) costs
-nothing otherwise. The name is the library's base name: `"z"` is `libz.dylib` on macOS (system libraries
+code calls into it, so importing a module that could call a library costs nothing otherwise. The name is the library's base name: `"z"` is `libz.dylib` on macOS (system libraries
 are found in the dyld shared cache, others in `/opt/homebrew/lib` and `/usr/local/lib`) and
 `libz.so` or its versioned soname (`libz.so.1`) on Linux, so only the runtime package is needed,
-not the `-dev` one. A string containing `/` is used as a path. The stdlib's
-[`requests`](/docs/guides/requests) module uses this to call libcurl.
+not the `-dev` one. A string containing `/` is used as a path.
 
 ## Out-parameters and raw memory
 

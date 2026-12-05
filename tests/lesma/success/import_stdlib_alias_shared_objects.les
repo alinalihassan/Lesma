@@ -1,23 +1,21 @@
-// A stdlib module imported under another name is the same module: `import collections as c`
-// uses the objects shipped for `import collections`, next to the other import forms.
-import collections as c
-import collections
-from collections import Deque
+// A stdlib module imported under another name is the same module: `import json as j` uses the
+// objects shipped for `import json`, next to the other import forms.
 import json as j
+import json
+from json import Json
 
-let viaAlias = c.Set<int>()
-viaAlias.add(3)
-let viaName = collections.Set<int>()
-viaName.add(3)
-let d = Deque<int>()
-d.pushBack(1)
-if not viaAlias.contains(3) or not viaName.contains(3) or d.len() != 1 {
-  exit(1)
-}
-let parsed = match j.Json.parse("{\"a\": 1}") {
+let viaAlias = match j.Json.parse("{\"a\": 1}") {
   Ok(_) => 1
   Err(_) => 0
 }
-if parsed != 1 {
-  exit(2)
+let viaName = match json.Json.parse("{\"b\": 2}") {
+  Ok(_) => 1
+  Err(_) => 0
+}
+let viaFrom = match Json.parse("{\"c\": 3}") {
+  Ok(_) => 1
+  Err(_) => 0
+}
+if viaAlias + viaName + viaFrom != 3 {
+  exit(1)
 }
