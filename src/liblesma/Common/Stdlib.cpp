@@ -1,14 +1,19 @@
 #include "liblesma/Common/Stdlib.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Process.h>
+#include <llvm/Support/xxhash.h>
+
+#include <fmt/format.h>
 
 #include "liblesma/Common/Utils.h"
 
@@ -86,6 +91,49 @@ auto Stdlib::contains(const std::string& path) -> bool {
     return false;
   }
   return normalize(path).starts_with(root());
+}
+
+auto Stdlib::portablePath(const std::string& path) -> std::string {
+  std::string norm = normalize(path);
+  if (norm.starts_with(root())) {
+    return std::string(EMBEDDED_ROOT) + norm.substr(root().size());
+  }
+  return norm;
+}
+
+auto Stdlib::contentHash() -> const std::string& {
+  // The same for the built-in copy and an identical copy on disk, so objects compiled from one
+  // (Codegen::stdlibObjectPath) serve the other. Reading the few stdlib files takes microseconds.
+  static std::string const hash = []() -> std::string {
+    std::vector<std::pair<std::string, std::string>> files;
+    if (isEmbedded()) {
+      for (const EmbeddedFile& file : embeddedFiles()) {
+        files.emplace_back(file.name, file.contents);
+      }
+    } else {
+      std::error_code ec;
+      for (const auto& entry : std::filesystem::directory_iterator(root(), ec)) {
+        if (entry.path().extension() != ".les") {
+          continue;
+        }
+        auto buffer = llvm::MemoryBuffer::getFile(entry.path().string());
+        if (!buffer) {
+          continue;
+        }
+        files.emplace_back(entry.path().filename().string(), (*buffer)->getBuffer().str());
+      }
+    }
+    std::ranges::sort(files);
+    std::string all;
+    for (const auto& [name, contents] : files) {
+      all += fmt::format("{}|{}|", name, contents.size());
+      all += contents;
+    }
+    llvm::XXH128_hash_t const h =
+        llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(all.data()), all.size());
+    return fmt::format("{:016x}{:016x}", h.high64, h.low64);
+  }();
+  return hash;
 }
 
 auto Stdlib::findEmbedded(std::string_view fileName) -> const EmbeddedFile* {

@@ -18,6 +18,14 @@ add_feature_option(LESMA_BUILD_BENCHMARKS "benchmarks" "Build Benchmarks" OFF)
 add_feature_option(LESMA_BUILD_DIST "dist" "Build Dist" OFF)
 add_feature_option(LESMA_BUILD_LLVM "build-llvm" "Build LLVM via vcpkg (optional, slow build)" OFF)
 add_feature_option(LESMA_BUILD_LSP "lsp" "Build Lesma LSP server (lesma-lsp)" OFF)
+# mimalloc beats glibc's malloc (the -O0 suite ~4% faster on Linux) but not macOS's allocator.
+if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  set(LESMA_USE_MIMALLOC_DEFAULT ON)
+else ()
+  set(LESMA_USE_MIMALLOC_DEFAULT OFF)
+endif ()
+add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma and lesma-lsp executables" ${LESMA_USE_MIMALLOC_DEFAULT})
+option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects after linking the compiler (used by -O0/-O1 programs)" ON)
 option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
 
 # Get version from vcpkg
@@ -188,6 +196,27 @@ set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 
 # Lesma Library
 
+# mimalloc replaces malloc/free for the whole process (LLVM included): its object is linked whole,
+# since nothing references it and its initializer is what installs it.
+if (LESMA_USE_MIMALLOC)
+  find_package(mimalloc CONFIG REQUIRED)
+endif ()
+function(lesma_link_executable target)
+  if (LESMA_USE_MIMALLOC)
+    target_link_libraries(${target} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mimalloc-static>")
+  endif ()
+  # The executables export nothing. Otherwise every weak C++ definition from the static LLVM
+  # libraries (~19k exported symbols) is coalesced against libc++ and libSystem by dyld at each
+  # launch, which was ~2/3 of `lesma --version`. JIT-ed programs resolve only libc symbols from the
+  # process, and the LLD shim module carries its own LLVM.
+  if (APPLE)
+    target_link_options(${target} PRIVATE LINKER:-exported_symbols_list,/dev/null)
+  elseif (UNIX)
+    # Identifies the compiler build (Codegen::compilerBuildIdentity), as LC_UUID does on macOS.
+    target_link_options(${target} PRIVATE LINKER:--build-id=sha1)
+  endif ()
+endfunction()
+
 ## Create Library
 # The compiler carries its own copy of the stdlib (Common/Stdlib.h), regenerated whenever a stdlib
 # file changes.
@@ -243,6 +272,22 @@ if (LESMA_BUILD_CLI)
   add_executable(${CLI_NAME} ${CLI_SOURCES})
   target_link_libraries(${CLI_NAME} PRIVATE ${LIB_NAME} CLI11::CLI11)
   set_target_properties(${CLI_NAME} PROPERTIES OUTPUT_NAME ${LIB_NAME})
+  lesma_link_executable(${CLI_NAME})
+  # The stdlib's objects ship with the compiler (Codegen::prebuiltStdlibObjectDir), as Rust's
+  # and Swift's standard libraries do: built after every link, since they are only valid for the
+  # compiler build that made them.
+  if (LESMA_PREBUILD_STDLIB AND NOT CMAKE_CROSSCOMPILING)
+    set(STDLIB_OBJECT_ENV "")
+    if (LESMA_SANITIZE_ADDRESS)
+      # As in CI: a false positive in LLVM's static initializers with the system LLVM.
+      set(STDLIB_OBJECT_ENV ASAN_OPTIONS=detect_container_overflow=0)
+    endif ()
+    add_custom_command(TARGET ${CLI_NAME} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E env ${STDLIB_OBJECT_ENV} $<TARGET_FILE:${CLI_NAME}>
+              build-stdlib-objects $<TARGET_FILE_DIR:${CLI_NAME}>/stdlib-objects
+      COMMENT "Compiling the stdlib's objects"
+      VERBATIM)
+  endif ()
 endif ()
 
 # Tests
@@ -331,6 +376,7 @@ if (LESMA_BUILD_LSP)
       src/lsp/WorkspaceLesFiles.cpp)
   add_executable(lesma-lsp ${LSP_SERVER_SOURCES})
   target_link_libraries(lesma-lsp PRIVATE ${LIB_NAME} lsp libgit2::libgit2package)
+  lesma_link_executable(lesma-lsp)
   target_include_directories(lesma-lsp PRIVATE ${lsp_framework_SOURCE_DIR})
 endif ()
 
@@ -343,6 +389,9 @@ if (LESMA_BUILD_DIST)
     install(TARGETS lesma_lld LIBRARY DESTINATION lib)
   endif ()
   install(DIRECTORY ${SRC_DIR}/stdlib DESTINATION .)
+  if (LESMA_PREBUILD_STDLIB AND NOT CMAKE_CROSSCOMPILING)
+    install(DIRECTORY $<TARGET_FILE_DIR:${CLI_NAME}>/stdlib-objects DESTINATION lib/lesma)
+  endif ()
 
   set(CPACK_GENERATOR "TGZ")
   set(CPACK_PACKAGE_VENDOR Lesma)

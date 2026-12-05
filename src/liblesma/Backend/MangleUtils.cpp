@@ -10,6 +10,7 @@
 #include "fmt/format.h"
 
 #include "liblesma/Backend/CodegenError.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Symbol/Type.h"
 
@@ -132,7 +133,7 @@ auto getGlobalVariableSymbolName(const std::string& modulePathNormalized,
                                  const std::string& variableName) -> std::string {
   std::string const norm = modulePathNormalized.empty()
                                ? std::string("<stdin>")
-                               : normalizeResolvedFilesystemPath(modulePathNormalized);
+                               : Stdlib::portablePath(modulePathNormalized);
   std::string const key = norm + '\0' + variableName;
   unsigned long long const h = stableHash64(key);
   return fmt::format("__lesma_g_{:x}_{}", static_cast<unsigned long long>(h), variableName);
@@ -141,7 +142,7 @@ auto getGlobalVariableSymbolName(const std::string& modulePathNormalized,
 auto getImportedModuleInitSymbolName(const std::string& modulePathNormalized) -> std::string {
   std::string const norm = modulePathNormalized.empty()
                                ? std::string("<stdin>")
-                               : normalizeResolvedFilesystemPath(modulePathNormalized);
+                               : Stdlib::portablePath(modulePathNormalized);
   unsigned long long const h = stableHash64(norm);
   return fmt::format("__lesma_mod_init_{:x}", static_cast<unsigned long long>(h));
 }
@@ -149,7 +150,7 @@ auto getImportedModuleInitSymbolName(const std::string& modulePathNormalized) ->
 auto getImportedModuleFiniSymbolName(const std::string& modulePathNormalized) -> std::string {
   std::string const norm = modulePathNormalized.empty()
                                ? std::string("<stdin>")
-                               : normalizeResolvedFilesystemPath(modulePathNormalized);
+                               : Stdlib::portablePath(modulePathNormalized);
   unsigned long long const h = stableHash64(norm);
   return fmt::format("__lesma_mod_fini_{:x}", static_cast<unsigned long long>(h));
 }

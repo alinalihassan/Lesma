@@ -359,8 +359,23 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   }
   auto generator = std::move(*generatorOrErr);
   mainJd.addGenerator(std::move(generator));
+  // The program runs inside the compiler's process: its `exit` must not be libc's, which would run
+  // the compiler's static destructors while it is still running (they double-free on Linux,
+  // which mimalloc's checks catch). Flush the program's output and leave as main() does.
+  auto& session = jit->getExecutionSession();
+  if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(
+          {{session.intern(jit->mangle("exit")),
+            {llvm::orc::ExecutorAddr::fromPtr(&Codegen::exitFromJitProgram),
+             llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable}}}))) {
+    throw CodegenError({}, "Couldn't define the JIT's exit:\n" + llvm::toString(std::move(err)));
+  }
 
   return jit;
+}
+
+auto Codegen::exitFromJitProgram(int64_t code) -> void {
+  std::fflush(nullptr);
+  std::_Exit(static_cast<int>(code));
 }
 
 auto Codegen::initializeTopLevel() -> llvm::Function* {
@@ -724,7 +739,14 @@ auto Codegen::run() -> void {
   runDeferredStatements(instrs);
 
   // Define the function bodies (index-based: specializeFunction may append
-  // new prototypes while we iterate, e.g. when combine<int> triggers add<int>)
+  // new prototypes while we iterate, e.g. when combine<int> triggers add<int>). A module whose
+  // objects come from the stdlib object cache only needs the declarations made so far.
+  if (declarationsOnly) {
+    prototypes.clear();
+    lambdaPrototypes.clear();
+    syntheticConstructorBodies.clear();
+    syntheticEnumMethodBodies.clear();
+  }
   for (size_t pi = 0; pi < prototypes.size(); ++pi) {
     auto* fn = std::get<0>(prototypes[pi]);
     auto savedGenerics = currentGenericTypes;
@@ -916,12 +938,22 @@ auto Codegen::prepareProgramModules() -> void {
   if (!perModule) {
     markOdrDefinitions(*theModule);
     llvm::Linker linker(*theModule);
+    // Stdlib modules stay separate: their objects are compiled once and reused (see
+    // stdlibObjectPath); the rest of the program is one module.
+    std::vector<std::unique_ptr<llvm::Module>> separate;
     for (auto& mod : linkedImports) {
+      if (programState->stdlibObjects.contains(mod.get())) {
+        separate.push_back(std::move(mod));
+        continue;
+      }
       if (linker.linkInModule(std::move(mod))) {
         throw CodegenError({}, "Internal error: could not link imported module IR");
       }
     }
-    linkedImports.clear();
+    linkedImports = std::move(separate);
+    if (!linkedImports.empty()) {
+      dropDefinitionsImportsProvide();
+    }
   } else {
     dropDefinitionsImportsProvide();
   }

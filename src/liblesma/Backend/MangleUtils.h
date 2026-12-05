@@ -10,7 +10,9 @@ class Type;
 namespace MangleUtils {
 auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string;
 auto isMethod(const std::string& mangledName) -> bool;
-/** Stable global symbol for exported module variables (cross-module linkage). */
+/** Stable global symbol for exported module variables (cross-module linkage). Symbols named
+ *  after a module path name a stdlib module the same wherever the stdlib is (Stdlib::portablePath).
+ */
 auto getGlobalVariableSymbolName(const std::string& modulePathNormalized,
                                  const std::string& variableName) -> std::string;
 /** Unique per-module top-level init symbol for JIT (replaces internal `main`). */

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "label": "rtti-ownership-split",
-  "note": "AST LLVM-style RTTI (461 dynamic_casts), CodegenProgramState instead of shared_ptrs, anon-namespace helpers as members, file split. Interleaved A/B vs ef36d90: -7.9% (rounds -8.4/-7.4/-7.9/-6.3%)",
+  "note": "AST LLVM-style RTTI (461 dynamic_casts), CodegenProgramState instead of shared_ptrs, anon-namespace helpers as members, file split. Interleaved A/B vs ef36d90: -7.9% (rounds -8.4/-7.4/-7.9/-6.3%) | CORRECTION: Re-measured with both binaries side by side under build/ (ef36d90 -> c51653d, -O3): -0.4%, within noise. The -7.9% in the original note came from comparing a binary in /tmp (~2 ms slower launches).",
   "created": "2026-12-05T02:24:47+00:00",
   "git": {
     "commit": "284decf",

@@ -62,6 +62,14 @@ public:
    *  stdlib path. Returns the directory, or an empty string if it could not be written. */
   static auto useOnDiskCopy() -> std::string;
 
+  /** \p path with a stdlib file's location replaced by \c EMBEDDED_ROOT (other paths are only
+   *  normalized). Symbols named after a module's path use it, so objects compiled from the stdlib
+   *  are the same wherever it is. */
+  [[nodiscard]] static auto portablePath(const std::string& path) -> std::string;
+  /** Hash of the stdlib's file names and contents: equal for the built-in copy and an identical
+   *  copy on disk. The objects shipped with the compiler are keyed on it. */
+  [[nodiscard]] static auto contentHash() -> const std::string&;
+
   /** The built-in copy (generated). */
   [[nodiscard]] static auto embeddedFiles() -> std::span<const EmbeddedFile>;
   /** Hash of the built-in copy's contents (generated), naming its on-disk copy. */

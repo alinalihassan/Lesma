@@ -23,7 +23,7 @@ class Expression;
 class FuncCall;
 // CLEAR = no log prefix (plain output); use for version, help, etc.
 enum class LogType : std::uint8_t { ERROR, WARNING, DEBUG, SUCCESS, CLEAR };
-enum class CliCommand : std::uint8_t { Run, Compile, Fmt };
+enum class CliCommand : std::uint8_t { Run, Compile, Fmt, BuildStdlibObjects };
 
 struct CLIOptions {
   CliCommand command = CliCommand::Run;

@@ -1,9 +1,12 @@
 #include "Driver.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -19,6 +22,7 @@
 #include "liblesma/Backend/Codegen.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Common/LesmaError.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Driver/AnalysisResult.h"
@@ -230,6 +234,14 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
 
 auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> int {
   Timer timer(options->timer);
+  int const exitCode = compileProgram(std::move(options), jit, timer);
+  llvm::llvm_shutdown();
+  timer.printReport();
+  return exitCode;
+}
+
+auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, Timer& timer)
+    -> int {
   std::string outputFilename = options->outputFilename;
   Debug debugFlags = options->debug;
   llvm::OptimizationLevel const optLevel = options->optimizationLevel;
@@ -237,6 +249,7 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
   bool const emitArcDebug = options->arcDebug || options->arcTrace;
   bool const emitArcTrace = options->arcTrace;
   bool const timerEnabled = options->timer;
+  std::string const stdlibObjectDir = options->writeStdlibObjectsTo;
   options->buildIndex = false;
 
   auto result = analyze(std::move(options), timerEnabled ? &timer : nullptr);
@@ -258,38 +271,41 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
     int exitCode = 0;
     llvm::OptimizationLevel const effectiveOptLevel =
         (emitArcDebug || emitArcTrace) ? llvm::OptimizationLevel::O0 : optLevel;
-    {
-      auto codegen = timer.measureFile(
-          "Compiling", result.mainFilePath, [&]() -> std::unique_ptr<lesma::Codegen> {
-            std::vector<std::string> const modules;
-            auto cg = std::make_unique<Codegen>(
-                std::move(result.parser), result.sourceMgr,
-                result.mainFilePath.empty() ? "" : result.mainFilePath, modules, jit, true, "",
-                nullptr, std::move(result.rootScope), std::move(result.typeCache),
-                std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
-                std::move(result.specializedClassTypes),
-                result.programImports != nullptr ? std::move(*result.programImports)
-                                                 : ProgramImportRegistry{},
-                &timer, emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
-            cg->run();
-            return cg;
-          });
+    auto codegen = timer.measureFile(
+        "Compiling", result.mainFilePath, [&]() -> std::unique_ptr<lesma::Codegen> {
+          std::vector<std::string> const modules;
+          auto cg = std::make_unique<Codegen>(
+              std::move(result.parser), result.sourceMgr,
+              result.mainFilePath.empty() ? "" : result.mainFilePath, modules, jit, true, "",
+              nullptr, std::move(result.rootScope), std::move(result.typeCache),
+              std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
+              std::move(result.specializedClassTypes),
+              result.programImports != nullptr ? std::move(*result.programImports)
+                                               : ProgramImportRegistry{},
+              &timer, emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
+          if ((debugFlags & Debug::IR) != Debug::NONE) {
+            cg->disableStdlibObjectReuse(); // print every module's IR, stdlib included
+          }
+          if (!stdlibObjectDir.empty()) {
+            cg->writeStdlibObjectsTo(stdlibObjectDir);
+          }
+          cg->run();
+          return cg;
+        });
 
-      auto objects =
-          codegen->buildObjects(effectiveOptLevel, (debugFlags & Debug::IR) != Debug::NONE);
+    auto objects =
+        codegen->buildObjects(effectiveOptLevel, (debugFlags & Debug::IR) != Debug::NONE);
 
-      if (!jit) {
-        codegen->writeAndLinkExecutable(outputFilename, std::move(objects));
-      } else {
-        timer.measure("JIT", [&]() -> void { codegen->prepareJit(std::move(objects)); });
-        exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(); });
-      }
+    if (!stdlibObjectDir.empty()) {
+      // Only the stdlib's objects (written by buildObjects) were wanted.
+    } else if (!jit) {
+      codegen->writeAndLinkExecutable(outputFilename, std::move(objects));
+    } else {
+      timer.measure("JIT", [&]() -> void { codegen->prepareJit(std::move(objects)); });
+      exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(); });
     }
-    llvm::llvm_shutdown();
-    timer.printReport();
     return exitCode;
   } catch (const LesmaError& err) {
-    llvm::llvm_shutdown();
     if (!err.getSpan().isValid()) {
       lesma::print(LogType::ERROR, "{}", std::string_view(err.what()));
     } else {
@@ -298,6 +314,60 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
     }
     return err.getExitCode();
   }
+}
+
+auto Driver::buildStdlibObjects(const std::string& dir) -> int {
+  // The objects ship with the compiler, so they must run on any CPU of the target.
+  Codegen::useBaselineTargetCpu();
+  // Objects of earlier builds of the compiler are never used again.
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  if (ec) {
+    lesma::print(LogType::ERROR, "Cannot create {}: {}\n", dir, ec.message());
+    return 1;
+  }
+  // A stdlib module's symbols are prefixed with the alias it is imported under, so each module
+  // is built for the two common forms: `import m` (prefix `m`) and `from m import ...` (none;
+  // which names are imported does not change the module). `import m as other` compiles the
+  // module from source. Every program imports the prelude.
+  std::vector<std::string> const preludeNames = getExportedTopLevelNamesFromFile(
+      Stdlib::preludePath(), /*isStd=*/true, Stdlib::preludePath());
+  std::vector<std::string> programs;
+  for (const Stdlib::EmbeddedFile& file : Stdlib::embeddedFiles()) {
+    if (file.name == Stdlib::PRELUDE_FILE) {
+      continue;
+    }
+    std::string_view const module = file.name.substr(0, file.name.rfind(".les"));
+    programs.push_back(fmt::format("import {}\n", module));
+    std::string const path = Stdlib::modulePath(file.name);
+    for (const std::string& name : getExportedTopLevelNamesFromFile(path, true, path)) {
+      // `from m import *` would clash with the prelude's names that m also defines (`abs`).
+      if (std::ranges::find(preludeNames, name) == preludeNames.end()) {
+        programs.push_back(fmt::format("from {} import {}\n", module, name));
+        break;
+      }
+    }
+  }
+  int exitCode = 0;
+  for (llvm::OptimizationLevel const opt :
+       {llvm::OptimizationLevel::O0, llvm::OptimizationLevel::O1}) {
+    for (const std::string& program : programs) {
+      Timer timer(false);
+      auto options = std::make_unique<Options>();
+      options->sourceType = SourceType::STRING;
+      options->source = program;
+      options->optimizationLevel = opt;
+      options->suppressWarnings = true;
+      options->writeStdlibObjectsTo = dir;
+      exitCode = compileProgram(std::move(options), /*jit=*/true, timer);
+      if (exitCode != 0) {
+        break;
+      }
+    }
+  }
+  llvm::llvm_shutdown();
+  return exitCode;
 }
 
 auto Driver::run(std::unique_ptr<lesma::Options> options) -> int {
