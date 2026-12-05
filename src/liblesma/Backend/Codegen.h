@@ -106,19 +106,45 @@ struct ModuleArcTrackedRoot {
   std::string debugName;
 };
 
+/**
+ * State one program's codegen shares across modules: the main module's \c Codegen owns it, and
+ * the \c Codegen of every (nested) import borrows it. Imports' codegens never outlive the main
+ * one (it keeps them in \c importedCodegens), so they hold plain pointers into this.
+ */
+struct CodegenProgramState {
+  explicit CodegenProgramState(std::vector<std::string> imports)
+      : context(std::make_unique<LLVMContext>()), importedModules(std::move(imports)) {}
+  ThreadSafeContext context;
+  std::unique_ptr<LLJIT> jit;
+  /// Mangled per-import init symbols. The JIT runs them from \c prepareJit; compiled executables
+  /// call them at the start of the main module's \c main.
+  std::vector<std::string> pendingModuleInits;
+  /// Mangled per-import fini symbols; called by the main module in reverse init order.
+  std::vector<std::string> pendingModuleFinis;
+  std::vector<std::string> importedModules;
+  /// One root scope per imported module, so a nested import (B) sees its importer's (A) imports.
+  std::vector<std::unique_ptr<SymbolTable>> importedScopes;
+  std::vector<ImportedSpecializationState> importedSpecializationStates;
+  /// Named LLVM struct types by name. Lowering a Lesma type in two modules must give one LLVM
+  /// type (the modules share one LLVMContext): otherwise calls across modules pass
+  /// layout-identical but distinct types, which is invalid IR once the modules are linked.
+  std::unordered_map<std::string, std::vector<llvm::StructType*>> structTypes;
+};
+
 class Codegen final : public ASTVisitor {
-  std::shared_ptr<ThreadSafeContext> theContext;
+  /// Set for the main module; imports borrow the main module's (see CodegenProgramState). Declared
+  /// first so the LLVM context and JIT outlive everything below that refers to them.
+  std::unique_ptr<CodegenProgramState> ownedProgramState;
+  CodegenProgramState* programState = nullptr;
+  ThreadSafeContext* theContext = nullptr;
   std::unique_ptr<Module> theModule;
   std::unique_ptr<IRBuilder<>> builder;
 
-  std::shared_ptr<LLJIT> theJit;
-  /// Mangled per-import init symbols (shared across nested imports). The JIT runs them from
-  /// \c prepareJit; compiled executables call them at the start of the main module's \c main.
-  std::shared_ptr<std::vector<std::string>> pendingModuleInits;
-  /// Mangled per-import fini symbols; called by the main module in reverse init order.
-  std::shared_ptr<std::vector<std::string>> pendingModuleFinis;
+  LLJIT* theJit = nullptr;
+  std::vector<std::string>* pendingModuleInits = nullptr;
+  std::vector<std::string>* pendingModuleFinis = nullptr;
   std::unique_ptr<llvm::TargetMachine> targetMachine;
-  std::shared_ptr<Parser> parser;
+  std::unique_ptr<Parser> parser;
   std::shared_ptr<SourceMgr> sourceManager;
   Timer* performanceTimer = nullptr;
   // deque so push_back never invalidates Type* pointers stored in scope (from
@@ -163,11 +189,9 @@ class Codegen final : public ASTVisitor {
   /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
   /// own, see buildObjects); the main module references their symbols.
   std::vector<std::unique_ptr<llvm::Module>> linkedImports;
-  std::shared_ptr<std::vector<std::string>> importedModules;
-  std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>>
-      importedScopes; // Shared so child (e.g. B) sees parent's (A) imports
-                      // (e.g. math)
-  std::shared_ptr<std::vector<ImportedSpecializationState>> importedSpecializationStates;
+  std::vector<std::string>* importedModules = nullptr;
+  std::vector<std::unique_ptr<SymbolTable>>* importedScopes = nullptr;
+  std::vector<ImportedSpecializationState>* importedSpecializationStates = nullptr;
   /** Keeps imported-module typecheck analyses alive while lowering imported ASTs. */
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModuleAnalyses;
   std::vector<std::unique_ptr<Codegen>> importedCodegens; // Keep imported module codegens alive so
@@ -177,13 +201,7 @@ class Codegen final : public ASTVisitor {
   std::unordered_map<std::string, llvm::StructType*> listStructTypes;
   /// `*Class` argument type per class, for call lowering (appendCallableArgument).
   std::unordered_map<lesma::Type*, lesma::Type*> pointerTypeForClass;
-  /// Named LLVM struct types by name, shared by the main module and every import (they share one
-  /// LLVMContext). Lowering a Lesma type in two modules must give one LLVM type: otherwise calls
-  /// across modules pass layout-identical but distinct types, which is invalid IR once the
-  /// modules are linked into one program.
-  std::shared_ptr<std::unordered_map<std::string, std::vector<llvm::StructType*>>>
-      sharedStructTypes =
-          std::make_shared<std::unordered_map<std::string, std::vector<llvm::StructType*>>>();
+  std::unordered_map<std::string, std::vector<llvm::StructType*>>* sharedStructTypes = nullptr;
   std::vector<std::tuple<lesma::Value*, const FuncDecl*, Value*>> prototypes;
   /** Class AST + constructor symbol for default `new` bodies (no FuncDecl). */
   std::vector<std::pair<lesma::Value*, const Class*>> syntheticConstructorBodies;
@@ -304,14 +322,11 @@ class Codegen final : public ASTVisitor {
 public:
   /** Codegen lowers a module using the semantic scope and type cache produced
    * by the typechecker. */
-  Codegen(std::shared_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcMgr,
+  /** \p program is null for the main module (which then owns the program state, with \p imports
+   *  as its import list) and the main module's state for an import. */
+  Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcMgr,
           const std::string& filename, std::vector<std::string> imports, bool jit, bool main,
-          std::string alias = "", const std::shared_ptr<ThreadSafeContext>& = nullptr,
-          std::shared_ptr<LLJIT> sharedJit = nullptr,
-          std::shared_ptr<std::vector<std::string>> sharedModules = nullptr,
-          std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>> sharedScopes = nullptr,
-          std::shared_ptr<std::vector<ImportedSpecializationState>>
-              sharedImportedSpecializationStates = nullptr,
+          std::string alias = "", CodegenProgramState* program = nullptr,
           std::unique_ptr<SymbolTable> preScope = nullptr,
           std::vector<std::unique_ptr<lesma::Type>> preTypeCache = {},
           std::unordered_map<lesma::Type*, std::unordered_map<std::string, lesma::Type*>>
@@ -322,9 +337,7 @@ public:
               preImportedModuleAnalyses = {},
           Timer* performanceTimer = nullptr, bool emitDebug = false, bool emitArcDebug = false,
           bool emitArcTrace = false,
-          llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3,
-          std::shared_ptr<std::vector<std::string>> sharedPendingModuleInits = nullptr,
-          std::shared_ptr<std::vector<std::string>> sharedPendingModuleFinis = nullptr);
+          llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3);
   ~Codegen() override;
 
   Codegen(const Codegen&) = delete;

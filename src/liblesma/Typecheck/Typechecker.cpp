@@ -3937,6 +3937,7 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
     return nullptr;
   }
   Typechecker sub(normPath, getExports, warningDiagnostics, srcMgr, bufferId, phaseTimer);
+  sub.ownedProgramImports.reset();
   sub.programImports = programImports;
   sub.programSourceMgr = programSourceMgr;
   sub.buildImportIndexes = buildImportIndexes;

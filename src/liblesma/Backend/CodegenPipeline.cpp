@@ -101,7 +101,14 @@ namespace {
 
 } // namespace
 
-Codegen::~Codegen() = default;
+Codegen::~Codegen() {
+  // The program state is destroyed after every other member (it holds the LLVM context), but the
+  // imported modules' scopes refer to types in this Codegen's type cache: drop them first, as
+  // when each Codegen owned its share of them.
+  if (ownedProgramState != nullptr) {
+    ownedProgramState->importedScopes.clear();
+  }
+}
 
 auto Codegen::initializeDebugMetadata() -> void {
   if (!emitDebugInfo) {

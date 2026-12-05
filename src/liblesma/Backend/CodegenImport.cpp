@@ -201,9 +201,9 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
                               sym->getType()->getGenericParams().size());
     // Reuse only when we are updating the same mangled symbol; lookupFunction(name, params) alone
     // can match the wrong overload when many symbols share a name (e.g. `new`).
-    const bool reuseExistingLocal =
-        localSymbol != nullptr && localSymbol->getLlvmValue() == nullptr &&
-        localSymbol->getMangledName() == sym->getMangledName();
+    const bool reuseExistingLocal = localSymbol != nullptr &&
+                                    localSymbol->getLlvmValue() == nullptr &&
+                                    localSymbol->getMangledName() == sym->getMangledName();
     auto symbol =
         reuseExistingLocal ? nullptr : std::make_unique<Value>(localName, funcSymbol->getType());
     Value* targetSymbol = reuseExistingLocal ? localSymbol : symbol.get();
@@ -401,12 +401,10 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
 
     auto codegen = std::make_unique<Codegen>(
         std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
-        !importToScope ? moduleAlias : "", theContext, theJit, importedModules, importedScopes,
-        importedSpecializationStates, std::move(preScope), std::move(preTypeCache),
-        std::move(preSpecEnv), std::move(preTemplateOf), std::move(preSpecializedClassTypes),
-        std::move(preImportedModuleAnalyses), performanceTimer, emitDebugInfo, emitArcDebug,
-        emitArcTrace, OptimizationLevel::O0, pendingModuleInits, pendingModuleFinis);
-    codegen->sharedStructTypes = sharedStructTypes;
+        !importToScope ? moduleAlias : "", programState, std::move(preScope),
+        std::move(preTypeCache), std::move(preSpecEnv), std::move(preTemplateOf),
+        std::move(preSpecializedClassTypes), std::move(preImportedModuleAnalyses), performanceTimer,
+        emitDebugInfo, emitArcDebug, emitArcTrace, OptimizationLevel::O0);
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
     } else {

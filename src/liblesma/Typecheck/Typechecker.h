@@ -162,7 +162,11 @@ class Typechecker final : public ASTVisitor {
    *  this one imports (directly or via the implicit stdlib). */
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModuleCache;
   /** All modules analyzed for this program; sub-typecheckers share their parent's. */
-  std::shared_ptr<ProgramImportRegistry> programImports = std::make_shared<ProgramImportRegistry>();
+  /** Owned by the program's main typechecker; the sub-typecheckers it runs for imports borrow it.
+   */
+  std::unique_ptr<ProgramImportRegistry> ownedProgramImports =
+      std::make_unique<ProgramImportRegistry>();
+  ProgramImportRegistry* programImports = ownedProgramImports.get();
   /** Build AnalysisIndex for imported modules (LSP navigation); compiles skip it. */
   bool buildImportIndexes = true;
   /** SourceMgr that holds every file of the program (the main unit's), so a span from any
@@ -531,8 +535,9 @@ public:
   /** Whether imported modules get an AnalysisIndex (default true; the LSP needs them). */
   auto setBuildImportIndexes(bool enabled) -> void { buildImportIndexes = enabled; }
   /** Every module analyzed for this program (including nested and implicit imports). */
-  [[nodiscard]] auto getProgramImports() const -> std::shared_ptr<ProgramImportRegistry> {
-    return programImports;
+  auto takeProgramImports() -> std::unique_ptr<ProgramImportRegistry> {
+    programImports = nullptr;
+    return std::move(ownedProgramImports);
   }
   auto takeImportedModules()
       -> std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>;

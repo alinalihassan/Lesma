@@ -68,10 +68,9 @@ auto initializeCodegen(std::unique_ptr<Parser> parser, const std::shared_ptr<Sou
   auto takenImportedModules = typechecker.takeImportedModules();
   auto codegen = std::make_unique<Codegen>(
       std::move(parser), srcMgr, __FILE__, std::vector<std::string>{}, true, true, "", nullptr,
-      nullptr, nullptr, nullptr, nullptr, std::move(takenRootScope), std::move(takenTypeCache),
-      std::move(takenSpecializedTypeEnv), std::move(takenSpecializedTypeToTemplate),
-      std::move(takenSpecializedClassTypes), std::move(takenImportedModules), nullptr, false,
-      arcDebug, arcTrace);
+      std::move(takenRootScope), std::move(takenTypeCache), std::move(takenSpecializedTypeEnv),
+      std::move(takenSpecializedTypeToTemplate), std::move(takenSpecializedClassTypes),
+      std::move(takenImportedModules), nullptr, false, arcDebug, arcTrace);
   codegen->run();
 
   return codegen;
@@ -102,10 +101,10 @@ auto initializeCodegenFromAnalysis(AnalysisResult result, bool arcDebug = false,
   auto codegen = std::make_unique<Codegen>(
       std::move(result.parser), result.sourceMgr,
       result.mainFilePath.empty() ? "" : result.mainFilePath, std::vector<std::string>{}, true,
-      true, "", nullptr, nullptr, nullptr, nullptr, nullptr, std::move(result.rootScope),
-      std::move(result.typeCache), std::move(result.specializedTypeEnv),
-      std::move(result.specializedTypeToTemplate), std::move(result.specializedClassTypes),
-      std::move(result.importedModules), nullptr, false, arcDebug, arcTrace);
+      true, "", nullptr, std::move(result.rootScope), std::move(result.typeCache),
+      std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
+      std::move(result.specializedClassTypes), std::move(result.importedModules), nullptr, false,
+      arcDebug, arcTrace);
   codegen->run();
   return codegen;
 }

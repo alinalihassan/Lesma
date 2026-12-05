@@ -194,7 +194,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
     result.importAliasToPath = typechecker.takeImportAliasToPath();
     result.importedNameToSource = typechecker.takeImportedNameToSource();
     result.importedModules = typechecker.takeImportedModules();
-    result.programImports = typechecker.getProgramImports();
+    result.programImports = typechecker.takeProgramImports();
     if (buildIndex) {
       result.index =
           buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
@@ -222,7 +222,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
     result.importAliasToPath = typechecker.takeImportAliasToPath();
     result.importedNameToSource = typechecker.takeImportedNameToSource();
     result.importedModules = typechecker.takeImportedModules();
-    result.programImports = typechecker.getProgramImports();
+    result.programImports = typechecker.takeProgramImports();
     if (buildIndex) {
       result.index =
           buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
@@ -269,11 +269,11 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
             auto cg = std::make_unique<Codegen>(
                 std::move(result.parser), result.sourceMgr,
                 result.mainFilePath.empty() ? "" : result.mainFilePath, modules, jit, true, "",
-                nullptr, nullptr, nullptr, nullptr, nullptr, std::move(result.rootScope),
-                std::move(result.typeCache), std::move(result.specializedTypeEnv),
-                std::move(result.specializedTypeToTemplate),
+                nullptr, std::move(result.rootScope), std::move(result.typeCache),
+                std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
                 std::move(result.specializedClassTypes),
-                result.programImports != nullptr ? *result.programImports : ProgramImportRegistry{},
+                result.programImports != nullptr ? std::move(*result.programImports)
+                                                 : ProgramImportRegistry{},
                 &timer, emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
             cg->run();
             return cg;

@@ -177,36 +177,42 @@ namespace {
 
 using namespace lesma;
 
-Codegen::Codegen(
-    std::shared_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcMgr, const std::string& filename,
-    std::vector<std::string> imports, bool jit, bool main, std::string alias,
-    const std::shared_ptr<ThreadSafeContext>& context, std::shared_ptr<LLJIT> sharedJit,
-    std::shared_ptr<std::vector<std::string>> sharedModules,
-    std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>> sharedScopes,
-    std::shared_ptr<std::vector<ImportedSpecializationState>> sharedImportedSpecializationStates,
-    std::unique_ptr<SymbolTable> preScope, std::vector<std::unique_ptr<lesma::Type>> preTypeCache,
-    std::unordered_map<lesma::Type*, std::unordered_map<std::string, lesma::Type*>>
-        preSpecializedClassTypeEnvs,
-    std::unordered_map<lesma::Type*, lesma::Type*> preSpecializedClassTemplateOf,
-    std::unordered_map<std::string, lesma::Type*> preSpecializedClassTypesByKey,
-    std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
-        preImportedModuleAnalyses,
-    Timer* performanceTimer, bool emitDebug, bool emitArcDebugArg, bool emitArcTraceArg,
-    llvm::OptimizationLevel optimizationLevelForDebugArg,
-    std::shared_ptr<std::vector<std::string>> sharedPendingModuleInits,
-    std::shared_ptr<std::vector<std::string>> sharedPendingModuleFinis) {
+Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcMgr,
+                 const std::string& filename, std::vector<std::string> imports, bool jit, bool main,
+                 std::string alias, CodegenProgramState* program,
+                 std::unique_ptr<SymbolTable> preScope,
+                 std::vector<std::unique_ptr<lesma::Type>> preTypeCache,
+                 std::unordered_map<lesma::Type*, std::unordered_map<std::string, lesma::Type*>>
+                     preSpecializedClassTypeEnvs,
+                 std::unordered_map<lesma::Type*, lesma::Type*> preSpecializedClassTemplateOf,
+                 std::unordered_map<std::string, lesma::Type*> preSpecializedClassTypesByKey,
+                 std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
+                     preImportedModuleAnalyses,
+                 Timer* performanceTimer, bool emitDebug, bool emitArcDebugArg,
+                 bool emitArcTraceArg, llvm::OptimizationLevel optimizationLevelForDebugArg) {
   InitializeNativeTarget();
   InitializeNativeTargetAsmPrinter();
   InitializeNativeTargetAsmParser();
 
-  theContext = context == nullptr
-                   ? std::make_shared<ThreadSafeContext>(std::make_unique<LLVMContext>())
-                   : context;
+  if (program == nullptr) {
+    ownedProgramState = std::make_unique<CodegenProgramState>(std::move(imports));
+    program = ownedProgramState.get();
+  }
+  programState = program;
+  theContext = &program->context;
+  pendingModuleInits = &program->pendingModuleInits;
+  pendingModuleFinis = &program->pendingModuleFinis;
+  importedModules = &program->importedModules;
+  importedScopes = &program->importedScopes;
+  importedSpecializationStates = &program->importedSpecializationStates;
+  sharedStructTypes = &program->structTypes;
   targetMachine = initializeTargetMachine();
   theModule = initializeModule();
   if (jit) {
-    theJit = sharedJit != nullptr ? std::move(sharedJit)
-                                  : std::shared_ptr<LLJIT>(initializeJit().release());
+    if (program->jit == nullptr) {
+      program->jit = initializeJit();
+    }
+    theJit = program->jit.get();
   }
 
   builder = std::make_unique<IRBuilder<>>(theModule->getContext());
@@ -231,29 +237,6 @@ Codegen::Codegen(
   isMain = main;
   isJit = jit;
 
-  if (sharedPendingModuleInits != nullptr) {
-    pendingModuleInits = std::move(sharedPendingModuleInits);
-  } else {
-    pendingModuleInits = std::make_shared<std::vector<std::string>>();
-  }
-  if (sharedPendingModuleFinis != nullptr) {
-    pendingModuleFinis = std::move(sharedPendingModuleFinis);
-  } else {
-    pendingModuleFinis = std::make_shared<std::vector<std::string>>();
-  }
-
-  if (sharedModules && sharedScopes) {
-    importedModules = std::move(sharedModules);
-    importedScopes = std::move(sharedScopes);
-    importedSpecializationStates =
-        sharedImportedSpecializationStates != nullptr
-            ? std::move(sharedImportedSpecializationStates)
-            : std::make_shared<std::vector<ImportedSpecializationState>>();
-  } else {
-    importedModules = std::make_shared<std::vector<std::string>>(std::move(imports));
-    importedScopes = std::make_shared<std::vector<std::unique_ptr<SymbolTable>>>();
-    importedSpecializationStates = std::make_shared<std::vector<ImportedSpecializationState>>();
-  }
   emitDebugInfo = emitDebug;
   emitArcDebug = emitArcDebugArg || emitArcTraceArg;
   emitArcTrace = emitArcTraceArg;
