@@ -125,7 +125,7 @@ auto Codegen::initializeDebugMetadata() -> void {
   moduleDiFile = diBuilder->createFile(fname, dir.empty() ? StringRef(".") : dir);
 
   std::string const producer = std::string("Lesma ") + LESMA_VERSION;
-  bool const isOptimized = optimizationLevelForDebug != OptimizationLevel::O0;
+  bool const isOptimized = profile == BuildProfile::Release;
   diCompileUnit = diBuilder->createCompileUnit(
       dwarf::DW_LANG_C99, moduleDiFile, producer, isOptimized, "",
       /*RuntimeVersion=*/0U, StringRef(), DICompileUnit::DebugEmissionKind::FullDebug);
@@ -207,7 +207,7 @@ auto Codegen::attachFunctionDebugInfo(Function* f, StringRef displayName, String
   }
   bool const localToUnit =
       linkage == GlobalValue::InternalLinkage || linkage == GlobalValue::PrivateLinkage;
-  bool const isOpt = optimizationLevelForDebug != OptimizationLevel::O0;
+  bool const isOpt = profile == BuildProfile::Release;
   DISubprogram::DISPFlags const spFlags = DISubprogram::toSPFlags(
       localToUnit, true, isOpt, DISubprogram::SPFlagNonvirtual, isMainSubprogram);
   DISubprogram* sp = diBuilder->createFunction(static_cast<DIScope*>(diCompileUnit), displayName,
@@ -352,7 +352,7 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   // JITLink runs in-process. Debugger registration (llvm::orc::enableDebuggerSupport) is not
   // enabled: on LLVM 23 / darwin-arm64 it registers without error, but lldb (even with
   // plugin.jit-loader.gdb.enable on) resolves no breakpoints in the JIT'd code. To debug a
-  // program, use `lesma compile -g -O0` and run the executable under lldb.
+  // program, use `lesma compile -g` and run the executable under lldb.
 
   // Add support for C native functions
   auto& mainJd = jit->getMainJITDylib();
@@ -432,13 +432,13 @@ auto Codegen::verifyIrModuleOrThrow(const std::string& contextLabel) const -> vo
   }
 }
 
-auto Codegen::optimize(OptimizationLevel opt) -> void {
-  runOptimizationPipeline(*theModule, *targetMachine, opt);
+auto Codegen::optimize(BuildProfile buildProfile) -> void {
+  runOptimizationPipeline(*theModule, *targetMachine, buildProfile);
 }
 
 auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
-                                      OptimizationLevel opt) -> void {
-  if (opt == OptimizationLevel::O0) {
+                                      BuildProfile profile) -> void {
+  if (profile == BuildProfile::Debug) {
     return;
   }
   llvm::LoopAnalysisManager lam;
@@ -454,13 +454,11 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
     instrumentation->registerCallbacks(*pic, &mam);
   }
   llvm::PipelineTuningOptions pto;
-  // At -O2/-O3, LLVM's default inline threshold (225 / 250) spends most of the optimizer's time
-  // on inlining and re-simplifying; 150 compiled the -O3 suite ~5% faster with no measurable
-  // change in run time (100 slowed the string benchmark by 12%). -O1 keeps its own.
+  // LLVM's default inline threshold at O3 (250) spends most of the optimizer's time on inlining
+  // and re-simplifying; 150 compiled the release suite ~5% faster with no measurable change in
+  // run time (100 slowed the string benchmark by 12%).
   constexpr int INLINE_THRESHOLD = 150;
-  if (opt != OptimizationLevel::O1) {
-    pto.InlinerThreshold = INLINE_THRESHOLD;
-  }
+  pto.InlinerThreshold = INLINE_THRESHOLD;
   llvm::PassBuilder pb(&tm, pto, std::nullopt, pic.has_value() ? &*pic : nullptr);
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cgam);
@@ -469,7 +467,7 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
   pb.crossRegisterProxies(lam, fam, cgam, mam);
   // LLVM's standard pipeline: function simplification and CGSCC inlining (including the stdlib
   // functions imported available_externally), then loop and vectorization passes.
-  llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(opt);
+  llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
   mpm.run(mod, mam);
 }
 
@@ -963,13 +961,11 @@ auto Codegen::prepareProgramModules() -> void {
   for (auto& mod : linkedImports) {
     markOdrDefinitions(*mod);
   }
-  // Separate objects pay off when the imports' objects are reused from the cache: at -O2/-O3 an
-  // edited program then only re-optimizes its own module. Without the cache, or at -O0/-O1
-  // where optimizing is cheap, one linked module is faster: dead-code elimination drops the
-  // stdlib the program does not use before anything is compiled.
-  bool const perModule = optimizationLevelForDebug != OptimizationLevel::O0 &&
-                         optimizationLevelForDebug != OptimizationLevel::O1 &&
-                         objectCacheDir().has_value();
+  // Separate objects pay off when the imports' objects are reused from the cache: a release
+  // build of an edited program then only re-optimizes its own module. Without the cache, or in
+  // debug builds where nothing is optimized, one linked module is faster: dead-code elimination
+  // drops the imports' code the program does not use before anything is compiled.
+  bool const perModule = profile == BuildProfile::Release && objectCacheDir().has_value();
   if (!perModule) {
     markOdrDefinitions(*theModule);
     llvm::Linker linker(*theModule);

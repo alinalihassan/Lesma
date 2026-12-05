@@ -12,7 +12,6 @@
 
 #include "llvm/Support/SourceMgr.h"
 #include <llvm/IR/PassTimingInfo.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/ManagedStatic.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -266,7 +265,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
     -> int {
   std::string outputFilename = options->outputFilename;
   Debug debugFlags = options->debug;
-  llvm::OptimizationLevel const optLevel = options->optimizationLevel;
+  BuildProfile const requestedProfile = options->profile;
   bool const emitDebugInfo = options->emitDebugInfo;
   bool const emitArcDebug = options->arcDebug || options->arcTrace;
   bool const emitArcTrace = options->arcTrace;
@@ -291,8 +290,8 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
 
   try {
     int exitCode = 0;
-    llvm::OptimizationLevel const effectiveOptLevel =
-        (emitArcDebug || emitArcTrace) ? llvm::OptimizationLevel::O0 : optLevel;
+    BuildProfile const buildProfile =
+        (emitArcDebug || emitArcTrace) ? BuildProfile::Debug : requestedProfile;
     auto codegen = timer.measureFile(
         "Compiling", result.mainFilePath, [&]() -> std::unique_ptr<lesma::Codegen> {
           std::vector<std::string> const modules;
@@ -304,7 +303,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
               std::move(result.specializedClassTypes),
               result.programImports != nullptr ? std::move(*result.programImports)
                                                : ProgramImportRegistry{},
-              &timer, emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
+              &timer, emitDebugInfo, emitArcDebug, emitArcTrace, buildProfile);
           if ((debugFlags & Debug::IR) != Debug::NONE) {
             cg->disableStdlibObjectReuse(); // print every module's IR, stdlib included
             cg->keepValueNames();
@@ -316,8 +315,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
           return cg;
         });
 
-    auto objects =
-        codegen->buildObjects(effectiveOptLevel, (debugFlags & Debug::IR) != Debug::NONE);
+    auto objects = codegen->buildObjects(buildProfile, (debugFlags & Debug::IR) != Debug::NONE);
 
     if (!stdlibObjectDir.empty()) {
       // Only the stdlib's objects (written by buildObjects) were wanted.
@@ -373,15 +371,13 @@ auto Driver::buildStdlibObjects(const std::string& dir) -> int {
     }
   }
   int exitCode = 0;
-  for (llvm::OptimizationLevel const opt :
-       {llvm::OptimizationLevel::O0, llvm::OptimizationLevel::O1, llvm::OptimizationLevel::O2,
-        llvm::OptimizationLevel::O3}) {
+  for (BuildProfile const buildProfile : {BuildProfile::Debug, BuildProfile::Release}) {
     for (const std::string& program : programs) {
       Timer timer(false);
       auto options = std::make_unique<Options>();
       options->sourceType = SourceType::STRING;
       options->source = program;
-      options->optimizationLevel = opt;
+      options->profile = buildProfile;
       options->suppressWarnings = true;
       options->writeStdlibObjectsTo = dir;
       exitCode = compileProgram(std::move(options), /*jit=*/true, timer);

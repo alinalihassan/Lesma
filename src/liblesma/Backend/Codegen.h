@@ -38,7 +38,6 @@ class AllocaInst;
 #include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/SourceMgr.h>
@@ -46,6 +45,7 @@ class AllocaInst;
 
 #include "liblesma/AST/ASTVisitor.h"
 #include "liblesma/Backend/MangleUtils.h"
+#include "liblesma/Common/BuildProfile.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Frontend/Parser.h"
@@ -140,9 +140,10 @@ struct CodegenProgramState {
   /// The stdlib's objects are compiled when the compiler is built and shipped beside it (see
   /// Codegen::stdlibObjectPath). For each stdlib import module whose objects are used: their
   /// file and, unless they are being written (`lesma build-stdlib-objects`), the objects read
-  /// from it (the module itself then only holds declarations). At -O2/-O3 also the optimized IR
-  /// the objects were compiled from (shipped beside them, read lazily): the program inlines
-  /// small functions from it and learns what the others do (see importInlinableDefinitions).
+  /// from it (the module itself then only holds declarations). For release builds also the
+  /// optimized IR the objects were compiled from (shipped beside them, read lazily): the program
+  /// inlines small functions from it and learns what the others do (see
+  /// importInlinableDefinitions).
   struct StdlibObject {
     std::string path;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
@@ -154,9 +155,9 @@ struct CodegenProgramState {
   std::string stdlibObjectDir;
   /// Compile the stdlib modules missing from \c stdlibObjectDir and write them there.
   bool writeStdlibObjects = false;
-  /// The program's -O level (imports' own Codegens are created at O0); stdlib objects are
-  /// optimized at it.
-  unsigned programSpeedupLevel = 0;
+  /// The program's build profile (imports' own Codegens are created as debug ones); the stdlib
+  /// objects it uses were built for it.
+  BuildProfile programProfile = BuildProfile::Debug;
 };
 
 class Codegen final : public ASTVisitor {
@@ -357,7 +358,7 @@ private:
   bool emitArcDebug = false;
   bool emitArcTrace = false;
   std::size_t lambdaCounter = 0U;
-  llvm::OptimizationLevel optimizationLevelForDebug = llvm::OptimizationLevel::O3;
+  BuildProfile profile = BuildProfile::Release;
   /** `if x is T` / else: maps parameter/local symbol → union variant index for narrowed loads. */
   std::vector<std::unordered_map<UnionNarrowingStableKey, unsigned, UnionNarrowingStableKeyHash,
                                  UnionNarrowingStableKeyEq>>
@@ -412,8 +413,7 @@ public:
           std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
               preImportedModuleAnalyses = {},
           Timer* performanceTimer = nullptr, bool emitDebug = false, bool emitArcDebug = false,
-          bool emitArcTrace = false,
-          llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3);
+          bool emitArcTrace = false, BuildProfile profileArg = BuildProfile::Release);
   ~Codegen() override;
   /** Generate every module's IR in full (`-d ir`): the stdlib's prebuilt objects are not used. */
   auto disableStdlibObjectReuse() -> void { programState->stdlibObjectDir.clear(); }
@@ -440,16 +440,16 @@ public:
   [[nodiscard]] auto moduleToString() const -> std::string;
   auto run() -> void;
   /** Object code for the program module: reused from the object cache when this exact IR was
-   *  compiled before with the same settings, otherwise optimized at \p opt and code-generated
+   *  compiled before with the same settings, otherwise built for \p profile and code-generated
    *  (in parallel for large modules). \p dumpIr prints the optimized IR and bypasses the cache. */
-  auto buildObjects(OptimizationLevel opt, bool dumpIr)
+  auto buildObjects(BuildProfile profile, bool dumpIr)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   auto prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
   auto executeJit() -> int;
   /** Write \p objects next to \p output and link them into the executable \p output. */
   auto writeAndLinkExecutable(const std::string& output,
                               std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
-  auto optimize(OptimizationLevel opt) -> void;
+  auto optimize(BuildProfile profile) -> void;
 
   /** Debug builds (LESMA_VERIFY_IR): verify \p fn, throwing "<what>" and the verifier's report
    *  at \p span. Release builds verify each module once, in buildObjects. */
@@ -459,7 +459,7 @@ public:
   auto verifyIrModuleOrThrow(const std::string& contextLabel) const -> void;
 
 protected:
-  [[nodiscard]] static auto codegenOptLevelFor(llvm::OptimizationLevel opt, bool arcDebug)
+  [[nodiscard]] static auto codegenOptLevelFor(BuildProfile profile, bool arcDebug)
       -> llvm::CodeGenOptLevel;
   [[nodiscard]] static auto hostTargetCpuAndFeatures()
       -> const std::pair<std::string, std::string>&;
@@ -475,9 +475,9 @@ protected:
   /** The stdlib's objects shipped with the compiler: `stdlib-objects/` beside the executable
    *  (build tree) or `../lib/lesma/stdlib-objects/` (install); empty if there are none. */
   [[nodiscard]] static auto prebuiltStdlibObjectDir() -> const std::string&;
-  [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
+  [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile) const
       -> std::string;
-  /** The optimized IR shipped beside the stdlib objects at \p objectPath (-O2/-O3). */
+  /** The optimized IR shipped beside the stdlib's release objects at \p objectPath. */
   [[nodiscard]] static auto stdlibIrPath(const std::string& objectPath) -> std::string;
   /** Read the optimized IR shipped with the stdlib objects at \p objectPath into the program's
    *  context, function bodies on demand; null if it is missing or unreadable. */
@@ -499,11 +499,11 @@ protected:
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   /** Optimize and code-generate a module given as bitcode, in its own LLVMContext. */
   [[nodiscard]] static auto
-  optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt,
+  optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, BuildProfile profile,
                             llvm::CodeGenOptLevel level, const std::string& moduleTag)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   static auto runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
-                                      OptimizationLevel opt) -> void;
+                                      BuildProfile profile) -> void;
 
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
@@ -623,7 +623,7 @@ protected:
   /** Give compiler-generated ODR definitions (generic instantiations, ARC helpers, vtables)
    *  weak_odr linkage so identical copies from several modules merge when linked. */
   static auto markOdrDefinitions(llvm::Module& mod) -> void;
-  /** Ready the program for code generation: at -O2/-O3 with the object cache, keep imports as
+  /** Ready the program for code generation: release builds with the object cache keep imports as
    *  separate modules (ODR linkage, small callees imported for inlining); otherwise link them
    *  into the program module. Then internalize all but `main` and drop dead code. */
   auto prepareProgramModules() -> void;

@@ -9,7 +9,6 @@
 #include <vector>
 
 #include <llvm/ADT/STLExtras.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/SourceMgr.h>
@@ -126,7 +125,7 @@ auto runFileWithArcDebug(const std::filesystem::path& path, bool arcTrace = fals
   AnalysisResult result = analyzeFile(path);
   auto codegen = initializeCodegenFromAnalysis(std::move(result), true, arcTrace);
   testing::internal::CaptureStdout();
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int const exitCode = codegen->executeJit();
   return {exitCode, testing::internal::GetCapturedStdout()};
 }
@@ -261,7 +260,7 @@ TEST_F(ParserTest, AST) {
 // We cannot return from top-level, and the exit function just exits the whole
 // process including the test
 TEST_F(CodegenTest, Run) {
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O3, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Release, false));
   int exitCode = codegen->executeJit();
 
   EXPECT_TRUE(exitCode == 0);
@@ -1665,7 +1664,7 @@ TEST(CodegenTests, Arithmetic) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1676,7 +1675,7 @@ TEST(CodegenTests, FloatLiteral) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1687,7 +1686,7 @@ TEST(CodegenTests, StringLiteral) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1698,7 +1697,7 @@ TEST(CodegenTests, BooleanLiteral) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1709,7 +1708,7 @@ TEST(CodegenTests, UnaryMinus) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1720,7 +1719,7 @@ TEST(CodegenTests, UnaryNot) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1731,7 +1730,7 @@ TEST(CodegenTests, Comparison) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }

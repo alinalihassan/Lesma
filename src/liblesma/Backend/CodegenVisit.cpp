@@ -42,7 +42,6 @@
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Support/Casting.h>
 #include <llvm/Support/CodeGen.h>
 #include <llvm/Support/FileSystem.h>
@@ -87,7 +86,7 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
                  std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
                      preImportedModuleAnalyses,
                  Timer* performanceTimer, bool emitDebug, bool emitArcDebugArg,
-                 bool emitArcTraceArg, llvm::OptimizationLevel optimizationLevelForDebugArg) {
+                 bool emitArcTraceArg, BuildProfile profileArg) {
   InitializeNativeTarget();
   InitializeNativeTargetAsmPrinter();
   InitializeNativeTargetAsmParser();
@@ -137,9 +136,9 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
 
   emitDebugInfo = emitDebug;
   if (ownedProgramState != nullptr) {
-    // The stdlib's objects are built with the compiler for every -O level; at -O2/-O3 the
-    // program inlines small stdlib functions from the optimized IR shipped with them.
-    ownedProgramState->programSpeedupLevel = static_cast<unsigned>(optimizationLevelForDebugArg);
+    // The stdlib's objects are built with the compiler for both profiles; a release program
+    // inlines small stdlib functions from the optimized IR shipped with them.
+    ownedProgramState->programProfile = profileArg;
     // They are built without debug info or ARC diagnostics (whose live-object counter is per
     // module, so the stdlib's allocations would go uncounted in a separately compiled stdlib).
     if (!emitDebug && !emitArcDebugArg && !emitArcTraceArg) {
@@ -148,8 +147,8 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
   }
   emitArcDebug = emitArcDebugArg || emitArcTraceArg;
   emitArcTrace = emitArcTraceArg;
-  optimizationLevelForDebug = optimizationLevelForDebugArg;
-  targetMachine->setOptLevel(codegenOptLevelFor(optimizationLevelForDebug, emitArcDebug));
+  profile = profileArg;
+  targetMachine->setOptLevel(codegenOptLevelFor(profile, emitArcDebug));
   initializeDebugMetadata();
   topLevelFunc = initializeTopLevel();
   // base.les is loaded at the start of run() so we don't load it during

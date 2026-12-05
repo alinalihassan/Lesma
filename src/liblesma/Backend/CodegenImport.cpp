@@ -410,7 +410,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       cachedStdlibObjects = readCachedObjects(*stdlibObject);
       // Optimized programs inline from the stdlib's optimized IR: without it, generate the
       // module from source as before.
-      if (cachedStdlibObjects.has_value() && programState->programSpeedupLevel >= 2U) {
+      if (cachedStdlibObjects.has_value() &&
+          programState->programProfile == BuildProfile::Release) {
         stdlibIr = readStdlibIr(*stdlibObject);
         if (stdlibIr == nullptr) {
           cachedStdlibObjects.reset();
@@ -422,7 +423,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
         !importToScope ? moduleAlias : "", programState, std::move(preScope),
         std::move(preTypeCache), std::move(preSpecEnv), std::move(preTemplateOf),
         std::move(preSpecializedClassTypes), std::move(preImportedModuleAnalyses), performanceTimer,
-        emitDebugInfo, emitArcDebug, emitArcTrace, OptimizationLevel::O0);
+        emitDebugInfo, emitArcDebug, emitArcTrace, BuildProfile::Debug);
     codegen->declarationsOnly = cachedStdlibObjects.has_value();
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });

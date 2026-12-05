@@ -36,8 +36,8 @@ struct CLIOptions {
   bool timer;
   bool jit;
   int formatWidth = 100;
-  /** Optimization level 0–3 for compile and run. */
-  int optimizationLevel = 3;
+  /** `--release`: optimized (-O3); otherwise a debug build (-O0). */
+  bool release = false;
   /** Emit DWARF when compiling (compile subcommand -g). */
   bool emitDebugInfo = false;
   /** When true, do not print compiler warnings to stderr. */

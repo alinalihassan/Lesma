@@ -25,7 +25,7 @@ else ()
   set(LESMA_USE_MIMALLOC_DEFAULT OFF)
 endif ()
 add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma and lesma-lsp executables" ${LESMA_USE_MIMALLOC_DEFAULT})
-option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects after linking the compiler (used by -O0/-O1 programs)" ON)
+option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects (debug and release) after linking the compiler" ON)
 option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
 
 # Get version from vcpkg
@@ -309,13 +309,12 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # Lesma integration tests use paths relative to the repo root (e.g. tests/lesma/success/...).
     # ctest defaults the working directory to the build dir; run_tests must start from the source tree.
-    # ctest runs the thorough mode: also compile each success test and run the executable.
-    set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-                         ENVIRONMENT "LESMA_TEST_COMPILE=1")
-    # `lesma run` defaults to -O0 (and `compile` to -O3); also run the JIT suite optimized.
-    add_test(test_lesma_sources_O3 ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
-    set_tests_properties(test_lesma_sources_O3 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-                         ENVIRONMENT "LESMA_TEST_OPT=3")
+    # Debug builds (the default) through the JIT.
+    set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    # --release, in the thorough mode: also compile each success test and run the executable.
+    add_test(test_lesma_sources_release ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    set_tests_properties(test_lesma_sources_release PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                         ENVIRONMENT "LESMA_TEST_RELEASE=1;LESMA_TEST_COMPILE=1")
     # The stdlib built into the compiler (what a lone `lesma` binary uses) must behave the same.
     add_test(test_lesma_sources_embedded_stdlib ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_embedded_stdlib PROPERTIES

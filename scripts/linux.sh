@@ -10,7 +10,7 @@
 #   image                build or rebuild the toolchain image
 #   build [CONFIG]       configure (first time) and build in the container
 #   test  [CONFIG]       build, then run scripts/run_tests.sh against the Linux compiler;
-#                        LESMA_TEST_FILTER / _COMPILE / _OPT / _JOBS / _TIMEOUT pass through
+#                        LESMA_TEST_FILTER / _COMPILE / _RELEASE / _JOBS / _TIMEOUT pass through
 #   unit  [CONFIG] [..]  build, then run the gtest binary (extra args go to it)
 #   shell [CONFIG]       interactive shell: repository at /src, build tree at /build/CONFIG
 #   clean [CONFIG]       delete that build tree (all of them without CONFIG)
@@ -88,7 +88,7 @@ in_container() {
   fi
   local env_args=()
   local var
-  for var in LESMA_TEST_FILTER LESMA_TEST_COMPILE LESMA_TEST_OPT LESMA_TEST_JOBS \
+  for var in LESMA_TEST_FILTER LESMA_TEST_COMPILE LESMA_TEST_RELEASE LESMA_TEST_JOBS \
     LESMA_TEST_TIMEOUT LESMA_TEST_AOT_TIMEOUT ASAN_OPTIONS; do
     if [[ -n "${!var:-}" ]]; then
       env_args+=(--env "$var=${!var}")
