@@ -148,7 +148,19 @@ set(COMMON_SOURCES
   src/liblesma/Token/Token.cpp
   src/liblesma/Typecheck/AnalysisIndex.cpp
   src/liblesma/Typecheck/Typechecker.cpp
+  src/liblesma/Typecheck/TypecheckCalls.cpp
+  src/liblesma/Typecheck/TypecheckClasses.cpp
+  src/liblesma/Typecheck/TypecheckDiagnostics.cpp
+  src/liblesma/Typecheck/TypecheckImports.cpp
+  src/liblesma/Typecheck/TypecheckNarrowing.cpp
+  src/liblesma/Typecheck/TypecheckTypes.cpp
   src/liblesma/Backend/CodegenVisit.cpp
+  src/liblesma/Backend/CodegenCalls.cpp
+  src/liblesma/Backend/CodegenClasses.cpp
+  src/liblesma/Backend/CodegenControlFlow.cpp
+  src/liblesma/Backend/CodegenExpressions.cpp
+  src/liblesma/Backend/CodegenStrings.cpp
+  src/liblesma/Backend/CodegenUnions.cpp
   src/liblesma/Backend/CodegenImport.cpp
   src/liblesma/Backend/CodegenPipeline.cpp
   src/liblesma/Backend/CodegenObjects.cpp
