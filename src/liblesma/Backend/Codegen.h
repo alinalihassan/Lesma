@@ -86,6 +86,10 @@ struct ImportedSpecializationState {
   std::unordered_map<std::string, const Enum*> codegenEnumAstByDisplayName;
   std::unordered_map<std::string, std::vector<std::string>> traitRequirementMethodOrder;
   std::unordered_map<std::string, const TraitDecl*> traitDeclByName;
+  /** The module's generic functions and methods, which every importer instantiates itself (also
+   *  importers after the first, which reuse this state instead of compiling the module again). */
+  std::unordered_map<std::string, const FuncDecl*> genericFunctions;
+  std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>> genericMethods;
 };
 
 enum class SyntheticEnumMethodKind : std::uint8_t { CONSTRUCTOR };

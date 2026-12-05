@@ -843,6 +843,8 @@ auto Codegen::captureImportedSpecializationState() const -> ImportedSpecializati
   importedState.codegenEnumAstByDisplayName = codegenEnumAstByDisplayName;
   importedState.traitRequirementMethodOrder = traitRequirementMethodOrder;
   importedState.traitDeclByName = traitDeclByName;
+  importedState.genericFunctions = genericFunctions;
+  importedState.genericMethods = genericMethods;
   return importedState;
 }
 
@@ -871,6 +873,12 @@ auto Codegen::mergeImportedSpecializationState(ImportedSpecializationState const
   }
   for (const auto& entry : imported.codegenEnumAstByDisplayName) {
     codegenEnumAstByDisplayName.insert(entry);
+  }
+  for (const auto& entry : imported.genericFunctions) {
+    genericFunctions.insert(entry);
+  }
+  for (const auto& [owner, methods] : imported.genericMethods) {
+    genericMethods[owner].insert(methods.begin(), methods.end());
   }
 }
 
