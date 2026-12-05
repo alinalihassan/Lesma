@@ -677,7 +677,9 @@ auto Codegen::callNamedFunction(
     }
   }
 
-  if (symbol == nullptr && classSym != nullptr && classSym->getType()->is(BaseType::TY_CLASS)) {
+  bool const constructsClass =
+      symbol == nullptr && classSym != nullptr && classSym->getType()->is(BaseType::TY_CLASS);
+  if (constructsClass) {
     auto* classLlvmType = getOrCreateLlvmType(classSym->getType());
     auto* classSize = builder->getInt64(
         theModule->getDataLayout().getTypeAllocSize(classLlvmType).getFixedValue());
@@ -700,6 +702,16 @@ auto Codegen::callNamedFunction(
       symbol = classSym->getConstructor();
     }
   } else if (symbol == nullptr) {
+    // `other.label()`: the function of that module, not a same-named one another import (or
+    // this module) exposes here.
+    if (qualifiedScope != nullptr) {
+      if (Value* qualified = qualifiedScope->lookupFunction(functionName, localParamTypes);
+          qualified != nullptr && qualified->getLlvmValue() != nullptr) {
+        symbol = qualified;
+      }
+    }
+  }
+  if (!constructsClass && symbol == nullptr) {
     auto directSignatureKey = makeCallableSignatureKey(functionName, localParamTypes);
     std::string directMangledLookup =
         getMangledName(span, functionName, localParamTypes, selfSymbol != nullptr);

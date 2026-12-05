@@ -1,0 +1,8 @@
+// Helper module for import_user_module_aliases.les (one of two files named util.les).
+export func label() -> str {
+  return "b"
+}
+
+export func twice(n: int) -> int {
+  return n * 2
+}

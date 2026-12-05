@@ -1,6 +1,5 @@
 #include "Driver.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -374,12 +373,9 @@ auto Driver::buildStdlibObjects(const std::string& dir) -> int {
     lesma::print(LogType::ERROR, "Cannot create {}: {}\n", dir, ec.message());
     return 1;
   }
-  // A stdlib module's symbols are prefixed with the alias it is imported under, so each module
-  // is built for the two common forms: `import m` (prefix `m`) and `from m import ...` (none;
-  // which names are imported does not change the module). `import m as other` compiles the
-  // module from source. Every program imports the prelude.
-  std::vector<std::string> const preludeNames = getExportedTopLevelNamesFromFile(
-      Stdlib::preludePath(), /*isStd=*/true, Stdlib::preludePath());
+  // A module's symbols are named after the module, not after what the importer calls it, so one
+  // build serves every import form (`import m`, `import m as x`, `from m import ...`). Every
+  // program imports the prelude.
   std::vector<std::string> programs;
   for (const Stdlib::EmbeddedFile& file : Stdlib::embeddedFiles()) {
     if (file.name == Stdlib::PRELUDE_FILE) {
@@ -387,14 +383,6 @@ auto Driver::buildStdlibObjects(const std::string& dir) -> int {
     }
     std::string_view const module = file.name.substr(0, file.name.rfind(".les"));
     programs.push_back(fmt::format("import {}\n", module));
-    std::string const path = Stdlib::modulePath(file.name);
-    for (const std::string& name : getExportedTopLevelNamesFromFile(path, true, path)) {
-      // `from m import *` would clash with the prelude's names that m also defines (`abs`).
-      if (std::ranges::find(preludeNames, name) == preludeNames.end()) {
-        programs.push_back(fmt::format("from {} import {}\n", module, name));
-        break;
-      }
-    }
   }
   int exitCode = 0;
   for (BuildProfile const buildProfile : {BuildProfile::Debug, BuildProfile::Release}) {

@@ -5,6 +5,7 @@
 
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/Support/Casting.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/SMLoc.h>
 
 #include "fmt/format.h"
@@ -143,6 +144,16 @@ auto getGlobalVariableSymbolName(const std::string& modulePathNormalized,
   std::string const key = norm + '\0' + variableName;
   unsigned long long const h = stableHash64(key);
   return fmt::format("__lesma_g_{:x}_{}", static_cast<unsigned long long>(h), variableName);
+}
+
+auto getModuleSymbolPrefix(const std::string& modulePathNormalized) -> std::string {
+  std::string const stem = llvm::sys::path::stem(modulePathNormalized).str();
+  if (Stdlib::contains(modulePathNormalized)) {
+    return stem;
+  }
+  return fmt::format(
+      "{}#{:08x}", stem,
+      static_cast<unsigned>(stableHash64(Stdlib::portablePath(modulePathNormalized))));
 }
 
 auto getImportedModuleInitSymbolName(const std::string& modulePathNormalized) -> std::string {

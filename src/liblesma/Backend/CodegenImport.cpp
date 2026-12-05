@@ -16,6 +16,7 @@
 #include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/SourceMgr.h>
 
 #include "Codegen.h"
@@ -409,10 +410,13 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       throw CodegenError(span, "Unable to parse imported module {}", filepath);
     }
 
+    // The prefix of the module's mangled names: the module's own name, not what this file calls
+    // it, so every import form builds the same module (and uses the same shipped objects).
+    std::string const symbolAlias = MangleUtils::getModuleSymbolPrefix(canonicalPath);
     // A stdlib module whose objects were built with the compiler: only its declarations are
     // generated.
     std::optional<std::string> const stdlibObject =
-        stdlibObjectPath(canonicalPath, !importToScope ? moduleAlias : "", ownImports);
+        stdlibObjectPath(canonicalPath, symbolAlias, ownImports);
     std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>> cachedStdlibObjects;
     std::unique_ptr<llvm::Module> stdlibIr;
     if (stdlibObject.has_value()) {
@@ -431,10 +435,10 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     }
     auto codegen = std::make_unique<Codegen>(
         std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
-        !importToScope ? moduleAlias : "", programState, std::move(preScope),
-        std::move(preTypeCache), std::move(preSpecEnv), std::move(preTemplateOf),
-        std::move(preSpecializedClassTypes), std::move(preImportedModuleAnalyses), performanceTimer,
-        emitDebugInfo, emitArcDebug, emitArcTrace, BuildProfile::Debug);
+        symbolAlias, programState, std::move(preScope), std::move(preTypeCache),
+        std::move(preSpecEnv), std::move(preTemplateOf), std::move(preSpecializedClassTypes),
+        std::move(preImportedModuleAnalyses), performanceTimer, emitDebugInfo, emitArcDebug,
+        emitArcTrace, BuildProfile::Debug);
     codegen->declarationsOnly = cachedStdlibObjects.has_value();
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
