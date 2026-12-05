@@ -30,6 +30,7 @@ class Literal;
 class StringInterpolation;
 class LambdaExpr;
 class FuncCall;
+class CallExpr;
 class SuperExpr;
 class BinaryOp;
 class SubscriptOp;
@@ -78,6 +79,7 @@ public:
   virtual auto visit(const StringInterpolation* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const LambdaExpr* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const FuncCall* node) -> std::unique_ptr<Value> = 0;
+  virtual auto visit(const CallExpr* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const SuperExpr* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const BinaryOp* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const SubscriptOp* node) -> std::unique_ptr<Value> = 0;

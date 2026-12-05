@@ -18,9 +18,13 @@
 #include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/BinaryFormat/Dwarf.h>
 #include <llvm/Config/llvm-config.h>
+#include <llvm/ExecutionEngine/JITLink/JITLink.h>
 #include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
+#include <llvm/ExecutionEngine/Orc/ObjectFileInterface.h>
+#include <llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h>
+#include <llvm/ExecutionEngine/Orc/ObjectTransformLayer.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
@@ -76,14 +80,11 @@
 #include <llvm/Transforms/Vectorize/LoopVectorize.h>
 
 #include "Codegen.h"
-
-#if defined(__linux__)
 #include <dlfcn.h>
+#if defined(__linux__)
 #include <link.h>
 #endif
-#ifdef LESMA_LLD_SHIM
-#include <dlfcn.h>
-#else
+#ifndef LESMA_LLD_SHIM
 #include <lld/Common/Driver.h>
 #ifdef __APPLE__
 LLD_HAS_DRIVER(macho)
@@ -344,6 +345,37 @@ auto Codegen::initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine> 
   return createHostTargetMachine(llvm::CodeGenOptLevel::Default);
 }
 
+class Codegen::JitUnreferencedSymbolPruner : public llvm::orc::ObjectLinkingLayer::Plugin {
+public:
+  void modifyPassConfig(llvm::orc::MaterializationResponsibility& mr,
+                        llvm::jitlink::LinkGraph& /*graph*/,
+                        llvm::jitlink::PassConfiguration& config) override {
+    // First: before the passes that mark the responsibility's symbols live and claim weak
+    // definitions outside it (which would keep every generic instantiation).
+    config.PrePrunePasses.insert(config.PrePrunePasses.begin(),
+                                 [&mr](llvm::jitlink::LinkGraph& graph) -> llvm::Error {
+                                   const llvm::orc::SymbolFlagsMap& wanted = mr.getSymbols();
+                                   for (llvm::jitlink::Symbol* sym : graph.defined_symbols()) {
+                                     if (sym->getScope() != llvm::jitlink::Scope::Local &&
+                                         sym->hasName() && !wanted.contains(sym->getName())) {
+                                       sym->setScope(llvm::jitlink::Scope::Local);
+                                       sym->setLinkage(llvm::jitlink::Linkage::Strong);
+                                     }
+                                   }
+                                   return llvm::Error::success();
+                                 });
+  }
+  auto notifyFailed(llvm::orc::MaterializationResponsibility& /*mr*/) -> llvm::Error override {
+    return llvm::Error::success();
+  }
+  auto notifyRemovingResources(llvm::orc::JITDylib& /*jd*/, llvm::orc::ResourceKey /*key*/)
+      -> llvm::Error override {
+    return llvm::Error::success();
+  }
+  void notifyTransferringResources(llvm::orc::JITDylib& /*jd*/, llvm::orc::ResourceKey /*dst*/,
+                                   llvm::orc::ResourceKey /*src*/) override {}
+};
+
 auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   llvm::orc::LLJITBuilder jitBuilder{};
   jitBuilder.setDataLayout(theModule->getDataLayout());
@@ -361,6 +393,11 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   // enabled: on LLVM 23 / darwin-arm64 it registers without error, but lldb (even with
   // plugin.jit-loader.gdb.enable on) resolves no breakpoints in the JIT'd code. To debug a
   // program, use `lesma compile -g` and run the executable under lldb.
+
+  if (auto* linkingLayer =
+          llvm::dyn_cast<llvm::orc::ObjectLinkingLayer>(&jit->getObjLinkingLayer())) {
+    linkingLayer->addPlugin(std::make_shared<JitUnreferencedSymbolPruner>());
+  }
 
   // Add support for C native functions
   auto& mainJd = jit->getMainJITDylib();
@@ -386,13 +423,337 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   return jit;
 }
 
+class Codegen::ExternLibraryGenerator : public llvm::orc::DefinitionGenerator {
+public:
+  ExternLibraryGenerator(std::unordered_map<std::string, std::string> libraryOfSymbol,
+                         char globalPrefix)
+      : libraryOfSymbol(std::move(libraryOfSymbol)), globalPrefix(globalPrefix) {}
+
+  auto tryToGenerate(llvm::orc::LookupState& state, llvm::orc::LookupKind kind,
+                     llvm::orc::JITDylib& jd, llvm::orc::JITDylibLookupFlags flags,
+                     const llvm::orc::SymbolLookupSet& symbols) -> llvm::Error override {
+    std::unordered_map<std::string, llvm::orc::SymbolLookupSet> byLibrary;
+    for (const auto& [name, lookupFlags] : symbols) {
+      if (auto it = libraryOfSymbol.find((*name).str()); it != libraryOfSymbol.end()) {
+        byLibrary[it->second].add(name, lookupFlags);
+      }
+    }
+    for (auto& [library, wanted] : byLibrary) {
+      auto& generator = loaded[library];
+      if (generator == nullptr) {
+        std::string const path = findExternLibrary(library);
+        if (path.empty()) {
+          return llvm::make_error<llvm::StringError>("Could not find the C library '" + library +
+                                                         "' on this system",
+                                                     llvm::inconvertibleErrorCode());
+        }
+        auto created = DynamicLibrarySearchGenerator::Load(path.c_str(), globalPrefix);
+        if (!created) {
+          return created.takeError();
+        }
+        generator = std::move(*created);
+      }
+      if (llvm::Error err = generator->tryToGenerate(state, kind, jd, flags, wanted)) {
+        return err;
+      }
+    }
+    return llvm::Error::success();
+  }
+
+private:
+  std::unordered_map<std::string, std::string> libraryOfSymbol;
+  std::unordered_map<std::string, std::unique_ptr<DynamicLibrarySearchGenerator>> loaded;
+  char globalPrefix;
+};
+
+auto Codegen::useExternLibrary(llvm::SMRange /*span*/, const std::string& library) -> void {
+  // Only recorded here: the JIT loads a library when the program reaches one of its functions
+  // (ExternLibraryGenerator, added by prepareJit), and an executable links it only if it calls
+  // one (linkObjectFileWithLld).
+  auto& libraries = programState->externLibraries;
+  if (std::ranges::find(libraries, library) == libraries.end()) {
+    libraries.push_back(library);
+  }
+}
+
+auto Codegen::findExternLibrary(const std::string& library) -> std::string {
+  namespace fs = std::filesystem;
+  if (library.find('/') != std::string::npos) {
+    return library;
+  }
+#ifdef __APPLE__
+  // System libraries have no file on disk (they live in the dyld shared cache), but dlopen and
+  // the SDK's .tbd stubs both know them by their leaf name.
+  for (const std::string& candidate :
+       {"lib" + library + ".dylib", "/opt/homebrew/lib/lib" + library + ".dylib",
+        "/usr/local/lib/lib" + library + ".dylib"}) {
+    if (void* handle = dlopen(candidate.c_str(), RTLD_LAZY | RTLD_LOCAL); handle != nullptr) {
+      dlclose(handle);
+      return candidate;
+    }
+  }
+  return {};
+#else
+  std::string const machine = llvm::Triple(llvm::sys::getProcessTriple()).getArchName().str();
+  std::string const multiarch = machine + "-linux-gnu";
+  std::string const unversioned = "lib" + library + ".so";
+  std::error_code ec;
+  for (const fs::path& dir :
+       {fs::path("/usr/local/lib"), fs::path("/usr/lib") / multiarch, fs::path("/lib") / multiarch,
+        fs::path("/usr/lib64"), fs::path("/lib64"), fs::path("/usr/lib"), fs::path("/lib")}) {
+    if (fs::exists(dir / unversioned, ec)) {
+      return (dir / unversioned).string();
+    }
+    // Without the -dev package only the soname (`libcurl.so.4`) and the full version
+    // (`libcurl.so.4.8.0`) exist: take the shortest name, the soname.
+    std::string best;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+      std::string const name = entry.path().filename().string();
+      if (name.starts_with(unversioned + ".") && (best.empty() || name.size() < best.size())) {
+        best = name;
+      }
+    }
+    if (!best.empty()) {
+      return (dir / best).string();
+    }
+  }
+  return {};
+#endif
+}
+
+auto Codegen::emitProgramArgumentAccessors(llvm::Function* mainFn) -> void {
+  // `main` saves argc/argv; the stdlib (`os.args()`) reads them back through two functions
+  // (Lesma reaches C data only through calls), which internalizeModule keeps external.
+  auto* argcSlot =
+      new llvm::GlobalVariable(*theModule, builder->getInt64Ty(), false,
+                               GlobalValue::InternalLinkage, builder->getInt64(0), "lesma.argc");
+  auto* argvSlot =
+      new llvm::GlobalVariable(*theModule, builder->getPtrTy(), false, GlobalValue::InternalLinkage,
+                               llvm::ConstantPointerNull::get(builder->getPtrTy()), "lesma.argv");
+  builder->CreateStore(builder->CreateSExt(mainFn->getArg(0), builder->getInt64Ty()), argcSlot);
+  builder->CreateStore(mainFn->getArg(1), argvSlot);
+  auto define = [this](std::string_view name, llvm::Type* type, llvm::GlobalVariable* slot) {
+    Function* fn = Function::Create(FunctionType::get(type, {}, false), Function::ExternalLinkage,
+                                    name, *theModule);
+    builder->SetInsertPoint(BasicBlock::Create(theModule->getContext(), "entry", fn));
+    builder->CreateRet(builder->CreateLoad(type, slot));
+  };
+  define(codegen::runtime::PROGRAM_ARGC, builder->getInt64Ty(), argcSlot);
+  define(codegen::runtime::PROGRAM_ARGV, builder->getPtrTy(), argvSlot);
+}
+
+auto Codegen::isUnusedSpecializedMethod(lesma::Value* fn) -> bool {
+  auto* llvmFn = llvm::dyn_cast_if_present<llvm::Function>(fn->getLlvmValue());
+  if (llvmFn == nullptr || !llvmFn->use_empty() ||
+      fn->getDeclarationKind() != ValueDeclarationKind::METHOD) {
+    return false;
+  }
+  auto fields = fn->getType()->getFields();
+  if (fields.empty() || fields.front()->type == nullptr ||
+      !fields.front()->type->is(BaseType::TY_PTR) ||
+      fields.front()->type->getElementType() == nullptr) {
+    return false;
+  }
+  return specializedClassTypeEnvs.contains(fields.front()->type->getElementType());
+}
+
+auto Codegen::defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_t index) -> void {
+  auto* fn = std::get<0>(prototypes[index]);
+  auto savedGenerics = currentGenericTypes;
+  auto* savedSelfForFnBody = selfSymbol;
+  if (auto env = specializationEnvs.find(fn); env != specializationEnvs.end()) {
+    currentGenericTypes = env->second;
+  } else if (auto* cls = std::get<2>(prototypes[index]);
+             cls != nullptr && cls->getType() != nullptr && cls->getType()->is(BaseType::TY_PTR) &&
+             cls->getType()->getElementType() != nullptr) {
+    if (auto clsEnv = specializedClassTypeEnvs.find(cls->getType()->getElementType());
+        clsEnv != specializedClassTypeEnvs.end()) {
+      currentGenericTypes = clsEnv->second;
+    }
+  } else {
+    auto fields = fn->getType()->getFields();
+    if (!fields.empty() && fields.front()->type != nullptr &&
+        fields.front()->type->is(BaseType::TY_PTR) &&
+        fields.front()->type->getElementType() != nullptr) {
+      if (auto clsEnv = specializedClassTypeEnvs.find(fields.front()->type->getElementType());
+          clsEnv != specializedClassTypeEnvs.end()) {
+        currentGenericTypes = clsEnv->second;
+      }
+    }
+  }
+  // `specializationEnvs` may only store a function's own generic parameters; merge class type
+  // params (e.g. `T` on `Cell<T>`) from the formal receiver (`self` or `cls`) for method bodies.
+  Type* mergeClassTy = nullptr;
+  if (auto* clsSym = std::get<2>(prototypes[index]);
+      clsSym != nullptr && clsSym->getType() != nullptr &&
+      clsSym->getType()->is(BaseType::TY_PTR) && clsSym->getType()->getElementType() != nullptr) {
+    mergeClassTy = clsSym->getType()->getElementType();
+  }
+  if (mergeClassTy == nullptr) {
+    auto fields = fn->getType()->getFields();
+    if (!fields.empty() && fields.front()->type != nullptr &&
+        fields.front()->type->is(BaseType::TY_PTR) &&
+        fields.front()->type->getElementType() != nullptr) {
+      mergeClassTy = fields.front()->type->getElementType();
+    }
+  }
+  if (mergeClassTy != nullptr) {
+    if (auto clsEnv = specializedClassTypeEnvs.find(mergeClassTy);
+        clsEnv != specializedClassTypeEnvs.end()) {
+      for (const auto& kv : clsEnv->second) {
+        currentGenericTypes[kv.first] = kv.second;
+      }
+    }
+  }
+  // Prototypes store the owning class symbol in slot 2. Instance methods use `self` as the first
+  // LLVM parameter; static methods use `cls` for overload identity—nested codegen still needs
+  // `selfSymbol` set to the owning class so constructor lookup and `genericBindingHint` paths in
+  // `callNamedFunction` see the monomorphized class.
+  if (auto* cls = std::get<2>(prototypes[index]); cls != nullptr) {
+    selfSymbol = cls;
+  }
+  if (mergeClassTy != nullptr && specializedClassTypeEnvs.contains(mergeClassTy)) {
+    defineSpecializedMethodOrStub(result, fn, std::get<1>(prototypes[index]));
+  } else {
+    defineFunction(result, fn, std::get<1>(prototypes[index]));
+  }
+  selfSymbol = savedSelfForFnBody;
+  currentGenericTypes = std::move(savedGenerics);
+}
+
+auto Codegen::defineSpecializedMethodOrStub(std::unique_ptr<lesma::Value>& result,
+                                            lesma::Value* value, const FuncDecl* node) -> void {
+  // What defineFunction (and the statements in the body) push, to unwind a failed body.
+  SymbolTable* const savedScope = scope;
+  auto savedGenerics = currentGenericTypes;
+  lesma::Value* const savedFunction = currentFunction;
+  size_t const deferDepth = deferStack.size();
+  size_t const deferBaselineDepth = deferBaselineStack.size();
+  size_t const arcFrameDepth = arcOwnedSlotFrames.size();
+  size_t const arcFrameExitDepth = arcOwnedSlotFrameExits.size();
+  size_t const breakDepth = breakBlocks.size();
+  size_t const continueDepth = continueBlocks.size();
+  size_t const narrowDepth = unionNarrowVariantStack.size();
+  size_t const fallbackDepth = genericTypeFallbackStack.size();
+  try {
+    defineFunction(result, value, node);
+    compiledSpecializedMethods.insert(llvm::cast<Function>(value->getLlvmValue()));
+  } catch (const CodegenError& err) {
+    scope = savedScope;
+    currentGenericTypes = std::move(savedGenerics);
+    currentFunction = savedFunction;
+    deferStack.resize(deferDepth);
+    while (deferBaselineStack.size() > deferBaselineDepth) {
+      deferBaselineStack.pop();
+    }
+    arcOwnedSlotFrames.resize(arcFrameDepth);
+    arcOwnedSlotFrameExits.resize(arcFrameExitDepth);
+    while (breakBlocks.size() > breakDepth) {
+      breakBlocks.pop();
+    }
+    while (continueBlocks.size() > continueDepth) {
+      continueBlocks.pop();
+    }
+    unionNarrowVariantStack.resize(narrowDepth);
+    genericTypeFallbackStack.resize(fallbackDepth);
+    codegenTemplateBodyScopeRemap.clear();
+    isReturn = false;
+    isBreak = false;
+
+    auto* fn = llvm::cast<Function>(value->getLlvmValue());
+    std::string method = node->getName();
+    if (auto fields = value->getType()->getFields();
+        !fields.empty() && fields.front()->type != nullptr &&
+        fields.front()->type->getElementType() != nullptr) {
+      method = fields.front()->type->getElementType()->getDisplayName() + "." + method;
+    }
+    replaceBodyWithRuntimeError(fn, fmt::format("`{}` is not available: {}", method, err.what()));
+    uncompilableSpecializations.push_back({fn, err.getSpan(), err.what(), std::move(method)});
+  }
+}
+
+auto Codegen::replaceBodyWithRuntimeError(llvm::Function* fn, const std::string& message) -> void {
+  GlobalValue::LinkageTypes const linkage = fn->getLinkage();
+  fn->deleteBody();
+  fn->setLinkage(linkage);
+  auto savedIp = builder->saveIP();
+  builder->SetInsertPoint(BasicBlock::Create(theModule->getContext(), "entry", fn));
+  builder->SetCurrentDebugLocation(llvm::DebugLoc());
+  emitRuntimeStderrMessage("Runtime error: " + message + "\n");
+  emitExit(1);
+  builder->CreateUnreachable();
+  builder->restoreIP(savedIp);
+}
+
+auto Codegen::reportUsedUncompilableSpecializations() -> void {
+  // Specializations are shared across modules (`list<str>` made by the prelude is the program's
+  // too): what an earlier module could not compile fails here as well, where this module only
+  // declares it.
+  for (const auto& [name, failed] : programState->uncompilableMethods) {
+    llvm::Function* fn = theModule->getFunction(name);
+    if (fn != nullptr &&
+        std::ranges::none_of(uncompilableSpecializations,
+                             [fn](const UncompilableSpecialization& u) { return u.fn == fn; })) {
+      uncompilableSpecializations.push_back({fn, failed.span, failed.message, failed.method});
+    }
+  }
+  // A specialized method nothing calls may itself call a failed one (`sorted` calls `sort`):
+  // drop such callers too, until only real uses remain.
+  bool pruned = true;
+  while (pruned) {
+    pruned = false;
+    for (size_t fi = 0; fi < uncompilableSpecializations.size(); ++fi) {
+      UncompilableSpecialization const failed = uncompilableSpecializations[fi];
+      std::vector<llvm::Function*> deadCallers;
+      for (llvm::User* user : failed.fn->users()) {
+        auto* inst = llvm::dyn_cast<llvm::Instruction>(user);
+        if (inst == nullptr) {
+          continue;
+        }
+        llvm::Function* caller = inst->getFunction();
+        if (caller != failed.fn && caller->use_empty() &&
+            compiledSpecializedMethods.contains(caller) &&
+            std::ranges::find(deadCallers, caller) == deadCallers.end()) {
+          deadCallers.push_back(caller);
+        }
+      }
+      for (llvm::Function* caller : deadCallers) {
+        replaceBodyWithRuntimeError(
+            caller, fmt::format("`{}` is not available: {}", failed.method, failed.message));
+        compiledSpecializedMethods.erase(caller);
+        // Another module may still call it: it fails the same way the method it calls does.
+        uncompilableSpecializations.push_back({caller, failed.span, failed.message, failed.method});
+        pruned = true;
+      }
+    }
+  }
+  for (const auto& failed : uncompilableSpecializations) {
+    programState->uncompilableMethods.try_emplace(
+        failed.fn->getName().str(),
+        CodegenProgramState::UncompilableMethod{failed.span, failed.message, failed.method});
+  }
+  std::vector<UncompilableSpecialization> const failures = std::move(uncompilableSpecializations);
+  uncompilableSpecializations.clear();
+  compiledSpecializedMethods.clear();
+  for (const auto& failed : failures) {
+    if (!failed.fn->use_empty()) {
+      throw CodegenError(failed.span, "{} (in `{}`, which the program uses)", failed.message,
+                         failed.method);
+    }
+  }
+}
+
 auto Codegen::exitFromJitProgram(int64_t code) -> void {
   std::fflush(nullptr);
   std::_Exit(static_cast<int>(code));
 }
 
 auto Codegen::initializeTopLevel() -> llvm::Function* {
-  std::vector<llvm::Type*> const paramTypes = {};
+  // The program's `main` is C's `main(argc, argv)`; a module's top level takes nothing.
+  std::vector<llvm::Type*> paramTypes = {};
+  if (isMain) {
+    paramTypes = {builder->getInt32Ty(), builder->getPtrTy()};
+  }
 
   FunctionType* ft = FunctionType::get(builder->getInt64Ty(), paramTypes, false);
   Function* f = Function::Create(ft, isMain ? Function::ExternalLinkage : Function::InternalLinkage,
@@ -400,6 +761,10 @@ auto Codegen::initializeTopLevel() -> llvm::Function* {
 
   auto* entry = BasicBlock::Create(theModule->getContext(), "entry", f);
   builder->SetInsertPoint(entry);
+  if (isMain) {
+    emitProgramArgumentAccessors(f);
+    builder->SetInsertPoint(entry);
+  }
 
   if (emitDebugInfo) {
     SMRange span;
@@ -524,7 +889,28 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
       throw CodegenError({}, "Error opening file {} for writing: {}", systemStubFile,
                          err.message());
     }
-    out << darwinSystemStub(objects, targetMachine->getTargetTriple());
+    // The C libraries `func extern "lib"` names get stubs of their own; their symbols are not
+    // libSystem's.
+    llvm::StringSet<> librarySymbols;
+    for (const std::string& library : programState->externLibraries) {
+      const std::vector<std::string>& symbols = programState->externLibrarySymbols[library];
+      for (const std::string& symbol : symbols) {
+        librarySymbols.insert("_" + symbol);
+      }
+      llvm::SmallString<128> libraryStubPath;
+      if (std::error_code const ec =
+              llvm::sys::fs::createTemporaryFile("lesma-lib" + library, "tbd", libraryStubPath)) {
+        throw CodegenError({}, "Could not create temporary file: {}", ec.message());
+      }
+      libraryStubFiles.emplace_back(libraryStubPath.str());
+      llvm::raw_fd_ostream libraryOut(libraryStubFiles.back(), err);
+      if (err) {
+        throw CodegenError({}, "Error opening file {} for writing: {}", libraryStubFiles.back(),
+                           err.message());
+      }
+      libraryOut << darwinLibraryStub(library, symbols, targetMachine->getTargetTriple());
+    }
+    out << darwinSystemStub(objects, targetMachine->getTargetTriple(), librarySymbols);
   }
   if (performanceTimer != nullptr) {
     performanceTimer->measure("Linking", [&]() -> void { linkObjectFileWithLld(mainObject); });
@@ -533,8 +919,81 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
   }
 }
 
+auto Codegen::darwinLibraryStub(const std::string& library, const std::vector<std::string>& symbols,
+                                const llvm::Triple& triple) -> std::string {
+  // The install name is where dyld finds the library at launch: ask dyld where it loaded it
+  // from (system libraries such as libcurl have no file on disk, only a shared-cache path).
+  std::string const found = findExternLibrary(library);
+  if (found.empty()) {
+    throw CodegenError({}, "Could not find the C library '{}' to link against", library);
+  }
+  std::string installName = found;
+  if (void* handle = dlopen(found.c_str(), RTLD_LAZY | RTLD_LOCAL); handle != nullptr) {
+    for (const std::string& symbol : symbols) {
+      Dl_info info{};
+      if (void* address = dlsym(handle, symbol.c_str());
+          address != nullptr && dladdr(address, &info) != 0 && info.dli_fname != nullptr) {
+        installName = info.dli_fname;
+        break;
+      }
+    }
+    dlclose(handle);
+  }
+  auto quote = [](const std::string& text) -> std::string {
+    std::string out;
+    for (char c : text) {
+      out += c == '\'' ? std::string("''") : std::string(1, c);
+    }
+    return "'" + out + "'";
+  };
+  std::string const target = triple.getArchName().str() + "-macos";
+  std::string stub = fmt::format("--- !tapi-tbd\ntbd-version: 4\ntargets: [ {} ]\n"
+                                 "install-name: {}\n"
+                                 "current-version: 0\ncompatibility-version: 0\n"
+                                 "exports:\n  - targets: [ {} ]\n    symbols: [ ",
+                                 target, quote(installName), target);
+  for (size_t i = 0; i < symbols.size(); ++i) {
+    stub += fmt::format("{}{}", i == 0 ? "" : ", ", quote("_" + symbols[i]));
+  }
+  stub += " ]\n...\n";
+  return stub;
+}
+
+auto Codegen::darwinUnusedLibraryStubs(const std::string& executable) -> std::vector<std::string> {
+  auto fileOrErr = llvm::object::ObjectFile::createObjectFile(executable);
+  if (!fileOrErr) {
+    llvm::consumeError(fileOrErr.takeError());
+    return {};
+  }
+  llvm::StringSet<> imported;
+  for (const llvm::object::SymbolRef& sym : fileOrErr->getBinary()->symbols()) {
+    llvm::Expected<uint32_t> flags = sym.getFlags();
+    llvm::Expected<llvm::StringRef> name = sym.getName();
+    if (!flags || !name) {
+      llvm::consumeError(flags.takeError());
+      llvm::consumeError(name.takeError());
+      continue;
+    }
+    if ((*flags & llvm::object::SymbolRef::SF_Undefined) != 0U) {
+      imported.insert(*name);
+    }
+  }
+  std::vector<std::string> unused;
+  for (size_t i = 0; i < libraryStubFiles.size() && i < programState->externLibraries.size(); ++i) {
+    const std::vector<std::string>& symbols =
+        programState->externLibrarySymbols[programState->externLibraries[i]];
+    if (std::ranges::none_of(symbols, [&imported](const std::string& symbol) -> bool {
+          return imported.contains("_" + symbol);
+        })) {
+      unused.push_back(libraryStubFiles[i]);
+    }
+  }
+  return unused;
+}
+
 auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
-                               const llvm::Triple& triple) -> std::string {
+                               const llvm::Triple& triple,
+                               const llvm::StringSet<>& otherLibrarySymbols) -> std::string {
   llvm::StringSet<> defined;
   std::set<std::string> undefined; // sorted: the stub (and so the link) is deterministic
   for (const auto& object : objects) {
@@ -568,7 +1027,7 @@ auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuf
                                  target, target);
   bool first = true;
   for (const std::string& name : undefined) {
-    if (defined.contains(name)) {
+    if (defined.contains(name) || otherLibrarySymbols.contains(name)) {
       continue;
     }
     std::string quoted;
@@ -778,6 +1237,9 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   // program does not reach.
 #ifdef __APPLE__
   args.push_back("-dead_strip");
+  // A C library only the dead-stripped code called (an imported module's unused functions) is
+  // not loaded at launch either.
+  args.push_back("-dead_strip_dylibs");
 #elif !defined(_WIN32)
   args.push_back("--gc-sections");
 #endif
@@ -795,7 +1257,31 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   for (const auto& obj : objectFiles) {
     args.push_back(obj.c_str());
   }
+  // C libraries the program's `func extern "lib"` declarations name: on macOS the stubs made for
+  // them (darwinLibraryStub), elsewhere the library itself (findExternLibrary).
+  std::vector<std::string> libraryArgs;
+#ifdef __APPLE__
+  libraryArgs = libraryStubFiles;
+#else
+  for (const auto& library : programState->externLibraries) {
+    std::string path = findExternLibrary(library);
+    if (path.empty()) {
+      throw CodegenError({}, "Could not find the C library '{}' to link against", library);
+    }
+    libraryArgs.push_back(std::move(path));
+  }
+#endif
 #if !defined(__APPLE__) && !defined(_WIN32)
+  // Needed only if the code --gc-sections keeps calls into it.
+  if (!libraryArgs.empty()) {
+    args.push_back("--as-needed");
+  }
+  for (const auto& arg : libraryArgs) {
+    args.push_back(arg.c_str());
+  }
+  if (!libraryArgs.empty()) {
+    args.push_back("--no-as-needed");
+  }
   for (const auto& arg : startup.after) {
     args.push_back(arg.c_str());
   }
@@ -812,12 +1298,33 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   args.push_back(macosDeploymentTarget().c_str());
   args.push_back(macosDeploymentTarget().c_str());
   args.push_back(systemStubFile.c_str());
+  for (const auto& arg : libraryArgs) {
+    args.push_back(arg.c_str());
+  }
 #endif
 
-  int const retCode = runLld(args);
+  int retCode = runLld(args);
+#ifdef __APPLE__
+  // lld keeps a dylib that only dead-stripped code referenced (`import requests` without a
+  // request still loaded libcurl at launch): link again without those the executable does not
+  // import from.
+  if (retCode == 0 && !libraryStubFiles.empty()) {
+    std::vector<std::string> const unused = darwinUnusedLibraryStubs(output);
+    if (!unused.empty()) {
+      std::erase_if(args, [&unused](const char* arg) -> bool {
+        return std::ranges::find(unused, arg) != unused.end();
+      });
+      retCode = runLld(args);
+    }
+  }
+#endif
   if (!systemStubFile.empty()) {
     std::ignore = llvm::sys::fs::remove(systemStubFile);
   }
+  for (const std::string& stub : libraryStubFiles) {
+    std::ignore = llvm::sys::fs::remove(stub);
+  }
+  libraryStubFiles.clear();
   removeIntermediateObjects(objFilename);
   if (retCode != 0) {
     throw CodegenError({}, "Linking Failed");
@@ -865,8 +1372,66 @@ auto Codegen::runLld(const std::vector<const char*>& args) -> int {
 }
 
 auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void {
-  for (auto& obj : objects) {
-    if (llvm::Error addErr = theJit->addObjectFile(std::move(obj))) {
+  // Each object is added with only the symbols some object references (plus `main`) as its
+  // interface: the stdlib's shipped objects define every function and generic instantiation
+  // any program might use, and JITLink then drops what this program cannot reach instead of
+  // allocating, fixing up and resolving all of it (JitUnreferencedSymbolPruner).
+  llvm::orc::ExecutionSession& session = theJit->getExecutionSession();
+  llvm::DenseSet<llvm::orc::SymbolStringPtr> referenced;
+  referenced.insert(session.intern(theJit->mangle(topLevelFunc->getName())));
+  std::vector<llvm::orc::MaterializationUnit::Interface> interfaces;
+  interfaces.reserve(objects.size());
+  for (const auto& obj : objects) {
+    auto interfaceOrErr = llvm::orc::getObjectFileInterface(session, obj->getMemBufferRef());
+    if (!interfaceOrErr) {
+      throw CodegenError({}, std::string("JIT could not read an object file: ") +
+                                 llvmErrorToString(interfaceOrErr.takeError()));
+    }
+    auto fileOrErr = llvm::object::ObjectFile::createObjectFile(obj->getMemBufferRef());
+    if (!fileOrErr) {
+      throw CodegenError({}, std::string("JIT could not read an object file: ") +
+                                 llvmErrorToString(fileOrErr.takeError()));
+    }
+    for (const llvm::object::SymbolRef& sym : (*fileOrErr)->symbols()) {
+      llvm::Expected<uint32_t> flags = sym.getFlags();
+      if (!flags) {
+        llvm::consumeError(flags.takeError());
+        continue;
+      }
+      if ((*flags & llvm::object::SymbolRef::SF_Undefined) == 0U) {
+        continue;
+      }
+      llvm::Expected<llvm::StringRef> name = sym.getName();
+      if (!name) {
+        llvm::consumeError(name.takeError());
+        continue;
+      }
+      referenced.insert(session.intern(*name));
+    }
+    interfaces.push_back(std::move(*interfaceOrErr));
+  }
+  llvm::orc::JITDylib& mainJd = theJit->getMainJITDylib();
+  if (!programState->externLibraries.empty()) {
+    std::unordered_map<std::string, std::string> libraryOfSymbol;
+    for (const auto& [library, names] : programState->externLibrarySymbols) {
+      for (const std::string& name : names) {
+        libraryOfSymbol.emplace(theJit->mangle(name), library);
+      }
+    }
+    mainJd.addGenerator(std::make_unique<ExternLibraryGenerator>(
+        std::move(libraryOfSymbol), theJit->getDataLayout().getGlobalPrefix()));
+  }
+  for (size_t i = 0; i < objects.size(); ++i) {
+    llvm::orc::MaterializationUnit::Interface& interface = interfaces[i];
+    llvm::orc::SymbolFlagsMap kept;
+    for (const auto& [name, flags] : interface.SymbolFlags) {
+      if (referenced.contains(name) || name == interface.InitSymbol) {
+        kept[name] = flags;
+      }
+    }
+    interface.SymbolFlags = std::move(kept);
+    if (llvm::Error addErr = theJit->getObjTransformLayer().add(mainJd, std::move(objects[i]),
+                                                                std::move(interface))) {
       // Concatenate: LLVM error text may contain characters that break fmt::format placeholders.
       throw CodegenError({}, std::string("JIT addObjectFile failed: ") +
                                  llvmErrorToString(std::move(addErr)));
@@ -881,12 +1446,19 @@ auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> object
   mainFuncAddress = mainFuncOrErr->toPtr<MainFnTy>();
 }
 
-auto Codegen::executeJit() -> int {
+auto Codegen::executeJit(const std::vector<std::string>& args) -> int {
   if (mainFuncAddress == nullptr) {
     throw CodegenError({}, "Main function address not found, did you prepare JIT?\n");
   }
-
-  return mainFuncAddress();
+  // C's argv: writable strings, terminated by a null pointer.
+  std::vector<std::string> storage = args.empty() ? std::vector<std::string>{filename} : args;
+  std::vector<char*> argv;
+  argv.reserve(storage.size() + 1U);
+  for (auto& arg : storage) {
+    argv.push_back(arg.data());
+  }
+  argv.push_back(nullptr);
+  return mainFuncAddress(static_cast<int>(storage.size()), argv.data());
 }
 
 auto Codegen::run() -> void {
@@ -928,107 +1500,85 @@ auto Codegen::run() -> void {
     syntheticConstructorBodies.clear();
     syntheticEnumMethodBodies.clear();
   }
-  for (size_t pi = 0; pi < prototypes.size(); ++pi) {
-    auto* fn = std::get<0>(prototypes[pi]);
-    auto savedGenerics = currentGenericTypes;
-    auto* savedSelfForFnBody = selfSymbol;
-    if (auto env = specializationEnvs.find(fn); env != specializationEnvs.end()) {
-      currentGenericTypes = env->second;
-    } else if (auto* cls = std::get<2>(prototypes[pi]);
-               cls != nullptr && cls->getType() != nullptr &&
-               cls->getType()->is(BaseType::TY_PTR) &&
-               cls->getType()->getElementType() != nullptr) {
-      if (auto clsEnv = specializedClassTypeEnvs.find(cls->getType()->getElementType());
-          clsEnv != specializedClassTypeEnvs.end()) {
-        currentGenericTypes = clsEnv->second;
+  // The main module defines a generic class method for a specialization only once something
+  // calls it (no other module can reference the main module's code): `list<int>` has dozens of
+  // methods and a program uses a few. Bodies add calls, so this runs to a fixpoint. Imports
+  // define every method, since the modules that import them may call any.
+  std::vector<size_t> unusedMethods;
+  size_t pi = 0;
+  size_t li = 0;
+  size_t si = 0;
+  size_t ei = 0;
+  bool definedSomething = true;
+  while (definedSomething) {
+    definedSomething = false;
+    for (; pi < prototypes.size(); ++pi) {
+      if (isMain && isUnusedSpecializedMethod(std::get<0>(prototypes[pi]))) {
+        unusedMethods.push_back(pi);
+        continue;
       }
-    } else {
-      auto fields = fn->getType()->getFields();
-      if (!fields.empty() && fields.front()->type != nullptr &&
-          fields.front()->type->is(BaseType::TY_PTR) &&
-          fields.front()->type->getElementType() != nullptr) {
-        if (auto clsEnv = specializedClassTypeEnvs.find(fields.front()->type->getElementType());
-            clsEnv != specializedClassTypeEnvs.end()) {
-          currentGenericTypes = clsEnv->second;
-        }
+      definedSomething = true;
+      defineMethodPrototype(result, pi);
+    }
+    for (size_t ui = 0; ui < unusedMethods.size();) {
+      if (isUnusedSpecializedMethod(std::get<0>(prototypes[unusedMethods[ui]]))) {
+        ++ui;
+        continue;
       }
+      size_t const index = unusedMethods[ui];
+      unusedMethods.erase(unusedMethods.begin() + static_cast<std::ptrdiff_t>(ui));
+      definedSomething = true;
+      defineMethodPrototype(result, index);
     }
-    // `specializationEnvs` may only store a function's own generic parameters; merge class type
-    // params (e.g. `T` on `Cell<T>`) from the formal receiver (`self` or `cls`) for method bodies.
-    Type* mergeClassTy = nullptr;
-    if (auto* clsSym = std::get<2>(prototypes[pi]);
-        clsSym != nullptr && clsSym->getType() != nullptr &&
-        clsSym->getType()->is(BaseType::TY_PTR) && clsSym->getType()->getElementType() != nullptr) {
-      mergeClassTy = clsSym->getType()->getElementType();
-    }
-    if (mergeClassTy == nullptr) {
-      auto fields = fn->getType()->getFields();
-      if (!fields.empty() && fields.front()->type != nullptr &&
-          fields.front()->type->is(BaseType::TY_PTR) &&
-          fields.front()->type->getElementType() != nullptr) {
-        mergeClassTy = fields.front()->type->getElementType();
-      }
-    }
-    if (mergeClassTy != nullptr) {
-      if (auto clsEnv = specializedClassTypeEnvs.find(mergeClassTy);
-          clsEnv != specializedClassTypeEnvs.end()) {
-        for (const auto& kv : clsEnv->second) {
-          currentGenericTypes[kv.first] = kv.second;
-        }
-      }
-    }
-    // Prototypes store the owning class symbol in slot 2. Instance methods use `self` as the first
-    // LLVM parameter; static methods use `cls` for overload identity—nested codegen still needs
-    // `selfSymbol` set to the owning class so constructor lookup and `genericBindingHint` paths in
-    // `callNamedFunction` see the monomorphized class.
-    if (auto* cls = std::get<2>(prototypes[pi]); cls != nullptr) {
-      selfSymbol = cls;
-    }
-    defineFunction(result, fn, std::get<1>(prototypes[pi]));
-    selfSymbol = savedSelfForFnBody;
-    currentGenericTypes = std::move(savedGenerics);
-  }
 
-  for (size_t li = 0; li < lambdaPrototypes.size(); ++li) {
-    auto* fn = lambdaPrototypes[li].first;
-    const LambdaExpr* lam = lambdaPrototypes[li].second;
-    auto savedGenerics = currentGenericTypes;
-    if (auto env = specializationEnvs.find(fn); env != specializationEnvs.end()) {
-      currentGenericTypes = env->second;
+    for (; li < lambdaPrototypes.size(); ++li) {
+      definedSomething = true;
+      auto* fn = lambdaPrototypes[li].first;
+      const LambdaExpr* lam = lambdaPrototypes[li].second;
+      auto savedGenerics = currentGenericTypes;
+      if (auto env = specializationEnvs.find(fn); env != specializationEnvs.end()) {
+        currentGenericTypes = env->second;
+      }
+      defineLambdaFunction(result, fn, lam);
+      currentGenericTypes = std::move(savedGenerics);
     }
-    defineLambdaFunction(result, fn, lam);
-    currentGenericTypes = std::move(savedGenerics);
-  }
 
-  for (size_t si = 0; si < syntheticConstructorBodies.size(); ++si) {
-    lesma::Value* ctorSym = syntheticConstructorBodies[si].first;
-    const Class* cls = syntheticConstructorBodies[si].second;
-    auto savedGenerics = currentGenericTypes;
-    if (auto env = specializationEnvs.find(ctorSym); env != specializationEnvs.end()) {
-      currentGenericTypes = env->second;
-    } else {
-      auto fields = ctorSym->getType()->getFields();
-      if (!fields.empty() && fields.front()->type != nullptr &&
-          fields.front()->type->is(BaseType::TY_PTR) &&
-          fields.front()->type->getElementType() != nullptr) {
-        if (auto clsEnv = specializedClassTypeEnvs.find(fields.front()->type->getElementType());
-            clsEnv != specializedClassTypeEnvs.end()) {
-          currentGenericTypes = clsEnv->second;
+    for (; si < syntheticConstructorBodies.size(); ++si) {
+      definedSomething = true;
+      lesma::Value* ctorSym = syntheticConstructorBodies[si].first;
+      const Class* cls = syntheticConstructorBodies[si].second;
+      auto savedGenerics = currentGenericTypes;
+      if (auto env = specializationEnvs.find(ctorSym); env != specializationEnvs.end()) {
+        currentGenericTypes = env->second;
+      } else {
+        auto fields = ctorSym->getType()->getFields();
+        if (!fields.empty() && fields.front()->type != nullptr &&
+            fields.front()->type->is(BaseType::TY_PTR) &&
+            fields.front()->type->getElementType() != nullptr) {
+          if (auto clsEnv = specializedClassTypeEnvs.find(fields.front()->type->getElementType());
+              clsEnv != specializedClassTypeEnvs.end()) {
+            currentGenericTypes = clsEnv->second;
+          }
         }
       }
+      defineSynthesizedClassConstructor(result, ctorSym, cls);
+      currentGenericTypes = std::move(savedGenerics);
     }
-    defineSynthesizedClassConstructor(result, ctorSym, cls);
-    currentGenericTypes = std::move(savedGenerics);
-  }
-  for (size_t ei = 0; ei < syntheticEnumMethodBodies.size(); ++ei) {
-    auto savedGenerics = currentGenericTypes;
-    if (const auto* env = specializedNominalEnvFor(result, syntheticEnumMethodBodies[ei].enumType);
-        env != nullptr) {
-      currentGenericTypes = *env;
+    for (; ei < syntheticEnumMethodBodies.size(); ++ei) {
+      definedSomething = true;
+      auto savedGenerics = currentGenericTypes;
+      if (const auto* env =
+              specializedNominalEnvFor(result, syntheticEnumMethodBodies[ei].enumType);
+          env != nullptr) {
+        currentGenericTypes = *env;
+      }
+      defineSyntheticEnumMethod(result, syntheticEnumMethodBodies[ei]);
+      currentGenericTypes = std::move(savedGenerics);
     }
-    defineSyntheticEnumMethod(result, syntheticEnumMethodBodies[ei]);
-    currentGenericTypes = std::move(savedGenerics);
   }
+  // Methods nothing calls stay declarations, which StripDeadPrototypes removes.
+
+  reportUsedUncompilableSpecializations();
 
   // Return 0 for top-level function. Debug locations must use topLevelFunc's DISubprogram:
   // setDebugLoc takes the scope from the insert block, which until now may still be in the last
@@ -1138,8 +1688,11 @@ auto Codegen::prepareProgramModules() -> void {
   }
   // `main` is the program's only entry point (it runs the module initializers too), so the rest
   // of the program module may be inlined or dropped.
-  llvm::internalizeModule(
-      *theModule, [](const llvm::GlobalValue& gv) -> bool { return gv.getName() == "main"; });
+  llvm::internalizeModule(*theModule, [](const llvm::GlobalValue& gv) -> bool {
+    llvm::StringRef const name = gv.getName();
+    return name == "main" || name == llvm::StringRef(codegen::runtime::PROGRAM_ARGC) ||
+           name == llvm::StringRef(codegen::runtime::PROGRAM_ARGV);
+  });
   bool const shippedStdlibIr =
       llvm::any_of(programState->stdlibObjects,
                    [](const auto& entry) -> bool { return entry.second.optimizedIr != nullptr; });

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,6 +32,8 @@ using lesma::pretty::Doc;
 
 constexpr int INDENT_WIDTH = 2;
 constexpr int DEFAULT_MIN_WIDTH = 20;
+// Prefix operators (`-x`, `*p`, `not x`): their operands are formatted at this precedence.
+constexpr int UNARY_OPERAND_PRECEDENCE = 80;
 // Layout width for expressions inside string interpolation (${...}): intentionally large so the
 // pretty-printer keeps each fragment on one line (no breaks inside ${...}).
 constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
@@ -138,17 +141,25 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 [[nodiscard]] auto precedence(const Expression* expr) -> int {
   if (llvm::dyn_cast_if_present<DotOp>(expr) != nullptr ||
       llvm::dyn_cast_if_present<SubscriptOp>(expr) != nullptr ||
-      llvm::dyn_cast_if_present<FuncCall>(expr) != nullptr) {
+      llvm::dyn_cast_if_present<FuncCall>(expr) != nullptr ||
+      llvm::dyn_cast_if_present<CallExpr>(expr) != nullptr) {
     return 90;
   }
-  if (llvm::dyn_cast_if_present<UnaryOp>(expr) != nullptr) {
-    return 80;
+  if (llvm::dyn_cast_if_present<LambdaExpr>(expr) != nullptr) {
+    // Its body extends as far right as it can: a called or operated-on lambda needs parentheses.
+    return 1;
+  }
+  if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr); unary != nullptr) {
+    // `not` binds looser than comparisons (`not a == b` is `not (a == b)`), so `(not a) == b`
+    // keeps its parentheses; its operand is still formatted at unary precedence.
+    return unary->getOperator() == TokenType::NOT ? 25 : UNARY_OPERAND_PRECEDENCE;
   }
   if (llvm::dyn_cast_if_present<MatchExpr>(expr) != nullptr) {
     return 5;
   }
   if (llvm::dyn_cast_if_present<CastOp>(expr) != nullptr) {
-    return 70;
+    // Tighter than `**` (`a ** b as T` is `a ** (b as T)`), looser than prefix operators.
+    return 75;
   }
   if (llvm::dyn_cast_if_present<BinaryOp>(expr) != nullptr ||
       llvm::dyn_cast_if_present<IsOp>(expr) != nullptr) {
@@ -418,6 +429,25 @@ private:
   llvm::SourceMgr* srcMgr = nullptr;
   int nominalMemberDepth = 0;
 
+  [[nodiscard]] static auto isComparisonOperator(TokenType op) -> bool {
+    switch (op) {
+    case TokenType::EQUAL_EQUAL:
+    case TokenType::BANG_EQUAL:
+    case TokenType::LESS:
+    case TokenType::LESS_EQUAL:
+    case TokenType::GREATER:
+    case TokenType::GREATER_EQUAL:
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  /** \p doc laid out on one line (its soft lines flat), as text. */
+  [[nodiscard]] static auto flatDoc(const Doc& doc) -> Doc {
+    return docText(lesma::pretty::layout(docGroup(doc), std::numeric_limits<int>::max() / 2));
+  }
+
   auto collectDotChain(const Expression* expr, const Expression*& base,
                        std::vector<const Expression*>& segments) const -> bool {
     auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr);
@@ -523,15 +553,17 @@ private:
   auto collectRepeatedBinaryOperands(const Expression* expr, TokenType op,
                                      std::vector<const Expression*>& operands) const -> bool {
     auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr);
-    if (binary == nullptr || binary->getOperator() != op || op == TokenType::POWER) {
+    if (binary == nullptr || binary->getOperator() != op || op == TokenType::POWER ||
+        isComparisonOperator(op)) {
       operands.push_back(expr);
       return false;
     }
 
-    bool flattenedLeft = collectRepeatedBinaryOperands(binary->getLeft(), op, operands);
-    bool flattenedRight = collectRepeatedBinaryOperands(binary->getRight(), op, operands);
-    static_cast<void>(flattenedLeft);
-    static_cast<void>(flattenedRight);
+    // Only the left spine: operators are left-associative, so `a - b - c` is `(a - b) - c`. A
+    // right operand with the same operator was parenthesized (`a - (b - c)`) and stays one
+    // operand (formatted with its parentheses); flattening it changed what the code computes.
+    collectRepeatedBinaryOperands(binary->getLeft(), op, operands);
+    operands.push_back(binary->getRight());
     return true;
   }
 
@@ -623,7 +655,7 @@ private:
       Doc leadingComments = formatLeadingComments(statement);
       if (!isNilDoc(leadingComments)) {
         out.push_back(leadingComments);
-        out.push_back(hardLine());
+        out.push_back(repeatHardLines(1U + statement->getExtraBlankLinesAfterLeadingComments()));
       }
       out.push_back(formatStatement(statement) + formatTrailingComment(statement));
       previous = statement;
@@ -683,7 +715,9 @@ private:
     }
     if (auto const* assignment = llvm::dyn_cast_if_present<Assignment>(node);
         assignment != nullptr) {
-      return docs({formatExpression(assignment->getLeftHandSide()), docText(" "),
+      // The parser finds an assignment by its `=` on the statement's first line, so the target
+      // never breaks (`self\n.h = ...` would not parse).
+      return docs({flatDoc(formatExpression(assignment->getLeftHandSide())), docText(" "),
                    docText(std::string(operatorSpelling(assignment->getOperator()))), docText(" "),
                    formatExpression(assignment->getRightHandSide())});
     }
@@ -952,7 +986,9 @@ private:
     for (Literal* literal : node->getVarLiterals()) {
       vars.push_back(docText(literal->getValue()));
     }
-    parts.push_back(docJoin(docs({docText(","), softLine()}), vars));
+    // `let a, b = f()` stays on one line: a break between the names would not parse back as one
+    // declaration.
+    parts.push_back(docJoin(docText(", "), vars));
     if (node->getType() != nullptr) {
       parts.push_back(docText(": "));
       parts.push_back(formatType(node->getType()));
@@ -1050,6 +1086,9 @@ private:
       parts.push_back(docText("export "));
     }
     parts.push_back(docText("func extern "));
+    if (!node->getLibrary().empty()) {
+      parts.push_back(docText("\"" + escapeString(node->getLibrary()) + "\" "));
+    }
     parts.push_back(docText(node->getName()));
     parts.push_back(formatGenericParams(node->getGenericParamDecls()));
     parts.push_back(formatParameters(node->getParameters(), node->getVarArgs()));
@@ -1130,7 +1169,10 @@ private:
       for (TypeExpr* typeArg : typeArgs) {
         argDocs.push_back(formatType(typeArg));
       }
-      return docs({docText(type->getLookupName()), wrapDelimited("<", argDocs, ">")});
+      // Type arguments stay on one line: breaking `list<str>` to fit a long declaration (which
+      // then wraps its value anyway) only made it unreadable.
+      return docs(
+          {docText(type->getLookupName() + "<"), docJoin(docText(", "), argDocs), docText(">")});
     }
     case TokenType::FUNC_TYPE: {
       std::vector<Doc> params;
@@ -1201,6 +1243,14 @@ private:
     } else if (auto const* funcCall = llvm::dyn_cast_if_present<FuncCall>(expr);
                funcCall != nullptr) {
       result = formatFuncCall(funcCall);
+    } else if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr);
+               callExpr != nullptr) {
+      std::vector<Doc> argDocs;
+      for (Expression* arg : callExpr->getArguments()) {
+        argDocs.push_back(formatExpression(arg));
+      }
+      result = docs({formatExpression(callExpr->getCallee(), precedence(expr)),
+                     wrapDelimited("(", argDocs, ")")});
     } else if (llvm::dyn_cast_if_present<SuperExpr>(expr) != nullptr) {
       result = docText("super");
     } else if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr); binary != nullptr) {
@@ -1208,10 +1258,14 @@ private:
       std::vector<const Expression*> operands;
       bool const repeatedChain =
           collectRepeatedBinaryOperands(binary, binary->getOperator(), operands);
+      // A comparison whose operand is a comparison keeps the parentheses: `(a < b) == c` parses
+      // without them, but reads as a chained comparison.
+      int const leftPrecedence =
+          isComparisonOperator(binary->getOperator()) ? currentPrecedence + 1 : currentPrecedence;
       if (repeatedChain && operands.size() > 2U) {
         result = formatRepeatedBinaryChain(binary, currentPrecedence);
       } else {
-        result = formatGroupedInfix(formatExpression(binary->getLeft(), currentPrecedence),
+        result = formatGroupedInfix(formatExpression(binary->getLeft(), leftPrecedence),
                                     std::string(operatorSpelling(binary->getOperator())),
                                     formatExpression(binary->getRight(), currentPrecedence + 1));
       }
@@ -1231,7 +1285,14 @@ private:
                                   std::string(operatorSpelling(isOp->getOperator())),
                                   formatType(isOp->getRight()));
     } else if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr); unary != nullptr) {
-      int const currentPrecedence = precedence(expr);
+      // Operands of every prefix operator, `not` included, are parenthesized unless they are
+      // postfix or primary expressions (`not (a == b)` keeps its parentheses).
+      int currentPrecedence = UNARY_OPERAND_PRECEDENCE;
+      if (auto const* inner = llvm::dyn_cast_if_present<UnaryOp>(unary->getExpression());
+          inner != nullptr && unary->getOperator() == TokenType::NOT &&
+          inner->getOperator() == TokenType::NOT) {
+        currentPrecedence = precedence(inner); // `not not x`
+      }
       std::string const op = std::string(operatorSpelling(unary->getOperator()));
       result = docs({docText(op),
                      unaryNeedsSpace(unary->getOperator()) ? docText(" ") : lesma::pretty::nil(),

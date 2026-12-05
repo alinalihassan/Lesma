@@ -400,7 +400,10 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
     std::vector<std::unique_ptr<Field>> fields;
     for (TypeExpr* param : node->getParams()) {
       result = param->accept(*this);
-      fields.push_back(std::make_unique<Field>(result->getName(), result->getType()));
+      // Class parameters are passed by pointer, as in a declared function or lambda, so
+      // `func(P) -> int` accepts `func(p: P) -> int`.
+      fields.push_back(
+          std::make_unique<Field>(result->getName(), wrapReturnTypeIfNominal(result->getType())));
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
     funcType->setReturnType(retType);
@@ -510,11 +513,30 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     bufferType->setDisplayName(node->getName());
     return bufferType;
   }
-  Type* typ = scope->lookupType(lookupName);
-  Value* sym = scope->lookupStruct(lookupName);
+  // `module.Type` names a type exported by the module imported as `module`.
+  std::string moduleAlias;
+  std::string memberName = lookupName;
+  if (auto const dot = lookupName.find('.'); dot != std::string::npos) {
+    moduleAlias = lookupName.substr(0, dot);
+    memberName = lookupName.substr(dot + 1U);
+  }
+  Type* typ = nullptr;
+  Value* sym = nullptr;
   bool resolvedFromImport = false;
-  if ((typ == nullptr && sym == nullptr) ||
-      (sym != nullptr && sym->getType()->is(BaseType::TY_IMPORT))) {
+  if (!moduleAlias.empty()) {
+    resolveQualifiedTypeName(node, moduleAlias, memberName, typ, sym);
+    resolvedFromImport = true;
+  } else {
+    typ = scope->lookupType(lookupName);
+    sym = scope->lookupStruct(lookupName);
+  }
+  if (sym != nullptr && !isTypeSymbolForCustomTypeName(sym)) {
+    // lookupStruct also matches a value whose type is spelled `lookupName` (`let r = Box(1)`),
+    // which would hide an imported `Box`.
+    sym = nullptr;
+  }
+  if (moduleAlias.empty() && ((typ == nullptr && sym == nullptr) ||
+                              (sym != nullptr && sym->getType()->is(BaseType::TY_IMPORT)))) {
     auto importedIt = importedNameToSource.find(lookupName);
     if (importedIt != importedNameToSource.end()) {
       SymbolTable* importScope = getOrTypecheckImport(importedIt->second.first);
@@ -535,12 +557,13 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
                          node->getName());
   }
   if (resolvedFromImport) {
-    if (Value* localImportSym = scope->lookupImportModuleSymbol(lookupName);
+    if (Value* localImportSym =
+            scope->lookupImportModuleSymbol(moduleAlias.empty() ? lookupName : moduleAlias);
         localImportSym != nullptr) {
       markValueRead(localImportSym);
     }
   }
-  if (sym == nullptr) {
+  if (sym == nullptr && moduleAlias.empty()) {
     sym = scope->lookup(lookupName);
   }
   if (sym != nullptr && !isTypeSymbolForCustomTypeName(sym)) {
@@ -588,7 +611,7 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     return resolvedType;
   }
   if (resolvedType != nullptr && resolvedType->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    auto trIt = traitRegistry.find(lookupName);
+    auto trIt = traitRegistry.find(memberName);
     if (trIt == traitRegistry.end()) {
       throw TypeCheckError(node->getSpan(), "Unknown trait '{}'", lookupName);
     }
@@ -623,6 +646,38 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     env[genericParamNames[i]] = explicitTypeArgs[i];
   }
   return getOrCreateSpecializedClassType(classTemplate, genericParamNames, env);
+}
+
+auto Typechecker::resolveQualifiedTypeName(const TypeExpr* node, const std::string& moduleAlias,
+                                           const std::string& memberName, Type*& typ, Value*& sym)
+    -> void {
+  auto pathIt = importAliasToPath.find(moduleAlias);
+  if (pathIt == importAliasToPath.end()) {
+    throw TypeCheckError(node->getSpan(), "Type '{}': `{}` is not an imported module",
+                         node->getName(), moduleAlias);
+  }
+  SymbolTable* importScope = getOrTypecheckImport(pathIt->second);
+  if (importScope == nullptr) {
+    throw TypeCheckError(node->getSpan(), "Type '{}': module `{}` could not be loaded",
+                         node->getName(), moduleAlias);
+  }
+  sym = importScope->lookupStruct(memberName);
+  if (sym == nullptr || !isTypeSymbolForCustomTypeName(sym)) {
+    sym = importScope->lookup(memberName);
+  }
+  if (sym != nullptr && !isTypeSymbolForCustomTypeName(sym)) {
+    sym = nullptr;
+  }
+  typ = importScope->lookupType(memberName);
+  if (sym == nullptr && typ == nullptr) {
+    throw TypeCheckError(node->getSpan(), "Type '{}' not found: module `{}` has no type `{}`",
+                         node->getName(), moduleAlias, memberName);
+  }
+  if (sym != nullptr && !sym->isExported()) {
+    throw TypeCheckError(node->getSpan(), "Type '{}' is not exported by module `{}`", memberName,
+                         moduleAlias);
+  }
+  markImportNameStubUsedForQualifiedAccess(pathIt->second, memberName);
 }
 
 auto Typechecker::resolveTypeAlias(std::unique_ptr<lesma::Value>& result,
@@ -758,8 +813,11 @@ auto Typechecker::tryReuseActiveSpecializedNominalType(
       }
     }
   }
+  // A specialization's own arguments are already substituted above; only the template
+  // itself (`self` inside `class C<T>`) takes the env by parameter name. Otherwise
+  // `dict<K, int>` in `class L<K, V>` would pick up L's V.
   for (const auto& name : genericParamNames) {
-    if (auto it = env.find(name); it != env.end()) {
+    if (auto it = env.find(name); it != env.end() && !nominalEnv.contains(name)) {
       nominalEnv[name] = it->second;
     }
   }
@@ -809,12 +867,12 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
   if (t->is(BaseType::TY_FUNCTION)) {
     std::vector<std::unique_ptr<Field>> fields;
     for (Field* field : t->getFields()) {
-      fields.push_back(
-          std::make_unique<Field>(field->name, substituteInType(field->type, env, active)));
+      // Class parameters and results are passed by pointer: `func(T) -> T` with T a class must
+      // say so too, as a function declared with that class does.
+      fields.push_back(std::make_unique<Field>(
+          field->name, wrapReturnTypeIfNominal(substituteInType(field->type, env, active))));
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
-    // Class results are returned by pointer; `func() -> T` with T a class must say so too, as a
-    // function declared to return that class does.
     funcType->setReturnType(
         wrapReturnTypeIfNominal(substituteInType(t->getReturnType(), env, active)));
     funcType->setGenericParams(t->getGenericParams());
@@ -845,8 +903,9 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
         }
       }
     }
+    // Only the template itself takes env by name (see tryReuseActiveSpecializedNominalType).
     for (const auto& name : genericParamNames) {
-      if (auto it = env.find(name); it != env.end()) {
+      if (auto it = env.find(name); it != env.end() && !enumEnv.contains(name)) {
         enumEnv[name] = it->second;
       }
     }
@@ -868,7 +927,8 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
           std::make_unique<Field>(field->name, substituteInType(field->type, env, active)));
     }
     auto tupleType = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
-    tupleType->setDisplayName(t->getDisplayName());
+    // No display name: the template's (`tuple<K, V>`) names the LLVM struct, so every
+    // specialization would share the first one's layout. toString() spells the fields.
     return cacheType(std::move(tupleType));
   }
   if (t->is(BaseType::TY_UNION)) {
@@ -912,8 +972,9 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
         }
       }
     }
+    // Only the template itself takes env by name (see tryReuseActiveSpecializedNominalType).
     for (const auto& name : genericParamNames) {
-      if (auto it = env.find(name); it != env.end()) {
+      if (auto it = env.find(name); it != env.end() && !classEnv.contains(name)) {
         classEnv[name] = it->second;
       }
     }
@@ -1226,6 +1287,8 @@ void Typechecker::registerSpecializedClassType(Type* specialized, Type* classTem
                                                          specializedTypeEnv[specialized]));
   specializedClassTypes[TypeUtils::makeSpecializedClassKey(
       classTemplate, genericParamNames, specializedTypeEnv[specialized])] = specialized;
+  TypeUtils::recordSpecialization(specialized, classTemplate, genericParamNames,
+                                  specializedTypeEnv[specialized]);
 }
 
 auto Typechecker::getOrCreateSpecializedClassType(Type* classTemplate,

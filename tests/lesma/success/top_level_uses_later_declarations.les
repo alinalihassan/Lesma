@@ -1,0 +1,31 @@
+// Top-level code may use functions and classes declared further down the file.
+let t = make()
+let doubled = t * 2
+let counter = Counter(3)
+check(t == 4 and doubled == 8)
+check(counter.next() == 4)
+
+func make() -> int {
+  return 4
+}
+
+func check(ok: bool) {
+  if not ok {
+    exit(1)
+  }
+}
+
+class Counter {
+  var n: int
+
+  func new(n: int) {
+    self.n = n
+  }
+
+  func next() -> int {
+    self.n += 1
+    return self.n
+  }
+}
+
+check(counter.next() == 5)

@@ -60,6 +60,7 @@ Pointer types use a leading `*`. They show up in low-level code and in [FFI](/do
 ```les
 var x: int = 5
 let x_ptr: *int = &x
+*x_ptr = 6 // x is now 6
 ```
 
 ## Generics

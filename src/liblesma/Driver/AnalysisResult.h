@@ -91,6 +91,9 @@ struct ImportedModuleAnalysis {
   std::unordered_map<std::string, Type*> specializedClassTypes;
   /** Set once codegen has taken the AST and scope out of this analysis. */
   bool consumedByCodegen = false;
+  /** Non-generic function bodies were left unchecked (Typechecker::skipStdlibFunctionBodies):
+   *  codegen can only generate declarations for this module. */
+  bool functionBodiesSkipped = false;
 };
 
 /** Every module analyzed for one program, by normalized path. Shared by all typecheckers of the

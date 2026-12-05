@@ -1,0 +1,21 @@
+// A stdlib module imported under another name is the same module: `import json as j` uses the
+// objects shipped for `import json`, next to the other import forms.
+import json as j
+import json
+from json import Json
+
+let viaAlias = match j.Json.parse("{\"a\": 1}") {
+  Ok(_) => 1
+  Err(_) => 0
+}
+let viaName = match json.Json.parse("{\"b\": 2}") {
+  Ok(_) => 1
+  Err(_) => 0
+}
+let viaFrom = match Json.parse("{\"c\": 3}") {
+  Ok(_) => 1
+  Err(_) => 0
+}
+if viaAlias + viaName + viaFrom != 3 {
+  exit(1)
+}

@@ -1,0 +1,17 @@
+// Overloads that differ only in signedness are distinct functions across modules (they used to
+// share a symbol, so `print(x)` of a uint64 printed it as a signed int).
+from "overload_signedness_cross_module_mod.les" import kind
+
+let big: uint64 = 0xffffffffffffffff
+if kind(big) != "uint64" or kind(5) != "int" {
+  exit(1)
+}
+if kind(7 as uint32) != "uint32" or kind(7 as int32) != "int32" {
+  exit(2)
+}
+if kind(65 as uint8) != "uint8" or kind(65 as int8) != "int8" {
+  exit(3)
+}
+print(big)
+print(4000000000 as uint32)
+print(-3 as int16)

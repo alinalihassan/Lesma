@@ -1,0 +1,50 @@
+import "generic_infer_cross_module_mod.les" as mod
+from "generic_infer_cross_module_mod.les" import ln, firstOf, Box, unbox
+
+class Counter {
+  var n: int
+  func new() {
+    self.n = 0
+  }
+  func addAll<U>(xs: list<U>) -> int {
+    self.n = self.n + xs.len()
+    return self.n
+  }
+  func pick<U>(xs: list<U>, i: int) -> U {
+    return xs[i]
+  }
+}
+class Lbl impl Display {
+  var s: str
+  func new(s: str) {
+    self.s = s
+  }
+  func str() -> str {
+    return "L(${self.s})"
+  }
+}
+func joinAll<T: Display>(xs: list<T>) -> str {
+  var out = ""
+  for x in xs {
+    out = out + x.str()
+  }
+  return out
+}
+func show<T: Display>(x: T) -> str {
+  return x.str()
+}
+let c = Counter()
+if c.addAll([1, 2, 3]) != 3 { exit(1) }
+if c.addAll(["a"]) != 4 { exit(2) }
+if c.pick(["x", "y"], 1) != "y" { exit(3) }
+if ln([1, 2]) != 2 { exit(4) }
+if mod.ln([1, 2, 3]) != 3 { exit(5) }
+let s: str = mod.firstOf(["q"])
+if s != "q" { exit(6) }
+if firstOf([5]) + 1 != 6 { exit(7) }
+if unbox(Box(3)) != 3 { exit(8) }
+if mod.unbox(mod.Box("z")) != "z" { exit(9) }
+let m = mod.mapAll([1, 2], func(x: int) -> str => "${x}")
+if m[0] + m[1] != "12" { exit(10) }
+if joinAll([Lbl("a"), Lbl("b")]) != "L(a)L(b)" { exit(11) }
+if show(Lbl("c")) != "L(c)" { exit(12) }

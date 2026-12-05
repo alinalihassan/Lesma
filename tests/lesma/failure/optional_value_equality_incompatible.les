@@ -1,0 +1,5 @@
+// The payloads must be comparable: `str` and `int` are not.
+let s: str? = "1"
+if s == 1 {
+  print("never")
+}

@@ -1,0 +1,17 @@
+// The branch does not leave the block, so `v` may still be null afterwards.
+func maybe(n: int) -> str? {
+  if n > 0 {
+    return "abc"
+  }
+  return null
+}
+
+func f(n: int) -> int {
+  let v = maybe(n)
+  if v == null {
+    print("null")
+  }
+  return v.len()
+}
+
+print(f(1))

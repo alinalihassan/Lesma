@@ -1,0 +1,150 @@
+// A null check whose branch always leaves the block narrows the optional for the code after it.
+class Box {
+  let v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+}
+
+func maybe(n: int) -> str? {
+  if n > 0 {
+    return "abc"
+  }
+  return null
+}
+
+func maybeBox(n: int) -> Box? {
+  if n > 0 {
+    return Box(n)
+  }
+  return null
+}
+
+func afterReturn(n: int) -> int {
+  let v: str? = maybe(n)
+  if v == null {
+    return -1
+  }
+  return v.len()
+}
+
+func afterReturnReversed(n: int) -> int {
+  let v = maybe(n)
+  if null == v {
+    return -1
+  }
+  return v.len()
+}
+
+func inThenBranch(n: int) -> int {
+  let v = maybe(n)
+  if v != null {
+    return v.len()
+  }
+  return -1
+}
+
+func inElseBranch(n: int) -> int {
+  let v = maybe(n)
+  if v == null {
+    return -1
+  } else {
+    return v.len()
+  }
+}
+
+func afterElseReturns(n: int) -> int {
+  let v = maybe(n)
+  var extra = 0
+  if v != null {
+    extra = 1
+  } else {
+    return -1
+  }
+  return v.len() + extra
+}
+
+func afterExit(n: int) -> int {
+  let b = maybeBox(n)
+  if b == null {
+    exit(1)
+  }
+  return b.v
+}
+
+func afterIsNull(n: int) -> int {
+  let b = maybeBox(n)
+  if b is null {
+    return 0
+  }
+  return b.v
+}
+
+func loopBreakContinue() -> int {
+  var total = 0
+  for i in range(0, 6) {
+    let b = maybeBox(i - 1)
+    if b == null {
+      continue
+    }
+    if b.v > 3 {
+      break
+    }
+    total = total + b.v
+  }
+  return total
+}
+
+func nestedExit(n: int, flag: bool) -> int {
+  var x: int? = null
+  if n > 0 {
+    x = n
+  }
+  if x == null {
+    if flag {
+      return -1
+    } else {
+      return -2
+    }
+  }
+  return x + 1
+}
+
+if afterReturn(1) != 3 or afterReturn(0) != -1 {
+  exit(1)
+}
+if afterReturnReversed(1) != 3 or afterReturnReversed(0) != -1 {
+  exit(2)
+}
+if inThenBranch(1) != 3 or inThenBranch(0) != -1 {
+  exit(3)
+}
+if inElseBranch(1) != 3 or inElseBranch(0) != -1 {
+  exit(4)
+}
+if afterElseReturns(1) != 4 or afterElseReturns(0) != -1 {
+  exit(5)
+}
+if afterExit(7) != 7 {
+  exit(6)
+}
+if afterIsNull(5) != 5 or afterIsNull(0) != 0 {
+  exit(7)
+}
+// i - 1 for i in 0..5: -1, 0 skipped (null); 1 + 2 + 3, then 4 breaks.
+if loopBreakContinue() != 6 {
+  exit(8)
+}
+if nestedExit(4, true) != 5 or nestedExit(0, true) != -1 or nestedExit(0, false) != -2 {
+  exit(9)
+}
+
+// Top level too.
+let top: str? = maybe(1)
+if top == null {
+  exit(10)
+}
+if top.len() != 3 {
+  exit(11)
+}

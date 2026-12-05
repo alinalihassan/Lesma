@@ -17,9 +17,11 @@ print("n is ${n}")
 print(n)
 ```
 
-Use **`${expression}`** inside string literals for interpolation.
+Use **`${expression}`** inside string literals for interpolation. It accepts the same values, and
+optionals of them print as their value or `null`.
 
-Custom types can opt in by implementing `Display`:
+Custom types can opt in by implementing `Display`; then `print(value)` and `"${value}"` both use
+its `str()` (an optional one prints `null` when it is empty):
 
 ```les
 class Box impl Display {

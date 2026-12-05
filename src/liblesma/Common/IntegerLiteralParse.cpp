@@ -40,7 +40,7 @@ namespace lesma {
 }
 
 [[nodiscard]] static auto parseMagnitude(std::string_view digits, int base)
-    -> std::optional<long long> {
+    -> std::optional<unsigned long long> {
   if (digits.empty()) {
     return std::nullopt;
   }
@@ -66,12 +66,12 @@ namespace lesma {
     }
     auto const baseU = static_cast<unsigned long long>(base);
     auto const vU = static_cast<unsigned long long>(v);
-    if (acc > (static_cast<unsigned long long>(LLONG_MAX) - vU) / baseU) {
+    if (acc > (ULLONG_MAX - vU) / baseU) {
       return std::nullopt;
     }
     acc = acc * baseU + vU;
   }
-  return static_cast<long long>(acc);
+  return acc;
 }
 
 auto integerLiteralHasExplicitRadix(std::string_view s) -> bool {
@@ -80,6 +80,24 @@ auto integerLiteralHasExplicitRadix(std::string_view s) -> bool {
 }
 
 auto parseLesmaIntegerLiteral(std::string_view s) -> std::optional<long long> {
+  auto const bits = parseLesmaIntegerLiteralBits(s);
+  if (!bits.has_value() || *bits > static_cast<unsigned long long>(LLONG_MAX)) {
+    return std::nullopt;
+  }
+  return static_cast<long long>(*bits);
+}
+
+auto integerLiteralNeedsUnsigned64(std::string_view s) -> bool {
+  auto const bits = parseLesmaIntegerLiteralBits(s);
+  return bits.has_value() && *bits > static_cast<unsigned long long>(LLONG_MAX);
+}
+
+auto integerLiteralIsInt64MinMagnitude(std::string_view s) -> bool {
+  auto const bits = parseLesmaIntegerLiteralBits(s);
+  return bits.has_value() && *bits == static_cast<unsigned long long>(LLONG_MAX) + 1ULL;
+}
+
+auto parseLesmaIntegerLiteralBits(std::string_view s) -> std::optional<unsigned long long> {
   if (s.empty()) {
     return std::nullopt;
   }

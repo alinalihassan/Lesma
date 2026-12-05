@@ -5,6 +5,7 @@
 
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/Support/Casting.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/SMLoc.h>
 
 #include "fmt/format.h"
@@ -46,6 +47,12 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   }
   if (type->is(BaseType::TY_BOOL)) {
     return "b";
+  }
+  if (type->is(BaseType::TY_INT) && !type->isSigned()) {
+    // Signed and unsigned overloads (`print(int)`, `print(uint64)`) need different symbols:
+    // modules call each other's functions by name.
+    unsigned const width = llvmTy->getIntegerBitWidth();
+    return width == 64U ? "u" : "u" + std::to_string(width);
   }
   if (type->is(BaseType::TY_INT) && llvmTy->isIntegerTy(8)) {
     return "c";
@@ -137,6 +144,16 @@ auto getGlobalVariableSymbolName(const std::string& modulePathNormalized,
   std::string const key = norm + '\0' + variableName;
   unsigned long long const h = stableHash64(key);
   return fmt::format("__lesma_g_{:x}_{}", static_cast<unsigned long long>(h), variableName);
+}
+
+auto getModuleSymbolPrefix(const std::string& modulePathNormalized) -> std::string {
+  std::string const stem = llvm::sys::path::stem(modulePathNormalized).str();
+  if (Stdlib::contains(modulePathNormalized)) {
+    return stem;
+  }
+  return fmt::format(
+      "{}#{:08x}", stem,
+      static_cast<unsigned>(stableHash64(Stdlib::portablePath(modulePathNormalized))));
 }
 
 auto getImportedModuleInitSymbolName(const std::string& modulePathNormalized) -> std::string {

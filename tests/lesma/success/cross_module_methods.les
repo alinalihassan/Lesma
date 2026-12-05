@@ -1,0 +1,77 @@
+// Methods of classes declared in another module: default arguments on constructors, static,
+// instance and generic methods, overrides with their own defaults, super constructors, and
+// operator methods.
+from "cross_module_methods_mod.les" import Vec, Animal, Dog, Box, describeAny, describeDefault, twice
+
+let v = Vec(1)
+if v.x != 1 or v.y != 10 {
+  exit(1)
+}
+let w = Vec.of(3)
+if w.y != 20 {
+  exit(2)
+}
+if Vec.label(w) != "v(3,20)" {
+  exit(3)
+}
+if Vec.label(w, "w") != "w(3,20)" {
+  exit(4)
+}
+let s = v.scaled()
+if s.x != 2 or s.y != 20 {
+  exit(5)
+}
+let s3 = v.scaled(3)
+if s3.y != 30 {
+  exit(6)
+}
+if not (v == Vec(1, 10)) {
+  exit(7)
+}
+if v == w {
+  exit(8)
+}
+if not (v < w) or w < v {
+  exit(9)
+}
+if v[0] != 1 or v[1] != 10 {
+  exit(10)
+}
+
+let a = Animal("cat")
+if a.speak() != "cat" or a.speak(2) != "catcat" {
+  exit(11)
+}
+if a.describe() != "animal cat." {
+  exit(12)
+}
+let d = Dog("rex")
+if d.name != "rex!" {
+  exit(13)
+}
+if d.describe() != "dog rex!?" or d.describe("") != "dog rex!" {
+  exit(14)
+}
+if d.speak() != "rex!" {
+  exit(15)
+}
+if describeAny(d) != "dog rex!" or describeAny(a) != "animal cat" {
+  exit(16)
+}
+
+let b = Box<int>(5)
+if b.getOr() != 3 or b.getOr(9) != 9 {
+  exit(17)
+}
+if Box<int>.count() != 4 {
+  exit(18)
+}
+if Vec.twice(3) != 6 or twice(3) != 7 {
+  exit(19)
+}
+if a.legs() != 4 or d.legs() != 45 or d.legs(2) != 46 {
+  exit(20)
+}
+if describeDefault(d) != "dog rex!." {
+  exit(21)
+}

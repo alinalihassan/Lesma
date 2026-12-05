@@ -95,6 +95,8 @@ auto passesByPointerInAbi(Type const* t) -> bool {
   return t->is(BaseType::TY_CLASS) || t->is(BaseType::TY_TRAIT_EXISTENTIAL);
 }
 
+auto isFunctionType(Type const* t) -> bool { return t != nullptr && t->is(BaseType::TY_FUNCTION); }
+
 auto isArcReferenceType(Type const* t) -> bool {
   if (t == nullptr) {
     return false;
@@ -179,6 +181,55 @@ auto containsArcManagedValue(Type const* t) -> bool {
   return containsArcManagedValue(t, visited);
 }
 
+auto specializationArgKey(Type* t, std::unordered_set<Type const*>& active) -> std::string {
+  if (t == nullptr) {
+    return "?";
+  }
+  if (t->is(BaseType::TY_GENERIC)) {
+    // Not the class of the same name: `list<V>` in `dict<K, V>` is not `list<V>` for `class V`.
+    return "'" + t->getGenericName();
+  }
+  if (!active.insert(t).second) {
+    return t->toString();
+  }
+  std::string key;
+  auto join = [&](const std::vector<Type*>& parts, const char* sep) -> std::string {
+    std::string out;
+    for (size_t i = 0; i < parts.size(); ++i) {
+      if (i > 0U) {
+        out += sep;
+      }
+      out += specializationArgKey(parts[i], active);
+    }
+    return out;
+  };
+  auto fieldTypes = [](Type* type) -> std::vector<Type*> {
+    std::vector<Type*> out;
+    for (Field* field : type->getFields()) {
+      out.push_back(field->type);
+    }
+    return out;
+  };
+  if (t->is(BaseType::TY_PTR)) {
+    key = "*" + specializationArgKey(t->getElementType(), active);
+  } else if (t->is(BaseType::TY_FUNCTION)) {
+    // toString() is just "Function"; list<func(int) -> int> is not list<func(str) -> str>.
+    key = "func(" + join(fieldTypes(t), ", ") + ") -> " +
+          specializationArgKey(t->getReturnType(), active);
+  } else if (t->is(BaseType::TY_TUPLE)) {
+    key = "tuple<" + join(fieldTypes(t), ", ") + ">";
+  } else if (t->is(BaseType::TY_UNION)) {
+    key = "(" + join(t->getUnionMembers(), " | ") + ")";
+  } else if (t->isNominal() && t->getSpecializationTemplate() != nullptr) {
+    key = t->getSpecializationTemplate()->toString() + "<" +
+          join(t->getSpecializationArgs(), ", ") + ">";
+  } else {
+    key = t->toString();
+  }
+  active.erase(t);
+  return key;
+}
+
 auto makeSpecializedClassKey(Type* classTemplate, const std::vector<std::string>& genericParamNames,
                              const std::unordered_map<std::string, Type*>& env) -> std::string {
   std::ostringstream key;
@@ -187,12 +238,31 @@ auto makeSpecializedClassKey(Type* classTemplate, const std::vector<std::string>
     auto it = env.find(name);
     key << "|";
     if (it != env.end()) {
-      key << it->second->toString();
+      std::unordered_set<Type const*> active;
+      key << specializationArgKey(it->second, active);
       continue;
     }
     key << "<unbound:" << name << ">";
   }
   return key.str();
+}
+
+auto recordSpecialization(Type* specialized, Type* classTemplate,
+                          const std::vector<std::string>& genericParamNames,
+                          const std::unordered_map<std::string, Type*>& env) -> void {
+  if (specialized == nullptr || classTemplate == nullptr || specialized == classTemplate) {
+    return;
+  }
+  std::vector<Type*> args;
+  args.reserve(genericParamNames.size());
+  for (const auto& name : genericParamNames) {
+    auto it = env.find(name);
+    if (it == env.end() || it->second == nullptr) {
+      return;
+    }
+    args.push_back(it->second);
+  }
+  specialized->setSpecialization(classTemplate, std::move(args));
 }
 
 auto canonicalizeUnionMembers(std::vector<Type*> arms)

@@ -1,0 +1,19 @@
+// A class's static fields are one storage for every module: reads from an importer see the
+// initializer and writes made in either module (they read a zeroed copy before).
+import "static_field_cross_module_mod.les" as m
+from "static_field_cross_module_mod.les" import Counter
+
+if Counter.count != 41 or Counter.limit != 7 or Counter.label != "counter" {
+  exit(1)
+}
+if Counter.bump() != 42 or Counter.count != 42 or m.Counter.count != 42 {
+  exit(2)
+}
+Counter.count = 100
+if Counter.bump() != 101 {
+  exit(3)
+}
+Counter.label = "renamed"
+if m.Counter.label != "renamed" {
+  exit(4)
+}

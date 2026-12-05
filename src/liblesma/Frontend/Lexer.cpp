@@ -621,6 +621,7 @@ auto Lexer::addNumToken() -> std::unique_ptr<Token> {
              "Invalid numeric literal: use 0b, 0o, or 0x with a single leading 0 only");
   }
 
+  bool isFloat = false;
   // Look for a fractional part.
   if ((peek() == '.') && isDigit(peek(1))) {
     // Consume the "."
@@ -629,11 +630,33 @@ auto Lexer::addNumToken() -> std::unique_ptr<Token> {
     while (isDigit(peek())) {
       advance();
     }
-
-    return makeToken(TokenType::DOUBLE);
+    isFloat = true;
   }
 
-  return makeToken(TokenType::INTEGER);
+  // Look for an exponent: `e` or `E`, an optional sign, then at least one digit (`1e5`, `2.5E-3`).
+  if (consumeExponent()) {
+    isFloat = true;
+  }
+
+  return makeToken(isFloat ? TokenType::DOUBLE : TokenType::INTEGER);
+}
+
+auto Lexer::consumeExponent() -> bool {
+  if (peek() != 'e' && peek() != 'E') {
+    return false;
+  }
+  int const signWidth = (peek(1) == '+' || peek(1) == '-') ? 1 : 0;
+  if (!isDigit(peek(1 + signWidth))) {
+    return false;
+  }
+  advance();
+  if (signWidth != 0) {
+    advance();
+  }
+  while (isDigit(peek())) {
+    advance();
+  }
+  return true;
 }
 
 auto Lexer::getLastToken() -> Token* {

@@ -182,6 +182,31 @@ auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
 auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  if (Type* narrowed = node->getNarrowedCalleeType(); narrowed != nullptr) {
+    // The optional function narrowed to its function (Typechecker): bound under its own name.
+    Value* holder = scope->lookup(node->getName());
+    if (holder == nullptr || holder->getLlvmValue() == nullptr) {
+      throw CodegenError(node->getSpan(), "Unknown function value {}", node->getName());
+    }
+    auto function = materializeNarrowedUnionValue(holder, narrowed, node->getName() + ".narrowed");
+    SymbolTable* const outer = scope;
+    scope = outer->createChildBlock("narrowed_call");
+    auto binding = std::make_unique<Value>(node->getName(), narrowed, function->getLlvmValue());
+    binding->setCategory(function->getLlvmValue()->getType()->isPointerTy()
+                             ? ValueCategory::ADDRESSABLE_STORAGE
+                             : ValueCategory::DIRECT_VALUE);
+    binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+    binding->setStoresFuncValuePair(true);
+    scope->insertSymbol(std::move(binding));
+    try {
+      result = genFuncCall(result, node, {});
+    } catch (...) {
+      scope = outer;
+      throw;
+    }
+    scope = outer;
+    return result;
+  }
   result = genFuncCall(result, node, {});
   return result;
 }
@@ -203,6 +228,10 @@ void Codegen::emitClassStaticMethodCall(std::unique_ptr<lesma::Value>& result, c
 
 void Codegen::emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
                                           lesma::Value* receiver, const FuncCall* method) {
+  if (method->getCallsFieldValue()) {
+    emitFunctionFieldCall(result, node, receiver, method);
+    return;
+  }
   std::vector<std::unique_ptr<lesma::Value>> argStorage;
   std::vector<lesma::Value*> args;
   evaluateCallArgValues(result, method, argStorage, args);
@@ -212,6 +241,38 @@ void Codegen::emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result,
   result = callMethodByName(result, node->getSpan(), receiver, method->getName(), args,
                             explicitTypeArgs, method->getResolvedSymbol(), method);
   emitReleaseOwnedCallArgs(args, method->getResolvedSymbol());
+}
+
+void Codegen::emitFunctionFieldCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                    lesma::Value* receiver, const FuncCall* call) {
+  // `obj.f(x)` with a function stored in field `f` (Typechecker marks it): load the field and
+  // call it as a function variable named `f`, which is how the typechecker checked the call.
+  lesma::Type* receiverType = receiver->getType();
+  while (receiverType != nullptr && receiverType->is(BaseType::TY_PTR) &&
+         receiverType->getElementType() != nullptr) {
+    receiverType = receiverType->getElementType();
+  }
+  Value* cls = lookupClassStructSymbol(result, receiverType);
+  if (cls == nullptr) {
+    throw CodegenError(node->getSpan(), "Cannot find the class of field {}", call->getName());
+  }
+  auto field = emitClassInstanceDataField(cls, receiver->getLlvmValue(), call->getName(),
+                                          call->getSpan(), true);
+  SymbolTable* const outer = scope;
+  scope = outer->createChildBlock("field_call");
+  auto binding = std::make_unique<Value>(call->getName(), field->getType(), field->getLlvmValue());
+  binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+  binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+  binding->setStoresFuncValuePair(true);
+  binding->setClosureCalleeUsesEnvParameter(field->getClosureCalleeUsesEnvParameter());
+  scope->insertSymbol(std::move(binding));
+  try {
+    result = genFuncCall(result, call, {});
+  } catch (...) {
+    scope = outer;
+    throw;
+  }
+  scope = outer;
 }
 
 void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node) {
@@ -308,14 +369,10 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
       auto castVal = cast(result, node->getSpan(), paramVal.get(), fields[i]->type);
       finalParams.push_back(castVal->getLlvmValue());
     }
+    std::vector<std::unique_ptr<Value>> defaultTemps;
     for (size_t i = paramsLLVM.size(); i < fields.size(); ++i) {
-      Field* pf = fields[i];
-      if (pf == nullptr || pf->defaultValue == nullptr) {
-        throw CodegenError(node->getSpan(),
-                           "Super call missing arguments without defaults for callee parameters");
-      }
-      auto castVal = cast(result, node->getSpan(), pf->defaultValue.get(), pf->type);
-      finalParams.push_back(castVal->getLlvmValue());
+      finalParams.push_back(emitDefaultArgument(result, node->getSpan(), fields[i],
+                                                "super." + method->getName(), defaultTemps));
     }
     lesma::Type* returnTy = resolved->getType()->getReturnType();
     if (returnTy != nullptr && !currentGenericTypes.empty() &&
@@ -330,6 +387,9 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
     llvm::Value* callResult = builder->CreateCall(calleeFn, finalParams);
     // The callee only borrows its arguments: release owned temporaries (`super.new(self, a + b)`).
     emitReleaseOwnedCallArgs(args, resolved, /*conversionsBorrow=*/true);
+    for (auto& temp : defaultTemps) {
+      releaseOwnedTemporary(temp.get());
+    }
     currentGenericTypes = std::move(savedGenerics);
     result = std::make_unique<Value>("", returnTy, callResult);
     if (returnTy != nullptr && TypeUtils::containsArcManagedValue(returnTy)) {
@@ -559,7 +619,14 @@ auto Codegen::callNamedFunction(
   };
   Value* symbol = nullptr;
   auto* selfSymbolTmp = selfSymbol;
-  auto* classSym = scope->lookupStruct(functionName);
+  // A module-qualified call (`m.Item(3)`) means that module's class, even if this module
+  // declares one with the same name.
+  SymbolTable* const qualifiedScope = std::exchange(moduleQualifiedCallScope, nullptr);
+  Value* classSym =
+      qualifiedScope != nullptr ? qualifiedScope->lookupStruct(functionName) : nullptr;
+  if (classSym == nullptr) {
+    classSym = scope->lookupStruct(functionName);
+  }
   if (classSym == nullptr && !specializationHomeScopes.empty() &&
       specializationHomeScopes.back() != nullptr) {
     // Generic code from another module names that module's classes, which the importing module
@@ -610,7 +677,9 @@ auto Codegen::callNamedFunction(
     }
   }
 
-  if (symbol == nullptr && classSym != nullptr && classSym->getType()->is(BaseType::TY_CLASS)) {
+  bool const constructsClass =
+      symbol == nullptr && classSym != nullptr && classSym->getType()->is(BaseType::TY_CLASS);
+  if (constructsClass) {
     auto* classLlvmType = getOrCreateLlvmType(classSym->getType());
     auto* classSize = builder->getInt64(
         theModule->getDataLayout().getTypeAllocSize(classLlvmType).getFixedValue());
@@ -633,6 +702,16 @@ auto Codegen::callNamedFunction(
       symbol = classSym->getConstructor();
     }
   } else if (symbol == nullptr) {
+    // `other.label()`: the function of that module, not a same-named one another import (or
+    // this module) exposes here.
+    if (qualifiedScope != nullptr) {
+      if (Value* qualified = qualifiedScope->lookupFunction(functionName, localParamTypes);
+          qualified != nullptr && qualified->getLlvmValue() != nullptr) {
+        symbol = qualified;
+      }
+    }
+  }
+  if (!constructsClass && symbol == nullptr) {
     auto directSignatureKey = makeCallableSignatureKey(functionName, localParamTypes);
     std::string directMangledLookup =
         getMangledName(span, functionName, localParamTypes, selfSymbol != nullptr);
@@ -708,6 +787,32 @@ auto Codegen::callNamedFunction(
         symbol = directIt->second;
       } else {
         symbol = scope->lookupFunction(functionName, localParamTypes);
+      }
+    }
+  }
+
+  // `split(a, b)` calling a free function must not become `a.split(b)`: an instance method's
+  // `self` parameter also matches a first argument of its class, so a by-name lookup can find the
+  // method; so can a static method with the same parameters (`make(1)` beside `R.make(v: int)`).
+  // The typechecker resolved the call to the free function.
+  if (symbol != nullptr && typecheckCalleeFallback != nullptr &&
+      symbol != typecheckCalleeFallback &&
+      symbol->getDeclarationKind() == ValueDeclarationKind::METHOD &&
+      typecheckCalleeFallback->getDeclarationKind() != ValueDeclarationKind::METHOD &&
+      typecheckCalleeFallback->getName() == functionName &&
+      typecheckCalleeFallback->getType() != nullptr &&
+      typecheckCalleeFallback->getType()->is(BaseType::TY_FUNCTION) &&
+      typecheckCalleeFallback->getType()->getGenericParams().empty()) {
+    symbol = typecheckCalleeFallback;
+    for (Value* candidate : scope->functionsNamedInChain(functionName)) {
+      if (typecheckCalleeFallback->getLlvmValue() != nullptr) {
+        break; // the typechecker's symbol is the lowered function itself
+      }
+      if (candidate->getDeclarationKind() != ValueDeclarationKind::METHOD &&
+          candidate->getLlvmValue() != nullptr &&
+          candidate->getType()->getFields().size() == localParamTypes.size()) {
+        symbol = candidate;
+        break;
       }
     }
   }
@@ -853,17 +958,14 @@ auto Codegen::callNamedFunction(
     throw CodegenError(span, "Symbol {} is not a function or constructor.", functionName);
   }
 
+  // Defaults evaluated for this call (a `str`): owned temporaries, released after the call.
+  std::vector<std::unique_ptr<Value>> defaultTemps;
   if (callableLesmaType->getFields().size() > localParamsLLVM.size()) {
     auto fields = callableLesmaType->getFields();
     for (size_t i = localParamsLLVM.size(); i < fields.size(); ++i) {
-      auto* field = fields[i];
-      if (field->defaultValue == nullptr) {
-        throw CodegenError(
-            span, "Something bad happened, lookup found a function with incorrect defaults",
-            functionName);
-      }
-      localParamsLLVM.push_back(field->defaultValue->getLlvmValue());
-      localParamTypes.push_back(field->type);
+      localParamsLLVM.push_back(
+          emitDefaultArgument(result, span, fields[i], functionName, defaultTemps));
+      localParamTypes.push_back(fields[i]->type);
     }
   }
 
@@ -965,7 +1067,9 @@ auto Codegen::callNamedFunction(
       if (pf->type->is(BaseType::TY_CLASS)) {
         plt = builder->getPtrTy();
       } else if (pf->type->is(BaseType::TY_FUNCTION)) {
-        plt = getFuncValuePairLlvmType();
+        // A function argument is passed as a pointer to its closure pair, as functions and
+        // lambdas declare such parameters (spilled below).
+        plt = builder->getPtrTy();
       } else if (pf->type->is(BaseType::TY_PTR)) {
         plt = builder->getPtrTy();
       }
@@ -987,6 +1091,7 @@ auto Codegen::callNamedFunction(
       llvmRetType = retType->getLlvmType();
     }
     llvm::FunctionType* callTy = llvm::FunctionType::get(llvmRetType, callParamTypes, false);
+    spillFuncValuePairArgs(callTy, callArgs);
     return builder->CreateCall(callTy, calleePtr, callArgs);
   };
 
@@ -1055,6 +1160,9 @@ auto Codegen::callNamedFunction(
   }
 
   for (auto& temp : convertedTemps) {
+    releaseOwnedTemporary(temp.get());
+  }
+  for (auto& temp : defaultTemps) {
     releaseOwnedTemporary(temp.get());
   }
   // The callee actually called (a class call resolves to its constructor here), for releasing
@@ -1256,6 +1364,12 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
     emitStoreListLength(bufferType, bufferHandle, newLength);
     Value popped("", bufferType->getElementType(), poppedValue);
+    if (TypeUtils::isFunctionType(bufferType->getElementType())) {
+      popped.setStoresFuncValuePair(true);
+      popped.setCategory(ValueCategory::DIRECT_VALUE);
+    }
+    // Moved out of the list (see the __buffer_pop intrinsic): wrapping must not retain it again.
+    popped.setArcOwnedValue(TypeUtils::containsArcManagedValue(bufferType->getElementType()));
     auto poppedWrapped = cast(result, span, &popped, popType);
     if (TypeUtils::containsArcManagedValue(bufferType->getElementType()) &&
         poppedWrapped != nullptr) {
@@ -1614,6 +1728,21 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
     }
     directMethod = scope->lookupFunction(methodName, paramTypes, FunctionLookupKind::VALUE, nullptr,
                                          nullptr, requiredGenericArity);
+    // A free function whose first parameter has the receiver's type also matches (`split(a, b)`
+    // for `a.split(b)`): look among the receiver class's members first.
+    if (directMethod != nullptr &&
+        directMethod->getDeclarationKind() != ValueDeclarationKind::METHOD &&
+        canonicalReceiverType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+      for (Type* owner = canonicalReceiverType; owner != nullptr;
+           owner = owner->getClassSuperclass()) {
+        if (Value* member = scope->lookupFunction(methodName, paramTypes, FunctionLookupKind::VALUE,
+                                                  nullptr, owner, requiredGenericArity);
+            member != nullptr) {
+          directMethod = member;
+          break;
+        }
+      }
+    }
     directMethod = preferImportedMethodWithBody(directMethod);
   }
   if (emittedEnumMonomorph && receiverType->is(BaseType::TY_ENUM) &&
@@ -1702,6 +1831,11 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
           convertedTemps.push_back(std::move(castVal)); // retained by the conversion
         }
       }
+      // Trailing parameters the call left out take their defaults, as for free functions.
+      for (size_t i = paramsLLVM.size(); i < fields.size(); ++i) {
+        finalParams.push_back(
+            emitDefaultArgument(result, span, fields[i], methodName, convertedTemps));
+      }
       lesma::Type* returnTy = directMethod->getType()->getReturnType();
       if (returnTy != nullptr && !currentGenericTypes.empty() &&
           typeContainsUnboundGeneric(returnTy)) {
@@ -1743,6 +1877,13 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
         llvm::Value* recvPtr = receiverForCall->getLlvmValue();
         llvm::Value* vtablePtrAddr = builder->CreateStructGEP(st, recvPtr, 0, "vtable.ptr.ptr");
         llvm::Value* vtablePtr = builder->CreateLoad(ptrTy, vtablePtrAddr, "vtable.ptr");
+        // Objects of a class that had no subclass where they were constructed (another module)
+        // carry no vtable (emitInitClassVtablePointer): use the static type's.
+        if (llvm::GlobalVariable* staticVtable = getOrEmitClassVtableGlobal(receiverType, nullptr);
+            staticVtable != nullptr) {
+          vtablePtr = builder->CreateSelect(builder->CreateIsNull(vtablePtr, "vtable.missing"),
+                                            staticVtable, vtablePtr, "vtable.ptr.or.static");
+        }
         auto* arrTy = llvm::ArrayType::get(ptrTy, vtableArrayLen);
         llvm::Value* fnPtrSlot = builder->CreateGEP(
             arrTy, vtablePtr, {builder->getInt64(0), builder->getInt64(vtableSlot)}, "vt.fn.ptr");
@@ -1802,6 +1943,8 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
   std::vector<lesma::Type*> explicitTypeArgs;
+  // `m.Item(3)`: this call (not those in its arguments) names module m's class.
+  SymbolTable* const qualifiedScope = std::exchange(moduleQualifiedCallScope, nullptr);
 
   for (auto* arg : extraParams) {
     appendCallableArgument(arg, paramTypes, paramsLLVM);
@@ -1884,6 +2027,7 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
     return genListIntrinsicCall(result, node, paramTypes, paramsLLVM);
   }
   lastCalledFunctionSymbol = nullptr;
+  moduleQualifiedCallScope = qualifiedScope;
   auto callResult = callNamedFunction(
       result, node->getSpan(), node->getName(), paramTypes, paramsLLVM, explicitTypeArgs,
       node->getResolvedSymbol(), node->getAllocatedClassMonomorph(), &node->getGenericBindingEnv());
@@ -1892,4 +2036,35 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
                                                                : node->getResolvedSymbol(),
                            /*conversionsBorrow=*/true);
   return callResult;
+}
+
+auto Codegen::visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  setDebugLoc(node->getSpan());
+  auto callee = node->getCallee()->accept(*this);
+  if (callee == nullptr || callee->getType() == nullptr ||
+      !callee->getType()->is(BaseType::TY_FUNCTION) || callee->getLlvmValue() == nullptr) {
+    throw CodegenError(node->getCallee()->getSpan(), "Cannot call this expression");
+  }
+  // As the typechecker did: bind the value under the call's name and call that variable.
+  SymbolTable* const outer = scope;
+  scope = outer->createChildBlock("call_expr");
+  auto binding =
+      std::make_unique<Value>(node->bindingName(), callee->getType(), callee->getLlvmValue());
+  binding->setCategory(callee->getLlvmValue()->getType()->isPointerTy()
+                           ? ValueCategory::ADDRESSABLE_STORAGE
+                           : ValueCategory::DIRECT_VALUE);
+  binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+  binding->setStoresFuncValuePair(true);
+  binding->setClosureCalleeUsesEnvParameter(callee->getClosureCalleeUsesEnvParameter());
+  scope->insertSymbol(std::move(binding));
+  try {
+    result = genFuncCall(result, node->getCall(), {});
+  } catch (...) {
+    scope = outer;
+    throw;
+  }
+  scope = outer;
+  releaseOwnedTemporary(callee.get());
+  return result;
 }

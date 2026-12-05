@@ -1,0 +1,38 @@
+// Types used through the module name in qualified_names.les.
+export class Item {
+  let n: int
+
+  func new(n: int) {
+    self.n = n
+  }
+
+  static func make(n: int) -> Item {
+    return Item(n * 10)
+  }
+
+  func get() -> int {
+    return self.n
+  }
+}
+
+export class Holder<T> {
+  let value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+}
+
+export enum Kind {
+  Small
+  Large
+}
+
+export enum Shape {
+  Circle(float)
+  Square(float)
+}
+
+export func build(n: int) -> Item {
+  return Item(n)
+}

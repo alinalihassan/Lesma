@@ -1,0 +1,39 @@
+// Closures kept in lists and dicts: each element is the closure (code and captured values), so
+// one made in another function still works after that function returned.
+func makeAdder(n: int) -> func(int) -> int {
+  return func(x: int) -> int => x + n
+}
+
+var adders: list<func(int) -> int> = []
+var i = 0
+while i < 3 {
+  adders.push(makeAdder(i * 10))
+  i += 1
+}
+var total = 0
+for add in adders {
+  total += add(1)
+}
+if total != 33 {
+  exit(1)
+}
+let second = adders[1]
+let last = adders.pop()
+if second(5) != 15 or last is null {
+  exit(2)
+}
+if last(0) != 20 or adders.len() != 2 {
+  exit(5)
+}
+
+var ops: dict<str, func(int) -> int> = {}
+ops["inc"] = makeAdder(1)
+ops["dbl"] = func(x: int) -> int => x * 2
+if ops["inc"](4) != 5 or ops["dbl"](4) != 8 {
+  exit(3)
+}
+let inc = ops["inc"]
+ops["inc"] = makeAdder(100)
+if inc(1) != 2 or ops["inc"](1) != 101 {
+  exit(4)
+}

@@ -1,0 +1,16 @@
+// A generic class method is compiled for each type argument; one whose body needs an operator
+// the type lacks (`==` here) is fine as long as nothing calls it.
+class Point {
+  var x: int
+}
+var points: list<Point> = []
+points.push(Point(2))
+points.push(Point(1))
+points.sort(func(a: Point, b: Point) -> bool => a.x < b.x)
+if points[0].x != 1 or points.isEmpty() {
+  exit(1)
+}
+let words = ["pear", "apple", "fig"]
+if words.sorted()[0] != "apple" or not words.contains("fig") {
+  exit(2)
+}

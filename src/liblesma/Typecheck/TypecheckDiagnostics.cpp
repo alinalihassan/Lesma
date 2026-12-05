@@ -89,7 +89,7 @@ void Typechecker::emitWarning(llvm::SMRange span, std::string message) {
 }
 
 void Typechecker::recoverFromTypeError(const TypeCheckError& err) {
-  if (warningDiagnostics == nullptr) {
+  if (warningDiagnostics == nullptr || deferringTopLevelStatement) {
     throw err;
   }
   if (mainFileIsStdlib()) {

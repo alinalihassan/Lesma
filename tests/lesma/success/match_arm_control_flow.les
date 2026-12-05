@@ -1,0 +1,214 @@
+// Loops, break/continue, return, nested matches and lambdas inside match arms see the arm's
+// bindings and locals.
+class Item {
+  var v: int
+}
+
+func items() -> list<Item> {
+  return [Item(1), Item(2), Item(3)]
+}
+
+func forInArm(r: Result<int, str>) -> str {
+  var out = ""
+  match r {
+    Result.Ok(v) => {
+      var spans: list<str> = []
+      for x in items() {
+        spans.push("${x.v + v}")
+      }
+      out = " ".join(spans)
+    }
+    Result.Err(e) => {
+      out = e
+    }
+  }
+  return out
+}
+
+func whileBreakContinue(r: Result<int, str>) -> int {
+  var total = 0
+  match r {
+    Result.Ok(limit) => {
+      var i = 0
+      while true {
+        i += 1
+        if i > limit {
+          break
+        }
+        if i % 2 == 0 {
+          continue
+        }
+        total += i
+      }
+      for x in [10, 20, 30] {
+        if x == 20 {
+          continue
+        }
+        if x == 30 {
+          break
+        }
+        total += x + limit
+      }
+    }
+    Result.Err(_) => {
+      total = -1
+    }
+  }
+  return total
+}
+
+func returnFromLoopInArm(r: Result<int, str>) -> int {
+  match r {
+    Result.Ok(target) => {
+      for x in [1, 2, 3, 4] {
+        if x == target {
+          return x * 100
+        }
+      }
+      return 0
+    }
+    Result.Err(_) => {
+      return -1
+    }
+  }
+}
+
+func nested(outer: Result<int, str>, inner: Result<int, str>) -> int {
+  var total = 0
+  match outer {
+    Result.Ok(a) => {
+      match inner {
+        Result.Ok(b) => {
+          for x in [1, 2] {
+            total += x * a + b
+          }
+        }
+        Result.Err(_) => {
+          total = a
+        }
+      }
+    }
+    Result.Err(_) => {
+      total = -1
+    }
+  }
+  return total
+}
+
+func armsInsideLoop() -> int {
+  var total = 0
+  let results = [Result<int, str>.Ok(1), Result<int, str>.Err("x"), Result<int, str>.Ok(5)]
+  for r in results {
+    match r {
+      Result.Ok(v) => {
+        var k = 0
+        while k < v {
+          k += 1
+        }
+        for x in [k] {
+          total += x
+        }
+      }
+      Result.Err(e) => {
+        for c in [e, e] {
+          total += c.len() * 100
+        }
+      }
+    }
+  }
+  return total
+}
+
+func valueMatch(n: int) -> int {
+  var total = 0
+  match n {
+    1 => {
+      let base = 10
+      for x in [1, 2] {
+        total += base + x
+      }
+    }
+    else => {
+      let base = 1000
+      for x in [n] {
+        total += base + x
+      }
+    }
+  }
+  return total
+}
+
+func matchValueWithLoop(r: Result<int, str>) -> int {
+  let n = match r {
+    Result.Ok(v) => {
+      var acc = 0
+      for x in [1, 2, 3] {
+        acc += x * v
+      }
+      acc
+    }
+    Result.Err(_) => 0
+  }
+  return n
+}
+
+func lambdaInArm(r: Result<int, str>) -> int {
+  var total = 0
+  match r {
+    Result.Ok(v) => {
+      let scale = 3
+      let f = func(x: int) -> int {
+        return x * v * scale
+      }
+      for x in [1, 2] {
+        total += f(x)
+      }
+    }
+    Result.Err(_) => {
+      total = -1
+    }
+  }
+  return total
+}
+
+if forInArm(Result<int, str>.Ok(1)) != "2 3 4" {
+  exit(1)
+}
+if forInArm(Result<int, str>.Err("bad")) != "bad" {
+  exit(2)
+}
+if whileBreakContinue(Result<int, str>.Ok(5)) != 9 + 15 {
+  exit(3)
+}
+if returnFromLoopInArm(Result<int, str>.Ok(3)) != 300 {
+  exit(4)
+}
+if returnFromLoopInArm(Result<int, str>.Ok(9)) != 0 {
+  exit(5)
+}
+if nested(Result<int, str>.Ok(2), Result<int, str>.Ok(1)) != 8 {
+  exit(6)
+}
+if armsInsideLoop() != 206 {
+  exit(7)
+}
+if valueMatch(1) != 23 or valueMatch(7) != 1007 {
+  exit(8)
+}
+if matchValueWithLoop(Result<int, str>.Ok(2)) != 12 {
+  exit(9)
+}
+if lambdaInArm(Result<int, str>.Ok(2)) != 18 {
+  exit(10)
+}
+
+let pick: func(int) -> int = func(n: int) -> int {
+  var acc = 0
+  for x in [n, n] {
+    acc += x
+  }
+  return acc
+}
+if pick(4) != 8 {
+  exit(13)
+}

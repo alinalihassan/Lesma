@@ -20,6 +20,7 @@
 #include "nameof.hpp"
 
 #include "liblesma/AST/ASTVisitor.h"
+#include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Symbol/Value.h"
 #include "liblesma/Token/TokenType.h"
 
@@ -59,6 +60,7 @@ enum class ASTKind : std::uint8_t {
   TypeExpr,
   LambdaExpr,
   FuncCall,
+  CallExpr,
   SuperExpr,
   BinaryOp,
   SubscriptOp,
@@ -140,7 +142,9 @@ private:
   std::vector<CommentTrivia> leadingComments;
   std::optional<CommentTrivia> trailingComment;
   unsigned extraBlankLinesBefore = 0;
+  unsigned extraBlankLinesAfterLeadingComments = 0;
   std::vector<CommentTrivia> trailingDetachedComments;
+  mutable bool usesLaterDeclarations = false;
   unsigned extraBlankLinesBeforeTrailingDetachedComments = 0;
 
 public:
@@ -165,6 +169,19 @@ public:
 
   [[nodiscard]] auto getExtraBlankLinesBefore() const -> unsigned { return extraBlankLinesBefore; }
   auto setExtraBlankLinesBefore(unsigned blankLines) -> void { extraBlankLinesBefore = blankLines; }
+
+  /** Set by the typechecker on a top-level statement that uses a function or class declared
+   *  further down the file (`let t = make()` above `func make`): codegen declares those first. */
+  [[nodiscard]] auto getUsesLaterDeclarations() const -> bool { return usesLaterDeclarations; }
+  auto setUsesLaterDeclarations(bool uses) const -> void { usesLaterDeclarations = uses; }
+
+  /** Blank lines between the leading comments and the statement (after a file header comment). */
+  [[nodiscard]] auto getExtraBlankLinesAfterLeadingComments() const -> unsigned {
+    return extraBlankLinesAfterLeadingComments;
+  }
+  auto setExtraBlankLinesAfterLeadingComments(unsigned blankLines) -> void {
+    extraBlankLinesAfterLeadingComments = blankLines;
+  }
 
   [[nodiscard]] auto getTrailingDetachedComments() const -> const std::vector<CommentTrivia>& {
     return trailingDetachedComments;
@@ -378,6 +395,8 @@ public:
   }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
+  /** Hands over the type arguments (`int` of `Pair<int>`), for a parser that rebuilds the type. */
+  auto takeTypeArgs() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(typeArgs); }
   /// Base identifier for symbol lookup (e.g. `Pair` for `Pair<int>`). Plain `getName()` keeps the
   /// full generic spelling for display and diagnostics.
   [[nodiscard]] auto getLookupName() const -> std::string {
@@ -905,6 +924,7 @@ private:
   bool isPrivate = false;
   /** Class body: must be true to override an inherited instance method (same name + parameters). */
   bool declaresOverload = false;
+  bool bodySkipped = false;
   /** Class body: no implicit `self` (`static func`). */
   bool isStatic = false;
   /** Set by typechecker: the symbol for this overload (used by LSP for hover/definition). */
@@ -955,7 +975,14 @@ public:
     }
     return result;
   }
+  /** The body; null for a declaration without one, and for a body the parser skipped. */
   [[nodiscard]] [[maybe_unused]] auto getBody() const -> Compound* { return body.get(); }
+  /** Whether the function has a body (also when the parser skipped it). */
+  [[nodiscard]] auto hasBody() const -> bool { return body != nullptr || bodySkipped; }
+  /** The parser left the body out (Parser::setSkipFunctionBodies): nothing may check or
+   *  generate it. */
+  [[nodiscard]] auto isBodySkipped() const -> bool { return bodySkipped; }
+  auto markBodySkipped() -> void { bodySkipped = true; }
   [[nodiscard]] [[maybe_unused]] auto getVarArgs() const -> bool { return varargs; }
   [[nodiscard]] [[maybe_unused]] auto isExported() const -> bool { return exported; }
   /** Symbol for this declaration (set by typechecker; used by LSP for overload resolution). */
@@ -1109,6 +1136,8 @@ private:
   std::vector<std::unique_ptr<Parameter>> parameters;
   bool varargs;
   bool exported;
+  /** `func extern "curl" ...`: the C library that defines the function (empty: the C runtime). */
+  std::string library;
   /** Set by typechecker: resolved symbol for this declaration. */
   mutable Value* resolvedSymbol = nullptr;
   mutable SymbolTable* genericScope = nullptr;
@@ -1116,10 +1145,12 @@ private:
 public:
   ExternFuncDecl(llvm::SMRange loc, std::string name, llvm::SMRange nameSpan,
                  std::vector<GenericParamDecl> genericParams, std::unique_ptr<TypeExpr> returnType,
-                 std::vector<std::unique_ptr<Parameter>> parameters, bool varargs, bool exported)
+                 std::vector<std::unique_ptr<Parameter>> parameters, bool varargs, bool exported,
+                 std::string library = {})
       : Statement(loc), name(std::move(name)), nameSpan(nameSpan),
         genericParams(std::move(genericParams)), returnType(std::move(returnType)),
-        parameters(std::move(parameters)), varargs(varargs), exported(exported) {}
+        parameters(std::move(parameters)), varargs(varargs), exported(exported),
+        library(std::move(library)) {}
 
   auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
     return visitor.visit(this);
@@ -1152,6 +1183,7 @@ public:
   }
   [[nodiscard]] [[maybe_unused]] auto getVarArgs() const -> bool { return varargs; }
   [[nodiscard]] [[maybe_unused]] auto isExported() const -> bool { return exported; }
+  [[nodiscard]] auto getLibrary() const -> const std::string& { return library; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getGenericScope() const -> SymbolTable* { return genericScope; }
@@ -1273,6 +1305,11 @@ private:
   mutable Value* resolvedSymbol = nullptr;
   /** When true, codegen calls the base implementation (from `super.method(...)`). */
   mutable bool superDispatch = false;
+  /** `obj.f(x)` where `f` is a field holding a function (not a method): call its value. */
+  mutable bool callsFieldValue = false;
+  /** `f(x)` where `f` is an optional function narrowed to its function type (`if f is null
+   *  { return }`): the function to call, else null. */
+  mutable Type* narrowedCalleeType = nullptr;
   /** Canonical specialized class type chosen by typecheck for `ClassName(...)`/`new(...)`. */
   mutable Type* allocatedClassMonomorph = nullptr;
   /** Canonical specialized enum type chosen by typecheck for contextual variant construction. */
@@ -1296,6 +1333,10 @@ public:
   [[nodiscard]] auto getSuperDispatch() const -> bool { return superDispatch; }
   auto setSuperDispatch(bool value) const -> void { superDispatch = value; }
   [[nodiscard]] auto getAllocatedClassMonomorph() const -> Type* { return allocatedClassMonomorph; }
+  [[nodiscard]] auto getCallsFieldValue() const -> bool { return callsFieldValue; }
+  auto setCallsFieldValue(bool value) const -> void { callsFieldValue = value; }
+  [[nodiscard]] auto getNarrowedCalleeType() const -> Type* { return narrowedCalleeType; }
+  auto setNarrowedCalleeType(Type* type) const -> void { narrowedCalleeType = type; }
   auto setAllocatedClassMonomorph(Type* t) const -> void { allocatedClassMonomorph = t; }
   [[nodiscard]] auto getContextualEnumMonomorph() const -> Type* { return contextualEnumMonomorph; }
   auto setContextualEnumMonomorph(Type* t) const -> void { contextualEnumMonomorph = t; }
@@ -1450,6 +1491,48 @@ public:
   }
 };
 
+/**
+ * A call of an expression's value: `(func() -> int => 1)()`, `makeAdder(1)(2)`, `handlers[0](x)`.
+ * The arguments live in \c call, a FuncCall named \c bindingName(): the typechecker and codegen
+ * bind the callee's value under that name and check / lower the call as one of a function
+ * variable.
+ */
+class CallExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::CallExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::CallExpr; }
+
+private:
+  std::unique_ptr<Expression> callee;
+  std::unique_ptr<FuncCall> call;
+
+public:
+  CallExpr(llvm::SMRange loc, std::unique_ptr<Expression> callee, std::unique_ptr<FuncCall> call)
+      : Expression(loc), callee(std::move(callee)), call(std::move(call)) {}
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
+
+  [[nodiscard]] auto getCallee() const -> Expression* { return callee.get(); }
+  [[nodiscard]] auto getCall() const -> FuncCall* { return call.get(); }
+  [[nodiscard]] auto getArguments() const -> std::vector<Expression*> {
+    return call->getArguments();
+  }
+  /** Name of the call's FuncCall: unique per call site, never a source identifier. */
+  [[nodiscard]] auto bindingName() const -> std::string { return call->getName(); }
+
+  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
+      -> std::string override {
+    std::string out = "(" + callee->toString(srcMgr, prefix, isTail) + ")(";
+    bool first = true;
+    for (Expression* arg : call->getArguments()) {
+      out += (first ? "" : ", ") + arg->toString(srcMgr, prefix, isTail);
+      first = false;
+    }
+    return out + ")";
+  }
+};
+
 class SubscriptOp : public Expression {
 public:
   [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::SubscriptOp; }
@@ -1557,6 +1640,9 @@ struct MatchArm {
   std::unique_ptr<Expression> body;
   std::vector<CommentTrivia> leadingComments;
   unsigned extraBlankLinesBefore = 0;
+  /// The typechecker's scope for this arm (its bindings and locals). Codegen fills in the same
+  /// symbols, so code that resolves names through typechecker scopes (a `for` body) sees them.
+  mutable SymbolTable* bodyScope = nullptr;
 };
 
 class MatchExpr : public Expression {
@@ -1712,6 +1798,13 @@ public:
 
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
   [[nodiscard]] [[maybe_unused]] auto getExpression() const -> Expression* { return expr.get(); }
+
+  /** `-9223372036854775808`: INT64_MIN, an `int`, although the literal alone is a `uint64`. */
+  [[nodiscard]] auto isNegatedInt64MinLiteral() const -> bool {
+    auto const* lit = llvm::dyn_cast_if_present<Literal>(expr.get());
+    return op == TokenType::MINUS && lit != nullptr && lit->getType() == TokenType::INTEGER &&
+           integerLiteralIsInt64MinMagnitude(lit->getValue());
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {

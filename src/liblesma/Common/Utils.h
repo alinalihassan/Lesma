@@ -50,6 +50,8 @@ struct CLIOptions {
   bool timePasses = false;
   /** Write a Chrome trace of the compile to this file (`--time-trace`); empty: off. */
   std::string timeTraceFile;
+  /** `lesma run file.les a b`: the program's own arguments (`a`, `b`). */
+  std::vector<std::string> programArgs;
 };
 
 /** Smallest event (microseconds) a `--time-trace` keeps; Lesma's programs compile in

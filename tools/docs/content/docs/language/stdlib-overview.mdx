@@ -35,10 +35,29 @@ Except when compiling `base.les` itself, Lesma implicitly loads that module. Com
 available in everyday code include:
 
 - `print`, `input`, `exit`
-- `str`, `list<T>`, `dict<K, V>`, `range`
+- `str`, `list<T>`, `dict<K, V>`, `range`, `StringBuilder`, `chr`, `ord`
 - `Iterator<T>`, `Iterable<T>`
 - `Display`
 - `Result<T, E>`
+
+## Collections in the prelude
+
+`list<T>` has `push`, `pop`, `get`, `insert`, `removeAt`, `remove`, `extend`, `slice`, `reverse`,
+`reversed`, `contains`, `indexOf`, `count`, `first`, `last`, `isEmpty`, `map`, `filter`, `reduce`,
+`some`, `every`, `find`, `forEach`, and stable `sort()` / `sort(less)` / `sorted()`.
+Methods that compare elements (`contains`, `indexOf`, `remove`, `count` use `==`; `sort()` uses
+`<`) work for element types that define those operators, and are a compile error otherwise.
+
+`dict<K, V>` has `get`, `set`, `has`, `getOr`, `remove`, `keys`, `values`, `items` (a
+`list<(K, V)>` of pairs), `copy`, `clear`, `isEmpty`, and `for key in d` iterates its keys in
+insertion order.
+
+`str` adds `parseInt()` / `parseFloat()` (null when the text is not a number), `slice`,
+`lastIndexOf`, `count`, `lines`, `removePrefix` / `removeSuffix`, `byteAt`, `isDigit`,
+`isAlpha`, `isAlnum`, `isSpace`, the static `str.fromByte(65)` (`"A"`, like `chr`) and the
+comparison operators `<`, `<=`, `>`, `>=`. Build long
+strings with `StringBuilder` instead of `s = s + piece` in a loop, which copies the string on every
+step.
 
 ## JSON
 

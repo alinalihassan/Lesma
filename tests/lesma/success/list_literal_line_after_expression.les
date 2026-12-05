@@ -1,0 +1,13 @@
+// A line that starts with `[` is a list literal of its own, not a subscript of the line before
+// (a line starting with `.` still continues a method chain).
+var log: list<int> = []
+let n = 5
+[1, 2, 3].forEach(func(x: int) => log.push(x * n))
+if log.len() != 3 or log[2] != 15 {
+  exit(1)
+}
+let total = [10, 20]
+  .len()
+if total != 2 {
+  exit(2)
+}

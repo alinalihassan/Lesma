@@ -1,0 +1,29 @@
+// Calling a function stored in a field: `self.f(x)` inside the class, `obj.f(x)` outside,
+// with plain lambdas and closures that capture state.
+class Pipe {
+  var step: func(int) -> int
+  var name: str
+
+  func new(step: func(int) -> int, name: str) {
+    self.step = step
+    self.name = name
+  }
+  func run(x: int) -> int {
+    return self.step(self.step(x))
+  }
+}
+
+let triple = Pipe(func(x: int) -> int => x * 3, "triple")
+if triple.run(2) != 18 or triple.step(5) != 15 {
+  exit(1)
+}
+
+var offset = 10
+let shift = Pipe(func(x: int) -> int => x + offset, "shift")
+if shift.step(1) != 11 or shift.run(0) != 20 {
+  exit(2)
+}
+shift.step = func(x: int) -> int => x - 1
+if shift.step(1) != 0 or shift.name != "shift" {
+  exit(3)
+}

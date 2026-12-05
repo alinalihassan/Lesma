@@ -54,6 +54,25 @@ func max_val<T>(a: T, b: T) -> T {
 }
 ```
 
+Type arguments are inferred from the arguments, also through generic types and function
+types; you can still pass them explicitly (`count<int>([1, 2])`):
+
+```les
+func count<T>(xs: list<T>) -> int {
+    return xs.len()
+}
+func mapAll<T, U>(xs: list<T>, f: func(T) -> U) -> list<U> {
+    var out: list<U> = []
+    for x in xs {
+        out.push(f(x))
+    }
+    return out
+}
+
+print(count([1, 2, 3]))                                  // T = int
+let labels = mapAll([1, 2], func(x: int) -> str => "#${x}") // T = int, U = str: list<str>
+```
+
 ## Bounds
 
 Require that a type parameter implements a trait:

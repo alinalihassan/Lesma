@@ -311,7 +311,8 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
       builder->SetInsertPoint(loopBody);
       auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, index);
       auto* elementVal = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
-      emitReleaseLoadedValue(listType->getElementType(), elementVal, false);
+      emitReleaseLoadedValue(listType->getElementType(), elementVal,
+                             TypeUtils::isFunctionType(listType->getElementType()));
       builder->CreateBr(loopInc);
       builder->SetInsertPoint(loopInc);
       builder->CreateStore(builder->CreateAdd(builder->CreateLoad(builder->getInt64Ty(), indexPtr),
@@ -367,9 +368,14 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
       throw CodegenError(node->getSpan(), "__buffer_get expects buffer and index");
     }
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
-    return std::make_unique<Value>(
+    auto element = std::make_unique<Value>(
         "", listType->getElementType(),
         builder->CreateLoad(getListStoredElementType(listType), elementPtr));
+    if (TypeUtils::isFunctionType(listType->getElementType())) {
+      element->setStoresFuncValuePair(true); // the stored closure pair (getListStoredElementType)
+      element->setCategory(ValueCategory::DIRECT_VALUE);
+    }
+    return element;
   }
   case BuiltinIntrinsicKind::BufferSet: {
     if (paramTypes.size() != 3U || paramsLLVM.size() != 3U) {
@@ -386,7 +392,8 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                               setArg.getStoresFuncValuePair());
       }
       auto* oldElement = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
-      emitReleaseLoadedValue(listType->getElementType(), oldElement, false);
+      emitReleaseLoadedValue(listType->getElementType(), oldElement,
+                             TypeUtils::isFunctionType(listType->getElementType()));
     }
     builder->CreateStore(storedElement, elementPtr);
     return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
@@ -436,6 +443,13 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
     emitStoreListLength(listType, listHandle, newLength);
     Value popped("", listType->getElementType(), poppedValue);
+    if (TypeUtils::isFunctionType(listType->getElementType())) {
+      popped.setStoresFuncValuePair(true);
+      popped.setCategory(ValueCategory::DIRECT_VALUE);
+    }
+    // Moved out of the list, which no longer releases it: wrapping it in the optional must not
+    // retain it again (every popped str, object or closure leaked).
+    popped.setArcOwnedValue(TypeUtils::containsArcManagedValue(listType->getElementType()));
     auto poppedWrapped = cast(result, node->getSpan(), &popped, popType);
     if (TypeUtils::containsArcManagedValue(listType->getElementType()) &&
         poppedWrapped != nullptr) {

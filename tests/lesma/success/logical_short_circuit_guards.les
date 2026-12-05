@@ -1,0 +1,39 @@
+// `and` / `or` skip the right operand when the left decides: guards like `i < n and xs[i] ...`
+// must not evaluate the subscript (out of range exits the program).
+let xs = [5, 3]
+var calls = 0
+
+func touch() -> bool {
+  calls += 1
+  return true
+}
+let j = 2
+if j < xs.len() and xs[j] > 0 {
+  exit(1)
+}
+if not (j >= xs.len() or xs[j] > 0) {
+  exit(2)
+}
+if false and touch() {
+  exit(3)
+}
+if true or touch() {
+  calls += 0
+}
+if calls != 0 {
+  exit(4)
+}
+if not (true and touch()) or calls != 1 {
+  exit(5)
+}
+if not (false or touch()) or calls != 2 {
+  exit(6)
+}
+let maybe: str? = null
+if maybe is not null and maybe.len() > 0 {
+  exit(7)
+}
+let nested = false or true and (j > 1 or xs[9] == 0)
+if not nested {
+  exit(8)
+}

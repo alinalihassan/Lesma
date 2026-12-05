@@ -4,8 +4,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -101,39 +103,34 @@ auto Stdlib::portablePath(const std::string& path) -> std::string {
   return norm;
 }
 
-auto Stdlib::contentHash() -> const std::string& {
-  // The same for the built-in copy and an identical copy on disk, so objects compiled from one
-  // (Codegen::stdlibObjectPath) serve the other. Reading the few stdlib files takes microseconds.
-  static std::string const hash = []() -> std::string {
-    std::vector<std::pair<std::string, std::string>> files;
-    if (isEmbedded()) {
-      for (const EmbeddedFile& file : embeddedFiles()) {
-        files.emplace_back(file.name, file.contents);
-      }
-    } else {
-      std::error_code ec;
-      for (const auto& entry : std::filesystem::directory_iterator(root(), ec)) {
-        if (entry.path().extension() != ".les") {
-          continue;
-        }
-        auto buffer = llvm::MemoryBuffer::getFile(entry.path().string());
-        if (!buffer) {
-          continue;
-        }
-        files.emplace_back(entry.path().filename().string(), (*buffer)->getBuffer().str());
-      }
-    }
-    std::ranges::sort(files);
-    std::string all;
-    for (const auto& [name, contents] : files) {
-      all += fmt::format("{}|{}|", name, contents.size());
-      all += contents;
-    }
-    llvm::XXH128_hash_t const h =
-        llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(all.data()), all.size());
-    return fmt::format("{:016x}{:016x}", h.high64, h.low64);
-  }();
+auto Stdlib::sourceHashes() -> SourceHashes& {
+  static SourceHashes hashes;
+  return hashes;
+}
+
+auto Stdlib::recordSourceHash(const std::string& path, llvm::StringRef contents) -> uint64_t {
+  uint64_t const hash = llvm::xxh3_64bits(contents);
+  SourceHashes& known = sourceHashes();
+  std::lock_guard<std::mutex> const lock(known.mutex);
+  known.byPath.insert_or_assign(path, hash);
   return hash;
+}
+
+auto Stdlib::sourceHash(const std::string& path) -> uint64_t {
+  {
+    // openFile records the hash of every stdlib file it reads (the compiler reads each module it
+    // imports), so a file is only read here when nothing has read it yet.
+    SourceHashes& known = sourceHashes();
+    std::lock_guard<std::mutex> const lock(known.mutex);
+    if (auto it = known.byPath.find(path); it != known.byPath.end()) {
+      return it->second;
+    }
+  }
+  auto buffer = openFile(path);
+  if (!buffer) {
+    return 0;
+  }
+  return recordSourceHash(path, (*buffer)->getBuffer());
 }
 
 auto Stdlib::findEmbedded(std::string_view fileName) -> const EmbeddedFile* {
@@ -152,10 +149,15 @@ auto Stdlib::openFile(const std::string& path)
     if (file == nullptr) {
       return std::make_error_code(std::errc::no_such_file_or_directory);
     }
+    recordSourceHash(path, file->contents);
     // The generated arrays end in NUL, as the lexer expects of every buffer.
     return llvm::MemoryBuffer::getMemBuffer(file->contents, path, /*RequiresNullTerminator=*/true);
   }
-  return llvm::MemoryBuffer::getFile(path);
+  auto buffer = llvm::MemoryBuffer::getFile(path);
+  if (buffer && path.starts_with(root())) {
+    recordSourceHash(path, (*buffer)->getBuffer());
+  }
+  return buffer;
 }
 
 auto Stdlib::useOnDiskCopy() -> std::string {

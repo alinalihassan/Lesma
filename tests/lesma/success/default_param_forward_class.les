@@ -1,0 +1,24 @@
+// A default value may use a class or function declared later in the file.
+func area(s: Shape = Shape(2)) -> int {
+  return s.side * s.side
+}
+
+func scaled(n: int = defaultScale()) -> int {
+  return n * 10
+}
+
+class Shape {
+  var side: int
+
+  func new(side: int) {
+    self.side = side
+  }
+}
+
+func defaultScale() -> int {
+  return 3
+}
+
+if area() != 4 or area(Shape(3)) != 9 or scaled() != 30 or scaled(1) != 10 {
+  exit(1)
+}

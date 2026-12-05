@@ -1,0 +1,8 @@
+// Float `!=` is unordered: NaN differs from everything, itself included.
+let n = 0.0 / 0.0
+if not (n != n) or n == n {
+  exit(1)
+}
+if 1.5 != 1.5 or not (1.0 != 2.0) {
+  exit(2)
+}

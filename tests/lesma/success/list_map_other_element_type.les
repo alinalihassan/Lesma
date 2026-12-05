@@ -1,0 +1,42 @@
+// list.map / reduce / filter / find to and from other element types, including classes.
+class P {
+  var a: int
+  func new(a: int) {
+    self.a = a
+  }
+}
+
+let ps: list<P> = [P(1), P(2)]
+let tens = ps.map(func(p: P) -> int => p.a * 10)
+if tens[1] != 20 {
+  exit(1)
+}
+let strs = [1, 2, 3].map(func(k: int) -> str => "${k}")
+if strs[2] + "!" != "3!" {
+  exit(2)
+}
+let flags = [1, 2, 3].map(func(k: int) -> bool => k > 1)
+if flags[0] or not flags[2] {
+  exit(3)
+}
+let made = [3, 4].map(func(k: int) -> P => P(k))
+if made[1].a != 4 {
+  exit(4)
+}
+if [1, 2, 3].reduce(func(acc: str, k: int) -> str => acc + "${k}", "") != "123" {
+  exit(5)
+}
+if ps.reduce(func(acc: int, p: P) -> int => acc + p.a, 0) != 3 {
+  exit(6)
+}
+if ps.filter(func(p: P) -> bool => p.a > 1).len() != 1 {
+  exit(7)
+}
+let found = ps.find(func(p: P) -> bool => p.a == 2)
+if found is null {
+  exit(8)
+}
+let rounded = [1.5, 2.5].map(func(x: float) -> int => x as int)
+if rounded[1] != 2 {
+  exit(9)
+}

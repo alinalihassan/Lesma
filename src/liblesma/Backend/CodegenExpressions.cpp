@@ -285,6 +285,78 @@ auto Codegen::emitPowerOperation(std::unique_ptr<lesma::Value>& result, llvm::SM
   return std::make_unique<Value>("", finalType, powVal);
 }
 
+auto Codegen::emitShortCircuitLogical(const BinaryOp* node, lesma::Value* left)
+    -> std::unique_ptr<lesma::Value> {
+  bool const isAnd = node->getOperator() == TokenType::AND;
+  lesma::Type* boolType = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+  if (!left->getType()->is(BaseType::TY_BOOL)) {
+    throw CodegenError(node->getSpan(), "Cannot use non-booleans for {}: {}", isAnd ? "and" : "or",
+                       node->getLeft()->toString(sourceManager.get(), "", true));
+  }
+  // `a and b` evaluates b only when a is true, `a or b` only when a is false: b may depend on
+  // a (`i < n and xs[i] > 0`) or have side effects.
+  llvm::Function* fn = builder->GetInsertBlock()->getParent();
+  auto* rhsBlock =
+      llvm::BasicBlock::Create(theModule->getContext(), isAnd ? "and.rhs" : "or.rhs", fn);
+  auto* mergeBlock =
+      llvm::BasicBlock::Create(theModule->getContext(), isAnd ? "and.end" : "or.end", fn);
+  llvm::BasicBlock* lhsEnd = builder->GetInsertBlock();
+  if (isAnd) {
+    builder->CreateCondBr(left->getLlvmValue(), rhsBlock, mergeBlock);
+  } else {
+    builder->CreateCondBr(left->getLlvmValue(), mergeBlock, rhsBlock);
+  }
+  builder->SetInsertPoint(rhsBlock);
+  auto right = node->getRight()->accept(*this);
+  setDebugLoc(node->getSpan());
+  if (right == nullptr || !right->getType()->is(BaseType::TY_BOOL)) {
+    throw CodegenError(node->getSpan(), "Cannot use non-booleans for {}: {}", isAnd ? "and" : "or",
+                       node->getRight()->toString(sourceManager.get(), "", true));
+  }
+  llvm::BasicBlock* rhsEnd = builder->GetInsertBlock();
+  bool const rhsFallsThrough = !rhsEnd->hasTerminator();
+  if (rhsFallsThrough) {
+    builder->CreateBr(mergeBlock);
+  }
+  builder->SetInsertPoint(mergeBlock);
+  auto* phi = builder->CreatePHI(builder->getInt1Ty(), 2U, isAnd ? "and.result" : "or.result");
+  phi->addIncoming(isAnd ? builder->getFalse() : builder->getTrue(), lhsEnd);
+  if (rhsFallsThrough) {
+    phi->addIncoming(right->getLlvmValue(), rhsEnd);
+  }
+  return std::make_unique<Value>("", boolType, phi);
+}
+
+auto Codegen::comparesByReference(lesma::Type* finalType, lesma::Value* left, lesma::Value* right)
+    -> bool {
+  if (finalType != nullptr && finalType->is(BaseType::TY_PTR)) {
+    return false; // compared as pointers once cast to finalType
+  }
+  auto classOf = [](lesma::Value* v) -> lesma::Type* {
+    lesma::Type* t = v != nullptr ? v->getType() : nullptr;
+    if (t != nullptr && t->is(BaseType::TY_PTR)) {
+      t = t->getElementType();
+    }
+    bool const heldByPointer =
+        v != nullptr && v->getLlvmValue() != nullptr && v->getLlvmValue()->getType()->isPointerTy();
+    return t != nullptr && t->is(BaseType::TY_CLASS) && heldByPointer ? t : nullptr;
+  };
+  lesma::Type* l = classOf(left);
+  lesma::Type* r = classOf(right);
+  if (l == nullptr || r == nullptr) {
+    return false;
+  }
+  auto derivesFrom = [](lesma::Type* sub, lesma::Type* base) -> bool {
+    for (lesma::Type* t = sub; t != nullptr; t = t->getClassSuperclass()) {
+      if (t->isEqual(base)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  return derivesFrom(l, r) || derivesFrom(r, l);
+}
+
 auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
@@ -405,8 +477,19 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     }
     return result;
   }
+  if (node->getOperator() == TokenType::AND || node->getOperator() == TokenType::OR) {
+    result = emitShortCircuitLogical(node, left.get());
+    return result;
+  }
   auto right = node->getRight()->accept(*this);
   setDebugLoc(node->getSpan());
+  return emitBinaryOpOnValues(node, std::move(left), std::move(right));
+}
+
+auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::Value> left,
+                                   std::unique_ptr<lesma::Value> right)
+    -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
   lesma::Type* finalType =
       (node->getOperator() == TokenType::SHIFT_LEFT ||
        node->getOperator() == TokenType::SHIFT_RIGHT)
@@ -459,8 +542,9 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     llvm::Value* isActive =
         builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagTy, *memberIndex), "union.cmp.arm");
     if (memberTy->is(BaseType::TY_NULL)) {
-      return makeBoolCompareResult(isEqual ? isActive
-                                           : builder->CreateNot(isActive, "union.cmp.ne"));
+      llvm::Value* isNull = isEqual ? isActive : builder->CreateNot(isActive, "union.cmp.ne");
+      releaseOwnedTemporary(unionValue); // `f() == null`: the call's result is not kept
+      return makeBoolCompareResult(isNull);
     }
     llvm::BasicBlock* const activeBlock =
         llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.active", parent);
@@ -569,6 +653,15 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
         result = std::move(unionCmp);
         return result;
       }
+      if (auto optionalCmp = emitOptionalEquality(node, left.get(), right.get());
+          optionalCmp != nullptr) {
+        result = std::move(optionalCmp);
+        return result;
+      }
+      if (auto unionCmp = emitUnionEquality(node, left.get(), right.get()); unionCmp != nullptr) {
+        result = std::move(unionCmp);
+        return result;
+      }
     }
     if (ltyEq != nullptr && rtyEq != nullptr) {
       if (ltyEq->is(BaseType::TY_PTR) && rtyEq->is(BaseType::TY_INT)) {
@@ -590,6 +683,12 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     }
     if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
+      return result;
+    }
+    if (currentGenericTypes.empty() && comparesByReference(finalType, left.get(), right.get())) {
+      result = std::make_unique<Value>(
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+          builder->CreateICmpEQ(left->getLlvmValue(), right->getLlvmValue()));
       return result;
     }
     left = cast(result, node->getSpan(), left.get(), finalType);
@@ -665,6 +764,15 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
         result = std::move(unionCmp);
         return result;
       }
+      if (auto optionalCmp = emitOptionalEquality(node, left.get(), right.get());
+          optionalCmp != nullptr) {
+        result = std::move(optionalCmp);
+        return result;
+      }
+      if (auto unionCmp = emitUnionEquality(node, left.get(), right.get()); unionCmp != nullptr) {
+        result = std::move(unionCmp);
+        return result;
+      }
     }
     if (ltyNe != nullptr && rtyNe != nullptr) {
       if (ltyNe->is(BaseType::TY_PTR) && rtyNe->is(BaseType::TY_INT)) {
@@ -686,6 +794,12 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     }
     if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       result = std::move(overloaded);
+      return result;
+    }
+    if (currentGenericTypes.empty() && comparesByReference(finalType, left.get(), right.get())) {
+      result = std::make_unique<Value>(
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+          builder->CreateICmpNE(left->getLlvmValue(), right->getLlvmValue()));
       return result;
     }
     left = cast(result, node->getSpan(), left.get(), finalType);
@@ -723,7 +837,7 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
           "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
-          builder->CreateFCmpONE(left->getLlvmValue(), right->getLlvmValue()));
+          builder->CreateFCmpUNE(left->getLlvmValue(), right->getLlvmValue()));
       return result;
     }
 
@@ -858,28 +972,6 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     }
 
     break;
-  case TokenType::AND:
-    if (!left->getType()->is(BaseType::TY_BOOL) && !right->getType()->is(BaseType::TY_BOOL)) {
-      throw CodegenError(node->getSpan(), "Cannot use non-booleans for and: {} - {}",
-                         node->getLeft()->toString(sourceManager.get(), "", true),
-                         node->getRight()->toString(sourceManager.get(), "", true));
-    }
-
-    result = std::make_unique<Value>(
-        "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
-        builder->CreateLogicalAnd(left->getLlvmValue(), right->getLlvmValue()));
-    return result;
-  case TokenType::OR:
-    if (!left->getType()->is(BaseType::TY_BOOL) && !right->getType()->is(BaseType::TY_BOOL)) {
-      throw CodegenError(node->getSpan(), "Cannot use non-booleans for or: {} - {}",
-                         node->getLeft()->toString(sourceManager.get(), "", true),
-                         node->getRight()->toString(sourceManager.get(), "", true));
-    }
-
-    result = std::make_unique<Value>(
-        "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
-        builder->CreateLogicalOr(left->getLlvmValue(), right->getLlvmValue()));
-    return result;
   default:
     throw CodegenError(node->getSpan(), "Unimplemented binary operator: {}",
                        NAMEOF_ENUM(node->getOperator()));
@@ -1212,6 +1304,16 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
       if (!field.empty()) {
         result = emitClassInstanceDataField(cls, leftValue->getLlvmValue(), field,
                                             node->getRight()->getSpan(), true);
+        if (!isAssignment && leftValue->getArcOwnedValue() && !result->getStoresFuncValuePair()) {
+          // `getUser().name`: the object is a temporary. Keep the field's value, then release
+          // the object (it leaked before). A function field stays inside the object, which
+          // therefore stays too.
+          if (TypeUtils::containsArcManagedValue(result->getType())) {
+            emitRetainLoadedValue(result->getType(), result->getLlvmValue(), false);
+            result->setArcOwnedValue(true);
+          }
+          releaseOwnedTemporary(leftValue.get());
+        }
         applyFlowNarrowing();
         return result;
       }
@@ -1413,6 +1515,18 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
               result = std::make_unique<Value>("", memTy, builder->CreateLoad(storageTy, gv));
               return result;
             }
+            // `module.Type` as the receiver of a static call or an enum variant.
+            if (auto* resolvedType =
+                    llvm::dyn_cast_if_present<Literal>(node->getRight())->getResolvedSymbol();
+                resolvedType != nullptr && resolvedType->getType() != nullptr &&
+                resolvedType->getCategory() == ValueCategory::TYPE_SYMBOL &&
+                resolvedType->getType()->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+              getOrCreateLlvmType(resolvedType->getType());
+              result = std::make_unique<Value>(*resolvedType);
+              result->setLlvmValue(nullptr);
+              result->setCategory(ValueCategory::TYPE_SYMBOL);
+              return result;
+            }
           }
           throw CodegenError(node->getRight()->getSpan(), "Unknown module member '{}'", field);
         }
@@ -1420,6 +1534,16 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
         if (method != nullptr) {
           auto tmpAlias = alias;
           alias = left->getValue();
+          if (auto pathIt = importAliasToModulePath.find(left->getValue());
+              pathIt != importAliasToModulePath.end()) {
+            std::string const modulePath = normalizeResolvedFilesystemPath(pathIt->second);
+            for (size_t i = 0; i < importedModules->size() && i < importedScopes->size(); ++i) {
+              if (normalizeResolvedFilesystemPath(importedModules->at(i)) == modulePath) {
+                moduleQualifiedCallScope = importedScopes->at(i).get();
+                break;
+              }
+            }
+          }
           result = genFuncCall(result, method, {});
           alias = tmpAlias;
           return result;
@@ -1498,9 +1622,40 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
                      node->toString(sourceManager.get(), "", true));
 }
 
+auto Codegen::addressOfScalarVariable(const Expression* expr) -> std::unique_ptr<lesma::Value> {
+  const auto* literal = llvm::dyn_cast_if_present<Literal>(expr);
+  if (literal == nullptr || literal->getType() != TokenType::IDENTIFIER) {
+    return nullptr;
+  }
+  lesma::Value* symbol = scope->lookup(literal->getValue());
+  if (symbol == nullptr || symbol->getCategory() != ValueCategory::ADDRESSABLE_STORAGE ||
+      symbol->getType() == nullptr || symbol->getLlvmValue() == nullptr ||
+      !symbol->getLlvmValue()->getType()->isPointerTy()) {
+    return nullptr;
+  }
+  // Plain data only (`var n: int` for a C out-parameter): ARC-managed values, unions and
+  // closures have storage the program must not see through a raw pointer.
+  lesma::Type* type = symbol->getType();
+  bool const scalar = type->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32,
+                                     BaseType::TY_BOOL, BaseType::TY_STRING}) ||
+                      type->isRawPointer();
+  if (!scalar) {
+    return nullptr;
+  }
+  auto pointer =
+      std::make_unique<Value>(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), type));
+  pointer->setLlvmValue(symbol->getLlvmValue());
+  return pointer;
+}
+
 auto Codegen::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  if (node->getOperator() == TokenType::AMPERSAND) {
+    if (auto address = addressOfScalarVariable(node->getExpression())) {
+      return address;
+    }
+  }
   auto operand = node->getExpression()->accept(*this);
   setDebugLoc(node->getSpan());
 
@@ -1511,6 +1666,9 @@ auto Codegen::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
   if (node->getOperator() == TokenType::MINUS) {
     if (operand->getType()->is(BaseType::TY_INT)) {
       val = builder->CreateNeg(operand->getLlvmValue());
+      if (node->isNegatedInt64MinLiteral()) {
+        type = types.integer(64, true, builder->getInt64Ty());
+      }
     } else if (operand->getType()->isFloatingPoint()) {
       val = builder->CreateFNeg(operand->getLlvmValue());
     } else {
@@ -1547,7 +1705,9 @@ auto Codegen::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
                          node->getExpression()->toString(sourceManager.get(), "", true));
     }
   } else if (node->getOperator() == TokenType::AMPERSAND) {
-    val = builder->CreateAlloca(operand->getType()->getLlvmType());
+    // Not a variable (`&f()`): the address of a copy.
+    val = createAllocaInEntry(builder->GetInsertBlock()->getParent(),
+                              operand->getType()->getLlvmType(), "addr.tmp");
     ptrTypeHolder =
         std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), operand->getType());
     type = ptrTypeHolder.get();
@@ -1682,6 +1842,9 @@ auto Codegen::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   lesma::Type* dictType = node->getResolvedType();
+  if (dictType != nullptr && !currentGenericTypes.empty() && typeContainsUnboundGeneric(dictType)) {
+    dictType = substituteTypeForSpecializationEnv(dictType, currentGenericTypes);
+  }
   if (dictType == nullptr || !dictType->is(BaseType::TY_CLASS)) {
     throw CodegenError(node->getSpan(), "Dict literal has no resolved dict type");
   }
@@ -1787,6 +1950,10 @@ auto Codegen::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   lesma::Type* tupleType = node->getResolvedType();
+  if (tupleType != nullptr && !currentGenericTypes.empty() &&
+      typeContainsUnboundGeneric(tupleType)) {
+    tupleType = substituteTypeForSpecializationEnv(tupleType, currentGenericTypes);
+  }
   if (tupleType == nullptr || !tupleType->is(BaseType::TY_TUPLE)) {
     throw CodegenError(node->getSpan(), "Tuple literal has no resolved tuple type");
   }
@@ -1829,10 +1996,11 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     result = std::make_unique<Value>(
         "", type, ConstantFP::get(theModule->getContext(), APFloat(std::stod(node->getValue()))));
   } else if (node->getType() == TokenType::INTEGER) {
-    auto* type = types.integer(64, true, builder->getInt64Ty());
-    if (auto intVal = parseLesmaIntegerLiteral(node->getValue())) {
-      result =
-          std::make_unique<Value>("", type, ConstantInt::getSigned(builder->getInt64Ty(), *intVal));
+    // Above INT64_MAX a literal is a `uint64` (see the typechecker); the bits are the same.
+    bool const isSigned = !integerLiteralNeedsUnsigned64(node->getValue());
+    auto* type = types.integer(64, isSigned, builder->getInt64Ty());
+    if (auto bits = parseLesmaIntegerLiteralBits(node->getValue())) {
+      result = std::make_unique<Value>("", type, ConstantInt::get(builder->getInt64Ty(), *bits));
     } else {
       throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
     }

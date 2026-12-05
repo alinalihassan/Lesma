@@ -531,10 +531,39 @@ auto Codegen::visit(const Expression* node) -> std::unique_ptr<lesma::Value> {
 auto Codegen::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  for (auto* elem : node->getChildren()) {
+  size_t const rebindingDepth = blockRebindings.size();
+  std::vector<Statement*> const children = node->getChildren();
+  // Top-level declarations a statement above them uses, emitted ahead of that statement.
+  std::unordered_set<const Statement*> declaredEarly;
+  for (size_t i = 0; i < children.size(); ++i) {
+    Statement* elem = children[i];
+    if (declaredEarly.contains(elem)) {
+      continue;
+    }
+    if (elem != nullptr && elem->getUsesLaterDeclarations()) {
+      for (size_t j = i + 1; j < children.size(); ++j) {
+        if (isHoistableTopLevelDeclaration(children[j]) &&
+            declaredEarly.insert(children[j]).second) {
+          result = children[j]->accept(*this);
+        }
+      }
+      setDebugLoc(elem->getSpan());
+    }
     result = elem->accept(*this);
   }
+  // Names this block re-declared mean the outer declaration again after it.
+  while (blockRebindings.size() > rebindingDepth) {
+    BlockRebinding const& rebinding = blockRebindings.back();
+    rebinding.symbol->setLlvmValue(rebinding.storage);
+    rebinding.symbol->setType(rebinding.type);
+    rebinding.symbol->setMutable(rebinding.isMutable);
+    blockRebindings.pop_back();
+  }
   return result;
+}
+
+auto Codegen::isHoistableTopLevelDeclaration(const Statement* stmt) -> bool {
+  return llvm::isa_and_present<FuncDecl, ExternFuncDecl, Class, Enum>(stmt);
 }
 
 auto Codegen::typeContainsUnboundGenericImpl(lesma::Type* type,
@@ -745,8 +774,25 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
       getOrCreateLlvmType(elemTy);
       llvm::Value* ev =
           builder->CreateExtractValue(agg, static_cast<unsigned>(i), elemName + ".tup");
-      lesma::Value* existing =
-          i < resolvedUnpack.size() ? resolvedUnpack[i] : scope->lookup(elemName);
+      // As for a single name (below): the binding of the scope being generated, which for a
+      // generic function's specialization is not the template's resolved symbol.
+      lesma::Value* existing = nullptr;
+      for (Value* symbol : scope->getSymbols()) {
+        if (symbol->getName() == elemName &&
+            (symbol->getType() == nullptr || !symbol->getType()->is(BaseType::TY_IMPORT))) {
+          existing = symbol;
+          break;
+        }
+      }
+      if (existing == nullptr && currentGenericTypes.empty() && i < resolvedUnpack.size()) {
+        existing = resolvedUnpack[i];
+      }
+      if (existing == nullptr) {
+        auto binding = std::make_unique<Value>(elemName, elemTy);
+        binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+        existing = binding.get();
+        scope->insertSymbol(std::move(binding));
+      }
       llvm::Type* allocaTy = llvmStorageTypeForVarSlot(elemTy, existing);
       llvm::AllocaInst* ptr = createAllocaInEntry(parentFct, allocaTy, elemName);
       emitEntryNullInit(ptr, allocaTy);
@@ -783,7 +829,10 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
   const std::string name = node->getIdentifier()->getValue();
   auto* existing = [&]() -> Value* {
     for (auto* symbol : scope->getSymbols()) {
-      if (symbol->getName() == name) {
+      // A module scope also names what its imports export (the prelude's `list.len` makes a
+      // `len` import symbol): `let len = 3` declares a variable, not that.
+      if (symbol->getName() == name &&
+          (symbol->getType() == nullptr || !symbol->getType()->is(BaseType::TY_IMPORT))) {
         return symbol;
       }
     }
@@ -922,14 +971,28 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
   if (type->is(BaseType::TY_CLASS)) {
     type = types.pointerTo(type, builder->getPtrTy());
   }
-  auto symbol = std::make_unique<Value>(
-      name, type, node->getType() != nullptr ? SymbolState::INITIALIZED : SymbolState::DECLARED);
-  symbol->setLlvmValue(ptr);
-  symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-  symbol->setMutable(node->getMutability());
-  registerArcOwnedSlot(ptr, type, symbol->getStoresFuncValuePair());
-  releaseLoopSlotBeforeReinit(ptr, type, symbol->getStoresFuncValuePair());
-  scope->insertSymbol(std::move(symbol));
+  if (existing != nullptr && existing->getCategory() == ValueCategory::ADDRESSABLE_STORAGE &&
+      !existing->getStoresFuncValuePair()) {
+    // `var e` again in a sibling or inner block of the same scope (blocks share their function's
+    // scope): name lookups find the first symbol, so point it at the new storage until this
+    // block ends (visit(Compound) restores it). A second symbol would never be found.
+    blockRebindings.push_back(
+        {existing, existing->getLlvmValue(), existing->getType(), existing->getMutability()});
+    existing->setLlvmValue(ptr);
+    existing->setType(type);
+    existing->setMutable(node->getMutability());
+    registerArcOwnedSlot(ptr, type, false);
+    releaseLoopSlotBeforeReinit(ptr, type, false);
+  } else {
+    auto symbol = std::make_unique<Value>(
+        name, type, node->getType() != nullptr ? SymbolState::INITIALIZED : SymbolState::DECLARED);
+    symbol->setLlvmValue(ptr);
+    symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+    symbol->setMutable(node->getMutability());
+    registerArcOwnedSlot(ptr, type, symbol->getStoresFuncValuePair());
+    releaseLoopSlotBeforeReinit(ptr, type, symbol->getStoresFuncValuePair());
+    scope->insertSymbol(std::move(symbol));
+  }
 
   if (node->getValue() != nullptr) {
     llvm::Instruction* const st =
@@ -967,7 +1030,7 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     throw CodegenError(node->getSpan(), "Cannot create class method new with return type {}",
                        node->getReturnType()->getName());
   }
-  if (node->getBody() == nullptr) {
+  if (!node->hasBody()) {
     return result;
   }
 
@@ -998,50 +1061,47 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   }
 
   for (auto* param : node->getParameters()) {
-    std::unique_ptr<lesma::Value> typeResult;
-    std::unique_ptr<lesma::Value> defaultValResult;
-
-    // Check if it has either a type or a value or both
-    if (param->type) {
-      result = param->type->accept(*this);
-      typeResult = std::move(result);
-    }
-    if (param->defaultVal) {
-      result = param->defaultVal->accept(*this);
-      defaultValResult = std::move(result);
-      if (!typeResult) {
-        // Default value determines type - make a copy
-        typeResult = std::make_unique<Value>(*defaultValResult);
-      }
-    }
-
-    // If it's a class type, we mean to pass a pointer to a class
-    if (typeResult->getType()->is(BaseType::TY_CLASS)) {
-      // Cache the pointer type to prevent dangling pointers
-      auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
-      typeResult = std::make_unique<Value>("", ptrType);
-    }
-
-    if (defaultValResult && !typeResult->getType()->isEqual(defaultValResult->getType())) {
-      throw CodegenError(node->getSpan(),
-                         "Declared parameter type and default value do not match for {}",
-                         param->name);
-    }
-
-    lesma::Type* paramType = typeResult->getType();
-    getOrCreateLlvmType(paramType);
+    auto field = lowerParameterField(result, node->getSpan(), param);
+    lesma::Type* paramType = field->type;
     paramTypes.push_back(paramType);
     paramLLVMTypes.push_back(paramType->getLlvmType());
-    fields.push_back(std::make_unique<Field>(param->name, paramType, std::move(defaultValResult)));
+    fields.push_back(std::move(field));
   }
 
   result = node->getReturnType()->accept(*this);
   lesma::Type* returnType = wrapNominalReturnAsPointer(result->getType());
   getOrCreateLlvmType(returnType);
 
+  // A function of another owner can have this name and parameter types: a free
+  // `func split(a: str, b: str)` and the method `str.split` (its `self` is a str), or a free
+  // `make(v: int)`, `R.make(v: int)` and `S.make(v: int)` when those are static. That is not this
+  // declaration's symbol.
+  Type* declaringClass = nullptr;
+  if (selfSymbol != nullptr && selfSymbol->getType() != nullptr) {
+    declaringClass = selfSymbol->getType();
+    if (declaringClass->is(BaseType::TY_PTR) && declaringClass->getElementType() != nullptr) {
+      declaringClass = declaringClass->getElementType();
+    }
+  }
+  auto declaredByAnotherOwner = [this, declaringClass](const Value* candidate) -> bool {
+    if (selfSymbol == nullptr) {
+      return candidate->getDeclarationKind() == ValueDeclarationKind::METHOD;
+    }
+    if (declaringClass == nullptr) {
+      return false;
+    }
+    Type* candidateOwner = candidate->getMemberDeclaredInClass();
+    if (candidateOwner == nullptr) {
+      return candidate->getDeclarationKind() == ValueDeclarationKind::FUNCTION;
+    }
+    return !candidateOwner->isEqual(declaringClass);
+  };
   lesma::Value* existingFunc =
       scope->lookupFunction(node->getName(), paramTypes, FunctionLookupKind::OVERLOAD_IDENTITY,
                             nullptr, nullptr, node->getGenericParams().size());
+  if (existingFunc != nullptr && declaredByAnotherOwner(existingFunc)) {
+    existingFunc = nullptr;
+  }
   if (existingFunc == nullptr) {
     auto normalizeFunctionParamType = [](lesma::Type* type) -> lesma::Type* {
       if (type != nullptr && type->is(BaseType::TY_PTR) && type->getElementType() != nullptr &&
@@ -1053,7 +1113,7 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     for (auto* candidate : scope->getSymbols()) {
       if (candidate == nullptr || candidate->getName() != node->getName() ||
           !candidate->getType()->is(BaseType::TY_FUNCTION) ||
-          candidate->getLlvmValue() != nullptr) {
+          candidate->getLlvmValue() != nullptr || declaredByAnotherOwner(candidate)) {
         continue;
       }
       auto candidateFields = candidate->getType()->getFields();
@@ -1200,48 +1260,103 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   return result;
 }
 
+auto Codegen::lowerParameterField(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                  const Parameter* param) -> std::unique_ptr<Field> {
+  std::unique_ptr<lesma::Value> typeResult;
+  if (param->type) {
+    result = param->type->accept(*this);
+    typeResult = std::move(result);
+  }
+  // Evaluating an allocating default here would emit it once, into whatever block this
+  // declaration is lowered in; it is evaluated at each call site instead. So is any default that
+  // is not a constant: a call (`n: int = defaultScale()`) may name a function declared later.
+  bool const deferDefault = param->defaultVal != nullptr && typeResult != nullptr &&
+                            (TypeUtils::containsArcManagedValue(typeResult->getType()) ||
+                             !isConstantDefaultValue(param->defaultVal.get()));
+  std::unique_ptr<lesma::Value> defaultValResult;
+  if (param->defaultVal != nullptr && !deferDefault) {
+    result = param->defaultVal->accept(*this);
+    defaultValResult = std::move(result);
+    if (!typeResult) {
+      // Default value determines type - make a copy
+      typeResult = std::make_unique<Value>(*defaultValResult);
+    }
+  }
+
+  // If it's a class type, we mean to pass a pointer to a class
+  if (typeResult->getType()->is(BaseType::TY_CLASS)) {
+    // Cache the pointer type to prevent dangling pointers
+    auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
+    typeResult = std::make_unique<Value>("", ptrType);
+  }
+
+  if (defaultValResult && !typeResult->getType()->isEqual(defaultValResult->getType())) {
+    throw CodegenError(span, "Declared parameter type and default value do not match for {}",
+                       param->name);
+  }
+
+  lesma::Type* paramType = typeResult->getType();
+  getOrCreateLlvmType(paramType);
+  if (deferDefault) {
+    auto field =
+        std::make_unique<Field>(param->name, paramType, std::make_unique<Value>("", paramType));
+    field->defaultExpression = param->defaultVal.get();
+    return field;
+  }
+  return std::make_unique<Field>(param->name, paramType, std::move(defaultValResult));
+}
+
+auto Codegen::isConstantDefaultValue(const Expression* value) -> bool {
+  if (const auto* unary = llvm::dyn_cast_if_present<UnaryOp>(value);
+      unary != nullptr && unary->getOperator() == TokenType::MINUS) {
+    value = unary->getExpression();
+  }
+  if (const auto* literal = llvm::dyn_cast_if_present<Literal>(value)) {
+    return literal->getType() != TokenType::IDENTIFIER;
+  }
+  // `Color.Red`: an enum member.
+  return llvm::isa_and_present<DotOp>(value);
+}
+
+auto Codegen::emitDefaultArgument(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                  Field* field, const std::string& calleeName,
+                                  std::vector<std::unique_ptr<Value>>& ownedTemps) -> llvm::Value* {
+  if (field == nullptr || field->defaultValue == nullptr) {
+    throw CodegenError(span, "Missing argument for parameter {} of {}",
+                       field != nullptr ? field->name : std::string("?"), calleeName);
+  }
+  if (field->defaultExpression == nullptr) {
+    return field->defaultValue->getLlvmValue();
+  }
+  auto value = field->defaultExpression->accept(*this);
+  auto casted = cast(result, span, value.get(), field->type);
+  llvm::Value* out = casted->getLlvmValue();
+  if (out != value->getLlvmValue() && casted->getArcOwnedValue()) {
+    ownedTemps.push_back(std::move(casted)); // retained by the conversion
+  }
+  ownedTemps.push_back(std::move(value));
+  return out;
+}
+
 auto Codegen::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
+  if (!node->getLibrary().empty()) {
+    auto& symbols = programState->externLibrarySymbols[node->getLibrary()];
+    if (std::ranges::find(symbols, node->getName()) == symbols.end()) {
+      symbols.push_back(node->getName());
+    }
+    useExternLibrary(node->getSpan(), node->getLibrary());
+  }
   std::vector<std::unique_ptr<Field>> fields;
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Type*> paramLLVMTypes;
 
   for (auto* param : node->getParameters()) {
-    std::unique_ptr<lesma::Value> typeResult;
-    std::unique_ptr<lesma::Value> defaultValResult;
-
-    // Check if it has either a type or a value or both
-    if (param->type) {
-      result = param->type->accept(*this);
-      typeResult = std::move(result);
-    }
-    if (param->defaultVal) {
-      result = param->defaultVal->accept(*this);
-      defaultValResult = std::move(result);
-      if (!typeResult) {
-        // Default value determines type - make a copy
-        typeResult = std::make_unique<Value>(*defaultValResult);
-      }
-    }
-
-    // If it's a class type, we mean to pass a pointer to a class
-    if (typeResult->getType()->is(BaseType::TY_CLASS)) {
-      // Cache the pointer type to prevent dangling pointers
-      auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
-      typeResult = std::make_unique<Value>("", ptrType);
-    }
-
-    if (defaultValResult && !typeResult->getType()->isEqual(defaultValResult->getType())) {
-      throw CodegenError(node->getSpan(),
-                         "Declared parameter type and default value do not match for {}",
-                         param->name);
-    }
-
-    lesma::Type* paramType = typeResult->getType();
-    getOrCreateLlvmType(paramType);
+    auto field = lowerParameterField(result, node->getSpan(), param);
+    lesma::Type* paramType = field->type;
     paramTypes.push_back(paramType);
     paramLLVMTypes.push_back(paramType->getLlvmType());
-    fields.push_back(std::make_unique<Field>(param->name, paramType, std::move(defaultValResult)));
+    fields.push_back(std::move(field));
   }
 
   result = node->getReturnType()->accept(*this);
@@ -1405,6 +1520,15 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
     }
 
     lhs = symbol;
+  } else if (auto* deref = llvm::dyn_cast_if_present<UnaryOp>(node->getLeftHandSide());
+             deref != nullptr && deref->getOperator() == TokenType::STAR) {
+    // `*p = v`: the pointer's value is the address to store to (the typechecker allows only
+    // plain pointee types, so there is nothing to retain or release).
+    isAssignment = false;
+    result = deref->getExpression()->accept(*this);
+    lhsOwner = std::move(result);
+    lhs = lhsOwner.get();
+    isPtr = true;
   } else if (llvm::dyn_cast_if_present<DotOp>(node->getLeftHandSide()) != nullptr ||
              llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide()) != nullptr) {
     result = node->getLeftHandSide()->accept(*this);
@@ -1559,11 +1683,8 @@ auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::V
     if (declaredReturnType == nullptr || declaredReturnType->is(BaseType::TY_VOID)) {
       builder->CreateRetVoid();
     } else {
-      getOrCreateLlvmType(declaredReturnType);
-      llvm::Type* llvmRet = declaredReturnType->is(BaseType::TY_CLASS)
-                                ? builder->getPtrTy()
-                                : declaredReturnType->getLlvmType();
-      builder->CreateRet(UndefValue::get(llvmRet));
+      // The function's own return type: a function-typed result is a closure pair.
+      builder->CreateRet(llvm::UndefValue::get(builder->getCurrentFunctionReturnType()));
     }
     llvm::Function* parent = builder->GetInsertBlock()->getParent();
     llvm::BasicBlock* dead = BasicBlock::Create(theModule->getContext(), "dead", parent);
@@ -1712,7 +1833,12 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
                                                    outer->getName());
       Type* outerTy = capTypes[i];
       getOrCreateLlvmType(outerTy);
-      if (specializing) {
+      // The slot holds what the outer symbol holds: a class local is a pointer to the object
+      // (codegen retypes it so), while the typechecker gave the shadow the class type.
+      bool const outerIsClassReference = outerTy->is(BaseType::TY_PTR) &&
+                                         outerTy->getElementType() != nullptr &&
+                                         outerTy->getElementType()->is(BaseType::TY_CLASS);
+      if (specializing || outerIsClassReference) {
         shadow->setType(outerTy);
       }
       bool const capturesClosure = outerTy->is(BaseType::TY_FUNCTION);
@@ -1737,10 +1863,27 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
     if (paramSymbol == nullptr) {
       continue;
     }
+    if (field->type != nullptr && field->type->is(BaseType::TY_FUNCTION) &&
+        arg->getType()->isPointerTy()) {
+      // A function argument arrives as a pointer to its closure pair: that is the parameter's
+      // storage, as in a named function (defineFunction).
+      paramSymbol->setStoresFuncValuePair(true);
+      paramSymbol->setLlvmValue(arg);
+      paramSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      if (specializing) {
+        paramSymbol->setType(field->type);
+      }
+      continue;
+    }
     llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
     llvm::AllocaInst* alloca = createAllocaInEntry(parentFct, arg->getType(), field->name);
     builder->CreateStore(arg, alloca);
     paramSymbol->setLlvmValue(alloca);
+    if (specializing) {
+      // The cloned symbol has the template's type (`T`); the signature has the specialized one
+      // (`*V`, so `x < y` finds V's operator, rather than comparing V by value).
+      paramSymbol->setType(field->type);
+    }
   }
 
   if (node->isExpressionBody()) {
@@ -1812,7 +1955,16 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
       Type* outerTy = capTypes[i];
       getOrCreateLlvmType(outerTy);
       llvm::Value* v = nullptr;
-      if (outerTy->is(BaseType::TY_FUNCTION)) {
+      if (outer->getCategory() == ValueCategory::DIRECT_VALUE &&
+          !outerTy->is(BaseType::TY_FUNCTION)) {
+        // A match binding is the payload value itself, not a slot holding it (every slot-backed
+        // local, parameter or global is ADDRESSABLE_STORAGE; a closure binding points at its
+        // pair, handled below).
+        v = outer->getLlvmValue();
+        if (TypeUtils::containsArcManagedValue(outerTy)) {
+          emitRetainLoadedValue(outerTy, v, false);
+        }
+      } else if (outerTy->is(BaseType::TY_FUNCTION)) {
         if (outer->getStoresFuncValuePair()) {
           v = emitFuncValuePairAggregate(outer->getLlvmValue(), outer->getName() + ".v");
         } else {

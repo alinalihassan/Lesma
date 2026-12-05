@@ -1,0 +1,15 @@
+// Helper module for class_same_name_as_imported.les.
+export class Item {
+  var v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+  func twice() -> int {
+    return self.v * 2
+  }
+}
+
+export func makeItem(v: int) -> Item {
+  return Item(v)
+}

@@ -1,0 +1,8 @@
+// Top-level variables may share a name with a method of a prelude class (list.len, list.first).
+let len = 3
+var first = "a"
+first = first + "b"
+let count = len * 2
+if len != 3 or first != "ab" or count != 6 {
+  exit(1)
+}

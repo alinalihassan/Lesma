@@ -1,0 +1,24 @@
+// Float literals with an exponent, with and without a fractional part or a sign.
+let tiny = 1e-9
+let big = 2.5E+3
+let avogadro = 6.02e23
+let whole = 1e5
+if tiny * 1000000000.0 != 1.0 {
+  exit(1)
+}
+if big != 2500.0 {
+  exit(1)
+}
+if avogadro != 602000000000000000000000.0 {
+  exit(1)
+}
+if whole != 100000.0 {
+  exit(1)
+}
+if 3e0 != 3.0 or 1.5e-1 != 0.15 {
+  exit(1)
+}
+// A hex literal's `e` is a digit, not an exponent.
+if 0x1e5 != 485 {
+  exit(1)
+}

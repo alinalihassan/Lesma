@@ -1,0 +1,14 @@
+// A module imported under several names is one module, and two files with the same name in
+// different directories stay apart, whatever they are imported as.
+import "alias_modules/a/util.les" as first
+import "alias_modules/a/util.les" as again
+from "alias_modules/a/util.les" import make
+import "alias_modules/b/util.les" as other
+
+let c = make(4)
+if first.label() != "a" or again.label() != "a" or other.label() != "b" {
+  exit(1)
+}
+if c.n != 4 or first.make(5).n != 5 or other.twice(3) != 6 {
+  exit(2)
+}

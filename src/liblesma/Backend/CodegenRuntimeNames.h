@@ -15,6 +15,9 @@ inline constexpr std::string_view MEMCPY = "memcpy";
 inline constexpr std::string_view STRLEN = "strlen";
 inline constexpr std::string_view STRSTR = "strstr";
 inline constexpr std::string_view EXIT = "exit";
+/// Defined by the program's main module: its argc and argv (see emitProgramArgumentAccessors).
+inline constexpr std::string_view PROGRAM_ARGC = "__lesma_argc";
+inline constexpr std::string_view PROGRAM_ARGV = "__lesma_argv";
 inline constexpr std::string_view ARC_DEBUG_DELTA = "__lesma_arc_debug_delta";
 inline constexpr std::string_view ARC_DEBUG_REPORT = "__lesma_arc_debug_report";
 inline constexpr std::string_view ARC_DEBUG_LIVE_COUNT = "__lesma_arc_debug_live_count";

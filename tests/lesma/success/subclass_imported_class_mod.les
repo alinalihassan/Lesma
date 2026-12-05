@@ -1,0 +1,19 @@
+// Helper module for subclass_imported_class.les.
+export class Animal {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+  func speak() -> str {
+    return "..."
+  }
+}
+
+export func make(name: str) -> Animal {
+  return Animal(name)
+}
+
+export func speakTwice(a: Animal) -> str {
+  return a.speak() + a.speak()
+}

@@ -74,9 +74,21 @@ public:
   auto lookupImportModuleSymbol(const std::string& name) -> Value*;
   /** Symbols in this table only (no parent); for lambda capture shadows vs outer names. */
   auto lookupShallow(const std::string& name) -> Value*;
+  /** Every function symbol named \p name in this scope and its parents (innermost first). */
+  [[nodiscard]] auto functionsNamedInChain(const std::string& name) -> std::vector<Value*>;
+  /** Whether \p bindings leave every trait-bounded generic parameter of \p functionType a type a
+   *  trait can hold (a class, enum or trait value), so the candidate may be chosen. */
+  [[nodiscard]] static auto
+  traitBoundsCanHold(Type* functionType, const std::unordered_map<std::string, Type*>& bindings)
+      -> bool;
   auto lookupStruct(const std::string& name) -> Value*;
   auto lookupType(const std::string& symbolName) -> Type*;
   auto insertSymbol(std::unique_ptr<Value> symbol) -> void;
+  /** The symbols named \p name in this scope that lookups see (a copy: hiding changes it). */
+  [[nodiscard]] auto visibleSymbolsNamed(const std::string& name) const -> std::vector<Value*>;
+  /** Keeps \p symbol (owned here) but makes lookups by name skip it, until unhideSymbol. */
+  auto hideSymbol(Value* symbol) -> void;
+  auto unhideSymbol(Value* symbol) -> void;
   auto insertType(const std::string& name, std::unique_ptr<Type> type) -> void;
   // For imported types - stores non-owning reference (caller must ensure Type
   // outlives SymbolTable)
@@ -193,6 +205,14 @@ private:
                                     std::unordered_map<std::string, Type*>& genericBindings,
                                     FunctionLookupKind lookupKind,
                                     std::set<std::pair<Type*, Type*>>& activePairs) -> bool;
+  /** `formalCls` is a specialization whose type arguments mention generic parameters (`list<T>`)
+   *  and `argCls` specializes the same template: unify the arguments pairwise. Empty when the pair
+   *  is not of that shape. */
+  [[nodiscard]] static auto
+  matchGenericSpecialization(Type* formalCls, Type* argCls,
+                             std::unordered_map<std::string, Type*>& genericBindings,
+                             FunctionLookupKind lookupKind,
+                             std::set<std::pair<Type*, Type*>>& activePairs) -> std::optional<bool>;
   [[nodiscard]] static auto
   matchGenericUnionAgainstUnion(const std::vector<Type*>& formalMembers, size_t formalIndex,
                                 const std::vector<Type*>& argMembers, std::vector<bool>& usedArg,

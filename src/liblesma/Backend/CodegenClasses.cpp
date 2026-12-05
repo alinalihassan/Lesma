@@ -181,35 +181,7 @@ auto Codegen::buildClassMethodParamTypesForLookup(std::unique_ptr<lesma::Value>&
     paramTypes.push_back(selfSymbol->getType());
   }
   for (auto* param : node->getParameters()) {
-    std::unique_ptr<lesma::Value> typeResult;
-    std::unique_ptr<lesma::Value> defaultValResult;
-
-    if (param->type) {
-      result = param->type->accept(*this);
-      typeResult = std::move(result);
-    }
-    if (param->defaultVal) {
-      result = param->defaultVal->accept(*this);
-      defaultValResult = std::move(result);
-      if (!typeResult) {
-        typeResult = std::make_unique<Value>(*defaultValResult);
-      }
-    }
-
-    if (typeResult->getType()->is(BaseType::TY_CLASS)) {
-      auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
-      typeResult = std::make_unique<Value>("", ptrType);
-    }
-
-    if (defaultValResult && !typeResult->getType()->isEqual(defaultValResult->getType())) {
-      throw CodegenError(node->getSpan(),
-                         "Declared parameter type and default value do not match for {}",
-                         param->name);
-    }
-
-    lesma::Type* paramType = typeResult->getType();
-    getOrCreateLlvmType(paramType);
-    paramTypes.push_back(paramType);
+    paramTypes.push_back(lowerParameterField(result, node->getSpan(), param)->type);
   }
   return paramTypes;
 }
@@ -615,6 +587,9 @@ auto Codegen::getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astN
     return nullptr;
   }
 
+  // Reached for a superclass too, which the program may never name (it constructs an imported
+  // subclass only): lower the type before mangling its name.
+  getOrCreateLlvmType(classTy);
   llvm::SMRange const emptySpan{};
   std::string const vn = "lesma.vt." + MangleUtils::getTypeMangledName(emptySpan, classTy);
   if (llvm::GlobalVariable* existing = theModule->getGlobalVariable(vn, true)) {
@@ -679,6 +654,17 @@ auto Codegen::emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* obje
   if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS) || objectPtr == nullptr) {
     return;
   }
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classTy));
+  if (classTy->getClassSuperclass() == nullptr && !classTy->getClassHasDerivedClass()) {
+    // Nothing dispatches through the vtable of a class outside any hierarchy (see
+    // callMethodByName), and referencing it would keep every method of the class alive: `str`'s
+    // vtable alone kept all of its methods in every program. A subclass declared later, in a
+    // module that imports this one, dispatches through the static type's vtable when it finds
+    // none.
+    builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()),
+                         builder->CreateStructGEP(st, objectPtr, 0, "vptr.slot"));
+    return;
+  }
   const Class* ast = nullptr;
   if (auto ait = codegenClassAstByType.find(classTy); ait != codegenClassAstByType.end()) {
     ast = ait->second;
@@ -690,7 +676,6 @@ auto Codegen::emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* obje
     }
   }
   llvm::GlobalVariable* vtGlobal = getOrEmitClassVtableGlobal(classTy, ast);
-  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classTy));
   llvm::Value* slot = builder->CreateStructGEP(st, objectPtr, 0, "vptr.slot");
   if (vtGlobal != nullptr) {
     builder->CreateStore(vtGlobal, slot);
@@ -725,6 +710,14 @@ auto Codegen::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
   if (existingStruct == nullptr) {
     throw CodegenError(node->getSpan(), "Missing typechecked class symbol for {}",
                        node->getIdentifier());
+  }
+
+  // A concrete subclass of a generic one (`class Child : Base<int>`) needs that specialization's
+  // methods (`super.new`, inherited and overridden methods): lowering the base type emits them,
+  // as a `Base<int>` written anywhere else in the program would.
+  if (TypeExpr* baseTypeExpr = node->getBaseType();
+      baseTypeExpr != nullptr && !baseTypeExpr->getTypeArgs().empty()) {
+    result = baseTypeExpr->accept(*this);
   }
 
   lesma::Type* type = existingStruct->getType();
@@ -823,12 +816,26 @@ auto Codegen::emitClassStaticFieldGlobals(std::unique_ptr<lesma::Value>& result,
       classManglePart = MangleUtils::getTypeMangledName(span, classTy);
     }
     std::string const gvName = std::string{"lesma.sfs."} + classManglePart + "." + sym->getName();
-    if (theModule->getGlobalVariable(gvName, true) != nullptr) {
+    // Other modules read and write the field through a declaration of this symbol (see
+    // emitClassStaticFieldValue), so it is named after this module and not private.
+    std::string const symbolName = MangleUtils::getGlobalVariableSymbolName(filename, gvName);
+    if (theModule->getGlobalVariable(symbolName, true) != nullptr) {
+      continue;
+    }
+    llvm::GlobalVariable* gv = nullptr;
+    if (declarationsOnly) {
+      // The stdlib's shipped object defines (and initializes) it.
+      gv = new llvm::GlobalVariable(*theModule, storageTy, false,
+                                    llvm::GlobalValue::ExternalLinkage, nullptr, symbolName);
+      gv->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      sym->setLlvmValue(gv);
+      sym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       continue;
     }
     llvm::Constant* init = llvm::Constant::getNullValue(storageTy);
-    auto* gv = new llvm::GlobalVariable(*theModule, storageTy, false,
-                                        llvm::GlobalValue::PrivateLinkage, init, gvName);
+    gv = new llvm::GlobalVariable(*theModule, storageTy, false, llvm::GlobalValue::ExternalLinkage,
+                                  init, symbolName);
+    gv->setVisibility(llvm::GlobalValue::HiddenVisibility);
     sym->setLlvmValue(gv);
     sym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
     registerModuleArcRoot(gv, fieldTy, gvName, sym->getStoresFuncValuePair());
@@ -1062,6 +1069,12 @@ auto Codegen::declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const En
       returnType->is(BaseType::TY_PTR) ? builder->getPtrTy() : returnType->getLlvmType();
   std::string mangledName =
       getMangledName(astNode->getSpan(), name, lookupParamTypes, selfSymbol != nullptr);
+  if (specializedClassTemplateOf.contains(enumType)) {
+    // A generic enum's constructors are emitted by every module that uses the instantiation
+    // (json and requests both build `Result<JsonRoot, JsonErr>`): the binding suffix marks them
+    // as one ODR definition (see markOdrDefinitions), as for generic methods.
+    mangledName += "|" + MangleUtils::getTypeMangledName(astNode->getSpan(), enumType);
+  }
   llvm::FunctionType* functionType = FunctionType::get(llvmReturnType, paramLLVMTypes, false);
   llvm::Function* function = llvm::Function::Create(functionType, llvm::GlobalValue::PrivateLinkage,
                                                     mangledName, *theModule);
@@ -1169,24 +1182,11 @@ auto Codegen::emitClassStaticFieldValue(Type* classTy, const std::string& field,
     llvm::StringRef const gname = gvVar->getName();
     llvm::GlobalVariable* localGv = theModule->getGlobalVariable(gname, true);
     if (localGv == nullptr) {
-      // Imported/JIT modules may define storage in another llvm::Module. Private/internal defs
-      // cannot be referenced as ExternalLinkage stubs from this module (JIT/link); rematerialize
-      // the global here when it carries an initializer. Pure declarations stay external.
-      if (gvVar->hasInitializer()) {
-        llvm::ValueToValueMapTy vmap;
-        auto* mappedInit = llvm::MapValue(gvVar->getInitializer(), vmap);
-        if (mappedInit == nullptr) {
-          throw CodegenError(storageDiagSpan,
-                             "Cannot rematerialize static field initializer across modules");
-        }
-        localGv = new llvm::GlobalVariable(*theModule, gvVar->getValueType(), gvVar->isConstant(),
-                                           gvVar->getLinkage(), mappedInit, gname, nullptr,
-                                           gvVar->getThreadLocalMode(), gvVar->getAddressSpace(),
-                                           gvVar->isExternallyInitialized());
-      } else {
-        localGv = new llvm::GlobalVariable(*theModule, gvVar->getValueType(), gvVar->isConstant(),
-                                           llvm::GlobalValue::ExternalLinkage, nullptr, gname);
-      }
+      // Defined by the class's module (emitClassStaticFieldGlobals): use that one storage
+      // through a declaration. A copy here would read the zero it starts as, never the value the
+      // defining module initializes or the writes it makes.
+      localGv = new llvm::GlobalVariable(*theModule, gvVar->getValueType(), gvVar->isConstant(),
+                                         llvm::GlobalValue::ExternalLinkage, nullptr, gname);
       localGv->setVisibility(gvVar->getVisibility());
       localGv->setThreadLocalMode(gvVar->getThreadLocalMode());
       localGv->copyAttributesFrom(gvVar);

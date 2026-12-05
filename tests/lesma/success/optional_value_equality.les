@@ -1,0 +1,118 @@
+// `T? == U` / `T? != U`: null equals only null, otherwise the payloads are compared.
+class Key {
+  let id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+  func operator ==(rhs: Key) -> bool {
+    return self.id == rhs.id
+  }
+  func operator !=(rhs: Key) -> bool {
+    return self.id != rhs.id
+  }
+}
+
+enum Color {
+  Red
+  Green
+}
+
+func name(n: int) -> str? {
+  if n == 1 {
+    return "one"
+  }
+  if n == 2 {
+    return "two"
+  }
+  return null
+}
+
+func key(n: int) -> Key? {
+  if n > 0 {
+    return Key(n)
+  }
+  return null
+}
+
+// str?
+let one = name(1)
+let none = name(0)
+if one != "one" or not (one == "one") {
+  exit(1)
+}
+if "one" != one or one == "two" {
+  exit(2)
+}
+if none == "one" or not (none != "one") or "one" == none {
+  exit(3)
+}
+let built = "o" + "ne"
+if one != built {
+  exit(4)
+}
+// Call results on either side.
+if name(2) != "two" or "two" != name(2) or name(0) == "two" {
+  exit(5)
+}
+
+// Both optional.
+let otherOne = name(1)
+let otherNone = name(3)
+if one != otherOne or none != otherNone or one == none or none == one {
+  exit(6)
+}
+if name(1) != name(1) or name(1) == name(2) {
+  exit(7)
+}
+
+// int?, float?, bool?
+let i: int? = 3
+let ni: int? = null
+if i != 3 or i == 4 or ni == 3 or not (ni != 3) or 3 != i {
+  exit(8)
+}
+let f: float? = 2.5
+let nf: float? = null
+if f != 2.5 or f == 1.0 or nf == 2.5 {
+  exit(9)
+}
+let b: bool? = true
+let nb: bool? = null
+if b != true or b == false or nb == true or nb == false {
+  exit(10)
+}
+
+// A class with `operator ==`.
+let k = key(4)
+let nk = key(0)
+if k != Key(4) or k == Key(5) or nk == Key(4) or not (nk != Key(4)) {
+  exit(11)
+}
+if Key(4) != k or k != key(4) or k == nk {
+  exit(12)
+}
+
+// Enums.
+var c: Color? = Color.Red
+if c != Color.Red or c == Color.Green {
+  exit(13)
+}
+c = null
+if c == Color.Red {
+  exit(14)
+}
+
+// `== null` still works.
+if one == null or none != null {
+  exit(15)
+}
+
+// In a loop condition.
+var n = 1
+while name(n) != null {
+  n = n + 1
+}
+if n != 3 {
+  exit(16)
+}

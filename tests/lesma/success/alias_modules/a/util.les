@@ -1,0 +1,16 @@
+// Helper module for import_user_module_aliases.les (one of two files named util.les).
+export class Counter {
+  var n: int
+
+  func new(n: int) {
+    self.n = n
+  }
+}
+
+export func label() -> str {
+  return "a"
+}
+
+export func make(n: int) -> Counter {
+  return Counter(n)
+}

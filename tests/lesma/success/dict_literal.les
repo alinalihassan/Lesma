@@ -79,4 +79,4 @@ let empty: dict<int, str> = {}
 if empty.len() != 0 {
   exit(1)
 }
-print(d.keys.len())
+print(d.keys().len())

@@ -1,0 +1,36 @@
+// Calling the value of any expression: a lambda literal, a call's result, an element.
+func makeAdder(n: int) -> func(int) -> int {
+  return func(x: int) -> int => x + n
+}
+
+func twice() -> func(func(int) -> int, int) -> int {
+  return func(f: func(int) -> int, x: int) -> int => f(f(x))
+}
+
+class Box {
+  var f: func(int) -> int
+
+  func new(f: func(int) -> int) {
+    self.f = f
+  }
+  func get() -> func(int) -> int {
+    return self.f
+  }
+}
+
+if (func() -> int => 41)() != 41 {
+  exit(1)
+}
+if makeAdder(1)(2) != 3 or twice()(makeAdder(10), 1) != 21 {
+  exit(2)
+}
+let handlers: list<func(int) -> int> = [func(x: int) -> int => x * 2, makeAdder(10)]
+if handlers[0](4) != 8 or handlers[1](5) != 15 {
+  exit(3)
+}
+if (func(a: str, b: str) -> str => a + b)("x", "y") != "xy" {
+  exit(4)
+}
+if Box(makeAdder(7)).get()(1) != 8 {
+  exit(5)
+}

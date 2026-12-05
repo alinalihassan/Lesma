@@ -1,6 +1,5 @@
 #include "Driver.h"
 
-#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -22,6 +21,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Backend/Codegen.h"
+#include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Common/LesmaError.h"
 #include "liblesma/Common/Stdlib.h"
@@ -184,6 +184,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
       },
       &result.diagnostics, srcMgr, mainBufferId, phaseTimer);
   typechecker.setBuildImportIndexes(buildIndex);
+  typechecker.setSkipStdlibFunctionBodies(options->skipStdlibFunctionBodies);
   try {
     Driver::maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
                            [&]() -> void { typechecker.run(parser->getAst()); });
@@ -264,6 +265,9 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
 auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, Timer& timer)
     -> int {
   std::string outputFilename = options->outputFilename;
+  // The program's argv for a JIT run (argv[0] is the source file).
+  std::vector<std::string> argv{options->source};
+  argv.insert(argv.end(), options->programArgs.begin(), options->programArgs.end());
   Debug debugFlags = options->debug;
   BuildProfile const requestedProfile = options->profile;
   bool const emitDebugInfo = options->emitDebugInfo;
@@ -272,6 +276,17 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   bool const timerEnabled = options->timer;
   std::string const stdlibObjectDir = options->writeStdlibObjectsTo;
   options->buildIndex = false;
+  // The stdlib's shipped objects supply its code: the bodies of its non-generic functions are
+  // not checked. If a module has to be compiled from source after all (`import m as other`, or
+  // an edited stdlib), the program is compiled again with them checked.
+  std::unique_ptr<Options> retryWithBodies;
+  if (options->allowSkippingStdlibBodies && stdlibObjectDir.empty() &&
+      (debugFlags & Debug::IR) == Debug::NONE &&
+      Codegen::usesStdlibObjects(emitDebugInfo, emitArcDebug)) {
+    retryWithBodies = std::make_unique<Options>(*options);
+    retryWithBodies->allowSkippingStdlibBodies = false;
+    options->skipStdlibFunctionBodies = true;
+  }
 
   auto result = analyze(std::move(options), timerEnabled ? &timer : nullptr);
 
@@ -323,9 +338,19 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
       codegen->writeAndLinkExecutable(outputFilename, std::move(objects));
     } else {
       timer.measure("JIT", [&]() -> void { codegen->prepareJit(std::move(objects)); });
-      exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(); });
+      exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(argv); });
+      // The process exits next: freeing the program's symbol tables, types, IR and JIT, as
+      // destroying the Codegen does, would only cost time (clang's -disable-free). Kept reachable,
+      // so leak checkers do not report it.
+      finishedProgram = codegen.release();
     }
     return exitCode;
+  } catch (const StdlibFunctionBodiesNeeded&) {
+    if (retryWithBodies == nullptr) {
+      lesma::print(LogType::ERROR, "Internal error: stdlib function bodies were not checked\n");
+      return 1;
+    }
+    return compileProgram(std::move(retryWithBodies), jit, timer);
   } catch (const LesmaError& err) {
     if (!err.getSpan().isValid()) {
       lesma::print(LogType::ERROR, "{}", std::string_view(err.what()));
@@ -348,12 +373,9 @@ auto Driver::buildStdlibObjects(const std::string& dir) -> int {
     lesma::print(LogType::ERROR, "Cannot create {}: {}\n", dir, ec.message());
     return 1;
   }
-  // A stdlib module's symbols are prefixed with the alias it is imported under, so each module
-  // is built for the two common forms: `import m` (prefix `m`) and `from m import ...` (none;
-  // which names are imported does not change the module). `import m as other` compiles the
-  // module from source. Every program imports the prelude.
-  std::vector<std::string> const preludeNames = getExportedTopLevelNamesFromFile(
-      Stdlib::preludePath(), /*isStd=*/true, Stdlib::preludePath());
+  // A module's symbols are named after the module, not after what the importer calls it, so one
+  // build serves every import form (`import m`, `import m as x`, `from m import ...`). Every
+  // program imports the prelude.
   std::vector<std::string> programs;
   for (const Stdlib::EmbeddedFile& file : Stdlib::embeddedFiles()) {
     if (file.name == Stdlib::PRELUDE_FILE) {
@@ -361,14 +383,6 @@ auto Driver::buildStdlibObjects(const std::string& dir) -> int {
     }
     std::string_view const module = file.name.substr(0, file.name.rfind(".les"));
     programs.push_back(fmt::format("import {}\n", module));
-    std::string const path = Stdlib::modulePath(file.name);
-    for (const std::string& name : getExportedTopLevelNamesFromFile(path, true, path)) {
-      // `from m import *` would clash with the prelude's names that m also defines (`abs`).
-      if (std::ranges::find(preludeNames, name) == preludeNames.end()) {
-        programs.push_back(fmt::format("from {} import {}\n", module, name));
-        break;
-      }
-    }
   }
   int exitCode = 0;
   for (BuildProfile const buildProfile : {BuildProfile::Debug, BuildProfile::Release}) {

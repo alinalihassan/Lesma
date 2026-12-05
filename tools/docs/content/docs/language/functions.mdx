@@ -25,6 +25,17 @@ Call with parentheses and comma-separated arguments. Calls can nest:
 print("${add(1, add(2, 3))}")
 ```
 
+A function or class can be used anywhere in its file, also above its declaration, including in
+top-level code:
+
+```les
+let total = sumTo(4)
+
+func sumTo(n: int) -> int {
+    return n * (n + 1) / 2
+}
+```
+
 ## Recursion
 
 Functions may call themselves:
@@ -49,6 +60,25 @@ func bump(n: int = 0) -> int {
 }
 print("${bump()}")
 print("${bump(5)}")
+```
+
+Methods, static methods and constructors take defaults the same way. A default that allocates
+(a `str`, a list, a class instance) is evaluated again at every call that leaves it out, so calls
+never share it.
+
+## Changing what a parameter refers to
+
+A parameter cannot be rebound (`xs = [0]` is an error), but a list, dict or object passed in can
+be changed through it, and the caller sees the change:
+
+```les
+func fill(xs: list<int>) {
+    xs[0] = 5
+    xs.push(9)
+}
+var values = [1, 2]
+fill(values)
+print("${values.len()}") // 3
 ```
 
 ## Lambdas
@@ -105,9 +135,28 @@ if apply(triple, 5) != 15 {
 }
 ```
 
+### Calling any function value
+
+A call works on any expression whose value is a function: a lambda written in place, the result
+of another call, an element of a list or dict, or a field. Closures keep what they captured when
+stored in a list or dict, even after the function that made them returned.
+
+```les
+func makeAdder(n: int) -> func(int) -> int {
+    return func(x: int) -> int => x + n
+}
+
+print((func() -> int => 41)())       // 41
+print(makeAdder(1)(2))               // 3
+let adders = [makeAdder(10), makeAdder(20)]
+print(adders[1](5))                  // 25
+```
+
 ### Limitations (current language)
 
-- **No closures yet:** a lambda may use its **own parameters** and names from **module / import** scope. It **cannot** read or mutate **locals** or **parameters** of an enclosing function (capturing is rejected by the type checker).
+- **Closures** capture the enclosing function's locals and parameters they use (see
+  `tests/lesma/success/union_narrowing_lambda_capture.les`); generic lambdas that capture are not
+  supported yet.
 - **No parameter defaults** on lambdas (each parameter needs an explicit type; use a named `func` if you need defaults).
 - **No generic lambdas** (`func<T>(...)`) in this form; use a named generic function instead.
 - **`let f = func(...) => f(...)`** does not work: the initializer does not see `f` yet (same as other `let` bindings).

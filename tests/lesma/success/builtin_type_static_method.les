@@ -1,0 +1,18 @@
+// Static methods on standard-library classes are called on the type name, like a user class's,
+// even though `str` is also the name of a method (`StringBuilder.str`).
+let a = str.fromByte(65)
+if a != "A" or a != chr(65) {
+  exit(1)
+}
+var word = ""
+for code in [72, 105] {
+  word = word + str.fromByte(code)
+}
+if word != "Hi" {
+  exit(2)
+}
+let sb = StringBuilder()
+sb.append(str.fromByte(122))
+if sb.str() != "z" {
+  exit(3)
+}

@@ -13,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -268,6 +269,10 @@ auto Codegen::runtimeLibraryDir() -> const std::string& {
   return dir;
 }
 
+auto Codegen::usesStdlibObjects(bool emitDebug, bool emitArcDebug) -> bool {
+  return !emitDebug && !emitArcDebug && !prebuiltStdlibObjectDir().empty();
+}
+
 auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile) const
     -> std::string {
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
@@ -283,10 +288,36 @@ auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile)
                      irHash.high64, irHash.low64);
 }
 
-auto Codegen::stdlibObjectPath(const std::string& canonicalPath, const std::string& alias) const
+auto Codegen::stdlibObjectPath(
+    const std::string& canonicalPath, const std::string& alias,
+    const std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>& imports) const
     -> std::optional<std::string> {
   if (programState->stdlibObjectDir.empty() || !Stdlib::contains(canonicalPath)) {
     return std::nullopt;
+  }
+  // The sources the module is built from: its own, the prelude's and those of the modules it
+  // imports, directly or not (stdlib modules only import stdlib modules). By file name, so the
+  // built-in copy and an identical copy on disk name the same objects.
+  std::map<std::string, uint64_t> sources;
+  auto addSource = [&sources](const std::string& path) -> bool {
+    return sources.emplace(llvm::sys::path::filename(path).str(), Stdlib::sourceHash(path)).second;
+  };
+  addSource(canonicalPath);
+  addSource(Stdlib::preludePath());
+  std::vector<const std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>*>
+      pending{&imports};
+  while (!pending.empty()) {
+    const auto* modules = pending.back();
+    pending.pop_back();
+    for (const auto& [path, nested] : *modules) {
+      if (addSource(path) && nested != nullptr) {
+        pending.push_back(&nested->importedModules);
+      }
+    }
+  }
+  std::string sourceIdentity;
+  for (const auto& [name, hash] : sources) {
+    sourceIdentity += fmt::format("{}:{:016x};", name, hash);
   }
   // A module's objects depend on the stdlib's sources (the module and those it imports), its
   // path (module symbols are named after it; portable, so the stdlib's location does not
@@ -294,11 +325,11 @@ auto Codegen::stdlibObjectPath(const std::string& canonicalPath, const std::stri
   // the target and the build profile. They are built for the target's baseline CPU, and the
   // target's OS version is left out: objects built on one macOS release serve the others.
   const llvm::Triple& triple = targetMachine->getTargetTriple();
-  std::string const config = fmt::format(
-      "lesma-stdlib-objects-v3|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(),
-      Stdlib::contentHash(), Stdlib::portablePath(canonicalPath), alias, triple.getArchName(),
-      triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
-      triple.getEnvironmentName(), buildProfileName(programState->programProfile));
+  std::string const config =
+      fmt::format("lesma-stdlib-objects-v4|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(),
+                  sourceIdentity, Stdlib::portablePath(canonicalPath), alias, triple.getArchName(),
+                  triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
+                  triple.getEnvironmentName(), buildProfileName(programState->programProfile));
   llvm::XXH128_hash_t const hash =
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
   return fmt::format("{}/{:016x}{:016x}.objs", programState->stdlibObjectDir, hash.high64,
@@ -536,7 +567,8 @@ auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool
 }
 
 auto Codegen::optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, BuildProfile profile,
-                                        llvm::CodeGenOptLevel level, const std::string& moduleTag)
+                                        llvm::CodeGenOptLevel level, const std::string& moduleTag,
+                                        bool allowSplit)
     -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
   llvm::LLVMContext ctx;
   llvm::MemoryBufferRef const ref(llvm::StringRef(bitcode.data(), bitcode.size()), "lesma-module");
@@ -547,7 +579,7 @@ auto Codegen::optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, BuildProfi
   }
   auto tm = createHostTargetMachine(level);
   runOptimizationPipeline(**modOrErr, *tm, profile);
-  return codegenModule(**modOrErr, level, /*allowSplit=*/true, moduleTag);
+  return codegenModule(**modOrErr, level, allowSplit, moduleTag);
 }
 
 auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
@@ -574,6 +606,9 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
     std::string optimizedIrPath;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
     bool fromCache = false;
+    /** Code-generate on several threads. Not the stdlib's shipped objects: they are built once,
+     *  and every object a program links costs the JIT a link of its own. */
+    bool split = true;
     std::string error;
   };
   std::deque<ModuleJob> jobs; // never relocates (ModuleJob is not cheaply movable)
@@ -625,6 +660,7 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
         // Named after the stdlib's sources, not its IR (which, when prebuilt, is declarations
         // only); written when missing only by `lesma build-stdlib-objects`.
         job.cachePath = stdlib->second.path;
+        job.split = false;
         job.objects = std::move(stdlib->second.objects);
         job.fromCache = !job.objects.empty();
         if (!job.fromCache && profile == BuildProfile::Release) {
@@ -671,8 +707,8 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
       }
       job.objects =
           timed("Code Generation", [&]() -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
-            return codegenModule(*job.mod, level, /*allowSplit=*/job.validIr, job.label,
-                                 targetMachine.get());
+            return codegenModule(*job.mod, level, /*allowSplit=*/job.validIr && job.split,
+                                 job.label, targetMachine.get());
           });
     };
     std::vector<ModuleJob*> parallel;
@@ -692,7 +728,8 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
           ThreadTimeTrace const threadTrace(trace, "lesma-module");
           llvm::TimeTraceScope const scope("Module", job->label);
           try {
-            job->objects = optimizeAndCodegenBitcode(job->bitcode, profile, level, job->label);
+            job->objects =
+                optimizeAndCodegenBitcode(job->bitcode, profile, level, job->label, job->split);
           } catch (const LesmaError& err) {
             job->error = err.what();
           }

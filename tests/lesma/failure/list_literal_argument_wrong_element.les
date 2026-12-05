@@ -1,0 +1,6 @@
+// The parameter's element type still has to accept every element.
+func f(xs: list<uint32>) -> int {
+  return xs.len()
+}
+
+print(f([1, "two"]))

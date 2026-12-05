@@ -1,0 +1,70 @@
+if " 42 ".parseInt() ?? -1 != 42 or "4x2".parseInt() is not null or "-7".parseInt() ?? 0 != -7 {
+  exit(1)
+}
+if "".parseInt() is not null or "-".parseInt() is not null or "+3".parseInt() ?? 0 != 3 {
+  exit(2)
+}
+if "3.5e1".parseFloat() ?? 0.0 != 35.0
+  or "abc".parseFloat() is not null
+  or "1.5x".parseFloat() is not null {
+  exit(3)
+}
+if "a,b,a".lastIndexOf("a") ?? -1 != 4 or "abc".lastIndexOf("z") is not null {
+  exit(4)
+}
+if "banana".count("an") != 2 or "aaaa".count("aa") != 2 or "x".count("") != 0 {
+  exit(5)
+}
+let lines = "one\r\ntwo\n\nthree\n".lines()
+if lines.len() != 4 or lines[0] != "one" or lines[2] != "" or lines[3] != "three" {
+  exit(6)
+}
+if "".lines().len() != 0 or "solo".lines()[0] != "solo" {
+  exit(7)
+}
+if "hello".slice(1, -1) != "ell" or "hello".slice(-3) != "llo" or "hello".slice(4, 2) != "" {
+  exit(8)
+}
+if "v1.2".removePrefix("v") != "1.2" or "file.les".removeSuffix(".les") != "file" {
+  exit(9)
+}
+if "abc".removePrefix("x") != "abc" or "abc".removeSuffix("") != "abc" {
+  exit(10)
+}
+if "A".byteAt(0) != 65 or "A".byteAt(1) != -1 or chr(66) != "B" or ord("a") != 97 or ord("") != -1 {
+  exit(11)
+}
+if not "123".isDigit() or "12a".isDigit() or "".isDigit() {
+  exit(12)
+}
+if not "abZ".isAlpha() or "a1".isAlpha() or not "a1".isAlnum() or "a-1".isAlnum() {
+  exit(13)
+}
+if not " \t\n".isSpace() or " a".isSpace() {
+  exit(14)
+}
+if not ("apple" < "banana") or "b" < "a" or not ("a" <= "a") or not ("b" >= "a") or "a" > "b" {
+  exit(15)
+}
+let sb = StringBuilder()
+sb.append("a").append("b")
+sb.appendLine("c")
+if sb.str() != "abc\n" or sb.len() != 4 {
+  exit(16)
+}
+sb.append("d")
+if sb.str() != "abc\nd" {
+  exit(17)
+}
+sb.clear()
+if not sb.isEmpty() or sb.str() != "" {
+  exit(18)
+}
+var i = 0
+while i < 10000 {
+  sb.append("x")
+  i += 1
+}
+if sb.str().len() != 10000 {
+  exit(19)
+}

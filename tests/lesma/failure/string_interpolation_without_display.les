@@ -1,0 +1,7 @@
+// A class without `impl Display` has no text form.
+class Plain {
+  let x: int = 1
+}
+
+let p = Plain()
+print("${p}")

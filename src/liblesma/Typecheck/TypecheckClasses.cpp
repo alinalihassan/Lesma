@@ -305,6 +305,26 @@ auto Typechecker::runPendingTraitImplChecks(std::unique_ptr<lesma::Value>& resul
   currentClassType = savedClassType;
 }
 
+void Typechecker::markClassHasDerivedClass(Type* superType) {
+  // Calls dispatch through the vtable only on classes with a subclass, and each module that
+  // imports a class has its own copy of its type: mark every copy of the same declaration, so a
+  // call through a parameter typed with any of them reaches the override.
+  superType->setClassHasDerivedClass(true);
+  auto sameClass = [superType](const Type* other) -> bool {
+    return other != nullptr && other->is(BaseType::TY_CLASS) &&
+           other->getDisplayName() == superType->getDisplayName() &&
+           other->getDeclarationFilePath() == superType->getDeclarationFilePath();
+  };
+  for (auto& [original, copy] : importedTypeCopies) {
+    if (sameClass(original)) {
+      original->setClassHasDerivedClass(true);
+    }
+    if (sameClass(copy)) {
+      copy->setClassHasDerivedClass(true);
+    }
+  }
+}
+
 void Typechecker::diagnoseUnusedNonExportedClassMembers(const Class* classNode) {
   if (warningDiagnostics == nullptr || declarationPass || classNode == nullptr) {
     return;
@@ -327,12 +347,32 @@ void Typechecker::diagnoseUnusedNonExportedClassMembers(const Class* classNode) 
       // Calls may bind to specialized `new` overloads; the template symbol stays unmarked.
       continue;
     }
+    if (methodIsCalledImplicitly(classNode, method)) {
+      continue;
+    }
     Value* vs = method->getResolvedSymbol();
     if (vs != nullptr && !vs->isUsed()) {
       emitWarning(method->getNameSpan(),
                   "Unused non-exported class method '" + method->getName() + "'");
     }
   }
+}
+
+auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDecl* method) const
+    -> bool {
+  // Operators run from generic code too (`list<T>.sort` uses `<`), overrides through the
+  // base class, and trait methods through the trait (`str()` of Display in `"${x}"`): none of
+  // those calls mark the method itself.
+  if (method->getName().starts_with("__operator_") || method->getDeclaresOverload()) {
+    return true;
+  }
+  for (const std::string& traitName : classNode->getImplTraitNames()) {
+    if (auto it = traitMethodSignatures.find(traitName);
+        it != traitMethodSignatures.end() && it->second.contains(method->getName())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
@@ -642,7 +682,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
         }
       }
       classTypePtr->setClassSuperclass(superType);
-      superType->setClassHasDerivedClass(true);
+      markClassHasDerivedClass(superType);
       for (Field* bf : superType->getFields()) {
         classTypePtr->addField(Typechecker::cloneFieldForInheritance(bf));
       }
@@ -1142,6 +1182,10 @@ auto Typechecker::verifyGenericTraitBounds(Value* callee,
       if (concrete->is(BaseType::TY_PTR) && concrete->getElementType() != nullptr &&
           concrete->getElementType()->is(BaseType::TY_CLASS)) {
         concrete = concrete->getElementType();
+      }
+      if (concrete->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
+          traitExistentialBaseName(concrete->toString()) == traitName) {
+        continue; // a `Display` value satisfies `T: Display` (calls dispatch dynamically)
       }
       if (!concrete->is(BaseType::TY_CLASS)) {
         throw TypeCheckError(span, "Generic parameter {} must be a class type to satisfy trait {}",

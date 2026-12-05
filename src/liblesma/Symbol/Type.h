@@ -44,11 +44,15 @@ enum class BaseType : std::uint8_t {
 };
 
 class Type;
+class Expression;
 
 struct Field {
   std::string name;
   Type* type;
   std::unique_ptr<Value> defaultValue;
+  /// A parameter default evaluated at each call site (one that allocates, like a `str`): then
+  /// \c defaultValue only marks that the parameter has a default and carries no LLVM value.
+  const Expression* defaultExpression = nullptr;
   std::unique_ptr<Value> declarationSymbol;
   llvm::SMRange declarationSpan;
   std::string declarationFilePath;
@@ -130,6 +134,11 @@ class Type {
   std::vector<Type*> unionMembers;
   /** For TY_ENUM: variant metadata in declaration order. */
   std::vector<std::unique_ptr<EnumVariant>> enumVariants;
+  /** For a specialized generic TY_CLASS / TY_ENUM (`list<int>`, `list<T>` in a generic signature):
+   *  the template it instantiates and its type arguments, parallel to the template's generic
+   *  parameters. Lets overload matching unify `list<T>` with `list<int>` without a registry. */
+  Type* specializationTemplate = nullptr;
+  std::vector<Type*> specializationArgs;
 
 public:
   explicit Type(BaseType baseType)
@@ -162,6 +171,17 @@ public:
   }
   [[nodiscard]] auto isFloatingPoint() const -> bool {
     return baseType == BaseType::TY_FLOAT || baseType == BaseType::TY_FLOAT32;
+  }
+  /** `cstr` or a pointer to a non-nominal type (`*int8`, `*int`, `*void`): plain memory, which
+   *  explicit `as` casts may reinterpret as another raw pointer or as a 64-bit integer. */
+  [[nodiscard]] auto isRawPointer() const -> bool {
+    if (baseType == BaseType::TY_STRING) {
+      return true;
+    }
+    return baseType == BaseType::TY_PTR && elementType != nullptr &&
+           !elementType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM,
+                                  BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_UNION,
+                                  BaseType::TY_FUNCTION});
   }
   [[nodiscard]] auto isOneOf(const std::vector<BaseType>& baseTypes) const -> bool {
     return std::ranges::any_of(baseTypes, [this](BaseType type) { return type == this->baseType; });
@@ -283,6 +303,14 @@ public:
   }
 
   [[nodiscard]] auto getUnionMembers() const -> const std::vector<Type*>& { return unionMembers; }
+  [[nodiscard]] auto getSpecializationTemplate() const -> Type* { return specializationTemplate; }
+  [[nodiscard]] auto getSpecializationArgs() const -> const std::vector<Type*>& {
+    return specializationArgs;
+  }
+  auto setSpecialization(Type* tmpl, std::vector<Type*> args) -> void {
+    specializationTemplate = tmpl;
+    specializationArgs = std::move(args);
+  }
   auto setUnionMembers(std::vector<Type*> members) -> void { unionMembers = std::move(members); }
 
   auto isEqual(Type* rhs) const -> bool {

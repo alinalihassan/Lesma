@@ -1,0 +1,24 @@
+// Helper module for overload_signedness_cross_module.les.
+export func kind(n: int) -> str {
+  return "int"
+}
+
+export func kind(n: uint64) -> str {
+  return "uint64"
+}
+
+export func kind(n: int32) -> str {
+  return "int32"
+}
+
+export func kind(n: uint32) -> str {
+  return "uint32"
+}
+
+export func kind(n: int8) -> str {
+  return "int8"
+}
+
+export func kind(n: uint8) -> str {
+  return "uint8"
+}

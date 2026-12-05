@@ -73,6 +73,8 @@ private:
   static auto isAlphaNumeric(char c) -> bool { return isAlpha(c) || isDigit(c); }
 
   auto addNumToken() -> std::unique_ptr<Token>;
+  /** Consumes a float exponent (`e`/`E`, optional sign, digits) if one follows; true if it did. */
+  auto consumeExponent() -> bool;
 
   auto makeToken(TokenType type) -> std::unique_ptr<Token>;
   auto makeToken(TokenType type, const std::string& value) -> std::unique_ptr<Token>;
