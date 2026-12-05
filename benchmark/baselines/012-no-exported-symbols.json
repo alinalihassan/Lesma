@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "label": "no-exported-symbols",
-  "note": "Executables export no symbols (dyld weak-def coalescing at launch). A/B at -O0 vs 2a8ac8d: -20.7% (rounds -17.4/-21.9/-20.8/-20.6%); --version 9.9 -> 5.9 ms",
+  "note": "Executables export no symbols (dyld weak-def coalescing at launch). A/B at -O0 vs 2a8ac8d: -20.7% (rounds -17.4/-21.9/-20.8/-20.6%); --version 9.9 -> 5.9 ms | CORRECTION: Re-measured with both binaries side by side under build/ (2a8ac8d -> 78f26af): -9.0% at -O0 (every round), -5.0% at -O3; --version 9.1-9.5 -> 7.8 ms, print(1) run 16.3-16.6 -> 14.7-15.0 ms. The -20.7% and 9.9 -> 5.9 ms in the original note compared a binary in /tmp (~2 ms slower launches).",
   "created": "2026-12-05T11:29:58+00:00",
   "git": {
     "commit": "78f26af",

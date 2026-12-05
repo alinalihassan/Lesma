@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "label": "type-interner",
-  "note": "TypeInterner shares primitive/int/pointer types; isEqual without std::set. Interleaved A/B vs 543dc91: -7.4% (rounds -6.7/-6.2/-8.0/-7.8%)",
+  "note": "TypeInterner shares primitive/int/pointer types; isEqual without std::set. Interleaved A/B vs 543dc91: -7.4% (rounds -6.7/-6.2/-8.0/-7.8%) | CORRECTION: Re-measured with both binaries side by side under build/ (543dc91 -> ef36d90, -O3): +1.0%, within noise. The -7.4% in the original note came from comparing a binary in /tmp (~2 ms slower launches).",
   "created": "2026-12-05T02:05:35+00:00",
   "git": {
     "commit": "ef36d90",

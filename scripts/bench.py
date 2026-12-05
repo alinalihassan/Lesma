@@ -29,6 +29,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -321,6 +322,19 @@ def ab(args: argparse.Namespace) -> int:
         if not exe.exists():
             print(f"error: {exe} not found", file=sys.stderr)
             return 1
+    # Run both binaries from fresh copies side by side under build/: on macOS an executable's
+    # location changes its launch cost (one in /tmp started ~2 ms slower here, per run), and a new
+    # file pays a one-time check on its first launches. Then launch each a few times untimed.
+    staging = REPO / "build" / "ab-staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    for side, exe in (("A", a), ("B", b)):
+        (staging / side).mkdir(parents=True)
+        shutil.copy2(exe, staging / side / exe.name)
+    a, b = staging / "A" / a.name, staging / "B" / b.name
+    for exe in (a, b):
+        for _ in range(5):
+            subprocess.run([str(exe), "--version"], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
     totals: dict[str, list[float]] = {"A": [], "B": []}
     with tempfile.TemporaryDirectory() as tmp:
         caches = {side: Path(tmp) / f"cache-{side}" for side in ("A", "B")}

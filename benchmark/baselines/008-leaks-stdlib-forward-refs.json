@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "label": "leaks-stdlib-forward-refs",
-  "note": "ARC leak fixes (match/is/subscript temps, early-return slots), field defaults in explicit ctors, class forward refs, stdlib found beside the compiler. Interleaved A/B vs dev (654dbc4) on dev's tests: -7.0% (rounds -6.9/-6.2/-7.0/-7.5%) (dirty flag cleared: the measured build is clean 543dc91; the tree only had unbuilt edits for the next change)",
+  "note": "ARC leak fixes (match/is/subscript temps, early-return slots), field defaults in explicit ctors, class forward refs, stdlib found beside the compiler. Interleaved A/B vs dev (654dbc4) on dev's tests: -7.0% (rounds -6.9/-6.2/-7.0/-7.5%) (dirty flag cleared: the measured build is clean 543dc91; the tree only had unbuilt edits for the next change) | CORRECTION: Re-measured with both binaries side by side under build/: earlier figures (A/B vs dev -7.0%) compared a binary in /tmp, which launches ~2 ms slower per run on this machine, and are not reliable.",
   "created": "2026-12-05T01:59:25+00:00",
   "git": {
     "commit": "543dc91",

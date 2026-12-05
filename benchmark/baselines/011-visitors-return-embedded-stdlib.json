@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "label": "visitors-return-embedded-stdlib",
-  "note": "Visitors return results (no shared member), insertion-ordered SymbolTable, Stdlib class + built-in stdlib, Linux link fix. Interleaved A/B vs 010 build (c51653d): -5.4% (rounds -5.0/-5.3/-5.6/-5.4%)",
+  "note": "Visitors return results (no shared member), insertion-ordered SymbolTable, Stdlib class + built-in stdlib, Linux link fix. Interleaved A/B vs 010 build (c51653d): -5.4% (rounds -5.0/-5.3/-5.6/-5.4%) | CORRECTION: Re-measured with both binaries side by side under build/ (c51653d -> 2a8ac8d, -O3): +0.3%, within noise. The -5.4% in the original note came from comparing a binary in /tmp (~2 ms slower launches).",
   "created": "2026-12-05T10:40:12+00:00",
   "git": {
     "commit": "44d122f",
