@@ -70,9 +70,8 @@ auto initializeCodegen(std::unique_ptr<Parser> parser, const std::shared_ptr<Sou
       std::move(parser), srcMgr, __FILE__, std::vector<std::string>{}, true, true, "", nullptr,
       nullptr, nullptr, nullptr, nullptr, std::move(takenRootScope), std::move(takenTypeCache),
       std::move(takenSpecializedTypeEnv), std::move(takenSpecializedTypeToTemplate),
-      std::move(takenSpecializedClassTypes), std::move(takenImportedModules),
-      nullptr,
-      false, arcDebug, arcTrace);
+      std::move(takenSpecializedClassTypes), std::move(takenImportedModules), nullptr, false,
+      arcDebug, arcTrace);
   codegen->run();
 
   return codegen;
@@ -98,16 +97,15 @@ auto analyzeSource(const std::string& src) -> AnalysisResult {
 
 auto analyzeFile(const std::filesystem::path& path) -> AnalysisResult;
 
-auto initializeCodegenFromAnalysis(AnalysisResult result, bool arcDebug = false, bool arcTrace = false)
-    -> std::unique_ptr<Codegen> {
+auto initializeCodegenFromAnalysis(AnalysisResult result, bool arcDebug = false,
+                                   bool arcTrace = false) -> std::unique_ptr<Codegen> {
   auto codegen = std::make_unique<Codegen>(
       std::move(result.parser), result.sourceMgr,
-      result.mainFilePath.empty() ? "" : result.mainFilePath, std::vector<std::string>{}, true, true,
-      "", nullptr, nullptr, nullptr, nullptr, nullptr, std::move(result.rootScope),
+      result.mainFilePath.empty() ? "" : result.mainFilePath, std::vector<std::string>{}, true,
+      true, "", nullptr, nullptr, nullptr, nullptr, nullptr, std::move(result.rootScope),
       std::move(result.typeCache), std::move(result.specializedTypeEnv),
       std::move(result.specializedTypeToTemplate), std::move(result.specializedClassTypes),
-      std::move(result.importedModules), nullptr, false,
-      arcDebug, arcTrace);
+      std::move(result.importedModules), nullptr, false, arcDebug, arcTrace);
   codegen->run();
   return codegen;
 }
@@ -526,7 +524,7 @@ if first is null {
   }
 }
 )",
-                                           true);
+                                                 true);
 
   size_t const cleanupCallPos = moduleText.rfind("call void @__lesma_mod_fini_");
   size_t const reportCallPos = moduleText.rfind("call void @__lesma_arc_debug_report()");
@@ -660,6 +658,35 @@ func opt(k: int) -> str? {
 func pair(k: int) -> (str, P) {
   return ("p", P(k))
 }
+func maybe(v: P?) -> int {
+  return 1
+}
+func pu(k: int) -> P | str {
+  if k > 2 {
+    return "u" + "v"
+  }
+  return P(k)
+}
+func res(k: int) -> Result<str, int> {
+  if k > 2 {
+    return Ok("r" + "s")
+  }
+  return Err(k)
+}
+func scan(n: int) -> int {
+  var j = 0
+  while j < n {
+    let c = mk(j)
+    if c.get() == 100 {
+      return 1
+    }
+    if c.get() >= 0 {
+      let d = mk(j + 1)
+      j = d.get()
+    }
+  }
+  return 0
+}
 class Named {
   var name: str
 
@@ -697,6 +724,13 @@ while i < 5 {
       {"constructor_temporary_argument", "  let n = Named(\"x${i}\")\n"},
       {"super_constructor_temporary", "  let n = Sub(\"y\")\n"},
       {"class_reassignment", "  var r = Named(\"a\")\n  r = Named(\"b\")\n"},
+      {"optional_parameter_temporary", "  let k = maybe(P(2))\n"},
+      {"is_check_temporary", "  let k = pu(i) is str\n"},
+      {"match_temporary_scrutinee",
+       "  let k = match res(i) {\n    Result.Ok(_) => 1\n    Result.Err(_) => 2\n  }\n"},
+      {"subscript_temporary", "  let n = boxes()[0].get()\n"},
+      {"dict_literal_union_value", "  var d: dict<str, P | str> = {\"k\": a}\n"},
+      {"early_return_loop_block_binding", "  let k = scan(3)\n"},
   };
   for (const auto& [name, body] : bodies) {
     runArcPatternReportsZero(name, prelude + body + "  i += 1\n}\n");
@@ -776,7 +810,8 @@ if pair[1].get() != 2 {
 }
 
 TEST(ArcDebugRuntimeTests, EnumPayloadOverwriteReleasesManagedPayloads) {
-  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_enum_payload_zero");
+  std::filesystem::path const scratchDir =
+      recreateScratchDir("lesma_arc_runtime_enum_payload_zero");
   std::filesystem::path const mainPath = scratchDir / "main.les";
   writeScratchFile(mainPath, R"(class Box {
   var value: int
@@ -1438,8 +1473,8 @@ TEST(FormatterTests, FormatSourceWrapsClassHeadsAndSeparatesFieldsFromMethods) {
 }
 
 TEST(FormatterTests, FormatSourceKeepsNamedImportsOnOneLine) {
-  auto formatted = formatSource("from json import Json, JsonErr, Serializable\n",
-                                "named_imports_test.les", 20);
+  auto formatted =
+      formatSource("from json import Json, JsonErr, Serializable\n", "named_imports_test.les", 20);
   ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
   EXPECT_EQ(*formatted, "from json import Json, JsonErr, Serializable\n");
 }

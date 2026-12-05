@@ -357,9 +357,10 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
         builder->CreateGEP(getListStoredElementType(listType),
                            emitListDataPtr(listType, listHandle), length, "list.push.ptr");
     Value pushedArg("", paramTypes[1], paramsLLVM[1]);
-    auto* storedElement =
-        getListStoredElementValue(node->getSpan(), &pushedArg, listType->getElementType());
-    if (TypeUtils::containsArcManagedValue(listType->getElementType())) {
+    bool elementOwned = false;
+    auto* storedElement = getListStoredElementValue(node->getSpan(), &pushedArg,
+                                                    listType->getElementType(), elementOwned);
+    if (!elementOwned && TypeUtils::containsArcManagedValue(listType->getElementType())) {
       emitRetainLoadedValue(listType->getElementType(), storedElement,
                             pushedArg.getStoresFuncValuePair());
     }
@@ -383,11 +384,14 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     }
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
     Value setArg("", paramTypes[2], paramsLLVM[2]);
-    auto* storedElement =
-        getListStoredElementValue(node->getSpan(), &setArg, listType->getElementType());
+    bool elementOwned = false;
+    auto* storedElement = getListStoredElementValue(node->getSpan(), &setArg,
+                                                    listType->getElementType(), elementOwned);
     if (TypeUtils::containsArcManagedValue(listType->getElementType())) {
-      emitRetainLoadedValue(listType->getElementType(), storedElement,
-                            setArg.getStoresFuncValuePair());
+      if (!elementOwned) {
+        emitRetainLoadedValue(listType->getElementType(), storedElement,
+                              setArg.getStoresFuncValuePair());
+      }
       auto* oldElement = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
       emitReleaseLoadedValue(listType->getElementType(), oldElement, false);
     }

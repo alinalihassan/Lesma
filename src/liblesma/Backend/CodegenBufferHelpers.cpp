@@ -96,11 +96,14 @@ auto Codegen::getListStoredElementType(lesma::Type* listType) -> llvm::Type* {
 }
 
 auto Codegen::getListStoredElementValue(llvm::SMRange span, lesma::Value* value,
-                                        lesma::Type* elementType) -> llvm::Value* {
+                                        lesma::Type* elementType, bool& ownsResult)
+    -> llvm::Value* {
   if (elementType != nullptr && elementType->is(BaseType::TY_CLASS)) {
+    ownsResult = value->getArcOwnedValue();
     return value->getLlvmValue();
   }
   auto castVal = cast(span, value, elementType);
+  ownsResult = castVal->getArcOwnedValue();
   return castVal->getLlvmValue();
 }
 
@@ -617,11 +620,35 @@ auto Codegen::emitReleaseTrackedSlot(const ArcTrackedSlot& tracked) -> void {
                          tracked.storesFuncValuePair);
 }
 
-auto Codegen::pushArcOwnedSlotFrame() -> void { arcOwnedSlotFrames.emplace_back(); }
+auto Codegen::pushArcOwnedSlotFrame() -> void {
+  arcOwnedSlotFrames.emplace_back();
+  arcOwnedSlotFrameExits.emplace_back();
+}
 
 auto Codegen::popArcOwnedSlotFrame(bool emitCleanup) -> void {
   if (arcOwnedSlotFrames.empty()) {
     return;
+  }
+  const std::vector<ArcTrackedSlot>& slots = arcOwnedSlotFrames.back();
+  if (!arcOwnedSlotFrameExits.empty()) {
+    auto const savedIp = builder->saveIP();
+    llvm::DebugLoc const savedLoc = builder->getCurrentDebugLocation();
+    for (const ArcSlotFrameExit& exit : arcOwnedSlotFrameExits.back()) {
+      if (exit.releasedSlots >= slots.size()) {
+        continue;
+      }
+      if (exit.after != nullptr) {
+        builder->SetInsertPoint(exit.after->getNextNode());
+      } else {
+        builder->SetInsertPoint(exit.block, exit.block->getFirstInsertionPt());
+      }
+      for (size_t i = slots.size(); i > exit.releasedSlots; --i) {
+        emitReleaseTrackedSlot(slots[i - 1]);
+      }
+    }
+    builder->restoreIP(savedIp);
+    builder->SetCurrentDebugLocation(savedLoc);
+    arcOwnedSlotFrameExits.pop_back();
   }
   if (emitCleanup) {
     for (auto it = arcOwnedSlotFrames.back().rbegin(); it != arcOwnedSlotFrames.back().rend();
@@ -644,6 +671,12 @@ auto Codegen::registerArcOwnedSlot(llvm::Value* slot, lesma::Type* type, bool st
       return;
     }
   }
+  // Exits emitted earlier release this slot too (see popArcOwnedSlotFrame), possibly before any
+  // store reached it: start it out null.
+  if (auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(slot);
+      alloca != nullptr && alloca->getParent() == &alloca->getFunction()->getEntryBlock()) {
+    emitEntryNullInit(alloca, alloca->getAllocatedType());
+  }
   frame.push_back(ArcTrackedSlot{slot, type, storesFuncValuePair});
 }
 
@@ -653,6 +686,14 @@ auto Codegen::emitReleaseCurrentArcOwnedSlots() -> void {
   }
   for (auto it = arcOwnedSlotFrames.back().rbegin(); it != arcOwnedSlotFrames.back().rend(); ++it) {
     emitReleaseTrackedSlot(*it);
+  }
+  if (!arcOwnedSlotFrameExits.empty() && builder->GetInsertBlock() != nullptr) {
+    llvm::BasicBlock* bb = builder->GetInsertBlock();
+    arcOwnedSlotFrameExits.back().push_back(ArcSlotFrameExit{
+        .block = bb,
+        .after = bb->empty() ? nullptr : &bb->back(),
+        .releasedSlots = arcOwnedSlotFrames.back().size(),
+    });
   }
 }
 

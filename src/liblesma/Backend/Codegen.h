@@ -238,6 +238,16 @@ class Codegen final : public ASTVisitor {
   llvm::Function* arcDebugCleanupStepFn = nullptr;
   llvm::Function* moduleCleanupFn = nullptr;
   std::vector<std::vector<ArcTrackedSlot>> arcOwnedSlotFrames;
+  /** Per frame: where an exit (a `return` before the function's end) released the frame's slots,
+   *  and how many slots existed then. A slot registered later in codegen order (`let x` in a
+   *  block after an early `return` in a loop body) still holds the previous iteration's value
+   *  there, so popArcOwnedSlotFrame adds its release at each such exit. */
+  struct ArcSlotFrameExit {
+    llvm::BasicBlock* block;
+    llvm::Instruction* after; // last instruction emitted at the exit, or null for an empty block
+    size_t releasedSlots;
+  };
+  std::vector<std::vector<ArcSlotFrameExit>> arcOwnedSlotFrameExits;
   std::vector<ModuleArcTrackedRoot> moduleArcTrackedRoots;
   bool isBreak = false;
   bool isReturn = false;
@@ -627,6 +637,7 @@ protected:
   auto emitFieldDefaultStore(const VarDecl* field, lesma::Type* storageTy, llvm::Value* slotPtr)
       -> void;
   auto emitExplicitConstructorFieldDefaults(lesma::Value* ctorSym, const FuncDecl* node) -> void;
+  auto releaseSubscriptedTemporary(lesma::Value* container) -> void;
   auto getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astNode)
       -> llvm::GlobalVariable*;
   auto emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* objectPtr) -> void;
@@ -685,8 +696,11 @@ protected:
       -> std::unique_ptr<lesma::Value>;
   auto getOrCreateListStructType(lesma::Type* listType) -> llvm::StructType*;
   auto getListStoredElementType(lesma::Type* listType) -> llvm::Type*;
-  auto getListStoredElementValue(llvm::SMRange span, lesma::Value* value, lesma::Type* elementType)
-      -> llvm::Value*;
+  /** \p value converted to a buffer element. \p ownsResult is set when the element already
+   *  carries its own reference (an owned value, or a conversion that retained a borrowed one),
+   *  so the caller must not retain it again. */
+  auto getListStoredElementValue(llvm::SMRange span, lesma::Value* value, lesma::Type* elementType,
+                                 bool& ownsResult) -> llvm::Value*;
   auto emitCalloc(llvm::Value* count, llvm::Value* size, const llvm::Twine& name = "calloc.tmp")
       -> llvm::Value*;
   auto emitMalloc(llvm::Value* size, const llvm::Twine& name = "malloc.tmp") -> llvm::Value*;

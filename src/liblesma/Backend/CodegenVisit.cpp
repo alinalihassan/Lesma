@@ -2,6 +2,7 @@
 #include <array>
 #include <cctype>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <llvm/ADT/APFloat.h>
+#include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Config/llvm-config.h>
@@ -5245,7 +5247,27 @@ auto Codegen::visit(const SubscriptOp* node) -> void {
   }
   result = callMethodByName(node->getSpan(), listValue.get(),
                             std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
+  releaseSubscriptedTemporary(listValue.get());
   applyFlowNarrowing();
+}
+
+auto Codegen::releaseSubscriptedTemporary(lesma::Value* container) -> void {
+  // `mk()[0]`, `d["k"][1]`: the element is borrowed from a temporary container that nothing else
+  // holds. Take a reference to the element, then release the container (it leaked whole).
+  if (container == nullptr || !container->getArcOwnedValue() || result == nullptr ||
+      result->getType() == nullptr || result->getLlvmValue() == nullptr ||
+      result->getStoresFuncValuePair() || builder->GetInsertBlock() == nullptr ||
+      builder->GetInsertBlock()->hasTerminator()) {
+    return;
+  }
+  if (TypeUtils::containsArcManagedValue(result->getType()) && !result->getArcOwnedValue()) {
+    if (TypeUtils::mayBorrowRawStorage(result->getType())) {
+      return; // a raw pointer into the container's storage: keep the container alive
+    }
+    emitRetainLoadedValue(result->getType(), result->getLlvmValue(), false);
+    result->setArcOwnedValue(true);
+  }
+  releaseOwnedTemporary(container);
 }
 
 auto Codegen::superMethodReceiverMatchesFormalCodegen(Type* formalReceiverClass,
@@ -6058,6 +6080,12 @@ auto Codegen::visit(const IsOp* node) -> void {
   setDebugLoc(node->getSpan());
   node->getLeft()->accept(*this);
   auto leftOwner = std::move(result);
+  // `make() is str` only reads the temporary's tag: release it once the check is emitted.
+  auto releaseLeft = llvm::scope_exit([this, &leftOwner]() -> void {
+    if (std::uncaught_exceptions() == 0) {
+      releaseOwnedTemporary(leftOwner.get());
+    }
+  });
   Type* leftType = leftOwner->getType();
   Type* rightType = node->getResolvedRhsType();
   if (rightType == nullptr) {
@@ -6348,6 +6376,13 @@ auto Codegen::visit(const MatchExpr* node) -> void {
     }
     if (matchType != nullptr && !matchType->is(BaseType::TY_VOID)) {
       auto casted = cast(node->getSpan(), armValue.get(), matchType);
+      // Every arm yields an owned value, so the result is owned whichever arm ran (a binding
+      // borrowed from the scrutinee's payload outlives the scrutinee, released below).
+      if (!casted->getArcOwnedValue() && !casted->getStoresFuncValuePair() &&
+          casted->getLlvmValue() != nullptr && TypeUtils::containsArcManagedValue(matchType)) {
+        emitRetainLoadedValue(matchType, casted->getLlvmValue(), false);
+        casted->setArcOwnedValue(true);
+      }
       llvm::BasicBlock* incomingBlock = builder->GetInsertBlock();
       builder->CreateBr(mergeBlock);
       incomings.emplace_back(casted->getLlvmValue(), incomingBlock);
@@ -6483,9 +6518,12 @@ auto Codegen::visit(const MatchExpr* node) -> void {
     } else if (matchType != nullptr && TypeUtils::containsArcManagedValue(matchType)) {
       result->setArcOwnedValue(true);
     }
+    // `match make() { ... }`: the temporary scrutinee is done once an arm has run.
+    releaseOwnedTemporary(scrutinee.get());
     return;
   }
 
+  releaseOwnedTemporary(scrutinee.get());
   result = std::make_unique<Value>(
       "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
 }
@@ -6627,10 +6665,10 @@ auto Codegen::visit(const ListLiteral* node) -> void {
         setDebugLoc(node->getSpan());
         auto* elementPtr =
             builder->CreateGEP(elementLlvmType, dataPtr, builder->getInt64(i), "list.elem.ptr");
-        auto* storedElement =
-            getListStoredElementValue(node->getSpan(), result.get(), bufferType->getElementType());
-        if (!result->getArcOwnedValue() &&
-            TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
+        bool elementOwned = false;
+        auto* storedElement = getListStoredElementValue(node->getSpan(), result.get(),
+                                                        bufferType->getElementType(), elementOwned);
+        if (!elementOwned && TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
           emitRetainLoadedValue(bufferType->getElementType(), storedElement,
                                 result->getStoresFuncValuePair());
         }
@@ -6673,9 +6711,10 @@ auto Codegen::visit(const ListLiteral* node) -> void {
       setDebugLoc(node->getSpan());
       auto* elementPtr =
           builder->CreateGEP(elementLlvmType, dataPtr, builder->getInt64(i), "list.elem.ptr");
-      auto* storedElement =
-          getListStoredElementValue(elements[i]->getSpan(), result.get(), elementType);
-      if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(elementType)) {
+      bool elementOwned = false;
+      auto* storedElement = getListStoredElementValue(elements[i]->getSpan(), result.get(),
+                                                      elementType, elementOwned);
+      if (!elementOwned && TypeUtils::containsArcManagedValue(elementType)) {
         emitRetainLoadedValue(elementType, storedElement, result->getStoresFuncValuePair());
       }
       builder->CreateStore(storedElement, elementPtr);
@@ -6758,8 +6797,10 @@ auto Codegen::visit(const DictLiteral* node) -> void {
       setDebugLoc(node->getSpan());
       auto* keyPtr = builder->CreateGEP(keysElementLlvmType, keysDataPtr, builder->getInt64(i),
                                         "dict.key.elem.ptr");
-      auto* storedKey = getListStoredElementValue(keys[i]->getSpan(), result.get(), keyElemType);
-      if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(keyElemType)) {
+      bool keyOwned = false;
+      auto* storedKey =
+          getListStoredElementValue(keys[i]->getSpan(), result.get(), keyElemType, keyOwned);
+      if (!keyOwned && TypeUtils::containsArcManagedValue(keyElemType)) {
         emitRetainLoadedValue(keyElemType, storedKey, result->getStoresFuncValuePair());
       }
       builder->CreateStore(storedKey, keyPtr);
@@ -6768,8 +6809,10 @@ auto Codegen::visit(const DictLiteral* node) -> void {
       setDebugLoc(node->getSpan());
       auto* valPtr = builder->CreateGEP(valsElementLlvmType, valsDataPtr, builder->getInt64(i),
                                         "dict.val.elem.ptr");
-      auto* storedVal = getListStoredElementValue(values[i]->getSpan(), result.get(), valElemType);
-      if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(valElemType)) {
+      bool valOwned = false;
+      auto* storedVal =
+          getListStoredElementValue(values[i]->getSpan(), result.get(), valElemType, valOwned);
+      if (!valOwned && TypeUtils::containsArcManagedValue(valElemType)) {
         emitRetainLoadedValue(valElemType, storedVal, result->getStoresFuncValuePair());
       }
       builder->CreateStore(storedVal, valPtr);
@@ -7417,6 +7460,9 @@ auto Codegen::cast(llvm::SMRange span, lesma::Value* val, lesma::Type* type)
         // destination union arm type that type-checking already proved assignable.
         getOrCreateLlvmType(memI);
         auto tmp = std::make_unique<lesma::Value>("", memI, val->getLlvmValue());
+        // Same handle, same ownership: dropping it made `return a + b` (a `str | int` return)
+        // retain the concatenation again and leak it.
+        tmp->setArcOwnedValue(val->getArcOwnedValue());
         return emitUnionWrapValue(span, tmp.get(), type, i);
       }
       if (memI->is(BaseType::TY_ANY) && val->getType() != nullptr &&
@@ -8616,9 +8662,10 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
     auto* elementPtr =
         builder->CreateGEP(getListStoredElementType(bufferType),
                            emitListDataPtr(bufferType, bufferHandle), length, "list.push.ptr");
-    auto* storedElement = getListStoredElementValue(span, args[0], bufferType->getElementType());
-    if (!args[0]->getArcOwnedValue() &&
-        TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
+    bool elementOwned = false;
+    auto* storedElement =
+        getListStoredElementValue(span, args[0], bufferType->getElementType(), elementOwned);
+    if (!elementOwned && TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
       emitRetainLoadedValue(bufferType->getElementType(), storedElement,
                             args[0]->getStoresFuncValuePair());
     }
@@ -8727,9 +8774,10 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
     }
     auto* elementPtr =
         emitListElementPointer(span, bufferType, bufferHandle, args[0]->getLlvmValue());
-    auto* storedElement = getListStoredElementValue(span, args[1], bufferType->getElementType());
-    if (!args[1]->getArcOwnedValue() &&
-        TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
+    bool elementOwned = false;
+    auto* storedElement =
+        getListStoredElementValue(span, args[1], bufferType->getElementType(), elementOwned);
+    if (!elementOwned && TypeUtils::containsArcManagedValue(bufferType->getElementType())) {
       emitRetainLoadedValue(bufferType->getElementType(), storedElement,
                             args[1]->getStoresFuncValuePair());
     }
