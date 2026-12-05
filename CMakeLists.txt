@@ -18,6 +18,13 @@ add_feature_option(LESMA_BUILD_BENCHMARKS "benchmarks" "Build Benchmarks" OFF)
 add_feature_option(LESMA_BUILD_DIST "dist" "Build Dist" OFF)
 add_feature_option(LESMA_BUILD_LLVM "build-llvm" "Build LLVM via vcpkg (optional, slow build)" OFF)
 add_feature_option(LESMA_BUILD_LSP "lsp" "Build Lesma LSP server (lesma-lsp)" OFF)
+# mimalloc beats glibc's malloc (the -O0 suite ~4% faster on Linux) but not macOS's allocator.
+if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  set(LESMA_USE_MIMALLOC_DEFAULT ON)
+else ()
+  set(LESMA_USE_MIMALLOC_DEFAULT OFF)
+endif ()
+add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma and lesma-lsp executables" ${LESMA_USE_MIMALLOC_DEFAULT})
 option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
 
 # Get version from vcpkg
@@ -188,6 +195,17 @@ set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 
 # Lesma Library
 
+# mimalloc replaces malloc/free for the whole process (LLVM included): its object is linked whole,
+# since nothing references it and its initializer is what installs it.
+if (LESMA_USE_MIMALLOC)
+  find_package(mimalloc CONFIG REQUIRED)
+endif ()
+function(lesma_link_allocator target)
+  if (LESMA_USE_MIMALLOC)
+    target_link_libraries(${target} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mimalloc-static>")
+  endif ()
+endfunction()
+
 ## Create Library
 # The compiler carries its own copy of the stdlib (Common/Stdlib.h), regenerated whenever a stdlib
 # file changes.
@@ -243,6 +261,7 @@ if (LESMA_BUILD_CLI)
   add_executable(${CLI_NAME} ${CLI_SOURCES})
   target_link_libraries(${CLI_NAME} PRIVATE ${LIB_NAME} CLI11::CLI11)
   set_target_properties(${CLI_NAME} PROPERTIES OUTPUT_NAME ${LIB_NAME})
+  lesma_link_allocator(${CLI_NAME})
 endif ()
 
 # Tests
@@ -331,6 +350,7 @@ if (LESMA_BUILD_LSP)
       src/lsp/WorkspaceLesFiles.cpp)
   add_executable(lesma-lsp ${LSP_SERVER_SOURCES})
   target_link_libraries(lesma-lsp PRIVATE ${LIB_NAME} lsp libgit2::libgit2package)
+  lesma_link_allocator(lesma-lsp)
   target_include_directories(lesma-lsp PRIVATE ${lsp_framework_SOURCE_DIR})
 endif ()
 

@@ -155,6 +155,10 @@ After any change to the compiler or tests, **rebuild first**, then run the Lesma
 
 ---
 
+## Allocator
+
+`LESMA_USE_MIMALLOC` links [mimalloc](https://github.com/microsoft/mimalloc) (vcpkg feature `mimalloc`, override mode) into `lesma` and `lesma-lsp`, replacing malloc for the whole process, LLVM included. It is **on by default on Linux** (the suite ran 7.8% faster at `-O0` and 4.4% at `-O3` than with glibc's malloc) and off on macOS, where the system allocator was as fast (within noise at `-O0`, ~4% slower with mimalloc at `-O3`). Measure allocator changes on both platforms: `scripts/bench.py ab --opt 0` on macOS, and a Linux Release build in the container.
+
 ## Testing on Linux from macOS
 
 CI only builds on macOS, so check Linux-specific changes (linking, the LLD shim, libc differences) locally with Apple's `container` (Apple silicon, macOS 26+):

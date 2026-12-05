@@ -143,16 +143,19 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   } catch (const CLI::ParseError& e) {
     // Bare `lesma` or `lesma <subcommand>`: show the relevant help instead of a parse error.
     // Help text contains `{...}` (e.g. option choices), so it must not be used as a format string.
+    // Leave without running static destructors, as main() does: on Linux they double-free after
+    // LLVM's own teardown (`lesma --version` aborted with "double free detected").
+    int exitCode = 0;
     if (app.get_subcommands().empty() && argc == 1) {
       lesma::print("{}", app.help());
-      std::exit(0);
-    }
-    if (!app.get_subcommands().empty() && argc == 2) {
+    } else if (!app.get_subcommands().empty() && argc == 2) {
       lesma::print("{}", app.get_subcommands().front()->help());
-      std::exit(0);
     } else {
-      std::exit(app.exit(e));
+      exitCode = app.exit(e);
     }
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(exitCode);
   }
 
   // Default to "all" when -d is specified without arguments

@@ -83,6 +83,17 @@
           ]
         }
       ]
+    },
+    "mimalloc": {
+      "description": "Use mimalloc as the process allocator",
+      "dependencies": [
+        {
+          "name": "mimalloc",
+          "features": [
+            "override"
+          ]
+        }
+      ]
     }
   }
 }

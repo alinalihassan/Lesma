@@ -299,8 +299,9 @@ def compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def suite_total(bench: Path, lesma: Path, out: Path, env: dict[str, str]) -> float | None:
-    res = run([str(bench), "suite", str(lesma), "--json-out", str(out)], env=env)
+def suite_total(bench: Path, lesma: Path, out: Path, env: dict[str, str],
+                opt: int = 3) -> float | None:
+    res = run([str(bench), "suite", str(lesma), "--opt", str(opt), "--json-out", str(out)], env=env)
     if res.returncode != 0 or not out.exists():
         print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
         return None
@@ -330,7 +331,7 @@ def ab(args: argparse.Namespace) -> int:
                 home = args.home_a if side == "A" else args.home_b
                 if home:
                     env["HOME"] = str(Path(home).resolve())
-                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json", env)
+                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json", env, args.opt)
                 if t is None:
                     return 1
                 totals[side].append(t)
@@ -378,6 +379,9 @@ def main() -> int:
     x.add_argument("b", help="candidate lesma binary")
     x.add_argument("--rounds", type=int, default=4, help="A/B pairs, order alternates (default 4)")
     x.add_argument("--bench-dir", default="build/Bench", help="build dir providing `benchmark`")
+    x.add_argument("--opt", type=int, default=3, choices=range(4),
+                   help="-O level for `lesma run` (default 3; 0 is the default dev loop, where the "
+                        "compiler's own work is a larger share than LLVM's)")
     x.add_argument("--home-a", help="HOME for A (its own ~/.lesma/stdlib)")
     x.add_argument("--home-b", help="HOME for B")
     x.set_defaults(func=ab)
