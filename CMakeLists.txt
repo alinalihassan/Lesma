@@ -16,7 +16,6 @@ add_feature_option(LESMA_BUILD_CLI "cli" "Build CLI" ON)
 add_feature_option(LESMA_BUILD_TESTS "tests" "Build Tests" OFF)
 add_feature_option(LESMA_BUILD_BENCHMARKS "benchmarks" "Build Benchmarks" OFF)
 add_feature_option(LESMA_BUILD_DIST "dist" "Build Dist" OFF)
-add_feature_option(LESMA_BUILD_LLVM "build-llvm" "Build LLVM via vcpkg (optional, slow build)" OFF)
 add_feature_option(LESMA_BUILD_LSP "lsp" "Build Lesma LSP server (lesma-lsp)" OFF)
 # mimalloc beats glibc's malloc (the -O0 suite ~4% faster on Linux) but not macOS's allocator.
 if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
@@ -33,8 +32,47 @@ file(READ ${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json VCPKG_MANIFEST)
 string(JSON LESMA_VERSION GET ${VCPKG_MANIFEST} version)
 set(VERSION ${LESMA_VERSION})
 
+# The pinned, static LLVM and LLD (tools/llvm/toolchain.env, built by scripts/build-llvm.sh) are
+# used when installed and no other LLVM was asked for: the compiler then depends on no LLVM, LLD,
+# zstd or zlib libraries of the host. Found before project() so its macOS deployment target
+# applies to the whole build.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tools/llvm/toolchain.env LESMA_TOOLCHAIN_LINES REGEX "^[A-Z_]+=")
+foreach (line IN LISTS LESMA_TOOLCHAIN_LINES)
+  string(REGEX REPLACE "^([A-Z_]+)=(.*)$" "\\1;\\2" kv "${line}")
+  list(GET kv 0 key)
+  list(GET kv 1 value)
+  set(LESMA_TOOLCHAIN_${key} "${value}")
+endforeach ()
+if (DEFINED ENV{LESMA_TOOLCHAIN_DIR})
+  set(LESMA_TOOLCHAIN_DIR "$ENV{LESMA_TOOLCHAIN_DIR}")
+else ()
+  set(LESMA_TOOLCHAIN_DIR "$ENV{HOME}/.lesma/toolchain")
+endif ()
+# The host is not known before project(): name it as scripts/build-llvm.sh does.
+execute_process(COMMAND uname -s OUTPUT_VARIABLE LESMA_HOST_OS OUTPUT_STRIP_TRAILING_WHITESPACE)
+execute_process(COMMAND uname -m OUTPUT_VARIABLE LESMA_HOST_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
+set(LESMA_LLVM_PREFIX "${LESMA_TOOLCHAIN_DIR}/llvm-${LESMA_TOOLCHAIN_LLVM_VERSION}-r${LESMA_TOOLCHAIN_LESMA_LLVM_REVISION}-${LESMA_HOST_OS}-${LESMA_HOST_ARCH}"
+    CACHE PATH "Pinned LLVM/LLD install (scripts/build-llvm.sh --prefix)")
+if (NOT LLVM_DIR AND NOT LLD_DIR AND EXISTS "${LESMA_LLVM_PREFIX}/lesma-toolchain.stamp")
+  set(LLVM_DIR "${LESMA_LLVM_PREFIX}/lib/cmake/llvm" CACHE PATH "Path to LLVM CMake package")
+  set(LLD_DIR "${LESMA_LLVM_PREFIX}/lib/cmake/lld" CACHE PATH "Path to LLD CMake package")
+  set(LESMA_PINNED_LLVM ON)
+  if (LESMA_HOST_OS STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${LESMA_TOOLCHAIN_LESMA_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
+        "Oldest macOS the compiler runs on")
+  endif ()
+endif ()
+
+# vcpkg's macOS triplets, built for the same deployment target (cmake/triplets).
+set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/triplets" CACHE STRING "")
+
 # Project
 project(Lesma VERSION ${VERSION} DESCRIPTION "Lesma Compiler")
+if (LESMA_PINNED_LLVM)
+  message(STATUS "Using the pinned LLVM ${LESMA_TOOLCHAIN_LLVM_VERSION} in ${LESMA_LLVM_PREFIX}")
+elseif (NOT LLVM_DIR)
+  message(STATUS "Pinned LLVM not installed (scripts/build-llvm.sh): using the system's LLVM")
+endif ()
 
 # C++ Flags and settings
 if (CMAKE_BUILD_TYPE MATCHES Debug)
@@ -90,13 +128,6 @@ configure_file(
 # Include directories
 include_directories(${SRC_DIR})
 include_directories(${LIB_DIR})
-
-# Optional in-tree LLVM (e.g. llvm/build-release from a local LLVM build) when vcpkg did not set LLVM_DIR
-set(LESMA_IN_TREE_LLVM_CMAKE "${ROOT_DIR}/llvm/build-release/lib/cmake/llvm")
-if(EXISTS "${LESMA_IN_TREE_LLVM_CMAKE}/LLVMConfig.cmake" AND NOT LLVM_DIR)
-  set(LLVM_DIR "${LESMA_IN_TREE_LLVM_CMAKE}" CACHE PATH "Path to LLVM CMake package")
-  message(STATUS "Using in-tree LLVM at ${LLVM_DIR}")
-endif()
 
 # LLVM configuration
 set(LESMA_MIN_LLVM_VERSION_MAJOR 23)

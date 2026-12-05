@@ -12,8 +12,36 @@ env:
   CXX: clang++
 
 jobs:
+  toolchain:
+    name: LLVM toolchain
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Locate the LLVM toolchain
+        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
+
+      - name: Cache the LLVM toolchain
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LESMA_LLVM_PREFIX }}
+          key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
+
+      - name: Install build tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: brew install cmake ninja
+
+      # Slow only the first time (or when tools/llvm/toolchain.env or the script changes).
+      - name: Build LLVM and LLD
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ./scripts/build-llvm.sh
+
   build:
     name: Build
+    needs: toolchain
     runs-on: macos-latest
 
     steps:
@@ -25,21 +53,29 @@ jobs:
       - name: Unshallow vcpkg submodule
         run: git -C vcpkg fetch --unshallow
 
-      - name: Install dependencies with Homebrew
+      - name: Install build tools
         env:
           HOMEBREW_NO_ENV_HINTS: 1
           HOMEBREW_NO_ANALYTICS: 1
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-        run: |
-          brew update
-          brew install llvm@23 lld@23 cmake ninja
-          echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@23);$(brew --prefix lld@23)" >> $GITHUB_ENV
+        run: brew install cmake ninja
+
+      # The pinned, static LLVM and LLD (built once by the toolchain job).
+      - name: Locate the LLVM toolchain
+        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
+
+      - name: Restore the LLVM toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LESMA_LLVM_PREFIX }}
+          key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
+          fail-on-cache-miss: true
 
       - name: Bootstrap vcpkg
         run: ./vcpkg/bootstrap-vcpkg.sh
 
       - name: Configure
-        run: cmake --preset Release_Dist_CI -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
+        run: cmake --preset Release_Dist_CI
 
       - name: Build
         run: cmake --build --preset Release_Dist_CI
@@ -59,6 +95,7 @@ jobs:
 
   memory:
     name: Memory
+    needs: toolchain
     runs-on: macos-latest
 
     steps:
@@ -70,21 +107,29 @@ jobs:
       - name: Unshallow vcpkg submodule
         run: git -C vcpkg fetch --unshallow
 
-      - name: Install dependencies with Homebrew
+      - name: Install build tools
         env:
           HOMEBREW_NO_ENV_HINTS: 1
           HOMEBREW_NO_ANALYTICS: 1
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-        run: |
-          brew update
-          brew install llvm@23 lld@23 cmake ninja
-          echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@23);$(brew --prefix lld@23)" >> $GITHUB_ENV
+        run: brew install cmake ninja
+
+      # The pinned, static LLVM and LLD (built once by the toolchain job).
+      - name: Locate the LLVM toolchain
+        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
+
+      - name: Restore the LLVM toolchain
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LESMA_LLVM_PREFIX }}
+          key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
+          fail-on-cache-miss: true
 
       - name: Bootstrap vcpkg
         run: ./vcpkg/bootstrap-vcpkg.sh
 
       - name: Configure Debug_Asan
-        run: cmake --preset Debug_Asan -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
+        run: cmake --preset Debug_Asan
 
       - name: Build Debug_Asan
         run: cmake --build --preset Debug_Asan
