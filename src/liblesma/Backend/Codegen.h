@@ -448,6 +448,10 @@ public:
                               std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
   auto optimize(OptimizationLevel opt) -> void;
 
+  /** Debug builds (LESMA_VERIFY_IR): verify \p fn, throwing "<what>" and the verifier's report
+   *  at \p span. Release builds verify each module once, in buildObjects. */
+  static auto verifyFunctionOrThrow(llvm::Function& fn, llvm::SMRange span, const std::string& what)
+      -> void;
   /** Verify the current module's IR; throws CodegenError with the verifier's report. */
   auto verifyIrModuleOrThrow(const std::string& contextLabel) const -> void;
 

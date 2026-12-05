@@ -404,6 +404,20 @@ auto Codegen::initializeTopLevel() -> llvm::Function* {
   return f;
 }
 
+auto Codegen::verifyFunctionOrThrow([[maybe_unused]] llvm::Function& fn,
+                                    [[maybe_unused]] llvm::SMRange span,
+                                    [[maybe_unused]] const std::string& what) -> void {
+  // Release builds verify each module once, before it is compiled (buildObjects); debug builds
+  // also check every function as it is generated, so a bad one is reported at its source.
+#ifdef LESMA_VERIFY_IR
+  std::string err;
+  llvm::raw_string_ostream os(err);
+  if (llvm::verifyFunction(fn, &os)) {
+    throw CodegenError(span, "{}\n{}", what, err);
+  }
+#endif
+}
+
 auto Codegen::verifyIrModuleOrThrow(const std::string& contextLabel) const -> void {
   if (theModule == nullptr) {
     throw CodegenError({}, "Internal error: no LLVM module to verify ({})", contextLabel);

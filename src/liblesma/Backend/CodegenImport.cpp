@@ -468,9 +468,11 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
           }
         }
       }
+#ifdef LESMA_VERIFY_IR
       if (isJit) {
         codegen->verifyIrModuleOrThrow(fmt::format("import {}", filepath));
       }
+#endif
       // Expose the import's initializer, finalizer and private helpers to the importing module.
       // Both backends need this: the JIT resolves them by name, and compiled executables link
       // each import as a separate object file.

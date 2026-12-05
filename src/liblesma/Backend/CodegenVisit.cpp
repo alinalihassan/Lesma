@@ -344,12 +344,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
 
   isReturn = false;
 
-  // Verify only this module's function (not cross-module declarations).
-  std::string verifyOutput;
-  llvm::raw_string_ostream oss(verifyOutput);
-  if (llvm::verifyFunction(*f, &oss)) {
-    throw CodegenError(node->getSpan(), "Invalid function {}\n{}", node->getName(), verifyOutput);
-  }
+  verifyFunctionOrThrow(*f, node->getSpan(), "Invalid function " + node->getName());
 
   // Insert Function to Symbol Table
   codegenTemplateBodyScopeRemap.clear();
@@ -507,11 +502,7 @@ auto Codegen::defineLambdaFunction(std::unique_ptr<lesma::Value>& result, lesma:
   popArcOwnedSlotFrame(false);
 
   isReturn = false;
-  std::string verifyOutput;
-  llvm::raw_string_ostream oss(verifyOutput);
-  if (llvm::verifyFunction(*f, &oss)) {
-    throw CodegenError(node->getSpan(), "Invalid specialized lambda\n{}", verifyOutput);
-  }
+  verifyFunctionOrThrow(*f, node->getSpan(), "Invalid specialized lambda");
 
   scope = savedScope;
   currentFunction = nullptr;
@@ -1785,11 +1776,7 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
     }
   }
 
-  std::string verifyOutput;
-  llvm::raw_string_ostream oss(verifyOutput);
-  if (llvm::verifyFunction(*f, &oss)) {
-    throw CodegenError(node->getSpan(), "Invalid lambda function {}\n{}", lambdaName, verifyOutput);
-  }
+  verifyFunctionOrThrow(*f, node->getSpan(), "Invalid lambda function " + lambdaName);
   scope = savedScope;
   currentFunction = savedCurrentFunction;
   deferStack.pop_back();
