@@ -150,6 +150,21 @@ After any change to the compiler or tests, **rebuild first**, then run the Lesma
 
 ---
 
+## Testing on Linux from macOS
+
+CI only builds on macOS, so check Linux-specific changes (linking, the LLD shim, libc differences) locally with Apple's `container` (Apple silicon, macOS 26+):
+
+```bash
+brew install container && container system start   # once; the first start installs a kernel
+scripts/linux.sh image                              # once, and after editing tools/linux/Containerfile
+scripts/linux.sh test                               # build in the container, run the suite (JIT)
+LESMA_TEST_FILTER=closure scripts/linux.sh test     # the usual test env vars pass through
+scripts/linux.sh test asan                          # ASan/LSan build; also: release
+scripts/linux.sh unit                               # gtest binary; scripts/linux.sh shell for a shell
+```
+
+The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; the repository is mounted at `/src`, so runs always see the working tree. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default 8G) size the VM.
+
 ## Memory and leak checking
 
 The project uses **AddressSanitizer (ASan)** and **LeakSanitizer (LSan)** for memory error and leak detection. These work on **macOS (including Apple Silicon)** and Linux with Clang; no Valgrind is required on macOS.

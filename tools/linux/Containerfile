@@ -1,0 +1,27 @@
+# Linux toolchain for building and testing Lesma from macOS with Apple's `container`
+# (https://github.com/apple/container); see scripts/linux.sh. The repository is mounted at
+# run time, not copied in, so this image only changes when the toolchain does.
+FROM debian:bookworm-slim
+
+ARG LLVM_VERSION=23
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl gnupg git cmake ninja-build pkg-config zip unzip tar python3 perl \
+      build-essential libstdc++-12-dev \
+    && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+        | gpg --dearmor -o /etc/apt/trusted.gpg.d/apt.llvm.org.gpg \
+    && echo "deb [signed-by=/etc/apt/trusted.gpg.d/apt.llvm.org.gpg] http://apt.llvm.org/bookworm llvm-toolchain-bookworm-${LLVM_VERSION} main" \
+        > /etc/apt/sources.list.d/llvm-toolchain.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        clang-${LLVM_VERSION} llvm-${LLVM_VERSION}-dev liblld-${LLVM_VERSION}-dev lld-${LLVM_VERSION} \
+    && rm -rf /var/lib/apt/lists/* \
+    # The repository is bind-mounted with the host user's ownership.
+    && git config --system --add safe.directory '*'
+
+ENV CC=clang-${LLVM_VERSION} \
+    CXX=clang++-${LLVM_VERSION} \
+    LLVM_DIR=/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/llvm \
+    LLD_DIR=/usr/lib/llvm-${LLVM_VERSION}/lib/cmake/lld
+
+WORKDIR /src
