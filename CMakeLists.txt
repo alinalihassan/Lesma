@@ -17,15 +17,17 @@ add_feature_option(LESMA_BUILD_TESTS "tests" "Build Tests" OFF)
 add_feature_option(LESMA_BUILD_BENCHMARKS "benchmarks" "Build Benchmarks" OFF)
 add_feature_option(LESMA_BUILD_DIST "dist" "Build Dist" OFF)
 add_feature_option(LESMA_BUILD_LSP "lsp" "Build Lesma LSP server (lesma-lsp)" OFF)
-# mimalloc beats glibc's malloc (the -O0 suite ~4% faster on Linux) but not macOS's allocator.
-if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-  set(LESMA_USE_MIMALLOC_DEFAULT ON)
-else ()
+option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
+# mimalloc is the compiler's allocator: over the test suite it was faster than glibc's malloc
+# (release -8.3%) and macOS's (release -6.6%, debug -8.2%), and gperftools' tcmalloc was not
+# (Linux debug +8.7%, macOS -2.3/-2.9%). Not under ASan, which must see every allocation.
+if (LESMA_SANITIZE_ADDRESS)
   set(LESMA_USE_MIMALLOC_DEFAULT OFF)
+else ()
+  set(LESMA_USE_MIMALLOC_DEFAULT ON)
 endif ()
 add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma and lesma-lsp executables" ${LESMA_USE_MIMALLOC_DEFAULT})
 option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects (debug and release) after linking the compiler" ON)
-option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
 
 # Get version from vcpkg
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json VCPKG_MANIFEST)
