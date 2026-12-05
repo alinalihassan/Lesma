@@ -985,7 +985,7 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   const std::vector<Expression*> args = call->getArguments();
   std::vector<size_t> literalArgs;
   for (size_t i = 0; i < args.size(); ++i) {
-    if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i])) {
+    if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i]) || isIntegerLiteral(args[i])) {
       literalArgs.push_back(i);
     }
   }
@@ -994,6 +994,10 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   }
   // argTypes may start with the receiver (`self`), which the call's arguments do not list.
   size_t const argTypesOffset = argTypes.size() - args.size();
+  // Why an integer literal did not fit the only candidate that takes this many arguments: a
+  // better error than "Function not found" (`f(256)` with `f(b: uint8)`).
+  std::optional<TypeCheckError> literalRangeError;
+  size_t candidatesWithArity = 0;
   for (Value* candidate : candidates) {
     Type* fnType = candidate != nullptr ? candidate->getType() : nullptr;
     if (fnType == nullptr || !fnType->is(BaseType::TY_FUNCTION) ||
@@ -1004,6 +1008,7 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
     if (formals.size() != argTypesOffset + args.size()) {
       continue;
     }
+    ++candidatesWithArity;
     std::vector<Type*> retyped = argTypes;
     bool fits = true;
     for (size_t i : literalArgs) {
@@ -1018,6 +1023,24 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
       if (formal == nullptr || formal->is(BaseType::TY_GENERIC)) {
         fits = false; // a type parameter is inferred from the argument, not the other way round
         break;
+      }
+      if (isIntegerLiteral(args[i])) {
+        // `f(5)` with `f(b: uint8)`: the literal takes the parameter's integer type if it fits.
+        if (!formal->is(BaseType::TY_INT)) {
+          fits = false;
+          break;
+        }
+        try {
+          checkIntegerLiteralFits(args[i], formal);
+        } catch (const TypeCheckError& error) {
+          if (!literalRangeError.has_value()) {
+            literalRangeError = error;
+          }
+          fits = false;
+          break;
+        }
+        retyped[argTypesOffset + i] = formal;
+        continue;
       }
       try {
         visitExprWithExpectedType(result, args[i], formal);
@@ -1034,10 +1057,24 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   }
   // None fits: type the literals on their own again (as the failed lookup saw them); one that
   // has no type of its own reports why here.
+  if (literalRangeError.has_value() && candidatesWithArity == 1) {
+    throw *literalRangeError;
+  }
   for (size_t i : literalArgs) {
-    visitExprWithExpectedType(result, args[i], nullptr);
+    if (!isIntegerLiteral(args[i])) {
+      visitExprWithExpectedType(result, args[i], nullptr);
+    }
   }
   return false;
+}
+
+auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {
+  if (const auto* unary = llvm::dyn_cast_if_present<UnaryOp>(node);
+      unary != nullptr && unary->getOperator() == TokenType::MINUS) {
+    node = unary->getExpression();
+  }
+  const auto* literal = llvm::dyn_cast_if_present<Literal>(node);
+  return literal != nullptr && literal->getType() == TokenType::INTEGER;
 }
 
 auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<lesma::Value>& result,

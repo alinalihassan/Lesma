@@ -1,0 +1,4 @@
+// A bare name is a standard library module; there is none called this.
+import nosuchmodule
+
+print("unreachable")

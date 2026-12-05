@@ -471,6 +471,10 @@ class Typechecker final : public ASTVisitor {
    *  (null for a free function). */
   [[nodiscard]] auto functionWithSignatureErrorsNamed(const std::vector<Value*>& candidates,
                                                       Type* declaredInClass) const -> Value*;
+  /** Whether \p node is an integer literal or its negation (`5`, `-5`). */
+  [[nodiscard]] static auto isIntegerLiteral(const Expression* node) -> bool;
+  /** Retypes the list, dict and integer literal arguments of \p call by the parameters of the
+   *  first candidate they fit; returns whether one did (\p argTypes then holds the new types). */
   auto retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                                       const std::vector<Value*>& candidates,
                                       std::vector<Type*>& argTypes,

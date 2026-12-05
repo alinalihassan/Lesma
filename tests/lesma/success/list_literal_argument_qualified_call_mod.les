@@ -9,3 +9,7 @@ export func total(xs: list<uint8>) -> int {
   }
   return sum
 }
+
+export func byteValue(b: uint8) -> int {
+  return b as int
+}

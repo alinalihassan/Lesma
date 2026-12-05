@@ -377,6 +377,22 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
     out.push_back(docText(content.empty() ? " *" : " * " + std::string(content)));
   }
 
+  // Text before the closing `*/` on the last line (`*  second line. */`) is a line of its own.
+  std::string_view last = trimLeft(lines.back());
+  if (last.ends_with("*/")) {
+    last.remove_suffix(2U);
+  }
+  last = trimRight(last);
+  if (!last.empty() && last.front() == '*') {
+    last.remove_prefix(1U);
+    if (!last.empty() && last.front() == ' ') {
+      last.remove_prefix(1U);
+    }
+  }
+  if (!last.empty()) {
+    out.push_back(hardLine());
+    out.push_back(docText(" * " + std::string(last)));
+  }
   out.push_back(hardLine());
   out.push_back(docText(" */"));
   return docs(std::move(out));
