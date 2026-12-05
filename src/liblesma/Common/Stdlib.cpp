@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -98,21 +97,27 @@ auto Stdlib::contentHash() -> const std::string& {
     if (isEmbedded()) {
       return std::string(embeddedHash());
     }
-    std::vector<std::filesystem::path> files;
+    // A stdlib on disk is identified by its files' names, sizes and modification times (as the
+    // compiler build is by its executable's): editing a file changes its mtime, and stat is much
+    // cheaper than reading and hashing every file on each run.
+    std::vector<std::string> entries;
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator(root(), ec)) {
-      if (entry.path().extension() == ".les") {
-        files.push_back(entry.path());
+      if (entry.path().extension() != ".les") {
+        continue;
       }
+      llvm::sys::fs::file_status status;
+      if (llvm::sys::fs::status(entry.path().string(), status)) {
+        continue;
+      }
+      entries.push_back(fmt::format("{}|{}|{}", entry.path().filename().string(), status.getSize(),
+                                    status.getLastModificationTime().time_since_epoch().count()));
     }
-    std::ranges::sort(files);
+    std::ranges::sort(entries);
     std::string all;
-    for (const auto& file : files) {
-      std::ifstream in(file, std::ios::binary);
-      all += file.filename().string();
-      all += '\0';
-      all.append(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-      all += '\0';
+    for (const auto& entry : entries) {
+      all += entry;
+      all += '\n';
     }
     llvm::XXH128_hash_t const h =
         llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(all.data()), all.size());

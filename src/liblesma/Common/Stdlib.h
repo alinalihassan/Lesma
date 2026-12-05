@@ -62,8 +62,8 @@ public:
    *  stdlib path. Returns the directory, or an empty string if it could not be written. */
   static auto useOnDiskCopy() -> std::string;
 
-  /** Hash of the stdlib in use (file names and contents): what objects compiled from it are
-   *  cached under. */
+  /** Identity of the stdlib in use (the built-in copy's content hash, or the names, sizes and
+   *  modification times of the files on disk): what objects compiled from it are cached under. */
   [[nodiscard]] static auto contentHash() -> const std::string&;
 
   /** The built-in copy (generated). */
