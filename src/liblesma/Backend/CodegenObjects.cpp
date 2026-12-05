@@ -249,6 +249,25 @@ auto Codegen::prebuiltStdlibObjectDir() -> const std::string& {
   return dir;
 }
 
+auto Codegen::runtimeLibraryDir() -> const std::string& {
+  static const std::string dir = []() -> std::string {
+    std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+    if (exe.empty()) {
+      return {};
+    }
+    std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
+    std::error_code ec;
+    for (const auto& candidate :
+         {exeDir / "lesma-runtime", exeDir / ".." / "lib" / "lesma" / "runtime"}) {
+      if (std::filesystem::is_directory(candidate, ec)) {
+        return candidate.lexically_normal().string();
+      }
+    }
+    return {};
+  }();
+  return dir;
+}
+
 auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile) const
     -> std::string {
   const auto& [cpu, features] = hostTargetCpuAndFeatures();

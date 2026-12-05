@@ -483,6 +483,9 @@ protected:
   /** The stdlib's objects shipped with the compiler: `stdlib-objects/` beside the executable
    *  (build tree) or `../lib/lesma/stdlib-objects/` (install); empty if there are none. */
   [[nodiscard]] static auto prebuiltStdlibObjectDir() -> const std::string&;
+  /** Runtime libraries shipped with the compiler (Linux: compiler-rt's builtins): `lesma-runtime/`
+   *  beside the executable or `../lib/lesma/runtime/`; empty if there are none. */
+  [[nodiscard]] static auto runtimeLibraryDir() -> const std::string&;
   [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile) const
       -> std::string;
   /** The optimized IR shipped beside the stdlib's release objects at \p objectPath. */
@@ -596,14 +599,25 @@ protected:
   [[nodiscard]] static auto
   darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
                    const llvm::Triple& triple) -> std::string;
-  /** The C runtime around a Linux (glibc) executable: what goes before the program's objects
-   *  (dynamic loader, crt1.o, crti.o, crtbegin.o) and after them (libc, libm, libgcc, crtend.o,
-   *  crtn.o), found the way a C compiler driver finds them. */
+  /** What a Linux (glibc) executable links besides the program's objects, without the C
+   *  development files or GCC a C compiler driver would use: before the objects, the dynamic
+   *  loader the compiler itself runs with; after them, the libc.so.6 and libm.so.6 the compiler
+   *  has loaded (their symbol versions are what the executable records) and compiler-rt's
+   *  builtins in place of libgcc. The startup code is elfStartObject. */
   struct ElfStartupLinkArgs {
     std::vector<std::string> before;
     std::vector<std::string> after;
   };
   [[nodiscard]] static auto elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs;
+  /** `_start` (what glibc's crt1.o provides: hands main, argc and argv to __libc_start_main)
+   *  and the initializer it passes along, which runs .init_array (glibc before 2.34 leaves that
+   *  to it; later ones ignore it and run .init_array themselves). */
+  [[nodiscard]] static auto elfStartObject(const llvm::Triple& triple)
+      -> std::unique_ptr<llvm::MemoryBuffer>;
+  /** The loaded shared library \p soname's path, or empty. */
+  [[nodiscard]] static auto loadedLibraryPath(const char* soname) -> std::string;
+  /** The program interpreter (PT_INTERP) of the running compiler, or empty. */
+  [[nodiscard]] static auto ownProgramInterpreter() -> std::string;
   /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
   /** Release \p value if it is an owned (+1) temporary, and mark it released. */
   auto releaseOwnedTemporary(lesma::Value* value) -> void;

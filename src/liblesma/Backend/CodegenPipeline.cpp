@@ -30,6 +30,7 @@
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalValue.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/LegacyPassManager.h>
@@ -70,11 +71,16 @@
 #include <llvm/Transforms/Scalar/SROA.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/Mem2Reg.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 #include <llvm/Transforms/Utils/ValueMapper.h>
 #include <llvm/Transforms/Vectorize/LoopVectorize.h>
 
 #include "Codegen.h"
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <link.h>
+#endif
 #ifdef LESMA_LLD_SHIM
 #include <dlfcn.h>
 #else
@@ -496,6 +502,15 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
     objectFiles.emplace_back(objPath.str());
     writeObject(objectFiles.back(), *objects[i]);
   }
+  if (targetMachine->getTargetTriple().isOSLinux()) {
+    llvm::SmallString<128> startPath;
+    if (std::error_code const ec =
+            llvm::sys::fs::createTemporaryFile("lesma-start", "o", startPath)) {
+      throw CodegenError({}, "Could not create temporary object file: {}", ec.message());
+    }
+    objectFiles.emplace_back(startPath.str());
+    writeObject(objectFiles.back(), *elfStartObject(targetMachine->getTargetTriple()));
+  }
   if (targetMachine->getTargetTriple().isOSDarwin()) {
     llvm::SmallString<128> stubPath;
     if (std::error_code const ec =
@@ -579,80 +594,163 @@ auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
   }
 }
 
-auto Codegen::elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs {
-  namespace fs = std::filesystem;
-  std::string const arch = triple.getArchName().str();
-  std::string const multiarch = arch + "-linux-gnu";
-  std::error_code ec;
-  auto firstWith = [&ec](const std::vector<fs::path>& dirs, const char* file) -> fs::path {
-    for (const auto& dir : dirs) {
-      if (fs::is_regular_file(dir / file, ec)) {
-        return dir;
-      }
-    }
+auto Codegen::loadedLibraryPath(const char* soname) -> std::string {
+#if defined(__linux__)
+  // Already loaded into the compiler (it runs on glibc); dlopen otherwise finds it as ld.so does.
+  void* handle = dlopen(soname, RTLD_LAZY | RTLD_NOLOAD);
+  if (handle == nullptr) {
+    handle = dlopen(soname, RTLD_LAZY);
+  }
+  if (handle == nullptr) {
     return {};
-  };
-  // glibc's start files and libraries: Debian-style multiarch, then Fedora/Arch-style dirs.
-  fs::path const libcDir =
-      firstWith({fs::path("/usr/lib") / multiarch, fs::path("/lib") / multiarch, "/usr/lib64",
-                 "/lib64", "/usr/lib", "/lib"},
-                "crt1.o");
-  if (libcDir.empty()) {
-    throw CodegenError({}, "Could not find the C runtime (crt1.o) to link against: install the "
-                           "glibc development files (libc6-dev on Debian/Ubuntu, glibc-devel on "
-                           "Fedora)");
   }
-  // GCC's crtbegin.o / crtend.o and libgcc, from the newest GCC installed for this target.
-  fs::path gccDir;
-  for (const char* root : {"/usr/lib/gcc", "/usr/lib64/gcc"}) {
-    if (!fs::is_directory(root, ec)) {
-      continue;
-    }
-    for (const auto& targetDir : fs::directory_iterator(root, ec)) {
-      if (!llvm::StringRef(targetDir.path().filename().string()).starts_with(arch)) {
-        continue;
-      }
-      for (const auto& versionDir : fs::directory_iterator(targetDir.path(), ec)) {
-        if (fs::is_regular_file(versionDir.path() / "crtbegin.o", ec) &&
-            (gccDir.empty() ||
-             versionDir.path().filename().string().size() > gccDir.filename().string().size() ||
-             (versionDir.path().filename().string().size() == gccDir.filename().string().size() &&
-              versionDir.path().filename() > gccDir.filename()))) {
-          gccDir = versionDir.path();
-        }
-      }
-    }
+  struct link_map* map = nullptr;
+  std::string path;
+  if (dlinfo(handle, RTLD_DI_LINKMAP, static_cast<void*>(&map)) == 0 && map != nullptr &&
+      map->l_name != nullptr) {
+    path = map->l_name;
   }
-  std::string dynamicLinker;
-  switch (triple.getArch()) {
-  case llvm::Triple::x86_64:
-    dynamicLinker = "/lib64/ld-linux-x86-64.so.2";
-    break;
-  case llvm::Triple::aarch64:
-    dynamicLinker = "/lib/ld-linux-aarch64.so.1";
-    break;
-  default:
-    dynamicLinker = "/lib/ld-linux-" + arch + ".so.1";
-    break;
-  }
+  dlclose(handle);
+  return path;
+#else
+  (void) soname;
+  return {};
+#endif
+}
 
+auto Codegen::ownProgramInterpreter() -> std::string {
+#if defined(__linux__)
+  std::string interp;
+  dl_iterate_phdr(
+      [](struct dl_phdr_info* info, size_t /*size*/, void* data) -> int {
+        // The first object is the executable itself.
+        for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+          if (info->dlpi_phdr[i].p_type == PT_INTERP) {
+            *static_cast<std::string*>(data) = reinterpret_cast<const char*>( // NOLINT
+                info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+          }
+        }
+        return 1;
+      },
+      &interp);
+  return interp;
+#else
+  return {};
+#endif
+}
+
+auto Codegen::elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs {
+  std::string interp = ownProgramInterpreter();
+  if (interp.empty()) {
+    // The psABI's paths (a statically linked compiler has no interpreter of its own).
+    interp = triple.getArch() == llvm::Triple::x86_64 ? "/lib64/ld-linux-x86-64.so.2"
+                                                      : "/lib/ld-linux-aarch64.so.1";
+  }
+  std::string const libc = loadedLibraryPath("libc.so.6");
+  std::string const libm = loadedLibraryPath("libm.so.6");
+  if (libc.empty()) {
+    throw CodegenError({}, "Could not find the C library (libc.so.6) to link against");
+  }
   ElfStartupLinkArgs out;
-  out.before = {"-dynamic-linker", dynamicLinker, (libcDir / "crt1.o").string(),
-                (libcDir / "crti.o").string()};
-  if (!gccDir.empty()) {
-    out.before.push_back((gccDir / "crtbegin.o").string());
+  out.before = {"-dynamic-linker", interp, "--eh-frame-hdr"};
+  // libm only when the program uses it; the loader for libc.so.6's own references (_dl_*), as
+  // glibc's libc.so linker script does.
+  out.after = {libc, "--as-needed"};
+  if (!libm.empty()) {
+    out.after.push_back(libm);
   }
-  out.after = {"-L" + libcDir.string()};
-  if (!gccDir.empty()) {
-    out.after.push_back("-L" + gccDir.string());
+  out.after.insert(out.after.end(), {interp, "--no-as-needed"});
+  if (!runtimeLibraryDir().empty()) {
+    std::filesystem::path const builtins =
+        std::filesystem::path(runtimeLibraryDir()) /
+        ("libclang_rt.builtins-" + triple.getArchName().str() + ".a");
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(builtins, ec)) {
+      out.after.push_back(builtins.string());
+    }
   }
-  out.after.insert(out.after.end(), {"-lc", "-lm"});
-  if (!gccDir.empty()) {
-    out.after.push_back("-lgcc");
-    out.after.push_back((gccDir / "crtend.o").string());
-  }
-  out.after.push_back((libcDir / "crtn.o").string());
   return out;
+}
+
+auto Codegen::elfStartObject(const llvm::Triple& triple) -> std::unique_ptr<llvm::MemoryBuffer> {
+  llvm::LLVMContext ctx;
+  llvm::Module mod("lesma-start", ctx);
+  auto tm = createHostTargetMachine(llvm::CodeGenOptLevel::Default);
+  mod.setTargetTriple(triple);
+  mod.setDataLayout(tm->createDataLayout());
+  // __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), with argc and argv
+  // from the initial stack, rtld_fini from the loader and the frame/return registers cleared.
+  if (triple.getArch() == llvm::Triple::x86_64) {
+    mod.setModuleInlineAsm(llvm::StringRef(".text\n"
+                                           ".globl _start\n"
+                                           ".type _start,@function\n"
+                                           "_start:\n"
+                                           "  xorl %ebp, %ebp\n"
+                                           "  movq %rdx, %r9\n"
+                                           "  popq %rsi\n"
+                                           "  movq %rsp, %rdx\n"
+                                           "  andq $-16, %rsp\n"
+                                           "  pushq %rax\n"
+                                           "  pushq %rsp\n"
+                                           "  xorl %r8d, %r8d\n"
+                                           "  leaq __lesma_init(%rip), %rcx\n"
+                                           "  leaq main(%rip), %rdi\n"
+                                           "  callq *__libc_start_main@GOTPCREL(%rip)\n"
+                                           "  hlt\n"));
+  } else if (triple.getArch() == llvm::Triple::aarch64) {
+    mod.setModuleInlineAsm(llvm::StringRef(".text\n"
+                                           ".globl _start\n"
+                                           ".type _start,%function\n"
+                                           "_start:\n"
+                                           "  mov x29, #0\n"
+                                           "  mov x30, #0\n"
+                                           "  mov x5, x0\n"
+                                           "  ldr x1, [sp]\n"
+                                           "  add x2, sp, #8\n"
+                                           "  mov x6, sp\n"
+                                           "  adrp x0, main\n"
+                                           "  add x0, x0, :lo12:main\n"
+                                           "  adrp x3, __lesma_init\n"
+                                           "  add x3, x3, :lo12:__lesma_init\n"
+                                           "  mov x4, #0\n"
+                                           "  bl __libc_start_main\n"
+                                           "  brk #0\n"));
+  } else {
+    throw CodegenError({}, "Linking executables for {} is not supported", triple.getArchName());
+  }
+  // void __lesma_init(int argc, char** argv, char** envp): call each .init_array entry with them.
+  llvm::IRBuilder<> b(ctx);
+  auto* ptrTy = b.getPtrTy();
+  auto* initFnTy = llvm::FunctionType::get(b.getVoidTy(), {b.getInt32Ty(), ptrTy, ptrTy}, false);
+  auto* init =
+      llvm::Function::Create(initFnTy, llvm::GlobalValue::InternalLinkage, "__lesma_init", mod);
+  llvm::appendToUsed(mod, {init});
+  auto arrayBound = [&](const char* name) -> llvm::GlobalVariable* {
+    auto* gv = new llvm::GlobalVariable(mod, ptrTy, true, llvm::GlobalValue::ExternalLinkage,
+                                        nullptr, name);
+    gv->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    return gv;
+  };
+  llvm::GlobalVariable* first = arrayBound("__init_array_start");
+  llvm::GlobalVariable* last = arrayBound("__init_array_end");
+  auto* entry = llvm::BasicBlock::Create(ctx, "entry", init);
+  auto* loop = llvm::BasicBlock::Create(ctx, "loop", init);
+  auto* body = llvm::BasicBlock::Create(ctx, "body", init);
+  auto* done = llvm::BasicBlock::Create(ctx, "done", init);
+  b.SetInsertPoint(entry);
+  b.CreateBr(loop);
+  b.SetInsertPoint(loop);
+  llvm::PHINode* cur = b.CreatePHI(ptrTy, 2);
+  cur->addIncoming(first, entry);
+  b.CreateCondBr(b.CreateICmpEQ(cur, last), done, body);
+  b.SetInsertPoint(body);
+  llvm::Value* fn = b.CreateLoad(ptrTy, cur);
+  b.CreateCall(initFnTy, fn, {init->getArg(0), init->getArg(1), init->getArg(2)});
+  cur->addIncoming(b.CreateConstGEP1_64(ptrTy, cur, 1), body);
+  b.CreateBr(loop);
+  b.SetInsertPoint(done);
+  b.CreateRetVoid();
+  return emitObjectBuffer(mod, *tm);
 }
 
 void Codegen::linkObjectFileWithLld(const std::string& objFilename) {

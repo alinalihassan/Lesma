@@ -277,6 +277,14 @@ set_property(SOURCE ${SRC_DIR}/liblesma/Backend/CodegenObjects.cpp APPEND PROPER
 # Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
 target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
 
+# Linux executables link compiler-rt's builtins instead of libgcc (see Codegen::elfStartupLinkArgs):
+# shipped beside the compiler, from the pinned toolchain.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${LESMA_LLVM_PREFIX}/lib/lesma-runtime")
+  file(GLOB LESMA_RUNTIME_LIBS "${LESMA_LLVM_PREFIX}/lib/lesma-runtime/libclang_rt.builtins-*.a")
+  file(COPY ${LESMA_RUNTIME_LIBS} DESTINATION "${CMAKE_BINARY_DIR}/lesma-runtime")
+  install(FILES ${LESMA_RUNTIME_LIBS} DESTINATION lib/lesma/runtime)
+endif ()
+
 if (LESMA_LLD_SHIM)
   # Placed next to the compiler executables; Codegen::loadLldShim looks there, then in ../lib.
   add_library(lesma_lld MODULE src/liblesma/Backend/LldShim.cpp)
