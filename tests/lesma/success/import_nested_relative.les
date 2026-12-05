@@ -1,0 +1,6 @@
+// Nested import resolved relative to the importing module (import_nested_dir/mid.les imports leaf.les).
+import "import_nested_dir/mid.les"
+
+if mid.midValue() != 42 {
+  exit(1)
+}

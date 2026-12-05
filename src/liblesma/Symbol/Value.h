@@ -53,26 +53,26 @@ public:
   explicit Value(std::unique_ptr<Type> type)
       : ownedType(std::move(type)), state(SymbolState::INITIALIZED) {}
 
+  // `mangledName` starts empty ("not mangled yet"); codegen sets it via setMangledName(). The
+  // constructors used to read the moved-from `name` parameter, which left it empty as well.
   Value(std::string name, std::unique_ptr<Type> type)
-      : name(std::move(name)), mangledName(name), ownedType(std::move(type)),
-        state(SymbolState::INITIALIZED) {}
+      : name(std::move(name)), ownedType(std::move(type)), state(SymbolState::INITIALIZED) {}
 
   Value(std::string name, std::unique_ptr<Type> type, llvm::Value* value)
-      : name(std::move(name)), mangledName(name), ownedType(std::move(type)),
-        state(SymbolState::INITIALIZED), llvmValue(value) {}
+      : name(std::move(name)), ownedType(std::move(type)), state(SymbolState::INITIALIZED),
+        llvmValue(value) {}
 
   // Constructors with non-owning Type reference (existing behavior)
   explicit Value(Type* type) : type(type), state(SymbolState::INITIALIZED) {}
 
   Value(std::string name, Type* type)
-      : name(std::move(name)), mangledName(name), type(type), state(SymbolState::INITIALIZED) {}
+      : name(std::move(name)), type(type), state(SymbolState::INITIALIZED) {}
 
   Value(std::string name, Type* type, llvm::Value* value)
-      : name(std::move(name)), mangledName(name), type(type), state(SymbolState::INITIALIZED),
-        llvmValue(value) {}
+      : name(std::move(name)), type(type), state(SymbolState::INITIALIZED), llvmValue(value) {}
 
   Value(std::string name, Type* type, SymbolState state)
-      : name(std::move(name)), mangledName(name), type(type), state(state) {}
+      : name(std::move(name)), type(type), state(state) {}
 
   Value(std::string name, Type* type, SymbolState state, bool mutableVar, bool signedVar)
       : name(std::move(name)), type(type), state(state), mutableVar(mutableVar),
@@ -87,11 +87,11 @@ public:
         bodyScope(other.bodyScope), declarationKind(other.declarationKind),
         declarationSpan(other.declarationSpan), declarationFilePath(other.declarationFilePath),
         privateMember(other.privateMember), memberDeclaredInClass(other.memberDeclaredInClass),
-        closureCaptureOuters(other.closureCaptureOuters),
-        closureSlotOuter(other.closureSlotOuter), storesFuncValuePair(other.storesFuncValuePair),
-        originLambdaExpr(other.originLambdaExpr), arcOwnedValue(other.arcOwnedValue),
+        closureCaptureOuters(other.closureCaptureOuters), closureSlotOuter(other.closureSlotOuter),
+        storesFuncValuePair(other.storesFuncValuePair), originLambdaExpr(other.originLambdaExpr),
+        arcOwnedValue(other.arcOwnedValue),
         closureCalleeUsesEnvParameter(other.closureCalleeUsesEnvParameter),
-        staticMethod(other.staticMethod) {}
+        staticMethod(other.staticMethod), referencedFromFunction(other.referencedFromFunction) {}
 
   ~Value() = default;
   auto operator=(const Value& other) -> Value& {
@@ -122,6 +122,7 @@ public:
       arcOwnedValue = other.arcOwnedValue;
       closureCalleeUsesEnvParameter = other.closureCalleeUsesEnvParameter;
       staticMethod = other.staticMethod;
+      referencedFromFunction = other.referencedFromFunction;
     }
     return *this;
   }
@@ -144,6 +145,10 @@ public:
    */
   [[nodiscard]] auto getGenericClassTemplate() const -> const void* { return genericClassTemplate; }
   [[nodiscard]] auto isExported() const -> bool { return exported; }
+  /** Module-level variable read or written inside a function: it needs module storage (a global),
+   *  not a slot in the module's top-level code. */
+  [[nodiscard]] auto isReferencedFromFunction() const -> bool { return referencedFromFunction; }
+  auto setReferencedFromFunction(bool value) -> void { referencedFromFunction = value; }
   [[nodiscard]] auto isUsed() const -> bool { return used; }
   /** Declaration location for LSP go-to-definition. */
   [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
@@ -155,7 +160,10 @@ public:
   auto setName(const std::string& value) -> void { name = value; }
   auto setMangledName(const std::string& value) -> void { mangledName = value; }
   auto setType(Type* value) -> void {
-    ownedType.reset();
+    // Re-setting the owned type must not free it (callers may pass back getType()).
+    if (value != ownedType.get()) {
+      ownedType.reset();
+    }
     type = value;
   }
   auto setUsed(bool value) -> void { used = value; }
@@ -266,5 +274,7 @@ private:
   bool arcOwnedValue = false;
   bool closureCalleeUsesEnvParameter = false;
   bool staticMethod = false;
+  /** Top-level variable read or written inside a function (needs module storage). */
+  bool referencedFromFunction = false;
 };
 } // namespace lesma

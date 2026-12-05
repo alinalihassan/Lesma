@@ -1,0 +1,18 @@
+// Diamond: both imports use the shared module's enum (passed by value between them) and
+// specialize its generic class. Each module is typechecked once and they share one type.
+from "import_diamond_left_mod.les" import makeShape, countInts
+from "import_diamond_right_mod.les" import shapeArea, countStrs
+
+let s = makeShape(4)
+let ar = shapeArea(s)
+if ar != 16 {
+  exit(1)
+}
+let ci = countInts(5)
+if ci != 5 {
+  exit(2)
+}
+let cs = countStrs(3)
+if cs != 3 {
+  exit(3)
+}

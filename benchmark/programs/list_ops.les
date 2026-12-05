@@ -1,0 +1,20 @@
+var xs: list<int> = []
+var i: int = 0
+while i < 3000000 {
+  xs.push(i)
+  i += 1
+}
+var sum: int = 0
+var j: int = 0
+let n = xs.len()
+while j < n {
+  sum += xs[j]
+  j += 1
+}
+for v in xs {
+  sum += v
+}
+if sum != 8999997000000 {
+  print(sum)
+  exit(1)
+}

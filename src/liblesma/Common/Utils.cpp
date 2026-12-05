@@ -36,6 +36,16 @@ auto getBasename(const std::string& filePath) -> std::string {
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
 auto showInline(llvm::SourceMgr* srcMgr, unsigned int bufferId, llvm::SMRange span,
                 const std::string& file, bool isError, const std::string& reason) -> void {
+  // The SourceMgr holds every file of the program: a span from an imported module must be shown
+  // against that module's buffer and path, not the one the caller assumed.
+  std::string displayFile = file;
+  if (span.Start.isValid()) {
+    unsigned const owner = srcMgr->FindBufferContainingLoc(span.Start);
+    if (owner != 0U && owner != bufferId) {
+      bufferId = owner;
+      displayFile = srcMgr->getMemoryBuffer(owner)->getBufferIdentifier().str();
+    }
+  }
   std::istringstream ifs(srcMgr->getMemoryBuffer(bufferId)->getBuffer().str());
   unsigned int lineNum = 1;
   auto color = isError ? fg(fmt::color::red) : fg(fmt::color::yellow);
@@ -47,7 +57,7 @@ auto showInline(llvm::SourceMgr* srcMgr, unsigned int bufferId, llvm::SMRange sp
   auto startLoc = srcMgr->getLineAndColumn(span.Start, bufferId);
   auto endLoc = srcMgr->getLineAndColumn(span.End, bufferId);
   fmt::print(accent, "{}--> ", std::string(int(log10(startLoc.first) + 1), ' '));
-  fmt::print("{}:{}:{}\n", file, startLoc.first, startLoc.second);
+  fmt::print("{}:{}:{}\n", displayFile, startLoc.first, startLoc.second);
 
   for (std::string line; std::getline(ifs, line);) {
     if (lineNum == startLoc.first) {
@@ -95,8 +105,8 @@ auto getStdDir() -> std::string {
   }
   return fmt::format("{}\\.lesma\\stdlib\\", homedir);
 #else
-  if (getenv("HOME") != nullptr) {
-    homedir = getenv("HOME");
+  if (const char* home = getenv("HOME"); home != nullptr) {
+    homedir = home;
   } else {
     struct passwd* pw = getpwuid(getuid());
     if (pw != nullptr && pw->pw_dir != nullptr) {

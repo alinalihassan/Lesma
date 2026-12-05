@@ -1,0 +1,17 @@
+// `func()` (no parameters, no `->`) is a void function type; the formatter writes void function
+// types this way, so the parser must accept it everywhere a type goes.
+var calls = 0
+
+func run(body: func()) {
+  body()
+}
+let action: func() = func() {
+  calls += 1
+}
+run(action)
+run(func() {
+    calls += 10
+  })
+if calls != 11 {
+  exit(1)
+}

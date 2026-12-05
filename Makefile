@@ -1,11 +1,18 @@
 # Lesma Makefile
 # Shortcuts for common development tasks
 
-.PHONY: all debug release configure-debug configure-release build test clean \
+.PHONY: all debug release configure-debug configure-release build test quick clean \
         format tidy fix lint help
 
 # Default target
 all: debug
+
+# LLVM tools (clang-format, clang-tidy). Homebrew's LLVM is keg-only, so prefer its bin dir when
+# present; override with `make LLVM_BIN=/path/to/llvm/bin/ ...` or put the tools on PATH.
+LLVM_BIN ?= $(shell p=$$(brew --prefix llvm@23 2>/dev/null) && [ -d "$$p/bin" ] && echo "$$p/bin/")
+CLANG_FORMAT ?= $(LLVM_BIN)clang-format
+CLANG_TIDY ?= $(LLVM_BIN)clang-tidy
+RUN_CLANG_TIDY ?= $(LLVM_BIN)run-clang-tidy -clang-tidy-binary $(CLANG_TIDY)
 
 # =============================================================================
 # Build targets
@@ -43,6 +50,11 @@ build-release:
 test: debug
 	ctest --test-dir build/Debug --output-on-failure
 
+## Fast loop: rebuild only the CLI and run the JIT suite (FILTER=name to narrow)
+quick:
+	cmake --build build/Debug --target lesmac
+	LESMA_TEST_FILTER="$(FILTER)" ./scripts/run_tests.sh build/Debug/lesma
+
 ## Run tests (release)
 test-release: release
 	ctest --test-dir build/Release --output-on-failure
@@ -54,7 +66,7 @@ test-release: release
 ## Format all source files with clang-format
 format:
 	@echo "Formatting source files..."
-	@find src -name '*.cpp' -o -name '*.h' | xargs clang-format -i
+	@find src \( -name '*.cpp' -o -name '*.h' \) -print | xargs $(CLANG_FORMAT) -i
 	@echo "Done."
 
 # Detect OS for platform-specific settings
@@ -76,18 +88,18 @@ SOURCE_FILTER := (src|tests)/.*\.cpp$$
 ## Run clang-tidy checks (no fixes)
 lint:
 	@echo "Running clang-tidy..."
-	@run-clang-tidy -p build/Debug $(TIDY_EXTRA_ARGS) -header-filter='$(HEADER_FILTER)' '$(SOURCE_FILTER)' 2>&1 \
+	@$(RUN_CLANG_TIDY) -p build/Debug $(TIDY_EXTRA_ARGS) -header-filter='$(HEADER_FILTER)' '$(SOURCE_FILTER)' 2>&1 \
 		| grep -E "^$(shell pwd)/(src|tests)/.*: (warning|error):" | head -50
 
 ## Run clang-tidy checks with full output (includes analysis notes)
 lint-verbose:
 	@echo "Running clang-tidy (verbose)..."
-	@run-clang-tidy -p build/Debug $(TIDY_EXTRA_ARGS) -header-filter='$(HEADER_FILTER)' '$(SOURCE_FILTER)' 2>&1 | tail -100
+	@$(RUN_CLANG_TIDY) -p build/Debug $(TIDY_EXTRA_ARGS) -header-filter='$(HEADER_FILTER)' '$(SOURCE_FILTER)' 2>&1 | tail -100
 
 ## Run clang-tidy and apply fixes
 tidy:
 	@echo "Running clang-tidy with fixes..."
-	@run-clang-tidy -p build/Debug $(TIDY_EXTRA_ARGS) -header-filter='$(HEADER_FILTER)' -fix '$(SOURCE_FILTER)'
+	@$(RUN_CLANG_TIDY) -p build/Debug $(TIDY_EXTRA_ARGS) -header-filter='$(HEADER_FILTER)' -fix '$(SOURCE_FILTER)'
 	@echo "Done."
 
 ## Full fix: run tidy + format
@@ -130,6 +142,7 @@ help:
 	@echo ""
 	@echo "Test targets:"
 	@echo "  test             Run tests (debug)"
+	@echo "  quick            Rebuild CLI + JIT tests only (FILTER=name to narrow)"
 	@echo "  test-release     Run tests (release)"
 	@echo ""
 	@echo "Code quality:"

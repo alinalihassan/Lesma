@@ -1,0 +1,29 @@
+// A list literal in `return` takes its type from the function's declared return type.
+class Box {
+  var v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+}
+
+func boxes() -> list<Box> {
+  return [Box(1), Box(2)]
+}
+
+func numbers() -> list<int> {
+  return [1, 2, 3]
+}
+
+func maybe(k: int) -> list<int>? {
+  if k > 0 {
+    return [k]
+  }
+  return null
+}
+if boxes()[1].v != 2 or numbers().len() != 3 {
+  exit(1)
+}
+if maybe(4) is null or maybe(0) is not null {
+  exit(2)
+}

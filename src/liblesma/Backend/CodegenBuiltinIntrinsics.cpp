@@ -9,6 +9,7 @@
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Symbol/Type.h"
+#include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma {
@@ -29,6 +30,8 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
   BufferGet,
   BufferSet,
   BufferPop,
+  Hash,
+  Hashable,
 };
 
 [[nodiscard]] auto classifyBuiltinIntrinsic(std::string_view name)
@@ -48,6 +51,8 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
       {"__buffer_get", BuiltinIntrinsicKind::BufferGet},
       {"__buffer_set", BuiltinIntrinsicKind::BufferSet},
       {"__buffer_pop", BuiltinIntrinsicKind::BufferPop},
+      {"__hash", BuiltinIntrinsicKind::Hash},
+      {"__hashable", BuiltinIntrinsicKind::Hashable},
   };
   auto const it = kTable.find(name);
   if (it == kTable.end()) {
@@ -73,6 +78,23 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
   BuiltinIntrinsicKind const kind = *kindOpt;
 
   switch (kind) {
+  case BuiltinIntrinsicKind::Hashable: {
+    if (paramTypes.size() != 1U) {
+      throw CodegenError(node->getSpan(), "__hashable expects one argument");
+    }
+    auto* boolTy = cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty()));
+    return std::make_unique<Value>(
+        "", boolTy, builder->getInt1(hashKeyKind(paramTypes[0]) != HashKeyKind::None));
+  }
+  case BuiltinIntrinsicKind::Hash: {
+    if (paramTypes.size() != 1U || paramsLLVM.size() != 1U) {
+      throw CodegenError(node->getSpan(), "__hash expects one argument");
+    }
+    auto* intTy = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
+    intTy->setIntWidth(64);
+    intTy->setSigned(true);
+    return std::make_unique<Value>("", intTy, emitHashValue(paramTypes[0], paramsLLVM[0]));
+  }
   case BuiltinIntrinsicKind::CstrByteAt: {
     if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
       throw CodegenError(node->getSpan(), "__cstr_byte_at expects cstr and index");
@@ -439,6 +461,108 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
   }
 
   throw CodegenError(node->getSpan(), "Unhandled compiler intrinsic {}", node->getName());
+}
+
+auto Codegen::hashKeyKind(lesma::Type* type) -> HashKeyKind {
+  if (type == nullptr) {
+    return HashKeyKind::None;
+  }
+  if (type->is(BaseType::TY_INT) || type->is(BaseType::TY_BOOL)) {
+    return HashKeyKind::Integer;
+  }
+  if (type->isFloatingPoint()) {
+    return HashKeyKind::Float;
+  }
+  lesma::Type* classType = type;
+  if (type->is(BaseType::TY_PTR) && type->getElementType() != nullptr) {
+    classType = type->getElementType();
+  }
+  if (classType->is(BaseType::TY_CLASS) && classType->isBuiltinStringClass()) {
+    return HashKeyKind::String;
+  }
+  // Other types (classes may overload ==, raw cstr) are not hashed: dict falls back to a scan.
+  return HashKeyKind::None;
+}
+
+auto Codegen::getOrCreateCstrHashFunction() -> llvm::Function* {
+  static constexpr llvm::StringLiteral NAME("__lesma_hash_cstr");
+  if (llvm::Function* existing = theModule->getFunction(NAME)) {
+    return existing;
+  }
+  // FNV-1a over the NUL-terminated bytes.
+  auto* fnTy = llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy()}, false);
+  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::LinkOnceODRLinkage, NAME, *theModule);
+  fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  auto savedIp = builder->saveIP();
+  auto savedLoc = builder->getCurrentDebugLocation();
+  builder->SetCurrentDebugLocation(llvm::DebugLoc());
+  auto& ctx = theModule->getContext();
+  auto* entry = llvm::BasicBlock::Create(ctx, "entry", fn);
+  auto* loop = llvm::BasicBlock::Create(ctx, "loop", fn);
+  auto* body = llvm::BasicBlock::Create(ctx, "body", fn);
+  auto* done = llvm::BasicBlock::Create(ctx, "done", fn);
+  builder->SetInsertPoint(entry);
+  builder->CreateBr(loop);
+  builder->SetInsertPoint(loop);
+  auto* hash = builder->CreatePHI(builder->getInt64Ty(), 2, "hash");
+  auto* ptr = builder->CreatePHI(builder->getPtrTy(), 2, "ptr");
+  hash->addIncoming(builder->getInt64(0xcbf29ce484222325ULL), entry);
+  ptr->addIncoming(fn->getArg(0), entry);
+  auto* byte = builder->CreateLoad(builder->getInt8Ty(), ptr, "byte");
+  builder->CreateCondBr(builder->CreateICmpEQ(byte, builder->getInt8(0)), done, body);
+  builder->SetInsertPoint(body);
+  auto* mixed =
+      builder->CreateMul(builder->CreateXor(hash, builder->CreateZExt(byte, builder->getInt64Ty())),
+                         builder->getInt64(0x100000001b3ULL), "hash.next");
+  auto* nextPtr = builder->CreateInBoundsGEP(builder->getInt8Ty(), ptr, builder->getInt64(1));
+  hash->addIncoming(mixed, body);
+  ptr->addIncoming(nextPtr, body);
+  builder->CreateBr(loop);
+  builder->SetInsertPoint(done);
+  builder->CreateRet(hash);
+  builder->restoreIP(savedIp);
+  builder->SetCurrentDebugLocation(savedLoc);
+  return fn;
+}
+
+auto Codegen::emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Value* {
+  llvm::Value* bits = nullptr;
+  switch (hashKeyKind(type)) {
+  case HashKeyKind::Integer:
+    bits = value->getType()->isIntegerTy(64)
+               ? value
+               : builder->CreateZExtOrTrunc(value, builder->getInt64Ty(), "hash.int");
+    break;
+  case HashKeyKind::Float: {
+    llvm::Value* asDouble = value->getType()->isDoubleTy()
+                                ? value
+                                : builder->CreateFPExt(value, builder->getDoubleTy(), "hash.fpext");
+    // -0.0 == 0.0, so both must hash alike (NaN never equals anything, its hash is irrelevant).
+    auto* zero = llvm::ConstantFP::get(builder->getDoubleTy(), 0.0);
+    auto* canonical =
+        builder->CreateSelect(builder->CreateFCmpOEQ(asDouble, zero), zero, asDouble, "hash.fp");
+    bits = builder->CreateBitCast(canonical, builder->getInt64Ty(), "hash.fpbits");
+    break;
+  }
+  case HashKeyKind::String: {
+    lesma::Type* classType = type->is(BaseType::TY_PTR) ? type->getElementType() : type;
+    auto* structTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classType));
+    unsigned const storageIdx = TypeUtils::classDataFieldStructIndex(classType, 0U);
+    auto* storage = builder->CreateLoad(builder->getPtrTy(),
+                                        builder->CreateStructGEP(structTy, value, storageIdx),
+                                        "hash.str.storage");
+    bits = builder->CreateCall(getOrCreateCstrHashFunction(), {storage}, "hash.str");
+    break;
+  }
+  case HashKeyKind::None:
+    return builder->getInt64(0);
+  }
+  // splitmix64 finalizer: spreads small integer keys over the table's low bits.
+  bits = builder->CreateXor(bits, builder->CreateLShr(bits, 30));
+  bits = builder->CreateMul(bits, builder->getInt64(0xbf58476d1ce4e5b9ULL));
+  bits = builder->CreateXor(bits, builder->CreateLShr(bits, 27));
+  bits = builder->CreateMul(bits, builder->getInt64(0x94d049bb133111ebULL));
+  return builder->CreateXor(bits, builder->CreateLShr(bits, 31), "hash");
 }
 
 } // namespace lesma

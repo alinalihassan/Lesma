@@ -110,11 +110,12 @@ class Codegen final : public ASTVisitor {
   std::unique_ptr<Module> theModule;
   std::unique_ptr<IRBuilder<>> builder;
 
-  std::shared_ptr<LLLazyJIT> theJit;
-  /// JIT: mangled per-import init symbols; run from \c prepareJit (shared across nested imports).
-  std::shared_ptr<std::vector<std::string>> pendingJitModuleInits;
-  /// JIT: mangled per-import fini symbols; called by the main module in reverse init order.
-  std::shared_ptr<std::vector<std::string>> pendingJitModuleFinis;
+  std::shared_ptr<LLJIT> theJit;
+  /// Mangled per-import init symbols (shared across nested imports). The JIT runs them from
+  /// \c prepareJit; compiled executables call them at the start of the main module's \c main.
+  std::shared_ptr<std::vector<std::string>> pendingModuleInits;
+  /// Mangled per-import fini symbols; called by the main module in reverse init order.
+  std::shared_ptr<std::vector<std::string>> pendingModuleFinis;
   std::unique_ptr<llvm::TargetMachine> targetMachine;
   std::shared_ptr<Parser> parser;
   std::shared_ptr<SourceMgr> sourceManager;
@@ -131,12 +132,32 @@ class Codegen final : public ASTVisitor {
 
   std::stack<llvm::BasicBlock*> breakBlocks;
   std::stack<llvm::BasicBlock*> continueBlocks;
-  std::stack<std::vector<Statement*>> deferStack;
+  std::vector<std::vector<Statement*>> deferStack;
   /** \c deferStack.size() after \c deferStack.emplace() for the current module/callable unit. */
   std::stack<size_t> deferBaselineStack;
   lesma::Value* currentFunction = nullptr;
+  /** Set by callNamedFunction: the function it called (the constructor for a class call). */
+  lesma::Value* lastCalledFunctionSymbol = nullptr;
+  /** Sets \p ref to \p value and restores the previous value when it goes out of scope. */
+  struct ScopeRestore {
+    SymbolTable*& ref;
+    SymbolTable* saved;
+    ScopeRestore(SymbolTable*& target, SymbolTable* value) : ref(target), saved(target) {
+      ref = value;
+    }
+    ~ScopeRestore() { ref = saved; }
+    ScopeRestore(const ScopeRestore&) = delete;
+    auto operator=(const ScopeRestore&) -> ScopeRestore& = delete;
+    ScopeRestore(ScopeRestore&&) = delete;
+    auto operator=(ScopeRestore&&) -> ScopeRestore& = delete;
+  };
+  /** Per defineFunction: the scope a specialized template was declared in (null otherwise). */
+  std::vector<SymbolTable*> specializationHomeScopes;
 
   std::vector<std::string> objectFiles;
+  /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
+  /// own, see buildObjects); the main module references their symbols.
+  std::vector<std::unique_ptr<llvm::Module>> linkedImports;
   std::shared_ptr<std::vector<std::string>> importedModules;
   std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>>
       importedScopes; // Shared so child (e.g. B) sees parent's (A) imports
@@ -149,6 +170,15 @@ class Codegen final : public ASTVisitor {
   /** Maps `import "m"` alias -> absolute path of `m` (for resolving exported globals). */
   std::unordered_map<std::string, std::string> importAliasToModulePath;
   std::unordered_map<std::string, llvm::StructType*> listStructTypes;
+  /// `*Class` argument type per class, for call lowering (appendCallableArgument).
+  std::unordered_map<lesma::Type*, lesma::Type*> pointerTypeForClass;
+  /// Named LLVM struct types by name, shared by the main module and every import (they share one
+  /// LLVMContext). Lowering a Lesma type in two modules must give one LLVM type: otherwise calls
+  /// across modules pass layout-identical but distinct types, which is invalid IR once the
+  /// modules are linked into one program.
+  std::shared_ptr<std::unordered_map<std::string, std::vector<llvm::StructType*>>>
+      sharedStructTypes =
+          std::make_shared<std::unordered_map<std::string, std::vector<llvm::StructType*>>>();
   std::vector<std::tuple<lesma::Value*, const FuncDecl*, Value*>> prototypes;
   /** Class AST + constructor symbol for default `new` bodies (no FuncDecl). */
   std::vector<std::pair<lesma::Value*, const Class*>> syntheticConstructorBodies;
@@ -262,7 +292,7 @@ public:
   Codegen(std::shared_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcMgr,
           const std::string& filename, std::vector<std::string> imports, bool jit, bool main,
           std::string alias = "", const std::shared_ptr<ThreadSafeContext>& = nullptr,
-          std::shared_ptr<LLLazyJIT> sharedJit = nullptr,
+          std::shared_ptr<LLJIT> sharedJit = nullptr,
           std::shared_ptr<std::vector<std::string>> sharedModules = nullptr,
           std::shared_ptr<std::vector<std::unique_ptr<SymbolTable>>> sharedScopes = nullptr,
           std::shared_ptr<std::vector<ImportedSpecializationState>>
@@ -278,8 +308,8 @@ public:
           Timer* performanceTimer = nullptr, bool emitDebug = false, bool emitArcDebug = false,
           bool emitArcTrace = false,
           llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3,
-          std::shared_ptr<std::vector<std::string>> sharedPendingJitModuleInits = nullptr,
-          std::shared_ptr<std::vector<std::string>> sharedPendingJitModuleFinis = nullptr);
+          std::shared_ptr<std::vector<std::string>> sharedPendingModuleInits = nullptr,
+          std::shared_ptr<std::vector<std::string>> sharedPendingModuleFinis = nullptr);
   ~Codegen() override;
 
   Codegen(const Codegen&) = delete;
@@ -290,21 +320,57 @@ public:
   auto dump() -> void;
   [[nodiscard]] auto moduleToString() const -> std::string;
   auto run() -> void;
-  auto prepareJit() -> void;
+  /** Object code for the program module: reused from the object cache when this exact IR was
+   *  compiled before with the same settings, otherwise optimized at \p opt and code-generated
+   *  (in parallel for large modules). \p dumpIr prints the optimized IR and bypasses the cache. */
+  auto buildObjects(OptimizationLevel opt, bool dumpIr)
+      -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  auto prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
   auto executeJit() -> int;
-  auto writeToObjectFile(const std::string& output) -> void;
-  auto linkObjectFile(const std::string& objFilename) -> void;
+  /** Write \p objects next to \p output and link them into the executable \p output. */
+  auto writeAndLinkExecutable(const std::string& output,
+                              std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
   auto optimize(OptimizationLevel opt) -> void;
 
-  /** Verify the current module's IR (JIT imports). The main program module is not verified: it
-   *  may reference Function values owned by other modules in the same LLVMContext, which the IR
-   *  verifier rejects while ORC still loads those modules together correctly. */
+  /** Verify the current module's IR; throws CodegenError with the verifier's report. */
   auto verifyIrModuleOrThrow(const std::string& contextLabel) const -> void;
 
 protected:
+  [[nodiscard]] static auto codegenOptLevelFor(llvm::OptimizationLevel opt, bool arcDebug)
+      -> llvm::CodeGenOptLevel;
+  [[nodiscard]] static auto hostTargetCpuAndFeatures()
+      -> const std::pair<std::string, std::string>&;
+  [[nodiscard]] static auto createHostTargetMachine(llvm::CodeGenOptLevel level)
+      -> std::unique_ptr<llvm::TargetMachine>;
+  /** `$LESMA_CACHE_DIR`, else `~/.lesma/cache`; none when `$LESMA_NO_CACHE` is set. */
+  [[nodiscard]] static auto objectCacheDir() -> std::optional<std::string>;
+  [[nodiscard]] static auto compilerBuildIdentity() -> const std::string&;
+  [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
+      -> std::string;
+  [[nodiscard]] static auto readCachedObjects(const std::string& path)
+      -> std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>>;
+  static auto writeCachedObjects(const std::string& dir, const std::string& path,
+                                 const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects)
+      -> void;
+  [[nodiscard]] static auto emitObjectBuffer(llvm::Module& mod, llvm::TargetMachine& tm)
+      -> std::unique_ptr<llvm::MemoryBuffer>;
+  /** Code-generate the (optimized) \p mod, split across threads when it is large and
+   *  \p allowSplit (the IR verified). */
+  [[nodiscard]] static auto codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level,
+                                          bool allowSplit, const std::string& moduleTag,
+                                          llvm::TargetMachine* reuseTm = nullptr)
+      -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  /** Optimize and code-generate a module given as bitcode, in its own LLVMContext. */
+  [[nodiscard]] static auto
+  optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt,
+                            llvm::CodeGenOptLevel level, const std::string& moduleTag)
+      -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  static auto runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
+                                      OptimizationLevel opt) -> void;
+
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
-  auto initializeJit() -> std::unique_ptr<LLLazyJIT>;
+  auto initializeJit() -> std::unique_ptr<LLJIT>;
   auto initializeTopLevel() -> llvm::Function*;
 
   auto initializeDebugMetadata() -> void;
@@ -367,6 +433,55 @@ protected:
       -> std::unique_ptr<lesma::Value>;
 
   auto linkObjectFileWithLld(const std::string& objFilename) -> void;
+  /** Remove import objects (and \p mainObject) after linking, unless kept for DWARF debug maps. */
+  auto removeIntermediateObjects(const std::string& mainObject) -> void;
+  /** macOS SDK `usr/lib` for `-lSystem`: $SDKROOT, else Command Line Tools, else Xcode. */
+  [[nodiscard]] static auto darwinSdkLibDir() -> std::string;
+  /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
+  /** Release \p value if it is an owned (+1) temporary, and mark it released. */
+  auto releaseOwnedTemporary(lesma::Value* value) -> void;
+  /** Comparison on a class value through its operator method, or nullptr when it has none. */
+  auto callClassComparisonOverload(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+      -> std::unique_ptr<lesma::Value>;
+  /** Release the owned result of a call used as a statement (`f()`, `obj.m()`). */
+  auto releaseDiscardedCallResult(const Expression* expression) -> void;
+  /** Before a declaration inside a loop stores into its slot, release the previous iteration's
+   *  value. */
+  auto releaseLoopSlotBeforeReinit(llvm::Value* slot, lesma::Type* type, bool storesFuncValuePair)
+      -> void;
+  /** How `__hash` hashes a value of a type (None: not hashable, `__hashable` is false). */
+  enum class HashKeyKind : std::uint8_t { None, Integer, Float, String };
+  [[nodiscard]] static auto hashKeyKind(lesma::Type* type) -> HashKeyKind;
+  /** 64-bit hash of \p value consistent with `==` (see hashKeyKind). */
+  auto emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Value*;
+  auto getOrCreateCstrHashFunction() -> llvm::Function*;
+  /** The LLVM struct for a class/enum declaration, shared by every Type object that views it
+   *  (\p reused: an existing one was returned, its body is set or being set elsewhere). */
+  auto getOrCreateDeclaredStruct(lesma::Type* type, bool& reused) -> llvm::StructType*;
+  /** A struct named \p name with exactly \p elements, shared across the program's modules. */
+  auto getOrCreateSharedStruct(llvm::StringRef name, llvm::ArrayRef<llvm::Type*> elements)
+      -> llvm::StructType*;
+  /** \p fresh (named \p name, body already set) or an identical struct another module made
+   *  under the same name; registers \p fresh when it is the first. */
+  auto unifySharedStruct(const std::string& name, llvm::StructType* fresh) -> llvm::StructType*;
+  /** Give compiler-generated ODR definitions (generic instantiations, ARC helpers, vtables)
+   *  weak_odr linkage so identical copies from several modules merge when linked. */
+  static auto markOdrDefinitions(llvm::Module& mod) -> void;
+  /** Ready the program for code generation: at -O2/-O3 with the object cache, keep imports as
+   *  separate modules (ODR linkage, small callees imported for inlining); otherwise link them
+   *  into the program module. Then internalize all but `main` and drop dead code. */
+  auto prepareProgramModules() -> void;
+  /** Turn the program's copies of ODR functions an import also defines into declarations. */
+  auto dropDefinitionsImportsProvide() -> void;
+  /** Copy small import functions the program calls into it as available_externally. */
+  auto importInlinableDefinitions() -> void;
+  /** Clone \p srcFn's body into the declaration \p destFn (another module); false if it uses
+   *  something another module cannot reference. */
+  static auto importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn) -> bool;
+  static auto collectReferencedGlobals(const llvm::Function& fn,
+                                       llvm::SmallPtrSetImpl<const llvm::GlobalValue*>& out)
+      -> void;
+  [[nodiscard]] static auto runLld(const std::vector<const char*>& args) -> int;
 
   auto compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
                      const std::string& alias, bool importAll, bool importToScope,
@@ -413,7 +528,11 @@ protected:
   auto pushDeferBaseline() -> void;
   /** Run defers for all active loop frames, then this callable's defer list (for \c return). */
   auto flushDeferredFramesForReturn() -> void;
-  /** End of loop iteration / \c break / \c continue: run and pop one loop defer frame if any. */
+  /** Run every defer frame from the innermost down to \p lowestFrame (inclusive), keeping them. */
+  auto runDeferredFramesDownTo(size_t lowestFrame) -> void;
+  /** Defers, then ARC-owned locals: everything a callable runs before \c ret. */
+  auto emitReturnExitCleanups() -> void;
+  /** End of loop iteration / \c break / \c continue: run the innermost loop defer frame if any. */
   auto finishLoopDeferFrameIfAny() -> void;
   auto visit(const UnimplementedStatement* node) -> void override;
   auto visit(const ExpressionStatement* node) -> void override;
@@ -501,7 +620,7 @@ protected:
    */
   [[nodiscard]] auto llvmGlobalForClassStaticField(lesma::Type* classTy,
                                                    const std::string& fieldName) -> llvm::Value*;
-  auto defineFunction(lesma::Value* value, const FuncDecl* node, Value* clsSymbol) -> void;
+  auto defineFunction(lesma::Value* value, const FuncDecl* node) -> void;
   auto declareSynthesizedClassConstructor(const Class* astNode, lesma::Type* classType,
                                           lesma::Value* classStructSym) -> lesma::Value*;
   auto defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Class* astNode) -> void;
@@ -572,6 +691,15 @@ protected:
   auto emitArcAlloc(llvm::Value* payloadSize, llvm::Function* destroyFn, const llvm::Twine& name)
       -> llvm::Value*;
   auto emitArcRetain(llvm::Value* payloadPtr) -> void;
+  auto emitArcRetainInline(llvm::Value* payloadPtr) -> void;
+  /** Closure value (stored pair, pair value or named function) as a `lesma.funcval` pair. */
+  auto emitClosurePairValue(llvm::Value* closure) -> llvm::Value*;
+  /** \p value, or a declaration in this module when it is a function defined in another one. */
+  auto localizeFunctionValue(llvm::Value* value) -> llvm::Value*;
+  auto emitArcReleaseInline(llvm::Value* payloadPtr) -> void;
+  auto emitArcReleaseNullableInline(llvm::Value* payloadPtr) -> void;
+  /** Shared null-safe `__lesma_arc_retain` / `__lesma_arc_release` for this module. */
+  auto getOrCreateArcRefcountHelper(bool release) -> llvm::Function*;
   auto emitArcRelease(llvm::Value* payloadPtr) -> void;
   auto emitArcReleaseNullable(llvm::Value* payloadPtr) -> void;
   auto emitArcFreePayload(llvm::Value* payloadPtr) -> void;
@@ -626,7 +754,9 @@ protected:
   auto emitArcDebugValidateRefcount(llvm::Value* refCount, std::string_view message) -> void;
   auto emitArcDebugTraceModuleRoot(const ModuleArcTrackedRoot& tracked) -> void;
   auto getOrCreateModuleCleanupFunction() -> llvm::Function*;
-  auto emitCallPendingJitModuleFinis() -> void;
+  auto emitCallPendingModuleFinis() -> void;
+  /** AOT: call every imported module initializer at the top of the main module's \c main. */
+  auto emitCallPendingModuleInits() -> void;
   auto emitListLength(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value*;
   auto emitListCapacity(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value*;
   auto emitListDataPtr(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value*;
@@ -668,6 +798,20 @@ protected:
   [[nodiscard]] auto getOrCreateUnionTagLlvmType(lesma::Type* unionTy) -> llvm::Type*;
   /** LLVM storage type for aggregate fields/slots after ABI lowering. */
   [[nodiscard]] auto getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::Type*;
+  /** Storage for a class instance field: function fields hold the full closure pair inline. */
+  [[nodiscard]] auto getClassFieldStorageLlvmType(lesma::Type* fieldType) -> llvm::Type*;
+  /** Function value (pair aggregate, pointer to a pair, or null) as a pair aggregate. */
+  auto emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name) -> llvm::Value*;
+  /** Function parameters take a pointer to the closure pair; spill pair aggregates (e.g. a call
+   *  that returns a closure, passed straight through) into temporaries to match \p calleeTy. */
+  /** Callees borrow their parameters, so the caller releases arguments that were owned temporaries
+   *  (e.g. `f(makeClosure())`) once the call returns. Only arguments passed without conversion to
+   *  \p callee's parameter type are released: converting an owned value (union, optional, `any`,
+   *  trait boxing) moves its ownership into the converted value. */
+  auto emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee)
+      -> void;
+  auto spillFuncValuePairArgs(llvm::FunctionType* calleeTy, std::vector<llvm::Value*>& args)
+      -> void;
   /** Load an aggregate field/slot value using the ABI-lowered storage type. */
   auto loadStoredAggregateFieldValue(llvm::Value* slotPtr, lesma::Type* fieldType,
                                      const llvm::Twine& name = "") -> llvm::Value*;

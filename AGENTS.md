@@ -25,10 +25,33 @@ Lesma is a compiled, statically typed, imperative, object-oriented language that
   - **`src/lsp/`** — `lesma-lsp` (when `LESMA_BUILD_LSP` is ON). Advertises **UTF-8 position encoding** (`PositionEncodingKind::UTF8`); clients must send `Position.character` as UTF-8 code units (bytes) from the line start. Enables vcpkg feature **`lsp`** (**libgit2**, minimal: `pcre2` only, no HTTPS/SSH) for workspace-wide `.les` discovery in Git work trees without shelling out to `git`.
 - **`tests/lesma/success/`** — Programs that must compile and run (exit 0).
 - **`tests/lesma/failure/`** — Programs that must be rejected (expected to fail).
-- **`scripts/run_tests.sh`** — Runs the compiler on all success/failure cases (run + compile for each).
+- **`scripts/run_tests.sh`** — Runs the compiler on all success/failure cases (JIT `run`; `LESMA_TEST_COMPILE=1` also compiles success cases and runs the executables).
 - **`benchmark/`** — Google Benchmark targets plus the **`benchmark suite`** integration harness (`benchmark/SuiteWallClock.cpp`).
 
 ---
+
+## Performance baselines (`scripts/bench.py`)
+
+**Every change that might affect performance** (parser, typechecker, codegen, emitted ARC/runtime calls, data-structure or ownership refactors) gets a before/after baseline committed to `benchmark/baselines/`. Docs, CI and test-script changes don't need one.
+
+```bash
+cmake --preset Bench && cmake --build --preset Bench        # optimized build with benchmarks (build/Bench)
+./scripts/bench.py record --label before-my-change          # on the base commit
+# ...make the change, rebuild Bench...
+./scripts/bench.py record --label my-change --note "what changed"
+./scripts/bench.py compare                                  # two most recent baselines
+```
+
+To decide whether a change really moved performance, prefer the **interleaved A/B**, which is robust to machine drift (on a busy laptop, sequential baselines drifted ~8% over an hour while the code got faster):
+
+```bash
+git worktree add --detach /tmp/lesma-base <base-commit>   # symlink vcpkg into it (ln -s "$PWD/vcpkg" /tmp/lesma-base/vcpkg), then build its Bench preset
+./scripts/bench.py ab /tmp/lesma-base/build/Bench/lesma build/Bench/lesma --rounds 4
+```
+
+Builds sync `src/stdlib` into the shared `~/.lesma/stdlib`. To measure an older build against its own stdlib, copy that stdlib to `<dir>/.lesma/stdlib` and pass `--home <dir>` to `record` (or `--home-a`/`--home-b` to `ab`): lesma then runs with `HOME=<dir>`. `record --repo-root <worktree>` runs the suite on that checkout's tests, so a base build is not failed by tests added later; `compare` then also reports the total over the tests both baselines ran.
+
+`record` runs the wall-clock suite (`lesma run -O3` on every success test) `--runs` times with the object cache disabled (`suite`: cold compiles, comparable with baselines from before the cache existed), then against a primed cache (`suite_warm`: re-running unchanged programs), times the execution-heavy programs in `benchmark/programs/` (`programs`, primed cache, 30s timeout each; failures are recorded rather than fatal), and runs the micro-benchmarks (~3 min in all). It stores medians with the git commit, machine and LLVM version. `compare` only flags deltas larger than both `--threshold` (default 5%) and the observed run-to-run spread. Wall-clock baselines are only comparable on the same machine: when a baseline from another machine is the latest one, record a fresh "before" first. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
 
 ## Wall-clock benchmark (`benchmark suite`)
 
@@ -61,15 +84,26 @@ npx -p vega-lite vl2svg suite.vl.json > chart.svg
 1. **Driver** (`Driver/Driver.cpp`) — Reads source (file or string), creates `SourceMgr`, adds the main buffer, then runs:
 2. **Lexer** — Scans the buffer into tokens. Uses LLVM `SourceMgr`; **buffer IDs are 1-based**: the “current” buffer ID is `srcMgr->getNumBuffers()` (not `getNumBuffers() - 1`).
 3. **Parser** — Builds an AST from tokens (visitor-style).
-4. **Codegen** — Walks the AST and emits LLVM IR; handles imports by compiling other modules and merging symbols. Can output object files or run via JIT.
+4. **Typecheck** — `Typechecker` checks the main unit; every import (the implicit `base.les` too) is parsed and typechecked **once per program**: sub-typecheckers share a `ProgramImportRegistry` and the main unit's `SourceMgr`, so all modules see the same `Type` objects and any span resolves in that one `SourceMgr`.
+5. **Codegen** — Walks the AST and emits LLVM IR. Imports reuse their analysis from the registry (no second parse/typecheck) and each gets its own `Codegen`/`llvm::Module`. `Codegen::prepareProgramModules` then picks one of two layouts. **Whole program** (cache disabled, or `-O0`/`-O1`): the imports are linked into the main module, everything but `main` (which also runs module initializers) is internalized and GlobalDCE drops the unused stdlib before anything is compiled. **Per module** (`-O2`/`-O3` with the object cache): imports stay separate objects so their (program-independent) objects are reused by every program and an edited program only re-optimizes its own module; small import functions the program calls are copied into it as `available_externally` (ThinLTO-style import) so they still inline, and the program's copies of ODR symbols an import defines become declarations. Generic instantiations (names with a `|` binding suffix), `__lesma_arc_*` helpers (including the outlined `__lesma_arc_retain`/`__lesma_arc_release`), vtables and type infos are `weak_odr` in imports, since several modules may emit them.
+6. **Objects** (`Backend/CodegenObjects.cpp`, `Codegen::buildObjects`) — Each module's IR plus compiler build, target and `-O` level is hashed into a key for the **object cache** (`$LESMA_CACHE_DIR`, default `~/.lesma/cache`; `LESMA_NO_CACHE=1` disables it, `-d ir` bypasses it). Misses are verified, optimized with LLVM's standard per-module pipeline and code-generated: one module in place, several in parallel on worker threads (each with its own `LLVMContext`, fed bitcode); large modules are also split across threads (`SplitModule`, with module-unique names for externalized locals). `lesma run` adds the objects to ORC (`LLJIT::addObjectFile`); `lesma compile` writes and links them with dead-stripping (`-dead_strip` / `--gc-sections`). Debug builds (`LESMA_VERIFY_IR`) reject invalid IR; release builds compile such a module in place, unsplit.
+7. **Linking** — On Homebrew, LLD exists only as dylibs that pull in a second `libLLVM.dylib`, so it is built into a separate module (`liblesma_lld`, `Backend/LldShim.cpp`) that `lesma compile` `dlopen`s next to the executable (or `../lib`); `lesma run` never loads it.
 
-When reporting errors, the Driver and Codegen use `showInline()` in `Common/Utils.cpp` with a **buffer ID**: the main file’s ID is the value returned by `AddNewSourceBuffer()` (stored in Driver as `mainBufferId`). For imported modules, Codegen uses the `fileId` returned when that module’s buffer was added. Using the wrong ID (e.g. 0 when IDs are 1-based) triggers LLVM’s `isValidBufferID` assertion in `getMemoryBuffer()`.
+When reporting errors, the Driver and Codegen use `showInline()` in `Common/Utils.cpp` with a **buffer ID**: the main file’s ID is the value returned by `AddNewSourceBuffer()` (stored in Driver as `mainBufferId`). For imported modules, Codegen uses the `fileId` returned when that module’s buffer was added. Using the wrong ID (e.g. 0 when IDs are 1-based) triggers LLVM’s `isValidBufferID` assertion in `getMemoryBuffer()`. `showInline()` re-derives the buffer (and the displayed path) from the span when the span lies in another buffer of the same `SourceMgr`, so errors inside imported files point at that file.
+
+Parsing does not attach comments/blank-line trivia (only the formatter needs it): use `Parser::parseWithTrivia()` for formatting.
+
+The formatter, the LSP completion walker, `AnalysisIndex` and the parser's trivia attacher walk the AST with `dynamic_cast` chains (only `Typechecker` and `Codegen` implement `ASTVisitor`): a new statement or expression node must be added to each of them, or it is silently skipped (the formatter aborts on an unknown statement).
+
+### Generic code from other modules
+
+Generic classes and functions are instantiated in the module that uses them, with that module's scopes. Names the template's own module declares (but the importer did not import) are found through `specializationHomeScopes` and the imported scopes (`lookupClassStructSymbol`, `findGenericClassAstForTemplateType`); functions defined in another LLVM module are called through a local declaration (`localizeFunctionValue`). Templates should still only use names that are exported (non-exported functions have private linkage in their module).
 
 ---
 
 ## How to compile the project
 
-- **Prerequisites:** A **C++23** compiler (Clang from the same LLVM generation as the libraries is recommended), **CMake 3.24+**, **Ninja**, **LLVM 21**, and **LLD**. On macOS, `brew install cmake ninja llvm@21 lld@21` and set `LLVM_DIR` / `LLD_DIR` to those prefixes’ CMake config paths (see [apt.llvm.org](https://apt.llvm.org/) or your distro for Linux). Lesma vendors **vcpkg** under `vcpkg/`; clone with submodules and run `./bootstrap-vcpkg.sh` inside `vcpkg` once so CMake can use `vcpkg.json` (fmt, nameof, CLI11, libgit2 for LSP, etc.). **LLVM and LLD** are discovered with `find_package` and are **not** supplied by that manifest. Optional: `-DLESMA_BUILD_LLVM=ON` enables the vcpkg `build-llvm` feature and builds LLVM from source (slow).
+- **Prerequisites:** A **C++23** compiler (Clang from the same LLVM generation as the libraries is recommended), **CMake 3.24+**, **Ninja**, **LLVM 23+** (enforced in `CMakeLists.txt`), and **LLD** from the same release. On macOS, `brew install cmake ninja llvm@23 lld@23` and set `LLVM_DIR` / `LLD_DIR` to those prefixes’ CMake config paths (see [apt.llvm.org](https://apt.llvm.org/) or your distro for Linux). Lesma vendors **vcpkg** under `vcpkg/`; clone with submodules and run `./bootstrap-vcpkg.sh` inside `vcpkg` once so CMake can use `vcpkg.json` (fmt, nameof, CLI11, libgit2 for LSP, etc.). **LLVM and LLD** are discovered with `find_package` and are **not** supplied by that manifest. Optional: `-DLESMA_BUILD_LLVM=ON` enables the vcpkg `build-llvm` feature and builds LLVM from source (slow).
 - **Configure (example):** From the repo root, prefer **`cmake --preset Debug`** (uses the in-tree vcpkg toolchain). Alternatively, pass the toolchain explicitly:
   ```bash
   cmake -B build -S . \
@@ -97,10 +131,11 @@ After any change to the compiler or tests, **rebuild first**, then run the Lesma
   cmake --build --preset Debug && ./scripts/run_tests.sh
   ```
   You must compile before running tests; otherwise the test script may run an outdated binary and results will be misleading.
+- **Fast inner loop:** `cmake --build build/Debug --target lesmac` rebuilds only the CLI (skips the LSP and gtest targets), and `LESMA_TEST_FILTER=<name> ./scripts/run_tests.sh` runs just the relevant tests. Run the full (JIT) suite before finishing; CI covers the AOT, ASan and Release runs.
 - **Formatting pass before signoff:** If the change touches Lesma source files or `.les` tests, run `./build/Debug/lesma fmt <dir-or-file>` on the affected directory or file after the first green test run, then rerun `./scripts/run_tests.sh` (or the relevant test command) to verify the formatted result still passes.
 - The script auto-detects the compiler: it looks for `build/Debug/lesma` then `build/lesma`. You can still pass the path explicitly: `./scripts/run_tests.sh build/Debug/lesma`.
-- **What it does:** For each `.les` file in `tests/lesma/success/` it runs `lesma run` and `lesma compile` and expects exit code 0. For each file in `tests/lesma/failure/` it expects the compiler to fail (non-zero exit).
-- **Success criterion:** The script should report **0 failures** and 44 successes (or the current total number of tests). Any failing test should be fixed before considering the change complete.
+- **What it does:** For each `.les` file in `tests/lesma/success/` it runs `lesma run` and expects exit code 0; for each file in `tests/lesma/failure/` it expects `lesma run` to fail (non-zero exit). With `LESMA_TEST_COMPILE=1` it also builds every success test with `lesma compile -o <tmp>` and runs the executable (covers object emission, LLD linking and imported-module initializers, which the JIT does not exercise; ~4x slower). That thorough mode is **off by default for fast local iteration** and **on in ctest and CI**; run it locally only for changes to compiling, linking or imported-module initialization. Compiled executables get their own timeout (`LESMA_TEST_AOT_TIMEOUT`, default 20s) because macOS assesses every freshly linked binary on first launch, which takes seconds when many start at once. `lesma run` defaults to `-O0` and `lesma compile` to `-O3`; `LESMA_TEST_OPT=<0-3>` passes `-O<n>` to the JIT runs (ctest also runs the suite with `LESMA_TEST_OPT=3`). `LESMA_TEST_FILTER=<substring>` runs only matching test files (e.g. `LESMA_TEST_FILTER=closure`); `LESMA_TEST_TIMEOUT=<s>` sets the per-invocation timeout (default 2); `LESMA_TEST_JOBS=<n>` sets parallelism.
+- **Success criterion:** The script should report **0 failures**; every success and failure case is counted (352 at the time of the LLVM 23 migration). Any failing test should be fixed before considering the change complete.
 
 ---
 
@@ -164,9 +199,12 @@ The codebase follows consistent C++ style. Respect it when editing.
 
 ## Summary
 
-- **Pipeline:** Source → Lexer → Parser → Codegen (Driver + SourceMgr, then Lexer, Parser, Backend).
+- **Pipeline:** Source → Lexer → Parser → Typecheck (each import once) → Codegen (imports linked into one module) → object cache / parallel codegen → ORC JIT or LLD.
+- **Object cache:** `~/.lesma/cache` (`LESMA_CACHE_DIR`); set `LESMA_NO_CACHE=1` when timing cold compiles.
+- **Defaults:** `lesma run` compiles at `-O0` (dev loop), `lesma compile` at `-O3`; the benchmark suite passes `-O3` explicitly.
 - **Buffer IDs:** LLVM `SourceMgr` uses 1-based buffer IDs; use `getNumBuffers()` as the ID for the last-added buffer; store `AddNewSourceBuffer()`’s return value for the main file in error reporting.
 - **Build:** CMake (presets use the in-tree vcpkg toolchain); build the `lesma` target.
+- **LLVM 23 API notes:** `BasicBlock::getTerminator()` now asserts on unterminated blocks; use `hasTerminator()` for checks or `getTerminatorOrNull()` when a nullable pointer is needed. `TargetRegistry::lookupTarget` takes an `llvm::Triple`, not a string.
 - **Validation:** Always run `scripts/run_tests.sh <path-to-lesma>` and ensure 0 failures.
 - **Wall-clock benchmark:** With `LESMA_BUILD_BENCHMARKS`, `./build/Debug/benchmark suite … --json-out` / `--vega-lite-out`; timings in JSON are **milliseconds**; SVG via `npx -p vega-lite vl2svg suite.vl.json > chart.svg`.
 - **Memory:** Use the **Debug_Asan** preset (AddressSanitizer + LeakSanitizer) on macOS and Linux; Valgrind is Linux-only and not supported on Apple Silicon.

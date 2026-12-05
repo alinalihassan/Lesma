@@ -46,8 +46,9 @@ struct CLIOptions {
   bool arcTrace = false;
 };
 
-template <typename S, typename... Args>
-void print(LogType typ, const S& formatStr, const Args&... args) {
+// Format strings are checked at compile time; pass dynamic text as an argument ("{}", text).
+template <typename... Args>
+void print(LogType typ, fmt::format_string<const Args&...> formatStr, const Args&... args) {
   switch (typ) {
   case LogType::ERROR:
     fmt::print(fg(fmt::color::red) | fmt::emphasis::bold, "[-] Error: ");
@@ -65,12 +66,11 @@ void print(LogType typ, const S& formatStr, const Args&... args) {
     /* no prefix */
     break;
   }
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-array-to-pointer-decay)
-  fmt::print(fmt::runtime(formatStr), args...);
+  fmt::print(formatStr, args...);
 }
 
-template <typename S, typename... Args>
-void print(const S& formatStr, const Args&... args) {
+template <typename... Args>
+void print(fmt::format_string<const Args&...> formatStr, const Args&... args) {
   print(LogType::CLEAR, formatStr, args...);
 }
 

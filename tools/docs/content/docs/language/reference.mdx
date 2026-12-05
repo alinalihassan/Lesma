@@ -12,7 +12,7 @@ Use the [language tutorials](/docs/language/literals) to learn features; use thi
 
 Reserved identifiers come from the compiler’s keyword table (everything below is always a keyword, not a user-chosen name).
 
-**Control flow:** `if`, `else` (and **`else if`** as two tokens), `match`, `while`, `for`, `break`, `continue`, `return`, `defer` (deferred statements run when the enclosing function or module finishes, **LIFO**—last `defer` first—before the `return` value is evaluated). Example with C **`fopen`/`fclose`**: [Control flow → Defer](/docs/language/control-flow#defer).
+**Control flow:** `if`, `else` (and **`else if`** as two tokens), `match`, `while`, `for`, `break`, `continue`, `return`, `defer` (deferred statements run when the enclosing function or module finishes, **LIFO**—last `defer` first—after the `return` value is computed). Example with C **`fopen`/`fclose`**: [Control flow → Defer](/docs/language/control-flow#defer).
 
 **Bindings and declarations:** `let`, `var`, `func` (named functions, **`func(...)`** function types, and **`func(`**…**`) =>`** / **`func(`**…**`) {`** … **`}`** [lambdas](/docs/language/functions#lambdas)), `class`, `enum`, `trait`, `impl`, `type`.
 

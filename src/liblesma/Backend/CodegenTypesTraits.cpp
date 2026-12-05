@@ -359,6 +359,64 @@ auto Codegen::lookupGenericTypeFallback(const std::string& name) const -> lesma:
   return nullptr;
 }
 
+auto Codegen::getOrCreateSharedStruct(llvm::StringRef name, llvm::ArrayRef<llvm::Type*> elements)
+    -> llvm::StructType* {
+  auto& candidates = (*sharedStructTypes)[name.str()];
+  for (llvm::StructType* candidate : candidates) {
+    if (!candidate->isOpaque() && !candidate->isPacked() && candidate->elements() == elements) {
+      return candidate;
+    }
+  }
+  auto* created = llvm::StructType::create(theModule->getContext(), elements, name);
+  candidates.push_back(created);
+  return created;
+}
+
+auto Codegen::unifySharedStruct(const std::string& name, llvm::StructType* fresh)
+    -> llvm::StructType* {
+  if (fresh == nullptr || fresh->isOpaque() || name.empty()) {
+    return fresh;
+  }
+  auto& candidates = (*sharedStructTypes)[name];
+  for (llvm::StructType* candidate : candidates) {
+    if (candidate == fresh) {
+      return fresh;
+    }
+    if (!candidate->isOpaque() && candidate->isPacked() == fresh->isPacked() &&
+        candidate->elements() == fresh->elements()) {
+      return candidate;
+    }
+  }
+  candidates.push_back(fresh);
+  return fresh;
+}
+
+auto Codegen::getOrCreateDeclaredStruct(lesma::Type* type, bool& reused) -> llvm::StructType* {
+  reused = false;
+  std::string const& name = type->getDisplayName();
+  llvm::SMRange const declSpan = type->getDeclarationSpan();
+  if (name.empty()) {
+    return llvm::StructType::create(theModule->getContext());
+  }
+  if (!declSpan.isValid()) {
+    return llvm::StructType::create(theModule->getContext(), name);
+  }
+  // Importing a name can hand a module its own Type object for a declaration another module
+  // also uses (`from "m.les" import Shape`); every view must lower to one LLVM struct, or values
+  // passed between those modules have mismatched types. All modules' sources live in buffers
+  // shared by the whole program, so the declaration's location identifies it.
+  std::string const key =
+      fmt::format("decl:{}@{}", name, static_cast<const void*>(declSpan.Start.getPointer()));
+  auto& candidates = (*sharedStructTypes)[key];
+  if (!candidates.empty()) {
+    reused = true;
+    return candidates.front();
+  }
+  auto* created = llvm::StructType::create(theModule->getContext(), name);
+  candidates.push_back(created);
+  return created;
+}
+
 auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
   if (type->getLlvmType() != nullptr) {
     if (type->is(BaseType::TY_ENUM)) {
@@ -534,32 +592,30 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
   case BaseType::TY_CLASS: {
     // Create opaque struct first to break recursion (e.g. class with field
     // *Self). Leading slot: vtable pointer (single inheritance, dynamic dispatch).
-    llvm::StructType* st = nullptr;
-    if (!type->getDisplayName().empty()) {
-      st = llvm::StructType::create(theModule->getContext(), type->getDisplayName());
-    } else {
-      st = llvm::StructType::create(theModule->getContext());
-    }
+    bool reused = false;
+    llvm::StructType* st = getOrCreateDeclaredStruct(type, reused);
     type->setLlvmType(st);
     std::vector<llvm::Type*> elementTypes;
     elementTypes.push_back(builder->getPtrTy());
     for (auto* f : type->getFields()) {
-      elementTypes.push_back(getStoredAggregateFieldLlvmType(f->type));
+      elementTypes.push_back(getClassFieldStorageLlvmType(f->type));
     }
     if (elementTypes.size() == 1U) {
       elementTypes.push_back(builder->getInt8Ty());
     }
-    st->setBody(elementTypes);
+    if (!reused) {
+      st->setBody(elementTypes);
+    }
     break;
   }
   case BaseType::TY_ENUM: {
-    llvm::StructType* st = nullptr;
-    if (!type->getDisplayName().empty()) {
-      st = llvm::StructType::create(theModule->getContext(), type->getDisplayName());
-    } else {
-      st = llvm::StructType::create(theModule->getContext());
-    }
+    bool reused = false;
+    llvm::StructType* st = getOrCreateDeclaredStruct(type, reused);
     type->setLlvmType(st);
+    if (reused) {
+      // Another view of this declaration lowered (or is lowering) the body.
+      break;
+    }
     auto variants = type->getEnumVariants();
     if (variants.empty()) {
       st->setBody({builder->getInt8Ty()});
@@ -673,6 +729,59 @@ auto Codegen::getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::T
     return builder->getPtrTy();
   }
   return fieldType->getLlvmType();
+}
+
+auto Codegen::getClassFieldStorageLlvmType(lesma::Type* fieldType) -> llvm::Type* {
+  // Field reads, assignments and ARC release all treat function fields as closure pairs; a
+  // pointer-sized slot here let `self.f = g` write 24 bytes into 8 (heap overflow).
+  if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
+    return getFuncValuePairLlvmType();
+  }
+  return getStoredAggregateFieldLlvmType(fieldType);
+}
+
+auto Codegen::emitClosurePairValue(llvm::Value* closure) -> llvm::Value* {
+  llvm::StructType* pairTy = getFuncValuePairLlvmType();
+  if (closure->getType() == pairTy) {
+    return closure;
+  }
+  if (auto* fn = llvm::dyn_cast<llvm::Function>(closure)) {
+    // A named function: no environment.
+    llvm::Value* pair = llvm::UndefValue::get(pairTy);
+    pair = builder->CreateInsertValue(pair, fn, {0U});
+    pair =
+        builder->CreateInsertValue(pair, llvm::ConstantPointerNull::get(builder->getPtrTy()), {1U});
+    return builder->CreateInsertValue(pair, builder->getFalse(), {2U}, "closure.pair");
+  }
+  // Function-typed parameters and locals are stored pairs.
+  return builder->CreateLoad(pairTy, closure, "closure.pair");
+}
+
+auto Codegen::emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name)
+    -> llvm::Value* {
+  llvm::StructType* pairTy = getFuncValuePairLlvmType();
+  if (fnValue == nullptr) {
+    return llvm::ConstantAggregateZero::get(pairTy);
+  }
+  if (fnValue->getType()->isPointerTy()) {
+    return builder->CreateLoad(pairTy, fnValue, name);
+  }
+  return fnValue;
+}
+
+auto Codegen::spillFuncValuePairArgs(llvm::FunctionType* calleeTy, std::vector<llvm::Value*>& args)
+    -> void {
+  llvm::StructType* pairTy = getFuncValuePairLlvmType();
+  for (unsigned i = 0; i < args.size() && i < calleeTy->getNumParams(); ++i) {
+    if (args[i] == nullptr || args[i]->getType() != pairTy ||
+        !calleeTy->getParamType(i)->isPointerTy()) {
+      continue;
+    }
+    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+    llvm::AllocaInst* slot = createAllocaInEntry(parentFn, pairTy, "fnpair.arg");
+    builder->CreateStore(args[i], slot);
+    args[i] = slot;
+  }
 }
 
 auto Codegen::loadStoredAggregateFieldValue(llvm::Value* slotPtr, lesma::Type* fieldType,

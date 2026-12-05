@@ -154,8 +154,7 @@ BENCHMARK_F(CodegenBenchmark, JIT)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
     auto cg = InitializeCodegen(parser, srcMgr);
-    cg->optimize(llvm::OptimizationLevel::O3);
-    cg->prepareJit();
+    cg->prepareJit(cg->buildObjects(llvm::OptimizationLevel::O3, false));
     cg->executeJit();
   }
 }
@@ -164,8 +163,7 @@ BENCHMARK_F(CodegenBenchmark, All)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
     auto cg = InitializeCodegen(parser, srcMgr);
-    cg->optimize(llvm::OptimizationLevel::O3);
-    cg->prepareJit();
+    cg->prepareJit(cg->buildObjects(llvm::OptimizationLevel::O3, false));
     cg->executeJit();
   }
 }

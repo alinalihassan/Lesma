@@ -36,7 +36,7 @@ elseif (CMAKE_BUILD_TYPE MATCHES Release)
 endif ()
 
 set(CMAKE_CXX_STANDARD 23)
-add_definitions(${CMAKE_CXX_FLAGS} -Wall -Wextra -Wpedantic -frtti)
+add_compile_options(-Wall -Wextra -Wpedantic -frtti)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
 # AddressSanitizer + LeakSanitizer (works on macOS Apple Silicon and Linux; use instead of Valgrind on macOS)
@@ -49,6 +49,15 @@ if (LESMA_SANITIZE_ADDRESS)
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${SANITIZE_FLAGS}")
   set(CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS} ${SANITIZE_FLAGS}")
   message(STATUS "AddressSanitizer and LeakSanitizer enabled (memory and leak detection)")
+endif ()
+
+# Drop unreferenced code and dylibs from the compiler binaries: LLVM's static libraries list
+# dependencies (e.g. libz3) that Lesma never calls, and every listed dylib costs dyld time on each
+# `lesma` invocation. JIT-ed programs only resolve libc symbols from the process, never ours.
+if (APPLE)
+  add_link_options(LINKER:-dead_strip LINKER:-dead_strip_dylibs)
+elseif (UNIX)
+  add_link_options(LINKER:--as-needed)
 endif ()
 
 # External dependencies
@@ -74,12 +83,6 @@ configure_file(
 include_directories(${SRC_DIR})
 include_directories(${LIB_DIR})
 
-# Look for local dependencies
-if (EXISTS "${LLVM_DIR}" AND IS_DIRECTORY "${LLVM_DIR}") # Prefer local LLVM installation
-  message(STATUS "Found local installation of LLVM")
-  set(LLVM_DIR ./llvm/build-release/lib/cmake/llvm)
-endif ()
-
 # Optional in-tree LLVM (e.g. llvm/build-release from a local LLVM build) when vcpkg did not set LLVM_DIR
 set(LESMA_IN_TREE_LLVM_CMAKE "${ROOT_DIR}/llvm/build-release/lib/cmake/llvm")
 if(EXISTS "${LESMA_IN_TREE_LLVM_CMAKE}/LLVMConfig.cmake" AND NOT LLVM_DIR)
@@ -88,7 +91,11 @@ if(EXISTS "${LESMA_IN_TREE_LLVM_CMAKE}/LLVMConfig.cmake" AND NOT LLVM_DIR)
 endif()
 
 # LLVM configuration
+set(LESMA_MIN_LLVM_VERSION_MAJOR 23)
 find_package(LLVM CONFIG REQUIRED)
+if (LLVM_VERSION_MAJOR LESS LESMA_MIN_LLVM_VERSION_MAJOR)
+  message(FATAL_ERROR "Lesma requires LLVM ${LESMA_MIN_LLVM_VERSION_MAJOR} or newer, found ${LLVM_PACKAGE_VERSION} in ${LLVM_DIR}")
+endif ()
 
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "Using LLVMConfig.cmake from ${LLVM_DIR}")
@@ -96,12 +103,26 @@ message(STATUS "Using LLVMConfig.cmake from ${LLVM_DIR}")
 list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
 include(HandleLLVMOptions)
 add_definitions(${LLVM_DEFINITIONS})
-llvm_map_components_to_libnames(LLVM_LIBS core support demangle native orcjit)
+llvm_map_components_to_libnames(LLVM_LIBS core support demangle native orcjit linker ipo passes bitreader bitwriter transformutils)
 
 # LLD configuration
 find_package(LLD CONFIG REQUIRED)
 message(STATUS "Found LLDConfig.cmake in ${LLD_CMAKE_DIR}")
+if (DEFINED LLD_VERSION AND NOT LLD_VERSION VERSION_EQUAL LLVM_PACKAGE_VERSION)
+  message(WARNING "LLD ${LLD_VERSION} does not match LLVM ${LLVM_PACKAGE_VERSION}; use the same release for both")
+endif ()
 set(LLD_LIBS lldCommon lldELF lldCOFF lldMachO)
+
+# When LLD is only available as shared libraries (Homebrew), those libraries load a second copy
+# of LLVM (libLLVM.dylib). Keep them out of the compiler binary and put the linker behind a small
+# module that `lesma compile` dlopens on demand, so `lesma run` does not pay for loading them.
+get_target_property(LESMA_LLD_COMMON_KIND lldCommon TYPE)
+if (LESMA_LLD_COMMON_KIND STREQUAL "SHARED_LIBRARY" AND NOT WIN32)
+  set(LESMA_LLD_SHIM ON)
+else ()
+  set(LESMA_LLD_SHIM OFF)
+endif ()
+message(STATUS "LLD shim module: ${LESMA_LLD_SHIM}")
 
 # Do not use -isystem for LLVM/LLD before the C++ standard library: with -isystem, Clang
 # searches LLVM's tree before /usr/include, so <cxxabi.h> resolves to LLVM's header and
@@ -130,6 +151,7 @@ set(COMMON_SOURCES
   src/liblesma/Backend/CodegenVisit.cpp
   src/liblesma/Backend/CodegenImport.cpp
   src/liblesma/Backend/CodegenPipeline.cpp
+  src/liblesma/Backend/CodegenObjects.cpp
   src/liblesma/Backend/CodegenBufferHelpers.cpp
   src/liblesma/Backend/CodegenTypesTraits.cpp
   src/liblesma/Backend/CodegenSpecialize.cpp
@@ -142,11 +164,19 @@ set(COMMON_SOURCES
   src/liblesma/Driver/FormatCommand.cpp
   )
 
-# Move Lesma Standard Library
-file(COPY ${STDLIB_DIR} DESTINATION $ENV{HOME}/.lesma/)
+# Sync the Lesma standard library to ~/.lesma/stdlib (where getStdDir() looks) on every build,
+# so edits under src/stdlib take effect without reconfiguring.
+add_custom_target(lesma_stdlib ALL
+  COMMAND ${CMAKE_COMMAND} -E copy_directory ${STDLIB_DIR} $ENV{HOME}/.lesma/stdlib
+  COMMENT "Syncing Lesma stdlib to $ENV{HOME}/.lesma/stdlib"
+  VERBATIM)
 
 # Libraries required for the compiler itself
-set(COMMON_LIBS ${LLVM_LIBS} ${LLD_LIBS} fmt::fmt nameof::nameof)
+if (LESMA_LLD_SHIM)
+  set(COMMON_LIBS ${LLVM_LIBS} fmt::fmt nameof::nameof ${CMAKE_DL_LIBS})
+else ()
+  set(COMMON_LIBS ${LLVM_LIBS} ${LLD_LIBS} fmt::fmt nameof::nameof)
+endif ()
 set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 
 # Lesma Library
@@ -154,6 +184,26 @@ set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 ## Create Library
 add_library(${LIB_NAME} ${COMMON_SOURCES})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
+add_dependencies(${LIB_NAME} lesma_stdlib)
+# Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
+target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
+
+if (LESMA_LLD_SHIM)
+  # Placed next to the compiler executables; Codegen::loadLldShim looks there, then in ../lib.
+  add_library(lesma_lld MODULE src/liblesma/Backend/LldShim.cpp)
+  target_include_directories(lesma_lld PRIVATE ${LLD_INCLUDE_DIRS})
+  if (APPLE)
+    target_link_libraries(lesma_lld PRIVATE lldCommon lldMachO LLVM)
+  else ()
+    target_link_libraries(lesma_lld PRIVATE lldCommon lldELF LLVM)
+  endif ()
+  set_target_properties(lesma_lld PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    CXX_VISIBILITY_PRESET hidden)
+  target_compile_definitions(${LIB_NAME} PUBLIC LESMA_LLD_SHIM=1
+    LESMA_LLD_SHIM_FILE="$<TARGET_FILE_NAME:lesma_lld>")
+  add_dependencies(${LIB_NAME} lesma_lld)
+endif ()
 
 target_include_directories(${LIB_NAME} PUBLIC
   "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>"
@@ -193,7 +243,13 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # Lesma integration tests use paths relative to the repo root (e.g. tests/lesma/success/...).
     # ctest defaults the working directory to the build dir; run_tests must start from the source tree.
-    set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    # ctest runs the thorough mode: also compile each success test and run the executable.
+    set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                         ENVIRONMENT "LESMA_TEST_COMPILE=1")
+    # `lesma run` defaults to -O0 (and `compile` to -O3); also run the JIT suite optimized.
+    add_test(test_lesma_sources_O3 ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    set_tests_properties(test_lesma_sources_O3 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                         ENVIRONMENT "LESMA_TEST_OPT=3")
   endif (BASH_PROGRAM)
 
   add_test(AllTestsInMain ${TESTS_NAME})
@@ -203,16 +259,31 @@ endif ()
 if (LESMA_BUILD_BENCHMARKS)
   message(STATUS "Building Lesma Benchmarks")
 
-  find_package(benchmark CONFIG REQUIRED)
+  # Google Benchmark via FetchContent: the pinned vcpkg port passes `-Werror=old-style-cast` as a
+  # CMake argument, which CMake 4 rejects as an unknown warning category.
+  set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
+  include(FetchContent)
+  FetchContent_Declare(
+    googlebenchmark
+    GIT_REPOSITORY https://github.com/google/benchmark.git
+    GIT_TAG v1.9.4
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(googlebenchmark)
   find_package(CLI11 CONFIG REQUIRED)
 
-  set(BENCHMARKS_NAME benchmark)
+  set(BENCHMARKS_NAME lesma_benchmark)
   set(BENCHMARK_SOURCES benchmark/benchmark.cpp benchmark/benchmark_main.cpp
                           benchmark/SuiteWallClock.cpp)
 
   add_executable(${BENCHMARKS_NAME} ${BENCHMARK_SOURCES})
   target_include_directories(${BENCHMARKS_NAME} PRIVATE "${CMAKE_SOURCE_DIR}/benchmark")
   target_link_libraries(${BENCHMARKS_NAME} PRIVATE ${LIB_NAME} benchmark::benchmark CLI11::CLI11)
+  # Target name differs from Google Benchmark's `benchmark` library; the binary keeps its name.
+  set_target_properties(${BENCHMARKS_NAME} PROPERTIES OUTPUT_NAME benchmark)
 endif ()
 
 # LSP server (lesma-lsp)
@@ -243,13 +314,16 @@ if (LESMA_BUILD_DIST)
   include(InstallRequiredSystemLibraries)
 
   install(TARGETS ${CLI_NAME} RUNTIME DESTINATION bin)
+  if (LESMA_LLD_SHIM)
+    install(TARGETS lesma_lld LIBRARY DESTINATION lib)
+  endif ()
   install(DIRECTORY ${SRC_DIR}/stdlib DESTINATION .)
 
   set(CPACK_GENERATOR "TGZ")
   set(CPACK_PACKAGE_VENDOR Lesma)
-  set(CPACK_PACKAGE_VERSION_MAJOR ${VERSION_MAJOR})
-  set(CPACK_PACKAGE_VERSION_MINOR ${VERSION_MINOR})
-  set(CPACK_PACKAGE_VERSION_PATCH ${VERSION_PATCH})
+  set(CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
+  set(CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
+  set(CPACK_PACKAGE_VERSION_PATCH ${PROJECT_VERSION_PATCH})
   set(CPACK_PACKAGE_FILE_NAME "${PROJECT_NAME}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
   set(CPACK_PACKAGE_HOMEPAGE_URL "https://lesma-lang.com/")
   set(CPACK_PACKAGE_ICON "${CMAKE_CURRENT_SOURCE_DIR}/tools/docs/src/assets/logo.svg")

@@ -78,6 +78,21 @@
       "cacheVariables": {
         "LESMA_SANITIZE_ADDRESS": "ON"
       }
+    },
+    {
+      "name": "Bench",
+      "displayName": "Benchmarks (Release)",
+      "description": "Optimized build with the benchmark target, for recording and comparing baselines (scripts/bench.py)",
+      "inherits": "vcpkg-base",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/Bench",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "LESMA_BUILD_CLI": "ON",
+        "LESMA_BUILD_TESTS": "OFF",
+        "LESMA_BUILD_LSP": "OFF",
+        "LESMA_BUILD_BENCHMARKS": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -100,6 +115,10 @@
     {
       "name": "Debug_Asan",
       "configurePreset": "Debug_Asan"
+    },
+    {
+      "name": "Bench",
+      "configurePreset": "Bench"
     }
   ],
   "testPresets": [

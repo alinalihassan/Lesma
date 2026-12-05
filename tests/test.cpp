@@ -51,7 +51,7 @@ auto initializeParser(std::unique_ptr<Lexer> lexer,
   auto curParser = srcMgr != nullptr ? std::make_unique<Parser>(lexer->getTokens(), nullptr, srcMgr,
                                                                 srcMgr->getNumBuffers(), "test.les")
                                      : std::make_unique<Parser>(lexer->getTokens());
-  curParser->parse();
+  curParser->parseWithTrivia();
 
   return curParser;
 }
@@ -124,7 +124,7 @@ auto runFileWithArcDebug(const std::filesystem::path& path, bool arcTrace = fals
   AnalysisResult result = analyzeFile(path);
   auto codegen = initializeCodegenFromAnalysis(std::move(result), true, arcTrace);
   testing::internal::CaptureStdout();
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int const exitCode = codegen->executeJit();
   return {exitCode, testing::internal::GetCapturedStdout()};
 }
@@ -259,8 +259,7 @@ TEST_F(ParserTest, AST) {
 // We cannot return from top-level, and the exit function just exits the whole
 // process including the test
 TEST_F(CodegenTest, Run) {
-  codegen->optimize(OptimizationLevel::O3);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O3, false));
   int exitCode = codegen->executeJit();
 
   EXPECT_TRUE(exitCode == 0);
@@ -604,6 +603,140 @@ if current is null {
   if current.get() != 2 {
     exit(2)
   }
+}
+)");
+
+  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
+  EXPECT_EQ(exitCode, 0);
+  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
+}
+
+// Each program exercises one owned-temporary pattern that used to leak once per execution; the
+// loops make a leak show up as several live objects.
+auto runArcPatternReportsZero(const std::string& name, const std::string& source) -> void {
+  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_pattern_" + name);
+  std::filesystem::path const mainPath = scratchDir / "main.les";
+  writeScratchFile(mainPath, source);
+  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
+  EXPECT_EQ(exitCode, 0) << name;
+  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << name << "\n" << output;
+}
+
+TEST(ArcDebugRuntimeTests, OwnedTemporaryPatternsReportZero) {
+  std::string const prelude = R"(class P {
+  var x: int
+
+  func new(x: int) {
+    self.x = x
+  }
+  func me() -> P {
+    return P(self.x)
+  }
+  func get() -> int {
+    return self.x
+  }
+  func take(o: P) -> int {
+    return o.x
+  }
+  func operator +(o: P) -> P {
+    return P(self.x + o.x)
+  }
+}
+func either(v: P | str) -> int {
+  return 1
+}
+func boxes() -> list<P> {
+  return [P(1), P(2)]
+}
+func mk(v: int) -> P {
+  return P(v)
+}
+func opt(k: int) -> str? {
+  if k > 2 {
+    return null
+  }
+  return "o"
+}
+func pair(k: int) -> (str, P) {
+  return ("p", P(k))
+}
+class Named {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+class Sub : Named {
+  func new(name: str) {
+    super.new(self, name + "!")
+  }
+}
+let a = P(1)
+let s0 = "ab"
+var i: int = 0
+while i < 5 {
+)";
+  std::vector<std::pair<std::string, std::string>> const bodies = {
+      {"method_result_binding", "  let s = a.me()\n"},
+      {"discarded_method_result", "  a.me()\n"},
+      {"discarded_function_result", "  mk(3)\n"},
+      {"loop_body_binding", "  let s = P(5)\n"},
+      {"receiver_temporary", "  let n = a.me().get()\n"},
+      {"argument_temporary", "  let n = a.take(P(3))\n"},
+      {"chained_concat", "  let t = s0 + s0 + s0\n"},
+      {"interpolation", "  let t = \"v${i}\"\n"},
+      {"optional_binding", "  let o = opt(i)\n"},
+      {"nil_coalescing", "  let o = opt(i) ?? \"z\"\n"},
+      {"destructuring", "  let w, q = pair(i)\n"},
+      {"temporary_iterable",
+       "  for c in \"ab\" {\n    let b = c\n  }\n  for v in [1, 2] {\n    let u = v\n  }\n"},
+      {"compound_assign_operator", "  var q = P(1)\n  q += P(2)\n"},
+      {"temporary_list_receiver", "  let n = boxes().len()\n"},
+      {"union_argument", "  let k = either(a)\n"},
+      {"constructor_temporary_argument", "  let n = Named(\"x${i}\")\n"},
+      {"super_constructor_temporary", "  let n = Sub(\"y\")\n"},
+      {"class_reassignment", "  var r = Named(\"a\")\n  r = Named(\"b\")\n"},
+  };
+  for (const auto& [name, body] : bodies) {
+    runArcPatternReportsZero(name, prelude + body + "  i += 1\n}\n");
+  }
+}
+
+TEST(ArcDebugRuntimeTests, ClosureTemporariesPassedAsArgumentsReportZero) {
+  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_closure_args");
+  std::filesystem::path const mainPath = scratchDir / "main.les";
+  writeScratchFile(mainPath, R"(func makeAdder(n: int) -> func(int) -> int {
+  return func(x: int) => x + n
+}
+
+func callIt(f: func(int) -> int) -> int {
+  return f(1)
+}
+
+class Pipe {
+  var stage: func(int) -> int
+
+  func new(stage: func(int) -> int) {
+    self.stage = stage
+  }
+
+  func run(f: func(int) -> int) -> int {
+    return f(2)
+  }
+}
+
+if callIt(makeAdder(5)) != 6 {
+  exit(1)
+}
+var p = Pipe(makeAdder(7))
+if p.run(makeAdder(1)) != 3 {
+  exit(2)
+}
+var i = 0
+while i < 10 {
+  p.stage = makeAdder(i)
+  i = i + 1
 }
 )");
 
@@ -1493,8 +1626,7 @@ TEST(CodegenTests, Arithmetic) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->optimize(OptimizationLevel::O0);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1505,8 +1637,7 @@ TEST(CodegenTests, FloatLiteral) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->optimize(OptimizationLevel::O0);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1517,8 +1648,7 @@ TEST(CodegenTests, StringLiteral) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->optimize(OptimizationLevel::O0);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1529,8 +1659,7 @@ TEST(CodegenTests, BooleanLiteral) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->optimize(OptimizationLevel::O0);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1541,8 +1670,7 @@ TEST(CodegenTests, UnaryMinus) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->optimize(OptimizationLevel::O0);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1553,8 +1681,7 @@ TEST(CodegenTests, UnaryNot) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->optimize(OptimizationLevel::O0);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }
@@ -1565,8 +1692,7 @@ TEST(CodegenTests, Comparison) {
   auto parser = initializeParser(std::move(lexer));
   auto codegen = initializeCodegen(std::move(parser), srcMgr);
 
-  codegen->optimize(OptimizationLevel::O0);
-  codegen->prepareJit();
+  codegen->prepareJit(codegen->buildObjects(OptimizationLevel::O0, false));
   int exitCode = codegen->executeJit();
   EXPECT_EQ(exitCode, 0);
 }

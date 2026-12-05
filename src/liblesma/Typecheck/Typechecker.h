@@ -59,8 +59,17 @@ class Typechecker final : public ASTVisitor {
   std::unique_ptr<Value> result; // Last expression type (type only, no LLVM value)
 
   std::string mainFilePath;
+  /// Memo for mainFileIsStdlib(): the path it was computed for, and the answer.
+  std::optional<std::pair<std::string, bool>> mainFileIsStdlibMemo;
   GetExportsFn getExports;
   Timer* phaseTimer = nullptr;
+
+  /** isStdlibSourcePath(mainFilePath), memoized: it canonicalizes paths with filesystem calls
+   * and is consulted on hot paths (warnings, intrinsic checks). */
+  auto mainFileIsStdlib() -> bool;
+  /** Mark \p sym when a function (or lambda) uses this module's top-level variable \p name, so
+   *  codegen gives it module storage instead of a slot in the top-level code. */
+  auto noteModuleVariableUse(const std::string& name, Value* sym) -> void;
 
   Value* currentFunction = nullptr;
   Type* currentClassType = nullptr; // Set when visiting class methods, for self
@@ -131,8 +140,16 @@ class Typechecker final : public ASTVisitor {
   ImportAliasMap importAliasToPath;
   /** Named import/local binding -> (absolute path, exported name). */
   ImportedNameSourceMap importedNameToSource;
-  /** Cache of fully analyzed imported modules for import-aware symbol resolution. */
+  /** Cache of fully analyzed imported modules for import-aware symbol resolution: the modules
+   *  this one imports (directly or via the implicit stdlib). */
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModuleCache;
+  /** All modules analyzed for this program; sub-typecheckers share their parent's. */
+  std::shared_ptr<ProgramImportRegistry> programImports = std::make_shared<ProgramImportRegistry>();
+  /** Build AnalysisIndex for imported modules (LSP navigation); compiles skip it. */
+  bool buildImportIndexes = true;
+  /** SourceMgr that holds every file of the program (the main unit's), so a span from any
+   *  module resolves in it: codegen walks imported generic templates from the importer. */
+  std::shared_ptr<llvm::SourceMgr> programSourceMgr;
   /** Filled during the second pass; diagnosed after the full unit so calls like `Foo()` see `new`
    * as used first (see \c run). */
   std::vector<const Class*> classesPendingUnusedMemberDiagnosis;
@@ -178,6 +195,8 @@ class Typechecker final : public ASTVisitor {
   void validateParameterDefaultOrdering(llvm::SMRange span, const std::vector<Parameter*>& params);
   void registerEnumSyntheticMembers(const Enum* node, Type* enumTypePtr, SymbolTable* outerScope);
   [[nodiscard]] auto currentFunctionRootScope() const -> SymbolTable*;
+  /** Capture shadow for \p sym when it is an enclosing function's local used in a lambda. */
+  auto lambdaCaptureShadowFor(Value* sym, const std::string& name, llvm::SMRange span) -> Value*;
   auto getOrCreateLambdaCaptureShadow(Value* outerSym, const std::string& name, llvm::SMRange span)
       -> Value*;
   /** Get or create a specialized class type by substituting env into template's
@@ -428,6 +447,8 @@ class Typechecker final : public ASTVisitor {
    * SymbolTable typeRefs remain valid after \c importedModuleCache is cleared. */
   void mergeImportedAnalysisTypeCachesInto(std::vector<std::unique_ptr<Type>>& dest,
                                            const std::shared_ptr<ImportedModuleAnalysis>& mod);
+  /** Make an imported module's specializations visible to this typechecker. */
+  auto mergeImportedSpecializations(const ImportedModuleAnalysis& imported) -> void;
   /** True when \p sym is the nominal type name binding (not a value, function,
    *  or enum member), for CUSTOM_TYPE resolution after lookupStruct / lookup. */
   [[nodiscard]] auto isTypeSymbolForCustomTypeName(Value const* sym) -> bool;
@@ -483,6 +504,12 @@ public:
   auto takeSpecializedClassTypes() -> std::unordered_map<std::string, Type*>;
   auto takeImportAliasToPath() -> ImportAliasMap;
   auto takeImportedNameToSource() -> ImportedNameSourceMap;
+  /** Whether imported modules get an AnalysisIndex (default true; the LSP needs them). */
+  auto setBuildImportIndexes(bool enabled) -> void { buildImportIndexes = enabled; }
+  /** Every module analyzed for this program (including nested and implicit imports). */
+  [[nodiscard]] auto getProgramImports() const -> std::shared_ptr<ProgramImportRegistry> {
+    return programImports;
+  }
   auto takeImportedModules()
       -> std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>;
 

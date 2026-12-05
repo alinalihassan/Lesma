@@ -1,0 +1,16 @@
+var parts: list<str> = []
+var i: int = 0
+while i < 200000 {
+  parts.push("item${i}")
+  i += 1
+}
+let joined = ",".join(parts)
+let back = joined.split(",")
+if back.len() != 200000 {
+  exit(1)
+}
+var total: int = 0
+for p in back {
+  total += p.len()
+}
+print(total)

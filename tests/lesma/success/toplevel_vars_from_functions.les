@@ -1,0 +1,39 @@
+// Functions and lambdas read and write the module's top-level variables (they live in module
+// storage, not in the top-level code's stack frame).
+class Box {
+  var v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+}
+
+let limit: int = 5
+var counter: int = 0
+let box = Box(3)
+let name = "hi"
+
+func bump() {
+  counter += 1
+}
+
+func boxValue() -> int {
+  return box.v
+}
+
+func nameLength() -> int {
+  return name.len()
+}
+
+bump()
+bump()
+if counter != 2 or limit != 5 {
+  exit(1)
+}
+if boxValue() != 3 or nameLength() != 2 {
+  exit(2)
+}
+let addCounter = func(k: int) => k + counter + limit
+if addCounter(1) != 8 {
+  exit(3)
+}

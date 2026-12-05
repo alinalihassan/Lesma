@@ -43,7 +43,11 @@ public:
   Parser(Parser&&) = delete;
   auto operator=(Parser&&) -> Parser& = delete;
 
+  /** Build the AST. Comments and blank lines are not attached to it; see parseWithTrivia(). */
   auto parse() -> void;
+  /** parse(), then attach comments and blank-line trivia to the AST (only the formatter needs it,
+   * and attaching it costs as much as parsing). */
+  auto parseWithTrivia() -> void;
 
   [[nodiscard]] auto getAst() -> Compound* { return tree.get(); }
 

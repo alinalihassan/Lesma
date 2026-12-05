@@ -45,10 +45,6 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
          dynamic_cast<const Enum*>(node) != nullptr;
 }
 
-auto formatBlock(const Compound* block) -> Doc;
-auto formatBlockExpr(const BlockExpr* block) -> Doc;
-auto formatExpression(const Expression* expr, int parentPrecedence) -> Doc;
-
 [[nodiscard]] auto operatorSpelling(TokenType type) -> std::string_view {
   switch (type) {
   case TokenType::PLUS:
@@ -1372,7 +1368,7 @@ auto lesma::parseFileForFormatting(const std::filesystem::path& path)
 
     auto parser =
         std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceMgr, mainBufferId, filePath);
-    parser->parse();
+    parser->parseWithTrivia();
     return FormattingParseResult{
         .sourceMgr = std::move(sourceMgr),
         .mainBufferId = mainBufferId,
@@ -1415,7 +1411,7 @@ auto lesma::parseSourceForFormatting(std::string source, std::string logicalPath
 
     auto parser =
         std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceMgr, mainBufferId, logicalPath);
-    parser->parse();
+    parser->parseWithTrivia();
     return FormattingParseResult{
         .sourceMgr = std::move(sourceMgr),
         .mainBufferId = mainBufferId,

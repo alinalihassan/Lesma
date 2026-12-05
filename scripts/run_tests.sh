@@ -34,25 +34,48 @@ failed_tests=()
 LESMA_TEST_TIMEOUT="${LESMA_TEST_TIMEOUT:-2}"
 # Success tests hide JIT program stdout by default. Set LESMA_TEST_VERBOSE=1 to print it.
 LESMA_TEST_VERBOSE="${LESMA_TEST_VERBOSE:-0}"
+# LESMA_TEST_COMPILE=1 also builds each success test with `lesma compile` and runs the executable
+# (expects exit 0). Off by default for fast local iteration (~4x slower); ctest and CI turn it on.
+LESMA_TEST_COMPILE="${LESMA_TEST_COMPILE:-0}"
+# LESMA_TEST_FILTER=<substring> runs only tests whose file name contains it (e.g. "closure").
+# Timeout for running each compiled executable. macOS assesses every freshly linked binary on its
+# first launch, which takes seconds when many start at once, so this is much larger than
+# LESMA_TEST_TIMEOUT. The AOT stage checks correctness, not speed.
+LESMA_TEST_AOT_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT:-20}"
+LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
+# LESMA_TEST_OPT=<0-3> passes -O<n> to every `lesma run` (default: run's own default, -O0).
+LESMA_TEST_OPT="${LESMA_TEST_OPT:-}"
+case "${LESMA_TEST_OPT}" in
+'' | [0-3]) ;;
+*) LESMA_TEST_OPT= ;;
+esac
 case "${LESMA_TEST_TIMEOUT}" in
 '' | *[!0-9]*) LESMA_TEST_TIMEOUT=2 ;;
 esac
 case "${LESMA_TEST_VERBOSE}" in
 '' | *[!0-9]*) LESMA_TEST_VERBOSE=0 ;;
 esac
+case "${LESMA_TEST_COMPILE}" in
+'' | *[!0-9]*) LESMA_TEST_COMPILE=0 ;;
+esac
+case "${LESMA_TEST_AOT_TIMEOUT}" in
+'' | *[!0-9]*) LESMA_TEST_AOT_TIMEOUT=20 ;;
+esac
 LESMA_TEST_TIMEOUT=$((10#${LESMA_TEST_TIMEOUT}))
 LESMA_TEST_VERBOSE=$((10#${LESMA_TEST_VERBOSE}))
+LESMA_TEST_COMPILE=$((10#${LESMA_TEST_COMPILE}))
 
 # Watchdog timeout must not reuse a process exit code. The old LESMA_TEST_TIMEOUT_EXIT=124 matched
 # GNU timeout but collided with forwarded codes: Driver returns LesmaError::getExitCode() (uint8_t,
 # LesmaError.h) from Driver.cpp; src/cli/main.cpp forwards that to std::_Exit. Any 0–255 can be a
-# real JIT/compiler exit. Timeouts are indicated only by LESMA_WATCHDOG_TIMED_OUT=1 (see test_compiler).
+# real JIT/compiler exit. Timeouts are indicated only by LESMA_WATCHDOG_TIMED_OUT=1 (see
+# run_with_watchdog).
 
-test_compiler() {
-  local file="$1"
-  local mode="$2"
-  local compiler_path="$3"
-  local quiet="${4:-}"
+# run_with_watchdog QUIET CMD [ARGS...]: run CMD under the LESMA_TEST_TIMEOUT watchdog.
+# QUIET: "out" = drop stdout; "all" = drop stdout+stderr; anything else = keep both.
+run_with_watchdog() {
+  local quiet="$1"
+  shift
   local cpid kpid hard_pid ret timeout_flag
 
   LESMA_WATCHDOG_TIMED_OUT=0
@@ -60,13 +83,13 @@ test_compiler() {
   if [ "${LESMA_TEST_TIMEOUT}" -eq 0 ]; then
     case "${quiet}" in
     all)
-      "${compiler_path}" "${mode}" --no-warnings "${file}" >/dev/null 2>&1
+      "$@" >/dev/null 2>&1
       ;;
     out)
-      "${compiler_path}" "${mode}" --no-warnings "${file}" >/dev/null
+      "$@" >/dev/null
       ;;
     *)
-      "${compiler_path}" "${mode}" --no-warnings "${file}"
+      "$@"
       ;;
     esac
     return $?
@@ -76,13 +99,13 @@ test_compiler() {
 
   case "${quiet}" in
   all)
-    "${compiler_path}" "${mode}" --no-warnings "${file}" >/dev/null 2>&1 &
+    "$@" >/dev/null 2>&1 &
     ;;
   out)
-    "${compiler_path}" "${mode}" --no-warnings "${file}" >/dev/null &
+    "$@" >/dev/null &
     ;;
   *)
-    "${compiler_path}" "${mode}" --no-warnings "${file}" &
+    "$@" &
     ;;
   esac
   cpid=$!
@@ -131,15 +154,29 @@ test_compiler() {
   return "${ret}"
 }
 
+# test_compiler FILE MODE COMPILER [QUIET] [EXTRA_ARGS...]: `lesma MODE --no-warnings EXTRA FILE`.
+test_compiler() {
+  local file="$1"
+  local mode="$2"
+  local compiler_path="$3"
+  local quiet="${4:-}"
+  shift $(($# < 4 ? $# : 4))
+  if [ "${mode}" = "run" ] && [ -n "${LESMA_TEST_OPT}" ]; then
+    set -- "-O${LESMA_TEST_OPT}" "$@"
+  fi
+  run_with_watchdog "${quiet}" "${compiler_path}" "${mode}" --no-warnings "$@" "${file}"
+}
+
 # Writes one status line to result_file only.
 # quiet modes: "out" = drop subprocess stdout (JIT program output); "all" = drop stdout+stderr.
 # Lines: pass NAME EXPECT_FAIL | fail-run NAME EXPECT GOT | fail-expect NAME
+#        | fail-compile NAME GOT | fail-binary NAME GOT | fail-timeout NAME
 run_single_test() {
   local file="$1"
   local expected_to_fail="$2"
   local compiler_path="$3"
   local result_file="$4"
-  local name test_jit_ret_value test_expected_ret_value=0
+  local name test_jit_ret_value test_expected_ret_value=0 bin ret
 
   name=$(basename -s .les "${file}")
 
@@ -160,6 +197,28 @@ run_single_test() {
     printf 'fail-run %s %s %s\n' "${name}" "${test_expected_ret_value}" "${test_jit_ret_value}" >"${result_file}"
   elif [ "${expected_to_fail}" -eq 1 ] && [ "${test_jit_ret_value}" -eq "${test_expected_ret_value}" ]; then
     printf 'fail-expect %s\n' "${name}" >"${result_file}"
+  elif [ "${expected_to_fail}" -eq 0 ] && [ "${LESMA_TEST_COMPILE}" -eq 1 ]; then
+    # Ahead-of-time path: object emission, linking, and imported module initializers.
+    bin="${AOT_DIR}/${name}"
+    test_compiler "${file}" "compile" "${compiler_path}" all -o "${bin}"
+    ret=$?
+    if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
+      printf 'fail-timeout %s\n' "${name}" >"${result_file}"
+    elif [ "${ret}" -ne 0 ]; then
+      printf 'fail-compile %s %s\n' "${name}" "${ret}" >"${result_file}"
+    else
+      # Temporary assignment: bash applies it only while the function runs.
+      LESMA_TEST_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT}" run_with_watchdog out "${bin}"
+      ret=$?
+      if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
+        printf 'fail-timeout %s\n' "${name}" >"${result_file}"
+      elif [ "${ret}" -ne 0 ]; then
+        printf 'fail-binary %s %s\n' "${name}" "${ret}" >"${result_file}"
+      else
+        printf 'pass %s %s\n' "${name}" "${expected_to_fail}" >"${result_file}"
+      fi
+    fi
+    rm -f "${bin}"
   else
     printf 'pass %s %s\n' "${name}" "${expected_to_fail}" >"${result_file}"
   fi
@@ -183,8 +242,30 @@ process_result_line() {
     printf 'Testing %s\n' "$2"
     if [ "$3" -eq 1 ]; then
       printf '  %s\n' "Fail succeeded"
+    elif [ "${LESMA_TEST_COMPILE}" -eq 1 ]; then
+      printf '  %s\n' "Run and compile succeeded"
     else
       printf '  %s\n' "Run succeeded"
+    fi
+    ;;
+  fail-compile)
+    fail_count=$((fail_count + 1))
+    printf 'Testing %s\n' "$2"
+    printf '  Compile failed with exit code %s\n' "$3"
+    if [ -n "${file}" ]; then
+      failed_tests+=("${file}"$'\t'"compile failed (exit $3)")
+    else
+      failed_tests+=("$2: compile failed (exit $3)")
+    fi
+    ;;
+  fail-binary)
+    fail_count=$((fail_count + 1))
+    printf 'Testing %s\n' "$2"
+    printf '  Compiled executable failed, expected 0, got %s\n' "$3"
+    if [ -n "${file}" ]; then
+      failed_tests+=("${file}"$'\t'"compiled executable failed (expected 0, got $3)")
+    else
+      failed_tests+=("$2: compiled executable failed (expected 0, got $3)")
     fi
     ;;
   fail-run)
@@ -295,10 +376,29 @@ fi
 
 TMPDIR_RESULTS=$(mktemp -d)
 trap 'rm -rf "${TMPDIR_RESULTS}"' EXIT
+AOT_DIR="${TMPDIR_RESULTS}/aot"
+mkdir -p "${AOT_DIR}"
 
 # shellcheck disable=SC2086
 success_files=("${SCRIPT_DIR}"/../tests/lesma/success/*.les)
 failure_files=("${SCRIPT_DIR}"/../tests/lesma/failure/*.les)
+
+if [ -n "${LESMA_TEST_FILTER}" ]; then
+  # bash 3.2 (macOS) has no mapfile; rebuild the arrays by hand.
+  filtered=()
+  for f in "${success_files[@]}"; do
+    case "$(basename -- "${f}")" in *"${LESMA_TEST_FILTER}"*) filtered+=("${f}") ;; esac
+  done
+  success_files=("${filtered[@]}")
+  filtered=()
+  for f in "${failure_files[@]}"; do
+    case "$(basename -- "${f}")" in *"${LESMA_TEST_FILTER}"*) filtered+=("${f}") ;; esac
+  done
+  failure_files=("${filtered[@]}")
+fi
+if [ "${LESMA_TEST_COMPILE}" -eq 0 ]; then
+  printf 'Note: JIT only; set LESMA_TEST_COMPILE=1 to also compile and run executables.\n'
+fi
 
 run_suite_parallel "${TMPDIR_RESULTS}" 0 "${success_files[@]}"
 

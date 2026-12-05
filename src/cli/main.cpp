@@ -31,6 +31,17 @@ namespace {
   }
 }
 
+// `lesma compile src/app.les` -> `./app`. A source without an extension gets `.out` appended so
+// the default can never overwrite the input file.
+auto defaultExecutableName(const std::string& sourceFile) -> std::string {
+  std::filesystem::path const source(sourceFile);
+  std::string const stem = source.stem().string();
+  if (stem.empty()) {
+    return "a.out";
+  }
+  return source.has_extension() ? stem : stem + ".out";
+}
+
 auto parseDebugFlags(const std::vector<std::string>& debugOptions) -> Debug {
   Debug flags = Debug::NONE;
   for (const auto& opt : debugOptions) {
@@ -52,10 +63,12 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   std::vector<std::filesystem::path> fmtPaths;
   bool runTimer = false;
   bool compileTimer = false;
-  std::string output = "output";
+  std::string output; // default: see defaultExecutableName()
   std::string file;
   int formatWidth = 100;
-  int optimizationLevel = 3;
+  // Unset (-1) means the subcommand's default: `run` is the edit-run loop and compiles at -O0
+  // (like Zig and Odin debug builds); `compile` produces the executable you ship, at -O3.
+  int optimizationLevel = -1;
   bool emitDebugInfo = false;
   bool suppressWarnings = false;
   bool arcDebug = false;
@@ -78,11 +91,13 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   run->add_option("file", file, "Lesma source filename")->required();
   compile->add_option("file", file, "Lesma source filename")->required();
   fmt->add_option("paths", fmtPaths, "Files or directories to format")->expected(0, -1);
-  compile->add_option("-o,--output", output, "Output filename");
+  compile->add_option("-o,--output", output,
+                      "Output executable (default: the source file name without its extension, "
+                      "in the current directory)");
   fmt->add_option("-w,--width", formatWidth, "Doc layout ribbon width")->check(CLI::PositiveNumber);
-  run->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3)")
+  run->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3, default 0)")
       ->check(CLI::Range(0, 3));
-  compile->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3)")
+  compile->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3, default 3)")
       ->check(CLI::Range(0, 3));
   auto addDebugInfoFlag = [&](CLI::App* sub) -> void {
     sub->add_flag_callback(
@@ -126,9 +141,14 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   try {
     app.parse(argc, argv);
   } catch (const CLI::ParseError& e) {
-    if ((app.get_subcommands().empty() && argc == 1) ||
-        (!app.get_subcommands().empty() && argc == 2)) {
-      lesma::print(app.help());
+    // Bare `lesma` or `lesma <subcommand>`: show the relevant help instead of a parse error.
+    // Help text contains `{...}` (e.g. option choices), so it must not be used as a format string.
+    if (app.get_subcommands().empty() && argc == 1) {
+      lesma::print("{}", app.help());
+      std::exit(0);
+    }
+    if (!app.get_subcommands().empty() && argc == 2) {
+      lesma::print("{}", app.get_subcommands().front()->help());
       std::exit(0);
     } else {
       std::exit(app.exit(e));
@@ -152,13 +172,13 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .command =
           fmt->parsed() ? CliCommand::Fmt : (run->parsed() ? CliCommand::Run : CliCommand::Compile),
       .file = file.empty() ? std::string{} : std::filesystem::absolute(file).string(),
-      .output = output,
+      .output = output.empty() ? defaultExecutableName(file) : output,
       .fmtPaths = std::move(fmtPaths),
       .debug = debug,
       .timer = timer,
       .jit = run->parsed(),
       .formatWidth = formatWidth,
-      .optimizationLevel = optimizationLevel,
+      .optimizationLevel = optimizationLevel >= 0 ? optimizationLevel : (run->parsed() ? 0 : 3),
       .emitDebugInfo = emitDebugInfo,
       .suppressWarnings = suppressWarnings,
       .arcDebug = arcDebug,

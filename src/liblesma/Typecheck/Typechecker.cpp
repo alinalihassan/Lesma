@@ -427,6 +427,36 @@ auto Typechecker::getOrCreateLambdaCaptureShadow(Value* outerSym, const std::str
   return raw;
 }
 
+auto Typechecker::lambdaCaptureShadowFor(Value* sym, const std::string& name, llvm::SMRange span)
+    -> Value* {
+  // A variable or parameter of an enclosing function (not a module global) used inside a lambda
+  // is captured: the lambda reads it through a shadow slot filled from its environment.
+  if (sym == nullptr || currentFunction == nullptr ||
+      !currentFunction->getName().starts_with("__lambda_") ||
+      (sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
+       sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER)) {
+    return nullptr;
+  }
+  SymbolTable* foundScope = nullptr;
+  for (SymbolTable* s = scope; s != nullptr && foundScope == nullptr; s = s->getParent()) {
+    for (Value* candidate : s->getSymbols()) {
+      if (candidate == sym) {
+        foundScope = s;
+        break;
+      }
+    }
+  }
+  if (foundScope == nullptr || foundScope->getParent() == nullptr) {
+    return nullptr;
+  }
+  for (SymbolTable* s = foundScope; s != nullptr; s = s->getParent()) {
+    if (s == currentFunctionRootScope()) {
+      return nullptr; // declared inside this lambda
+    }
+  }
+  return getOrCreateLambdaCaptureShadow(sym, name, span);
+}
+
 auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& methodName,
                                             const std::vector<Type*>& argTypes, llvm::SMRange span)
     -> ResolvedMethodCallInfo {
@@ -597,7 +627,8 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_get" || functionName == "__buffer_set" ||
          functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
          functionName == "__str_concat" || functionName == "__str_slice" ||
-         functionName == "__cstr_index_of" || functionName == "__cstr_offset";
+         functionName == "__cstr_index_of" || functionName == "__cstr_offset" ||
+         functionName == "__hash" || functionName == "__hashable";
 }
 
 auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes)
@@ -605,7 +636,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
   if (!isListIntrinsicName(node->getName())) {
     return false;
   }
-  if (!isStdlibSourcePath(mainFilePath)) {
+  if (!mainFileIsStdlib()) {
     throw TypeCheckError(node->getSpan(),
                          "Compiler intrinsic `{}` is only available in the standard library",
                          node->getName());
@@ -673,6 +704,21 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
     if (argTypes[0] == nullptr || !argTypes[0]->is(BaseType::TY_STRING) || argTypes[1] == nullptr ||
         !argTypes[1]->is(BaseType::TY_STRING)) {
       throw TypeCheckError(node->getSpan(), "__cstr_index_of requires cstr arguments");
+    }
+    auto intRet = std::make_unique<Type>(BaseType::TY_INT);
+    intRet->setIntWidth(64);
+    result = std::make_unique<Value>(cacheType(std::move(intRet)));
+    return true;
+  }
+  if (node->getName() == "__hash" || node->getName() == "__hashable") {
+    // __hash(v): int hash consistent with `==` for the key types __hashable(v) accepts (integers,
+    // bool, floats, str); __hashable(v) is a compile-time constant for v's type.
+    if (argTypes.size() != 1U || argTypes[0] == nullptr) {
+      throw TypeCheckError(node->getSpan(), "{} expects exactly one argument", node->getName());
+    }
+    if (node->getName() == "__hashable") {
+      result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+      return true;
     }
     auto intRet = std::make_unique<Type>(BaseType::TY_INT);
     intRet->setIntWidth(64);
@@ -2089,7 +2135,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
     }
     for (Type* t : unique) {
       if (t->is(BaseType::TY_ARRAY)) {
-        if (!isStdlibSourcePath(mainFilePath)) {
+        if (!mainFileIsStdlib()) {
           throw TypeCheckError(node->getSpan(),
                                "`__buffer<…>` is not allowed as a union member outside the "
                                "standard library (use `list<…>` or another class type instead)",
@@ -2447,7 +2493,10 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
           std::make_unique<Field>(field->name, substituteInType(field->type, env, active)));
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
-    funcType->setReturnType(substituteInType(t->getReturnType(), env, active));
+    // Class results are returned by pointer; `func() -> T` with T a class must say so too, as a
+    // function declared to return that class does.
+    funcType->setReturnType(
+        wrapReturnTypeIfNominal(substituteInType(t->getReturnType(), env, active)));
     funcType->setGenericParams(t->getGenericParams());
     funcType->setGenericParamTraitBounds(
         std::vector<std::vector<std::string>>(t->getGenericParamTraitBounds()));
@@ -3476,6 +3525,26 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   if (from->isEqual(to)) {
     return true;
   }
+  // Class values are object references: an instance of a subclass is a value of its base class.
+  auto classOf = [](Type* t) -> Type* {
+    if (t->is(BaseType::TY_CLASS)) {
+      return t;
+    }
+    if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+        t->getElementType()->is(BaseType::TY_CLASS)) {
+      return t->getElementType();
+    }
+    return nullptr;
+  };
+  if (Type* fromCls = classOf(from); fromCls != nullptr) {
+    if (Type* toCls = classOf(to); toCls != nullptr) {
+      for (Type* t = fromCls->getClassSuperclass(); t != nullptr; t = t->getClassSuperclass()) {
+        if (t->isEqual(toCls)) {
+          return true;
+        }
+      }
+    }
+  }
   if (from->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
       to->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
     Type* fromTemplate = from;
@@ -3839,6 +3908,15 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   if (it != importedModuleCache.end()) {
     return it->second != nullptr ? it->second->rootScope.get() : nullptr;
   }
+  // Another module of this program already analyzed it (every module imports base.les, for
+  // one): reuse that analysis so the file is typechecked once and all importers share its types.
+  if (auto shared = programImports->find(normPath); shared != programImports->end() &&
+                                                    shared->second != nullptr &&
+                                                    shared->second->rootScope != nullptr) {
+    mergeImportedSpecializations(*shared->second);
+    importedModuleCache[normPath] = shared->second;
+    return shared->second->rootScope.get();
+  }
   TypecheckImportActiveGuard const activeGuard(normPath);
   auto buffer =
       phaseTimer != nullptr
@@ -3850,7 +3928,11 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   if (!buffer) {
     return nullptr;
   }
-  auto srcMgr = std::make_shared<llvm::SourceMgr>();
+  if (programSourceMgr == nullptr) {
+    programSourceMgr = diagnosticUnitSourceMgr != nullptr ? diagnosticUnitSourceMgr
+                                                          : std::make_shared<llvm::SourceMgr>();
+  }
+  std::shared_ptr<llvm::SourceMgr> srcMgr = programSourceMgr;
   unsigned const bufferId = srcMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
   auto lexer = std::make_unique<Lexer>(srcMgr);
   if (phaseTimer != nullptr) {
@@ -3869,6 +3951,9 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
     return nullptr;
   }
   Typechecker sub(normPath, getExports, warningDiagnostics, srcMgr, bufferId, phaseTimer);
+  sub.programImports = programImports;
+  sub.programSourceMgr = programSourceMgr;
+  sub.buildImportIndexes = buildImportIndexes;
   if (phaseTimer != nullptr) {
     phaseTimer->measureFile("Typecheck", normPath, [&]() -> void { sub.run(ast); });
   } else {
@@ -3881,33 +3966,38 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   imported->parser = std::move(parser);
   imported->typeCache = sub.takeTypeCache();
   imported->rootScope = sub.takeRootScope();
-  {
-    auto subEnv = sub.takeSpecializedTypeEnv();
-    auto subTemplateOf = sub.takeSpecializedTypeToTemplate();
-    auto subClassTypes = sub.takeSpecializedClassTypes();
-    for (auto& [ty, env] : subEnv) {
-      if (ty->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-        specializedTraitExistentialEnv[ty] = std::move(env);
-      } else {
-        specializedTypeEnv[ty] = std::move(env);
-      }
-    }
-    for (const auto& [specPtr, tmplPtr] : subTemplateOf) {
-      specializedTypeToTemplate[specPtr] = tmplPtr;
-    }
-    for (const auto& kv : subClassTypes) {
-      specializedClassTypes[kv.first] = kv.second;
-    }
+  imported->specializedTypeEnv = sub.takeSpecializedTypeEnv();
+  imported->specializedTypeToTemplate = sub.takeSpecializedTypeToTemplate();
+  imported->specializedClassTypes = sub.takeSpecializedClassTypes();
+  mergeImportedSpecializations(*imported);
+  if (buildImportIndexes) {
+    imported->index = buildAnalysisIndex(
+        imported->parser != nullptr ? imported->parser->getAst() : nullptr,
+        imported->sourceMgr.get(), imported->mainBufferId, imported->mainFilePath);
   }
-  imported->index =
-      buildAnalysisIndex(imported->parser != nullptr ? imported->parser->getAst() : nullptr,
-                         imported->sourceMgr.get(), imported->mainBufferId, imported->mainFilePath);
   imported->importAliasToPath = sub.takeImportAliasToPath();
   imported->importedNameToSource = sub.takeImportedNameToSource();
   imported->importedModules = sub.takeImportedModules();
   SymbolTable* scopePtr = imported->rootScope.get();
+  (*programImports)[normPath] = imported;
   importedModuleCache[normPath] = std::move(imported);
   return scopePtr;
+}
+
+auto Typechecker::mergeImportedSpecializations(const ImportedModuleAnalysis& imported) -> void {
+  for (const auto& [ty, env] : imported.specializedTypeEnv) {
+    if (ty->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+      specializedTraitExistentialEnv[ty] = env;
+    } else {
+      specializedTypeEnv[ty] = env;
+    }
+  }
+  for (const auto& [specPtr, tmplPtr] : imported.specializedTypeToTemplate) {
+    specializedTypeToTemplate[specPtr] = tmplPtr;
+  }
+  for (const auto& kv : imported.specializedClassTypes) {
+    specializedClassTypes[kv.first] = kv.second;
+  }
 }
 
 auto Typechecker::run(const Compound* ast) -> void {
@@ -4026,11 +4116,30 @@ void Typechecker::appendSemanticDiagnostic(llvm::SMRange span, std::string messa
                                                    .spanDisplayPath = mainFilePath});
 }
 
+auto Typechecker::noteModuleVariableUse(const std::string& name, Value* sym) -> void {
+  if (currentFunction == nullptr || sym == nullptr || rootScope == nullptr ||
+      sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE) {
+    return;
+  }
+  // Only the module's own top-level binding (not a local that shadows it).
+  if (rootScope->lookup(name) == sym) {
+    sym->setReferencedFromFunction(true);
+  }
+}
+
+auto Typechecker::mainFileIsStdlib() -> bool {
+  if (!mainFileIsStdlibMemo.has_value() || mainFileIsStdlibMemo->first != mainFilePath) {
+    mainFileIsStdlibMemo.emplace(mainFilePath,
+                                 !mainFilePath.empty() && isStdlibSourcePath(mainFilePath));
+  }
+  return mainFileIsStdlibMemo->second;
+}
+
 void Typechecker::emitWarning(llvm::SMRange span, std::string message) {
   if (warningDiagnostics == nullptr || !span.isValid()) {
     return;
   }
-  if (!mainFilePath.empty() && isStdlibSourcePath(mainFilePath)) {
+  if (mainFileIsStdlib()) {
     return;
   }
   for (const AnalysisDiagnostic& existing : *warningDiagnostics) {
@@ -4049,7 +4158,7 @@ void Typechecker::recoverFromTypeError(const TypeCheckError& err) {
   if (warningDiagnostics == nullptr) {
     throw err;
   }
-  if (!mainFilePath.empty() && isStdlibSourcePath(mainFilePath)) {
+  if (mainFileIsStdlib()) {
     throw TypeCheckError(err.getSpan(), std::string(err.what()));
   }
   llvm::SMRange const span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange();
@@ -4142,6 +4251,31 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
       warnedUnusedVariableDecl;
   std::unordered_set<std::string> warnedUnusedParameter;
   std::unordered_set<std::string> warnedUnusedImport;
+  // `from m import *` binds every exported name to the same import statement: it is used if any of
+  // them is, and is reported once otherwise.
+  auto isImportStub = [](Value* v) {
+    return v->getCategory() == ValueCategory::MODULE_SYMBOL && v->getType() != nullptr &&
+           v->getType()->is(BaseType::TY_IMPORT);
+  };
+  std::unordered_set<llvm::SMRange, UnusedVarDeclSpanHash, UnusedVarDeclSpanEq> usedImportSpans;
+  // The name to report for each import statement: the module's own binding when there is one.
+  std::unordered_map<llvm::SMRange, std::string, UnusedVarDeclSpanHash, UnusedVarDeclSpanEq>
+      importReportName;
+  for (Value* v : blockScope->getSymbols()) {
+    if (!isImportStub(v)) {
+      continue;
+    }
+    if (v->isUsed()) {
+      usedImportSpans.insert(v->getDeclarationSpan());
+    }
+    std::string const moduleName =
+        std::filesystem::path(v->getType()->getDeclarationFilePath()).stem().string();
+    auto [it, inserted] = importReportName.try_emplace(v->getDeclarationSpan(), v->getName());
+    if (!inserted && v->getName() == moduleName) {
+      it->second = v->getName();
+    }
+  }
+  std::unordered_set<llvm::SMRange, UnusedVarDeclSpanHash, UnusedVarDeclSpanEq> warnedImportSpans;
   for (Value* v : blockScope->getSymbols()) {
     const std::string& n = v->getName();
     if (!n.empty() && n[0] == '_') {
@@ -4169,10 +4303,14 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
       }
       continue;
     }
-    if (v->getCategory() == ValueCategory::MODULE_SYMBOL && v->getType() != nullptr &&
-        v->getType()->is(BaseType::TY_IMPORT) && !v->isUsed()) {
-      if (warnedUnusedImport.insert(n).second) {
-        emitWarning(v->getDeclarationSpan(), "Unused import '" + n + "'");
+    if (isImportStub(v) && !v->isUsed()) {
+      llvm::SMRange const span = v->getDeclarationSpan();
+      if (usedImportSpans.contains(span) || !warnedImportSpans.insert(span).second) {
+        continue;
+      }
+      std::string const& reported = importReportName.contains(span) ? importReportName[span] : n;
+      if (warnedUnusedImport.insert(reported).second) {
+        emitWarning(span, "Unused import '" + reported + "'");
       }
     }
   }
@@ -6172,6 +6310,9 @@ auto Typechecker::visit(const Assignment* node) -> void {
       throw TypeCheckError(node->getSpan(), "Cannot assign to immutable variable {}",
                            lit->getValue());
     }
+    // A top-level variable assigned inside a function or lambda lives in module storage, as when
+    // it is read there.
+    noteModuleVariableUse(lit->getValue(), sym);
     if (binaryOp.has_value()) {
       markValueRead(sym);
     }
@@ -6599,6 +6740,11 @@ auto Typechecker::visit(const FuncCall* node) -> void {
   }
   if (!callee->getType()->is(BaseType::TY_FUNCTION)) {
     throw TypeCheckError(node->getSpan(), "Not a function: {}", node->getName());
+  }
+  // Calling a closure held by an enclosing function's variable or parameter captures it too.
+  if (Value* shadow = lambdaCaptureShadowFor(callee, node->getName(), node->getSpan())) {
+    markValueRead(callee);
+    callee = shadow;
   }
   node->setResolvedSymbol(callee);
   if (Type* expected = currentExpectedType(); expected != nullptr) {
@@ -7461,8 +7607,9 @@ auto Typechecker::visit(const CastOp* node) -> void {
   }
   if (!isAssignableTo(from, to) && !(from != nullptr && from->is(BaseType::TY_ANY) &&
                                      to != nullptr && !to->is(BaseType::TY_VOID))) {
-    throw TypeCheckError(node->getSpan(), "Cannot cast from {} to {}", from->toString(),
-                         to->toString());
+    throw TypeCheckError(node->getSpan(), "Cannot cast from {} to {}",
+                         from != nullptr ? from->toString() : "<unknown>",
+                         to != nullptr ? to->toString() : "<unknown>");
   }
   result = std::make_unique<Value>(to);
 }
@@ -7898,6 +8045,16 @@ auto Typechecker::visit(const ListLiteral* node) -> void {
     return getOrCreateSpecializedClassType(listTemplate, listTemplate->getGenericParams(), env);
   };
   auto resolveExpectedListShape = [this](Type* type) -> Type* {
+    // Return contexts wrap nominal types (`list<T>` arrives as ptr list<T>), as for dict literals;
+    // the literal resolves to the class itself (`return [a, b]` failed in codegen otherwise).
+    auto unwrapNominal = [](Type* t) -> Type* {
+      while (t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+             t->getElementType()->is(BaseType::TY_CLASS)) {
+        t = t->getElementType();
+      }
+      return t;
+    };
+    type = unwrapNominal(type);
     if (type == nullptr) {
       return nullptr;
     }
@@ -7909,6 +8066,7 @@ auto Typechecker::visit(const ListLiteral* node) -> void {
     }
     Type* resolved = nullptr;
     for (Type* member : type->getUnionMembers()) {
+      member = unwrapNominal(member);
       if (member == nullptr) {
         continue;
       }
@@ -8318,6 +8476,7 @@ auto Typechecker::visit(const Literal* node) -> void {
     if (sym == nullptr) {
       throw TypeCheckError(node->getSpan(), "Unknown name: {}", node->getValue());
     }
+    noteModuleVariableUse(node->getValue(), sym);
     // Bare `ErrMsg` after `return`: same as `PairOrErr<int, str>.ErrMsg` when the expected type is a
     // matching specialized enum and the variant has no payload (constructors are registered as
     // zero-arg callables, so lookup would otherwise yield a function value).
@@ -8354,40 +8513,16 @@ auto Typechecker::visit(const Literal* node) -> void {
         }
       }
     }
-    if (currentFunction != nullptr && currentFunction->getName().starts_with("__lambda_")) {
-      SymbolTable* foundScope = nullptr;
-      for (SymbolTable* s = scope; s != nullptr && foundScope == nullptr; s = s->getParent()) {
-        for (Value* candidate : s->getSymbols()) {
-          if (candidate == sym) {
-            foundScope = s;
-            break;
-          }
-        }
+    if (Value* shadow = lambdaCaptureShadowFor(sym, node->getValue(), node->getSpan())) {
+      markValueRead(sym);
+      node->setResolvedSymbol(shadow);
+      result = std::make_unique<Value>(*shadow);
+      node->setLspFlowSensitiveType(nullptr);
+      if (Type* n = lookupUnionNarrowedType(node)) {
+        result->setType(n);
+        node->setLspFlowSensitiveType(n);
       }
-      if (foundScope != nullptr &&
-          (sym->getDeclarationKind() == ValueDeclarationKind::VARIABLE ||
-           sym->getDeclarationKind() == ValueDeclarationKind::PARAMETER) &&
-          foundScope->getParent() != nullptr) {
-        bool declaredInsideLambda = false;
-        for (SymbolTable* s = foundScope; s != nullptr; s = s->getParent()) {
-          if (s == currentFunctionRootScope()) {
-            declaredInsideLambda = true;
-            break;
-          }
-        }
-        if (!declaredInsideLambda) {
-          Value* shadow = getOrCreateLambdaCaptureShadow(sym, node->getValue(), node->getSpan());
-          markValueRead(sym);
-          node->setResolvedSymbol(shadow);
-          result = std::make_unique<Value>(*shadow);
-          node->setLspFlowSensitiveType(nullptr);
-          if (Type* n = lookupUnionNarrowedType(node)) {
-            result->setType(n);
-            node->setLspFlowSensitiveType(n);
-          }
-          break;
-        }
-      }
+      break;
     }
     node->setResolvedSymbol(sym);
     markValueRead(sym);

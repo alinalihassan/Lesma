@@ -1,0 +1,5 @@
+import "leaf.les"
+
+export func midValue() -> int {
+  return leaf.leafValue() * 6
+}

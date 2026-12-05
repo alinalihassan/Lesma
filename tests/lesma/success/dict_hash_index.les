@@ -1,0 +1,70 @@
+// Dicts past 8 entries look keys up through a hash index; key types without a hash consistent
+// with `==` (classes, which may define their own) keep the linear scan. Covers growth, overwrites
+// and literal-built dicts.
+class Key {
+  var id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+  func operator ==(rhs: Key) -> bool {
+    return self.id == rhs.id
+  }
+}
+
+var ints: dict<int, int> = {0: 0}
+var i: int = 1
+while i < 1000 {
+  ints[i] = i * 3
+  i += 1
+}
+ints[500] = -1
+if ints.len() != 1000 or ints[999] != 2997 or ints[500] != -1 or ints.has(1000) {
+  exit(1)
+}
+if ints.get(1000) is not null {
+  exit(2)
+}
+
+var names: dict<str, int> = {"a": 1, "b": 2}
+var j: int = 0
+while j < 300 {
+  names["k${j}"] = j
+  j += 1
+}
+names["k7"] = 70
+if names.len() != 302 or names["k7"] != 70 or names["k299"] != 299 or names["a"] != 1 {
+  exit(3)
+}
+if names.has("k300") or not names.has("b") {
+  exit(4)
+}
+
+var floats: dict<float, int> = {}
+var f: int = 0
+while f < 20 {
+  floats[f as float * 0.5] = f
+  f += 1
+}
+floats[-0.0] = 42
+if floats.len() != 20 or floats[0.0] != 42 or floats[9.5] != 19 {
+  exit(5)
+}
+
+let k1 = Key(1)
+if not (k1 == Key(1)) {
+  exit(7)
+}
+var byRef: dict<Key, int> = {}
+var objs: list<Key> = []
+var o: int = 0
+while o < 12 {
+  let k = Key(o)
+  objs.push(k)
+  byRef[k] = o
+  o += 1
+}
+byRef[k1] = 99
+if byRef.len() != 12 or byRef[objs[11]] != 11 or byRef[Key(1)] != 99 {
+  exit(6)
+}

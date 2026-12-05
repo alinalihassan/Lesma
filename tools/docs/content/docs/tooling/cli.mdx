@@ -46,14 +46,14 @@ lesma run -O0 path/to/file.les
 
 ## `lesma compile`
 
-Emit an object file for linking.
+Compile a `.les` file and its imports ahead of time and link them (with the bundled LLD) into a native executable.
 
 **Usage:** `lesma compile [options] <file>`
 
 | Option | Description |
 | --- | --- |
 | `<file>` | Lesma source file (required). |
-| `-o`, `--output <path>` | Output object filename (default **`output`**). |
+| `-o`, `--output <path>` | Output executable (default: the source file name without its extension, in the current directory, e.g. **`hello`** for `hello.les`). The intermediate `<path>.o` is removed after linking unless `-g` is given. |
 | `-O`, `--opt <n>` | LLVM optimization level **`0`–`3`** (default **`3`**). |
 | `-g`, `--debug-info` | Emit **DWARF** debug info in the object file (and LLVM debug metadata; use with **`-O0`** for sensible debugging). |
 | `--no-warnings` | Do not print compiler warnings to **stderr**. |
@@ -61,7 +61,9 @@ Emit an object file for linking.
 | `-t`, `--timer` | Enable compiler timing output. |
 
 ```bash
-lesma compile path/to/file.les -o out.o
+lesma compile path/to/app.les          # writes ./app
+lesma compile path/to/app.les -o bin/app
+./bin/app
 ```
 
 ## Next steps

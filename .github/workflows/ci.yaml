@@ -32,8 +32,8 @@ jobs:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
           brew update
-          brew install llvm@21 lld@21 cmake ninja
-          echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@21);$(brew --prefix lld@21)" >> $GITHUB_ENV
+          brew install llvm@23 lld@23 cmake ninja
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@23);$(brew --prefix lld@23)" >> $GITHUB_ENV
 
       - name: Bootstrap vcpkg
         run: ./vcpkg/bootstrap-vcpkg.sh
@@ -77,8 +77,8 @@ jobs:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: |
           brew update
-          brew install llvm@21 lld@21 cmake ninja
-          echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@21);$(brew --prefix lld@21)" >> $GITHUB_ENV
+          brew install llvm@23 lld@23 cmake ninja
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix llvm@23);$(brew --prefix lld@23)" >> $GITHUB_ENV
 
       - name: Bootstrap vcpkg
         run: ./vcpkg/bootstrap-vcpkg.sh
@@ -98,6 +98,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_container_overflow=0
           LESMA_TEST_TIMEOUT: 5
+          LESMA_TEST_COMPILE: 1
         run: ./scripts/run_tests.sh build/Debug_Asan/lesma
 
   release:

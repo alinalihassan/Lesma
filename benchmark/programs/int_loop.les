@@ -1,0 +1,10 @@
+var acc: int = 0
+var i: int = 0
+while i < 200000000 {
+  acc = (acc + i * 7) % 1000003
+  i += 1
+}
+if acc != 262097 {
+  print(acc)
+  exit(1)
+}

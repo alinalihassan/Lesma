@@ -51,7 +51,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main
 
 ## 🔧 Build
 
-In order to build Lesma, you need a C++23 compiler, LLVM (21 recommended; see **AGENTS.md**), `lld`, and Ninja installed. We recommend using Clang as the host C++ compiler. It's currently only supported on Linux and macOS.
+In order to build Lesma, you need a C++23 compiler, LLVM 23 or newer (see **AGENTS.md**), `lld`, and Ninja installed. We recommend using Clang as the host C++ compiler. It's currently only supported on Linux and macOS.
 For a more comprehensive guide, and more information on how to install the prerequisites,
 read the documentation on [Getting Started](https://lesma-lang.com/docs/getting-started/install/)
 
@@ -61,8 +61,8 @@ read the documentation on [Getting Started](https://lesma-lang.com/docs/getting-
 - CMake 3.24+
 - Ninja
 - C++23 compiler (Clang recommended)
-- LLVM 21 (recommended; same generation as linked libraries)
-- lld
+- LLVM 23+ (required; CMake rejects older releases)
+- lld (same release as LLVM)
 
 ### vcpkg (submodule)
 
@@ -79,17 +79,15 @@ cd ..
 
 #### Option 1: Homebrew (macOS)
 ```bash
-brew install llvm lld
-export LLVM_DIR=$(brew --prefix llvm)/lib/cmake/llvm
+brew install llvm@23 lld@23
+export LLVM_DIR=$(brew --prefix llvm@23)/lib/cmake/llvm
+export LLD_DIR=$(brew --prefix lld@23)/lib/cmake/lld
 ```
 
 #### Option 2: Package Manager (Linux)
 ```bash
-# Ubuntu/Debian
-sudo apt-get install llvm-dev lld clang
-
-# Or for a specific version (e.g., LLVM 17)
-sudo apt-get install llvm-17-dev lld-17 clang-17
+# Ubuntu/Debian (LLVM 23 packages from https://apt.llvm.org/)
+sudo apt-get install llvm-23-dev liblld-23-dev lld-23 clang-23
 ```
 
 #### Option 3: Build LLVM via vcpkg (Any platform)
