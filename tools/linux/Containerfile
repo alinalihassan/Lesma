@@ -9,6 +9,14 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl gnupg git cmake ninja-build pkg-config zip unzip tar python3 perl \
       build-essential libstdc++-12-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Certificates the host trusts beyond the public roots (e.g. a TLS-inspecting proxy's root CA),
+# exported by `scripts/linux.sh image` from the macOS System keychain. Empty when there are none.
+COPY host-ca.pem /usr/local/share/ca-certificates/host-ca.crt
+RUN update-ca-certificates
+
+RUN apt-get update \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
         | gpg --dearmor -o /etc/apt/trusted.gpg.d/apt.llvm.org.gpg \
     && echo "deb [signed-by=/etc/apt/trusted.gpg.d/apt.llvm.org.gpg] http://apt.llvm.org/bookworm llvm-toolchain-bookworm-${LLVM_VERSION} main" \

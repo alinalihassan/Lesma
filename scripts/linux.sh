@@ -125,6 +125,10 @@ shift || true
 case "$cmd" in
 image)
   require_container
+  # Certificates an administrator added to the System keychain (TLS-inspecting proxies): without
+  # them, HTTPS from the container (apt.llvm.org, vcpkg downloads) fails certificate checks.
+  security find-certificate -a -p /Library/Keychains/System.keychain \
+    >"$REPO/tools/linux/host-ca.pem" 2>/dev/null || : >"$REPO/tools/linux/host-ca.pem"
   container build --tag "$IMAGE" --build-arg "LLVM_VERSION=$LLVM_VERSION" \
     --file "$REPO/tools/linux/Containerfile" "$REPO/tools/linux"
   ;;
