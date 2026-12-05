@@ -204,6 +204,13 @@ function(lesma_link_allocator target)
   if (LESMA_USE_MIMALLOC)
     target_link_libraries(${target} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,mimalloc-static>")
   endif ()
+  # The executables export nothing. Otherwise every weak C++ definition from the static LLVM
+  # libraries (~19k exported symbols) is coalesced against libc++ and libSystem by dyld at each
+  # launch, which was ~2/3 of `lesma --version`. JIT-ed programs resolve only libc symbols from the
+  # process, and the LLD shim module carries its own LLVM.
+  if (APPLE)
+    target_link_options(${target} PRIVATE LINKER:-exported_symbols_list,/dev/null)
+  endif ()
 endfunction()
 
 ## Create Library
