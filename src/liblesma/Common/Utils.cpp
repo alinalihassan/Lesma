@@ -223,10 +223,10 @@ auto expressionCallsStdlibBaseLesExit(Expression* expr) -> bool {
     return false;
   }
   const FuncCall* call = nullptr;
-  if (auto* fc = dynamic_cast<FuncCall*>(expr)) {
+  if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(expr)) {
     call = fc;
-  } else if (auto* dot = dynamic_cast<DotOp*>(expr)) {
-    call = dynamic_cast<FuncCall*>(dot->getRight());
+  } else if (auto* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
+    call = llvm::dyn_cast_if_present<FuncCall>(dot->getRight());
   }
   return resolvedFuncCallIsStdlibBaseLesExit(call);
 }

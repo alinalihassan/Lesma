@@ -777,7 +777,7 @@ auto Codegen::collectTraitMetadataFromAst() -> void {
     return;
   }
   for (Statement* stmt : ast->getChildren()) {
-    if (auto* tr = dynamic_cast<TraitDecl*>(stmt)) {
+    if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
       std::vector<std::string> order;
       for (FuncDecl* req : tr->getRequirements()) {
         order.push_back(req->getName());

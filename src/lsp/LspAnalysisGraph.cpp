@@ -438,7 +438,7 @@ auto findModuleImportPathByAlias(const AnalysisView& analysis, const std::string
     }
   }
   for (lesma::Statement* stmt : analysis.ast->getChildren()) {
-    auto const* importNode = dynamic_cast<const lesma::Import*>(stmt);
+    auto const* importNode = llvm::dyn_cast_if_present<lesma::Import>(stmt);
     if (importNode == nullptr) {
       continue;
     }
@@ -459,7 +459,7 @@ auto findLocalImportBindingLocation(const AnalysisView& analysis, const std::str
   }
   std::optional<::lsp::Location> fallbackLocation;
   for (lesma::Statement* stmt : analysis.ast->getChildren()) {
-    auto const* importNode = dynamic_cast<const lesma::Import*>(stmt);
+    auto const* importNode = llvm::dyn_cast_if_present<lesma::Import>(stmt);
     if (importNode == nullptr) {
       continue;
     }
@@ -566,7 +566,7 @@ namespace {
 } // namespace
 
 auto documentationCommentAboveDeclaration(AnalysisResult& result, lesma::Value* value,
-                                        const AnalysisView& fallbackOwner) -> std::string {
+                                          const AnalysisView& fallbackOwner) -> std::string {
   if (value == nullptr || !wantsLeadingCommentDocumentation(value->getDeclarationKind())) {
     return {};
   }
@@ -591,8 +591,8 @@ auto documentationCommentAboveDeclaration(AnalysisResult& result, lesma::Value* 
     srcMgr = declView->sourceMgr;
     bufferId = declView->bufferId;
   } else {
-    if (fallbackOwner.sourceMgr == nullptr ||
-        fallbackOwner.sourceMgr->FindBufferContainingLoc(declSpan.Start) != fallbackOwner.bufferId) {
+    if (fallbackOwner.sourceMgr == nullptr || fallbackOwner.sourceMgr->FindBufferContainingLoc(
+                                                  declSpan.Start) != fallbackOwner.bufferId) {
       return {};
     }
     srcMgr = fallbackOwner.sourceMgr;

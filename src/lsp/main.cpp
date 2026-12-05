@@ -180,7 +180,7 @@ auto resolveDeclarationSymbolInStmt(const lesma::Statement* stmt, llvm::SourceMg
   if (stmt == nullptr) {
     return nullptr;
   }
-  if (auto const* varDecl = dynamic_cast<const lesma::VarDecl*>(stmt)) {
+  if (auto const* varDecl = llvm::dyn_cast_if_present<lesma::VarDecl>(stmt)) {
     std::vector<lesma::Literal*> const names = varDecl->getVarLiterals();
     std::vector<lesma::Value*> const& rs = varDecl->getResolvedSymbols();
     for (size_t i = 0; i < names.size(); ++i) {
@@ -197,7 +197,7 @@ auto resolveDeclarationSymbolInStmt(const lesma::Statement* stmt, llvm::SourceMg
     }
     return nullptr;
   }
-  if (auto const* func = dynamic_cast<const lesma::FuncDecl*>(stmt)) {
+  if (auto const* func = llvm::dyn_cast_if_present<lesma::FuncDecl>(stmt)) {
     if (lesma::Value* value =
             resolveFuncLikeDeclarationSymbol(func, srcMgr, bufferId, declarationSpan)) {
       return value;
@@ -207,10 +207,10 @@ auto resolveDeclarationSymbolInStmt(const lesma::Statement* stmt, llvm::SourceMg
     }
     return nullptr;
   }
-  if (auto const* ext = dynamic_cast<const lesma::ExternFuncDecl*>(stmt)) {
+  if (auto const* ext = llvm::dyn_cast_if_present<lesma::ExternFuncDecl>(stmt)) {
     return resolveFuncLikeDeclarationSymbol(ext, srcMgr, bufferId, declarationSpan);
   }
-  if (auto const* klass = dynamic_cast<const lesma::Class*>(stmt)) {
+  if (auto const* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt)) {
     if (smRangesEqual(srcMgr, bufferId, klass->getNameSpan(), declarationSpan)) {
       return klass->getResolvedSymbol();
     }
@@ -235,7 +235,7 @@ auto resolveDeclarationSymbolInStmt(const lesma::Statement* stmt, llvm::SourceMg
     }
     return nullptr;
   }
-  if (auto const* enumNode = dynamic_cast<const lesma::Enum*>(stmt)) {
+  if (auto const* enumNode = llvm::dyn_cast_if_present<lesma::Enum>(stmt)) {
     if (smRangesEqual(srcMgr, bufferId, enumNode->getNameSpan(), declarationSpan)) {
       return enumNode->getResolvedSymbol();
     }
@@ -259,7 +259,7 @@ auto resolveDeclarationSymbolInStmt(const lesma::Statement* stmt, llvm::SourceMg
     }
     return nullptr;
   }
-  if (auto const* ifNode = dynamic_cast<const lesma::If*>(stmt)) {
+  if (auto const* ifNode = llvm::dyn_cast_if_present<lesma::If>(stmt)) {
     for (lesma::Compound* block : ifNode->getBlocks()) {
       if (lesma::Value* value =
               resolveDeclarationSymbolInStmt(block, srcMgr, bufferId, declarationSpan)) {
@@ -268,20 +268,20 @@ auto resolveDeclarationSymbolInStmt(const lesma::Statement* stmt, llvm::SourceMg
     }
     return nullptr;
   }
-  if (auto const* whileNode = dynamic_cast<const lesma::While*>(stmt)) {
+  if (auto const* whileNode = llvm::dyn_cast_if_present<lesma::While>(stmt)) {
     return resolveDeclarationSymbolInStmt(whileNode->getBlock(), srcMgr, bufferId, declarationSpan);
   }
-  if (auto const* forNode = dynamic_cast<const lesma::ForIn*>(stmt)) {
+  if (auto const* forNode = llvm::dyn_cast_if_present<lesma::ForIn>(stmt)) {
     lesma::Literal* ident = forNode->getIdentifier();
     if (ident != nullptr && smRangesEqual(srcMgr, bufferId, ident->getSpan(), declarationSpan)) {
       return ident->getResolvedSymbol();
     }
     return resolveDeclarationSymbolInStmt(forNode->getBlock(), srcMgr, bufferId, declarationSpan);
   }
-  if (auto const* defer = dynamic_cast<const lesma::Defer*>(stmt)) {
+  if (auto const* defer = llvm::dyn_cast_if_present<lesma::Defer>(stmt)) {
     return resolveDeclarationSymbolInStmt(defer->getStatement(), srcMgr, bufferId, declarationSpan);
   }
-  if (auto const* compound = dynamic_cast<const lesma::Compound*>(stmt)) {
+  if (auto const* compound = llvm::dyn_cast_if_present<lesma::Compound>(stmt)) {
     for (lesma::Statement* child : compound->getChildren()) {
       if (lesma::Value* value =
               resolveDeclarationSymbolInStmt(child, srcMgr, bufferId, declarationSpan)) {
@@ -510,7 +510,7 @@ InnermostFunc findFuncWithCursorInSignature(lesma::Compound* ast, unsigned targe
           unsigned b = getOffsetFromSMLoc(sm, bid, span.End);
           return targetOffset >= a && targetOffset < b;
         };
-        if (auto const* f = dynamic_cast<const lesma::FuncDecl*>(stmt)) {
+        if (auto const* f = llvm::dyn_cast_if_present<lesma::FuncDecl>(stmt)) {
           if (inSpan(f->getSpan()) || inSpan(f->getNameSpan())) {
             out.func = f;
             out.enclosingClass = cls;
@@ -535,10 +535,10 @@ InnermostFunc findFuncWithCursorInSignature(lesma::Compound* ast, unsigned targe
           }
           return;
         }
-        if (dynamic_cast<const lesma::ExternFuncDecl*>(stmt) != nullptr) {
+        if (llvm::dyn_cast_if_present<lesma::ExternFuncDecl>(stmt) != nullptr) {
           return;
         }
-        if (auto const* c = dynamic_cast<const lesma::Class*>(stmt)) {
+        if (auto const* c = llvm::dyn_cast_if_present<lesma::Class>(stmt)) {
           for (lesma::FuncDecl* m : c->getMethods()) {
             if (m != nullptr) {
               scan(m, c, nullptr);
@@ -549,7 +549,7 @@ InnermostFunc findFuncWithCursorInSignature(lesma::Compound* ast, unsigned targe
           }
           return;
         }
-        if (auto const* en = dynamic_cast<const lesma::Enum*>(stmt)) {
+        if (auto const* en = llvm::dyn_cast_if_present<lesma::Enum>(stmt)) {
           for (lesma::FuncDecl* m : en->getMethods()) {
             if (m != nullptr) {
               scan(m, nullptr, en);
@@ -560,7 +560,7 @@ InnermostFunc findFuncWithCursorInSignature(lesma::Compound* ast, unsigned targe
           }
           return;
         }
-        if (auto const* compound = dynamic_cast<const lesma::Compound*>(stmt)) {
+        if (auto const* compound = llvm::dyn_cast_if_present<lesma::Compound>(stmt)) {
           for (lesma::Statement* s : compound->getChildren()) {
             scan(s, cls, en);
             if (out.func != nullptr) {
@@ -569,7 +569,7 @@ InnermostFunc findFuncWithCursorInSignature(lesma::Compound* ast, unsigned targe
           }
           return;
         }
-        if (auto const* ifNode = dynamic_cast<const lesma::If*>(stmt)) {
+        if (auto const* ifNode = llvm::dyn_cast_if_present<lesma::If>(stmt)) {
           for (lesma::Compound* block : ifNode->getBlocks()) {
             scan(block, cls, en);
             if (out.func != nullptr) {
@@ -578,15 +578,15 @@ InnermostFunc findFuncWithCursorInSignature(lesma::Compound* ast, unsigned targe
           }
           return;
         }
-        if (auto const* whileNode = dynamic_cast<const lesma::While*>(stmt)) {
+        if (auto const* whileNode = llvm::dyn_cast_if_present<lesma::While>(stmt)) {
           scan(whileNode->getBlock(), cls, en);
           return;
         }
-        if (auto const* forNode = dynamic_cast<const lesma::ForIn*>(stmt)) {
+        if (auto const* forNode = llvm::dyn_cast_if_present<lesma::ForIn>(stmt)) {
           scan(forNode->getBlock(), cls, en);
           return;
         }
-        if (auto const* defer = dynamic_cast<const lesma::Defer*>(stmt)) {
+        if (auto const* defer = llvm::dyn_cast_if_present<lesma::Defer>(stmt)) {
           scan(defer->getStatement(), cls, en);
         }
       };
@@ -615,7 +615,7 @@ auto findExternFuncWithCursorInSignature(const lesma::Compound* ast, unsigned ta
       unsigned b = getOffsetFromSMLoc(sm, bid, span.End);
       return targetOffset >= a && targetOffset < b;
     };
-    if (auto const* f = dynamic_cast<const lesma::ExternFuncDecl*>(stmt)) {
+    if (auto const* f = llvm::dyn_cast_if_present<lesma::ExternFuncDecl>(stmt)) {
       if (inSpan(f->getSpan()) || inSpan(f->getNameSpan())) {
         out = f;
         return;
@@ -628,7 +628,7 @@ auto findExternFuncWithCursorInSignature(const lesma::Compound* ast, unsigned ta
       }
       return;
     }
-    if (auto const* compound = dynamic_cast<const lesma::Compound*>(stmt)) {
+    if (auto const* compound = llvm::dyn_cast_if_present<lesma::Compound>(stmt)) {
       for (lesma::Statement* child : compound->getChildren()) {
         scan(child);
         if (out != nullptr) {
@@ -637,7 +637,7 @@ auto findExternFuncWithCursorInSignature(const lesma::Compound* ast, unsigned ta
       }
       return;
     }
-    if (auto const* ifNode = dynamic_cast<const lesma::If*>(stmt)) {
+    if (auto const* ifNode = llvm::dyn_cast_if_present<lesma::If>(stmt)) {
       for (lesma::Compound* block : ifNode->getBlocks()) {
         scan(block);
         if (out != nullptr) {
@@ -646,15 +646,15 @@ auto findExternFuncWithCursorInSignature(const lesma::Compound* ast, unsigned ta
       }
       return;
     }
-    if (auto const* whileNode = dynamic_cast<const lesma::While*>(stmt)) {
+    if (auto const* whileNode = llvm::dyn_cast_if_present<lesma::While>(stmt)) {
       scan(whileNode->getBlock());
       return;
     }
-    if (auto const* forNode = dynamic_cast<const lesma::ForIn*>(stmt)) {
+    if (auto const* forNode = llvm::dyn_cast_if_present<lesma::ForIn>(stmt)) {
       scan(forNode->getBlock());
       return;
     }
-    if (auto const* defer = dynamic_cast<const lesma::Defer*>(stmt)) {
+    if (auto const* defer = llvm::dyn_cast_if_present<lesma::Defer>(stmt)) {
       scan(defer->getStatement());
     }
   };
@@ -675,7 +675,7 @@ auto findEnclosingNominalContaining(const lesma::Compound* ast, unsigned targetO
     if (stmt == nullptr) {
       return;
     }
-    if (auto const* klass = dynamic_cast<const lesma::Class*>(stmt)) {
+    if (auto const* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt)) {
       llvm::SMRange span = klass->getSpan();
       if (span.isValid()) {
         unsigned a = getOffsetFromSMLoc(sm, bid, span.Start);
@@ -698,7 +698,7 @@ auto findEnclosingNominalContaining(const lesma::Compound* ast, unsigned targetO
       }
       return;
     }
-    if (auto const* enumDecl = dynamic_cast<const lesma::Enum*>(stmt)) {
+    if (auto const* enumDecl = llvm::dyn_cast_if_present<lesma::Enum>(stmt)) {
       llvm::SMRange span = enumDecl->getSpan();
       if (span.isValid()) {
         unsigned a = getOffsetFromSMLoc(sm, bid, span.Start);
@@ -721,27 +721,27 @@ auto findEnclosingNominalContaining(const lesma::Compound* ast, unsigned targetO
       }
       return;
     }
-    if (auto const* compound = dynamic_cast<const lesma::Compound*>(stmt)) {
+    if (auto const* compound = llvm::dyn_cast_if_present<lesma::Compound>(stmt)) {
       for (lesma::Statement* child : compound->getChildren()) {
         scan(child);
       }
       return;
     }
-    if (auto const* ifNode = dynamic_cast<const lesma::If*>(stmt)) {
+    if (auto const* ifNode = llvm::dyn_cast_if_present<lesma::If>(stmt)) {
       for (lesma::Compound* block : ifNode->getBlocks()) {
         scan(block);
       }
       return;
     }
-    if (auto const* whileNode = dynamic_cast<const lesma::While*>(stmt)) {
+    if (auto const* whileNode = llvm::dyn_cast_if_present<lesma::While>(stmt)) {
       scan(whileNode->getBlock());
       return;
     }
-    if (auto const* forNode = dynamic_cast<const lesma::ForIn*>(stmt)) {
+    if (auto const* forNode = llvm::dyn_cast_if_present<lesma::ForIn>(stmt)) {
       scan(forNode->getBlock());
       return;
     }
-    if (auto const* defer = dynamic_cast<const lesma::Defer*>(stmt)) {
+    if (auto const* defer = llvm::dyn_cast_if_present<lesma::Defer>(stmt)) {
       scan(defer->getStatement());
     }
   };
@@ -1005,11 +1005,11 @@ auto collectInlayHints(const AnalysisResult& analysisResult, unsigned bufferId,
     if (node == nullptr) {
       return;
     }
-    if (auto const* varDecl = dynamic_cast<const lesma::VarDecl*>(node)) {
+    if (auto const* varDecl = llvm::dyn_cast_if_present<lesma::VarDecl>(node)) {
       maybeAddVarHint(varDecl);
       return;
     }
-    if (auto const* ifNode = dynamic_cast<const lesma::If*>(node)) {
+    if (auto const* ifNode = llvm::dyn_cast_if_present<lesma::If>(node)) {
       for (lesma::Compound* block : ifNode->getBlocks()) {
         if (block != nullptr) {
           for (lesma::Statement* s : block->getChildren()) {
@@ -1019,7 +1019,7 @@ auto collectInlayHints(const AnalysisResult& analysisResult, unsigned bufferId,
       }
       return;
     }
-    if (auto const* whileNode = dynamic_cast<const lesma::While*>(node)) {
+    if (auto const* whileNode = llvm::dyn_cast_if_present<lesma::While>(node)) {
       if (whileNode->getBlock() != nullptr) {
         for (lesma::Statement* s : whileNode->getBlock()->getChildren()) {
           visitStmt(s);
@@ -1027,13 +1027,13 @@ auto collectInlayHints(const AnalysisResult& analysisResult, unsigned bufferId,
       }
       return;
     }
-    if (auto const* compound = dynamic_cast<const lesma::Compound*>(node)) {
+    if (auto const* compound = llvm::dyn_cast_if_present<lesma::Compound>(node)) {
       for (lesma::Statement* s : compound->getChildren()) {
         visitStmt(s);
       }
       return;
     }
-    if (auto const* func = dynamic_cast<const lesma::FuncDecl*>(node)) {
+    if (auto const* func = llvm::dyn_cast_if_present<lesma::FuncDecl>(node)) {
       if (func->getBody() != nullptr) {
         for (lesma::Statement* s : func->getBody()->getChildren()) {
           visitStmt(s);
@@ -1041,7 +1041,7 @@ auto collectInlayHints(const AnalysisResult& analysisResult, unsigned bufferId,
       }
       return;
     }
-    if (auto const* klass = dynamic_cast<const lesma::Class*>(node)) {
+    if (auto const* klass = llvm::dyn_cast_if_present<lesma::Class>(node)) {
       for (lesma::VarDecl* field : klass->getFields()) {
         maybeAddVarHint(field);
       }
@@ -1143,7 +1143,7 @@ auto resolveExpressionTypeAtOffset(const lesma::Expression* expr, lesma::Compoun
   if (expr == nullptr || root == nullptr) {
     return nullptr;
   }
-  if (auto const* lit = dynamic_cast<const lesma::Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<lesma::Literal>(expr)) {
     if (lit->getResolvedSymbol() != nullptr && lit->getResolvedSymbol()->getType() != nullptr) {
       return lit->getLspFlowSensitiveType() != nullptr ? lit->getLspFlowSensitiveType()
                                                        : lit->getResolvedSymbol()->getType();
@@ -1174,7 +1174,7 @@ auto resolveExpressionTypeAtOffset(const lesma::Expression* expr, lesma::Compoun
       return nullptr;
     }
   }
-  if (auto const* call = dynamic_cast<const lesma::FuncCall*>(expr)) {
+  if (auto const* call = llvm::dyn_cast_if_present<lesma::FuncCall>(expr)) {
     std::vector<lesma::Type*> argTypes;
     for (lesma::Expression* arg : call->getArguments()) {
       lesma::Type* argType =
@@ -1197,27 +1197,27 @@ auto resolveExpressionTypeAtOffset(const lesma::Expression* expr, lesma::Compoun
     }
     return nullptr;
   }
-  if (auto const* dot = dynamic_cast<const lesma::DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<lesma::DotOp>(expr)) {
     lesma::Type* baseType =
         resolveExpressionTypeAtOffset(dot->getLeft(), ast, root, srcMgr, bufferId, targetOffset);
     if (baseType == nullptr) {
       return nullptr;
     }
-    if (auto const* memberCall = dynamic_cast<const lesma::FuncCall*>(dot->getRight())) {
+    if (auto const* memberCall = llvm::dyn_cast_if_present<lesma::FuncCall>(dot->getRight())) {
       return resolveMethodReturnType(memberCall, dot->getLeft(), ast, root, srcMgr, bufferId,
                                      targetOffset);
     }
     if (baseType->is(lesma::BaseType::TY_PTR) && baseType->getElementType() != nullptr) {
       baseType = baseType->getElementType();
     }
-    if (auto const* rightLit = dynamic_cast<const lesma::Literal*>(dot->getRight())) {
+    if (auto const* rightLit = llvm::dyn_cast_if_present<lesma::Literal>(dot->getRight())) {
       if (rightLit->getType() == lesma::TokenType::IDENTIFIER) {
         return lesma::TypeUtils::findTypeInFields(baseType, rightLit->getValue());
       }
     }
     return nullptr;
   }
-  if (auto const* subscript = dynamic_cast<const lesma::SubscriptOp*>(expr)) {
+  if (auto const* subscript = llvm::dyn_cast_if_present<lesma::SubscriptOp>(expr)) {
     lesma::Type* leftType = resolveExpressionTypeAtOffset(subscript->getLeft(), ast, root, srcMgr,
                                                           bufferId, targetOffset);
     lesma::Type* indexType = resolveExpressionTypeAtOffset(subscript->getIndex(), ast, root, srcMgr,
@@ -1236,7 +1236,7 @@ auto resolveExpressionTypeAtOffset(const lesma::Expression* expr, lesma::Compoun
     return resolveSubscriptResultType(baseType, indexType, ast, root, srcMgr, bufferId,
                                       targetOffset);
   }
-  if (auto const* unary = dynamic_cast<const lesma::UnaryOp*>(expr)) {
+  if (auto const* unary = llvm::dyn_cast_if_present<lesma::UnaryOp>(expr)) {
     lesma::Type* operand = resolveExpressionTypeAtOffset(unary->getExpression(), ast, root, srcMgr,
                                                          bufferId, targetOffset);
     if (operand == nullptr) {
@@ -1263,26 +1263,26 @@ auto resolveExpressionTypeAtOffset(const lesma::Expression* expr, lesma::Compoun
       return nullptr;
     }
   }
-  if (auto const* match = dynamic_cast<const lesma::MatchExpr*>(expr)) {
+  if (auto const* match = llvm::dyn_cast_if_present<lesma::MatchExpr>(expr)) {
     if (match->getResolvedType() != nullptr) {
       return match->getResolvedType();
     }
     return nullptr;
   }
-  if (auto const* block = dynamic_cast<const lesma::BlockExpr*>(expr)) {
+  if (auto const* block = llvm::dyn_cast_if_present<lesma::BlockExpr>(expr)) {
     if (block->getResolvedType() != nullptr) {
       return block->getResolvedType();
     }
     return nullptr;
   }
-  if (auto const* sip = dynamic_cast<const lesma::StringInterpolation*>(expr)) {
+  if (auto const* sip = llvm::dyn_cast_if_present<lesma::StringInterpolation>(expr)) {
     lesma::Type* strClass = sip->getResolvedStrClassType();
     if (strClass != nullptr) {
       return strClass;
     }
     return root->lookupType("str");
   }
-  if (auto const* list = dynamic_cast<const lesma::ListLiteral*>(expr)) {
+  if (auto const* list = llvm::dyn_cast_if_present<lesma::ListLiteral>(expr)) {
     if (list->getResolvedType() != nullptr) {
       return list->getResolvedType();
     }
@@ -1304,13 +1304,13 @@ auto resolveExpressionTypeAtOffset(const lesma::Expression* expr, lesma::Compoun
     }
     return nullptr;
   }
-  if (auto const* dict = dynamic_cast<const lesma::DictLiteral*>(expr)) {
+  if (auto const* dict = llvm::dyn_cast_if_present<lesma::DictLiteral>(expr)) {
     if (dict->getResolvedType() != nullptr) {
       return dict->getResolvedType();
     }
     return nullptr;
   }
-  if (auto const* tup = dynamic_cast<const lesma::TupleLiteral*>(expr)) {
+  if (auto const* tup = llvm::dyn_cast_if_present<lesma::TupleLiteral>(expr)) {
     if (tup->getResolvedType() != nullptr) {
       return tup->getResolvedType();
     }
@@ -1338,7 +1338,7 @@ auto findActiveCallInExpr(const lesma::Expression* expr, llvm::SourceMgr* srcMgr
     return;
   }
 
-  if (auto const* call = dynamic_cast<const lesma::FuncCall*>(expr)) {
+  if (auto const* call = llvm::dyn_cast_if_present<lesma::FuncCall>(expr)) {
     unsigned const len = end - start;
     if (best.call == nullptr || len < best.spanLength) {
       best.call = call;
@@ -1350,7 +1350,7 @@ auto findActiveCallInExpr(const lesma::Expression* expr, llvm::SourceMgr* srcMgr
     }
     return;
   }
-  if (auto const* dot = dynamic_cast<const lesma::DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<lesma::DotOp>(expr)) {
     if (dot->getRight() != nullptr) {
       findActiveCallInExpr(dot->getRight(), srcMgr, bufferId, targetOffset, dot->getLeft(), best);
     }
@@ -1359,29 +1359,29 @@ auto findActiveCallInExpr(const lesma::Expression* expr, llvm::SourceMgr* srcMgr
     }
     return;
   }
-  if (auto const* binary = dynamic_cast<const lesma::BinaryOp*>(expr)) {
+  if (auto const* binary = llvm::dyn_cast_if_present<lesma::BinaryOp>(expr)) {
     findActiveCallInExpr(binary->getLeft(), srcMgr, bufferId, targetOffset, nullptr, best);
     findActiveCallInExpr(binary->getRight(), srcMgr, bufferId, targetOffset, nullptr, best);
     return;
   }
-  if (auto const* unary = dynamic_cast<const lesma::UnaryOp*>(expr)) {
+  if (auto const* unary = llvm::dyn_cast_if_present<lesma::UnaryOp>(expr)) {
     findActiveCallInExpr(unary->getExpression(), srcMgr, bufferId, targetOffset, nullptr, best);
     return;
   }
-  if (auto const* castOp = dynamic_cast<const lesma::CastOp*>(expr)) {
+  if (auto const* castOp = llvm::dyn_cast_if_present<lesma::CastOp>(expr)) {
     findActiveCallInExpr(castOp->getExpression(), srcMgr, bufferId, targetOffset, nullptr, best);
     return;
   }
-  if (auto const* isOp = dynamic_cast<const lesma::IsOp*>(expr)) {
+  if (auto const* isOp = llvm::dyn_cast_if_present<lesma::IsOp>(expr)) {
     findActiveCallInExpr(isOp->getLeft(), srcMgr, bufferId, targetOffset, nullptr, best);
     return;
   }
-  if (auto const* blockExpr = dynamic_cast<const lesma::BlockExpr*>(expr)) {
+  if (auto const* blockExpr = llvm::dyn_cast_if_present<lesma::BlockExpr>(expr)) {
     findActiveCallInStmt(blockExpr->getBody(), srcMgr, bufferId, targetOffset, best);
     findActiveCallInExpr(blockExpr->getTailExpr(), srcMgr, bufferId, targetOffset, nullptr, best);
     return;
   }
-  if (auto const* match = dynamic_cast<const lesma::MatchExpr*>(expr)) {
+  if (auto const* match = llvm::dyn_cast_if_present<lesma::MatchExpr>(expr)) {
     findActiveCallInExpr(match->getScrutinee(), srcMgr, bufferId, targetOffset, nullptr, best);
     for (const lesma::MatchArm& arm : match->getArms()) {
       if (arm.pattern.kind == lesma::MatchPatternKind::VALUE && arm.pattern.valueExpr != nullptr) {
@@ -1392,13 +1392,13 @@ auto findActiveCallInExpr(const lesma::Expression* expr, llvm::SourceMgr* srcMgr
     }
     return;
   }
-  if (auto const* si = dynamic_cast<const lesma::StringInterpolation*>(expr)) {
+  if (auto const* si = llvm::dyn_cast_if_present<lesma::StringInterpolation>(expr)) {
     for (lesma::Expression* e : si->getExprs()) {
       findActiveCallInExpr(e, srcMgr, bufferId, targetOffset, nullptr, best);
     }
     return;
   }
-  if (auto const* dict = dynamic_cast<const lesma::DictLiteral*>(expr)) {
+  if (auto const* dict = llvm::dyn_cast_if_present<lesma::DictLiteral>(expr)) {
     for (lesma::Expression* k : dict->getKeys()) {
       findActiveCallInExpr(k, srcMgr, bufferId, targetOffset, nullptr, best);
     }
@@ -1414,41 +1414,41 @@ auto findActiveCallInStmt(const lesma::Statement* stmt, llvm::SourceMgr* srcMgr,
   if (stmt == nullptr) {
     return;
   }
-  if (auto const* exprStmt = dynamic_cast<const lesma::ExpressionStatement*>(stmt)) {
+  if (auto const* exprStmt = llvm::dyn_cast_if_present<lesma::ExpressionStatement>(stmt)) {
     findActiveCallInExpr(exprStmt->getExpression(), srcMgr, bufferId, targetOffset, nullptr, best);
-  } else if (auto const* varDecl = dynamic_cast<const lesma::VarDecl*>(stmt)) {
+  } else if (auto const* varDecl = llvm::dyn_cast_if_present<lesma::VarDecl>(stmt)) {
     findActiveCallInExpr(varDecl->getValue(), srcMgr, bufferId, targetOffset, nullptr, best);
-  } else if (auto const* assign = dynamic_cast<const lesma::Assignment*>(stmt)) {
+  } else if (auto const* assign = llvm::dyn_cast_if_present<lesma::Assignment>(stmt)) {
     findActiveCallInExpr(assign->getLeftHandSide(), srcMgr, bufferId, targetOffset, nullptr, best);
     findActiveCallInExpr(assign->getRightHandSide(), srcMgr, bufferId, targetOffset, nullptr, best);
-  } else if (auto const* ifNode = dynamic_cast<const lesma::If*>(stmt)) {
+  } else if (auto const* ifNode = llvm::dyn_cast_if_present<lesma::If>(stmt)) {
     for (lesma::Expression* cond : ifNode->getConds()) {
       findActiveCallInExpr(cond, srcMgr, bufferId, targetOffset, nullptr, best);
     }
     for (lesma::Compound* block : ifNode->getBlocks()) {
       findActiveCallInStmt(block, srcMgr, bufferId, targetOffset, best);
     }
-  } else if (auto const* whileNode = dynamic_cast<const lesma::While*>(stmt)) {
+  } else if (auto const* whileNode = llvm::dyn_cast_if_present<lesma::While>(stmt)) {
     findActiveCallInExpr(whileNode->getCond(), srcMgr, bufferId, targetOffset, nullptr, best);
     findActiveCallInStmt(whileNode->getBlock(), srcMgr, bufferId, targetOffset, best);
-  } else if (auto const* forIn = dynamic_cast<const lesma::ForIn*>(stmt)) {
+  } else if (auto const* forIn = llvm::dyn_cast_if_present<lesma::ForIn>(stmt)) {
     findActiveCallInExpr(forIn->getIterable(), srcMgr, bufferId, targetOffset, nullptr, best);
     findActiveCallInStmt(forIn->getBlock(), srcMgr, bufferId, targetOffset, best);
-  } else if (auto const* ret = dynamic_cast<const lesma::Return*>(stmt)) {
+  } else if (auto const* ret = llvm::dyn_cast_if_present<lesma::Return>(stmt)) {
     findActiveCallInExpr(ret->getValue(), srcMgr, bufferId, targetOffset, nullptr, best);
-  } else if (auto const* defer = dynamic_cast<const lesma::Defer*>(stmt)) {
+  } else if (auto const* defer = llvm::dyn_cast_if_present<lesma::Defer>(stmt)) {
     findActiveCallInStmt(defer->getStatement(), srcMgr, bufferId, targetOffset, best);
-  } else if (auto const* compound = dynamic_cast<const lesma::Compound*>(stmt)) {
+  } else if (auto const* compound = llvm::dyn_cast_if_present<lesma::Compound>(stmt)) {
     for (lesma::Statement* child : compound->getChildren()) {
       findActiveCallInStmt(child, srcMgr, bufferId, targetOffset, best);
     }
-  } else if (auto const* func = dynamic_cast<const lesma::FuncDecl*>(stmt)) {
+  } else if (auto const* func = llvm::dyn_cast_if_present<lesma::FuncDecl>(stmt)) {
     findActiveCallInStmt(func->getBody(), srcMgr, bufferId, targetOffset, best);
-  } else if (auto const* klass = dynamic_cast<const lesma::Class*>(stmt)) {
+  } else if (auto const* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt)) {
     for (lesma::FuncDecl* method : klass->getMethods()) {
       findActiveCallInStmt(method, srcMgr, bufferId, targetOffset, best);
     }
-  } else if (auto const* en = dynamic_cast<const lesma::Enum*>(stmt)) {
+  } else if (auto const* en = llvm::dyn_cast_if_present<lesma::Enum>(stmt)) {
     for (lesma::FuncDecl* method : en->getMethods()) {
       findActiveCallInStmt(method, srcMgr, bufferId, targetOffset, best);
     }
@@ -1536,7 +1536,7 @@ struct CallableCandidate {
   auto symbolIsType = [](const lesma::Value* symbol) -> bool {
     return symbol != nullptr && symbol->getCategory() == lesma::ValueCategory::TYPE_SYMBOL;
   };
-  if (auto const* lit = dynamic_cast<const lesma::Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<lesma::Literal>(expr)) {
     if (symbolIsType(lit->getResolvedSymbol())) {
       return true;
     }
@@ -1549,8 +1549,8 @@ struct CallableCandidate {
     }
     return symbolIsType(scope->lookup(lit->getValue()));
   }
-  if (auto const* dot = dynamic_cast<const lesma::DotOp*>(expr)) {
-    auto const* rightLit = dynamic_cast<const lesma::Literal*>(dot->getRight());
+  if (auto const* dot = llvm::dyn_cast_if_present<lesma::DotOp>(expr)) {
+    auto const* rightLit = llvm::dyn_cast_if_present<lesma::Literal>(dot->getRight());
     return rightLit != nullptr && symbolIsType(rightLit->getResolvedSymbol());
   }
   return false;
@@ -1672,7 +1672,7 @@ auto collectCallableCandidates(lesma::SymbolTable* scope, const std::string& nam
     return nullptr;
   }
   for (lesma::Statement* stmt : ast->getChildren()) {
-    auto* klass = dynamic_cast<lesma::Class*>(stmt);
+    auto* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt);
     if (klass != nullptr && klass->getIdentifier() == className) {
       return klass;
     }
@@ -2050,14 +2050,14 @@ auto appendCallParameterInlayHints(const AnalysisResult& analysisResult, unsigne
     if (expr == nullptr) {
       return;
     }
-    if (auto const* call = dynamic_cast<const lesma::FuncCall*>(expr)) {
+    if (auto const* call = llvm::dyn_cast_if_present<lesma::FuncCall>(expr)) {
       tryHintCall(call, dotReceiver);
       for (lesma::Expression* arg : call->getArguments()) {
         walkExpr(arg, nullptr);
       }
       return;
     }
-    if (auto const* dot = dynamic_cast<const lesma::DotOp*>(expr)) {
+    if (auto const* dot = llvm::dyn_cast_if_present<lesma::DotOp>(expr)) {
       if (dot->getRight() != nullptr) {
         walkExpr(dot->getRight(), dot->getLeft());
       }
@@ -2066,24 +2066,24 @@ auto appendCallParameterInlayHints(const AnalysisResult& analysisResult, unsigne
       }
       return;
     }
-    if (auto const* binary = dynamic_cast<const lesma::BinaryOp*>(expr)) {
+    if (auto const* binary = llvm::dyn_cast_if_present<lesma::BinaryOp>(expr)) {
       walkExpr(binary->getLeft(), nullptr);
       walkExpr(binary->getRight(), nullptr);
       return;
     }
-    if (auto const* unary = dynamic_cast<const lesma::UnaryOp*>(expr)) {
+    if (auto const* unary = llvm::dyn_cast_if_present<lesma::UnaryOp>(expr)) {
       walkExpr(unary->getExpression(), nullptr);
       return;
     }
-    if (auto const* castOp = dynamic_cast<const lesma::CastOp*>(expr)) {
+    if (auto const* castOp = llvm::dyn_cast_if_present<lesma::CastOp>(expr)) {
       walkExpr(castOp->getExpression(), nullptr);
       return;
     }
-    if (auto const* isOp = dynamic_cast<const lesma::IsOp*>(expr)) {
+    if (auto const* isOp = llvm::dyn_cast_if_present<lesma::IsOp>(expr)) {
       walkExpr(isOp->getLeft(), nullptr);
       return;
     }
-    if (auto const* match = dynamic_cast<const lesma::MatchExpr*>(expr)) {
+    if (auto const* match = llvm::dyn_cast_if_present<lesma::MatchExpr>(expr)) {
       walkExpr(match->getScrutinee(), nullptr);
       for (const lesma::MatchArm& arm : match->getArms()) {
         if (arm.pattern.kind == lesma::MatchPatternKind::VALUE &&
@@ -2094,29 +2094,29 @@ auto appendCallParameterInlayHints(const AnalysisResult& analysisResult, unsigne
       }
       return;
     }
-    if (auto const* blockExpr = dynamic_cast<const lesma::BlockExpr*>(expr)) {
+    if (auto const* blockExpr = llvm::dyn_cast_if_present<lesma::BlockExpr>(expr)) {
       walkStmt(blockExpr->getBody());
       walkExpr(blockExpr->getTailExpr(), nullptr);
       return;
     }
-    if (auto const* si = dynamic_cast<const lesma::StringInterpolation*>(expr)) {
+    if (auto const* si = llvm::dyn_cast_if_present<lesma::StringInterpolation>(expr)) {
       for (lesma::Expression* e : si->getExprs()) {
         walkExpr(e, nullptr);
       }
       return;
     }
-    if (auto const* sub = dynamic_cast<const lesma::SubscriptOp*>(expr)) {
+    if (auto const* sub = llvm::dyn_cast_if_present<lesma::SubscriptOp>(expr)) {
       walkExpr(sub->getLeft(), nullptr);
       walkExpr(sub->getIndex(), nullptr);
       return;
     }
-    if (auto const* list = dynamic_cast<const lesma::ListLiteral*>(expr)) {
+    if (auto const* list = llvm::dyn_cast_if_present<lesma::ListLiteral>(expr)) {
       for (lesma::Expression* el : list->getElements()) {
         walkExpr(el, nullptr);
       }
       return;
     }
-    if (auto const* dict = dynamic_cast<const lesma::DictLiteral*>(expr)) {
+    if (auto const* dict = llvm::dyn_cast_if_present<lesma::DictLiteral>(expr)) {
       for (lesma::Expression* k : dict->getKeys()) {
         walkExpr(k, nullptr);
       }
@@ -2125,7 +2125,7 @@ auto appendCallParameterInlayHints(const AnalysisResult& analysisResult, unsigne
       }
       return;
     }
-    if (auto const* tup = dynamic_cast<const lesma::TupleLiteral*>(expr)) {
+    if (auto const* tup = llvm::dyn_cast_if_present<lesma::TupleLiteral>(expr)) {
       for (lesma::Expression* el : tup->getElements()) {
         walkExpr(el, nullptr);
       }
@@ -2136,44 +2136,44 @@ auto appendCallParameterInlayHints(const AnalysisResult& analysisResult, unsigne
     if (stmt == nullptr) {
       return;
     }
-    if (auto const* exprStmt = dynamic_cast<const lesma::ExpressionStatement*>(stmt)) {
+    if (auto const* exprStmt = llvm::dyn_cast_if_present<lesma::ExpressionStatement>(stmt)) {
       walkExpr(exprStmt->getExpression(), nullptr);
-    } else if (auto const* varDecl = dynamic_cast<const lesma::VarDecl*>(stmt)) {
+    } else if (auto const* varDecl = llvm::dyn_cast_if_present<lesma::VarDecl>(stmt)) {
       walkExpr(varDecl->getValue(), nullptr);
-    } else if (auto const* assign = dynamic_cast<const lesma::Assignment*>(stmt)) {
+    } else if (auto const* assign = llvm::dyn_cast_if_present<lesma::Assignment>(stmt)) {
       walkExpr(assign->getLeftHandSide(), nullptr);
       walkExpr(assign->getRightHandSide(), nullptr);
-    } else if (auto const* ifNode = dynamic_cast<const lesma::If*>(stmt)) {
+    } else if (auto const* ifNode = llvm::dyn_cast_if_present<lesma::If>(stmt)) {
       for (lesma::Expression* cond : ifNode->getConds()) {
         walkExpr(cond, nullptr);
       }
       for (lesma::Compound* block : ifNode->getBlocks()) {
         walkStmt(block);
       }
-    } else if (auto const* whileNode = dynamic_cast<const lesma::While*>(stmt)) {
+    } else if (auto const* whileNode = llvm::dyn_cast_if_present<lesma::While>(stmt)) {
       walkExpr(whileNode->getCond(), nullptr);
       walkStmt(whileNode->getBlock());
-    } else if (auto const* forIn = dynamic_cast<const lesma::ForIn*>(stmt)) {
+    } else if (auto const* forIn = llvm::dyn_cast_if_present<lesma::ForIn>(stmt)) {
       walkExpr(forIn->getIterable(), nullptr);
       walkStmt(forIn->getBlock());
-    } else if (auto const* ret = dynamic_cast<const lesma::Return*>(stmt)) {
+    } else if (auto const* ret = llvm::dyn_cast_if_present<lesma::Return>(stmt)) {
       walkExpr(ret->getValue(), nullptr);
-    } else if (auto const* defer = dynamic_cast<const lesma::Defer*>(stmt)) {
+    } else if (auto const* defer = llvm::dyn_cast_if_present<lesma::Defer>(stmt)) {
       walkStmt(defer->getStatement());
-    } else if (auto const* compound = dynamic_cast<const lesma::Compound*>(stmt)) {
+    } else if (auto const* compound = llvm::dyn_cast_if_present<lesma::Compound>(stmt)) {
       for (lesma::Statement* child : compound->getChildren()) {
         walkStmt(child);
       }
-    } else if (auto const* func = dynamic_cast<const lesma::FuncDecl*>(stmt)) {
+    } else if (auto const* func = llvm::dyn_cast_if_present<lesma::FuncDecl>(stmt)) {
       walkStmt(func->getBody());
-    } else if (auto const* klass = dynamic_cast<const lesma::Class*>(stmt)) {
+    } else if (auto const* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt)) {
       for (lesma::VarDecl* field : klass->getFields()) {
         walkStmt(field);
       }
       for (lesma::FuncDecl* method : klass->getMethods()) {
         walkStmt(method);
       }
-    } else if (auto const* en = dynamic_cast<const lesma::Enum*>(stmt)) {
+    } else if (auto const* en = llvm::dyn_cast_if_present<lesma::Enum>(stmt)) {
       for (lesma::FuncDecl* method : en->getMethods()) {
         walkStmt(method);
       }
@@ -2204,7 +2204,7 @@ auto resolveCallArgumentTypesAtCursor(const AnalysisView& analysis, unsigned lin
     return std::nullopt;
   }
   if (id.dotBase.has_value()) {
-    auto const* receiverLit = dynamic_cast<const lesma::Literal*>(activeCall->receiver);
+    auto const* receiverLit = llvm::dyn_cast_if_present<lesma::Literal>(activeCall->receiver);
     if (receiverLit == nullptr || receiverLit->getType() != lesma::TokenType::IDENTIFIER ||
         receiverLit->getValue() != *id.dotBase) {
       return std::nullopt;
@@ -2259,7 +2259,7 @@ auto findTopLevelClassNamed(Compound* compound, std::string_view className) -> C
     return nullptr;
   }
   for (Statement* stmt : compound->getChildren()) {
-    auto* klass = dynamic_cast<Class*>(stmt);
+    auto* klass = llvm::dyn_cast_if_present<Class>(stmt);
     if (klass != nullptr && klass->getIdentifier() == className) {
       return klass;
     }
@@ -2304,7 +2304,7 @@ auto resolveMethodSymbolAtCursor(AnalysisResult& result, const AnalysisView& ana
     return std::nullopt;
   }
   if (id.dotBase.has_value()) {
-    auto const* receiverLit = dynamic_cast<const lesma::Literal*>(activeCall->receiver);
+    auto const* receiverLit = llvm::dyn_cast_if_present<lesma::Literal>(activeCall->receiver);
     if (receiverLit != nullptr && receiverLit->getType() == lesma::TokenType::IDENTIFIER &&
         receiverLit->getValue() != *id.dotBase) {
       return std::nullopt;
@@ -2409,10 +2409,10 @@ tryResolveMethodFromClassAst(AnalysisResult& result,
   };
 
   for (lesma::Statement* stmt : view->ast->getChildren()) {
-    if (auto resolved = tryNominalMethods(dynamic_cast<lesma::Class*>(stmt))) {
+    if (auto resolved = tryNominalMethods(llvm::dyn_cast_if_present<lesma::Class>(stmt))) {
       return resolved;
     }
-    if (auto resolved = tryNominalMethods(dynamic_cast<lesma::Enum*>(stmt))) {
+    if (auto resolved = tryNominalMethods(llvm::dyn_cast_if_present<lesma::Enum>(stmt))) {
       return resolved;
     }
   }
@@ -2944,7 +2944,7 @@ auto collectDocumentSymbols(const AnalysisResult& result) -> std::vector<::lsp::
   }
 
   for (lesma::Statement* stmt : ast->getChildren()) {
-    if (auto* varDecl = dynamic_cast<lesma::VarDecl*>(stmt)) {
+    if (auto* varDecl = llvm::dyn_cast_if_present<lesma::VarDecl>(stmt)) {
       std::vector<lesma::Literal*> const names = varDecl->getVarLiterals();
       std::vector<lesma::Value*> const& rs = varDecl->getResolvedSymbols();
       for (size_t i = 0; i < names.size(); ++i) {
@@ -2970,7 +2970,7 @@ auto collectDocumentSymbols(const AnalysisResult& result) -> std::vector<::lsp::
       }
       continue;
     }
-    if (auto* func = dynamic_cast<lesma::FuncDecl*>(stmt)) {
+    if (auto* func = llvm::dyn_cast_if_present<lesma::FuncDecl>(stmt)) {
       lesma::Value* value = func->getResolvedSymbol();
       std::string symName = func->getName();
       if (auto spell = lesma::OperatorUtils::surfaceSpellingForMangledOperator(symName)) {
@@ -2987,7 +2987,7 @@ auto collectDocumentSymbols(const AnalysisResult& result) -> std::vector<::lsp::
               : std::nullopt));
       continue;
     }
-    if (auto* ext = dynamic_cast<lesma::ExternFuncDecl*>(stmt)) {
+    if (auto* ext = llvm::dyn_cast_if_present<lesma::ExternFuncDecl>(stmt)) {
       lesma::Value* value = ext->getResolvedSymbol();
       symbols.push_back(makeDocumentSymbol(
           ext->getName(), ::lsp::SymbolKind::Function,
@@ -3000,7 +3000,7 @@ auto collectDocumentSymbols(const AnalysisResult& result) -> std::vector<::lsp::
               : std::nullopt));
       continue;
     }
-    if (auto* enumNode = dynamic_cast<lesma::Enum*>(stmt)) {
+    if (auto* enumNode = llvm::dyn_cast_if_present<lesma::Enum>(stmt)) {
       ::lsp::DocumentSymbol symbol = makeDocumentSymbol(
           enumNode->getIdentifier(), ::lsp::SymbolKind::Enum,
           smRangeToLspRange(result.sourceMgr.get(), result.mainBufferId, enumNode->getSpan()),
@@ -3017,7 +3017,7 @@ auto collectDocumentSymbols(const AnalysisResult& result) -> std::vector<::lsp::
       symbols.push_back(std::move(symbol));
       continue;
     }
-    if (auto* klass = dynamic_cast<lesma::Class*>(stmt)) {
+    if (auto* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt)) {
       ::lsp::DocumentSymbol symbol = makeDocumentSymbol(
           klass->getIdentifier(), ::lsp::SymbolKind::Class,
           smRangeToLspRange(result.sourceMgr.get(), result.mainBufferId, klass->getSpan()),

@@ -207,8 +207,7 @@ private:
         previousEndLine = lineOf(srcMgr, bodyExpr->getEnd());
       }
     }
-    LeadingTriviaBlock tail =
-        collectLeadingTrivia(previousEndLine, lineOf(srcMgr, node->getEnd()));
+    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, lineOf(srcMgr, node->getEnd()));
     node->setTrailingDetachedTrivia(tail.extraBlankLinesBefore, std::move(tail.comments));
   }
 
@@ -259,7 +258,7 @@ private:
     if (expression == nullptr) {
       return;
     }
-    if (auto* lambda = dynamic_cast<LambdaExpr*>(expression); lambda != nullptr) {
+    if (auto* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expression); lambda != nullptr) {
       if (lambda->isExpressionBody()) {
         attachExpression(lambda->getExpressionBody());
       } else {
@@ -270,53 +269,54 @@ private:
       }
       return;
     }
-    if (auto* binary = dynamic_cast<BinaryOp*>(expression); binary != nullptr) {
+    if (auto* binary = llvm::dyn_cast_if_present<BinaryOp>(expression); binary != nullptr) {
       attachExpression(binary->getLeft());
       attachExpression(binary->getRight());
       return;
     }
-    if (auto* unary = dynamic_cast<UnaryOp*>(expression); unary != nullptr) {
+    if (auto* unary = llvm::dyn_cast_if_present<UnaryOp>(expression); unary != nullptr) {
       attachExpression(unary->getExpression());
       return;
     }
-    if (auto* cast = dynamic_cast<CastOp*>(expression); cast != nullptr) {
+    if (auto* cast = llvm::dyn_cast_if_present<CastOp>(expression); cast != nullptr) {
       attachExpression(cast->getExpression());
       return;
     }
-    if (auto* isOp = dynamic_cast<IsOp*>(expression); isOp != nullptr) {
+    if (auto* isOp = llvm::dyn_cast_if_present<IsOp>(expression); isOp != nullptr) {
       attachExpression(isOp->getLeft());
       return;
     }
-    if (auto* dot = dynamic_cast<DotOp*>(expression); dot != nullptr) {
+    if (auto* dot = llvm::dyn_cast_if_present<DotOp>(expression); dot != nullptr) {
       attachExpression(dot->getLeft());
       attachExpression(dot->getRight());
       return;
     }
-    if (auto* subscript = dynamic_cast<SubscriptOp*>(expression); subscript != nullptr) {
+    if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expression);
+        subscript != nullptr) {
       attachExpression(subscript->getLeft());
       attachExpression(subscript->getIndex());
       return;
     }
-    if (auto* call = dynamic_cast<FuncCall*>(expression); call != nullptr) {
+    if (auto* call = llvm::dyn_cast_if_present<FuncCall>(expression); call != nullptr) {
       for (Expression* argument : call->getArguments()) {
         attachExpression(argument);
       }
       return;
     }
-    if (auto* interpolation = dynamic_cast<StringInterpolation*>(expression);
+    if (auto* interpolation = llvm::dyn_cast_if_present<StringInterpolation>(expression);
         interpolation != nullptr) {
       for (Expression* expr : interpolation->getExprs()) {
         attachExpression(expr);
       }
       return;
     }
-    if (auto* list = dynamic_cast<ListLiteral*>(expression); list != nullptr) {
+    if (auto* list = llvm::dyn_cast_if_present<ListLiteral>(expression); list != nullptr) {
       for (Expression* element : list->getElements()) {
         attachExpression(element);
       }
       return;
     }
-    if (auto* dict = dynamic_cast<DictLiteral*>(expression); dict != nullptr) {
+    if (auto* dict = llvm::dyn_cast_if_present<DictLiteral>(expression); dict != nullptr) {
       for (Expression* key : dict->getKeys()) {
         attachExpression(key);
       }
@@ -325,45 +325,44 @@ private:
       }
       return;
     }
-    if (auto* tuple = dynamic_cast<TupleLiteral*>(expression); tuple != nullptr) {
+    if (auto* tuple = llvm::dyn_cast_if_present<TupleLiteral>(expression); tuple != nullptr) {
       for (Expression* element : tuple->getElements()) {
         attachExpression(element);
       }
       return;
     }
-    if (auto* blockExpr = dynamic_cast<BlockExpr*>(expression); blockExpr != nullptr) {
+    if (auto* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expression); blockExpr != nullptr) {
       if (blockExpr->getBody() != nullptr) {
-        attachCompound(blockExpr->getBody(),
-                       lineOf(srcMgr, blockExpr->getBody()->getStart()));
+        attachCompound(blockExpr->getBody(), lineOf(srcMgr, blockExpr->getBody()->getStart()));
       }
       attachExpression(blockExpr->getTailExpr());
       return;
     }
-    if (auto* matchExpr = dynamic_cast<MatchExpr*>(expression); matchExpr != nullptr) {
+    if (auto* matchExpr = llvm::dyn_cast_if_present<MatchExpr>(expression); matchExpr != nullptr) {
       attachMatchExpr(matchExpr);
       return;
     }
   }
 
   auto attachNested(Statement* statement) -> void {
-    if (auto* ifStmt = dynamic_cast<If*>(statement); ifStmt != nullptr) {
+    if (auto* ifStmt = llvm::dyn_cast_if_present<If>(statement); ifStmt != nullptr) {
       for (Expression* condition : ifStmt->getConds()) {
         attachExpression(condition);
       }
       attachIf(ifStmt);
       return;
     }
-    if (auto* whileStmt = dynamic_cast<While*>(statement); whileStmt != nullptr) {
+    if (auto* whileStmt = llvm::dyn_cast_if_present<While>(statement); whileStmt != nullptr) {
       attachExpression(whileStmt->getCond());
       attachCompound(whileStmt->getBlock(), lineOf(srcMgr, whileStmt->getBlock()->getStart()));
       return;
     }
-    if (auto* forStmt = dynamic_cast<ForIn*>(statement); forStmt != nullptr) {
+    if (auto* forStmt = llvm::dyn_cast_if_present<ForIn>(statement); forStmt != nullptr) {
       attachExpression(forStmt->getIterable());
       attachCompound(forStmt->getBlock(), lineOf(srcMgr, forStmt->getBlock()->getStart()));
       return;
     }
-    if (auto* funcDecl = dynamic_cast<FuncDecl*>(statement); funcDecl != nullptr) {
+    if (auto* funcDecl = llvm::dyn_cast_if_present<FuncDecl>(statement); funcDecl != nullptr) {
       for (Parameter* parameter : funcDecl->getParameters()) {
         attachExpression(parameter->defaultVal.get());
       }
@@ -372,7 +371,7 @@ private:
                                               : lineOf(srcMgr, funcDecl->getEnd()));
       return;
     }
-    if (auto* traitDecl = dynamic_cast<TraitDecl*>(statement); traitDecl != nullptr) {
+    if (auto* traitDecl = llvm::dyn_cast_if_present<TraitDecl>(statement); traitDecl != nullptr) {
       std::vector<Statement*> requirements;
       for (FuncDecl* requirement : traitDecl->getRequirements()) {
         requirements.push_back(requirement);
@@ -380,7 +379,7 @@ private:
       attachStatementList(requirements, traitDecl, lineOf(srcMgr, traitDecl->getStart()));
       return;
     }
-    if (auto* classDecl = dynamic_cast<Class*>(statement); classDecl != nullptr) {
+    if (auto* classDecl = llvm::dyn_cast_if_present<Class>(statement); classDecl != nullptr) {
       std::vector<Statement*> members;
       for (VarDecl* field : classDecl->getFields()) {
         members.push_back(field);
@@ -394,28 +393,30 @@ private:
       attachStatementList(members, classDecl, lineOf(srcMgr, classDecl->getStart()));
       return;
     }
-    if (auto* enumDecl = dynamic_cast<Enum*>(statement); enumDecl != nullptr) {
+    if (auto* enumDecl = llvm::dyn_cast_if_present<Enum>(statement); enumDecl != nullptr) {
       attachEnum(enumDecl, lineOf(srcMgr, enumDecl->getStart()));
       return;
     }
-    if (auto* varDecl = dynamic_cast<VarDecl*>(statement); varDecl != nullptr) {
+    if (auto* varDecl = llvm::dyn_cast_if_present<VarDecl>(statement); varDecl != nullptr) {
       attachExpression(varDecl->getValue());
       return;
     }
-    if (auto* assignment = dynamic_cast<Assignment*>(statement); assignment != nullptr) {
+    if (auto* assignment = llvm::dyn_cast_if_present<Assignment>(statement);
+        assignment != nullptr) {
       attachExpression(assignment->getLeftHandSide());
       attachExpression(assignment->getRightHandSide());
       return;
     }
-    if (auto* exprStmt = dynamic_cast<ExpressionStatement*>(statement); exprStmt != nullptr) {
+    if (auto* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(statement);
+        exprStmt != nullptr) {
       attachExpression(exprStmt->getExpression());
       return;
     }
-    if (auto* returnStmt = dynamic_cast<Return*>(statement); returnStmt != nullptr) {
+    if (auto* returnStmt = llvm::dyn_cast_if_present<Return>(statement); returnStmt != nullptr) {
       attachExpression(returnStmt->getValue());
       return;
     }
-    if (auto* deferStmt = dynamic_cast<Defer*>(statement); deferStmt != nullptr) {
+    if (auto* deferStmt = llvm::dyn_cast_if_present<Defer>(statement); deferStmt != nullptr) {
       attachNested(deferStmt->getStatement());
     }
   }
@@ -1095,7 +1096,8 @@ auto Parser::hasExplicitTypeArgsAndParen() -> bool {
 }
 
 auto Parser::hasTypeArgsAndDot() -> bool {
-  if (!(check(TokenType::IDENTIFIER) || check(TokenType::STRING_TYPE)) || !check(TokenType::LESS, 1)) {
+  if (!(check(TokenType::IDENTIFIER) || check(TokenType::STRING_TYPE)) ||
+      !check(TokenType::LESS, 1)) {
     return false;
   }
   unsigned long off = 2;
@@ -1349,8 +1351,8 @@ auto Parser::parseMatchExpr() -> std::unique_ptr<Expression> {
     }
     llvm::SMRange armSpan{pattern.span.Start, body->getEnd()};
     (void) armSpan;
-    arms.push_back(
-        MatchArm{std::move(pattern), std::move(body), /*leadingComments=*/{}, /*extraBlankLinesBefore=*/0U});
+    arms.push_back(MatchArm{std::move(pattern), std::move(body), /*leadingComments=*/{},
+                            /*extraBlankLinesBefore=*/0U});
     while (check(TokenType::NEWLINE)) {
       advance();
     }
@@ -1378,8 +1380,7 @@ auto Parser::parseBlockExpr() -> std::unique_ptr<Expression> {
     return checkAny<TokenType::FUNC, TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
                     TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT, TokenType::LET,
                     TokenType::VAR, TokenType::IF, TokenType::WHILE, TokenType::FOR,
-                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN,
-                    TokenType::DEFER>();
+                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER>();
   };
 
   auto onlyBlockEndAfterExpression = [this]() -> bool {
@@ -1401,10 +1402,9 @@ auto Parser::parseBlockExpr() -> std::unique_ptr<Expression> {
       if (startsStatement() ||
           checkAnyInLine<TokenType::EQUAL, TokenType::PLUS_EQUAL, TokenType::MINUS_EQUAL,
                          TokenType::STAR_EQUAL, TokenType::SLASH_EQUAL, TokenType::MOD_EQUAL,
-                         TokenType::POWER_EQUAL, TokenType::AMPERSAND_EQUAL,
-                         TokenType::PIPE_EQUAL, TokenType::XOR_EQUAL,
-                         TokenType::SHIFT_LEFT_EQUAL, TokenType::SHIFT_RIGHT_EQUAL,
-                         TokenType::NULL_COALESCE_EQUAL>()) {
+                         TokenType::POWER_EQUAL, TokenType::AMPERSAND_EQUAL, TokenType::PIPE_EQUAL,
+                         TokenType::XOR_EQUAL, TokenType::SHIFT_LEFT_EQUAL,
+                         TokenType::SHIFT_RIGHT_EQUAL, TokenType::NULL_COALESCE_EQUAL>()) {
         std::unique_ptr<Statement> stmt = parseStatement(false);
         if (stmt != nullptr) {
           statements.push_back(std::move(stmt));
@@ -1424,8 +1424,7 @@ auto Parser::parseBlockExpr() -> std::unique_ptr<Expression> {
         break;
       }
       consumeNewlineOrBlockEnd();
-      statements.push_back(
-          std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr)));
+      statements.push_back(std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr)));
     } catch (const ParserError& err) {
       if (diagnosticsOut == nullptr) {
         throw;
@@ -1997,9 +1996,9 @@ auto Parser::parseFor() -> std::unique_ptr<Statement> {
 auto Parser::parseAssignment() -> std::unique_ptr<Statement> {
   auto identifier = parsePostfix();
 
-  auto* literalPtr = dynamic_cast<Literal*>(identifier.get());
-  auto* dotOpPtr = dynamic_cast<DotOp*>(identifier.get());
-  auto* subscriptPtr = dynamic_cast<SubscriptOp*>(identifier.get());
+  auto* literalPtr = llvm::dyn_cast_if_present<Literal>(identifier.get());
+  auto* dotOpPtr = llvm::dyn_cast_if_present<DotOp>(identifier.get());
+  auto* subscriptPtr = llvm::dyn_cast_if_present<SubscriptOp>(identifier.get());
 
   if ((literalPtr == nullptr || literalPtr->getType() != TokenType::IDENTIFIER) &&
       dotOpPtr == nullptr && subscriptPtr == nullptr) {
@@ -2067,8 +2066,7 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   }
 
   if (checkAny<TokenType::FUNC, TokenType::IMPORT, TokenType::CLASS, TokenType::ENUM,
-               TokenType::TYPE,
-               TokenType::TRAIT, TokenType::EXPORT>() &&
+               TokenType::TYPE, TokenType::TRAIT, TokenType::EXPORT>() &&
       !isTopLevel) {
     error(peek(), "Statement not allowed inside a block");
   }
@@ -2368,8 +2366,7 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
   }
 
   if (!checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::TRAIT,
-                TokenType::TYPE,
-                TokenType::LET, TokenType::VAR>()) {
+                TokenType::TYPE, TokenType::LET, TokenType::VAR>()) {
     error(peek(), "Can only export functions, classes, enums, traits, type aliases, and variables");
   }
 
@@ -2379,7 +2376,7 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
     statement = parseFunctionDeclaration();
   } else if (check(TokenType::LET) || check(TokenType::VAR)) {
     statement = parseVarDecl();
-    if (auto* vd = dynamic_cast<VarDecl*>(statement.get());
+    if (auto* vd = llvm::dyn_cast_if_present<VarDecl>(statement.get());
         vd != nullptr && vd->getVarLiterals().size() > 1U) {
       error(vd->getSpan(), "Cannot export destructuring declarations");
     }
@@ -2493,9 +2490,9 @@ auto Parser::parseTypeAlias() -> std::unique_ptr<Statement> {
   }
   auto aliasedType = parseType();
   consumeNewlineOrBlockEnd();
-  return std::make_unique<TypeAlias>(
-      llvm::SMRange{loc.Start, aliasedType->getEnd()}, nameTok->lexeme, nameTok->span,
-      std::move(aliasedType), isExported);
+  return std::make_unique<TypeAlias>(llvm::SMRange{loc.Start, aliasedType->getEnd()},
+                                     nameTok->lexeme, nameTok->span, std::move(aliasedType),
+                                     isExported);
 }
 
 auto Parser::parseClass() -> std::unique_ptr<Statement> {
@@ -2591,12 +2588,10 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
           bool const savedExported = isExported;
           isExported = false;
           llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
-          auto stmt = parseVarDecl(memberPrivate, memberStatic);
-          auto* varDecl = dynamic_cast<VarDecl*>(stmt.get());
-          if (varDecl != nullptr) {
+          if (auto varDecl = llvm::unique_dyn_cast_or_null<VarDecl>(
+                  parseVarDecl(memberPrivate, memberStatic))) {
             endLoc = varDecl->getEnd();
-            std::ignore = stmt.release();
-            fields.push_back(std::unique_ptr<VarDecl>(varDecl));
+            fields.push_back(std::move(varDecl));
           }
         } else if (checkAny<TokenType::FUNC>()) {
           // Class methods reuse parseFunctionDeclaration; do not inherit `export` from `export
@@ -2604,12 +2599,10 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
           bool const savedExported = isExported;
           isExported = false;
           llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
-          auto stmt = parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic);
-          auto* funcDecl = dynamic_cast<FuncDecl*>(stmt.get());
-          if (funcDecl != nullptr) {
+          if (auto funcDecl = llvm::unique_dyn_cast_or_null<FuncDecl>(
+                  parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic))) {
             endLoc = funcDecl->getEnd();
-            std::ignore = stmt.release();
-            methods.push_back(std::unique_ptr<FuncDecl>(funcDecl));
+            methods.push_back(std::move(funcDecl));
           }
         } else {
           error(peek(), "Expected field or method after `private` / `overload` / `static`");
@@ -2679,11 +2672,10 @@ auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
   } else {
     funcEndLoc = returnType->getEnd();
   }
-  return std::make_unique<FuncDecl>(llvm::SMRange{loc.Start, funcEndLoc}, functionName,
-                                    functionNameSpan, llvm::SMRange{},
-                                    std::vector<GenericParamDecl>{}, std::move(returnType),
-                                    std::move(parameters), std::move(body), false, false, false,
-                                    false, methodStatic);
+  return std::make_unique<FuncDecl>(
+      llvm::SMRange{loc.Start, funcEndLoc}, functionName, functionNameSpan, llvm::SMRange{},
+      std::vector<GenericParamDecl>{}, std::move(returnType), std::move(parameters),
+      std::move(body), false, false, false, false, methodStatic);
 }
 
 auto Parser::parseTrait() -> std::unique_ptr<Statement> {
@@ -2755,15 +2747,14 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
         if (advanceIfMatchAny<TokenType::STATIC>()) {
           methodStatic = true;
         }
-        auto stmt = parseFunctionDeclaration(false, false, methodStatic);
-        auto* funcDecl = dynamic_cast<FuncDecl*>(stmt.get());
+        auto funcDecl = llvm::unique_dyn_cast_or_null<FuncDecl>(
+            parseFunctionDeclaration(false, false, methodStatic));
         if (funcDecl == nullptr) {
           error(peek(), "Expected enum method");
           continue;
         }
         endLoc = funcDecl->getEnd();
-        std::ignore = stmt.release();
-        methods.push_back(std::unique_ptr<FuncDecl>(funcDecl));
+        methods.push_back(std::move(funcDecl));
         continue;
       }
       auto* valueToken = consume(TokenType::IDENTIFIER);

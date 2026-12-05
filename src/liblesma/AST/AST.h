@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -10,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -25,6 +27,53 @@ class Value;
 class SymbolTable;
 class Type;
 
+/** Concrete node kind, for LLVM-style RTTI (\c llvm::isa / \c llvm::dyn_cast on AST nodes). */
+enum class ASTKind : std::uint8_t {
+  // Statement and its subclasses
+  Statement,
+  Compound,
+  Enum,
+  Import,
+  TypeAlias,
+  VarDecl,
+  If,
+  While,
+  ForIn,
+  FuncDecl,
+  TraitDecl,
+  ExternFuncDecl,
+  Assignment,
+  ExpressionStatement,
+  Break,
+  Continue,
+  Return,
+  Defer,
+  UnimplementedStatement,
+  Class,
+  LastStatement = Class,
+  // Expression and its subclasses
+  Expression,
+  Literal,
+  StringInterpolation,
+  TypeExpr,
+  LambdaExpr,
+  FuncCall,
+  SuperExpr,
+  BinaryOp,
+  SubscriptOp,
+  IsOp,
+  CastOp,
+  MatchExpr,
+  BlockExpr,
+  UnaryOp,
+  ListLiteral,
+  DictLiteral,
+  TupleLiteral,
+  DotOp,
+  Else,
+  LastExpression = Else,
+};
+
 class AST {
   llvm::SMRange loc;
 
@@ -36,6 +85,7 @@ public:
   AST(AST&&) = default;
   auto operator=(AST&&) -> AST& = default;
   virtual void accept(ASTVisitor& visitor) const = 0;
+  [[nodiscard]] virtual auto getKind() const -> ASTKind = 0;
 
   [[nodiscard]] [[maybe_unused]] auto getSpan() const -> llvm::SMRange { return loc; }
   [[nodiscard]] [[maybe_unused]] auto getStart() const -> llvm::SMLoc { return loc.Start; }
@@ -51,6 +101,13 @@ public:
 };
 
 class Expression : public AST {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Expression; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() >= ASTKind::Expression && node->getKind() <= ASTKind::LastExpression;
+  }
+
+private:
   /** Flow-narrowed type within the current branch; also used by LSP hover. */
   mutable Type* lspFlowSensitiveType = nullptr;
 
@@ -69,6 +126,13 @@ struct CommentTrivia {
 };
 
 class Statement : public AST {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Statement; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() >= ASTKind::Statement && node->getKind() <= ASTKind::LastStatement;
+  }
+
+private:
   std::vector<CommentTrivia> leadingComments;
   std::optional<CommentTrivia> trailingComment;
   unsigned extraBlankLinesBefore = 0;
@@ -112,6 +176,11 @@ public:
 };
 
 class Literal : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Literal; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Literal; }
+
+private:
   std::string value;
   TokenType type;
   mutable Value* resolvedSymbol = nullptr;
@@ -145,6 +214,13 @@ public:
 
 /** Interpolated string: chunks[0] + expr[0] + chunks[1] + ... + chunks[n]. */
 class StringInterpolation : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::StringInterpolation; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::StringInterpolation;
+  }
+
+private:
   std::vector<std::string> chunks;
   std::vector<std::unique_ptr<Expression>> exprs;
   /** Same as Literal STRING: null => cstr, else boxed stdlib str. */
@@ -198,6 +274,11 @@ public:
 };
 
 class Compound : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Compound; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Compound; }
+
+private:
   std::vector<std::unique_ptr<Statement>> children;
 
 public:
@@ -234,6 +315,11 @@ public:
 };
 
 class TypeExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TypeExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TypeExpr; }
+
+private:
   std::string name;
   TokenType type;
   mutable Value* resolvedSymbol = nullptr;
@@ -350,6 +436,11 @@ struct EnumValueDecl {
 };
 
 class Enum : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Enum; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Enum; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -434,6 +525,11 @@ struct ImportedNameBinding {
 };
 
 class Import : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Import; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Import; }
+
+private:
   std::string filePath;
   std::string alias;
   llvm::SMRange aliasSpan;
@@ -473,6 +569,11 @@ public:
 };
 
 class TypeAlias : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TypeAlias; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TypeAlias; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::unique_ptr<TypeExpr> aliasedType;
@@ -504,6 +605,11 @@ public:
 };
 
 class VarDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::VarDecl; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::VarDecl; }
+
+private:
   std::vector<std::unique_ptr<Literal>> vars;
   std::unique_ptr<TypeExpr> type;
   std::unique_ptr<Expression> expr;
@@ -584,6 +690,11 @@ public:
 };
 
 class If : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::If; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::If; }
+
+private:
   std::vector<std::unique_ptr<Expression>> conds;
   std::vector<std::unique_ptr<Compound>> blocks;
   std::vector<std::vector<CommentTrivia>> branchLeadingComments;
@@ -660,6 +771,11 @@ public:
 };
 
 class While : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::While; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::While; }
+
+private:
   std::unique_ptr<Expression> cond;
   std::unique_ptr<Compound> block;
 
@@ -683,6 +799,11 @@ public:
 };
 
 class ForIn : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ForIn; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::ForIn; }
+
+private:
   std::unique_ptr<Literal> var;
   std::unique_ptr<Expression> iterable;
   std::unique_ptr<Compound> block;
@@ -736,6 +857,11 @@ public:
 };
 
 class FuncDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::FuncDecl; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::FuncDecl; }
+
+private:
   std::string name;
   llvm::SMRange nameSpan;
   /** Span of overload tokens only (`+`, `[]`, …), excluding the `operator` keyword; invalid if N/A.
@@ -875,6 +1001,11 @@ inline auto Enum::getMethods() const -> std::vector<FuncDecl*> {
 }
 
 class TraitDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TraitDecl; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TraitDecl; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -932,6 +1063,13 @@ public:
 };
 
 class ExternFuncDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ExternFuncDecl; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::ExternFuncDecl;
+  }
+
+private:
   std::string name;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -1011,6 +1149,11 @@ public:
 };
 
 class LambdaExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::LambdaExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::LambdaExpr; }
+
+private:
   std::vector<GenericParamDecl> genericParams;
   std::vector<std::unique_ptr<Parameter>> parameters;
   std::unique_ptr<TypeExpr> returnType;
@@ -1083,6 +1226,11 @@ public:
 };
 
 class FuncCall : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::FuncCall; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::FuncCall; }
+
+private:
   std::string name;
   std::vector<std::unique_ptr<TypeExpr>> explicitTypeArgs;
   std::vector<std::unique_ptr<Expression>> arguments;
@@ -1157,6 +1305,11 @@ public:
 /** `super` as the left-hand side of `super.method(...)` (constructor or instance method). */
 class SuperExpr : public Expression {
 public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::SuperExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::SuperExpr; }
+
+private:
+public:
   explicit SuperExpr(llvm::SMRange loc) : Expression(loc) {}
   void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
 
@@ -1167,6 +1320,11 @@ public:
 };
 
 class Assignment : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Assignment; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Assignment; }
+
+private:
   std::unique_ptr<Expression> lhs;
   TokenType op;
   std::unique_ptr<Expression> rhs;
@@ -1193,6 +1351,13 @@ public:
 };
 
 class ExpressionStatement : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ExpressionStatement; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::ExpressionStatement;
+  }
+
+private:
   std::unique_ptr<Expression> expr;
 
 public:
@@ -1213,6 +1378,11 @@ public:
 };
 
 class BinaryOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::BinaryOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::BinaryOp; }
+
+private:
   std::unique_ptr<Expression> left;
   TokenType op;
   std::unique_ptr<Expression> right;
@@ -1235,6 +1405,11 @@ public:
 };
 
 class SubscriptOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::SubscriptOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::SubscriptOp; }
+
+private:
   std::unique_ptr<Expression> left;
   std::unique_ptr<Expression> index;
 
@@ -1255,6 +1430,11 @@ public:
 };
 
 class IsOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::IsOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::IsOp; }
+
+private:
   std::unique_ptr<Expression> left;
   TokenType op;
   std::unique_ptr<TypeExpr> right;
@@ -1281,6 +1461,11 @@ public:
 };
 
 class CastOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::CastOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::CastOp; }
+
+private:
   std::unique_ptr<Expression> expr;
   std::unique_ptr<TypeExpr> type;
 
@@ -1323,6 +1508,11 @@ struct MatchArm {
 };
 
 class MatchExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::MatchExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::MatchExpr; }
+
+private:
   std::unique_ptr<Expression> scrutinee;
   std::vector<MatchArm> arms;
   mutable Type* resolvedType = nullptr;
@@ -1419,6 +1609,11 @@ public:
 };
 
 class BlockExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::BlockExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::BlockExpr; }
+
+private:
   std::unique_ptr<Compound> body;
   std::unique_ptr<Expression> tailExpr;
   mutable Type* resolvedType = nullptr;
@@ -1444,6 +1639,11 @@ public:
 };
 
 class UnaryOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::UnaryOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::UnaryOp; }
+
+private:
   TokenType op;
   std::unique_ptr<Expression> expr;
 
@@ -1462,6 +1662,11 @@ public:
 };
 
 class ListLiteral : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ListLiteral; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::ListLiteral; }
+
+private:
   std::vector<std::unique_ptr<Expression>> elements;
   mutable Type* resolvedType = nullptr;
 
@@ -1496,6 +1701,11 @@ public:
 };
 
 class DictLiteral : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::DictLiteral; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::DictLiteral; }
+
+private:
   std::vector<std::unique_ptr<Expression>> keys;
   std::vector<std::unique_ptr<Expression>> values;
   mutable Type* resolvedType = nullptr;
@@ -1545,6 +1755,11 @@ public:
 };
 
 class TupleLiteral : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TupleLiteral; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TupleLiteral; }
+
+private:
   std::vector<std::unique_ptr<Expression>> elements;
   mutable Type* resolvedType = nullptr;
 
@@ -1582,6 +1797,11 @@ public:
 };
 
 class DotOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::DotOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::DotOp; }
+
+private:
   std::unique_ptr<Expression> left;
   TokenType op;
   std::unique_ptr<Expression> right;
@@ -1604,6 +1824,11 @@ public:
 
 class Else : public Expression {
 public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Else; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Else; }
+
+private:
+public:
   explicit Else(llvm::SMRange loc) : Expression(loc) {}
   void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
 
@@ -1614,6 +1839,11 @@ public:
 };
 
 class Break : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Break; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Break; }
+
+private:
 public:
   explicit Break(llvm::SMRange loc) : Statement(loc) {}
   void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
@@ -1629,6 +1859,11 @@ public:
 
 class Continue : public Statement {
 public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Continue; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Continue; }
+
+private:
+public:
   explicit Continue(llvm::SMRange loc) : Statement(loc) {}
   void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
 
@@ -1642,6 +1877,11 @@ public:
 };
 
 class Return : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Return; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Return; }
+
+private:
   std::unique_ptr<Expression> value;
 
 public:
@@ -1662,6 +1902,11 @@ public:
 };
 
 class Defer : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Defer; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Defer; }
+
+private:
   std::unique_ptr<Statement> stmt;
 
 public:
@@ -1682,6 +1927,13 @@ public:
 };
 
 class UnimplementedStatement : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::UnimplementedStatement; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::UnimplementedStatement;
+  }
+
+private:
   std::string message;
 
 public:
@@ -1702,6 +1954,11 @@ public:
 };
 
 class Class : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Class; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Class; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;

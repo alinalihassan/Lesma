@@ -99,9 +99,9 @@ void insertGenericParamSymbols(SymbolTable* genericsScope,
 }
 
 [[nodiscard]] auto isControlFlowTerminator(const Statement* stmt) -> bool {
-  return stmt != nullptr && (dynamic_cast<const Return*>(stmt) != nullptr ||
-                             dynamic_cast<const Break*>(stmt) != nullptr ||
-                             dynamic_cast<const Continue*>(stmt) != nullptr);
+  return stmt != nullptr && (llvm::dyn_cast_if_present<Return>(stmt) != nullptr ||
+                             llvm::dyn_cast_if_present<Break>(stmt) != nullptr ||
+                             llvm::dyn_cast_if_present<Continue>(stmt) != nullptr);
 }
 
 /** Compares override soundness for a vtable slot: same trailing parameters and return type as the
@@ -311,7 +311,7 @@ auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& sta
     if (expressionCallsStdlibBaseLesExit(const_cast<Expression*>(expr))) {
       return false;
     }
-    if (auto const* blockExpr = dynamic_cast<const BlockExpr*>(expr)) {
+    if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
       bool bodyFallsThrough = blockExpr->getBody() == nullptr ||
                               pathLeadsToEndWithoutReturn(blockExpr->getBody()->getChildren(), 0);
       if (!bodyFallsThrough) {
@@ -319,7 +319,7 @@ auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& sta
       }
       return expressionFallsThrough(blockExpr->getTailExpr());
     }
-    if (auto const* matchExpr = dynamic_cast<const MatchExpr*>(expr)) {
+    if (auto const* matchExpr = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
       for (const MatchArm& arm : matchExpr->getArms()) {
         if (expressionFallsThrough(arm.body.get())) {
           return true;
@@ -330,22 +330,22 @@ auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& sta
     return true;
   };
   Statement* s = statements[index];
-  if (dynamic_cast<Return*>(s) != nullptr) {
+  if (llvm::dyn_cast_if_present<Return>(s) != nullptr) {
     return false; // this path returns
   }
-  if (auto* exprStmt = dynamic_cast<ExpressionStatement*>(s)) {
+  if (auto* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(s)) {
     if (!expressionFallsThrough(exprStmt->getExpression())) {
       return false; // noreturn (stdlib extern exit in base.les)
     }
   }
-  if (auto* comp = dynamic_cast<Compound*>(s)) {
+  if (auto* comp = llvm::dyn_cast_if_present<Compound>(s)) {
     // If inner block always returns, we never fall off it.
     if (!pathLeadsToEndWithoutReturn(comp->getChildren(), 0)) {
       return false;
     }
     return pathLeadsToEndWithoutReturn(statements, index + 1);
   }
-  if (auto* ifStmt = dynamic_cast<If*>(s)) {
+  if (auto* ifStmt = llvm::dyn_cast_if_present<If>(s)) {
     const auto& blocks = ifStmt->getBlocks();
     const bool someBranchFallsThrough =
         std::any_of(blocks.begin(), blocks.end(), [this](Compound* block) {
@@ -358,11 +358,11 @@ auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& sta
     }
     return false; // all branches return
   }
-  if (dynamic_cast<While*>(s) != nullptr) {
+  if (llvm::dyn_cast_if_present<While>(s) != nullptr) {
     // Can skip loop (0 iterations) and reach next statement.
     return pathLeadsToEndWithoutReturn(statements, index + 1);
   }
-  if (dynamic_cast<ForIn*>(s) != nullptr) {
+  if (llvm::dyn_cast_if_present<ForIn>(s) != nullptr) {
     return pathLeadsToEndWithoutReturn(statements, index + 1);
   }
   // VarDecl, Assignment, ExpressionStatement, Break, Continue, Defer, etc.: fall through
@@ -569,18 +569,18 @@ auto Typechecker::isMutableListReceiver(const Expression* expr) -> bool {
   if (expr == nullptr) {
     return true;
   }
-  if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     if (lit->getType() != TokenType::IDENTIFIER) {
       return true;
     }
     Value* symbol = scope->lookup(lit->getValue());
     return symbol == nullptr || symbol->getMutability();
   }
-  if (auto const* sub = dynamic_cast<const SubscriptOp*>(expr)) {
+  if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     return isMutableListReceiver(sub->getLeft());
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
-    auto const* rightLit = dynamic_cast<const Literal*>(dot->getRight());
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
+    auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight());
     if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER) {
       return true;
     }
@@ -1105,7 +1105,7 @@ void Typechecker::registerEnumSyntheticMembers(const Enum* node, Type* enumTypeP
 auto Typechecker::tryLookupFunctionViaDotImportLiterals(const DotOp* node, const std::string& name,
                                                         const std::vector<Type*>& methodArgTypes)
     -> Value* {
-  auto* leftLit = dynamic_cast<Literal*>(node->getLeft());
+  auto* leftLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
   if (leftLit == nullptr || leftLit->getType() != TokenType::IDENTIFIER) {
     return nullptr;
   }
@@ -1308,13 +1308,13 @@ void Typechecker::finalizeResolvedMethodCallTyping(
 }
 
 void Typechecker::handleDotOpTyImportReceiver(const DotOp* node) {
-  if (auto* leftLit = dynamic_cast<Literal*>(node->getLeft());
+  if (auto* leftLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
       leftLit != nullptr && leftLit->getType() == TokenType::IDENTIFIER) {
     if (Value* modSym = scope->lookup(leftLit->getValue())) {
       markValueRead(modSym);
     }
   }
-  if (auto* idLit = dynamic_cast<Literal*>(node->getRight());
+  if (auto* idLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
       idLit != nullptr && idLit->getType() == TokenType::IDENTIFIER) {
     std::string const alias = result->getName();
     auto pathIt = importAliasToPath.find(alias);
@@ -1335,7 +1335,7 @@ void Typechecker::handleDotOpTyImportReceiver(const DotOp* node) {
       }
     }
   }
-  if (auto* fc = dynamic_cast<FuncCall*>(node->getRight())) {
+  if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
     std::string alias = result->getName();
     auto pathIt = importAliasToPath.find(alias);
     if (pathIt != importAliasToPath.end()) {
@@ -1391,7 +1391,7 @@ auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* no
     -> bool {
   bool hasStringLit = false;
   for (Expression* arg : node->getArguments()) {
-    if (auto* lit = dynamic_cast<Literal*>(arg);
+    if (auto* lit = llvm::dyn_cast_if_present<Literal>(arg);
         lit != nullptr && lit->getType() == TokenType::STRING) {
       hasStringLit = true;
       break;
@@ -1402,7 +1402,7 @@ auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* no
   }
   argTypes.clear();
   for (Expression* arg : node->getArguments()) {
-    if (auto* lit = dynamic_cast<Literal*>(arg);
+    if (auto* lit = llvm::dyn_cast_if_present<Literal>(arg);
         lit != nullptr && lit->getType() == TokenType::STRING) {
       Type* cstrT = types.primitive(BaseType::TY_STRING);
       visitExprWithExpectedType(lit, cstrT);
@@ -1461,7 +1461,7 @@ void Typechecker::visitCallArgumentsIgnoringResult(const FuncCall* fc) {
 
 void Typechecker::tryPeelDotReceiverFromNamedImportStub(const DotOp* node, Type*& base,
                                                         bool& dotLeftDenotesTypeName) {
-  auto* leftLit = dynamic_cast<Literal*>(node->getLeft());
+  auto* leftLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
   if (leftLit == nullptr || leftLit->getType() != TokenType::IDENTIFIER ||
       result->getCategory() != ValueCategory::MODULE_SYMBOL || base == nullptr ||
       !base->is(BaseType::TY_IMPORT)) {
@@ -1481,7 +1481,7 @@ void Typechecker::tryPeelDotReceiverFromNamedImportStub(const DotOp* node, Type*
   } else if (auto pathIt = importAliasToPath.find(leftLit->getValue());
              pathIt != importAliasToPath.end()) {
     if (SymbolTable* imp = getOrTypecheckImport(pathIt->second)) {
-      if (auto* rightId = dynamic_cast<Literal*>(node->getRight());
+      if (auto* rightId = llvm::dyn_cast_if_present<Literal>(node->getRight());
           rightId != nullptr && rightId->getType() == TokenType::IDENTIFIER) {
         if (Value* exported = imp->lookup(rightId->getValue());
             exported != nullptr && exported->getType() != nullptr &&
@@ -4084,7 +4084,7 @@ auto Typechecker::visit(const Compound* node) -> void {
     }
     // A run of class declarations may refer to each other; anything else (top-level code calling
     // a trait default method, say) needs the classes' impls checked first.
-    if (topLevelDeclarations && dynamic_cast<Class*>(elem) == nullptr) {
+    if (topLevelDeclarations && llvm::dyn_cast_if_present<Class>(elem) == nullptr) {
       runPendingTraitImplChecks();
     }
     try {
@@ -4092,7 +4092,7 @@ auto Typechecker::visit(const Compound* node) -> void {
     } catch (const TypeCheckError& err) {
       recoverFromTypeError(err);
     }
-    if (auto* ifStmt = dynamic_cast<If*>(elem)) {
+    if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
       fillUnionNarrowingForFollowingStatements(
           ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
     }
@@ -4361,7 +4361,7 @@ void Typechecker::warnShadowingFromEnclosing(const std::string& name, llvm::SMRa
 }
 
 auto Typechecker::tryGetLiteralBool(const Expression* e, bool& outValue) -> bool {
-  const auto* lit = dynamic_cast<const Literal*>(e);
+  const auto* lit = llvm::dyn_cast_if_present<Literal>(e);
   if (lit == nullptr) {
     return false;
   }
@@ -4393,7 +4393,7 @@ void Typechecker::warnIfTrivialBoolCondition(const Expression* cond) {
   if (warningDiagnostics == nullptr || declarationPass || cond == nullptr) {
     return;
   }
-  if (dynamic_cast<const Else*>(cond) != nullptr) {
+  if (llvm::dyn_cast_if_present<Else>(cond) != nullptr) {
     return;
   }
   bool v = false;
@@ -4568,7 +4568,7 @@ auto Typechecker::visit(const VarDecl* node) -> void {
   if (declType != nullptr && declType->is(BaseType::TY_FUNCTION)) {
     symbol->setStoresFuncValuePair(true);
   }
-  if (auto* lam = dynamic_cast<LambdaExpr*>(node->getValue())) {
+  if (auto* lam = llvm::dyn_cast_if_present<LambdaExpr>(node->getValue())) {
     symbol->setOriginLambdaExpr(lam);
   }
   node->setResolvedSymbol(symbol.get());
@@ -4619,31 +4619,31 @@ auto Typechecker::resolvedTypeIgnoringFlowNarrowing(const Expression* expr) -> T
   if (expr == nullptr) {
     return nullptr;
   }
-  if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     Value* const resolvedSymbol = lit->getResolvedSymbol();
     return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
   }
-  if (auto const* sip = dynamic_cast<const StringInterpolation*>(expr)) {
+  if (auto const* sip = llvm::dyn_cast_if_present<StringInterpolation>(expr)) {
     return sip->getResolvedStrClassType();
   }
-  if (auto const* typeExpr = dynamic_cast<const TypeExpr*>(expr)) {
+  if (auto const* typeExpr = llvm::dyn_cast_if_present<TypeExpr>(expr)) {
     Value* const resolvedSymbol = typeExpr->getResolvedSymbol();
     return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
   }
-  if (auto const* call = dynamic_cast<const FuncCall*>(expr)) {
+  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
     Value* const resolvedSymbol = call->getResolvedSymbol();
     return resolvedSymbol != nullptr && resolvedSymbol->getType() != nullptr
                ? resolvedSymbol->getType()->getReturnType()
                : nullptr;
   }
-  if (auto const* lambda = dynamic_cast<const LambdaExpr*>(expr)) {
+  if (auto const* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expr)) {
     Value* const resolvedSymbol = lambda->getResolvedSymbol();
     return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
   }
-  if (auto const* castOp = dynamic_cast<const CastOp*>(expr)) {
+  if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
     return resolveType(castOp->getType());
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     Type* baseType = resolvedTypeIgnoringFlowNarrowing(dot->getLeft());
     if (baseType == nullptr) {
       return nullptr;
@@ -4651,13 +4651,13 @@ auto Typechecker::resolvedTypeIgnoringFlowNarrowing(const Expression* expr) -> T
     if (baseType->is(BaseType::TY_PTR) && baseType->getElementType() != nullptr) {
       baseType = baseType->getElementType();
     }
-    if (auto const* rightCall = dynamic_cast<const FuncCall*>(dot->getRight())) {
+    if (auto const* rightCall = llvm::dyn_cast_if_present<FuncCall>(dot->getRight())) {
       Value* const resolvedSymbol = rightCall->getResolvedSymbol();
       return resolvedSymbol != nullptr && resolvedSymbol->getType() != nullptr
                  ? resolvedSymbol->getType()->getReturnType()
                  : nullptr;
     }
-    auto const* rightLit = dynamic_cast<const Literal*>(dot->getRight());
+    auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight());
     if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER ||
         !baseType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
       return nullptr;
@@ -4687,7 +4687,7 @@ void Typechecker::invalidateUnionNarrowingForSymbol(Value* sym) {
 }
 
 auto Typechecker::isStableSubscriptNarrowingIndex(const Expression* expr) const -> bool {
-  auto const* lit = dynamic_cast<const Literal*>(expr);
+  auto const* lit = llvm::dyn_cast_if_present<Literal>(expr);
   if (lit == nullptr) {
     return false;
   }
@@ -4698,7 +4698,7 @@ auto Typechecker::rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value* {
   if (lhs == nullptr) {
     return nullptr;
   }
-  if (auto const* lit = dynamic_cast<Literal*>(lhs)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(lhs)) {
     if (lit->getType() != TokenType::IDENTIFIER) {
       return nullptr;
     }
@@ -4707,10 +4707,10 @@ auto Typechecker::rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value* {
     }
     return scope->lookup(lit->getValue());
   }
-  if (auto* dot = dynamic_cast<DotOp*>(lhs)) {
+  if (auto* dot = llvm::dyn_cast_if_present<DotOp>(lhs)) {
     return rootStorageSymbolForAssignmentLhs(dot->getLeft());
   }
-  if (auto* sub = dynamic_cast<SubscriptOp*>(lhs)) {
+  if (auto* sub = llvm::dyn_cast_if_present<SubscriptOp>(lhs)) {
     return rootStorageSymbolForAssignmentLhs(sub->getLeft());
   }
   return nullptr;
@@ -4720,7 +4720,7 @@ auto Typechecker::assignmentStorageTypeForDotLhs(const DotOp* lhs, Type* fallbac
   if (lhs == nullptr) {
     return fallbackType;
   }
-  auto* rightLit = dynamic_cast<Literal*>(lhs->getRight());
+  auto* rightLit = llvm::dyn_cast_if_present<Literal>(lhs->getRight());
   if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER) {
     return fallbackType;
   }
@@ -4808,11 +4808,11 @@ auto Typechecker::appendUnionNarrowingExprKey(std::string& out, const Expression
   if (expr == nullptr) {
     return false;
   }
-  if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     return appendUnionNarrowingLiteralKey(out, lit);
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
-    auto const* right = dynamic_cast<const Literal*>(dot->getRight());
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
+    auto const* right = llvm::dyn_cast_if_present<Literal>(dot->getRight());
     if (right == nullptr || right->getType() != TokenType::IDENTIFIER ||
         !appendUnionNarrowingExprKey(out, dot->getLeft())) {
       return false;
@@ -4820,7 +4820,7 @@ auto Typechecker::appendUnionNarrowingExprKey(std::string& out, const Expression
     out += "." + right->getValue();
     return true;
   }
-  if (auto const* sub = dynamic_cast<const SubscriptOp*>(expr)) {
+  if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     if (!appendUnionNarrowingExprKey(out, sub->getLeft())) {
       return false;
     }
@@ -4839,7 +4839,7 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
   if (expr == nullptr) {
     return std::nullopt;
   }
-  if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     if (lit->getType() != TokenType::IDENTIFIER) {
       return std::nullopt;
     }
@@ -4852,16 +4852,16 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
     }
     return unionNarrowingStableKeyForSymbol(root);
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     auto key = tryGetUnionNarrowingKey(dot->getLeft());
-    auto const* right = dynamic_cast<const Literal*>(dot->getRight());
+    auto const* right = llvm::dyn_cast_if_present<Literal>(dot->getRight());
     if (!key.has_value() || right == nullptr || right->getType() != TokenType::IDENTIFIER) {
       return std::nullopt;
     }
     key->accessPath += "." + right->getValue();
     return key;
   }
-  if (auto const* sub = dynamic_cast<const SubscriptOp*>(expr)) {
+  if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     auto key = tryGetUnionNarrowingKey(sub->getLeft());
     if (!key.has_value()) {
       return std::nullopt;
@@ -4947,7 +4947,7 @@ void Typechecker::appendExcludedTypesFromPriorIsArms(const If* node, unsigned bl
                                                      const UnionNarrowingStableKey& key,
                                                      Type* unionTy, std::vector<Type*>& excluded) {
   for (unsigned i = 0; i < blockIndex; ++i) {
-    const auto* isPrev = dynamic_cast<const IsOp*>(node->getConds()[i]);
+    const auto* isPrev = llvm::dyn_cast_if_present<IsOp>(node->getConds()[i]);
     if (isPrev == nullptr || isPrev->getOperator() != TokenType::IS) {
       continue;
     }
@@ -4975,11 +4975,11 @@ auto Typechecker::fillUnionNarrowingForIfBlock(
     return;
   }
   Expression* cond = node->getConds()[blockIndex];
-  if (dynamic_cast<const Else*>(cond) != nullptr) {
+  if (llvm::dyn_cast_if_present<Else>(cond) != nullptr) {
     if (blockIndex == 0) {
       return;
     }
-    const auto* is0 = dynamic_cast<const IsOp*>(node->getConds()[0]);
+    const auto* is0 = llvm::dyn_cast_if_present<IsOp>(node->getConds()[0]);
     if (is0 == nullptr) {
       return;
     }
@@ -5016,7 +5016,7 @@ auto Typechecker::fillUnionNarrowingForIfBlock(
     }
     return;
   }
-  const auto* is = dynamic_cast<const IsOp*>(cond);
+  const auto* is = llvm::dyn_cast_if_present<IsOp>(cond);
   if (is == nullptr) {
     collectUnionNarrowingForConditionAssumption(cond, true, out);
     return;
@@ -5081,7 +5081,7 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(
   if (cond == nullptr) {
     return false;
   }
-  if (auto const* binary = dynamic_cast<const BinaryOp*>(cond)) {
+  if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(cond)) {
     bool const propagateChildren = (binary->getOperator() == TokenType::AND && assumeTrue) ||
                                    (binary->getOperator() == TokenType::OR && !assumeTrue);
     if (!propagateChildren) {
@@ -5135,7 +5135,7 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(
     return leftCollected || rightCollected;
   }
 
-  const auto* is = dynamic_cast<const IsOp*>(cond);
+  const auto* is = llvm::dyn_cast_if_present<IsOp>(cond);
   if (is == nullptr) {
     return false;
   }
@@ -5371,7 +5371,7 @@ auto Typechecker::registerTraitsFromImportedModule(const std::string& absolutePa
   SymbolTable* savedScope = scope;
   scope = it->second->rootScope.get();
   for (Statement* stmt : ast->getChildren()) {
-    if (auto* tr = dynamic_cast<TraitDecl*>(stmt)) {
+    if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
       if (!traitRegistry.contains(tr->getIdentifier())) {
         traitRegistry[tr->getIdentifier()] = tr;
         traitMethodSignatures[tr->getIdentifier()].clear();
@@ -5783,7 +5783,7 @@ auto Typechecker::hoistClassDeclarations(const Compound* node) -> void {
   // naming a class declared further down), as in Python or TypeScript: declare every class's
   // name before any class body is checked.
   for (Statement* elem : node->getChildren()) {
-    auto* classNode = dynamic_cast<Class*>(elem);
+    auto* classNode = llvm::dyn_cast_if_present<Class>(elem);
     if (classNode == nullptr) {
       continue;
     }
@@ -6349,7 +6349,7 @@ auto Typechecker::visit(const Assignment* node) -> void {
     }
   };
 
-  if (auto* lit = dynamic_cast<Literal*>(node->getLeftHandSide())) {
+  if (auto* lit = llvm::dyn_cast_if_present<Literal>(node->getLeftHandSide())) {
     Value* sym = scope->lookup(lit->getValue());
     if (sym == nullptr) {
       throw TypeCheckError(node->getSpan(), "Variable not found: {}", lit->getValue());
@@ -6399,13 +6399,13 @@ auto Typechecker::visit(const Assignment* node) -> void {
     invalidateUnionNarrowingForSymbol(sym);
     return;
   }
-  if (dynamic_cast<DotOp*>(node->getLeftHandSide()) != nullptr) {
+  if (llvm::dyn_cast_if_present<DotOp>(node->getLeftHandSide()) != nullptr) {
     auto* dotLhs = static_cast<DotOp*>(node->getLeftHandSide());
-    if (auto* dot = dynamic_cast<DotOp*>(node->getLeftHandSide())) {
-      if (auto* leftLit = dynamic_cast<Literal*>(dot->getLeft())) {
+    if (auto* dot = llvm::dyn_cast_if_present<DotOp>(node->getLeftHandSide())) {
+      if (auto* leftLit = llvm::dyn_cast_if_present<Literal>(dot->getLeft())) {
         if (leftLit->getType() == TokenType::IDENTIFIER &&
             importAliasToPath.contains(leftLit->getValue())) {
-          if (auto* rightLit = dynamic_cast<Literal*>(dot->getRight())) {
+          if (auto* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight())) {
             if (rightLit->getType() == TokenType::IDENTIFIER) {
               SymbolTable* imp = getOrTypecheckImport(importAliasToPath[leftLit->getValue()]);
               if (imp != nullptr) {
@@ -6457,8 +6457,8 @@ auto Typechecker::visit(const Assignment* node) -> void {
     invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(node->getLeftHandSide()));
     return;
   }
-  if (auto* subscript = dynamic_cast<SubscriptOp*>(node->getLeftHandSide())) {
-    if (auto* baseLit = dynamic_cast<Literal*>(subscript->getLeft())) {
+  if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide())) {
+    if (auto* baseLit = llvm::dyn_cast_if_present<Literal>(subscript->getLeft())) {
       Value* sym = scope->lookup(baseLit->getValue());
       if (sym != nullptr && !sym->getMutability()) {
         throw TypeCheckError(node->getSpan(), "Cannot assign through immutable variable {}",
@@ -7164,7 +7164,7 @@ auto Typechecker::visit(const BinaryOp* node) -> void {
         root != nullptr && root->getType() != nullptr && isNullableType(root->getType())) {
       return root->getType();
     }
-    if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+    if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
       Type* storageType = assignmentStorageTypeForDotLhs(const_cast<DotOp*>(dot), currentType);
       if (storageType != nullptr && isNullableType(storageType)) {
         return storageType;
@@ -7172,8 +7172,8 @@ auto Typechecker::visit(const BinaryOp* node) -> void {
     }
     return nullptr;
   };
-  auto const* leftNullLit = dynamic_cast<const Literal*>(node->getLeft());
-  auto const* rightNullLit = dynamic_cast<const Literal*>(node->getRight());
+  auto const* leftNullLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
+  auto const* rightNullLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
   bool const leftIsNull = leftNullLit != nullptr && leftNullLit->getType() == TokenType::NIL;
   bool const rightIsNull = rightNullLit != nullptr && rightNullLit->getType() == TokenType::NIL;
   Type* leftTypeForCheck = left->getType();
@@ -7206,7 +7206,7 @@ auto Typechecker::visit(const BinaryOp* node) -> void {
     emitWarning(node->getSpan(), "Comparison is always true after flow narrowing");
   }
   auto extractConstantShiftCount = [](const Expression* expr) -> std::optional<long long> {
-    if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+    if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
       if (lit->getType() == TokenType::INTEGER) {
         if (auto v = parseLesmaIntegerLiteral(lit->getValue())) {
           return *v;
@@ -7215,11 +7215,11 @@ auto Typechecker::visit(const BinaryOp* node) -> void {
       }
       return std::nullopt;
     }
-    if (auto const* unary = dynamic_cast<const UnaryOp*>(expr)) {
+    if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr)) {
       if (unary->getOperator() != TokenType::MINUS) {
         return std::nullopt;
       }
-      auto const* lit = dynamic_cast<const Literal*>(unary->getExpression());
+      auto const* lit = llvm::dyn_cast_if_present<Literal>(unary->getExpression());
       if (lit == nullptr || lit->getType() != TokenType::INTEGER) {
         return std::nullopt;
       }
@@ -7233,7 +7233,7 @@ auto Typechecker::visit(const BinaryOp* node) -> void {
   if ((node->getOperator() == TokenType::SLASH || node->getOperator() == TokenType::MOD) &&
       left->getType() != nullptr && right->getType() != nullptr &&
       !left->getType()->is(BaseType::TY_GENERIC) && !right->getType()->is(BaseType::TY_GENERIC)) {
-    auto* zeroLit = dynamic_cast<Literal*>(node->getRight());
+    auto* zeroLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
     if (zeroLit != nullptr && zeroLit->getType() == TokenType::INTEGER) {
       auto const z = parseLesmaIntegerLiteral(zeroLit->getValue());
       if (z.has_value() && *z == 0) {
@@ -7272,7 +7272,7 @@ auto Typechecker::visit(const SubscriptOp* node) -> void {
   Type* baseType = typeOf(node->getLeft());
   Type* indexType = typeOf(node->getIndex());
   if (baseType != nullptr && baseType->is(BaseType::TY_TUPLE)) {
-    auto* idxLit = dynamic_cast<Literal*>(node->getIndex());
+    auto* idxLit = llvm::dyn_cast_if_present<Literal>(node->getIndex());
     if (idxLit == nullptr || idxLit->getType() != TokenType::INTEGER) {
       throw TypeCheckError(node->getIndex()->getSpan(),
                            "Tuple index must be a non-negative integer literal");
@@ -7305,7 +7305,7 @@ auto Typechecker::visit(const SubscriptOp* node) -> void {
       throw TypeCheckError(node->getIndex()->getSpan(), "List index must be int, got {}",
                            indexType != nullptr ? indexType->toString() : "unknown");
     }
-    if (auto* idxLit = dynamic_cast<Literal*>(node->getIndex());
+    if (auto* idxLit = llvm::dyn_cast_if_present<Literal>(node->getIndex());
         idxLit != nullptr && idxLit->getType() == TokenType::INTEGER) {
       long long idxVal = 0;
       if (auto idxOpt = parseLesmaIntegerLiteral(idxLit->getValue())) {
@@ -7336,7 +7336,7 @@ void Typechecker::typecheckDotOpSuperDispatch(const DotOp* node) {
     throw TypeCheckError(node->getSpan(),
                          "`super` is only valid in a method of a class that has a superclass");
   }
-  auto* fc = dynamic_cast<FuncCall*>(node->getRight());
+  auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
   if (fc == nullptr) {
     throw TypeCheckError(node->getSpan(), "`super` must be used in a call: super.method(...)");
   }
@@ -7370,7 +7370,7 @@ void Typechecker::typecheckDotOpSuperDispatch(const DotOp* node) {
 
 void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type* base,
                                                         bool dotLeftDenotesTypeName) {
-  if (auto* fc = dynamic_cast<FuncCall*>(node->getRight())) {
+  if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
     if (isStdListClassType(base) && isMutatingListFunction(fc->getName()) &&
         !isMutableListReceiver(node->getLeft())) {
       throw TypeCheckError(node->getSpan(),
@@ -7445,7 +7445,7 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type*
         });
     return;
   }
-  auto* rightLit = dynamic_cast<Literal*>(node->getRight());
+  auto* rightLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
   if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER) {
     throw TypeCheckError(node->getSpan(), "Expected field name or method call after dot");
   }
@@ -7509,7 +7509,7 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type*
 
 auto Typechecker::visit(const DotOp* node) -> void {
   node->setLspFlowSensitiveType(nullptr);
-  if (dynamic_cast<const SuperExpr*>(node->getLeft()) != nullptr) {
+  if (llvm::dyn_cast_if_present<SuperExpr>(node->getLeft()) != nullptr) {
     typecheckDotOpSuperDispatch(node);
     return;
   }
@@ -7532,7 +7532,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
     throw TypeCheckError(node->getSpan(), "Dot operator on unknown type");
   }
   if (base->is(BaseType::TY_VOID)) {
-    if (auto* fc = dynamic_cast<FuncCall*>(node->getRight())) {
+    if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
       visitCallArgumentsIgnoringResult(fc);
     }
     result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
@@ -7546,7 +7546,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
     base = base->getElementType();
   }
   if (base->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    if (auto* fc = dynamic_cast<FuncCall*>(node->getRight())) {
+    if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
       std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
       Type* retType = resolveMethodReturnType(base, fc->getName(), argTypes, node->getSpan());
       if (retType == nullptr) {
@@ -7561,7 +7561,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
     throw TypeCheckError(node->getSpan(), "Expected method call after dot on trait value");
   }
   if (base->is(BaseType::TY_UNION)) {
-    auto* fc = dynamic_cast<FuncCall*>(node->getRight());
+    auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
     if (fc == nullptr) {
       throw TypeCheckError(node->getSpan(),
                            "Dot on a union requires a method call (fields are not supported)");
@@ -7571,7 +7571,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
     return;
   }
   if (base->is(BaseType::TY_ARRAY)) {
-    if (auto* call = dynamic_cast<FuncCall*>(node->getRight())) {
+    if (auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
       if (visitListMethodCall(base, node, call)) {
         applyFlowNarrowing();
         return;
@@ -7580,7 +7580,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
     throw TypeCheckError(node->getSpan(), "Expected supported list method after dot");
   }
   if (base->is(BaseType::TY_GENERIC)) {
-    if (auto* fc = dynamic_cast<FuncCall*>(node->getRight())) {
+    if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
       const std::string& gname = base->getGenericName();
       auto bit = currentGenericParamTraitBounds.find(gname);
       if (bit != currentGenericParamTraitBounds.end()) {
@@ -7733,7 +7733,7 @@ auto Typechecker::visit(const MatchExpr* node) -> void {
     if (expressionCallsStdlibBaseLesExit(const_cast<Expression*>(expr))) {
       return false;
     }
-    if (auto const* blockExpr = dynamic_cast<const BlockExpr*>(expr)) {
+    if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
       bool bodyFallsThrough = blockExpr->getBody() == nullptr ||
                               pathLeadsToEndWithoutReturn(blockExpr->getBody()->getChildren(), 0);
       if (!bodyFallsThrough) {
@@ -7741,7 +7741,7 @@ auto Typechecker::visit(const MatchExpr* node) -> void {
       }
       return expressionFallsThrough(blockExpr->getTailExpr());
     }
-    if (auto const* matchExpr = dynamic_cast<const MatchExpr*>(expr)) {
+    if (auto const* matchExpr = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
       for (const MatchArm& nestedArm : matchExpr->getArms()) {
         if (expressionFallsThrough(nestedArm.body.get())) {
           return true;

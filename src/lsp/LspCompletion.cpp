@@ -71,7 +71,7 @@ void scanStatementForInnermostTrait(Statement* stmt, unsigned targetOffset, llvm
   if (stmt == nullptr) {
     return;
   }
-  if (auto* tr = dynamic_cast<TraitDecl*>(stmt)) {
+  if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
     llvm::SMRange const span = tr->getSpan();
     if (span.isValid()) {
       unsigned const start = getOffsetFromSMLoc(srcMgr, bufferId, span.Start);
@@ -86,33 +86,33 @@ void scanStatementForInnermostTrait(Statement* stmt, unsigned targetOffset, llvm
     }
     return;
   }
-  if (auto* compound = dynamic_cast<Compound*>(stmt)) {
+  if (auto* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
     scanCompoundForInnermostTrait(compound, targetOffset, srcMgr, bufferId, best, bestLen);
     return;
   }
-  if (auto* klass = dynamic_cast<Class*>(stmt)) {
+  if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
     for (FuncDecl* method : klass->getMethods()) {
       scanCompoundForInnermostTrait(method->getBody(), targetOffset, srcMgr, bufferId, best,
                                     bestLen);
     }
     return;
   }
-  if (auto* func = dynamic_cast<FuncDecl*>(stmt)) {
+  if (auto* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
     scanCompoundForInnermostTrait(func->getBody(), targetOffset, srcMgr, bufferId, best, bestLen);
     return;
   }
-  if (auto* ifStmt = dynamic_cast<If*>(stmt)) {
+  if (auto* ifStmt = llvm::dyn_cast_if_present<If>(stmt)) {
     for (Compound* block : ifStmt->getBlocks()) {
       scanCompoundForInnermostTrait(block, targetOffset, srcMgr, bufferId, best, bestLen);
     }
     return;
   }
-  if (auto* whileStmt = dynamic_cast<While*>(stmt)) {
+  if (auto* whileStmt = llvm::dyn_cast_if_present<While>(stmt)) {
     scanCompoundForInnermostTrait(whileStmt->getBlock(), targetOffset, srcMgr, bufferId, best,
                                   bestLen);
     return;
   }
-  if (auto* forIn = dynamic_cast<ForIn*>(stmt)) {
+  if (auto* forIn = llvm::dyn_cast_if_present<ForIn>(stmt)) {
     scanCompoundForInnermostTrait(forIn->getBlock(), targetOffset, srcMgr, bufferId, best, bestLen);
   }
 }
@@ -614,7 +614,7 @@ auto resolvedTypeForCompletionExpr(const Expression* expr) -> Type* {
   if (expr == nullptr) {
     return nullptr;
   }
-  if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     Value* resolved = lit->getResolvedSymbol();
     if (resolved != nullptr && resolved->getType() != nullptr) {
       return lit->getLspFlowSensitiveType() != nullptr ? lit->getLspFlowSensitiveType()
@@ -622,13 +622,13 @@ auto resolvedTypeForCompletionExpr(const Expression* expr) -> Type* {
     }
     return nullptr;
   }
-  if (auto const* call = dynamic_cast<const FuncCall*>(expr)) {
+  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
     Value* resolved = call->getResolvedSymbol();
     return resolved != nullptr && resolved->getType() != nullptr
                ? resolved->getType()->getReturnType()
                : nullptr;
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     Type* baseType = resolvedTypeForCompletionExpr(dot->getLeft());
     if (baseType == nullptr) {
       return nullptr;
@@ -636,20 +636,20 @@ auto resolvedTypeForCompletionExpr(const Expression* expr) -> Type* {
     if (baseType->is(BaseType::TY_PTR) && baseType->getElementType() != nullptr) {
       baseType = baseType->getElementType();
     }
-    if (auto const* rightLit = dynamic_cast<const Literal*>(dot->getRight())) {
+    if (auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight())) {
       return resolveMemberFieldType(baseType, rightLit->getValue());
     }
-    if (auto const* rightCall = dynamic_cast<const FuncCall*>(dot->getRight())) {
+    if (auto const* rightCall = llvm::dyn_cast_if_present<FuncCall>(dot->getRight())) {
       Value* resolved = rightCall->getResolvedSymbol();
       return resolved != nullptr && resolved->getType() != nullptr
                  ? resolved->getType()->getReturnType()
                  : nullptr;
     }
   }
-  if (auto const* match = dynamic_cast<const MatchExpr*>(expr)) {
+  if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
     return match->getResolvedType();
   }
-  if (auto const* blockExpr = dynamic_cast<const BlockExpr*>(expr)) {
+  if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
     return blockExpr->getResolvedType();
   }
   return nullptr;
@@ -674,7 +674,7 @@ void appendMatchWalkExpr(const AnalysisResult& result, unsigned offset,
   if (offset < start || offset > end) {
     return;
   }
-  if (auto const* match = dynamic_cast<const MatchExpr*>(expr)) {
+  if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
     appendMatchWalkExpr(result, offset, out, seen, match->getScrutinee());
     Type* matchType = resolvedTypeForCompletionExpr(match->getScrutinee());
     for (const MatchArm& arm : match->getArms()) {
@@ -732,51 +732,51 @@ void appendMatchWalkExpr(const AnalysisResult& result, unsigned offset,
     }
     return;
   }
-  if (auto const* blockExpr = dynamic_cast<const BlockExpr*>(expr)) {
+  if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
     appendMatchWalkStmt(result, offset, out, seen, blockExpr->getBody());
     appendMatchWalkExpr(result, offset, out, seen, blockExpr->getTailExpr());
     return;
   }
-  if (auto const* call = dynamic_cast<const FuncCall*>(expr)) {
+  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
     for (Expression* arg : call->getArguments()) {
       appendMatchWalkExpr(result, offset, out, seen, arg);
     }
     return;
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     appendMatchWalkExpr(result, offset, out, seen, dot->getLeft());
     appendMatchWalkExpr(result, offset, out, seen, dot->getRight());
     return;
   }
-  if (auto const* binary = dynamic_cast<const BinaryOp*>(expr)) {
+  if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr)) {
     appendMatchWalkExpr(result, offset, out, seen, binary->getLeft());
     appendMatchWalkExpr(result, offset, out, seen, binary->getRight());
     return;
   }
-  if (auto const* unary = dynamic_cast<const UnaryOp*>(expr)) {
+  if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr)) {
     appendMatchWalkExpr(result, offset, out, seen, unary->getExpression());
     return;
   }
-  if (auto const* castOp = dynamic_cast<const CastOp*>(expr)) {
+  if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
     appendMatchWalkExpr(result, offset, out, seen, castOp->getExpression());
     return;
   }
-  if (auto const* isOp = dynamic_cast<const IsOp*>(expr)) {
+  if (auto const* isOp = llvm::dyn_cast_if_present<IsOp>(expr)) {
     appendMatchWalkExpr(result, offset, out, seen, isOp->getLeft());
     return;
   }
-  if (auto const* subscript = dynamic_cast<const SubscriptOp*>(expr)) {
+  if (auto const* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     appendMatchWalkExpr(result, offset, out, seen, subscript->getLeft());
     appendMatchWalkExpr(result, offset, out, seen, subscript->getIndex());
     return;
   }
-  if (auto const* list = dynamic_cast<const ListLiteral*>(expr)) {
+  if (auto const* list = llvm::dyn_cast_if_present<ListLiteral>(expr)) {
     for (Expression* el : list->getElements()) {
       appendMatchWalkExpr(result, offset, out, seen, el);
     }
     return;
   }
-  if (auto const* dict = dynamic_cast<const DictLiteral*>(expr)) {
+  if (auto const* dict = llvm::dyn_cast_if_present<DictLiteral>(expr)) {
     for (Expression* key : dict->getKeys()) {
       appendMatchWalkExpr(result, offset, out, seen, key);
     }
@@ -785,13 +785,13 @@ void appendMatchWalkExpr(const AnalysisResult& result, unsigned offset,
     }
     return;
   }
-  if (auto const* tup = dynamic_cast<const TupleLiteral*>(expr)) {
+  if (auto const* tup = llvm::dyn_cast_if_present<TupleLiteral>(expr)) {
     for (Expression* el : tup->getElements()) {
       appendMatchWalkExpr(result, offset, out, seen, el);
     }
     return;
   }
-  if (auto const* interp = dynamic_cast<const StringInterpolation*>(expr)) {
+  if (auto const* interp = llvm::dyn_cast_if_present<StringInterpolation>(expr)) {
     for (Expression* el : interp->getExprs()) {
       appendMatchWalkExpr(result, offset, out, seen, el);
     }
@@ -813,44 +813,44 @@ void appendMatchWalkStmt(const AnalysisResult& result, unsigned offset,
   if (offset < start || offset > end) {
     return;
   }
-  if (auto const* exprStmt = dynamic_cast<const ExpressionStatement*>(stmt)) {
+  if (auto const* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(stmt)) {
     appendMatchWalkExpr(result, offset, out, seen, exprStmt->getExpression());
-  } else if (auto const* varDecl = dynamic_cast<const VarDecl*>(stmt)) {
+  } else if (auto const* varDecl = llvm::dyn_cast_if_present<VarDecl>(stmt)) {
     appendMatchWalkExpr(result, offset, out, seen, varDecl->getValue());
-  } else if (auto const* assign = dynamic_cast<const Assignment*>(stmt)) {
+  } else if (auto const* assign = llvm::dyn_cast_if_present<Assignment>(stmt)) {
     appendMatchWalkExpr(result, offset, out, seen, assign->getLeftHandSide());
     appendMatchWalkExpr(result, offset, out, seen, assign->getRightHandSide());
-  } else if (auto const* ifNode = dynamic_cast<const If*>(stmt)) {
+  } else if (auto const* ifNode = llvm::dyn_cast_if_present<If>(stmt)) {
     for (Expression* cond : ifNode->getConds()) {
       appendMatchWalkExpr(result, offset, out, seen, cond);
     }
     for (Compound* block : ifNode->getBlocks()) {
       appendMatchWalkStmt(result, offset, out, seen, block);
     }
-  } else if (auto const* whileNode = dynamic_cast<const While*>(stmt)) {
+  } else if (auto const* whileNode = llvm::dyn_cast_if_present<While>(stmt)) {
     appendMatchWalkExpr(result, offset, out, seen, whileNode->getCond());
     appendMatchWalkStmt(result, offset, out, seen, whileNode->getBlock());
-  } else if (auto const* forIn = dynamic_cast<const ForIn*>(stmt)) {
+  } else if (auto const* forIn = llvm::dyn_cast_if_present<ForIn>(stmt)) {
     appendMatchWalkExpr(result, offset, out, seen, forIn->getIterable());
     appendMatchWalkStmt(result, offset, out, seen, forIn->getBlock());
-  } else if (auto const* ret = dynamic_cast<const Return*>(stmt)) {
+  } else if (auto const* ret = llvm::dyn_cast_if_present<Return>(stmt)) {
     appendMatchWalkExpr(result, offset, out, seen, ret->getValue());
-  } else if (auto const* defer = dynamic_cast<const Defer*>(stmt)) {
+  } else if (auto const* defer = llvm::dyn_cast_if_present<Defer>(stmt)) {
     appendMatchWalkStmt(result, offset, out, seen, defer->getStatement());
-  } else if (auto const* compound = dynamic_cast<const Compound*>(stmt)) {
+  } else if (auto const* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
     for (Statement* child : compound->getChildren()) {
       appendMatchWalkStmt(result, offset, out, seen, child);
     }
-  } else if (auto const* func = dynamic_cast<const FuncDecl*>(stmt)) {
+  } else if (auto const* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
     appendMatchWalkStmt(result, offset, out, seen, func->getBody());
-  } else if (auto const* klass = dynamic_cast<const Class*>(stmt)) {
+  } else if (auto const* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
     for (VarDecl* field : klass->getFields()) {
       appendMatchWalkStmt(result, offset, out, seen, field);
     }
     for (FuncDecl* method : klass->getMethods()) {
       appendMatchWalkStmt(result, offset, out, seen, method);
     }
-  } else if (auto const* en = dynamic_cast<const Enum*>(stmt)) {
+  } else if (auto const* en = llvm::dyn_cast_if_present<Enum>(stmt)) {
     for (FuncDecl* method : en->getMethods()) {
       appendMatchWalkStmt(result, offset, out, seen, method);
     }
@@ -1011,7 +1011,7 @@ auto findTraitDeclNamed(AnalysisResult& result, Compound* mainAst, const std::st
       return nullptr;
     }
     for (Statement* stmt : compound->getChildren()) {
-      if (auto* tr = dynamic_cast<TraitDecl*>(stmt)) {
+      if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
         if (tr->getIdentifier() == name) {
           return tr;
         }
@@ -1042,10 +1042,10 @@ auto findClassDeclarationInStatement(Statement* stmt, llvm::SMRange declarationS
   if (stmt == nullptr) {
     return nullptr;
   }
-  if (auto* compound = dynamic_cast<Compound*>(stmt)) {
+  if (auto* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
     return findClassDeclarationInCompound(compound, declarationSpan, srcMgr, bufferId);
   }
-  if (auto* klass = dynamic_cast<Class*>(stmt)) {
+  if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
     if (smRangesEqual(srcMgr, bufferId, klass->getNameSpan(), declarationSpan)) {
       return klass;
     }
@@ -1057,10 +1057,10 @@ auto findClassDeclarationInStatement(Statement* stmt, llvm::SMRange declarationS
     }
     return nullptr;
   }
-  if (auto* func = dynamic_cast<FuncDecl*>(stmt)) {
+  if (auto* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
     return findClassDeclarationInCompound(func->getBody(), declarationSpan, srcMgr, bufferId);
   }
-  if (auto* ifNode = dynamic_cast<If*>(stmt)) {
+  if (auto* ifNode = llvm::dyn_cast_if_present<If>(stmt)) {
     for (Compound* block : ifNode->getBlocks()) {
       if (Class* nested =
               findClassDeclarationInCompound(block, declarationSpan, srcMgr, bufferId)) {
@@ -1069,10 +1069,10 @@ auto findClassDeclarationInStatement(Statement* stmt, llvm::SMRange declarationS
     }
     return nullptr;
   }
-  if (auto* whileNode = dynamic_cast<While*>(stmt)) {
+  if (auto* whileNode = llvm::dyn_cast_if_present<While>(stmt)) {
     return findClassDeclarationInCompound(whileNode->getBlock(), declarationSpan, srcMgr, bufferId);
   }
-  if (auto* defer = dynamic_cast<Defer*>(stmt)) {
+  if (auto* defer = llvm::dyn_cast_if_present<Defer>(stmt)) {
     return findClassDeclarationInStatement(defer->getStatement(), declarationSpan, srcMgr,
                                            bufferId);
   }
@@ -1141,7 +1141,7 @@ auto findTopLevelClassByName(Compound* compound, std::string_view name) -> Class
     return nullptr;
   }
   for (Statement* stmt : compound->getChildren()) {
-    if (auto* klass = dynamic_cast<Class*>(stmt)) {
+    if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
       if (klass->getIdentifier() == name) {
         return klass;
       }
@@ -1171,7 +1171,7 @@ auto findClassDeclarationForType(AnalysisResult& result, Type* classType, Compou
     return nullptr;
   }
   for (Statement* stmt : fallbackAst->getChildren()) {
-    auto* klass = dynamic_cast<Class*>(stmt);
+    auto* klass = llvm::dyn_cast_if_present<Class>(stmt);
     if (klass == nullptr) {
       continue;
     }

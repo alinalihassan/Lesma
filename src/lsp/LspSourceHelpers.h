@@ -92,7 +92,7 @@ void scanCompoundForFuncsForInnermost(
       considerFuncForInnermost(f, cls, enumNode, targetOffset, srcMgr, bufferId, best, bestLen);
       scanCompoundForFuncsForInnermost(f->getBody(), cls, enumNode, targetOffset, srcMgr, bufferId,
                                        best, bestLen);
-    } else if (auto* klass = dynamic_cast<lesma::Class*>(stmt)) {
+    } else if (auto* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt)) {
       auto* clsPtr = static_cast<ClassT*>(klass);
       for (lesma::FuncDecl* method : klass->getMethods()) {
         auto* methodAsFuncT = dynamic_cast<FuncDeclT*>(method);
@@ -104,7 +104,7 @@ void scanCompoundForFuncsForInnermost(
         scanCompoundForFuncsForInnermost(method->getBody(), clsPtr, static_cast<EnumT*>(nullptr),
                                          targetOffset, srcMgr, bufferId, best, bestLen);
       }
-    } else if (auto* enumDecl = dynamic_cast<lesma::Enum*>(stmt)) {
+    } else if (auto* enumDecl = llvm::dyn_cast_if_present<lesma::Enum>(stmt)) {
       auto* enumPtr = static_cast<EnumT*>(enumDecl);
       for (lesma::FuncDecl* method : enumDecl->getMethods()) {
         auto* methodAsFuncT = dynamic_cast<FuncDeclT*>(method);

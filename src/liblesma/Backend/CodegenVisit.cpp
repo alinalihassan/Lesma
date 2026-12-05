@@ -644,10 +644,10 @@ auto Codegen::visit(const Compound* node) -> void {
 auto Codegen::releaseDiscardedCallResult(const Expression* expression) -> void {
   // `f()` / `obj.m()` as a statement: nothing takes the owned (+1) result, so release it here
   // (it leaked once per execution, i.e. every iteration in a loop).
-  const auto* call = dynamic_cast<const FuncCall*>(expression);
+  const auto* call = llvm::dyn_cast_if_present<FuncCall>(expression);
   if (call == nullptr) {
-    if (const auto* dot = dynamic_cast<const DotOp*>(expression); dot != nullptr) {
-      call = dynamic_cast<const FuncCall*>(dot->getRight());
+    if (const auto* dot = llvm::dyn_cast_if_present<DotOp>(expression); dot != nullptr) {
+      call = llvm::dyn_cast_if_present<FuncCall>(dot->getRight());
     }
   }
   if (call != nullptr) {
@@ -1313,11 +1313,11 @@ auto Codegen::visit(const VarDecl* node) -> void {
           valueResult->getStoresFuncValuePair() &&
           valueResult->getClosureCalleeUsesEnvParameter()) {
         existing->setClosureCalleeUsesEnvParameter(valueResult->getClosureCalleeUsesEnvParameter());
-      } else if (auto* le = dynamic_cast<LambdaExpr*>(node->getValue())) {
+      } else if (auto* le = llvm::dyn_cast_if_present<LambdaExpr>(node->getValue())) {
         if (Value* rs = le->getResolvedSymbol(); rs != nullptr) {
           existing->setClosureCalleeUsesEnvParameter(rs->getClosureCalleeUsesEnvParameter());
         }
-      } else if (dynamic_cast<FuncCall*>(node->getValue()) != nullptr &&
+      } else if (llvm::dyn_cast_if_present<FuncCall>(node->getValue()) != nullptr &&
                  storedType->is(BaseType::TY_FUNCTION)) {
         existing->setClosureCalleeUsesEnvParameter(true);
       }
@@ -1372,7 +1372,7 @@ auto Codegen::cgUnionTryGetIsOpVarSymbol(const IsOp* is, SymbolTable* scope) -> 
   if (is == nullptr) {
     return nullptr;
   }
-  const auto* lit = dynamic_cast<const Literal*>(is->getLeft());
+  const auto* lit = llvm::dyn_cast_if_present<Literal>(is->getLeft());
   if (lit == nullptr || lit->getType() != TokenType::IDENTIFIER) {
     return nullptr;
   }
@@ -1438,7 +1438,7 @@ auto Codegen::fillCodegenUnionNarrowVariantMap(
     return;
   }
   Expression* cond = node->getConds()[blockIndex];
-  if (dynamic_cast<const Else*>(cond) != nullptr) {
+  if (llvm::dyn_cast_if_present<Else>(cond) != nullptr) {
     if (blockIndex == 0U) {
       return;
     }
@@ -1446,7 +1446,7 @@ auto Codegen::fillCodegenUnionNarrowVariantMap(
     lesma::Value* sym = nullptr;
     std::set<unsigned> possible;
     for (unsigned j = 0; j < blockIndex; ++j) {
-      const auto* isJ = dynamic_cast<const IsOp*>(conds[j]);
+      const auto* isJ = llvm::dyn_cast_if_present<IsOp>(conds[j]);
       if (isJ == nullptr) {
         continue;
       }
@@ -1492,7 +1492,7 @@ auto Codegen::fillCodegenUnionNarrowVariantMap(
     }
     return;
   }
-  const auto* is = dynamic_cast<const IsOp*>(cond);
+  const auto* is = llvm::dyn_cast_if_present<IsOp>(cond);
   if (is == nullptr) {
     return;
   }
@@ -3371,7 +3371,7 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
 
 auto Codegen::visit(const Assignment* node) -> void {
   setDebugLoc(node->getSpan());
-  if (auto* subscript = dynamic_cast<SubscriptOp*>(node->getLeftHandSide())) {
+  if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide())) {
     auto baseValue = evaluate(subscript->getLeft());
     if (baseValue != nullptr && baseValue->getType() != nullptr) {
       const TokenType assignOp = node->getOperator();
@@ -3466,8 +3466,8 @@ auto Codegen::visit(const Assignment* node) -> void {
   std::unique_ptr<lesma::Value> lhsOwner; // Holds owned lhs if from result
   isAssignment = true;
   bool isPtr = false;
-  if (dynamic_cast<Literal*>(node->getLeftHandSide()) != nullptr) {
-    auto* lit = dynamic_cast<Literal*>(node->getLeftHandSide());
+  if (llvm::dyn_cast_if_present<Literal>(node->getLeftHandSide()) != nullptr) {
+    auto* lit = llvm::dyn_cast_if_present<Literal>(node->getLeftHandSide());
     auto* symbol = scope->lookup(lit->getValue());
     if (symbol == nullptr) {
       throw CodegenError(node->getSpan(), "Variable not found: {}", lit->getValue());
@@ -3477,8 +3477,8 @@ auto Codegen::visit(const Assignment* node) -> void {
     }
 
     lhs = symbol;
-  } else if (dynamic_cast<DotOp*>(node->getLeftHandSide()) != nullptr ||
-             dynamic_cast<SubscriptOp*>(node->getLeftHandSide()) != nullptr) {
+  } else if (llvm::dyn_cast_if_present<DotOp>(node->getLeftHandSide()) != nullptr ||
+             llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide()) != nullptr) {
     node->getLeftHandSide()->accept(*this);
     lhsOwner = std::move(result);
     lhs = lhsOwner.get();
@@ -3985,11 +3985,11 @@ auto Codegen::emitClassStaticFieldGlobals(lesma::Type* classTy, const Class* ast
         if (valueResult->getStoresFuncValuePair() &&
             valueResult->getClosureCalleeUsesEnvParameter()) {
           sym->setClosureCalleeUsesEnvParameter(valueResult->getClosureCalleeUsesEnvParameter());
-        } else if (auto* le = dynamic_cast<LambdaExpr*>(vd->getValue())) {
+        } else if (auto* le = llvm::dyn_cast_if_present<LambdaExpr>(vd->getValue())) {
           if (Value* rs = le->getResolvedSymbol(); rs != nullptr) {
             sym->setClosureCalleeUsesEnvParameter(rs->getClosureCalleeUsesEnvParameter());
           }
-        } else if (dynamic_cast<FuncCall*>(vd->getValue()) != nullptr &&
+        } else if (llvm::dyn_cast_if_present<FuncCall>(vd->getValue()) != nullptr &&
                    fieldTy->is(BaseType::TY_FUNCTION)) {
           sym->setClosureCalleeUsesEnvParameter(true);
         }
@@ -5117,7 +5117,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
   }
 
   auto isNullLiteralExpr = [](const Expression* expr) -> bool {
-    const auto* literal = dynamic_cast<const Literal*>(expr);
+    const auto* literal = llvm::dyn_cast_if_present<Literal>(expr);
     return literal != nullptr && literal->getType() == TokenType::NIL;
   };
   if ((node->getOperator() == TokenType::EQUAL_EQUAL ||
@@ -5169,7 +5169,7 @@ auto Codegen::visit(const SubscriptOp* node) -> void {
   setDebugLoc(node->getSpan());
   if (listValue != nullptr && listValue->getType() != nullptr &&
       listValue->getType()->is(BaseType::TY_TUPLE)) {
-    auto* idxLit = dynamic_cast<Literal*>(node->getIndex());
+    auto* idxLit = llvm::dyn_cast_if_present<Literal>(node->getIndex());
     if (idxLit == nullptr || idxLit->getType() != TokenType::INTEGER) {
       throw CodegenError(node->getIndex()->getSpan(),
                          "Tuple index must be a non-negative integer literal");
@@ -5418,7 +5418,7 @@ void Codegen::emitClassInstanceMethodCall(const DotOp* node, lesma::Value* recei
 }
 
 void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
-  auto* method = dynamic_cast<FuncCall*>(node->getRight());
+  auto* method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
   if (method == nullptr) {
     throw CodegenError(node->getSpan(), "Expected super.method(...)");
   }
@@ -5557,7 +5557,7 @@ auto Codegen::visit(const DotOp* node) -> void {
     }
   };
   setDebugLoc(node->getSpan());
-  if (dynamic_cast<SuperExpr*>(node->getLeft()) != nullptr) {
+  if (llvm::dyn_cast_if_present<SuperExpr>(node->getLeft()) != nullptr) {
     lowerDotOpSuperMethodCall(node);
     return;
   }
@@ -5565,7 +5565,7 @@ auto Codegen::visit(const DotOp* node) -> void {
   auto leftValue = evaluate(node->getLeft());
   if (leftValue != nullptr && leftValue->getType() != nullptr &&
       leftValue->getType()->is(BaseType::TY_IMPORT)) {
-    if (auto* leftIdent = dynamic_cast<Literal*>(node->getLeft());
+    if (auto* leftIdent = llvm::dyn_cast_if_present<Literal>(node->getLeft());
         leftIdent != nullptr && leftIdent->getType() == TokenType::IDENTIFIER) {
       if (Value* nominalSym = scope->lookupStruct(leftIdent->getValue());
           nominalSym != nullptr && nominalSym->getType() != nullptr &&
@@ -5580,7 +5580,7 @@ auto Codegen::visit(const DotOp* node) -> void {
   setDebugLoc(node->getSpan());
   if (leftValue != nullptr && leftValue->getType() != nullptr &&
       leftValue->getType()->is(BaseType::TY_ARRAY)) {
-    auto* call = dynamic_cast<FuncCall*>(node->getRight());
+    auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
     if (call == nullptr) {
       throw CodegenError(node->getSpan(), "Expected list method call after dot");
     }
@@ -5597,7 +5597,7 @@ auto Codegen::visit(const DotOp* node) -> void {
 
   if (leftValue != nullptr && leftValue->getType() != nullptr &&
       leftValue->getType()->is(BaseType::TY_UNION)) {
-    auto* method = dynamic_cast<FuncCall*>(node->getRight());
+    auto* method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
     if (method == nullptr) {
       throw CodegenError(node->getSpan(), "Dot on a union requires a method call");
     }
@@ -5619,7 +5619,7 @@ auto Codegen::visit(const DotOp* node) -> void {
       forTrait = forTrait->getElementType();
     }
     if (forTrait->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-      auto* call = dynamic_cast<FuncCall*>(node->getRight());
+      auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       if (call == nullptr) {
         throw CodegenError(node->getSpan(), "Expected method call after dot on trait value");
       }
@@ -5645,7 +5645,7 @@ auto Codegen::visit(const DotOp* node) -> void {
         if (receiverType->is(BaseType::TY_PTR) && receiverType->getElementType() != nullptr) {
           receiverType = receiverType->getElementType();
         }
-        if (auto* method = dynamic_cast<FuncCall*>(node->getRight());
+        if (auto* method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
             method != nullptr && receiverType->is(BaseType::TY_CLASS)) {
           emitClassStaticMethodCall(node, receiverType, method);
           return;
@@ -5659,16 +5659,17 @@ auto Codegen::visit(const DotOp* node) -> void {
     if (receiverType->is(BaseType::TY_ENUM)) {
       std::string field;
       FuncCall const* method = nullptr;
-      if ((dynamic_cast<Literal*>(node->getRight()) == nullptr) &&
-          (dynamic_cast<FuncCall*>(node->getRight()) == nullptr)) {
+      if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) == nullptr) &&
+          (llvm::dyn_cast_if_present<FuncCall>(node->getRight()) == nullptr)) {
         throw CodegenError(node->getRight()->getSpan(),
                            "Expected identifier or method call right-hand of dot operator");
       }
-      if ((dynamic_cast<Literal*>(node->getRight()) != nullptr) &&
-          TokenType::IDENTIFIER == dynamic_cast<Literal*>(node->getRight())->getType()) {
-        field = dynamic_cast<Literal*>(node->getRight())->getValue();
+      if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) != nullptr) &&
+          TokenType::IDENTIFIER ==
+              llvm::dyn_cast_if_present<Literal>(node->getRight())->getType()) {
+        field = llvm::dyn_cast_if_present<Literal>(node->getRight())->getValue();
       } else {
-        method = dynamic_cast<FuncCall*>(node->getRight());
+        method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       }
       if (leftValue->getCategory() == ValueCategory::TYPE_SYMBOL) {
         if (!field.empty()) {
@@ -5713,19 +5714,20 @@ auto Codegen::visit(const DotOp* node) -> void {
       std::string field;
       FuncCall const* method = nullptr;
 
-      if ((dynamic_cast<Literal*>(node->getRight()) == nullptr) &&
-          (dynamic_cast<FuncCall*>(node->getRight()) == nullptr)) {
+      if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) == nullptr) &&
+          (llvm::dyn_cast_if_present<FuncCall>(node->getRight()) == nullptr)) {
         throw CodegenError(node->getRight()->getSpan(),
                            "Expected identifier or method call right-hand of dot operator, "
                            "found {}",
                            node->getRight()->toString(sourceManager.get(), "", true));
       }
 
-      if ((dynamic_cast<Literal*>(node->getRight()) != nullptr) &&
-          TokenType::IDENTIFIER == dynamic_cast<Literal*>(node->getRight())->getType()) {
-        field = dynamic_cast<Literal*>(node->getRight())->getValue();
+      if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) != nullptr) &&
+          TokenType::IDENTIFIER ==
+              llvm::dyn_cast_if_present<Literal>(node->getRight())->getType()) {
+        field = llvm::dyn_cast_if_present<Literal>(node->getRight())->getValue();
       } else {
-        method = dynamic_cast<FuncCall*>(node->getRight());
+        method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       }
 
       auto* cls = lookupClassStructSymbol(receiverType);
@@ -5758,7 +5760,7 @@ auto Codegen::visit(const DotOp* node) -> void {
     }
   }
 
-  if (auto* left = dynamic_cast<Literal*>(node->getLeft())) {
+  if (auto* left = llvm::dyn_cast_if_present<Literal>(node->getLeft())) {
     if (left->getType() != TokenType::IDENTIFIER) {
       throw CodegenError(node->getLeft()->getSpan(),
                          "Expected identifier left-hand of dot operator, found {}",
@@ -5775,16 +5777,17 @@ auto Codegen::visit(const DotOp* node) -> void {
           if (nominalType->is(BaseType::TY_ENUM)) {
             std::string field;
             FuncCall const* method = nullptr;
-            if ((dynamic_cast<Literal*>(node->getRight()) == nullptr) &&
-                (dynamic_cast<FuncCall*>(node->getRight()) == nullptr)) {
+            if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) == nullptr) &&
+                (llvm::dyn_cast_if_present<FuncCall>(node->getRight()) == nullptr)) {
               throw CodegenError(node->getRight()->getSpan(),
                                  "Expected identifier or method call right-hand of dot operator");
             }
-            if ((dynamic_cast<Literal*>(node->getRight()) != nullptr) &&
-                TokenType::IDENTIFIER == dynamic_cast<Literal*>(node->getRight())->getType()) {
-              field = dynamic_cast<Literal*>(node->getRight())->getValue();
+            if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) != nullptr) &&
+                TokenType::IDENTIFIER ==
+                    llvm::dyn_cast_if_present<Literal>(node->getRight())->getType()) {
+              field = llvm::dyn_cast_if_present<Literal>(node->getRight())->getValue();
             } else {
-              method = dynamic_cast<FuncCall*>(node->getRight());
+              method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
             }
             if (!field.empty()) {
               int const variantIndex = TypeUtils::findIndexInEnumVariants(nominalType, field);
@@ -5815,18 +5818,19 @@ auto Codegen::visit(const DotOp* node) -> void {
           } else if (nominalType->is(BaseType::TY_CLASS)) {
             std::string field;
             FuncCall const* method = nullptr;
-            if ((dynamic_cast<Literal*>(node->getRight()) == nullptr) &&
-                (dynamic_cast<FuncCall*>(node->getRight()) == nullptr)) {
+            if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) == nullptr) &&
+                (llvm::dyn_cast_if_present<FuncCall>(node->getRight()) == nullptr)) {
               throw CodegenError(node->getRight()->getSpan(),
                                  "Expected identifier or method call right-hand of dot operator, "
                                  "found {}",
                                  node->getRight()->toString(sourceManager.get(), "", true));
             }
-            if ((dynamic_cast<Literal*>(node->getRight()) != nullptr) &&
-                TokenType::IDENTIFIER == dynamic_cast<Literal*>(node->getRight())->getType()) {
-              field = dynamic_cast<Literal*>(node->getRight())->getValue();
+            if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) != nullptr) &&
+                TokenType::IDENTIFIER ==
+                    llvm::dyn_cast_if_present<Literal>(node->getRight())->getType()) {
+              field = llvm::dyn_cast_if_present<Literal>(node->getRight())->getValue();
             } else {
-              method = dynamic_cast<FuncCall*>(node->getRight());
+              method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
             }
             if (!field.empty()) {
               result = emitClassStaticFieldValue(nominalType, field, node->getRight()->getSpan(),
@@ -5846,10 +5850,10 @@ auto Codegen::visit(const DotOp* node) -> void {
                            left->getValue());
       }
 
-      auto* right = dynamic_cast<Literal*>(node->getRight());
+      auto* right = llvm::dyn_cast_if_present<Literal>(node->getRight());
       if (typeSym->is(BaseType::TY_ENUM)) {
         // Check if right-hand expression is an identifier expression
-        if (dynamic_cast<Literal*>(node->getRight()) == nullptr) {
+        if (llvm::dyn_cast_if_present<Literal>(node->getRight()) == nullptr) {
           throw CodegenError(node->getRight()->getSpan(),
                              "Expected identifier right-hand of dot operator, found {}",
                              node->getRight()->toString(sourceManager.get(), "", true));
@@ -5884,19 +5888,20 @@ auto Codegen::visit(const DotOp* node) -> void {
         std::string field;
         FuncCall const* method = nullptr;
 
-        if ((dynamic_cast<Literal*>(node->getRight()) == nullptr) &&
-            (dynamic_cast<FuncCall*>(node->getRight()) == nullptr)) {
+        if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) == nullptr) &&
+            (llvm::dyn_cast_if_present<FuncCall>(node->getRight()) == nullptr)) {
           throw CodegenError(node->getRight()->getSpan(),
                              "Expected identifier or method call right-hand of dot operator, "
                              "found {}",
                              node->getRight()->toString(sourceManager.get(), "", true));
         }
 
-        if ((dynamic_cast<Literal*>(node->getRight()) != nullptr) &&
-            dynamic_cast<Literal*>(node->getRight())->getType() == TokenType::IDENTIFIER) {
-          field = dynamic_cast<Literal*>(node->getRight())->getValue();
+        if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) != nullptr) &&
+            llvm::dyn_cast_if_present<Literal>(node->getRight())->getType() ==
+                TokenType::IDENTIFIER) {
+          field = llvm::dyn_cast_if_present<Literal>(node->getRight())->getValue();
         } else {
-          method = dynamic_cast<FuncCall*>(node->getRight());
+          method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
         }
 
         if (!field.empty()) {
@@ -5976,19 +5981,20 @@ auto Codegen::visit(const DotOp* node) -> void {
       std::string field;
       FuncCall const* method = nullptr;
 
-      if ((dynamic_cast<Literal*>(node->getRight()) == nullptr) &&
-          (dynamic_cast<FuncCall*>(node->getRight()) == nullptr)) {
+      if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) == nullptr) &&
+          (llvm::dyn_cast_if_present<FuncCall>(node->getRight()) == nullptr)) {
         throw CodegenError(node->getRight()->getSpan(),
                            "Expected identifier or method call right-hand of dot operator, "
                            "found {}",
                            node->getRight()->toString(sourceManager.get(), "", true));
       }
 
-      if ((dynamic_cast<Literal*>(node->getRight()) != nullptr) &&
-          TokenType::IDENTIFIER == dynamic_cast<Literal*>(node->getRight())->getType()) {
-        field = dynamic_cast<Literal*>(node->getRight())->getValue();
+      if ((llvm::dyn_cast_if_present<Literal>(node->getRight()) != nullptr) &&
+          TokenType::IDENTIFIER ==
+              llvm::dyn_cast_if_present<Literal>(node->getRight())->getType()) {
+        field = llvm::dyn_cast_if_present<Literal>(node->getRight())->getValue();
       } else {
-        method = dynamic_cast<FuncCall*>(node->getRight());
+        method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       }
 
       auto* cls = lookupClassStructSymbol(lesmaType);

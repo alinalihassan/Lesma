@@ -103,7 +103,7 @@ When reporting errors, the Driver and Codegen use `showInline()` in `Common/Util
 
 Parsing does not attach comments/blank-line trivia (only the formatter needs it): use `Parser::parseWithTrivia()` for formatting.
 
-The formatter, the LSP completion walker, `AnalysisIndex` and the parser's trivia attacher walk the AST with `dynamic_cast` chains (only `Typechecker` and `Codegen` implement `ASTVisitor`): a new statement or expression node must be added to each of them, or it is silently skipped (the formatter aborts on an unknown statement).
+AST nodes use LLVM-style RTTI: each class reports its `ASTKind` (`getKind()`) and has a `classof`, so use `llvm::isa` / `llvm::dyn_cast_if_present` / `llvm::unique_dyn_cast_or_null` instead of `dynamic_cast`. A new node class needs an `ASTKind` enumerator in the right range (statements, then expressions) plus its `getKind`/`classof`. The formatter, the LSP completion walker, `AnalysisIndex` and the parser's trivia attacher walk the AST with `dyn_cast` chains (only `Typechecker` and `Codegen` implement `ASTVisitor`): a new statement or expression node must be added to each of them, or it is silently skipped (the formatter aborts on an unknown statement).
 
 ### Generic code from other modules
 
