@@ -38,11 +38,11 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 [[nodiscard]] auto clampWidth(int width) -> int { return std::max(width, DEFAULT_MIN_WIDTH); }
 
 [[nodiscard]] auto isMajorDeclaration(const Statement* node) -> bool {
-  return dynamic_cast<const FuncDecl*>(node) != nullptr ||
-         dynamic_cast<const ExternFuncDecl*>(node) != nullptr ||
-         dynamic_cast<const Class*>(node) != nullptr ||
-         dynamic_cast<const TraitDecl*>(node) != nullptr ||
-         dynamic_cast<const Enum*>(node) != nullptr;
+  return llvm::dyn_cast_if_present<FuncDecl>(node) != nullptr ||
+         llvm::dyn_cast_if_present<ExternFuncDecl>(node) != nullptr ||
+         llvm::dyn_cast_if_present<Class>(node) != nullptr ||
+         llvm::dyn_cast_if_present<TraitDecl>(node) != nullptr ||
+         llvm::dyn_cast_if_present<Enum>(node) != nullptr;
 }
 
 [[nodiscard]] auto operatorSpelling(TokenType type) -> std::string_view {
@@ -122,7 +122,8 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
   case TokenType::SHIFT_RIGHT_EQUAL:
     return ">>=";
   case TokenType::NULL_COALESCE_EQUAL:
-    return "?" "?=";
+    return "?"
+           "?=";
   default:
     return "?";
   }
@@ -135,23 +136,23 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 }
 
 [[nodiscard]] auto precedence(const Expression* expr) -> int {
-  if (dynamic_cast<const DotOp*>(expr) != nullptr ||
-      dynamic_cast<const SubscriptOp*>(expr) != nullptr ||
-      dynamic_cast<const FuncCall*>(expr) != nullptr) {
+  if (llvm::dyn_cast_if_present<DotOp>(expr) != nullptr ||
+      llvm::dyn_cast_if_present<SubscriptOp>(expr) != nullptr ||
+      llvm::dyn_cast_if_present<FuncCall>(expr) != nullptr) {
     return 90;
   }
-  if (dynamic_cast<const UnaryOp*>(expr) != nullptr) {
+  if (llvm::dyn_cast_if_present<UnaryOp>(expr) != nullptr) {
     return 80;
   }
-  if (dynamic_cast<const MatchExpr*>(expr) != nullptr) {
+  if (llvm::dyn_cast_if_present<MatchExpr>(expr) != nullptr) {
     return 5;
   }
-  if (dynamic_cast<const CastOp*>(expr) != nullptr) {
+  if (llvm::dyn_cast_if_present<CastOp>(expr) != nullptr) {
     return 70;
   }
-  if (dynamic_cast<const BinaryOp*>(expr) != nullptr ||
-      dynamic_cast<const IsOp*>(expr) != nullptr) {
-    if (auto const* bin = dynamic_cast<const BinaryOp*>(expr); bin != nullptr) {
+  if (llvm::dyn_cast_if_present<BinaryOp>(expr) != nullptr ||
+      llvm::dyn_cast_if_present<IsOp>(expr) != nullptr) {
+    if (auto const* bin = llvm::dyn_cast_if_present<BinaryOp>(expr); bin != nullptr) {
       switch (bin->getOperator()) {
       case TokenType::OR:
         return 10;
@@ -307,14 +308,14 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 [[nodiscard]] auto formatGroupedInfix(Doc lhs, std::string op, Doc rhs) -> Doc {
   return docGroup(docs({
       std::move(lhs),
-      docNest(INDENT_WIDTH, docs({softLine(), docText(std::move(op)), docText(" "), std::move(rhs)})),
+      docNest(INDENT_WIDTH,
+              docs({softLine(), docText(std::move(op)), docText(" "), std::move(rhs)})),
   }));
 }
 
 [[nodiscard]] auto trimLeft(std::string_view value) -> std::string_view {
   size_t offset = 0;
-  while (offset < value.size() &&
-         std::isspace(static_cast<unsigned char>(value[offset])) != 0) {
+  while (offset < value.size() && std::isspace(static_cast<unsigned char>(value[offset])) != 0) {
     ++offset;
   }
   return value.substr(offset);
@@ -322,8 +323,7 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 
 [[nodiscard]] auto trimRight(std::string_view value) -> std::string_view {
   size_t end = value.size();
-  while (end > 0 &&
-         std::isspace(static_cast<unsigned char>(value[end - 1U])) != 0) {
+  while (end > 0 && std::isspace(static_cast<unsigned char>(value[end - 1U])) != 0) {
     --end;
   }
   return value.substr(0, end);
@@ -420,7 +420,7 @@ private:
 
   auto collectDotChain(const Expression* expr, const Expression*& base,
                        std::vector<const Expression*>& segments) const -> bool {
-    auto const* dot = dynamic_cast<const DotOp*>(expr);
+    auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr);
     if (dot == nullptr) {
       base = expr;
       return !segments.empty();
@@ -439,8 +439,7 @@ private:
     tailDocs.reserve(segments.size() * 2U);
     for (const Expression* segment : segments) {
       tailDocs.push_back(emptySoftLine());
-      tailDocs.push_back(
-          docs({docText("."), formatExpression(segment, precedence(expr))}));
+      tailDocs.push_back(docs({docText("."), formatExpression(segment, precedence(expr))}));
     }
 
     return docGroup(docs({
@@ -523,7 +522,7 @@ private:
 
   auto collectRepeatedBinaryOperands(const Expression* expr, TokenType op,
                                      std::vector<const Expression*>& operands) const -> bool {
-    auto const* binary = dynamic_cast<const BinaryOp*>(expr);
+    auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr);
     if (binary == nullptr || binary->getOperator() != op || op == TokenType::POWER) {
       operands.push_back(expr);
       return false;
@@ -536,7 +535,8 @@ private:
     return true;
   }
 
-  [[nodiscard]] auto formatRepeatedBinaryChain(const BinaryOp* binary, int currentPrecedence) -> Doc {
+  [[nodiscard]] auto formatRepeatedBinaryChain(const BinaryOp* binary, int currentPrecedence)
+      -> Doc {
     std::vector<const Expression*> operands;
     collectRepeatedBinaryOperands(binary, binary->getOperator(), operands);
 
@@ -544,10 +544,10 @@ private:
     parts.reserve(operands.size() * 2U);
     parts.push_back(formatExpression(operands.front(), currentPrecedence));
     for (size_t i = 1; i < operands.size(); ++i) {
-      parts.push_back(docNest(
-          INDENT_WIDTH,
-          docs({softLine(), docText(std::string(operatorSpelling(binary->getOperator()))),
-                docText(" "), formatExpression(operands[i], currentPrecedence + 1)})));
+      parts.push_back(
+          docNest(INDENT_WIDTH,
+                  docs({softLine(), docText(std::string(operatorSpelling(binary->getOperator()))),
+                        docText(" "), formatExpression(operands[i], currentPrecedence + 1)})));
     }
     return docGroup(docs(std::move(parts)));
   }
@@ -560,7 +560,8 @@ private:
   }
 
   [[nodiscard]] auto formatClassOrTraitHead(std::vector<Doc> head,
-                                            std::optional<Doc> wrappedSuffix = std::nullopt) -> Doc {
+                                            std::optional<Doc> wrappedSuffix = std::nullopt)
+      -> Doc {
     if (wrappedSuffix.has_value()) {
       head.push_back(docNest(INDENT_WIDTH, docs({softLine(), *wrappedSuffix})));
     }
@@ -606,13 +607,13 @@ private:
       if (previous != nullptr) {
         unsigned structuralExtraBlankLines =
             topLevel && isMajorDeclaration(previous) && isMajorDeclaration(statement) ? 1U : 0U;
-        bool const prevIsImport = dynamic_cast<const Import*>(previous) != nullptr;
-        bool const stmtIsImport = dynamic_cast<const Import*>(statement) != nullptr;
+        bool const prevIsImport = llvm::dyn_cast_if_present<Import>(previous) != nullptr;
+        bool const stmtIsImport = llvm::dyn_cast_if_present<Import>(statement) != nullptr;
         if (topLevel && (prevIsImport || stmtIsImport) && prevIsImport != stmtIsImport) {
           structuralExtraBlankLines = std::max(structuralExtraBlankLines, 1U);
         }
-        if (dynamic_cast<const VarDecl*>(previous) != nullptr &&
-            dynamic_cast<const FuncDecl*>(statement) != nullptr) {
+        if (llvm::dyn_cast_if_present<VarDecl>(previous) != nullptr &&
+            llvm::dyn_cast_if_present<FuncDecl>(statement) != nullptr) {
           structuralExtraBlankLines = std::max(structuralExtraBlankLines, 1U);
         }
         unsigned const totalHardLines =
@@ -638,10 +639,10 @@ private:
   }
 
   [[nodiscard]] auto formatStatement(const Statement* node) -> Doc {
-    if (auto const* import = dynamic_cast<const Import*>(node); import != nullptr) {
+    if (auto const* import = llvm::dyn_cast_if_present<Import>(node); import != nullptr) {
       return formatImport(import);
     }
-    if (auto const* typeAlias = dynamic_cast<const TypeAlias*>(node); typeAlias != nullptr) {
+    if (auto const* typeAlias = llvm::dyn_cast_if_present<TypeAlias>(node); typeAlias != nullptr) {
       std::vector<Doc> parts;
       if (typeAlias->isExported()) {
         parts.push_back(docText("export "));
@@ -652,58 +653,60 @@ private:
       parts.push_back(formatType(typeAlias->getAliasedType()));
       return docs(std::move(parts));
     }
-    if (auto const* enumDecl = dynamic_cast<const Enum*>(node); enumDecl != nullptr) {
+    if (auto const* enumDecl = llvm::dyn_cast_if_present<Enum>(node); enumDecl != nullptr) {
       return formatEnum(enumDecl);
     }
-    if (auto const* classDecl = dynamic_cast<const Class*>(node); classDecl != nullptr) {
+    if (auto const* classDecl = llvm::dyn_cast_if_present<Class>(node); classDecl != nullptr) {
       return formatClass(classDecl);
     }
-    if (auto const* traitDecl = dynamic_cast<const TraitDecl*>(node); traitDecl != nullptr) {
+    if (auto const* traitDecl = llvm::dyn_cast_if_present<TraitDecl>(node); traitDecl != nullptr) {
       return formatTrait(traitDecl);
     }
-    if (auto const* varDecl = dynamic_cast<const VarDecl*>(node); varDecl != nullptr) {
+    if (auto const* varDecl = llvm::dyn_cast_if_present<VarDecl>(node); varDecl != nullptr) {
       return formatVarDecl(varDecl);
     }
-    if (auto const* ifStmt = dynamic_cast<const If*>(node); ifStmt != nullptr) {
+    if (auto const* ifStmt = llvm::dyn_cast_if_present<If>(node); ifStmt != nullptr) {
       return formatIf(ifStmt);
     }
-    if (auto const* whileStmt = dynamic_cast<const While*>(node); whileStmt != nullptr) {
+    if (auto const* whileStmt = llvm::dyn_cast_if_present<While>(node); whileStmt != nullptr) {
       return formatWhile(whileStmt);
     }
-    if (auto const* forStmt = dynamic_cast<const ForIn*>(node); forStmt != nullptr) {
+    if (auto const* forStmt = llvm::dyn_cast_if_present<ForIn>(node); forStmt != nullptr) {
       return formatForIn(forStmt);
     }
-    if (auto const* funcDecl = dynamic_cast<const FuncDecl*>(node); funcDecl != nullptr) {
+    if (auto const* funcDecl = llvm::dyn_cast_if_present<FuncDecl>(node); funcDecl != nullptr) {
       return formatFuncDecl(funcDecl);
     }
-    if (auto const* externDecl = dynamic_cast<const ExternFuncDecl*>(node); externDecl != nullptr) {
+    if (auto const* externDecl = llvm::dyn_cast_if_present<ExternFuncDecl>(node);
+        externDecl != nullptr) {
       return formatExternFuncDecl(externDecl);
     }
-    if (auto const* assignment = dynamic_cast<const Assignment*>(node); assignment != nullptr) {
+    if (auto const* assignment = llvm::dyn_cast_if_present<Assignment>(node);
+        assignment != nullptr) {
       return docs({formatExpression(assignment->getLeftHandSide()), docText(" "),
                    docText(std::string(operatorSpelling(assignment->getOperator()))), docText(" "),
                    formatExpression(assignment->getRightHandSide())});
     }
-    if (auto const* exprStmt = dynamic_cast<const ExpressionStatement*>(node);
+    if (auto const* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(node);
         exprStmt != nullptr) {
       return formatExpression(exprStmt->getExpression());
     }
-    if (dynamic_cast<const Break*>(node) != nullptr) {
+    if (llvm::dyn_cast_if_present<Break>(node) != nullptr) {
       return docText("break");
     }
-    if (dynamic_cast<const Continue*>(node) != nullptr) {
+    if (llvm::dyn_cast_if_present<Continue>(node) != nullptr) {
       return docText("continue");
     }
-    if (auto const* returnStmt = dynamic_cast<const Return*>(node); returnStmt != nullptr) {
+    if (auto const* returnStmt = llvm::dyn_cast_if_present<Return>(node); returnStmt != nullptr) {
       if (returnStmt->getValue() == nullptr) {
         return docText("return");
       }
       return docs({docText("return "), formatExpression(returnStmt->getValue())});
     }
-    if (auto const* deferStmt = dynamic_cast<const Defer*>(node); deferStmt != nullptr) {
+    if (auto const* deferStmt = llvm::dyn_cast_if_present<Defer>(node); deferStmt != nullptr) {
       return docs({docText("defer "), formatStatement(deferStmt->getStatement())});
     }
-    if (auto const* unimplemented = dynamic_cast<const UnimplementedStatement*>(node);
+    if (auto const* unimplemented = llvm::dyn_cast_if_present<UnimplementedStatement>(node);
         unimplemented != nullptr) {
       return docText(unimplemented->getMessage());
     }
@@ -989,7 +992,7 @@ private:
         parts.push_back(repeatHardLines(node->getBranchExtraBlankLinesBefore(i)));
       }
       parts.push_back(docText(breakBeforeElse ? "else " : " else "));
-      if (dynamic_cast<Else*>(conds[i]) != nullptr) {
+      if (llvm::dyn_cast_if_present<Else>(conds[i]) != nullptr) {
         parts.push_back(formatBlock(blocks[i]));
       } else {
         parts.push_back(docText("if "));
@@ -1161,8 +1164,9 @@ private:
           }
           nonNullArm = arm;
         }
-        if (nonNullArm != nullptr &&
-            std::ranges::any_of(unionArms, [](TypeExpr* arm) { return arm->getType() == TokenType::NIL; })) {
+        if (nonNullArm != nullptr && std::ranges::any_of(unionArms, [](TypeExpr* arm) {
+              return arm->getType() == TokenType::NIL;
+            })) {
           return docs({formatType(nonNullArm), docText("?")});
         }
       }
@@ -1182,20 +1186,24 @@ private:
       return docText("nil");
     }
     Doc result;
-    if (auto const* literal = dynamic_cast<const Literal*>(expr); literal != nullptr) {
+    if (auto const* literal = llvm::dyn_cast_if_present<Literal>(expr); literal != nullptr) {
       result = formatLiteral(literal);
-    } else if (auto const* stringInterpolation = dynamic_cast<const StringInterpolation*>(expr);
+    } else if (auto const* stringInterpolation =
+                   llvm::dyn_cast_if_present<StringInterpolation>(expr);
                stringInterpolation != nullptr) {
       result = formatStringInterpolation(stringInterpolation);
-    } else if (auto const* typeExpr = dynamic_cast<const TypeExpr*>(expr); typeExpr != nullptr) {
+    } else if (auto const* typeExpr = llvm::dyn_cast_if_present<TypeExpr>(expr);
+               typeExpr != nullptr) {
       result = formatType(typeExpr);
-    } else if (auto const* lambda = dynamic_cast<const LambdaExpr*>(expr); lambda != nullptr) {
+    } else if (auto const* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expr);
+               lambda != nullptr) {
       result = formatLambda(lambda);
-    } else if (auto const* funcCall = dynamic_cast<const FuncCall*>(expr); funcCall != nullptr) {
+    } else if (auto const* funcCall = llvm::dyn_cast_if_present<FuncCall>(expr);
+               funcCall != nullptr) {
       result = formatFuncCall(funcCall);
-    } else if (dynamic_cast<const SuperExpr*>(expr) != nullptr) {
+    } else if (llvm::dyn_cast_if_present<SuperExpr>(expr) != nullptr) {
       result = docText("super");
-    } else if (auto const* binary = dynamic_cast<const BinaryOp*>(expr); binary != nullptr) {
+    } else if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr); binary != nullptr) {
       int const currentPrecedence = precedence(expr);
       std::vector<const Expression*> operands;
       bool const repeatedChain =
@@ -1207,38 +1215,38 @@ private:
                                     std::string(operatorSpelling(binary->getOperator())),
                                     formatExpression(binary->getRight(), currentPrecedence + 1));
       }
-    } else if (auto const* subscript = dynamic_cast<const SubscriptOp*>(expr);
+    } else if (auto const* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expr);
                subscript != nullptr) {
       result = docs({formatExpression(subscript->getLeft(), precedence(expr)), docText("["),
                      formatExpression(subscript->getIndex()), docText("]")});
-    } else if (auto const* dot = dynamic_cast<const DotOp*>(expr); dot != nullptr) {
+    } else if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr); dot != nullptr) {
       result = formatDotChain(dot);
-    } else if (auto const* cast = dynamic_cast<const CastOp*>(expr); cast != nullptr) {
+    } else if (auto const* cast = llvm::dyn_cast_if_present<CastOp>(expr); cast != nullptr) {
       int const currentPrecedence = precedence(expr);
       result = formatGroupedInfix(formatExpression(cast->getExpression(), currentPrecedence), "as",
                                   formatType(cast->getType()));
-    } else if (auto const* isOp = dynamic_cast<const IsOp*>(expr); isOp != nullptr) {
+    } else if (auto const* isOp = llvm::dyn_cast_if_present<IsOp>(expr); isOp != nullptr) {
       int const currentPrecedence = precedence(expr);
       result = formatGroupedInfix(formatExpression(isOp->getLeft(), currentPrecedence),
                                   std::string(operatorSpelling(isOp->getOperator())),
                                   formatType(isOp->getRight()));
-    } else if (auto const* unary = dynamic_cast<const UnaryOp*>(expr); unary != nullptr) {
+    } else if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr); unary != nullptr) {
       int const currentPrecedence = precedence(expr);
       std::string const op = std::string(operatorSpelling(unary->getOperator()));
       result = docs({docText(op),
                      unaryNeedsSpace(unary->getOperator()) ? docText(" ") : lesma::pretty::nil(),
                      formatExpression(unary->getExpression(), currentPrecedence)});
-    } else if (auto const* match = dynamic_cast<const MatchExpr*>(expr); match != nullptr) {
+    } else if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr); match != nullptr) {
       result = formatMatchExpr(match);
-    } else if (auto const* block = dynamic_cast<const BlockExpr*>(expr); block != nullptr) {
+    } else if (auto const* block = llvm::dyn_cast_if_present<BlockExpr>(expr); block != nullptr) {
       result = formatBlockExpr(block);
-    } else if (auto const* list = dynamic_cast<const ListLiteral*>(expr); list != nullptr) {
+    } else if (auto const* list = llvm::dyn_cast_if_present<ListLiteral>(expr); list != nullptr) {
       std::vector<Doc> elements;
       for (Expression* element : list->getElements()) {
         elements.push_back(formatExpression(element));
       }
       result = wrapDelimited("[", elements, "]");
-    } else if (auto const* dict = dynamic_cast<const DictLiteral*>(expr); dict != nullptr) {
+    } else if (auto const* dict = llvm::dyn_cast_if_present<DictLiteral>(expr); dict != nullptr) {
       std::vector<Doc> entries;
       std::vector<Expression*> keys = dict->getKeys();
       std::vector<Expression*> values = dict->getValues();
@@ -1247,7 +1255,8 @@ private:
             docs({formatExpression(keys[i]), docText(": "), formatExpression(values[i])}));
       }
       result = wrapDelimited("{", entries, "}");
-    } else if (auto const* tuple = dynamic_cast<const TupleLiteral*>(expr); tuple != nullptr) {
+    } else if (auto const* tuple = llvm::dyn_cast_if_present<TupleLiteral>(expr);
+               tuple != nullptr) {
       std::vector<Doc> elements;
       for (Expression* element : tuple->getElements()) {
         elements.push_back(formatExpression(element));
@@ -1257,7 +1266,7 @@ private:
       } else {
         result = wrapDelimited("(", elements, ")");
       }
-    } else if (dynamic_cast<const Else*>(expr) != nullptr) {
+    } else if (llvm::dyn_cast_if_present<Else>(expr) != nullptr) {
       result = docText("else");
     } else {
       llvm::report_fatal_error("SourceFormatter: unhandled Expression subclass");
@@ -1283,8 +1292,8 @@ private:
     for (size_t i = 0; i < exprs.size(); ++i) {
       rendered += escapeString(chunks[i]);
       rendered += "${";
-      rendered += lesma::pretty::layout(formatExpression(exprs[i]),
-                                        clampWidth(INTERPOLATION_FLAT_WIDTH));
+      rendered +=
+          lesma::pretty::layout(formatExpression(exprs[i]), clampWidth(INTERPOLATION_FLAT_WIDTH));
       while (!rendered.empty() && rendered.back() == '\n') {
         rendered.pop_back();
       }

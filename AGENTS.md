@@ -21,6 +21,7 @@ Lesma is a compiled, statically typed, imperative, object-oriented language that
     - **`Token/`** — Token types and `Token` class.
     - **`Symbol/`** — Symbol table, `Type`, `Value`, `TypeUtils`.
     - **`Backend/`** — Codegen (AST → LLVM IR), `MangleUtils`, `CodegenTypeUtils`, linking/JIT.
+    - `Typechecker` and `Codegen` are each one class whose members are split by topic: `Typecheck/Typechecker.cpp` (driver, statements, remaining expressions) plus `TypecheckCalls`, `TypecheckTypes` (type expressions, generics, assignability), `TypecheckNarrowing`, `TypecheckClasses`, `TypecheckImports`, `TypecheckDiagnostics`; `Backend/CodegenVisit.cpp` (constructor, functions, declarations) plus `CodegenCalls`, `CodegenExpressions`, `CodegenUnions` (unions, `any`, `cast`), `CodegenClasses`, `CodegenControlFlow`, `CodegenStrings`, and the older `CodegenPipeline`/`CodegenObjects`/`CodegenImport`/`CodegenSpecialize`/`CodegenTypesTraits`/`CodegenBufferHelpers`/`CodegenBuiltinIntrinsics`. Put a new member next to the ones on the same topic.
   - **`src/stdlib/`** — Lesma standard library (e.g. `base.les`, `math.les`, `time.les`).
   - **`src/lsp/`** — `lesma-lsp` (when `LESMA_BUILD_LSP` is ON). Advertises **UTF-8 position encoding** (`PositionEncodingKind::UTF8`); clients must send `Position.character` as UTF-8 code units (bytes) from the line start. Enables vcpkg feature **`lsp`** (**libgit2**, minimal: `pcre2` only, no HTTPS/SSH) for workspace-wide `.les` discovery in Git work trees without shelling out to `git`.
 - **`tests/lesma/success/`** — Programs that must compile and run (exit 0).
@@ -49,7 +50,7 @@ git worktree add --detach /tmp/lesma-base <base-commit>   # symlink vcpkg into i
 ./scripts/bench.py ab /tmp/lesma-base/build/Bench/lesma build/Bench/lesma --rounds 4
 ```
 
-Builds sync `src/stdlib` into the shared `~/.lesma/stdlib`. To measure an older build against its own stdlib, copy that stdlib to `<dir>/.lesma/stdlib` and pass `--home <dir>` to `record` (or `--home-a`/`--home-b` to `ab`): lesma then runs with `HOME=<dir>`. `record --repo-root <worktree>` runs the suite on that checkout's tests, so a base build is not failed by tests added later; `compare` then also reports the total over the tests both baselines ran.
+A compiler run from its build tree reads the stdlib of the checkout it was built from (see *Standard library location*), so a base worktree's build measures its own stdlib. Builds from before that change read `~/.lesma/stdlib`: copy their stdlib to `<dir>/.lesma/stdlib` and pass `--home <dir>` to `record` (or `--home-a`/`--home-b` to `ab`), which runs lesma with `HOME=<dir>`. `record --repo-root <worktree>` runs the suite on that checkout's tests, so a base build is not failed by tests added later; `compare` then also reports the total over the tests both baselines ran.
 
 `record` runs the wall-clock suite (`lesma run -O3` on every success test) `--runs` times with the object cache disabled (`suite`: cold compiles, comparable with baselines from before the cache existed), then against a primed cache (`suite_warm`: re-running unchanged programs), times the execution-heavy programs in `benchmark/programs/` (`programs`, primed cache, 30s timeout each; failures are recorded rather than fatal), and runs the micro-benchmarks (~3 min in all). It stores medians with the git commit, machine and LLVM version. `compare` only flags deltas larger than both `--threshold` (default 5%) and the observed run-to-run spread. Wall-clock baselines are only comparable on the same machine: when a baseline from another machine is the latest one, record a fresh "before" first. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
 
@@ -89,11 +90,26 @@ npx -p vega-lite vl2svg suite.vl.json > chart.svg
 6. **Objects** (`Backend/CodegenObjects.cpp`, `Codegen::buildObjects`) — Each module's IR plus compiler build, target and `-O` level is hashed into a key for the **object cache** (`$LESMA_CACHE_DIR`, default `~/.lesma/cache`; `LESMA_NO_CACHE=1` disables it, `-d ir` bypasses it). Misses are verified, optimized with LLVM's standard per-module pipeline and code-generated: one module in place, several in parallel on worker threads (each with its own `LLVMContext`, fed bitcode); large modules are also split across threads (`SplitModule`, with module-unique names for externalized locals). `lesma run` adds the objects to ORC (`LLJIT::addObjectFile`); `lesma compile` writes and links them with dead-stripping (`-dead_strip` / `--gc-sections`). Debug builds (`LESMA_VERIFY_IR`) reject invalid IR; release builds compile such a module in place, unsplit.
 7. **Linking** — On Homebrew, LLD exists only as dylibs that pull in a second `libLLVM.dylib`, so it is built into a separate module (`liblesma_lld`, `Backend/LldShim.cpp`) that `lesma compile` `dlopen`s next to the executable (or `../lib`); `lesma run` never loads it.
 
+### Standard library location
+
+`Common/Stdlib.h` is the one place that knows where the stdlib is and which files belong to it. The compiler carries its own copy of `src/stdlib` (generated into the binary by `cmake/EmbedStdlib.cmake`, regenerated whenever a stdlib file changes), so a lone `lesma` executable works; a stdlib on disk takes precedence. `Stdlib::root()` resolves once per process:
+
+1. **`$LESMA_STDLIB`** — a directory, or `embedded` to force the built-in copy.
+2. **Beside the compiler** — `<prefix>/stdlib` or `<prefix>/share/lesma/stdlib` for `<prefix>/bin/lesma` (release archives, `cmake --install`, `get-lesma.sh`).
+3. **The source tree it was built from** — baked in by CMake, so a compiler run from `build/<preset>/` reads this checkout's `src/stdlib` in place: stdlib edits apply without a rebuild, and worktrees never share a stdlib.
+4. **The built-in copy** — its files have paths under the virtual root `/<lesma-stdlib>/` (diagnostics show those) and are read from memory.
+
+Read source files through `Stdlib::openFile` (it serves the built-in copy), build stdlib paths with `Stdlib::modulePath` / `Stdlib::preludePath`, and ask `Stdlib::isPrelude(path)` / `Stdlib::contains(path)` (the typechecker memoizes both for its unit as `mainFileIsPrelude()` / `mainFileIsStdlib()`) instead of comparing hand-built paths. The LSP calls `Stdlib::useOnDiskCopy()` at startup: editors need real files for go-to-definition, so the built-in copy is written once to `~/.lesma/cache/stdlib-<hash>/`. `ctest` runs the suite against the built-in copy too (`test_lesma_sources_embedded_stdlib`), and `StdlibTests` checks it matches `src/stdlib`.
+
+Nothing is copied into `~/.lesma` at build time; the object cache lives in `~/.lesma/cache`.
+
 When reporting errors, the Driver and Codegen use `showInline()` in `Common/Utils.cpp` with a **buffer ID**: the main file’s ID is the value returned by `AddNewSourceBuffer()` (stored in Driver as `mainBufferId`). For imported modules, Codegen uses the `fileId` returned when that module’s buffer was added. Using the wrong ID (e.g. 0 when IDs are 1-based) triggers LLVM’s `isValidBufferID` assertion in `getMemoryBuffer()`. `showInline()` re-derives the buffer (and the displayed path) from the span when the span lies in another buffer of the same `SourceMgr`, so errors inside imported files point at that file.
 
 Parsing does not attach comments/blank-line trivia (only the formatter needs it): use `Parser::parseWithTrivia()` for formatting.
 
-The formatter, the LSP completion walker, `AnalysisIndex` and the parser's trivia attacher walk the AST with `dynamic_cast` chains (only `Typechecker` and `Codegen` implement `ASTVisitor`): a new statement or expression node must be added to each of them, or it is silently skipped (the formatter aborts on an unknown statement).
+Visitors return what they produce: `ASTVisitor::visit` and `AST::accept` return `std::unique_ptr<Value>` (null for statements), so lower or check an expression with `auto v = expr->accept(*this);`. There is no shared `result` member: inside a `visit`, `result` is a local, and a helper that builds or reads a visit's result takes it as its leading `std::unique_ptr<lesma::Value>& result` parameter.
+
+AST nodes use LLVM-style RTTI: each class reports its `ASTKind` (`getKind()`) and has a `classof`, so use `llvm::isa` / `llvm::dyn_cast_if_present` / `llvm::unique_dyn_cast_or_null` instead of `dynamic_cast`. A new node class needs an `ASTKind` enumerator in the right range (statements, then expressions) plus its `getKind`/`classof`. The formatter, the LSP completion walker, `AnalysisIndex` and the parser's trivia attacher walk the AST with `dyn_cast` chains (only `Typechecker` and `Codegen` implement `ASTVisitor`): a new statement or expression node must be added to each of them, or it is silently skipped (the formatter aborts on an unknown statement).
 
 ### Generic code from other modules
 
@@ -138,6 +154,21 @@ After any change to the compiler or tests, **rebuild first**, then run the Lesma
 - **Success criterion:** The script should report **0 failures**; every success and failure case is counted (352 at the time of the LLVM 23 migration). Any failing test should be fixed before considering the change complete.
 
 ---
+
+## Testing on Linux from macOS
+
+CI only builds on macOS, so check Linux-specific changes (linking, the LLD shim, libc differences) locally with Apple's `container` (Apple silicon, macOS 26+):
+
+```bash
+brew install container && container system start   # once; the first start installs a kernel
+scripts/linux.sh image                              # once, and after editing tools/linux/Containerfile
+scripts/linux.sh test                               # build in the container, run the suite (JIT)
+LESMA_TEST_FILTER=closure scripts/linux.sh test     # the usual test env vars pass through
+scripts/linux.sh test asan                          # ASan/LSan build; also: release
+scripts/linux.sh unit                               # gtest binary; scripts/linux.sh shell for a shell
+```
+
+The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; the repository is mounted at `/src`, so runs always see the working tree. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default: half the Mac's RAM, at most 32G) size the VM, and `LESMA_LINUX_JOBS` the build parallelism (default: one job per 1.5G, since the VM has no swap).
 
 ## Memory and leak checking
 

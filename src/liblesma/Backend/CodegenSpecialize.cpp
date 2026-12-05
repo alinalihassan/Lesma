@@ -174,7 +174,7 @@ auto Codegen::typeWithSingletonUnionsCollapsed(Type* t) -> Type* {
   if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
     Type* inner = typeWithSingletonUnionsCollapsed(t->getElementType());
     if (inner != t->getElementType()) {
-      return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, inner));
+      return types.pointerTo(inner, builder->getPtrTy());
     }
   } else if (t->is(BaseType::TY_ARRAY) && t->getElementType() != nullptr) {
     Type* inner = typeWithSingletonUnionsCollapsed(t->getElementType());
@@ -187,7 +187,8 @@ auto Codegen::typeWithSingletonUnionsCollapsed(Type* t) -> Type* {
   return t;
 }
 
-auto Codegen::emitClassMonomorph(Type* specialized, const Class* templateAst) -> lesma::Value* {
+auto Codegen::emitClassMonomorph(std::unique_ptr<lesma::Value>& result, Type* specialized,
+                                 const Class* templateAst) -> lesma::Value* {
   if (specialized == nullptr || templateAst == nullptr) {
     throw CodegenError({}, "Internal error: emitClassMonomorph requires specialized class input");
   }
@@ -285,22 +286,22 @@ auto Codegen::emitClassMonomorph(Type* specialized, const Class* templateAst) ->
     }
     if (const Class* superAst = findGenericClassAstForTemplateType(superTemplate);
         superAst != nullptr) {
-      emitClassMonomorph(superTy, superAst);
+      emitClassMonomorph(result, superTy, superAst);
     }
   }
 
-  auto* selfType =
-      cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), specialized));
+  auto* selfType = types.pointerTo(specialized, builder->getPtrTy());
   methodSelfSymbols.push_back(std::make_unique<Value>(concreteName, selfType));
   methodSelfSymbols.back()->setExported(templateAst->isExported());
   selfSymbol = methodSelfSymbols.back().get();
 
   bool hasConstructor = false;
   for (auto* method : templateAst->getMethods()) {
-    method->accept(*this);
+    result = method->accept(*this);
     if (method->getName() == "new") {
       hasConstructor = true;
-      std::vector<lesma::Type*> constructorParams = buildClassMethodParamTypesForLookup(method);
+      std::vector<lesma::Type*> constructorParams =
+          buildClassMethodParamTypesForLookup(result, method);
       auto* constructor =
           scope->lookupFunction("new", constructorParams, FunctionLookupKind::OVERLOAD_IDENTITY);
       structSymbolPtr->setConstructor(constructor);
@@ -336,7 +337,8 @@ auto Codegen::tryReuseActiveSpecializedNominalType(
     return nullptr;
   }
   Type* nominalTemplate = t;
-  if (auto tmplIt = specializedClassTemplateOf.find(t); tmplIt != specializedClassTemplateOf.end()) {
+  if (auto tmplIt = specializedClassTemplateOf.find(t);
+      tmplIt != specializedClassTemplateOf.end()) {
     nominalTemplate = tmplIt->second;
   }
   const auto& genericParamNames = nominalTemplate->getGenericParams();
@@ -365,8 +367,10 @@ auto Codegen::tryReuseActiveSpecializedNominalType(
       return nullptr;
     }
   }
-  auto registryKey = TypeUtils::makeSpecializedClassKey(nominalTemplate, genericParamNames, nominalEnv);
-  if (auto it = specializedClassTypesByKey.find(registryKey); it != specializedClassTypesByKey.end()) {
+  auto registryKey =
+      TypeUtils::makeSpecializedClassKey(nominalTemplate, genericParamNames, nominalEnv);
+  if (auto it = specializedClassTypesByKey.find(registryKey);
+      it != specializedClassTypesByKey.end()) {
     return it->second;
   }
   return nullptr;
@@ -404,7 +408,7 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
   }
   if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
     Type* elem = substituteTypeForSpecializationEnv(t->getElementType(), env, active);
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, elem));
+    return types.pointerTo(elem, builder->getPtrTy());
   }
   if (t->is(BaseType::TY_ARRAY) && t->getElementType() != nullptr) {
     Type* elem = substituteTypeForSpecializationEnv(t->getElementType(), env, active);
@@ -561,7 +565,8 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
   return t;
 }
 
-auto Codegen::bindGenericsFromTypePair(const TypeExpr* declared, lesma::Type* actual,
+auto Codegen::bindGenericsFromTypePair(std::unique_ptr<lesma::Value>& result,
+                                       const TypeExpr* declared, lesma::Type* actual,
                                        const std::unordered_set<std::string>& genericNameSet,
                                        std::unordered_map<std::string, lesma::Type*>& env,
                                        bool* bindingConflict) -> void {
@@ -701,7 +706,7 @@ auto Codegen::bindGenericsFromTypePair(const TypeExpr* declared, lesma::Type* ac
         currentGenericTypes = std::move(merged);
         lesma::Type* declArmTy = nullptr;
         try {
-          declArms[fi]->accept(*this);
+          result = declArms[fi]->accept(*this);
           declArmTy = result != nullptr ? result->getType() : nullptr;
         } catch (const CodegenError&) {
           declArmTy = nullptr;
@@ -721,7 +726,7 @@ auto Codegen::bindGenericsFromTypePair(const TypeExpr* declared, lesma::Type* ac
         }
         auto probe = trial;
         bool c = false;
-        bindGenericsFromTypePair(declArms[fi], actualMem[aj], genericNameSet, probe, &c);
+        bindGenericsFromTypePair(result, declArms[fi], actualMem[aj], genericNameSet, probe, &c);
         if (c) {
           continue;
         }
@@ -756,7 +761,7 @@ auto Codegen::bindGenericsFromTypePair(const TypeExpr* declared, lesma::Type* ac
         actualBase = display.substr(0, anglePos);
       }
       if (name == actualBase) {
-        if (const auto* envMap = specializedClassEnvFor(classActual); envMap != nullptr) {
+        if (const auto* envMap = specializedClassEnvFor(result, classActual); envMap != nullptr) {
           const Class* templateClass = nullptr;
           if (auto git = genericClasses.find(name); git != genericClasses.end()) {
             templateClass = git->second;
@@ -773,8 +778,8 @@ auto Codegen::bindGenericsFromTypePair(const TypeExpr* declared, lesma::Type* ac
               for (size_t i = 0; i < declTypeArgs.size(); ++i) {
                 if (auto concreteIt = envMap->find(templateGenericParams[i]);
                     concreteIt != envMap->end() && concreteIt->second != nullptr) {
-                  bindGenericsFromTypePair(declTypeArgs[i], concreteIt->second, genericNameSet, env,
-                                           bindingConflict);
+                  bindGenericsFromTypePair(result, declTypeArgs[i], concreteIt->second,
+                                           genericNameSet, env, bindingConflict);
                 }
               }
               return;
@@ -796,27 +801,27 @@ auto Codegen::bindGenericsFromTypePair(const TypeExpr* declared, lesma::Type* ac
     if (name == "__buffer" && actual->is(BaseType::TY_ARRAY) &&
         actual->getElementType() != nullptr) {
       if (declTypeArgs.size() == 1U) {
-        bindGenericsFromTypePair(declTypeArgs.front(), actual->getElementType(), genericNameSet,
-                                 env, bindingConflict);
+        bindGenericsFromTypePair(result, declTypeArgs.front(), actual->getElementType(),
+                                 genericNameSet, env, bindingConflict);
       }
     }
     return;
   }
   if (declared->getType() == TokenType::PTR_TYPE && actual->is(BaseType::TY_PTR) &&
       declared->getElementType() != nullptr && actual->getElementType() != nullptr) {
-    bindGenericsFromTypePair(declared->getElementType(), actual->getElementType(), genericNameSet,
-                             env, bindingConflict);
+    bindGenericsFromTypePair(result, declared->getElementType(), actual->getElementType(),
+                             genericNameSet, env, bindingConflict);
     return;
   }
   if (declared->getType() == TokenType::FUNC_TYPE && actual->is(BaseType::TY_FUNCTION)) {
     if (declared->getReturnType() != nullptr && actual->getReturnType() != nullptr) {
-      bindGenericsFromTypePair(declared->getReturnType(), actual->getReturnType(), genericNameSet,
-                               env, bindingConflict);
+      bindGenericsFromTypePair(result, declared->getReturnType(), actual->getReturnType(),
+                               genericNameSet, env, bindingConflict);
     }
     auto declParams = declared->getParams();
     auto actualFields = actual->getFields();
     for (size_t i = 0; i < declParams.size() && i < actualFields.size(); ++i) {
-      bindGenericsFromTypePair(declParams[i], actualFields[i]->type, genericNameSet, env,
+      bindGenericsFromTypePair(result, declParams[i], actualFields[i]->type, genericNameSet, env,
                                bindingConflict);
     }
   }
@@ -830,12 +835,13 @@ auto Codegen::wrapNominalReturnAsPointer(Type* t) -> Type* {
     return t;
   }
   if (TypeUtils::passesByPointerInAbi(t)) {
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, t));
+    return types.pointerTo(t, builder->getPtrTy());
   }
   return t;
 }
 
-auto Codegen::computeGenericFunctionBindingEnv(const FuncDecl* node,
+auto Codegen::computeGenericFunctionBindingEnv(std::unique_ptr<lesma::Value>& result,
+                                               const FuncDecl* node,
                                                const std::vector<lesma::Type*>& paramTypes,
                                                const std::vector<std::string>& genericNames,
                                                const std::vector<lesma::Type*>& explicitTypeArgs)
@@ -858,7 +864,7 @@ auto Codegen::computeGenericFunctionBindingEnv(const FuncDecl* node,
   for (size_t i = 0; i < templateParams.size() && (i + offset) < paramTypes.size(); ++i) {
     TypeExpr* declType = templateParams[i]->type.get();
     if (declType != nullptr) {
-      bindGenericsFromTypePair(declType, paramTypes[i + offset], genericNameSet, env);
+      bindGenericsFromTypePair(result, declType, paramTypes[i + offset], genericNameSet, env);
     }
   }
   return env;
@@ -879,15 +885,16 @@ auto Codegen::appendGenericBindingSuffix(llvm::SMRange span, std::string& base,
 }
 
 auto Codegen::specializeFunction(
-    const FuncDecl* node, const std::vector<lesma::Type*>& paramTypes,
-    const std::vector<std::string>& genericNames, const std::vector<lesma::Type*>& explicitTypeArgs,
+    std::unique_ptr<lesma::Value>& result, const FuncDecl* node,
+    const std::vector<lesma::Type*>& paramTypes, const std::vector<std::string>& genericNames,
+    const std::vector<lesma::Type*>& explicitTypeArgs,
     const std::unordered_map<std::string, lesma::Type*>* bindingEnvHint) -> lesma::Value* {
   Value* templateSym = node->getResolvedSymbol();
   auto saved = currentGenericTypes;
-  auto env =
-      bindingEnvHint != nullptr
-          ? *bindingEnvHint
-          : computeGenericFunctionBindingEnv(node, paramTypes, genericNames, explicitTypeArgs);
+  auto env = bindingEnvHint != nullptr
+                 ? *bindingEnvHint
+                 : computeGenericFunctionBindingEnv(result, node, paramTypes, genericNames,
+                                                    explicitTypeArgs);
   currentGenericTypes = env;
 
   for (auto* paramType : paramTypes) {
@@ -913,21 +920,20 @@ auto Codegen::specializeFunction(
   if (selfSymbol != nullptr && !node->getIsStatic()) {
     Type* recvType = selfSymbol->getType();
     if (recvType != nullptr && recvType->is(BaseType::TY_CLASS)) {
-      recvType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, recvType));
+      recvType = types.pointerTo(recvType, builder->getPtrTy());
     }
     fields.push_back(std::make_unique<Field>("self", recvType));
     concreteParamTypes.push_back(recvType);
   }
   for (auto* param : node->getParameters()) {
-    param->type->accept(*this);
-    Type* paramT = result->getType();
+    Type* paramT = (result = param->type->accept(*this))->getType();
     if (paramT != nullptr && paramT->is(BaseType::TY_CLASS)) {
-      paramT = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, paramT));
+      paramT = types.pointerTo(paramT, builder->getPtrTy());
     }
     fields.push_back(std::make_unique<Field>(param->name, paramT));
     concreteParamTypes.push_back(paramT);
   }
-  node->getReturnType()->accept(*this);
+  result = node->getReturnType()->accept(*this);
   Type* returnType = wrapNominalReturnAsPointer(result->getType());
   std::vector<llvm::Type*> paramLLVMTypes;
   for (auto* t : concreteParamTypes) {
@@ -982,7 +988,8 @@ auto Codegen::specializeFunction(
   return funcPtr;
 }
 
-auto Codegen::computeGenericLambdaBindingEnv(const LambdaExpr* node,
+auto Codegen::computeGenericLambdaBindingEnv(std::unique_ptr<lesma::Value>& result,
+                                             const LambdaExpr* node,
                                              const std::vector<lesma::Type*>& paramTypes,
                                              const std::vector<std::string>& genericNames,
                                              const std::vector<lesma::Type*>& explicitTypeArgs)
@@ -1003,13 +1010,14 @@ auto Codegen::computeGenericLambdaBindingEnv(const LambdaExpr* node,
   for (size_t i = 0; i < node->getParameters().size() && i < paramTypes.size(); ++i) {
     TypeExpr* declType = node->getParameters()[i]->type.get();
     if (declType != nullptr) {
-      bindGenericsFromTypePair(declType, paramTypes[i], genericNameSet, env);
+      bindGenericsFromTypePair(result, declType, paramTypes[i], genericNameSet, env);
     }
   }
   return env;
 }
 
-auto Codegen::specializeLambda(const LambdaExpr* node, const std::vector<lesma::Type*>& paramTypes,
+auto Codegen::specializeLambda(std::unique_ptr<lesma::Value>& result, const LambdaExpr* node,
+                               const std::vector<lesma::Type*>& paramTypes,
                                const std::vector<std::string>& genericNames,
                                const std::vector<lesma::Type*>& explicitTypeArgs,
                                const std::unordered_map<std::string, lesma::Type*>* bindingEnvHint)
@@ -1021,7 +1029,8 @@ auto Codegen::specializeLambda(const LambdaExpr* node, const std::vector<lesma::
   auto saved = currentGenericTypes;
   auto env = bindingEnvHint != nullptr
                  ? *bindingEnvHint
-                 : computeGenericLambdaBindingEnv(node, paramTypes, genericNames, explicitTypeArgs);
+                 : computeGenericLambdaBindingEnv(result, node, paramTypes, genericNames,
+                                                  explicitTypeArgs);
   currentGenericTypes = env;
 
   for (auto* paramType : paramTypes) {
@@ -1044,17 +1053,16 @@ auto Codegen::specializeLambda(const LambdaExpr* node, const std::vector<lesma::
   std::vector<std::unique_ptr<Field>> fields;
   std::vector<lesma::Type*> concreteParamTypes;
   for (auto* param : node->getParameters()) {
-    param->type->accept(*this);
-    Type* paramT = result->getType();
+    Type* paramT = (result = param->type->accept(*this))->getType();
     if (paramT != nullptr && paramT->is(BaseType::TY_CLASS)) {
-      paramT = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, paramT));
+      paramT = types.pointerTo(paramT, builder->getPtrTy());
     }
     fields.push_back(std::make_unique<Field>(param->name, paramT));
     concreteParamTypes.push_back(paramT);
   }
   Type* returnType = nullptr;
   if (node->getReturnType() != nullptr) {
-    node->getReturnType()->accept(*this);
+    result = node->getReturnType()->accept(*this);
     returnType = wrapNominalReturnAsPointer(result->getType());
   } else {
     returnType = substituteTypeForSpecializationEnv(templateSym->getType()->getReturnType(), env);
@@ -1102,7 +1110,7 @@ auto Codegen::specializeLambda(const LambdaExpr* node, const std::vector<lesma::
   return funcPtr;
 }
 
-auto Codegen::specializeClass(const Class* node,
+auto Codegen::specializeClass(std::unique_ptr<lesma::Value>& result, const Class* node,
                               const std::vector<lesma::Type*>& constructorArgTypes,
                               const std::vector<lesma::Type*>& explicitTypeArgs,
                               const std::unordered_map<std::string, lesma::Type*>* prebuiltClassEnv)
@@ -1166,8 +1174,8 @@ auto Codegen::specializeClass(const Class* node,
         for (size_t i = 0; i < params.size(); ++i) {
           TypeExpr* declType = params[i]->type.get();
           if (declType != nullptr) {
-            bindGenericsFromTypePair(declType, constructorArgTypes[i], genericNameSet, trialEnv,
-                                     &bindingConflict);
+            bindGenericsFromTypePair(result, declType, constructorArgTypes[i], genericNameSet,
+                                     trialEnv, &bindingConflict);
           }
         }
         if (bindingConflict) {
@@ -1193,7 +1201,7 @@ auto Codegen::specializeClass(const Class* node,
       for (size_t i = 0; i < params.size() && i < constructorArgTypes.size(); ++i) {
         TypeExpr* declType = params[i]->type.get();
         if (declType != nullptr) {
-          bindGenericsFromTypePair(declType, constructorArgTypes[i], genericNameSet, env);
+          bindGenericsFromTypePair(result, declType, constructorArgTypes[i], genericNameSet, env);
         }
       }
     }
@@ -1217,7 +1225,7 @@ auto Codegen::specializeClass(const Class* node,
       for (size_t i = 0; i < requiredFields.size(); ++i) {
         TypeExpr* declType = requiredFields[i]->getType();
         if (declType != nullptr) {
-          bindGenericsFromTypePair(declType, constructorArgTypes[i], genericNameSet, env);
+          bindGenericsFromTypePair(result, declType, constructorArgTypes[i], genericNameSet, env);
         }
       }
       constructorEnvResolved = true;
@@ -1247,7 +1255,7 @@ auto Codegen::specializeClass(const Class* node,
     if (auto it = specializedClassTypesByKey.find(registryKey);
         it != specializedClassTypesByKey.end()) {
       if (envIsFullyConcrete(env)) {
-        return emitClassMonomorph(it->second, node);
+        return emitClassMonomorph(result, it->second, node);
       }
       if (auto symIt = specializedClassSymbolsByType.find(it->second);
           symIt != specializedClassSymbolsByType.end()) {
@@ -1342,16 +1350,16 @@ auto Codegen::specializeClass(const Class* node,
         continue;
       }
       if (field->getType() != nullptr) {
-        field->getType()->accept(*this);
+        result = field->getType()->accept(*this);
       } else {
-        field->getValue()->accept(*this);
+        result = field->getValue()->accept(*this);
       }
       elementLLVMTypes.push_back(getClassFieldStorageLlvmType(result->getType()));
       std::unique_ptr<Value> defaultVal;
       if (field->getValue() != nullptr) {
         defaultVal = std::move(result);
         if (field->getType() != nullptr) {
-          field->getType()->accept(*this);
+          result = field->getType()->accept(*this);
         } else {
           result = std::make_unique<Value>(*defaultVal);
         }
@@ -1381,18 +1389,18 @@ auto Codegen::specializeClass(const Class* node,
     typePtr->setClassHasDerivedClass(tmplTy->getClassHasDerivedClass());
   }
 
-  auto* selfType =
-      cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), typePtr));
+  auto* selfType = types.pointerTo(typePtr, builder->getPtrTy());
   methodSelfSymbols.push_back(std::make_unique<Value>(concreteName, selfType));
   methodSelfSymbols.back()->setExported(node->isExported());
   selfSymbol = methodSelfSymbols.back().get();
 
   auto hasConstructor = false;
   for (auto* method : node->getMethods()) {
-    method->accept(*this);
+    result = method->accept(*this);
     if (method->getName() == "new") {
       hasConstructor = true;
-      std::vector<lesma::Type*> constructorParams = buildClassMethodParamTypesForLookup(method);
+      std::vector<lesma::Type*> constructorParams =
+          buildClassMethodParamTypesForLookup(result, method);
       auto* constructor =
           scope->lookupFunction("new", constructorParams, FunctionLookupKind::OVERLOAD_IDENTITY);
       structSymbolPtr->setConstructor(constructor);

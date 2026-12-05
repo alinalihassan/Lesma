@@ -200,9 +200,8 @@ auto resolveAnalysisDiagnosticSource(const AnalysisResult& result, const Analysi
 auto showAnalysisDiagnostic(const AnalysisResult& result, const AnalysisDiagnostic& d, bool isError)
     -> void;
 auto getBasename(const std::string& filePath) -> std::string;
-auto getStdDir() -> std::string;
-/** True if \p path resolves under the stdlib root directory ([getStdDir]()). */
-[[nodiscard]] auto isStdlibSourcePath(const std::string& path) -> bool;
+/** Home directory (HOME, or the passwd entry; USERPROFILE on Windows). */
+auto getHomeDir() -> std::string;
 /** Canonical absolute path for identity (matches import cache / weakly_canonical). */
 [[nodiscard]] auto normalizeResolvedFilesystemPath(const std::string& path) -> std::string;
 /** Resolved absolute path for an import relative to \p mainModulePath's directory. */

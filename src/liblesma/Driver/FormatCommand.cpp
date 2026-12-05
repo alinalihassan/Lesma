@@ -1,5 +1,3 @@
-#include "liblesma/Driver/Driver.h"
-
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -9,15 +7,14 @@
 #include <vector>
 
 #include "liblesma/Common/Utils.h"
+#include "liblesma/Driver/Driver.h"
 #include "liblesma/Formatter/SourceFormatter.h"
 
 namespace fs = std::filesystem;
 
 using namespace lesma;
 
-namespace {
-
-[[nodiscard]] auto normalizeNewlines(const std::string& input) -> std::string {
+auto Driver::normalizeNewlines(const std::string& input) -> std::string {
   std::string normalized;
   normalized.reserve(input.size());
   for (size_t i = 0; i < input.size(); ++i) {
@@ -33,16 +30,17 @@ namespace {
   return normalized;
 }
 
-[[nodiscard]] auto isHiddenDirectory(const fs::path& path) -> bool {
+auto Driver::isHiddenDirectory(const fs::path& path) -> bool {
   std::string const name = path.filename().string();
   return !name.empty() && name.starts_with(".");
 }
 
-[[nodiscard]] auto isLesmaFile(const fs::path& path) -> bool {
+auto Driver::isLesmaFile(const fs::path& path) -> bool {
   return path.has_extension() && path.extension() == ".les";
 }
 
-auto collectFiles(const std::vector<fs::path>& inputPaths, std::vector<fs::path>& files) -> bool {
+auto Driver::collectFiles(const std::vector<fs::path>& inputPaths, std::vector<fs::path>& files)
+    -> bool {
   bool ok = true;
   for (const fs::path& inputPath : inputPaths) {
     std::error_code errorCode;
@@ -96,8 +94,6 @@ auto collectFiles(const std::vector<fs::path>& inputPaths, std::vector<fs::path>
   return ok;
 }
 
-} // namespace
-
 auto Driver::formatPaths(const std::vector<fs::path>& paths, int width) -> int {
   std::vector<fs::path> files;
   bool ok = collectFiles(paths, files);
@@ -119,7 +115,8 @@ auto Driver::formatPaths(const std::vector<fs::path>& paths, int width) -> int {
     if (!formatted.has_value()) {
       FormattingError const& error = formatted.error();
       if (error.span.isValid() && error.sourceMgr != nullptr && error.bufferId != 0U) {
-        showInline(error.sourceMgr.get(), error.bufferId, error.span, error.filePath, true, error.message);
+        showInline(error.sourceMgr.get(), error.bufferId, error.span, error.filePath, true,
+                   error.message);
       } else {
         lesma::print(LogType::ERROR, "{}\n", error.message);
       }

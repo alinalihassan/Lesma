@@ -130,7 +130,7 @@ struct AnalysisResult {
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModules;
   /** Every module analyzed for the program (nested and implicit imports too); codegen reuses
    *  these instead of typechecking imports again. */
-  std::shared_ptr<ProgramImportRegistry> programImports;
+  std::unique_ptr<ProgramImportRegistry> programImports;
 
   [[nodiscard]] auto hasErrors() const -> bool {
     for (const auto& d : diagnostics) {

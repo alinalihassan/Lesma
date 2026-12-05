@@ -45,10 +45,11 @@ auto Codegen::isLesmaTypeReadyForArcTypeMangling(lesma::Type* type) -> bool {
     return llvm::isa<llvm::StructType>(type->getLlvmType()) &&
            std::ranges::all_of(type->getEnumVariants(), [](EnumVariant* variant) -> bool {
              return variant != nullptr &&
-                    std::ranges::all_of(variant->payloadTypes, [](lesma::Type* payloadType) -> bool {
-                      return payloadType != nullptr &&
-                             isLesmaTypeReadyForArcTypeMangling(payloadType);
-                    });
+                    std::ranges::all_of(variant->payloadTypes,
+                                        [](lesma::Type* payloadType) -> bool {
+                                          return payloadType != nullptr &&
+                                                 isLesmaTypeReadyForArcTypeMangling(payloadType);
+                                        });
            });
   }
   if (type->is(BaseType::TY_CLASS)) {
@@ -94,12 +95,15 @@ auto Codegen::getListStoredElementType(lesma::Type* listType) -> llvm::Type* {
   return getOrCreateLlvmType(elementType);
 }
 
-auto Codegen::getListStoredElementValue(llvm::SMRange span, lesma::Value* value,
-                                        lesma::Type* elementType) -> llvm::Value* {
+auto Codegen::getListStoredElementValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                        lesma::Value* value, lesma::Type* elementType,
+                                        bool& ownsResult) -> llvm::Value* {
   if (elementType != nullptr && elementType->is(BaseType::TY_CLASS)) {
+    ownsResult = value->getArcOwnedValue();
     return value->getLlvmValue();
   }
-  auto castVal = cast(span, value, elementType);
+  auto castVal = cast(result, span, value, elementType);
+  ownsResult = castVal->getArcOwnedValue();
   return castVal->getLlvmValue();
 }
 
@@ -396,8 +400,8 @@ auto Codegen::emitRetainLoadedValue(lesma::Type* type, llvm::Value* value, bool 
   }
 }
 
-auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee)
-    -> void {
+auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee,
+                                       bool conversionsBorrow) -> void {
   // `Foo(args)` resolves to the class; its constructor carries the parameter list.
   if (callee != nullptr && callee->getConstructor() != nullptr &&
       (callee->getType() == nullptr || !callee->getType()->is(BaseType::TY_FUNCTION))) {
@@ -427,7 +431,8 @@ auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, l
                  : t;
     };
     lesma::Type* paramTy = objectType(params[offset + i]->type);
-    if (paramTy == nullptr || !paramTy->isEqual(objectType(arg->getType()))) {
+    if (!conversionsBorrow &&
+        (paramTy == nullptr || !paramTy->isEqual(objectType(arg->getType())))) {
       continue; // converted at the call: ownership moved into the converted value
     }
     llvm::Value* value = arg->getLlvmValue();
@@ -615,11 +620,35 @@ auto Codegen::emitReleaseTrackedSlot(const ArcTrackedSlot& tracked) -> void {
                          tracked.storesFuncValuePair);
 }
 
-auto Codegen::pushArcOwnedSlotFrame() -> void { arcOwnedSlotFrames.emplace_back(); }
+auto Codegen::pushArcOwnedSlotFrame() -> void {
+  arcOwnedSlotFrames.emplace_back();
+  arcOwnedSlotFrameExits.emplace_back();
+}
 
 auto Codegen::popArcOwnedSlotFrame(bool emitCleanup) -> void {
   if (arcOwnedSlotFrames.empty()) {
     return;
+  }
+  const std::vector<ArcTrackedSlot>& slots = arcOwnedSlotFrames.back();
+  if (!arcOwnedSlotFrameExits.empty()) {
+    auto const savedIp = builder->saveIP();
+    llvm::DebugLoc const savedLoc = builder->getCurrentDebugLocation();
+    for (const ArcSlotFrameExit& exit : arcOwnedSlotFrameExits.back()) {
+      if (exit.releasedSlots >= slots.size()) {
+        continue;
+      }
+      if (exit.after != nullptr) {
+        builder->SetInsertPoint(exit.after->getNextNode());
+      } else {
+        builder->SetInsertPoint(exit.block, exit.block->getFirstInsertionPt());
+      }
+      for (size_t i = slots.size(); i > exit.releasedSlots; --i) {
+        emitReleaseTrackedSlot(slots[i - 1]);
+      }
+    }
+    builder->restoreIP(savedIp);
+    builder->SetCurrentDebugLocation(savedLoc);
+    arcOwnedSlotFrameExits.pop_back();
   }
   if (emitCleanup) {
     for (auto it = arcOwnedSlotFrames.back().rbegin(); it != arcOwnedSlotFrames.back().rend();
@@ -642,6 +671,12 @@ auto Codegen::registerArcOwnedSlot(llvm::Value* slot, lesma::Type* type, bool st
       return;
     }
   }
+  // Exits emitted earlier release this slot too (see popArcOwnedSlotFrame), possibly before any
+  // store reached it: start it out null.
+  if (auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(slot);
+      alloca != nullptr && alloca->getParent() == &alloca->getFunction()->getEntryBlock()) {
+    emitEntryNullInit(alloca, alloca->getAllocatedType());
+  }
   frame.push_back(ArcTrackedSlot{slot, type, storesFuncValuePair});
 }
 
@@ -651,6 +686,14 @@ auto Codegen::emitReleaseCurrentArcOwnedSlots() -> void {
   }
   for (auto it = arcOwnedSlotFrames.back().rbegin(); it != arcOwnedSlotFrames.back().rend(); ++it) {
     emitReleaseTrackedSlot(*it);
+  }
+  if (!arcOwnedSlotFrameExits.empty() && builder->GetInsertBlock() != nullptr) {
+    llvm::BasicBlock* bb = builder->GetInsertBlock();
+    arcOwnedSlotFrameExits.back().push_back(ArcSlotFrameExit{
+        .block = bb,
+        .after = bb->empty() ? nullptr : &bb->back(),
+        .releasedSlots = arcOwnedSlotFrames.back().size(),
+    });
   }
 }
 
@@ -857,14 +900,15 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
 
   if (type->is(BaseType::TY_ENUM)) {
     auto* enumTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
-    auto* enumValue = builder->CreateBitCast(payload, llvm::PointerType::get(enumTy->getContext(), 0U),
-                                             "arc.enum.obj");
+    auto* enumValue = builder->CreateBitCast(
+        payload, llvm::PointerType::get(enumTy->getContext(), 0U), "arc.enum.obj");
     auto* tagPtr = builder->CreateStructGEP(enumTy, enumValue, 0U, "arc.enum.tag.ptr");
     auto* tagVal = builder->CreateLoad(getOrCreateEnumTagLlvmType(type), tagPtr, "arc.enum.tag");
-    emitForEachEnumVariantPayloadWithTagDispatch(
-        type, enumValue, tagVal, "arc.enum.destroy", [this](Type* payloadType, llvm::Value* payload) {
-          emitReleaseLoadedValue(payloadType, payload, false);
-        });
+    emitForEachEnumVariantPayloadWithTagDispatch(type, enumValue, tagVal, "arc.enum.destroy",
+                                                 [this](Type* payloadType, llvm::Value* payload) {
+                                                   emitReleaseLoadedValue(payloadType, payload,
+                                                                          false);
+                                                 });
     emitArcFreePayload(enumValue);
     builder->CreateRetVoid();
     builder->restoreIP(savedIp);
@@ -1382,7 +1426,8 @@ auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHan
   emitStoreListCapacity(listType, listHandle, finalCapacity);
 }
 
-auto Codegen::emitListDeepCopy(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value* {
+auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Type* listType,
+                               llvm::Value* listHandle) -> llvm::Value* {
   auto* structType = getOrCreateListStructType(listType);
   auto* headerSize =
       builder->getInt64(theModule->getDataLayout().getTypeAllocSize(structType).getFixedValue());
@@ -1441,10 +1486,10 @@ auto Codegen::emitListDeepCopy(lesma::Type* listType, llvm::Value* listHandle) -
     auto* oldElement = builder->CreateLoad(elementLlvmType, oldElementPtr);
     llvm::Value* copiedElement = nullptr;
     if (elementType->is(BaseType::TY_ARRAY)) {
-      copiedElement = emitListDeepCopy(elementType, oldElement);
+      copiedElement = emitListDeepCopy(result, elementType, oldElement);
     } else if (isNestedListLike()) {
       lesma::Value oldValue("", elementType, oldElement);
-      auto copiedValue = callMethodByName({}, &oldValue, "copy");
+      auto copiedValue = callMethodByName(result, {}, &oldValue, "copy");
       copiedElement = copiedValue->getLlvmValue();
     } else {
       copiedElement = oldElement;
@@ -1474,7 +1519,8 @@ auto Codegen::emitListDeepCopy(lesma::Type* listType, llvm::Value* listHandle) -
   return newHandle;
 }
 
-auto Codegen::lookupClassStructSymbol(lesma::Type* classTy) -> Value* {
+auto Codegen::lookupClassStructSymbol(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
+    -> Value* {
   if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS)) {
     return nullptr;
   }
@@ -1500,7 +1546,7 @@ auto Codegen::lookupClassStructSymbol(lesma::Type* classTy) -> Value* {
       }
       if (const Class* templateAst = findGenericClassAstForTemplateType(templateTy);
           templateAst != nullptr) {
-        return emitClassMonomorph(classTy, templateAst);
+        return emitClassMonomorph(result, classTy, templateAst);
       }
     }
   }
@@ -1563,7 +1609,7 @@ auto Codegen::lookupClassStructSymbol(lesma::Type* classTy) -> Value* {
   return nullptr;
 }
 
-auto Codegen::specializedClassEnvFor(lesma::Type* classTy)
+auto Codegen::specializedClassEnvFor(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
     -> const std::unordered_map<std::string, lesma::Type*>* {
   if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS)) {
     return nullptr;
@@ -1571,7 +1617,8 @@ auto Codegen::specializedClassEnvFor(lesma::Type* classTy)
   if (auto it = specializedClassTypeEnvs.find(classTy); it != specializedClassTypeEnvs.end()) {
     return &it->second;
   }
-  if (Value* sym = lookupClassStructSymbol(classTy); sym != nullptr && sym->getType() != nullptr) {
+  if (Value* sym = lookupClassStructSymbol(result, classTy);
+      sym != nullptr && sym->getType() != nullptr) {
     if (auto it = specializedClassTypeEnvs.find(sym->getType());
         it != specializedClassTypeEnvs.end()) {
       return &it->second;
@@ -1580,14 +1627,15 @@ auto Codegen::specializedClassEnvFor(lesma::Type* classTy)
   return nullptr;
 }
 
-auto Codegen::specializedNominalEnvFor(lesma::Type* nominalTy)
+auto Codegen::specializedNominalEnvFor(std::unique_ptr<lesma::Value>& result,
+                                       lesma::Type* nominalTy)
     -> const std::unordered_map<std::string, lesma::Type*>* {
   if (nominalTy == nullptr || !nominalTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM,
                                                    BaseType::TY_TRAIT_EXISTENTIAL})) {
     return nullptr;
   }
   if (nominalTy->is(BaseType::TY_CLASS)) {
-    return specializedClassEnvFor(nominalTy);
+    return specializedClassEnvFor(result, nominalTy);
   }
   if (nominalTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return specializedTraitExistentialEnvFor(nominalTy);
@@ -1612,14 +1660,16 @@ auto Codegen::specializedTraitExistentialEnvFor(lesma::Type* existentialTy)
   return nullptr;
 }
 
-auto Codegen::lookupClassVtableGlobal(lesma::Type* classTy) -> llvm::GlobalVariable* {
+auto Codegen::lookupClassVtableGlobal(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
+    -> llvm::GlobalVariable* {
   if (classTy == nullptr) {
     return nullptr;
   }
   if (auto it = classVtableGlobals.find(classTy); it != classVtableGlobals.end()) {
     return it->second;
   }
-  if (Value* sym = lookupClassStructSymbol(classTy); sym != nullptr && sym->getType() != nullptr) {
+  if (Value* sym = lookupClassStructSymbol(result, classTy);
+      sym != nullptr && sym->getType() != nullptr) {
     if (auto it = classVtableGlobals.find(sym->getType()); it != classVtableGlobals.end()) {
       return it->second;
     }

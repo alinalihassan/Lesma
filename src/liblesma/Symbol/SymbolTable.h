@@ -10,6 +10,9 @@
 #include <utility>
 #include <vector>
 
+#include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/SmallVector.h>
+
 #include "Value.h"
 
 #include "liblesma/Symbol/Type.h"
@@ -36,6 +39,9 @@ enum class FunctionLookupKind : std::uint8_t {
     -> Type*;
 
 class SymbolTable {
+  [[nodiscard]] static auto sameResolvedModulePath(const std::string& a, const std::string& b)
+      -> bool;
+
 public:
   explicit SymbolTable(SymbolTable* parent) : parent(parent) {};
   ~SymbolTable() = default;
@@ -54,13 +60,14 @@ public:
    * returns true for the class type under the first (receiver) pointer parameter. Used for
    * `super.method(self, …)` so the subclass overload is not chosen via subtyping.
    * \p staticSuperclassType is the declared immediate superclass (e.g. \c GBase<int>); the first
-   * argument \c *Derived still matches when \p Derived subclasses it. Optional \p seedGenericBindings
-   * supplies class type args (e.g. \c T -> int) so trailing parameters match. */
-  auto lookupSuperClassMethod(
-      const std::string& symbolName, std::vector<lesma::Type*> paramTypes,
-      const std::function<bool(Type* formalReceiverClass)>& receiverMatches,
-      Type* staticSuperclassType,
-      const std::unordered_map<std::string, Type*>* seedGenericBindings) -> Value*;
+   * argument \c *Derived still matches when \p Derived subclasses it. Optional \p
+   * seedGenericBindings supplies class type args (e.g. \c T -> int) so trailing parameters match.
+   */
+  auto lookupSuperClassMethod(const std::string& symbolName, std::vector<lesma::Type*> paramTypes,
+                              const std::function<bool(Type* formalReceiverClass)>& receiverMatches,
+                              Type* staticSuperclassType,
+                              const std::unordered_map<std::string, Type*>* seedGenericBindings)
+      -> Value*;
   auto lookup(const std::string& name) -> Value*;
   /** Like \c lookup, but returns the \c MODULE_SYMBOL with \c TY_IMPORT if present for \p name,
    *  even when \c lookup would prefer another binding (e.g. an imported variable alias). */
@@ -81,7 +88,7 @@ public:
   [[nodiscard]] auto getSymbols() -> std::vector<Value*> {
     std::vector<Value*> result;
     result.reserve(symbols.size());
-    for (const auto& [key, val] : symbols) {
+    for (const auto& val : symbols) {
       result.push_back(val.get());
     }
     return result;
@@ -89,7 +96,7 @@ public:
   [[nodiscard]] auto getSymbols() const -> std::vector<const Value*> {
     std::vector<const Value*> result;
     result.reserve(symbols.size());
-    for (const auto& [key, val] : symbols) {
+    for (const auto& val : symbols) {
       result.push_back(val.get());
     }
     return result;
@@ -128,21 +135,24 @@ public:
    *  codegen. Fills \p oldToNew with template table pointer → clone pointer. Clears LLVM handles
    *  on cloned \c Value entries. Does not deep-copy owned \c Type objects; preserves local type
    *  bindings by reusing the same \c Type* pointers in the clone's lookup maps. */
-  [[nodiscard]] auto cloneSubtreeForCodegen(SymbolTable* newParent,
-                                            std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
+  [[nodiscard]] auto
+  cloneSubtreeForCodegen(SymbolTable* newParent,
+                         std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
       -> std::unique_ptr<SymbolTable>;
 
-  /** Take ownership of a subtree produced by \c cloneSubtreeForCodegen (naming like \c createChildBlock). */
+  /** Take ownership of a subtree produced by \c cloneSubtreeForCodegen (naming like \c
+   * createChildBlock). */
   auto attachClonedChild(std::string const& blockName, std::unique_ptr<SymbolTable> child)
       -> SymbolTable*;
 
-  /** Remap \c Value::bodyScope on this tree when it points at a template table listed in \p oldToNew. */
-  auto remapValueBodyScopesForCodegenClone(std::unordered_map<SymbolTable*, SymbolTable*> const& oldToNew)
-      -> void;
+  /** Remap \c Value::bodyScope on this tree when it points at a template table listed in \p
+   * oldToNew. */
+  auto remapValueBodyScopesForCodegenClone(
+      std::unordered_map<SymbolTable*, SymbolTable*> const& oldToNew) -> void;
 
   [[nodiscard]] auto toString(int ind) -> std::string {
     std::string res;
-    for (const auto& [key, symbol] : symbols) {
+    for (const auto& symbol : symbols) {
       res += std::string(ind, ' ') + "Symbols: \n";
       res += std::string(ind + 2, ' ') + symbol->toString() + '\n';
     }
@@ -179,19 +189,32 @@ private:
   static auto matchGenericParameter(Type* formalTy, Type* argTy,
                                     std::unordered_map<std::string, Type*>& genericBindings,
                                     FunctionLookupKind lookupKind) -> bool;
-  static auto matchGenericParameter(
-      Type* formalTy, Type* argTy, std::unordered_map<std::string, Type*>& genericBindings,
-      FunctionLookupKind lookupKind, std::set<std::pair<Type*, Type*>>& activePairs) -> bool;
-  [[nodiscard]] static auto matchGenericUnionAgainstUnion(
-      const std::vector<Type*>& formalMembers, size_t formalIndex, const std::vector<Type*>& argMembers,
-      std::vector<bool>& usedArg, std::unordered_map<std::string, Type*> trialBindings,
-      std::unordered_map<std::string, Type*>& genericBindings, FunctionLookupKind lookupKind,
-      std::set<std::pair<Type*, Type*>>& activePairs) -> bool;
+  static auto matchGenericParameter(Type* formalTy, Type* argTy,
+                                    std::unordered_map<std::string, Type*>& genericBindings,
+                                    FunctionLookupKind lookupKind,
+                                    std::set<std::pair<Type*, Type*>>& activePairs) -> bool;
+  [[nodiscard]] static auto
+  matchGenericUnionAgainstUnion(const std::vector<Type*>& formalMembers, size_t formalIndex,
+                                const std::vector<Type*>& argMembers, std::vector<bool>& usedArg,
+                                std::unordered_map<std::string, Type*> trialBindings,
+                                std::unordered_map<std::string, Type*>& genericBindings,
+                                FunctionLookupKind lookupKind,
+                                std::set<std::pair<Type*, Type*>>& activePairs) -> bool;
 
   SymbolTable* parent;
   /** Owning types and symbols: destroy symbols before types (Values may point into \c types). */
   std::unordered_map<std::string, std::unique_ptr<Type>> types;
-  std::unordered_multimap<std::string, std::unique_ptr<Value>> symbols;
+  /** In insertion order. Lookups that find several symbols of one name (overloads, a `self`
+   *  re-declared by codegen) see them oldest first on every platform: an unordered_multimap left
+   *  equal keys in library-specific order (libstdc++ differs from libc++), which made Linux
+   *  resolve `self` to a stale slot. */
+  std::vector<std::unique_ptr<Value>> symbols;
+  std::unordered_map<std::string, llvm::SmallVector<Value*, 1>> symbolsByName;
+  [[nodiscard]] auto symbolsNamed(const std::string& name) const -> llvm::ArrayRef<Value*> {
+    auto it = symbolsByName.find(name);
+    return it == symbolsByName.end() ? llvm::ArrayRef<Value*>{}
+                                     : llvm::ArrayRef<Value*>(it->second);
+  }
   // Non-owning references to imported Types (must outlive this SymbolTable)
   std::unordered_map<std::string, Type*> typeRefs;
   /** Child scopes last so they are destroyed before this table's types/symbols. */

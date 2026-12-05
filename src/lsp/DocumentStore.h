@@ -11,6 +11,13 @@ namespace lesma::lsp_srv {
 /** Tracks open documents: URI -> path, version, full text.
  *  (Named lsp_srv to avoid clashing with the global ::lsp namespace from lsp-framework.) */
 class DocumentStore {
+  [[nodiscard]] static auto canonicalFilePath(const ::lsp::DocumentUri& uri)
+      -> std::optional<std::string>;
+
+  [[nodiscard]] static auto stableFileUriKey(const ::lsp::DocumentUri& uri) -> std::string;
+
+  [[nodiscard]] static auto documentPathForUri(const ::lsp::DocumentUri& uri) -> std::string;
+
 public:
   struct Document {
     std::string path;

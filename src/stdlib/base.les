@@ -391,28 +391,6 @@ export class dict<K, V> {
 }
 
 /**
- * Iterates the raw UTF-8 bytes of a string.
- */
-export class str_iter impl Iterator<uint8> {
-  var storage: cstr
-  private var scan: int = 0
-  private var byte_len: int = 0
-
-  func new(s: cstr) {
-    self.storage = s
-    self.byte_len = strlen(self.storage)
-  }
-  func next() -> uint8? {
-    if self.scan >= self.byte_len {
-      return null
-    }
-    var v = __cstr_byte_at(self.storage, self.scan)
-    self.scan += 1
-    return v
-  }
-}
-
-/**
  * Owned UTF-8 string with common slicing, searching, and formatting helpers.
  */
 export class str impl Iterable<uint8> {
@@ -685,7 +663,30 @@ export class str impl Iterable<uint8> {
     return atof(self.storage)
   }
   func iter() -> str_iter {
-    return str_iter(self.storage)
+    return str_iter(self)
+  }
+}
+
+/**
+ * Iterates the raw UTF-8 bytes of a string.
+ */
+export class str_iter impl Iterator<uint8> {
+  // Holding the string (not its raw buffer) keeps the bytes alive for as long as the iterator.
+  var source: str
+  private var scan: int = 0
+  private var byte_len: int = 0
+
+  func new(s: str) {
+    self.source = s
+    self.byte_len = strlen(s.storage)
+  }
+  func next() -> uint8? {
+    if self.scan >= self.byte_len {
+      return null
+    }
+    var v = __cstr_byte_at(self.source.storage, self.scan)
+    self.scan += 1
+    return v
   }
 }
 

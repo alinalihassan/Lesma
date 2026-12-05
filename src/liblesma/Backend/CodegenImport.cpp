@@ -26,6 +26,7 @@
 #include "liblesma/Backend/MangleUtils.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Common/LesmaError.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
@@ -201,9 +202,9 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
                               sym->getType()->getGenericParams().size());
     // Reuse only when we are updating the same mangled symbol; lookupFunction(name, params) alone
     // can match the wrong overload when many symbols share a name (e.g. `new`).
-    const bool reuseExistingLocal =
-        localSymbol != nullptr && localSymbol->getLlvmValue() == nullptr &&
-        localSymbol->getMangledName() == sym->getMangledName();
+    const bool reuseExistingLocal = localSymbol != nullptr &&
+                                    localSymbol->getLlvmValue() == nullptr &&
+                                    localSymbol->getMangledName() == sym->getMangledName();
     auto symbol =
         reuseExistingLocal ? nullptr : std::make_unique<Value>(localName, funcSymbol->getType());
     Value* targetSymbol = reuseExistingLocal ? localSymbol : symbol.get();
@@ -322,9 +323,9 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
                       ? performanceTimer->measureFile(
                             "Reading", canonicalPath,
                             [&]() -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> {
-                              return MemoryBuffer::getFile(canonicalPath);
+                              return Stdlib::openFile(canonicalPath);
                             })
-                      : MemoryBuffer::getFile(canonicalPath);
+                      : Stdlib::openFile(canonicalPath);
     if (std::error_code ec = buffer.getError()) {
       compiling.erase(canonicalPath);
       throw LesmaError(llvm::SMRange(), "Could not read file: {}", canonicalPath);
@@ -401,12 +402,10 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
 
     auto codegen = std::make_unique<Codegen>(
         std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
-        !importToScope ? moduleAlias : "", theContext, theJit, importedModules, importedScopes,
-        importedSpecializationStates, std::move(preScope), std::move(preTypeCache),
-        std::move(preSpecEnv), std::move(preTemplateOf), std::move(preSpecializedClassTypes),
-        std::move(preImportedModuleAnalyses), performanceTimer, emitDebugInfo, emitArcDebug,
-        emitArcTrace, OptimizationLevel::O0, pendingModuleInits, pendingModuleFinis);
-    codegen->sharedStructTypes = sharedStructTypes;
+        !importToScope ? moduleAlias : "", programState, std::move(preScope),
+        std::move(preTypeCache), std::move(preSpecEnv), std::move(preTemplateOf),
+        std::move(preSpecializedClassTypes), std::move(preImportedModuleAnalyses), performanceTimer,
+        emitDebugInfo, emitArcDebug, emitArcTrace, OptimizationLevel::O0);
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
     } else {

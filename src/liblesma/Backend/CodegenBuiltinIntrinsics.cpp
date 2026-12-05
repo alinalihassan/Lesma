@@ -13,9 +13,8 @@
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma {
-namespace {
 
-enum class BuiltinIntrinsicKind : std::uint8_t {
+enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   CstrByteAt,
   CstrByteSet,
   StrConcat,
@@ -34,7 +33,7 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
   Hashable,
 };
 
-[[nodiscard]] auto classifyBuiltinIntrinsic(std::string_view name)
+auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
     -> std::optional<BuiltinIntrinsicKind> {
   static const std::unordered_map<std::string_view, BuiltinIntrinsicKind> kTable = {
       {"__cstr_byte_at", BuiltinIntrinsicKind::CstrByteAt},
@@ -61,13 +60,11 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
   return it->second;
 }
 
-} // namespace
-
 auto Codegen::isListIntrinsicName(const std::string& functionName) const -> bool {
   return classifyBuiltinIntrinsic(functionName).has_value();
 }
 
-auto Codegen::genListIntrinsicCall(const FuncCall* node,
+auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                                    const std::vector<lesma::Type*>& paramTypes,
                                    const std::vector<llvm::Value*>& paramsLLVM)
     -> std::unique_ptr<lesma::Value> {
@@ -82,7 +79,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     if (paramTypes.size() != 1U) {
       throw CodegenError(node->getSpan(), "__hashable expects one argument");
     }
-    auto* boolTy = cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty()));
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
     return std::make_unique<Value>(
         "", boolTy, builder->getInt1(hashKeyKind(paramTypes[0]) != HashKeyKind::None));
   }
@@ -90,9 +87,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     if (paramTypes.size() != 1U || paramsLLVM.size() != 1U) {
       throw CodegenError(node->getSpan(), "__hash expects one argument");
     }
-    auto* intTy = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
-    intTy->setIntWidth(64);
-    intTy->setSigned(true);
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
     return std::make_unique<Value>("", intTy, emitHashValue(paramTypes[0], paramsLLVM[0]));
   }
   case BuiltinIntrinsicKind::CstrByteAt: {
@@ -118,8 +113,8 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
       v = builder->CreateTrunc(v, i8);
     }
     builder->CreateStore(v, gep);
-    return std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   }
   case BuiltinIntrinsicKind::StrConcat: {
     if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
@@ -147,7 +142,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     auto* endPtr = builder->CreateInBoundsGEP(
         i8, buf, builder->CreateSub(total, builder->getInt64(1)), "strcat.nul");
     builder->CreateStore(llvm::ConstantInt::get(i8, 0), endPtr);
-    auto* cstrTy = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+    auto* cstrTy = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
     return std::make_unique<Value>("", cstrTy, buf);
   }
   case BuiltinIntrinsicKind::StrSlice: {
@@ -191,7 +186,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     auto* phi = builder->CreatePHI(builder->getPtrTy(), 2, "slice.result");
     phi->addIncoming(emptyBuf, emptyBlock);
     phi->addIncoming(buf, copyBlock);
-    auto* cstrTy = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+    auto* cstrTy = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
     return std::make_unique<Value>("", cstrTy, phi);
   }
   case BuiltinIntrinsicKind::CstrIndexOf: {
@@ -227,9 +222,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     auto* phi = builder->CreatePHI(builder->getInt64Ty(), 2, "idx.result");
     phi->addIncoming(builder->getInt64(-1), failBlock);
     phi->addIncoming(diff, okBlock);
-    auto* intTy = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
-    intTy->setIntWidth(64);
-    intTy->setSigned(true);
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
     return std::make_unique<Value>("", intTy, phi);
   }
   case BuiltinIntrinsicKind::CstrOffset: {
@@ -238,7 +231,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     }
     llvm::Type* i8 = llvm::Type::getInt8Ty(theModule->getContext());
     auto* out = builder->CreateInBoundsGEP(i8, paramsLLVM[0], paramsLLVM[1], "cstr.off");
-    auto* cstrTy = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+    auto* cstrTy = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
     return std::make_unique<Value>("", cstrTy, out);
   }
   case BuiltinIntrinsicKind::BufferNew: {
@@ -246,7 +239,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     if (explicitTypeArgs.size() != 1U) {
       throw CodegenError(node->getSpan(), "__buffer_new<T>() expects exactly one type argument");
     }
-    explicitTypeArgs.front()->accept(*this);
+    result = explicitTypeArgs.front()->accept(*this);
     auto* listType =
         cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, result->getType()));
     listType->setDisplayName("__buffer");
@@ -287,12 +280,12 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
 
   switch (kind) {
   case BuiltinIntrinsicKind::BufferLen: {
-    auto* lenTy = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
-    lenTy->setIntWidth(64);
+    auto* lenTy = types.integer(64, true, builder->getInt64Ty());
     return std::make_unique<Value>("", lenTy, emitListLength(listType, listHandle));
   }
   case BuiltinIntrinsicKind::BufferCopy: {
-    auto out = std::make_unique<Value>("", listType, emitListDeepCopy(listType, listHandle));
+    auto out =
+        std::make_unique<Value>("", listType, emitListDeepCopy(result, listType, listHandle));
     out->setArcOwnedValue(true);
     return out;
   }
@@ -343,8 +336,8 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     emitStoreListDataPtr(listType, listHandle, llvm::ConstantPointerNull::get(builder->getPtrTy()));
     emitStoreListLength(listType, listHandle, builder->getInt64(0));
     emitStoreListCapacity(listType, listHandle, builder->getInt64(0));
-    return std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   }
   case BuiltinIntrinsicKind::BufferPush: {
     if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
@@ -357,16 +350,17 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
         builder->CreateGEP(getListStoredElementType(listType),
                            emitListDataPtr(listType, listHandle), length, "list.push.ptr");
     Value pushedArg("", paramTypes[1], paramsLLVM[1]);
-    auto* storedElement =
-        getListStoredElementValue(node->getSpan(), &pushedArg, listType->getElementType());
-    if (TypeUtils::containsArcManagedValue(listType->getElementType())) {
+    bool elementOwned = false;
+    auto* storedElement = getListStoredElementValue(result, node->getSpan(), &pushedArg,
+                                                    listType->getElementType(), elementOwned);
+    if (!elementOwned && TypeUtils::containsArcManagedValue(listType->getElementType())) {
       emitRetainLoadedValue(listType->getElementType(), storedElement,
                             pushedArg.getStoresFuncValuePair());
     }
     builder->CreateStore(storedElement, elementPtr);
     emitStoreListLength(listType, listHandle, nextLength);
-    return std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   }
   case BuiltinIntrinsicKind::BufferGet: {
     if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
@@ -383,23 +377,25 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     }
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
     Value setArg("", paramTypes[2], paramsLLVM[2]);
-    auto* storedElement =
-        getListStoredElementValue(node->getSpan(), &setArg, listType->getElementType());
+    bool elementOwned = false;
+    auto* storedElement = getListStoredElementValue(result, node->getSpan(), &setArg,
+                                                    listType->getElementType(), elementOwned);
     if (TypeUtils::containsArcManagedValue(listType->getElementType())) {
-      emitRetainLoadedValue(listType->getElementType(), storedElement,
-                            setArg.getStoresFuncValuePair());
+      if (!elementOwned) {
+        emitRetainLoadedValue(listType->getElementType(), storedElement,
+                              setArg.getStoresFuncValuePair());
+      }
       auto* oldElement = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
       emitReleaseLoadedValue(listType->getElementType(), oldElement, false);
     }
     builder->CreateStore(storedElement, elementPtr);
-    return std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   }
   case BuiltinIntrinsicKind::BufferPop: {
     auto* length = emitListLength(listType, listHandle);
-    std::vector<Type*> members = {
-        listType->getElementType(),
-        cacheType(std::make_unique<Type>(BaseType::TY_NULL, builder->getPtrTy()))};
+    std::vector<Type*> members = {listType->getElementType(),
+                                  types.primitive(BaseType::TY_NULL, builder->getPtrTy())};
     auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
     if (canonical.size() == 1U) {
       auto* onlyType = canonical.front();
@@ -423,7 +419,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
                           valueBlock);
 
     builder->SetInsertPoint(emptyBlock);
-    auto* nullType = cacheType(std::make_unique<Type>(BaseType::TY_NULL, builder->getPtrTy()));
+    auto* nullType = types.primitive(BaseType::TY_NULL, builder->getPtrTy());
     Value nullValue("", nullType, llvm::ConstantPointerNull::getNullValue(builder->getPtrTy()));
     auto nullIndex = unionVariantIndexOf(popType, nullType);
     if (nullIndex == std::nullopt) {
@@ -440,7 +436,7 @@ auto Codegen::genListIntrinsicCall(const FuncCall* node,
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
     emitStoreListLength(listType, listHandle, newLength);
     Value popped("", listType->getElementType(), poppedValue);
-    auto poppedWrapped = cast(node->getSpan(), &popped, popType);
+    auto poppedWrapped = cast(result, node->getSpan(), &popped, popType);
     if (TypeUtils::containsArcManagedValue(listType->getElementType()) &&
         poppedWrapped != nullptr) {
       poppedWrapped->setArcOwnedValue(true);

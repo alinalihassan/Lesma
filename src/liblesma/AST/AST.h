@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -10,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "llvm/Support/Casting.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -18,12 +20,60 @@
 #include "nameof.hpp"
 
 #include "liblesma/AST/ASTVisitor.h"
+#include "liblesma/Symbol/Value.h"
 #include "liblesma/Token/TokenType.h"
 
 namespace lesma {
 class Value;
 class SymbolTable;
 class Type;
+
+/** Concrete node kind, for LLVM-style RTTI (\c llvm::isa / \c llvm::dyn_cast on AST nodes). */
+enum class ASTKind : std::uint8_t {
+  // Statement and its subclasses
+  Statement,
+  Compound,
+  Enum,
+  Import,
+  TypeAlias,
+  VarDecl,
+  If,
+  While,
+  ForIn,
+  FuncDecl,
+  TraitDecl,
+  ExternFuncDecl,
+  Assignment,
+  ExpressionStatement,
+  Break,
+  Continue,
+  Return,
+  Defer,
+  UnimplementedStatement,
+  Class,
+  LastStatement = Class,
+  // Expression and its subclasses
+  Expression,
+  Literal,
+  StringInterpolation,
+  TypeExpr,
+  LambdaExpr,
+  FuncCall,
+  SuperExpr,
+  BinaryOp,
+  SubscriptOp,
+  IsOp,
+  CastOp,
+  MatchExpr,
+  BlockExpr,
+  UnaryOp,
+  ListLiteral,
+  DictLiteral,
+  TupleLiteral,
+  DotOp,
+  Else,
+  LastExpression = Else,
+};
 
 class AST {
   llvm::SMRange loc;
@@ -35,7 +85,9 @@ public:
   auto operator=(const AST&) -> AST& = delete;
   AST(AST&&) = default;
   auto operator=(AST&&) -> AST& = default;
-  virtual void accept(ASTVisitor& visitor) const = 0;
+  /** Visit this node; returns what the visitor produced for it (null for statements). */
+  virtual auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> = 0;
+  [[nodiscard]] virtual auto getKind() const -> ASTKind = 0;
 
   [[nodiscard]] [[maybe_unused]] auto getSpan() const -> llvm::SMRange { return loc; }
   [[nodiscard]] [[maybe_unused]] auto getStart() const -> llvm::SMLoc { return loc.Start; }
@@ -51,12 +103,21 @@ public:
 };
 
 class Expression : public AST {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Expression; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() >= ASTKind::Expression && node->getKind() <= ASTKind::LastExpression;
+  }
+
+private:
   /** Flow-narrowed type within the current branch; also used by LSP hover. */
   mutable Type* lspFlowSensitiveType = nullptr;
 
 public:
   explicit Expression(llvm::SMRange loc) : AST(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getLspFlowSensitiveType() const -> Type* { return lspFlowSensitiveType; }
   auto setLspFlowSensitiveType(Type* t) const -> void { lspFlowSensitiveType = t; }
@@ -69,6 +130,13 @@ struct CommentTrivia {
 };
 
 class Statement : public AST {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Statement; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() >= ASTKind::Statement && node->getKind() <= ASTKind::LastStatement;
+  }
+
+private:
   std::vector<CommentTrivia> leadingComments;
   std::optional<CommentTrivia> trailingComment;
   unsigned extraBlankLinesBefore = 0;
@@ -77,7 +145,9 @@ class Statement : public AST {
 
 public:
   explicit Statement(llvm::SMRange loc) : AST(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getLeadingComments() const -> const std::vector<CommentTrivia>& {
     return leadingComments;
@@ -112,6 +182,11 @@ public:
 };
 
 class Literal : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Literal; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Literal; }
+
+private:
   std::string value;
   TokenType type;
   mutable Value* resolvedSymbol = nullptr;
@@ -121,7 +196,9 @@ class Literal : public Expression {
 public:
   Literal(llvm::SMRange loc, std::string value, TokenType type)
       : Expression(loc), value(std::move(value)), type(type) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getValue() const -> std::string { return value; }
   [[nodiscard]] [[maybe_unused]] auto getType() const -> TokenType { return type; }
@@ -145,6 +222,13 @@ public:
 
 /** Interpolated string: chunks[0] + expr[0] + chunks[1] + ... + chunks[n]. */
 class StringInterpolation : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::StringInterpolation; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::StringInterpolation;
+  }
+
+private:
   std::vector<std::string> chunks;
   std::vector<std::unique_ptr<Expression>> exprs;
   /** Same as Literal STRING: null => cstr, else boxed stdlib str. */
@@ -159,7 +243,9 @@ public:
     assert(this->chunks.size() == this->exprs.size() + 1U &&
            "StringInterpolation requires exactly one more chunk than expression");
   }
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getChunks() const -> const std::vector<std::string>& { return chunks; }
   [[nodiscard]] auto getExprs() const -> std::vector<Expression*> {
@@ -198,13 +284,20 @@ public:
 };
 
 class Compound : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Compound; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Compound; }
+
+private:
   std::vector<std::unique_ptr<Statement>> children;
 
 public:
   explicit Compound(llvm::SMRange loc) : Statement(loc) {}
   explicit Compound(llvm::SMRange loc, std::vector<std::unique_ptr<Statement>> children)
       : Statement(loc), children(std::move(children)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getChildren() const -> std::vector<Statement*> {
     std::vector<Statement*> result;
@@ -234,6 +327,11 @@ public:
 };
 
 class TypeExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TypeExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TypeExpr; }
+
+private:
   std::string name;
   TokenType type;
   mutable Value* resolvedSymbol = nullptr;
@@ -275,7 +373,9 @@ public:
     return std::make_unique<TypeExpr>(loc, std::move(displayName), TokenType::UNION_TYPE,
                                       std::move(arms), std::unique_ptr<TypeExpr>(nullptr));
   }
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   /// Base identifier for symbol lookup (e.g. `Pair` for `Pair<int>`). Plain `getName()` keeps the
@@ -350,6 +450,11 @@ struct EnumValueDecl {
 };
 
 class Enum : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Enum; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Enum; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -365,7 +470,9 @@ public:
        std::vector<GenericParamDecl> genericParams, std::vector<EnumValueDecl> values,
        std::vector<std::unique_ptr<FuncDecl>> methods, bool exported);
   ~Enum();
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -434,6 +541,11 @@ struct ImportedNameBinding {
 };
 
 class Import : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Import; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Import; }
+
+private:
   std::string filePath;
   std::string alias;
   llvm::SMRange aliasSpan;
@@ -449,7 +561,9 @@ public:
       : Statement(loc), filePath(std::move(filePath)), alias(std::move(alias)),
         aliasSpan(aliasSpan), importedNames(std::move(importedNames)), std(std),
         importAll(importAll), importToScope(importToScope) {};
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getFilePath() const -> std::string { return filePath; }
   [[nodiscard]] [[maybe_unused]] auto getAlias() const -> std::string { return alias; }
@@ -473,6 +587,11 @@ public:
 };
 
 class TypeAlias : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TypeAlias; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TypeAlias; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::unique_ptr<TypeExpr> aliasedType;
@@ -484,7 +603,9 @@ public:
             std::unique_ptr<TypeExpr> aliasedType, bool exported)
       : Statement(loc), identifier(std::move(identifier)), nameSpan(nameSpan),
         aliasedType(std::move(aliasedType)), exported(exported) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -504,6 +625,11 @@ public:
 };
 
 class VarDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::VarDecl; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::VarDecl; }
+
+private:
   std::vector<std::unique_ptr<Literal>> vars;
   std::unique_ptr<TypeExpr> type;
   std::unique_ptr<Expression> expr;
@@ -523,7 +649,9 @@ public:
       : Statement(loc), vars(std::move(vars)), type(std::move(type)), expr(std::move(expr)),
         isMutable(isMutable), exported(exportedArg), isPrivate(privateField),
         isStatic(staticField) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getIdentifier() const -> Literal* {
     if (vars.empty()) {
@@ -584,6 +712,11 @@ public:
 };
 
 class If : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::If; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::If; }
+
+private:
   std::vector<std::unique_ptr<Expression>> conds;
   std::vector<std::unique_ptr<Compound>> blocks;
   std::vector<std::vector<CommentTrivia>> branchLeadingComments;
@@ -595,7 +728,9 @@ public:
       : Statement(loc), conds(std::move(conds)), blocks(std::move(blocks)),
         branchLeadingComments(this->conds.size()),
         branchExtraBlankLinesBefore(this->conds.size(), 0U) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getConds() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -660,13 +795,20 @@ public:
 };
 
 class While : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::While; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::While; }
+
+private:
   std::unique_ptr<Expression> cond;
   std::unique_ptr<Compound> block;
 
 public:
   While(llvm::SMRange loc, std::unique_ptr<Expression> cond, std::unique_ptr<Compound> block)
       : Statement(loc), cond(std::move(cond)), block(std::move(block)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getCond() const -> Expression* { return cond.get(); }
   [[nodiscard]] [[maybe_unused]] auto getBlock() const -> Compound* { return block.get(); }
@@ -683,6 +825,11 @@ public:
 };
 
 class ForIn : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ForIn; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::ForIn; }
+
+private:
   std::unique_ptr<Literal> var;
   std::unique_ptr<Expression> iterable;
   std::unique_ptr<Compound> block;
@@ -693,7 +840,9 @@ public:
         std::unique_ptr<Compound> block)
       : Statement(loc), var(std::move(var)), iterable(std::move(iterable)),
         block(std::move(block)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getIdentifier() const -> Literal* { return var.get(); }
   [[nodiscard]] auto getIterable() const -> Expression* { return iterable.get(); }
@@ -736,6 +885,11 @@ public:
 };
 
 class FuncDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::FuncDecl; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::FuncDecl; }
+
+private:
   std::string name;
   llvm::SMRange nameSpan;
   /** Span of overload tokens only (`+`, `[]`, …), excluding the `operator` keyword; invalid if N/A.
@@ -768,7 +922,9 @@ public:
         returnType(std::move(returnType)), parameters(std::move(parameters)), body(std::move(body)),
         varargs(varargs), exported(exported), isPrivate(methodPrivate),
         declaresOverload(inheritanceOverload), isStatic(methodStatic) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -875,6 +1031,11 @@ inline auto Enum::getMethods() const -> std::vector<FuncDecl*> {
 }
 
 class TraitDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TraitDecl; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TraitDecl; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -889,7 +1050,9 @@ public:
       : Statement(loc), identifier(std::move(identifier)), nameSpan(nameSpan),
         genericParams(std::move(genericParams)), requirements(std::move(requirements)),
         exported(exported) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -932,6 +1095,13 @@ public:
 };
 
 class ExternFuncDecl : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ExternFuncDecl; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::ExternFuncDecl;
+  }
+
+private:
   std::string name;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -951,7 +1121,9 @@ public:
         genericParams(std::move(genericParams)), returnType(std::move(returnType)),
         parameters(std::move(parameters)), varargs(varargs), exported(exported) {}
 
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
@@ -1011,6 +1183,11 @@ public:
 };
 
 class LambdaExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::LambdaExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::LambdaExpr; }
+
+private:
   std::vector<GenericParamDecl> genericParams;
   std::vector<std::unique_ptr<Parameter>> parameters;
   std::unique_ptr<TypeExpr> returnType;
@@ -1026,7 +1203,9 @@ public:
       : Expression(loc), genericParams(std::move(genericParams)), parameters(std::move(parameters)),
         returnType(std::move(returnType)), expressionBody(std::move(expressionBody)),
         blockBody(std::move(blockBody)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getGenericParamDecls() const -> const std::vector<GenericParamDecl>& {
     return genericParams;
@@ -1083,6 +1262,11 @@ public:
 };
 
 class FuncCall : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::FuncCall; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::FuncCall; }
+
+private:
   std::string name;
   std::vector<std::unique_ptr<TypeExpr>> explicitTypeArgs;
   std::vector<std::unique_ptr<Expression>> arguments;
@@ -1102,7 +1286,9 @@ public:
            std::vector<std::unique_ptr<Expression>> arguments)
       : Expression(loc), name(std::move(name)), explicitTypeArgs(std::move(explicitTypeArgs)),
         arguments(std::move(arguments)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getName() const -> std::string { return name; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
@@ -1157,8 +1343,15 @@ public:
 /** `super` as the left-hand side of `super.method(...)` (constructor or instance method). */
 class SuperExpr : public Expression {
 public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::SuperExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::SuperExpr; }
+
+private:
+public:
   explicit SuperExpr(llvm::SMRange loc) : Expression(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
@@ -1167,6 +1360,11 @@ public:
 };
 
 class Assignment : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Assignment; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Assignment; }
+
+private:
   std::unique_ptr<Expression> lhs;
   TokenType op;
   std::unique_ptr<Expression> rhs;
@@ -1175,7 +1373,9 @@ public:
   Assignment(llvm::SMRange loc, std::unique_ptr<Expression> lhs, TokenType op,
              std::unique_ptr<Expression> rhs)
       : Statement(loc), lhs(std::move(lhs)), op(op), rhs(std::move(rhs)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeftHandSide() const -> Expression* { return lhs.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1193,12 +1393,21 @@ public:
 };
 
 class ExpressionStatement : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ExpressionStatement; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::ExpressionStatement;
+  }
+
+private:
   std::unique_ptr<Expression> expr;
 
 public:
   ExpressionStatement(llvm::SMRange loc, std::unique_ptr<Expression> expr)
       : Statement(loc), expr(std::move(expr)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getExpression() const -> Expression* { return expr.get(); }
 
@@ -1213,6 +1422,11 @@ public:
 };
 
 class BinaryOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::BinaryOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::BinaryOp; }
+
+private:
   std::unique_ptr<Expression> left;
   TokenType op;
   std::unique_ptr<Expression> right;
@@ -1221,7 +1435,9 @@ public:
   BinaryOp(llvm::SMRange loc, std::unique_ptr<Expression> left, TokenType op,
            std::unique_ptr<Expression> right)
       : Expression(loc), left(std::move(left)), op(op), right(std::move(right)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1235,6 +1451,11 @@ public:
 };
 
 class SubscriptOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::SubscriptOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::SubscriptOp; }
+
+private:
   std::unique_ptr<Expression> left;
   std::unique_ptr<Expression> index;
 
@@ -1242,7 +1463,9 @@ public:
   SubscriptOp(llvm::SMRange loc, std::unique_ptr<Expression> left,
               std::unique_ptr<Expression> index)
       : Expression(loc), left(std::move(left)), index(std::move(index)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] auto getIndex() const -> Expression* { return index.get(); }
@@ -1255,6 +1478,11 @@ public:
 };
 
 class IsOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::IsOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::IsOp; }
+
+private:
   std::unique_ptr<Expression> left;
   TokenType op;
   std::unique_ptr<TypeExpr> right;
@@ -1265,7 +1493,9 @@ public:
   IsOp(llvm::SMRange loc, std::unique_ptr<Expression> left, TokenType op,
        std::unique_ptr<TypeExpr> right)
       : Expression(loc), left(std::move(left)), op(op), right(std::move(right)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1281,13 +1511,20 @@ public:
 };
 
 class CastOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::CastOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::CastOp; }
+
+private:
   std::unique_ptr<Expression> expr;
   std::unique_ptr<TypeExpr> type;
 
 public:
   CastOp(llvm::SMRange loc, std::unique_ptr<Expression> expr, std::unique_ptr<TypeExpr> type)
       : Expression(loc), expr(std::move(expr)), type(std::move(type)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getExpression() const -> Expression* { return expr.get(); }
   [[nodiscard]] [[maybe_unused]] auto getType() const -> TypeExpr* { return type.get(); }
@@ -1323,6 +1560,11 @@ struct MatchArm {
 };
 
 class MatchExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::MatchExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::MatchExpr; }
+
+private:
   std::unique_ptr<Expression> scrutinee;
   std::vector<MatchArm> arms;
   mutable Type* resolvedType = nullptr;
@@ -1333,7 +1575,9 @@ class MatchExpr : public Expression {
 public:
   MatchExpr(llvm::SMRange loc, std::unique_ptr<Expression> scrutinee, std::vector<MatchArm> arms)
       : Expression(loc), scrutinee(std::move(scrutinee)), arms(std::move(arms)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getScrutinee() const -> Expression* { return scrutinee.get(); }
   [[nodiscard]] auto getArms() const -> const std::vector<MatchArm>& { return arms; }
@@ -1419,6 +1663,11 @@ public:
 };
 
 class BlockExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::BlockExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::BlockExpr; }
+
+private:
   std::unique_ptr<Compound> body;
   std::unique_ptr<Expression> tailExpr;
   mutable Type* resolvedType = nullptr;
@@ -1426,7 +1675,9 @@ class BlockExpr : public Expression {
 public:
   BlockExpr(llvm::SMRange loc, std::unique_ptr<Compound> body, std::unique_ptr<Expression> tailExpr)
       : Expression(loc), body(std::move(body)), tailExpr(std::move(tailExpr)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getBody() const -> Compound* { return body.get(); }
   [[nodiscard]] auto getTailExpr() const -> Expression* { return tailExpr.get(); }
@@ -1444,13 +1695,20 @@ public:
 };
 
 class UnaryOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::UnaryOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::UnaryOp; }
+
+private:
   TokenType op;
   std::unique_ptr<Expression> expr;
 
 public:
   UnaryOp(llvm::SMRange loc, TokenType op, std::unique_ptr<Expression> expr)
       : Expression(loc), op(op), expr(std::move(expr)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
   [[nodiscard]] [[maybe_unused]] auto getExpression() const -> Expression* { return expr.get(); }
@@ -1462,13 +1720,20 @@ public:
 };
 
 class ListLiteral : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::ListLiteral; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::ListLiteral; }
+
+private:
   std::vector<std::unique_ptr<Expression>> elements;
   mutable Type* resolvedType = nullptr;
 
 public:
   ListLiteral(llvm::SMRange loc, std::vector<std::unique_ptr<Expression>> elements)
       : Expression(loc), elements(std::move(elements)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getElements() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -1496,6 +1761,11 @@ public:
 };
 
 class DictLiteral : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::DictLiteral; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::DictLiteral; }
+
+private:
   std::vector<std::unique_ptr<Expression>> keys;
   std::vector<std::unique_ptr<Expression>> values;
   mutable Type* resolvedType = nullptr;
@@ -1506,7 +1776,9 @@ public:
       : Expression(loc), keys(std::move(keyExprs)), values(std::move(valueExprs)) {
     assert(keys.size() == values.size() && "DictLiteral requires equal number of keys and values");
   }
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getKeys() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -1545,13 +1817,20 @@ public:
 };
 
 class TupleLiteral : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::TupleLiteral; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::TupleLiteral; }
+
+private:
   std::vector<std::unique_ptr<Expression>> elements;
   mutable Type* resolvedType = nullptr;
 
 public:
   TupleLiteral(llvm::SMRange loc, std::vector<std::unique_ptr<Expression>> elements)
       : Expression(loc), elements(std::move(elements)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getElements() const -> std::vector<Expression*> {
     std::vector<Expression*> result;
@@ -1582,6 +1861,11 @@ public:
 };
 
 class DotOp : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::DotOp; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::DotOp; }
+
+private:
   std::unique_ptr<Expression> left;
   TokenType op;
   std::unique_ptr<Expression> right;
@@ -1590,7 +1874,9 @@ public:
   DotOp(llvm::SMRange loc, std::unique_ptr<Expression> left, TokenType op,
         std::unique_ptr<Expression> right)
       : Expression(loc), left(std::move(left)), op(op), right(std::move(right)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] [[maybe_unused]] auto getOperator() const -> TokenType { return op; }
@@ -1604,8 +1890,15 @@ public:
 
 class Else : public Expression {
 public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Else; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Else; }
+
+private:
+public:
   explicit Else(llvm::SMRange loc) : Expression(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
@@ -1615,8 +1908,15 @@ public:
 
 class Break : public Statement {
 public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Break; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Break; }
+
+private:
+public:
   explicit Break(llvm::SMRange loc) : Statement(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -1629,8 +1929,15 @@ public:
 
 class Continue : public Statement {
 public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Continue; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Continue; }
+
+private:
+public:
   explicit Continue(llvm::SMRange loc) : Statement(loc) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -1642,12 +1949,19 @@ public:
 };
 
 class Return : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Return; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Return; }
+
+private:
   std::unique_ptr<Expression> value;
 
 public:
   Return(llvm::SMRange loc, std::unique_ptr<Expression> value)
       : Statement(loc), value(std::move(value)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getValue() const -> Expression* { return value.get(); }
 
@@ -1662,12 +1976,19 @@ public:
 };
 
 class Defer : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Defer; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Defer; }
+
+private:
   std::unique_ptr<Statement> stmt;
 
 public:
   Defer(llvm::SMRange loc, std::unique_ptr<Statement> stmt)
       : Statement(loc), stmt(std::move(stmt)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getStatement() const -> Statement* { return stmt.get(); }
 
@@ -1682,12 +2003,21 @@ public:
 };
 
 class UnimplementedStatement : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::UnimplementedStatement; }
+  static auto classof(const AST* node) -> bool {
+    return node->getKind() == ASTKind::UnimplementedStatement;
+  }
+
+private:
   std::string message;
 
 public:
   UnimplementedStatement(llvm::SMRange loc, std::string message)
       : Statement(loc), message(std::move(message)) {}
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] auto getMessage() const -> const std::string& { return message; }
 
@@ -1702,6 +2032,11 @@ public:
 };
 
 class Class : public Statement {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::Class; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::Class; }
+
+private:
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -1733,7 +2068,9 @@ public:
         implTraitSpans(std::move(implTraitSpans)), implTraitTypeArgs(std::move(implTraitTypeArgs)),
         baseType(std::move(baseType)), baseTypeSpan(baseTypeSpan), fields(std::move(fields)),
         methods(std::move(methods)), exported(exported) {};
-  void accept(ASTVisitor& visitor) const override { visitor.visit(this); }
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
 
   [[nodiscard]] [[maybe_unused]] auto getIdentifier() const -> std::string { return identifier; }
   [[nodiscard]] [[maybe_unused]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }

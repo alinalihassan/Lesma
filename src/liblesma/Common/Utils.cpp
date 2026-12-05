@@ -5,18 +5,21 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <vector>
 
-#include "liblesma/AST/AST.h"
-#include "liblesma/Driver/AnalysisDiagnostic.h"
-#include "liblesma/Driver/AnalysisResult.h"
-#include "liblesma/Symbol/Value.h"
-
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/SourceMgr.h>
 
 #include <fmt/base.h>
 #include <fmt/color.h>
 #include <fmt/format.h>
+
+#include "liblesma/AST/AST.h"
+#include "liblesma/Common/Stdlib.h"
+#include "liblesma/Driver/AnalysisDiagnostic.h"
+#include "liblesma/Driver/AnalysisResult.h"
+#include "liblesma/Symbol/Value.h"
 #if !defined(_WIN32) && !defined(_WIN64)
 #include <pwd.h>
 #include <unistd.h>
@@ -85,67 +88,27 @@ auto showInline(llvm::SourceMgr* srcMgr, unsigned int bufferId, llvm::SMRange sp
   }
 }
 
-auto getStdDir() -> std::string {
-  std::string homedir;
+auto getHomeDir() -> std::string {
 #if defined(_WIN32) || defined(_WIN64)
-  const char* env = getenv("USERPROFILE");
-  if (env != nullptr) {
-    homedir = env;
-  } else {
-    env = getenv("HOMEDRIVE");
-    const char* path = getenv("HOMEPATH");
-    if (env != nullptr && path != nullptr) {
-      homedir = std::string(env) + path;
-    } else {
-      fmt::print(fg(fmt::color::yellow),
-                 "Warning: Could not determine home directory, using current "
-                 "directory\n");
-      homedir = ".";
-    }
+  if (const char* env = getenv("USERPROFILE"); env != nullptr) {
+    return env;
   }
-  return fmt::format("{}\\.lesma\\stdlib\\", homedir);
+  const char* drive = getenv("HOMEDRIVE");
+  const char* path = getenv("HOMEPATH");
+  if (drive != nullptr && path != nullptr) {
+    return std::string(drive) + path;
+  }
 #else
   if (const char* home = getenv("HOME"); home != nullptr) {
-    homedir = home;
-  } else {
-    struct passwd* pw = getpwuid(getuid());
-    if (pw != nullptr && pw->pw_dir != nullptr) {
-      homedir = pw->pw_dir;
-    } else {
-      fmt::print(fg(fmt::color::yellow),
-                 "Warning: Could not determine home directory, using current "
-                 "directory\n");
-      homedir = ".";
-    }
+    return home;
   }
-  return fmt::format("{}/.lesma/stdlib/", homedir);
+  if (struct passwd* pw = getpwuid(getuid()); pw != nullptr && pw->pw_dir != nullptr) {
+    return pw->pw_dir;
+  }
 #endif
-}
-
-auto isStdlibSourcePath(const std::string& path) -> bool {
-  if (path.empty()) {
-    return false;
-  }
-  std::error_code ec;
-  const std::filesystem::path absPath =
-      std::filesystem::weakly_canonical(std::filesystem::absolute(path), ec);
-  if (ec) {
-    return false;
-  }
-  const std::filesystem::path stdRoot =
-      std::filesystem::weakly_canonical(std::filesystem::absolute(getStdDir()), ec);
-  if (ec) {
-    return false;
-  }
-  if (absPath == stdRoot) {
-    return true;
-  }
-  std::filesystem::path rel = std::filesystem::relative(absPath, stdRoot, ec);
-  if (ec || rel.empty()) {
-    return false;
-  }
-  const std::string relStr = rel.generic_string();
-  return relStr.rfind("..", 0) != 0;
+  fmt::print(fg(fmt::color::yellow),
+             "Warning: Could not determine home directory, using current directory\n");
+  return ".";
 }
 
 auto normalizeResolvedFilesystemPath(const std::string& path) -> std::string {
@@ -187,12 +150,7 @@ auto resolvedFuncCallIsStdlibBaseLesExit(const FuncCall* call) -> bool {
   if (declPath.empty()) {
     return false;
   }
-  const std::string baseLesExpected =
-      std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les")
-          .lexically_normal()
-          .string();
-  return normalizeResolvedFilesystemPath(declPath) ==
-         normalizeResolvedFilesystemPath(baseLesExpected);
+  return Stdlib::isPrelude(declPath);
 }
 
 auto expressionCallsStdlibBaseLesExit(Expression* expr) -> bool {
@@ -200,10 +158,10 @@ auto expressionCallsStdlibBaseLesExit(Expression* expr) -> bool {
     return false;
   }
   const FuncCall* call = nullptr;
-  if (auto* fc = dynamic_cast<FuncCall*>(expr)) {
+  if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(expr)) {
     call = fc;
-  } else if (auto* dot = dynamic_cast<DotOp*>(expr)) {
-    call = dynamic_cast<FuncCall*>(dot->getRight());
+  } else if (auto* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
+    call = llvm::dyn_cast_if_present<FuncCall>(dot->getRight());
   }
   return resolvedFuncCallIsStdlibBaseLesExit(call);
 }

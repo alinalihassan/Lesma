@@ -31,3 +31,6 @@ compile_commands.json
 /suite.vl.json
 
 tsconfig.tsbuildinfo
+
+# Host CA certificates exported for the Linux container image (scripts/linux.sh image)
+tools/linux/host-ca.pem

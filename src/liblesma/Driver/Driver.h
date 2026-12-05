@@ -14,7 +14,7 @@ enum class SourceType : std::uint8_t {
   STRING,
 };
 
-enum Debug : std::uint8_t {
+enum class Debug : std::uint8_t {
   NONE = 0x00,  // 00000000
   LEXER = 0x01, // 00000001
   AST = 0x02,   // 00000010
@@ -56,9 +56,27 @@ struct Options {
   bool buildIndex = true;
 };
 
+class Timer;
+struct AnalysisResult;
+
 class Driver {
 private:
   static auto baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> int;
+  /** Run \p fn, timed under \p label when \p timerPtr is set (defined in Driver.cpp). */
+  template <typename F>
+  static void maybeTimed(Timer* timerPtr, const std::string& label, F&& fn);
+  template <typename F>
+  static void maybeTimedFile(Timer* timerPtr, const std::string& phase,
+                             const std::string& fileLabel, F&& fn);
+  static void displayWarnings(const AnalysisResult& result);
+  // `lesma fmt` (FormatCommand.cpp)
+  [[nodiscard]] static auto normalizeNewlines(const std::string& input) -> std::string;
+  [[nodiscard]] static auto isHiddenDirectory(const std::filesystem::path& path) -> bool;
+  [[nodiscard]] static auto isLesmaFile(const std::filesystem::path& path) -> bool;
+  static auto collectFiles(const std::vector<std::filesystem::path>& inputPaths,
+                           std::vector<std::filesystem::path>& files) -> bool;
+
+  friend auto analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> AnalysisResult;
 
 public:
   static auto run(std::unique_ptr<lesma::Options> options) -> int;

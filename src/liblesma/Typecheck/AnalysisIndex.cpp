@@ -196,32 +196,32 @@ auto resolvedTypeForExpr(const Expression* expr) -> Type* {
   if (expr->getLspFlowSensitiveType() != nullptr) {
     return expr->getLspFlowSensitiveType();
   }
-  if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     Value* const resolvedSymbol = lit->getResolvedSymbol();
     return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
   }
-  if (auto const* sip = dynamic_cast<const StringInterpolation*>(expr)) {
+  if (auto const* sip = llvm::dyn_cast_if_present<StringInterpolation>(expr)) {
     Type* const strTy = sip->getResolvedStrClassType();
     return strTy != nullptr ? strTy : nullptr;
   }
-  if (auto const* typeExpr = dynamic_cast<const TypeExpr*>(expr)) {
+  if (auto const* typeExpr = llvm::dyn_cast_if_present<TypeExpr>(expr)) {
     Value* const resolvedSymbol = typeExpr->getResolvedSymbol();
     return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
   }
-  if (auto const* call = dynamic_cast<const FuncCall*>(expr)) {
+  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
     Value* const resolvedSymbol = call->getResolvedSymbol();
     return resolvedSymbol != nullptr && resolvedSymbol->getType() != nullptr
                ? resolvedSymbol->getType()->getReturnType()
                : nullptr;
   }
-  if (auto const* lambda = dynamic_cast<const LambdaExpr*>(expr)) {
+  if (auto const* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expr)) {
     Value* const resolvedSymbol = lambda->getResolvedSymbol();
     return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
   }
-  if (auto const* castOp = dynamic_cast<const CastOp*>(expr)) {
+  if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
     return resolvedTypeForExpr(castOp->getType());
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     Type* baseType = resolvedTypeForExpr(dot->getLeft());
     if (baseType == nullptr) {
       return nullptr;
@@ -229,13 +229,13 @@ auto resolvedTypeForExpr(const Expression* expr) -> Type* {
     if (baseType->is(BaseType::TY_PTR) && baseType->getElementType() != nullptr) {
       baseType = baseType->getElementType();
     }
-    if (auto const* rightCall = dynamic_cast<const FuncCall*>(dot->getRight())) {
+    if (auto const* rightCall = llvm::dyn_cast_if_present<FuncCall>(dot->getRight())) {
       Value* const resolvedSymbol = rightCall->getResolvedSymbol();
       return resolvedSymbol != nullptr && resolvedSymbol->getType() != nullptr
                  ? resolvedSymbol->getType()->getReturnType()
                  : nullptr;
     }
-    auto const* rightLit = dynamic_cast<const Literal*>(dot->getRight());
+    auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight());
     if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER ||
         !baseType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
       return nullptr;
@@ -246,10 +246,10 @@ auto resolvedTypeForExpr(const Expression* expr) -> Type* {
 }
 
 auto memberReceiverName(const Expression* expr) -> std::optional<std::string> {
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     return memberReceiverName(dot->getLeft());
   }
-  auto const* lit = dynamic_cast<const Literal*>(expr);
+  auto const* lit = llvm::dyn_cast_if_present<Literal>(expr);
   if (lit == nullptr || lit->getType() != TokenType::IDENTIFIER) {
     return std::nullopt;
   }
@@ -258,7 +258,7 @@ auto memberReceiverName(const Expression* expr) -> std::optional<std::string> {
 
 auto memberBaseName(const Expression* expr) -> std::optional<std::string> {
   Expression const* baseExpr = expr;
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     baseExpr = dot->getLeft();
   }
   std::optional<std::string> receiverName = memberReceiverName(baseExpr);
@@ -306,7 +306,7 @@ auto collectIndexFromFuncLike(const FuncLike* node, AnalysisIndex& index, bool i
   }
   FuncLikeDeclView const view = makeFuncLikeDeclView(node);
   std::optional<llvm::SMRange> semanticHighlightSpan;
-  if (auto const* funcDecl = dynamic_cast<const FuncDecl*>(node)) {
+  if (auto const* funcDecl = llvm::dyn_cast_if_present<FuncDecl>(node)) {
     llvm::SMRange const g = funcDecl->getOverloadGlyphSpan();
     if (g.isValid()) {
       semanticHighlightSpan = g;
@@ -399,7 +399,7 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
   if (expr == nullptr) {
     return;
   }
-  if (auto const* lit = dynamic_cast<const Literal*>(expr)) {
+  if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     if (lit->getType() == TokenType::IDENTIFIER) {
       Value* const resolvedSymbol = lit->getResolvedSymbol();
       appendIndexedOccurrence(
@@ -414,24 +414,24 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
     }
     return;
   }
-  if (auto const* interp = dynamic_cast<const StringInterpolation*>(expr)) {
+  if (auto const* interp = llvm::dyn_cast_if_present<StringInterpolation>(expr)) {
     for (Expression* part : interp->getExprs()) {
       collectIndexFromExpr(part, index, mainFilePath);
     }
     return;
   }
-  if (auto const* typeExpr = dynamic_cast<const TypeExpr*>(expr)) {
+  if (auto const* typeExpr = llvm::dyn_cast_if_present<TypeExpr>(expr)) {
     collectIndexFromTypeExpr(typeExpr, index);
     return;
   }
-  if (auto const* call = dynamic_cast<const FuncCall*>(expr)) {
+  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
     appendIndexedOccurrence(index, call->getName(), std::nullopt,
                             makeNameSpan(call->getSpan().Start, call->getName()), false, false, 0U,
                             IndexedTokenKind::Function, call->getResolvedSymbol());
     collectIndexFromCallOperands(call, index, mainFilePath);
     return;
   }
-  if (auto const* lambda = dynamic_cast<const LambdaExpr*>(expr)) {
+  if (auto const* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expr)) {
     for (Parameter* param : lambda->getParameters()) {
       appendIndexedOccurrence(index, param->name, std::nullopt, param->nameSpan, false, false,
                               analysis_index_modifier::DECLARATION, IndexedTokenKind::Parameter,
@@ -446,12 +446,12 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
     }
     return;
   }
-  if (auto const* dot = dynamic_cast<const DotOp*>(expr)) {
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     collectIndexFromExpr(dot->getLeft(), index, mainFilePath);
     std::optional<std::string> const dotBase = memberReceiverName(dot->getLeft());
     std::optional<std::string> const enumBase = memberBaseName(dot->getLeft());
     bool const isEnumMemberAccess = enumBase.has_value();
-    if (auto const* rightLit = dynamic_cast<const Literal*>(dot->getRight())) {
+    if (auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight())) {
       if (rightLit->getType() == TokenType::IDENTIFIER) {
         std::optional<IndexedDeclarationIdentity> const fieldDeclaration =
             fieldDeclarationFromMemberAccess(dot->getLeft(), rightLit->getValue());
@@ -462,7 +462,7 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
         return;
       }
     }
-    if (auto const* rightCall = dynamic_cast<const FuncCall*>(dot->getRight())) {
+    if (auto const* rightCall = llvm::dyn_cast_if_present<FuncCall>(dot->getRight())) {
       std::optional<IndexedDeclarationIdentity> const memberDeclaration =
           isEnumMemberAccess
               ? fieldDeclarationFromMemberAccess(dot->getLeft(), rightCall->getName())
@@ -477,26 +477,26 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
     collectIndexFromExpr(dot->getRight(), index, mainFilePath);
     return;
   }
-  if (auto const* binary = dynamic_cast<const BinaryOp*>(expr)) {
+  if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr)) {
     collectIndexFromExpr(binary->getLeft(), index, mainFilePath);
     collectIndexFromExpr(binary->getRight(), index, mainFilePath);
     return;
   }
-  if (auto const* subscript = dynamic_cast<const SubscriptOp*>(expr)) {
+  if (auto const* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     collectIndexFromExpr(subscript->getLeft(), index, mainFilePath);
     collectIndexFromExpr(subscript->getIndex(), index, mainFilePath);
     return;
   }
-  if (auto const* unary = dynamic_cast<const UnaryOp*>(expr)) {
+  if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr)) {
     collectIndexFromExpr(unary->getExpression(), index, mainFilePath);
     return;
   }
-  if (auto const* blockExpr = dynamic_cast<const BlockExpr*>(expr)) {
+  if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
     collectIndexFromStmt(blockExpr->getBody(), index, false, mainFilePath);
     collectIndexFromExpr(blockExpr->getTailExpr(), index, mainFilePath);
     return;
   }
-  if (auto const* match = dynamic_cast<const MatchExpr*>(expr)) {
+  if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
     collectIndexFromExpr(match->getScrutinee(), index, mainFilePath);
     for (const MatchArm& arm : match->getArms()) {
       const MatchPattern& pattern = arm.pattern;
@@ -554,13 +554,13 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
     }
     return;
   }
-  if (auto const* list = dynamic_cast<const ListLiteral*>(expr)) {
+  if (auto const* list = llvm::dyn_cast_if_present<ListLiteral>(expr)) {
     for (Expression* element : list->getElements()) {
       collectIndexFromExpr(element, index, mainFilePath);
     }
     return;
   }
-  if (auto const* dict = dynamic_cast<const DictLiteral*>(expr)) {
+  if (auto const* dict = llvm::dyn_cast_if_present<DictLiteral>(expr)) {
     for (Expression* k : dict->getKeys()) {
       collectIndexFromExpr(k, index, mainFilePath);
     }
@@ -569,18 +569,18 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
     }
     return;
   }
-  if (auto const* tup = dynamic_cast<const TupleLiteral*>(expr)) {
+  if (auto const* tup = llvm::dyn_cast_if_present<TupleLiteral>(expr)) {
     for (Expression* element : tup->getElements()) {
       collectIndexFromExpr(element, index, mainFilePath);
     }
     return;
   }
-  if (auto const* castOp = dynamic_cast<const CastOp*>(expr)) {
+  if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
     collectIndexFromExpr(castOp->getExpression(), index, mainFilePath);
     collectIndexFromTypeExpr(castOp->getType(), index);
     return;
   }
-  if (auto const* isOp = dynamic_cast<const IsOp*>(expr)) {
+  if (auto const* isOp = llvm::dyn_cast_if_present<IsOp>(expr)) {
     collectIndexFromExpr(isOp->getLeft(), index, mainFilePath);
     collectIndexFromTypeExpr(isOp->getRight(), index);
   }
@@ -604,7 +604,7 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
   if (stmt == nullptr) {
     return;
   }
-  if (auto const* varDecl = dynamic_cast<const VarDecl*>(stmt)) {
+  if (auto const* varDecl = llvm::dyn_cast_if_present<VarDecl>(stmt)) {
     std::vector<Literal*> const names = varDecl->getVarLiterals();
     std::vector<Value*> const rs = varDecl->getResolvedSymbols();
     for (size_t i = 0; i < names.size(); ++i) {
@@ -626,15 +626,15 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     collectIndexFromExpr(varDecl->getValue(), index, mainFilePath);
     return;
   }
-  if (auto const* func = dynamic_cast<const FuncDecl*>(stmt)) {
+  if (auto const* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
     collectIndexFromFuncLike(func, index, inClass, mainFilePath);
     return;
   }
-  if (auto const* ext = dynamic_cast<const ExternFuncDecl*>(stmt)) {
+  if (auto const* ext = llvm::dyn_cast_if_present<ExternFuncDecl>(stmt)) {
     collectIndexFromFuncLike(ext, index, false, mainFilePath);
     return;
   }
-  if (auto const* traitNode = dynamic_cast<const TraitDecl*>(stmt)) {
+  if (auto const* traitNode = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
     appendIndexedOccurrence(index, traitNode->getIdentifier(), std::nullopt,
                             traitNode->getNameSpan(), true, false,
                             analysis_index_modifier::DECLARATION, IndexedTokenKind::Type,
@@ -662,7 +662,7 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     }
     return;
   }
-  if (auto const* typeAlias = dynamic_cast<const TypeAlias*>(stmt)) {
+  if (auto const* typeAlias = llvm::dyn_cast_if_present<TypeAlias>(stmt)) {
     appendIndexedOccurrence(index, typeAlias->getIdentifier(), std::nullopt,
                             typeAlias->getNameSpan(), true, false,
                             analysis_index_modifier::DECLARATION, IndexedTokenKind::Type,
@@ -670,7 +670,7 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     collectIndexFromTypeExpr(typeAlias->getAliasedType(), index);
     return;
   }
-  if (auto const* klass = dynamic_cast<const Class*>(stmt)) {
+  if (auto const* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
     appendIndexedOccurrence(index, klass->getIdentifier(), std::nullopt, klass->getNameSpan(), true,
                             false, analysis_index_modifier::DECLARATION, IndexedTokenKind::Class,
                             klass->getResolvedSymbol());
@@ -732,7 +732,7 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     }
     return;
   }
-  if (auto const* enumNode = dynamic_cast<const Enum*>(stmt)) {
+  if (auto const* enumNode = llvm::dyn_cast_if_present<Enum>(stmt)) {
     appendIndexedOccurrence(index, enumNode->getIdentifier(), std::nullopt, enumNode->getNameSpan(),
                             true, false, analysis_index_modifier::DECLARATION,
                             IndexedTokenKind::Enum, enumNode->getResolvedSymbol());
@@ -753,7 +753,7 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     }
     return;
   }
-  if (auto const* importNode = dynamic_cast<const Import*>(stmt)) {
+  if (auto const* importNode = llvm::dyn_cast_if_present<Import>(stmt)) {
     llvm::SMRange const aliasSpan = importNode->getAliasSpan();
     for (const NamedSpan& binding : getImportLocalBindings(importNode)) {
       bool const isModuleAlias = aliasSpan.isValid() && binding.name == importNode->getAlias() &&
@@ -767,11 +767,11 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     }
     return;
   }
-  if (auto const* exprStmt = dynamic_cast<const ExpressionStatement*>(stmt)) {
+  if (auto const* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(stmt)) {
     collectIndexFromExpr(exprStmt->getExpression(), index, mainFilePath);
     return;
   }
-  if (auto const* ifNode = dynamic_cast<const If*>(stmt)) {
+  if (auto const* ifNode = llvm::dyn_cast_if_present<If>(stmt)) {
     for (Expression* cond : ifNode->getConds()) {
       collectIndexFromExpr(cond, index, mainFilePath);
     }
@@ -780,12 +780,12 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     }
     return;
   }
-  if (auto const* whileNode = dynamic_cast<const While*>(stmt)) {
+  if (auto const* whileNode = llvm::dyn_cast_if_present<While>(stmt)) {
     collectIndexFromExpr(whileNode->getCond(), index, mainFilePath);
     collectIndexFromStmt(whileNode->getBlock(), index, false, mainFilePath);
     return;
   }
-  if (auto const* forNode = dynamic_cast<const ForIn*>(stmt)) {
+  if (auto const* forNode = llvm::dyn_cast_if_present<ForIn>(stmt)) {
     if (forNode->getIdentifier() != nullptr) {
       appendIndexedOccurrence(index, forNode->getIdentifier()->getValue(), std::nullopt,
                               forNode->getIdentifier()->getSpan(), false, false,
@@ -796,20 +796,20 @@ auto collectIndexFromStmt(const Statement* stmt, AnalysisIndex& index, bool inCl
     collectIndexFromStmt(forNode->getBlock(), index, false, mainFilePath);
     return;
   }
-  if (auto const* assign = dynamic_cast<const Assignment*>(stmt)) {
+  if (auto const* assign = llvm::dyn_cast_if_present<Assignment>(stmt)) {
     collectIndexFromExpr(assign->getLeftHandSide(), index, mainFilePath);
     collectIndexFromExpr(assign->getRightHandSide(), index, mainFilePath);
     return;
   }
-  if (auto const* ret = dynamic_cast<const Return*>(stmt)) {
+  if (auto const* ret = llvm::dyn_cast_if_present<Return>(stmt)) {
     collectIndexFromExpr(ret->getValue(), index, mainFilePath);
     return;
   }
-  if (auto const* defer = dynamic_cast<const Defer*>(stmt)) {
+  if (auto const* defer = llvm::dyn_cast_if_present<Defer>(stmt)) {
     collectIndexFromStmt(defer->getStatement(), index, false, mainFilePath);
     return;
   }
-  if (auto const* compound = dynamic_cast<const Compound*>(stmt)) {
+  if (auto const* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
     for (Statement* child : compound->getChildren()) {
       collectIndexFromStmt(child, index, false, mainFilePath);
     }

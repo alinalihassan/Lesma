@@ -85,23 +85,27 @@ LLD_HAS_DRIVER(elf)
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Common/LesmaVersion.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 
 using namespace lesma;
 using namespace llvm;
 using namespace llvm::orc;
 
-namespace {
-
-[[nodiscard]] auto llvmErrorToString(Error err) -> std::string {
+auto Codegen::llvmErrorToString(Error err) -> std::string {
   std::string msg;
   handleAllErrors(std::move(err), [&](const ErrorInfoBase& ei) { msg = ei.message(); });
   return msg.empty() ? "unknown error" : msg;
 }
 
-} // namespace
-
-Codegen::~Codegen() = default;
+Codegen::~Codegen() {
+  // The program state is destroyed after every other member (it holds the LLVM context), but the
+  // imported modules' scopes refer to types in this Codegen's type cache: drop them first, as
+  // when each Codegen owned its share of them.
+  if (ownedProgramState != nullptr) {
+    ownedProgramState->importedScopes.clear();
+  }
+}
 
 auto Codegen::initializeDebugMetadata() -> void {
   if (!emitDebugInfo) {
@@ -340,9 +344,10 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   }
   auto jit = std::move(*jitOrErr);
 
-  // Default LLLazyJIT uses JITLink on supported targets (in-process). Debugger registration via
-  // llvm::orc::enableDebuggerSupport is omitted: LLVM 21's helper can assert on darwin-arm64 with
-  // this stack; revisit when emitting JIT DWARF or when upstream stabilizes the API.
+  // JITLink runs in-process. Debugger registration (llvm::orc::enableDebuggerSupport) is not
+  // enabled: on LLVM 23 / darwin-arm64 it registers without error, but lldb (even with
+  // plugin.jit-loader.gdb.enable on) resolves no breakpoints in the JIT'd code. To debug a
+  // program, use `lesma compile -g -O0` and run the executable under lldb.
 
   // Add support for C native functions
   auto& mainJd = jit->getMainJITDylib();
@@ -477,6 +482,82 @@ auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
   }
 }
 
+auto Codegen::elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs {
+  namespace fs = std::filesystem;
+  std::string const arch = triple.getArchName().str();
+  std::string const multiarch = arch + "-linux-gnu";
+  std::error_code ec;
+  auto firstWith = [&ec](const std::vector<fs::path>& dirs, const char* file) -> fs::path {
+    for (const auto& dir : dirs) {
+      if (fs::is_regular_file(dir / file, ec)) {
+        return dir;
+      }
+    }
+    return {};
+  };
+  // glibc's start files and libraries: Debian-style multiarch, then Fedora/Arch-style dirs.
+  fs::path const libcDir =
+      firstWith({fs::path("/usr/lib") / multiarch, fs::path("/lib") / multiarch, "/usr/lib64",
+                 "/lib64", "/usr/lib", "/lib"},
+                "crt1.o");
+  if (libcDir.empty()) {
+    throw CodegenError({}, "Could not find the C runtime (crt1.o) to link against: install the "
+                           "glibc development files (libc6-dev on Debian/Ubuntu, glibc-devel on "
+                           "Fedora)");
+  }
+  // GCC's crtbegin.o / crtend.o and libgcc, from the newest GCC installed for this target.
+  fs::path gccDir;
+  for (const char* root : {"/usr/lib/gcc", "/usr/lib64/gcc"}) {
+    if (!fs::is_directory(root, ec)) {
+      continue;
+    }
+    for (const auto& targetDir : fs::directory_iterator(root, ec)) {
+      if (!llvm::StringRef(targetDir.path().filename().string()).starts_with(arch)) {
+        continue;
+      }
+      for (const auto& versionDir : fs::directory_iterator(targetDir.path(), ec)) {
+        if (fs::is_regular_file(versionDir.path() / "crtbegin.o", ec) &&
+            (gccDir.empty() ||
+             versionDir.path().filename().string().size() > gccDir.filename().string().size() ||
+             (versionDir.path().filename().string().size() == gccDir.filename().string().size() &&
+              versionDir.path().filename() > gccDir.filename()))) {
+          gccDir = versionDir.path();
+        }
+      }
+    }
+  }
+  std::string dynamicLinker;
+  switch (triple.getArch()) {
+  case llvm::Triple::x86_64:
+    dynamicLinker = "/lib64/ld-linux-x86-64.so.2";
+    break;
+  case llvm::Triple::aarch64:
+    dynamicLinker = "/lib/ld-linux-aarch64.so.1";
+    break;
+  default:
+    dynamicLinker = "/lib/ld-linux-" + arch + ".so.1";
+    break;
+  }
+
+  ElfStartupLinkArgs out;
+  out.before = {"-dynamic-linker", dynamicLinker, (libcDir / "crt1.o").string(),
+                (libcDir / "crti.o").string()};
+  if (!gccDir.empty()) {
+    out.before.push_back((gccDir / "crtbegin.o").string());
+  }
+  out.after = {"-L" + libcDir.string()};
+  if (!gccDir.empty()) {
+    out.after.push_back("-L" + gccDir.string());
+  }
+  out.after.insert(out.after.end(), {"-lc", "-lm"});
+  if (!gccDir.empty()) {
+    out.after.push_back("-lgcc");
+    out.after.push_back((gccDir / "crtend.o").string());
+  }
+  out.after.push_back((libcDir / "crtn.o").string());
+  return out;
+}
+
 void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   // The executable goes next to its object: `out/app.o` -> `out/app`. (Using the basename
   // here dropped the directory, so `-o dir/app` linked into the current directory.)
@@ -505,6 +586,13 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
 #elif !defined(_WIN32)
   args.push_back("--gc-sections");
 #endif
+#if !defined(__APPLE__) && !defined(_WIN32)
+  // ld.lld links only what it is given: the C runtime a C compiler driver would add comes first.
+  ElfStartupLinkArgs const startup = elfStartupLinkArgs(targetMachine->getTargetTriple());
+  for (const auto& arg : startup.before) {
+    args.push_back(arg.c_str());
+  }
+#endif
   // Files
   args.push_back("-o");
   args.push_back(output.c_str());
@@ -512,6 +600,11 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   for (const auto& obj : objectFiles) {
     args.push_back(obj.c_str());
   }
+#if !defined(__APPLE__) && !defined(_WIN32)
+  for (const auto& arg : startup.after) {
+    args.push_back(arg.c_str());
+  }
+#endif
 
 #ifdef __APPLE__
   // Add macOS-specific linker arguments
@@ -601,24 +694,18 @@ auto Codegen::executeJit() -> int {
 }
 
 auto Codegen::run() -> void {
+  std::unique_ptr<lesma::Value> result;
   collectTraitMetadataFromAst();
   // Load implicit stdlib modules once so every module has base (including list) helpers.
   // Done here (not in constructor) to avoid re-entrancy when creating Codegens for imported
   // modules.
   std::vector<std::string> const implicitStdlibModules = {
       std::string{codegen::runtime::IMPLICIT_STDLIB_MODULE}};
-  auto const currentPath = normalizeResolvedFilesystemPath(filename);
-  auto const basePath =
-      normalizeResolvedFilesystemPath((std::filesystem::path(getStdDir()) / "base.les").string());
-  const bool mainIsStdlibEntry = !filename.empty() && currentPath == basePath;
-  if (!mainIsStdlibEntry || filename.empty()) {
+  // The prelude does not import itself.
+  if (!Stdlib::isPrelude(filename)) {
     for (const auto& moduleName : implicitStdlibModules) {
-      auto const modulePath = normalizeResolvedFilesystemPath(
-          (std::filesystem::path(getStdDir()) / moduleName).string());
-      if (currentPath == modulePath) {
-        continue;
-      }
-      compileModule(llvm::SMRange(), getStdDir() + moduleName, true, moduleName, true, true, {});
+      compileModule(llvm::SMRange(), Stdlib::modulePath(moduleName), true, std::string(moduleName),
+                    true, true, {});
     }
   }
 
@@ -628,7 +715,7 @@ auto Codegen::run() -> void {
   if (parser->getAst() != nullptr) {
     setDebugLoc(parser->getAst()->getSpan());
   }
-  parser->getAst()->accept(*this);
+  result = parser->getAst()->accept(*this);
 
   auto instrs = deferStack.back();
   deferStack.pop_back();
@@ -694,7 +781,7 @@ auto Codegen::run() -> void {
     if (auto* cls = std::get<2>(prototypes[pi]); cls != nullptr) {
       selfSymbol = cls;
     }
-    defineFunction(fn, std::get<1>(prototypes[pi]));
+    defineFunction(result, fn, std::get<1>(prototypes[pi]));
     selfSymbol = savedSelfForFnBody;
     currentGenericTypes = std::move(savedGenerics);
   }
@@ -706,7 +793,7 @@ auto Codegen::run() -> void {
     if (auto env = specializationEnvs.find(fn); env != specializationEnvs.end()) {
       currentGenericTypes = env->second;
     }
-    defineLambdaFunction(fn, lam);
+    defineLambdaFunction(result, fn, lam);
     currentGenericTypes = std::move(savedGenerics);
   }
 
@@ -727,16 +814,16 @@ auto Codegen::run() -> void {
         }
       }
     }
-    defineSynthesizedClassConstructor(ctorSym, cls);
+    defineSynthesizedClassConstructor(result, ctorSym, cls);
     currentGenericTypes = std::move(savedGenerics);
   }
   for (size_t ei = 0; ei < syntheticEnumMethodBodies.size(); ++ei) {
     auto savedGenerics = currentGenericTypes;
-    if (const auto* env = specializedNominalEnvFor(syntheticEnumMethodBodies[ei].enumType);
+    if (const auto* env = specializedNominalEnvFor(result, syntheticEnumMethodBodies[ei].enumType);
         env != nullptr) {
       currentGenericTypes = *env;
     }
-    defineSyntheticEnumMethod(syntheticEnumMethodBodies[ei]);
+    defineSyntheticEnumMethod(result, syntheticEnumMethodBodies[ei]);
     currentGenericTypes = std::move(savedGenerics);
   }
 
@@ -855,6 +942,23 @@ auto Codegen::prepareProgramModules() -> void {
   mpm.addPass(llvm::GlobalDCEPass());
   mpm.addPass(llvm::StripDeadPrototypesPass());
   mpm.run(*theModule, mam);
+  if (emitDebugInfo) {
+    // Private symbols are assembler-local: Mach-O drops them from the symbol table, so the
+    // debugger's debug map cannot tie their DWARF to code (no breakpoints on `func add`).
+    // Internal linkage is just as local to the object but keeps the symbol.
+    keepDebuggableSymbols(*theModule);
+    for (auto& mod : linkedImports) {
+      keepDebuggableSymbols(*mod);
+    }
+  }
+}
+
+auto Codegen::keepDebuggableSymbols(llvm::Module& mod) -> void {
+  for (llvm::Function& fn : mod) {
+    if (fn.hasPrivateLinkage() && fn.getSubprogram() != nullptr) {
+      fn.setLinkage(GlobalValue::InternalLinkage);
+    }
+  }
 }
 
 auto Codegen::dropDefinitionsImportsProvide() -> void {
