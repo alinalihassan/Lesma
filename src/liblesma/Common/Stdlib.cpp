@@ -1,14 +1,19 @@
 #include "liblesma/Common/Stdlib.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
 
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Process.h>
+#include <llvm/Support/xxhash.h>
+
+#include <fmt/format.h>
 
 #include "liblesma/Common/Utils.h"
 
@@ -86,6 +91,34 @@ auto Stdlib::contains(const std::string& path) -> bool {
     return false;
   }
   return normalize(path).starts_with(root());
+}
+
+auto Stdlib::contentHash() -> const std::string& {
+  static std::string const hash = []() -> std::string {
+    if (isEmbedded()) {
+      return std::string(embeddedHash());
+    }
+    std::vector<std::filesystem::path> files;
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator(root(), ec)) {
+      if (entry.path().extension() == ".les") {
+        files.push_back(entry.path());
+      }
+    }
+    std::ranges::sort(files);
+    std::string all;
+    for (const auto& file : files) {
+      std::ifstream in(file, std::ios::binary);
+      all += file.filename().string();
+      all += '\0';
+      all.append(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+      all += '\0';
+    }
+    llvm::XXH128_hash_t const h =
+        llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(all.data()), all.size());
+    return fmt::format("{:016x}{:016x}", h.high64, h.low64);
+  }();
+  return hash;
 }
 
 auto Stdlib::findEmbedded(std::string_view fileName) -> const EmbeddedFile* {

@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include <llvm/Support/MemoryBuffer.h>
+
 #include <sysexits.h>
 
 namespace llvm {
@@ -129,6 +131,21 @@ struct CodegenProgramState {
   /// type (the modules share one LLVMContext): otherwise calls across modules pass
   /// layout-identical but distinct types, which is invalid IR once the modules are linked.
   std::unordered_map<std::string, std::vector<llvm::StructType*>> structTypes;
+  /// Stdlib modules are compiled once and their objects reused by every program (see
+  /// Codegen::stdlibObjectPath). For each stdlib import module: its cache entry and, when the
+  /// entry already existed, the objects read from it (the module itself then only holds
+  /// declarations).
+  struct StdlibObject {
+    std::string path;
+    std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+  };
+  std::unordered_map<const llvm::Module*, StdlibObject> stdlibObjects;
+  /// Set by the main module's Codegen: the object cache is on and the program is built at -O0/-O1
+  /// (where nothing is inlined across modules); `-d ir` turns it off.
+  bool reuseStdlibObjects = false;
+  /// The program's -O level (imports' own Codegens are created at O0); stdlib objects are
+  /// optimized at it.
+  unsigned programSpeedupLevel = 0;
 };
 
 class Codegen final : public ASTVisitor {
@@ -315,6 +332,9 @@ class Codegen final : public ASTVisitor {
   bool isJit = false;
   bool isMain = true;
   bool emitDebugInfo = false;
+  /// An import whose objects come from the stdlib object cache: emit declarations (and the
+  /// metadata importers need) but no function bodies.
+  bool declarationsOnly = false;
   bool emitArcDebug = false;
   bool emitArcTrace = false;
   std::size_t lambdaCounter = 0U;
@@ -376,6 +396,8 @@ public:
           bool emitArcTrace = false,
           llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3);
   ~Codegen() override;
+  /** Generate every module's IR in full (`-d ir`): stdlib objects are not reused. */
+  auto disableStdlibObjectReuse() -> void { programState->reuseStdlibObjects = false; }
 
   Codegen(const Codegen&) = delete;
   auto operator=(const Codegen&) -> Codegen& = delete;
@@ -436,6 +458,14 @@ protected:
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
   auto initializeJit() -> std::unique_ptr<LLJIT>;
+  /** `exit` for JIT-ed programs: flush stdio and _Exit, skipping the compiler's destructors. */
+  [[noreturn]] static auto exitFromJitProgram(int64_t code) -> void;
+  /** Cache entry for the objects of stdlib module \p canonicalPath imported under \p alias
+   *  (symbols are mangled with it), or nullopt when stdlib
+   *  objects are not reused. Keyed on the stdlib's sources and location, the compiler build,
+   *  target and flags (not on IR, so a hit is known before any IR is generated). */
+  [[nodiscard]] auto stdlibObjectPath(const std::string& canonicalPath,
+                                      const std::string& alias) const -> std::optional<std::string>;
   static auto keepDebuggableSymbols(llvm::Module& mod) -> void;
   auto initializeTopLevel() -> llvm::Function*;
 

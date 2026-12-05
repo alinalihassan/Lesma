@@ -136,6 +136,17 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
   isJit = jit;
 
   emitDebugInfo = emitDebug;
+  if (ownedProgramState != nullptr) {
+    // Stdlib objects are reused at -O0/-O1. At -O2/-O3 the program inlines small stdlib
+    // functions from their IR (importInlinableDefinitions), so the stdlib's IR is generated anyway
+    // (its objects are still cached, keyed on that IR).
+    ownedProgramState->programSpeedupLevel = static_cast<unsigned>(optimizationLevelForDebugArg);
+    // Not with --arc-debug / --arc-trace: their live-object counter is per module, so the
+    // stdlib's allocations would go uncounted in a separately compiled stdlib.
+    ownedProgramState->reuseStdlibObjects = ownedProgramState->programSpeedupLevel <= 1U &&
+                                            !emitArcDebugArg && !emitArcTraceArg &&
+                                            objectCacheDir().has_value();
+  }
   emitArcDebug = emitArcDebugArg || emitArcTraceArg;
   emitArcTrace = emitArcTraceArg;
   optimizationLevelForDebug = optimizationLevelForDebugArg;

@@ -50,6 +50,7 @@
 
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Common/LesmaVersion.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 
 using namespace lesma;
@@ -149,6 +150,30 @@ auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLev
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(bitcode.data()), bitcode.size());
   return fmt::format("{:016x}{:016x}{:016x}{:016x}", configHash.high64, configHash.low64,
                      irHash.high64, irHash.low64);
+}
+
+auto Codegen::stdlibObjectPath(const std::string& canonicalPath, const std::string& alias) const
+    -> std::optional<std::string> {
+  if (!programState->reuseStdlibObjects || !Stdlib::contains(canonicalPath)) {
+    return std::nullopt;
+  }
+  std::optional<std::string> const cacheDir = objectCacheDir();
+  if (!cacheDir.has_value()) {
+    return std::nullopt;
+  }
+  // The module's objects depend on its sources and the stdlib modules it imports (all hashed),
+  // its path (module init symbols are named after it), the alias it is imported under (a prefix
+  // of its mangled names), the compiler build and the codegen flags.
+  const auto& [cpu, features] = hostTargetCpuAndFeatures();
+  std::string const config = fmt::format(
+      "lesma-stdlib-objects-v1|{}|{}|{}|{}|{}|{}|{}|O{}|arc{}{}|g{}", compilerBuildIdentity(),
+      Stdlib::contentHash(), canonicalPath, alias, targetMachine->getTargetTriple().str(), cpu,
+      features, programState->programSpeedupLevel, emitArcDebug ? 1 : 0, emitArcTrace ? 1 : 0,
+      emitDebugInfo ? 1 : 0);
+  llvm::XXH128_hash_t const hash =
+      llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
+  // `llvmcache-` so the cache pruner manages these entries too.
+  return fmt::format("{}/llvmcache-stdlib-{:016x}{:016x}", *cacheDir, hash.high64, hash.low64);
 }
 
 auto Codegen::readCachedObjects(const std::string& path)
@@ -430,6 +455,14 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
         throw CodegenError({}, std::string("Invalid LLVM IR (") + job.label + "):\n" + err);
       }
 #endif
+      if (auto stdlib = programState->stdlibObjects.find(job.mod);
+          stdlib != programState->stdlibObjects.end()) {
+        // Keyed on the stdlib's sources, not its IR (which, when cached, is declarations only).
+        job.cachePath = stdlib->second.path;
+        job.objects = std::move(stdlib->second.objects);
+        job.fromCache = !job.objects.empty();
+        continue;
+      }
       if (cacheDir.has_value()) {
         writeBitcode(job);
         job.cachePath = *cacheDir + "/llvmcache-" + objectCacheKey(job.bitcode, opt);
@@ -438,7 +471,7 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
   });
   timed("Object Cache", [&]() -> void {
     for (ModuleJob& job : jobs) {
-      if (!job.cachePath.empty()) {
+      if (!job.cachePath.empty() && !job.fromCache) {
         if (auto cached = readCachedObjects(job.cachePath)) {
           job.objects = std::move(*cached);
           job.fromCache = true;

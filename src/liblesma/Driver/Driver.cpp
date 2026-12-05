@@ -271,6 +271,9 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
                 result.programImports != nullptr ? std::move(*result.programImports)
                                                  : ProgramImportRegistry{},
                 &timer, emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
+            if ((debugFlags & Debug::IR) != Debug::NONE) {
+              cg->disableStdlibObjectReuse(); // print every module's IR, stdlib included
+            }
             cg->run();
             return cg;
           });

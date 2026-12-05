@@ -400,12 +400,21 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       throw CodegenError(span, "Unable to parse imported module {}", filepath);
     }
 
+    // A stdlib module compiled by an earlier run: its objects come from the cache, so only its
+    // declarations are generated (read now: the cache pruner may delete the entry later).
+    std::optional<std::string> const stdlibObject =
+        stdlibObjectPath(canonicalPath, !importToScope ? moduleAlias : "");
+    std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>> cachedStdlibObjects;
+    if (stdlibObject.has_value()) {
+      cachedStdlibObjects = readCachedObjects(*stdlibObject);
+    }
     auto codegen = std::make_unique<Codegen>(
         std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
         !importToScope ? moduleAlias : "", programState, std::move(preScope),
         std::move(preTypeCache), std::move(preSpecEnv), std::move(preTemplateOf),
         std::move(preSpecializedClassTypes), std::move(preImportedModuleAnalyses), performanceTimer,
         emitDebugInfo, emitArcDebug, emitArcTrace, OptimizationLevel::O0);
+    codegen->declarationsOnly = cachedStdlibObjects.has_value();
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
     } else {
@@ -449,6 +458,16 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     std::string moduleInitSymbol;
     std::string moduleFiniSymbol;
     auto addImportToBackend = [&]() -> void {
+      if (codegen->declarationsOnly) {
+        // Functions whose bodies were not generated are declarations of the cached object's
+        // definitions, which are external (hidden) there; a local declaration is invalid IR.
+        for (llvm::Function& fn : *codegen->theModule) {
+          if (fn.isDeclaration() && fn.hasLocalLinkage()) {
+            fn.setLinkage(llvm::GlobalValue::ExternalLinkage);
+            fn.setVisibility(llvm::GlobalValue::HiddenVisibility);
+          }
+        }
+      }
       if (isJit) {
         codegen->verifyIrModuleOrThrow(fmt::format("import {}", filepath));
       }
@@ -488,6 +507,13 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       codegen->linkedImports.clear();
       linkedImports.push_back(std::move(codegen->theModule));
       codegen->theModule = codegen->initializeModule();
+      if (stdlibObject.has_value()) {
+        programState->stdlibObjects[linkedImports.back().get()] = CodegenProgramState::StdlibObject{
+            .path = *stdlibObject,
+            .objects = cachedStdlibObjects.has_value()
+                           ? std::move(*cachedStdlibObjects)
+                           : std::vector<std::unique_ptr<llvm::MemoryBuffer>>{}};
+      }
       if (!moduleInitSymbol.empty() && pendingModuleInits != nullptr) {
         pendingModuleInits->push_back(moduleInitSymbol);
       }

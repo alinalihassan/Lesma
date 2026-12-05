@@ -323,11 +323,34 @@ def ab(args: argparse.Namespace) -> int:
             return 1
     totals: dict[str, list[float]] = {"A": [], "B": []}
     with tempfile.TemporaryDirectory() as tmp:
+        caches = {side: Path(tmp) / f"cache-{side}" for side in ("A", "B")}
+
+        def side_env(side: str) -> dict[str, str]:
+            if args.cache == "none":
+                return {"LESMA_NO_CACHE": "1"}
+            return {"LESMA_CACHE_DIR": str(caches[side])}
+
+        if args.cache == "stdlib":
+            # Prime each side's cache once; before every timed run keep only the stdlib's objects:
+            # every program is compiled as if just edited, against an already-compiled stdlib.
+            for side, exe in (("A", a), ("B", b)):
+                print(f"priming {side} ...", flush=True)
+                if suite_total(bench, exe, Path(tmp) / f"prime{side}.json", side_env(side),
+                               args.opt) is None:
+                    return 1
+
+        def keep_stdlib_objects(side: str) -> None:
+            for entry in caches[side].glob("*"):
+                if entry.is_file() and not entry.name.startswith("llvmcache-stdlib-"):
+                    entry.unlink()
+
         for r in range(args.rounds):
             order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
             for side, exe in order:
                 print(f"round {r + 1}/{args.rounds}: {side} ...", flush=True)
-                env = {"LESMA_NO_CACHE": "1"}
+                if args.cache == "stdlib":
+                    keep_stdlib_objects(side)
+                env = side_env(side)
                 home = args.home_a if side == "A" else args.home_b
                 if home:
                     env["HOME"] = str(Path(home).resolve())
@@ -382,6 +405,10 @@ def main() -> int:
     x.add_argument("--opt", type=int, default=3, choices=range(4),
                    help="-O level for `lesma run` (default 3; 0 is the default dev loop, where the "
                         "compiler's own work is a larger share than LLVM's)")
+    x.add_argument("--cache", choices=("none", "stdlib"), default="none",
+                   help="none (default): object cache off, every run compiles everything; "
+                        "stdlib: the stdlib's objects cached from a priming run, programs "
+                        "compiled each time (the edit-and-rerun loop)")
     x.add_argument("--home-a", help="HOME for A (its own ~/.lesma/stdlib)")
     x.add_argument("--home-b", help="HOME for B")
     x.set_defaults(func=ab)
