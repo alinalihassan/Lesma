@@ -318,7 +318,8 @@ auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm
       }
     }
     llvm::Type* payloadStoredTy = getStoredAggregateFieldLlvmType(aggregatePayloadType);
-    if (payloadStoredTy == getFuncValuePairLlvmType() && payloadValue->getType() != payloadStoredTy) {
+    if (payloadStoredTy == getFuncValuePairLlvmType() &&
+        payloadValue->getType() != payloadStoredTy) {
       payloadValue = emitClosurePairValue(payloadValue); // a function payload is its pair
     }
     if (payloadValue->getType() != payloadStoredTy) {

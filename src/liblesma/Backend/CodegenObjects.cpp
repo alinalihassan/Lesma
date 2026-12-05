@@ -325,11 +325,11 @@ auto Codegen::stdlibObjectPath(
   // the target and the build profile. They are built for the target's baseline CPU, and the
   // target's OS version is left out: objects built on one macOS release serve the others.
   const llvm::Triple& triple = targetMachine->getTargetTriple();
-  std::string const config = fmt::format(
-      "lesma-stdlib-objects-v4|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(), sourceIdentity,
-      Stdlib::portablePath(canonicalPath), alias, triple.getArchName(), triple.getVendorName(),
-      llvm::Triple::getOSTypeName(triple.getOS()), triple.getEnvironmentName(),
-      buildProfileName(programState->programProfile));
+  std::string const config =
+      fmt::format("lesma-stdlib-objects-v4|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(),
+                  sourceIdentity, Stdlib::portablePath(canonicalPath), alias, triple.getArchName(),
+                  triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
+                  triple.getEnvironmentName(), buildProfileName(programState->programProfile));
   llvm::XXH128_hash_t const hash =
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
   return fmt::format("{}/{:016x}{:016x}.objs", programState->stdlibObjectDir, hash.high64,

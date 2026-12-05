@@ -1705,10 +1705,10 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
         }
       }
       auto* paren = consume(TokenType::RIGHT_PAREN);
-      auto call = std::make_unique<FuncCall>(
-          llvm::SMRange{argsStart, paren->getEnd()},
-          fmt::format("__call_expr_{}", callExpressionCount++),
-          std::vector<std::unique_ptr<TypeExpr>>{}, std::move(args));
+      auto call =
+          std::make_unique<FuncCall>(llvm::SMRange{argsStart, paren->getEnd()},
+                                     fmt::format("__call_expr_{}", callExpressionCount++),
+                                     std::vector<std::unique_ptr<TypeExpr>>{}, std::move(args));
       llvm::SMRange const span{left->getStart(), paren->getEnd()};
       left = std::make_unique<CallExpr>(span, std::move(left), std::move(call));
       continue;

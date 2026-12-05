@@ -80,7 +80,6 @@
 #include <llvm/Transforms/Vectorize/LoopVectorize.h>
 
 #include "Codegen.h"
-
 #include <dlfcn.h>
 #if defined(__linux__)
 #include <link.h>
@@ -444,9 +443,9 @@ public:
       if (generator == nullptr) {
         std::string const path = findExternLibrary(library);
         if (path.empty()) {
-          return llvm::make_error<llvm::StringError>(
-              "Could not find the C library '" + library + "' on this system",
-              llvm::inconvertibleErrorCode());
+          return llvm::make_error<llvm::StringError>("Could not find the C library '" + library +
+                                                         "' on this system",
+                                                     llvm::inconvertibleErrorCode());
         }
         auto created = DynamicLibrarySearchGenerator::Load(path.c_str(), globalPrefix);
         if (!created) {
@@ -920,8 +919,7 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
   }
 }
 
-auto Codegen::darwinLibraryStub(const std::string& library,
-                                const std::vector<std::string>& symbols,
+auto Codegen::darwinLibraryStub(const std::string& library, const std::vector<std::string>& symbols,
                                 const llvm::Triple& triple) -> std::string {
   // The install name is where dyld finds the library at launch: ask dyld where it loaded it
   // from (system libraries such as libcurl have no file on disk, only a shared-cache path).
@@ -981,8 +979,7 @@ auto Codegen::darwinUnusedLibraryStubs(const std::string& executable) -> std::ve
     }
   }
   std::vector<std::string> unused;
-  for (size_t i = 0; i < libraryStubFiles.size() && i < programState->externLibraries.size();
-       ++i) {
+  for (size_t i = 0; i < libraryStubFiles.size() && i < programState->externLibraries.size(); ++i) {
     const std::vector<std::string>& symbols =
         programState->externLibrarySymbols[programState->externLibraries[i]];
     if (std::ranges::none_of(symbols, [&imported](const std::string& symbol) -> bool {

@@ -2342,7 +2342,6 @@ auto Typechecker::visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> 
   throw TypeCheckError(node->getSpan(), "`super` must be used as super.method(...)");
 }
 
-
 auto Typechecker::visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> {
   // The callee's value, bound under the call's own name, then the call checked as one of that
   // function variable (codegen binds and calls it the same way).
