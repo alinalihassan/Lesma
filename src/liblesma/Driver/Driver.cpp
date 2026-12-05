@@ -374,7 +374,8 @@ auto Driver::buildStdlibObjects(const std::string& dir) -> int {
   }
   int exitCode = 0;
   for (llvm::OptimizationLevel const opt :
-       {llvm::OptimizationLevel::O0, llvm::OptimizationLevel::O1}) {
+       {llvm::OptimizationLevel::O0, llvm::OptimizationLevel::O1, llvm::OptimizationLevel::O2,
+        llvm::OptimizationLevel::O3}) {
     for (const std::string& program : programs) {
       Timer timer(false);
       auto options = std::make_unique<Options>();

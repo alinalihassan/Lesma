@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/StringSet.h>
@@ -995,8 +996,12 @@ auto Codegen::prepareProgramModules() -> void {
   // of the program module may be inlined or dropped.
   llvm::internalizeModule(
       *theModule, [](const llvm::GlobalValue& gv) -> bool { return gv.getName() == "main"; });
-  if (perModule && !emitDebugInfo) {
+  bool const shippedStdlibIr =
+      llvm::any_of(programState->stdlibObjects,
+                   [](const auto& entry) -> bool { return entry.second.optimizedIr != nullptr; });
+  if ((perModule || shippedStdlibIr) && !emitDebugInfo) {
     importInlinableDefinitions();
+    annotateShippedDeclarations();
     // Cloning across modules adds an (empty) llvm.dbg.cu, which reads back from bitcode as
     // malformed debug info and prints a warning; there is no debug info without -g anyway.
     llvm::StripDebugInfo(*theModule);
@@ -1034,7 +1039,7 @@ auto Codegen::dropDefinitionsImportsProvide() -> void {
   // Small ones come back as available_externally bodies for inlining.
   llvm::StringSet<> provided;
   llvm::StringSet<> providedGlobals;
-  for (auto& mod : linkedImports) {
+  for (llvm::Module* mod : importDefinitionSources()) {
     for (const llvm::Function& fn : *mod) {
       if (!fn.isDeclaration() && fn.hasWeakODRLinkage()) {
         provided.insert(fn.getName());
@@ -1104,6 +1109,74 @@ auto Codegen::collectReferencedGlobals(const llvm::Function& fn,
   }
 }
 
+auto Codegen::importDefinitionSources() const -> std::vector<llvm::Module*> {
+  std::vector<llvm::Module*> sources;
+  for (const auto& mod : linkedImports) {
+    auto stdlib = programState->stdlibObjects.find(mod.get());
+    if (stdlib != programState->stdlibObjects.end() && stdlib->second.optimizedIr != nullptr) {
+      sources.push_back(stdlib->second.optimizedIr.get());
+    } else {
+      sources.push_back(mod.get());
+    }
+  }
+  return sources;
+}
+
+auto Codegen::annotateShippedDeclarations() -> void {
+  // Only exact definitions: another copy of an ODR function (weak_odr) may be the one linked,
+  // and LLVM does not infer attributes from those either.
+  static constexpr llvm::Attribute::AttrKind FUNCTION_ATTRIBUTES[] = {
+      llvm::Attribute::NoUnwind, llvm::Attribute::WillReturn, llvm::Attribute::NoFree,
+      llvm::Attribute::NoSync,   llvm::Attribute::NoRecurse,  llvm::Attribute::MustProgress};
+  static constexpr llvm::Attribute::AttrKind PARAMETER_ATTRIBUTES[] = {
+      llvm::Attribute::ReadOnly, llvm::Attribute::ReadNone, llvm::Attribute::WriteOnly,
+      llvm::Attribute::NoAlias,  llvm::Attribute::NonNull,  llvm::Attribute::NoUndef};
+  std::vector<llvm::Module*> shipped;
+  for (const auto& mod : linkedImports) {
+    if (auto stdlib = programState->stdlibObjects.find(mod.get());
+        stdlib != programState->stdlibObjects.end() && stdlib->second.optimizedIr != nullptr) {
+      shipped.push_back(stdlib->second.optimizedIr.get());
+    }
+  }
+  for (llvm::Function& decl : *theModule) {
+    if (!decl.isDeclaration() || decl.isIntrinsic()) {
+      continue;
+    }
+    for (llvm::Module* mod : shipped) {
+      llvm::Function* def = mod->getFunction(decl.getName());
+      if (def == nullptr || def->isDeclaration() || !def->isDefinitionExact() ||
+          def->getFunctionType() != decl.getFunctionType() ||
+          def->getCallingConv() != decl.getCallingConv()) {
+        continue;
+      }
+      decl.setMemoryEffects(decl.getMemoryEffects() & def->getMemoryEffects());
+      for (llvm::Attribute::AttrKind kind : FUNCTION_ATTRIBUTES) {
+        if (def->hasFnAttribute(kind)) {
+          decl.addFnAttr(kind);
+        }
+      }
+      for (unsigned i = 0; i < decl.arg_size(); ++i) {
+        for (llvm::Attribute::AttrKind kind : PARAMETER_ATTRIBUTES) {
+          if (def->hasParamAttribute(i, kind)) {
+            decl.addParamAttr(i, kind);
+          }
+        }
+        if (def->hasParamAttribute(i, llvm::Attribute::Captures)) {
+          decl.removeParamAttr(i, llvm::Attribute::Captures);
+          decl.addParamAttr(i, def->getParamAttribute(i, llvm::Attribute::Captures));
+        }
+      }
+      for (llvm::Attribute::AttrKind kind :
+           {llvm::Attribute::NoAlias, llvm::Attribute::NonNull, llvm::Attribute::NoUndef}) {
+        if (def->hasRetAttribute(kind)) {
+          decl.addRetAttr(kind);
+        }
+      }
+      break;
+    }
+  }
+}
+
 auto Codegen::importInlinableDefinitions() -> void {
   // ThinLTO-style function import: the program calls into imports through declarations, which
   // keeps the stdlib objects independent of the program (and cacheable) but hides small helpers
@@ -1113,20 +1186,36 @@ auto Codegen::importInlinableDefinitions() -> void {
   constexpr unsigned MAX_IMPORTED_INSTRUCTIONS = 60;
   constexpr int IMPORT_ROUNDS = 2; // also bring in what imported bodies call
   llvm::Module& dest = *theModule;
+  std::vector<llvm::Module*> const sources = importDefinitionSources();
   for (int round = 0; round < IMPORT_ROUNDS; ++round) {
     bool importedAny = false;
-    for (auto& srcPtr : linkedImports) {
-      for (llvm::Function& srcFn : *srcPtr) {
-        if (srcFn.isDeclaration() || srcFn.hasLocalLinkage() ||
-            srcFn.getInstructionCount() > MAX_IMPORTED_INSTRUCTIONS) {
+    std::vector<llvm::Function*> declarations;
+    for (llvm::Function& fn : dest) {
+      if (fn.isDeclaration() && !fn.isIntrinsic()) {
+        declarations.push_back(&fn);
+      }
+    }
+    for (llvm::Function* destFn : declarations) {
+      for (llvm::Module* src : sources) {
+        llvm::Function* srcFn = src->getFunction(destFn->getName());
+        if (srcFn == nullptr || srcFn->hasLocalLinkage() ||
+            srcFn->getFunctionType() != destFn->getFunctionType()) {
           continue;
         }
-        llvm::Function* destFn = dest.getFunction(srcFn.getName());
-        if (destFn == nullptr || !destFn->isDeclaration() ||
-            destFn->getFunctionType() != srcFn.getFunctionType()) {
+        // Shipped stdlib IR is read lazily: read a body only when it is a candidate.
+        if (srcFn->isMaterializable()) {
+          if (llvm::Error err = srcFn->materialize()) {
+            llvm::consumeError(std::move(err));
+            continue;
+          }
+        }
+        if (srcFn->isDeclaration()) {
           continue;
         }
-        importedAny |= importDefinitionInto(srcFn, *destFn);
+        if (srcFn->getInstructionCount() <= MAX_IMPORTED_INSTRUCTIONS) {
+          importedAny |= importDefinitionInto(*srcFn, *destFn);
+        }
+        break;
       }
     }
     if (!importedAny) {
@@ -1212,6 +1301,14 @@ auto Codegen::importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn
   llvm::SmallVector<llvm::ReturnInst*, 4> returns;
   llvm::CloneFunctionInto(&destFn, &srcFn, vmap, llvm::CloneFunctionChangeType::DifferentModule,
                           returns);
+  // An optimized body (the stdlib's shipped IR) records what was inlined into it as metadata
+  // naming the source module's functions, which this module cannot reference. It only keeps the
+  // inliner from going round a cycle again; this copy starts its own history.
+  for (llvm::BasicBlock& bb : destFn) {
+    for (llvm::Instruction& inst : bb) {
+      inst.setMetadata(llvm::LLVMContext::MD_inline_history, nullptr);
+    }
+  }
   destFn.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
   destFn.setVisibility(llvm::GlobalValue::DefaultVisibility);
   return true;

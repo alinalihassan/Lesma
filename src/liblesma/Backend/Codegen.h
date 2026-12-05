@@ -31,6 +31,7 @@ class Instruction;
 class AllocaInst;
 } // namespace llvm
 
+#include <llvm/ADT/StringSet.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/BasicBlock.h>
@@ -139,15 +140,17 @@ struct CodegenProgramState {
   /// The stdlib's objects are compiled when the compiler is built and shipped beside it (see
   /// Codegen::stdlibObjectPath). For each stdlib import module whose objects are used: their
   /// file and, unless they are being written (`lesma build-stdlib-objects`), the objects read
-  /// from it (the module itself then only holds declarations).
+  /// from it (the module itself then only holds declarations). At -O2/-O3 also the optimized IR
+  /// the objects were compiled from (shipped beside them, read lazily): the program inlines
+  /// small functions from it and learns what the others do (see importInlinableDefinitions).
   struct StdlibObject {
     std::string path;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+    std::unique_ptr<llvm::Module> optimizedIr;
   };
   std::unordered_map<const llvm::Module*, StdlibObject> stdlibObjects;
   /// Directory of the stdlib's objects, empty when they are not used: set by the main module's
-  /// Codegen for programs built at -O0/-O1 (where nothing is inlined across modules) without
-  /// debug info or ARC diagnostics; `-d ir` clears it.
+  /// Codegen for programs built without debug info or ARC diagnostics; `-d ir` clears it.
   std::string stdlibObjectDir;
   /// Compile the stdlib modules missing from \c stdlibObjectDir and write them there.
   bool writeStdlibObjects = false;
@@ -474,6 +477,11 @@ protected:
   [[nodiscard]] static auto prebuiltStdlibObjectDir() -> const std::string&;
   [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
       -> std::string;
+  /** The optimized IR shipped beside the stdlib objects at \p objectPath (-O2/-O3). */
+  [[nodiscard]] static auto stdlibIrPath(const std::string& objectPath) -> std::string;
+  /** Read the optimized IR shipped with the stdlib objects at \p objectPath into the program's
+   *  context, function bodies on demand; null if it is missing or unreadable. */
+  [[nodiscard]] auto readStdlibIr(const std::string& objectPath) -> std::unique_ptr<llvm::Module>;
   [[nodiscard]] static auto readCachedObjects(const std::string& path)
       -> std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>>;
   /** Write \p objects to \p path atomically (creating its directory); false on failure. */
@@ -621,8 +629,15 @@ protected:
   auto prepareProgramModules() -> void;
   /** Turn the program's copies of ODR functions an import also defines into declarations. */
   auto dropDefinitionsImportsProvide() -> void;
+  /** The modules the program's calls into imports resolve to, in import order: each import's
+   *  IR, or for stdlib imports compiled with the compiler, the optimized IR shipped with them. */
+  [[nodiscard]] auto importDefinitionSources() const -> std::vector<llvm::Module*>;
   /** Copy small import functions the program calls into it as available_externally. */
   auto importInlinableDefinitions() -> void;
+  /** Give the program's declarations of shipped stdlib functions the attributes LLVM inferred
+   *  for their definitions (memory effects, nounwind, ...), so calls it does not inline still
+   *  optimize like calls within one module. */
+  auto annotateShippedDeclarations() -> void;
   /** Clone \p srcFn's body into the declaration \p destFn (another module); false if it uses
    *  something another module cannot reference. */
   static auto importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn) -> bool;

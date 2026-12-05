@@ -137,14 +137,12 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
 
   emitDebugInfo = emitDebug;
   if (ownedProgramState != nullptr) {
-    // The stdlib's prebuilt objects are used at -O0/-O1. At -O2/-O3 the program inlines small
-    // stdlib functions from their IR (importInlinableDefinitions), so the stdlib's IR is
-    // generated anyway (its objects are cached like the program's, keyed on that IR).
+    // The stdlib's objects are built with the compiler for every -O level; at -O2/-O3 the
+    // program inlines small stdlib functions from the optimized IR shipped with them.
     ownedProgramState->programSpeedupLevel = static_cast<unsigned>(optimizationLevelForDebugArg);
     // They are built without debug info or ARC diagnostics (whose live-object counter is per
     // module, so the stdlib's allocations would go uncounted in a separately compiled stdlib).
-    if (ownedProgramState->programSpeedupLevel <= 1U && !emitDebug && !emitArcDebugArg &&
-        !emitArcTraceArg) {
+    if (!emitDebug && !emitArcDebugArg && !emitArcTraceArg) {
       ownedProgramState->stdlibObjectDir = prebuiltStdlibObjectDir();
     }
   }

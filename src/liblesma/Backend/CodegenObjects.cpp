@@ -85,6 +85,11 @@ auto Codegen::codegenOptLevelFor(llvm::OptimizationLevel opt, bool arcDebug)
 auto Codegen::hostTargetCpuAndFeatures() -> const std::pair<std::string, std::string>& {
   static const std::pair<std::string, std::string> cpuAndFeatures = []() {
     if (baselineTargetCpu) {
+      // Every Apple silicon Mac has at least an M1 (clang's default CPU for the target).
+      llvm::Triple const triple(llvm::sys::getDefaultTargetTriple());
+      if (triple.isOSDarwin() && triple.isAArch64()) {
+        return std::pair<std::string, std::string>{"apple-m1", ""};
+      }
       return std::pair<std::string, std::string>{"generic", ""};
     }
     std::string cpu(llvm::sys::getHostCPUName());
@@ -263,6 +268,29 @@ auto Codegen::stdlibObjectPath(const std::string& canonicalPath, const std::stri
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
   return fmt::format("{}/{:016x}{:016x}.objs", programState->stdlibObjectDir, hash.high64,
                      hash.low64);
+}
+
+auto Codegen::stdlibIrPath(const std::string& objectPath) -> std::string {
+  llvm::StringRef base(objectPath);
+  base.consume_back(".objs");
+  return base.str() + ".bc";
+}
+
+auto Codegen::readStdlibIr(const std::string& objectPath) -> std::unique_ptr<llvm::Module> {
+  auto fileOrErr = llvm::MemoryBuffer::getFile(stdlibIrPath(objectPath), /*IsText=*/false,
+                                               /*RequiresNullTerminator=*/false);
+  if (!fileOrErr) {
+    return nullptr;
+  }
+  return theContext->withContextDo(
+      [&fileOrErr](llvm::LLVMContext* ctx) -> std::unique_ptr<llvm::Module> {
+        auto modOrErr = llvm::getOwningLazyBitcodeModule(std::move(*fileOrErr), *ctx);
+        if (!modOrErr) {
+          llvm::consumeError(modOrErr.takeError());
+          return nullptr;
+        }
+        return std::move(*modOrErr);
+      });
 }
 
 auto Codegen::readCachedObjects(const std::string& path)
@@ -507,6 +535,8 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     bool validIr = true;
     llvm::SmallVector<char, 0> bitcode;
     std::string cachePath;
+    /// `lesma build-stdlib-objects` at -O2/-O3: write the optimized IR here too.
+    std::string optimizedIrPath;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
     bool fromCache = false;
     std::string error;
@@ -562,6 +592,9 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
         job.cachePath = stdlib->second.path;
         job.objects = std::move(stdlib->second.objects);
         job.fromCache = !job.objects.empty();
+        if (!job.fromCache && static_cast<unsigned>(opt) >= 2U) {
+          job.optimizedIrPath = stdlibIrPath(job.cachePath);
+        }
         continue;
       }
       if (cacheDir.has_value()) {
@@ -593,6 +626,14 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     auto compileInPlace = [&](ModuleJob& job) -> void {
       timed("Optimizing",
             [&]() -> void { runOptimizationPipeline(*job.mod, *targetMachine, opt); });
+      if (!job.optimizedIrPath.empty()) {
+        std::error_code ec;
+        llvm::raw_fd_ostream out(job.optimizedIrPath, ec);
+        if (ec) {
+          throw CodegenError({}, "Cannot write {}: {}", job.optimizedIrPath, ec.message());
+        }
+        llvm::WriteBitcodeToFile(*job.mod, out);
+      }
       job.objects =
           timed("Code Generation", [&]() -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
             return codegenModule(*job.mod, level, /*allowSplit=*/job.validIr, job.label,
@@ -601,7 +642,7 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     };
     std::vector<ModuleJob*> parallel;
     for (ModuleJob* job : misses) {
-      if (misses.size() == 1U || !job->validIr) {
+      if (misses.size() == 1U || !job->validIr || !job->optimizedIrPath.empty()) {
         compileInPlace(*job);
       } else {
         writeBitcode(*job);

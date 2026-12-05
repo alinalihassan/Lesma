@@ -405,8 +405,17 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     std::optional<std::string> const stdlibObject =
         stdlibObjectPath(canonicalPath, !importToScope ? moduleAlias : "");
     std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>> cachedStdlibObjects;
+    std::unique_ptr<llvm::Module> stdlibIr;
     if (stdlibObject.has_value()) {
       cachedStdlibObjects = readCachedObjects(*stdlibObject);
+      // Optimized programs inline from the stdlib's optimized IR: without it, generate the
+      // module from source as before.
+      if (cachedStdlibObjects.has_value() && programState->programSpeedupLevel >= 2U) {
+        stdlibIr = readStdlibIr(*stdlibObject);
+        if (stdlibIr == nullptr) {
+          cachedStdlibObjects.reset();
+        }
+      }
     }
     auto codegen = std::make_unique<Codegen>(
         std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
@@ -517,7 +526,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
             .path = *stdlibObject,
             .objects = cachedStdlibObjects.has_value()
                            ? std::move(*cachedStdlibObjects)
-                           : std::vector<std::unique_ptr<llvm::MemoryBuffer>>{}};
+                           : std::vector<std::unique_ptr<llvm::MemoryBuffer>>{},
+            .optimizedIr = std::move(stdlibIr)};
       }
       if (!moduleInitSymbol.empty() && pendingModuleInits != nullptr) {
         pendingModuleInits->push_back(moduleInitSymbol);
