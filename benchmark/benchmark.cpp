@@ -46,14 +46,14 @@ auto InitializeLexer(const std::shared_ptr<SourceMgr>& sourceMgr) -> std::shared
   return curLexer;
 }
 
-auto InitializeParser(const std::shared_ptr<Lexer>& lexer) -> std::shared_ptr<Parser> {
-  auto curParser = std::make_shared<Parser>(lexer->getTokens());
+auto InitializeParser(const std::shared_ptr<Lexer>& lexer) -> std::unique_ptr<Parser> {
+  auto curParser = std::make_unique<Parser>(lexer->getTokens());
   curParser->parse();
 
   return curParser;
 }
 
-auto InitializeCodegen(std::shared_ptr<Parser> parser, const std::shared_ptr<SourceMgr>& srcMgr)
+auto InitializeCodegen(std::unique_ptr<Parser> parser, const std::shared_ptr<SourceMgr>& srcMgr)
     -> std::unique_ptr<Codegen> {
   Typechecker typechecker;
   typechecker.run(parser->getAst());
@@ -61,12 +61,10 @@ auto InitializeCodegen(std::shared_ptr<Parser> parser, const std::shared_ptr<Sou
   auto takenRootScope = typechecker.takeRootScope();
   auto codegen = std::make_unique<Codegen>(
       std::move(parser), srcMgr, __FILE__, std::vector<std::string>{}, true, true, "", nullptr,
-      nullptr, nullptr, nullptr, nullptr, std::move(takenRootScope), std::move(takenTypeCache),
-      typechecker.takeSpecializedTypeEnv(), typechecker.takeSpecializedTypeToTemplate(),
-      typechecker.takeSpecializedClassTypes(), std::unordered_map<std::string,
-                                                                  std::shared_ptr<ImportedModuleAnalysis>>{},
-      nullptr,
-      false, false, false);
+      std::move(takenRootScope), std::move(takenTypeCache), typechecker.takeSpecializedTypeEnv(),
+      typechecker.takeSpecializedTypeToTemplate(), typechecker.takeSpecializedClassTypes(),
+      std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>{}, nullptr, false,
+      false, false);
   codegen->run();
 
   return codegen;
@@ -110,12 +108,13 @@ protected:
 
 class CodegenBenchmark : public ParserBenchmark {
 protected:
-  std::shared_ptr<Parser> parser;
-
-  void SetUp(const ::benchmark::State& state) override {
-    ParserBenchmark::SetUp(state);
-
-    parser = InitializeParser(ParserBenchmark::lexer);
+  // Codegen owns (and typechecking annotates) the AST, so every iteration gets a fresh parse,
+  // made with the timer paused: the Codegen benchmarks measure typecheck + codegen as before.
+  auto freshParser(::benchmark::State& state) -> std::unique_ptr<Parser> {
+    state.PauseTiming();
+    auto parser = InitializeParser(ParserBenchmark::lexer);
+    state.ResumeTiming();
+    return parser;
   }
 
   void TearDown(const ::benchmark::State& state) override { ParserBenchmark::TearDown(state); }
@@ -138,14 +137,14 @@ BENCHMARK_F(ParserBenchmark, Parser)
 BENCHMARK_F(CodegenBenchmark, Initialize)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
-    InitializeCodegen(parser, srcMgr);
+    InitializeCodegen(freshParser(state), srcMgr);
   }
 }
 
 BENCHMARK_F(CodegenBenchmark, Optimize)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
-    auto cg = InitializeCodegen(parser, srcMgr);
+    auto cg = InitializeCodegen(freshParser(state), srcMgr);
     cg->optimize(llvm::OptimizationLevel::O3);
   }
 }
@@ -153,7 +152,7 @@ BENCHMARK_F(CodegenBenchmark, Optimize)
 BENCHMARK_F(CodegenBenchmark, JIT)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
-    auto cg = InitializeCodegen(parser, srcMgr);
+    auto cg = InitializeCodegen(freshParser(state), srcMgr);
     cg->prepareJit(cg->buildObjects(llvm::OptimizationLevel::O3, false));
     cg->executeJit();
   }
@@ -162,7 +161,7 @@ BENCHMARK_F(CodegenBenchmark, JIT)
 BENCHMARK_F(CodegenBenchmark, All)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
-    auto cg = InitializeCodegen(parser, srcMgr);
+    auto cg = InitializeCodegen(freshParser(state), srcMgr);
     cg->prepareJit(cg->buildObjects(llvm::OptimizationLevel::O3, false));
     cg->executeJit();
   }
