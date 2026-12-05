@@ -116,7 +116,11 @@ struct ModuleArcTrackedRoot {
  */
 struct CodegenProgramState {
   explicit CodegenProgramState(std::vector<std::string> imports)
-      : context(std::make_unique<LLVMContext>()), importedModules(std::move(imports)) {}
+      : context(std::make_unique<LLVMContext>()), importedModules(std::move(imports)) {
+    // Instructions, arguments and blocks stay unnamed (as in clang's release builds): naming
+    // them costs a StringMap insertion per value and nothing reads them. `-d ir` keeps them.
+    context.withContextDo([](LLVMContext* ctx) -> void { ctx->setDiscardValueNames(true); });
+  }
   ThreadSafeContext context;
   std::unique_ptr<LLJIT> jit;
   /// Mangled per-import init symbols. The JIT runs them from \c prepareJit; compiled executables
@@ -410,6 +414,10 @@ public:
   ~Codegen() override;
   /** Generate every module's IR in full (`-d ir`): the stdlib's prebuilt objects are not used. */
   auto disableStdlibObjectReuse() -> void { programState->stdlibObjectDir.clear(); }
+  /** Keep the names of instructions, arguments and blocks (for `-d ir`); call before run(). */
+  auto keepValueNames() -> void {
+    theContext->withContextDo([](LLVMContext* ctx) -> void { ctx->setDiscardValueNames(false); });
+  }
   /** `lesma build-stdlib-objects`: compile the stdlib modules this program imports and write
    *  their objects to \p dir, where Codegen::prebuiltStdlibObjectDir finds them. */
   auto writeStdlibObjectsTo(const std::string& dir) -> void {

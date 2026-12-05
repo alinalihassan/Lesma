@@ -307,6 +307,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
               &timer, emitDebugInfo, emitArcDebug, emitArcTrace, effectiveOptLevel);
           if ((debugFlags & Debug::IR) != Debug::NONE) {
             cg->disableStdlibObjectReuse(); // print every module's IR, stdlib included
+            cg->keepValueNames();
           }
           if (!stdlibObjectDir.empty()) {
             cg->writeStdlibObjectsTo(stdlibObjectDir);
