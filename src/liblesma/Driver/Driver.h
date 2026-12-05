@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include <llvm/Passes/OptimizationLevel.h>
+#include "liblesma/Common/BuildProfile.h"
 
 namespace lesma {
 enum class SourceType : std::uint8_t {
@@ -42,8 +42,8 @@ struct Options {
   /** When sourceType is STRING, used as the logical file path (imports, diagnostics). LSP sets
    *  this to the open document's filesystem path. */
   std::string implicitFilePath;
-  /** IR optimization for codegen (compile and JIT run). Defaults to O3. */
-  llvm::OptimizationLevel optimizationLevel = llvm::OptimizationLevel::O3;
+  /** Debug (unoptimized, the CLI's default) or release (`--release`, optimized). */
+  BuildProfile profile = BuildProfile::Debug;
   /** Emit DWARF debug info in object files (compile subcommand). */
   bool emitDebugInfo = false;
   /** When true, Driver does not print warnings to stderr (diagnostics still collected). */
@@ -52,6 +52,10 @@ struct Options {
   bool arcDebug = false;
   /** Emit verbose ARC retain/release/alloc/free trace lines in generated code. */
   bool arcTrace = false;
+  /** Print LLVM's per-pass timing report to stderr. */
+  bool timePasses = false;
+  /** Write a Chrome trace (chrome://tracing, ui.perfetto.dev) of the compile here; empty: off. */
+  std::string timeTraceFile;
   /** Build AnalysisResult::index (symbol occurrences for the LSP). `run`/`compile` skip it. */
   bool buildIndex = true;
   /** `lesma build-stdlib-objects`: compile the stdlib modules the program imports into this

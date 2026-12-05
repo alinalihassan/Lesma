@@ -9,15 +9,16 @@ You need a **C++23** toolchain (Clang from the same generation as your **LLVM** 
 
 ## Install dependencies
 
-**macOS (Homebrew):**
+Install **CMake 3.24+** and **Ninja** (on macOS: `brew install cmake ninja`), clone the repository
+(below), then build the pinned **LLVM** and **LLD** that Lesma links statically, once:
 
 ```bash
-brew install cmake ninja llvm@23 lld@23
-export LLVM_DIR="$(brew --prefix llvm@23)/lib/cmake/llvm"
-export LLD_DIR="$(brew --prefix lld@23)/lib/cmake/lld"
+./scripts/build-llvm.sh   # a few minutes on a fast machine; installs into ~/.lesma/toolchain
 ```
 
-**Linux:** Install **CMake 3.24+**, **Ninja**, **LLVM 23**, and **LLD** from the same release from your distribution or [apt.llvm.org](https://apt.llvm.org/). Set **`LLVM_DIR`** and **`LLD_DIR`** to the CMake package config directories for those installs if `find_package` does not locate them on its own.
+CMake finds them without configuration. A system LLVM 23 and LLD (Homebrew's `llvm@23` / `lld@23`,
+[apt.llvm.org](https://apt.llvm.org/)) also work: set **`LLVM_DIR`** and **`LLD_DIR`** to their
+CMake package directories. The compiler then depends on those libraries at run time.
 
 ## Clone the repository
 

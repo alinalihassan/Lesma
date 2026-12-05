@@ -2,12 +2,15 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/StringSet.h>
@@ -27,18 +30,22 @@
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalValue.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Metadata.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/PassManager.h>
+#include <llvm/IR/PassTimingInfo.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/ObjectFile.h>
 #include <llvm/Pass.h>
 #include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/Passes/StandardInstrumentations.h>
 #include <llvm/Support/Casting.h>
 #include <llvm/Support/CodeGen.h>
 #include <llvm/Support/Error.h>
@@ -46,6 +53,7 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/TimeProfiler.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Target/TargetOptions.h>
@@ -63,11 +71,16 @@
 #include <llvm/Transforms/Scalar/SROA.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/Mem2Reg.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 #include <llvm/Transforms/Utils/ValueMapper.h>
 #include <llvm/Transforms/Vectorize/LoopVectorize.h>
 
 #include "Codegen.h"
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <link.h>
+#endif
 #ifdef LESMA_LLD_SHIM
 #include <dlfcn.h>
 #else
@@ -120,7 +133,7 @@ auto Codegen::initializeDebugMetadata() -> void {
   moduleDiFile = diBuilder->createFile(fname, dir.empty() ? StringRef(".") : dir);
 
   std::string const producer = std::string("Lesma ") + LESMA_VERSION;
-  bool const isOptimized = optimizationLevelForDebug != OptimizationLevel::O0;
+  bool const isOptimized = profile == BuildProfile::Release;
   diCompileUnit = diBuilder->createCompileUnit(
       dwarf::DW_LANG_C99, moduleDiFile, producer, isOptimized, "",
       /*RuntimeVersion=*/0U, StringRef(), DICompileUnit::DebugEmissionKind::FullDebug);
@@ -202,7 +215,7 @@ auto Codegen::attachFunctionDebugInfo(Function* f, StringRef displayName, String
   }
   bool const localToUnit =
       linkage == GlobalValue::InternalLinkage || linkage == GlobalValue::PrivateLinkage;
-  bool const isOpt = optimizationLevelForDebug != OptimizationLevel::O0;
+  bool const isOpt = profile == BuildProfile::Release;
   DISubprogram::DISPFlags const spFlags = DISubprogram::toSPFlags(
       localToUnit, true, isOpt, DISubprogram::SPFlagNonvirtual, isMainSubprogram);
   DISubprogram* sp = diBuilder->createFunction(static_cast<DIScope*>(diCompileUnit), displayName,
@@ -347,7 +360,7 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   // JITLink runs in-process. Debugger registration (llvm::orc::enableDebuggerSupport) is not
   // enabled: on LLVM 23 / darwin-arm64 it registers without error, but lldb (even with
   // plugin.jit-loader.gdb.enable on) resolves no breakpoints in the JIT'd code. To debug a
-  // program, use `lesma compile -g -O0` and run the executable under lldb.
+  // program, use `lesma compile -g` and run the executable under lldb.
 
   // Add support for C native functions
   auto& mainJd = jit->getMainJITDylib();
@@ -400,6 +413,20 @@ auto Codegen::initializeTopLevel() -> llvm::Function* {
   return f;
 }
 
+auto Codegen::verifyFunctionOrThrow([[maybe_unused]] llvm::Function& fn,
+                                    [[maybe_unused]] llvm::SMRange span,
+                                    [[maybe_unused]] const std::string& what) -> void {
+  // Release builds verify each module once, before it is compiled (buildObjects); debug builds
+  // also check every function as it is generated, so a bad one is reported at its source.
+#ifdef LESMA_VERIFY_IR
+  std::string err;
+  llvm::raw_string_ostream os(err);
+  if (llvm::verifyFunction(fn, &os)) {
+    throw CodegenError(span, "{}\n{}", what, err);
+  }
+#endif
+}
+
 auto Codegen::verifyIrModuleOrThrow(const std::string& contextLabel) const -> void {
   if (theModule == nullptr) {
     throw CodegenError({}, "Internal error: no LLVM module to verify ({})", contextLabel);
@@ -413,20 +440,34 @@ auto Codegen::verifyIrModuleOrThrow(const std::string& contextLabel) const -> vo
   }
 }
 
-auto Codegen::optimize(OptimizationLevel opt) -> void {
-  runOptimizationPipeline(*theModule, *targetMachine, opt);
+auto Codegen::optimize(BuildProfile buildProfile) -> void {
+  runOptimizationPipeline(*theModule, *targetMachine, buildProfile);
 }
 
 auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
-                                      OptimizationLevel opt) -> void {
-  if (opt == OptimizationLevel::O0) {
+                                      BuildProfile profile) -> void {
+  if (profile == BuildProfile::Debug) {
     return;
   }
   llvm::LoopAnalysisManager lam;
   llvm::FunctionAnalysisManager fam;
   llvm::CGSCCAnalysisManager cgam;
   llvm::ModuleAnalysisManager mam;
-  llvm::PassBuilder pb(&tm);
+  // --time-passes / --time-trace: LLVM's standard instrumentation times every pass.
+  std::optional<llvm::PassInstrumentationCallbacks> pic;
+  std::optional<llvm::StandardInstrumentations> instrumentation;
+  if (llvm::TimePassesIsEnabled || llvm::timeTraceProfilerEnabled()) {
+    pic.emplace();
+    instrumentation.emplace(mod.getContext(), /*DebugLogging=*/false);
+    instrumentation->registerCallbacks(*pic, &mam);
+  }
+  llvm::PipelineTuningOptions pto;
+  // LLVM's default inline threshold at O3 (250) spends most of the optimizer's time on inlining
+  // and re-simplifying; 150 compiled the release suite ~5% faster with no measurable change in
+  // run time (100 slowed the string benchmark by 12%).
+  constexpr int INLINE_THRESHOLD = 150;
+  pto.InlinerThreshold = INLINE_THRESHOLD;
+  llvm::PassBuilder pb(&tm, pto, std::nullopt, pic.has_value() ? &*pic : nullptr);
   pb.registerModuleAnalyses(mam);
   pb.registerCGSCCAnalyses(cgam);
   pb.registerFunctionAnalyses(fam);
@@ -434,7 +475,7 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
   pb.crossRegisterProxies(lam, fam, cgam, mam);
   // LLVM's standard pipeline: function simplification and CGSCC inlining (including the stdlib
   // functions imported available_externally), then loop and vectorization passes.
-  llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(opt);
+  llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
   mpm.run(mod, mam);
 }
 
@@ -461,6 +502,30 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
     objectFiles.emplace_back(objPath.str());
     writeObject(objectFiles.back(), *objects[i]);
   }
+  if (targetMachine->getTargetTriple().isOSLinux()) {
+    llvm::SmallString<128> startPath;
+    if (std::error_code const ec =
+            llvm::sys::fs::createTemporaryFile("lesma-start", "o", startPath)) {
+      throw CodegenError({}, "Could not create temporary object file: {}", ec.message());
+    }
+    objectFiles.emplace_back(startPath.str());
+    writeObject(objectFiles.back(), *elfStartObject(targetMachine->getTargetTriple()));
+  }
+  if (targetMachine->getTargetTriple().isOSDarwin()) {
+    llvm::SmallString<128> stubPath;
+    if (std::error_code const ec =
+            llvm::sys::fs::createTemporaryFile("lesma-libSystem", "tbd", stubPath)) {
+      throw CodegenError({}, "Could not create temporary file: {}", ec.message());
+    }
+    systemStubFile = stubPath.str().str();
+    std::error_code err;
+    llvm::raw_fd_ostream out(systemStubFile, err);
+    if (err) {
+      throw CodegenError({}, "Error opening file {} for writing: {}", systemStubFile,
+                         err.message());
+    }
+    out << darwinSystemStub(objects, targetMachine->getTargetTriple());
+  }
   if (performanceTimer != nullptr) {
     performanceTimer->measure("Linking", [&]() -> void { linkObjectFileWithLld(mainObject); });
   } else {
@@ -468,21 +533,53 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
   }
 }
 
-auto Codegen::darwinSdkLibDir() -> std::string {
-  if (const char* sdkRoot = std::getenv("SDKROOT"); sdkRoot != nullptr && *sdkRoot != '\0') {
-    return (std::filesystem::path(sdkRoot) / "usr" / "lib").string();
-  }
-  for (const char* sdk :
-       {"/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
-        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/"
-        "MacOSX.sdk"}) {
-    std::error_code ec;
-    if (std::filesystem::is_directory(sdk, ec)) {
-      return (std::filesystem::path(sdk) / "usr" / "lib").string();
+auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
+                               const llvm::Triple& triple) -> std::string {
+  llvm::StringSet<> defined;
+  std::set<std::string> undefined; // sorted: the stub (and so the link) is deterministic
+  for (const auto& object : objects) {
+    auto fileOrErr = llvm::object::ObjectFile::createObjectFile(object->getMemBufferRef());
+    if (!fileOrErr) {
+      throw CodegenError({}, "Cannot read an object file to link: {}",
+                         llvm::toString(fileOrErr.takeError()));
+    }
+    for (const llvm::object::SymbolRef& sym : (*fileOrErr)->symbols()) {
+      llvm::Expected<uint32_t> flags = sym.getFlags();
+      llvm::Expected<llvm::StringRef> name = sym.getName();
+      if (!flags || !name) {
+        llvm::consumeError(flags.takeError());
+        llvm::consumeError(name.takeError());
+        continue;
+      }
+      if ((*flags & llvm::object::SymbolRef::SF_Undefined) != 0U) {
+        undefined.insert(name->str());
+      } else {
+        defined.insert(*name);
+      }
     }
   }
-  throw CodegenError({}, "Could not find the macOS SDK; install the Xcode Command Line Tools "
-                         "(xcode-select --install) or set SDKROOT");
+  // Lazy binding (without chained fixups) goes through dyld_stub_binder.
+  undefined.insert("dyld_stub_binder");
+  std::string const target = triple.getArchName().str() + "-macos";
+  std::string stub = fmt::format("--- !tapi-tbd\ntbd-version: 4\ntargets: [ {} ]\n"
+                                 "install-name: '/usr/lib/libSystem.B.dylib'\n"
+                                 "current-version: 1\ncompatibility-version: 1\n"
+                                 "exports:\n  - targets: [ {} ]\n    symbols: [ ",
+                                 target, target);
+  bool first = true;
+  for (const std::string& name : undefined) {
+    if (defined.contains(name)) {
+      continue;
+    }
+    std::string quoted;
+    for (char c : name) {
+      quoted += c == '\'' ? std::string("''") : std::string(1, c);
+    }
+    stub += fmt::format("{}'{}'", first ? "" : ", ", quoted);
+    first = false;
+  }
+  stub += " ]\n...\n";
+  return stub;
 }
 
 auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
@@ -497,80 +594,163 @@ auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
   }
 }
 
-auto Codegen::elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs {
-  namespace fs = std::filesystem;
-  std::string const arch = triple.getArchName().str();
-  std::string const multiarch = arch + "-linux-gnu";
-  std::error_code ec;
-  auto firstWith = [&ec](const std::vector<fs::path>& dirs, const char* file) -> fs::path {
-    for (const auto& dir : dirs) {
-      if (fs::is_regular_file(dir / file, ec)) {
-        return dir;
-      }
-    }
+auto Codegen::loadedLibraryPath(const char* soname) -> std::string {
+#if defined(__linux__)
+  // Already loaded into the compiler (it runs on glibc); dlopen otherwise finds it as ld.so does.
+  void* handle = dlopen(soname, RTLD_LAZY | RTLD_NOLOAD);
+  if (handle == nullptr) {
+    handle = dlopen(soname, RTLD_LAZY);
+  }
+  if (handle == nullptr) {
     return {};
-  };
-  // glibc's start files and libraries: Debian-style multiarch, then Fedora/Arch-style dirs.
-  fs::path const libcDir =
-      firstWith({fs::path("/usr/lib") / multiarch, fs::path("/lib") / multiarch, "/usr/lib64",
-                 "/lib64", "/usr/lib", "/lib"},
-                "crt1.o");
-  if (libcDir.empty()) {
-    throw CodegenError({}, "Could not find the C runtime (crt1.o) to link against: install the "
-                           "glibc development files (libc6-dev on Debian/Ubuntu, glibc-devel on "
-                           "Fedora)");
   }
-  // GCC's crtbegin.o / crtend.o and libgcc, from the newest GCC installed for this target.
-  fs::path gccDir;
-  for (const char* root : {"/usr/lib/gcc", "/usr/lib64/gcc"}) {
-    if (!fs::is_directory(root, ec)) {
-      continue;
-    }
-    for (const auto& targetDir : fs::directory_iterator(root, ec)) {
-      if (!llvm::StringRef(targetDir.path().filename().string()).starts_with(arch)) {
-        continue;
-      }
-      for (const auto& versionDir : fs::directory_iterator(targetDir.path(), ec)) {
-        if (fs::is_regular_file(versionDir.path() / "crtbegin.o", ec) &&
-            (gccDir.empty() ||
-             versionDir.path().filename().string().size() > gccDir.filename().string().size() ||
-             (versionDir.path().filename().string().size() == gccDir.filename().string().size() &&
-              versionDir.path().filename() > gccDir.filename()))) {
-          gccDir = versionDir.path();
-        }
-      }
-    }
+  struct link_map* map = nullptr;
+  std::string path;
+  if (dlinfo(handle, RTLD_DI_LINKMAP, static_cast<void*>(&map)) == 0 && map != nullptr &&
+      map->l_name != nullptr) {
+    path = map->l_name;
   }
-  std::string dynamicLinker;
-  switch (triple.getArch()) {
-  case llvm::Triple::x86_64:
-    dynamicLinker = "/lib64/ld-linux-x86-64.so.2";
-    break;
-  case llvm::Triple::aarch64:
-    dynamicLinker = "/lib/ld-linux-aarch64.so.1";
-    break;
-  default:
-    dynamicLinker = "/lib/ld-linux-" + arch + ".so.1";
-    break;
-  }
+  dlclose(handle);
+  return path;
+#else
+  (void) soname;
+  return {};
+#endif
+}
 
+auto Codegen::ownProgramInterpreter() -> std::string {
+#if defined(__linux__)
+  std::string interp;
+  dl_iterate_phdr(
+      [](struct dl_phdr_info* info, size_t /*size*/, void* data) -> int {
+        // The first object is the executable itself.
+        for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+          if (info->dlpi_phdr[i].p_type == PT_INTERP) {
+            *static_cast<std::string*>(data) = reinterpret_cast<const char*>( // NOLINT
+                info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+          }
+        }
+        return 1;
+      },
+      &interp);
+  return interp;
+#else
+  return {};
+#endif
+}
+
+auto Codegen::elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs {
+  std::string interp = ownProgramInterpreter();
+  if (interp.empty()) {
+    // The psABI's paths (a statically linked compiler has no interpreter of its own).
+    interp = triple.getArch() == llvm::Triple::x86_64 ? "/lib64/ld-linux-x86-64.so.2"
+                                                      : "/lib/ld-linux-aarch64.so.1";
+  }
+  std::string const libc = loadedLibraryPath("libc.so.6");
+  std::string const libm = loadedLibraryPath("libm.so.6");
+  if (libc.empty()) {
+    throw CodegenError({}, "Could not find the C library (libc.so.6) to link against");
+  }
   ElfStartupLinkArgs out;
-  out.before = {"-dynamic-linker", dynamicLinker, (libcDir / "crt1.o").string(),
-                (libcDir / "crti.o").string()};
-  if (!gccDir.empty()) {
-    out.before.push_back((gccDir / "crtbegin.o").string());
+  out.before = {"-dynamic-linker", interp, "--eh-frame-hdr"};
+  // libm only when the program uses it; the loader for libc.so.6's own references (_dl_*), as
+  // glibc's libc.so linker script does.
+  out.after = {libc, "--as-needed"};
+  if (!libm.empty()) {
+    out.after.push_back(libm);
   }
-  out.after = {"-L" + libcDir.string()};
-  if (!gccDir.empty()) {
-    out.after.push_back("-L" + gccDir.string());
+  out.after.insert(out.after.end(), {interp, "--no-as-needed"});
+  if (!runtimeLibraryDir().empty()) {
+    std::filesystem::path const builtins =
+        std::filesystem::path(runtimeLibraryDir()) /
+        ("libclang_rt.builtins-" + triple.getArchName().str() + ".a");
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(builtins, ec)) {
+      out.after.push_back(builtins.string());
+    }
   }
-  out.after.insert(out.after.end(), {"-lc", "-lm"});
-  if (!gccDir.empty()) {
-    out.after.push_back("-lgcc");
-    out.after.push_back((gccDir / "crtend.o").string());
-  }
-  out.after.push_back((libcDir / "crtn.o").string());
   return out;
+}
+
+auto Codegen::elfStartObject(const llvm::Triple& triple) -> std::unique_ptr<llvm::MemoryBuffer> {
+  llvm::LLVMContext ctx;
+  llvm::Module mod("lesma-start", ctx);
+  auto tm = createHostTargetMachine(llvm::CodeGenOptLevel::Default);
+  mod.setTargetTriple(triple);
+  mod.setDataLayout(tm->createDataLayout());
+  // __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), with argc and argv
+  // from the initial stack, rtld_fini from the loader and the frame/return registers cleared.
+  if (triple.getArch() == llvm::Triple::x86_64) {
+    mod.setModuleInlineAsm(llvm::StringRef(".text\n"
+                                           ".globl _start\n"
+                                           ".type _start,@function\n"
+                                           "_start:\n"
+                                           "  xorl %ebp, %ebp\n"
+                                           "  movq %rdx, %r9\n"
+                                           "  popq %rsi\n"
+                                           "  movq %rsp, %rdx\n"
+                                           "  andq $-16, %rsp\n"
+                                           "  pushq %rax\n"
+                                           "  pushq %rsp\n"
+                                           "  xorl %r8d, %r8d\n"
+                                           "  leaq __lesma_init(%rip), %rcx\n"
+                                           "  leaq main(%rip), %rdi\n"
+                                           "  callq *__libc_start_main@GOTPCREL(%rip)\n"
+                                           "  hlt\n"));
+  } else if (triple.getArch() == llvm::Triple::aarch64) {
+    mod.setModuleInlineAsm(llvm::StringRef(".text\n"
+                                           ".globl _start\n"
+                                           ".type _start,%function\n"
+                                           "_start:\n"
+                                           "  mov x29, #0\n"
+                                           "  mov x30, #0\n"
+                                           "  mov x5, x0\n"
+                                           "  ldr x1, [sp]\n"
+                                           "  add x2, sp, #8\n"
+                                           "  mov x6, sp\n"
+                                           "  adrp x0, main\n"
+                                           "  add x0, x0, :lo12:main\n"
+                                           "  adrp x3, __lesma_init\n"
+                                           "  add x3, x3, :lo12:__lesma_init\n"
+                                           "  mov x4, #0\n"
+                                           "  bl __libc_start_main\n"
+                                           "  brk #0\n"));
+  } else {
+    throw CodegenError({}, "Linking executables for {} is not supported", triple.getArchName());
+  }
+  // void __lesma_init(int argc, char** argv, char** envp): call each .init_array entry with them.
+  llvm::IRBuilder<> b(ctx);
+  auto* ptrTy = b.getPtrTy();
+  auto* initFnTy = llvm::FunctionType::get(b.getVoidTy(), {b.getInt32Ty(), ptrTy, ptrTy}, false);
+  auto* init =
+      llvm::Function::Create(initFnTy, llvm::GlobalValue::InternalLinkage, "__lesma_init", mod);
+  llvm::appendToUsed(mod, {init});
+  auto arrayBound = [&](const char* name) -> llvm::GlobalVariable* {
+    auto* gv = new llvm::GlobalVariable(mod, ptrTy, true, llvm::GlobalValue::ExternalLinkage,
+                                        nullptr, name);
+    gv->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    return gv;
+  };
+  llvm::GlobalVariable* first = arrayBound("__init_array_start");
+  llvm::GlobalVariable* last = arrayBound("__init_array_end");
+  auto* entry = llvm::BasicBlock::Create(ctx, "entry", init);
+  auto* loop = llvm::BasicBlock::Create(ctx, "loop", init);
+  auto* body = llvm::BasicBlock::Create(ctx, "body", init);
+  auto* done = llvm::BasicBlock::Create(ctx, "done", init);
+  b.SetInsertPoint(entry);
+  b.CreateBr(loop);
+  b.SetInsertPoint(loop);
+  llvm::PHINode* cur = b.CreatePHI(ptrTy, 2);
+  cur->addIncoming(first, entry);
+  b.CreateCondBr(b.CreateICmpEQ(cur, last), done, body);
+  b.SetInsertPoint(body);
+  llvm::Value* fn = b.CreateLoad(ptrTy, cur);
+  b.CreateCall(initFnTy, fn, {init->getArg(0), init->getArg(1), init->getArg(2)});
+  cur->addIncoming(b.CreateConstGEP1_64(ptrTy, cur, 1), body);
+  b.CreateBr(loop);
+  b.SetInsertPoint(done);
+  b.CreateRetVoid();
+  return emitObjectBuffer(mod, *tm);
 }
 
 void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
@@ -622,21 +802,22 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
 #endif
 
 #ifdef __APPLE__
-  // Add macOS-specific linker arguments
+  // The executable runs on macOS macosDeploymentTarget() and up, and links only libSystem: the
+  // stub generated for it (no SDK needed). There is no SDK version either: use the minimum.
   std::string const arch = targetMachine->getTargetTriple().getArchName().str();
-  std::string const sdkLibDir = darwinSdkLibDir();
   args.push_back("-arch");
   args.push_back(arch.c_str());
   args.push_back("-platform_version");
-  args.push_back("macos"); // platform
-  args.push_back("11.0");  // min version
-  args.push_back("11.0");  // sdk version
-  args.push_back("-L");
-  args.push_back(sdkLibDir.c_str());
-  args.push_back("-lSystem");
+  args.push_back("macos");
+  args.push_back(macosDeploymentTarget().c_str());
+  args.push_back(macosDeploymentTarget().c_str());
+  args.push_back(systemStubFile.c_str());
 #endif
 
   int const retCode = runLld(args);
+  if (!systemStubFile.empty()) {
+    std::ignore = llvm::sys::fs::remove(systemStubFile);
+  }
   removeIntermediateObjects(objFilename);
   if (retCode != 0) {
     throw CodegenError({}, "Linking Failed");
@@ -928,13 +1109,11 @@ auto Codegen::prepareProgramModules() -> void {
   for (auto& mod : linkedImports) {
     markOdrDefinitions(*mod);
   }
-  // Separate objects pay off when the imports' objects are reused from the cache: at -O2/-O3 an
-  // edited program then only re-optimizes its own module. Without the cache, or at -O0/-O1
-  // where optimizing is cheap, one linked module is faster: dead-code elimination drops the
-  // stdlib the program does not use before anything is compiled.
-  bool const perModule = optimizationLevelForDebug != OptimizationLevel::O0 &&
-                         optimizationLevelForDebug != OptimizationLevel::O1 &&
-                         objectCacheDir().has_value();
+  // Separate objects pay off when the imports' objects are reused from the cache: a release
+  // build of an edited program then only re-optimizes its own module. Without the cache, or in
+  // debug builds where nothing is optimized, one linked module is faster: dead-code elimination
+  // drops the imports' code the program does not use before anything is compiled.
+  bool const perModule = profile == BuildProfile::Release && objectCacheDir().has_value();
   if (!perModule) {
     markOdrDefinitions(*theModule);
     llvm::Linker linker(*theModule);
@@ -961,8 +1140,12 @@ auto Codegen::prepareProgramModules() -> void {
   // of the program module may be inlined or dropped.
   llvm::internalizeModule(
       *theModule, [](const llvm::GlobalValue& gv) -> bool { return gv.getName() == "main"; });
-  if (perModule && !emitDebugInfo) {
+  bool const shippedStdlibIr =
+      llvm::any_of(programState->stdlibObjects,
+                   [](const auto& entry) -> bool { return entry.second.optimizedIr != nullptr; });
+  if ((perModule || shippedStdlibIr) && !emitDebugInfo) {
     importInlinableDefinitions();
+    annotateShippedDeclarations();
     // Cloning across modules adds an (empty) llvm.dbg.cu, which reads back from bitcode as
     // malformed debug info and prints a warning; there is no debug info without -g anyway.
     llvm::StripDebugInfo(*theModule);
@@ -1000,7 +1183,7 @@ auto Codegen::dropDefinitionsImportsProvide() -> void {
   // Small ones come back as available_externally bodies for inlining.
   llvm::StringSet<> provided;
   llvm::StringSet<> providedGlobals;
-  for (auto& mod : linkedImports) {
+  for (llvm::Module* mod : importDefinitionSources()) {
     for (const llvm::Function& fn : *mod) {
       if (!fn.isDeclaration() && fn.hasWeakODRLinkage()) {
         provided.insert(fn.getName());
@@ -1070,6 +1253,74 @@ auto Codegen::collectReferencedGlobals(const llvm::Function& fn,
   }
 }
 
+auto Codegen::importDefinitionSources() const -> std::vector<llvm::Module*> {
+  std::vector<llvm::Module*> sources;
+  for (const auto& mod : linkedImports) {
+    auto stdlib = programState->stdlibObjects.find(mod.get());
+    if (stdlib != programState->stdlibObjects.end() && stdlib->second.optimizedIr != nullptr) {
+      sources.push_back(stdlib->second.optimizedIr.get());
+    } else {
+      sources.push_back(mod.get());
+    }
+  }
+  return sources;
+}
+
+auto Codegen::annotateShippedDeclarations() -> void {
+  // Only exact definitions: another copy of an ODR function (weak_odr) may be the one linked,
+  // and LLVM does not infer attributes from those either.
+  static constexpr llvm::Attribute::AttrKind FUNCTION_ATTRIBUTES[] = {
+      llvm::Attribute::NoUnwind, llvm::Attribute::WillReturn, llvm::Attribute::NoFree,
+      llvm::Attribute::NoSync,   llvm::Attribute::NoRecurse,  llvm::Attribute::MustProgress};
+  static constexpr llvm::Attribute::AttrKind PARAMETER_ATTRIBUTES[] = {
+      llvm::Attribute::ReadOnly, llvm::Attribute::ReadNone, llvm::Attribute::WriteOnly,
+      llvm::Attribute::NoAlias,  llvm::Attribute::NonNull,  llvm::Attribute::NoUndef};
+  std::vector<llvm::Module*> shipped;
+  for (const auto& mod : linkedImports) {
+    if (auto stdlib = programState->stdlibObjects.find(mod.get());
+        stdlib != programState->stdlibObjects.end() && stdlib->second.optimizedIr != nullptr) {
+      shipped.push_back(stdlib->second.optimizedIr.get());
+    }
+  }
+  for (llvm::Function& decl : *theModule) {
+    if (!decl.isDeclaration() || decl.isIntrinsic()) {
+      continue;
+    }
+    for (llvm::Module* mod : shipped) {
+      llvm::Function* def = mod->getFunction(decl.getName());
+      if (def == nullptr || def->isDeclaration() || !def->isDefinitionExact() ||
+          def->getFunctionType() != decl.getFunctionType() ||
+          def->getCallingConv() != decl.getCallingConv()) {
+        continue;
+      }
+      decl.setMemoryEffects(decl.getMemoryEffects() & def->getMemoryEffects());
+      for (llvm::Attribute::AttrKind kind : FUNCTION_ATTRIBUTES) {
+        if (def->hasFnAttribute(kind)) {
+          decl.addFnAttr(kind);
+        }
+      }
+      for (unsigned i = 0; i < decl.arg_size(); ++i) {
+        for (llvm::Attribute::AttrKind kind : PARAMETER_ATTRIBUTES) {
+          if (def->hasParamAttribute(i, kind)) {
+            decl.addParamAttr(i, kind);
+          }
+        }
+        if (def->hasParamAttribute(i, llvm::Attribute::Captures)) {
+          decl.removeParamAttr(i, llvm::Attribute::Captures);
+          decl.addParamAttr(i, def->getParamAttribute(i, llvm::Attribute::Captures));
+        }
+      }
+      for (llvm::Attribute::AttrKind kind :
+           {llvm::Attribute::NoAlias, llvm::Attribute::NonNull, llvm::Attribute::NoUndef}) {
+        if (def->hasRetAttribute(kind)) {
+          decl.addRetAttr(kind);
+        }
+      }
+      break;
+    }
+  }
+}
+
 auto Codegen::importInlinableDefinitions() -> void {
   // ThinLTO-style function import: the program calls into imports through declarations, which
   // keeps the stdlib objects independent of the program (and cacheable) but hides small helpers
@@ -1079,20 +1330,36 @@ auto Codegen::importInlinableDefinitions() -> void {
   constexpr unsigned MAX_IMPORTED_INSTRUCTIONS = 60;
   constexpr int IMPORT_ROUNDS = 2; // also bring in what imported bodies call
   llvm::Module& dest = *theModule;
+  std::vector<llvm::Module*> const sources = importDefinitionSources();
   for (int round = 0; round < IMPORT_ROUNDS; ++round) {
     bool importedAny = false;
-    for (auto& srcPtr : linkedImports) {
-      for (llvm::Function& srcFn : *srcPtr) {
-        if (srcFn.isDeclaration() || srcFn.hasLocalLinkage() ||
-            srcFn.getInstructionCount() > MAX_IMPORTED_INSTRUCTIONS) {
+    std::vector<llvm::Function*> declarations;
+    for (llvm::Function& fn : dest) {
+      if (fn.isDeclaration() && !fn.isIntrinsic()) {
+        declarations.push_back(&fn);
+      }
+    }
+    for (llvm::Function* destFn : declarations) {
+      for (llvm::Module* src : sources) {
+        llvm::Function* srcFn = src->getFunction(destFn->getName());
+        if (srcFn == nullptr || srcFn->hasLocalLinkage() ||
+            srcFn->getFunctionType() != destFn->getFunctionType()) {
           continue;
         }
-        llvm::Function* destFn = dest.getFunction(srcFn.getName());
-        if (destFn == nullptr || !destFn->isDeclaration() ||
-            destFn->getFunctionType() != srcFn.getFunctionType()) {
+        // Shipped stdlib IR is read lazily: read a body only when it is a candidate.
+        if (srcFn->isMaterializable()) {
+          if (llvm::Error err = srcFn->materialize()) {
+            llvm::consumeError(std::move(err));
+            continue;
+          }
+        }
+        if (srcFn->isDeclaration()) {
           continue;
         }
-        importedAny |= importDefinitionInto(srcFn, *destFn);
+        if (srcFn->getInstructionCount() <= MAX_IMPORTED_INSTRUCTIONS) {
+          importedAny |= importDefinitionInto(*srcFn, *destFn);
+        }
+        break;
       }
     }
     if (!importedAny) {
@@ -1178,6 +1445,14 @@ auto Codegen::importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn
   llvm::SmallVector<llvm::ReturnInst*, 4> returns;
   llvm::CloneFunctionInto(&destFn, &srcFn, vmap, llvm::CloneFunctionChangeType::DifferentModule,
                           returns);
+  // An optimized body (the stdlib's shipped IR) records what was inlined into it as metadata
+  // naming the source module's functions, which this module cannot reference. It only keeps the
+  // inliner from going round a cycle again; this copy starts its own history.
+  for (llvm::BasicBlock& bb : destFn) {
+    for (llvm::Instruction& inst : bb) {
+      inst.setMetadata(llvm::LLVMContext::MD_inline_history, nullptr);
+    }
+  }
   destFn.setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
   destFn.setVisibility(llvm::GlobalValue::DefaultVisibility);
   return true;

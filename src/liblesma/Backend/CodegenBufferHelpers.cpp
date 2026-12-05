@@ -187,7 +187,7 @@ auto Codegen::emitArcFreePayload(llvm::Value* payloadPtr) -> void {
 
 auto Codegen::getOrCreateArcRefcountHelper(bool release) -> llvm::Function* {
   // Retain/release as one shared (null-safe) function each instead of a few blocks at every use:
-  // ARC sites are everywhere, and inlining them made the IR (and -O0 code generation) much
+  // ARC sites are everywhere, and inlining them made the IR (and debug-build code generation) much
   // larger. Optimized builds inline them back where it pays.
   llvm::StringRef const name = release ? "__lesma_arc_release" : "__lesma_arc_retain";
   if (llvm::Function* existing = theModule->getFunction(name)) {

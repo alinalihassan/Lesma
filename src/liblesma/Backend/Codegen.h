@@ -31,13 +31,13 @@ class Instruction;
 class AllocaInst;
 } // namespace llvm
 
+#include <llvm/ADT/StringSet.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/SourceMgr.h>
@@ -45,6 +45,7 @@ class AllocaInst;
 
 #include "liblesma/AST/ASTVisitor.h"
 #include "liblesma/Backend/MangleUtils.h"
+#include "liblesma/Common/BuildProfile.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Frontend/Parser.h"
@@ -116,7 +117,11 @@ struct ModuleArcTrackedRoot {
  */
 struct CodegenProgramState {
   explicit CodegenProgramState(std::vector<std::string> imports)
-      : context(std::make_unique<LLVMContext>()), importedModules(std::move(imports)) {}
+      : context(std::make_unique<LLVMContext>()), importedModules(std::move(imports)) {
+    // Instructions, arguments and blocks stay unnamed (as in clang's release builds): naming
+    // them costs a StringMap insertion per value and nothing reads them. `-d ir` keeps them.
+    context.withContextDo([](LLVMContext* ctx) -> void { ctx->setDiscardValueNames(true); });
+  }
   ThreadSafeContext context;
   std::unique_ptr<LLJIT> jit;
   /// Mangled per-import init symbols. The JIT runs them from \c prepareJit; compiled executables
@@ -135,21 +140,24 @@ struct CodegenProgramState {
   /// The stdlib's objects are compiled when the compiler is built and shipped beside it (see
   /// Codegen::stdlibObjectPath). For each stdlib import module whose objects are used: their
   /// file and, unless they are being written (`lesma build-stdlib-objects`), the objects read
-  /// from it (the module itself then only holds declarations).
+  /// from it (the module itself then only holds declarations). For release builds also the
+  /// optimized IR the objects were compiled from (shipped beside them, read lazily): the program
+  /// inlines small functions from it and learns what the others do (see
+  /// importInlinableDefinitions).
   struct StdlibObject {
     std::string path;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+    std::unique_ptr<llvm::Module> optimizedIr;
   };
   std::unordered_map<const llvm::Module*, StdlibObject> stdlibObjects;
   /// Directory of the stdlib's objects, empty when they are not used: set by the main module's
-  /// Codegen for programs built at -O0/-O1 (where nothing is inlined across modules) without
-  /// debug info or ARC diagnostics; `-d ir` clears it.
+  /// Codegen for programs built without debug info or ARC diagnostics; `-d ir` clears it.
   std::string stdlibObjectDir;
   /// Compile the stdlib modules missing from \c stdlibObjectDir and write them there.
   bool writeStdlibObjects = false;
-  /// The program's -O level (imports' own Codegens are created at O0); stdlib objects are
-  /// optimized at it.
-  unsigned programSpeedupLevel = 0;
+  /// The program's build profile (imports' own Codegens are created as debug ones); the stdlib
+  /// objects it uses were built for it.
+  BuildProfile programProfile = BuildProfile::Debug;
 };
 
 class Codegen final : public ASTVisitor {
@@ -252,6 +260,8 @@ private:
   std::vector<SymbolTable*> specializationHomeScopes;
 
   std::vector<std::string> objectFiles;
+  /// macOS: the libSystem stub the executable links against (darwinSystemStub), removed after.
+  std::string systemStubFile;
   /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
   /// own, see buildObjects); the main module references their symbols.
   std::vector<std::unique_ptr<llvm::Module>> linkedImports;
@@ -350,7 +360,7 @@ private:
   bool emitArcDebug = false;
   bool emitArcTrace = false;
   std::size_t lambdaCounter = 0U;
-  llvm::OptimizationLevel optimizationLevelForDebug = llvm::OptimizationLevel::O3;
+  BuildProfile profile = BuildProfile::Release;
   /** `if x is T` / else: maps parameter/local symbol → union variant index for narrowed loads. */
   std::vector<std::unordered_map<UnionNarrowingStableKey, unsigned, UnionNarrowingStableKeyHash,
                                  UnionNarrowingStableKeyEq>>
@@ -405,11 +415,14 @@ public:
           std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
               preImportedModuleAnalyses = {},
           Timer* performanceTimer = nullptr, bool emitDebug = false, bool emitArcDebug = false,
-          bool emitArcTrace = false,
-          llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3);
+          bool emitArcTrace = false, BuildProfile profileArg = BuildProfile::Release);
   ~Codegen() override;
   /** Generate every module's IR in full (`-d ir`): the stdlib's prebuilt objects are not used. */
   auto disableStdlibObjectReuse() -> void { programState->stdlibObjectDir.clear(); }
+  /** Keep the names of instructions, arguments and blocks (for `-d ir`); call before run(). */
+  auto keepValueNames() -> void {
+    theContext->withContextDo([](LLVMContext* ctx) -> void { ctx->setDiscardValueNames(false); });
+  }
   /** `lesma build-stdlib-objects`: compile the stdlib modules this program imports and write
    *  their objects to \p dir, where Codegen::prebuiltStdlibObjectDir finds them. */
   auto writeStdlibObjectsTo(const std::string& dir) -> void {
@@ -429,23 +442,33 @@ public:
   [[nodiscard]] auto moduleToString() const -> std::string;
   auto run() -> void;
   /** Object code for the program module: reused from the object cache when this exact IR was
-   *  compiled before with the same settings, otherwise optimized at \p opt and code-generated
+   *  compiled before with the same settings, otherwise built for \p profile and code-generated
    *  (in parallel for large modules). \p dumpIr prints the optimized IR and bypasses the cache. */
-  auto buildObjects(OptimizationLevel opt, bool dumpIr)
+  auto buildObjects(BuildProfile profile, bool dumpIr)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   auto prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
   auto executeJit() -> int;
   /** Write \p objects next to \p output and link them into the executable \p output. */
   auto writeAndLinkExecutable(const std::string& output,
                               std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
-  auto optimize(OptimizationLevel opt) -> void;
+  auto optimize(BuildProfile profile) -> void;
 
+  /** Debug builds (LESMA_VERIFY_IR): verify \p fn, throwing "<what>" and the verifier's report
+   *  at \p span. Release builds verify each module once, in buildObjects. */
+  static auto verifyFunctionOrThrow(llvm::Function& fn, llvm::SMRange span, const std::string& what)
+      -> void;
   /** Verify the current module's IR; throws CodegenError with the verifier's report. */
   auto verifyIrModuleOrThrow(const std::string& contextLabel) const -> void;
 
 protected:
-  [[nodiscard]] static auto codegenOptLevelFor(llvm::OptimizationLevel opt, bool arcDebug)
+  [[nodiscard]] static auto codegenOptLevelFor(BuildProfile profile, bool arcDebug)
       -> llvm::CodeGenOptLevel;
+  /** The oldest macOS that executables run on: $MACOSX_DEPLOYMENT_TARGET (as clang and rustc
+   *  read it), else the compiler's own (LESMA_MACOS_DEPLOYMENT_TARGET). */
+  [[nodiscard]] static auto macosDeploymentTarget() -> const std::string&;
+  /** The host's target triple; on macOS with the deployment target as its OS version, so objects
+   *  and executables agree on it. */
+  [[nodiscard]] static auto targetTriple() -> const llvm::Triple&;
   [[nodiscard]] static auto hostTargetCpuAndFeatures()
       -> const std::pair<std::string, std::string>&;
   [[nodiscard]] static auto createHostTargetMachine(llvm::CodeGenOptLevel level)
@@ -460,8 +483,16 @@ protected:
   /** The stdlib's objects shipped with the compiler: `stdlib-objects/` beside the executable
    *  (build tree) or `../lib/lesma/stdlib-objects/` (install); empty if there are none. */
   [[nodiscard]] static auto prebuiltStdlibObjectDir() -> const std::string&;
-  [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
+  /** Runtime libraries shipped with the compiler (Linux: compiler-rt's builtins): `lesma-runtime/`
+   *  beside the executable or `../lib/lesma/runtime/`; empty if there are none. */
+  [[nodiscard]] static auto runtimeLibraryDir() -> const std::string&;
+  [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile) const
       -> std::string;
+  /** The optimized IR shipped beside the stdlib's release objects at \p objectPath. */
+  [[nodiscard]] static auto stdlibIrPath(const std::string& objectPath) -> std::string;
+  /** Read the optimized IR shipped with the stdlib objects at \p objectPath into the program's
+   *  context, function bodies on demand; null if it is missing or unreadable. */
+  [[nodiscard]] auto readStdlibIr(const std::string& objectPath) -> std::unique_ptr<llvm::Module>;
   [[nodiscard]] static auto readCachedObjects(const std::string& path)
       -> std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>>;
   /** Write \p objects to \p path atomically (creating its directory); false on failure. */
@@ -479,11 +510,11 @@ protected:
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   /** Optimize and code-generate a module given as bitcode, in its own LLVMContext. */
   [[nodiscard]] static auto
-  optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt,
+  optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, BuildProfile profile,
                             llvm::CodeGenOptLevel level, const std::string& moduleTag)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   static auto runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
-                                      OptimizationLevel opt) -> void;
+                                      BuildProfile profile) -> void;
 
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
@@ -561,16 +592,32 @@ protected:
   auto linkObjectFileWithLld(const std::string& objFilename) -> void;
   /** Remove import objects (and \p mainObject) after linking, unless kept for DWARF debug maps. */
   auto removeIntermediateObjects(const std::string& mainObject) -> void;
-  /** macOS SDK `usr/lib` for `-lSystem`: $SDKROOT, else Command Line Tools, else Xcode. */
-  [[nodiscard]] static auto darwinSdkLibDir() -> std::string;
-  /** The C runtime around a Linux (glibc) executable: what goes before the program's objects
-   *  (dynamic loader, crt1.o, crti.o, crtbegin.o) and after them (libc, libm, libgcc, crtend.o,
-   *  crtn.o), found the way a C compiler driver finds them. */
+  /** A text stub (TBD) of libSystem exporting exactly the symbols \p objects leave undefined:
+   *  macOS executables link only libSystem, so the linker needs no SDK. dyld binds them in
+   *  libSystem.B.dylib and its re-exported libraries, and a name it lacks fails at launch, as it
+   *  does under `lesma run`. */
+  [[nodiscard]] static auto
+  darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
+                   const llvm::Triple& triple) -> std::string;
+  /** What a Linux (glibc) executable links besides the program's objects, without the C
+   *  development files or GCC a C compiler driver would use: before the objects, the dynamic
+   *  loader the compiler itself runs with; after them, the libc.so.6 and libm.so.6 the compiler
+   *  has loaded (their symbol versions are what the executable records) and compiler-rt's
+   *  builtins in place of libgcc. The startup code is elfStartObject. */
   struct ElfStartupLinkArgs {
     std::vector<std::string> before;
     std::vector<std::string> after;
   };
   [[nodiscard]] static auto elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs;
+  /** `_start` (what glibc's crt1.o provides: hands main, argc and argv to __libc_start_main)
+   *  and the initializer it passes along, which runs .init_array (glibc before 2.34 leaves that
+   *  to it; later ones ignore it and run .init_array themselves). */
+  [[nodiscard]] static auto elfStartObject(const llvm::Triple& triple)
+      -> std::unique_ptr<llvm::MemoryBuffer>;
+  /** The loaded shared library \p soname's path, or empty. */
+  [[nodiscard]] static auto loadedLibraryPath(const char* soname) -> std::string;
+  /** The program interpreter (PT_INTERP) of the running compiler, or empty. */
+  [[nodiscard]] static auto ownProgramInterpreter() -> std::string;
   /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
   /** Release \p value if it is an owned (+1) temporary, and mark it released. */
   auto releaseOwnedTemporary(lesma::Value* value) -> void;
@@ -603,14 +650,21 @@ protected:
   /** Give compiler-generated ODR definitions (generic instantiations, ARC helpers, vtables)
    *  weak_odr linkage so identical copies from several modules merge when linked. */
   static auto markOdrDefinitions(llvm::Module& mod) -> void;
-  /** Ready the program for code generation: at -O2/-O3 with the object cache, keep imports as
+  /** Ready the program for code generation: release builds with the object cache keep imports as
    *  separate modules (ODR linkage, small callees imported for inlining); otherwise link them
    *  into the program module. Then internalize all but `main` and drop dead code. */
   auto prepareProgramModules() -> void;
   /** Turn the program's copies of ODR functions an import also defines into declarations. */
   auto dropDefinitionsImportsProvide() -> void;
+  /** The modules the program's calls into imports resolve to, in import order: each import's
+   *  IR, or for stdlib imports compiled with the compiler, the optimized IR shipped with them. */
+  [[nodiscard]] auto importDefinitionSources() const -> std::vector<llvm::Module*>;
   /** Copy small import functions the program calls into it as available_externally. */
   auto importInlinableDefinitions() -> void;
+  /** Give the program's declarations of shipped stdlib functions the attributes LLVM inferred
+   *  for their definitions (memory effects, nounwind, ...), so calls it does not inline still
+   *  optimize like calls within one module. */
+  auto annotateShippedDeclarations() -> void;
   /** Clone \p srcFn's body into the declaration \p destFn (another module); false if it uses
    *  something another module cannot reference. */
   static auto importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn) -> bool;

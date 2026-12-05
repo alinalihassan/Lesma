@@ -47,6 +47,8 @@
 #include <llvm/Support/SmallVectorMemoryBuffer.h>
 #include <llvm/Support/ThreadPool.h>
 #include <llvm/Support/Threading.h>
+#include <llvm/Support/TimeProfiler.h>
+#include <llvm/Support/VersionTuple.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Support/xxhash.h>
 #include <llvm/Target/TargetMachine.h>
@@ -67,23 +69,44 @@ using namespace lesma;
 // Cache entry layout: this magic, u64 count, count x u64 sizes, then the objects back to back.
 static constexpr char OBJECT_CACHE_MAGIC[8] = {'L', 'S', 'O', 'B', 'J', '1', '\0', '\0'};
 
-auto Codegen::codegenOptLevelFor(llvm::OptimizationLevel opt, bool arcDebug)
-    -> llvm::CodeGenOptLevel {
-  if (arcDebug || opt == llvm::OptimizationLevel::O0) {
+auto Codegen::codegenOptLevelFor(BuildProfile profile, bool arcDebug) -> llvm::CodeGenOptLevel {
+  if (arcDebug || profile == BuildProfile::Debug) {
     return llvm::CodeGenOptLevel::None;
   }
-  if (opt == llvm::OptimizationLevel::O1) {
-    return llvm::CodeGenOptLevel::Less;
-  }
-  if (opt == llvm::OptimizationLevel::O2) {
-    return llvm::CodeGenOptLevel::Default;
-  }
   return llvm::CodeGenOptLevel::Aggressive;
+}
+
+auto Codegen::macosDeploymentTarget() -> const std::string& {
+  static const std::string version = []() -> std::string {
+    llvm::VersionTuple parsed;
+    if (const char* env = std::getenv("MACOSX_DEPLOYMENT_TARGET");
+        env != nullptr && *env != '\0' && !parsed.tryParse(env)) {
+      return parsed.getAsString();
+    }
+    return LESMA_MACOS_DEPLOYMENT_TARGET;
+  }();
+  return version;
+}
+
+auto Codegen::targetTriple() -> const llvm::Triple& {
+  static const llvm::Triple triple = []() -> llvm::Triple {
+    llvm::Triple host(llvm::sys::getDefaultTargetTriple());
+    if (host.isOSDarwin()) {
+      host.setOSName("macosx" + macosDeploymentTarget());
+    }
+    return host;
+  }();
+  return triple;
 }
 
 auto Codegen::hostTargetCpuAndFeatures() -> const std::pair<std::string, std::string>& {
   static const std::pair<std::string, std::string> cpuAndFeatures = []() {
     if (baselineTargetCpu) {
+      // Every Apple silicon Mac has at least an M1 (clang's default CPU for the target).
+      llvm::Triple const triple(llvm::sys::getDefaultTargetTriple());
+      if (triple.isOSDarwin() && triple.isAArch64()) {
+        return std::pair<std::string, std::string>{"apple-m1", ""};
+      }
       return std::pair<std::string, std::string>{"generic", ""};
     }
     std::string cpu(llvm::sys::getHostCPUName());
@@ -105,9 +128,9 @@ auto Codegen::hostTargetCpuAndFeatures() -> const std::pair<std::string, std::st
 
 auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
     -> std::unique_ptr<llvm::TargetMachine> {
-  auto targetTriple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
+  const llvm::Triple& triple = targetTriple();
   std::string error;
-  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(targetTriple, error);
+  const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, error);
   if (target == nullptr) {
     throw CodegenError({}, "Target not available:\n{}", error);
   }
@@ -119,7 +142,7 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
   opt.DataSections = true;
 #endif
   return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-      targetTriple, cpu, features, opt, llvm::Reloc::Model(), std::nullopt, level));
+      triple, cpu, features, opt, llvm::Reloc::Model(), std::nullopt, level));
 }
 
 auto Codegen::objectCacheDir() -> std::optional<std::string> {
@@ -226,14 +249,32 @@ auto Codegen::prebuiltStdlibObjectDir() -> const std::string& {
   return dir;
 }
 
-auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
+auto Codegen::runtimeLibraryDir() -> const std::string& {
+  static const std::string dir = []() -> std::string {
+    std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+    if (exe.empty()) {
+      return {};
+    }
+    std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
+    std::error_code ec;
+    for (const auto& candidate :
+         {exeDir / "lesma-runtime", exeDir / ".." / "lib" / "lesma" / "runtime"}) {
+      if (std::filesystem::is_directory(candidate, ec)) {
+        return candidate.lexically_normal().string();
+      }
+    }
+    return {};
+  }();
+  return dir;
+}
+
+auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile) const
     -> std::string {
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
   std::string const config =
-      fmt::format("lesma-objects-v1|{}|{}|{}|{}|O{}|cg{}|arc{}{}", compilerBuildIdentity(),
-                  targetMachine->getTargetTriple().str(), cpu, features, static_cast<int>(opt),
-                  static_cast<int>(codegenOptLevelFor(opt, emitArcDebug)), emitArcDebug ? 1 : 0,
-                  emitArcTrace ? 1 : 0);
+      fmt::format("lesma-objects-v2|{}|{}|{}|{}|{}|arc{}{}", compilerBuildIdentity(),
+                  targetMachine->getTargetTriple().str(), cpu, features, buildProfileName(profile),
+                  emitArcDebug ? 1 : 0, emitArcTrace ? 1 : 0);
   llvm::XXH128_hash_t const configHash =
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
   llvm::XXH128_hash_t const irHash =
@@ -250,18 +291,41 @@ auto Codegen::stdlibObjectPath(const std::string& canonicalPath, const std::stri
   // A module's objects depend on the stdlib's sources (the module and those it imports), its
   // path (module symbols are named after it; portable, so the stdlib's location does not
   // matter), the alias it is imported under (a prefix of its mangled names), the compiler build,
-  // the target and the -O level. They are built for the target's baseline CPU, and the target's
-  // OS version is left out: objects built on one macOS release serve the others.
+  // the target and the build profile. They are built for the target's baseline CPU, and the
+  // target's OS version is left out: objects built on one macOS release serve the others.
   const llvm::Triple& triple = targetMachine->getTargetTriple();
   std::string const config = fmt::format(
-      "lesma-stdlib-objects-v2|{}|{}|{}|{}|{}-{}-{}-{}|O{}", compilerBuildIdentity(),
+      "lesma-stdlib-objects-v3|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(),
       Stdlib::contentHash(), Stdlib::portablePath(canonicalPath), alias, triple.getArchName(),
       triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
-      triple.getEnvironmentName(), programState->programSpeedupLevel);
+      triple.getEnvironmentName(), buildProfileName(programState->programProfile));
   llvm::XXH128_hash_t const hash =
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
   return fmt::format("{}/{:016x}{:016x}.objs", programState->stdlibObjectDir, hash.high64,
                      hash.low64);
+}
+
+auto Codegen::stdlibIrPath(const std::string& objectPath) -> std::string {
+  llvm::StringRef base(objectPath);
+  base.consume_back(".objs");
+  return base.str() + ".bc";
+}
+
+auto Codegen::readStdlibIr(const std::string& objectPath) -> std::unique_ptr<llvm::Module> {
+  auto fileOrErr = llvm::MemoryBuffer::getFile(stdlibIrPath(objectPath), /*IsText=*/false,
+                                               /*RequiresNullTerminator=*/false);
+  if (!fileOrErr) {
+    return nullptr;
+  }
+  return theContext->withContextDo(
+      [&fileOrErr](llvm::LLVMContext* ctx) -> std::unique_ptr<llvm::Module> {
+        auto modOrErr = llvm::getOwningLazyBitcodeModule(std::move(*fileOrErr), *ctx);
+        if (!modOrErr) {
+          llvm::consumeError(modOrErr.takeError());
+          return nullptr;
+        }
+        return std::move(*modOrErr);
+      });
 }
 
 auto Codegen::readCachedObjects(const std::string& path)
@@ -441,8 +505,10 @@ auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool
   std::vector<std::string> errors(partBitcode.size());
   {
     llvm::DefaultThreadPool pool(llvm::hardware_concurrency(partitions));
+    bool const trace = llvm::timeTraceProfilerEnabled();
     for (size_t i = 0; i < partBitcode.size(); ++i) {
-      pool.async([&, i]() -> void {
+      pool.async([&, i, trace]() -> void {
+        ThreadTimeTrace const threadTrace(trace, "lesma-codegen");
         try {
           llvm::LLVMContext ctx;
           llvm::MemoryBufferRef const ref(
@@ -469,7 +535,7 @@ auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool
   return objects;
 }
 
-auto Codegen::optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt,
+auto Codegen::optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, BuildProfile profile,
                                         llvm::CodeGenOptLevel level, const std::string& moduleTag)
     -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
   llvm::LLVMContext ctx;
@@ -480,16 +546,20 @@ auto Codegen::optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, llvm::Opti
                                llvm::toString(modOrErr.takeError()));
   }
   auto tm = createHostTargetMachine(level);
-  runOptimizationPipeline(**modOrErr, *tm, opt);
+  runOptimizationPipeline(**modOrErr, *tm, profile);
   return codegenModule(**modOrErr, level, /*allowSplit=*/true, moduleTag);
 }
 
-auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
+auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
     -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
   auto timed = [this](const char* phase, auto&& fn) -> decltype(auto) {
-    return performanceTimer != nullptr ? performanceTimer->measure(phase, fn) : fn();
+    if (performanceTimer != nullptr) {
+      return performanceTimer->measure(phase, fn);
+    }
+    llvm::TimeTraceScope const scope(phase);
+    return fn();
   };
-  llvm::CodeGenOptLevel const level = codegenOptLevelFor(opt, emitArcDebug);
+  llvm::CodeGenOptLevel const level = codegenOptLevelFor(profile, emitArcDebug);
 
   // One object set per module: the program, then each import (stdlib included). Imports do not
   // depend on the program, so their objects come from the cache for every program after the
@@ -500,6 +570,8 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     bool validIr = true;
     llvm::SmallVector<char, 0> bitcode;
     std::string cachePath;
+    /// `lesma build-stdlib-objects`, release: write the optimized IR here too.
+    std::string optimizedIrPath;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
     bool fromCache = false;
     std::string error;
@@ -514,7 +586,7 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
   if (dumpIr) {
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
     for (ModuleJob& job : jobs) {
-      runOptimizationPipeline(*job.mod, *targetMachine, opt);
+      runOptimizationPipeline(*job.mod, *targetMachine, profile);
       lesma::print(LogType::DEBUG, "LLVM IR (after optimization) of {}:\n", job.label);
       std::fflush(stdout);
       job.mod->print(llvm::outs(), nullptr);
@@ -555,11 +627,14 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
         job.cachePath = stdlib->second.path;
         job.objects = std::move(stdlib->second.objects);
         job.fromCache = !job.objects.empty();
+        if (!job.fromCache && profile == BuildProfile::Release) {
+          job.optimizedIrPath = stdlibIrPath(job.cachePath);
+        }
         continue;
       }
       if (cacheDir.has_value()) {
         writeBitcode(job);
-        job.cachePath = *cacheDir + "/llvmcache-" + objectCacheKey(job.bitcode, opt);
+        job.cachePath = *cacheDir + "/llvmcache-" + objectCacheKey(job.bitcode, profile);
       }
     }
   });
@@ -585,7 +660,15 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     // compile it in place, no bitcode round trip; its codegen still splits across threads.
     auto compileInPlace = [&](ModuleJob& job) -> void {
       timed("Optimizing",
-            [&]() -> void { runOptimizationPipeline(*job.mod, *targetMachine, opt); });
+            [&]() -> void { runOptimizationPipeline(*job.mod, *targetMachine, profile); });
+      if (!job.optimizedIrPath.empty()) {
+        std::error_code ec;
+        llvm::raw_fd_ostream out(job.optimizedIrPath, ec);
+        if (ec) {
+          throw CodegenError({}, "Cannot write {}: {}", job.optimizedIrPath, ec.message());
+        }
+        llvm::WriteBitcodeToFile(*job.mod, out);
+      }
       job.objects =
           timed("Code Generation", [&]() -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
             return codegenModule(*job.mod, level, /*allowSplit=*/job.validIr, job.label,
@@ -594,7 +677,7 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     };
     std::vector<ModuleJob*> parallel;
     for (ModuleJob* job : misses) {
-      if (misses.size() == 1U || !job->validIr) {
+      if (misses.size() == 1U || !job->validIr || !job->optimizedIrPath.empty()) {
         compileInPlace(*job);
       } else {
         writeBitcode(*job);
@@ -603,10 +686,13 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
     }
     if (!parallel.empty()) {
       llvm::DefaultThreadPool pool(llvm::hardware_concurrency(parallel.size()));
+      bool const trace = llvm::timeTraceProfilerEnabled();
       for (ModuleJob* job : parallel) {
-        pool.async([job, opt, level]() -> void {
+        pool.async([job, profile, level, trace]() -> void {
+          ThreadTimeTrace const threadTrace(trace, "lesma-module");
+          llvm::TimeTraceScope const scope("Module", job->label);
           try {
-            job->objects = optimizeAndCodegenBitcode(job->bitcode, opt, level, job->label);
+            job->objects = optimizeAndCodegenBitcode(job->bitcode, profile, level, job->label);
           } catch (const LesmaError& err) {
             job->error = err.what();
           }

@@ -16,25 +16,65 @@ add_feature_option(LESMA_BUILD_CLI "cli" "Build CLI" ON)
 add_feature_option(LESMA_BUILD_TESTS "tests" "Build Tests" OFF)
 add_feature_option(LESMA_BUILD_BENCHMARKS "benchmarks" "Build Benchmarks" OFF)
 add_feature_option(LESMA_BUILD_DIST "dist" "Build Dist" OFF)
-add_feature_option(LESMA_BUILD_LLVM "build-llvm" "Build LLVM via vcpkg (optional, slow build)" OFF)
 add_feature_option(LESMA_BUILD_LSP "lsp" "Build Lesma LSP server (lesma-lsp)" OFF)
-# mimalloc beats glibc's malloc (the -O0 suite ~4% faster on Linux) but not macOS's allocator.
-if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-  set(LESMA_USE_MIMALLOC_DEFAULT ON)
-else ()
+option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
+# mimalloc is the compiler's allocator: over the test suite it was faster than glibc's malloc
+# (release -8.3%) and macOS's (release -6.6%, debug -8.2%), and gperftools' tcmalloc was not
+# (Linux debug +8.7%, macOS -2.3/-2.9%). Not under ASan, which must see every allocation.
+if (LESMA_SANITIZE_ADDRESS)
   set(LESMA_USE_MIMALLOC_DEFAULT OFF)
+else ()
+  set(LESMA_USE_MIMALLOC_DEFAULT ON)
 endif ()
 add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma and lesma-lsp executables" ${LESMA_USE_MIMALLOC_DEFAULT})
-option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects after linking the compiler (used by -O0/-O1 programs)" ON)
-option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
+option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects (debug and release) after linking the compiler" ON)
 
 # Get version from vcpkg
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json VCPKG_MANIFEST)
 string(JSON LESMA_VERSION GET ${VCPKG_MANIFEST} version)
 set(VERSION ${LESMA_VERSION})
 
+# The pinned, static LLVM and LLD (tools/llvm/toolchain.env, built by scripts/build-llvm.sh) are
+# used when installed and no other LLVM was asked for: the compiler then depends on no LLVM, LLD,
+# zstd or zlib libraries of the host. Found before project() so its macOS deployment target
+# applies to the whole build.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/tools/llvm/toolchain.env LESMA_TOOLCHAIN_LINES REGEX "^[A-Z_]+=")
+foreach (line IN LISTS LESMA_TOOLCHAIN_LINES)
+  string(REGEX REPLACE "^([A-Z_]+)=(.*)$" "\\1;\\2" kv "${line}")
+  list(GET kv 0 key)
+  list(GET kv 1 value)
+  set(LESMA_TOOLCHAIN_${key} "${value}")
+endforeach ()
+if (DEFINED ENV{LESMA_TOOLCHAIN_DIR})
+  set(LESMA_TOOLCHAIN_DIR "$ENV{LESMA_TOOLCHAIN_DIR}")
+else ()
+  set(LESMA_TOOLCHAIN_DIR "$ENV{HOME}/.lesma/toolchain")
+endif ()
+# The host is not known before project(): name it as scripts/build-llvm.sh does.
+execute_process(COMMAND uname -s OUTPUT_VARIABLE LESMA_HOST_OS OUTPUT_STRIP_TRAILING_WHITESPACE)
+execute_process(COMMAND uname -m OUTPUT_VARIABLE LESMA_HOST_ARCH OUTPUT_STRIP_TRAILING_WHITESPACE)
+set(LESMA_LLVM_PREFIX "${LESMA_TOOLCHAIN_DIR}/llvm-${LESMA_TOOLCHAIN_LLVM_VERSION}-r${LESMA_TOOLCHAIN_LESMA_LLVM_REVISION}-${LESMA_HOST_OS}-${LESMA_HOST_ARCH}"
+    CACHE PATH "Pinned LLVM/LLD install (scripts/build-llvm.sh --prefix)")
+if (NOT LLVM_DIR AND NOT LLD_DIR AND EXISTS "${LESMA_LLVM_PREFIX}/lesma-toolchain.stamp")
+  set(LLVM_DIR "${LESMA_LLVM_PREFIX}/lib/cmake/llvm" CACHE PATH "Path to LLVM CMake package")
+  set(LLD_DIR "${LESMA_LLVM_PREFIX}/lib/cmake/lld" CACHE PATH "Path to LLD CMake package")
+  set(LESMA_PINNED_LLVM ON)
+  if (LESMA_HOST_OS STREQUAL "Darwin" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${LESMA_TOOLCHAIN_LESMA_MACOS_DEPLOYMENT_TARGET}" CACHE STRING
+        "Oldest macOS the compiler runs on")
+  endif ()
+endif ()
+
+# vcpkg's macOS triplets, built for the same deployment target (cmake/triplets).
+set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/triplets" CACHE STRING "")
+
 # Project
 project(Lesma VERSION ${VERSION} DESCRIPTION "Lesma Compiler")
+if (LESMA_PINNED_LLVM)
+  message(STATUS "Using the pinned LLVM ${LESMA_TOOLCHAIN_LLVM_VERSION} in ${LESMA_LLVM_PREFIX}")
+elseif (NOT LLVM_DIR)
+  message(STATUS "Pinned LLVM not installed (scripts/build-llvm.sh): using the system's LLVM")
+endif ()
 
 # C++ Flags and settings
 if (CMAKE_BUILD_TYPE MATCHES Debug)
@@ -44,6 +84,11 @@ elseif (CMAKE_BUILD_TYPE MATCHES Release)
 endif ()
 
 set(CMAKE_CXX_STANDARD 23)
+# Linux: the C++ runtime goes into the executables, which then need only glibc (on macOS,
+# libc++ is part of the system).
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_link_options(-static-libstdc++ -static-libgcc)
+endif ()
 add_compile_options(-Wall -Wextra -Wpedantic -frtti)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
@@ -90,13 +135,6 @@ configure_file(
 # Include directories
 include_directories(${SRC_DIR})
 include_directories(${LIB_DIR})
-
-# Optional in-tree LLVM (e.g. llvm/build-release from a local LLVM build) when vcpkg did not set LLVM_DIR
-set(LESMA_IN_TREE_LLVM_CMAKE "${ROOT_DIR}/llvm/build-release/lib/cmake/llvm")
-if(EXISTS "${LESMA_IN_TREE_LLVM_CMAKE}/LLVMConfig.cmake" AND NOT LLVM_DIR)
-  set(LLVM_DIR "${LESMA_IN_TREE_LLVM_CMAKE}" CACHE PATH "Path to LLVM CMake package")
-  message(STATUS "Using in-tree LLVM at ${LLVM_DIR}")
-endif()
 
 # LLVM configuration
 set(LESMA_MIN_LLVM_VERSION_MAJOR 23)
@@ -235,8 +273,19 @@ target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
 # stdlib edits apply without a rebuild and worktrees stay separate.
 set_property(SOURCE ${SRC_DIR}/liblesma/Common/Stdlib.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS "LESMA_SOURCE_STDLIB_DIR=\"${STDLIB_DIR}\"")
+# The oldest macOS that compiled Lesma programs run on, unless MACOSX_DEPLOYMENT_TARGET says.
+set_property(SOURCE ${SRC_DIR}/liblesma/Backend/CodegenObjects.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS "LESMA_MACOS_DEPLOYMENT_TARGET=\"${LESMA_TOOLCHAIN_LESMA_MACOS_DEPLOYMENT_TARGET}\"")
 # Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
 target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
+
+# Linux executables link compiler-rt's builtins instead of libgcc (see Codegen::elfStartupLinkArgs):
+# shipped beside the compiler, from the pinned toolchain.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${LESMA_LLVM_PREFIX}/lib/lesma-runtime")
+  file(GLOB LESMA_RUNTIME_LIBS "${LESMA_LLVM_PREFIX}/lib/lesma-runtime/libclang_rt.builtins-*.a")
+  file(COPY ${LESMA_RUNTIME_LIBS} DESTINATION "${CMAKE_BINARY_DIR}/lesma-runtime")
+  install(FILES ${LESMA_RUNTIME_LIBS} DESTINATION lib/lesma/runtime)
+endif ()
 
 if (LESMA_LLD_SHIM)
   # Placed next to the compiler executables; Codegen::loadLldShim looks there, then in ../lib.
@@ -309,13 +358,12 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # Lesma integration tests use paths relative to the repo root (e.g. tests/lesma/success/...).
     # ctest defaults the working directory to the build dir; run_tests must start from the source tree.
-    # ctest runs the thorough mode: also compile each success test and run the executable.
-    set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-                         ENVIRONMENT "LESMA_TEST_COMPILE=1")
-    # `lesma run` defaults to -O0 (and `compile` to -O3); also run the JIT suite optimized.
-    add_test(test_lesma_sources_O3 ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
-    set_tests_properties(test_lesma_sources_O3 PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-                         ENVIRONMENT "LESMA_TEST_OPT=3")
+    # Debug builds (the default) through the JIT.
+    set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    # --release, in the thorough mode: also compile each success test and run the executable.
+    add_test(test_lesma_sources_release ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    set_tests_properties(test_lesma_sources_release PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                         ENVIRONMENT "LESMA_TEST_RELEASE=1;LESMA_TEST_COMPILE=1")
     # The stdlib built into the compiler (what a lone `lesma` binary uses) must behave the same.
     add_test(test_lesma_sources_embedded_stdlib ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_embedded_stdlib PROPERTIES

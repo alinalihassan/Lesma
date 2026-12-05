@@ -2,8 +2,6 @@
 #include <memory>
 #include <utility>
 
-#include <llvm/Passes/OptimizationLevel.h>
-
 #include <benchmark/benchmark.h>
 
 #include "liblesma/Backend/Codegen.h"
@@ -145,7 +143,7 @@ BENCHMARK_F(CodegenBenchmark, Optimize)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
     auto cg = InitializeCodegen(freshParser(state), srcMgr);
-    cg->optimize(llvm::OptimizationLevel::O3);
+    cg->optimize(BuildProfile::Release);
   }
 }
 
@@ -153,7 +151,7 @@ BENCHMARK_F(CodegenBenchmark, JIT)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
     auto cg = InitializeCodegen(freshParser(state), srcMgr);
-    cg->prepareJit(cg->buildObjects(llvm::OptimizationLevel::O3, false));
+    cg->prepareJit(cg->buildObjects(BuildProfile::Release, false));
     cg->executeJit();
   }
 }
@@ -162,7 +160,7 @@ BENCHMARK_F(CodegenBenchmark, All)
 (benchmark::State& state) {
   for ([[maybe_unused]] auto _ : state) {
     auto cg = InitializeCodegen(freshParser(state), srcMgr);
-    cg->prepareJit(cg->buildObjects(llvm::OptimizationLevel::O3, false));
+    cg->prepareJit(cg->buildObjects(BuildProfile::Release, false));
     cg->executeJit();
   }
 }

@@ -77,27 +77,16 @@ cd ..
 
 ### Installing LLVM
 
-#### Option 1: Homebrew (macOS)
-```bash
-brew install llvm@23 lld@23
-export LLVM_DIR=$(brew --prefix llvm@23)/lib/cmake/llvm
-export LLD_DIR=$(brew --prefix lld@23)/lib/cmake/lld
-```
-
-#### Option 2: Package Manager (Linux)
-```bash
-# Ubuntu/Debian (LLVM 23 packages from https://apt.llvm.org/)
-sudo apt-get install llvm-23-dev liblld-23-dev lld-23 clang-23
-```
-
-#### Option 3: Build LLVM via vcpkg (Any platform)
-This option builds LLVM from source using vcpkg. It takes significant time (~1-2 hours) but works on any platform.
+Lesma links a pinned LLVM and LLD statically (`tools/llvm/toolchain.env`). Build them once; CMake
+then finds them on its own (they live in `~/.lesma/toolchain`, shared by all checkouts):
 
 ```bash
-# Configure with LLVM build enabled
-cmake . -Bbuild -DLESMA_BUILD_LLVM=ON -G Ninja
-cmake --build build
+./scripts/build-llvm.sh   # ~5 min on a 15-core Mac; needs CMake and Ninja
 ```
+
+Without it, CMake falls back to a system LLVM 23 and LLD, e.g. `brew install llvm@23 lld@23` with
+`LLVM_DIR` / `LLD_DIR` set to their `lib/cmake/llvm` and `lib/cmake/lld` (the compiler then depends
+on those libraries at run time).
 
 ### Building Lesma
 

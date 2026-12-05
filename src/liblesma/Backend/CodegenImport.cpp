@@ -405,15 +405,25 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     std::optional<std::string> const stdlibObject =
         stdlibObjectPath(canonicalPath, !importToScope ? moduleAlias : "");
     std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>> cachedStdlibObjects;
+    std::unique_ptr<llvm::Module> stdlibIr;
     if (stdlibObject.has_value()) {
       cachedStdlibObjects = readCachedObjects(*stdlibObject);
+      // Optimized programs inline from the stdlib's optimized IR: without it, generate the
+      // module from source as before.
+      if (cachedStdlibObjects.has_value() &&
+          programState->programProfile == BuildProfile::Release) {
+        stdlibIr = readStdlibIr(*stdlibObject);
+        if (stdlibIr == nullptr) {
+          cachedStdlibObjects.reset();
+        }
+      }
     }
     auto codegen = std::make_unique<Codegen>(
         std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
         !importToScope ? moduleAlias : "", programState, std::move(preScope),
         std::move(preTypeCache), std::move(preSpecEnv), std::move(preTemplateOf),
         std::move(preSpecializedClassTypes), std::move(preImportedModuleAnalyses), performanceTimer,
-        emitDebugInfo, emitArcDebug, emitArcTrace, OptimizationLevel::O0);
+        emitDebugInfo, emitArcDebug, emitArcTrace, BuildProfile::Debug);
     codegen->declarationsOnly = cachedStdlibObjects.has_value();
     if (performanceTimer != nullptr) {
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
@@ -468,9 +478,11 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
           }
         }
       }
+#ifdef LESMA_VERIFY_IR
       if (isJit) {
         codegen->verifyIrModuleOrThrow(fmt::format("import {}", filepath));
       }
+#endif
       // Expose the import's initializer, finalizer and private helpers to the importing module.
       // Both backends need this: the JIT resolves them by name, and compiled executables link
       // each import as a separate object file.
@@ -515,7 +527,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
             .path = *stdlibObject,
             .objects = cachedStdlibObjects.has_value()
                            ? std::move(*cachedStdlibObjects)
-                           : std::vector<std::unique_ptr<llvm::MemoryBuffer>>{}};
+                           : std::vector<std::unique_ptr<llvm::MemoryBuffer>>{},
+            .optimizedIr = std::move(stdlibIr)};
       }
       if (!moduleInitSymbol.empty() && pendingModuleInits != nullptr) {
         pendingModuleInits->push_back(moduleInitSymbol);

@@ -33,15 +33,15 @@ JIT-compile and run a `.les` file (typical development flow).
 | Option | Description |
 | --- | --- |
 | `<file>` | Lesma source file (required). |
-| `-O`, `--opt <n>` | LLVM optimization level **`0`–`3`** (default **`3`**). |
-| `-g`, `--debug-info` | Emit LLVM debug metadata (use with `-d ir` to print IR with debug; best with **`-O0`**). |
+| `--release` | Optimized build. Without it, a **debug** build: unoptimized, fastest to compile. |
+| `-g`, `--debug-info` | Emit LLVM debug metadata (use with `-d ir` to print IR with debug; best without **`--release`**). |
 | `--no-warnings` | Do not print compiler warnings to **stderr**. |
 | `-d`, `--debug [what…]` | Compiler debug output. Values: **`lexer`**, **`ast`**, **`ir`**, **`all`**. May be repeated; if `-d` is given with **no** values, it defaults to **`all`**. |
 | `-t`, `--timer` | Enable compiler timing output. |
 
 ```bash
-lesma run path/to/file.les
-lesma run -O0 path/to/file.les
+lesma run path/to/file.les             # debug build
+lesma run --release path/to/file.les   # optimized
 ```
 
 ## `lesma compile`
@@ -54,15 +54,15 @@ Compile a `.les` file and its imports ahead of time and link them (with the bund
 | --- | --- |
 | `<file>` | Lesma source file (required). |
 | `-o`, `--output <path>` | Output executable (default: the source file name without its extension, in the current directory, e.g. **`hello`** for `hello.les`). The intermediate `<path>.o` is removed after linking unless `-g` is given. |
-| `-O`, `--opt <n>` | LLVM optimization level **`0`–`3`** (default **`3`**). |
-| `-g`, `--debug-info` | Emit **DWARF** debug info in the object file (and LLVM debug metadata; use with **`-O0`** for sensible debugging). |
+| `--release` | Optimized executable. Without it, a **debug** build: unoptimized, fastest to compile. |
+| `-g`, `--debug-info` | Emit **DWARF** debug info in the object file (and LLVM debug metadata; best without **`--release`** for sensible debugging). |
 | `--no-warnings` | Do not print compiler warnings to **stderr**. |
 | `-d`, `--debug [what…]` | Same as **`run`**: **`lexer`**, **`ast`**, **`ir`**, **`all`**; bare **`-d`** means **`all`**. |
 | `-t`, `--timer` | Enable compiler timing output. |
 
 ```bash
-lesma compile path/to/app.les          # writes ./app
-lesma compile path/to/app.les -o bin/app
+lesma compile path/to/app.les                    # writes ./app (debug build)
+lesma compile --release path/to/app.les -o bin/app
 ./bin/app
 ```
 
@@ -73,6 +73,7 @@ lesma compile path/to/app.les -o bin/app
 | `LESMA_STDLIB` | Directory of the standard library to compile against, or `embedded` for the copy built into `lesma`. By default `lesma` uses a `stdlib` directory next to its `bin/` directory if there is one (for a compiler run from its build tree, the repository's `src/stdlib`), and otherwise its built-in copy, so the `lesma` executable works on its own. |
 | `LESMA_CACHE_DIR` | Where compiled objects are cached (default `~/.lesma/cache`). |
 | `LESMA_NO_CACHE` | Set to any value to disable the object cache. |
+| `MACOSX_DEPLOYMENT_TARGET` | Oldest macOS that executables from `lesma compile` run on (default `13.0`), as for clang and rustc. Linking needs no Xcode or SDK. |
 
 ## Next steps
 

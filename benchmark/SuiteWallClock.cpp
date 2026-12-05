@@ -159,7 +159,8 @@ void appendLesFiles(fs::path const& dir, std::vector<fs::path>& out) {
 }
 
 [[nodiscard]] auto runLesmaOnTest(fs::path const& lesmaExe, fs::path const& repoRoot,
-                                  fs::path const& testFile, int optLevel, double timeoutSec,
+                                  fs::path const& testFile,
+                                  std::vector<std::string> const& lesmaArgs, double timeoutSec,
                                   double& outSeconds, int& outExitCode, std::string& outError)
     -> bool {
   outError.clear();
@@ -184,9 +185,7 @@ void appendLesFiles(fs::path const& dir, std::vector<fs::path>& out) {
   storage.push_back(exeStr);
   storage.emplace_back("run");
   storage.emplace_back("--no-warnings");
-  if (optLevel >= 0 && optLevel <= 3) {
-    storage.push_back(fmt::format("-O{}", optLevel));
-  }
+  storage.insert(storage.end(), lesmaArgs.begin(), lesmaArgs.end());
   storage.push_back(testArg);
 
   llvm::SmallVector<llvm::StringRef, 4> args;
@@ -248,7 +247,8 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
   std::string repoRootStr;
   std::string suite = "success";
   double timeoutSec = 120.0;
-  int optLevel = 3;
+  std::string profile = "release";
+  bool legacyOptFlags = false;
   std::string jsonOut;
   std::string vegaLiteOut;
   std::string ghaOut;
@@ -258,8 +258,11 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
   app.add_option("--repo-root", repoRootStr)->description("Repository root (default: cwd)");
   app.add_option("--suite", suite)->check(CLI::IsMember({"success", "failure", "both"}));
   app.add_option("--timeout", timeoutSec);
-  app.add_option("--opt", optLevel, "Optimization level passed to lesma run (-O), 0–3 (default: 3)")
-      ->check(CLI::Range(0, 3));
+  app.add_option("--profile", profile, "Build profile for `lesma run` (default: release)")
+      ->check(CLI::IsMember({"release", "debug"}));
+  app.add_flag_callback(
+      "--legacy-opt-flags", [&legacyOptFlags]() -> void { legacyOptFlags = true; },
+      "Pass -O3 / -O0 instead (compilers from before --release)");
   app.add_option("--json-out", jsonOut)
       ->description("Write full results JSON (includes embedded vegaLite for convenience)");
   app.add_option("--vega-lite-out", vegaLiteOut)
@@ -296,6 +299,12 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
 
   fs::path repoRoot = repoRootStr.empty() ? fs::current_path() : fs::absolute(repoRootStr);
   fs::path lesmaPath = fs::absolute(lesmaStr);
+  std::vector<std::string> lesmaArgs;
+  if (legacyOptFlags) {
+    lesmaArgs.emplace_back(profile == "release" ? "-O3" : "-O0");
+  } else if (profile == "release") {
+    lesmaArgs.emplace_back("--release");
+  }
   if (!fs::is_regular_file(lesmaPath)) {
     fmt::print(stderr, "error: lesma binary not found: {}\n", lesmaPath.string());
     return 2;
@@ -330,7 +339,7 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
     int code = 0;
     std::string err;
     bool const ran =
-        runLesmaOnTest(lesmaPath, repoRoot, path, optLevel, timeoutSec, elapsed, code, err);
+        runLesmaOnTest(lesmaPath, repoRoot, path, lesmaArgs, timeoutSec, elapsed, code, err);
 
     if (!ran) {
       if (err == "timeout") {
@@ -429,7 +438,7 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
     payload["lesma"] = lesmaPath.generic_string();
     payload["repo_root"] = repoRoot.generic_string();
     payload["suite"] = suite;
-    payload["opt_level"] = optLevel;
+    payload["profile"] = profile;
     payload["aggregate"] = llvm::json::Value(std::move(aggregate));
     payload["tests"] = llvm::json::Value(std::move(testRows));
     payload["vegaLite"] = llvm::json::Value(std::move(vega));

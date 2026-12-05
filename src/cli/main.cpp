@@ -6,8 +6,6 @@
 #include <utility>
 #include <vector>
 
-#include <llvm/Passes/OptimizationLevel.h>
-
 #include "CLI/CLI.hpp"
 
 #include "liblesma/Common/LesmaVersion.h"
@@ -17,19 +15,6 @@
 using namespace lesma;
 
 namespace {
-
-[[nodiscard]] auto optimizationLevelFromCli(int level) -> llvm::OptimizationLevel {
-  switch (level) {
-  case 0:
-    return llvm::OptimizationLevel::O0;
-  case 1:
-    return llvm::OptimizationLevel::O1;
-  case 2:
-    return llvm::OptimizationLevel::O2;
-  default:
-    return llvm::OptimizationLevel::O3;
-  }
-}
 
 // `lesma compile src/app.les` -> `./app`. A source without an extension gets `.out` appended so
 // the default can never overwrite the input file.
@@ -66,13 +51,15 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   std::string output; // default: see defaultExecutableName()
   std::string file;
   int formatWidth = 100;
-  // Unset (-1) means the subcommand's default: `run` is the edit-run loop and compiles at -O0
-  // (like Zig and Odin debug builds); `compile` produces the executable you ship, at -O3.
-  int optimizationLevel = -1;
+  // Two build profiles, as Cargo has: debug (unoptimized, fastest to compile; the default for
+  // `run` and `compile`) and `--release` (fully optimized).
+  bool release = false;
   bool emitDebugInfo = false;
   bool suppressWarnings = false;
   bool arcDebug = false;
   bool arcTrace = false;
+  bool timePasses = false;
+  std::string timeTraceFile;
 
   CLI::App app{"Lesma programming language", "lesma"};
   app.set_version_flag("-v,--version", LESMA_VERSION, "Print the Lesma version");
@@ -100,15 +87,16 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                       "Output executable (default: the source file name without its extension, "
                       "in the current directory)");
   fmt->add_option("-w,--width", formatWidth, "Doc layout ribbon width")->check(CLI::PositiveNumber);
-  run->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3, default 0)")
-      ->check(CLI::Range(0, 3));
-  compile->add_option("-O,--opt", optimizationLevel, "Optimization level (0–3, default 3)")
-      ->check(CLI::Range(0, 3));
+  for (CLI::App* sub : {run, compile}) {
+    sub->add_flag_callback(
+        "--release", [&release]() -> void { release = true; },
+        "Optimized build (default: debug, unoptimized and fastest to compile)");
+  }
   auto addDebugInfoFlag = [&](CLI::App* sub) -> void {
     sub->add_flag_callback(
         "-g,--debug-info", [&emitDebugInfo]() -> void { emitDebugInfo = true; },
-        "Emit LLVM debug metadata (use with -d ir to print; compile also emits DWARF, best with "
-        "-O0)");
+        "Emit LLVM debug metadata (use with -d ir to print; compile also emits DWARF, best "
+        "without --release)");
   };
   addDebugInfoFlag(compile);
   addDebugInfoFlag(run);
@@ -135,6 +123,16 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   addArcDebugFlags(run);
   addArcDebugFlags(compile);
 #endif
+  auto addProfilingFlags = [&](CLI::App* sub) -> void {
+    sub->add_flag_callback(
+        "--time-passes", [&timePasses]() -> void { timePasses = true; },
+        "Print how long each LLVM pass took (stderr)");
+    sub->add_option("--time-trace", timeTraceFile,
+                    "Write a Chrome trace of the compile (phases and LLVM passes, every thread) "
+                    "to this file; open it in ui.perfetto.dev");
+  };
+  addProfilingFlags(run);
+  addProfilingFlags(compile);
   CLI::Option* const runDebugOpt = addDebugOption(run);
   // add_flag(bool&) uses lexical_cast on flag values; it fails with "--timer = true" on CLI11 2.6.
   run->add_flag_callback(
@@ -190,11 +188,13 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .timer = timer,
       .jit = run->parsed(),
       .formatWidth = formatWidth,
-      .optimizationLevel = optimizationLevel >= 0 ? optimizationLevel : (run->parsed() ? 0 : 3),
+      .release = release,
       .emitDebugInfo = emitDebugInfo,
       .suppressWarnings = suppressWarnings,
       .arcDebug = arcDebug,
       .arcTrace = arcTrace,
+      .timePasses = timePasses,
+      .timeTraceFile = timeTraceFile,
   });
 }
 
@@ -224,11 +224,13 @@ auto main(int argc, char** argv) -> int {
       .outputFilename = options->output,
       .timer = options->timer,
       .implicitFilePath = "",
-      .optimizationLevel = optimizationLevelFromCli(options->optimizationLevel),
+      .profile = options->release ? BuildProfile::Release : BuildProfile::Debug,
       .emitDebugInfo = options->emitDebugInfo,
       .suppressWarnings = options->suppressWarnings,
       .arcDebug = options->arcDebug,
       .arcTrace = options->arcTrace,
+      .timePasses = options->timePasses,
+      .timeTraceFile = options->timeTraceFile,
   });
   int const exitCode = options->jit ? Driver::run(std::move(driverOptions))
                                     : Driver::compile(std::move(driverOptions));

@@ -4,13 +4,13 @@
   scripts/bench.py record --label <name> [--runs 3]   # writes benchmark/baselines/<n>-<label>.json
   scripts/bench.py compare [A.json [B.json]]           # default: the two most recent baselines
   scripts/bench.py list
-  scripts/bench.py ab OLD/lesma NEW/lesma [--rounds 4]  # interleaved A/B, robust to machine drift
+  scripts/bench.py ab OLD/lesma NEW/lesma [--rounds 4] [--what suite|programs|both]  # interleaved A/B
 
 `record` runs, from the Bench preset build (`cmake --preset Bench && cmake --build --preset Bench`):
-  * the wall-clock suite (`benchmark suite lesma`: `lesma run -O3` on every success test) --runs
+  * the wall-clock suite (`benchmark suite lesma`: `lesma run --release` on every success test) --runs
     times with the object cache disabled (`suite`: cold compiles), keeping per-test and total
     medians, then --runs more times against a primed cache (`suite_warm`: unchanged programs),
-  * the runtime programs in benchmark/programs (`programs`: `lesma run -O3`, primed cache, so
+  * the runtime programs in benchmark/programs (`programs`: `lesma run --release`, primed cache, so
     the time is mostly execution), and
   * the Google Benchmark micro-benchmarks with --runs repetitions (median and stddev).
 `--home DIR` runs lesma with HOME=DIR. Builds read their own checkout's stdlib; builds from
@@ -59,6 +59,22 @@ def lesma_env(args: argparse.Namespace, **extra: str) -> dict[str, str]:
     return env
 
 
+def has_profiles(lesma: Path) -> bool:
+    """Builds from before `--release` took -O levels instead (-O3 / -O0)."""
+    return "--release" in run([str(lesma), "run", "--help"]).stdout
+
+
+def profile_args(lesma: Path, profile: str) -> list[str]:
+    """`lesma run` flags for a build profile."""
+    if has_profiles(lesma):
+        return ["--release"] if profile == "release" else []
+    return ["-O3"] if profile == "release" else ["-O0"]
+
+
+def suite_args(lesma: Path, profile: str) -> list[str]:
+    return ["--profile", profile] + ([] if has_profiles(lesma) else ["--legacy-opt-flags"])
+
+
 def run_suite(bench: Path, lesma: Path, runs: int, env: dict[str, str], tmp: str,
               tag: str, root: Path = REPO) -> tuple[list[float], dict[str, list[float]]] | None:
     totals: list[float] = []
@@ -66,8 +82,8 @@ def run_suite(bench: Path, lesma: Path, runs: int, env: dict[str, str], tmp: str
     for i in range(runs):
         out = Path(tmp) / f"{tag}{i}.json"
         print(f"{tag} suite run {i + 1}/{runs} ...", flush=True)
-        res = run([str(bench), "suite", str(lesma), "--repo-root", str(root), "--json-out",
-                   str(out)], env=env)
+        res = run([str(bench), "suite", str(lesma), "--repo-root", str(root),
+                   *suite_args(lesma, "release"), "--json-out", str(out)], env=env)
         if res.returncode != 0 or not out.exists():
             print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
             return None
@@ -91,7 +107,7 @@ def run_programs(lesma: Path, runs: int, env: dict[str, str]) -> dict[str, dict]
         for i in range(runs + 1):  # first run primes the object cache and is not counted
             start = time.perf_counter()
             try:
-                res = run([str(lesma), "run", "-O3", str(prog)], env=env,
+                res = run([str(lesma), "run", *profile_args(lesma, "release"), str(prog)], env=env,
                           timeout=PROGRAM_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 failure = f"timeout after {PROGRAM_TIMEOUT_S}s"
@@ -301,8 +317,9 @@ def compare(args: argparse.Namespace) -> int:
 
 
 def suite_total(bench: Path, lesma: Path, out: Path, env: dict[str, str],
-                opt: int = 3) -> float | None:
-    res = run([str(bench), "suite", str(lesma), "--opt", str(opt), "--json-out", str(out)], env=env)
+                profile: str = "release") -> float | None:
+    res = run([str(bench), "suite", str(lesma), *suite_args(lesma, profile), "--json-out",
+               str(out)], env=env)
     if res.returncode != 0 or not out.exists():
         print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
         return None
@@ -338,17 +355,22 @@ def ab(args: argparse.Namespace) -> int:
         for _ in range(5):
             subprocess.run([str(exe), "--version"], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=False)
+    if args.what in ("programs", "both"):
+        if ab_programs(a, b, args) != 0:
+            return 1
+        if args.what == "programs":
+            return 0
     totals: dict[str, list[float]] = {"A": [], "B": []}
     with tempfile.TemporaryDirectory() as tmp:
         for r in range(args.rounds):
             order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
             for side, exe in order:
                 print(f"round {r + 1}/{args.rounds}: {side} ...", flush=True)
-                env = {"LESMA_NO_CACHE": "1"}
+                env = {"LESMA_NO_CACHE": "1", **side_env(args, side)}
                 home = args.home_a if side == "A" else args.home_b
                 if home:
                     env["HOME"] = str(Path(home).resolve())
-                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json", env, args.opt)
+                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json", env, args.profile)
                 if t is None:
                     return 1
                 totals[side].append(t)
@@ -361,6 +383,56 @@ def ab(args: argparse.Namespace) -> int:
     consistent = all(d > 0 for d in paired) or all(d < 0 for d in paired)
     print("direction consistent across rounds" if consistent else
           "direction flips between rounds: difference is within noise")
+    return 0
+
+
+def side_env(args: argparse.Namespace, side: str) -> dict[str, str]:
+    pairs = args.env_a if side == "A" else args.env_b
+    return dict(p.split("=", 1) for p in pairs)
+
+
+def ab_programs(a: Path, b: Path, args: argparse.Namespace) -> int:
+    """Interleaved run time of benchmark/programs (`lesma run`, each side with its own
+    primed object cache, so the time is mostly the program's execution)."""
+    progs = sorted(PROGRAMS.glob("*.les"))
+    times: dict[str, dict[str, list[float]]] = {"A": {}, "B": {}}
+    with tempfile.TemporaryDirectory() as tmp:
+        envs = {}
+        for side, exe in (("A", a), ("B", b)):
+            env = {"LESMA_CACHE_DIR": str(Path(tmp) / side), **side_env(args, side)}
+            home = args.home_a if side == "A" else args.home_b
+            if home:
+                env["HOME"] = str(Path(home).resolve())
+            envs[side] = env
+            for prog in progs:  # prime the cache
+                run([str(exe), "run", *profile_args(exe, args.profile), str(prog)], env=env,
+                    timeout=PROGRAM_TIMEOUT_S)
+        for r in range(args.rounds):
+            order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
+            print(f"programs round {r + 1}/{args.rounds} ...", flush=True)
+            for prog in progs:
+                for side, exe in order:
+                    start = time.perf_counter()
+                    res = run([str(exe), "run", *profile_args(exe, args.profile), str(prog)],
+                              env=envs[side],
+                              timeout=PROGRAM_TIMEOUT_S)
+                    elapsed = (time.perf_counter() - start) * 1000.0
+                    if res.returncode != 0:
+                        print(f"error: {prog.name} exited {res.returncode} with {exe}",
+                              file=sys.stderr)
+                        return 1
+                    times[side].setdefault(prog.name, []).append(elapsed)
+    print(f"\nruntime programs, {args.profile}, median wall ms (A -> B):")
+    sum_a = sum_b = 0.0
+    for prog in progs:
+        ta, tb = times["A"][prog.name], times["B"][prog.name]
+        ma, mb = statistics.median(ta), statistics.median(tb)
+        sum_a, sum_b = sum_a + ma, sum_b + mb
+        paired = [pct(y, x) for x, y in zip(ta, tb)]
+        same = all(d > 0 for d in paired) or all(d < 0 for d in paired)
+        print(f"  {prog.name:16s} {ma:9.1f} -> {mb:9.1f} ({pct(mb, ma):+6.1f}%)"
+              f"{'' if same else '  (noise: direction flips)'}")
+    print(f"  {'total':16s} {sum_a:9.1f} -> {sum_b:9.1f} ({pct(sum_b, sum_a):+6.1f}%)\n")
     return 0
 
 
@@ -396,9 +468,16 @@ def main() -> int:
     x.add_argument("b", help="candidate lesma binary")
     x.add_argument("--rounds", type=int, default=4, help="A/B pairs, order alternates (default 4)")
     x.add_argument("--bench-dir", default="build/Bench", help="build dir providing `benchmark`")
-    x.add_argument("--opt", type=int, default=3, choices=range(4),
-                   help="-O level for `lesma run` (default 3; 0 is the default dev loop, where the "
-                        "compiler's own work is a larger share than LLVM's)")
+    x.add_argument("--profile", default="release", choices=("release", "debug"),
+                   help="build profile for `lesma run` (default release; debug is the default dev "
+                        "loop, where the compiler's own work is a larger share than LLVM's)")
+    x.add_argument("--what", default="suite", choices=("suite", "programs", "both"),
+                   help="compile-time suite (default), run time of benchmark/programs, or both")
+    x.add_argument("--env-a", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra environment for A (repeatable); with --env-b, A/B one binary "
+                        "under two settings")
+    x.add_argument("--env-b", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra environment for B (repeatable)")
     x.add_argument("--home-a", help="HOME for A (its own ~/.lesma/stdlib)")
     x.add_argument("--home-b", help="HOME for B")
     x.set_defaults(func=ab)

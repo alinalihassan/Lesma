@@ -43,7 +43,6 @@
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Support/Casting.h>
 #include <llvm/Support/CodeGen.h>
 #include <llvm/Support/FileSystem.h>
@@ -588,11 +587,7 @@ auto Codegen::defineSynthesizedClassConstructor(std::unique_ptr<lesma::Value>& r
   popArcOwnedSlotFrame(false);
 
   isReturn = false;
-  std::string verifyOutput;
-  llvm::raw_string_ostream oss(verifyOutput);
-  if (llvm::verifyFunction(*f, &oss)) {
-    throw CodegenError(astNode->getSpan(), "Invalid synthesized constructor\n{}", verifyOutput);
-  }
+  verifyFunctionOrThrow(*f, astNode->getSpan(), "Invalid synthesized constructor");
 
   scope = savedScope;
   currentFunction = nullptr;

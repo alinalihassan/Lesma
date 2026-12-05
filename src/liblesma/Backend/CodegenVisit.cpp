@@ -42,7 +42,6 @@
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
-#include <llvm/Passes/OptimizationLevel.h>
 #include <llvm/Support/Casting.h>
 #include <llvm/Support/CodeGen.h>
 #include <llvm/Support/FileSystem.h>
@@ -87,7 +86,7 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
                  std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
                      preImportedModuleAnalyses,
                  Timer* performanceTimer, bool emitDebug, bool emitArcDebugArg,
-                 bool emitArcTraceArg, llvm::OptimizationLevel optimizationLevelForDebugArg) {
+                 bool emitArcTraceArg, BuildProfile profileArg) {
   InitializeNativeTarget();
   InitializeNativeTargetAsmPrinter();
   InitializeNativeTargetAsmParser();
@@ -137,21 +136,19 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
 
   emitDebugInfo = emitDebug;
   if (ownedProgramState != nullptr) {
-    // The stdlib's prebuilt objects are used at -O0/-O1. At -O2/-O3 the program inlines small
-    // stdlib functions from their IR (importInlinableDefinitions), so the stdlib's IR is
-    // generated anyway (its objects are cached like the program's, keyed on that IR).
-    ownedProgramState->programSpeedupLevel = static_cast<unsigned>(optimizationLevelForDebugArg);
+    // The stdlib's objects are built with the compiler for both profiles; a release program
+    // inlines small stdlib functions from the optimized IR shipped with them.
+    ownedProgramState->programProfile = profileArg;
     // They are built without debug info or ARC diagnostics (whose live-object counter is per
     // module, so the stdlib's allocations would go uncounted in a separately compiled stdlib).
-    if (ownedProgramState->programSpeedupLevel <= 1U && !emitDebug && !emitArcDebugArg &&
-        !emitArcTraceArg) {
+    if (!emitDebug && !emitArcDebugArg && !emitArcTraceArg) {
       ownedProgramState->stdlibObjectDir = prebuiltStdlibObjectDir();
     }
   }
   emitArcDebug = emitArcDebugArg || emitArcTraceArg;
   emitArcTrace = emitArcTraceArg;
-  optimizationLevelForDebug = optimizationLevelForDebugArg;
-  targetMachine->setOptLevel(codegenOptLevelFor(optimizationLevelForDebug, emitArcDebug));
+  profile = profileArg;
+  targetMachine->setOptLevel(codegenOptLevelFor(profile, emitArcDebug));
   initializeDebugMetadata();
   topLevelFunc = initializeTopLevel();
   // base.les is loaded at the start of run() so we don't load it during
@@ -344,12 +341,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
 
   isReturn = false;
 
-  // Verify only this module's function (not cross-module declarations).
-  std::string verifyOutput;
-  llvm::raw_string_ostream oss(verifyOutput);
-  if (llvm::verifyFunction(*f, &oss)) {
-    throw CodegenError(node->getSpan(), "Invalid function {}\n{}", node->getName(), verifyOutput);
-  }
+  verifyFunctionOrThrow(*f, node->getSpan(), "Invalid function " + node->getName());
 
   // Insert Function to Symbol Table
   codegenTemplateBodyScopeRemap.clear();
@@ -507,11 +499,7 @@ auto Codegen::defineLambdaFunction(std::unique_ptr<lesma::Value>& result, lesma:
   popArcOwnedSlotFrame(false);
 
   isReturn = false;
-  std::string verifyOutput;
-  llvm::raw_string_ostream oss(verifyOutput);
-  if (llvm::verifyFunction(*f, &oss)) {
-    throw CodegenError(node->getSpan(), "Invalid specialized lambda\n{}", verifyOutput);
-  }
+  verifyFunctionOrThrow(*f, node->getSpan(), "Invalid specialized lambda");
 
   scope = savedScope;
   currentFunction = nullptr;
@@ -1785,11 +1773,7 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
     }
   }
 
-  std::string verifyOutput;
-  llvm::raw_string_ostream oss(verifyOutput);
-  if (llvm::verifyFunction(*f, &oss)) {
-    throw CodegenError(node->getSpan(), "Invalid lambda function {}\n{}", lambdaName, verifyOutput);
-  }
+  verifyFunctionOrThrow(*f, node->getSpan(), "Invalid lambda function " + lambdaName);
   scope = savedScope;
   currentFunction = savedCurrentFunction;
   deferStack.pop_back();
