@@ -1494,6 +1494,19 @@ TEST(FormatterTests, FormatSourceNormalizesDocComments) {
                         "}\n");
 }
 
+TEST(FormatterTests, FormatSourceKeepsTextBeforeDocCommentEnd) {
+  auto formatted =
+      formatSource("/** First line\n *  second line. */\nfunc work() -> int { return 1 }\n",
+                   "doc_comment_last_line_test.les", 100);
+  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
+  EXPECT_EQ(*formatted, "/** First line\n"
+                        " *  second line.\n"
+                        " */\n"
+                        "func work() -> int {\n"
+                        "  return 1\n"
+                        "}\n");
+}
+
 TEST(FormatterTests, FormatSourceIsParseStable) {
   auto formatted = formatSource(
       "// heading\nfunc add(a:int,b:int)->int{\nreturn a+b\n}\n\nlet result=add(1,2)\n",

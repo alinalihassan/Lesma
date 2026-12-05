@@ -1203,6 +1203,11 @@ auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName
   if (classTy == nullptr) {
     return false;
   }
+  if (traitName == "Display" && isStdListClassType(classTy)) {
+    // A list is Display when its elements can be written (`list.str()`: `[1, 2]`), as Swift's
+    // Array is CustomStringConvertible.
+    return isAllowedStringInterpolationExprType(getStdListElementType(classTy));
+  }
   if (auto sp = specializedTypeToTemplate.find(classTy); sp != specializedTypeToTemplate.end()) {
     classTy = sp->second;
   }

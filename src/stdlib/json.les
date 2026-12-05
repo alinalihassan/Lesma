@@ -239,7 +239,7 @@ export class Json impl Display {
   }
 
   static func read(path: str) -> Result<JsonRoot, JsonErr> {
-    let text = file(path.cstr()).text()
+    let text = file(path).text()
     if text is str {
       return Json.parse(text as str)
     }
@@ -247,7 +247,7 @@ export class Json impl Display {
   }
 
   static func read<T: Serializable>(path: str) -> Result<T, JsonErr> {
-    let text = file(path.cstr()).text()
+    let text = file(path).text()
     if text is str {
       let parsed = Json.parseValueText(text as str)
       let value = match parsed {
@@ -297,8 +297,8 @@ export class Json impl Display {
         return Result<bool, JsonErr>.Err(err)
       }
     }
-    file.write(path.cstr(), text)
-    if file(path.cstr()).text() is str {
+    file.write(path, text)
+    if file(path).text() is str {
       return Result.Ok(true)
     }
     return Result.Err(JsonErr("Unable to write JSON file '${path}'"))
@@ -312,8 +312,8 @@ export class Json impl Display {
         return Result<bool, JsonErr>.Err(err)
       }
     }
-    file.write(path.cstr(), text)
-    if file(path.cstr()).text() is str {
+    file.write(path, text)
+    if file(path).text() is str {
       return Result.Ok(true)
     }
     return Result.Err(JsonErr("Unable to write JSON file '${path}'"))
@@ -327,8 +327,8 @@ export class Json impl Display {
         return Result<bool, JsonErr>.Err(err)
       }
     }
-    file.write(path.cstr(), text)
-    if file(path.cstr()).text() is str {
+    file.write(path, text)
+    if file(path).text() is str {
       return Result.Ok(true)
     }
     return Result.Err(JsonErr("Unable to write JSON file '${path}'"))
@@ -350,8 +350,8 @@ export class Json impl Display {
         return Result<bool, JsonErr>.Err(err)
       }
     }
-    file.write(path.cstr(), text)
-    if file(path.cstr()).text() is str {
+    file.write(path, text)
+    if file(path).text() is str {
       return Result.Ok(true)
     }
     return Result.Err(JsonErr("Unable to write JSON file '${path}'"))

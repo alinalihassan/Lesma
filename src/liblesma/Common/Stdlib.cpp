@@ -160,6 +160,13 @@ auto Stdlib::openFile(const std::string& path)
   return buffer;
 }
 
+auto Stdlib::fileExists(const std::string& path) -> bool {
+  if (path.starts_with(EMBEDDED_ROOT)) {
+    return findEmbedded(std::string_view(path).substr(EMBEDDED_ROOT.size())) != nullptr;
+  }
+  return llvm::sys::fs::is_regular_file(path);
+}
+
 auto Stdlib::useOnDiskCopy() -> std::string {
   State& s = state();
   if (!s.embedded) {

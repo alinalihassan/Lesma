@@ -236,6 +236,26 @@ export class list<T> impl Iterable<T> {
   func operator [](index: int) -> T {
     return __buffer_get(self.storage, index)
   }
+
+  /**
+   * The list as text, as `print` writes it: `[1, 2, 3]`, with strings quoted (`["a", "b"]`).
+   * Elements are written as string interpolation writes them; a list whose elements cannot be
+   * written that way has no text (calling this is a compile error).
+   */
+  func str() -> str {
+    let out = StringBuilder()
+    out.append("[")
+    var i = 0
+    while i < self.len() {
+      if i > 0 {
+        out.append(", ")
+      }
+      out.append(__display_element(self[i]))
+      i += 1
+    }
+    out.append("]")
+    return out.str()
+  }
   func operator []=(index: int, value: T) {
     __buffer_set(self.storage, index, value)
   }
@@ -1301,18 +1321,18 @@ export class StringBuilder impl Display {
   }
 }
 
-// Read path as UTF-8 bytes (no BOM handling). text() returns null on open/read errors.
 /**
- * File handle wrapper for reading, writing, and deleting files.
+ * A file by path, for reading, writing and deleting it. `text()` reads it as UTF-8 (no BOM
+ * handling) and returns null when it cannot be opened or read.
  */
 export class file {
-  var storage: cstr
+  private var path: str
 
-  func new(path: cstr) {
-    self.storage = strdup(path)
+  func new(path: str) {
+    self.path = path
   }
   func text() -> str? {
-    var fp: *int8 = fopen(self.storage, "rb")
+    var fp: *int8 = fopen(self.path.cstr(), "rb")
     if fp == 0 {
       return null
     }
@@ -1340,8 +1360,8 @@ export class file {
     free(buf)
     return result
   }
-  static func write(path: cstr, data: str) {
-    var fp: *int8 = fopen(path, "wb")
+  static func write(path: str, data: str) {
+    var fp: *int8 = fopen(path.cstr(), "wb")
     if fp == 0 {
       return
     }
@@ -1351,15 +1371,15 @@ export class file {
     }
     fclose(fp)
   }
-  static func write(path: cstr, src: file) {
-    if strcmp(path, src.storage) == 0 {
+  static func write(path: str, src: file) {
+    if path == src.path {
       return
     }
-    var in_fp: *int8 = fopen(src.storage, "rb")
+    var in_fp: *int8 = fopen(src.path.cstr(), "rb")
     if in_fp == 0 {
       return
     }
-    let temp_path: str = str(path) + ".tmp.${time(0)}.${rand()}"
+    let temp_path: str = path + ".tmp.${time(0)}.${rand()}"
     remove(temp_path.cstr())
     var out_fp: *int8 = fopen(temp_path.cstr(), "wb")
     if out_fp == 0 {
@@ -1380,12 +1400,12 @@ export class file {
     free(buf)
     fclose(in_fp)
     fclose(out_fp)
-    if rename(temp_path.cstr(), path) != 0 {
+    if rename(temp_path.cstr(), path.cstr()) != 0 {
       remove(temp_path.cstr())
     }
   }
   func delete() {
-    remove(self.storage)
+    remove(self.path.cstr())
   }
 }
 
@@ -1465,6 +1485,19 @@ export func print<T: Display>(value: T) {
 }
 
 /**
+ * A list element's text in `list.str()`: a string quoted, with `"` and `\` escaped. Exported
+ * because `list<T>.str()` is compiled in the module that uses it; `__` names are internal.
+ */
+export func __display_element(text: str) -> str {
+  return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+}
+
+/** A list element's text in `list.str()`: as string interpolation writes it. */
+func __display_element<T>(value: T) -> str {
+  return "${value}"
+}
+
+/**
  * Prints an optional value, or "null", as string interpolation writes it.
  *
  * @param text Value to print.
@@ -1528,22 +1561,14 @@ export func print(num: uint16) {
   printf("%llu\n", num as uint64)
 }
 
-/**
- * Prints an int8 as a character followed by a newline.
- *
- * @param char Character byte to print.
- */
-export func print(char: int8) {
-  printf("%c\n", char)
+/** Prints an 8-bit integer followed by a newline. */
+export func print(num: int8) {
+  printf("%lld\n", num as int)
 }
 
-/**
- * Prints a uint8 as a character followed by a newline.
- *
- * @param char Character byte to print.
- */
-export func print(char: uint8) {
-  printf("%c\n", char)
+/** Prints an unsigned 8-bit integer (a byte) followed by a newline. */
+export func print(num: uint8) {
+  printf("%llu\n", num as uint64)
 }
 
 /**

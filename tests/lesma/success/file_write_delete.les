@@ -1,7 +1,7 @@
 // file.write / file.delete — run from repo root (cwd).
 let out_path: str = "tests/lesma/success/file_write_delete_out.txt"
 
-file.write(out_path.cstr(), "roundtrip\n")
+file.write(out_path, "roundtrip\n")
 
 let r = file("tests/lesma/success/file_write_delete_out.txt")
 let rText = r.text()
@@ -12,7 +12,7 @@ if rText is null {
     exit(1)
   }
 }
-file.write(out_path.cstr(), r)
+file.write(out_path, r)
 
 let r2 = file("tests/lesma/success/file_write_delete_out.txt")
 let r2Text = r2.text()
@@ -24,7 +24,7 @@ if r2Text is null {
   }
 }
 let alt_path: str = "./tests/lesma/success/file_write_delete_out.txt"
-file.write(alt_path.cstr(), r2)
+file.write(alt_path, r2)
 
 let r3 = file("tests/lesma/success/file_write_delete_out.txt")
 let r3Text = r3.text()

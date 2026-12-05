@@ -1,0 +1,5 @@
+func signedByte(b: int8) -> int {
+  return b as int
+}
+
+print(signedByte(-129))
