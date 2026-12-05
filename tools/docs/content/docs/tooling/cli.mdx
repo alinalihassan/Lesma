@@ -66,6 +66,14 @@ lesma compile path/to/app.les -o bin/app
 ./bin/app
 ```
 
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `LESMA_STDLIB` | Directory of the standard library to compile against. By default `lesma` uses the `stdlib` directory next to its `bin/` directory (or, for a compiler run from its build tree, the repository's `src/stdlib`). |
+| `LESMA_CACHE_DIR` | Where compiled objects are cached (default `~/.lesma/cache`). |
+| `LESMA_NO_CACHE` | Set to any value to disable the object cache. |
+
 ## Next steps
 
 - [Build From Source](/docs/getting-started/build-from-source) if you are compiling Lesma yourself.

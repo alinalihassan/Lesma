@@ -13,8 +13,8 @@
   * the runtime programs in benchmark/programs (`programs`: `lesma run -O3`, primed cache, so
     the time is mostly execution), and
   * the Google Benchmark micro-benchmarks with --runs repetitions (median and stddev).
-`--home DIR` runs lesma with HOME=DIR, i.e. with DIR/.lesma/stdlib, to measure an older build
-against its own stdlib.
+`--home DIR` runs lesma with HOME=DIR. Builds read their own checkout's stdlib; builds from
+before that change read ~/.lesma/stdlib, so this measures one against DIR/.lesma/stdlib.
 
 Wall-clock numbers are only comparable on the same machine; each baseline records the machine,
 LLVM version and git commit. `compare` flags a change only when it exceeds both the relative
@@ -362,7 +362,7 @@ def main() -> int:
     r.add_argument("--note", default="", help="free-form note stored with the baseline")
     r.add_argument("--runs", type=int, default=3, help="suite passes / micro repetitions (default 3)")
     r.add_argument("--bench-dir", default="build/Bench", help="Bench preset build directory")
-    r.add_argument("--home", help="run lesma with HOME=DIR (uses DIR/.lesma/stdlib)")
+    r.add_argument("--home", help="run lesma with HOME=DIR (older builds read DIR/.lesma/stdlib)")
     r.add_argument("--repo-root", help="checkout whose tests/lesma/success the suite runs "
                    "(default: this one), e.g. an older worktree")
     r.set_defaults(func=record)

@@ -5,18 +5,20 @@
 #include <filesystem>
 #include <sstream>
 #include <string>
+#include <vector>
 
-#include "liblesma/AST/AST.h"
-#include "liblesma/Driver/AnalysisDiagnostic.h"
-#include "liblesma/Driver/AnalysisResult.h"
-#include "liblesma/Symbol/Value.h"
-
+#include <llvm/Support/FileSystem.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/SourceMgr.h>
 
 #include <fmt/base.h>
 #include <fmt/color.h>
 #include <fmt/format.h>
+
+#include "liblesma/AST/AST.h"
+#include "liblesma/Driver/AnalysisDiagnostic.h"
+#include "liblesma/Driver/AnalysisResult.h"
+#include "liblesma/Symbol/Value.h"
 #if !defined(_WIN32) && !defined(_WIN64)
 #include <pwd.h>
 #include <unistd.h>
@@ -85,41 +87,62 @@ auto showInline(llvm::SourceMgr* srcMgr, unsigned int bufferId, llvm::SMRange sp
   }
 }
 
-auto getStdDir() -> std::string {
-  std::string homedir;
+auto getHomeDir() -> std::string {
 #if defined(_WIN32) || defined(_WIN64)
-  const char* env = getenv("USERPROFILE");
-  if (env != nullptr) {
-    homedir = env;
-  } else {
-    env = getenv("HOMEDRIVE");
-    const char* path = getenv("HOMEPATH");
-    if (env != nullptr && path != nullptr) {
-      homedir = std::string(env) + path;
-    } else {
-      fmt::print(fg(fmt::color::yellow),
-                 "Warning: Could not determine home directory, using current "
-                 "directory\n");
-      homedir = ".";
-    }
+  if (const char* env = getenv("USERPROFILE"); env != nullptr) {
+    return env;
   }
-  return fmt::format("{}\\.lesma\\stdlib\\", homedir);
+  const char* drive = getenv("HOMEDRIVE");
+  const char* path = getenv("HOMEPATH");
+  if (drive != nullptr && path != nullptr) {
+    return std::string(drive) + path;
+  }
 #else
   if (const char* home = getenv("HOME"); home != nullptr) {
-    homedir = home;
-  } else {
-    struct passwd* pw = getpwuid(getuid());
-    if (pw != nullptr && pw->pw_dir != nullptr) {
-      homedir = pw->pw_dir;
-    } else {
-      fmt::print(fg(fmt::color::yellow),
-                 "Warning: Could not determine home directory, using current "
-                 "directory\n");
-      homedir = ".";
-    }
+    return home;
   }
-  return fmt::format("{}/.lesma/stdlib/", homedir);
+  if (struct passwd* pw = getpwuid(getuid()); pw != nullptr && pw->pw_dir != nullptr) {
+    return pw->pw_dir;
+  }
 #endif
+  fmt::print(fg(fmt::color::yellow),
+             "Warning: Could not determine home directory, using current directory\n");
+  return ".";
+}
+
+auto getStdDir() -> std::string {
+  // Like GOROOT or ZIG_LIB_DIR: an explicit override first, then the toolchain's own copy.
+  static std::string const stdDir = []() -> std::string {
+    if (const char* env = getenv("LESMA_STDLIB"); env != nullptr && *env != '\0') {
+      return (std::filesystem::absolute(env) / "").string();
+    }
+    std::vector<std::filesystem::path> candidates;
+    // Next to the compiler, as release archives and installs lay it out: <prefix>/bin/lesma with
+    // <prefix>/stdlib (~/.lesma/bin/lesma and ~/.lesma/stdlib from get-lesma.sh).
+    std::string const exe = llvm::sys::fs::getMainExecutable(
+        nullptr, reinterpret_cast<void*>(&getStdDir)); // NOLINT(*-reinterpret-cast)
+    if (!exe.empty()) {
+      std::filesystem::path const prefix = std::filesystem::path(exe).parent_path().parent_path();
+      candidates.push_back(prefix / "stdlib");
+      candidates.push_back(prefix / "share" / "lesma" / "stdlib");
+    }
+#ifdef LESMA_SOURCE_STDLIB_DIR
+    // A compiler run from its build tree reads the stdlib straight from the source tree it was
+    // built from: edits apply without a rebuild, and each checkout uses its own stdlib.
+    candidates.emplace_back(LESMA_SOURCE_STDLIB_DIR);
+#endif
+    std::error_code ec;
+    for (const auto& dir : candidates) {
+      if (std::filesystem::is_regular_file(dir / "base.les", ec)) {
+        return (dir.lexically_normal() / "").string();
+      }
+    }
+    fmt::print(fg(fmt::color::yellow),
+               "Warning: Lesma standard library not found next to the compiler; set "
+               "LESMA_STDLIB to its directory\n");
+    return "stdlib/";
+  }();
+  return stdDir;
 }
 
 auto isStdlibSourcePath(const std::string& path) -> bool {

@@ -164,12 +164,6 @@ set(COMMON_SOURCES
   src/liblesma/Driver/FormatCommand.cpp
   )
 
-# Sync the Lesma standard library to ~/.lesma/stdlib (where getStdDir() looks) on every build,
-# so edits under src/stdlib take effect without reconfiguring.
-add_custom_target(lesma_stdlib ALL
-  COMMAND ${CMAKE_COMMAND} -E copy_directory ${STDLIB_DIR} $ENV{HOME}/.lesma/stdlib
-  COMMENT "Syncing Lesma stdlib to $ENV{HOME}/.lesma/stdlib"
-  VERBATIM)
 
 # Libraries required for the compiler itself
 if (LESMA_LLD_SHIM)
@@ -184,7 +178,10 @@ set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 ## Create Library
 add_library(${LIB_NAME} ${COMMON_SOURCES})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
-add_dependencies(${LIB_NAME} lesma_stdlib)
+# The stdlib is read in place (see getStdDir): a compiler run from this build tree uses this
+# checkout's src/stdlib, so stdlib edits apply without a rebuild and worktrees stay separate.
+set_property(SOURCE ${SRC_DIR}/liblesma/Common/Utils.cpp APPEND PROPERTY
+  COMPILE_DEFINITIONS "LESMA_SOURCE_STDLIB_DIR=\"${STDLIB_DIR}\"")
 # Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
 target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
 

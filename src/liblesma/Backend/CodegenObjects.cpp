@@ -116,8 +116,7 @@ auto Codegen::objectCacheDir() -> std::optional<std::string> {
   if (const char* dir = std::getenv("LESMA_CACHE_DIR"); dir != nullptr && *dir != '\0') {
     return std::string(dir);
   }
-  // getStdDir() is `<home>/.lesma/stdlib/`.
-  return (std::filesystem::path(getStdDir()).parent_path().parent_path() / "cache").string();
+  return (std::filesystem::path(getHomeDir()) / ".lesma" / "cache").string();
 }
 
 auto Codegen::compilerBuildIdentity() -> const std::string& {
