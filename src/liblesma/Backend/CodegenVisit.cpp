@@ -73,10 +73,9 @@
 #include "liblesma/Token/TokenType.h"
 #include "liblesma/Typecheck/Typechecker.h"
 
-namespace {
-
-[[nodiscard]] auto makeCallableSignatureKey(const std::string& name,
-                                            const std::vector<lesma::Type*>& types) -> std::string {
+auto lesma::Codegen::makeCallableSignatureKey(const std::string& name,
+                                              const std::vector<lesma::Type*>& types)
+    -> std::string {
   std::string key = name;
   for (lesma::Type* type : types) {
     key += "|" + (type != nullptr ? type->toString() : "?");
@@ -84,7 +83,7 @@ namespace {
   return key;
 }
 
-[[nodiscard]] auto makeResolvedCallableKey(const lesma::Value* symbol) -> std::string {
+auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std::string {
   if (symbol == nullptr) {
     return {};
   }
@@ -103,11 +102,9 @@ namespace {
   return makeCallableSignatureKey(symbol->getName(), lookupArgs);
 }
 
-/** Vtable initializers must reference Function* in the emitting module; imported codegen may still
- *  hold pointers into a module that was already moved to the JIT. */
-[[nodiscard]] auto materializeVtableFunctionPointer(llvm::Module* mod,
-                                                    llvm::PointerType* ptrTyTyped, lesma::Value* rs)
-    -> llvm::Constant* {
+auto lesma::Codegen::materializeVtableFunctionPointer(llvm::Module* mod,
+                                                      llvm::PointerType* ptrTyTyped,
+                                                      lesma::Value* rs) -> llvm::Constant* {
   if (rs == nullptr) {
     return nullptr;
   }
@@ -138,8 +135,8 @@ namespace {
   return llvm::ConstantExpr::getBitCast(fn, ptrTyTyped);
 }
 
-[[nodiscard]] auto remapVtableSlotConstant(llvm::Module* mod, llvm::PointerType* ptrTyTyped,
-                                           llvm::Constant* c) -> llvm::Constant* {
+auto lesma::Codegen::remapVtableSlotConstant(llvm::Module* mod, llvm::PointerType* ptrTyTyped,
+                                             llvm::Constant* c) -> llvm::Constant* {
   if (c == nullptr || llvm::isa<llvm::ConstantPointerNull>(c)) {
     return c;
   }
@@ -172,8 +169,6 @@ namespace {
   }
   return llvm::ConstantExpr::getBitCast(local, ptrTyTyped);
 }
-
-} // namespace
 
 using namespace lesma;
 
@@ -711,10 +706,8 @@ auto Codegen::releaseLoopSlotBeforeReinit(llvm::Value* slot, lesma::Type* type,
   emitReleaseTrackedSlot(ArcTrackedSlot{slot, type, storesFuncValuePair});
 }
 
-namespace {
-[[nodiscard]] auto typeContainsUnboundGenericImpl(lesma::Type* type,
-                                                  std::unordered_set<lesma::Type*>& active)
-    -> bool {
+auto Codegen::typeContainsUnboundGenericImpl(lesma::Type* type,
+                                             std::unordered_set<lesma::Type*>& active) -> bool {
   if (type == nullptr) {
     return false;
   }
@@ -774,11 +767,10 @@ namespace {
   return false;
 }
 
-[[nodiscard]] auto typeContainsUnboundGeneric(lesma::Type* type) -> bool {
+auto Codegen::typeContainsUnboundGeneric(lesma::Type* type) -> bool {
   std::unordered_set<lesma::Type*> active;
   return typeContainsUnboundGenericImpl(type, active);
 }
-} // namespace
 
 auto Codegen::genericMethodMapForSelf(
     std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>>&
@@ -6941,8 +6933,7 @@ auto Codegen::visit(const SuperExpr* node) -> void {
   throw CodegenError(node->getSpan(), "`super` must be used as super.method(...)");
 }
 
-namespace {
-[[nodiscard]] auto isStrBoxLesmaType(lesma::Type* t) -> bool {
+auto Codegen::isStrBoxLesmaType(lesma::Type* t) -> bool {
   if (t == nullptr) {
     return false;
   }
@@ -6953,10 +6944,7 @@ namespace {
   return b->isBuiltinStringClass();
 }
 
-/// Pointers we may free after copying in \c emitCstrConcatValues: results of \c emitMalloc (format
-/// helpers, prior concat buffers). Excludes literals (\c llvm::Constant / globals), loads
-/// (e.g. \c str.cstr() storage), and any non-malloc calls.
-[[nodiscard]] auto stripPtrValue(llvm::Value* v) -> llvm::Value* {
+auto Codegen::stripPtrValue(llvm::Value* v) -> llvm::Value* {
   while (v != nullptr) {
     if (auto* ce = llvm::dyn_cast<llvm::CastInst>(v)) {
       if (!ce->getType()->isPointerTy()) {
@@ -6970,7 +6958,7 @@ namespace {
   return v;
 }
 
-[[nodiscard]] auto isOwnedMallocCstrBuffer(llvm::Value* v) -> bool {
+auto Codegen::isOwnedMallocCstrBuffer(llvm::Value* v) -> bool {
   if (v == nullptr || llvm::isa<llvm::Constant>(v)) {
     return false;
   }
@@ -6989,7 +6977,6 @@ namespace {
   llvm::StringRef calleeName = callee->getName();
   return std::string_view{calleeName.data(), calleeName.size()} == codegen::runtime::MALLOC;
 }
-} // namespace
 
 auto Codegen::emitCstrConcatValues(llvm::SMRange span, llvm::Value* a, llvm::Value* b)
     -> llvm::Value* {

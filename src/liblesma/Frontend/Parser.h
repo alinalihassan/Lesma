@@ -26,12 +26,20 @@ public:
 };
 
 class Parser {
+  [[nodiscard]] static auto lineOf(llvm::SourceMgr* srcMgr, llvm::SMLoc loc) -> unsigned;
+
+  [[nodiscard]] static auto lineOf(llvm::SourceMgr* srcMgr, llvm::SMRange span, bool useEnd = false)
+      -> unsigned;
+
+  struct LeadingTriviaBlock;
+
+  class TriviaAttacher;
+
 public:
   explicit Parser(std::vector<Token*> tokens,
                   std::vector<AnalysisDiagnostic>* diagnosticSink = nullptr,
                   std::shared_ptr<llvm::SourceMgr> diagnosticSpanSrcMgr = nullptr,
-                  unsigned diagnosticSpanBufferId = 0,
-                  std::string diagnosticSpanDisplayPath = {})
+                  unsigned diagnosticSpanBufferId = 0, std::string diagnosticSpanDisplayPath = {})
       : tokens(std::move(tokens)), diagnosticsOut(diagnosticSink),
         diagnosticSpanSrcMgr(std::move(diagnosticSpanSrcMgr)),
         diagnosticSpanBufferId(diagnosticSpanBufferId),
@@ -173,8 +181,8 @@ private:
   auto parseParameterList(bool allowVarargsEllipsis) -> ParameterListParseResult;
 
   auto parseFunctionDeclaration(bool methodIsPrivate = false,
-                                bool declaresInheritanceOverload = false, bool methodIsStatic = false)
-      -> std::unique_ptr<Statement>;
+                                bool declaresInheritanceOverload = false,
+                                bool methodIsStatic = false) -> std::unique_ptr<Statement>;
   auto parseExport() -> std::unique_ptr<Statement>;
   auto parseImport() -> std::unique_ptr<Statement>;
   auto parseTypeAlias() -> std::unique_ptr<Statement>;
@@ -230,7 +238,8 @@ private:
   auto parseFunctionCall() -> std::unique_ptr<Expression>;
   auto parseListLiteral() -> std::unique_ptr<Expression>;
   auto parseDictLiteral() -> std::unique_ptr<Expression>;
-  /** After `=>`, when the arm body starts with `{`, disambiguate dict literal `{ "k": v }` vs block. */
+  /** After `=>`, when the arm body starts with `{`, disambiguate dict literal `{ "k": v }` vs
+   * block. */
   [[nodiscard]] auto matchArmOpeningBraceBeginsDictLiteral() -> bool;
 
   // Lookahead: true if from current position we have IDENTIFIER LESS type-list

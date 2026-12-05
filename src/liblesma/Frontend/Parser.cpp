@@ -22,23 +22,20 @@
 
 using namespace lesma;
 
-namespace {
-
-[[nodiscard]] auto lineOf(llvm::SourceMgr* srcMgr, llvm::SMLoc loc) -> unsigned {
+auto Parser::lineOf(llvm::SourceMgr* srcMgr, llvm::SMLoc loc) -> unsigned {
   return srcMgr->getLineAndColumn(loc).first;
 }
 
-[[nodiscard]] auto lineOf(llvm::SourceMgr* srcMgr, llvm::SMRange span, bool useEnd = false)
-    -> unsigned {
+auto Parser::lineOf(llvm::SourceMgr* srcMgr, llvm::SMRange span, bool useEnd) -> unsigned {
   return lineOf(srcMgr, useEnd ? span.End : span.Start);
 }
 
-struct LeadingTriviaBlock {
+struct Parser::LeadingTriviaBlock {
   unsigned extraBlankLinesBefore = 0;
   std::vector<CommentTrivia> comments;
 };
 
-class TriviaAttacher {
+class Parser::TriviaAttacher {
 public:
   TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& tokens) : srcMgr(srcMgr) {
     if (srcMgr == nullptr) {
@@ -421,8 +418,6 @@ private:
     }
   }
 };
-
-} // namespace
 
 template <TokenType type, TokenType... remaining_types>
 auto Parser::advanceIfMatchAny() -> bool {

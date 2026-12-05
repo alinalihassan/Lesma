@@ -28,10 +28,8 @@
 
 using namespace lesma;
 
-namespace {
-
 template <typename F>
-void maybeTimed(Timer* timerPtr, const std::string& label, F&& fn) {
+void lesma::Driver::maybeTimed(Timer* timerPtr, const std::string& label, F&& fn) {
   if (timerPtr != nullptr) {
     timerPtr->measure(label, std::forward<F>(fn));
   } else {
@@ -40,8 +38,8 @@ void maybeTimed(Timer* timerPtr, const std::string& label, F&& fn) {
 }
 
 template <typename F>
-void maybeTimedFile(Timer* timerPtr, const std::string& phase, const std::string& fileLabel,
-                    F&& fn) {
+void lesma::Driver::maybeTimedFile(Timer* timerPtr, const std::string& phase,
+                                   const std::string& fileLabel, F&& fn) {
   if (timerPtr != nullptr) {
     timerPtr->measureFile(phase, fileLabel, std::forward<F>(fn));
   } else {
@@ -49,7 +47,7 @@ void maybeTimedFile(Timer* timerPtr, const std::string& phase, const std::string
   }
 }
 
-void displayWarnings(const lesma::AnalysisResult& result) {
+void lesma::Driver::displayWarnings(const lesma::AnalysisResult& result) {
   if (result.suppressWarnings) {
     return;
   }
@@ -60,8 +58,6 @@ void displayWarnings(const lesma::AnalysisResult& result) {
     lesma::showAnalysisDiagnostic(result, d, false);
   }
 }
-
-} // namespace
 
 auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> AnalysisResult {
   AnalysisResult result;
@@ -78,7 +74,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
 
   try {
     bool readFailed = false;
-    maybeTimedFile(phaseTimer, "Reading", result.mainFilePath, [&]() -> void {
+    Driver::maybeTimedFile(phaseTimer, "Reading", result.mainFilePath, [&]() -> void {
       if (options->sourceType == SourceType::FILE) {
         auto buffer = llvm::MemoryBuffer::getFileAsStream(options->source);
         if (!buffer) {
@@ -117,7 +113,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
 
   std::unique_ptr<Lexer> lexer;
   try {
-    maybeTimedFile(phaseTimer, "Lexing", result.mainFilePath, [&]() -> void {
+    Driver::maybeTimedFile(phaseTimer, "Lexing", result.mainFilePath, [&]() -> void {
       lexer = std::make_unique<Lexer>(srcMgr, &result.diagnostics, result.mainFilePath);
       lexer->scanAll();
       if ((options->debug & Debug::LEXER) != Debug::NONE) {
@@ -147,7 +143,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
 
   std::unique_ptr<Parser> parser;
   try {
-    maybeTimedFile(phaseTimer, "Parsing", result.mainFilePath, [&]() -> void {
+    Driver::maybeTimedFile(phaseTimer, "Parsing", result.mainFilePath, [&]() -> void {
       parser = std::make_unique<Parser>(lexer->getTokens(), &result.diagnostics, srcMgr,
                                         mainBufferId, result.mainFilePath);
       parser->parse();
@@ -181,8 +177,8 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
       &result.diagnostics, srcMgr, mainBufferId, phaseTimer);
   typechecker.setBuildImportIndexes(buildIndex);
   try {
-    maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
-                   [&]() -> void { typechecker.run(parser->getAst()); });
+    Driver::maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
+                           [&]() -> void { typechecker.run(parser->getAst()); });
     result.sourceMgr = std::move(srcMgr);
     result.mainBufferId = mainBufferId;
     result.parser = std::move(parser);

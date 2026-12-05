@@ -132,6 +132,44 @@ struct CodegenProgramState {
 };
 
 class Codegen final : public ASTVisitor {
+  enum class BuiltinIntrinsicKind : std::uint8_t;
+
+  [[nodiscard]] static auto classifyBuiltinIntrinsic(std::string_view name)
+      -> std::optional<BuiltinIntrinsicKind>;
+
+  [[nodiscard]] static auto llvmErrorToString(Error err) -> std::string;
+
+  [[nodiscard]] static auto makeCallableSignatureKey(const std::string& name,
+                                                     const std::vector<lesma::Type*>& types)
+      -> std::string;
+
+  [[nodiscard]] static auto makeResolvedCallableKey(const lesma::Value* symbol) -> std::string;
+
+  /** Vtable initializers must reference Function* in the emitting module; imported codegen may
+   * still hold pointers into a module that was already moved to the JIT. */
+  [[nodiscard]] static auto materializeVtableFunctionPointer(llvm::Module* mod,
+                                                             llvm::PointerType* ptrTyTyped,
+                                                             lesma::Value* rs) -> llvm::Constant*;
+
+  [[nodiscard]] static auto remapVtableSlotConstant(llvm::Module* mod,
+                                                    llvm::PointerType* ptrTyTyped,
+                                                    llvm::Constant* c) -> llvm::Constant*;
+
+  [[nodiscard]] static auto typeContainsUnboundGenericImpl(lesma::Type* type,
+                                                           std::unordered_set<lesma::Type*>& active)
+      -> bool;
+
+  [[nodiscard]] static auto typeContainsUnboundGeneric(lesma::Type* type) -> bool;
+
+  [[nodiscard]] static auto isStrBoxLesmaType(lesma::Type* t) -> bool;
+
+  /// Pointers we may free after copying in \c emitCstrConcatValues: results of \c emitMalloc
+  /// (format helpers, prior concat buffers). Excludes literals (\c llvm::Constant / globals), loads
+  /// (e.g. \c str.cstr() storage), and any non-malloc calls.
+  [[nodiscard]] static auto stripPtrValue(llvm::Value* v) -> llvm::Value*;
+
+  [[nodiscard]] static auto isOwnedMallocCstrBuffer(llvm::Value* v) -> bool;
+
   /// Set for the main module; imports borrow the main module's (see CodegenProgramState). Declared
   /// first so the LLVM context and JIT outlive everything below that refers to them.
   std::unique_ptr<CodegenProgramState> ownedProgramState;

@@ -6,9 +6,7 @@
 #include <lsp/uri.h>
 
 namespace lesma::lsp_srv {
-namespace {
-
-[[nodiscard]] auto canonicalFilePath(const ::lsp::DocumentUri& uri) -> std::optional<std::string> {
+auto DocumentStore::canonicalFilePath(const ::lsp::DocumentUri& uri) -> std::optional<std::string> {
   std::string const full = uri.toString();
   if (full.rfind("file:", 0) != 0) {
     return std::nullopt;
@@ -29,7 +27,7 @@ namespace {
   return decoded;
 }
 
-[[nodiscard]] auto stableFileUriKey(const ::lsp::DocumentUri& uri) -> std::string {
+auto DocumentStore::stableFileUriKey(const ::lsp::DocumentUri& uri) -> std::string {
   // Clients may send file: URIs that differ by casing or encoding from didOpen; map to a
   // canonical path so hover/definition/completion find the same document as diagnostics.
   if (std::optional<std::string> canon = canonicalFilePath(uri)) {
@@ -38,15 +36,13 @@ namespace {
   return uri.toString();
 }
 
-[[nodiscard]] auto documentPathForUri(const ::lsp::DocumentUri& uri) -> std::string {
+auto DocumentStore::documentPathForUri(const ::lsp::DocumentUri& uri) -> std::string {
   if (std::optional<std::string> canon = canonicalFilePath(uri)) {
     return *canon;
   }
   std::string rawPath(uri.path().data(), uri.path().size());
   return ::lsp::Uri::decode(rawPath);
 }
-
-} // namespace
 
 void DocumentStore::open(const ::lsp::DocumentUri& uri, std::int32_t version, std::string text) {
   std::string key = uriToKey(uri);

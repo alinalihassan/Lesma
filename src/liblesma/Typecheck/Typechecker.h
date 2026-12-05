@@ -54,6 +54,38 @@ struct ResolvedMethodCallInfo {
  * file.
  */
 class Typechecker final : public ASTVisitor {
+  static auto makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames)
+      -> std::string;
+
+  static auto makeSpecializedDisplayName(Type* classTemplate,
+                                         const std::vector<std::string>& genericParamNames,
+                                         const std::unordered_map<std::string, Type*>& env)
+      -> std::string;
+
+  static void insertGenericParamSymbols(SymbolTable* genericsScope,
+                                        const std::vector<lesma::GenericParamDecl>& genericParams,
+                                        const std::unordered_map<std::string, Type*>& genericTypes,
+                                        const std::string& mainFilePath);
+
+  [[nodiscard]] static auto isControlFlowTerminator(const Statement* stmt) -> bool;
+
+  /** Compares override soundness for a vtable slot: same trailing parameters and return type as the
+   *  inherited callable; receiver (field 0) may differ structurally (subclass `self`). */
+  [[nodiscard]] static auto virtualOverrideSignaturesMatch(Type* derivedFn, Type* baseFn) -> bool;
+
+  [[nodiscard]] static auto typecheckingImportPathsInProgress() -> std::unordered_set<std::string>&;
+
+  struct TypecheckImportActiveGuard;
+
+  [[nodiscard]] static auto normalizeUnionNarrowingIntegerLiteral(const std::string& value)
+      -> std::string;
+
+  [[nodiscard]] static auto normalizeUnionNarrowingFloatLiteral(const std::string& value)
+      -> std::string;
+
+  [[nodiscard]] static auto appendUnionNarrowingLiteralKey(std::string& out, const Literal* lit)
+      -> bool;
+
   std::unique_ptr<SymbolTable> rootScope;
   SymbolTable* scope = nullptr;
   std::vector<std::unique_ptr<Type>> typeCache;

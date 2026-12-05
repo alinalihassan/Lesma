@@ -91,15 +91,11 @@ using namespace lesma;
 using namespace llvm;
 using namespace llvm::orc;
 
-namespace {
-
-[[nodiscard]] auto llvmErrorToString(Error err) -> std::string {
+auto Codegen::llvmErrorToString(Error err) -> std::string {
   std::string msg;
   handleAllErrors(std::move(err), [&](const ErrorInfoBase& ei) { msg = ei.message(); });
   return msg.empty() ? "unknown error" : msg;
 }
-
-} // namespace
 
 Codegen::~Codegen() {
   // The program state is destroyed after every other member (it holds the LLVM context), but the

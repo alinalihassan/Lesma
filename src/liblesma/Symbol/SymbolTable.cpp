@@ -17,9 +17,7 @@
 
 using namespace lesma;
 
-namespace {
-
-[[nodiscard]] auto sameResolvedModulePath(const std::string& a, const std::string& b) -> bool {
+auto SymbolTable::sameResolvedModulePath(const std::string& a, const std::string& b) -> bool {
   if (a.empty() || b.empty()) {
     return false;
   }
@@ -37,8 +35,6 @@ namespace {
   }
   return std::filesystem::equivalent(pa, pb, ec) && !ec;
 }
-
-} // namespace
 
 Field::Field(std::string n, Type* t) : name(std::move(n)), type(t) {}
 
@@ -83,8 +79,9 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
 }
 
 auto SymbolTable::matchGenericUnionAgainstUnion(
-    const std::vector<Type*>& formalMembers, size_t formalIndex, const std::vector<Type*>& argMembers,
-    std::vector<bool>& usedArg, std::unordered_map<std::string, Type*> trialBindings,
+    const std::vector<Type*>& formalMembers, size_t formalIndex,
+    const std::vector<Type*>& argMembers, std::vector<bool>& usedArg,
+    std::unordered_map<std::string, Type*> trialBindings,
     std::unordered_map<std::string, Type*>& genericBindings, FunctionLookupKind lookupKind,
     std::set<std::pair<Type*, Type*>>& activePairs) -> bool {
   if (formalIndex == formalMembers.size()) {
@@ -118,9 +115,10 @@ auto SymbolTable::matchGenericUnionAgainstUnion(
   return false;
 }
 
-auto SymbolTable::matchGenericParameter(
-    Type* formalTy, Type* argTy, std::unordered_map<std::string, Type*>& genericBindings,
-    FunctionLookupKind lookupKind, std::set<std::pair<Type*, Type*>>& activePairs) -> bool {
+auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
+                                        std::unordered_map<std::string, Type*>& genericBindings,
+                                        FunctionLookupKind lookupKind,
+                                        std::set<std::pair<Type*, Type*>>& activePairs) -> bool {
   if (formalTy == nullptr || argTy == nullptr) {
     return formalTy == argTy;
   }
@@ -383,8 +381,8 @@ auto selectBestFunctionTypeMatch(const std::vector<Type*>& candidateFunctionType
       continue;
     }
 
-    bool candidateWins = bestCandidate == nullptr ||
-                         SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
+    bool candidateWins =
+        bestCandidate == nullptr || SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
     if (candidateWins) {
       bestRanks = std::move(candidateRanks);
       bestCandidate = funcTy;
@@ -449,8 +447,8 @@ auto selectBestFunctionTypeMatchTail(const std::vector<Type*>& candidateFunction
       continue;
     }
 
-    bool candidateWins = bestCandidate == nullptr ||
-                         SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
+    bool candidateWins =
+        bestCandidate == nullptr || SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
     if (candidateWins) {
       bestRanks = std::move(candidateRanks);
       bestCandidate = funcTy;
@@ -465,8 +463,7 @@ auto selectBestFunctionTypeMatchTail(const std::vector<Type*>& candidateFunction
 auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Type*> paramTypes,
                                  FunctionLookupKind lookupKind, Type* excludeFormalReceiverClass,
                                  Type* requiredDeclaredInClass,
-                                 std::optional<size_t> requiredGenericArity)
-    -> Value* {
+                                 std::optional<size_t> requiredGenericArity) -> Value* {
   auto range = symbols.equal_range(name);
   Value* bestCandidate = nullptr;
   std::vector<int> bestRanks;
@@ -530,8 +527,8 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
       continue;
     }
 
-    bool candidateWins = bestCandidate == nullptr ||
-                         SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
+    bool candidateWins =
+        bestCandidate == nullptr || SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
     if (!candidateWins && bestCandidate != nullptr && candidateRanks.size() == bestRanks.size()) {
       bool const ranksEqual =
           std::equal(candidateRanks.begin(), candidateRanks.end(), bestRanks.begin());
@@ -631,8 +628,8 @@ auto SymbolTable::lookupSuperClassMethod(
       continue;
     }
 
-    bool candidateWins = bestCandidate == nullptr ||
-                         SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
+    bool candidateWins =
+        bestCandidate == nullptr || SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
     if (!candidateWins && bestCandidate != nullptr && candidateRanks.size() == bestRanks.size()) {
       bool const ranksEqual =
           std::equal(candidateRanks.begin(), candidateRanks.end(), bestRanks.begin());
@@ -708,15 +705,14 @@ auto SymbolTable::lookupSuperClassMethod(
       if (!paramsMatch2) {
         continue;
       }
-      bool wins2 = withLlvm == nullptr ||
-                   SymbolTable::rankVectorBetter(candidateRanks2, withLlvmRanks);
+      bool wins2 =
+          withLlvm == nullptr || SymbolTable::rankVectorBetter(candidateRanks2, withLlvmRanks);
       if (wins2) {
         withLlvmRanks = std::move(candidateRanks2);
         withLlvm = cand;
       }
     }
-    if (withLlvm != nullptr &&
-        !SymbolTable::rankVectorBetter(bestRanks, withLlvmRanks) &&
+    if (withLlvm != nullptr && !SymbolTable::rankVectorBetter(bestRanks, withLlvmRanks) &&
         !SymbolTable::rankVectorBetter(withLlvmRanks, bestRanks)) {
       bestCandidate = withLlvm;
     }
@@ -966,14 +962,14 @@ auto SymbolTable::getChild(const std::string& scopeId) -> SymbolTable* {
 }
 
 auto SymbolTable::cloneSubtreeForCodegen(SymbolTable* newParent,
-                                           std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
+                                         std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
     -> std::unique_ptr<SymbolTable> {
   auto owned = std::make_unique<SymbolTable>(newParent);
   SymbolTable* dst = owned.get();
   oldToNew[this] = dst;
 
   for (const auto& [key, sym] : symbols) {
-    (void)key;
+    (void) key;
     auto c = std::make_unique<Value>(*sym);
     c->setLlvmValue(nullptr);
     dst->insertSymbol(std::move(c));
@@ -991,8 +987,8 @@ auto SymbolTable::cloneSubtreeForCodegen(SymbolTable* newParent,
   return owned;
 }
 
-auto SymbolTable::attachClonedChild(std::string const& blockName, std::unique_ptr<SymbolTable> child)
-    -> SymbolTable* {
+auto SymbolTable::attachClonedChild(std::string const& blockName,
+                                    std::unique_ptr<SymbolTable> child) -> SymbolTable* {
   int idx = 1;
   while (children.contains(blockName + std::to_string(idx))) {
     idx++;
@@ -1014,7 +1010,7 @@ auto SymbolTable::remapValueBodyScopesForCodegenClone(
     }
   }
   for (auto& [k, ch] : children) {
-    (void)k;
+    (void) k;
     ch->remapValueBodyScopesForCodegenClone(oldToNew);
   }
 }

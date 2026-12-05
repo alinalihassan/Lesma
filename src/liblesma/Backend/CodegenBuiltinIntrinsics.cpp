@@ -13,9 +13,8 @@
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma {
-namespace {
 
-enum class BuiltinIntrinsicKind : std::uint8_t {
+enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   CstrByteAt,
   CstrByteSet,
   StrConcat,
@@ -34,7 +33,7 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
   Hashable,
 };
 
-[[nodiscard]] auto classifyBuiltinIntrinsic(std::string_view name)
+auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
     -> std::optional<BuiltinIntrinsicKind> {
   static const std::unordered_map<std::string_view, BuiltinIntrinsicKind> kTable = {
       {"__cstr_byte_at", BuiltinIntrinsicKind::CstrByteAt},
@@ -60,8 +59,6 @@ enum class BuiltinIntrinsicKind : std::uint8_t {
   }
   return it->second;
 }
-
-} // namespace
 
 auto Codegen::isListIntrinsicName(const std::string& functionName) const -> bool {
   return classifyBuiltinIntrinsic(functionName).has_value();

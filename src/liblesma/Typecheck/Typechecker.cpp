@@ -30,9 +30,8 @@
 
 namespace lesma {
 
-namespace {
-
-auto makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames) -> std::string {
+auto Typechecker::makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames)
+    -> std::string {
   if (genericParamNames.empty()) {
     return {};
   }
@@ -47,9 +46,10 @@ auto makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames)
   return suffix;
 }
 
-auto makeSpecializedDisplayName(Type* classTemplate,
-                                const std::vector<std::string>& genericParamNames,
-                                const std::unordered_map<std::string, Type*>& env) -> std::string {
+auto Typechecker::makeSpecializedDisplayName(Type* classTemplate,
+                                             const std::vector<std::string>& genericParamNames,
+                                             const std::unordered_map<std::string, Type*>& env)
+    -> std::string {
   if (classTemplate == nullptr) {
     return {};
   }
@@ -77,10 +77,9 @@ auto makeSpecializedDisplayName(Type* classTemplate,
   return result;
 }
 
-void insertGenericParamSymbols(SymbolTable* genericsScope,
-                               const std::vector<lesma::GenericParamDecl>& genericParams,
-                               const std::unordered_map<std::string, Type*>& genericTypes,
-                               const std::string& mainFilePath) {
+void Typechecker::insertGenericParamSymbols(
+    SymbolTable* genericsScope, const std::vector<lesma::GenericParamDecl>& genericParams,
+    const std::unordered_map<std::string, Type*>& genericTypes, const std::string& mainFilePath) {
   if (genericsScope == nullptr) {
     return;
   }
@@ -98,15 +97,13 @@ void insertGenericParamSymbols(SymbolTable* genericsScope,
   }
 }
 
-[[nodiscard]] auto isControlFlowTerminator(const Statement* stmt) -> bool {
+auto Typechecker::isControlFlowTerminator(const Statement* stmt) -> bool {
   return stmt != nullptr && (llvm::dyn_cast_if_present<Return>(stmt) != nullptr ||
                              llvm::dyn_cast_if_present<Break>(stmt) != nullptr ||
                              llvm::dyn_cast_if_present<Continue>(stmt) != nullptr);
 }
 
-/** Compares override soundness for a vtable slot: same trailing parameters and return type as the
- *  inherited callable; receiver (field 0) may differ structurally (subclass `self`). */
-[[nodiscard]] auto virtualOverrideSignaturesMatch(Type* derivedFn, Type* baseFn) -> bool {
+auto Typechecker::virtualOverrideSignaturesMatch(Type* derivedFn, Type* baseFn) -> bool {
   if (derivedFn == nullptr || baseFn == nullptr) {
     return false;
   }
@@ -145,12 +142,12 @@ void insertGenericParamSymbols(SymbolTable* genericsScope,
   return dr->isEqual(br);
 }
 
-[[nodiscard]] auto typecheckingImportPathsInProgress() -> std::unordered_set<std::string>& {
+auto Typechecker::typecheckingImportPathsInProgress() -> std::unordered_set<std::string>& {
   thread_local std::unordered_set<std::string> paths;
   return paths;
 }
 
-struct TypecheckImportActiveGuard {
+struct Typechecker::TypecheckImportActiveGuard {
   std::string key;
 
   explicit TypecheckImportActiveGuard(std::string normalizedPath) : key(std::move(normalizedPath)) {
@@ -166,8 +163,6 @@ struct TypecheckImportActiveGuard {
   TypecheckImportActiveGuard(TypecheckImportActiveGuard&&) = delete;
   auto operator=(TypecheckImportActiveGuard&&) -> TypecheckImportActiveGuard& = delete;
 };
-
-} // namespace
 
 auto Typechecker::traitExistentialBaseName(const std::string& displayName) -> std::string {
   if (const auto pos = displayName.find('<'); pos != std::string::npos) {
@@ -4752,16 +4747,14 @@ auto Typechecker::assignmentStorageTypeForDotLhs(const DotOp* lhs, Type* fallbac
   return field != nullptr && field->type != nullptr ? field->type : fallbackType;
 }
 
-namespace {
-
-[[nodiscard]] auto normalizeUnionNarrowingIntegerLiteral(const std::string& value) -> std::string {
+auto Typechecker::normalizeUnionNarrowingIntegerLiteral(const std::string& value) -> std::string {
   if (auto v = parseLesmaIntegerLiteral(value)) {
     return fmt::format("{}", *v);
   }
   return value;
 }
 
-[[nodiscard]] auto normalizeUnionNarrowingFloatLiteral(const std::string& value) -> std::string {
+auto Typechecker::normalizeUnionNarrowingFloatLiteral(const std::string& value) -> std::string {
   try {
     return fmt::format("{:.17g}", std::stod(value));
   } catch (...) {
@@ -4769,7 +4762,7 @@ namespace {
   }
 }
 
-[[nodiscard]] auto appendUnionNarrowingLiteralKey(std::string& out, const Literal* lit) -> bool {
+auto Typechecker::appendUnionNarrowingLiteralKey(std::string& out, const Literal* lit) -> bool {
   if (lit == nullptr) {
     return false;
   }
@@ -4800,8 +4793,6 @@ namespace {
     return false;
   }
 }
-
-} // namespace
 
 auto Typechecker::appendUnionNarrowingExprKey(std::string& out, const Expression* expr) const
     -> bool {
