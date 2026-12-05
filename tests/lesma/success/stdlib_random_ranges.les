@@ -1,0 +1,176 @@
+// random: results stay in their documented ranges. Fixed seeds keep this free of flakiness.
+from random import Random
+import random
+
+let rng = Random(1234)
+
+// randInt is inclusive at both ends and reaches both of them.
+var sawLow = false
+var sawHigh = false
+var n = 0
+while n < 2000 {
+  let v = rng.randInt(-3, 3)
+  if v < -3 or v > 3 {
+    exit(1)
+  }
+  if v == -3 {
+    sawLow = true
+  }
+  if v == 3 {
+    sawHigh = true
+  }
+  n += 1
+}
+if not sawLow or not sawHigh {
+  exit(2)
+}
+
+// Bounds in either order; a one-value range.
+n = 0
+while n < 200 {
+  let swapped = rng.randInt(10, 5)
+  if swapped < 5 or swapped > 10 {
+    exit(3)
+  }
+  if rng.randInt(7, 7) != 7 {
+    exit(4)
+  }
+  n += 1
+}
+
+// randBelow: [0, n), and 0 for n <= 0.
+if rng.randBelow(1) != 0 or rng.randBelow(0) != 0 or rng.randBelow(-5) != 0 {
+  exit(5)
+}
+// Every residue of a small range shows up about equally often (no modulo bias to speak of).
+var counts = [0, 0, 0, 0, 0, 0]
+n = 0
+while n < 60000 {
+  let residue = rng.randBelow(6)
+  counts[residue] = counts[residue] + 1
+  n += 1
+}
+for c in counts {
+  if c < 9500 or c > 10500 {
+    exit(6)
+  }
+}
+
+// randFloat in [0, 1), uniform in [low, high).
+var lowest = 1.0
+var highest = 0.0
+n = 0
+while n < 10000 {
+  let f = rng.randFloat()
+  if f < 0.0 or f >= 1.0 {
+    exit(7)
+  }
+  if f < lowest {
+    lowest = f
+  }
+  if f > highest {
+    highest = f
+  }
+  let u = rng.uniform(-2.5, 4.0)
+  if u < -2.5 or u >= 4.0 {
+    exit(8)
+  }
+  n += 1
+}
+if lowest > 0.01 or highest < 0.99 {
+  exit(9)
+}
+
+// chance: never at 0, always at 1, roughly p in between.
+var hits = 0
+n = 0
+while n < 10000 {
+  if rng.chance(0.0) {
+    exit(10)
+  }
+  if not rng.chance(1.0) {
+    exit(11)
+  }
+  if rng.chance(0.25) {
+    hits += 1
+  }
+  n += 1
+}
+if hits < 2300 or hits > 2700 {
+  exit(12)
+}
+
+// gauss: sample mean and standard deviation close to the requested ones.
+let g = Random(99)
+var total = 0.0
+var squares = 0.0
+let count = 20000
+n = 0
+while n < count {
+  let x = g.gauss(10.0, 2.0)
+  total += x
+  squares += x * x
+  n += 1
+}
+let mean = total / count as float
+let variance = squares / count as float - mean * mean
+if mean < 9.95 or mean > 10.05 {
+  exit(13)
+}
+if variance < 3.8 or variance > 4.2 {
+  exit(14)
+}
+
+// Bytes and hex tokens.
+let bytes = rng.randBytes(37)
+if bytes.len() != 37 {
+  exit(15)
+}
+for b in bytes {
+  if b < 0 or b > 255 {
+    exit(16)
+  }
+}
+if rng.randBytes(0).len() != 0 {
+  exit(17)
+}
+let token = rng.hexToken(16)
+if token.len() != 32 {
+  exit(18)
+}
+var i = 0
+while i < token.len() {
+  let code = token.byteAt(i)
+  let digit = code >= 48 and code <= 57
+  let letter = code >= 97 and code <= 102
+  if not digit and not letter {
+    exit(19)
+  }
+  i += 1
+}
+if rng.hexToken(0) != "" {
+  exit(20)
+}
+// Two tokens from one generator differ.
+if rng.hexToken(8) == rng.hexToken(8) {
+  exit(21)
+}
+
+// Module-level functions, on the shared generator (seeded from the OS unless seed() is called).
+let d = random.randInt(1, 6)
+if d < 1 or d > 6 {
+  exit(22)
+}
+let shared = random.randFloat()
+if shared < 0.0 or shared >= 1.0 {
+  exit(23)
+}
+if random.hexToken(4).len() != 8 {
+  exit(24)
+}
+// Random() draws its seed from the OS: two such generators practically never agree.
+let e1 = Random()
+let e2 = Random()
+if e1.nextUint64() == e2.nextUint64() and e1.nextUint64() == e2.nextUint64() {
+  exit(25)
+}

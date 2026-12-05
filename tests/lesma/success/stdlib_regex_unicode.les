@@ -1,0 +1,78 @@
+import regex
+
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+func found(pattern: str, text: str) -> str {
+  let m = regex.search(pattern, text)
+  if m is not null {
+    return m.text()
+  }
+  return "<none>"
+}
+
+func foundWithFlags(pattern: str, flags: str, text: str) -> str {
+  let compiled = regex.compile(pattern, flags).unwrap()
+  if compiled is not null {
+    let hit = compiled.search(text)
+    if hit is not null {
+      return hit.text()
+    }
+  }
+  return "<none>"
+}
+
+func everyMatch(pattern: str, text: str) -> str {
+  var parts: list<str> = []
+  for m in regex.findAll(pattern, text) {
+    parts.push(m.text())
+  }
+  return "|".join(parts)
+}
+
+// Offsets are bytes; a character is a whole UTF-8 sequence.
+let m = regex.search("é+", "aééb")
+if m is null {
+  exit(1)
+}
+check(m.text() == "éé" and m.start() == 1 and m.end() == 5, 2)
+check(found(".", "é") == "é", 3)
+check(everyMatch(".", "aé€😀") == "a|é|€|😀", 4)
+check(found("[^a]", "é") == "é", 5)
+check(found("[é]", "xé") == "é", 6)
+check(found("[à-ü]+", "xéüa") == "éü", 7)
+check(found("[^à-ü]+", "éüab") == "ab", 8)
+check(found("\\u00e9|\\u{1F600}", "a😀") == "😀", 9)
+check(found("[\\u{1F600}-\\u{1F64F}]", "hi 😃!") == "😃", 10)
+
+// \d \w \s \b and case-insensitivity are ASCII-only; other characters are \D \W \S.
+check(everyMatch("\\w+", "naïve café") == "na|ve|caf", 11)
+check(everyMatch("\\W", "aé b") == "é| ", 12)
+check(found("\\D+", "1é2") == "é", 13)
+check(foundWithFlags("É", "i", "é") == "<none>", 14)
+
+// Empty matches advance a whole character, so findAll / replace / split never cut one.
+check(regex.findAll("", "é€").len() == 3, 15)
+check(regex.replaceAll("", "é€", "-") == "-é-€-", 16)
+let pieces = regex.splitAll("", "aé")
+check(pieces.len() == 4 and pieces[1] == "a" and pieces[2] == "é", 17)
+check(regex.replaceAll("x*", "éx€", "-") == "-é--€-", 18)
+
+// Non-ASCII text in groups and replacement templates.
+let pair = regex.compile("(\\w+)=(.+)").unwrap()
+if pair is null {
+  exit(19)
+}
+check(
+  pair.replace("ab=café→", "\$2←\$1") == "café→←ab"
+    and pair.replace("clé=x", "\$2") == "clé=x",
+  20,
+)
+let kv = pair.search("name=Zoë")
+check(kv is not null and kv.group(2) ?? "" == "Zoë", 21)
+check(regex.replaceAll("ö", "Göteborg ö", "o") == "Goteborg o", 22)
+check(everyMatch("[äöü]", "Müller Öl schön") == "ü|ö", 23)
+check(found("[\\é]", "\\é") == "é" and found("\\é+", "éé") == "éé", 24)

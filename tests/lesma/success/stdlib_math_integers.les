@@ -1,0 +1,62 @@
+// math: integer helpers (gcd, lcm, factorial, isPrime).
+from math import gcd, lcm, factorial, isPrime
+
+if gcd(12, 18) != 6 or gcd(-12, 18) != 6 or gcd(12, -18) != 6 or gcd(0, 5) != 5 or gcd(0, 0) != 0 {
+  exit(1)
+}
+if gcd(17, 5) != 1 or gcd(1071, 462) != 21 {
+  exit(2)
+}
+if lcm(4, 6) != 12 or lcm(-4, 6) != 12 or lcm(0, 6) != 0 or lcm(7, 7) != 7 {
+  exit(3)
+}
+if factorial(0) != 1 or factorial(1) != 1 or factorial(5) != 120 or factorial(-1) != 0 {
+  exit(4)
+}
+if factorial(20) != 2432902008176640000 {
+  exit(5)
+}
+
+// Primes below 100, by trial division, agree with isPrime.
+var count = 0
+var n = -5
+while n < 100 {
+  var isP = n >= 2
+  var d = 2
+  while d * d <= n and isP {
+    if n % d == 0 {
+      isP = false
+    }
+    d += 1
+  }
+  if isPrime(n) != isP {
+    exit(6)
+  }
+  if isP {
+    count += 1
+  }
+  n += 1
+}
+if count != 25 {
+  exit(7)
+}
+
+// Larger values go through Miller-Rabin.
+if not isPrime(1000000007) or not isPrime(998244353) or isPrime(1000000007 * 3) {
+  exit(8)
+}
+// Carmichael numbers and strong pseudoprimes to small bases are composite.
+if isPrime(561) or isPrime(1105) or isPrime(3215031751) or isPrime(3825123056546413051) {
+  exit(9)
+}
+// The largest primes below 2^31, 2^32 and 2^63.
+if not isPrime(2147483647) or not isPrime(4294967291) or not isPrime(9223372036854775783) {
+  exit(10)
+}
+if isPrime(9223372036854775807) or isPrime(4294967297) {
+  exit(11)
+}
+// A product of two primes near 2^31.
+if isPrime(2147483647 * 2147483629) {
+  exit(12)
+}

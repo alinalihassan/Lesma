@@ -1,0 +1,352 @@
+// Pseudorandom numbers: xoshiro256** seeded through splitmix64.
+//
+// Integer results and randFloat() are computed in uint64 arithmetic only, so a given seed yields
+// the same sequence on every platform. gauss() goes through libm (log, sqrt, cos), whose last bit
+// may differ between C libraries.
+func extern fopen(path: cstr, mode: cstr) -> *int8
+
+func extern fclose(stream: *int8) -> int
+
+func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+
+func extern time(timer: int) -> int
+
+func extern getpid() -> int32
+
+func extern log(x: float) -> float
+
+func extern sqrt(x: float) -> float
+
+func extern cos(x: float) -> float
+
+/**
+ * A seedable pseudorandom number generator (xoshiro256**, 256 bits of state, period 2^256 - 1).
+ *
+ * Not suitable for cryptography: its output can be predicted from a few observed values.
+ *
+ * ```les
+ * import random
+ *
+ * let rng = random.Random(42) // same seed, same sequence
+ * let roll = rng.randInt(1, 6)
+ * var deck = [1, 2, 3, 4, 5]
+ * rng.shuffle(deck)
+ * ```
+ */
+export class Random {
+  private var s0: uint64
+  private var s1: uint64
+  private var s2: uint64
+  private var s3: uint64
+
+  /** Creates a generator whose sequence is fully determined by seed. */
+  func new(seed: int) {
+    self.s0 = 0 as uint64
+    self.s1 = 0 as uint64
+    self.s2 = 0 as uint64
+    self.s3 = 0 as uint64
+    self.seed(seed)
+  }
+
+  /**
+   * Creates a generator seeded from the operating system (/dev/urandom), or from the time and
+   * process id where that is unavailable.
+   */
+  func new() {
+    self.s0 = 0 as uint64
+    self.s1 = 0 as uint64
+    self.s2 = 0 as uint64
+    self.s3 = 0 as uint64
+    self.seed(entropySeed())
+  }
+
+  /** Resets the generator to the start of the sequence for seed. */
+  func seed(seed: int) {
+    // splitmix64 spreads any seed (0 included) over the four state words.
+    var x: uint64 = seed as uint64
+    x = x + -7046029254386353131 as uint64
+    self.s0 = Random.mix(x)
+    x = x + -7046029254386353131 as uint64
+    self.s1 = Random.mix(x)
+    x = x + -7046029254386353131 as uint64
+    self.s2 = Random.mix(x)
+    x = x + -7046029254386353131 as uint64
+    self.s3 = Random.mix(x)
+  }
+
+  /** Returns the next 64 random bits. */
+  func nextUint64() -> uint64 {
+    let result: uint64 = Random.rotl(self.s1 * 5 as uint64, 7 as uint64) * 9 as uint64
+    let t: uint64 = self.s1 << 17 as uint64
+    self.s2 = self.s2 ^ self.s0
+    self.s3 = self.s3 ^ self.s1
+    self.s1 = self.s1 ^ self.s2
+    self.s0 = self.s0 ^ self.s3
+    self.s2 = self.s2 ^ t
+    self.s3 = Random.rotl(self.s3, 45 as uint64)
+    return result
+  }
+
+  /** Returns a float in [0, 1), with 53 random bits (every value is a multiple of 2^-53). */
+  func randFloat() -> float {
+    return (self.nextUint64() >> 11 as uint64) as float * (1.0 / 9007199254740992.0)
+  }
+
+  /** Returns a float in [low, high). */
+  func uniform(low: float, high: float) -> float {
+    return low + (high - low) * self.randFloat()
+  }
+
+  /**
+   * Returns an int in [0, n), without modulo bias. Returns 0 when n <= 0.
+   */
+  func randBelow(n: int) -> int {
+    if n <= 0 {
+      return 0
+    }
+    return self.below(n as uint64) as int
+  }
+
+  /**
+   * Returns an int in [low, high], both ends included; the bounds may come in either order.
+   * Every value of the range is equally likely.
+   */
+  func randInt(low: int, high: int) -> int {
+    var a = low
+    var b = high
+    if a > b {
+      a = high
+      b = low
+    }
+    let span: uint64 = b as uint64 - a as uint64 + 1 as uint64
+    if span == 0 as uint64 {
+      // The whole int range.
+      return self.nextUint64() as int
+    }
+    return (a as uint64 + self.below(span)) as int
+  }
+
+  /** Returns true with probability p (false for p <= 0, true for p >= 1). */
+  func chance(p: float) -> bool {
+    return self.randFloat() < p
+  }
+
+  /**
+   * Returns a normally distributed float with the given mean and standard deviation
+   * (Box-Muller transform).
+   */
+  func gauss(mean: float, stddev: float) -> float {
+    // 1 - randFloat() lies in (0, 1], so the logarithm is finite.
+    let u1 = 1.0 - self.randFloat()
+    let u2 = self.randFloat()
+    return mean + stddev * sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2)
+  }
+
+  /** Returns a random element of items, or null when items is empty. */
+  func choice<T>(items: list<T>) -> T? {
+    if items.len() == 0 {
+      return null
+    }
+    return items[self.randBelow(items.len())]
+  }
+
+  /** Shuffles items in place (Fisher-Yates); every permutation is equally likely. */
+  func shuffle<T>(items: list<T>) {
+    var i = items.len() - 1
+    while i > 0 {
+      let j = self.randBelow(i + 1)
+      let tmp = items[i]
+      items[i] = items[j]
+      items[j] = tmp
+      i -= 1
+    }
+  }
+
+  /**
+   * Returns k elements of items in random order, each position picked at most once. k is clamped
+   * to [0, items.len()]; items is not modified.
+   */
+  func sample<T>(items: list<T>, k: int) -> list<T> {
+    var pool = items.copy()
+    var picked: list<T> = []
+    var i = 0
+    while i < k and i < pool.len() {
+      // Partial Fisher-Yates: move a random element of pool[i..] to position i.
+      let j = i + self.randBelow(pool.len() - i)
+      let tmp = pool[i]
+      pool[i] = pool[j]
+      pool[j] = tmp
+      picked.push(pool[i])
+      i += 1
+    }
+    return picked
+  }
+
+  /**
+   * Returns 0, 1, ..., n - 1 in random order (e.g. to visit several parallel lists in the same
+   * random order).
+   */
+  func permutation(n: int) -> list<int> {
+    var order: list<int> = []
+    var i = 0
+    while i < n {
+      order.push(i)
+      i += 1
+    }
+    self.shuffle(order)
+    return order
+  }
+
+  /** Returns count random bytes, each in 0..255. */
+  func randBytes(count: int) -> list<int> {
+    var out: list<int> = []
+    var word: uint64 = 0 as uint64
+    var i = 0
+    while i < count {
+      if i % 8 == 0 {
+        word = self.nextUint64()
+      }
+      out.push((word & 255 as uint64) as int)
+      word = word >> 8 as uint64
+      i += 1
+    }
+    return out
+  }
+
+  /**
+   * Returns a string of 2 * nbytes lowercase hex digits built from nbytes random bytes, e.g. for
+   * ids. Not cryptographically secure.
+   */
+  func hexToken(nbytes: int) -> str {
+    let digits = "0123456789abcdef"
+    var parts: list<str> = []
+    for b in self.randBytes(nbytes) {
+      parts.push(digits[b >> 4])
+      parts.push(digits[b & 15])
+    }
+    return "".join(parts)
+  }
+
+  // Uniform value in [0, n) for n > 0: rejects the 2^64 mod n lowest draws so that every
+  // residue is hit equally often.
+  private func below(n: uint64) -> uint64 {
+    let threshold: uint64 = (0 as uint64 - n) % n
+    var r = self.nextUint64()
+    while r < threshold {
+      r = self.nextUint64()
+    }
+    return r % n
+  }
+
+  private static func rotl(x: uint64, k: uint64) -> uint64 {
+    return x << k | x >> 64 as uint64 - k
+  }
+
+  // splitmix64 output function.
+  private static func mix(value: uint64) -> uint64 {
+    var z = value
+    z = (z ^ z >> 30 as uint64) * -4658895280553007687 as uint64
+    z = (z ^ z >> 27 as uint64) * -7723592293110705685 as uint64
+    return z ^ z >> 31 as uint64
+  }
+}
+
+// Reads a seed from /dev/urandom; falls back to the time and process id where it is missing.
+func entropySeed() -> int {
+  var seed: int = 0
+  let fp = fopen("/dev/urandom", "rb")
+  if fp as int != 0 {
+    let read = fread(&seed as cstr, 8, 1, fp)
+    fclose(fp)
+    if read == 1 {
+      return seed
+    }
+  }
+  return time(0) * 1000003 + getpid() as int
+}
+
+var defaultGenerator: Random? = null
+
+// The module-level functions share one generator, seeded from the OS on first use.
+func generator() -> Random {
+  let current = defaultGenerator
+  if current is not null {
+    return current
+  }
+  let created = Random()
+  defaultGenerator = created
+  return created
+}
+
+/** Reseeds the generator behind the module-level functions, making their results reproducible. */
+export func seed(n: int) {
+  generator().seed(n)
+}
+
+/** Returns the next 64 random bits. */
+export func nextUint64() -> uint64 {
+  return generator().nextUint64()
+}
+
+/** Returns a float in [0, 1). */
+export func randFloat() -> float {
+  return generator().randFloat()
+}
+
+/** Returns a float in [low, high). */
+export func uniform(low: float, high: float) -> float {
+  return generator().uniform(low, high)
+}
+
+/** Returns an int in [0, n), without modulo bias. Returns 0 when n <= 0. */
+export func randBelow(n: int) -> int {
+  return generator().randBelow(n)
+}
+
+/** Returns an int in [low, high], both ends included; the bounds may come in either order. */
+export func randInt(low: int, high: int) -> int {
+  return generator().randInt(low, high)
+}
+
+/** Returns true with probability p. */
+export func chance(p: float) -> bool {
+  return generator().chance(p)
+}
+
+/** Returns a normally distributed float with the given mean and standard deviation. */
+export func gauss(mean: float, stddev: float) -> float {
+  return generator().gauss(mean, stddev)
+}
+
+/** Returns a random element of items, or null when items is empty. */
+export func choice<T>(items: list<T>) -> T? {
+  return generator().choice(items)
+}
+
+/** Shuffles items in place; every permutation is equally likely. */
+export func shuffle<T>(items: list<T>) {
+  generator().shuffle(items)
+}
+
+/** Returns k elements of items in random order (k is clamped to [0, items.len()]). */
+export func sample<T>(items: list<T>, k: int) -> list<T> {
+  return generator().sample(items, k)
+}
+
+/** Returns 0, 1, ..., n - 1 in random order. */
+export func permutation(n: int) -> list<int> {
+  return generator().permutation(n)
+}
+
+/** Returns count random bytes, each in 0..255. */
+export func randBytes(count: int) -> list<int> {
+  return generator().randBytes(count)
+}
+
+/**
+ * Returns 2 * nbytes lowercase hex digits made from nbytes random bytes. Not cryptographically
+ * secure.
+ */
+export func hexToken(nbytes: int) -> str {
+  return generator().hexToken(nbytes)
+}

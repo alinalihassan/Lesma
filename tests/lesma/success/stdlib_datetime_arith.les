@@ -1,0 +1,126 @@
+from datetime import DateTime, Duration
+
+if Duration.seconds(90).totalNanos() != 90000000000
+  or Duration.minutes(2) != Duration.seconds(120) {
+  exit(1)
+}
+if Duration.hours(1).wholeMinutes() != 60 or Duration.days(2).wholeHours() != 48 {
+  exit(2)
+}
+if Duration.weeks(1) != Duration.days(7) or Duration.millis(1500).totalSeconds() != 1.5 {
+  exit(3)
+}
+if Duration.micros(3).totalNanos() != 3000 or Duration.nanos(5).totalNanos() != 5 {
+  exit(4)
+}
+if Duration.seconds(1.25).totalMillis() != 1250 or Duration.seconds(-0.5).totalMillis() != -500 {
+  exit(5)
+}
+if Duration.hours(36).totalDays() != 1.5 or Duration.minutes(90).totalHours() != 1.5 {
+  exit(6)
+}
+
+// Arithmetic and comparisons.
+let a = Duration.minutes(5)
+let b = Duration.seconds(30)
+if a + b != Duration.seconds(330)
+  or a - b != Duration.seconds(270)
+  or b - a != Duration.seconds(-270) {
+  exit(7)
+}
+if a * 3 != Duration.minutes(15) or a / 5 != Duration.minutes(1) or a / b != 10.0 {
+  exit(8)
+}
+if b * 1.5 != Duration.seconds(45) or -a != Duration.minutes(-5) or (-a).abs() != a {
+  exit(9)
+}
+if not (b < a) or not (a > b) or not (a >= a) or not (b <= a) or a == b {
+  exit(10)
+}
+if not Duration.zero().isZero() or not (-a).isNegative() or a.isNegative() {
+  exit(11)
+}
+
+// Display.
+if Duration.zero().str() != "0s" or Duration.seconds(93784.5).str() != "1d2h3m4.5s" {
+  exit(12)
+}
+if Duration.millis(250).str() != "250ms" or Duration.micros(1500).str() != "1.5ms" {
+  exit(13)
+}
+if Duration.nanos(42).str() != "42ns" or Duration.nanos(2500).str() != "2.5us" {
+  exit(14)
+}
+if Duration.hours(2).str() != "2h" or Duration.seconds(-90).str() != "-1m30s" {
+  exit(15)
+}
+if Duration.nanos(1000000001).str() != "1.000000001s" {
+  exit(16)
+}
+
+// DateTime plus and minus durations.
+let start = DateTime(2024, 2, 28, 23, 30)
+if (start + Duration.hours(1)).isoFormat() != "2024-02-29T00:30:00Z" {
+  exit(17)
+}
+if (start + Duration.days(2)).isoFormat() != "2024-03-01T23:30:00Z" {
+  exit(18)
+}
+if start.subtract(Duration.days(59)).isoFormat() != "2023-12-31T23:30:00Z" {
+  exit(19)
+}
+if (start - Duration.millis(1)).isoFormat() != "2024-02-28T23:29:59.999Z" {
+  exit(20)
+}
+if start.add(Duration.nanos(1)).nanosecond() != 1 {
+  exit(21)
+}
+
+// Differences between date-times.
+let newYear = DateTime(2025, 1, 1)
+let xmas = DateTime(2024, 12, 25)
+if newYear - xmas != Duration.days(7) or xmas.until(newYear) != Duration.days(7) {
+  exit(22)
+}
+if xmas.since(newYear) != Duration.days(-7) {
+  exit(23)
+}
+let x = DateTime(2024, 1, 1, 12, 0, 0, 0, 3600)
+let y = DateTime(2024, 1, 1, 11, 0, 0, 0, 0)
+if x - y != Duration.zero() or x != y {
+  exit(24)
+}
+
+// Comparisons follow the instant.
+let early = DateTime(2024, 5, 1, 9)
+let later = DateTime(2024, 5, 1, 9, 0, 0, 1)
+if not (early < later) or not (later > early) or not (early <= early) or not (later >= early) {
+  exit(25)
+}
+if early == later or not (early != later) or later < early {
+  exit(26)
+}
+
+// Calendar arithmetic.
+if DateTime(2024, 1, 31).addMonths(1).isoFormat() != "2024-02-29T00:00:00Z" {
+  exit(27)
+}
+if DateTime(2023, 1, 31).addMonths(1).day() != 28 {
+  exit(28)
+}
+if DateTime(2024, 11, 15).addMonths(3).isoFormat() != "2025-02-15T00:00:00Z" {
+  exit(29)
+}
+if DateTime(2024, 1, 15).addMonths(-13).isoFormat() != "2022-12-15T00:00:00Z" {
+  exit(30)
+}
+if DateTime(2024, 2, 29).addYears(1).isoFormat() != "2025-02-28T00:00:00Z" {
+  exit(31)
+}
+if DateTime(2024, 12, 30, 8).addDays(3).isoFormat() != "2025-01-02T08:00:00Z" {
+  exit(32)
+}
+if DateTime(2024, 3, 1, 15, 45, 12, 5, 3600).startOfDay().isoFormat()
+  != "2024-03-01T00:00:00+01:00" {
+  exit(33)
+}

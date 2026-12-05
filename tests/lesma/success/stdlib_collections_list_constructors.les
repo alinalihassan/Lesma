@@ -1,0 +1,68 @@
+// collections: constructors that take a list (explicit and inferred type arguments), a priority
+// queue ordered by a function over a class without `<`, and LruCache with a value type other
+// than its index's.
+from collections import Set, Deque, Counter, PriorityQueue, LruCache
+
+let a = Set([1, 2, 2, 3])
+let b = Set<int>([3, 4])
+if a.len() != 3 or a.union(b).len() != 4 or not a.has(2) {
+  exit(1)
+}
+
+var d = Deque(["x", "y"])
+d.pushFront("w")
+if d.len() != 3 or (d.popFront() ?? "") != "w" or (d.popBack() ?? "") != "y" {
+  exit(2)
+}
+
+let counts = Counter("a b a c a".split(" "))
+if counts.get("a") != 3 or counts.get("z") != 0 {
+  exit(3)
+}
+
+// No `<`: only the queue's own ordering is used.
+class Job {
+  var name: str
+  var priority: int
+}
+var jobs = PriorityQueue<Job>(func(x: Job, y: Job) -> bool => x.priority < y.priority)
+jobs.push(Job("deploy", 2))
+jobs.push(Job("hotfix", 1))
+jobs.push(Job("docs", 3))
+let ordered = jobs.toSortedList()
+if ordered.len() != 3 or ordered[0].name != "hotfix" or ordered[2].name != "docs" {
+  exit(4)
+}
+let first = jobs.pop()
+if first is null {
+  exit(5)
+}
+if first.name != "hotfix" {
+  exit(6)
+}
+
+// Natural order goes through the element type's `<`.
+class Task {
+  var priority: int
+  func operator <(other: Task) -> bool {
+    return self.priority < other.priority
+  }
+}
+var tasks = PriorityQueue<Task>()
+tasks.push(Task(5))
+tasks.push(Task(2))
+if (tasks.peek() ?? Task(0)).priority != 2 {
+  exit(7)
+}
+var ints = PriorityQueue<int>().pushAll([5, 1, 4])
+if (ints.pop() ?? -1) != 1 {
+  exit(8)
+}
+
+var cache = LruCache<str, float>(2)
+cache.set("a", 1.5)
+cache.set("b", 2.5)
+cache.set("c", 3.5)
+if cache.has("a") or (cache.get("c") ?? 0.0) != 3.5 {
+  exit(9)
+}

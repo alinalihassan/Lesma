@@ -1,0 +1,385 @@
+// Base64 (RFC 4648 standard and URL-safe alphabets) and hex encoding.
+//
+// Encoders take a `str` (its UTF-8 bytes) or a `list<int>` of byte values. A Lesma `str` ends at
+// its first 0 byte, so the `str`-returning decoders truncate output at a decoded 0 byte: use the
+// `...Bytes` decoders for binary data.
+func extern malloc(size: int) -> *int8
+
+func extern free(ptr: cstr)
+
+let standardAlphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+let urlAlphabet: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+let hexDigits: str = "0123456789abcdef"
+
+// Byte value -> sextet for one alphabet, -1 for bytes outside it.
+func decodeTable(alphabet: str) -> list<int> {
+  var table: list<int> = []
+  var i: int = 0
+  while i < 256 {
+    table.push(-1)
+    i += 1
+  }
+  let p: cstr = alphabet.cstr()
+  var v: int = 0
+  while v < 64 {
+    table[__cstr_byte_at(p, v) as int] = v
+    v += 1
+  }
+  return table
+}
+
+let standardTable: list<int> = decodeTable(standardAlphabet)
+
+let urlTable: list<int> = decodeTable(urlAlphabet)
+
+// A str copy of buf's first n bytes (which stop at a 0 byte, like every str); frees buf.
+func takeStr(buf: cstr, n: int) -> str {
+  __cstr_byte_set(buf, n, 0 as uint8)
+  let out: str = str(buf)
+  free(buf)
+  return out
+}
+
+// The byte values of buf's first n bytes; frees buf.
+func takeBytes(buf: cstr, n: int) -> list<int> {
+  var out: list<int> = []
+  var i: int = 0
+  while i < n {
+    out.push(__cstr_byte_at(buf, i) as int)
+    i += 1
+  }
+  free(buf)
+  return out
+}
+
+// A malloc'd copy of bytes (each taken modulo 256), for the encoders' (pointer, length) core.
+func bufferOf(bytes: list<int>) -> cstr {
+  let n: int = bytes.len()
+  var buf: cstr = malloc(n + 1) as cstr
+  var i: int = 0
+  while i < n {
+    __cstr_byte_set(buf, i, (bytes[i] & 255) as uint8)
+    i += 1
+  }
+  return buf
+}
+
+func encodeBuffer(p: cstr, n: int, alphabet: str, pad: bool) -> str {
+  let digits: cstr = alphabet.cstr()
+  let full: int = n / 3
+  let rest: int = n - full * 3
+  var size: int = full * 4
+  if rest > 0 {
+    if pad {
+      size += 4
+    } else {
+      size += rest + 1
+    }
+  }
+  var buf: cstr = malloc(size + 1) as cstr
+  var at: int = 0
+  var i: int = 0
+  while i + 3 <= n {
+    let triple: int = __cstr_byte_at(p, i) as int << 16
+      | __cstr_byte_at(p, i + 1) as int << 8
+      | __cstr_byte_at(p, i + 2) as int
+    __cstr_byte_set(buf, at, __cstr_byte_at(digits, triple >> 18 & 63))
+    __cstr_byte_set(buf, at + 1, __cstr_byte_at(digits, triple >> 12 & 63))
+    __cstr_byte_set(buf, at + 2, __cstr_byte_at(digits, triple >> 6 & 63))
+    __cstr_byte_set(buf, at + 3, __cstr_byte_at(digits, triple & 63))
+    at += 4
+    i += 3
+  }
+  if rest > 0 {
+    var last: int = __cstr_byte_at(p, i) as int << 16
+    if rest == 2 {
+      last = last | __cstr_byte_at(p, i + 1) as int << 8
+    }
+    __cstr_byte_set(buf, at, __cstr_byte_at(digits, last >> 18 & 63))
+    __cstr_byte_set(buf, at + 1, __cstr_byte_at(digits, last >> 12 & 63))
+    at += 2
+    if rest == 2 {
+      __cstr_byte_set(buf, at, __cstr_byte_at(digits, last >> 6 & 63))
+      at += 1
+    } else if pad {
+      __cstr_byte_set(buf, at, 61 as uint8)
+      at += 1
+    }
+    if pad {
+      __cstr_byte_set(buf, at, 61 as uint8)
+      at += 1
+    }
+  }
+  return takeStr(buf, at)
+}
+
+func isSpaceByte(b: int) -> bool {
+  return b == 32 or b == 9 or b == 10 or b == 13
+}
+
+// Decodes text with table into a malloc'd buffer: (buffer, length), or length -1 (buffer already
+// freed) when text is not valid Base64 for that alphabet.
+func decodeBuffer(text: str, table: list<int>) -> (cstr, int) {
+  let p: cstr = text.cstr()
+  let n: int = text.len()
+  var buf: cstr = malloc(n / 4 * 3 + 4) as cstr
+  var at: int = 0
+  var acc: int = 0
+  var bits: int = 0
+  var chars: int = 0
+  var padding: int = 0
+  var i: int = 0
+  while i < n {
+    let b: int = __cstr_byte_at(p, i) as int
+    i += 1
+    if isSpaceByte(b) {
+      continue
+    }
+    if b == 61 {
+      padding += 1
+      continue
+    }
+    let v: int = table[b]
+    if v < 0 or padding > 0 {
+      free(buf)
+      return (buf, -1)
+    }
+    acc = (acc << 6 | v) & 0xffffff
+    bits += 6
+    chars += 1
+    if bits >= 8 {
+      bits -= 8
+      __cstr_byte_set(buf, at, (acc >> bits & 255) as uint8)
+      at += 1
+    }
+  }
+  let tail: int = chars % 4
+  var valid: bool = tail != 1
+  if padding > 0 {
+    valid = valid and tail != 0 and padding <= 2 and (tail + padding) % 4 == 0
+  }
+  if not valid {
+    free(buf)
+    return (buf, -1)
+  }
+  return (buf, at)
+}
+
+/**
+ * Encodes text's bytes as standard Base64 (RFC 4648 section 4), with `=` padding.
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The Base64 text, e.g. encode("hi") is "aGk=".
+ */
+export func encode(text: str) -> str {
+  return encodeBuffer(text.cstr(), text.len(), standardAlphabet, true)
+}
+
+/**
+ * Encodes byte values (each taken modulo 256) as standard Base64, with `=` padding. Use this for
+ * binary data such as a hash's `digestBytes()`.
+ *
+ * @param bytes Byte values 0-255.
+ * @returns The Base64 text.
+ */
+export func encodeBytes(bytes: list<int>) -> str {
+  let buf: cstr = bufferOf(bytes)
+  let out: str = encodeBuffer(buf, bytes.len(), standardAlphabet, true)
+  free(buf)
+  return out
+}
+
+/**
+ * Decodes standard Base64. Padding is optional; ASCII whitespace (spaces, tabs, line breaks) is
+ * skipped, so wrapped MIME/PEM bodies decode as-is.
+ *
+ * The result is a `str`, which ends at its first 0 byte: decoded data containing a 0 byte is
+ * truncated there. Use `decodeBytes` for binary data.
+ *
+ * @param text Base64 text.
+ * @returns The decoded text, or null when text holds a character outside the alphabet, data after
+ *   `=` padding, wrong padding, or a length that no encoding produces.
+ */
+export func decode(text: str) -> str? {
+  let buf,
+  n = decodeBuffer(text, standardTable)
+  if n < 0 {
+    return null
+  }
+  return takeStr(buf, n)
+}
+
+/**
+ * Decodes standard Base64 into byte values 0-255 (binary-safe; same rules as `decode`).
+ *
+ * @param text Base64 text.
+ * @returns The decoded bytes, or null when text is not valid Base64.
+ */
+export func decodeBytes(text: str) -> list<int>? {
+  let buf,
+  n = decodeBuffer(text, standardTable)
+  if n < 0 {
+    return null
+  }
+  return takeBytes(buf, n)
+}
+
+/**
+ * Encodes text's bytes as URL-safe Base64 (RFC 4648 section 5: `-` and `_` instead of `+` and
+ * `/`), without padding, as JWTs and URLs use it.
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The unpadded URL-safe Base64 text.
+ */
+export func urlEncode(text: str) -> str {
+  return encodeBuffer(text.cstr(), text.len(), urlAlphabet, false)
+}
+
+/**
+ * Encodes byte values (each taken modulo 256) as unpadded URL-safe Base64.
+ *
+ * @param bytes Byte values 0-255.
+ * @returns The unpadded URL-safe Base64 text.
+ */
+export func urlEncodeBytes(bytes: list<int>) -> str {
+  let buf: cstr = bufferOf(bytes)
+  let out: str = encodeBuffer(buf, bytes.len(), urlAlphabet, false)
+  free(buf)
+  return out
+}
+
+/**
+ * Decodes URL-safe Base64, with or without padding (whitespace is skipped). Like `decode`, the
+ * `str` result is truncated at a decoded 0 byte; use `urlDecodeBytes` for binary data.
+ *
+ * @param text URL-safe Base64 text.
+ * @returns The decoded text, or null when text is not valid URL-safe Base64 (`+` and `/` are
+ *   rejected).
+ */
+export func urlDecode(text: str) -> str? {
+  let buf,
+  n = decodeBuffer(text, urlTable)
+  if n < 0 {
+    return null
+  }
+  return takeStr(buf, n)
+}
+
+/**
+ * Decodes URL-safe Base64 into byte values 0-255 (binary-safe).
+ *
+ * @param text URL-safe Base64 text.
+ * @returns The decoded bytes, or null when text is not valid URL-safe Base64.
+ */
+export func urlDecodeBytes(text: str) -> list<int>? {
+  let buf,
+  n = decodeBuffer(text, urlTable)
+  if n < 0 {
+    return null
+  }
+  return takeBytes(buf, n)
+}
+
+func hexBuffer(p: cstr, n: int) -> str {
+  let digits: cstr = hexDigits.cstr()
+  var buf: cstr = malloc(n * 2 + 1) as cstr
+  var i: int = 0
+  while i < n {
+    let b: int = __cstr_byte_at(p, i) as int
+    __cstr_byte_set(buf, i * 2, __cstr_byte_at(digits, b >> 4))
+    __cstr_byte_set(buf, i * 2 + 1, __cstr_byte_at(digits, b & 15))
+    i += 1
+  }
+  return takeStr(buf, n * 2)
+}
+
+func hexValue(b: int) -> int {
+  if b >= 48 and b <= 57 {
+    return b - 48
+  }
+  if b >= 97 and b <= 102 {
+    return b - 87
+  }
+  if b >= 65 and b <= 70 {
+    return b - 55
+  }
+  return -1
+}
+
+func hexDecodeBuffer(text: str) -> (cstr, int) {
+  let p: cstr = text.cstr()
+  let n: int = text.len()
+  var buf: cstr = malloc(n / 2 + 1) as cstr
+  if n % 2 != 0 {
+    free(buf)
+    return (buf, -1)
+  }
+  var i: int = 0
+  while i < n {
+    let hi: int = hexValue(__cstr_byte_at(p, i) as int)
+    let lo: int = hexValue(__cstr_byte_at(p, i + 1) as int)
+    if hi < 0 or lo < 0 {
+      free(buf)
+      return (buf, -1)
+    }
+    __cstr_byte_set(buf, i / 2, (hi << 4 | lo) as uint8)
+    i += 2
+  }
+  return (buf, n / 2)
+}
+
+/**
+ * Encodes text's bytes as lowercase hex, two digits per byte.
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The hex text, e.g. hexEncode("hi") is "6869".
+ */
+export func hexEncode(text: str) -> str {
+  return hexBuffer(text.cstr(), text.len())
+}
+
+/**
+ * Encodes byte values (each taken modulo 256) as lowercase hex.
+ *
+ * @param bytes Byte values 0-255.
+ * @returns The hex text.
+ */
+export func hexEncodeBytes(bytes: list<int>) -> str {
+  let buf: cstr = bufferOf(bytes)
+  let out: str = hexBuffer(buf, bytes.len())
+  free(buf)
+  return out
+}
+
+/**
+ * Decodes hex (upper or lower case, no separators or whitespace). The `str` result is truncated
+ * at a decoded 0 byte; use `hexDecodeBytes` for binary data.
+ *
+ * @param text Hex text with an even number of digits.
+ * @returns The decoded text, or null for an odd length or a non-hex character.
+ */
+export func hexDecode(text: str) -> str? {
+  let buf,
+  n = hexDecodeBuffer(text)
+  if n < 0 {
+    return null
+  }
+  return takeStr(buf, n)
+}
+
+/**
+ * Decodes hex into byte values 0-255 (binary-safe).
+ *
+ * @param text Hex text with an even number of digits.
+ * @returns The decoded bytes, or null for an odd length or a non-hex character.
+ */
+export func hexDecodeBytes(text: str) -> list<int>? {
+  let buf,
+  n = hexDecodeBuffer(text)
+  if n < 0 {
+    return null
+  }
+  return takeBytes(buf, n)
+}

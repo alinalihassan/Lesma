@@ -1,0 +1,65 @@
+import regex
+from regex import Regex
+
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+func compiled(pattern: str) -> Regex {
+  let re = regex.compile(pattern).unwrap()
+  if re is not null {
+    return re
+  }
+  exit(100)
+}
+
+// Patterns that take exponential time in a naive backtracking matcher finish quickly: a
+// (branch, position) pair that failed once is never retried.
+let manyA = "a".repeat(20000)
+check(not compiled("(a*)*b").test(manyA), 1)
+check(not compiled("(a|aa)+\$").test("a".repeat(5000) + "b"), 2)
+check(not compiled("(x+x+)+y").test("x".repeat(3000)), 3)
+check(not compiled("^(\\w+\\s?)*\$").test("word ".repeat(2000) + "!"), 4)
+check(not compiled("(.*a){12}b").test(manyA), 5)
+check(not compiled("(?:a|b|ab)*c").test("ab".repeat(5000)), 6)
+check(compiled("(a|aa)+\$").test("a".repeat(5000)), 7)
+let long = compiled("^(a+)+\$").fullMatch(manyA)
+check(long is not null and long.end() == 20000, 8)
+
+// Loops whose body can match the empty string terminate; an empty iteration is discarded
+// (as in JavaScript).
+check(compiled("(a?)*").test("aaa"), 9)
+check(compiled("(?:)*x").test("x"), 10)
+check(compiled("(|a)+b").test("aab"), 11)
+let emptyLoop = compiled("(a*)*").search("b")
+check(emptyLoop is not null and emptyLoop.text() == "" and emptyLoop.group(1) is null, 12)
+let lastEmpty = compiled("(a*)+b").search("aab")
+check(lastEmpty is not null and lastEmpty.group(1) ?? "" == "aa", 13)
+
+// findAll / replace / split with a pattern that matches the empty string stay linear.
+let text = "ab".repeat(5000)
+check(compiled("x*").count(text) == 10001, 14)
+check(compiled("").split(text).len() == 10002, 15)
+check(compiled("b*").replace(text, "-").len() == 15001, 16)
+
+// Reusing one compiled Regex across many inputs and searches.
+let word = compiled("[a-z]+\\d*")
+var total: int = 0
+var i: int = 0
+while i < 2000 {
+  total += word.count("item${i} and more${i * 2} words")
+  i += 1
+}
+check(total == 8000, 17)
+// The module-level helpers cache compiled patterns.
+var hits: int = 0
+i = 0
+while i < 2000 {
+  if regex.test("^\\d+\$", "${i}") {
+    hits += 1
+  }
+  i += 1
+}
+check(hits == 2000, 18)

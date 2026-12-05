@@ -1,0 +1,124 @@
+---
+title: HTTP Requests
+description: |
+  Call web APIs with the requests module: GET and POST in one line, JSON in and out, headers,
+  authentication, timeouts, sessions with cookies, and HTTPS.
+category: Guides
+---
+
+`requests` is an HTTP client modelled on Python's library of the same name. It speaks HTTP/1.1,
+HTTP/2 and HTTPS, follows redirects, decompresses responses and honours the usual proxy
+environment variables, because it runs on **libcurl**: macOS ships it, and Linux distributions
+install it with `curl` (the runtime package is enough).
+
+## One-line requests
+
+```les
+import requests
+
+let r = requests.get("https://api.github.com/repos/alinalihassan/Lesma")
+if r.ok() {
+    print(r.status)                              // 200
+    print(r.header("content-type") ?? "")        // application/json; charset=utf-8
+    print(r.text.len())
+} else {
+    print(r.error ?? "HTTP ${r.status}")
+}
+```
+
+Every call returns a **`Response`**; nothing throws. Check it the way you would in Python:
+
+| Member | Meaning |
+| --- | --- |
+| `status` | HTTP status code; **0** when no response arrived |
+| `ok()` | a response arrived with a 2xx status |
+| `text` | the body as text (up to its first zero byte) |
+| `content` | the body's bytes, `list<int>` (each 0 to 255): images, archives, any binary data |
+| `headers` | `dict<str, str>` with lowercase names (repeated headers joined with `", "`) |
+| `header(name)` | one header, case-insensitive, or `null` |
+| `url` | the final URL after redirects |
+| `error` | why there is no response (DNS failure, refused connection, timeout, TLS), else `null` |
+| `elapsed` | seconds the request took |
+| `json()` | the body parsed as JSON (`Result<JsonRoot, JsonErr>`) |
+
+The other verbs work the same way: `requests.post(url, body)`, `requests.put`, `requests.patch`,
+`requests.delete(url)`, `requests.head(url)`, and `requests.get(url, headers)` /
+`requests.post(url, body, headers)` take a `dict<str, str>` of headers.
+
+## JSON and forms
+
+```les
+import requests
+from json import JsonValue
+
+var user: dict<str, JsonValue> = {}
+user["name"] = "Ada"
+user["admin"] = false
+
+let created = requests.postJson("https://httpbin.org/post", user)
+match created.json() {
+    Ok(body) => print("parsed the reply")
+    Err(err) => print(err)
+}
+
+let login = requests.postForm("https://httpbin.org/post", {"user": "ada", "remember": "yes"})
+```
+
+`postJson` sends `Content-Type: application/json`; `postForm` encodes the fields as
+`application/x-www-form-urlencoded`. To decode a reply into your own type, use
+`Json.parse<User>(response.text)` with a [`Serializable`](/docs/guides/json) class.
+
+## Full control with `Request`
+
+`Request(method, url)` collects options and `send()` performs it:
+
+```les
+from requests import Request
+
+let r = Request("GET", "https://httpbin.org/get")
+    .param("q", "lesma lang")          // ?q=lesma+lang
+    .header("Accept", "application/json")
+    .bearer("my-token")                // or .auth("user", "password") for basic auth
+    .timeout(5.0)                      // seconds; default 30
+    .followRedirects(false)
+    .send()
+print(r.status)
+```
+
+Bodies: `.body(text)`, `.body(bytes)` (a `list<int>`, e.g. from `fs.readBytes`), `.json(dict)` /
+`.json(list)`, `.form(dict)`. `.verify(false)` skips TLS certificate checks (for local test servers
+only).
+
+## Downloads
+
+`requests.download(url, path)` (or `Request(...).download(path)`, `session.download(url, path)`)
+writes the body to a file as it arrives, so a large or binary file never has to fit in memory. The
+response's `text` and `content` are then empty; check `ok()`, since an error page is saved too:
+
+```les
+import requests
+
+let r = requests.download("https://www.python.org/static/img/python-logo.png", "logo.png")
+if not r.ok() {
+    print("download failed: ${r.status}")
+}
+```
+
+## Sessions
+
+A **`Session`** keeps a base URL, default headers, the cookies servers set, and reuses its
+connections, which makes repeated calls to one API faster:
+
+```les
+from requests import Session
+
+let api = Session("https://httpbin.org").header("X-Api-Key", "secret").timeout(10.0)
+let first = api.get("/cookies/set?session=abc")
+let second = api.get("/cookies")        // sends session=abc
+let custom = api.send(api.request("PUT", "/put").body("data"))
+api.close()
+```
+
+## Limitations
+
+- Requests are synchronous: each call waits for its response.

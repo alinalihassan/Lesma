@@ -26,19 +26,19 @@ from "class.les" import Animal
 
 ## Qualified names
 
-After `import json` (or `import json as j`), the module's exported names are reached through the
-module name, types included: write `json.Json` anywhere a type goes, call constructors and
+After `import net` (or `import net as n`), the module's exported names are reached through the
+module name, types included: write `net.TcpStream` anywhere a type goes, call constructors and
 static methods as `mod.Point(1, 2)` / `mod.Point.origin()`, and name enum variants as
 `mod.Color.Red`.
 
 ```les
-import json
+import net
 
-func describe(value: json.JsonValue?) -> str {
-  return "${value}"
+func describe(stream: net.TcpStream?) -> str {
+  return "${stream}"
 }
 
-let pending: list<json.JsonErr> = []
+let open: list<net.TcpStream> = []
 ```
 
 `from m import name` also works for exported globals: `from math import pi`.

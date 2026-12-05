@@ -1,0 +1,319 @@
+// Program arguments, environment variables, the working directory, the platform, and running
+// other programs.
+
+// Defined by the program's main module (the compiler saves main's argc/argv).
+func extern __lesma_argc() -> int
+
+func extern __lesma_argv() -> *int8
+
+func extern getenv(name: cstr) -> *int8
+
+func extern setenv(name: cstr, value: cstr, overwrite: int32) -> int32
+
+func extern unsetenv(name: cstr) -> int32
+
+func extern getcwd(buf: cstr, size: int) -> *int8
+
+func extern chdir(path: cstr) -> int32
+
+func extern getpid() -> int32
+
+func extern uname(buf: *int8) -> int32
+
+func extern gethostname(buf: cstr, size: int) -> int32
+
+func extern sysconf(name: int32) -> int
+
+func extern popen(command: cstr, mode: cstr) -> *int8
+
+func extern pclose(stream: *int8) -> int32
+
+func extern system(command: cstr) -> int32
+
+func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+
+func extern free(ptr: *int8)
+
+/**
+ * What a finished command produced: its exit code and everything it wrote to standard output.
+ */
+export class ProcessResult impl Display {
+  /** Exit code (0 is success); -1 when the command could not be started. */
+  var code: int
+  /** Standard output (standard error is not captured: it goes to this program's stderr). */
+  var output: str
+
+  /** True when the command exited with code 0. */
+  func ok() -> bool {
+    return self.code == 0
+  }
+  func str() -> str {
+    return "ProcessResult(code=${self.code})"
+  }
+}
+
+// uname's fields are fixed-size strings: 256 bytes each on macOS, 65 on Linux. Both start with
+// sysname, so it tells the two layouts apart.
+func unameField(index: int) -> str {
+  var buf = calloc(2048, 1)
+  uname(buf)
+  let sysname = str(buf as cstr)
+  var width: int = 65
+  if sysname == "Darwin" {
+    width = 256
+  }
+  let field = str((buf as int + index * width) as cstr)
+  free(buf)
+  return field
+}
+
+/**
+ * The arguments the program was started with, without the program itself:
+ * `lesma run app.les a b` and `./app a b` both give ["a", "b"].
+ *
+ * @returns The command-line arguments.
+ */
+export func args() -> list<str> {
+  var out: list<str> = []
+  let n = __lesma_argc()
+  let argv = __lesma_argv() as int
+  var i: int = 1
+  while i < n {
+    let slot = (argv + i * 8) as *int
+    out.push(str(*slot as cstr))
+    i += 1
+  }
+  return out
+}
+
+/**
+ * The path the program was started as (argv[0]): the executable, or the source file under
+ * `lesma run`.
+ */
+export func program() -> str {
+  if __lesma_argc() < 1 {
+    return ""
+  }
+  return str(*(__lesma_argv() as *int) as cstr)
+}
+
+/**
+ * Reads an environment variable.
+ *
+ * @param name Variable name.
+ * @returns Its value, or null when it is not set.
+ */
+export func env(name: str) -> str? {
+  let value = getenv(name.cstr())
+  if value as int == 0 {
+    return null
+  }
+  return str(value as cstr)
+}
+
+/**
+ * Reads an environment variable, with a fallback.
+ *
+ * @param name Variable name.
+ * @param fallback Returned when the variable is not set.
+ */
+export func env(name: str, fallback: str) -> str {
+  return env(name) ?? fallback
+}
+
+/**
+ * Sets an environment variable for this process and the commands it runs.
+ *
+ * @returns False if the name is invalid.
+ */
+export func setEnv(name: str, value: str) -> bool {
+  return setenv(name.cstr(), value.cstr(), 1 as int32) == 0 as int32
+}
+
+/**
+ * Removes an environment variable.
+ */
+export func unsetEnv(name: str) -> bool {
+  return unsetenv(name.cstr()) == 0 as int32
+}
+
+/**
+ * The current working directory.
+ */
+export func cwd() -> str {
+  var buf: cstr = calloc(4096, 1) as cstr
+  getcwd(buf, 4096)
+  let out = str(buf)
+  free(buf as *int8)
+  return out
+}
+
+/**
+ * Changes the current working directory.
+ *
+ * @returns False if the directory does not exist or is not accessible.
+ */
+export func chdir(path: str) -> bool {
+  return chdir(path.cstr()) == 0 as int32
+}
+
+/**
+ * This process's id.
+ */
+export func pid() -> int {
+  return getpid() as int
+}
+
+/**
+ * The operating system: "macos", "linux", or the lowercase kernel name elsewhere.
+ */
+export func platform() -> str {
+  let sysname = unameField(0)
+  if sysname == "Darwin" {
+    return "macos"
+  }
+  return sysname.toLower()
+}
+
+/**
+ * The machine architecture as the kernel reports it, e.g. "arm64", "x86_64", "aarch64".
+ */
+export func arch() -> str {
+  return unameField(4)
+}
+
+/**
+ * This machine's host name.
+ */
+export func hostname() -> str {
+  var buf: cstr = calloc(256, 1) as cstr
+  gethostname(buf, 255)
+  let out = str(buf)
+  free(buf as *int8)
+  return out
+}
+
+/**
+ * The number of online CPU cores.
+ */
+export func cpuCount() -> int {
+  // _SC_NPROCESSORS_ONLN
+  var name: int32 = 84 as int32
+  if platform() == "macos" {
+    name = 58 as int32
+  }
+  let n = sysconf(name)
+  if n < 1 {
+    return 1
+  }
+  return n
+}
+
+/**
+ * The user's home directory ($HOME).
+ */
+export func homeDir() -> str {
+  return env("HOME", "/")
+}
+
+/**
+ * The directory for temporary files ($TMPDIR, else /tmp), without a trailing slash.
+ */
+export func tempDir() -> str {
+  let dir = env("TMPDIR", "/tmp")
+  if dir.len() > 1 and dir.endsWith("/") {
+    return dir.slice(0, -1)
+  }
+  return dir
+}
+
+/**
+ * Quotes one argument for the shell, so it reaches the command unchanged whatever it contains:
+ * `quote("it's")` is `'it'\''s'`.
+ */
+export func quote(arg: str) -> str {
+  if arg.len() > 0 and arg.replace("'", "").len() == arg.len() {
+    var safe = true
+    var i: int = 0
+    while i < arg.len() {
+      let b = arg.byteAt(i)
+      let plain = b >= 48 and b <= 57
+        or b >= 65 and b <= 90
+        or b >= 97 and b <= 122
+        or b == 45
+        or b == 95
+        or b == 46
+        or b == 47
+        or b == 44
+        or b == 58
+        or b == 61
+        or b == 43
+        or b == 64
+      if not plain {
+        safe = false
+        break
+      }
+      i += 1
+    }
+    if safe {
+      return arg
+    }
+  }
+  return "'" + arg.replace("'", "'\\''") + "'"
+}
+
+// popen/system report a wait status: the exit code is its second byte.
+func exitCode(status: int32) -> int {
+  let s = status as int
+  if s & 127 != 0 {
+    // Killed by a signal: report 128 + signal, as shells do.
+    return 128 + (s & 127)
+  }
+  return s >> 8 & 255
+}
+
+/**
+ * Runs a shell command and waits for it, capturing its standard output.
+ *
+ * @param command A `/bin/sh` command line (quote untrusted parts with `os.quote`).
+ * @returns The exit code and output.
+ */
+export func run(command: str) -> ProcessResult {
+  let stream = popen(command.cstr(), "r")
+  if stream as int == 0 {
+    return ProcessResult(-1, "")
+  }
+  let out = StringBuilder()
+  var buf: cstr = calloc(4097, 1) as cstr
+  while true {
+    let got = fread(buf, 1, 4096, stream)
+    if got <= 0 {
+      break
+    }
+    __cstr_byte_set(buf, got, 0 as uint8)
+    out.append(str(buf))
+  }
+  free(buf as *int8)
+  return ProcessResult(exitCode(pclose(stream)), out.str())
+}
+
+/**
+ * Runs a program with arguments (each quoted for the shell) and captures its output:
+ * `os.run(["ls", "-l", dir])`.
+ */
+export func run(argv: list<str>) -> ProcessResult {
+  var quoted: list<str> = []
+  for arg in argv {
+    quoted.push(quote(arg))
+  }
+  return run(" ".join(quoted))
+}
+
+/**
+ * Runs a shell command with this program's standard input and output, and waits for it.
+ *
+ * @returns The command's exit code.
+ */
+export func shell(command: str) -> int {
+  return exitCode(system(command.cstr()))
+}

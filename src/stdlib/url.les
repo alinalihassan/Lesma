@@ -1,0 +1,411 @@
+// URL parsing and building (RFC 3986), percent-encoding and query strings.
+func hexDigit(value: int) -> str {
+  return "0123456789ABCDEF".slice(value, value + 1)
+}
+
+// 0-15 for a hex digit byte, -1 otherwise.
+func hexValue(b: int) -> int {
+  if b >= 48 and b <= 57 {
+    return b - 48
+  }
+  if b >= 65 and b <= 70 {
+    return b - 55
+  }
+  if b >= 97 and b <= 102 {
+    return b - 87
+  }
+  return -1
+}
+
+// RFC 3986 unreserved characters: ALPHA / DIGIT / "-" / "." / "_" / "~".
+func isUnreserved(b: int) -> bool {
+  return b >= 48 and b <= 57
+    or b >= 65 and b <= 90
+    or b >= 97 and b <= 122
+    or b == 45
+    or b == 46
+    or b == 95
+    or b == 126
+}
+
+func percentEncode(text: str, keep: str, spaceAsPlus: bool) -> str {
+  let out = StringBuilder()
+  let n = text.len()
+  var run: int = 0
+  var i: int = 0
+  while i < n {
+    let b = text.byteAt(i)
+    let plain = isUnreserved(b) or keep.contains(chr(b))
+    if not plain {
+      if i > run {
+        out.append(text.slice(run, i))
+      }
+      if spaceAsPlus and b == 32 {
+        out.append("+")
+      } else {
+        out.append("%" + hexDigit(b >> 4) + hexDigit(b & 15))
+      }
+      run = i + 1
+    }
+    i += 1
+  }
+  if run == 0 {
+    return text
+  }
+  if run < n {
+    out.append(text.slice(run, n))
+  }
+  return out.str()
+}
+
+func percentDecode(text: str, plusAsSpace: bool) -> str? {
+  if not text.contains("%") and not (plusAsSpace and text.contains("+")) {
+    return text
+  }
+  let out = StringBuilder()
+  let n = text.len()
+  var run: int = 0
+  var i: int = 0
+  while i < n {
+    let b = text.byteAt(i)
+    if b == 37 {
+      if i + 2 >= n {
+        return null
+      }
+      let hi = hexValue(text.byteAt(i + 1))
+      let lo = hexValue(text.byteAt(i + 2))
+      if hi < 0 or lo < 0 {
+        return null
+      }
+      out.append(text.slice(run, i))
+      // A %00 cannot be held by a str (they end at the first zero byte).
+      if hi * 16 + lo != 0 {
+        out.append(chr(hi * 16 + lo))
+      }
+      i += 3
+      run = i
+    } else if plusAsSpace and b == 43 {
+      out.append(text.slice(run, i))
+      out.append(" ")
+      i += 1
+      run = i
+    } else {
+      i += 1
+    }
+  }
+  out.append(text.slice(run, n))
+  return out.str()
+}
+
+/**
+ * Percent-encodes text for use in a URL component: everything except letters, digits and
+ * `-._~` becomes `%XX` (UTF-8 bytes), so `encode("a b&c")` is "a%20b%26c".
+ */
+export func encode(text: str) -> str {
+  return percentEncode(text, "", false)
+}
+
+/**
+ * Percent-encodes a path, keeping its "/" separators: `encodePath("/a b/c")` is "/a%20b/c".
+ */
+export func encodePath(text: str) -> str {
+  return percentEncode(text, "/", false)
+}
+
+/**
+ * Decodes `%XX` escapes.
+ *
+ * @returns The decoded text, or null if an escape is malformed.
+ */
+export func decode(text: str) -> str? {
+  return percentDecode(text, false)
+}
+
+/**
+ * Builds a query string (no leading "?") from key/value pairs in order, encoding them as HTML
+ * forms do (spaces become "+"): `{"q": "a b", "n": "1"}` gives "q=a+b&n=1".
+ */
+export func encodeQuery(params: dict<str, str>) -> str {
+  var parts: list<str> = []
+  for key in params {
+    parts.push(percentEncode(key, "", true) + "=" + percentEncode(params[key], "", true))
+  }
+  return "&".join(parts)
+}
+
+/**
+ * Parses a query string ("a=1&b=two+words", with or without a leading "?"). Keys without "="
+ * get "", malformed escapes are kept as written, and a repeated key keeps its last value.
+ */
+export func parseQuery(query: str) -> dict<str, str> {
+  var out: dict<str, str> = {}
+  var text = query
+  if text.startsWith("?") {
+    text = text.slice(1)
+  }
+  if text == "" {
+    return out
+  }
+  for pair in text.split("&") {
+    if pair == "" {
+      continue
+    }
+    let eq = pair.indexOf("=")
+    var key = pair
+    var value = ""
+    if eq is not null {
+      key = pair.slice(0, eq)
+      value = pair.slice(eq + 1)
+    }
+    out[percentDecode(key, true) ?? key] = percentDecode(value, true) ?? value
+  }
+  return out
+}
+
+/**
+ * A parsed URL: `scheme://username:password@host:port/path?query#fragment`. Fields hold the
+ * text as written (still percent-encoded); empty when absent.
+ */
+export class Url impl Display {
+  var scheme: str
+  var username: str
+  var password: str
+  var host: str
+  /** -1 when the URL names no port (see `effectivePort`). */
+  var port: int
+  var path: str
+  /** Without the leading "?". */
+  var query: str
+  /** Without the leading "#". */
+  var fragment: str
+
+  /** The port, or the scheme's default (80 for http/ws, 443 for https/wss, 21 for ftp), else -1. */
+  func effectivePort() -> int {
+    if self.port >= 0 {
+      return self.port
+    }
+    let s = self.scheme.toLower()
+    if s == "http" or s == "ws" {
+      return 80
+    }
+    if s == "https" or s == "wss" {
+      return 443
+    }
+    if s == "ftp" {
+      return 21
+    }
+    return -1
+  }
+
+  /** The decoded query parameters. */
+  func params() -> dict<str, str> {
+    return parseQuery(self.query)
+  }
+
+  /** host, or host:port when a port is given (IPv6 hosts in brackets). */
+  func authority() -> str {
+    var hostPart = self.host
+    if self.host.contains(":") {
+      hostPart = "[" + self.host + "]"
+    }
+    if self.port >= 0 {
+      return "${hostPart}:${self.port}"
+    }
+    return hostPart
+  }
+
+  /** The URL as text. */
+  func str() -> str {
+    let out = StringBuilder()
+    if self.scheme != "" {
+      out.append(self.scheme).append(":")
+    }
+    if self.host != "" or self.scheme == "file" {
+      out.append("//")
+      if self.username != "" {
+        out.append(self.username)
+        if self.password != "" {
+          out.append(":").append(self.password)
+        }
+        out.append("@")
+      }
+      out.append(self.authority())
+    }
+    out.append(self.path)
+    if self.query != "" {
+      out.append("?").append(self.query)
+    }
+    if self.fragment != "" {
+      out.append("#").append(self.fragment)
+    }
+    return out.str()
+  }
+}
+
+/**
+ * Parses a URL such as "https://user@example.com:8443/a/b?q=1#top". Relative references
+ * ("/a/b?q=1", "b.html") parse too, with an empty scheme and host.
+ *
+ * @returns The parts, or null if the text is not a valid URL (bad port, unclosed "[").
+ */
+export func parse(text: str) -> Url? {
+  var rest = text.trim()
+  var fragment = ""
+  let hash = rest.indexOf("#")
+  if hash is not null {
+    fragment = rest.slice(hash + 1)
+    rest = rest.slice(0, hash)
+  }
+  var query = ""
+  let question = rest.indexOf("?")
+  if question is not null {
+    query = rest.slice(question + 1)
+    rest = rest.slice(0, question)
+  }
+  var scheme = ""
+  let colon = rest.indexOf(":")
+  if colon is not null and colon > 0 {
+    let candidate = rest.slice(0, colon)
+    var valid = candidate.slice(0, 1).isAlpha()
+    var i: int = 1
+    while i < candidate.len() {
+      let b = candidate.byteAt(i)
+      if not (b >= 48 and b <= 57
+        or b >= 65 and b <= 90
+        or b >= 97 and b <= 122
+        or b == 43
+        or b == 45
+        or b == 46) {
+        valid = false
+      }
+      i += 1
+    }
+    if valid {
+      scheme = candidate
+      rest = rest.slice(colon + 1)
+    }
+  }
+  var username = ""
+  var password = ""
+  var host = ""
+  var port: int = -1
+  if rest.startsWith("//") {
+    rest = rest.slice(2)
+    var authority = rest
+    let slash = rest.indexOf("/")
+    if slash is not null {
+      authority = rest.slice(0, slash)
+      rest = rest.slice(slash)
+    } else {
+      rest = ""
+    }
+    let at = authority.lastIndexOf("@")
+    if at is not null {
+      let userinfo = authority.slice(0, at)
+      authority = authority.slice(at + 1)
+      let sep = userinfo.indexOf(":")
+      if sep is not null {
+        username = userinfo.slice(0, sep)
+        password = userinfo.slice(sep + 1)
+      } else {
+        username = userinfo
+      }
+    }
+    var portText = ""
+    if authority.startsWith("[") {
+      let close = authority.indexOf("]")
+      if close is null {
+        return null
+      }
+      host = authority.slice(1, close)
+      let after = authority.slice(close + 1)
+      if after.startsWith(":") {
+        portText = after.slice(1)
+      } else if after != "" {
+        return null
+      }
+    } else {
+      let sep = authority.lastIndexOf(":")
+      if sep is not null {
+        host = authority.slice(0, sep)
+        portText = authority.slice(sep + 1)
+      } else {
+        host = authority
+      }
+    }
+    if portText != "" {
+      let parsed = portText.parseInt()
+      if parsed is null or not portText.isDigit() or parsed > 65535 {
+        return null
+      }
+      port = parsed
+    }
+  }
+  return Url(scheme, username, password, host, port, rest, query, fragment)
+}
+
+/**
+ * Resolves a reference against a base URL, as a browser does for links:
+ * `join("https://a.com/x/y", "../z?q=1")` is "https://a.com/z?q=1".
+ */
+export func join(base: str, reference: str) -> str {
+  let ref = parse(reference)
+  let b = parse(base)
+  if ref is null or b is null {
+    return reference
+  }
+  if ref.scheme != "" {
+    return ref.str()
+  }
+  var path = ref.path
+  var host = b.host
+  var port = b.port
+  var username = b.username
+  var password = b.password
+  var query = ref.query
+  if reference.startsWith("//") {
+    host = ref.host
+    port = ref.port
+    username = ref.username
+    password = ref.password
+  } else if path == "" {
+    path = b.path
+    if query == "" {
+      query = b.query
+    }
+  } else if not path.startsWith("/") {
+    let lastSlash = b.path.lastIndexOf("/")
+    var dir = "/"
+    if lastSlash is not null {
+      dir = b.path.slice(0, lastSlash + 1)
+    }
+    path = dir + path
+  }
+  // Remove dot segments.
+  var segments: list<str> = []
+  let parts = path.split("/")
+  var i: int = 0
+  while i < parts.len() {
+    let part = parts[i]
+    if part == ".." {
+      if segments.len() > 1 {
+        segments.pop()
+      }
+      if i == parts.len() - 1 {
+        segments.push("")
+      }
+    } else if part == "." {
+      if i == parts.len() - 1 {
+        segments.push("")
+      }
+    } else {
+      segments.push(part)
+    }
+    i += 1
+  }
+  var resolved = "/".join(segments)
+  if not resolved.startsWith("/") and host != "" {
+    resolved = "/" + resolved
+  }
+  return Url(b.scheme, username, password, host, port, resolved, query, ref.fragment).str()
+}

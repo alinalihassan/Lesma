@@ -28,7 +28,10 @@ lesma -s run --help
 
 JIT-compile and run a `.les` file (typical development flow).
 
-**Usage:** `lesma run [options] <file>`
+**Usage:** `lesma run [options] <file> [program arguments…]`
+
+Everything after the source file goes to the program (read it with [`os.args()`](/docs/guides/os)),
+even arguments that look like compiler options: `lesma run app.les -v --out x.txt`.
 
 | Option | Description |
 | --- | --- |
@@ -42,6 +45,7 @@ JIT-compile and run a `.les` file (typical development flow).
 ```bash
 lesma run path/to/file.les             # debug build
 lesma run --release path/to/file.les   # optimized
+lesma run tool.les input.txt --verbose # arguments after the file go to the program
 ```
 
 ## `lesma compile`

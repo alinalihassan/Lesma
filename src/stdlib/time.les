@@ -1,11 +1,48 @@
-func extern usleep(usec: int) -> void
+func extern usleep(usec: int)
+
+func extern clock_gettime(clockId: int32, ts: *int8) -> int32
+
+func extern uname(buf: *int8) -> int32
+
+func extern free(ptr: *int8)
+
+func extern strcmp(a: cstr, b: cstr) -> int32
+
+// CLOCK_MONOTONIC differs between platforms (6 on Darwin, 1 on Linux); resolved once by uname.
+var monotonicClockId: int32 = -1 as int32
+
+func monotonicClock() -> int32 {
+  if monotonicClockId < 0 as int32 {
+    var id: int32 = 1 as int32
+    // struct utsname is 5 x 256 bytes on macOS (5 x 65 on Linux).
+    let buf = calloc(2048, 1)
+    if uname(buf) == 0 as int32 {
+      if strcmp(buf as cstr, "Darwin") == 0 as int32 {
+        id = 6 as int32
+      }
+    }
+    free(buf)
+    monotonicClockId = id
+  }
+  return monotonicClockId
+}
+
+// Reads a clock as (seconds, nanoseconds). timespec is two 64-bit fields on both platforms.
+func readClock(clockId: int32) -> (int, int) {
+  let ts = calloc(16, 1)
+  clock_gettime(clockId, ts)
+  let secs: int = *(ts as *int)
+  let ns: int = *((ts as int + 8) as *int)
+  free(ts)
+  return (secs, ns)
+}
 
 /**
  * Suspends execution for a fractional number of seconds.
  *
  * @param seconds Delay in seconds.
  */
-export func sleep(seconds: float) -> void {
+export func sleep(seconds: float) {
   usleep((seconds * 1000000) as int)
 }
 
@@ -14,6 +51,172 @@ export func sleep(seconds: float) -> void {
  *
  * @param seconds Delay in seconds.
  */
-export func sleep(seconds: int) -> void {
+export func sleep(seconds: int) {
   usleep(seconds * 1000000)
+}
+
+/**
+ * Returns the current wall-clock time as seconds since the Unix epoch (1970-01-01 UTC), with
+ * sub-second precision. The wall clock can jump (NTP, manual changes): use `monotonic()` to
+ * measure elapsed time.
+ *
+ * @returns Seconds since the epoch.
+ */
+export func now() -> float {
+  let secs,
+  ns = readClock(0 as int32)
+  return secs as float + ns as float / 1000000000.0
+}
+
+/**
+ * Returns the current wall-clock time as whole nanoseconds since the Unix epoch.
+ *
+ * @returns Nanoseconds since the epoch.
+ */
+export func nowNanos() -> int {
+  let secs,
+  ns = readClock(0 as int32)
+  return secs * 1000000000 + ns
+}
+
+/**
+ * Returns the current wall-clock time as whole milliseconds since the Unix epoch.
+ *
+ * @returns Milliseconds since the epoch.
+ */
+export func nowMillis() -> int {
+  let secs,
+  ns = readClock(0 as int32)
+  return secs * 1000 + ns / 1000000
+}
+
+/**
+ * Returns a monotonic clock reading in seconds. The value only has meaning relative to other
+ * readings in the same process: it never goes backwards and is unaffected by wall-clock changes.
+ *
+ * @returns Seconds on the monotonic clock.
+ */
+export func monotonic() -> float {
+  let secs,
+  ns = readClock(monotonicClock())
+  return secs as float + ns as float / 1000000000.0
+}
+
+/**
+ * Returns a monotonic clock reading in whole nanoseconds (see `monotonic`).
+ *
+ * @returns Nanoseconds on the monotonic clock.
+ */
+export func nanos() -> int {
+  let secs,
+  ns = readClock(monotonicClock())
+  return secs * 1000000000 + ns
+}
+
+/**
+ * Returns a monotonic clock reading in whole microseconds (see `monotonic`).
+ *
+ * @returns Microseconds on the monotonic clock.
+ */
+export func micros() -> int {
+  let secs,
+  ns = readClock(monotonicClock())
+  return secs * 1000000 + ns / 1000
+}
+
+/**
+ * Returns a monotonic clock reading in whole milliseconds (see `monotonic`).
+ *
+ * @returns Milliseconds on the monotonic clock.
+ */
+export func millis() -> int {
+  let secs,
+  ns = readClock(monotonicClock())
+  return secs * 1000 + ns / 1000000
+}
+
+/**
+ * Measures elapsed time on the monotonic clock. A new stopwatch is running; `stop` pauses it,
+ * `start` resumes it, `reset` zeroes it and `lap` returns the time since the previous lap.
+ */
+export class Stopwatch {
+  private var startedAt: int
+  private var accumulated: int
+  private var lastLap: int
+  private var running: bool
+
+  /** Creates a running stopwatch. */
+  func new() {
+    let t = nanos()
+    self.startedAt = t
+    self.accumulated = 0
+    self.lastLap = 0
+    self.running = true
+  }
+
+  /** Starts a stopped stopwatch (resuming from the time it already measured). */
+  func start() -> Stopwatch {
+    if not self.running {
+      self.startedAt = nanos()
+      self.running = true
+    }
+    return self
+  }
+
+  /** Pauses the stopwatch; `elapsed` stops advancing until `start`. */
+  func stop() -> Stopwatch {
+    if self.running {
+      self.accumulated = self.accumulated + (nanos() - self.startedAt)
+      self.running = false
+    }
+    return self
+  }
+
+  /** Zeroes the measured time (and lap mark), keeping the stopwatch running or stopped. */
+  func reset() -> Stopwatch {
+    self.accumulated = 0
+    self.lastLap = 0
+    self.startedAt = nanos()
+    return self
+  }
+
+  /** Zeroes the measured time and starts the stopwatch. */
+  func restart() -> Stopwatch {
+    self.accumulated = 0
+    self.lastLap = 0
+    self.startedAt = nanos()
+    self.running = true
+    return self
+  }
+
+  /** Whether the stopwatch is currently running. */
+  func isRunning() -> bool {
+    return self.running
+  }
+
+  /** Measured time in nanoseconds. */
+  func elapsedNanos() -> int {
+    if self.running {
+      return self.accumulated + (nanos() - self.startedAt)
+    }
+    return self.accumulated
+  }
+
+  /** Measured time in milliseconds. */
+  func elapsedMillis() -> int {
+    return self.elapsedNanos() / 1000000
+  }
+
+  /** Measured time in seconds. */
+  func elapsed() -> float {
+    return self.elapsedNanos() as float / 1000000000.0
+  }
+
+  /** Seconds measured since the previous `lap` (or since the start), and marks a new lap. */
+  func lap() -> float {
+    let total = self.elapsedNanos()
+    let delta = total - self.lastLap
+    self.lastLap = total
+    return delta as float / 1000000000.0
+  }
 }

@@ -1,0 +1,48 @@
+import time
+
+let wall = time.now()
+// 2024-01-01T00:00:00Z
+if wall < 1704067200.0 {
+  exit(1)
+}
+let wallMs = time.nowMillis()
+let wallNs = time.nowNanos()
+if wallMs < 1704067200000 or wallNs / 1000000 < wallMs {
+  exit(2)
+}
+if wallMs as float / 1000.0 - wall > 5.0 {
+  exit(3)
+}
+
+// Monotonic clock: never goes backwards, units agree.
+let m1 = time.monotonic()
+let n1 = time.nanos()
+let u1 = time.micros()
+let ms1 = time.millis()
+if n1 / 1000 > u1 or u1 / 1000 > ms1 {
+  exit(4)
+}
+var previous = time.nanos()
+var i = 0
+while i < 1000 {
+  let current = time.nanos()
+  if current < previous {
+    exit(5)
+  }
+  previous = current
+  i += 1
+}
+
+// Sleeping advances both clocks by at least the delay.
+time.sleep(0.02)
+let m2 = time.monotonic()
+if m2 - m1 < 0.019 or m2 - m1 > 5.0 {
+  exit(6)
+}
+if time.millis() - ms1 < 19 {
+  exit(7)
+}
+time.sleep(0)
+if time.now() < wall {
+  exit(8)
+}

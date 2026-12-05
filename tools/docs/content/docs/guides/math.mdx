@@ -1,36 +1,125 @@
 ---
 title: Math
 description: |
-  Import numeric helpers from the `math` standard library module: absolute value, rounding, and trigonometry.
+  Import numeric helpers from the `math` standard library module: constants, rounding, powers and logarithms, trigonometry, integer number theory, and statistics over lists.
 category: Guides
 ---
 
-The **`math`** module ships with the toolchain. Import the
-symbols you need so the compiler only pulls in what you use.
+The **`math`** module ships with the toolchain. Import the module and qualify names
+(`math.sqrt`), or import the functions you need (`from math import sqrt`).
+
+## Constants
+
+`pi`, `e`, `tau` (2π), `inf` and `nan` are module-level `float`s. Use them through the module
+or import them by name:
+
+```les
+import math
+from math import pi
+
+let r = 2.0
+print("area ${pi * r * r}, turn ${math.tau}")
+```
+
+`from math import *` brings in every export, constants included.
 
 ## Absolute value and rounding
 
 ```les
-from math import abs, ceil, floor, round
+from math import abs, ceil, floor, round, trunc
 
-print("${abs(-5)}")
+print("${abs(-5)} ${abs(-2.5)}")
 let x: float = 3.7
-print("${ceil(x)} ${floor(x)} ${round(x)}")
+print("${ceil(x)} ${floor(x)} ${round(x)} ${trunc(-x)}")
 ```
 
-## Trigonometry and friends
+`ceil`, `floor` and `trunc` return a `float`; `round` returns the nearest `int`.
 
-The module forwards common `<math.h>` functions, **`sin`**, **`cos`**, **`tan`**, **`asin`**, and
-others, so you can call them directly after importing.
+## Powers, roots and logarithms
 
 ```les
-from math import sin, cos
+from math import sqrt, cbrt, pow, exp, log, log2, log10, hypot
 
-let r: float = sin(0.0)
-print("${r}")
+print("${sqrt(2.0)} ${cbrt(-27.0)} ${hypot(3.0, 4.0)}")
+print("${pow(2.0, 0.5)} ${pow(2, 10)}") // float and int overloads
+print("${exp(1.0)} ${log(100.0)} ${log(81.0, 3.0)} ${log2(8.0)} ${log10(1000.0)}")
 ```
+
+`pow(int, int)` computes an exact integer power by repeated squaring. `log(x, base)` takes any
+base. `exp2`, `expm1(x)` (`exp(x) - 1`) and `log1p(x)` (`log(1 + x)`) are also available; the last
+two stay accurate for `x` near zero. `fmod(x, y)` is the floating-point remainder with the sign of
+`x`.
+
+## Trigonometry
+
+Angles are in radians: **`sin`**, **`cos`**, **`tan`**, **`asin`**, **`acos`**, **`atan`**,
+**`atan2(y, x)`**, the hyperbolic **`sinh`**, **`cosh`**, **`tanh`** and their inverses
+**`asinh`**, **`acosh`**, **`atanh`**. Convert with **`degrees`** and **`radians`**.
+
+```les
+import math
+
+let angle = math.atan2(1.0, 1.0)
+print("${math.degrees(angle)} degrees, sin = ${math.sin(math.radians(30.0))}")
+```
+
+## Comparing and classifying
+
+```les
+import math
+
+print("${math.min(3, 7)} ${math.max(2.5, 1.5)} ${math.clamp(15, 0, 10)} ${math.sign(-4)}")
+print("${math.isNan(math.nan)} ${math.isInf(-math.inf)} ${math.isFinite(1.0)}")
+print("${math.isClose(0.1 + 0.2, 0.3)}") // true, while 0.1 + 0.2 == 0.3 is false
+```
+
+`min`, `max`, `clamp` and `sign` have `int` and `float` versions. Use `isNan` rather than
+comparing with `math.nan`, since `nan` is not equal to anything, itself included.
+
+`isClose(a, b, relTol = 1e-9, absTol = 0.0)` checks
+`|a - b| <= max(relTol * max(|a|, |b|), absTol)`. The relative tolerance asks for about nine
+matching digits; pass an absolute tolerance to compare values near zero:
+
+```les
+from math import isClose
+
+let tiny = 1e-7
+print("${isClose(0.0, tiny)} ${isClose(0.0, tiny, 1e-9, 1e-6)}") // false true
+```
+
+## Integers
+
+```les
+from math import gcd, lcm, factorial, isPrime
+
+print("${gcd(12, 18)} ${lcm(4, 6)} ${factorial(10)}")
+print("${isPrime(97)} ${isPrime(1000000007)} ${isPrime(561)}")
+```
+
+`isPrime` is exact for every `int`: trial division by small primes, then a deterministic
+Miller-Rabin test. `factorial(n)` fits in an `int` up to `n = 20`.
+
+## Statistics over lists
+
+```les
+from math import sum, mean, median, stdev, variance, min, max
+
+let scores = [72, 85, 90, 66, 85]
+print("total ${sum(scores)}, mean ${mean(scores)}, median ${median(scores)}")
+print("stdev ${stdev(scores)}, variance ${variance(scores)}")
+
+let best = max(scores) ?? 0 // null for an empty list
+print("best ${best}")
+```
+
+These accept `list<int>` and `list<float>`. `sum` of a `list<int>` is an `int`; the rest return a
+`float`. `sum` of floats uses compensated summation, so ten `0.1`s add up to exactly `1.0`.
+`min` and `max` of a list return `null` when it is empty; `mean` and `median` return `nan`, and
+`variance` and `stdev` (the **sample** statistics, dividing by `n - 1`) return `nan` for fewer than
+two values. `median` sorts a copy and leaves its argument alone.
 
 ## Next steps
 
-- [Random Numbers, Time, and Sleep](/docs/guides/random-time-and-sleep) for ranges and delays.
+- [Random](/docs/guides/random) for seedable random numbers, shuffling and sampling.
+- [Random Numbers, Time, and Sleep](/docs/guides/random-time-and-sleep) for timestamps and delays.
 - [Types](/docs/language/types) when you need to mix integers and floats carefully.

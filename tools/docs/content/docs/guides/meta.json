@@ -1,9 +1,20 @@
 {
   "pages": [
-    "working-with-files",
+    "requests",
     "json",
+    "fs",
+    "working-with-files",
+    "os",
     "console-io",
+    "net",
+    "url",
+    "regex",
+    "collections",
+    "datetime",
     "random-time-and-sleep",
-    "math"
+    "random",
+    "math",
+    "hashing",
+    "base64"
   ]
 }

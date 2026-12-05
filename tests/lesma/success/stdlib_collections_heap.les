@@ -1,0 +1,112 @@
+from collections import PriorityQueue
+
+var pq = PriorityQueue<int>()
+if not pq.isEmpty() or pq.pop() is not null or pq.peek() is not null {
+  exit(1)
+}
+pq.pushAll([5, 3, 8, 1, 9, 2])
+pq.push(7)
+if pq.len() != 7 or pq.peek() ?? -1 != 1 {
+  exit(2)
+}
+let sortedView = pq.toSortedList()
+if sortedView.len() != 7 or sortedView[0] != 1 or sortedView[6] != 9 or pq.len() != 7 {
+  exit(3)
+}
+var last = -1
+var n = 0
+while not pq.isEmpty() {
+  let v = pq.pop() ?? -1
+  if v < last {
+    exit(4)
+  }
+  last = v
+  n += 1
+}
+if n != 7 or last != 9 {
+  exit(5)
+}
+
+// Max-heap via a custom ordering.
+var maxHeap = PriorityQueue<int>(func(a: int, b: int) -> bool => a > b)
+maxHeap.pushAll([4, 10, 1, 7])
+if maxHeap.pop() ?? -1 != 10 or maxHeap.pop() ?? -1 != 7 or maxHeap.peek() ?? -1 != 4 {
+  exit(6)
+}
+
+// Strings by natural order.
+var words = PriorityQueue<str>().pushAll(["pear", "apple", "fig"])
+if words.pop() ?? "" != "apple" or words.pop() ?? "" != "fig" {
+  exit(7)
+}
+
+// Class elements: ordered by a function, or by the class's own `<`.
+class Task {
+  var name: str
+  var priority: int
+
+  func operator <(other: Task) -> bool {
+    return self.priority < other.priority
+  }
+}
+var tasks = PriorityQueue<Task>()
+tasks.push(Task("write", 2))
+tasks.push(Task("plan", 1))
+tasks.push(Task("ship", 3))
+var byName = PriorityQueue<Task>().orderBy(func(a: Task, b: Task) -> bool => a.name < b.name)
+byName.push(Task("write", 2))
+byName.push(Task("plan", 1))
+byName.push(Task("audit", 3))
+if (byName.peek() ?? Task("", 0)).name != "audit" or byName.toSortedList()[2].name != "write" {
+  exit(14)
+}
+// orderBy re-orders the values already queued.
+byName.orderBy(func(a: Task, b: Task) -> bool => a.priority > b.priority)
+if (byName.pop() ?? Task("", 0)).name != "audit" or byName.len() != 2 {
+  exit(15)
+}
+let first = tasks.pop()
+if first is null {
+  exit(8)
+} else {
+  if first.name != "plan" {
+    exit(9)
+  }
+}
+if tasks.len() != 2 {
+  exit(10)
+}
+
+// Heap sort of pseudo-random data matches list.sorted().
+var heap = PriorityQueue<int>()
+var data: list<int> = []
+var seed = 42
+var i = 0
+while i < 3000 {
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  let v = seed % 1000 - 500
+  data.push(v)
+  heap.push(v)
+  // Interleave some pops to exercise sift-down on a partially built heap.
+  if i % 10 == 9 {
+    let popped = heap.pop() ?? 0
+    data.remove(popped)
+  }
+  i += 1
+}
+let expected = data.sorted()
+var j = 0
+while j < expected.len() {
+  if heap.pop() ?? 99999 != expected[j] {
+    exit(11)
+  }
+  j += 1
+}
+if not heap.isEmpty() {
+  exit(12)
+}
+heap.push(1)
+heap.clear()
+if heap.len() != 0 {
+  exit(13)
+}

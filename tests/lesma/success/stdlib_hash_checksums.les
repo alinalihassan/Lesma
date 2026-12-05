@@ -1,0 +1,34 @@
+// CRC-32 (zlib polynomial) and 64-bit FNV-1a against zlib.crc32 and the FNV reference values.
+import hash
+from hash import crc32, fnv1a
+
+func checkInt(got: int, want: int, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+checkInt(crc32(""), 0, 1)
+checkInt(hash.fnv1a(""), -3750763034362895579, 2)
+checkInt(crc32("a"), 3904355907, 3)
+checkInt(hash.fnv1a("a"), -5808556873153909620, 4)
+checkInt(crc32("123456789"), 3421780262, 5)
+checkInt(hash.fnv1a("123456789"), 492395637191921148, 6)
+checkInt(crc32("foobar"), 2666930069, 7)
+checkInt(hash.fnv1a("foobar"), -8821353812377114648, 8)
+checkInt(crc32("The quick brown fox jumps over the lazy dog"), 1095738169, 9)
+checkInt(hash.fnv1a("The quick brown fox jumps over the lazy dog"), -866459186506731248, 10)
+checkInt(crc32("héllo ✓"), 2199276268, 11)
+checkInt(hash.fnv1a("héllo ✓"), -3841396452604546841, 12)
+checkInt(crc32(chr(255).repeat(300)), 470423681, 13)
+checkInt(hash.fnv1a(chr(255).repeat(300)), -1102164585519746743, 14)
+// The documented check value, and the result is never negative.
+checkInt(crc32("123456789"), 0xcbf43926, 15)
+if crc32(chr(255).repeat(4)) < 0 {
+  exit(16)
+}
+// fnv1a is deterministic and spreads near-identical keys.
+if fnv1a("key1") == fnv1a("key2") or fnv1a("same") != fnv1a("same") {
+  exit(17)
+}

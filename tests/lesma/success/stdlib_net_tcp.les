@@ -1,0 +1,119 @@
+// A TCP echo exchange with a server in a forked child process (no network needed).
+import net
+from net import TcpListener, TcpStream, NetError
+
+func extern fork() -> int32
+
+func extern waitpid(pid: int32, status: *int, options: int32) -> int32
+
+func listenLocal() -> TcpListener {
+  return match net.listen("127.0.0.1", 0) {
+    Ok(listener) => listener
+    Err(_) => {
+      exit(1)
+      return TcpListener(-1)
+    }
+  }
+}
+
+func serve(server: TcpListener) {
+  // Two connections: a line-based exchange, then one that sends a large payload.
+  let first = server.accept()
+  if first is not null {
+    let greeting = first.readLine() ?? "<none>"
+    let second = first.readLine() ?? "<none>"
+    first.write("got ${greeting} and ${second}\n")
+    first.close()
+  }
+  let bulk = server.accept()
+  if bulk is not null {
+    bulk.write("x".repeat(200000))
+    bulk.close()
+  }
+  server.close()
+  exit(0)
+}
+
+if not net.resolve("localhost").contains("127.0.0.1")
+  and not net.resolve("localhost").contains("::1") {
+  exit(2)
+}
+if net.resolve("no-such-host.invalid").len() != 0 {
+  exit(3)
+}
+
+let server = listenLocal()
+let port = server.port()
+if port <= 0 {
+  exit(4)
+}
+let pid = fork()
+if pid == 0 as int32 {
+  serve(server)
+}
+server.close()
+
+func check(result: Result<TcpStream, NetError>, port: int) -> int {
+  let stream = match result {
+    Ok(s) => s
+    Err(_) => {
+      return 10
+    }
+  }
+  if not stream.peerAddress().endsWith(":${port}") {
+    return 11
+  }
+  // Two lines in one write, with different endings: readLine splits them.
+  if not stream.write("hello\r\nworld\n") {
+    return 12
+  }
+  let reply = stream.readAll()
+  if reply != "got hello and world\n" {
+    return 13
+  }
+  stream.close()
+  if stream.isOpen() or stream.write("late") {
+    return 14
+  }
+  return 0
+}
+
+var status: int = 0
+let code = check(net.connect("127.0.0.1", port, 5.0), port)
+if code != 0 {
+  exit(code)
+}
+let bulk = net.connect("localhost", port)
+match bulk {
+  Ok(stream) => {
+    let data = stream.readAll()
+    if data.len() != 200000 {
+      exit(20)
+    }
+    if stream.read(10) ?? "x" != "" {
+      exit(21)
+    }
+    stream.close()
+  }
+  Err(_) => exit(22)
+}
+waitpid(pid, &status, 0 as int32)
+if status != 0 {
+  exit(23)
+}
+
+// Nothing listens on port 1.
+match net.connect("127.0.0.1", 1) {
+  Ok(_) => exit(24)
+  Err(err) => {
+    if not err.str().contains("127.0.0.1:1") {
+      exit(25)
+    }
+  }
+}
+match net.listen("256.0.0.1", 0) {
+  Ok(_) => exit(26)
+  Err(_) => {
+    var ignored = 0
+  }
+}

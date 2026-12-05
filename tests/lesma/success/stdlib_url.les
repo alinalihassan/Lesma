@@ -1,0 +1,81 @@
+import url
+
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+check(url.encode("a b&c=d/é") == "a%20b%26c%3Dd%2F%C3%A9", 1)
+check(url.encode("safe-._~AZaz09") == "safe-._~AZaz09", 2)
+check(url.encodePath("/a b/c") == "/a%20b/c", 3)
+check(url.decode("a%20b%26c%3dd%2F%C3%A9") ?? "" == "a b&c=d/é", 4)
+check(url.decode("bad%2") is null and url.decode("bad%zz") is null, 5)
+check(url.decode("a+b") ?? "" == "a+b", 6)
+
+var params: dict<str, str> = {}
+params["q"] = "hello world"
+params["lang"] = "en&fr"
+params["empty"] = ""
+let query = url.encodeQuery(params)
+check(query == "q=hello+world&lang=en%26fr&empty=", 7)
+let back = url.parseQuery("?" + query)
+check(
+  back.len() == 3
+    and back["q"] == "hello world"
+    and back["lang"] == "en&fr"
+    and back["empty"] == "",
+  8,
+)
+let flags = url.parseQuery("a&b=1&a=2&&c=%zz")
+check(flags["a"] == "2" and flags["b"] == "1" and flags["c"] == "%zz", 9)
+
+let full = url.parse("https://user:pa%20ss@Example.com:8443/a/b%20c?x=1&y=two+words#top")
+if full is null {
+  exit(10)
+}
+check(full.scheme == "https" and full.username == "user" and full.password == "pa%20ss", 11)
+check(full.host == "Example.com" and full.port == 8443 and full.effectivePort() == 8443, 12)
+check(full.path == "/a/b%20c" and full.query == "x=1&y=two+words" and full.fragment == "top", 13)
+check(full.params()["y"] == "two words", 14)
+check(full.str() == "https://user:pa%20ss@Example.com:8443/a/b%20c?x=1&y=two+words#top", 15)
+check(full.authority() == "Example.com:8443", 16)
+
+let plain = url.parse("http://example.com")
+if plain is null {
+  exit(17)
+}
+check(
+  plain.port == -1
+    and plain.effectivePort() == 80
+    and plain.path == ""
+    and plain.str() == "http://example.com",
+  18,
+)
+
+let v6 = url.parse("http://[::1]:8080/x")
+if v6 is null {
+  exit(19)
+}
+check(v6.host == "::1" and v6.port == 8080 and v6.str() == "http://[::1]:8080/x", 20)
+
+let relative = url.parse("/docs/page?id=3")
+if relative is null {
+  exit(21)
+}
+check(relative.scheme == "" and relative.host == "" and relative.path == "/docs/page", 22)
+let mail = url.parse("mailto:someone@example.com")
+if mail is null {
+  exit(23)
+}
+check(mail.scheme == "mailto" and mail.path == "someone@example.com", 24)
+check(url.parse("http://host:99999/") is null and url.parse("http://host:12ab/") is null, 25)
+check(url.parse("http://[::1/") is null, 26)
+
+check(url.join("https://a.com/x/y", "../z?q=1") == "https://a.com/z?q=1", 27)
+check(url.join("https://a.com/x/y", "z") == "https://a.com/x/z", 28)
+check(url.join("https://a.com/x/y", "/root") == "https://a.com/root", 29)
+check(url.join("https://a.com/x/y?q=1", "#frag") == "https://a.com/x/y?q=1#frag", 30)
+check(url.join("https://a.com/x/y", "http://b.org/p") == "http://b.org/p", 31)
+check(url.join("https://a.com/x/y", "//cdn.net/lib.js") == "https://cdn.net/lib.js", 32)
+check(url.join("https://a.com/x/y/", "./") == "https://a.com/x/y/", 33)

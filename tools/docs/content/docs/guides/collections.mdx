@@ -1,0 +1,172 @@
+---
+title: Collections
+description: |
+  Sets, double-ended queues, counters, priority queues, default dicts, and LRU caches from the `collections` module.
+category: Guides
+---
+
+The **`collections`** module adds containers on top of the built-in `list` and `dict`. Like
+`dict` keys, element and key types need `==`. Lookups are O(1) for `int`, `float`, `bool`, and
+`str`. Other types are found by scanning.
+
+```les
+from collections import Set, Deque, Counter, PriorityQueue, DefaultDict, LruCache
+```
+
+## Set
+
+A set holds each value at most once. `for x in set` visits every element in the order it was
+first added.
+
+```les
+from collections import Set
+
+var seen = Set<str>()
+seen.add("apple")
+seen.add("apple")                       // already present: returns false
+print("${seen.len()} ${seen.has("apple")}")   // 1 true
+
+let a = Set([1, 2, 3, 4])
+let b = Set<int>([3, 4, 5])
+for x in a.intersection(b) {
+  print(x)                              // 3, then 4
+}
+print(a.union(b).len())                 // 5
+print(a.difference(b).toList().len())   // 2
+print(a.isSuperset(Set([1, 2])))        // true
+```
+
+`Set(values)` builds a set from a list, and `addAll(values)` adds a list (it returns the set).
+The set also has `remove`, `clear`, `copy`, `symmetricDifference`, `isSubset`, `isDisjoint`, and
+`equals`.
+
+## Deque
+
+A deque is a double-ended queue. Pushing and popping at either end, and indexing with `d[i]`, are
+O(1) (amortized).
+
+```les
+from collections import Deque
+
+var queue = Deque<str>()
+queue.pushBack("first")
+queue.pushBack("second")
+queue.pushFront("urgent")
+while not queue.isEmpty() {
+  print(queue.popFront() ?? "")         // urgent, first, second
+}
+```
+
+`popFront`, `popBack`, `peekFront`, `peekBack`, and `get(i)` return `null` when there is no such
+element. `Deque(list)` starts with a list's values, `pushAll(list)` appends a list at the back, and
+`toList()` copies the deque front to back.
+
+## Counter
+
+A counter tallies how often each value occurs. A value that was never counted has a count of 0.
+
+```les
+from collections import Counter
+
+let words = "the cat and the hat and the bat".split(" ")
+var counts = Counter(words)
+print(counts.get("the"))                // 3
+print(counts["dog"])                    // 0
+for w in counts.mostCommon(2) {
+  print("${w}: ${counts[w]}")           // the: 3, and: 2
+}
+print(counts.total())                   // 8
+```
+
+`add(x)` counts one more occurrence and `add(x, n)` adds `n`, which may be negative.
+`mostCommon()` returns every value from most to least common, and values with equal counts stay
+in insertion order.
+
+## PriorityQueue
+
+A priority queue is a binary heap. `pop` returns the smallest value (by `<`) in O(log n).
+
+```les
+from collections import PriorityQueue
+
+var pq = PriorityQueue<int>().pushAll([5, 1, 4])
+pq.push(2)
+print(pq.peek() ?? -1)                  // 1
+while not pq.isEmpty() {
+  print(pq.pop() ?? -1)                 // 1, 2, 4, 5
+}
+
+var maxFirst = PriorityQueue<int>(func(a: int, b: int) -> bool => a > b)
+maxFirst.pushAll([3, 9, 6])
+print(maxFirst.pop() ?? -1)             // 9
+```
+
+You can also order class elements by their `operator <`, or pass a function to order them by
+(the element type then needs no `<`); `orderBy` changes the order of an existing queue:
+
+```les
+from collections import PriorityQueue
+
+class Job {
+  var name: str
+  var priority: int
+
+  func operator <(other: Job) -> bool {
+    return self.priority < other.priority
+  }
+}
+
+var jobs = PriorityQueue<Job>()
+jobs.push(Job("deploy", 2))
+jobs.push(Job("hotfix", 1))
+print((jobs.pop() ?? Job("", 0)).name)  // hotfix
+
+var byName = PriorityQueue<Job>(func(a: Job, b: Job) -> bool => a.name < b.name)
+byName.push(Job("write", 1))
+byName.push(Job("audit", 5))
+print((byName.peek() ?? Job("", 0)).name)  // audit
+```
+
+`toSortedList()` returns all queued values in priority order and leaves the queue unchanged.
+
+## DefaultDict
+
+A default dict calls a factory to create the value for a missing key:
+
+```les
+from collections import DefaultDict
+
+var byLetter = DefaultDict<str, list<str>>(func() -> list<str> => [])
+let names: list<str> = ["ann", "bob", "amy"]
+for n in names {
+  var group = byLetter.get(n[0])
+  group.push(n)
+}
+print(byLetter["a"].len())              // 2
+
+var tally = DefaultDict<str, int>(func() -> int => 0)
+tally["x"] = tally["x"] + 1
+print(tally["x"])                       // 1
+```
+
+## LruCache
+
+An LRU cache holds at most `capacity` entries. When it is full, adding a new key evicts the least
+recently used one. `get` and `set` count as uses. `peek` and `has` do not.
+
+```les
+from collections import LruCache
+
+var cache = LruCache<str, int>(2)
+cache.set("a", 1)
+cache.set("b", 2)
+cache.get("a")                          // "a" is now the most recently used
+cache.set("c", 3)                       // evicts "b"
+print(cache.has("b"))                   // false
+print(", ".join(cache.keys()))          // c, a
+```
+
+## Next steps
+
+- [Dates and Times](/docs/guides/datetime) for clocks, durations, and calendar dates.
+- [JSON](/docs/guides/json) for reading and writing structured data.

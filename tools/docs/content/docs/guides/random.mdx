@@ -1,0 +1,142 @@
+---
+title: Random
+description: |
+  Seedable, reproducible pseudorandom numbers from the `random` module: bounded ints, floats, coin flips, Gaussian samples, shuffling, sampling, and hex tokens.
+category: Guides
+---
+
+The **`random`** module is a fast pseudorandom number generator,
+[xoshiro256\*\*](https://prng.di.unimi.it/), seeded through splitmix64. Unlike the prelude's
+`random(a, b)`, which re-seeds from the clock on every call, it keeps its state between calls, so
+results stay well distributed in tight loops, and it can be **seeded** for reproducible runs.
+
+```les
+import random
+
+let roll = random.randInt(1, 6) // 1..6, both ends included
+let coin = random.chance(0.5)
+let x = random.randFloat() // [0, 1)
+print("rolled ${roll}, heads: ${coin}, x = ${x}")
+```
+
+The module-level functions share one generator, seeded from the operating system
+(`/dev/urandom`, or the time and process id where that is missing) the first time you use it.
+
+## Reproducible sequences
+
+Create a **`Random`** with a seed when the same input must give the same output: simulations,
+procedural content, tests. A given seed produces the same sequence on every platform, since the
+generator only uses 64-bit integer arithmetic.
+
+```les
+from random import Random
+
+let rng = Random(42)
+let a = rng.randInt(1, 100)
+let b = rng.randInt(1, 100)
+
+let again = Random(42)
+if again.randInt(1, 100) != a or again.randInt(1, 100) != b {
+  exit(1)
+}
+```
+
+`rng.seed(n)` rewinds a generator to the start of the sequence for `n`, and `random.seed(n)` does
+the same for the shared generator. `Random()` without a seed draws one from the operating system.
+
+## Numbers
+
+| Function | Result |
+| --- | --- |
+| `randInt(low, high)` | int in `[low, high]`, both ends included; the bounds may come in either order |
+| `randBelow(n)` | int in `[0, n)` (`0` when `n <= 0`) |
+| `randFloat()` | float in `[0, 1)`, a multiple of 2^-53 |
+| `uniform(low, high)` | float in `[low, high)` |
+| `chance(p)` | `true` with probability `p` |
+| `gauss(mean, stddev)` | normally distributed float |
+| `nextUint64()` | the raw 64 random bits |
+
+Bounded ints are **unbiased**: `randInt` and `randBelow` reject the few raw values that would make
+some results more likely than others (as `rand() % n` does), so every value in the range is
+equally likely.
+
+```les
+from random import Random
+
+let rng = Random(7)
+var heights: list<float> = []
+for i in range(0, 5) {
+  heights.push(rng.gauss(170.0, 8.0))
+}
+let die = rng.randInt(1, 6)
+let index = rng.randBelow(10)
+print("${heights.len()} heights, die ${die}, index ${index}")
+```
+
+`gauss` goes through the C math library (`log`, `sqrt`, `cos`), whose last bit may differ between
+platforms; every other function is bit-for-bit reproducible.
+
+## Lists
+
+`choice`, `shuffle` and `sample` work on lists of any element type, as methods of `Random` and as
+module functions:
+
+```les
+import random
+
+var deck = ["ace", "king", "queen", "jack"]
+random.shuffle(deck) // in place, every order equally likely
+
+let card = random.choice(deck) // str?: null for an empty list
+print(card ?? "no cards")
+
+let hand = random.sample(deck, 2) // two distinct positions; deck is not changed
+print(", ".join(hand))
+```
+
+`sample(items, k)` clamps `k` to the list's length, so asking for more than there is returns the
+whole list in random order.
+
+The element type can be a class too. `permutation(n)` returns `0, 1, ..., n - 1` in random order,
+for visiting several lists in the same random order:
+
+```les
+import random
+
+class Card {
+  var name: str
+}
+
+var cards = [Card("ace"), Card("king"), Card("queen")]
+random.shuffle(cards)
+let top = random.choice(cards) // Card?: null for an empty list
+if top is not null {
+  print("top card: ${top.name}")
+}
+let order = random.permutation(cards.len()) // e.g. [2, 0, 1]
+print("first index ${order[0]}")
+```
+
+## Bytes and tokens
+
+```les
+import random
+
+let id = random.hexToken(16) // 32 lowercase hex digits
+let bytes = random.randBytes(4) // list<int>, each 0..255
+print("${id} ${bytes.len()}")
+```
+
+`hexToken` is handy for ids that only need to be unique, such as request ids or temporary file
+names.
+
+<Callout type="warn">
+This generator is **not cryptographically secure**: a few observed outputs are enough to predict
+the rest. Don't use it for passwords, session tokens or keys.
+</Callout>
+
+## Next steps
+
+- [Math](/docs/guides/math) for `mean`, `stdev` and other statistics over the numbers you draw.
+- [Random Numbers, Time, and Sleep](/docs/guides/random-time-and-sleep) for the prelude's
+  `random(a, b)`, timestamps and delays.

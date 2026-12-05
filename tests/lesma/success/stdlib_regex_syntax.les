@@ -1,0 +1,131 @@
+import regex
+
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+// The first match's text, or "<none>".
+func found(pattern: str, text: str) -> str {
+  let m = regex.search(pattern, text)
+  if m is not null {
+    return m.text()
+  }
+  return "<none>"
+}
+
+func foundWith(pattern: str, flags: str, text: str) -> str {
+  let compiled = regex.compile(pattern, flags).unwrap()
+  if compiled is not null {
+    let m = compiled.search(text)
+    if m is not null {
+      return m.text()
+    }
+  }
+  return "<none>"
+}
+
+// Every match's text joined with "|".
+func everyMatch(pattern: str, text: str) -> str {
+  var parts: list<str> = []
+  for m in regex.findAll(pattern, text) {
+    parts.push(m.text())
+  }
+  return "|".join(parts)
+}
+
+// Literals and escapes.
+check(found("abc", "xxabcxx") == "abc", 1)
+check(found("abd", "xxabcxx") == "<none>", 2)
+check(found("a\\.b", "axb a.b") == "a.b", 3)
+check(found("\\\\", "a\\b") == "\\", 4)
+check(found("\\n\\t", "a\n\tb") == "\n\t", 5)
+check(found("\\x41\\u0042\\u{43}", "zABCz") == "ABC", 6)
+check(found("\\\$\\d+", "cost \$42") == "\$42", 7)
+check(found("\\(\\)\\[\\]\\{\\}\\*\\+\\?\\|\\^", "x()[]{}*+?|^y") == "()[]{}*+?|^", 8)
+check(found("", "abc") == "", 9)
+
+// Dot: any character but "\n" (any character with dotAll).
+check(found("a.c", "a\nc abc") == "abc", 10)
+check(foundWith("a.c", "s", "a\nc") == "a\nc", 11)
+check(found("(?s)a.c", "a\nc") == "a\nc", 12)
+
+// Anchors.
+check(found("^abc", "abcabc") == "abc", 13)
+check(found("^abc", "xabc") == "<none>", 14)
+check(found("abc\$", "abcx") == "<none>", 15)
+check(regex.search("c\$", "abc\nc\n") is null, 16)
+check(everyMatch("^\\w+", "one\ntwo") == "one", 17)
+check(everyMatch("(?m)^\\w+", "one\ntwo\nthree") == "one|two|three", 18)
+check(everyMatch("(?m)\\w+\$", "one\ntwo") == "one|two", 19)
+check(found("\\Aab", "ab") == "ab" and found("\\Aab", "xab") == "<none>", 20)
+check(found("ab\\z", "xab") == "ab" and found("ab\\Z", "abx") == "<none>", 21)
+check(foundWith("\\A\\w+", "m", "one\ntwo") == "one", 22)
+
+// Word boundaries.
+check(everyMatch("\\bfoo\\b", "foo afoo foo_ foo.") == "foo|foo", 23)
+check(everyMatch("\\Bfoo", "foo afoo") == "foo", 24)
+check(everyMatch("\\b\\w", "hello big world") == "h|b|w", 25)
+
+// Classes and shorthands.
+check(found("[abc]+", "xxbcaz") == "bca", 26)
+check(found("[^a-z]+", "abcDEF12gh") == "DEF12", 27)
+check(found("[\\d_]+", "ab_12_x") == "_12_", 28)
+check(found("[a-]+", "x-a-y") == "-a-", 29)
+check(found("[]a]+", "x]a]y") == "]a]", 30)
+check(found("[^]a]+", "]a]xy") == "xy", 31)
+check(found("[\\^x]+", "a^x^b") == "^x^", 32)
+check(found("[\\s\\S]+", "a\nb") == "a\nb", 33)
+check(found("[\\w.-]+@[\\w-]+\\.org", "mail me: a.b-c@my-site.org!") == "a.b-c@my-site.org", 34)
+check(everyMatch("\\d+", "a1b22c333") == "1|22|333", 35)
+check(everyMatch("\\w+", " hello_1, world ") == "hello_1|world", 36)
+check(everyMatch("\\s+", "a \t\nb c") == " \t\n| ", 37)
+check(everyMatch("\\D+", "12ab34cd") == "ab|cd", 38)
+check(everyMatch("\\W+", "ab, cd!") == ", |!", 39)
+check(everyMatch("\\S+", "  xy z ") == "xy|z", 40)
+check(found("[\\n]", "a\nb") == "\n", 41)
+check(found("[\\x41-\\x43]+", "zABCDz") == "ABC", 42)
+
+// Alternation.
+check(found("cat|dog|bird", "a bird") == "bird", 43)
+check(found("(foo|foobar)baz", "foobarbaz") == "foobarbaz", 44)
+check(found("a|ab", "ab") == "a", 45)
+check(found("x(?:a|b|)y", "xy") == "xy", 46)
+
+// Quantifiers.
+check(found("colou?r", "colour") == "colour" and found("colou?r", "color") == "color", 47)
+check(found("ab*c", "ac abc abbbc") == "ac", 48)
+check(found("ab+c", "ac abbbc") == "abbbc", 49)
+check(found("a{2}", "aaaa") == "aa", 50)
+check(found("a{2,3}", "aaaa") == "aaa", 51)
+check(found("a{2,}", "aaaaa") == "aaaaa", 52)
+check(found("x{,2}y", "xxxy") == "xxy", 53)
+check(found("a{0}b", "ab") == "b", 54)
+check(found("(?:ab){2}", "abababab") == "abab", 55)
+check(found("a{x}", "a{x}") == "a{x}", 56)
+check(found("a{,}", "a{,}") == "a{,}", 57)
+check(found("[0-9]{4}-[0-9]{2}", "on 2024-05-01") == "2024-05", 58)
+
+// Case-insensitive matching (flag, inline, scoped).
+check(foundWith("hello", "i", "Say HeLLo") == "HeLLo", 59)
+check(found("(?i)hello", "Say HELLO") == "HELLO", 60)
+check(foundWith("[a-c]+", "i", "xABcaz") == "ABca", 61)
+check(foundWith("[^a-c]+", "i", "ABCxyz") == "xyz", 62)
+check(found("a(?i:b)c", "aBC aBc") == "aBc", 63)
+check(found("(?i)a(?-i:b)", "AB Ab") == "Ab", 64)
+check(foundWith("\\w+", "i", "Hello") == "Hello", 65)
+check(foundWith("ABC", "im", "x\nabc") == "abc", 66)
+
+// Comments.
+check(found("a(?#ignored)b", "ab") == "ab", 67)
+
+// Pattern accessors and Display.
+let digits = regex.compile("(\\d)(\\d)?").unwrap()
+if digits is null {
+  exit(68)
+}
+check(digits.pattern() == "(\\d)(\\d)?" and digits.str() == "(\\d)(\\d)?", 69)
+check(digits.groupCount() == 2, 70)
+check(digits.test("a1") and not digits.test("ab"), 71)
+check(regex.test("\\d", "x9") and not regex.test("\\d", "xy"), 72)
