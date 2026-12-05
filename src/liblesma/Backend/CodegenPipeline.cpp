@@ -424,28 +424,57 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   return jit;
 }
 
-auto Codegen::useExternLibrary(llvm::SMRange span, const std::string& library) -> void {
+class Codegen::ExternLibraryGenerator : public llvm::orc::DefinitionGenerator {
+public:
+  ExternLibraryGenerator(std::unordered_map<std::string, std::string> libraryOfSymbol,
+                         char globalPrefix)
+      : libraryOfSymbol(std::move(libraryOfSymbol)), globalPrefix(globalPrefix) {}
+
+  auto tryToGenerate(llvm::orc::LookupState& state, llvm::orc::LookupKind kind,
+                     llvm::orc::JITDylib& jd, llvm::orc::JITDylibLookupFlags flags,
+                     const llvm::orc::SymbolLookupSet& symbols) -> llvm::Error override {
+    std::unordered_map<std::string, llvm::orc::SymbolLookupSet> byLibrary;
+    for (const auto& [name, lookupFlags] : symbols) {
+      if (auto it = libraryOfSymbol.find((*name).str()); it != libraryOfSymbol.end()) {
+        byLibrary[it->second].add(name, lookupFlags);
+      }
+    }
+    for (auto& [library, wanted] : byLibrary) {
+      auto& generator = loaded[library];
+      if (generator == nullptr) {
+        std::string const path = findExternLibrary(library);
+        if (path.empty()) {
+          return llvm::make_error<llvm::StringError>(
+              "Could not find the C library '" + library + "' on this system",
+              llvm::inconvertibleErrorCode());
+        }
+        auto created = DynamicLibrarySearchGenerator::Load(path.c_str(), globalPrefix);
+        if (!created) {
+          return created.takeError();
+        }
+        generator = std::move(*created);
+      }
+      if (llvm::Error err = generator->tryToGenerate(state, kind, jd, flags, wanted)) {
+        return err;
+      }
+    }
+    return llvm::Error::success();
+  }
+
+private:
+  std::unordered_map<std::string, std::string> libraryOfSymbol;
+  std::unordered_map<std::string, std::unique_ptr<DynamicLibrarySearchGenerator>> loaded;
+  char globalPrefix;
+};
+
+auto Codegen::useExternLibrary(llvm::SMRange /*span*/, const std::string& library) -> void {
+  // Only recorded here: the JIT loads a library when the program reaches one of its functions
+  // (ExternLibraryGenerator, added by prepareJit), and an executable links it only if it calls
+  // one (linkObjectFileWithLld).
   auto& libraries = programState->externLibraries;
-  if (std::ranges::find(libraries, library) != libraries.end()) {
-    return;
+  if (std::ranges::find(libraries, library) == libraries.end()) {
+    libraries.push_back(library);
   }
-  libraries.push_back(library);
-  // Compiled executables resolve the library when they are linked (linkObjectFileWithLld), and
-  // `lesma build-stdlib-objects` needs only its declarations.
-  if (theJit == nullptr) {
-    return;
-  }
-  std::string const path = findExternLibrary(library);
-  if (path.empty()) {
-    throw CodegenError(span, "Could not find the C library '{}' on this system", library);
-  }
-  auto generator =
-      DynamicLibrarySearchGenerator::Load(path.c_str(), theJit->getDataLayout().getGlobalPrefix());
-  if (!generator) {
-    throw CodegenError(span, "Could not load the C library '{}' ({}): {}", library, path,
-                       llvm::toString(generator.takeError()));
-  }
-  theJit->getMainJITDylib().addGenerator(std::move(*generator));
 }
 
 auto Codegen::findExternLibrary(const std::string& library) -> std::string {
@@ -932,6 +961,39 @@ auto Codegen::darwinLibraryStub(const std::string& library,
   return stub;
 }
 
+auto Codegen::darwinUnusedLibraryStubs(const std::string& executable) -> std::vector<std::string> {
+  auto fileOrErr = llvm::object::ObjectFile::createObjectFile(executable);
+  if (!fileOrErr) {
+    llvm::consumeError(fileOrErr.takeError());
+    return {};
+  }
+  llvm::StringSet<> imported;
+  for (const llvm::object::SymbolRef& sym : fileOrErr->getBinary()->symbols()) {
+    llvm::Expected<uint32_t> flags = sym.getFlags();
+    llvm::Expected<llvm::StringRef> name = sym.getName();
+    if (!flags || !name) {
+      llvm::consumeError(flags.takeError());
+      llvm::consumeError(name.takeError());
+      continue;
+    }
+    if ((*flags & llvm::object::SymbolRef::SF_Undefined) != 0U) {
+      imported.insert(*name);
+    }
+  }
+  std::vector<std::string> unused;
+  for (size_t i = 0; i < libraryStubFiles.size() && i < programState->externLibraries.size();
+       ++i) {
+    const std::vector<std::string>& symbols =
+        programState->externLibrarySymbols[programState->externLibraries[i]];
+    if (std::ranges::none_of(symbols, [&imported](const std::string& symbol) -> bool {
+          return imported.contains("_" + symbol);
+        })) {
+      unused.push_back(libraryStubFiles[i]);
+    }
+  }
+  return unused;
+}
+
 auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
                                const llvm::Triple& triple,
                                const llvm::StringSet<>& otherLibrarySymbols) -> std::string {
@@ -1178,6 +1240,9 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   // program does not reach.
 #ifdef __APPLE__
   args.push_back("-dead_strip");
+  // A C library only the dead-stripped code called (an imported module's unused functions) is
+  // not loaded at launch either.
+  args.push_back("-dead_strip_dylibs");
 #elif !defined(_WIN32)
   args.push_back("--gc-sections");
 #endif
@@ -1210,8 +1275,15 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   }
 #endif
 #if !defined(__APPLE__) && !defined(_WIN32)
+  // Needed only if the code --gc-sections keeps calls into it.
+  if (!libraryArgs.empty()) {
+    args.push_back("--as-needed");
+  }
   for (const auto& arg : libraryArgs) {
     args.push_back(arg.c_str());
+  }
+  if (!libraryArgs.empty()) {
+    args.push_back("--no-as-needed");
   }
   for (const auto& arg : startup.after) {
     args.push_back(arg.c_str());
@@ -1234,7 +1306,21 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   }
 #endif
 
-  int const retCode = runLld(args);
+  int retCode = runLld(args);
+#ifdef __APPLE__
+  // lld keeps a dylib that only dead-stripped code referenced (`import requests` without a
+  // request still loaded libcurl at launch): link again without those the executable does not
+  // import from.
+  if (retCode == 0 && !libraryStubFiles.empty()) {
+    std::vector<std::string> const unused = darwinUnusedLibraryStubs(output);
+    if (!unused.empty()) {
+      std::erase_if(args, [&unused](const char* arg) -> bool {
+        return std::ranges::find(unused, arg) != unused.end();
+      });
+      retCode = runLld(args);
+    }
+  }
+#endif
   if (!systemStubFile.empty()) {
     std::ignore = llvm::sys::fs::remove(systemStubFile);
   }
@@ -1328,6 +1414,16 @@ auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> object
     interfaces.push_back(std::move(*interfaceOrErr));
   }
   llvm::orc::JITDylib& mainJd = theJit->getMainJITDylib();
+  if (!programState->externLibraries.empty()) {
+    std::unordered_map<std::string, std::string> libraryOfSymbol;
+    for (const auto& [library, names] : programState->externLibrarySymbols) {
+      for (const std::string& name : names) {
+        libraryOfSymbol.emplace(theJit->mangle(name), library);
+      }
+    }
+    mainJd.addGenerator(std::make_unique<ExternLibraryGenerator>(
+        std::move(libraryOfSymbol), theJit->getDataLayout().getGlobalPrefix()));
+  }
   for (size_t i = 0; i < objects.size(); ++i) {
     llvm::orc::MaterializationUnit::Interface& interface = interfaces[i];
     llvm::orc::SymbolFlagsMap kept;

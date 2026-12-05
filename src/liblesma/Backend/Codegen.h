@@ -573,6 +573,10 @@ protected:
    *  prepareJit) become local before pruning, so code no other object references is dropped
    *  instead of linked. */
   class JitUnreferencedSymbolPruner;
+  /** JIT definition generator for the C libraries `func extern "lib"` names: a library is loaded
+   *  the first time the JIT looks up one of its functions, so importing a module that could call
+   *  it (`requests` and libcurl) costs nothing unless the program does. */
+  class ExternLibraryGenerator;
   /** `exit` for JIT-ed programs: flush stdio and _Exit, skipping the compiler's destructors. */
   [[noreturn]] static auto exitFromJitProgram(int64_t code) -> void;
   /** File of the objects of stdlib module \p canonicalPath imported under \p alias (symbols are
@@ -704,6 +708,9 @@ protected:
   /** A text stub (.tbd) for C library \p library exporting \p symbols (C names), installed at
    *  the path its dylib is loaded from (the dyld shared cache for system libraries), so a macOS
    *  executable links it without an SDK. */
+  /** The stubs (libraryStubFiles) of C libraries the linked \p executable imports nothing from. */
+  [[nodiscard]] auto darwinUnusedLibraryStubs(const std::string& executable)
+      -> std::vector<std::string>;
   [[nodiscard]] static auto darwinLibraryStub(const std::string& library,
                                               const std::vector<std::string>& symbols,
                                               const llvm::Triple& triple) -> std::string;
