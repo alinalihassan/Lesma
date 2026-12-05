@@ -903,13 +903,11 @@ auto SymbolTable::insertTypeRef(const std::string& name, Type* type) -> void {
 }
 
 auto SymbolTable::releaseOwnedTypesInto(std::vector<std::unique_ptr<Type>>& dest) -> void {
-  for (auto it = types.begin(); it != types.end();) {
-    const std::string& name = it->first;
-    Type* raw = it->second.get();
-    typeRefs.insert_or_assign(name, raw);
-    dest.push_back(std::move(it->second));
-    it = types.erase(it);
+  for (auto& [name, owned] : types) {
+    typeRefs.insert_or_assign(name, owned.get());
+    dest.push_back(std::move(owned));
   }
+  types.clear();
   for (auto& [childName, child] : children) {
     (void) childName;
     child->releaseOwnedTypesInto(dest);
