@@ -176,13 +176,14 @@ CI only builds on macOS, so check Linux-specific changes (linking, the LLD shim,
 ```bash
 brew install container && container system start   # once; the first start installs a kernel
 scripts/linux.sh image                              # once, and after editing tools/linux/Containerfile
+scripts/linux.sh toolchain                          # once: the pinned static LLVM/LLD (+ compiler-rt builtins) for Linux
 scripts/linux.sh test                               # build in the container, run the suite (JIT)
 LESMA_TEST_FILTER=closure scripts/linux.sh test     # the usual test env vars pass through
 scripts/linux.sh test asan                          # ASan/LSan build; also: release
 scripts/linux.sh unit                               # gtest binary; scripts/linux.sh shell for a shell
 ```
 
-The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; the repository is mounted at `/src`, so runs always see the working tree. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default: half the Mac's RAM, at most 32G) size the VM, and `LESMA_LINUX_JOBS` the build parallelism (default: one job per 1.5G, since the VM has no swap).
+The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; once `toolchain` has built the pinned LLVM into the `lesma-linux-toolchain` volume, builds use it instead of apt's (as on macOS), and the Linux compiler links libstdc++/libgcc statically, so it needs only glibc; the repository is mounted at `/src`, so runs always see the working tree. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default: half the Mac's RAM, at most 32G) size the VM, and `LESMA_LINUX_JOBS` the build parallelism (default: one job per 1.5G, since the VM has no swap).
 
 ## Memory and leak checking
 

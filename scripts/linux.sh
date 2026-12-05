@@ -8,6 +8,8 @@
 #
 # Commands (CONFIG is debug, asan or release; default debug):
 #   image                build or rebuild the toolchain image
+#   toolchain            build the pinned static LLVM/LLD (scripts/build-llvm.sh) for Linux, once;
+#                        builds then use it instead of the image's apt.llvm.org LLVM
 #   build [CONFIG]       configure (first time) and build in the container
 #   test  [CONFIG]       build, then run scripts/run_tests.sh against the Linux compiler;
 #                        LESMA_TEST_FILTER / _COMPILE / _RELEASE / _JOBS / _TIMEOUT pass through
@@ -29,6 +31,7 @@ LLVM_VERSION="${LESMA_LINUX_LLVM:-23}"
 IMAGE="lesma-linux:llvm${LLVM_VERSION}"
 BUILD_VOLUME="lesma-linux-build"
 VCPKG_VOLUME="lesma-linux-vcpkg"
+TOOLCHAIN_VOLUME="lesma-linux-toolchain"
 CPUS="${LESMA_LINUX_CPUS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 # Half the Mac's RAM (at most 32G): a Debug compile of the larger Codegen files takes ~0.7G per job,
 # and the VM has no swap, so an 8G VM running a job per core thrashed.
@@ -80,6 +83,7 @@ in_container() {
   ensure_image
   ensure_volume "$BUILD_VOLUME"
   ensure_volume "$VCPKG_VOLUME"
+  ensure_volume "$TOOLCHAIN_VOLUME"
   local tty_args=()
   if [[ -n "$tty" ]]; then
     tty_args=(--interactive --tty)
@@ -96,6 +100,7 @@ in_container() {
   done
   container run --rm ${tty_args[@]+"${tty_args[@]}"} --cpus "$CPUS" --memory "$MEMORY" \
     --volume "$REPO:/src" --volume "$BUILD_VOLUME:/build" --volume "$VCPKG_VOLUME:/opt/vcpkg" \
+    --volume "$TOOLCHAIN_VOLUME:/toolchain" --env "LESMA_TOOLCHAIN_DIR=/toolchain" \
     --env "LESMA_CACHE_DIR=/build/.object-cache" --env "CONFIG=$config" \
     --env "CMAKE_FLAGS=$flags" --env "TARGETS=$targets" --env "CMAKE_BUILD_PARALLEL_LEVEL=$JOBS" ${env_args[@]+"${env_args[@]}"} \
     --workdir /src "$IMAGE" bash -c '
@@ -115,6 +120,13 @@ fi
 export VCPKG_DEFAULT_BINARY_CACHE=/opt/vcpkg/binary-cache
 mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 B="/build/$CONFIG"
+# The pinned LLVM, once built (scripts/linux.sh toolchain), wins over the image'"'"'s apt LLVM.
+if [[ -f "$(/src/scripts/build-llvm.sh --prefix)/lesma-toolchain.stamp" ]]; then
+  unset LLVM_DIR LLD_DIR
+  if [[ -f "$B/CMakeCache.txt" ]] && ! grep -q "^LLVM_DIR:PATH=/toolchain/" "$B/CMakeCache.txt"; then
+    rm -f "$B/CMakeCache.txt"
+  fi
+fi
 if [[ ! -f "$B/CMakeCache.txt" ]]; then
   # shellcheck disable=SC2086
   cmake -S /src -B "$B" -G Ninja \
@@ -140,6 +152,9 @@ image)
     >"$REPO/tools/linux/host-ca.pem" 2>/dev/null || : >"$REPO/tools/linux/host-ca.pem"
   container build --tag "$IMAGE" --build-arg "LLVM_VERSION=$LLVM_VERSION" \
     --file "$REPO/tools/linux/Containerfile" "$REPO/tools/linux"
+  ;;
+toolchain)
+  in_container debug "" "LESMA_LLVM_JOBS=$JOBS ./scripts/build-llvm.sh"
   ;;
 build)
   in_container "${1:-debug}" "lesmac tests" ""

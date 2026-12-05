@@ -23,7 +23,14 @@ if [ "${1:-}" = "--prefix" ]; then
   exit 0
 fi
 STAMP="${PREFIX}/lesma-toolchain.stamp"
-if [ -f "${STAMP}" ]; then
+# Linux executables link compiler-rt's builtins (what libgcc provides for GCC: 128-bit integer
+# and float helpers, ...) instead of the host's libgcc.
+BUILTINS_STAMP="${PREFIX}/lesma-builtins.stamp"
+need_builtins=0
+if [ "$(uname -s)" = "Linux" ] && [ ! -f "${BUILTINS_STAMP}" ]; then
+  need_builtins=1
+fi
+if [ -f "${STAMP}" ] && [ "${need_builtins}" -eq 0 ]; then
   echo "LLVM ${LLVM_VERSION} (revision ${LESMA_LLVM_REVISION}) is installed in ${PREFIX}"
   exit 0
 fi
@@ -54,8 +61,31 @@ echo "Extracting ${TARBALL}"
 tar -xJf "${DOWNLOADS}/${TARBALL}" -C "${WORK}" \
   "llvm-project-${LLVM_VERSION}.src/llvm" "llvm-project-${LLVM_VERSION}.src/lld" \
   "llvm-project-${LLVM_VERSION}.src/cmake" "llvm-project-${LLVM_VERSION}.src/third-party" \
-  "llvm-project-${LLVM_VERSION}.src/libunwind/include" "llvm-project-${LLVM_VERSION}.src/libc"
+  "llvm-project-${LLVM_VERSION}.src/libunwind/include" "llvm-project-${LLVM_VERSION}.src/libc" \
+  "llvm-project-${LLVM_VERSION}.src/compiler-rt"
 SRC="${WORK}/llvm-project-${LLVM_VERSION}.src"
+
+if [ "${need_builtins}" -eq 1 ]; then
+  echo "Building compiler-rt builtins"
+  cmake -G Ninja -S "${SRC}/compiler-rt/lib/builtins" -B "${WORK}/builtins" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
+    -DCOMPILER_RT_BUILD_BUILTINS=ON \
+    -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+    -DCMAKE_C_COMPILER_TARGET="$("${CC:-cc}" -dumpmachine)" \
+    -DCMAKE_ASM_COMPILER_TARGET="$("${CC:-cc}" -dumpmachine)" \
+    -DCOMPILER_RT_BAREMETAL_BUILD=OFF \
+    -DCOMPILER_RT_INSTALL_LIBRARY_DIR="${PREFIX}/lib/lesma-runtime" \
+    -DLLVM_CMAKE_DIR="${SRC}/llvm/cmake/modules"
+  ninja -C "${WORK}/builtins" ${LESMA_LLVM_JOBS:+-j "${LESMA_LLVM_JOBS}"} install
+  mkdir -p "${PREFIX}"
+  printf 'llvm=%s\n' "${LLVM_VERSION}" >"${BUILTINS_STAMP}"
+fi
+if [ -f "${STAMP}" ]; then
+  rm -rf "${WORK}"
+  echo "LLVM ${LLVM_VERSION} (revision ${LESMA_LLVM_REVISION}) is installed in ${PREFIX}"
+  exit 0
+fi
 
 extra=()
 if [ "$(uname -s)" = "Darwin" ]; then

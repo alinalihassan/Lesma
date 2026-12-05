@@ -82,6 +82,11 @@ elseif (CMAKE_BUILD_TYPE MATCHES Release)
 endif ()
 
 set(CMAKE_CXX_STANDARD 23)
+# Linux: the C++ runtime goes into the executables, which then need only glibc (on macOS,
+# libc++ is part of the system).
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_link_options(-static-libstdc++ -static-libgcc)
+endif ()
 add_compile_options(-Wall -Wextra -Wpedantic -frtti)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
