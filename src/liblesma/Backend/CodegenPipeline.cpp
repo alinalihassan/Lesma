@@ -482,6 +482,82 @@ auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
   }
 }
 
+auto Codegen::elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs {
+  namespace fs = std::filesystem;
+  std::string const arch = triple.getArchName().str();
+  std::string const multiarch = arch + "-linux-gnu";
+  std::error_code ec;
+  auto firstWith = [&ec](const std::vector<fs::path>& dirs, const char* file) -> fs::path {
+    for (const auto& dir : dirs) {
+      if (fs::is_regular_file(dir / file, ec)) {
+        return dir;
+      }
+    }
+    return {};
+  };
+  // glibc's start files and libraries: Debian-style multiarch, then Fedora/Arch-style dirs.
+  fs::path const libcDir =
+      firstWith({fs::path("/usr/lib") / multiarch, fs::path("/lib") / multiarch, "/usr/lib64",
+                 "/lib64", "/usr/lib", "/lib"},
+                "crt1.o");
+  if (libcDir.empty()) {
+    throw CodegenError({}, "Could not find the C runtime (crt1.o) to link against: install the "
+                           "glibc development files (libc6-dev on Debian/Ubuntu, glibc-devel on "
+                           "Fedora)");
+  }
+  // GCC's crtbegin.o / crtend.o and libgcc, from the newest GCC installed for this target.
+  fs::path gccDir;
+  for (const char* root : {"/usr/lib/gcc", "/usr/lib64/gcc"}) {
+    if (!fs::is_directory(root, ec)) {
+      continue;
+    }
+    for (const auto& targetDir : fs::directory_iterator(root, ec)) {
+      if (!llvm::StringRef(targetDir.path().filename().string()).starts_with(arch)) {
+        continue;
+      }
+      for (const auto& versionDir : fs::directory_iterator(targetDir.path(), ec)) {
+        if (fs::is_regular_file(versionDir.path() / "crtbegin.o", ec) &&
+            (gccDir.empty() ||
+             versionDir.path().filename().string().size() > gccDir.filename().string().size() ||
+             (versionDir.path().filename().string().size() == gccDir.filename().string().size() &&
+              versionDir.path().filename() > gccDir.filename()))) {
+          gccDir = versionDir.path();
+        }
+      }
+    }
+  }
+  std::string dynamicLinker;
+  switch (triple.getArch()) {
+  case llvm::Triple::x86_64:
+    dynamicLinker = "/lib64/ld-linux-x86-64.so.2";
+    break;
+  case llvm::Triple::aarch64:
+    dynamicLinker = "/lib/ld-linux-aarch64.so.1";
+    break;
+  default:
+    dynamicLinker = "/lib/ld-linux-" + arch + ".so.1";
+    break;
+  }
+
+  ElfStartupLinkArgs out;
+  out.before = {"-dynamic-linker", dynamicLinker, (libcDir / "crt1.o").string(),
+                (libcDir / "crti.o").string()};
+  if (!gccDir.empty()) {
+    out.before.push_back((gccDir / "crtbegin.o").string());
+  }
+  out.after = {"-L" + libcDir.string()};
+  if (!gccDir.empty()) {
+    out.after.push_back("-L" + gccDir.string());
+  }
+  out.after.insert(out.after.end(), {"-lc", "-lm"});
+  if (!gccDir.empty()) {
+    out.after.push_back("-lgcc");
+    out.after.push_back((gccDir / "crtend.o").string());
+  }
+  out.after.push_back((libcDir / "crtn.o").string());
+  return out;
+}
+
 void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   // The executable goes next to its object: `out/app.o` -> `out/app`. (Using the basename
   // here dropped the directory, so `-o dir/app` linked into the current directory.)
@@ -510,6 +586,13 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
 #elif !defined(_WIN32)
   args.push_back("--gc-sections");
 #endif
+#if !defined(__APPLE__) && !defined(_WIN32)
+  // ld.lld links only what it is given: the C runtime a C compiler driver would add comes first.
+  ElfStartupLinkArgs const startup = elfStartupLinkArgs(targetMachine->getTargetTriple());
+  for (const auto& arg : startup.before) {
+    args.push_back(arg.c_str());
+  }
+#endif
   // Files
   args.push_back("-o");
   args.push_back(output.c_str());
@@ -517,6 +600,11 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   for (const auto& obj : objectFiles) {
     args.push_back(obj.c_str());
   }
+#if !defined(__APPLE__) && !defined(_WIN32)
+  for (const auto& arg : startup.after) {
+    args.push_back(arg.c_str());
+  }
+#endif
 
 #ifdef __APPLE__
   // Add macOS-specific linker arguments

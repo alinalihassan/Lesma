@@ -503,6 +503,14 @@ protected:
   auto removeIntermediateObjects(const std::string& mainObject) -> void;
   /** macOS SDK `usr/lib` for `-lSystem`: $SDKROOT, else Command Line Tools, else Xcode. */
   [[nodiscard]] static auto darwinSdkLibDir() -> std::string;
+  /** The C runtime around a Linux (glibc) executable: what goes before the program's objects
+   *  (dynamic loader, crt1.o, crti.o, crtbegin.o) and after them (libc, libm, libgcc, crtend.o,
+   *  crtn.o), found the way a C compiler driver finds them. */
+  struct ElfStartupLinkArgs {
+    std::vector<std::string> before;
+    std::vector<std::string> after;
+  };
+  [[nodiscard]] static auto elfStartupLinkArgs(const llvm::Triple& triple) -> ElfStartupLinkArgs;
   /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
   /** Release \p value if it is an owned (+1) temporary, and mark it released. */
   auto releaseOwnedTemporary(lesma::Value* value) -> void;
