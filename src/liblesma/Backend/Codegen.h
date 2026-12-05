@@ -47,6 +47,7 @@ class AllocaInst;
 #include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/SymbolTable.h"
 #include "liblesma/Symbol/Type.h"
+#include "liblesma/Symbol/TypeInterner.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/UnionNarrowingStableKey.h"
 #include "liblesma/Symbol/Value.h"
@@ -124,6 +125,10 @@ class Codegen final : public ASTVisitor {
   // typecheck). Declared before \c rootScope so symbols are destroyed before the
   // type cache.
   std::deque<std::unique_ptr<lesma::Type>> typeCache;
+  /** Shared primitive/pointer types, owned by \c typeCache (see TypeInterner). */
+  TypeInterner types{[this](std::unique_ptr<lesma::Type> type) -> lesma::Type* {
+    return cacheType(std::move(type));
+  }};
   std::unique_ptr<SymbolTable> rootScope; // Owns the root scope
   SymbolTable* scope{};                   // Non-owning navigation pointer
   std::string filename;
@@ -799,6 +804,18 @@ protected:
   /** True if class type lists `impl Iterable` (used for buffer-backed for-in lowering). */
   [[nodiscard]] auto classTypeDeclaresIterable(lesma::Type* classTy) const -> bool;
 
+  /** Visit \p node and take its result (the value it lowered to). */
+  auto evaluate(const AST* node) -> std::unique_ptr<lesma::Value>;
+  template <typename Node>
+  auto evaluate(const std::unique_ptr<Node>& node) -> std::unique_ptr<lesma::Value> {
+    return evaluate(node.get());
+  }
+  /** Visit \p node and return its result's type (\c result stays set). */
+  auto typeOf(const AST* node) -> lesma::Type*;
+  template <typename Node>
+  auto typeOf(const std::unique_ptr<Node>& node) -> lesma::Type* {
+    return typeOf(node.get());
+  }
   // Cache a type to keep it alive - returns raw pointer to the cached type
   auto cacheType(std::unique_ptr<lesma::Type> type) -> lesma::Type* {
     typeCache.push_back(std::move(type));

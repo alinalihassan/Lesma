@@ -265,6 +265,16 @@ Codegen::Codegen(
   // constructor re-entrancy when creating Codegens for imported modules.
 }
 
+auto Codegen::evaluate(const AST* node) -> std::unique_ptr<lesma::Value> {
+  node->accept(*this);
+  return std::move(result);
+}
+
+auto Codegen::typeOf(const AST* node) -> lesma::Type* {
+  node->accept(*this);
+  return result->getType();
+}
+
 auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node) -> void {
   bool const isMethod = value->getDeclarationKind() == ValueDeclarationKind::METHOD;
   auto const fieldsForParams = value->getType()->getFields();
@@ -928,8 +938,8 @@ auto Codegen::emitExistingVarSlotInitializerStore(const VarDecl* node, llvm::Val
 }
 
 auto Codegen::makeBoolCompareResult(llvm::Value* cmpVal) -> std::unique_ptr<lesma::Value> {
-  return std::make_unique<Value>(
-      "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())), cmpVal);
+  return std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                 cmpVal);
 }
 
 auto Codegen::emitPromotedArithmetic(llvm::SMRange span, TokenType op,
@@ -1186,8 +1196,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
       emitEntryNullInit(ptr, allocaTy);
       lesma::Type* storedType = elemTy;
       if (elemTy->is(BaseType::TY_CLASS)) {
-        lesma::Type* ptrType =
-            cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), elemTy));
+        lesma::Type* ptrType = types.pointerTo(elemTy, builder->getPtrTy());
         storedType = ptrType;
         if (existing != nullptr) {
           existing->setType(ptrType);
@@ -1262,8 +1271,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
       getOrCreateLlvmType(type);
     }
     if (type->is(BaseType::TY_CLASS)) {
-      lesma::Type* ptrType =
-          cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), type));
+      lesma::Type* ptrType = types.pointerTo(type, builder->getPtrTy());
       existing->setType(ptrType);
     } else if (type->is(BaseType::TY_PTR) && type->getElementType() != nullptr &&
                type->getElementType()->is(BaseType::TY_CLASS)) {
@@ -1344,8 +1352,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
   }
 
   if (node->getType() != nullptr) {
-    node->getType()->accept(*this);
-    type = result->getType();
+    type = typeOf(node->getType());
   }
   if (type == nullptr) {
     throw CodegenError(node->getSpan(), "Cannot determine the type of '{}'", name);
@@ -1357,7 +1364,7 @@ auto Codegen::visit(const VarDecl* node) -> void {
   emitEntryNullInit(ptr, type->getLlvmType());
 
   if (type->is(BaseType::TY_CLASS)) {
-    type = cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), type));
+    type = types.pointerTo(type, builder->getPtrTy());
   }
   auto symbol = std::make_unique<Value>(
       name, type, node->getType() != nullptr ? SymbolState::INITIALIZED : SymbolState::DECLARED);
@@ -1867,7 +1874,7 @@ auto Codegen::emitAnyTypeInfoMatches(llvm::Value* typeInfo, lesma::Type* candida
     canonicalCandidate = canonicalCandidate->getElementType();
   }
   if (canonicalCandidate->isBuiltinStringClass()) {
-    auto* cstrType = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+    auto* cstrType = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
     match = builder->CreateOr(
         match,
         builder->CreateICmpEQ(typeInfo, emitAnyTypeInfoPtr(cstrType), name + ".string.compat"),
@@ -2041,7 +2048,7 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
     }
   }
   if (canonicalTargetType->isBuiltinStringClass()) {
-    auto* cstrType = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+    auto* cstrType = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
     llvm::Value* stringCompatMatch =
         emitAnyTypeInfoMatches(typeInfo, canonicalTargetType, "any.str.compat");
     llvm::Value* cstrMatch =
@@ -2342,8 +2349,7 @@ auto Codegen::visit(const ForIn* node) -> void {
                              listType->getElementType() != nullptr;
   if (loopVar->getLlvmValue() == nullptr) {
     if (loopVarType->is(BaseType::TY_CLASS)) {
-      lesma::Type* ptrType =
-          cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), loopVarType));
+      lesma::Type* ptrType = types.pointerTo(loopVarType, builder->getPtrTy());
       loopVar->setType(ptrType);
     }
     lesma::Type* storedType = loopVar->getType();
@@ -2512,8 +2518,7 @@ auto Codegen::buildClassMethodParamTypesForLookup(const FuncDecl* node)
     }
 
     if (typeResult->getType()->is(BaseType::TY_CLASS)) {
-      auto* ptrType = cacheType(
-          std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), typeResult->getType()));
+      auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
       typeResult = std::make_unique<Value>("", ptrType);
     }
 
@@ -2532,8 +2537,7 @@ auto Codegen::buildClassMethodParamTypesForLookup(const FuncDecl* node)
 
 auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Type* classType,
                                                  lesma::Value* classStructSym) -> lesma::Value* {
-  Type* selfPtrType =
-      cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), classType));
+  Type* selfPtrType = types.pointerTo(classType, builder->getPtrTy());
   std::vector<lesma::Type*> paramTypes = {selfPtrType};
   std::vector<std::unique_ptr<Field>> fields;
   fields.push_back(std::make_unique<Field>("self", selfPtrType));
@@ -2553,14 +2557,13 @@ auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Ty
     }
     Type* paramType = storageTy;
     if (paramType->is(BaseType::TY_CLASS)) {
-      paramType =
-          cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), paramType));
+      paramType = types.pointerTo(paramType, builder->getPtrTy());
     }
     getOrCreateLlvmType(paramType);
     paramTypes.push_back(paramType);
     fields.push_back(std::make_unique<Field>(v->getIdentifier()->getValue(), paramType));
   }
-  Type* returnType = cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy()));
+  Type* returnType = types.primitive(BaseType::TY_VOID, builder->getVoidTy());
   getOrCreateLlvmType(returnType);
 
   Value* savedSelfSym = selfSymbol;
@@ -3108,8 +3111,7 @@ auto Codegen::visit(const FuncDecl* node) -> void {
     // If it's a class type, we mean to pass a pointer to a class
     if (typeResult->getType()->is(BaseType::TY_CLASS)) {
       // Cache the pointer type to prevent dangling pointers
-      auto* ptrType = cacheType(
-          std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), typeResult->getType()));
+      auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
       typeResult = std::make_unique<Value>("", ptrType);
     }
 
@@ -3316,8 +3318,7 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
     // If it's a class type, we mean to pass a pointer to a class
     if (typeResult->getType()->is(BaseType::TY_CLASS)) {
       // Cache the pointer type to prevent dangling pointers
-      auto* ptrType = cacheType(
-          std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), typeResult->getType()));
+      auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
       typeResult = std::make_unique<Value>("", ptrType);
     }
 
@@ -3337,7 +3338,7 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
   node->getReturnType()->accept(*this);
   lesma::Type* retType = nullptr;
   if (!result) {
-    retType = cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy()));
+    retType = types.primitive(BaseType::TY_VOID, builder->getVoidTy());
   } else {
     retType = result->getType();
     getOrCreateLlvmType(retType);
@@ -3388,15 +3389,12 @@ auto Codegen::visit(const ExternFuncDecl* node) -> void {
 auto Codegen::visit(const Assignment* node) -> void {
   setDebugLoc(node->getSpan());
   if (auto* subscript = dynamic_cast<SubscriptOp*>(node->getLeftHandSide())) {
-    subscript->getLeft()->accept(*this);
-    auto baseValue = std::move(result);
+    auto baseValue = evaluate(subscript->getLeft());
     if (baseValue != nullptr && baseValue->getType() != nullptr) {
       const TokenType assignOp = node->getOperator();
       if (assignOp == TokenType::EQUAL) {
-        subscript->getIndex()->accept(*this);
-        auto indexValue = std::move(result);
-        node->getRightHandSide()->accept(*this);
-        auto rhsValue = std::move(result);
+        auto indexValue = evaluate(subscript->getIndex());
+        auto rhsValue = evaluate(node->getRightHandSide());
         result = callMethodByName(node->getSpan(), baseValue.get(),
                                   std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
                                   {indexValue.get(), rhsValue.get()});
@@ -3408,14 +3406,12 @@ auto Codegen::visit(const Assignment* node) -> void {
           assignOp == TokenType::AMPERSAND_EQUAL || assignOp == TokenType::PIPE_EQUAL ||
           assignOp == TokenType::XOR_EQUAL || assignOp == TokenType::SHIFT_LEFT_EQUAL ||
           assignOp == TokenType::SHIFT_RIGHT_EQUAL) {
-        subscript->getIndex()->accept(*this);
-        auto indexValue = std::move(result);
+        auto indexValue = evaluate(subscript->getIndex());
         result =
             callMethodByName(node->getSpan(), baseValue.get(),
                              std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
         auto currentElem = std::move(result);
-        node->getRightHandSide()->accept(*this);
-        auto rhsValue = std::move(result);
+        auto rhsValue = evaluate(node->getRightHandSide());
         auto newValue = emitCompoundSubscriptNewValue(node->getSpan(), assignOp, currentElem.get(),
                                                       rhsValue.get());
         result = callMethodByName(node->getSpan(), baseValue.get(),
@@ -3424,8 +3420,7 @@ auto Codegen::visit(const Assignment* node) -> void {
         return;
       }
       if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-        subscript->getIndex()->accept(*this);
-        auto indexValue = std::move(result);
+        auto indexValue = evaluate(subscript->getIndex());
         result =
             callMethodByName(node->getSpan(), baseValue.get(),
                              std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
@@ -3469,8 +3464,7 @@ auto Codegen::visit(const Assignment* node) -> void {
         builder->CreateCondBr(isNull, assignBlock, mergeBlock);
 
         builder->SetInsertPoint(assignBlock);
-        node->getRightHandSide()->accept(*this);
-        auto rhsValue = std::move(result);
+        auto rhsValue = evaluate(node->getRightHandSide());
         auto valueToSet = cast(node->getSpan(), rhsValue.get(), optionalType);
         result = callMethodByName(node->getSpan(), baseValue.get(),
                                   std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
@@ -3479,8 +3473,7 @@ auto Codegen::visit(const Assignment* node) -> void {
 
         builder->SetInsertPoint(mergeBlock);
         result = std::make_unique<Value>(
-            "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())),
-            nullptr);
+            "", types.primitive(BaseType::TY_VOID, builder->getVoidTy()), nullptr);
         return;
       }
     }
@@ -3567,8 +3560,8 @@ auto Codegen::visit(const Assignment* node) -> void {
     builder->CreateBr(mergeBlock);
 
     builder->SetInsertPoint(mergeBlock);
-    result = std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                     nullptr);
     return;
   }
 
@@ -3836,8 +3829,8 @@ auto Codegen::visit(const ExpressionStatement* node) -> void {
     llvm::BasicBlock* dead = BasicBlock::Create(theModule->getContext(), "dead", parent);
     builder->SetInsertPoint(dead);
   }
-  result = std::make_unique<Value>(
-      "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+  result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
 }
 
 auto Codegen::visit(const Import* node) -> void {
@@ -3884,7 +3877,7 @@ auto Codegen::visit(const Class* node) -> void {
     getOrCreateLlvmType(type);
   }
 
-  auto* selfType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), type));
+  auto* selfType = types.pointerTo(type, builder->getPtrTy());
   methodSelfSymbols.push_back(std::make_unique<Value>(node->getIdentifier(), selfType));
   methodSelfSymbols.back()->setExported(node->isExported());
   selfSymbol = methodSelfSymbols.back().get();
@@ -4158,8 +4151,7 @@ auto Codegen::declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const En
     Type* payloadType = variant->payloadTypes[i];
     Type* loweredParam = payloadType;
     if (payloadType != nullptr && payloadType->is(BaseType::TY_CLASS)) {
-      loweredParam =
-          cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), payloadType));
+      loweredParam = types.pointerTo(payloadType, builder->getPtrTy());
     }
     lookupParamTypes.push_back(loweredParam);
     loweredFields.push_back(std::make_unique<Field>("arg" + std::to_string(i), loweredParam));
@@ -4260,8 +4252,7 @@ auto Codegen::defineSyntheticEnumMethod(const SyntheticEnumMethodBody& body) -> 
       Type* payloadType = variant->payloadTypes[i];
       Type* loweredParam = payloadType;
       if (payloadType != nullptr && payloadType->is(BaseType::TY_CLASS)) {
-        loweredParam =
-            cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), payloadType));
+        loweredParam = types.pointerTo(payloadType, builder->getPtrTy());
       }
       payloadStorage.push_back(std::make_unique<Value>("", loweredParam, args[i]));
       payloadValues.push_back(payloadStorage.back().get());
@@ -4350,7 +4341,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
   }
   Type* retType = fnType->getReturnType();
   if (retType == nullptr) {
-    retType = cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy()));
+    retType = types.primitive(BaseType::TY_VOID, builder->getVoidTy());
     fnType->setReturnType(retType);
   }
   getOrCreateLlvmType(retType);
@@ -4546,8 +4537,7 @@ auto Codegen::visit(const LambdaExpr* node) -> void {
 
 auto Codegen::visit(const BinaryOp* node) -> void {
   setDebugLoc(node->getSpan());
-  node->getLeft()->accept(*this);
-  auto left = std::move(result);
+  auto left = evaluate(node->getLeft());
   if (node->getOperator() == TokenType::NULL_COALESCE) {
     lesma::Type* optionalType = left != nullptr ? left->getType() : nullptr;
     lesma::Type* payloadType = getOptionalPayloadType(optionalType);
@@ -4594,8 +4584,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     builder->CreateBr(mergeBlock);
 
     builder->SetInsertPoint(useDefaultBlock);
-    node->getRight()->accept(*this);
-    auto right = std::move(result);
+    auto right = evaluate(node->getRight());
     if (right != nullptr && !right->getType()->isEqual(payloadType)) {
       right = cast(node->getSpan(), right.get(), payloadType);
     }
@@ -4665,8 +4654,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     }
     return;
   }
-  node->getRight()->accept(*this);
-  auto right = std::move(result);
+  auto right = evaluate(node->getRight());
   setDebugLoc(node->getSpan());
   lesma::Type* finalType =
       (node->getOperator() == TokenType::SHIFT_LEFT ||
@@ -4834,17 +4822,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       if (ltyEq->is(BaseType::TY_PTR) && rtyEq->is(BaseType::TY_INT)) {
         llvm::Value* lv = builder->CreatePtrToInt(left->getLlvmValue(), builder->getInt64Ty());
         llvm::Value* rv = right->getLlvmValue();
-        result = std::make_unique<Value>(
-            "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
-            builder->CreateICmpEQ(lv, rv));
+        result =
+            std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                    builder->CreateICmpEQ(lv, rv));
         return;
       }
       if (rtyEq->is(BaseType::TY_PTR) && ltyEq->is(BaseType::TY_INT)) {
         llvm::Value* rv = builder->CreatePtrToInt(right->getLlvmValue(), builder->getInt64Ty());
         llvm::Value* lv = left->getLlvmValue();
-        result = std::make_unique<Value>(
-            "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
-            builder->CreateICmpEQ(lv, rv));
+        result =
+            std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                    builder->CreateICmpEQ(lv, rv));
         return;
       }
     }
@@ -4872,36 +4860,35 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
       llvm::Value* leftVal = builder->CreateExtractValue(left->getLlvmValue(), {0});
       llvm::Value* rightVal = builder->CreateExtractValue(right->getLlvmValue(), {0});
-      result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
-          builder->CreateICmpEQ(leftVal, rightVal));
+      result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                       builder->CreateICmpEQ(leftVal, rightVal));
       return;
     }
 
     if (finalType->is(BaseType::TY_PTR)) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpEQ(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOEQ(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpEQ(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
 
     if (finalType->is(BaseType::TY_BOOL)) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpEQ(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
@@ -4931,17 +4918,17 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       if (ltyNe->is(BaseType::TY_PTR) && rtyNe->is(BaseType::TY_INT)) {
         llvm::Value* lv = builder->CreatePtrToInt(left->getLlvmValue(), builder->getInt64Ty());
         llvm::Value* rv = right->getLlvmValue();
-        result = std::make_unique<Value>(
-            "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
-            builder->CreateICmpNE(lv, rv));
+        result =
+            std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                    builder->CreateICmpNE(lv, rv));
         return;
       }
       if (rtyNe->is(BaseType::TY_PTR) && ltyNe->is(BaseType::TY_INT)) {
         llvm::Value* rv = builder->CreatePtrToInt(right->getLlvmValue(), builder->getInt64Ty());
         llvm::Value* lv = left->getLlvmValue();
-        result = std::make_unique<Value>(
-            "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
-            builder->CreateICmpNE(lv, rv));
+        result =
+            std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                    builder->CreateICmpNE(lv, rv));
         return;
       }
     }
@@ -4969,36 +4956,35 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
       llvm::Value* leftVal = builder->CreateExtractValue(left->getLlvmValue(), {0});
       llvm::Value* rightVal = builder->CreateExtractValue(right->getLlvmValue(), {0});
-      result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
-          builder->CreateICmpNE(leftVal, rightVal));
+      result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                       builder->CreateICmpNE(leftVal, rightVal));
       return;
     }
 
     if (finalType->is(BaseType::TY_PTR)) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpNE(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpONE(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
 
     if (finalType->is(BaseType::TY_INT)) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpNE(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
 
     if (finalType->is(BaseType::TY_BOOL)) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateICmpNE(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
@@ -5018,7 +5004,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOGT(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
@@ -5027,8 +5013,8 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       llvm::Value* cmp = finalType->isSigned()
                              ? builder->CreateICmpSGT(left->getLlvmValue(), right->getLlvmValue())
                              : builder->CreateICmpUGT(left->getLlvmValue(), right->getLlvmValue());
-      result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())), cmp);
+      result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                       cmp);
       return;
     }
 
@@ -5047,7 +5033,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOGE(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
@@ -5056,8 +5042,8 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       llvm::Value* cmp = finalType->isSigned()
                              ? builder->CreateICmpSGE(left->getLlvmValue(), right->getLlvmValue())
                              : builder->CreateICmpUGE(left->getLlvmValue(), right->getLlvmValue());
-      result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())), cmp);
+      result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                       cmp);
       return;
     }
 
@@ -5076,7 +5062,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOLT(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
@@ -5085,8 +5071,8 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       llvm::Value* cmp = finalType->isSigned()
                              ? builder->CreateICmpSLT(left->getLlvmValue(), right->getLlvmValue())
                              : builder->CreateICmpULT(left->getLlvmValue(), right->getLlvmValue());
-      result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())), cmp);
+      result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                       cmp);
       return;
     }
 
@@ -5105,7 +5091,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
 
     if (finalType->isFloatingPoint()) {
       result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+          "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
           builder->CreateFCmpOLE(left->getLlvmValue(), right->getLlvmValue()));
       return;
     }
@@ -5114,8 +5100,8 @@ auto Codegen::visit(const BinaryOp* node) -> void {
       llvm::Value* cmp = finalType->isSigned()
                              ? builder->CreateICmpSLE(left->getLlvmValue(), right->getLlvmValue())
                              : builder->CreateICmpULE(left->getLlvmValue(), right->getLlvmValue());
-      result = std::make_unique<Value>(
-          "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())), cmp);
+      result = std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                       cmp);
       return;
     }
 
@@ -5128,7 +5114,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     }
 
     result = std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+        "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
         builder->CreateLogicalAnd(left->getLlvmValue(), right->getLlvmValue()));
     return;
   case TokenType::OR:
@@ -5139,7 +5125,7 @@ auto Codegen::visit(const BinaryOp* node) -> void {
     }
 
     result = std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())),
+        "", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
         builder->CreateLogicalOr(left->getLlvmValue(), right->getLlvmValue()));
     return;
   default:
@@ -5195,10 +5181,8 @@ auto Codegen::visit(const SubscriptOp* node) -> void {
     }
   };
   setDebugLoc(node->getSpan());
-  node->getLeft()->accept(*this);
-  auto listValue = std::move(result);
-  node->getIndex()->accept(*this);
-  auto indexValue = std::move(result);
+  auto listValue = evaluate(node->getLeft());
+  auto indexValue = evaluate(node->getIndex());
   setDebugLoc(node->getSpan());
   if (listValue != nullptr && listValue->getType() != nullptr &&
       listValue->getType()->is(BaseType::TY_TUPLE)) {
@@ -5341,12 +5325,12 @@ auto Codegen::emitClassStaticFieldValue(Type* classTy, const std::string& field,
   if (isAssignment) {
     lesma::Type* ptrToVal = ft;
     if (ft->is(BaseType::TY_CLASS)) {
-      ptrToVal = cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), ft));
+      ptrToVal = types.pointerTo(ft, builder->getPtrTy());
     } else if (ft->is(BaseType::TY_PTR) && ft->getElementType() != nullptr &&
                ft->getElementType()->is(BaseType::TY_CLASS)) {
-      ptrToVal = cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), ft));
+      ptrToVal = types.pointerTo(ft, builder->getPtrTy());
     } else if (!ft->is(BaseType::TY_PTR)) {
-      ptrToVal = cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), ft));
+      ptrToVal = types.pointerTo(ft, builder->getPtrTy());
     }
     auto out = std::make_unique<Value>("", ptrToVal, gv);
     if (ft->is(BaseType::TY_FUNCTION) && sf->getDeclarationSymbol() != nullptr &&
@@ -5404,8 +5388,7 @@ auto Codegen::emitClassInstanceDataField(Value* classStructSym, llvm::Value* obj
                        dataField->getDeclarationSymbol() != nullptr &&
                        dataField->getDeclarationSymbol()->getClosureCalleeUsesEnvParameter();
   if (isAssignment) {
-    lesma::Type* ptrToField =
-        cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), type));
+    lesma::Type* ptrToField = types.pointerTo(type, builder->getPtrTy());
     auto out = std::make_unique<Value>("", ptrToField, ptr);
     if (isFunctionField) {
       out->setStoresFuncValuePair(true);
@@ -5596,8 +5579,7 @@ auto Codegen::visit(const DotOp* node) -> void {
     return;
   }
 
-  node->getLeft()->accept(*this);
-  auto leftValue = std::move(result);
+  auto leftValue = evaluate(node->getLeft());
   if (leftValue != nullptr && leftValue->getType() != nullptr &&
       leftValue->getType()->is(BaseType::TY_IMPORT)) {
     if (auto* leftIdent = dynamic_cast<Literal*>(node->getLeft());
@@ -5969,12 +5951,10 @@ auto Codegen::visit(const DotOp* node) -> void {
               if (isAssignment) {
                 lesma::Type* ptrToVal = memTy;
                 if (memTy->is(BaseType::TY_CLASS)) {
-                  ptrToVal = cacheType(
-                      std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), memTy));
+                  ptrToVal = types.pointerTo(memTy, builder->getPtrTy());
                 } else if (memTy->is(BaseType::TY_PTR) &&
                            memTy->getElementType()->is(BaseType::TY_CLASS)) {
-                  ptrToVal = cacheType(
-                      std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), memTy));
+                  ptrToVal = types.pointerTo(memTy, builder->getPtrTy());
                 }
                 result = std::make_unique<Value>("", ptrToVal, gv);
                 return;
@@ -6068,18 +6048,15 @@ auto Codegen::visit(const DotOp* node) -> void {
 
 auto Codegen::visit(const CastOp* node) -> void {
   setDebugLoc(node->getSpan());
-  node->getExpression()->accept(*this);
-  auto expr = std::move(result);
-  node->getType()->accept(*this);
-  auto* castType = result->getType();
+  auto expr = evaluate(node->getExpression());
+  auto* castType = typeOf(node->getType());
   setDebugLoc(node->getSpan());
   result = cast(node->getSpan(), expr.get(), castType);
 }
 
 auto Codegen::visit(const IsOp* node) -> void {
   setDebugLoc(node->getSpan());
-  node->getLeft()->accept(*this);
-  auto leftOwner = std::move(result);
+  auto leftOwner = evaluate(node->getLeft());
   // `make() is str` only reads the temporary's tag: release it once the check is emitted.
   auto releaseLeft = llvm::scope_exit([this, &leftOwner]() -> void {
     if (std::uncaught_exceptions() == 0) {
@@ -6171,8 +6148,8 @@ auto Codegen::visit(const IsOp* node) -> void {
     } else {
       val = builder->CreateNot(cmp);
     }
-    result = std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())), val);
+    result =
+        std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()), val);
     return;
   }
 
@@ -6201,8 +6178,8 @@ auto Codegen::visit(const IsOp* node) -> void {
     val = typesEqual ? builder->getFalse() : builder->getTrue();
   }
 
-  result = std::make_unique<Value>(
-      "", cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty())), val);
+  result =
+      std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()), val);
 }
 
 auto Codegen::mergeMatchPhiArmMetadataIntoResult(std::vector<std::unique_ptr<Value>> sources,
@@ -6283,8 +6260,7 @@ auto Codegen::mergeMatchPhiArmMetadataIntoResult(std::vector<std::unique_ptr<Val
 
 auto Codegen::visit(const MatchExpr* node) -> void {
   setDebugLoc(node->getSpan());
-  node->getScrutinee()->accept(*this);
-  auto scrutinee = std::move(result);
+  auto scrutinee = evaluate(node->getScrutinee());
   Type* scrutineeType = scrutinee != nullptr ? scrutinee->getType() : nullptr;
   if (scrutineeType == nullptr) {
     throw CodegenError(node->getSpan(), "match requires a scrutinee with a known type");
@@ -6354,8 +6330,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
         }
       }
     }
-    arm.body->accept(*this);
-    auto armValue = std::move(result);
+    auto armValue = evaluate(arm.body);
     scope = savedScope;
     if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
         currentBlock != nullptr && currentBlock->hasTerminator()) {
@@ -6478,8 +6453,7 @@ auto Codegen::visit(const MatchExpr* node) -> void {
         llvm::BasicBlock* nextBlock =
             llvm::BasicBlock::Create(theModule->getContext(), "match.next", parentFn);
         builder->SetInsertPoint(currentTestBlock);
-        arm.pattern.valueExpr->accept(*this);
-        auto patternValue = std::move(result);
+        auto patternValue = evaluate(arm.pattern.valueExpr);
         llvm::Value* cmp =
             emitValueMatchEquals(scrutinee.get(), patternValue.get(), patternValue->getType());
         builder->CreateCondBr(cmp, armBlock, nextBlock);
@@ -6524,8 +6498,8 @@ auto Codegen::visit(const MatchExpr* node) -> void {
   }
 
   releaseOwnedTemporary(scrutinee.get());
-  result = std::make_unique<Value>(
-      "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+  result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
 }
 
 auto Codegen::visit(const BlockExpr* node) -> void {
@@ -6537,8 +6511,8 @@ auto Codegen::visit(const BlockExpr* node) -> void {
   }
   if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
       currentBlock != nullptr && currentBlock->hasTerminator()) {
-    result = std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                     nullptr);
     scope = savedScope;
     return;
   }
@@ -6547,15 +6521,14 @@ auto Codegen::visit(const BlockExpr* node) -> void {
     scope = savedScope;
     return;
   }
-  result = std::make_unique<Value>(
-      "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+  result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   scope = savedScope;
 }
 
 auto Codegen::visit(const UnaryOp* node) -> void {
   setDebugLoc(node->getSpan());
-  node->getExpression()->accept(*this);
-  auto operand = std::move(result);
+  auto operand = evaluate(node->getExpression());
   setDebugLoc(node->getSpan());
 
   llvm::Value* val = nullptr;
@@ -6871,12 +6844,11 @@ auto Codegen::visit(const Literal* node) -> void {
   setDebugLoc(node->getSpan());
   // Cache Types to prevent dangling pointers when result is reassigned
   if (node->getType() == TokenType::DOUBLE) {
-    auto* type = cacheType(std::make_unique<Type>(BaseType::TY_FLOAT, builder->getDoubleTy()));
+    auto* type = types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
     result = std::make_unique<Value>(
         "", type, ConstantFP::get(theModule->getContext(), APFloat(std::stod(node->getValue()))));
   } else if (node->getType() == TokenType::INTEGER) {
-    auto* type = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
-    type->setIntWidth(64);
+    auto* type = types.integer(64, true, builder->getInt64Ty());
     if (auto intVal = parseLesmaIntegerLiteral(node->getValue())) {
       result =
           std::make_unique<Value>("", type, ConstantInt::getSigned(builder->getInt64Ty(), *intVal));
@@ -6884,7 +6856,7 @@ auto Codegen::visit(const Literal* node) -> void {
       throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
     }
   } else if (node->getType() == TokenType::BOOL) {
-    auto* type = cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty()));
+    auto* type = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
     result = std::make_unique<Value>(
         "", type, node->getValue() == "true" ? builder->getTrue() : builder->getFalse());
   } else if (node->getType() == TokenType::STRING) {
@@ -6893,11 +6865,11 @@ auto Codegen::visit(const Literal* node) -> void {
       result = emitBoxedStrWithCstrField(node->getSpan(),
                                          builder->CreateGlobalString(node->getValue()), strClass);
     } else {
-      auto* type = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+      auto* type = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
       result = std::make_unique<Value>("", type, builder->CreateGlobalString(node->getValue()));
     }
   } else if (node->getType() == TokenType::NIL) {
-    auto* type = cacheType(std::make_unique<Type>(BaseType::TY_NULL, builder->getPtrTy()));
+    auto* type = types.primitive(BaseType::TY_NULL, builder->getPtrTy());
     result =
         std::make_unique<Value>("", type, ConstantPointerNull::getNullValue(builder->getPtrTy()));
   } else if (node->getType() == TokenType::IDENTIFIER) {
@@ -7218,12 +7190,12 @@ auto Codegen::visit(const StringInterpolation* node) -> void {
     llvm::Value* tailG = builder->CreateGlobalString(chunks[i + 1]);
     acc = emitCstrConcatValues(node->getSpan(), acc, tailG);
   }
-  auto* ty = cacheType(std::make_unique<Type>(BaseType::TY_STRING, builder->getPtrTy()));
+  auto* ty = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
   result = std::make_unique<Value>("", ty, acc);
 }
 
 auto Codegen::visit(const Else* /*node*/) -> void {
-  auto* type = cacheType(std::make_unique<Type>(BaseType::TY_BOOL, builder->getInt1Ty()));
+  auto* type = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
   result = std::make_unique<Value>("", type, llvm::ConstantInt::getTrue(theModule->getContext()));
 }
 
@@ -7247,8 +7219,7 @@ auto Codegen::cast(llvm::SMRange span, lesma::Value* val, lesma::Type* type)
     lesma::Type* actualType = val->getType();
     llvm::Value* actualValue = val->getLlvmValue();
     if (actualType->is(BaseType::TY_CLASS)) {
-      actualType =
-          cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), actualType));
+      actualType = types.pointerTo(actualType, builder->getPtrTy());
     }
     if (actualType->is(BaseType::TY_PTR) && actualType->getElementType() != nullptr &&
         actualType->getElementType()->is(BaseType::TY_CLASS)) {
@@ -7782,8 +7753,7 @@ auto Codegen::emitCompoundAssign(llvm::SMRange span, TokenType op, lesma::Value*
     lesma::Value* receiver = nullptr;
     std::unique_ptr<lesma::Value> receiverAdapter;
     if (targetType->is(BaseType::TY_CLASS)) {
-      lesma::Type* ptrToClass =
-          cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), targetType));
+      lesma::Type* ptrToClass = types.pointerTo(targetType, builder->getPtrTy());
       llvm::Value* currentPtr = builder->CreateLoad(builder->getPtrTy(), lhs->getLlvmValue());
       receiverAdapter = std::make_unique<lesma::Value>("", ptrToClass, currentPtr);
       receiver = receiverAdapter.get();
@@ -7820,8 +7790,7 @@ auto Codegen::appendCallableArgument(lesma::Value* arg, std::vector<lesma::Type*
     // class argument linear in the number of types).
     lesma::Type*& ptrType = pointerTypeForClass[originalLesmaType];
     if (ptrType == nullptr) {
-      ptrType = cacheType(
-          std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), originalLesmaType));
+      ptrType = types.pointerTo(originalLesmaType, builder->getPtrTy());
     }
     argType = ptrType;
     if (llvmArg != nullptr && !llvmArg->getType()->isPointerTy()) {
@@ -8078,8 +8047,7 @@ auto Codegen::callNamedFunction(
                             functionName + ".obj");
     emitInitClassVtablePointer(classSym->getType(), classPtr);
     localParamsLLVM.insert(localParamsLLVM.begin(), classPtr);
-    lesma::Type* selfArgTy = cacheType(
-        std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), classSym->getType()));
+    lesma::Type* selfArgTy = types.pointerTo(classSym->getType(), builder->getPtrTy());
     localParamTypes.insert(localParamTypes.begin(), selfArgTy);
 
     selfSymbol = classSym;
@@ -8435,7 +8403,7 @@ auto Codegen::callNamedFunction(
     callArgs.insert(callArgs.end(), callParamsLLVM.begin(), callParamsLLVM.end());
     Type* retType = callableLesmaType->getReturnType();
     if (retType == nullptr) {
-      retType = cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy()));
+      retType = types.primitive(BaseType::TY_VOID, builder->getVoidTy());
       symbol->getType()->setReturnType(retType);
     }
     getOrCreateLlvmType(retType);
@@ -8597,8 +8565,7 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
   }
 
   if (methodName == "len") {
-    auto* type = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
-    type->setIntWidth(64);
+    auto* type = types.integer(64, true, builder->getInt64Ty());
     return std::make_unique<Value>("", type, emitListLength(bufferType, bufferHandle));
   }
   if (methodName == "clear") {
@@ -8649,8 +8616,8 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
                          llvm::ConstantPointerNull::get(builder->getPtrTy()));
     emitStoreListLength(bufferType, bufferHandle, builder->getInt64(0));
     emitStoreListCapacity(bufferType, bufferHandle, builder->getInt64(0));
-    return std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   }
   if (methodName == "push") {
     if (args.size() != 1U) {
@@ -8671,14 +8638,13 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
     }
     builder->CreateStore(storedElement, elementPtr);
     emitStoreListLength(bufferType, bufferHandle, nextLength);
-    return std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   }
   if (methodName == "pop") {
     auto* length = emitListLength(bufferType, bufferHandle);
-    std::vector<Type*> members = {
-        bufferType->getElementType(),
-        cacheType(std::make_unique<Type>(BaseType::TY_NULL, builder->getPtrTy()))};
+    std::vector<Type*> members = {bufferType->getElementType(),
+                                  types.primitive(BaseType::TY_NULL, builder->getPtrTy())};
     auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
     if (canonical.size() == 1U) {
       auto* onlyType = canonical.front();
@@ -8702,7 +8668,7 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
                           valueBlock);
 
     builder->SetInsertPoint(emptyBlock);
-    auto* nullType = cacheType(std::make_unique<Type>(BaseType::TY_NULL, builder->getPtrTy()));
+    auto* nullType = types.primitive(BaseType::TY_NULL, builder->getPtrTy());
     Value nullValue("", nullType, llvm::ConstantPointerNull::getNullValue(builder->getPtrTy()));
     auto nullIndex = unionVariantIndexOf(popType, nullType);
     if (nullIndex == std::nullopt) {
@@ -8786,8 +8752,8 @@ auto Codegen::callListMethodByName(llvm::SMRange span, lesma::Value* receiver,
       emitReleaseLoadedValue(bufferType->getElementType(), oldElement, false);
     }
     builder->CreateStore(storedElement, elementPtr);
-    return std::make_unique<Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
   }
 
   throw CodegenError(span, "Function {} not in current scope.", methodName);
@@ -8810,14 +8776,13 @@ auto Codegen::emitUnionClassMethodDispatch(llvm::SMRange span, lesma::Value* uni
     throw CodegenError(span, "Internal error: empty union in method dispatch");
   }
   Type* mem0 = members[0];
-  lesma::Type* selfPtr0 =
-      cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), mem0));
+  lesma::Type* selfPtr0 = types.pointerTo(mem0, builder->getPtrTy());
   std::vector<lesma::Type*> lookupParams;
   lookupParams.push_back(selfPtr0);
   for (lesma::Value* arg : args) {
     Type* t = arg->getType();
     if (t != nullptr && t->is(BaseType::TY_CLASS)) {
-      t = cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), t));
+      t = types.pointerTo(t, builder->getPtrTy());
     }
     lookupParams.push_back(t);
   }
@@ -8884,7 +8849,7 @@ auto Codegen::emitUnionClassMethodDispatch(llvm::SMRange span, lesma::Value* uni
   builder->SetInsertPoint(mergeBB);
   if (commonRetTy != nullptr && commonRetTy->is(BaseType::TY_VOID)) {
     return std::make_unique<lesma::Value>(
-        "", cacheType(std::make_unique<Type>(BaseType::TY_VOID, builder->getVoidTy())), nullptr);
+        "", types.primitive(BaseType::TY_VOID, builder->getVoidTy()), nullptr);
   }
   getOrCreateLlvmType(commonRetTy);
   llvm::Type* retLt = commonRetTy->getLlvmType();
@@ -9065,8 +9030,7 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
                                                               structSym->getType() != nullptr &&
                                                               structSym->getType() != elemTy) {
         lesma::Type* specClassTy = structSym->getType();
-        lesma::Type* ptrToSpec =
-            cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), specClassTy));
+        lesma::Type* ptrToSpec = types.pointerTo(specClassTy, builder->getPtrTy());
         receiverAdapter = std::make_unique<lesma::Value>("", ptrToSpec, receiver->getLlvmValue());
         receiverForCall = receiverAdapter.get();
       }

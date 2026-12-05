@@ -17,6 +17,7 @@
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Symbol/SymbolTable.h"
 #include "liblesma/Symbol/Type.h"
+#include "liblesma/Symbol/TypeInterner.h"
 #include "liblesma/Symbol/UnionNarrowingStableKey.h"
 #include "liblesma/Symbol/Value.h"
 #include "liblesma/Token/TokenType.h"
@@ -56,6 +57,9 @@ class Typechecker final : public ASTVisitor {
   std::unique_ptr<SymbolTable> rootScope;
   SymbolTable* scope = nullptr;
   std::vector<std::unique_ptr<Type>> typeCache;
+  /** Shared primitive/pointer types, owned by \c typeCache (see TypeInterner). */
+  TypeInterner types{
+      [this](std::unique_ptr<Type> type) -> Type* { return cacheType(std::move(type)); }};
   std::unique_ptr<Value> result; // Last expression type (type only, no LLVM value)
 
   std::string mainFilePath;
@@ -261,6 +265,13 @@ class Typechecker final : public ASTVisitor {
                             std::set<std::pair<Type*, Type*>>& activePairs) -> void;
 
   auto cacheType(std::unique_ptr<Type> type) -> Type*;
+  /** Visit \p node and return its result's type (\c result stays set for callers that need more).
+   */
+  auto typeOf(const AST* node) -> Type*;
+  template <typename Node>
+  auto typeOf(const std::unique_ptr<Node>& node) -> Type* {
+    return typeOf(node.get());
+  }
   auto materializeImportedType(Type* type) -> Type*;
   /** Deep-copy a field graph for \c materializeImportedType (declaration symbols included). */
   [[nodiscard]] auto cloneImportedField(Field* field) -> std::unique_ptr<Field>;

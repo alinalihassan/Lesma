@@ -174,7 +174,7 @@ auto Codegen::typeWithSingletonUnionsCollapsed(Type* t) -> Type* {
   if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
     Type* inner = typeWithSingletonUnionsCollapsed(t->getElementType());
     if (inner != t->getElementType()) {
-      return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, inner));
+      return types.pointerTo(inner, builder->getPtrTy());
     }
   } else if (t->is(BaseType::TY_ARRAY) && t->getElementType() != nullptr) {
     Type* inner = typeWithSingletonUnionsCollapsed(t->getElementType());
@@ -289,8 +289,7 @@ auto Codegen::emitClassMonomorph(Type* specialized, const Class* templateAst) ->
     }
   }
 
-  auto* selfType =
-      cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), specialized));
+  auto* selfType = types.pointerTo(specialized, builder->getPtrTy());
   methodSelfSymbols.push_back(std::make_unique<Value>(concreteName, selfType));
   methodSelfSymbols.back()->setExported(templateAst->isExported());
   selfSymbol = methodSelfSymbols.back().get();
@@ -336,7 +335,8 @@ auto Codegen::tryReuseActiveSpecializedNominalType(
     return nullptr;
   }
   Type* nominalTemplate = t;
-  if (auto tmplIt = specializedClassTemplateOf.find(t); tmplIt != specializedClassTemplateOf.end()) {
+  if (auto tmplIt = specializedClassTemplateOf.find(t);
+      tmplIt != specializedClassTemplateOf.end()) {
     nominalTemplate = tmplIt->second;
   }
   const auto& genericParamNames = nominalTemplate->getGenericParams();
@@ -365,8 +365,10 @@ auto Codegen::tryReuseActiveSpecializedNominalType(
       return nullptr;
     }
   }
-  auto registryKey = TypeUtils::makeSpecializedClassKey(nominalTemplate, genericParamNames, nominalEnv);
-  if (auto it = specializedClassTypesByKey.find(registryKey); it != specializedClassTypesByKey.end()) {
+  auto registryKey =
+      TypeUtils::makeSpecializedClassKey(nominalTemplate, genericParamNames, nominalEnv);
+  if (auto it = specializedClassTypesByKey.find(registryKey);
+      it != specializedClassTypesByKey.end()) {
     return it->second;
   }
   return nullptr;
@@ -404,7 +406,7 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
   }
   if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
     Type* elem = substituteTypeForSpecializationEnv(t->getElementType(), env, active);
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, elem));
+    return types.pointerTo(elem, builder->getPtrTy());
   }
   if (t->is(BaseType::TY_ARRAY) && t->getElementType() != nullptr) {
     Type* elem = substituteTypeForSpecializationEnv(t->getElementType(), env, active);
@@ -830,7 +832,7 @@ auto Codegen::wrapNominalReturnAsPointer(Type* t) -> Type* {
     return t;
   }
   if (TypeUtils::passesByPointerInAbi(t)) {
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, t));
+    return types.pointerTo(t, builder->getPtrTy());
   }
   return t;
 }
@@ -913,16 +915,15 @@ auto Codegen::specializeFunction(
   if (selfSymbol != nullptr && !node->getIsStatic()) {
     Type* recvType = selfSymbol->getType();
     if (recvType != nullptr && recvType->is(BaseType::TY_CLASS)) {
-      recvType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, recvType));
+      recvType = types.pointerTo(recvType, builder->getPtrTy());
     }
     fields.push_back(std::make_unique<Field>("self", recvType));
     concreteParamTypes.push_back(recvType);
   }
   for (auto* param : node->getParameters()) {
-    param->type->accept(*this);
-    Type* paramT = result->getType();
+    Type* paramT = typeOf(param->type);
     if (paramT != nullptr && paramT->is(BaseType::TY_CLASS)) {
-      paramT = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, paramT));
+      paramT = types.pointerTo(paramT, builder->getPtrTy());
     }
     fields.push_back(std::make_unique<Field>(param->name, paramT));
     concreteParamTypes.push_back(paramT);
@@ -1044,10 +1045,9 @@ auto Codegen::specializeLambda(const LambdaExpr* node, const std::vector<lesma::
   std::vector<std::unique_ptr<Field>> fields;
   std::vector<lesma::Type*> concreteParamTypes;
   for (auto* param : node->getParameters()) {
-    param->type->accept(*this);
-    Type* paramT = result->getType();
+    Type* paramT = typeOf(param->type);
     if (paramT != nullptr && paramT->is(BaseType::TY_CLASS)) {
-      paramT = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, paramT));
+      paramT = types.pointerTo(paramT, builder->getPtrTy());
     }
     fields.push_back(std::make_unique<Field>(param->name, paramT));
     concreteParamTypes.push_back(paramT);
@@ -1381,8 +1381,7 @@ auto Codegen::specializeClass(const Class* node,
     typePtr->setClassHasDerivedClass(tmplTy->getClassHasDerivedClass());
   }
 
-  auto* selfType =
-      cacheType(std::make_unique<Type>(BaseType::TY_PTR, builder->getPtrTy(), typePtr));
+  auto* selfType = types.pointerTo(typePtr, builder->getPtrTy());
   methodSelfSymbols.push_back(std::make_unique<Value>(concreteName, selfType));
   methodSelfSymbols.back()->setExported(node->isExported());
   selfSymbol = methodSelfSymbols.back().get();

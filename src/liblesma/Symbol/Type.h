@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include <llvm/ADT/ScopeExit.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/Support/SMLoc.h>
 
@@ -284,7 +286,12 @@ public:
   auto setUnionMembers(std::vector<Type*> members) -> void { unionMembers = std::move(members); }
 
   auto isEqual(Type* rhs) const -> bool {
-    std::set<std::pair<Type const*, Type const*>> active;
+    if (rhs == this) {
+      return true;
+    }
+    // Pairs being compared further up the recursion (recursive types); nesting is shallow, so an
+    // inline stack beats allocating a std::set on every comparison.
+    ActivePairs active;
     return isEqualImpl(rhs, active);
   }
 
@@ -322,8 +329,8 @@ public:
   }
 
 private:
-  auto isEqualImpl(Type const* rhs, std::set<std::pair<Type const*, Type const*>>& active) const
-      -> bool {
+  using ActivePairs = llvm::SmallVector<std::pair<Type const*, Type const*>, 8>;
+  auto isEqualImpl(Type const* rhs, ActivePairs& active) const -> bool {
     if (rhs == nullptr) {
       return false;
     }
@@ -339,21 +346,11 @@ private:
     }
 
     const auto pairKey = std::pair<Type const*, Type const*>(this, rhs);
-    if (!active.insert(pairKey).second) {
+    if (std::ranges::find(active, pairKey) != active.end()) {
       return true;
     }
-    struct ActiveGuard {
-      std::set<std::pair<Type const*, Type const*>>* const s;
-      std::pair<Type const*, Type const*> key;
-      ActiveGuard(std::set<std::pair<Type const*, Type const*>>* setPtr,
-                  std::pair<Type const*, Type const*> k)
-          : s(setPtr), key(std::move(k)) {}
-      ActiveGuard(const ActiveGuard&) = delete;
-      auto operator=(const ActiveGuard&) -> ActiveGuard& = delete;
-      ActiveGuard(ActiveGuard&&) = delete;
-      auto operator=(ActiveGuard&&) -> ActiveGuard& = delete;
-      ~ActiveGuard() { s->erase(key); }
-    } guard{&active, pairKey};
+    active.push_back(pairKey);
+    auto const popPair = llvm::scope_exit([&active]() -> void { active.pop_back(); });
 
     // Class/enum types: when both have LLVM types, compare by pointer identity
     // (or same non-empty displayName, then structure) for lowered/import

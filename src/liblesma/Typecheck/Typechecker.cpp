@@ -228,7 +228,7 @@ auto Typechecker::findInheritedVirtualMethodSymbol(SymbolTable* moduleScope, Typ
   }
   for (Type* walk = subclassTy->getClassSuperclass(); walk != nullptr;
        walk = walk->getClassSuperclass()) {
-    Type* selfPtr = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, walk));
+    Type* selfPtr = types.pointerTo(walk);
     std::vector<Type*> lookupTypes;
     lookupTypes.reserve(1U + tailParams.size());
     lookupTypes.push_back(selfPtr);
@@ -477,9 +477,7 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
     if (methIt == trIt->second.end() || methIt->second.empty()) {
       return {};
     }
-    Type* selfType = base->is(BaseType::TY_PTR)
-                         ? base
-                         : cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, base));
+    Type* selfType = base->is(BaseType::TY_PTR) ? base : types.pointerTo(base);
     std::vector<Type*> methodArgTypes = {selfType};
     for (Type* argType : argTypes) {
       methodArgTypes.push_back(typeAsPtrIfClassForOverload(argType));
@@ -504,10 +502,8 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
       templateIt != specializedTypeToTemplate.end()) {
     receiverForLookup = templateIt->second;
   }
-  Type* selfType =
-      receiverForLookup->is(BaseType::TY_PTR)
-          ? receiverForLookup
-          : cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, receiverForLookup));
+  Type* selfType = receiverForLookup->is(BaseType::TY_PTR) ? receiverForLookup
+                                                           : types.pointerTo(receiverForLookup);
   std::vector<Type*> methodArgTypes = {selfType};
   for (Type* argType : argTypes) {
     methodArgTypes.push_back(typeAsPtrIfClassForOverload(argType));
@@ -651,10 +647,8 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
     if (argTypes[1] == nullptr || !argTypes[1]->is(BaseType::TY_INT)) {
       throw TypeCheckError(node->getSpan(), "__cstr_byte_at second argument must be int");
     }
-    auto intRet = std::make_unique<Type>(BaseType::TY_INT);
-    intRet->setIntWidth(8);
-    intRet->setSigned(false);
-    result = std::make_unique<Value>(cacheType(std::move(intRet)));
+    Type* intRet = types.integer(8, false);
+    result = std::make_unique<Value>(intRet);
     return true;
   }
   if (node->getName() == "__cstr_byte_set") {
@@ -671,7 +665,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
         argTypes[2]->getIntWidth() != 8) {
       throw TypeCheckError(node->getSpan(), "__cstr_byte_set value must be int8 or uint8");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   if (node->getName() == "__str_concat") {
@@ -682,7 +676,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
         !argTypes[1]->is(BaseType::TY_STRING)) {
       throw TypeCheckError(node->getSpan(), "__str_concat requires cstr arguments");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_STRING)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_STRING));
     return true;
   }
   if (node->getName() == "__str_slice") {
@@ -694,7 +688,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
         !argTypes[2]->is(BaseType::TY_INT)) {
       throw TypeCheckError(node->getSpan(), "__str_slice requires (cstr, int, int)");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_STRING)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_STRING));
     return true;
   }
   if (node->getName() == "__cstr_index_of") {
@@ -705,9 +699,8 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
         !argTypes[1]->is(BaseType::TY_STRING)) {
       throw TypeCheckError(node->getSpan(), "__cstr_index_of requires cstr arguments");
     }
-    auto intRet = std::make_unique<Type>(BaseType::TY_INT);
-    intRet->setIntWidth(64);
-    result = std::make_unique<Value>(cacheType(std::move(intRet)));
+    Type* intRet = types.integer(64, true);
+    result = std::make_unique<Value>(intRet);
     return true;
   }
   if (node->getName() == "__hash" || node->getName() == "__hashable") {
@@ -717,12 +710,11 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
       throw TypeCheckError(node->getSpan(), "{} expects exactly one argument", node->getName());
     }
     if (node->getName() == "__hashable") {
-      result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+      result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
       return true;
     }
-    auto intRet = std::make_unique<Type>(BaseType::TY_INT);
-    intRet->setIntWidth(64);
-    result = std::make_unique<Value>(cacheType(std::move(intRet)));
+    Type* intRet = types.integer(64, true);
+    result = std::make_unique<Value>(intRet);
     return true;
   }
   if (node->getName() == "__cstr_offset") {
@@ -733,15 +725,14 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
         !argTypes[1]->is(BaseType::TY_INT)) {
       throw TypeCheckError(node->getSpan(), "__cstr_offset requires (cstr, int)");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_STRING)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_STRING));
     return true;
   }
   if (node->getName() == "__buffer_new") {
     Type* elementType = nullptr;
     auto explicitTypeArgs = node->getExplicitTypeArgs();
     if (explicitTypeArgs.size() == 1U) {
-      explicitTypeArgs.front()->accept(*this);
-      elementType = result->getType();
+      elementType = typeOf(explicitTypeArgs.front());
     } else if (!argTypes.empty() && argTypes.front() != nullptr) {
       elementType = argTypes.front();
     }
@@ -763,9 +754,8 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
     if (argTypes.size() != 1U) {
       throw TypeCheckError(node->getSpan(), "{} expects exactly one argument", node->getName());
     }
-    auto intLen = std::make_unique<Type>(BaseType::TY_INT);
-    intLen->setIntWidth(64);
-    result = std::make_unique<Value>(cacheType(std::move(intLen)));
+    Type* intLen = types.integer(64, true);
+    result = std::make_unique<Value>(intLen);
     return true;
   }
   if (node->getName() == "__buffer_copy") {
@@ -779,7 +769,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
     if (argTypes.size() != 1U) {
       throw TypeCheckError(node->getSpan(), "{} expects exactly one argument", node->getName());
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   if (node->getName() == "__buffer_pop") {
@@ -797,7 +787,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
       throw TypeCheckError(node->getSpan(), "Cannot push type {} into buffer element type {}",
                            argTypes[1]->toString(), listType->getElementType()->toString());
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   if (node->getName() == "__buffer_get") {
@@ -821,7 +811,7 @@ auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector
       throw TypeCheckError(node->getSpan(), "Cannot assign type {} into buffer element type {}",
                            argTypes[2]->toString(), listType->getElementType()->toString());
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   return false;
@@ -835,9 +825,8 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
   // Raw __buffer<T> (e.g. dict.keys) is TY_ARRAY; stdlib exposes length via list.len(self), not on
   // the buffer type. Match codegen's callListMethodByName buffer path.
   if (call->getName() == "len" && call->getArguments().empty()) {
-    auto intLen = std::make_unique<Type>(BaseType::TY_INT);
-    intLen->setIntWidth(64);
-    result = std::make_unique<Value>(cacheType(std::move(intLen)));
+    Type* intLen = types.integer(64, true);
+    result = std::make_unique<Value>(intLen);
     return true;
   }
   Type* const elemType = listType->getElementType();
@@ -851,7 +840,7 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
                            "Cannot call mutating list method {} on immutable value",
                            call->getName());
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   if (call->getName() == "pop") {
@@ -872,7 +861,7 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
                            "marks an empty list",
                            elemType->toString());
     }
-    std::vector<Type*> members = {elemType, cacheType(std::make_unique<Type>(BaseType::TY_NULL))};
+    std::vector<Type*> members = {elemType, types.primitive(BaseType::TY_NULL)};
     auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
     if (canonical.size() == 1U) {
       result = std::make_unique<Value>(canonical.front());
@@ -893,10 +882,9 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
                            "Cannot call mutating list method {} on immutable value",
                            call->getName());
     }
-    call->getArguments()[0]->accept(*this);
-    Type* argType = result->getType();
+    Type* argType = typeOf(call->getArguments()[0]);
     if (argType != nullptr && argType->is(BaseType::TY_CLASS)) {
-      argType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, argType));
+      argType = types.pointerTo(argType);
     }
     if (elemType == nullptr || argType == nullptr || !isAssignableTo(argType, elemType)) {
       throw TypeCheckError(call->getSpan(),
@@ -904,15 +892,14 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
                            argType != nullptr ? argType->toString() : "(unknown)",
                            elemType != nullptr ? elemType->toString() : "(unknown)");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   if (call->getName() == std::string{OperatorUtils::SUBSCRIPT_GET_NAME}) {
     if (call->getArguments().size() != 1U) {
       throw TypeCheckError(call->getSpan(), "operator [] expects one argument");
     }
-    call->getArguments()[0]->accept(*this);
-    Type* idxType = result->getType();
+    Type* idxType = typeOf(call->getArguments()[0]);
     if (idxType == nullptr || !idxType->is(BaseType::TY_INT)) {
       throw TypeCheckError(call->getSpan(), "operator [] index must be int");
     }
@@ -931,30 +918,27 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
                            "Cannot call mutating list method {} on immutable value",
                            call->getName());
     }
-    call->getArguments()[0]->accept(*this);
-    Type* idxType = result->getType();
+    Type* idxType = typeOf(call->getArguments()[0]);
     if (idxType == nullptr || !idxType->is(BaseType::TY_INT)) {
       throw TypeCheckError(call->getSpan(), "operator []= index must be int");
     }
-    call->getArguments()[1]->accept(*this);
-    Type* valType = result->getType();
+    Type* valType = typeOf(call->getArguments()[1]);
     if (valType != nullptr && valType->is(BaseType::TY_CLASS)) {
-      valType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, valType));
+      valType = types.pointerTo(valType);
     }
     if (elemType == nullptr || valType == nullptr || !isAssignableTo(valType, elemType)) {
       throw TypeCheckError(call->getSpan(), "Cannot assign type {} into buffer element type {}",
                            valType != nullptr ? valType->toString() : "(unknown)",
                            elemType != nullptr ? elemType->toString() : "(unknown)");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   std::vector<Type*> argTypes = {listType};
   for (Expression* arg : call->getArguments()) {
-    arg->accept(*this);
-    Type* argType = result->getType();
+    Type* argType = typeOf(arg);
     if (argType != nullptr && argType->is(BaseType::TY_CLASS)) {
-      argType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, argType));
+      argType = types.pointerTo(argType);
     }
     argTypes.push_back(argType);
   }
@@ -999,8 +983,7 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
       }
     }
     Type* retType = substituteInType(funcType->getReturnType(), explicitSubst);
-    Type* finalType =
-        retType != nullptr ? retType : cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+    Type* finalType = retType != nullptr ? retType : types.primitive(BaseType::TY_VOID);
     result = std::make_unique<Value>(materializeForCallSite(finalType, importedScope));
     return true;
   }
@@ -1013,10 +996,14 @@ auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const F
   if (retType == nullptr) {
     retType = funcType->getReturnType();
   }
-  Type* finalType =
-      retType != nullptr ? retType : cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+  Type* finalType = retType != nullptr ? retType : types.primitive(BaseType::TY_VOID);
   result = std::make_unique<Value>(materializeForCallSite(finalType, importedScope));
   return true;
+}
+
+auto Typechecker::typeOf(const AST* node) -> Type* {
+  node->accept(*this);
+  return result->getType();
 }
 
 auto Typechecker::cacheType(std::unique_ptr<Type> type) -> Type* {
@@ -1026,7 +1013,7 @@ auto Typechecker::cacheType(std::unique_ptr<Type> type) -> Type* {
 
 auto Typechecker::typeAsPtrIfClassForOverload(Type* t) -> Type* {
   if (t != nullptr && t->is(BaseType::TY_CLASS)) {
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, t));
+    return types.pointerTo(t);
   }
   return t;
 }
@@ -1388,16 +1375,15 @@ void Typechecker::handleDotOpTyImportReceiver(const DotOp* node) {
           markImportNameStubUsedForQualifiedAccess(pathIt->second, fc->getName());
           fc->setResolvedSymbol(func);
           Type* retType = func->getType()->getReturnType();
-          result = std::make_unique<Value>(
-              retType != nullptr ? materializeImportedType(retType)
-                                 : cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+          result = std::make_unique<Value>(retType != nullptr ? materializeImportedType(retType)
+                                                              : types.primitive(BaseType::TY_VOID));
           return;
         }
       }
     }
     visitCallArgumentsIgnoringResult(fc);
   }
-  result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+  result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
 }
 
 auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* node,
@@ -1418,7 +1404,7 @@ auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* no
   for (Expression* arg : node->getArguments()) {
     if (auto* lit = dynamic_cast<Literal*>(arg);
         lit != nullptr && lit->getType() == TokenType::STRING) {
-      Type* cstrT = cacheType(std::make_unique<Type>(BaseType::TY_STRING));
+      Type* cstrT = types.primitive(BaseType::TY_STRING);
       visitExprWithExpectedType(lit, cstrT);
       lit->setResolvedStrClassType(nullptr);
     } else {
@@ -1879,8 +1865,7 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     return copy;
   }
   if (type->is(BaseType::TY_PTR)) {
-    Type* copy = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr,
-                                                  materializeImportedType(type->getElementType())));
+    Type* copy = types.pointerTo(materializeImportedType(type->getElementType()));
     importedTypeCopies[type] = copy;
     return copy;
   }
@@ -1944,10 +1929,8 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     return copy;
   }
   if (type->is(BaseType::TY_INT)) {
-    auto u = std::make_unique<Type>(BaseType::TY_INT);
-    u->setIntWidth(static_cast<std::uint16_t>(type->getIntWidth()));
-    u->setSigned(type->isSigned());
-    Type* copy = cacheType(std::move(u));
+    Type* u = types.integer(static_cast<std::uint16_t>(type->getIntWidth()), type->isSigned());
+    Type* copy = u;
     importedTypeCopies[type] = copy;
     return copy;
   }
@@ -1967,12 +1950,12 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     return copy;
   }
   if (type->is(BaseType::TY_FLOAT)) {
-    Type* copy = cacheType(std::make_unique<Type>(BaseType::TY_FLOAT));
+    Type* copy = types.primitive(BaseType::TY_FLOAT);
     importedTypeCopies[type] = copy;
     return copy;
   }
   if (type->is(BaseType::TY_FLOAT32)) {
-    Type* copy = cacheType(std::make_unique<Type>(BaseType::TY_FLOAT32));
+    Type* copy = types.primitive(BaseType::TY_FLOAT32);
     importedTypeCopies[type] = copy;
     return copy;
   }
@@ -2052,32 +2035,29 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
     default:
       break;
     }
-    auto u = std::make_unique<Type>(BaseType::TY_INT);
-    u->setIntWidth(static_cast<std::uint16_t>(width));
-    u->setSigned(isSignedInt);
-    return cacheType(std::move(u));
+    Type* u = types.integer(static_cast<std::uint16_t>(width), isSignedInt);
+    return u;
   }
   case TokenType::FLOAT_TYPE:
-    return cacheType(std::make_unique<Type>(BaseType::TY_FLOAT));
+    return types.primitive(BaseType::TY_FLOAT);
   case TokenType::FLOAT32_TYPE:
-    return cacheType(std::make_unique<Type>(BaseType::TY_FLOAT32));
+    return types.primitive(BaseType::TY_FLOAT32);
   case TokenType::BOOL_TYPE:
-    return cacheType(std::make_unique<Type>(BaseType::TY_BOOL));
+    return types.primitive(BaseType::TY_BOOL);
   case TokenType::STRING_TYPE:
-    return cacheType(std::make_unique<Type>(BaseType::TY_STRING));
+    return types.primitive(BaseType::TY_STRING);
   case TokenType::ANY_TYPE:
-    return cacheType(std::make_unique<Type>(BaseType::TY_ANY));
+    return types.primitive(BaseType::TY_ANY);
   case TokenType::VOID_TYPE:
-    return cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+    return types.primitive(BaseType::TY_VOID);
   case TokenType::NIL:
-    return cacheType(std::make_unique<Type>(BaseType::TY_NULL));
+    return types.primitive(BaseType::TY_NULL);
   case TokenType::PTR_TYPE: {
-    node->getElementType()->accept(*this);
-    Type* elem = result->getType();
+    Type* elem = typeOf(node->getElementType());
     if (elem->is(BaseType::TY_FUNCTION)) {
       return elem;
     }
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, elem));
+    return types.pointerTo(elem);
   }
   case TokenType::FUNC_TYPE: {
     node->getReturnType()->accept(*this);
@@ -2096,8 +2076,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
     std::string displayName = "tuple<";
     for (size_t i = 0; i < node->getParams().size(); ++i) {
       TypeExpr* param = node->getParams()[i];
-      param->accept(*this);
-      Type* elemTy = result->getType();
+      Type* elemTy = typeOf(param);
       if (i > 0) {
         displayName += ", ";
       }
@@ -2483,7 +2462,7 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
   }
   if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
     Type* elem = substituteInType(t->getElementType(), env, active);
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, elem));
+    return types.pointerTo(elem);
   }
   if (t->is(BaseType::TY_ARRAY) && t->getElementType() != nullptr) {
     Type* elem = substituteInType(t->getElementType(), env, active);
@@ -3451,18 +3430,18 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
     }
     if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) &&
         leftTy->is(BaseType::TY_NULL) && rightTy->is(BaseType::TY_NULL)) {
-      return cacheType(std::make_unique<Type>(BaseType::TY_BOOL));
+      return types.primitive(BaseType::TY_BOOL);
     }
     if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) &&
         ((leftTy->is(BaseType::TY_NULL) && isNullableType(rightTy)) ||
          (rightTy->is(BaseType::TY_NULL) && isNullableType(leftTy)))) {
-      return cacheType(std::make_unique<Type>(BaseType::TY_BOOL));
+      return types.primitive(BaseType::TY_BOOL);
     }
     if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) && leftTy != nullptr &&
         rightTy != nullptr &&
         ((leftTy->is(BaseType::TY_PTR) && rightTy->is(BaseType::TY_INT)) ||
          (leftTy->is(BaseType::TY_INT) && rightTy->is(BaseType::TY_PTR)))) {
-      return cacheType(std::make_unique<Type>(BaseType::TY_BOOL));
+      return types.primitive(BaseType::TY_BOOL);
     }
     if (leftTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) ||
         rightTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {
@@ -3472,20 +3451,20 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
     }
     if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) &&
         (isAssignableTo(leftTy, rightTy) || isAssignableTo(rightTy, leftTy))) {
-      return cacheType(std::make_unique<Type>(BaseType::TY_BOOL));
+      return types.primitive(BaseType::TY_BOOL);
     }
     if (!hasGeneric && unified == nullptr && !leftTy->isEqual(rightTy)) {
       throw TypeCheckError(span, "Comparison requires compatible types: {} and {}",
                            leftTy->toString(), rightTy->toString());
     }
-    return cacheType(std::make_unique<Type>(BaseType::TY_BOOL));
+    return types.primitive(BaseType::TY_BOOL);
   case TokenType::AND:
   case TokenType::OR:
     if (!hasGeneric && (leftTy == nullptr || !leftTy->is(BaseType::TY_BOOL) || rightTy == nullptr ||
                         !rightTy->is(BaseType::TY_BOOL))) {
       throw TypeCheckError(span, "Logical operator requires Bool operands");
     }
-    return cacheType(std::make_unique<Type>(BaseType::TY_BOOL));
+    return types.primitive(BaseType::TY_BOOL);
   case TokenType::NULL_COALESCE: {
     Type* payloadType = getOptionalPayloadType(leftTy);
     if (payloadType == nullptr) {
@@ -3770,7 +3749,7 @@ auto Typechecker::wrapReturnTypeIfNominal(Type* returnType) -> Type* {
     return returnType;
   }
   if (TypeUtils::passesByPointerInAbi(returnType)) {
-    return cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, returnType));
+    return types.pointerTo(returnType);
   }
   return returnType;
 }
@@ -4052,6 +4031,7 @@ auto Typechecker::takeTypeCache() -> std::vector<std::unique_ptr<Type>> {
   if (rootScope != nullptr) {
     rootScope->releaseOwnedTypesInto(typeCache);
   }
+  types.clear(); // the interned types leave with the cache
   return std::move(typeCache);
 }
 
@@ -4502,8 +4482,7 @@ auto Typechecker::visit(const VarDecl* node) -> void {
   if (names.size() > 1U) {
     Type* declTupleType = nullptr;
     if (node->getType() != nullptr) {
-      node->getType()->accept(*this);
-      declTupleType = result->getType();
+      declTupleType = typeOf(node->getType());
       if (declTupleType == nullptr || !declTupleType->is(BaseType::TY_TUPLE)) {
         throw TypeCheckError(
             node->getSpan(),
@@ -4556,8 +4535,7 @@ auto Typechecker::visit(const VarDecl* node) -> void {
 
   Type* declType = nullptr;
   if (node->getType() != nullptr) {
-    node->getType()->accept(*this);
-    declType = result->getType();
+    declType = typeOf(node->getType());
   }
   if (node->getValue() != nullptr) {
     visitExprWithExpectedType(node->getValue(), declType);
@@ -5273,8 +5251,7 @@ auto Typechecker::visit(const While* node) -> void {
 }
 
 auto Typechecker::visit(const ForIn* node) -> void {
-  node->getIterable()->accept(*this);
-  Type* iterableType = result->getType();
+  Type* iterableType = typeOf(node->getIterable());
   Type* loopVarType = nullptr;
   auto peelPtr = [](Type* type) -> Type* {
     Type* t = type;
@@ -5652,7 +5629,7 @@ auto Typechecker::visit(const Enum* node) -> void {
 
 void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* classTypePtr,
                                                       SymbolTable* outerScope) {
-  Type* selfPtrType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, classTypePtr));
+  Type* selfPtrType = types.pointerTo(classTypePtr);
   std::vector<std::unique_ptr<Field>> paramFields;
   paramFields.push_back(std::make_unique<Field>("self", selfPtrType));
   std::vector<Type*> lookupTypes = {selfPtrType};
@@ -5673,7 +5650,7 @@ void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* c
     lookupTypes.push_back(paramType);
     paramFields.push_back(std::make_unique<Field>(tf->name, paramType));
   }
-  Type* voidRet = cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+  Type* voidRet = types.primitive(BaseType::TY_VOID);
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(voidRet);
   Type* funcTypePtr = cacheType(std::move(funcType));
@@ -5838,8 +5815,7 @@ auto Typechecker::visit(const Class* node) -> void {
     }
 
     if (node->getBaseType() != nullptr) {
-      node->getBaseType()->accept(*this);
-      Type* superType = result->getType();
+      Type* superType = typeOf(node->getBaseType());
       if (superType == nullptr || !superType->is(BaseType::TY_CLASS)) {
         throw TypeCheckError(node->getBaseTypeSpan(), "Superclass must be a class type");
       }
@@ -5888,8 +5864,7 @@ auto Typechecker::visit(const Class* node) -> void {
       Type* fieldType = nullptr;
       Type* initType = nullptr;
       if (field->getType() != nullptr) {
-        field->getType()->accept(*this);
-        fieldType = result->getType();
+        fieldType = typeOf(field->getType());
       }
       if (field->getValue() != nullptr) {
         // The declared type is the initializer's context (`var items: list<T> = []`).
@@ -5960,7 +5935,7 @@ auto Typechecker::visit(const Class* node) -> void {
 
   classTypePtr->setGenericParams(node->getGenericParams());
   classTypePtr->setImplTraitNames(node->getImplTraitNames());
-  auto* selfPtrType = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, classTypePtr));
+  auto* selfPtrType = types.pointerTo(classTypePtr);
   SymbolTable* savedMethodInsertScope = currentMethodInsertScope;
   bool const savedClassExportedFlag = currentClassExported;
   currentClassExported = node->isExported();
@@ -6043,7 +6018,7 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   std::vector<std::unique_ptr<Field>> paramFields;
   std::vector<Type*> paramTypes;
   if (currentClassType != nullptr && !node->getIsStatic()) {
-    Type* selfPtr = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, currentClassType));
+    Type* selfPtr = types.pointerTo(currentClassType);
     paramFields.push_back(std::make_unique<Field>("self", selfPtr));
     paramTypes.push_back(selfPtr);
   } else if (currentEnumType != nullptr && !node->getIsStatic()) {
@@ -6054,15 +6029,13 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   for (Parameter* param : node->getParameters()) {
     Type* nominalParamType = nullptr;
     if (param->type != nullptr) {
-      param->type->accept(*this);
-      nominalParamType = result->getType();
+      nominalParamType = typeOf(param->type);
     }
     if (param->defaultVal != nullptr) {
       if (nominalParamType != nullptr) {
         visitExprWithExpectedType(param->defaultVal.get(), nominalParamType);
       } else {
-        param->defaultVal->accept(*this);
-        nominalParamType = result->getType();
+        nominalParamType = typeOf(param->defaultVal);
       }
     } else if (nominalParamType == nullptr) {
       throw TypeCheckError(node->getSpan(), "Parameter {} has no type and no default value",
@@ -6237,8 +6210,7 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> void {
   for (Parameter* param : node->getParameters()) {
     Type* nominalParamType = nullptr;
     if (param->type != nullptr) {
-      param->type->accept(*this);
-      nominalParamType = result->getType();
+      nominalParamType = typeOf(param->type);
     }
     if (param->defaultVal != nullptr) {
       if (nominalParamType != nullptr) {
@@ -6246,13 +6218,11 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> void {
         // Match codegen: extern params use pointer-to-class; defaults must check against that type
         // so overload resolution agrees with Codegen::visit(ExternFuncDecl).
         if (expectedForDefault->is(BaseType::TY_CLASS)) {
-          expectedForDefault =
-              cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, expectedForDefault));
+          expectedForDefault = types.pointerTo(expectedForDefault);
         }
         visitExprWithExpectedType(param->defaultVal.get(), expectedForDefault);
       } else {
-        param->defaultVal->accept(*this);
-        nominalParamType = result->getType();
+        nominalParamType = typeOf(param->defaultVal);
       }
     } else if (nominalParamType == nullptr) {
       throw TypeCheckError(node->getSpan(), "Parameter {} has no type and no default value",
@@ -6451,8 +6421,7 @@ auto Typechecker::visit(const Assignment* node) -> void {
         }
       }
     }
-    node->getLeftHandSide()->accept(*this);
-    Type* lhsType = result->getType();
+    Type* lhsType = typeOf(node->getLeftHandSide());
     Type* targetType = assignmentStorageTypeForDotLhs(dotLhs, lhsType);
     Type* rhsExpectedType = targetType;
     if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
@@ -6495,10 +6464,8 @@ auto Typechecker::visit(const Assignment* node) -> void {
                              baseLit->getValue());
       }
     }
-    subscript->getLeft()->accept(*this);
-    Type* baseType = result->getType();
-    subscript->getIndex()->accept(*this);
-    Type* indexType = result->getType();
+    Type* baseType = typeOf(subscript->getLeft());
+    Type* indexType = typeOf(subscript->getIndex());
     if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
         baseType->getElementType() != nullptr) {
       node->getLeftHandSide()->accept(*this);
@@ -6581,8 +6548,7 @@ auto Typechecker::visit(const Assignment* node) -> void {
         throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
                              NAMEOF_ENUM(assignOp));
       } else {
-        node->getRightHandSide()->accept(*this);
-        Type* rhsType = result->getType();
+        Type* rhsType = typeOf(node->getRightHandSide());
         if (resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
                                     {indexType, rhsType}, node->getSpan()) == nullptr) {
           throw TypeCheckError(node->getSpan(), "Operator []= not found for assignment target");
@@ -6715,7 +6681,7 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
       return true;
     }
     if (sym->getType()->is(BaseType::TY_IMPORT)) {
-      result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+      result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
       return true;
     }
   }
@@ -7137,7 +7103,7 @@ auto Typechecker::visit(const LambdaExpr* node) -> void {
     }
   } else if (!declarationPass && node->getBlockBody() != nullptr) {
     if (returnType == nullptr) {
-      returnType = cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+      returnType = types.primitive(BaseType::TY_VOID);
       lambdaSymbolPtr->getType()->setReturnType(returnType);
     }
     node->getBlockBody()->accept(*this);
@@ -7146,7 +7112,7 @@ auto Typechecker::visit(const LambdaExpr* node) -> void {
       throw TypeCheckError(node->getSpan(), "Non-void lambda may reach end without returning");
     }
   } else if (returnType == nullptr) {
-    returnType = cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+    returnType = types.primitive(BaseType::TY_VOID);
     lambdaSymbolPtr->getType()->setReturnType(returnType);
   }
 
@@ -7302,10 +7268,8 @@ auto Typechecker::visit(const SubscriptOp* node) -> void {
       }
     }
   };
-  node->getLeft()->accept(*this);
-  Type* baseType = result->getType();
-  node->getIndex()->accept(*this);
-  Type* indexType = result->getType();
+  Type* baseType = typeOf(node->getLeft());
+  Type* indexType = typeOf(node->getIndex());
   if (baseType != nullptr && baseType->is(BaseType::TY_TUPLE)) {
     auto* idxLit = dynamic_cast<Literal*>(node->getIndex());
     if (idxLit == nullptr || idxLit->getType() != TokenType::INTEGER) {
@@ -7435,10 +7399,8 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type*
     } else {
       Type* selfType = receiverForLookup;
       if (receiverForLookup->is(BaseType::TY_CLASS)) {
-        selfType =
-            receiverForLookup->is(BaseType::TY_PTR)
-                ? receiverForLookup
-                : cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, receiverForLookup));
+        selfType = receiverForLookup->is(BaseType::TY_PTR) ? receiverForLookup
+                                                           : types.pointerTo(receiverForLookup);
       }
       methodArgTypes.push_back(selfType);
       methodArgTypes.insert(methodArgTypes.end(), argTypes.begin(), argTypes.end());
@@ -7572,7 +7534,7 @@ auto Typechecker::visit(const DotOp* node) -> void {
     if (auto* fc = dynamic_cast<FuncCall*>(node->getRight())) {
       visitCallArgumentsIgnoringResult(fc);
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return;
   }
   if (base->is(BaseType::TY_IMPORT)) {
@@ -7666,10 +7628,8 @@ auto Typechecker::visit(const DotOp* node) -> void {
 }
 
 auto Typechecker::visit(const CastOp* node) -> void {
-  node->getExpression()->accept(*this);
-  Type* from = result->getType();
-  node->getType()->accept(*this);
-  Type* to = result->getType();
+  Type* from = typeOf(node->getExpression());
+  Type* to = typeOf(node->getType());
   Type* warningFrom = from;
   if (node->getExpression()->getLspFlowSensitiveType() != nullptr) {
     if (Type* nonFlowType = resolvedTypeIgnoringFlowNarrowing(node->getExpression());
@@ -7691,15 +7651,14 @@ auto Typechecker::visit(const CastOp* node) -> void {
 }
 
 auto Typechecker::visit(const IsOp* node) -> void {
-  node->getLeft()->accept(*this);
-  Type* lhsTy = result->getType();
+  Type* lhsTy = typeOf(node->getLeft());
   Type* rhsTy = resolveType(node->getRight());
   node->setResolvedRhsType(rhsTy);
   if (lhsTy != nullptr && lhsTy->is(BaseType::TY_ANY)) {
     if (rhsTy != nullptr && rhsTy->is(BaseType::TY_VOID)) {
       throw TypeCheckError(node->getSpan(), "`is` cannot test `any` against void");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
     return;
   }
   if (lhsTy != nullptr && lhsTy->is(BaseType::TY_UNION)) {
@@ -7707,7 +7666,7 @@ auto Typechecker::visit(const IsOp* node) -> void {
       emitWarning(node->getSpan(), node->getOperator() == TokenType::IS
                                        ? "Type test is always false"
                                        : "Type test is always true");
-      result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+      result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
       return;
     }
   }
@@ -7730,12 +7689,11 @@ auto Typechecker::visit(const IsOp* node) -> void {
                                        : "Type test is always true");
     }
   }
-  result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+  result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
 }
 
 auto Typechecker::visit(const MatchExpr* node) -> void {
-  node->getScrutinee()->accept(*this);
-  Type* scrutineeType = result->getType();
+  Type* scrutineeType = typeOf(node->getScrutinee());
   if (scrutineeType == nullptr) {
     throw TypeCheckError(node->getSpan(), "match requires a scrutinee with a known type");
   }
@@ -7954,7 +7912,7 @@ auto Typechecker::visit(const MatchExpr* node) -> void {
   }
 
   if (matchResultType == nullptr) {
-    matchResultType = cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+    matchResultType = types.primitive(BaseType::TY_VOID);
   }
 
   if (!matchResultType->is(BaseType::TY_VOID)) {
@@ -8014,19 +7972,18 @@ auto Typechecker::visit(const BlockExpr* node) -> void {
       result = std::make_unique<Value>(tailTy);
       return;
     }
-    node->setResolvedType(cacheType(std::make_unique<Type>(BaseType::TY_VOID)));
+    node->setResolvedType(types.primitive(BaseType::TY_VOID));
     result = std::make_unique<Value>(tailTy);
     return;
   }
 
-  Type* blockType = cacheType(std::make_unique<Type>(BaseType::TY_VOID));
+  Type* blockType = types.primitive(BaseType::TY_VOID);
   node->setResolvedType(blockType);
   result = std::make_unique<Value>(blockType);
 }
 
 auto Typechecker::visit(const UnaryOp* node) -> void {
-  node->getExpression()->accept(*this);
-  Type* operand = result->getType();
+  Type* operand = typeOf(node->getExpression());
   auto tryOverload = [this, node, operand]() -> Type* {
     auto operatorName = OperatorUtils::getUnaryOperatorName(node->getOperator());
     if (!operatorName.has_value()) {
@@ -8052,7 +8009,7 @@ auto Typechecker::visit(const UnaryOp* node) -> void {
   case TokenType::BANG:
   case TokenType::NOT:
     if (operand != nullptr && operand->is(BaseType::TY_GENERIC)) {
-      result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+      result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
       break;
     }
     if (operand == nullptr || !operand->is(BaseType::TY_BOOL)) {
@@ -8062,14 +8019,13 @@ auto Typechecker::visit(const UnaryOp* node) -> void {
       }
       throw TypeCheckError(node->getSpan(), "Unary not requires Bool type");
     }
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
     break;
   case TokenType::AMPERSAND:
     if (operand == nullptr) {
       throw TypeCheckError(node->getSpan(), "Address-of requires a value");
     }
-    result = std::make_unique<Value>(
-        cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, operand)));
+    result = std::make_unique<Value>(types.pointerTo(operand));
     break;
   case TokenType::STAR:
     if (operand == nullptr || !operand->is(BaseType::TY_PTR)) {
@@ -8505,19 +8461,18 @@ auto Typechecker::visit(const SuperExpr* node) -> void {
 auto Typechecker::visit(const Literal* node) -> void {
   switch (node->getType()) {
   case TokenType::INTEGER: {
-    auto u = std::make_unique<Type>(BaseType::TY_INT);
-    u->setIntWidth(64);
-    result = std::make_unique<Value>(cacheType(std::move(u)));
+    Type* u = types.integer(64, true);
+    result = std::make_unique<Value>(u);
     break;
   }
   case TokenType::DOUBLE:
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_FLOAT)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_FLOAT));
     break;
   case TokenType::STRING: {
     Type* expected = currentExpectedType();
     if (expected != nullptr && expected->is(BaseType::TY_STRING)) {
       node->setResolvedStrClassType(nullptr);
-      result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_STRING)));
+      result = std::make_unique<Value>(types.primitive(BaseType::TY_STRING));
       break;
     }
     Type* strClassFromExpected = nullptr;
@@ -8542,10 +8497,10 @@ auto Typechecker::visit(const Literal* node) -> void {
   case TokenType::BOOL:
   case TokenType::TRUE_:
   case TokenType::FALSE_:
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_BOOL)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
     break;
   case TokenType::NIL:
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_NULL)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_NULL));
     break;
   case TokenType::IDENTIFIER: {
     Value* sym = scope->lookup(node->getValue());
@@ -8659,7 +8614,7 @@ auto Typechecker::visit(const StringInterpolation* node) -> void {
   Type* expected = currentExpectedType();
   if (expected != nullptr && expected->is(BaseType::TY_STRING)) {
     node->setResolvedStrClassType(nullptr);
-    result = std::make_unique<Value>(cacheType(std::make_unique<Type>(BaseType::TY_STRING)));
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_STRING));
     return;
   }
   Type* strClassFromExpected = nullptr;
@@ -8749,7 +8704,7 @@ auto Typechecker::visit(const TraitDecl* node) -> void {
 auto Typechecker::buildMethodFunctionType(FuncDecl* decl, Type* classType) -> Type* {
   std::vector<std::unique_ptr<Field>> paramFields;
   if (!decl->getIsStatic()) {
-    Type* selfPtr = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, classType));
+    Type* selfPtr = types.pointerTo(classType);
     paramFields.push_back(std::make_unique<Field>("self", selfPtr));
   }
   for (Parameter* param : decl->getParameters()) {
@@ -8969,7 +8924,7 @@ auto Typechecker::checkTraitImplementation(const Class* classNode, Type* classTy
                                    "Iterator.next() uses nil as the end-of-iteration sentinel",
                                    elemTy->toString());
             }
-            Type* iterPtr = cacheType(std::make_unique<Type>(BaseType::TY_PTR, nullptr, iterClass));
+            Type* iterPtr = types.pointerTo(iterClass);
             Type* nextT = resolveMethodReturnType(iterPtr, "next", {}, classNode->getNameSpan());
             Type* yielded = getOptionalPayloadType(nextT);
             if (yielded == nullptr) {

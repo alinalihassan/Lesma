@@ -6,6 +6,7 @@ class Compound;
 class Import;
 class TypeAlias;
 class Enum;
+class AST;
 class Class;
 class TraitDecl;
 class VarDecl;

@@ -14,7 +14,7 @@ enum class SourceType : std::uint8_t {
   STRING,
 };
 
-enum Debug : std::uint8_t {
+enum class Debug : std::uint8_t {
   NONE = 0x00,  // 00000000
   LEXER = 0x01, // 00000001
   AST = 0x02,   // 00000010
