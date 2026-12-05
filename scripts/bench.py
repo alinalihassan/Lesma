@@ -349,7 +349,7 @@ def ab(args: argparse.Namespace) -> int:
             order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
             for side, exe in order:
                 print(f"round {r + 1}/{args.rounds}: {side} ...", flush=True)
-                env = {"LESMA_NO_CACHE": "1"}
+                env = {"LESMA_NO_CACHE": "1", **side_env(args, side)}
                 home = args.home_a if side == "A" else args.home_b
                 if home:
                     env["HOME"] = str(Path(home).resolve())
@@ -369,6 +369,11 @@ def ab(args: argparse.Namespace) -> int:
     return 0
 
 
+def side_env(args: argparse.Namespace, side: str) -> dict[str, str]:
+    pairs = args.env_a if side == "A" else args.env_b
+    return dict(p.split("=", 1) for p in pairs)
+
+
 def ab_programs(a: Path, b: Path, args: argparse.Namespace) -> int:
     """Interleaved run time of benchmark/programs (`lesma run -O<opt>`, each side with its own
     primed object cache, so the time is mostly the program's execution)."""
@@ -377,7 +382,7 @@ def ab_programs(a: Path, b: Path, args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         envs = {}
         for side, exe in (("A", a), ("B", b)):
-            env = {"LESMA_CACHE_DIR": str(Path(tmp) / side)}
+            env = {"LESMA_CACHE_DIR": str(Path(tmp) / side), **side_env(args, side)}
             home = args.home_a if side == "A" else args.home_b
             if home:
                 env["HOME"] = str(Path(home).resolve())
@@ -450,6 +455,11 @@ def main() -> int:
                         "compiler's own work is a larger share than LLVM's)")
     x.add_argument("--what", default="suite", choices=("suite", "programs", "both"),
                    help="compile-time suite (default), run time of benchmark/programs, or both")
+    x.add_argument("--env-a", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra environment for A (repeatable); with --env-b, A/B one binary "
+                        "under two settings")
+    x.add_argument("--env-b", action="append", default=[], metavar="KEY=VALUE",
+                   help="extra environment for B (repeatable)")
     x.add_argument("--home-a", help="HOME for A (its own ~/.lesma/stdlib)")
     x.add_argument("--home-b", help="HOME for B")
     x.set_defaults(func=ab)
