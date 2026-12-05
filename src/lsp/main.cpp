@@ -1218,6 +1218,13 @@ auto resolveExpressionTypeAtOffset(const lesma::Expression* expr, lesma::Compoun
     }
     return nullptr;
   }
+  if (auto const* callExpr = llvm::dyn_cast_if_present<lesma::CallExpr>(expr)) {
+    lesma::Type* calleeType = resolveExpressionTypeAtOffset(callExpr->getCallee(), ast, root,
+                                                            srcMgr, bufferId, targetOffset);
+    return calleeType != nullptr && calleeType->is(lesma::BaseType::TY_FUNCTION)
+               ? calleeType->getReturnType()
+               : nullptr;
+  }
   if (auto const* subscript = llvm::dyn_cast_if_present<lesma::SubscriptOp>(expr)) {
     lesma::Type* leftType = resolveExpressionTypeAtOffset(subscript->getLeft(), ast, root, srcMgr,
                                                           bufferId, targetOffset);
@@ -2109,6 +2116,13 @@ auto appendCallParameterInlayHints(const AnalysisResult& analysisResult, unsigne
     if (auto const* sub = llvm::dyn_cast_if_present<lesma::SubscriptOp>(expr)) {
       walkExpr(sub->getLeft(), nullptr);
       walkExpr(sub->getIndex(), nullptr);
+      return;
+    }
+    if (auto const* callExpr = llvm::dyn_cast_if_present<lesma::CallExpr>(expr)) {
+      walkExpr(callExpr->getCallee(), nullptr);
+      for (lesma::Expression* arg : callExpr->getArguments()) {
+        walkExpr(arg, nullptr);
+      }
       return;
     }
     if (auto const* list = llvm::dyn_cast_if_present<lesma::ListLiteral>(expr)) {

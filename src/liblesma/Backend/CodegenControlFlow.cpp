@@ -244,6 +244,10 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     loopVar->setType(loopVarType);
   }
   getOrCreateLlvmType(loopVarType);
+  if (loopVarType->is(BaseType::TY_FUNCTION)) {
+    // Elements of a list of functions are closure pairs, held as a function variable holds one.
+    loopVar->setStoresFuncValuePair(true);
+  }
   llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
   bool const useArrayIndex = listType != nullptr && listType->is(BaseType::TY_ARRAY) &&
                              listType->getElementType() != nullptr;
@@ -775,11 +779,8 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
       if (declaredReturnType == nullptr || declaredReturnType->is(BaseType::TY_VOID)) {
         builder->CreateRetVoid();
       } else {
-        getOrCreateLlvmType(declaredReturnType);
-        llvm::Type* llvmRet = declaredReturnType->is(BaseType::TY_CLASS)
-                                  ? builder->getPtrTy()
-                                  : declaredReturnType->getLlvmType();
-        builder->CreateRet(llvm::UndefValue::get(llvmRet));
+        // The function's own return type: a function-typed result is a closure pair.
+        builder->CreateRet(llvm::UndefValue::get(builder->getCurrentFunctionReturnType()));
       }
       return;
     }

@@ -159,6 +159,8 @@ private:
   bool inClass = false;
   bool inEnum = false;
   bool skipFunctionBodies = false;
+  /** Calls of expressions so far (CallExpr): each one's FuncCall gets a unique name. */
+  unsigned callExpressionCount = 0;
   /** Parsing the members of a generic class or enum (their bodies are never skipped). */
   bool inGenericTypeBody = false;
   bool isExported = false;

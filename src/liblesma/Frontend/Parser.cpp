@@ -307,6 +307,13 @@ private:
       }
       return;
     }
+    if (auto* callExpr = llvm::dyn_cast_if_present<CallExpr>(expression); callExpr != nullptr) {
+      attachExpression(callExpr->getCallee());
+      for (Expression* argument : callExpr->getArguments()) {
+        attachExpression(argument);
+      }
+      return;
+    }
     if (auto* interpolation = llvm::dyn_cast_if_present<StringInterpolation>(expression);
         interpolation != nullptr) {
       for (Expression* expr : interpolation->getExprs()) {
@@ -1660,6 +1667,35 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
       auto expr = parseTerm();
       left = std::make_unique<DotOp>(llvm::SMRange{left->getStart(), expr->getEnd()},
                                      std::move(left), op->type, std::move(expr));
+      continue;
+    }
+    // `(func() -> int => 1)()`, `makeAdder(1)(2)`, `handlers[0](x)`: a call of the value.
+    if (check(TokenType::LEFT_PAREN)) {
+      llvm::SMLoc const argsStart = peek()->getStart();
+      consume(TokenType::LEFT_PAREN);
+      std::vector<std::unique_ptr<Expression>> args;
+      while (!check(TokenType::RIGHT_PAREN)) {
+        while (check(TokenType::NEWLINE)) {
+          advance();
+        }
+        if (check(TokenType::RIGHT_PAREN)) {
+          break;
+        }
+        args.push_back(parseExpression());
+        while (check(TokenType::NEWLINE)) {
+          advance();
+        }
+        if (!check(TokenType::RIGHT_PAREN)) {
+          consume(TokenType::COMMA);
+        }
+      }
+      auto* paren = consume(TokenType::RIGHT_PAREN);
+      auto call = std::make_unique<FuncCall>(
+          llvm::SMRange{argsStart, paren->getEnd()},
+          fmt::format("__call_expr_{}", callExpressionCount++),
+          std::vector<std::unique_ptr<TypeExpr>>{}, std::move(args));
+      llvm::SMRange const span{left->getStart(), paren->getEnd()};
+      left = std::make_unique<CallExpr>(span, std::move(left), std::move(call));
       continue;
     }
     if (advanceIfMatchAny<TokenType::LEFT_SQUARE>()) {

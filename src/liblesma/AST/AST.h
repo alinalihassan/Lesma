@@ -60,6 +60,7 @@ enum class ASTKind : std::uint8_t {
   TypeExpr,
   LambdaExpr,
   FuncCall,
+  CallExpr,
   SuperExpr,
   BinaryOp,
   SubscriptOp,
@@ -1304,6 +1305,9 @@ private:
   mutable bool superDispatch = false;
   /** `obj.f(x)` where `f` is a field holding a function (not a method): call its value. */
   mutable bool callsFieldValue = false;
+  /** `f(x)` where `f` is an optional function narrowed to its function type (`if f is null
+   *  { return }`): the function to call, else null. */
+  mutable Type* narrowedCalleeType = nullptr;
   /** Canonical specialized class type chosen by typecheck for `ClassName(...)`/`new(...)`. */
   mutable Type* allocatedClassMonomorph = nullptr;
   /** Canonical specialized enum type chosen by typecheck for contextual variant construction. */
@@ -1329,6 +1333,8 @@ public:
   [[nodiscard]] auto getAllocatedClassMonomorph() const -> Type* { return allocatedClassMonomorph; }
   [[nodiscard]] auto getCallsFieldValue() const -> bool { return callsFieldValue; }
   auto setCallsFieldValue(bool value) const -> void { callsFieldValue = value; }
+  [[nodiscard]] auto getNarrowedCalleeType() const -> Type* { return narrowedCalleeType; }
+  auto setNarrowedCalleeType(Type* type) const -> void { narrowedCalleeType = type; }
   auto setAllocatedClassMonomorph(Type* t) const -> void { allocatedClassMonomorph = t; }
   [[nodiscard]] auto getContextualEnumMonomorph() const -> Type* { return contextualEnumMonomorph; }
   auto setContextualEnumMonomorph(Type* t) const -> void { contextualEnumMonomorph = t; }
@@ -1480,6 +1486,48 @@ public:
       -> std::string override {
     return left->toString(srcMgr, prefix, isTail) + " " + std::string{NAMEOF_ENUM(op)} + " " +
            right->toString(srcMgr, prefix, isTail);
+  }
+};
+
+/**
+ * A call of an expression's value: `(func() -> int => 1)()`, `makeAdder(1)(2)`, `handlers[0](x)`.
+ * The arguments live in \c call, a FuncCall named \c bindingName(): the typechecker and codegen
+ * bind the callee's value under that name and check / lower the call as one of a function
+ * variable.
+ */
+class CallExpr : public Expression {
+public:
+  [[nodiscard]] auto getKind() const -> ASTKind override { return ASTKind::CallExpr; }
+  static auto classof(const AST* node) -> bool { return node->getKind() == ASTKind::CallExpr; }
+
+private:
+  std::unique_ptr<Expression> callee;
+  std::unique_ptr<FuncCall> call;
+
+public:
+  CallExpr(llvm::SMRange loc, std::unique_ptr<Expression> callee, std::unique_ptr<FuncCall> call)
+      : Expression(loc), callee(std::move(callee)), call(std::move(call)) {}
+  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
+    return visitor.visit(this);
+  }
+
+  [[nodiscard]] auto getCallee() const -> Expression* { return callee.get(); }
+  [[nodiscard]] auto getCall() const -> FuncCall* { return call.get(); }
+  [[nodiscard]] auto getArguments() const -> std::vector<Expression*> {
+    return call->getArguments();
+  }
+  /** Name of the call's FuncCall: unique per call site, never a source identifier. */
+  [[nodiscard]] auto bindingName() const -> std::string { return call->getName(); }
+
+  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
+      -> std::string override {
+    std::string out = "(" + callee->toString(srcMgr, prefix, isTail) + ")(";
+    bool first = true;
+    for (Expression* arg : call->getArguments()) {
+      out += (first ? "" : ", ") + arg->toString(srcMgr, prefix, isTail);
+      first = false;
+    }
+    return out + ")";
   }
 };
 

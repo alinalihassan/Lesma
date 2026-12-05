@@ -92,6 +92,9 @@ auto Codegen::getListStoredElementType(lesma::Type* listType) -> llvm::Type* {
   if (elementType != nullptr && elementType->is(BaseType::TY_CLASS)) {
     return builder->getPtrTy();
   }
+  if (elementType != nullptr && elementType->is(BaseType::TY_FUNCTION)) {
+    return getFuncValuePairLlvmType(); // see getStoredAggregateFieldLlvmType
+  }
   return getOrCreateLlvmType(elementType);
 }
 
@@ -101,6 +104,11 @@ auto Codegen::getListStoredElementValue(std::unique_ptr<lesma::Value>& result, l
   if (elementType != nullptr && elementType->is(BaseType::TY_CLASS)) {
     ownsResult = value->getArcOwnedValue();
     return value->getLlvmValue();
+  }
+  if (elementType != nullptr && elementType->is(BaseType::TY_FUNCTION) &&
+      value->getLlvmValue() != nullptr) {
+    ownsResult = value->getArcOwnedValue();
+    return emitClosurePairValue(value->getLlvmValue());
   }
   auto castVal = cast(result, span, value, elementType);
   ownsResult = castVal->getArcOwnedValue();
@@ -334,7 +342,10 @@ auto Codegen::emitRetainLoadedValue(lesma::Type* type, llvm::Value* value, bool 
     }
     return;
   case BaseType::TY_FUNCTION:
-    if (!storesFuncValuePair || !value->getType()->isStructTy()) {
+    // A loaded closure pair (whatever the caller flagged: elements of lists and dicts are
+    // pairs too, see getStoredAggregateFieldLlvmType); a bare function pointer owns nothing.
+    (void) storesFuncValuePair;
+    if (value->getType() != getFuncValuePairLlvmType()) {
       return;
     }
     emitArcRetain(builder->CreateExtractValue(value, {1U}, "arc.fn.env"));
@@ -461,7 +472,10 @@ auto Codegen::emitReleaseLoadedValue(lesma::Type* type, llvm::Value* value,
     }
     return;
   case BaseType::TY_FUNCTION:
-    if (!storesFuncValuePair || !value->getType()->isStructTy()) {
+    // A loaded closure pair (whatever the caller flagged: elements of lists and dicts are
+    // pairs too, see getStoredAggregateFieldLlvmType); a bare function pointer owns nothing.
+    (void) storesFuncValuePair;
+    if (value->getType() != getFuncValuePairLlvmType()) {
       return;
     }
     emitArcReleaseNullable(builder->CreateExtractValue(value, {1U}, "arc.fn.env"));
@@ -868,7 +882,8 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
       builder->SetInsertPoint(loopBody);
       auto* elemPtr = emitListElementPointer({}, type, listHandle, index);
       auto* elemVal = builder->CreateLoad(getListStoredElementType(type), elemPtr, "arc.list.elem");
-      emitReleaseLoadedValue(type->getElementType(), elemVal, false);
+      emitReleaseLoadedValue(type->getElementType(), elemVal,
+                             TypeUtils::isFunctionType(type->getElementType()));
       builder->CreateBr(loopInc);
 
       builder->SetInsertPoint(loopInc);

@@ -95,6 +95,8 @@ auto passesByPointerInAbi(Type const* t) -> bool {
   return t->is(BaseType::TY_CLASS) || t->is(BaseType::TY_TRAIT_EXISTENTIAL);
 }
 
+auto isFunctionType(Type const* t) -> bool { return t != nullptr && t->is(BaseType::TY_FUNCTION); }
+
 auto isArcReferenceType(Type const* t) -> bool {
   if (t == nullptr) {
     return false;

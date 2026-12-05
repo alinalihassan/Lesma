@@ -706,6 +706,7 @@ public:
 
   auto visit(const Expression* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const SubscriptOp* node) -> std::unique_ptr<lesma::Value> override;

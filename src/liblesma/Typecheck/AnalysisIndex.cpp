@@ -218,6 +218,12 @@ auto resolvedTypeForExpr(const Expression* expr) -> Type* {
     Value* const resolvedSymbol = lambda->getResolvedSymbol();
     return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
   }
+  if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr)) {
+    Type* const calleeType = resolvedTypeForExpr(callExpr->getCallee());
+    return calleeType != nullptr && calleeType->is(BaseType::TY_FUNCTION)
+               ? calleeType->getReturnType()
+               : nullptr;
+  }
   if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
     return resolvedTypeForExpr(castOp->getType());
   }
@@ -485,6 +491,13 @@ auto collectIndexFromExpr(const Expression* expr, AnalysisIndex& index,
   if (auto const* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     collectIndexFromExpr(subscript->getLeft(), index, mainFilePath);
     collectIndexFromExpr(subscript->getIndex(), index, mainFilePath);
+    return;
+  }
+  if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr)) {
+    collectIndexFromExpr(callExpr->getCallee(), index, mainFilePath);
+    for (Expression* arg : callExpr->getArguments()) {
+      collectIndexFromExpr(arg, index, mainFilePath);
+    }
     return;
   }
   if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr)) {

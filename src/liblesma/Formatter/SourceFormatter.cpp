@@ -141,8 +141,13 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 [[nodiscard]] auto precedence(const Expression* expr) -> int {
   if (llvm::dyn_cast_if_present<DotOp>(expr) != nullptr ||
       llvm::dyn_cast_if_present<SubscriptOp>(expr) != nullptr ||
-      llvm::dyn_cast_if_present<FuncCall>(expr) != nullptr) {
+      llvm::dyn_cast_if_present<FuncCall>(expr) != nullptr ||
+      llvm::dyn_cast_if_present<CallExpr>(expr) != nullptr) {
     return 90;
+  }
+  if (llvm::dyn_cast_if_present<LambdaExpr>(expr) != nullptr) {
+    // Its body extends as far right as it can: a called or operated-on lambda needs parentheses.
+    return 1;
   }
   if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr); unary != nullptr) {
     // `not` binds looser than comparisons (`not a == b` is `not (a == b)`), so `(not a) == b`
@@ -1238,6 +1243,14 @@ private:
     } else if (auto const* funcCall = llvm::dyn_cast_if_present<FuncCall>(expr);
                funcCall != nullptr) {
       result = formatFuncCall(funcCall);
+    } else if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr);
+               callExpr != nullptr) {
+      std::vector<Doc> argDocs;
+      for (Expression* arg : callExpr->getArguments()) {
+        argDocs.push_back(formatExpression(arg));
+      }
+      result = docs({formatExpression(callExpr->getCallee(), precedence(expr)),
+                     wrapDelimited("(", argDocs, ")")});
     } else if (llvm::dyn_cast_if_present<SuperExpr>(expr) != nullptr) {
       result = docText("super");
     } else if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr); binary != nullptr) {

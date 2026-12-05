@@ -1683,11 +1683,8 @@ auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::V
     if (declaredReturnType == nullptr || declaredReturnType->is(BaseType::TY_VOID)) {
       builder->CreateRetVoid();
     } else {
-      getOrCreateLlvmType(declaredReturnType);
-      llvm::Type* llvmRet = declaredReturnType->is(BaseType::TY_CLASS)
-                                ? builder->getPtrTy()
-                                : declaredReturnType->getLlvmType();
-      builder->CreateRet(UndefValue::get(llvmRet));
+      // The function's own return type: a function-typed result is a closure pair.
+      builder->CreateRet(llvm::UndefValue::get(builder->getCurrentFunctionReturnType()));
     }
     llvm::Function* parent = builder->GetInsertBlock()->getParent();
     llvm::BasicBlock* dead = BasicBlock::Create(theModule->getContext(), "dead", parent);
@@ -1864,6 +1861,18 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
     auto* arg = f->getArg(argIdx++);
     Value* paramSymbol = scope->lookup(field->name);
     if (paramSymbol == nullptr) {
+      continue;
+    }
+    if (field->type != nullptr && field->type->is(BaseType::TY_FUNCTION) &&
+        arg->getType()->isPointerTy()) {
+      // A function argument arrives as a pointer to its closure pair: that is the parameter's
+      // storage, as in a named function (defineFunction).
+      paramSymbol->setStoresFuncValuePair(true);
+      paramSymbol->setLlvmValue(arg);
+      paramSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      if (specializing) {
+        paramSymbol->setType(field->type);
+      }
       continue;
     }
     llvm::Function* parentFct = builder->GetInsertBlock()->getParent();

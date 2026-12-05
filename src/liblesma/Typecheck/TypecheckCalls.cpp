@@ -1648,6 +1648,36 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   node->clearGenericBindingEnv();
   node->setContextualEnumMonomorph(nullptr);
+  node->setNarrowedCalleeType(nullptr);
+  // `f(x)` with `f: func(int) -> int?` narrowed to the function: checked as a call of a function
+  // variable `f` of the narrowed type (codegen binds the narrowed value the same way).
+  if (Value* holder = scope->lookup(node->getName());
+      holder != nullptr && holder->getType() != nullptr &&
+      holder->getType()->is(BaseType::TY_UNION) &&
+      (holder->getDeclarationKind() == ValueDeclarationKind::VARIABLE ||
+       holder->getDeclarationKind() == ValueDeclarationKind::PARAMETER)) {
+    if (Type* narrowed = lookupUnionNarrowedType(holder);
+        narrowed != nullptr && narrowed->is(BaseType::TY_FUNCTION)) {
+      markValueRead(holder);
+      SymbolTable* const outer = scope;
+      scope = outer->createChildBlock("narrowed_call");
+      auto binding = std::make_unique<Value>(node->getName(), narrowed);
+      binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+      binding->setStoresFuncValuePair(true);
+      binding->setUsed(true);
+      scope->insertSymbol(std::move(binding));
+      try {
+        result = visit(node);
+      } catch (...) {
+        scope = outer;
+        throw;
+      }
+      scope = outer;
+      node->setNarrowedCalleeType(narrowed);
+      return result;
+    }
+  }
   std::vector<Type*> argTypes = overloadArgTypesFromCall(result, node);
   if (visitListIntrinsicCall(result, node, argTypes)) {
     return result;
@@ -2312,4 +2342,31 @@ auto Typechecker::visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> 
   throw TypeCheckError(node->getSpan(), "`super` must be used as super.method(...)");
 }
 
+
+auto Typechecker::visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> {
+  // The callee's value, bound under the call's own name, then the call checked as one of that
+  // function variable (codegen binds and calls it the same way).
+  std::unique_ptr<lesma::Value> result = node->getCallee()->accept(*this);
+  Type* calleeType = result != nullptr ? result->getType() : nullptr;
+  if (calleeType == nullptr || !calleeType->is(BaseType::TY_FUNCTION)) {
+    throw TypeCheckError(node->getCallee()->getSpan(), "Cannot call a value of type {}",
+                         calleeType != nullptr ? calleeType->toString() : "unknown");
+  }
+  SymbolTable* const outer = scope;
+  scope = outer->createChildBlock("call_expr");
+  auto binding = std::make_unique<Value>(node->bindingName(), calleeType);
+  binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+  binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+  binding->setStoresFuncValuePair(true);
+  binding->setUsed(true);
+  scope->insertSymbol(std::move(binding));
+  try {
+    result = node->getCall()->accept(*this);
+  } catch (...) {
+    scope = outer;
+    throw;
+  }
+  scope = outer;
+  return result;
+}
 } // namespace lesma

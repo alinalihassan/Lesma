@@ -33,6 +33,8 @@ auto findStaticFieldInClass(Type* classType, const std::string& field) -> Field*
 /** Return value is passed as a pointer (class instance, trait existential, or already a pointer).
  */
 [[nodiscard]] auto passesByPointerInAbi(Type const* t) -> bool;
+/** A function value: stored in aggregates as its closure pair (code, env, uses-env). */
+auto isFunctionType(Type const* t) -> bool;
 /** Shared ARC-managed heap handle (`class`, `__buffer`, or pointer-to-class). */
 [[nodiscard]] auto isArcReferenceType(Type const* t) -> bool;
 /** Type storage may contain ARC-managed references transitively. */

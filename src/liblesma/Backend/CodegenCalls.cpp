@@ -182,6 +182,31 @@ auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
 auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  if (Type* narrowed = node->getNarrowedCalleeType(); narrowed != nullptr) {
+    // The optional function narrowed to its function (Typechecker): bound under its own name.
+    Value* holder = scope->lookup(node->getName());
+    if (holder == nullptr || holder->getLlvmValue() == nullptr) {
+      throw CodegenError(node->getSpan(), "Unknown function value {}", node->getName());
+    }
+    auto function = materializeNarrowedUnionValue(holder, narrowed, node->getName() + ".narrowed");
+    SymbolTable* const outer = scope;
+    scope = outer->createChildBlock("narrowed_call");
+    auto binding = std::make_unique<Value>(node->getName(), narrowed, function->getLlvmValue());
+    binding->setCategory(function->getLlvmValue()->getType()->isPointerTy()
+                             ? ValueCategory::ADDRESSABLE_STORAGE
+                             : ValueCategory::DIRECT_VALUE);
+    binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+    binding->setStoresFuncValuePair(true);
+    scope->insertSymbol(std::move(binding));
+    try {
+      result = genFuncCall(result, node, {});
+    } catch (...) {
+      scope = outer;
+      throw;
+    }
+    scope = outer;
+    return result;
+  }
   result = genFuncCall(result, node, {});
   return result;
 }
@@ -1030,7 +1055,9 @@ auto Codegen::callNamedFunction(
       if (pf->type->is(BaseType::TY_CLASS)) {
         plt = builder->getPtrTy();
       } else if (pf->type->is(BaseType::TY_FUNCTION)) {
-        plt = getFuncValuePairLlvmType();
+        // A function argument is passed as a pointer to its closure pair, as functions and
+        // lambdas declare such parameters (spilled below).
+        plt = builder->getPtrTy();
       } else if (pf->type->is(BaseType::TY_PTR)) {
         plt = builder->getPtrTy();
       }
@@ -1052,6 +1079,7 @@ auto Codegen::callNamedFunction(
       llvmRetType = retType->getLlvmType();
     }
     llvm::FunctionType* callTy = llvm::FunctionType::get(llvmRetType, callParamTypes, false);
+    spillFuncValuePairArgs(callTy, callArgs);
     return builder->CreateCall(callTy, calleePtr, callArgs);
   };
 
@@ -1324,6 +1352,12 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
     emitStoreListLength(bufferType, bufferHandle, newLength);
     Value popped("", bufferType->getElementType(), poppedValue);
+    if (TypeUtils::isFunctionType(bufferType->getElementType())) {
+      popped.setStoresFuncValuePair(true);
+      popped.setCategory(ValueCategory::DIRECT_VALUE);
+    }
+    // Moved out of the list (see the __buffer_pop intrinsic): wrapping must not retain it again.
+    popped.setArcOwnedValue(TypeUtils::containsArcManagedValue(bufferType->getElementType()));
     auto poppedWrapped = cast(result, span, &popped, popType);
     if (TypeUtils::containsArcManagedValue(bufferType->getElementType()) &&
         poppedWrapped != nullptr) {
@@ -1990,4 +2024,35 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
                                                                : node->getResolvedSymbol(),
                            /*conversionsBorrow=*/true);
   return callResult;
+}
+
+auto Codegen::visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  setDebugLoc(node->getSpan());
+  auto callee = node->getCallee()->accept(*this);
+  if (callee == nullptr || callee->getType() == nullptr ||
+      !callee->getType()->is(BaseType::TY_FUNCTION) || callee->getLlvmValue() == nullptr) {
+    throw CodegenError(node->getCallee()->getSpan(), "Cannot call this expression");
+  }
+  // As the typechecker did: bind the value under the call's name and call that variable.
+  SymbolTable* const outer = scope;
+  scope = outer->createChildBlock("call_expr");
+  auto binding =
+      std::make_unique<Value>(node->bindingName(), callee->getType(), callee->getLlvmValue());
+  binding->setCategory(callee->getLlvmValue()->getType()->isPointerTy()
+                           ? ValueCategory::ADDRESSABLE_STORAGE
+                           : ValueCategory::DIRECT_VALUE);
+  binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+  binding->setStoresFuncValuePair(true);
+  binding->setClosureCalleeUsesEnvParameter(callee->getClosureCalleeUsesEnvParameter());
+  scope->insertSymbol(std::move(binding));
+  try {
+    result = genFuncCall(result, node->getCall(), {});
+  } catch (...) {
+    scope = outer;
+    throw;
+  }
+  scope = outer;
+  releaseOwnedTemporary(callee.get());
+  return result;
 }

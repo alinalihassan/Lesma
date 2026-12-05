@@ -729,6 +729,10 @@ auto Codegen::getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::T
   if (fieldType->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return fieldType->getLlvmType();
   }
+  if (fieldType->is(BaseType::TY_FUNCTION)) {
+    // The closure pair itself: a pointer to it would point into the frame that made it.
+    return getFuncValuePairLlvmType();
+  }
   if (TypeUtils::passesByPointerInAbi(fieldType)) {
     return builder->getPtrTy();
   }

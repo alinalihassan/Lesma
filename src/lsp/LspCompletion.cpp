@@ -770,6 +770,13 @@ void appendMatchWalkExpr(const AnalysisResult& result, unsigned offset,
     appendMatchWalkExpr(result, offset, out, seen, subscript->getIndex());
     return;
   }
+  if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr)) {
+    appendMatchWalkExpr(result, offset, out, seen, callExpr->getCallee());
+    for (Expression* arg : callExpr->getArguments()) {
+      appendMatchWalkExpr(result, offset, out, seen, arg);
+    }
+    return;
+  }
   if (auto const* list = llvm::dyn_cast_if_present<ListLiteral>(expr)) {
     for (Expression* el : list->getElements()) {
       appendMatchWalkExpr(result, offset, out, seen, el);

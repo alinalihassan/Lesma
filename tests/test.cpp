@@ -624,6 +624,43 @@ auto runArcPatternReportsZero(const std::string& name, const std::string& source
   EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << name << "\n" << output;
 }
 
+TEST(ArcDebugRuntimeTests, ClosuresInContainersAndPopReportZero) {
+  // Closures in lists and dicts are their pairs (code and environment): pushed, replaced, popped
+  // and iterated without leaking an environment; `pop` moves a str or object out of the list.
+  runArcPatternReportsZero("closures_in_containers", R"(func makeAdder(n: int) -> func(int) -> int {
+  return func(x: int) -> int => x + n
+}
+
+class P {
+  var x: int
+
+  func new(x: int) {
+    self.x = x
+  }
+}
+
+var adders: list<func(int) -> int> = []
+adders.push(makeAdder(1))
+adders.push(makeAdder(2))
+var total = 0
+for add in adders {
+  total += add(1)
+}
+let last = adders.pop()
+var ops: dict<str, func(int) -> int> = {}
+ops["inc"] = makeAdder(1)
+ops["inc"] = makeAdder(5)
+let inc = ops["inc"]
+var people: list<P> = [P(1)]
+let person = people.pop()
+var words: list<str> = ["a"]
+let word = words.pop()
+if total != 5 or inc(1) != 6 or (func(x: int) -> int => x * 2)(3) != 6 {
+  exit(1)
+}
+)");
+}
+
 TEST(ArcDebugRuntimeTests, FieldOfTemporaryReleasesTheObject) {
   // `getUser().name` / `.age`: the object a call returns is released once its field is read.
   runArcPatternReportsZero("field_of_temporary", R"(class User {
@@ -1408,6 +1445,16 @@ TEST(FormatterTests, FormatSourceKeepsCommentAfterImports) {
                                 "comment_after_imports_test.les", 100);
   ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
   EXPECT_EQ(*formatted, "import os\nfrom time import sleep\n\n// keep me\nlet x = 1\n");
+}
+
+TEST(FormatterTests, FormatSourceKeepsCallsOfExpressions) {
+  // A called lambda keeps its parentheses; calls of call results and elements stay as written.
+  std::string const source = "let v = (func() -> int => 41)()\n"
+                             "let w = makeAdder(1)(2)\n"
+                             "let h = handlers[1](5, 6)\n";
+  auto formatted = formatSource(source, "call_expressions_test.les", 100);
+  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
+  EXPECT_EQ(*formatted, source);
 }
 
 TEST(FormatterTests, FormatSourcePreservesEnumValueComments) {
