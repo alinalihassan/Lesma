@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <llvm/Support/FileSystem.h>
@@ -92,32 +93,41 @@ auto Stdlib::contains(const std::string& path) -> bool {
   return normalize(path).starts_with(root());
 }
 
+auto Stdlib::portablePath(const std::string& path) -> std::string {
+  std::string norm = normalize(path);
+  if (norm.starts_with(root())) {
+    return std::string(EMBEDDED_ROOT) + norm.substr(root().size());
+  }
+  return norm;
+}
+
 auto Stdlib::contentHash() -> const std::string& {
+  // The same for the built-in copy and an identical copy on disk, so objects compiled from one
+  // (Codegen::stdlibObjectPath) serve the other. Reading the few stdlib files takes microseconds.
   static std::string const hash = []() -> std::string {
+    std::vector<std::pair<std::string, std::string>> files;
     if (isEmbedded()) {
-      return std::string(embeddedHash());
-    }
-    // A stdlib on disk is identified by its files' names, sizes and modification times (as the
-    // compiler build is by its executable's): editing a file changes its mtime, and stat is much
-    // cheaper than reading and hashing every file on each run.
-    std::vector<std::string> entries;
-    std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(root(), ec)) {
-      if (entry.path().extension() != ".les") {
-        continue;
+      for (const EmbeddedFile& file : embeddedFiles()) {
+        files.emplace_back(file.name, file.contents);
       }
-      llvm::sys::fs::file_status status;
-      if (llvm::sys::fs::status(entry.path().string(), status)) {
-        continue;
+    } else {
+      std::error_code ec;
+      for (const auto& entry : std::filesystem::directory_iterator(root(), ec)) {
+        if (entry.path().extension() != ".les") {
+          continue;
+        }
+        auto buffer = llvm::MemoryBuffer::getFile(entry.path().string());
+        if (!buffer) {
+          continue;
+        }
+        files.emplace_back(entry.path().filename().string(), (*buffer)->getBuffer().str());
       }
-      entries.push_back(fmt::format("{}|{}|{}", entry.path().filename().string(), status.getSize(),
-                                    status.getLastModificationTime().time_since_epoch().count()));
     }
-    std::ranges::sort(entries);
+    std::ranges::sort(files);
     std::string all;
-    for (const auto& entry : entries) {
-      all += entry;
-      all += '\n';
+    for (const auto& [name, contents] : files) {
+      all += fmt::format("{}|{}|", name, contents.size());
+      all += contents;
     }
     llvm::XXH128_hash_t const h =
         llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(all.data()), all.size());

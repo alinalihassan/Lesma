@@ -54,6 +54,9 @@ struct Options {
   bool arcTrace = false;
   /** Build AnalysisResult::index (symbol occurrences for the LSP). `run`/`compile` skip it. */
   bool buildIndex = true;
+  /** `lesma build-stdlib-objects`: compile the stdlib modules the program imports into this
+   *  directory instead of running or linking the program. */
+  std::string writeStdlibObjectsTo;
 };
 
 class Timer;
@@ -62,6 +65,9 @@ struct AnalysisResult;
 class Driver {
 private:
   static auto baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> int;
+  /** Analyze, generate and run or link one program (baseCompile without the LLVM shutdown). */
+  static auto compileProgram(std::unique_ptr<lesma::Options> options, bool jit, Timer& timer)
+      -> int;
   /** Run \p fn, timed under \p label when \p timerPtr is set (defined in Driver.cpp). */
   template <typename F>
   static void maybeTimed(Timer* timerPtr, const std::string& label, F&& fn);
@@ -82,5 +88,8 @@ public:
   static auto run(std::unique_ptr<lesma::Options> options) -> int;
   static auto compile(std::unique_ptr<lesma::Options> options) -> int;
   static auto formatPaths(const std::vector<std::filesystem::path>& paths, int width) -> int;
+  /** Compile the stdlib's objects into \p dir (run when the compiler is built; see
+   *  Codegen::prebuiltStdlibObjectDir). */
+  static auto buildStdlibObjects(const std::string& dir) -> int;
 };
 } // namespace lesma

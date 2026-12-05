@@ -81,6 +81,11 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   CLI::App* run = app.add_subcommand("run", "Run source code");
   CLI::App* compile = app.add_subcommand("compile", "Compile source code");
   CLI::App* fmt = app.add_subcommand("fmt", "Format Lesma source files");
+  // Run by the build after linking the compiler (hidden: an empty group).
+  CLI::App* stdlibObjects =
+      app.add_subcommand("build-stdlib-objects", "Compile the stdlib's objects")->group("");
+  std::string stdlibObjectDir;
+  stdlibObjects->add_option("dir", stdlibObjectDir, "Output directory")->required();
   app.require_subcommand();
 
   auto addDebugOption = [&](CLI::App* sub) -> CLI::Option* {
@@ -172,10 +177,14 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
 
   bool const timer = runTimer || compileTimer;
   return std::make_unique<CLIOptions>(CLIOptions{
-      .command =
-          fmt->parsed() ? CliCommand::Fmt : (run->parsed() ? CliCommand::Run : CliCommand::Compile),
+      .command = fmt->parsed()             ? CliCommand::Fmt
+                 : stdlibObjects->parsed() ? CliCommand::BuildStdlibObjects
+                 : run->parsed()           ? CliCommand::Run
+                                           : CliCommand::Compile,
       .file = file.empty() ? std::string{} : std::filesystem::absolute(file).string(),
-      .output = output.empty() ? defaultExecutableName(file) : output,
+      .output = stdlibObjects->parsed() ? std::filesystem::absolute(stdlibObjectDir).string()
+                : output.empty()        ? defaultExecutableName(file)
+                                        : output,
       .fmtPaths = std::move(fmtPaths),
       .debug = debug,
       .timer = timer,
@@ -196,6 +205,12 @@ auto main(int argc, char** argv) -> int {
   auto options = parseCli(argc, argv);
   if (options->command == CliCommand::Fmt) {
     int const exitCode = Driver::formatPaths(options->fmtPaths, options->formatWidth);
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(exitCode);
+  }
+  if (options->command == CliCommand::BuildStdlibObjects) {
+    int const exitCode = Driver::buildStdlibObjects(options->output);
     std::fflush(stdout);
     std::fflush(stderr);
     std::_Exit(exitCode);

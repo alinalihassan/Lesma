@@ -400,8 +400,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       throw CodegenError(span, "Unable to parse imported module {}", filepath);
     }
 
-    // A stdlib module compiled by an earlier run: its objects come from the cache, so only its
-    // declarations are generated (read now: the cache pruner may delete the entry later).
+    // A stdlib module whose objects were built with the compiler: only its declarations are
+    // generated.
     std::optional<std::string> const stdlibObject =
         stdlibObjectPath(canonicalPath, !importToScope ? moduleAlias : "");
     std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>> cachedStdlibObjects;
@@ -507,7 +507,10 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       codegen->linkedImports.clear();
       linkedImports.push_back(std::move(codegen->theModule));
       codegen->theModule = codegen->initializeModule();
-      if (stdlibObject.has_value()) {
+      // A stdlib module without prebuilt objects is linked into the program like any import,
+      // unless its objects are being built.
+      if (cachedStdlibObjects.has_value() ||
+          (stdlibObject.has_value() && programState->writeStdlibObjects)) {
         programState->stdlibObjects[linkedImports.back().get()] = CodegenProgramState::StdlibObject{
             .path = *stdlibObject,
             .objects = cachedStdlibObjects.has_value()

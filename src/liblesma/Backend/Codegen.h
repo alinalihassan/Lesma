@@ -9,6 +9,7 @@
 #include <set>
 #include <stack>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -131,18 +132,21 @@ struct CodegenProgramState {
   /// type (the modules share one LLVMContext): otherwise calls across modules pass
   /// layout-identical but distinct types, which is invalid IR once the modules are linked.
   std::unordered_map<std::string, std::vector<llvm::StructType*>> structTypes;
-  /// Stdlib modules are compiled once and their objects reused by every program (see
-  /// Codegen::stdlibObjectPath). For each stdlib import module: its cache entry and, when the
-  /// entry already existed, the objects read from it (the module itself then only holds
-  /// declarations).
+  /// The stdlib's objects are compiled when the compiler is built and shipped beside it (see
+  /// Codegen::stdlibObjectPath). For each stdlib import module whose objects are used: their
+  /// file and, unless they are being written (`lesma build-stdlib-objects`), the objects read
+  /// from it (the module itself then only holds declarations).
   struct StdlibObject {
     std::string path;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
   };
   std::unordered_map<const llvm::Module*, StdlibObject> stdlibObjects;
-  /// Set by the main module's Codegen: the object cache is on and the program is built at -O0/-O1
-  /// (where nothing is inlined across modules); `-d ir` turns it off.
-  bool reuseStdlibObjects = false;
+  /// Directory of the stdlib's objects, empty when they are not used: set by the main module's
+  /// Codegen for programs built at -O0/-O1 (where nothing is inlined across modules) without
+  /// debug info or ARC diagnostics; `-d ir` clears it.
+  std::string stdlibObjectDir;
+  /// Compile the stdlib modules missing from \c stdlibObjectDir and write them there.
+  bool writeStdlibObjects = false;
   /// The program's -O level (imports' own Codegens are created at O0); stdlib objects are
   /// optimized at it.
   unsigned programSpeedupLevel = 0;
@@ -151,6 +155,14 @@ struct CodegenProgramState {
 class Codegen final : public ASTVisitor {
   enum class BuiltinIntrinsicKind : std::uint8_t;
 
+  /// See useBaselineTargetCpu.
+  static inline bool baselineTargetCpu = false;
+
+public:
+  /// Directory of the stdlib's objects beside the compiler (see prebuiltStdlibObjectDir).
+  static constexpr std::string_view STDLIB_OBJECT_DIR = "stdlib-objects";
+
+private:
   [[nodiscard]] static auto classifyBuiltinIntrinsic(std::string_view name)
       -> std::optional<BuiltinIntrinsicKind>;
 
@@ -396,8 +408,17 @@ public:
           bool emitArcTrace = false,
           llvm::OptimizationLevel optimizationLevelForDebugArg = llvm::OptimizationLevel::O3);
   ~Codegen() override;
-  /** Generate every module's IR in full (`-d ir`): stdlib objects are not reused. */
-  auto disableStdlibObjectReuse() -> void { programState->reuseStdlibObjects = false; }
+  /** Generate every module's IR in full (`-d ir`): the stdlib's prebuilt objects are not used. */
+  auto disableStdlibObjectReuse() -> void { programState->stdlibObjectDir.clear(); }
+  /** `lesma build-stdlib-objects`: compile the stdlib modules this program imports and write
+   *  their objects to \p dir, where Codegen::prebuiltStdlibObjectDir finds them. */
+  auto writeStdlibObjectsTo(const std::string& dir) -> void {
+    programState->stdlibObjectDir = dir;
+    programState->writeStdlibObjects = true;
+  }
+  /** Generate code for the target's baseline CPU instead of the host's (call before any
+   *  Codegen): the stdlib objects shipped with the compiler run on any CPU of the target. */
+  static auto useBaselineTargetCpu() -> void { baselineTargetCpu = true; }
 
   Codegen(const Codegen&) = delete;
   auto operator=(const Codegen&) -> Codegen& = delete;
@@ -431,14 +452,23 @@ protected:
       -> std::unique_ptr<llvm::TargetMachine>;
   /** `$LESMA_CACHE_DIR`, else `~/.lesma/cache`; none when `$LESMA_NO_CACHE` is set. */
   [[nodiscard]] static auto objectCacheDir() -> std::optional<std::string>;
+  /** Identifies the compiler build (cached and shipped objects are only valid for the build that
+   *  made them): the executable's linker-generated UUID / GNU build ID. */
   [[nodiscard]] static auto compilerBuildIdentity() -> const std::string&;
+  /** The UUID (Mach-O) or GNU build ID (ELF) of the running executable, as hex; empty if none. */
+  [[nodiscard]] static auto executableBuildId() -> std::string;
+  /** The stdlib's objects shipped with the compiler: `stdlib-objects/` beside the executable
+   *  (build tree) or `../lib/lesma/stdlib-objects/` (install); empty if there are none. */
+  [[nodiscard]] static auto prebuiltStdlibObjectDir() -> const std::string&;
   [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
       -> std::string;
   [[nodiscard]] static auto readCachedObjects(const std::string& path)
       -> std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>>;
-  static auto writeCachedObjects(const std::string& dir, const std::string& path,
+  /** Write \p objects to \p path atomically (creating its directory); false on failure. */
+  static auto writeCachedObjects(const std::string& path,
                                  const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects)
-      -> void;
+      -> bool;
+  static auto pruneObjectCache(const std::string& dir) -> void;
   [[nodiscard]] static auto emitObjectBuffer(llvm::Module& mod, llvm::TargetMachine& tm)
       -> std::unique_ptr<llvm::MemoryBuffer>;
   /** Code-generate the (optimized) \p mod, split across threads when it is large and
@@ -460,10 +490,10 @@ protected:
   auto initializeJit() -> std::unique_ptr<LLJIT>;
   /** `exit` for JIT-ed programs: flush stdio and _Exit, skipping the compiler's destructors. */
   [[noreturn]] static auto exitFromJitProgram(int64_t code) -> void;
-  /** Cache entry for the objects of stdlib module \p canonicalPath imported under \p alias
-   *  (symbols are mangled with it), or nullopt when stdlib
-   *  objects are not reused. Keyed on the stdlib's sources and location, the compiler build,
-   *  target and flags (not on IR, so a hit is known before any IR is generated). */
+  /** File of the objects of stdlib module \p canonicalPath imported under \p alias (symbols are
+   *  mangled with it) in \c stdlibObjectDir, or nullopt when the stdlib's objects are not used.
+   *  Named after the stdlib's contents, the module, the compiler build, target and -O level
+   *  (not the IR, so a hit is known before any IR is generated). */
   [[nodiscard]] auto stdlibObjectPath(const std::string& canonicalPath,
                                       const std::string& alias) const -> std::optional<std::string>;
   static auto keepDebuggableSymbols(llvm::Module& mod) -> void;

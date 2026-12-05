@@ -19,6 +19,14 @@
 #include <utility>
 #include <vector>
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#elifdef __linux__
+#include <elf.h>
+#include <link.h>
+#endif
+
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringExtras.h>
@@ -44,6 +52,7 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/SubtargetFeature.h>
+#include <llvm/TargetParser/Triple.h>
 #include <llvm/Transforms/Utils/SplitModule.h>
 
 #include "Codegen.h"
@@ -74,6 +83,9 @@ auto Codegen::codegenOptLevelFor(llvm::OptimizationLevel opt, bool arcDebug)
 
 auto Codegen::hostTargetCpuAndFeatures() -> const std::pair<std::string, std::string>& {
   static const std::pair<std::string, std::string> cpuAndFeatures = []() {
+    if (baselineTargetCpu) {
+      return std::pair<std::string, std::string>{"generic", ""};
+    }
     std::string cpu(llvm::sys::getHostCPUName());
     if (cpu.empty()) {
       cpu = "generic";
@@ -120,13 +132,72 @@ auto Codegen::objectCacheDir() -> std::optional<std::string> {
   return (std::filesystem::path(getHomeDir()) / ".lesma" / "cache").string();
 }
 
+auto Codegen::executableBuildId() -> std::string {
+#ifdef __APPLE__
+  // The linker derives LC_UUID from the output's contents.
+  const auto* header = reinterpret_cast<const mach_header_64*>( // NOLINT(*-reinterpret-cast)
+      _dyld_get_image_header(0));
+  if (header == nullptr || header->magic != MH_MAGIC_64) {
+    return {};
+  }
+  const auto* cmd = reinterpret_cast<const char*>( // NOLINT(*-reinterpret-cast)
+      header + 1);                                 // NOLINT(*-pointer-arithmetic)
+  for (uint32_t i = 0; i < header->ncmds; ++i) {
+    const auto* lc = reinterpret_cast<const load_command*>(cmd); // NOLINT(*-reinterpret-cast)
+    if (lc->cmd == LC_UUID) {
+      const auto* uuid = reinterpret_cast<const uuid_command*>(lc); // NOLINT(*-reinterpret-cast)
+      return llvm::toHex(llvm::ArrayRef<uint8_t>(uuid->uuid), /*LowerCase=*/true);
+    }
+    cmd += lc->cmdsize; // NOLINT(*-pointer-arithmetic)
+  }
+  return {};
+#elifdef __linux__
+  // The NT_GNU_BUILD_ID note (the executables link with --build-id).
+  std::string id;
+  dl_iterate_phdr(
+      [](dl_phdr_info* info, size_t /*size*/, void* data) -> int {
+        auto& out = *static_cast<std::string*>(data);
+        for (ElfW(Half) i = 0; i < info->dlpi_phnum; ++i) {
+          const auto& phdr = info->dlpi_phdr[i]; // NOLINT(*-pointer-arithmetic)
+          if (phdr.p_type != PT_NOTE) {
+            continue;
+          }
+          const auto* p = reinterpret_cast<const char*>( // NOLINT(*-reinterpret-cast,*-int-to-ptr)
+              info->dlpi_addr + phdr.p_vaddr);
+          const char* end = p + phdr.p_memsz;     // NOLINT(*-pointer-arithmetic)
+          while (p + sizeof(ElfW(Nhdr)) <= end) { // NOLINT(*-pointer-arithmetic)
+            const auto* note = reinterpret_cast<const ElfW(Nhdr)*>(p); // NOLINT(*-reinterpret-cast)
+            const char* name = p + sizeof(ElfW(Nhdr));               // NOLINT(*-pointer-arithmetic)
+            const char* desc = name + ((note->n_namesz + 3U) & ~3U); // NOLINT(*-pointer-arithmetic)
+            if (note->n_type == NT_GNU_BUILD_ID && note->n_namesz == 4U &&
+                std::memcmp(name, "GNU", 4) == 0) {
+              out = llvm::toHex(llvm::StringRef(desc, note->n_descsz), /*LowerCase=*/true);
+              return 1;
+            }
+            p = desc + ((note->n_descsz + 3U) & ~3U); // NOLINT(*-pointer-arithmetic)
+          }
+        }
+        return 1; // the first object reported is the executable
+      },
+      &id);
+  return id;
+#else
+  return {};
+#endif
+}
+
 auto Codegen::compilerBuildIdentity() -> const std::string& {
   // The pass pipeline and backend setup live in the compiler binary, so any rebuild of it must
-  // invalidate cached objects. Size + mtime of the executable identifies a build cheaply.
+  // invalidate cached objects. Its build ID changes with every relink and survives install
+  // (copying, rpath edits, code signing); size + mtime is the fallback for binaries without one.
   static const std::string identity = []() {
+    std::string id = fmt::format("{}|{}|", LESMA_VERSION, LLVM_VERSION_STRING);
+    if (std::string const buildId = executableBuildId(); !buildId.empty()) {
+      return id + buildId;
+    }
     std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
     llvm::sys::fs::file_status status;
-    std::string id = fmt::format("{}|{}|{}", LESMA_VERSION, LLVM_VERSION_STRING, exe);
+    id += exe;
     if (!llvm::sys::fs::status(exe, status)) {
       id += fmt::format("|{}|{}", status.getSize(),
                         status.getLastModificationTime().time_since_epoch().count());
@@ -134,6 +205,25 @@ auto Codegen::compilerBuildIdentity() -> const std::string& {
     return id;
   }();
   return identity;
+}
+
+auto Codegen::prebuiltStdlibObjectDir() -> const std::string& {
+  static const std::string dir = []() -> std::string {
+    std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+    if (exe.empty()) {
+      return {};
+    }
+    std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
+    std::error_code ec;
+    for (const auto& candidate :
+         {exeDir / STDLIB_OBJECT_DIR, exeDir / ".." / "lib" / "lesma" / STDLIB_OBJECT_DIR}) {
+      if (std::filesystem::is_directory(candidate, ec)) {
+        return candidate.lexically_normal().string();
+      }
+    }
+    return {};
+  }();
+  return dir;
 }
 
 auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLevel opt) const
@@ -154,26 +244,24 @@ auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, llvm::OptimizationLev
 
 auto Codegen::stdlibObjectPath(const std::string& canonicalPath, const std::string& alias) const
     -> std::optional<std::string> {
-  if (!programState->reuseStdlibObjects || !Stdlib::contains(canonicalPath)) {
+  if (programState->stdlibObjectDir.empty() || !Stdlib::contains(canonicalPath)) {
     return std::nullopt;
   }
-  std::optional<std::string> const cacheDir = objectCacheDir();
-  if (!cacheDir.has_value()) {
-    return std::nullopt;
-  }
-  // The module's objects depend on its sources and the stdlib modules it imports (all hashed),
-  // its path (module init symbols are named after it), the alias it is imported under (a prefix
-  // of its mangled names), the compiler build and the codegen flags.
-  const auto& [cpu, features] = hostTargetCpuAndFeatures();
+  // A module's objects depend on the stdlib's sources (the module and those it imports), its
+  // path (module symbols are named after it; portable, so the stdlib's location does not
+  // matter), the alias it is imported under (a prefix of its mangled names), the compiler build,
+  // the target and the -O level. They are built for the target's baseline CPU, and the target's
+  // OS version is left out: objects built on one macOS release serve the others.
+  const llvm::Triple& triple = targetMachine->getTargetTriple();
   std::string const config = fmt::format(
-      "lesma-stdlib-objects-v1|{}|{}|{}|{}|{}|{}|{}|O{}|arc{}{}|g{}", compilerBuildIdentity(),
-      Stdlib::contentHash(), canonicalPath, alias, targetMachine->getTargetTriple().str(), cpu,
-      features, programState->programSpeedupLevel, emitArcDebug ? 1 : 0, emitArcTrace ? 1 : 0,
-      emitDebugInfo ? 1 : 0);
+      "lesma-stdlib-objects-v2|{}|{}|{}|{}|{}-{}-{}-{}|O{}", compilerBuildIdentity(),
+      Stdlib::contentHash(), Stdlib::portablePath(canonicalPath), alias, triple.getArchName(),
+      triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
+      triple.getEnvironmentName(), programState->programSpeedupLevel);
   llvm::XXH128_hash_t const hash =
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
-  // `llvmcache-` so the cache pruner manages these entries too.
-  return fmt::format("{}/llvmcache-stdlib-{:016x}{:016x}", *cacheDir, hash.high64, hash.low64);
+  return fmt::format("{}/{:016x}{:016x}.objs", programState->stdlibObjectDir, hash.high64,
+                     hash.low64);
 }
 
 auto Codegen::readCachedObjects(const std::string& path)
@@ -223,17 +311,18 @@ auto Codegen::readCachedObjects(const std::string& path)
   return objects;
 }
 
-auto Codegen::writeCachedObjects(const std::string& dir, const std::string& path,
+auto Codegen::writeCachedObjects(const std::string& path,
                                  const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects)
-    -> void {
+    -> bool {
   // Best effort: a cache that cannot be written only costs the next run a recompile.
+  std::string const dir = llvm::sys::path::parent_path(path).str();
   if (llvm::sys::fs::create_directories(dir)) {
-    return;
+    return false;
   }
   int fd = -1;
   llvm::SmallString<256> tempPath;
   if (llvm::sys::fs::createUniqueFile(dir + "/tmp-%%%%%%%%%%%%", fd, tempPath)) {
-    return;
+    return false;
   }
   {
     llvm::raw_fd_ostream out(fd, /*shouldClose=*/true);
@@ -251,14 +340,18 @@ auto Codegen::writeCachedObjects(const std::string& dir, const std::string& path
     if (out.has_error()) {
       out.clear_error();
       std::ignore = llvm::sys::fs::remove(tempPath);
-      return;
+      return false;
     }
   }
   // Atomic publish: concurrent runs either see the whole entry or none of it.
   if (llvm::sys::fs::rename(tempPath, path)) {
     std::ignore = llvm::sys::fs::remove(tempPath);
-    return;
+    return false;
   }
+  return true;
+}
+
+auto Codegen::pruneObjectCache(const std::string& dir) -> void {
   // Keep the cache bounded (checked at most every 20 minutes; LLVM's ThinLTO cache pruner only
   // looks at `llvmcache-*` entries).
   auto policy = llvm::parseCachePruningPolicy(
@@ -457,7 +550,8 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
 #endif
       if (auto stdlib = programState->stdlibObjects.find(job.mod);
           stdlib != programState->stdlibObjects.end()) {
-        // Keyed on the stdlib's sources, not its IR (which, when cached, is declarations only).
+        // Named after the stdlib's sources, not its IR (which, when prebuilt, is declarations
+        // only); written when missing only by `lesma build-stdlib-objects`.
         job.cachePath = stdlib->second.path;
         job.objects = std::move(stdlib->second.objects);
         job.fromCache = !job.objects.empty();
@@ -529,13 +623,17 @@ auto Codegen::buildObjects(llvm::OptimizationLevel opt, bool dumpIr)
   });
 
   std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+  bool wrote = false;
   for (ModuleJob& job : jobs) {
     if (!job.cachePath.empty() && !job.fromCache && !job.objects.empty()) {
-      writeCachedObjects(*cacheDir, job.cachePath, job.objects);
+      wrote = writeCachedObjects(job.cachePath, job.objects) || wrote;
     }
     for (auto& obj : job.objects) {
       objects.push_back(std::move(obj));
     }
+  }
+  if (wrote && cacheDir.has_value()) {
+    pruneObjectCache(*cacheDir);
   }
   return objects;
 }
