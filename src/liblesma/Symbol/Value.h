@@ -82,11 +82,12 @@ public:
   Value(const Value& other)
       : name(other.name), mangledName(other.mangledName), type(other.getType()), state(other.state),
         llvmValue(other.llvmValue), category(other.category), used(other.used),
-        mutableVar(other.mutableVar), signedVar(other.signedVar), exported(other.exported),
-        constructor(other.constructor), genericClassTemplate(other.genericClassTemplate),
-        bodyScope(other.bodyScope), declarationKind(other.declarationKind),
-        declarationSpan(other.declarationSpan), declarationFilePath(other.declarationFilePath),
-        privateMember(other.privateMember), memberDeclaredInClass(other.memberDeclaredInClass),
+        usageOrigin(other.usageOrigin), mutableVar(other.mutableVar), signedVar(other.signedVar),
+        exported(other.exported), constructor(other.constructor),
+        genericClassTemplate(other.genericClassTemplate), bodyScope(other.bodyScope),
+        declarationKind(other.declarationKind), declarationSpan(other.declarationSpan),
+        declarationFilePath(other.declarationFilePath), privateMember(other.privateMember),
+        memberDeclaredInClass(other.memberDeclaredInClass),
         closureCaptureOuters(other.closureCaptureOuters), closureSlotOuter(other.closureSlotOuter),
         storesFuncValuePair(other.storesFuncValuePair), originLambdaExpr(other.originLambdaExpr),
         arcOwnedValue(other.arcOwnedValue),
@@ -104,6 +105,7 @@ public:
       llvmValue = other.llvmValue;
       category = other.category;
       used = other.used;
+      usageOrigin = other.usageOrigin;
       mutableVar = other.mutableVar;
       signedVar = other.signedVar;
       exported = other.exported;
@@ -166,7 +168,15 @@ public:
     }
     type = value;
   }
-  auto setUsed(bool value) -> void { used = value; }
+  auto setUsed(bool value) -> void {
+    used = value;
+    if (value && usageOrigin != nullptr) {
+      usageOrigin->setUsed(true);
+    }
+  }
+  /** A generic specialization's copy of a member symbol forwards uses to the template's symbol,
+   *  which is the one unused-member diagnostics look at. \p origin must outlive this value. */
+  auto setUsageOrigin(Value* origin) -> void { usageOrigin = origin; }
   auto setSigned(bool value) -> void { signedVar = value; }
   auto setMutable(bool value) -> void { mutableVar = value; }
   auto setCategory(ValueCategory value) -> void { category = value; }
@@ -187,7 +197,8 @@ public:
   }
   [[nodiscard]] auto usesDirectLlvmValue() const -> bool { return !usesAddressableStorage(); }
 
-  /** Outer bindings captured by a lambda (synthetic __lambda_N symbol); order matches env layout. */
+  /** Outer bindings captured by a lambda (synthetic __lambda_N symbol); order matches env layout.
+   */
   [[nodiscard]] auto getClosureCaptureOuters() const -> const std::vector<Value*>& {
     return closureCaptureOuters;
   }
@@ -251,6 +262,7 @@ private:
   ValueCategory category = ValueCategory::DIRECT_VALUE;
   // For analysis
   bool used = false;
+  Value* usageOrigin = nullptr; // non-owning, see setUsageOrigin
   // For variables
   bool mutableVar = false;
   // For integers

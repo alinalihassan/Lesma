@@ -1,0 +1,42 @@
+// Field initializers run before an explicit `func new` body, in base and derived classes and in
+// generic classes.
+class Base {
+  var label: str = "base"
+  var count: int = 7
+
+  func new() {
+    self.count += 1
+  }
+}
+
+class Derived : Base {
+  var extra: list<int> = [1, 2, 3]
+  var tag: str = "derived"
+
+  func new() {
+    super.new(self)
+    self.extra.push(4)
+  }
+}
+
+class Holder<T> {
+  var items: list<T> = []
+  var name: str = "holder"
+
+  func new(first: T) {
+    self.items.push(first)
+  }
+}
+
+let b = Base()
+if b.label != "base" or b.count != 8 {
+  exit(1)
+}
+let d = Derived()
+if d.label != "base" or d.count != 8 or d.tag != "derived" or d.extra.len() != 4 {
+  exit(2)
+}
+let h = Holder<str>("a")
+if h.name != "holder" or h.items.len() != 1 or h.items[0] != "a" {
+  exit(3)
+}

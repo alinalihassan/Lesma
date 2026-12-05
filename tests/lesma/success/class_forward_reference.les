@@ -1,0 +1,68 @@
+// Top-level classes may name classes declared further down, in fields, parameters and return
+// types, and may refer to each other.
+class Parent {
+  var child: Child?
+  var label: str = "parent"
+
+  func new() {
+    self.child = null
+  }
+
+  func adopt(name: str) -> Child {
+    let kid = Child(name, self)
+    self.child = kid
+    return kid
+  }
+}
+
+class Child {
+  var name: str
+  var parentName: str
+
+  func new(name: str, parent: Parent) {
+    self.name = name
+    self.parentName = parent.label
+  }
+}
+
+class Counter impl Iterable<int> {
+  var limit: int
+
+  func new(limit: int) {
+    self.limit = limit
+  }
+
+  func iter() -> CounterIter {
+    return CounterIter(self.limit)
+  }
+}
+
+class CounterIter impl Iterator<int> {
+  var current: int = 0
+  var limit: int
+
+  func new(limit: int) {
+    self.limit = limit
+  }
+
+  func next() -> int? {
+    if self.current >= self.limit {
+      return null
+    }
+    self.current += 1
+    return self.current
+  }
+}
+
+let p = Parent()
+let c = p.adopt("kid")
+if c.name != "kid" or c.parentName != "parent" {
+  exit(1)
+}
+var total = 0
+for n in Counter(4) {
+  total += n
+}
+if total != 10 {
+  exit(2)
+}

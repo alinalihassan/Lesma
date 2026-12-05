@@ -86,8 +86,22 @@ class Typechecker final : public ASTVisitor {
   /** Specialized class types: key = template toString + "|" + concrete types,
    * value = Type* with concrete fields. */
   std::unordered_map<std::string, Type*> specializedClassTypes;
-  /** Template class type -> AST node, used when constructor/privacy decisions need declaration info. */
+  /** Template class type -> AST node, used when constructor/privacy decisions need declaration
+   * info. */
   std::unordered_map<Type*, const Class*> classAstByType;
+  /** Top-level classes whose stub hoistClassDeclarations already declared. */
+  std::unordered_set<const Class*> hoistedClassDecls;
+  struct PendingTraitImplCheck {
+    const Class* classNode;
+    Type* classType;
+    SymbolTable* outerScope;
+    SymbolTable* classScope; // the class's generic scope, where `T` resolves
+    std::unordered_map<std::string, Type*> genericTypes;
+    Type* currentClass;
+  };
+  /** While declaring top-level classes, impl checks wait until every class is declared. */
+  bool deferTraitImplChecks = false;
+  std::vector<PendingTraitImplCheck> pendingTraitImplChecks;
   /** For each specialized class type, the substitution map (generic name ->
    * concrete type) used to create it. */
   std::unordered_map<Type*, std::unordered_map<std::string, Type*>> specializedTypeEnv;
@@ -226,9 +240,9 @@ class Typechecker final : public ASTVisitor {
   auto substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env) -> Type*;
   auto substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env,
                         std::set<Type const*>& active) -> Type*;
-  auto tryReuseActiveSpecializedNominalType(
-      Type* t, const std::unordered_map<std::string, Type*>& env, std::set<Type const*>& active)
-      -> Type*;
+  auto tryReuseActiveSpecializedNominalType(Type* t,
+                                            const std::unordered_map<std::string, Type*>& env,
+                                            std::set<Type const*>& active) -> Type*;
   /** True if \p t mentions any name in \p classParamNames (enclosing class type parameters). */
   [[nodiscard]] auto
   typeUsesClassTypeParameter(Type* t, const std::unordered_set<std::string>& classParamNames) const
@@ -255,15 +269,16 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type*;
   auto resolveCustomTypeExpr(const TypeExpr* node) -> Type*;
   auto resolveTypeAlias(const std::string& aliasName, llvm::SMRange span) -> Type*;
-  auto finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType,
-                                  const std::string& aliasName) -> Type*;
+  auto finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType, const std::string& aliasName)
+      -> Type*;
   auto resolveType(const TypeExpr* node) -> Type*;
   /** Returns the unified type for binary ops, or nullptr if incompatible. */
   auto getExtendedType(Type* left, Type* right) -> Type*;
   /** Widen two types for a common supertype (nominal generics, assignability, recursive class
    *  args). Used by \c getExtendedType after primitive rules. */
   auto unifyTypesForExtendedType(Type* a, Type* b, bool allowIncompatibleUnionLub = false) -> Type*;
-  /** Infers a common literal element type, widening numerics first and otherwise building a union. */
+  /** Infers a common literal element type, widening numerics first and otherwise building a union.
+   */
   auto mergeLiteralInferredType(Type* current, Type* next) -> Type*;
   /** For `T | null`, returns `T`; otherwise nullptr. */
   [[nodiscard]] auto getOptionalPayloadType(Type* type) -> Type*;
@@ -298,8 +313,8 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] static auto rhsTypeIsUnionMember(Type* unionTy, Type* rhs) -> bool;
   [[nodiscard]] static auto unionCanSatisfyIsCheck(Type* unionTy, Type* rhs) -> bool;
   void appendExcludedTypesFromPriorIsArms(const If* node, unsigned blockIndex,
-                                          const UnionNarrowingStableKey& key,
-                                          Type* unionTy, std::vector<Type*>& excluded);
+                                          const UnionNarrowingStableKey& key, Type* unionTy,
+                                          std::vector<Type*>& excluded);
   /** Drop narrowing rooted at \p sym from every active frame (e.g. after assignment through it). */
   void invalidateUnionNarrowingForSymbol(Value* sym);
   /** Outermost identifier-like storage for an assignment LHS (for invalidating narrowing on `a.b`
@@ -337,12 +352,10 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto typeAsPtrIfClassForOverload(Type* t) -> Type*;
   [[nodiscard]] auto overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*>;
   void collectExplicitTypesFromCallByVisit(const FuncCall* call, std::vector<Type*>& out);
-  [[nodiscard]] auto
-  lookupFunctionInScopeThenImportedModuleCaches(const std::string& name,
-                                                const std::vector<Type*>& methodArgTypes,
-                                                Type* requiredDeclaredInClass = nullptr,
-                                                std::optional<size_t> requiredGenericArity =
-                                                    std::nullopt) -> Value*;
+  [[nodiscard]] auto lookupFunctionInScopeThenImportedModuleCaches(
+      const std::string& name, const std::vector<Type*>& methodArgTypes,
+      Type* requiredDeclaredInClass = nullptr,
+      std::optional<size_t> requiredGenericArity = std::nullopt) -> Value*;
   [[nodiscard]] auto tryLookupFunctionViaDotImportLiterals(const DotOp* node,
                                                            const std::string& name,
                                                            const std::vector<Type*>& methodArgTypes)
@@ -401,10 +414,10 @@ class Typechecker final : public ASTVisitor {
   void mergeMethodGenericParamsFromArgumentsWhenNoExplicitTypeArgs(
       const FuncCall* fc, Type* methodType, const std::vector<Type*>& methodArgTypes,
       std::unordered_map<std::string, Type*>& traitBoundSubs, llvm::SMRange span);
-  void mergeInferredGenericBindings(
-      std::unordered_map<std::string, Type*>& targetBindings,
-      const std::unordered_map<std::string, Type*>& inferredBindings, llvm::SMRange span,
-      const std::vector<std::string>* allowedGenericNames = nullptr);
+  void mergeInferredGenericBindings(std::unordered_map<std::string, Type*>& targetBindings,
+                                    const std::unordered_map<std::string, Type*>& inferredBindings,
+                                    llvm::SMRange span,
+                                    const std::vector<std::string>* allowedGenericNames = nullptr);
   [[nodiscard]] auto traitRequirementParamLookupTypes(Type* selfPtr, const FuncDecl* req)
       -> std::vector<Type*>;
 
@@ -523,6 +536,9 @@ public:
   auto visit(const TypeAlias* node) -> void override;
   auto visit(const Enum* node) -> void override;
   auto visit(const Class* node) -> void override;
+  auto declareClassStub(const Class* node, SymbolTable* outerScope) -> Type*;
+  auto hoistClassDeclarations(const Compound* node) -> void;
+  auto runPendingTraitImplChecks() -> void;
   auto visit(const TraitDecl* node) -> void override;
   auto visit(const FuncDecl* node) -> void override;
   auto visit(const ExternFuncDecl* node) -> void override;

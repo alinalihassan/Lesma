@@ -1997,6 +1997,7 @@ auto Typechecker::cloneImportedField(Field* field) -> std::unique_ptr<Field> {
     if (Type* declCls = declarationSymbol->getMemberDeclaredInClass(); declCls != nullptr) {
       symbolCopy->setMemberDeclaredInClass(materializeImportedType(declCls));
     }
+    symbolCopy->setUsageOrigin(declarationSymbol);
     fieldCopy->setDeclarationSymbol(std::move(symbolCopy));
   }
   return fieldCopy;
@@ -2358,6 +2359,7 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
       if (Value* declarationSymbol = field->getDeclarationSymbol()) {
         auto symbolCopy = std::make_unique<Value>(*declarationSymbol);
         symbolCopy->setType(field->type);
+        symbolCopy->setUsageOrigin(declarationSymbol);
         fieldCopy->setDeclarationSymbol(std::move(symbolCopy));
       }
       copies.push_back(std::move(fieldCopy));
@@ -2428,7 +2430,8 @@ auto Typechecker::tryReuseActiveSpecializedNominalType(
     return nullptr;
   }
   std::unordered_map<std::string, Type*> nominalEnv;
-  if (auto specTmpl = specializedTypeToTemplate.find(t); specTmpl != specializedTypeToTemplate.end()) {
+  if (auto specTmpl = specializedTypeToTemplate.find(t);
+      specTmpl != specializedTypeToTemplate.end()) {
     if (auto envIt = specializedTypeEnv.find(t); envIt != specializedTypeEnv.end()) {
       for (const auto& name : genericParamNames) {
         auto boundIt = envIt->second.find(name);
@@ -3021,6 +3024,7 @@ auto Typechecker::getOrCreateSpecializedClassType(Type* classTemplate,
     if (Value* ds = f->getDeclarationSymbol()) {
       auto symCopy = std::make_unique<Value>(*ds);
       symCopy->setType(subst);
+      symCopy->setUsageOrigin(ds);
       nf->setDeclarationSymbol(std::move(symCopy));
     }
     newFields.push_back(std::move(nf));
@@ -3054,6 +3058,7 @@ auto Typechecker::getOrCreateSpecializedClassType(Type* classTemplate,
       if (Value* ds = f->getDeclarationSymbol()) {
         auto symCopy = std::make_unique<Value>(*ds);
         symCopy->setType(subst);
+        symCopy->setUsageOrigin(ds);
         nf->setDeclarationSymbol(std::move(symCopy));
       }
       newStaticFields.push_back(std::move(nf));
@@ -3086,6 +3091,7 @@ void Typechecker::finalizeSpecializedTypesForTemplate(Type* classTemplate) {
       if (Value* ds = f->getDeclarationSymbol()) {
         auto symCopy = std::make_unique<Value>(*ds);
         symCopy->setType(subst);
+        symCopy->setUsageOrigin(ds);
         nf->setDeclarationSymbol(std::move(symCopy));
       }
       newFields.push_back(std::move(nf));
@@ -3119,6 +3125,7 @@ void Typechecker::finalizeSpecializedTypesForTemplate(Type* classTemplate) {
         if (Value* ds = f->getDeclarationSymbol()) {
           auto symCopy = std::make_unique<Value>(*ds);
           symCopy->setType(subst);
+          symCopy->setUsageOrigin(ds);
           nf->setDeclarationSymbol(std::move(symCopy));
         }
         newStaticFields.push_back(std::move(nf));
@@ -4085,9 +4092,19 @@ auto Typechecker::visit(const Compound* node) -> void {
   bool precededByTerminator = false;
   unionNarrowingStack.emplace_back();
   size_t const followingStatementNarrowingIndex = unionNarrowingStack.size() - 1U;
+  bool const topLevelDeclarations = declarationPass && scope == rootScope.get();
+  if (topLevelDeclarations) {
+    hoistClassDeclarations(node);
+    deferTraitImplChecks = true;
+  }
   for (Statement* elem : node->getChildren()) {
     if (precededByTerminator) {
       emitWarning(elem->getSpan(), "Unreachable code");
+    }
+    // A run of class declarations may refer to each other; anything else (top-level code calling
+    // a trait default method, say) needs the classes' impls checked first.
+    if (topLevelDeclarations && dynamic_cast<Class*>(elem) == nullptr) {
+      runPendingTraitImplChecks();
     }
     try {
       elem->accept(*this);
@@ -4100,7 +4117,36 @@ auto Typechecker::visit(const Compound* node) -> void {
     }
     precededByTerminator = isControlFlowTerminator(elem);
   }
+  if (topLevelDeclarations) {
+    runPendingTraitImplChecks();
+    deferTraitImplChecks = false;
+  }
   unionNarrowingStack.pop_back();
+}
+
+auto Typechecker::runPendingTraitImplChecks() -> void {
+  if (pendingTraitImplChecks.empty()) {
+    return;
+  }
+  SymbolTable* const savedScope = scope;
+  auto savedGenerics = currentGenericTypes;
+  Type* const savedClassType = currentClassType;
+  // Swap out first: a check may declare classes (generic instantiations) that queue more.
+  std::vector<PendingTraitImplCheck> checks = std::move(pendingTraitImplChecks);
+  pendingTraitImplChecks.clear();
+  for (PendingTraitImplCheck& check : checks) {
+    scope = check.classScope;
+    currentGenericTypes = std::move(check.genericTypes);
+    currentClassType = check.currentClass;
+    try {
+      checkTraitImplementation(check.classNode, check.classType, check.outerScope);
+    } catch (const TypeCheckError& err) {
+      recoverFromTypeError(err);
+    }
+  }
+  scope = savedScope;
+  currentGenericTypes = std::move(savedGenerics);
+  currentClassType = savedClassType;
 }
 
 void Typechecker::appendSemanticDiagnostic(llvm::SMRange span, std::string message,
@@ -5721,6 +5767,57 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
   classTy->setClassVtableMethodOrder(std::move(order));
 }
 
+auto Typechecker::declareClassStub(const Class* node, SymbolTable* outerScope) -> Type* {
+  if (outerScope->lookupType(node->getIdentifier()) != nullptr) {
+    throw TypeCheckError(node->getNameSpan(), "Duplicate class definition: {}",
+                         node->getIdentifier());
+  }
+  auto stub =
+      std::make_unique<Type>(BaseType::TY_CLASS, nullptr, std::vector<std::unique_ptr<Field>>{});
+  stub->setDisplayName(node->getIdentifier() + makeGenericDisplaySuffix(node->getGenericParams()));
+  stub->setDeclarationSpan(node->getNameSpan());
+  stub->setDeclarationFilePath(mainFilePath);
+  const auto stdBasePath =
+      std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les").lexically_normal();
+  const auto declPath =
+      std::filesystem::absolute(std::filesystem::path(mainFilePath)).lexically_normal();
+  std::error_code builtinStrEc;
+  stub->setBuiltinStringClass(node->getIdentifier() == "str" &&
+                              std::filesystem::equivalent(declPath, stdBasePath, builtinStrEc));
+  stub->setGenericParams(node->getGenericParams());
+  stub->setImplTraitNames(node->getImplTraitNames());
+  Type* classTypePtr = stub.get();
+  outerScope->insertType(node->getIdentifier(), std::move(stub));
+  classAstByType[classTypePtr] = node;
+  auto classSymbol = std::make_unique<Value>(node->getIdentifier(), classTypePtr);
+  classSymbol->setCategory(ValueCategory::TYPE_SYMBOL);
+  classSymbol->setDeclarationKind(ValueDeclarationKind::CLASS);
+  classSymbol->setExported(node->isExported());
+  classSymbol->setDeclarationSpan(node->getNameSpan());
+  classSymbol->setDeclarationFilePath(mainFilePath);
+  outerScope->insertSymbol(std::move(classSymbol));
+  node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
+  return classTypePtr;
+}
+
+auto Typechecker::hoistClassDeclarations(const Compound* node) -> void {
+  // Top-level classes may refer to each other in any order (a field, parameter or return type
+  // naming a class declared further down), as in Python or TypeScript: declare every class's
+  // name before any class body is checked.
+  for (Statement* elem : node->getChildren()) {
+    auto* classNode = dynamic_cast<Class*>(elem);
+    if (classNode == nullptr) {
+      continue;
+    }
+    try {
+      declareClassStub(classNode, scope);
+      hoistedClassDecls.insert(classNode);
+    } catch (const TypeCheckError& err) {
+      recoverFromTypeError(err);
+    }
+  }
+}
+
 auto Typechecker::visit(const Class* node) -> void {
   auto savedGenerics = currentGenericTypes;
   SymbolTable* outerScope = scope;
@@ -5736,37 +5833,9 @@ auto Typechecker::visit(const Class* node) -> void {
 
   Type* classTypePtr = outerScope->lookupType(node->getIdentifier());
   if (declarationPass) {
-    if (classTypePtr != nullptr) {
-      throw TypeCheckError(node->getNameSpan(), "Duplicate class definition: {}",
-                           node->getIdentifier());
+    if (hoistedClassDecls.erase(node) == 0U) {
+      classTypePtr = declareClassStub(node, outerScope);
     }
-    auto stub =
-        std::make_unique<Type>(BaseType::TY_CLASS, nullptr, std::vector<std::unique_ptr<Field>>{});
-    stub->setDisplayName(node->getIdentifier() +
-                         makeGenericDisplaySuffix(node->getGenericParams()));
-    stub->setDeclarationSpan(node->getNameSpan());
-    stub->setDeclarationFilePath(mainFilePath);
-    const auto stdBasePath =
-        std::filesystem::absolute(std::filesystem::path(getStdDir()) / "base.les")
-            .lexically_normal();
-    const auto declPath =
-        std::filesystem::absolute(std::filesystem::path(mainFilePath)).lexically_normal();
-    std::error_code builtinStrEc;
-    stub->setBuiltinStringClass(node->getIdentifier() == "str" &&
-                                std::filesystem::equivalent(declPath, stdBasePath, builtinStrEc));
-    stub->setGenericParams(node->getGenericParams());
-    stub->setImplTraitNames(node->getImplTraitNames());
-    classTypePtr = stub.get();
-    outerScope->insertType(node->getIdentifier(), std::move(stub));
-    classAstByType[classTypePtr] = node;
-    auto classSymbol = std::make_unique<Value>(node->getIdentifier(), classTypePtr);
-    classSymbol->setCategory(ValueCategory::TYPE_SYMBOL);
-    classSymbol->setDeclarationKind(ValueDeclarationKind::CLASS);
-    classSymbol->setExported(node->isExported());
-    classSymbol->setDeclarationSpan(node->getNameSpan());
-    classSymbol->setDeclarationFilePath(mainFilePath);
-    outerScope->insertSymbol(std::move(classSymbol));
-    node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
 
     if (node->getBaseType() != nullptr) {
       node->getBaseType()->accept(*this);
@@ -5823,7 +5892,8 @@ auto Typechecker::visit(const Class* node) -> void {
         fieldType = result->getType();
       }
       if (field->getValue() != nullptr) {
-        field->getValue()->accept(*this);
+        // The declared type is the initializer's context (`var items: list<T> = []`).
+        visitExprWithExpectedType(field->getValue(), fieldType);
         initType = result->getType();
         if (fieldType != nullptr) {
           if (!isLosslesslyAssignableTo(initType, fieldType)) {
@@ -5938,7 +6008,14 @@ auto Typechecker::visit(const Class* node) -> void {
     // Impl check runs in the declaration pass so default trait methods are registered before user
     // code in the second pass. Trait requirement *signatures* may reference classes declared later
     // in the file (resolved when checking each class after that class's type exists).
-    checkTraitImplementation(node, classTypePtr, outerScope);
+    // Top-level classes are checked once every class is declared: an impl's method may return a
+    // class declared further down (`str.iter() -> str_iter`).
+    if (deferTraitImplChecks) {
+      pendingTraitImplChecks.push_back(
+          {node, classTypePtr, outerScope, scope, currentGenericTypes, currentClassType});
+    } else {
+      checkTraitImplementation(node, classTypePtr, outerScope);
+    }
   } else {
     typecheckTraitDefaultBodies(node, classTypePtr, outerScope);
   }
@@ -6602,7 +6679,8 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
         if (deferGenericClassInferenceToContextualExpected(classType)) {
           Type* ptrToClass = typeAsPtrIfClassForOverload(classType);
           std::vector<Type*> constructorParamTypes = {ptrToClass};
-          constructorParamTypes.insert(constructorParamTypes.end(), argTypes.begin(), argTypes.end());
+          constructorParamTypes.insert(constructorParamTypes.end(), argTypes.begin(),
+                                       argTypes.end());
           if (Value* ctor =
                   lookupConstructorForAllocatedClass(ctorScope, constructorParamTypes, classType);
               ctor != nullptr) {
@@ -6612,10 +6690,9 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
             callee = ctor;
           }
         }
-        if (callee == nullptr &&
-            tryFinishGenericClassCallWithInferredTypeArgs(
-                node, classType, argTypes, ctorScope, true,
-                [&] { markImportStubIfCalleeWasNamedImport(); })) {
+        if (callee == nullptr && tryFinishGenericClassCallWithInferredTypeArgs(
+                                     node, classType, argTypes, ctorScope, true,
+                                     [&] { markImportStubIfCalleeWasNamedImport(); })) {
           return true;
         }
       }
@@ -6851,8 +6928,7 @@ void Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* ca
 
   Type* patternForExpectedInference = nullptr;
   if (callee->getName() == "new" && !fields.empty() && fields[0]->type != nullptr &&
-      fields[0]->type->is(BaseType::TY_PTR) &&
-      fields[0]->type->getElementType() != nullptr) {
+      fields[0]->type->is(BaseType::TY_PTR) && fields[0]->type->getElementType() != nullptr) {
     patternForExpectedInference = fields[0]->type->getElementType();
   } else if (funcType->getReturnType() != nullptr &&
              !funcType->getReturnType()->is(BaseType::TY_VOID)) {
@@ -7828,7 +7904,8 @@ auto Typechecker::visit(const MatchExpr* node) -> void {
       } else if (isAssignableTo(matchResultType, armType)) {
         matchResultType = armType;
       } else {
-        throw TypeCheckError(arm.body->getSpan(), "Match arms must have a common type, got {} and {}",
+        throw TypeCheckError(arm.body->getSpan(),
+                             "Match arms must have a common type, got {} and {}",
                              matchResultType->toString(), armType->toString());
       }
     }
@@ -7857,8 +7934,7 @@ auto Typechecker::visit(const MatchExpr* node) -> void {
       }
       Type* payloadT = v->payloadTypes[0];
       if (payloadT != nullptr && !payloadT->is(BaseType::TY_GENERIC) &&
-          !matchResultType->is(BaseType::TY_GENERIC) &&
-          isAssignableTo(matchResultType, payloadT)) {
+          !matchResultType->is(BaseType::TY_GENERIC) && isAssignableTo(matchResultType, payloadT)) {
         matchResultType = payloadT;
         break;
       }
@@ -8477,8 +8553,8 @@ auto Typechecker::visit(const Literal* node) -> void {
       throw TypeCheckError(node->getSpan(), "Unknown name: {}", node->getValue());
     }
     noteModuleVariableUse(node->getValue(), sym);
-    // Bare `ErrMsg` after `return`: same as `PairOrErr<int, str>.ErrMsg` when the expected type is a
-    // matching specialized enum and the variant has no payload (constructors are registered as
+    // Bare `ErrMsg` after `return`: same as `PairOrErr<int, str>.ErrMsg` when the expected type is
+    // a matching specialized enum and the variant has no payload (constructors are registered as
     // zero-arg callables, so lookup would otherwise yield a function value).
     if (sym->getDeclarationKind() == ValueDeclarationKind::METHOD && sym->isStaticMethod() &&
         sym->getMemberDeclaredInClass() != nullptr &&
@@ -8498,9 +8574,11 @@ auto Typechecker::visit(const Literal* node) -> void {
           }
           Type* ctorEnum = sym->getMemberDeclaredInClass();
           if (expectedTemplate->isEqual(ctorEnum)) {
-            const EnumVariant* variant = TypeUtils::findEnumVariant(expectedShape, node->getValue());
+            const EnumVariant* variant =
+                TypeUtils::findEnumVariant(expectedShape, node->getValue());
             if (variant != nullptr && variant->payloadTypes.empty()) {
-              if (Field* variantField = TypeUtils::findFieldInFields(expectedShape, node->getValue());
+              if (Field* variantField =
+                      TypeUtils::findFieldInFields(expectedShape, node->getValue());
                   variantField != nullptr && variantField->getDeclarationSymbol() != nullptr) {
                 node->setResolvedSymbol(variantField->getDeclarationSymbol());
                 markValueRead(variantField->getDeclarationSymbol());

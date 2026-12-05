@@ -371,6 +371,7 @@ protected:
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
   auto initializeJit() -> std::unique_ptr<LLJIT>;
+  static auto keepDebuggableSymbols(llvm::Module& mod) -> void;
   auto initializeTopLevel() -> llvm::Function*;
 
   auto initializeDebugMetadata() -> void;
@@ -403,8 +404,7 @@ protected:
    * struct). */
   auto emitUnionWrapValueToSlot(llvm::SMRange span, lesma::Value* val, lesma::Type* unionTy,
                                 unsigned variantIndex, llvm::Value* destSlot,
-                                bool retainBorrowedPayload = true)
-      -> std::unique_ptr<lesma::Value>;
+                                bool retainBorrowedPayload = true) -> std::unique_ptr<lesma::Value>;
   [[nodiscard]] auto unionVariantIndexOf(lesma::Type* unionTy, lesma::Type* memberTy) const
       -> std::optional<unsigned>;
   auto emitUnionPayloadLoadFromSlot(llvm::Value* unionAllocaPtr, lesma::Type* unionTy,
@@ -624,6 +624,9 @@ protected:
   auto declareSynthesizedClassConstructor(const Class* astNode, lesma::Type* classType,
                                           lesma::Value* classStructSym) -> lesma::Value*;
   auto defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Class* astNode) -> void;
+  auto emitFieldDefaultStore(const VarDecl* field, lesma::Type* storageTy, llvm::Value* slotPtr)
+      -> void;
+  auto emitExplicitConstructorFieldDefaults(lesma::Value* ctorSym, const FuncDecl* node) -> void;
   auto getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astNode)
       -> llvm::GlobalVariable*;
   auto emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* objectPtr) -> void;
@@ -805,11 +808,14 @@ protected:
   /** Function parameters take a pointer to the closure pair; spill pair aggregates (e.g. a call
    *  that returns a closure, passed straight through) into temporaries to match \p calleeTy. */
   /** Callees borrow their parameters, so the caller releases arguments that were owned temporaries
-   *  (e.g. `f(makeClosure())`) once the call returns. Only arguments passed without conversion to
-   *  \p callee's parameter type are released: converting an owned value (union, optional, `any`,
-   *  trait boxing) moves its ownership into the converted value. */
-  auto emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee)
-      -> void;
+   *  (e.g. `f(makeClosure())`) once the call returns. With \p conversionsBorrow (function and
+   *  `super` calls convert each argument from a borrowed view, releasing any temporary the
+   *  conversion made) every owned argument is released. Otherwise only arguments passed without
+   *  conversion to \p callee's parameter type are: converting an owned value (union, optional,
+   *  `any`, trait boxing) for a builtin like `list.push` moves its ownership into the stored value.
+   */
+  auto emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee,
+                                bool conversionsBorrow = false) -> void;
   auto spillFuncValuePairArgs(llvm::FunctionType* calleeTy, std::vector<llvm::Value*>& args)
       -> void;
   /** Load an aggregate field/slot value using the ABI-lowered storage type. */
@@ -874,9 +880,10 @@ private:
   auto substituteTypeForSpecializationEnv(lesma::Type* t,
                                           const std::unordered_map<std::string, lesma::Type*>& env,
                                           std::set<lesma::Type const*>& active) -> lesma::Type*;
-  auto tryReuseActiveSpecializedNominalType(
-      lesma::Type* t, const std::unordered_map<std::string, lesma::Type*>& env,
-      std::set<lesma::Type const*>& active) -> lesma::Type*;
+  auto
+  tryReuseActiveSpecializedNominalType(lesma::Type* t,
+                                       const std::unordered_map<std::string, lesma::Type*>& env,
+                                       std::set<lesma::Type const*>& active) -> lesma::Type*;
   /** True when \p type can be passed to \c MangleUtils::getTypeMangledName for ARC storage helpers.
    */
   [[nodiscard]] static auto isLesmaTypeReadyForArcTypeMangling(lesma::Type* type) -> bool;
@@ -886,7 +893,8 @@ private:
           genericMethods,
       lesma::Value* selfSymbol) -> std::unordered_map<std::string, const FuncDecl*>*;
   /** Map a typecheck body-scope pointer to this specialized emission's clone when active. */
-  [[nodiscard]] auto remapCodegenTemplateBodyScope(lesma::SymbolTable* t) const -> lesma::SymbolTable*;
+  [[nodiscard]] auto remapCodegenTemplateBodyScope(lesma::SymbolTable* t) const
+      -> lesma::SymbolTable*;
   /** Stack/global slot LLVM type for a local or exported variable (class-as-ptr ABI, func pair). */
   [[nodiscard]] auto llvmStorageTypeForVarSlot(lesma::Type* storedType, lesma::Value* existing)
       -> llvm::Type*;

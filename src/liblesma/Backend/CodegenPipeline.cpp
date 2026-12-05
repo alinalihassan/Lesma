@@ -340,9 +340,10 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   }
   auto jit = std::move(*jitOrErr);
 
-  // Default LLLazyJIT uses JITLink on supported targets (in-process). Debugger registration via
-  // llvm::orc::enableDebuggerSupport is omitted: LLVM 21's helper can assert on darwin-arm64 with
-  // this stack; revisit when emitting JIT DWARF or when upstream stabilizes the API.
+  // JITLink runs in-process. Debugger registration (llvm::orc::enableDebuggerSupport) is not
+  // enabled: on LLVM 23 / darwin-arm64 it registers without error, but lldb (even with
+  // plugin.jit-loader.gdb.enable on) resolves no breakpoints in the JIT'd code. To debug a
+  // program, use `lesma compile -g -O0` and run the executable under lldb.
 
   // Add support for C native functions
   auto& mainJd = jit->getMainJITDylib();
@@ -855,6 +856,23 @@ auto Codegen::prepareProgramModules() -> void {
   mpm.addPass(llvm::GlobalDCEPass());
   mpm.addPass(llvm::StripDeadPrototypesPass());
   mpm.run(*theModule, mam);
+  if (emitDebugInfo) {
+    // Private symbols are assembler-local: Mach-O drops them from the symbol table, so the
+    // debugger's debug map cannot tie their DWARF to code (no breakpoints on `func add`).
+    // Internal linkage is just as local to the object but keeps the symbol.
+    keepDebuggableSymbols(*theModule);
+    for (auto& mod : linkedImports) {
+      keepDebuggableSymbols(*mod);
+    }
+  }
+}
+
+auto Codegen::keepDebuggableSymbols(llvm::Module& mod) -> void {
+  for (llvm::Function& fn : mod) {
+    if (fn.hasPrivateLinkage() && fn.getSubprogram() != nullptr) {
+      fn.setLinkage(GlobalValue::InternalLinkage);
+    }
+  }
 }
 
 auto Codegen::dropDefinitionsImportsProvide() -> void {

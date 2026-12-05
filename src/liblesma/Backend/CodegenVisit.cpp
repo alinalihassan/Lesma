@@ -397,6 +397,9 @@ auto Codegen::defineFunction(lesma::Value* value, const FuncDecl* node) -> void 
   // class. Do not re-emit here: a base `super.new(self)` would otherwise overwrite a derived
   // object's vtable and break dynamic dispatch (traits / overrides).
 
+  if (usesImplicitSelfParam && node->getName() == "new") {
+    emitExplicitConstructorFieldDefaults(value, node);
+  }
   node->getBody()->accept(*this);
 
   // Falling off the end of the body: run the defers there too (an earlier `return` elsewhere in the
@@ -864,7 +867,8 @@ auto Codegen::emitSimpleClassPtrOrCastStore(llvm::SMRange span, llvm::Value* des
       if (llvm::Function* retainFn = getOrCreateArcStorageRetainFunction(storedType);
           retainFn != nullptr) {
         llvm::Instruction* storeInst = builder->CreateStore(storedValue, destPtr);
-        auto* retainTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
+        auto* retainTy =
+            llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
         builder->CreateCall(retainTy, retainFn, {destPtr});
         return storeInst;
       }
@@ -2453,6 +2457,9 @@ auto Codegen::visit(const ForIn* node) -> void {
       if (unwrapped == nullptr) {
         throw CodegenError(node->getSpan(), "For-in iterator item could not be unwrapped");
       }
+      // next() returns its item +1 (`return self.one` retains): the loop variable takes that
+      // reference instead of retaining again, which leaked one reference per item.
+      unwrapped->setArcOwnedValue(nextValue->getArcOwnedValue());
       emitSimpleClassPtrOrCastStore(node->getSpan(), loopVar->getLlvmValue(), unwrapped,
                                     loopVar->getType(), true, loopVar->getStoresFuncValuePair());
     });
@@ -2681,6 +2688,75 @@ auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Ty
   return existingFunc;
 }
 
+auto Codegen::emitFieldDefaultStore(const VarDecl* field, lesma::Type* storageTy,
+                                    llvm::Value* slotPtr) -> void {
+  field->getValue()->accept(*this);
+  if (storageTy->is(BaseType::TY_FUNCTION)) {
+    llvm::Value* pair = emitFuncValuePairAggregate(result->getLlvmValue(),
+                                                   field->getIdentifier()->getValue() + ".fnpair");
+    if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storageTy)) {
+      emitRetainLoadedValue(storageTy, pair, true);
+    }
+    builder->CreateStore(pair, slotPtr);
+    return;
+  }
+  auto rhs = cast(field->getValue()->getSpan(), result.get(), storageTy);
+  if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storageTy)) {
+    emitRetainLoadedValue(storageTy, rhs->getLlvmValue(), result->getStoresFuncValuePair());
+  }
+  builder->CreateStore(rhs->getLlvmValue(), slotPtr);
+}
+
+auto Codegen::emitExplicitConstructorFieldDefaults(lesma::Value* ctorSym, const FuncDecl* node)
+    -> void {
+  // `var label: str = "x"` initializes the field before an explicit `func new` body runs (as
+  // property initializers do in Swift and TypeScript); without this only synthesized
+  // constructors stored defaults, and explicit ones left the zeroed slot (a null `str`).
+  auto const params = ctorSym->getType()->getFields();
+  if (params.empty() || params.front()->type == nullptr ||
+      !params.front()->type->is(BaseType::TY_PTR)) {
+    return;
+  }
+  Type* classType = params.front()->type->getElementType();
+  if (classType == nullptr || !classType->is(BaseType::TY_CLASS)) {
+    return;
+  }
+  auto astIt = codegenClassAstByType.find(classType);
+  if (astIt == codegenClassAstByType.end()) {
+    return;
+  }
+  const Class* classNode = astIt->second;
+  if (std::ranges::none_of(classNode->getFields(), [](const VarDecl* v) -> bool {
+        return !v->getIsStatic() && v->getValue() != nullptr;
+      })) {
+    return;
+  }
+  Value* selfSym = scope->lookup("self");
+  if (selfSym == nullptr || selfSym->getLlvmValue() == nullptr) {
+    throw CodegenError(node->getSpan(), "Constructor missing self parameter");
+  }
+  auto* structTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classType));
+  llvm::Value* selfPtr =
+      builder->CreateLoad(builder->getPtrTy(), selfSym->getLlvmValue(), "self.ptr");
+  std::vector<Field*> const layoutFields = classType->getFields();
+  for (VarDecl* v : classNode->getFields()) {
+    if (v->getIsStatic() || v->getValue() == nullptr) {
+      continue;
+    }
+    std::string const& name = v->getIdentifier()->getValue();
+    // Inherited fields come first in the layout; field names are unique across the chain.
+    auto layoutIt = std::ranges::find_if(
+        layoutFields, [&name](const Field* f) -> bool { return f->name == name; });
+    if (layoutIt == layoutFields.end()) {
+      continue;
+    }
+    auto const layoutIdx = static_cast<unsigned>(layoutIt - layoutFields.begin());
+    unsigned const structIdx = TypeUtils::classDataFieldStructIndex(classType, layoutIdx);
+    llvm::Value* slotPtr = builder->CreateStructGEP(structTy, selfPtr, structIdx, name + ".ptr");
+    emitFieldDefaultStore(v, (*layoutIt)->type, slotPtr);
+  }
+}
+
 auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Class* astNode)
     -> void {
   SymbolTable* savedScope = scope;
@@ -2774,21 +2850,7 @@ auto Codegen::defineSynthesizedClassConstructor(lesma::Value* ctorSym, const Cla
                                                     v->getIdentifier()->getValue() + ".ptr");
     layoutIdx++;
     if (v->getValue() != nullptr) {
-      v->getValue()->accept(*this);
-      if (storageTy->is(BaseType::TY_FUNCTION)) {
-        llvm::Value* pair = emitFuncValuePairAggregate(result->getLlvmValue(),
-                                                       v->getIdentifier()->getValue() + ".fnpair");
-        if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storageTy)) {
-          emitRetainLoadedValue(storageTy, pair, true);
-        }
-        builder->CreateStore(pair, slotPtr);
-        continue;
-      }
-      auto rhs = cast(v->getValue()->getSpan(), result.get(), storageTy);
-      if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(storageTy)) {
-        emitRetainLoadedValue(storageTy, rhs->getLlvmValue(), result->getStoresFuncValuePair());
-      }
-      builder->CreateStore(rhs->getLlvmValue(), slotPtr);
+      emitFieldDefaultStore(v, storageTy, slotPtr);
     } else {
       Value* ps = scope->lookup(v->getIdentifier()->getValue());
       if (ps == nullptr) {
@@ -5148,8 +5210,7 @@ auto Codegen::visit(const SubscriptOp* node) -> void {
       if (*idxOpt < 0) {
         throw CodegenError(node->getIndex()->getSpan(), "Tuple index must be non-negative");
       }
-      if (static_cast<unsigned long long>(*idxOpt) >
-          std::numeric_limits<std::size_t>::max()) {
+      if (static_cast<unsigned long long>(*idxOpt) > std::numeric_limits<std::size_t>::max()) {
         throw CodegenError(node->getIndex()->getSpan(), "Tuple index is too large");
       }
       idx = static_cast<std::size_t>(*idxOpt);
@@ -5164,8 +5225,7 @@ auto Codegen::visit(const SubscriptOp* node) -> void {
       throw CodegenError(node->getSpan(), "Invalid index on tuple");
     }
     llvm::Value* agg = listValue->getLlvmValue();
-    llvm::Value* ev =
-        builder->CreateExtractValue(agg, static_cast<unsigned>(idx), "tuple.sub");
+    llvm::Value* ev = builder->CreateExtractValue(agg, static_cast<unsigned>(idx), "tuple.sub");
     result = std::make_unique<Value>("", tf[idx]->type, ev);
     applyFlowNarrowing();
     return;
@@ -5484,7 +5544,7 @@ void Codegen::lowerDotOpSuperMethodCall(const DotOp* node) {
     auto* calleeFn = llvm::cast<llvm::Function>(localizeFunctionValue(resolved->getLlvmValue()));
     llvm::Value* callResult = builder->CreateCall(calleeFn, finalParams);
     // The callee only borrows its arguments: release owned temporaries (`super.new(self, a + b)`).
-    emitReleaseOwnedCallArgs(args, resolved);
+    emitReleaseOwnedCallArgs(args, resolved, /*conversionsBorrow=*/true);
     currentGenericTypes = std::move(savedGenerics);
     result = std::make_unique<Value>("", returnTy, callResult);
     if (returnTy != nullptr && TypeUtils::containsArcManagedValue(returnTy)) {
@@ -6775,7 +6835,8 @@ auto Codegen::visit(const Literal* node) -> void {
     auto* type = cacheType(std::make_unique<Type>(BaseType::TY_INT, builder->getInt64Ty()));
     type->setIntWidth(64);
     if (auto intVal = parseLesmaIntegerLiteral(node->getValue())) {
-      result = std::make_unique<Value>("", type, ConstantInt::getSigned(builder->getInt64Ty(), *intVal));
+      result =
+          std::make_unique<Value>("", type, ConstantInt::getSigned(builder->getInt64Ty(), *intVal));
     } else {
       throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
     }
@@ -6798,10 +6859,11 @@ auto Codegen::visit(const Literal* node) -> void {
         std::make_unique<Value>("", type, ConstantPointerNull::getNullValue(builder->getPtrTy()));
   } else if (node->getType() == TokenType::IDENTIFIER) {
     // Typechecker may resolve bare enum variant names (e.g. `return ErrMsg`) to ENUM_MEMBER.
-    if (Value* rs = node->getResolvedSymbol(); rs != nullptr &&
-        rs->getDeclarationKind() == ValueDeclarationKind::ENUM_MEMBER) {
+    if (Value* rs = node->getResolvedSymbol();
+        rs != nullptr && rs->getDeclarationKind() == ValueDeclarationKind::ENUM_MEMBER) {
       Type* enumTy = rs->getType();
-      if (enumTy != nullptr && enumTy->is(BaseType::TY_PTR) && enumTy->getElementType() != nullptr) {
+      if (enumTy != nullptr && enumTy->is(BaseType::TY_PTR) &&
+          enumTy->getElementType() != nullptr) {
         enumTy = enumTy->getElementType();
       }
       if (enumTy != nullptr && enumTy->is(BaseType::TY_ENUM)) {
@@ -6809,8 +6871,8 @@ auto Codegen::visit(const Literal* node) -> void {
         if (vidx >= 0) {
           EnumVariant* variant = enumTy->getEnumVariants()[static_cast<size_t>(vidx)];
           if (variant != nullptr && variant->payloadTypes.empty()) {
-            result = emitEnumConstructValue(node->getSpan(), enumTy, static_cast<unsigned>(vidx),
-                                            {});
+            result =
+                emitEnumConstructValue(node->getSpan(), enumTy, static_cast<unsigned>(vidx), {});
             return;
           }
         }
@@ -9035,7 +9097,8 @@ auto Codegen::callMethodByName(llvm::SMRange span, lesma::Value* receiver,
             enumCtorType = substituteTypeForSpecializationEnv(enumCtorType, currentGenericTypes);
           }
           currentGenericTypes = std::move(savedGenerics);
-          return emitEnumConstructValue(span, enumCtorType, static_cast<unsigned>(variantIndex), args);
+          return emitEnumConstructValue(span, enumCtorType, static_cast<unsigned>(variantIndex),
+                                        args);
         }
       }
       std::vector<llvm::Value*> finalParams;
@@ -9237,8 +9300,9 @@ auto Codegen::genFuncCall(const FuncCall* node, const std::vector<lesma::Value*>
   auto callResult = callNamedFunction(
       node->getSpan(), node->getName(), paramTypes, paramsLLVM, explicitTypeArgs,
       node->getResolvedSymbol(), node->getAllocatedClassMonomorph(), &node->getGenericBindingEnv());
-  emitReleaseOwnedCallArgs(posArgs, lastCalledFunctionSymbol != nullptr
-                                        ? lastCalledFunctionSymbol
-                                        : node->getResolvedSymbol());
+  emitReleaseOwnedCallArgs(posArgs,
+                           lastCalledFunctionSymbol != nullptr ? lastCalledFunctionSymbol
+                                                               : node->getResolvedSymbol(),
+                           /*conversionsBorrow=*/true);
   return callResult;
 }

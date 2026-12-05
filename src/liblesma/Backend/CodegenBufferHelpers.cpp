@@ -45,10 +45,11 @@ auto Codegen::isLesmaTypeReadyForArcTypeMangling(lesma::Type* type) -> bool {
     return llvm::isa<llvm::StructType>(type->getLlvmType()) &&
            std::ranges::all_of(type->getEnumVariants(), [](EnumVariant* variant) -> bool {
              return variant != nullptr &&
-                    std::ranges::all_of(variant->payloadTypes, [](lesma::Type* payloadType) -> bool {
-                      return payloadType != nullptr &&
-                             isLesmaTypeReadyForArcTypeMangling(payloadType);
-                    });
+                    std::ranges::all_of(variant->payloadTypes,
+                                        [](lesma::Type* payloadType) -> bool {
+                                          return payloadType != nullptr &&
+                                                 isLesmaTypeReadyForArcTypeMangling(payloadType);
+                                        });
            });
   }
   if (type->is(BaseType::TY_CLASS)) {
@@ -396,8 +397,8 @@ auto Codegen::emitRetainLoadedValue(lesma::Type* type, llvm::Value* value, bool 
   }
 }
 
-auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee)
-    -> void {
+auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee,
+                                       bool conversionsBorrow) -> void {
   // `Foo(args)` resolves to the class; its constructor carries the parameter list.
   if (callee != nullptr && callee->getConstructor() != nullptr &&
       (callee->getType() == nullptr || !callee->getType()->is(BaseType::TY_FUNCTION))) {
@@ -427,7 +428,8 @@ auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, l
                  : t;
     };
     lesma::Type* paramTy = objectType(params[offset + i]->type);
-    if (paramTy == nullptr || !paramTy->isEqual(objectType(arg->getType()))) {
+    if (!conversionsBorrow &&
+        (paramTy == nullptr || !paramTy->isEqual(objectType(arg->getType())))) {
       continue; // converted at the call: ownership moved into the converted value
     }
     llvm::Value* value = arg->getLlvmValue();
@@ -857,14 +859,15 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
 
   if (type->is(BaseType::TY_ENUM)) {
     auto* enumTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
-    auto* enumValue = builder->CreateBitCast(payload, llvm::PointerType::get(enumTy->getContext(), 0U),
-                                             "arc.enum.obj");
+    auto* enumValue = builder->CreateBitCast(
+        payload, llvm::PointerType::get(enumTy->getContext(), 0U), "arc.enum.obj");
     auto* tagPtr = builder->CreateStructGEP(enumTy, enumValue, 0U, "arc.enum.tag.ptr");
     auto* tagVal = builder->CreateLoad(getOrCreateEnumTagLlvmType(type), tagPtr, "arc.enum.tag");
-    emitForEachEnumVariantPayloadWithTagDispatch(
-        type, enumValue, tagVal, "arc.enum.destroy", [this](Type* payloadType, llvm::Value* payload) {
-          emitReleaseLoadedValue(payloadType, payload, false);
-        });
+    emitForEachEnumVariantPayloadWithTagDispatch(type, enumValue, tagVal, "arc.enum.destroy",
+                                                 [this](Type* payloadType, llvm::Value* payload) {
+                                                   emitReleaseLoadedValue(payloadType, payload,
+                                                                          false);
+                                                 });
     emitArcFreePayload(enumValue);
     builder->CreateRetVoid();
     builder->restoreIP(savedIp);

@@ -5,19 +5,19 @@ description: |
 category: First steps
 ---
 
-You need a **C++23** toolchain (Clang from the same generation as your **LLVM** libraries is recommended). Lesma targets **LLVM 21**.
+You need a **C++23** toolchain (Clang from the same generation as your **LLVM** libraries is recommended). Lesma targets **LLVM 23** (older releases are rejected at configure time).
 
 ## Install dependencies
 
 **macOS (Homebrew):**
 
 ```bash
-brew install cmake ninja llvm@21 lld@21
-export LLVM_DIR="$(brew --prefix llvm@21)/lib/cmake/llvm"
-export LLD_DIR="$(brew --prefix lld@21)/lib/cmake/lld"
+brew install cmake ninja llvm@23 lld@23
+export LLVM_DIR="$(brew --prefix llvm@23)/lib/cmake/llvm"
+export LLD_DIR="$(brew --prefix lld@23)/lib/cmake/lld"
 ```
 
-**Linux:** Install **CMake 3.24+**, **Ninja**, **LLVM 21**, and **LLD** from your distribution or [apt.llvm.org](https://apt.llvm.org/). Set **`LLVM_DIR`** and **`LLD_DIR`** to the CMake package config directories for those installs if `find_package` does not locate them on its own.
+**Linux:** Install **CMake 3.24+**, **Ninja**, **LLVM 23**, and **LLD** from the same release from your distribution or [apt.llvm.org](https://apt.llvm.org/). Set **`LLVM_DIR`** and **`LLD_DIR`** to the CMake package config directories for those installs if `find_package` does not locate them on its own.
 
 ## Clone the repository
 
