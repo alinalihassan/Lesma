@@ -1363,6 +1363,7 @@ auto Codegen::emitListBoundsCheck(llvm::SMRange span, lesma::Type* listType,
   builder->CreateCondBr(builder->CreateLogicalAnd(nonNegative, inRange), okBlock, failBlock);
 
   builder->SetInsertPoint(failBlock);
+  emitRuntimeStderrMessage("Index out of range\n");
   emitExit(1);
   builder->CreateUnreachable();
 
@@ -1550,18 +1551,29 @@ auto Codegen::lookupClassStructSymbol(std::unique_ptr<lesma::Value>& result, les
       }
     }
   }
+  // Only this very class: a module may declare a class with the name of an imported one
+  // (`class Item` beside `m.Item`); then the imported one is found below. Importers may hold
+  // their own copy of an imported class type; the declaration identifies the class.
+  auto isThisClass = [classTy](Value* v) -> bool {
+    if (v == nullptr || v->getType() == nullptr) {
+      return false;
+    }
+    llvm::SMLoc const declared = classTy->getDeclarationSpan().Start;
+    return v->getType() == classTy || !declared.isValid() ||
+           v->getType()->getDeclarationSpan().Start == declared;
+  };
   llvm::Type* lt = classTy->getLlvmType();
   if (lt != nullptr) {
     if (auto* st = llvm::dyn_cast<llvm::StructType>(lt)) {
       if (st->hasName()) {
-        if (Value* v = scope->lookupStruct(st->getName().str())) {
+        if (Value* v = scope->lookupStruct(st->getName().str()); isThisClass(v)) {
           return v;
         }
       }
     }
   }
   if (!classTy->getDisplayName().empty()) {
-    if (Value* v = scope->lookupStruct(classTy->getDisplayName())) {
+    if (Value* v = scope->lookupStruct(classTy->getDisplayName()); isThisClass(v)) {
       return v;
     }
   }
@@ -1569,7 +1581,7 @@ auto Codegen::lookupClassStructSymbol(std::unique_ptr<lesma::Value>& result, les
   if (lt != nullptr) {
     if (auto* st = llvm::dyn_cast<llvm::StructType>(lt)) {
       if (st->hasName()) {
-        if (Value* v = scope->lookupStruct(st->getName().str())) {
+        if (Value* v = scope->lookupStruct(st->getName().str()); isThisClass(v)) {
           return v;
         }
       }

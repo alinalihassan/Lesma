@@ -52,6 +52,55 @@ printf("n=%d\n", 42)
 
 C APIs often use pointers and fixed-width integers. Lesma’s **`types`** page covers pointer syntax (`*T`). For C interop you will also see widths such as **`int8`**, **`uint8`**, **`int32`**, **`uint64`**, and similar, so declarations can match headers closely.
 
+## Linking a C library
+
+A function from a library other than the C runtime names the library after **`extern`**:
+
+```les
+func extern "curl" curl_easy_init() -> *int8
+func extern "z" zlibVersion() -> cstr
+
+print(str(zlibVersion()))
+```
+
+`lesma run` loads the library when the program starts, and `lesma compile` links the executable
+against it. The name is the library's base name: `"z"` is `libz.dylib` on macOS (system libraries
+are found in the dyld shared cache, others in `/opt/homebrew/lib` and `/usr/local/lib`) and
+`libz.so` or its versioned soname (`libz.so.1`) on Linux, so only the runtime package is needed,
+not the `-dev` one. A string containing `/` is used as a path. The stdlib's
+[`requests`](/docs/guides/requests) module uses this to call libcurl.
+
+## Out-parameters and raw memory
+
+**`&x`** on a variable of plain data (`int`, `int32`, `float`, `bool`, `cstr`, a raw pointer) is the
+address of that variable, so C can write through it:
+
+```les
+func extern strtod(s: cstr, end: *int) -> float
+
+let text = "2.5rest"
+var end: int = 0
+let value = strtod(text.cstr(), &end)
+print(end - (text.cstr() as int)) // 3: strtod stopped at "rest"
+```
+
+Raw pointers can be reinterpreted with explicit **`as`** casts: to another raw pointer type
+(`buf as *int32`, `buf as cstr`), to a 64-bit integer (`p as int`, for address arithmetic or a
+null check `p as int == 0`), and back (`(address + 8) as *int`). These casts are never implicit.
+
+`*p` reads through a pointer, and `*p = v` writes through it (compound assignments such as
+`*p += 1` work too). The pointee must be plain data: an integer, a float, a `bool` or a raw
+pointer; storing a `str`, list or class value that way is rejected, since raw memory is not
+reference counted. `**pp` is a pointer to a pointer, in types and in expressions.
+
+```les
+func extern calloc(count: int, size: int) -> *int8
+
+let buf = calloc(16, 1)
+*((buf as int + 4) as *int32) = 7 as int32
+print(*((buf as int + 4) as *int32) as int) // 7
+```
+
 ## Next steps
 
 - [Types](/docs/language/types) for pointers and annotations.

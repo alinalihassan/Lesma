@@ -135,7 +135,8 @@ let b = Token("second")
 print(Token.totalCreated())
 ```
 
-Call static methods on the type name, not on an instance.
+Call static methods on the type name, not on an instance. The standard library's classes have
+them too: `str.fromByte(65)` is `"A"`.
 
 ## Inheritance
 
@@ -212,6 +213,21 @@ class Child: Base {
 var c = Child(2, 3)
 // c.bump() uses Child’s overload; Base.bump is not called for a Child receiver.
 ```
+
+An overload can still call the base class's version with **`super.method(…)`**. Unlike `super.new`, it passes `self` implicitly:
+
+```les
+class Loud: Base {
+    func new(t: int) {
+        super.new(self, t)
+    }
+    overload func bump() -> int {
+        return super.bump() * 10
+    }
+}
+```
+
+Default arguments come from the type a call is made through, as in C++ or Swift: if `Base` declared `func describe(suffix: str = ".")` and `Child` overloads it with `suffix: str = "?"`, then `child.describe()` passes `"?"`, while the same object reached as a `Base` value passes `"."` (and still runs `Child`'s body).
 
 Deeper inheritance works the same way: each subclass that redefines `bump` uses **`overload func bump()`**. Method lookup picks the **most specific** receiver type that matches the call.
 

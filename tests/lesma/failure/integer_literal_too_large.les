@@ -1,0 +1,2 @@
+// 2^64 does not fit in 64 bits.
+let x = 18446744073709551616

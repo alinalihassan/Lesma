@@ -47,6 +47,12 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   if (type->is(BaseType::TY_BOOL)) {
     return "b";
   }
+  if (type->is(BaseType::TY_INT) && !type->isSigned()) {
+    // Signed and unsigned overloads (`print(int)`, `print(uint64)`) need different symbols:
+    // modules call each other's functions by name.
+    unsigned const width = llvmTy->getIntegerBitWidth();
+    return width == 64U ? "u" : "u" + std::to_string(width);
+  }
   if (type->is(BaseType::TY_INT) && llvmTy->isIntegerTy(8)) {
     return "c";
   }

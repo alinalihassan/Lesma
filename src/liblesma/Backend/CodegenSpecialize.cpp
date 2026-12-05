@@ -330,37 +330,52 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
   return substituteTypeForSpecializationEnv(t, env, active);
 }
 
+auto Codegen::substitutedNominalArguments(Type* t,
+                                          const std::unordered_map<std::string, Type*>& env,
+                                          std::set<Type const*>& active)
+    -> std::pair<Type*, std::unordered_map<std::string, Type*>> {
+  Type* nominalTemplate = t;
+  std::unordered_map<std::string, Type*> args;
+  if (auto tmplIt = specializedClassTemplateOf.find(t);
+      tmplIt != specializedClassTemplateOf.end()) {
+    nominalTemplate = tmplIt->second;
+    if (auto envIt = specializedClassTypeEnvs.find(t); envIt != specializedClassTypeEnvs.end()) {
+      for (const auto& name : nominalTemplate->getGenericParams()) {
+        if (auto b = envIt->second.find(name); b != envIt->second.end()) {
+          args[name] = substituteTypeForSpecializationEnv(b->second, env, active);
+        }
+      }
+    }
+    return {nominalTemplate, std::move(args)};
+  }
+  if (Type* tmpl = t->getSpecializationTemplate(); tmpl != nullptr) {
+    // A specialization the typechecker made (`dict<K, int>` in a field) that codegen has not
+    // registered.
+    const auto& names = tmpl->getGenericParams();
+    const auto& bound = t->getSpecializationArgs();
+    for (size_t i = 0; i < names.size() && i < bound.size(); ++i) {
+      args[names[i]] = substituteTypeForSpecializationEnv(bound[i], env, active);
+    }
+    return {tmpl, std::move(args)};
+  }
+  for (const auto& name : nominalTemplate->getGenericParams()) {
+    if (auto it = env.find(name); it != env.end()) {
+      args[name] = it->second;
+    }
+  }
+  return {nominalTemplate, std::move(args)};
+}
+
 auto Codegen::tryReuseActiveSpecializedNominalType(
     Type* t, const std::unordered_map<std::string, Type*>& env, std::set<Type const*>& active)
     -> Type* {
   if (t == nullptr || !active.contains(t) || !t->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
     return nullptr;
   }
-  Type* nominalTemplate = t;
-  if (auto tmplIt = specializedClassTemplateOf.find(t);
-      tmplIt != specializedClassTemplateOf.end()) {
-    nominalTemplate = tmplIt->second;
-  }
+  auto [nominalTemplate, nominalEnv] = substitutedNominalArguments(t, env, active);
   const auto& genericParamNames = nominalTemplate->getGenericParams();
   if (genericParamNames.empty()) {
     return nullptr;
-  }
-  std::unordered_map<std::string, Type*> nominalEnv;
-  if (auto specTmpl = specializedClassTemplateOf.find(t);
-      specTmpl != specializedClassTemplateOf.end()) {
-    if (auto envIt = specializedClassTypeEnvs.find(t); envIt != specializedClassTypeEnvs.end()) {
-      for (const auto& name : genericParamNames) {
-        auto boundIt = envIt->second.find(name);
-        if (boundIt != envIt->second.end()) {
-          nominalEnv[name] = substituteTypeForSpecializationEnv(boundIt->second, env, active);
-        }
-      }
-    }
-  }
-  for (const auto& name : genericParamNames) {
-    if (auto it = env.find(name); it != env.end()) {
-      nominalEnv[name] = it->second;
-    }
   }
   for (const auto& name : genericParamNames) {
     if (!nominalEnv.contains(name)) {
@@ -418,12 +433,15 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
   }
   if (t->is(BaseType::TY_FUNCTION)) {
     std::vector<std::unique_ptr<Field>> fields;
+    // Class parameters and results are passed by pointer (`func(T) -> T` with T = V is
+    // `func(*V) -> *V`), as in Typechecker::substituteInType.
     for (Field* field : t->getFields()) {
-      fields.push_back(std::make_unique<Field>(
-          field->name, substituteTypeForSpecializationEnv(field->type, env, active)));
+      Type* paramType = substituteTypeForSpecializationEnv(field->type, env, active);
+      fields.push_back(std::make_unique<Field>(field->name, wrapNominalReturnAsPointer(paramType)));
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
-    funcType->setReturnType(substituteTypeForSpecializationEnv(t->getReturnType(), env, active));
+    funcType->setReturnType(wrapNominalReturnAsPointer(
+        substituteTypeForSpecializationEnv(t->getReturnType(), env, active)));
     funcType->setGenericParams(t->getGenericParams());
     funcType->setGenericParamTraitBounds(
         std::vector<std::vector<std::string>>(t->getGenericParamTraitBounds()));
@@ -437,7 +455,8 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
           field->name, substituteTypeForSpecializationEnv(field->type, env, active)));
     }
     auto tupleType = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
-    tupleType->setDisplayName(t->getDisplayName());
+    // No display name: the template's (`tuple<K, V>`) names the LLVM struct, so every
+    // specialization would share the first one's layout. toString() spells the fields.
     return cacheType(std::move(tupleType));
   }
   if (t->is(BaseType::TY_UNION)) {
@@ -458,31 +477,10 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
     return cacheType(std::move(u));
   }
   if (t->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-    Type* nominalTemplate = t;
-    if (auto tmplIt = specializedClassTemplateOf.find(t);
-        tmplIt != specializedClassTemplateOf.end()) {
-      nominalTemplate = tmplIt->second;
-    }
+    auto [nominalTemplate, nominalEnv] = substitutedNominalArguments(t, env, active);
     const auto& genericParamNames = nominalTemplate->getGenericParams();
     if (genericParamNames.empty()) {
       return t;
-    }
-    std::unordered_map<std::string, Type*> nominalEnv;
-    if (auto specTmpl = specializedClassTemplateOf.find(t);
-        specTmpl != specializedClassTemplateOf.end()) {
-      if (auto envIt = specializedClassTypeEnvs.find(t); envIt != specializedClassTypeEnvs.end()) {
-        for (const auto& name : genericParamNames) {
-          auto b = envIt->second.find(name);
-          if (b != envIt->second.end()) {
-            nominalEnv[name] = substituteTypeForSpecializationEnv(b->second, env, active);
-          }
-        }
-      }
-    }
-    for (const auto& name : genericParamNames) {
-      if (auto it = env.find(name); it != env.end()) {
-        nominalEnv[name] = it->second;
-      }
     }
     bool allBound = true;
     for (const auto& name : genericParamNames) {
@@ -497,6 +495,25 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
       if (auto it = specializedClassTypesByKey.find(registryKey);
           it != specializedClassTypesByKey.end()) {
         return it->second;
+      }
+      if (nominalTemplate->is(BaseType::TY_CLASS) && t->getSpecializationTemplate() != nullptr) {
+        // A class specialization no TypeExpr has named yet in this module (`dict<str, int>` from
+        // `dict<K, int>` with K = str): instantiate it as `dict<str, int>` would.
+        std::vector<Type*> typeArgs;
+        typeArgs.reserve(genericParamNames.size());
+        for (const auto& name : genericParamNames) {
+          typeArgs.push_back(nominalEnv[name]);
+        }
+        if (std::ranges::all_of(typeArgs, [this](Type* a) { return isTypeFullyConcrete(a); })) {
+          if (const Class* classAst = findGenericClassAstForTemplateType(nominalTemplate);
+              classAst != nullptr) {
+            std::unique_ptr<lesma::Value> scratch;
+            if (Value* sym = specializeClass(scratch, classAst, {}, typeArgs);
+                sym != nullptr && sym->getType() != nullptr) {
+              return sym->getType();
+            }
+          }
+        }
       }
       if (nominalTemplate->is(BaseType::TY_ENUM)) {
         auto specialized = std::make_unique<Type>(BaseType::TY_ENUM, nullptr,
@@ -526,6 +543,8 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
         specializedClassTypeEnvs[specializedPtr] = nominalEnv;
         specializedClassTemplateOf[specializedPtr] = nominalTemplate;
         specializedClassTypesByKey[registryKey] = specializedPtr;
+        TypeUtils::recordSpecialization(specializedPtr, nominalTemplate, genericParamNames,
+                                        nominalEnv);
 
         std::vector<std::unique_ptr<Field>> newFields;
         for (Field* field : nominalTemplate->getFields()) {
@@ -926,11 +945,10 @@ auto Codegen::specializeFunction(
     concreteParamTypes.push_back(recvType);
   }
   for (auto* param : node->getParameters()) {
-    Type* paramT = (result = param->type->accept(*this))->getType();
-    if (paramT != nullptr && paramT->is(BaseType::TY_CLASS)) {
-      paramT = types.pointerTo(paramT, builder->getPtrTy());
-    }
-    fields.push_back(std::make_unique<Field>(param->name, paramT));
+    // Keeps the parameter's default: a specialization is called with the same arguments.
+    auto field = lowerParameterField(result, node->getSpan(), param);
+    Type* paramT = field->type;
+    fields.push_back(std::move(field));
     concreteParamTypes.push_back(paramT);
   }
   result = node->getReturnType()->accept(*this);
@@ -1053,11 +1071,10 @@ auto Codegen::specializeLambda(std::unique_ptr<lesma::Value>& result, const Lamb
   std::vector<std::unique_ptr<Field>> fields;
   std::vector<lesma::Type*> concreteParamTypes;
   for (auto* param : node->getParameters()) {
-    Type* paramT = (result = param->type->accept(*this))->getType();
-    if (paramT != nullptr && paramT->is(BaseType::TY_CLASS)) {
-      paramT = types.pointerTo(paramT, builder->getPtrTy());
-    }
-    fields.push_back(std::make_unique<Field>(param->name, paramT));
+    // Keeps the parameter's default: a specialization is called with the same arguments.
+    auto field = lowerParameterField(result, node->getSpan(), param);
+    Type* paramT = field->type;
+    fields.push_back(std::move(field));
     concreteParamTypes.push_back(paramT);
   }
   Type* returnType = nullptr;
@@ -1323,6 +1340,7 @@ auto Codegen::specializeClass(std::unique_ptr<lesma::Value>& result, const Class
   if (templateType != nullptr && !registryKey.empty()) {
     specializedClassTemplateOf[typePtr] = templateType;
     specializedClassTypesByKey[registryKey] = typePtr;
+    TypeUtils::recordSpecialization(typePtr, templateType, genericNames, env);
   }
   codegenClassAstByType[typePtr] = node;
   if (!typePtr->getDisplayName().empty()) {

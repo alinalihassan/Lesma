@@ -61,9 +61,18 @@ struct Options {
   /** `lesma build-stdlib-objects`: compile the stdlib modules the program imports into this
    *  directory instead of running or linking the program. */
   std::string writeStdlibObjectsTo;
+  /** JIT runs: arguments after the source file, passed to the program's `main` (its argv[0] is
+   *  the source file). */
+  std::vector<std::string> programArgs;
+  /** Leave the stdlib's non-generic function bodies unchecked, since the stdlib's shipped
+   *  objects supply their code (Typechecker::skipStdlibFunctionBodies). compileProgram sets it
+   *  when those objects are used, and clears allowSkippingStdlibBodies if it has to start over. */
+  bool skipStdlibFunctionBodies = false;
+  bool allowSkippingStdlibBodies = true;
 };
 
 class Timer;
+class Codegen;
 struct AnalysisResult;
 
 class Driver {
@@ -79,6 +88,8 @@ private:
   static void maybeTimedFile(Timer* timerPtr, const std::string& phase,
                              const std::string& fileLabel, F&& fn);
   static void displayWarnings(const AnalysisResult& result);
+  /** The JIT-run program's Codegen, deliberately not destroyed (see compileProgram). */
+  static inline Codegen* finishedProgram = nullptr;
   // `lesma fmt` (FormatCommand.cpp)
   [[nodiscard]] static auto normalizeNewlines(const std::string& input) -> std::string;
   [[nodiscard]] static auto isHiddenDirectory(const std::filesystem::path& path) -> bool;

@@ -176,6 +176,11 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
     Value* funcSymbol =
         importedScope->lookupFunction(name, paramTypes, FunctionLookupKind::VALUE, nullptr, nullptr,
                                       sym->getType()->getGenericParams().size());
+    // The lookup can match another function with this name and parameters (a free `twice(n: int)`
+    // for the static `Vec.twice(n: int)`): describe the symbol being exposed, not that one.
+    if (funcSymbol != nullptr && funcSymbol->getMangledName() != sym->getMangledName()) {
+      funcSymbol = sym;
+    }
     const bool isMethodSym = MangleUtils::isMethod(sym->getMangledName());
     bool methodClassImported = true;
     if (isMethodSym && !importAll && importToScope) {
@@ -350,6 +355,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     std::unordered_map<std::string, lesma::Type*> preSpecializedClassTypes;
     std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>
         preImportedModuleAnalyses;
+    // The modules this one imports (preImportedModuleAnalyses also holds the importer's).
+    std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> ownImports;
     if (analysis != nullptr) {
       // Types stay owned by the main analysis' type cache (moved there by takeTypeCache).
       parser = std::move(analysis->parser);
@@ -358,6 +365,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       preTemplateOf = analysis->specializedTypeToTemplate;
       preSpecializedClassTypes = analysis->specializedClassTypes;
       preImportedModuleAnalyses = importedModuleAnalyses;
+      ownImports = analysis->importedModules;
       for (const auto& [path, nested] : analysis->importedModules) {
         preImportedModuleAnalyses.try_emplace(path, nested);
       }
@@ -395,6 +403,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       preTemplateOf = std::move(std::get<3>(typechecked));
       preSpecializedClassTypes = std::move(std::get<4>(typechecked));
       preImportedModuleAnalyses = std::move(std::get<5>(typechecked));
+      ownImports = preImportedModuleAnalyses;
     }
     if (parser == nullptr || parser->getAst() == nullptr) {
       throw CodegenError(span, "Unable to parse imported module {}", filepath);
@@ -403,7 +412,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     // A stdlib module whose objects were built with the compiler: only its declarations are
     // generated.
     std::optional<std::string> const stdlibObject =
-        stdlibObjectPath(canonicalPath, !importToScope ? moduleAlias : "");
+        stdlibObjectPath(canonicalPath, !importToScope ? moduleAlias : "", ownImports);
     std::optional<std::vector<std::unique_ptr<llvm::MemoryBuffer>>> cachedStdlibObjects;
     std::unique_ptr<llvm::Module> stdlibIr;
     if (stdlibObject.has_value()) {
@@ -411,12 +420,14 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       // Optimized programs inline from the stdlib's optimized IR: without it, generate the
       // module from source as before.
       if (cachedStdlibObjects.has_value() &&
-          programState->programProfile == BuildProfile::Release) {
-        stdlibIr = readStdlibIr(*stdlibObject);
-        if (stdlibIr == nullptr) {
-          cachedStdlibObjects.reset();
-        }
+          programState->programProfile == BuildProfile::Release &&
+          !llvm::sys::fs::exists(stdlibIrPath(*stdlibObject))) {
+        cachedStdlibObjects.reset();
       }
+    }
+    if (analysis != nullptr && analysis->functionBodiesSkipped &&
+        !cachedStdlibObjects.has_value()) {
+      throw StdlibFunctionBodiesNeeded();
     }
     auto codegen = std::make_unique<Codegen>(
         std::move(parser), moduleSourceMgr, canonicalPath, std::vector<std::string>{}, isJit, false,
@@ -429,6 +440,16 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
     } else {
       codegen->run();
+    }
+    // Read after the module's declarations: the IR's named struct types load into the shared
+    // context, and taken first they would push the module's own types to renamed `X.0` structs,
+    // whose names reach mangled symbols the shipped object does not define.
+    if (cachedStdlibObjects.has_value() && programState->programProfile == BuildProfile::Release) {
+      stdlibIr = readStdlibIr(*stdlibObject);
+      if (stdlibIr == nullptr) {
+        throw CodegenError(span, "Cannot read the stdlib's shipped IR {}",
+                           stdlibIrPath(*stdlibObject));
+      }
     }
     ImportedSpecializationState importedState = codegen->captureImportedSpecializationState();
     importedSpecializationStates->at(importIdx) = importedState;
@@ -546,6 +567,9 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     // Keep the imported codegen alive so Class* stored in copied symbols stay
     // valid
     importedCodegens.push_back(std::move(codegen));
+  } catch (const StdlibFunctionBodiesNeeded&) {
+    compiling.erase(canonicalPath); // the program is compiled again
+    throw;
   } catch (const LesmaError& err) {
     compiling.erase(canonicalPath);
     if (!err.getSpan().isValid()) {

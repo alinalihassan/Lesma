@@ -85,6 +85,20 @@ auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder
     return std::make_unique<Value>(*val); // Copy for borrowed value
   }
 
+  // Raw memory views (Typechecker::isRawPointerCast): pointers are opaque in LLVM, so a pointer to
+  // pointer cast only retypes the value.
+  if (val->getType()->isRawPointer() && type->isRawPointer()) {
+    return std::make_unique<Value>("", type, val->getLlvmValue());
+  }
+  if (val->getType()->isRawPointer() && type->is(BaseType::TY_INT)) {
+    return std::make_unique<Value>(
+        "", type, builder->CreatePtrToInt(val->getLlvmValue(), type->getLlvmType()));
+  }
+  if (val->getType()->is(BaseType::TY_INT) && type->isRawPointer()) {
+    return std::make_unique<Value>(
+        "", type, builder->CreateIntToPtr(val->getLlvmValue(), builder->getPtrTy()));
+  }
+
   if (type->is(BaseType::TY_CLASS) && val->getType()->is(BaseType::TY_PTR)) {
     Type* fromElem = val->getType()->getElementType();
     if (fromElem != nullptr && fromElem->is(BaseType::TY_CLASS)) {

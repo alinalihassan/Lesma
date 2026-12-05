@@ -1,0 +1,113 @@
+// Classes used from cross_module_methods.les: defaults, super calls, overrides and operators
+// declared in another module.
+export class Vec {
+  var x: int
+  var y: int
+
+  func new(x: int, y: int = 10) {
+    self.x = x
+    self.y = y
+  }
+
+  static func of(x: int, y: int = 20) -> Vec {
+    return Vec(x, y)
+  }
+
+  static func twice(n: int) -> int {
+    return n * 2
+  }
+
+  static func label(v: Vec, prefix: str = "v") -> str {
+    return "${prefix}(${v.x},${v.y})"
+  }
+
+  func scaled(k: int = 2) -> Vec {
+    return Vec(self.x * k, self.y * k)
+  }
+
+  func operator ==(other: Vec) -> bool {
+    return self.x == other.x and self.y == other.y
+  }
+
+  func operator <(other: Vec) -> bool {
+    return self.x * self.x + self.y * self.y < other.x * other.x + other.y * other.y
+  }
+
+  func operator [](i: int) -> int {
+    if i == 0 {
+      return self.x
+    }
+    return self.y
+  }
+}
+
+export class Animal {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+
+  func speak(times: int = 1) -> str {
+    var out = ""
+    var i = 0
+    while i < times {
+      out = out + self.name
+      i += 1
+    }
+    return out
+  }
+
+  func describe(suffix: str = ".") -> str {
+    return "animal " + self.name + suffix
+  }
+
+  func legs(extra: int = 0) -> int {
+    return 4 + extra
+  }
+}
+
+export class Dog : Animal {
+  func new(name: str) {
+    super.new(self, name + "!")
+  }
+
+  overload func describe(suffix: str = "?") -> str {
+    return "dog " + self.name + suffix
+  }
+
+  overload func legs(extra: int = 1) -> int {
+    return super.legs() * 10 + super.legs(extra)
+  }
+}
+
+// Same name and parameters as the static `Vec.twice`.
+export func twice(n: int) -> int {
+  return n + n + 1
+}
+
+// Dispatches to the override through the base type.
+export func describeAny(a: Animal) -> str {
+  return a.describe("")
+}
+
+// Through the base type, the base method's default applies (the override's body still runs).
+export func describeDefault(a: Animal) -> str {
+  return a.describe()
+}
+
+export class Box<T> {
+  var v: T
+
+  func new(v: T) {
+    self.v = v
+  }
+
+  func getOr(d: int = 3) -> int {
+    return d
+  }
+
+  static func count(n: int = 4) -> int {
+    return n
+  }
+}

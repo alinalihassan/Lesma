@@ -1,0 +1,29 @@
+// print takes an optional value of a class that implements Display (its str(), or "null"), next
+// to the plain class and the other print overloads.
+class Point impl Display {
+  var x: int
+
+  func new(x: int) {
+    self.x = x
+  }
+  func str() -> str {
+    return "Point(${self.x})"
+  }
+}
+
+func find(n: int) -> Point? {
+  if n > 0 {
+    return Point(n)
+  }
+  return null
+}
+
+print(find(1))
+print(find(0))
+print(Point(2))
+let maybe: str? = null
+print(maybe)
+print(3)
+if "${find(4)}" != "Point(4)" or "${find(-1)}" != "null" {
+  exit(1)
+}

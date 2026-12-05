@@ -1,0 +1,44 @@
+// Function types with class (and str) parameters accept lambdas declared with those classes.
+class P {
+  var a: int
+}
+
+func apply(p: P, f: func(P) -> int) -> int {
+  return f(p)
+}
+
+func twice(s: str, f: func(str) -> str) -> str {
+  return f(f(s))
+}
+
+class Q {
+  var b: int
+  func run(f: func(P) -> int) -> int {
+    return f(P(self.b))
+  }
+  func go() -> int {
+    return self.run(func(p: P) -> int => p.a)
+  }
+}
+
+if apply(P(1), func(p: P) -> int => p.a) != 1 {
+  exit(1)
+}
+let g: func(P) -> int = func(p: P) -> int => p.a + 1
+if g(P(1)) != 2 {
+  exit(2)
+}
+if Q(4).go() != 4 {
+  exit(3)
+}
+if twice("a", func(x: str) -> str => x + "b") != "abb" {
+  exit(4)
+}
+let h: func(str) -> str = func(x: str) -> str => x + "!"
+if h("hi") != "hi!" {
+  exit(5)
+}
+let mk: func(int) -> P = func(n: int) -> P => P(n)
+if mk(6).a != 6 {
+  exit(6)
+}

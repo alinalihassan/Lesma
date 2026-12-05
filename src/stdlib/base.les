@@ -15,6 +15,8 @@ func extern atoll(s: cstr) -> int
 // atof(s) is strtod(s, NULL); strtod itself takes an end pointer it writes through.
 func extern atof(s: cstr) -> float
 
+func extern strtod(s: cstr, end: *int) -> float
+
 func extern rand() -> int
 
 func extern srand(seed: int)
@@ -269,6 +271,275 @@ export class list<T> impl Iterable<T> {
     }
     return acc
   }
+  func isEmpty() -> bool {
+    return self.len() == 0
+  }
+  func first() -> T? {
+    return self.get(0)
+  }
+  func last() -> T? {
+    return self.get(self.len() - 1)
+  }
+  // Index is clamped to [0, len()]: insert(0, v) prepends, insert(len(), v) appends.
+  func insert(index: int, value: T) {
+    let n = self.len()
+    var at: int = index
+    if at < 0 {
+      at = 0
+    }
+    if at >= n {
+      __buffer_push(self.storage, value)
+      return
+    }
+    __buffer_push(self.storage, __buffer_get(self.storage, n - 1))
+    var i: int = n - 1
+    while i > at {
+      __buffer_set(self.storage, i, __buffer_get(self.storage, i - 1))
+      i -= 1
+    }
+    __buffer_set(self.storage, at, value)
+  }
+  // Removes and returns the element at index (null when out of range).
+  func removeAt(index: int) -> T? {
+    let n = self.len()
+    if index < 0 or index >= n {
+      return null
+    }
+    let removed = __buffer_get(self.storage, index)
+    var i: int = index
+    while i < n - 1 {
+      __buffer_set(self.storage, i, __buffer_get(self.storage, i + 1))
+      i += 1
+    }
+    __buffer_pop(self.storage)
+    return removed
+  }
+  func extend(other: list<T>) {
+    var i: int = 0
+    let n = other.len()
+    while i < n {
+      __buffer_push(self.storage, other[i])
+      i += 1
+    }
+  }
+  func reverse() {
+    var i: int = 0
+    var j: int = self.len() - 1
+    while i < j {
+      let tmp = __buffer_get(self.storage, i)
+      __buffer_set(self.storage, i, __buffer_get(self.storage, j))
+      __buffer_set(self.storage, j, tmp)
+      i += 1
+      j -= 1
+    }
+  }
+  func reversed() -> list<T> {
+    let out = self.copy()
+    out.reverse()
+    return out
+  }
+  // Elements [start, end) like Python's xs[start:end]: negative indices count from the end and
+  // out-of-range bounds are clamped.
+  func slice(start: int, end: int) -> list<T> {
+    let n = self.len()
+    var lo: int = start
+    var hi: int = end
+    if lo < 0 {
+      lo += n
+    }
+    if hi < 0 {
+      hi += n
+    }
+    if lo < 0 {
+      lo = 0
+    }
+    if hi > n {
+      hi = n
+    }
+    var out: list<T> = []
+    while lo < hi {
+      __buffer_push(out.storage, __buffer_get(self.storage, lo))
+      lo += 1
+    }
+    return out
+  }
+  func slice(start: int) -> list<T> {
+    return self.slice(start, self.len())
+  }
+  // contains, indexOf, remove and count compare with `==`; sort() and sorted() with `<`. They
+  // compile only for element types that define those operators.
+  func contains(value: T) -> bool {
+    return self.indexOf(value) is not null
+  }
+  func indexOf(value: T) -> int? {
+    var i: int = 0
+    let n = self.len()
+    while i < n {
+      if __buffer_get(self.storage, i) == value {
+        return i
+      }
+      i += 1
+    }
+    return null
+  }
+  // Removes the first element equal to value; false if there is none.
+  func remove(value: T) -> bool {
+    let at = self.indexOf(value)
+    if at is null {
+      return false
+    }
+    self.removeAt(at)
+    return true
+  }
+  func count(value: T) -> int {
+    var total: int = 0
+    var i: int = 0
+    let n = self.len()
+    while i < n {
+      if __buffer_get(self.storage, i) == value {
+        total += 1
+      }
+      i += 1
+    }
+    return total
+  }
+  func some(pred: func(T) -> bool) -> bool {
+    var i: int = 0
+    let n = self.len()
+    while i < n {
+      if pred(__buffer_get(self.storage, i)) {
+        return true
+      }
+      i += 1
+    }
+    return false
+  }
+  func every(pred: func(T) -> bool) -> bool {
+    var i: int = 0
+    let n = self.len()
+    while i < n {
+      if not pred(__buffer_get(self.storage, i)) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+  // First element matching pred, or null.
+  func find(pred: func(T) -> bool) -> T? {
+    var i: int = 0
+    let n = self.len()
+    while i < n {
+      let v = __buffer_get(self.storage, i)
+      if pred(v) {
+        return v
+      }
+      i += 1
+    }
+    return null
+  }
+  func forEach(f: func(T)) {
+    var i: int = 0
+    let n = self.len()
+    while i < n {
+      f(__buffer_get(self.storage, i))
+      i += 1
+    }
+  }
+  // Stable ascending sort by `<` (bottom-up merge sort, O(n log n)).
+  func sort() {
+    let n = self.len()
+    if n < 2 {
+      return
+    }
+    var src: __buffer<T> = self.storage
+    var dst: __buffer<T> = __buffer_copy(self.storage)
+    var width: int = 1
+    while width < n {
+      var lo: int = 0
+      while lo < n {
+        var mid: int = lo + width
+        if mid > n {
+          mid = n
+        }
+        var hi: int = lo + 2 * width
+        if hi > n {
+          hi = n
+        }
+        var i: int = lo
+        var j: int = mid
+        var k: int = lo
+        while k < hi {
+          if i < mid and (j >= hi or not (__buffer_get(src, j) < __buffer_get(src, i))) {
+            __buffer_set(dst, k, __buffer_get(src, i))
+            i += 1
+          } else {
+            __buffer_set(dst, k, __buffer_get(src, j))
+            j += 1
+          }
+          k += 1
+        }
+        lo = hi
+      }
+      let swap = src
+      src = dst
+      dst = swap
+      width = width * 2
+    }
+    self.storage = src
+  }
+  // Stable sort where less(a, b) says whether a goes before b.
+  func sort(less: func(T, T) -> bool) {
+    let n = self.len()
+    if n < 2 {
+      return
+    }
+    var src: __buffer<T> = self.storage
+    var dst: __buffer<T> = __buffer_copy(self.storage)
+    var width: int = 1
+    while width < n {
+      var lo: int = 0
+      while lo < n {
+        var mid: int = lo + width
+        if mid > n {
+          mid = n
+        }
+        var hi: int = lo + 2 * width
+        if hi > n {
+          hi = n
+        }
+        var i: int = lo
+        var j: int = mid
+        var k: int = lo
+        while k < hi {
+          if i < mid and (j >= hi or not less(__buffer_get(src, j), __buffer_get(src, i))) {
+            __buffer_set(dst, k, __buffer_get(src, i))
+            i += 1
+          } else {
+            __buffer_set(dst, k, __buffer_get(src, j))
+            j += 1
+          }
+          k += 1
+        }
+        lo = hi
+      }
+      let swap = src
+      src = dst
+      dst = swap
+      width = width * 2
+    }
+    self.storage = src
+  }
+  func sorted() -> list<T> {
+    let out = self.copy()
+    out.sort()
+    return out
+  }
+  func sorted(less: func(T, T) -> bool) -> list<T> {
+    let out = self.copy()
+    out.sort(less)
+    return out
+  }
 }
 
 // Parallel key/value buffers in insertion order. Field order keys then vals matches dict literal
@@ -278,9 +549,9 @@ export class list<T> impl Iterable<T> {
 /**
  * Associative container backed by parallel key and value buffers.
  */
-export class dict<K, V> {
-  var keys: __buffer<K>
-  var vals: __buffer<V>
+export class dict<K, V> impl Iterable<K> {
+  var keyBuf: __buffer<K>
+  var valBuf: __buffer<V>
   // Open addressing with linear probing over a power-of-two table: a slot holds an entry index
   // + 1, 0 is empty. Entries are never removed, so there are no tombstones. slotMask == 0 means
   // no index yet (dict literals are laid out by codegen and start without one).
@@ -288,12 +559,12 @@ export class dict<K, V> {
   private var slotMask: int = 0
 
   func new() {
-    self.keys = __buffer_new<K>()
-    self.vals = __buffer_new<V>()
+    self.keyBuf = __buffer_new<K>()
+    self.valBuf = __buffer_new<V>()
     self.slots = __buffer_new<int>()
   }
   func len() -> int {
-    return __buffer_len(self.keys)
+    return __buffer_len(self.keyBuf)
   }
   // Entry index of key, or -1.
   private func find(key: K) -> int {
@@ -302,7 +573,7 @@ export class dict<K, V> {
       if n < 8 or not __hashable(key) {
         var i: int = 0
         while i < n {
-          if __buffer_get(self.keys, i) == key {
+          if __buffer_get(self.keyBuf, i) == key {
             return i
           }
           i += 1
@@ -317,7 +588,7 @@ export class dict<K, V> {
       if entry == 0 {
         return -1
       }
-      if __buffer_get(self.keys, entry - 1) == key {
+      if __buffer_get(self.keyBuf, entry - 1) == key {
         return entry - 1
       }
       s = s + 1 & self.slotMask
@@ -340,7 +611,7 @@ export class dict<K, V> {
     self.slotMask = cap - 1
     var i: int = 0
     while i < n {
-      self.insertSlot(__buffer_get(self.keys, i), i + 1)
+      self.insertSlot(__buffer_get(self.keyBuf, i), i + 1)
       i += 1
     }
   }
@@ -359,16 +630,16 @@ export class dict<K, V> {
     if i < 0 {
       return null
     }
-    return __buffer_get(self.vals, i)
+    return __buffer_get(self.valBuf, i)
   }
   func set(key: K, value: V) {
     let i = self.find(key)
     if i >= 0 {
-      __buffer_set(self.vals, i, value)
+      __buffer_set(self.valBuf, i, value)
       return
     }
-    __buffer_push(self.keys, key)
-    __buffer_push(self.vals, value)
+    __buffer_push(self.keyBuf, key)
+    __buffer_push(self.valBuf, value)
     if self.slotMask != 0 {
       let n = self.len()
       if n * 2 > self.slotMask + 1 {
@@ -383,10 +654,83 @@ export class dict<K, V> {
     if i < 0 {
       exit(1)
     }
-    return __buffer_get(self.vals, i)
+    return __buffer_get(self.valBuf, i)
   }
   func operator []=(key: K, value: V) {
     self.set(key, value)
+  }
+  func isEmpty() -> bool {
+    return self.len() == 0
+  }
+  func getOr(key: K, fallback: V) -> V {
+    let i = self.find(key)
+    if i < 0 {
+      return fallback
+    }
+    return __buffer_get(self.valBuf, i)
+  }
+  // Keys and values in insertion order (copies: changing the dict does not change them).
+  func keys() -> list<K> {
+    var out: list<K> = []
+    out.storage = __buffer_copy(self.keyBuf)
+    return out
+  }
+  func values() -> list<V> {
+    var out: list<V> = []
+    out.storage = __buffer_copy(self.valBuf)
+    return out
+  }
+  // (key, value) pairs in insertion order (a copy, like keys()).
+  func items() -> list<(K, V)> {
+    var out: list<(K, V)> = []
+    let n = self.len()
+    var i: int = 0
+    while i < n {
+      out.push((__buffer_get(self.keyBuf, i), __buffer_get(self.valBuf, i)))
+      i += 1
+    }
+    return out
+  }
+  // `for key in d` visits the keys in insertion order (a snapshot: the loop may change d).
+  func iter() -> list_iter<K> {
+    return self.keys().iter()
+  }
+  // Removes key and returns its value (null when absent). Later entries keep their order.
+  func remove(key: K) -> V? {
+    let i = self.find(key)
+    if i < 0 {
+      return null
+    }
+    let removed = __buffer_get(self.valBuf, i)
+    let n = self.len()
+    var j: int = i
+    while j < n - 1 {
+      __buffer_set(self.keyBuf, j, __buffer_get(self.keyBuf, j + 1))
+      __buffer_set(self.valBuf, j, __buffer_get(self.valBuf, j + 1))
+      j += 1
+    }
+    __buffer_pop(self.keyBuf)
+    __buffer_pop(self.valBuf)
+    if self.slotMask != 0 {
+      self.rebuildIndex(n - 1)
+    }
+    return removed
+  }
+  func clear() {
+    __buffer_clear(self.keyBuf)
+    __buffer_clear(self.valBuf)
+    self.slots = __buffer_new<int>()
+    self.slotMask = 0
+  }
+  func copy() -> dict<K, V> {
+    var out: dict<K, V> = dict<K, V>()
+    var i: int = 0
+    let n = self.len()
+    while i < n {
+      out.set(__buffer_get(self.keyBuf, i), __buffer_get(self.valBuf, i))
+      i += 1
+    }
+    return out
   }
 }
 
@@ -407,6 +751,12 @@ export class str impl Iterable<uint8> {
   }
   func cstr() -> cstr {
     return self.storage
+  }
+  /**
+   * The one-byte string for a byte value, like `chr` (`str.fromByte(65)` is "A").
+   */
+  static func fromByte(byte: int) -> str {
+    return chr(byte)
   }
   func len() -> int {
     return strlen(self.storage)
@@ -656,11 +1006,214 @@ export class str impl Iterable<uint8> {
   func operator !=(rhs: str) -> bool {
     return strcmp(self.storage, rhs.storage) != 0
   }
+  // Byte-wise (UTF-8 code unit) ordering, as sorting needs.
+  func operator <(rhs: str) -> bool {
+    return strcmp(self.storage, rhs.storage) < 0
+  }
+  func operator <=(rhs: str) -> bool {
+    return strcmp(self.storage, rhs.storage) <= 0
+  }
+  func operator >(rhs: str) -> bool {
+    return strcmp(self.storage, rhs.storage) > 0
+  }
+  func operator >=(rhs: str) -> bool {
+    return strcmp(self.storage, rhs.storage) >= 0
+  }
   func toInt() -> int {
     return atoll(self.storage)
   }
   func toFloat() -> float {
     return atof(self.storage)
+  }
+  // Strict parsing: surrounding whitespace is allowed, anything else that is not part of the
+  // number gives null (toInt / toFloat return 0 instead).
+  func parseInt() -> int? {
+    let t = self.trim()
+    let n = t.len()
+    var i: int = 0
+    if n > 0
+      and (__cstr_byte_at(t.storage, 0) == 45 as uint8
+        or __cstr_byte_at(t.storage, 0) == 43 as uint8) {
+      i = 1
+    }
+    if i >= n {
+      return null
+    }
+    while i < n {
+      let b = __cstr_byte_at(t.storage, i)
+      if b < 48 as uint8 or b > 57 as uint8 {
+        return null
+      }
+      i += 1
+    }
+    return atoll(t.storage)
+  }
+  func parseFloat() -> float? {
+    let t = self.trim()
+    if t.len() == 0 {
+      return null
+    }
+    var end: int = 0
+    let value = strtod(t.storage, &end)
+    if end != t.storage as int + t.len() {
+      return null
+    }
+    return value
+  }
+  func lastIndexOf(needle: str) -> int? {
+    let n = self.len()
+    let m = needle.len()
+    if m > n {
+      return null
+    }
+    var i: int = n - m
+    while i >= 0 {
+      if strncmp(__cstr_offset(self.storage, i), needle.storage, m) == 0 {
+        return i
+      }
+      i -= 1
+    }
+    return null
+  }
+  // Non-overlapping occurrences of sub (0 for an empty sub).
+  func count(sub: str) -> int {
+    let m = sub.len()
+    if m == 0 {
+      return 0
+    }
+    var total: int = 0
+    var start: int = 0
+    let n = self.len()
+    while start <= n - m {
+      let rel = __cstr_index_of(__cstr_offset(self.storage, start), sub.storage)
+      if rel < 0 {
+        break
+      }
+      total += 1
+      start = start + rel + m
+    }
+    return total
+  }
+  // Lines without their "\n" / "\r\n" endings; a final line ending adds no empty line.
+  func lines() -> list<str> {
+    var out: list<str> = []
+    let n = self.len()
+    var start: int = 0
+    var i: int = 0
+    while i < n {
+      if __cstr_byte_at(self.storage, i) == 10 as uint8 {
+        var end: int = i
+        if end > start and __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
+          end -= 1
+        }
+        out.push(str(__str_slice(self.storage, start, end - start), true))
+        start = i + 1
+      }
+      i += 1
+    }
+    if start < n {
+      var end: int = n
+      if __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
+        end -= 1
+      }
+      out.push(str(__str_slice(self.storage, start, end - start), true))
+    }
+    return out
+  }
+  // Bytes [start, end) like Python's s[start:end]: negative indices count from the end and
+  // out-of-range bounds are clamped.
+  func slice(start: int, end: int) -> str {
+    let n = self.len()
+    var lo: int = start
+    var hi: int = end
+    if lo < 0 {
+      lo += n
+    }
+    if hi < 0 {
+      hi += n
+    }
+    if lo < 0 {
+      lo = 0
+    }
+    if hi > n {
+      hi = n
+    }
+    if lo >= hi {
+      return str(__str_slice(self.storage, 0, 0), true)
+    }
+    return str(__str_slice(self.storage, lo, hi - lo), true)
+  }
+  func slice(start: int) -> str {
+    return self.slice(start, self.len())
+  }
+  func removePrefix(prefix: str) -> str {
+    if self.startsWith(prefix) {
+      return self.slice(prefix.len())
+    }
+    return self
+  }
+  func removeSuffix(suffix: str) -> str {
+    if suffix.len() > 0 and self.endsWith(suffix) {
+      return self.slice(0, self.len() - suffix.len())
+    }
+    return self
+  }
+  // The byte at index as 0-255, or -1 when out of range.
+  func byteAt(index: int) -> int {
+    if index < 0 or index >= self.len() {
+      return -1
+    }
+    return __cstr_byte_at(self.storage, index) as int
+  }
+  // ASCII classification: true when the string is non-empty and every byte matches.
+  func isDigit() -> bool {
+    let n = self.len()
+    var i: int = 0
+    while i < n {
+      let b = __cstr_byte_at(self.storage, i)
+      if b < 48 as uint8 or b > 57 as uint8 {
+        return false
+      }
+      i += 1
+    }
+    return n > 0
+  }
+  func isAlpha() -> bool {
+    let n = self.len()
+    var i: int = 0
+    while i < n {
+      let b = __cstr_byte_at(self.storage, i)
+      if not (b >= 65 as uint8 and b <= 90 as uint8 or b >= 97 as uint8 and b <= 122 as uint8) {
+        return false
+      }
+      i += 1
+    }
+    return n > 0
+  }
+  func isAlnum() -> bool {
+    let n = self.len()
+    var i: int = 0
+    while i < n {
+      let b = __cstr_byte_at(self.storage, i)
+      if not (b >= 48 as uint8 and b <= 57 as uint8
+        or b >= 65 as uint8 and b <= 90 as uint8
+        or b >= 97 as uint8 and b <= 122 as uint8) {
+        return false
+      }
+      i += 1
+    }
+    return n > 0
+  }
+  func isSpace() -> bool {
+    let n = self.len()
+    var i: int = 0
+    while i < n {
+      if not __str_byte_is_ascii_whitespace(__cstr_byte_at(self.storage, i)) {
+        return false
+      }
+      i += 1
+    }
+    return n > 0
   }
   func iter() -> str_iter {
     return str_iter(self)
@@ -687,6 +1240,64 @@ export class str_iter impl Iterator<uint8> {
     var v = __cstr_byte_at(self.source.storage, self.scan)
     self.scan += 1
     return v
+  }
+}
+
+/**
+ * The one-byte string for a byte value (`chr(65)` is "A"; 0 gives "").
+ */
+export func chr(byte: int) -> str {
+  var buf: cstr = calloc(2, 1) as cstr
+  __cstr_byte_set(buf, 0, byte as uint8)
+  let out = str(buf)
+  free(buf)
+  return out
+}
+
+/**
+ * The first byte of text as 0-255 (`ord("A")` is 65), or -1 for "".
+ */
+export func ord(text: str) -> int {
+  return text.byteAt(0)
+}
+
+/**
+ * Builds a string piece by piece in linear time (`s = s + piece` in a loop copies the whole
+ * string on every step).
+ */
+export class StringBuilder impl Display {
+  private var parts: list<str>
+  private var size: int = 0
+
+  func new() {
+    self.parts = []
+  }
+  func append(text: str) -> StringBuilder {
+    self.parts.push(text)
+    self.size += text.len()
+    return self
+  }
+  func appendLine(text: str) -> StringBuilder {
+    self.append(text)
+    return self.append("\n")
+  }
+  func len() -> int {
+    return self.size
+  }
+  func isEmpty() -> bool {
+    return self.size == 0
+  }
+  func clear() {
+    self.parts = []
+    self.size = 0
+  }
+  func str() -> str {
+    let joined = "".join(self.parts)
+    // Keep one piece, so building again later does not join everything a second time.
+    if self.parts.len() > 1 {
+      self.parts = [joined]
+    }
+    return joined
   }
 }
 
@@ -854,12 +1465,67 @@ export func print<T: Display>(value: T) {
 }
 
 /**
+ * Prints an optional value, or "null", as string interpolation writes it.
+ *
+ * @param text Value to print.
+ */
+export func print(text: str?) {
+  print("${text}")
+}
+
+export func print(num: int?) {
+  print("${num}")
+}
+
+export func print(num: float?) {
+  print("${num}")
+}
+
+export func print(value: bool?) {
+  print("${value}")
+}
+
+/** Prints an optional Display value with its str(), or "null". */
+export func print<T: Display>(value: T?) {
+  if value is null {
+    print("null")
+  } else {
+    print(value.str())
+  }
+}
+
+/**
  * Prints an integer followed by a newline.
  *
  * @param num Integer value to print.
  */
 export func print(num: int) {
   printf("%lld\n", num)
+}
+
+/** Prints a 32-bit integer followed by a newline. */
+export func print(num: int32) {
+  printf("%lld\n", num as int)
+}
+
+/** Prints a 16-bit integer followed by a newline. */
+export func print(num: int16) {
+  printf("%lld\n", num as int)
+}
+
+/** Prints an unsigned 64-bit integer followed by a newline. */
+export func print(num: uint64) {
+  printf("%llu\n", num)
+}
+
+/** Prints an unsigned 32-bit integer followed by a newline. */
+export func print(num: uint32) {
+  printf("%llu\n", num as uint64)
+}
+
+/** Prints an unsigned 16-bit integer followed by a newline. */
+export func print(num: uint16) {
+  printf("%llu\n", num as uint64)
 }
 
 /**

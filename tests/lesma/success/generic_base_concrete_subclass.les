@@ -1,0 +1,49 @@
+// A concrete subclass of a generic class, with no other use of that specialization: `super.new`,
+// `super.method()` and inherited methods need the specialization's methods emitted. The base is
+// declared here (`Base`) and in another module (`Box`).
+from "cross_module_methods_mod.les" import Box
+
+class Base<T> {
+  var v: T
+
+  func new(v: T) {
+    self.v = v
+  }
+
+  func get() -> T {
+    return self.v
+  }
+
+  func describe() -> str {
+    return "base"
+  }
+}
+
+class Child : Base<int> {
+  func new(v: int) {
+    super.new(self, v)
+  }
+
+  overload func get() -> int {
+    return super.get() + 1
+  }
+}
+
+class IntBox : Box<int> {
+  func new(v: int) {
+    super.new(self, v)
+  }
+
+  overload func getOr(d: int = 8) -> int {
+    return super.getOr() * 100 + d
+  }
+}
+
+let c = Child(4)
+if c.get() != 5 or c.describe() != "base" or c.v != 4 {
+  exit(1)
+}
+let b = IntBox(2)
+if b.getOr() != 308 or b.getOr(1) != 301 or b.v != 2 {
+  exit(2)
+}

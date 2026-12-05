@@ -1,0 +1,31 @@
+// Raw pointer casts and `&x` on plain variables, for C out-parameters.
+func extern strtod(s: cstr, end: *int) -> float
+
+func extern memcpy(dest: cstr, src: cstr, n: int) -> cstr
+
+let text: str = "2.5rest"
+var end: int = 0
+let value = strtod(text.cstr(), &end)
+if value != 2.5 or end - text.cstr() as int != 3 {
+  exit(1)
+}
+var buf = calloc(16, 1)
+var seven: int = 7
+memcpy((buf as int + 8) as cstr, &seven as cstr, 8)
+let second = (buf as int + 8) as *int
+if *second != 7 {
+  exit(2)
+}
+let low = buf as *int32
+if *low as int != 0 {
+  exit(3)
+}
+let nothing = 0 as *int8
+if nothing as int != 0 {
+  exit(4)
+}
+var flag: bool = false
+let flagPtr = &flag
+if flagPtr is not *bool {
+  exit(5)
+}

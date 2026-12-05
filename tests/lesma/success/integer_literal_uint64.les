@@ -1,0 +1,33 @@
+// Literals above INT64_MAX are uint64 values with exactly the written bits.
+func low32(x: uint64) -> uint64 {
+  return x & 0xFFFFFFFF
+}
+
+let offset: uint64 = 0xcbf29ce484222325
+let cast = 0xcbf29ce484222325 as uint64
+let inferred = 0xcbf29ce484222325
+if offset != cast or inferred != offset {
+  exit(1)
+}
+if (offset >> 32) as int != 3421674724 {
+  exit(1)
+}
+if low32(0xcbf29ce484222325) != 0x84222325 {
+  exit(1)
+}
+let maxValue: uint64 = 18446744073709551615
+if maxValue != 0xFFFFFFFFFFFFFFFF or maxValue >> 63 != 1 {
+  exit(1)
+}
+if 0b1000000000000000000000000000000000000000000000000000000000000000 >> 63 != 1 {
+  exit(1)
+}
+// The negated magnitude 2^63 is INT64_MIN, an int.
+let minValue = -9223372036854775808
+if minValue != -9223372036854775807 - 1 or minValue >= 0 {
+  exit(1)
+}
+let table: list<uint64> = [0x428a2f98d728ae22, 1, 0xffffffffffffffff]
+if table[0] >> 32 != 0x428a2f98 or table[2] != maxValue {
+  exit(1)
+}

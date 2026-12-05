@@ -1,0 +1,25 @@
+// `from m import <global>` binds the global itself, not the import.
+from "import_from_global_module.les" import scale, counter, bump
+from "import_from_global_module.les" import counter as hits
+import "import_from_global_module.les"
+
+let doubled: float = scale * 2.0
+if doubled != 9.0 {
+  exit(1)
+}
+if counter != 1 or hits != 1 {
+  exit(2)
+}
+// Writes and reads go to the module's one variable, however it is named.
+counter = counter + 5
+if import_from_global_module.counter != 6 or hits != 6 {
+  exit(3)
+}
+bump()
+if counter != 7 {
+  exit(4)
+}
+import_from_global_module.counter = 10
+if counter != 10 {
+  exit(5)
+}

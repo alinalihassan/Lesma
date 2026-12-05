@@ -1,0 +1,4 @@
+func f() -> int8 {
+  return -129
+}
+print(f())

@@ -1,0 +1,21 @@
+// Methods of a generic class taking the class (or another generic) over the same parameter.
+class Box<T> {
+  var value: T
+
+  func pick(other: Box<T>) -> T {
+    return other.value
+  }
+  func count(xs: list<T>) -> int {
+    return xs.len()
+  }
+}
+let a = Box<int>(1)
+if a.pick(Box<int>(2)) != 2 or a.count([1, 2, 3]) != 3 {
+  exit(1)
+}
+var names: list<str> = ["a"]
+let more: list<str> = ["b", "c"]
+names.extend(more)
+if names.len() != 3 or names[2] != "c" {
+  exit(2)
+}

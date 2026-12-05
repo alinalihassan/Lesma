@@ -23,6 +23,23 @@ Decimal literals are unchanged. Only a single leading `0` is allowed before the 
 let n = 0b01010101 + 0x10 + 0o17
 ```
 
+An integer literal is an `int` (64-bit signed). A literal above `9223372036854775807` (the largest
+`int`) but within 64 bits is a `uint64` with exactly the written bits, so 64-bit constants can be
+written directly; one beyond 64 bits is an error. `-9223372036854775808` is the smallest `int`.
+
+```les
+let fnvOffset: uint64 = 0xcbf29ce484222325
+```
+
+A floating-point literal has a fractional part, an exponent (`e` or `E`, an optional sign, then
+digits), or both:
+
+```les
+let tolerance = 1e-9
+let rate = 2.5E+3
+let avogadro = 6.02e23
+```
+
 ## Strings
 
 String literals use double quotes. You can splice values into a string with **`${…}`**:
@@ -32,6 +49,15 @@ let name: str = "Lesma"
 print("Hello, ${name}!")
 let n: int = 7
 print("n=${n}")
+```
+
+An interpolated value can be a `str`, a number, a `bool`, a value whose class or enum implements
+**`Display`** (its `str()` is used, also through a `Display`-typed value), or an optional of any
+of these, which is written as its payload or `null`:
+
+```les
+let missing: int? = null
+print("got ${missing}") // got null
 ```
 
 For calling C libraries and using nul-terminated string parameters, see [Foreign Function Interface](/docs/language/ffi).

@@ -1,0 +1,46 @@
+// The same name declared in sibling and nested blocks: each declaration gets its own storage and
+// initializer, and an inner one stops shadowing at the end of its block.
+func pick(n: int) -> int {
+  var i: int = 0
+  while i < n {
+    if i == 1 {
+      var e: int = 5
+      e += 0
+    }
+    i += 1
+  }
+  if n > 0 {
+    var e: int = 9
+    return e
+  }
+  return 0
+}
+if pick(3) != 9 {
+  exit(1)
+}
+var total = 0
+var i = 0
+while i < 3 {
+  var x: int = i * 10
+  if i == 1 {
+    var x: int = 100
+    total += x
+  }
+  total += x
+  i += 1
+}
+if total != 130 {
+  exit(2)
+}
+var seen = ""
+if true {
+  let label: str = "first"
+  seen = seen + label
+}
+if true {
+  let label: str = "second"
+  seen = seen + label
+}
+if seen != "firstsecond" {
+  exit(3)
+}

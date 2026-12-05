@@ -242,8 +242,20 @@ auto Codegen::emitInterpolationExprToCstr(std::unique_ptr<lesma::Value>& result,
   result = expr->accept(*this);
   std::unique_ptr<lesma::Value> v = std::move(result);
   setDebugLoc(span);
+  return emitInterpolationValueToCstr(span, v.get(), exprTy);
+}
+
+auto Codegen::emitDisplayStrCall(llvm::SMRange span, lesma::Value* value)
+    -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  return callMethodByName(result, span, value, "str", {});
+}
+
+auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, lesma::Type* exprTy)
+    -> llvm::Value* {
   if (isStrBoxLesmaType(exprTy)) {
-    std::unique_ptr<lesma::Value> cstrV = callMethodByName(result, span, v.get(), "cstr", {});
+    std::unique_ptr<lesma::Value> result;
+    std::unique_ptr<lesma::Value> cstrV = callMethodByName(result, span, v, "cstr", {});
     return cstrV->getLlvmValue();
   }
   if (exprTy->is(BaseType::TY_STRING)) {
@@ -260,7 +272,87 @@ auto Codegen::emitInterpolationExprToCstr(std::unique_ptr<lesma::Value>& result,
     llvm::Value* falseStr = builder->CreateGlobalString("false");
     return builder->CreateSelect(v->getLlvmValue(), trueStr, falseStr);
   }
+  if (lesma::Type* payloadTy = getOptionalPayloadType(exprTy); payloadTy != nullptr) {
+    llvm::Value* isNull = emitOptionalIsNull(v);
+    llvm::Function* parent = builder->GetInsertBlock()->getParent();
+    auto* someBlock = llvm::BasicBlock::Create(theModule->getContext(), "ip.opt.some", parent);
+    auto* noneBlock = llvm::BasicBlock::Create(theModule->getContext(), "ip.opt.none", parent);
+    auto* mergeBlock = llvm::BasicBlock::Create(theModule->getContext(), "ip.opt.merge", parent);
+    builder->CreateCondBr(isNull, noneBlock, someBlock);
+    builder->SetInsertPoint(someBlock);
+    auto payload = materializeNarrowedUnionValue(v, payloadTy, "ip.opt.payload");
+    llvm::Value* someText = emitInterpolationValueToCstr(span, payload.get(), payloadTy);
+    llvm::BasicBlock* someIncoming = builder->GetInsertBlock();
+    builder->CreateBr(mergeBlock);
+    builder->SetInsertPoint(noneBlock);
+    llvm::Value* noneText = builder->CreateGlobalString("null");
+    builder->CreateBr(mergeBlock);
+    builder->SetInsertPoint(mergeBlock);
+    llvm::PHINode* phi = builder->CreatePHI(builder->getPtrTy(), 2U, "ip.opt.text");
+    phi->addIncoming(someText, someIncoming);
+    phi->addIncoming(noneText, noneBlock);
+    return phi;
+  }
+  if (exprTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
+                       BaseType::TY_TRAIT_EXISTENTIAL})) {
+    // Display: the C string of `value.str()`, which has to outlive it, so the box is kept.
+    auto text = emitDisplayStrCall(span, v);
+    std::unique_ptr<lesma::Value> result;
+    return callMethodByName(result, span, text.get(), "cstr", {})->getLlvmValue();
+  }
   throw CodegenError(span, "Unsupported string interpolation type");
+}
+
+auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
+                                               std::unique_ptr<lesma::Value> value,
+                                               lesma::Type* valueTy, lesma::Type* strClass)
+    -> std::unique_ptr<lesma::Value> {
+  // Every path hands back a +1 box, so the optional's two arms can meet in one phi.
+  auto owned = [this](std::unique_ptr<lesma::Value> box) -> std::unique_ptr<lesma::Value> {
+    if (!box->getArcOwnedValue()) {
+      emitRetainLoadedValue(box->getType(), box->getLlvmValue());
+      box->setArcOwnedValue(true);
+    }
+    return box;
+  };
+  if (isStrBoxLesmaType(valueTy)) {
+    return owned(std::move(value));
+  }
+  if (lesma::Type* payloadTy = getOptionalPayloadType(valueTy); payloadTy != nullptr) {
+    llvm::Value* isNull = emitOptionalIsNull(value.get());
+    llvm::Function* parent = builder->GetInsertBlock()->getParent();
+    auto* someBlock = llvm::BasicBlock::Create(theModule->getContext(), "ip.opt.some", parent);
+    auto* noneBlock = llvm::BasicBlock::Create(theModule->getContext(), "ip.opt.none", parent);
+    auto* mergeBlock = llvm::BasicBlock::Create(theModule->getContext(), "ip.opt.merge", parent);
+    builder->CreateCondBr(isNull, noneBlock, someBlock);
+    builder->SetInsertPoint(someBlock);
+    // The payload is borrowed from the optional.
+    auto payload = materializeNarrowedUnionValue(value.get(), payloadTy, "ip.opt.payload");
+    payload->setArcOwnedValue(false);
+    auto someText = emitInterpolationValueToBoxedStr(span, std::move(payload), payloadTy, strClass);
+    llvm::BasicBlock* someIncoming = builder->GetInsertBlock();
+    builder->CreateBr(mergeBlock);
+    builder->SetInsertPoint(noneBlock);
+    auto noneText = emitBoxedStrLiteralText(span, "null", strClass);
+    llvm::BasicBlock* noneIncoming = builder->GetInsertBlock();
+    builder->CreateBr(mergeBlock);
+    builder->SetInsertPoint(mergeBlock);
+    llvm::PHINode* phi = builder->CreatePHI(someText->getLlvmValue()->getType(), 2U, "ip.opt.text");
+    phi->addIncoming(someText->getLlvmValue(), someIncoming);
+    phi->addIncoming(noneText->getLlvmValue(), noneIncoming);
+    releaseOwnedTemporary(value.get());
+    auto out = std::make_unique<Value>("", someText->getType(), phi);
+    out->setArcOwnedValue(true);
+    return out;
+  }
+  if (valueTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
+                        BaseType::TY_TRAIT_EXISTENTIAL})) {
+    auto text = owned(emitDisplayStrCall(span, value.get()));
+    releaseOwnedTemporary(value.get());
+    return text;
+  }
+  llvm::Value* c = emitInterpolationValueToCstr(span, value.get(), valueTy);
+  return emitBoxedStrWithCstrField(span, c, strClass);
 }
 
 auto Codegen::emitInterpolationExprToBoxedStr(std::unique_ptr<lesma::Value>& result,
@@ -272,8 +364,10 @@ auto Codegen::emitInterpolationExprToBoxedStr(std::unique_ptr<lesma::Value>& res
     setDebugLoc(span);
     return std::move(result);
   }
-  llvm::Value* c = emitInterpolationExprToCstr(result, span, expr, exprTy);
-  return emitBoxedStrWithCstrField(span, c, strClass);
+  result = expr->accept(*this);
+  std::unique_ptr<lesma::Value> v = std::move(result);
+  setDebugLoc(span);
+  return emitInterpolationValueToBoxedStr(span, std::move(v), exprTy, strClass);
 }
 
 auto Codegen::visit(const StringInterpolation* node) -> std::unique_ptr<lesma::Value> {

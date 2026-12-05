@@ -1,0 +1,8 @@
+// `module.Type` only names exported types.
+import "../success/qualified_type_not_exported_module.les" as m
+
+func f(h: m.Hidden) -> int {
+  return h.v
+}
+
+print(m.one())

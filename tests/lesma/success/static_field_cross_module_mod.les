@@ -1,0 +1,11 @@
+// Helper module for static_field_cross_module.les.
+export class Counter {
+  static var count: int = 41
+  static let limit: int = 7
+  static var label: str = "counter"
+
+  static func bump() -> int {
+    Counter.count += 1
+    return Counter.count
+  }
+}

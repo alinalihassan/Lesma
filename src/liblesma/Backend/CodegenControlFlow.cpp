@@ -237,6 +237,12 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     throw CodegenError(node->getSpan(), "Missing loop variable symbol for for-in");
   }
   lesma::Type* loopVarType = loopVar->getType();
+  if (loopVar->getLlvmValue() == nullptr && !currentGenericTypes.empty() &&
+      typeContainsUnboundGeneric(loopVarType)) {
+    // A specialized generic body: the cloned symbol still has the template's type (`T`).
+    loopVarType = substituteTypeForSpecializationEnv(loopVarType, currentGenericTypes);
+    loopVar->setType(loopVarType);
+  }
   getOrCreateLlvmType(loopVarType);
   llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
   bool const useArrayIndex = listType != nullptr && listType->is(BaseType::TY_ARRAY) &&
@@ -280,6 +286,20 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     getOrCreateLlvmType(listType);
     indexPtr = createAllocaInEntry(parentFct, builder->getInt64Ty(), "for.index");
     builder->CreateStore(builder->getInt64(0), indexPtr);
+  }
+
+  // A temporary iterable (`for x in [1, 2]`, `for c in "ab"`) stays alive for the whole loop: the
+  // indexed path reads the list directly and a str iterator borrows the string's bytes. It is
+  // held in a tracked slot, so a `return` inside the loop releases it too.
+  llvm::AllocaInst* iterableSlot = nullptr;
+  if (iterable->getArcOwnedValue() && iterable->getLlvmValue() != nullptr &&
+      iterable->getLlvmValue()->getType()->isPointerTy() &&
+      TypeUtils::isArcReferenceType(iterable->getType())) {
+    iterableSlot = createAllocaInEntry(parentFct, builder->getPtrTy(), "for.iterable.slot");
+    emitEntryNullInit(iterableSlot, builder->getPtrTy());
+    builder->CreateStore(iterable->getLlvmValue(), iterableSlot);
+    registerArcOwnedSlot(iterableSlot, iterable->getType(), false);
+    iterable->setArcOwnedValue(false);
   }
 
   breakBlocks.push(bEnd);
@@ -377,9 +397,11 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     emitArcReleaseNullable(builder->CreateLoad(builder->getPtrTy(), iteratorSlot, "for.iter"));
     builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), iteratorSlot);
   }
-  // A temporary iterable (`for x in [1, 2]`, `for c in "ab"`) stays alive for the whole loop: the
-  // indexed path reads the list directly and a str iterator borrows the string's bytes. Release
-  // it once the loop is done (no-op when `iter()` already released it).
+  if (iterableSlot != nullptr) {
+    emitArcReleaseNullable(builder->CreateLoad(builder->getPtrTy(), iterableSlot, "for.iterable"));
+    builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), iterableSlot);
+  }
+  // Any other owned temporary iterable (no-op when `iter()` already released it).
   releaseOwnedTemporary(iterable.get());
   breakBlocks.pop();
   continueBlocks.pop();
@@ -684,7 +706,34 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
                          llvm::Value* enumSlot) -> void {
     builder->SetInsertPoint(armBlock);
     SymbolTable* savedScope = scope;
-    scope = scope->createChildBlock("match_arm_codegen");
+    // Use the typechecker's arm scope, as `for` bodies do: names inside the arm (a `for` body's
+    // scope chain included) resolve to its symbols, so bindings and locals must be filled in there.
+    scope = arm.bodyScope != nullptr ? remapCodegenTemplateBodyScope(arm.bodyScope)
+                                     : scope->createChildBlock("match_arm_codegen");
+    auto bindPayload = [this](const std::string& name, Type* bindingType, llvm::Value* llvmValue) {
+      if (bindingType != nullptr && bindingType->is(BaseType::TY_CLASS)) {
+        // A class payload is a reference: typed like a class local, so a lambda capturing it
+        // stores the pointer rather than copying the object.
+        bindingType = types.pointerTo(bindingType, builder->getPtrTy());
+      }
+      Value* binding = nullptr;
+      for (auto* symbol : scope->getSymbols()) {
+        if (symbol->getName() == name) {
+          binding = symbol;
+          break;
+        }
+      }
+      if (binding == nullptr) {
+        auto owned = std::make_unique<Value>(name, bindingType, llvmValue);
+        binding = owned.get();
+        scope->insertSymbol(std::move(owned));
+      }
+      binding->setType(bindingType);
+      binding->setLlvmValue(llvmValue);
+      binding->setCategory(ValueCategory::DIRECT_VALUE);
+      binding->setStoresFuncValuePair(bindingType != nullptr &&
+                                      bindingType->is(BaseType::TY_FUNCTION));
+    };
     if (arm.pattern.kind == MatchPatternKind::VARIANT && enumSlot != nullptr) {
       Type* enumType = scrutineeType;
       EnumVariant* variant = enumType->getEnumVariants()[arm.pattern.resolvedVariantIndex];
@@ -693,14 +742,8 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
             emitEnumPayloadLoadFromSlot(enumSlot, enumType, arm.pattern.resolvedVariantIndex);
         if (variant->payloadTypes.size() == 1U) {
           if (!arm.pattern.bindings.empty() && arm.pattern.bindings.front() != "_") {
-            Type* bindingType = specializeMatchType(variant->payloadTypes.front());
-            auto binding =
-                std::make_unique<Value>(arm.pattern.bindings.front(), bindingType, payload);
-            binding->setCategory(ValueCategory::DIRECT_VALUE);
-            if (bindingType != nullptr && bindingType->is(BaseType::TY_FUNCTION)) {
-              binding->setStoresFuncValuePair(true);
-            }
-            scope->insertSymbol(std::move(binding));
+            bindPayload(arm.pattern.bindings.front(),
+                        specializeMatchType(variant->payloadTypes.front()), payload);
           }
         } else {
           for (size_t i = 0; i < arm.pattern.bindings.size() && i < variant->payloadTypes.size();
@@ -710,13 +753,8 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
             }
             llvm::Value* elem =
                 builder->CreateExtractValue(payload, {static_cast<unsigned>(i)}, "match.bind");
-            Type* bindingType = specializeMatchType(variant->payloadTypes[i]);
-            auto binding = std::make_unique<Value>(arm.pattern.bindings[i], bindingType, elem);
-            binding->setCategory(ValueCategory::DIRECT_VALUE);
-            if (bindingType != nullptr && bindingType->is(BaseType::TY_FUNCTION)) {
-              binding->setStoresFuncValuePair(true);
-            }
-            scope->insertSymbol(std::move(binding));
+            bindPayload(arm.pattern.bindings[i], specializeMatchType(variant->payloadTypes[i]),
+                        elem);
           }
         }
       }
@@ -725,6 +763,11 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
     scope = savedScope;
     if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
         currentBlock != nullptr && currentBlock->hasTerminator()) {
+      return;
+    }
+    if (expressionCallsStdlibBaseLesExit(arm.body.get()) && currentFunction == nullptr) {
+      // Top-level code: `exit` does not return, so the arm yields no value.
+      builder->CreateUnreachable();
       return;
     }
     if (expressionCallsStdlibBaseLesExit(arm.body.get()) && currentFunction != nullptr) {
@@ -897,8 +940,8 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
 auto Codegen::visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  SymbolTable* savedScope = scope;
-  scope = scope->createChildBlock("block_expr");
+  // A block expression is a match arm's body: its locals live in the arm's scope (the
+  // typechecker declares them there), so it opens no scope of its own.
   if (node->getBody() != nullptr) {
     result = node->getBody()->accept(*this);
   }
@@ -906,17 +949,14 @@ auto Codegen::visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> {
       currentBlock != nullptr && currentBlock->hasTerminator()) {
     result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
                                      nullptr);
-    scope = savedScope;
     return result;
   }
   if (node->getTailExpr() != nullptr) {
     result = node->getTailExpr()->accept(*this);
-    scope = savedScope;
     return result;
   }
   result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
                                    nullptr);
-  scope = savedScope;
   return result;
 }
 

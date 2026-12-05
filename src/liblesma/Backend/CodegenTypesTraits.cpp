@@ -114,9 +114,11 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     std::vector<llvm::Type*> paramLLVMTypes;
     for (auto* paramType : node->getParams()) {
       result = paramType->accept(*this);
-      paramLLVMTypes.push_back(result->getType()->getLlvmType());
-      paramTypes.push_back(result->getType());
-      fields.push_back(std::make_unique<Field>(result->getName(), result->getType()));
+      // Class parameters are passed by pointer (Typechecker FUNC_TYPE does the same).
+      lesma::Type* paramTy = wrapNominalReturnAsPointer(result->getType());
+      paramLLVMTypes.push_back(paramTy->getLlvmType());
+      paramTypes.push_back(paramTy);
+      fields.push_back(std::make_unique<Field>(result->getName(), paramTy));
     }
 
     // With opaque pointers, function pointer types are just `ptr`
@@ -124,7 +126,7 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     // fields
     auto funcType =
         std::make_unique<Type>(BaseType::TY_FUNCTION, builder->getPtrTy(), std::move(fields));
-    funcType->setReturnType(retType->getType());
+    funcType->setReturnType(wrapNominalReturnAsPointer(retType->getType()));
     result = std::make_unique<Value>(cacheType(std::move(funcType)));
   } else if (node->getType() == TokenType::TUPLE_TYPE) {
     std::vector<std::unique_ptr<Field>> fields;
@@ -169,8 +171,16 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     getOrCreateLlvmType(type);
     result = std::make_unique<Value>(type);
   } else if (node->getType() == TokenType::CUSTOM_TYPE) {
-    const std::string lookupName = node->getLookupName();
-    auto git = currentGenericTypes.find(lookupName);
+    std::string lookupName = node->getLookupName();
+    // `module.Type`: the typechecker resolved it to the module's own symbol; the module's types
+    // are also in scope under their plain names.
+    Value* qualifiedSym = nullptr;
+    if (auto const dot = lookupName.find('.'); dot != std::string::npos) {
+      qualifiedSym = node->getResolvedSymbol();
+      lookupName = lookupName.substr(dot + 1U);
+    }
+    auto git =
+        qualifiedSym != nullptr ? currentGenericTypes.end() : currentGenericTypes.find(lookupName);
     if (git != currentGenericTypes.end()) {
       result = std::make_unique<Value>(git->second);
       result->setCategory(ValueCategory::TYPE_SYMBOL);
@@ -202,6 +212,15 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     }
     auto* typ = scope->lookupType(lookupName);
     auto* sym = scope->lookupStruct(lookupName);
+    if (qualifiedSym != nullptr && qualifiedSym->getType() != nullptr) {
+      // A local type of the same name must not stand in for the module's.
+      if (sym == nullptr || sym->getType() != qualifiedSym->getType()) {
+        sym = qualifiedSym;
+      }
+      if (typ != nullptr && typ != qualifiedSym->getType()) {
+        typ = qualifiedSym->getType();
+      }
+    }
     if (typ == nullptr && sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
     }
@@ -260,6 +279,7 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
           specializedClassTypeEnvs[typ] = env;
           specializedClassTemplateOf[typ] = templateType;
           specializedClassTypesByKey[registryKey] = typ;
+          TypeUtils::recordSpecialization(typ, templateType, genericParamNames, env);
 
           std::vector<std::unique_ptr<Field>> newFields;
           for (Field* field : templateType->getFields()) {
@@ -1057,8 +1077,8 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
     for (Parameter* p : req->getParameters()) {
       if (p->type != nullptr) {
         lesma::Type* pt = p->type->accept(*this)->getType();
-        getOrCreateLlvmType(pt);
-        tparams.push_back(pt->getLlvmType());
+        // As the implementing method declares it: class values travel as their handle.
+        tparams.push_back(getStoredAggregateFieldLlvmType(pt));
       }
     }
     retLesma = req->getReturnType()->accept(*this)->getType();
@@ -1068,7 +1088,8 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
     throw;
   }
   currentGenericTypes = std::move(savedGenerics);
-  llvm::Type* llvmRet = retLesma->getLlvmType();
+  llvm::Type* llvmRet = retLesma->is(BaseType::TY_VOID) ? retLesma->getLlvmType()
+                                                        : getStoredAggregateFieldLlvmType(retLesma);
   llvm::FunctionType* callTy = llvm::FunctionType::get(llvmRet, tparams, false);
   llvm::SmallVector<llvm::Value*, 8> callArgs;
   callArgs.push_back(payload);
@@ -1081,5 +1102,10 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
                                    nullptr);
   }
   llvm::Value* ret = builder->CreateCall(callTy, fnPtr, callArgs);
-  return std::make_unique<Value>("", retLesma, ret);
+  auto out = std::make_unique<Value>("", retLesma, ret);
+  // Calls return +1, as direct method calls do.
+  if (TypeUtils::containsArcManagedValue(retLesma)) {
+    out->setArcOwnedValue(true);
+  }
+  return out;
 }

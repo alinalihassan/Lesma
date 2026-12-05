@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include <llvm/Support/ErrorOr.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -66,9 +69,11 @@ public:
    *  normalized). Symbols named after a module's path use it, so objects compiled from the stdlib
    *  are the same wherever it is. */
   [[nodiscard]] static auto portablePath(const std::string& path) -> std::string;
-  /** Hash of the stdlib's file names and contents: equal for the built-in copy and an identical
-   *  copy on disk. The objects shipped with the compiler are keyed on it. */
-  [[nodiscard]] static auto contentHash() -> const std::string&;
+  /** Hash of the contents of the stdlib file \p path: equal for the built-in copy and an
+   *  identical copy on disk. The objects shipped with the compiler are keyed on the hashes of the
+   *  files a module is built from. Stdlib files read through \c openFile are hashed as they are
+   *  read, so this normally costs no I/O. */
+  [[nodiscard]] static auto sourceHash(const std::string& path) -> uint64_t;
 
   /** The built-in copy (generated). */
   [[nodiscard]] static auto embeddedFiles() -> std::span<const EmbeddedFile>;
@@ -85,6 +90,13 @@ private:
   [[nodiscard]] static auto resolve() -> State;
   [[nodiscard]] static auto normalize(const std::string& path) -> std::string;
   [[nodiscard]] static auto findEmbedded(std::string_view fileName) -> const EmbeddedFile*;
+  struct SourceHashes {
+    std::mutex mutex;
+    std::unordered_map<std::string, uint64_t> byPath;
+  };
+  [[nodiscard]] static auto sourceHashes() -> SourceHashes&;
+  /** Remembers the hash of stdlib file \p path, read as \p contents (see sourceHash). */
+  static auto recordSourceHash(const std::string& path, llvm::StringRef contents) -> uint64_t;
 };
 
 } // namespace lesma

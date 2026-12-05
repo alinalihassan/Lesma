@@ -1,0 +1,6 @@
+// A parameter of an unknown type is an error even though its calls are not reported again.
+func top(xs: list<Missing>) -> int {
+  return 1
+}
+
+print(top([1]))

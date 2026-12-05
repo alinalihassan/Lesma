@@ -1,0 +1,8 @@
+// A module with a non-exported class, for qualified_type_not_exported.les.
+class Hidden {
+  let v: int = 1
+}
+
+export func one() -> int {
+  return Hidden().v
+}

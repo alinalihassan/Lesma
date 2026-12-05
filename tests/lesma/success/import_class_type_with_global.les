@@ -1,0 +1,36 @@
+// An imported class stays usable as a type when a top-level value of that class exists.
+from "import_class_type_with_global_module.les" import Box
+
+let r = Box(42)
+let boxes: list<Box> = [r, Box(1)]
+
+func unwrap(g: Box) -> int {
+  return g.v
+}
+
+func total(xs: list<Box>) -> int {
+  var sum = 0
+  for b in xs {
+    sum = sum + b.v
+  }
+  return sum
+}
+
+func first(xs: list<Box>) -> Box? {
+  if xs.len() == 0 {
+    return null
+  }
+  return xs[0]
+}
+
+func make(n: int) -> Box {
+  return Box(n)
+}
+
+if unwrap(r) != 42 or total(boxes) != 43 or make(5).v != 5 {
+  exit(1)
+}
+let f = first(boxes)
+if f == null or f.v != 42 {
+  exit(2)
+}

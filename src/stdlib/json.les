@@ -184,19 +184,21 @@ export class Json impl Display {
 
   private func stringifyObject(values: dict<str, JsonValue>) -> Result<str, JsonErr> {
     var out: str = "{"
+    let keys = values.keys()
+    let vals = values.values()
     var i: int = 0
-    while i < values.len() {
+    while i < keys.len() {
       if i > 0 {
         out = out + ","
       }
-      let keyResult = self.stringifyString(values.keys[i])
+      let keyResult = self.stringifyString(keys[i])
       let keyText = match keyResult {
         Result.Ok(value) => value
         Result.Err(err) => {
           return Result<str, JsonErr>.Err(err)
         }
       }
-      let item: JsonValue = values.vals[i]
+      let item: JsonValue = vals[i]
       let valueResult = self.stringifyValue(item)
       let valueText = match valueResult {
         Result.Ok(value) => value

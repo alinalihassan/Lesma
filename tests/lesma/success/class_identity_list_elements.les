@@ -1,0 +1,16 @@
+// `==` / `!=` on class values without an operator compare identity, also for list elements
+// (typed by the class rather than a pointer to it).
+class Card {
+  var name: str
+}
+let a = Card("a")
+let cards = [a, Card("b"), a]
+if not (cards[0] == cards[2]) or cards[0] == cards[1] {
+  exit(1)
+}
+if cards[0] != cards[2] or not (cards[1] != cards[2]) {
+  exit(2)
+}
+if not (cards[0] == a) {
+  exit(3)
+}

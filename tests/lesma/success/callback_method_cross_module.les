@@ -1,0 +1,12 @@
+// Methods taking callbacks (func(Item), func(*Item), func(int), func(str)) called from another
+// module.
+from "callback_method_cross_module_mod.les" import Bag, Item
+import "callback_method_cross_module_mod.les" as cm
+
+let b = Bag().add("a").add("b")
+if b.render(func(i: Item) -> str => "<${i.name}>") != "<a><b>" { exit(1) }
+if b.renderPtr(func(i: Item) -> str => i.name) != "ab" { exit(2) }
+if b.total(func(n: int) -> int => n * 10) != 20 { exit(3) }
+if b.mapNames(func(s: str) -> str => s + s)[1] != "bb" { exit(4) }
+let c = cm.Bag().add("z")
+if c.render(func(i: Item) -> str => i.name) != "z" { exit(5) }

@@ -148,8 +148,7 @@ auto Typechecker::isMutableListReceiver(std::unique_ptr<lesma::Value>& result,
     if (lit->getType() != TokenType::IDENTIFIER) {
       return true;
     }
-    Value* symbol = scope->lookup(lit->getValue());
-    return symbol == nullptr || symbol->getMutability();
+    return !bindingForbidsContentMutation(scope->lookup(lit->getValue()));
   }
   if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     return isMutableListReceiver(result, sub->getLeft());
@@ -590,7 +589,18 @@ auto Typechecker::overloadArgTypesFromCall(std::unique_ptr<lesma::Value>& result
   }
   argTypes.reserve(fc->getArguments().size());
   for (Expression* arg : fc->getArguments()) {
-    visitExprWithExpectedType(result, arg, nullptr);
+    if (llvm::isa_and_present<ListLiteral, DictLiteral>(arg)) {
+      // `["a", null]` has no type of its own but fits a `list<str?>` parameter:
+      // retypeLiteralArgsForCandidates types it, or reports this error if nothing fits.
+      try {
+        visitExprWithExpectedType(result, arg, nullptr);
+      } catch (const TypeCheckError&) {
+        argTypes.push_back(types.primitive(BaseType::TY_VOID));
+        continue;
+      }
+    } else {
+      visitExprWithExpectedType(result, arg, nullptr);
+    }
     argTypes.push_back(typeAsPtrIfClassForOverload(result->getType()));
   }
   return argTypes;
@@ -623,6 +633,50 @@ auto Typechecker::lookupFunctionInScopeThenImportedModuleCaches(
                                                      requiredDeclaredInClass, requiredGenericArity);
     if (method != nullptr) {
       return method;
+    }
+  }
+  return nullptr;
+}
+
+auto Typechecker::lookupSpecializedMethod(const std::string& name,
+                                          const std::vector<Type*>& methodArgTypes,
+                                          Type* receiverTemplate,
+                                          const std::unordered_map<std::string, Type*>& env)
+    -> Value* {
+  std::vector<Value*> candidates = scope->functionsNamedInChain(name);
+  for (auto& [_, cachedModule] : importedModuleCache) {
+    if (cachedModule != nullptr && cachedModule->rootScope != nullptr) {
+      std::vector<Value*> more = cachedModule->rootScope->functionsNamedInChain(name);
+      candidates.insert(candidates.end(), more.begin(), more.end());
+    }
+  }
+  auto classOf = [](Type* t) -> Type* {
+    if (t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
+      return t->getElementType();
+    }
+    return t;
+  };
+  for (Value* candidate : candidates) {
+    Type* declaredIn = candidate->getMemberDeclaredInClass();
+    if (declaredIn == nullptr || !declaredIn->isEqual(receiverTemplate) ||
+        candidate->getType()->isVarArgs()) {
+      continue;
+    }
+    std::vector<Field*> const formals = candidate->getType()->getFields();
+    if (formals.size() != methodArgTypes.size() || formals.empty()) {
+      continue;
+    }
+    bool matches = true;
+    // formals[0] / methodArgTypes[0] are the receiver, already known to be this class.
+    for (size_t i = 1; i < formals.size() && matches; ++i) {
+      Type* formal = substituteInType(formals[i]->type, env);
+      Type* formalCls = classOf(formal);
+      Type* argCls = classOf(methodArgTypes[i]);
+      matches = formalCls != nullptr && argCls != nullptr &&
+                (argCls->isEqual(formalCls) || isAssignableTo(argCls, formalCls));
+    }
+    if (matches) {
+      return candidate;
     }
   }
   return nullptr;
@@ -822,6 +876,26 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
           result = std::move(out);
           return;
         }
+        // `module.Type` as a receiver (`net.TcpListener.bind(...)`, `mod.Color.Red`).
+        Value* typeMember = importScope->lookupStruct(idLit->getValue());
+        if (typeMember == nullptr || !isTypeSymbolForCustomTypeName(typeMember)) {
+          typeMember = importScope->lookup(idLit->getValue());
+        }
+        if (typeMember != nullptr && isTypeSymbolForCustomTypeName(typeMember) &&
+            typeMember->getType() != nullptr &&
+            typeMember->getType()->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+          if (!typeMember->isExported()) {
+            throw TypeCheckError(node->getSpan(), "Type '{}' is not exported by module `{}`",
+                                 idLit->getValue(), alias);
+          }
+          markImportNameStubUsedForQualifiedAccess(pathIt->second, idLit->getValue());
+          idLit->setResolvedSymbol(typeMember);
+          auto out = std::make_unique<Value>(*typeMember);
+          out->setType(materializeImportedType(typeMember->getType()));
+          out->setCategory(ValueCategory::TYPE_SYMBOL);
+          result = std::move(out);
+          return;
+        }
       }
     }
   }
@@ -864,8 +938,27 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
         if (func != nullptr) {
           markImportNameStubUsedForQualifiedAccess(pathIt->second, fc->getName());
           fc->setResolvedSymbol(func);
-          Type* retType = func->getType()->getReturnType();
-          result = std::make_unique<Value>(retType != nullptr ? materializeImportedType(retType)
+          Type* funcType = materializeImportedType(func->getType());
+          Type* retType = funcType->getReturnType();
+          if (!funcType->getGenericParams().empty() && retType != nullptr) {
+            // `mod.f<T>(xs: list<T>) -> T`: bind T from the arguments as for an unqualified call.
+            std::unordered_map<std::string, Type*> env;
+            if (!fc->getExplicitTypeArgs().empty()) {
+              std::vector<Type*> explicitTypes;
+              collectExplicitTypesFromCallByVisit(result, fc, explicitTypes);
+              const auto& names = funcType->getGenericParams();
+              for (size_t i = 0; i < names.size() && i < explicitTypes.size(); ++i) {
+                env[names[i]] = explicitTypes[i];
+              }
+            } else {
+              auto fields = funcType->getFields();
+              for (size_t i = 0; i < fields.size() && i < argTypes.size(); ++i) {
+                inferGenericBindings(fields[i]->type, argTypes[i], env, fc->getSpan());
+              }
+            }
+            retType = wrapReturnTypeIfNominal(substituteInType(retType, env));
+          }
+          result = std::make_unique<Value>(retType != nullptr ? retType
                                                               : types.primitive(BaseType::TY_VOID));
           return;
         }
@@ -874,6 +967,70 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
     visitCallArgumentsIgnoringResult(fc);
   }
   result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
+}
+
+auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result,
+                                                 const FuncCall* call,
+                                                 const std::vector<Value*>& candidates,
+                                                 std::vector<Type*>& argTypes,
+                                                 const std::unordered_map<std::string, Type*>* env)
+    -> bool {
+  const std::vector<Expression*> args = call->getArguments();
+  std::vector<size_t> literalArgs;
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i])) {
+      literalArgs.push_back(i);
+    }
+  }
+  if (literalArgs.empty() || argTypes.size() < args.size()) {
+    return false;
+  }
+  // argTypes may start with the receiver (`self`), which the call's arguments do not list.
+  size_t const argTypesOffset = argTypes.size() - args.size();
+  for (Value* candidate : candidates) {
+    Type* fnType = candidate != nullptr ? candidate->getType() : nullptr;
+    if (fnType == nullptr || !fnType->is(BaseType::TY_FUNCTION) ||
+        !fnType->getGenericParams().empty()) {
+      continue;
+    }
+    std::vector<Field*> const formals = fnType->getFields();
+    if (formals.size() != argTypesOffset + args.size()) {
+      continue;
+    }
+    std::vector<Type*> retyped = argTypes;
+    bool fits = true;
+    for (size_t i : literalArgs) {
+      Type* formal = formals[argTypesOffset + i]->type;
+      if (env != nullptr && !env->empty() && formal != nullptr) {
+        formal = substituteInType(formal, *env); // `list<K>` of `Set<int>` is `list<int>`
+      }
+      if (formal != nullptr && formal->is(BaseType::TY_PTR) &&
+          formal->getElementType() != nullptr && formal->getElementType()->is(BaseType::TY_CLASS)) {
+        formal = formal->getElementType();
+      }
+      if (formal == nullptr || formal->is(BaseType::TY_GENERIC)) {
+        fits = false; // a type parameter is inferred from the argument, not the other way round
+        break;
+      }
+      try {
+        visitExprWithExpectedType(result, args[i], formal);
+      } catch (const TypeCheckError&) {
+        fits = false;
+        break;
+      }
+      retyped[argTypesOffset + i] = typeAsPtrIfClassForOverload(result->getType());
+    }
+    if (fits) {
+      argTypes = std::move(retyped);
+      return true;
+    }
+  }
+  // None fits: type the literals on their own again (as the failed lookup saw them); one that
+  // has no type of its own reports why here.
+  for (size_t i : literalArgs) {
+    visitExprWithExpectedType(result, args[i], nullptr);
+  }
+  return false;
 }
 
 auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<lesma::Value>& result,
@@ -970,21 +1127,9 @@ void Typechecker::tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::V
         dotLeftDenotesTypeName = true;
       }
     }
-  } else if (auto pathIt = importAliasToPath.find(leftLit->getValue());
-             pathIt != importAliasToPath.end()) {
-    if (SymbolTable* imp = getOrTypecheckImport(pathIt->second)) {
-      if (auto* rightId = llvm::dyn_cast_if_present<Literal>(node->getRight());
-          rightId != nullptr && rightId->getType() == TokenType::IDENTIFIER) {
-        if (Value* exported = imp->lookup(rightId->getValue());
-            exported != nullptr && exported->getType() != nullptr &&
-            exported->getType()->isOneOf(
-                {BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TRAIT_EXISTENTIAL})) {
-          base = materializeImportedType(exported->getType());
-          dotLeftDenotesTypeName = true;
-        }
-      }
-    }
   }
+  // `alias.Type` (a module imported as `alias`) is a type receiver for the enclosing dot:
+  // handleDotOpTyImportReceiver yields it.
 }
 
 void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& result, Type* unionTy,
@@ -1286,7 +1431,14 @@ auto Typechecker::lookupZeroArgConstructorForAllocatedClass(SymbolTable* tab, Ty
         continue;
       }
       auto const& fields = candidate->getType()->getFields();
-      if (fields.size() != 1U || fields[0] == nullptr || fields[0]->type == nullptr) {
+      if (fields.empty() || fields[0] == nullptr || fields[0]->type == nullptr) {
+        continue;
+      }
+      // `new(self)`, or one whose other parameters all have defaults (`Shape()` for
+      // `new(name: str = "shape")`).
+      if (!llvm::all_of(llvm::drop_begin(fields), [](const Field* field) -> bool {
+            return field != nullptr && field->defaultValue != nullptr;
+          })) {
         continue;
       }
       Type* selfTy = fields[0]->type;
@@ -1331,6 +1483,11 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
     if (importedScope != nullptr) {
       sym = importedScope->lookup(importedName);
       callee = importedScope->lookupFunction(importedName, argTypes);
+      if (callee == nullptr &&
+          retypeLiteralArgsForCandidates(
+              result, node, importedScope->functionsNamedInChain(importedName), argTypes)) {
+        callee = importedScope->lookupFunction(importedName, argTypes);
+      }
       if (callee != nullptr) {
         funcCallResolvedViaImportedNameBinding = true;
       }
@@ -1459,9 +1616,32 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
     }
   }
   if (callee == nullptr) {
+    if (Value* broken = functionWithSignatureErrorsNamed(
+            scope->functionsNamedInChain(node->getName()), nullptr)) {
+      // Its declaration already reported why; don't add "Function not found" for every call.
+      node->setResolvedSymbol(broken);
+      Type* ret = broken->getType()->getReturnType();
+      result = std::make_unique<Value>(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
+      return true;
+    }
     throw TypeCheckError(node->getSpan(), "Function not found: {}", node->getName());
   }
   return false;
+}
+
+auto Typechecker::functionWithSignatureErrorsNamed(const std::vector<Value*>& candidates,
+                                                   Type* declaredInClass) const -> Value* {
+  for (Value* candidate : candidates) {
+    if (candidate == nullptr || !functionsWithSignatureErrors.contains(candidate)) {
+      continue;
+    }
+    Type* memberOf = candidate->getMemberDeclaredInClass();
+    if ((declaredInClass == nullptr && memberOf == nullptr) ||
+        (declaredInClass != nullptr && memberOf != nullptr && memberOf->isEqual(declaredInClass))) {
+      return candidate;
+    }
+  }
+  return nullptr;
 }
 
 auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
@@ -1490,6 +1670,12 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
           : std::optional<size_t>(node->getExplicitTypeArgs().size());
   Value* callee = scope->lookupFunction(node->getName(), argTypes, FunctionLookupKind::VALUE,
                                         nullptr, nullptr, explicitGenericArity);
+  if (callee == nullptr && !importedNameToSource.contains(node->getName()) &&
+      retypeLiteralArgsForCandidates(result, node, scope->functionsNamedInChain(node->getName()),
+                                     argTypes)) {
+    callee = scope->lookupFunction(node->getName(), argTypes, FunctionLookupKind::VALUE, nullptr,
+                                   nullptr, explicitGenericArity);
+  }
   bool funcCallResolvedViaImportedNameBinding = false;
   if (resolveFuncCallCalleeOrEarlyReturn(result, node, argTypes, importedScope,
                                          funcCallResolvedViaImportedNameBinding, callee)) {
@@ -1727,6 +1913,11 @@ void Typechecker::typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& res
   }
   Type* superTy = currentClassType->getClassSuperclass();
   std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+  // `super.new(self, ...)` passes the receiver; any other `super.method(...)` passes it implicitly
+  // (as codegen does), so the lookup sees it as the first argument either way.
+  if (fc->getName() != "new" || fc->getArguments().empty()) {
+    argTypes.insert(argTypes.begin(), typeAsPtrIfClassForOverload(currentClassType));
+  }
   SymbolTable* insertScope =
       currentMethodInsertScope != nullptr ? currentMethodInsertScope : scope->getParent();
   if (insertScope == nullptr) {
@@ -1807,8 +1998,108 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::V
     if (method == nullptr) {
       method = tryLookupFunctionViaDotImportLiterals(node, fc->getName(), methodArgTypes);
     }
+    // `"a,b".split(",")` must call `str.split`, even when a free `split(a: str, b: str)` exists:
+    // the receiver counts as its first argument, so a plain lookup can match the free function.
+    if (method != nullptr && !typeNameReceiver &&
+        method->getDeclarationKind() != ValueDeclarationKind::METHOD &&
+        receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+      for (Type* cls = receiverForLookup; cls != nullptr; cls = cls->getClassSuperclass()) {
+        if (Value* member = lookupFunctionInScopeThenImportedModuleCaches(
+                fc->getName(), methodArgTypes, cls, explicitMethodGenericArity);
+            member != nullptr) {
+          method = member;
+          break;
+        }
+      }
+    }
+    if (method == nullptr && !typeNameReceiver && !methodTypeEnv.empty()) {
+      method =
+          lookupSpecializedMethod(fc->getName(), methodArgTypes, receiverForLookup, methodTypeEnv);
+    }
+    // Inherited from a generic base specialization (`class Child : Base<int>` calling `get()`):
+    // the method is declared on the template, with the specialization's bindings.
+    if (method == nullptr && !typeNameReceiver && receiverForLookup->is(BaseType::TY_CLASS)) {
+      for (Type* sup = receiverForLookup->getClassSuperclass(); sup != nullptr && method == nullptr;
+           sup = sup->getClassSuperclass()) {
+        auto supTemplate = specializedTypeToTemplate.find(sup);
+        auto supEnv = specializedTypeEnv.find(sup);
+        if (supTemplate == specializedTypeToTemplate.end() || supEnv == specializedTypeEnv.end()) {
+          continue;
+        }
+        method = lookupSpecializedMethod(fc->getName(), methodArgTypes, supTemplate->second,
+                                         supEnv->second);
+        if (method != nullptr) {
+          methodTypeEnv = supEnv->second;
+        }
+      }
+    }
     if (method == nullptr) {
+      // `obj.f([1, 2])` with `f(xs: list<uint8>)`: type the literal by the method's parameter.
+      std::vector<Value*> candidates;
+      for (Value* candidate : scope->functionsNamedInChain(fc->getName())) {
+        candidates.push_back(candidate);
+      }
+      for (auto& [_, cachedModule] : importedModuleCache) {
+        if (cachedModule != nullptr && cachedModule->rootScope != nullptr) {
+          std::vector<Value*> more = cachedModule->rootScope->functionsNamedInChain(fc->getName());
+          candidates.insert(candidates.end(), more.begin(), more.end());
+        }
+      }
+      std::erase_if(candidates, [receiverForLookup](Value* candidate) {
+        Type* declaredIn = candidate->getMemberDeclaredInClass();
+        return declaredIn == nullptr || !declaredIn->isEqual(receiverForLookup);
+      });
+      if (retypeLiteralArgsForCandidates(result, fc, candidates, methodArgTypes, &methodTypeEnv)) {
+        method = lookupFunctionInScopeThenImportedModuleCaches(
+            fc->getName(), methodArgTypes, requiredDeclaredInClass, explicitMethodGenericArity);
+        if (method == nullptr && !typeNameReceiver && !methodTypeEnv.empty()) {
+          method = lookupSpecializedMethod(fc->getName(), methodArgTypes, receiverForLookup,
+                                           methodTypeEnv);
+        }
+      }
+    }
+    if (method == nullptr && !typeNameReceiver && receiverForLookup->is(BaseType::TY_CLASS)) {
+      // `obj.f(x)` with a field `f` holding a function: a call of the field's value, checked as
+      // a call of a function variable named `f` (codegen binds the loaded field the same way).
+      Type* fieldType = TypeUtils::findTypeInFields(base, fc->getName());
+      if (fieldType == nullptr) {
+        fieldType = TypeUtils::findTypeInFields(receiverForLookup, fc->getName());
+      }
+      if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
+        SymbolTable* const outer = scope;
+        scope = outer->createChildBlock("field_call");
+        auto binding = std::make_unique<Value>(fc->getName(), fieldType);
+        binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+        binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+        binding->setStoresFuncValuePair(true);
+        binding->setUsed(true);
+        scope->insertSymbol(std::move(binding));
+        try {
+          result = fc->accept(*this);
+        } catch (...) {
+          scope = outer;
+          throw;
+        }
+        scope = outer;
+        fc->setCallsFieldValue(true);
+        return;
+      }
+    }
+    if (method == nullptr) {
+      if (Value* broken = functionWithSignatureErrorsNamed(
+              scope->functionsNamedInChain(fc->getName()), receiverForLookup)) {
+        // Its declaration already reported why.
+        fc->setResolvedSymbol(broken);
+        Type* ret = broken->getType()->getReturnType();
+        result = std::make_unique<Value>(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
+        return;
+      }
       throw TypeCheckError(node->getSpan(), "Function not found: {}", fc->getName());
+    }
+    // On a specialized receiver (`Set<uint8>`), a literal argument the lookup accepted as
+    // `list<int>` for `list<uint8>` must still be built as the parameter's type.
+    if (!typeNameReceiver && !methodTypeEnv.empty()) {
+      (void) retypeLiteralArgsForCandidates(result, fc, {method}, methodArgTypes, &methodTypeEnv);
     }
     if (typeNameReceiver && fc->getName() != "new" && !method->isStaticMethod()) {
       throw TypeCheckError(node->getSpan(),

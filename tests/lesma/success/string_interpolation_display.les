@@ -1,0 +1,87 @@
+// `${value}` uses Display's `str()` for classes, generic classes and `Display`-typed values, and
+// writes optionals as their payload or "null".
+class Point impl Display {
+  let x: int
+  let y: int
+
+  func new(x: int, y: int) {
+    self.x = x
+    self.y = y
+  }
+  func str() -> str {
+    return "(${self.x}, ${self.y})"
+  }
+}
+
+class Wrapper<T> impl Display {
+  let inner: T
+
+  func new(inner: T) {
+    self.inner = inner
+  }
+  func str() -> str {
+    return "Wrapper"
+  }
+}
+
+func makePoint(n: int) -> Point {
+  return Point(n, n * 2)
+}
+
+func maybePoint(n: int) -> Point? {
+  if n > 0 {
+    return Point(n, 0)
+  }
+  return null
+}
+
+func maybeName(n: int) -> str? {
+  if n > 0 {
+    return "n" + "${n}"
+  }
+  return null
+}
+
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("got '${got}', want '${want}'")
+    exit(code)
+  }
+}
+
+let p = Point(1, 2)
+check("${p}", "(1, 2)", 1)
+check("p = ${p}!", "p = (1, 2)!", 2)
+check("${makePoint(3)} and ${makePoint(4)}", "(3, 6) and (4, 8)", 3)
+check("${Wrapper<int>(5)}", "Wrapper", 4)
+
+let d: Display = Point(7, 8)
+check("${d}", "(7, 8)", 5)
+
+let some = maybePoint(9)
+let none = maybePoint(0)
+check("${some}", "(9, 0)", 6)
+check("${none}", "null", 7)
+check("${maybePoint(2)}|${maybePoint(-1)}", "(2, 0)|null", 8)
+
+let i: int? = 42
+let ni: int? = null
+check("${i} ${ni}", "42 null", 9)
+check("${maybeName(3)} ${maybeName(0)}", "n3 null", 10)
+let b: bool? = false
+check("${b}", "false", 11)
+
+// In a loop, so leaked temporaries would show up under --arc-debug.
+var text = ""
+for k in range(0, 20) {
+  text = "${makePoint(k)}${maybePoint(k)}${maybeName(k)}"
+}
+check(text, "(19, 38)(19, 0)n19", 12)
+
+// print agrees with interpolation.
+print(p)
+print("${p}")
+print(d)
+print(i)
+print(ni)
+print(maybeName(1))

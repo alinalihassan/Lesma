@@ -1,0 +1,66 @@
+// Lambdas capture class locals and parameters by reference, and match payload bindings of every
+// kind (str, class, closure, multi-field).
+class Box {
+  var n: int
+}
+
+enum E {
+  S(str)
+  B(Box)
+  F(func(int) -> int)
+  P(int, str)
+}
+
+func run(e: E) -> str {
+  match e {
+    E.S(s) => {
+      let f = func() -> str {
+        return s + "!"
+      }
+      return f()
+    }
+    E.B(b) => {
+      let f = func() -> int {
+        return b.n
+      }
+      return "${f()}"
+    }
+    E.F(g) => {
+      let f = func() -> int {
+        return g(2)
+      }
+      return "${f()}"
+    }
+    E.P(n, t) => {
+      let f = func() -> str {
+        return "${n}${t}"
+      }
+      return f()
+    }
+  }
+}
+
+func captureClasses(param: Box) -> int {
+  let local = Box(7)
+  let f = func() -> int {
+    return local.n * 10 + param.n
+  }
+  local.n = 8
+  return f()
+}
+
+if run(E.S("hi")) != "hi!" {
+  exit(1)
+}
+if run(E.B(Box(7))) != "7" {
+  exit(2)
+}
+if run(E.F(func(x: int) -> int => x * 10)) != "20" {
+  exit(3)
+}
+if run(E.P(1, "z")) != "1z" {
+  exit(4)
+}
+if captureClasses(Box(3)) != 83 {
+  exit(5)
+}

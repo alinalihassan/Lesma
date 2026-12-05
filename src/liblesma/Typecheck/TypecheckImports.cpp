@@ -141,6 +141,8 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
     lexer->scanAll();
   }
   auto parser = std::make_unique<Parser>(lexer->getTokens(), nullptr, srcMgr, bufferId, normPath);
+  // The bodies this unit does not check (see skipStdlibFunctionBodies) need not be parsed.
+  parser->setSkipFunctionBodies(skipStdlibFunctionBodies && Stdlib::contains(normPath));
   if (phaseTimer != nullptr) {
     phaseTimer->measureFile("Parsing", normPath, [&]() -> void { parser->parse(); });
   } else {
@@ -155,6 +157,7 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   sub.programImports = programImports;
   sub.programSourceMgr = programSourceMgr;
   sub.buildImportIndexes = buildImportIndexes;
+  sub.skipStdlibFunctionBodies = skipStdlibFunctionBodies;
   if (phaseTimer != nullptr) {
     phaseTimer->measureFile("Typecheck", normPath, [&]() -> void { sub.run(ast); });
   } else {
@@ -179,6 +182,7 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   imported->importAliasToPath = sub.takeImportAliasToPath();
   imported->importedNameToSource = sub.takeImportedNameToSource();
   imported->importedModules = sub.takeImportedModules();
+  imported->functionBodiesSkipped = sub.skippedFunctionBodies;
   SymbolTable* scopePtr = imported->rootScope.get();
   (*programImports)[normPath] = imported;
   importedModuleCache[normPath] = std::move(imported);
@@ -295,10 +299,17 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
       return result;
     }
     for (const std::string& name : discovery.names) {
-      if (importedNameToSource.contains(name)) {
-        throw TypeCheckError(node->getSpan(),
-                             "Import * conflicts: `{}` is already imported from another module",
-                             name);
+      if (auto existing = importedNameToSource.find(name); existing != importedNameToSource.end()) {
+        if (existing->second == std::make_pair(resolvedPath, name)) {
+          continue; // overloads of one exported name are listed once per overload
+        }
+        // The prelude's names give way, as they do to `from m import name` and to local
+        // declarations; two imported modules exporting one name still conflict.
+        if (!Stdlib::isPrelude(existing->second.first)) {
+          throw TypeCheckError(node->getSpan(),
+                               "Import * conflicts: `{}` is already imported from another module",
+                               name);
+        }
       }
       addImportSymbol(name, node->getSpan());
       importedNameToSource[name] = std::make_pair(resolvedPath, name);

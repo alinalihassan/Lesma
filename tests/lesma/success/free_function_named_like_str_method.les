@@ -1,0 +1,15 @@
+// Free functions may share a name (and parameter types) with a str method: `split(a, b)` calls
+// the function, not `a.split(b)`.
+func split(sep: str, text: str) -> int {
+  return 42
+}
+
+func trim(text: str) -> str {
+  return "mine"
+}
+if split(",", "a,b") != 42 or trim(" x ") != "mine" {
+  exit(1)
+}
+if "a,b".split(",").len() != 2 or " x ".trim() != "x" {
+  exit(2)
+}

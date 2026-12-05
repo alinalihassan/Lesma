@@ -1,0 +1,19 @@
+// The branch that falls through reassigns `v`, so the check before it no longer holds.
+func maybe(n: int) -> str? {
+  if n > 0 {
+    return "abc"
+  }
+  return null
+}
+
+func f(n: int) -> int {
+  var v = maybe(n)
+  if v == null {
+    return 0
+  } else {
+    v = maybe(n - 5)
+  }
+  return v.len()
+}
+
+print(f(1))

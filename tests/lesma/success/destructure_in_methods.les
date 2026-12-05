@@ -1,0 +1,89 @@
+// `let a, b = …` inside class and enum members declares destructured locals, not fields.
+func pairOf(x: int) -> (int, int) {
+  return (x, x * 2)
+}
+
+class Point {
+  var x: int
+  var y: int
+
+  func new(xy: (int, int)) {
+    let px, py = xy
+    self.x = px
+    self.y = py
+  }
+
+  func pair() -> (int, int) {
+    return (self.x, self.y)
+  }
+
+  func sum() -> int {
+    let px, py = self.pair()
+    return px + py
+  }
+
+  func swapped() -> Point {
+    var px, py = self.pair()
+    px += 10
+    py += 20
+    return Point((py, px))
+  }
+
+  func nested() -> int {
+    var total = 0
+    for i in range(0, 3) {
+      if i > 0 {
+        let u, w = pairOf(i)
+        total += u + w
+      }
+    }
+    return total
+  }
+
+  func viaLambda() -> int {
+    let f = func(v: int) -> int {
+      let u, w = pairOf(v)
+      return u * w
+    }
+    return f(self.x)
+  }
+
+  static func build(v: int) -> Point {
+    let u, w = pairOf(v)
+    return Point((u, w))
+  }
+}
+
+enum Shape {
+  Square(int)
+
+  func doubled() -> int {
+    let u, w = pairOf(2)
+    return u + w
+  }
+}
+
+let p = Point((3, 4))
+if p.x != 3 or p.y != 4 {
+  exit(1)
+}
+if p.sum() != 7 {
+  exit(2)
+}
+let s = p.swapped()
+if s.x != 24 or s.y != 13 {
+  exit(3)
+}
+if p.nested() != 9 {
+  exit(4)
+}
+if p.viaLambda() != 18 {
+  exit(5)
+}
+let built = Point.build(5)
+if built.x != 5 or built.y != 10 {
+  exit(6)
+}
+if Shape.Square(1).doubled() != 6 {
+  exit(7)
+}

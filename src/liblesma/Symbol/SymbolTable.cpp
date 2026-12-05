@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Type.h>
 
@@ -58,6 +59,26 @@ auto Field::setDeclarationSymbol(std::unique_ptr<Value> value) -> void {
 auto SymbolTable::insertSymbol(std::unique_ptr<Value> symbol) -> void {
   symbolsByName[symbol->getName()].push_back(symbol.get());
   symbols.push_back(std::move(symbol));
+}
+
+auto SymbolTable::visibleSymbolsNamed(const std::string& name) const -> std::vector<Value*> {
+  llvm::ArrayRef<Value*> const named = symbolsNamed(name);
+  return {named.begin(), named.end()};
+}
+
+auto SymbolTable::hideSymbol(Value* symbol) -> void {
+  auto it = symbolsByName.find(symbol->getName());
+  if (it == symbolsByName.end()) {
+    return;
+  }
+  llvm::erase(it->second, symbol);
+}
+
+auto SymbolTable::unhideSymbol(Value* symbol) -> void {
+  auto& named = symbolsByName[symbol->getName()];
+  if (!llvm::is_contained(named, symbol)) {
+    named.push_back(symbol);
+  }
 }
 
 /**
@@ -197,6 +218,10 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
     if (fromCls->isEqual(toCls)) {
       return true;
     }
+    if (auto specialized = SymbolTable::matchGenericSpecialization(toCls, fromCls, genericBindings,
+                                                                   lookupKind, activePairs)) {
+      return *specialized;
+    }
     for (Type* t = fromCls; t != nullptr; t = t->getClassSuperclass()) {
       if (t->isEqual(toCls)) {
         return true;
@@ -208,7 +233,16 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
     std::string const& genericName = formalTy->getGenericName();
     auto bindingIt = genericBindings.find(genericName);
     if (bindingIt != genericBindings.end()) {
-      return argTy->isEqual(bindingIt->second);
+      // A class argument is `*C` at the call boundary but `C` inside a specialization's arguments
+      // (`f<T>(x: T, xs: list<T>)`): compare the classes.
+      auto classOf = [](Type* t) -> Type* {
+        return t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+                       t->getElementType()->isNominal()
+                   ? t->getElementType()
+                   : t;
+      };
+      return argTy->isEqual(bindingIt->second) ||
+             classOf(argTy)->isEqual(classOf(bindingIt->second));
     }
     if (argTy->is(BaseType::TY_GENERIC) && formalTy->getGenericName() != argTy->getGenericName()) {
       return false;
@@ -219,9 +253,29 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
   if (formalTy->getBaseType() != argTy->getBaseType()) {
     return false;
   }
+  if (formalTy->isNominal()) {
+    if (auto specialized = SymbolTable::matchGenericSpecialization(formalTy, argTy, genericBindings,
+                                                                   lookupKind, activePairs)) {
+      return *specialized;
+    }
+  }
   if (formalTy->isOneOf({BaseType::TY_PTR, BaseType::TY_ARRAY})) {
     return SymbolTable::matchGenericParameter(formalTy->getElementType(), argTy->getElementType(),
                                               genericBindings, lookupKind, activePairs);
+  }
+  if (formalTy->is(BaseType::TY_TUPLE) && SymbolTable::typeContainsGeneric(formalTy)) {
+    auto formalFields = formalTy->getFields();
+    auto argFields = argTy->getFields();
+    if (formalFields.size() != argFields.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < formalFields.size(); ++i) {
+      if (!SymbolTable::matchGenericParameter(formalFields[i]->type, argFields[i]->type,
+                                              genericBindings, lookupKind, activePairs)) {
+        return false;
+      }
+    }
+    return true;
   }
   if (formalTy->is(BaseType::TY_FUNCTION)) {
     if (!formalTy->functionGenericSignatureEqual(argTy)) {
@@ -242,6 +296,30 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
                                               genericBindings, lookupKind, activePairs);
   }
   return formalTy->isEqual(argTy);
+}
+
+auto SymbolTable::matchGenericSpecialization(
+    Type* formalCls, Type* argCls, std::unordered_map<std::string, Type*>& genericBindings,
+    FunctionLookupKind lookupKind, std::set<std::pair<Type*, Type*>>& activePairs)
+    -> std::optional<bool> {
+  Type* formalTemplate = formalCls->getSpecializationTemplate();
+  if (formalTemplate == nullptr || !SymbolTable::typeContainsGeneric(formalCls)) {
+    return std::nullopt;
+  }
+  Type* argTemplate = argCls->getSpecializationTemplate();
+  const auto& formalArgs = formalCls->getSpecializationArgs();
+  if (argTemplate == nullptr || !argTemplate->isEqual(formalTemplate) ||
+      argCls->getSpecializationArgs().size() != formalArgs.size()) {
+    return std::nullopt;
+  }
+  const auto& actualArgs = argCls->getSpecializationArgs();
+  for (size_t i = 0; i < formalArgs.size(); ++i) {
+    if (!SymbolTable::matchGenericParameter(formalArgs[i], actualArgs[i], genericBindings,
+                                            lookupKind, activePairs)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Returns true if ranksA is strictly better than ranksB (lexicographic; then
@@ -294,24 +372,40 @@ auto SymbolTable::receiverClassTypeForMethodFn(Type* fnTy) -> Type* {
 }
 
 auto SymbolTable::typeContainsGeneric(Type* type) -> bool {
-  if (type == nullptr) {
-    return false;
-  }
-  if (type->is(BaseType::TY_GENERIC)) {
-    return true;
-  }
-  if (type->isOneOf({BaseType::TY_PTR, BaseType::TY_ARRAY})) {
-    return SymbolTable::typeContainsGeneric(type->getElementType());
-  }
-  if (type->is(BaseType::TY_FUNCTION)) {
-    for (Field* field : type->getFields()) {
-      if (SymbolTable::typeContainsGeneric(field->type)) {
-        return true;
-      }
+  // Unions, tuples and specialization arguments can be recursive (a JSON value union holding
+  // `list<JSON>`), so track the types being visited.
+  llvm::SmallPtrSet<Type*, 8> active;
+  auto containsGeneric = [&active](auto&& self, Type* cur) -> bool {
+    if (cur == nullptr) {
+      return false;
     }
-    return SymbolTable::typeContainsGeneric(type->getReturnType());
-  }
-  return false;
+    if (cur->is(BaseType::TY_GENERIC)) {
+      return true;
+    }
+    if (!active.insert(cur).second) {
+      return false;
+    }
+    bool found = false;
+    if (cur->isOneOf({BaseType::TY_PTR, BaseType::TY_ARRAY})) {
+      found = self(self, cur->getElementType());
+    } else if (cur->is(BaseType::TY_FUNCTION)) {
+      found = std::ranges::any_of(cur->getFields(),
+                                  [&](Field* field) -> bool { return self(self, field->type); }) ||
+              self(self, cur->getReturnType());
+    } else if (cur->is(BaseType::TY_TUPLE)) {
+      found = std::ranges::any_of(cur->getFields(),
+                                  [&](Field* field) -> bool { return self(self, field->type); });
+    } else if (cur->is(BaseType::TY_UNION)) {
+      found = std::ranges::any_of(cur->getUnionMembers(),
+                                  [&](Type* member) -> bool { return self(self, member); });
+    } else if (cur->isNominal()) {
+      found = std::ranges::any_of(cur->getSpecializationArgs(),
+                                  [&](Type* arg) -> bool { return self(self, arg); });
+    }
+    active.erase(cur);
+    return found;
+  };
+  return containsGeneric(containsGeneric, type);
 }
 
 auto SymbolTable::rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> int {
@@ -378,6 +472,9 @@ auto selectBestFunctionTypeMatch(const std::vector<Type*>& candidateFunctionType
     }
 
     if (!paramsMatch) {
+      continue;
+    }
+    if (!SymbolTable::traitBoundsCanHold(funcTy, genericBindings)) {
       continue;
     }
 
@@ -460,6 +557,18 @@ auto selectBestFunctionTypeMatchTail(const std::vector<Type*>& candidateFunction
 
 } // namespace lesma
 
+auto SymbolTable::functionsNamedInChain(const std::string& name) -> std::vector<Value*> {
+  std::vector<Value*> out;
+  for (SymbolTable* table = this; table != nullptr; table = table->parent) {
+    for (Value* sym : table->symbolsNamed(name)) {
+      if (sym->getType() != nullptr && sym->getType()->is(BaseType::TY_FUNCTION)) {
+        out.push_back(sym);
+      }
+    }
+  }
+  return out;
+}
+
 auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Type*> paramTypes,
                                  FunctionLookupKind lookupKind, Type* excludeFormalReceiverClass,
                                  Type* requiredDeclaredInClass,
@@ -526,6 +635,9 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
     if (!paramsMatch) {
       continue;
     }
+    if (!SymbolTable::traitBoundsCanHold(sym->getType(), genericBindings)) {
+      continue;
+    }
 
     bool candidateWins =
         bestCandidate == nullptr || SymbolTable::rankVectorBetter(candidateRanks, bestRanks);
@@ -534,7 +646,15 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
           std::equal(candidateRanks.begin(), candidateRanks.end(), bestRanks.begin());
       if (ranksEqual) {
         Value* candSym = sym;
-        if (candSym->getLlvmValue() != nullptr && bestCandidate->getLlvmValue() == nullptr) {
+        if (requiredDeclaredInClass == nullptr && bestCandidate->isStaticMethod() &&
+            !candSym->isStaticMethod()) {
+          // A call without a type name (`make(1)`) means the free function, not a static method
+          // with the same parameters (`R.make(v: int)`), wherever either was declared.
+          candidateWins = true;
+        } else if (requiredDeclaredInClass == nullptr && candSym->isStaticMethod() &&
+                   !bestCandidate->isStaticMethod()) {
+          candidateWins = false;
+        } else if (candSym->getLlvmValue() != nullptr && bestCandidate->getLlvmValue() == nullptr) {
           candidateWins = true;
         } else if (!requiredGenericArity.has_value()) {
           size_t const candidateGenericArity = candSym->getType()->getGenericParams().size();
@@ -561,6 +681,33 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
 
   return parent->lookupFunction(name, paramTypes, lookupKind, excludeFormalReceiverClass,
                                 requiredDeclaredInClass, requiredGenericArity);
+}
+
+auto SymbolTable::traitBoundsCanHold(Type* functionType,
+                                     const std::unordered_map<std::string, Type*>& bindings)
+    -> bool {
+  // `print<T: Display>(value: T)` for a `P?` argument would bind T to an optional, which no trait
+  // bound accepts: leave the call to an overload that fits (`print<T: Display>(value: T?)`).
+  const auto& names = functionType->getGenericParams();
+  const auto& bounds = functionType->getGenericParamTraitBounds();
+  for (size_t i = 0; i < names.size() && i < bounds.size(); ++i) {
+    if (bounds[i].empty()) {
+      continue;
+    }
+    auto it = bindings.find(names[i]);
+    if (it == bindings.end() || it->second == nullptr) {
+      continue;
+    }
+    Type* bound = it->second;
+    if (bound->is(BaseType::TY_PTR) && bound->getElementType() != nullptr) {
+      bound = bound->getElementType();
+    }
+    if (!bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_GENERIC,
+                         BaseType::TY_ENUM})) {
+      return false;
+    }
+  }
+  return true;
 }
 
 auto SymbolTable::lookupSuperClassMethod(
@@ -745,8 +892,17 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
   Value* typeNominal = nullptr;
   Value* importStub = nullptr;
   Value* fallback = nullptr;
+  Value* loweredMethod = nullptr;
   for (Value* const v : named) {
     if (v->getLlvmValue() != nullptr) {
+      // A method is not reachable by its bare name: a lowered `StringBuilder.str` must not hide
+      // the type `str` (`str.fromByte(65)`).
+      if (v->getDeclarationKind() == ValueDeclarationKind::METHOD) {
+        if (loweredMethod == nullptr) {
+          loweredMethod = v;
+        }
+        continue;
+      }
       return v; // Prefer symbol that has LLVM value (from codegen)
     }
     if (v->getCategory() == ValueCategory::TYPE_SYMBOL && v->getType() != nullptr &&
@@ -766,6 +922,14 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
   }
   if (typeNominal != nullptr) {
     return typeNominal;
+  }
+  // `from m import g` for a global `g`: the stub names the import, the variable is the value.
+  if (importStub != nullptr && fallback != nullptr &&
+      fallback->getDeclarationKind() == ValueDeclarationKind::VARIABLE) {
+    return fallback;
+  }
+  if (loweredMethod != nullptr) {
+    return loweredMethod;
   }
   if (importStub != nullptr && fallback != nullptr && fallback->getType() != nullptr &&
       !fallback->getType()->is(BaseType::TY_IMPORT)) {

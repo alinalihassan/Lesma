@@ -1,0 +1,67 @@
+// A parameter cannot be rebound, but the list, dict or object it refers to can be changed, and
+// the caller sees the change.
+class Point {
+  var x: int = 0
+}
+
+class Grid {
+  var cells: list<int> = [0, 0, 0]
+
+  func fill(values: list<int>) {
+    values[0] = 7
+    self.cells[1] = values[0]
+  }
+}
+
+func fill(w: list<int>) {
+  w[0] = 5
+  w[1] += 1
+  w.push(9)
+}
+
+func tally(counts: dict<str, int>, key: str) {
+  counts[key] = counts[key] + 1
+}
+
+func setRow(rows: list<list<int>>) {
+  rows[0][1] = 4
+  rows[1].push(8)
+}
+
+func move(p: Point) {
+  p.x = 3
+}
+
+var xs = [1, 2]
+fill(xs)
+if xs[0] != 5 or xs[1] != 3 or xs.len() != 3 or xs[2] != 9 {
+  exit(1)
+}
+var counts = {"a": 1}
+tally(counts, "a")
+if counts["a"] != 2 {
+  exit(2)
+}
+var rows = [[1, 2], [3]]
+setRow(rows)
+if rows[0][1] != 4 or rows[1].len() != 2 {
+  exit(3)
+}
+let p = Point()
+move(p)
+if p.x != 3 {
+  exit(4)
+}
+let g = Grid()
+var values = [0]
+g.fill(values)
+if values[0] != 7 or g.cells[1] != 7 {
+  exit(5)
+}
+let clear = func(ys: list<int>) {
+  ys[0] = 0
+}
+clear(xs)
+if xs[0] != 0 {
+  exit(6)
+}

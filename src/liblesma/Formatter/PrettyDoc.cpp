@@ -92,9 +92,13 @@ auto fits(int remaining, std::vector<LayoutFrame> stack) -> bool {
       }
       break;
     case DocKind::Group:
+      // A group keeps the mode it is measured in: flat inside the group being probed, but a group
+      // that follows it (in a frame still in break mode) may break at its first line, so only the
+      // text up to there has to fit. Measuring it flat made `self.h = [...]` break `self.h`
+      // instead of the list.
       if (!node.children.empty()) {
         stack.push_back(LayoutFrame{
-            .mode = LayoutMode::Flat,
+            .mode = frame.mode,
             .indent = frame.indent,
             .doc = node.children.front(),
         });

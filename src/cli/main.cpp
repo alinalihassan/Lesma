@@ -44,6 +44,18 @@ auto parseDebugFlags(const std::vector<std::string>& debugOptions) -> Debug {
 }
 
 auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
+  // `lesma run app.les -v x`: everything after the source file belongs to the program, even
+  // what looks like a compiler option, so it is split off before CLI11 sees it.
+  std::vector<std::string> programArgs;
+  if (argc > 2 && std::string_view(argv[1]) == "run") {
+    for (int i = 2; i < argc; ++i) {
+      if (std::string_view(argv[i]).ends_with(".les")) {
+        programArgs.assign(argv + i + 1, argv + argc);
+        argc = i + 1;
+        break;
+      }
+    }
+  }
   std::vector<std::string> debug;
   std::vector<std::filesystem::path> fmtPaths;
   bool runTimer = false;
@@ -81,6 +93,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
         ->check(CLI::IsMember({"lexer", "ast", "ir", "all"}));
   };
   run->add_option("file", file, "Lesma source filename")->required();
+
   compile->add_option("file", file, "Lesma source filename")->required();
   fmt->add_option("paths", fmtPaths, "Files or directories to format")->expected(0, -1);
   compile->add_option("-o,--output", output,
@@ -195,6 +208,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .arcTrace = arcTrace,
       .timePasses = timePasses,
       .timeTraceFile = timeTraceFile,
+      .programArgs = std::move(programArgs),
   });
 }
 
@@ -231,6 +245,7 @@ auto main(int argc, char** argv) -> int {
       .arcTrace = options->arcTrace,
       .timePasses = options->timePasses,
       .timeTraceFile = options->timeTraceFile,
+      .programArgs = options->programArgs,
   });
   int const exitCode = options->jit ? Driver::run(std::move(driverOptions))
                                     : Driver::compile(std::move(driverOptions));

@@ -1,0 +1,52 @@
+// `*p = v` stores through a raw pointer, the counterpart of the `*p` load.
+func extern calloc(count: int, size: int) -> *int8
+
+func extern free(ptr: *int8)
+
+func setThrough(p: *int, v: int) {
+  *p = v
+}
+
+var x = 5
+let p: *int = &x
+*p = 7
+if x != 7 or *p != 7 {
+  exit(1)
+}
+*p += 3
+*p *= 2
+if x != 20 {
+  exit(1)
+}
+setThrough(&x, 42)
+if x != 42 {
+  exit(1)
+}
+
+// Narrow and floating-point pointees, into heap memory.
+let buf = calloc(16, 1)
+*buf = 65 as int8
+*((buf as int + 1) as *uint8) = 255 as uint8
+*((buf as int + 4) as *int32) = 123456 as int32
+*((buf as int + 8) as *float) = 2.5
+if *buf != 65 as int8 or *((buf as int + 1) as *uint8) != 255 as uint8 {
+  exit(1)
+}
+if *((buf as int + 4) as *int32) != 123456 as int32 {
+  exit(1)
+}
+let fp = (buf as int + 8) as *float
+*fp -= 0.5
+if *fp != 2.0 {
+  exit(1)
+}
+
+// A pointer to a pointer: `**` is two dereferences in prefix and type position.
+var target = 1
+var slot: *int = &target
+let pp: **int = &slot
+**pp = 9
+if target != 9 {
+  exit(1)
+}
+free(buf)

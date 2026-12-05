@@ -1,0 +1,24 @@
+// A module may declare a class with the name of a class it imports under a module name:
+// `Item` is this file's, `m.Item` the module's.
+import "class_same_name_as_imported_mod.les" as m
+
+class Item {
+  var w: str
+
+  func new(w: str) {
+    self.w = w
+  }
+  func twice() -> str {
+    return self.w + self.w
+  }
+}
+
+let mine = Item("ab")
+let theirs = m.Item(3)
+let made = m.makeItem(4)
+if mine.w != "ab" or mine.twice() != "abab" {
+  exit(1)
+}
+if theirs.v != 3 or theirs.twice() != 6 or made.twice() != 8 {
+  exit(2)
+}

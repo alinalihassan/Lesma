@@ -1,0 +1,41 @@
+// A class with methods taking callbacks, called from callback_method_cross_module.les.
+export class Item {
+  var name: str
+  func new(name: str) {
+    self.name = name
+  }
+}
+export class Bag {
+  var items: list<Item>
+  func new() {
+    self.items = []
+  }
+  func add(name: str) -> Bag {
+    self.items.push(Item(name))
+    return self
+  }
+  func render(f: func(Item) -> str) -> str {
+    var out = ""
+    for it in self.items {
+      out = out + f(it)
+    }
+    return out
+  }
+  func renderPtr(f: func(*Item) -> str) -> str {
+    var out = ""
+    for it in self.items {
+      out = out + f(it)
+    }
+    return out
+  }
+  func total(f: func(int) -> int) -> int {
+    return f(self.items.len())
+  }
+  func mapNames(f: func(str) -> str) -> list<str> {
+    var out: list<str> = []
+    for it in self.items {
+      out.push(f(it.name))
+    }
+    return out
+  }
+}

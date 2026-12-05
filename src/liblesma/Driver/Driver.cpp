@@ -22,6 +22,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Backend/Codegen.h"
+#include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Common/LesmaError.h"
 #include "liblesma/Common/Stdlib.h"
@@ -184,6 +185,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
       },
       &result.diagnostics, srcMgr, mainBufferId, phaseTimer);
   typechecker.setBuildImportIndexes(buildIndex);
+  typechecker.setSkipStdlibFunctionBodies(options->skipStdlibFunctionBodies);
   try {
     Driver::maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
                            [&]() -> void { typechecker.run(parser->getAst()); });
@@ -264,6 +266,9 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
 auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, Timer& timer)
     -> int {
   std::string outputFilename = options->outputFilename;
+  // The program's argv for a JIT run (argv[0] is the source file).
+  std::vector<std::string> argv{options->source};
+  argv.insert(argv.end(), options->programArgs.begin(), options->programArgs.end());
   Debug debugFlags = options->debug;
   BuildProfile const requestedProfile = options->profile;
   bool const emitDebugInfo = options->emitDebugInfo;
@@ -272,6 +277,17 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   bool const timerEnabled = options->timer;
   std::string const stdlibObjectDir = options->writeStdlibObjectsTo;
   options->buildIndex = false;
+  // The stdlib's shipped objects supply its code: the bodies of its non-generic functions are
+  // not checked. If a module has to be compiled from source after all (`import m as other`, or
+  // an edited stdlib), the program is compiled again with them checked.
+  std::unique_ptr<Options> retryWithBodies;
+  if (options->allowSkippingStdlibBodies && stdlibObjectDir.empty() &&
+      (debugFlags & Debug::IR) == Debug::NONE &&
+      Codegen::usesStdlibObjects(emitDebugInfo, emitArcDebug)) {
+    retryWithBodies = std::make_unique<Options>(*options);
+    retryWithBodies->allowSkippingStdlibBodies = false;
+    options->skipStdlibFunctionBodies = true;
+  }
 
   auto result = analyze(std::move(options), timerEnabled ? &timer : nullptr);
 
@@ -323,9 +339,19 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
       codegen->writeAndLinkExecutable(outputFilename, std::move(objects));
     } else {
       timer.measure("JIT", [&]() -> void { codegen->prepareJit(std::move(objects)); });
-      exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(); });
+      exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(argv); });
+      // The process exits next: freeing the program's symbol tables, types, IR and JIT, as
+      // destroying the Codegen does, would only cost time (clang's -disable-free). Kept reachable,
+      // so leak checkers do not report it.
+      finishedProgram = codegen.release();
     }
     return exitCode;
+  } catch (const StdlibFunctionBodiesNeeded&) {
+    if (retryWithBodies == nullptr) {
+      lesma::print(LogType::ERROR, "Internal error: stdlib function bodies were not checked\n");
+      return 1;
+    }
+    return compileProgram(std::move(retryWithBodies), jit, timer);
   } catch (const LesmaError& err) {
     if (!err.getSpan().isValid()) {
       lesma::print(LogType::ERROR, "{}", std::string_view(err.what()));

@@ -434,6 +434,10 @@ auto Typechecker::fillUnionNarrowingForIfBlock(
     }
     const auto* is0 = llvm::dyn_cast_if_present<IsOp>(node->getConds()[0]);
     if (is0 == nullptr) {
+      if (blockIndex == 1U) {
+        // `if cond {...} else {...}`: the else branch runs when `cond` was false.
+        collectUnionNarrowingForConditionAssumption(result, node->getConds()[0], false, out);
+      }
       return;
     }
     auto key = tryGetIsOpUnionNarrowingKey(is0);
@@ -518,14 +522,155 @@ auto Typechecker::fillUnionNarrowingForFollowingStatements(
     std::unique_ptr<lesma::Value>& result, const If* node,
     std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
                        UnionNarrowingStableKeyEq>& out) -> void {
-  if (node == nullptr || node->getConds().size() != 1U || node->getBlocks().size() != 1U) {
+  if (node == nullptr || node->getConds().empty() ||
+      node->getConds().size() != node->getBlocks().size()) {
     return;
   }
-  Compound* guardBlock = node->getBlocks()[0];
-  if (guardBlock == nullptr || pathLeadsToEndWithoutReturn(guardBlock->getChildren(), 0)) {
+  Compound* thenBlock = node->getBlocks()[0];
+  if (thenBlock == nullptr) {
     return;
   }
-  collectUnionNarrowingForConditionAssumption(result, node->getConds()[0], false, out);
+  bool const thenExits = statementsAlwaysExit(thenBlock->getChildren());
+  if (node->getBlocks().size() == 1U) {
+    // `if cond { return }`: what follows runs only when `cond` was false.
+    if (thenExits) {
+      collectUnionNarrowingForConditionAssumption(result, node->getConds()[0], false, out);
+    }
+    return;
+  }
+  if (node->getBlocks().size() != 2U ||
+      llvm::dyn_cast_if_present<Else>(node->getConds()[1]) == nullptr ||
+      node->getBlocks()[1] == nullptr) {
+    return;
+  }
+  bool const elseExits = statementsAlwaysExit(node->getBlocks()[1]->getChildren());
+  if (thenExits == elseExits) {
+    return;
+  }
+  // Exactly one branch falls through, so what follows sees that branch's assumption, minus
+  // whatever that branch assigned.
+  std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
+                     UnionNarrowingStableKeyEq>
+      assumed;
+  collectUnionNarrowingForConditionAssumption(result, node->getConds()[0], elseExits, assumed);
+  eraseNarrowingAssignedIn(node->getBlocks()[elseExits ? 0 : 1]->getChildren(), assumed);
+  for (auto& [key, narrowed] : assumed) {
+    out[key] = narrowed;
+  }
+}
+
+auto Typechecker::eraseNarrowingAssignedIn(
+    const std::vector<Statement*>& statements,
+    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
+                       UnionNarrowingStableKeyEq>& narrowing) -> void {
+  for (Statement* stmt : statements) {
+    if (narrowing.empty()) {
+      return;
+    }
+    if (auto* assign = llvm::dyn_cast_if_present<Assignment>(stmt)) {
+      Value* root = rootStorageSymbolForAssignmentLhs(assign->getLeftHandSide());
+      if (root == nullptr) {
+        narrowing.clear(); // unknown storage: keep nothing
+        return;
+      }
+      const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(root);
+      std::erase_if(narrowing, [&rootKey](const auto& entry) {
+        return unionNarrowingSameRoot(entry.first, rootKey);
+      });
+    } else if (auto* comp = llvm::dyn_cast_if_present<Compound>(stmt)) {
+      eraseNarrowingAssignedIn(comp->getChildren(), narrowing);
+    } else if (auto* ifStmt = llvm::dyn_cast_if_present<If>(stmt)) {
+      for (Compound* block : ifStmt->getBlocks()) {
+        if (block != nullptr) {
+          eraseNarrowingAssignedIn(block->getChildren(), narrowing);
+        }
+      }
+    } else if (auto* loop = llvm::dyn_cast_if_present<While>(stmt)) {
+      if (loop->getBlock() != nullptr) {
+        eraseNarrowingAssignedIn(loop->getBlock()->getChildren(), narrowing);
+      }
+    } else if (auto* forIn = llvm::dyn_cast_if_present<ForIn>(stmt)) {
+      if (forIn->getBlock() != nullptr) {
+        eraseNarrowingAssignedIn(forIn->getBlock()->getChildren(), narrowing);
+      }
+    }
+  }
+}
+
+auto Typechecker::statementsAlwaysExit(const std::vector<Statement*>& statements) -> bool {
+  if (!pathLeadsToEndWithoutReturn(statements, 0)) {
+    return true; // every path returns or calls `exit`
+  }
+  for (Statement* stmt : statements) {
+    if (llvm::isa_and_present<Break, Continue>(stmt)) {
+      return true;
+    }
+    if (auto* comp = llvm::dyn_cast_if_present<Compound>(stmt);
+        comp != nullptr && statementsAlwaysExit(comp->getChildren())) {
+      return true;
+    }
+    if (auto* ifStmt = llvm::dyn_cast_if_present<If>(stmt)) {
+      const auto& conds = ifStmt->getConds();
+      bool const hasElse =
+          !conds.empty() && llvm::dyn_cast_if_present<Else>(conds.back()) != nullptr;
+      if (hasElse && std::ranges::all_of(ifStmt->getBlocks(), [this](Compound* block) {
+            return block != nullptr && statementsAlwaysExit(block->getChildren());
+          })) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+auto Typechecker::nullComparisonSubject(const Expression* cond, bool& subjectIsNotNull)
+    -> const Expression* {
+  const auto* binary = llvm::dyn_cast_if_present<BinaryOp>(cond);
+  if (binary == nullptr || (binary->getOperator() != TokenType::EQUAL_EQUAL &&
+                            binary->getOperator() != TokenType::BANG_EQUAL)) {
+    return nullptr;
+  }
+  auto isNullLiteral = [](const Expression* e) -> bool {
+    const auto* lit = llvm::dyn_cast_if_present<Literal>(e);
+    return lit != nullptr && lit->getType() == TokenType::NIL;
+  };
+  subjectIsNotNull = binary->getOperator() == TokenType::BANG_EQUAL;
+  if (isNullLiteral(binary->getRight()) && !isNullLiteral(binary->getLeft())) {
+    return binary->getLeft();
+  }
+  if (isNullLiteral(binary->getLeft()) && !isNullLiteral(binary->getRight())) {
+    return binary->getRight();
+  }
+  return nullptr;
+}
+
+auto Typechecker::collectUnionNarrowingForNullComparison(
+    std::unique_ptr<lesma::Value>& result, const Expression* subject, bool assumeNotNull,
+    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
+                       UnionNarrowingStableKeyEq>& out) -> bool {
+  auto key = tryGetUnionNarrowingKey(subject);
+  if (!key.has_value() || (!key->declarationSpan.isValid() && key->fallbackAnchor == nullptr)) {
+    return false;
+  }
+  try {
+    result = subject->accept(*this);
+  } catch (const TypeCheckError&) {
+    return false;
+  }
+  Type* unionTy = result != nullptr ? result->getType() : nullptr;
+  if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
+    return false;
+  }
+  Type* nullTy = types.primitive(BaseType::TY_NULL);
+  if (!rhsTypeIsUnionMember(unionTy, nullTy)) {
+    return false;
+  }
+  Type* narrowed = assumeNotNull ? narrowUnionByExcludingMembers(unionTy, {nullTy}) : nullTy;
+  if (narrowed == nullptr) {
+    return false;
+  }
+  out[*key] = narrowed;
+  return true;
 }
 
 auto Typechecker::collectUnionNarrowingForConditionAssumption(
@@ -534,6 +679,12 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(
                        UnionNarrowingStableKeyEq>& out) -> bool {
   if (cond == nullptr) {
     return false;
+  }
+  bool subjectIsNotNull = false;
+  if (const Expression* subject = nullComparisonSubject(cond, subjectIsNotNull);
+      subject != nullptr) {
+    return collectUnionNarrowingForNullComparison(result, subject, subjectIsNotNull == assumeTrue,
+                                                  out);
   }
   if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(cond)) {
     bool const propagateChildren = (binary->getOperator() == TokenType::AND && assumeTrue) ||
@@ -664,14 +815,25 @@ auto Typechecker::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
     emitWarning(node->getSpan(),
                 fmt::format("Redundant cast: expression already has type {}", to->toString()));
   }
-  if (!isAssignableTo(from, to) && !(from != nullptr && from->is(BaseType::TY_ANY) &&
-                                     to != nullptr && !to->is(BaseType::TY_VOID))) {
+  if (!isAssignableTo(from, to) &&
+      !(from != nullptr && from->is(BaseType::TY_ANY) && to != nullptr &&
+        !to->is(BaseType::TY_VOID)) &&
+      !isRawPointerCast(from, to)) {
     throw TypeCheckError(node->getSpan(), "Cannot cast from {} to {}",
                          from != nullptr ? from->toString() : "<unknown>",
                          to != nullptr ? to->toString() : "<unknown>");
   }
   result = std::make_unique<Value>(to);
   return result;
+}
+
+auto Typechecker::isRawPointerCast(Type* from, Type* to) -> bool {
+  if (from == nullptr || to == nullptr) {
+    return false;
+  }
+  auto isWord = [](Type* t) -> bool { return t->is(BaseType::TY_INT) && t->getIntWidth() == 64U; };
+  return (from->isRawPointer() && (to->isRawPointer() || isWord(to))) ||
+         (isWord(from) && to->isRawPointer());
 }
 
 auto Typechecker::visit(const IsOp* node) -> std::unique_ptr<lesma::Value> {

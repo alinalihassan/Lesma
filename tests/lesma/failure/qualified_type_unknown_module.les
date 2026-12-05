@@ -1,0 +1,6 @@
+// `x.Type` needs `x` to be an imported module.
+func f(v: nothere.Thing) -> int {
+  return 1
+}
+
+print(f(null))

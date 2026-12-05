@@ -1,0 +1,27 @@
+// Subclassing a class from another module: calls through the base type reach the override,
+// whether they are made here or in the base class's module.
+from "subclass_imported_class_mod.les" import Animal, make, speakTwice
+
+class Dog : Animal {
+  func new(name: str) {
+    super.new(self, name)
+  }
+  overload func speak() -> str {
+    return "woof"
+  }
+}
+
+func talk(a: Animal) -> str {
+  return a.speak()
+}
+
+if talk(make("generic")) != "..." {
+  exit(1)
+}
+let rex = Dog("rex")
+if talk(rex) != "woof" or rex.name != "rex" {
+  exit(2)
+}
+if speakTwice(rex) != "woofwoof" or speakTwice(make("x")) != "......" {
+  exit(3)
+}

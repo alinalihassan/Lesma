@@ -58,6 +58,10 @@ public:
   auto parseWithTrivia() -> void;
 
   [[nodiscard]] auto getAst() -> Compound* { return tree.get(); }
+  /** Leave out the bodies of non-generic functions and of methods of non-generic classes and
+   *  enums (FuncDecl::isBodySkipped): for stdlib modules whose shipped objects supply that code
+   *  (Typechecker::skipStdlibFunctionBodies). */
+  auto setSkipFunctionBodies(bool skip) -> void { skipFunctionBodies = skip; }
 
 private:
   auto peek() -> Token* { return peek(0); }
@@ -143,6 +147,8 @@ private:
 
   template <TokenType type, TokenType... remaining_types>
   auto checkAnyInLine() -> bool;
+  /** True if the line from token \p pos on has an assignment operator (`=`, `+=`, ...). */
+  auto lineHasAssignmentOperatorAt(unsigned long pos) -> bool;
 
   template <TokenType type, TokenType... remaining_types>
   auto checkAny(unsigned long pos) -> bool;
@@ -152,6 +158,9 @@ private:
   unsigned short pendingTypeArgClosers = 0;
   bool inClass = false;
   bool inEnum = false;
+  bool skipFunctionBodies = false;
+  /** Parsing the members of a generic class or enum (their bodies are never skipped). */
+  bool inGenericTypeBody = false;
   bool isExported = false;
   std::unique_ptr<Compound> tree;
   /** When non-null, parse errors are recorded here and parsing continues where possible. */
@@ -171,6 +180,8 @@ private:
 
   auto parseCompound() -> std::unique_ptr<Compound>;
   auto parseBlock() -> std::unique_ptr<Compound>;
+  /** Consumes a `{ ... }` block without building it; returns the closing brace. */
+  auto skipBlock() -> Token*;
 
   struct ParameterListParseResult {
     std::vector<std::unique_ptr<Parameter>> parameters;
@@ -245,6 +256,8 @@ private:
   // Lookahead: true if from current position we have IDENTIFIER LESS type-list
   // GREATER LEFT_PAREN (so parsing as call with explicit type args is valid).
   auto hasExplicitTypeArgsAndParen() -> bool;
+  /** Advances \p off past NEWLINE tokens (lookahead counterpart of skipping blank lines). */
+  auto skipNewlinesAt(unsigned long& off) -> void;
   auto parseTypeAt(unsigned long& off) -> bool;
   auto parseTypeAt(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool;
   auto parseTypePrimaryAt(unsigned long& off) -> bool;

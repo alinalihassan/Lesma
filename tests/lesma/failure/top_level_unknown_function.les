@@ -1,0 +1,6 @@
+// A retried top-level statement still reports a function that does not exist.
+let t = nowhere()
+
+func make() -> int {
+  return 4
+}

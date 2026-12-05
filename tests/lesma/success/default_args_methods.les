@@ -1,0 +1,134 @@
+// Default arguments on static, instance, constructor and generic methods, on generic functions,
+// `str` defaults (evaluated at each call), and base constructors reached through `super.new`.
+func greet(name: str = "world", times: int = 1) -> str {
+  var out = ""
+  var i = 0
+  while i < times {
+    out = out + "hi " + name
+    i += 1
+  }
+  return out
+}
+
+func pick<T>(a: T, n: int = 3, tag: str = "t") -> str {
+  return "${tag}${n}"
+}
+
+// Allocating defaults are made per call: the list is never shared between calls.
+func addTo(v: int, xs: list<int> = []) -> int {
+  var ys = xs
+  ys.push(v)
+  return ys.len()
+}
+
+class Shape {
+  var name: str
+  var sides: int
+
+  func new(name: str = "shape", sides: int = 0) {
+    self.name = name
+    self.sides = sides
+  }
+
+  static func make(sides: int, name: str = "poly") -> Shape {
+    return Shape(name, sides)
+  }
+
+  static func add(a: int, b: int = 5) -> int {
+    return a + b
+  }
+
+  func describe(prefix: str = "a ", suffix: str = "") -> str {
+    return prefix + self.name + suffix
+  }
+
+  func grow(by: int = 1) -> int {
+    return self.sides + by
+  }
+}
+
+func originX(p: Shape = Shape("origin", 7)) -> int {
+  return p.sides
+}
+
+func optLen(s: str? = null) -> int {
+  if s is null {
+    return -1
+  }
+  return s.len()
+}
+
+class Square : Shape {
+  func new() {
+    super.new(self, "square")
+  }
+}
+
+class Cell<T> {
+  var v: T
+
+  func getOr(d: int = 3) -> int {
+    return d
+  }
+
+  func label(s: str = "cell") -> str {
+    return s
+  }
+
+  static func count(n: int = 4) -> int {
+    return n
+  }
+}
+
+if greet() != "hi world" or greet("you") != "hi you" or greet("x", 2) != "hi xhi x" {
+  exit(1)
+}
+if pick(1) != "t3" or pick("x", 4) != "t4" or pick(true, 5, "u") != "u5" {
+  exit(2)
+}
+if Shape.add(1) != 6 or Shape.add(1, 2) != 3 {
+  exit(3)
+}
+let tri = Shape.make(3)
+if tri.sides != 3 or tri.name != "poly" {
+  exit(4)
+}
+let plain = Shape()
+if plain.name != "shape" or plain.sides != 0 {
+  exit(5)
+}
+if tri.describe() != "a poly" or tri.describe("the ") != "the poly" {
+  exit(6)
+}
+if tri.describe("", "!") != "poly!" {
+  exit(7)
+}
+if tri.grow() != 4 or tri.grow(3) != 6 {
+  exit(8)
+}
+let sq = Square()
+if sq.name != "square" or sq.sides != 0 {
+  exit(9)
+}
+let c = Cell<int>(1)
+if c.getOr() != 3 or c.getOr(7) != 7 or c.label() != "cell" {
+  exit(10)
+}
+if Cell<int>.count() != 4 or Cell<str>.count(2) != 2 {
+  exit(11)
+}
+var i = 0
+var total = 0
+while i < 3 {
+  total += greet().len() + tri.describe().len()
+  i += 1
+}
+if total != 3 * (8 + 6) {
+  exit(12)
+}
+if addTo(1) != 1 or addTo(2) != 1 or addTo(3, [1, 2]) != 3 {
+  exit(13)
+}
+if originX() != 7 or optLen() != -1 or optLen("ab") != 2 {
+  exit(14)
+}

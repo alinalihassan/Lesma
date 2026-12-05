@@ -24,6 +24,25 @@ from time import sleep as sleep_test
 from "class.les" import Animal
 ```
 
+## Qualified names
+
+After `import net` (or `import net as n`), the module's exported names are reached through the
+module name, types included: write `net.TcpStream` anywhere a type goes, call constructors and
+static methods as `mod.Point(1, 2)` / `mod.Point.origin()`, and name enum variants as
+`mod.Color.Red`.
+
+```les
+import net
+
+func describe(stream: net.TcpStream?) -> str {
+  return "${stream}"
+}
+
+let open: list<net.TcpStream> = []
+```
+
+`from m import name` also works for exported globals: `from math import pi`.
+
 ## Star imports
 
 Import every exported name from a module:
@@ -31,6 +50,9 @@ Import every exported name from a module:
 ```les
 from "helpers.les" import *
 ```
+
+A module's names replace the prelude's names they share; two star-imported modules that export the
+same name are an error.
 
 ## Export
 

@@ -1,0 +1,44 @@
+// A name declared in an if/else or while body ends with it: a later block may declare it with
+// another type, and code after the block sees the outer binding again.
+func pick(flag: bool) -> str {
+  if flag {
+    let chunk: list<int> = [1, 2]
+    return "${chunk.len()}"
+  }
+  while true {
+    let chunk = "text"
+    if chunk == "text" {
+      return chunk + "!"
+    }
+  }
+  return ""
+}
+
+func shadow() -> int {
+  let x = 10
+  if x > 5 {
+    let x = "inner"
+    if x.len() != 5 {
+      return -1
+    }
+  }
+  return x + 1
+}
+
+if pick(true) != "2" or pick(false) != "text!" {
+  exit(1)
+}
+if shadow() != 11 {
+  exit(2)
+}
+var total = 0
+if total == 0 {
+  let label = 3
+  total += label
+} else {
+  let label = "three"
+  total += label.len()
+}
+if total != 3 {
+  exit(3)
+}

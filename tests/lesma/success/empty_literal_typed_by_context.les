@@ -1,0 +1,48 @@
+// An empty `[]` or `{}` takes its type from where it goes: a parameter, or the payload of the
+// optional on the left of `??`.
+func total(xs: list<int>) -> int {
+  var t = 0
+  for x in xs {
+    t += x
+  }
+  return t
+}
+
+func lookup(key: str) -> list<str>? {
+  if key == "known" {
+    return ["a", "b"]
+  }
+  return null
+}
+
+func settings(name: str) -> dict<str, int>? {
+  return null
+}
+
+class Bag {
+  var items: list<int>
+
+  func new() {
+    self.items = []
+  }
+  func addAll(more: list<int>) -> int {
+    self.items.extend(more)
+    return self.items.len()
+  }
+}
+
+if total([]) != 0 or total([1, 2]) != 3 {
+  exit(1)
+}
+let missing = lookup("other") ?? []
+let known = lookup("known") ?? []
+if missing.len() != 0 or known.len() != 2 {
+  exit(2)
+}
+let config = settings("x") ?? {}
+if config.len() != 0 {
+  exit(3)
+}
+if Bag().addAll([]) != 0 {
+  exit(4)
+}

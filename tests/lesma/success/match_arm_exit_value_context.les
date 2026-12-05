@@ -1,0 +1,31 @@
+// A match arm that calls `exit` yields no value, next to arms that do, at top level and in
+// functions.
+func parse(s: str) -> Result<int, str> {
+  let v = s.parseInt()
+  if v is null {
+    return Result<int, str>.Err("bad")
+  }
+  return Result<int, str>.Ok(v)
+}
+
+func orExit(s: str) -> int {
+  return match parse(s) {
+    Ok(v) => v
+    Err(_) => exit(3)
+  }
+}
+
+let n: int = match parse("42") {
+  Ok(v) => {
+    let doubled = v * 2
+    doubled
+  }
+  Err(e) => exit(1)
+}
+let m = match parse("7") {
+  Ok(v) => v
+  Err(_) => exit(2)
+}
+if n != 84 or m != 7 or orExit("5") != 5 {
+  exit(4)
+}

@@ -1,0 +1,7 @@
+// A parameter can be changed through, not rebound.
+func reset(w: list<int>) {
+  w = [0]
+}
+
+var xs = [1]
+reset(xs)

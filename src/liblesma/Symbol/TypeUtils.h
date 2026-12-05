@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -42,9 +43,19 @@ auto findStaticFieldInClass(Type* classType, const std::string& field) -> Field*
  *  a class (other than the builtin `str`, which owns its bytes) with a raw-pointer field, e.g.
  *  `str_iter`. Optionals/unions are checked through their members. */
 [[nodiscard]] auto mayBorrowRawStorage(Type const* t) -> bool;
+/** Key for one type argument of a specialization: like toString(), but generic parameters,
+ *  function signatures and nested specializations are spelled out so distinct types never share a
+ *  key. \p active breaks cycles through recursive unions. */
+[[nodiscard]] auto specializationArgKey(Type* t, std::unordered_set<Type const*>& active)
+    -> std::string;
 /** Stable specialization registry key shared by typecheck and codegen. */
 auto makeSpecializedClassKey(Type* classTemplate, const std::vector<std::string>& genericParamNames,
                              const std::unordered_map<std::string, Type*>& env) -> std::string;
+/** Record on \p specialized which template it instantiates and its type arguments (in
+ *  \p genericParamNames order; see Type::getSpecializationArgs). */
+auto recordSpecialization(Type* specialized, Type* classTemplate,
+                          const std::vector<std::string>& genericParamNames,
+                          const std::unordered_map<std::string, Type*>& env) -> void;
 /** Flatten nested \c TY_UNION arms (null arms skipped, matching prior substitution behavior),
  *  dedupe with \c Type::isEqual, sort by \c toString(), and build the `a | b` display string.
  *  Used everywhere \c setUnionMembers runs so mangling and specialization caches stay stable. */

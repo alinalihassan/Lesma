@@ -1,0 +1,7 @@
+// Globals imported by name in import_from_global.les.
+export let scale: float = 4.5
+export var counter: int = 1
+
+export func bump() {
+  counter = counter + 1
+}

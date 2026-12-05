@@ -1,0 +1,19 @@
+// Literals at the edges of each sized integer type are accepted (one past them is an error; see
+// tests/lesma/failure/integer_literal_out_of_range_*).
+let a: uint8 = 255
+let b: int8 = -128
+let c: int8 = 127
+let d: int16 = -32768
+let e: uint16 = 65535
+let f: int32 = -2147483648
+let g: uint32 = 4294967295
+let h: uint64 = 0xffffffffffffffff
+if a as int != 255 or b as int != -128 or c as int != 127 or d as int != -32768 {
+  exit(1)
+}
+if e as int != 65535 or f as int != -2147483648 or g as int != 4294967295 {
+  exit(2)
+}
+if h != (0xffffffffffffffff as uint64) {
+  exit(3)
+}

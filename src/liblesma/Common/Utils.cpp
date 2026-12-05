@@ -3,8 +3,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <llvm/Support/FileSystem.h>
@@ -112,13 +114,30 @@ auto getHomeDir() -> std::string {
 }
 
 auto normalizeResolvedFilesystemPath(const std::string& path) -> std::string {
+  // Every module, symbol declaration and stdlib check asks for the same few paths, and each
+  // weakly_canonical is a realpath (a syscall per component). Absolute paths are remembered;
+  // relative ones depend on the working directory.
+  static std::mutex mutex;
+  static std::unordered_map<std::string, std::string> normalized;
+  bool const absolute = !path.empty() && path.front() == '/';
+  if (absolute) {
+    std::lock_guard<std::mutex> const lock(mutex);
+    if (auto it = normalized.find(path); it != normalized.end()) {
+      return it->second;
+    }
+  }
   const std::filesystem::path abs = std::filesystem::absolute(std::filesystem::path(path));
   std::error_code ec;
   std::filesystem::path norm = std::filesystem::weakly_canonical(abs, ec);
   if (ec) {
     norm = abs.lexically_normal();
   }
-  return norm.string();
+  std::string result = norm.string();
+  if (absolute) {
+    std::lock_guard<std::mutex> const lock(mutex);
+    normalized.emplace(path, result);
+  }
+  return result;
 }
 
 auto normalizeModuleImportPath(const std::string& mainModulePath, const std::string& importPath)

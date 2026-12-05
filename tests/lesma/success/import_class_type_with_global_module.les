@@ -1,0 +1,8 @@
+// A class imported by name in import_class_type_with_global.les.
+export class Box {
+  let v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+}

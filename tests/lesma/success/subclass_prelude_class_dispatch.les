@@ -1,0 +1,28 @@
+// Subclassing a prelude class: objects the shipped prelude constructed (where `str` has no
+// subclass, so they carry no vtable) still dispatch to the prelude's methods.
+class Shout : str {
+  func new(s: cstr) {
+    super.new(self, s)
+  }
+  overload func toUpper() -> str {
+    return "SHOUT"
+  }
+}
+
+func upper(s: str) -> str {
+  return s.toUpper()
+}
+
+let shout = Shout("hey")
+if upper(shout) != "SHOUT" {
+  exit(1)
+}
+// trim() builds its result inside the prelude.
+let trimmed = "  abc  ".trim()
+if upper(trimmed) != "ABC" {
+  exit(2)
+}
+if upper("lit") != "LIT" {
+  exit(3)
+}
+print("ok")

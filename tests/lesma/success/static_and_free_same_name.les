@@ -1,0 +1,80 @@
+// A static method, an instance method and a free function may share a name and parameter types:
+// `Type.name()` calls the static method, `value.name()` the instance one, `name()` the function.
+func build(v: int) -> int {
+  return v + 1
+}
+
+class R {
+  var v: int
+
+  static func build(v: int) -> R {
+    return R(v * 100)
+  }
+
+  static func make(v: int) -> R {
+    return R(v * 10)
+  }
+
+  static func label(v: int) -> str {
+    return "R${v}"
+  }
+
+  func label() -> str {
+    return "r${self.v}"
+  }
+}
+
+class S {
+  var v: int
+
+  static func make(v: int) -> S {
+    return S(v + 1)
+  }
+
+  static func label(v: int) -> str {
+    return "S" + free_label(v)
+  }
+}
+
+enum Color {
+  Red
+  Blue
+
+  static func label(v: int) -> str {
+    return "C${v}"
+  }
+}
+
+func make(v: int) -> R {
+  return R.make(v)
+}
+
+func label(v: int) -> str {
+  return "f${v}"
+}
+
+func free_label(v: int) -> str {
+  return label(v)
+}
+
+func label(r: R) -> str {
+  return "fr${r.v}"
+}
+
+let made = make(3)
+let rMade = R.make(2)
+let sMade = S.make(2)
+if made.v != 30 or rMade.v != 20 or sMade.v != 3 {
+  exit(1)
+}
+if R.label(1) != "R1" or S.label(2) != "Sf2" or Color.label(3) != "C3" or label(4) != "f4" {
+  exit(2)
+}
+let r = R(5)
+if r.label() != "r5" or label(r) != "fr5" {
+  exit(3)
+}
+let built = R.build(1)
+if build(1) != 2 or built.v != 100 {
+  exit(4)
+}

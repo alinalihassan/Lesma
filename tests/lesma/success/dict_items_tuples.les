@@ -1,0 +1,51 @@
+// dict.items() and lists of tuples, also as generic list elements for several specializations
+// (each tuple<K, V> specialization gets its own layout).
+let d: dict<str, int> = {"x": 1, "y": 2}
+let its = d.items()
+if its.len() != 2 or its[1][0] != "y" or its[1][1] != 2 {
+  exit(1)
+}
+var joined = ""
+for kv in d.items() {
+  joined = joined + "${kv[0]}=${kv[1]};"
+}
+if joined != "x=1;y=2;" {
+  exit(2)
+}
+var e: dict<int, list<str>> = {}
+e[3] = ["a", "b"]
+if e.items()[0][0] != 3 or e.items()[0][1][1] != "b" {
+  exit(3)
+}
+let empty: dict<float, bool> = {}
+if empty.items().len() != 0 {
+  exit(4)
+}
+
+func swapped<K, V>(pairs: list<(K, V)>) -> list<(V, K)> {
+  var out: list<(V, K)> = []
+  for p in pairs {
+    out.push((p[1], p[0]))
+  }
+  return out
+}
+let sw = swapped(d.items())
+if sw[0][0] != 1 or sw[0][1] != "x" {
+  exit(5)
+}
+
+class Pairs<A, B> {
+  var xs: list<(A, B)>
+  func new() {
+    self.xs = []
+  }
+  func add(a: A, b: B) -> Pairs<A, B> {
+    self.xs.push((a, b))
+    return self
+  }
+}
+let pa = Pairs<str, float>().add("pi", 3.5)
+let pb = Pairs<int, str>().add(1, "one")
+if pa.xs[0][1] != 3.5 or pb.xs[0][1] != "one" {
+  exit(6)
+}

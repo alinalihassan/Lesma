@@ -1,0 +1,70 @@
+// Generic constructors and static methods whose parameters mention T: list<T>, and
+// func(T, T) -> bool with a class T (explicit and inferred type arguments).
+class P {
+  var a: int
+  func new(a: int) {
+    self.a = a
+  }
+}
+
+// A class named like another generic's type parameter (dict<K, V>): list<V> here is not
+// dict's list<V>.
+class V {
+  var a: int
+}
+
+class Holder<T> {
+  var xs: list<T>
+  func new(xs: list<T>) {
+    self.xs = xs
+  }
+}
+
+class Ranked<T> {
+  var v: list<T>
+  var less: func(T, T) -> bool
+  func new(v: list<T>, less: func(T, T) -> bool) {
+    self.v = v
+    self.less = less
+  }
+  static func of(v: list<T>) -> Ranked<T> {
+    return Ranked<T>(v, func(a: T, b: T) -> bool => false)
+  }
+  func best() -> T {
+    var b = self.v[0]
+    let lt = self.less
+    for x in self.v {
+      if lt(b, x) {
+        b = x
+      }
+    }
+    return b
+  }
+}
+
+if Holder<int>([1, 2]).xs.len() != 2 {
+  exit(1)
+}
+let vs: list<V> = [V(1)]
+if Holder<V>(vs).xs[0].a != 1 {
+  exit(2)
+}
+if Holder<V>([V(1), V(2)]).xs.len() != 2 {
+  exit(3)
+}
+if Holder(["a"]).xs[0] != "a" {
+  exit(4)
+}
+if Ranked<int>([1, 5, 2], func(a: int, b: int) -> bool => a < b).best() != 5 {
+  exit(5)
+}
+let byA = func(a: P, b: P) -> bool => a.a < b.a
+if Ranked<P>([P(1), P(7), P(3)], byA).best().a != 7 {
+  exit(6)
+}
+if Ranked([P(4), P(2)], byA).best().a != 4 {
+  exit(7)
+}
+if Ranked<int>.of([9]).best() != 9 {
+  exit(8)
+}

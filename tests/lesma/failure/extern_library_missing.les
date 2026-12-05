@@ -1,0 +1,3 @@
+func extern "lesma-no-such-library" lesma_missing_function() -> int
+
+print(lesma_missing_function())

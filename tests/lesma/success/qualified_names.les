@@ -1,0 +1,65 @@
+// `module.Type` in annotations, and `module.Type.member` for static calls and enum variants.
+import "qualified_names_module.les"
+import "qualified_names_module.les" as q
+
+func get(it: qualified_names_module.Item) -> int {
+  return it.get()
+}
+
+func make(n: int) -> q.Item {
+  return q.build(n)
+}
+
+func count(xs: list<q.Item>) -> int {
+  return xs.len()
+}
+
+func orMinus(x: q.Item?) -> int {
+  if x == null {
+    return -1
+  }
+  return x.get()
+}
+
+func area(s: q.Shape) -> float {
+  return match s {
+    Circle(r) => r * r
+    Square(w) => w * w
+  }
+}
+
+let theirs: qualified_names_module.Item = qualified_names_module.build(3)
+if get(theirs) != 3 or make(4).get() != 4 {
+  exit(1)
+}
+let items: list<q.Item> = [theirs, make(5)]
+if count(items) != 2 or orMinus(null) != -1 or orMinus(theirs) != 3 {
+  exit(2)
+}
+let h: q.Holder<int> = q.Holder<int>(7)
+if h.value != 7 {
+  exit(3)
+}
+
+// Static methods, constructors and enum variants through the module name.
+if q.Item.make(2).get() != 20 or qualified_names_module.Item.make(1).get() != 10 {
+  exit(4)
+}
+if q.Item(6).get() != 6 {
+  exit(5)
+}
+let k: q.Kind = q.Kind.Large
+if k != q.Kind.Large or k == qualified_names_module.Kind.Small {
+  exit(6)
+}
+if area(q.Shape.Circle(2.0)) != 4.0 or area(q.Shape.Square(3.0)) != 9.0 {
+  exit(7)
+}
+let u: q.Item | int = q.build(8)
+if u is q.Item {
+  if u.get() != 8 {
+    exit(8)
+  }
+} else {
+  exit(9)
+}

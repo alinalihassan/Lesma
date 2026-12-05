@@ -352,6 +352,239 @@ auto Codegen::getOptionalPayloadType(lesma::Type* type) const -> lesma::Type* {
   return const_cast<Codegen*>(this)->cacheType(std::move(payload));
 }
 
+auto Codegen::emitOptionalIsNull(lesma::Value* optional) -> llvm::Value* {
+  lesma::Type* optionalType = optional->getType();
+  std::optional<unsigned> nullIndex;
+  for (unsigned i = 0; i < optionalType->getUnionMembers().size(); ++i) {
+    lesma::Type* member = optionalType->getUnionMembers()[i];
+    if (member != nullptr && member->is(BaseType::TY_NULL)) {
+      nullIndex = i;
+      break;
+    }
+  }
+  if (!nullIndex.has_value()) {
+    return builder->getFalse();
+  }
+  auto* unionStructTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(optionalType));
+  llvm::Value* storage = optional->getLlvmValue();
+  if (!storage->getType()->isPointerTy()) {
+    llvm::AllocaInst* slot =
+        createAllocaInEntry(builder->GetInsertBlock()->getParent(), unionStructTy, "opt.cmp.slot");
+    builder->CreateStore(storage, slot);
+    storage = slot;
+  }
+  llvm::Type* tagTy = getOrCreateUnionTagLlvmType(optionalType);
+  llvm::Value* tag = builder->CreateLoad(
+      tagTy, builder->CreateStructGEP(unionStructTy, storage, 0U, "opt.cmp.tag.ptr"),
+      "opt.cmp.tag");
+  return builder->CreateICmpEQ(tag, llvm::ConstantInt::get(tagTy, *nullIndex), "opt.cmp.isnull");
+}
+
+auto Codegen::emitOptionalEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+    -> std::unique_ptr<lesma::Value> {
+  if (left == nullptr || right == nullptr || left->getType() == nullptr ||
+      right->getType() == nullptr || left->getType()->is(BaseType::TY_NULL) ||
+      right->getType()->is(BaseType::TY_NULL) || left->getLlvmValue() == nullptr ||
+      right->getLlvmValue() == nullptr) {
+    return nullptr;
+  }
+  // Only `T?` with a single payload type; wider unions compare through their members.
+  auto payloadOf = [this](lesma::Type* t) -> lesma::Type* {
+    lesma::Type* payload = getOptionalPayloadType(t);
+    return payload != nullptr && !payload->is(BaseType::TY_UNION) ? payload : nullptr;
+  };
+  lesma::Type* leftPayload = payloadOf(left->getType());
+  lesma::Type* rightPayload = payloadOf(right->getType());
+  if (leftPayload == nullptr && rightPayload == nullptr) {
+    return nullptr;
+  }
+  // A side that is not `T?` must not be another union either.
+  if ((leftPayload == nullptr && left->getType()->is(BaseType::TY_UNION)) ||
+      (rightPayload == nullptr && right->getType()->is(BaseType::TY_UNION))) {
+    return nullptr;
+  }
+  bool const isEqual = node->getOperator() == TokenType::EQUAL_EQUAL;
+  llvm::Value* leftNull = leftPayload != nullptr ? emitOptionalIsNull(left) : builder->getFalse();
+  llvm::Value* rightNull =
+      rightPayload != nullptr ? emitOptionalIsNull(right) : builder->getFalse();
+  llvm::Value* anyNull = builder->CreateOr(leftNull, rightNull, "opt.cmp.anynull");
+
+  llvm::Function* parent = builder->GetInsertBlock()->getParent();
+  auto* payloadBlock = llvm::BasicBlock::Create(theModule->getContext(), "opt.cmp.payload", parent);
+  auto* nullBlock = llvm::BasicBlock::Create(theModule->getContext(), "opt.cmp.null", parent);
+  auto* mergeBlock = llvm::BasicBlock::Create(theModule->getContext(), "opt.cmp.merge", parent);
+  builder->CreateCondBr(anyNull, nullBlock, payloadBlock);
+
+  // Both present: the payloads' own comparison (operator overloads included).
+  builder->SetInsertPoint(payloadBlock);
+  auto leftValue = leftPayload != nullptr
+                       ? materializeNarrowedUnionValue(left, leftPayload, "opt.cmp.left")
+                       : std::make_unique<Value>(*left);
+  auto rightValue = rightPayload != nullptr
+                        ? materializeNarrowedUnionValue(right, rightPayload, "opt.cmp.right")
+                        : std::make_unique<Value>(*right);
+  // The comparison borrows both sides; owned operands are released once both paths merge.
+  leftValue->setArcOwnedValue(false);
+  rightValue->setArcOwnedValue(false);
+  auto payloadCmp = emitBinaryOpOnValues(node, std::move(leftValue), std::move(rightValue));
+  llvm::Value* payloadResult = payloadCmp != nullptr ? payloadCmp->getLlvmValue() : nullptr;
+  if (payloadResult == nullptr || !payloadResult->getType()->isIntegerTy(1)) {
+    throw CodegenError(node->getSpan(), "Cannot compare optional payloads of types {} and {}",
+                       (leftPayload != nullptr ? leftPayload : left->getType())->toString(),
+                       (rightPayload != nullptr ? rightPayload : right->getType())->toString());
+  }
+  llvm::BasicBlock* payloadIncoming = builder->GetInsertBlock();
+  builder->CreateBr(mergeBlock);
+
+  // At least one is null: equal exactly when both are.
+  builder->SetInsertPoint(nullBlock);
+  llvm::Value* nullResult = isEqual ? builder->CreateICmpEQ(leftNull, rightNull, "opt.cmp.nulleq")
+                                    : builder->CreateICmpNE(leftNull, rightNull, "opt.cmp.nullne");
+  llvm::BasicBlock* nullIncoming = builder->GetInsertBlock();
+  builder->CreateBr(mergeBlock);
+
+  builder->SetInsertPoint(mergeBlock);
+  llvm::PHINode* phi = builder->CreatePHI(builder->getInt1Ty(), 2U, "opt.cmp.result");
+  phi->addIncoming(payloadResult, payloadIncoming);
+  phi->addIncoming(nullResult, nullIncoming);
+  releaseOwnedTemporary(left);
+  releaseOwnedTemporary(right);
+  return makeBoolCompareResult(phi);
+}
+
+auto Codegen::classDeclaresOperator(lesma::Type* classTy, const std::string& operatorName) -> bool {
+  lesma::Type* templateTy = classTy;
+  if (auto it = specializedClassTemplateOf.find(classTy); it != specializedClassTemplateOf.end()) {
+    templateTy = it->second;
+  }
+  auto declaredIn = [&](SymbolTable* table) -> bool {
+    if (table == nullptr) {
+      return false;
+    }
+    for (Value* fn : table->functionsNamedInChain(operatorName)) {
+      Type* owner = fn->getMemberDeclaredInClass();
+      if (owner != nullptr && (owner->isEqual(classTy) || owner->isEqual(templateTy) ||
+                               owner->getDisplayName() == templateTy->getDisplayName())) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (declaredIn(scope)) {
+    return true;
+  }
+  for (const auto& imported : *importedScopes) {
+    if (declaredIn(imported.get())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto Codegen::emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+    -> std::unique_ptr<lesma::Value> {
+  if (left == nullptr || right == nullptr || left->getType() == nullptr ||
+      right->getType() == nullptr || left->getLlvmValue() == nullptr ||
+      right->getLlvmValue() == nullptr) {
+    return nullptr;
+  }
+  lesma::Type* unionTy = left->getType();
+  if (!unionTy->is(BaseType::TY_UNION) || !right->getType()->is(BaseType::TY_UNION) ||
+      !unionTy->isEqual(right->getType())) {
+    return nullptr;
+  }
+  // Equal when both hold the same member type and those values are equal (`1 == 1`, `"a" ==
+  // "a"`, null and null); classes without `==` compare by identity.
+  getOrCreateLlvmType(unionTy);
+  llvm::Function* parent = builder->GetInsertBlock()->getParent();
+  auto* structTy = llvm::cast<llvm::StructType>(unionTy->getLlvmType());
+  auto slotOf = [&](lesma::Value* value, const char* name) -> llvm::Value* {
+    llvm::Value* storage = value->getLlvmValue();
+    if (!storage->getType()->isPointerTy()) {
+      llvm::AllocaInst* slot = createAllocaInEntry(parent, structTy, name);
+      builder->CreateStore(storage, slot);
+      return slot;
+    }
+    return storage;
+  };
+  llvm::Value* leftSlot = slotOf(left, "union.cmp.left");
+  llvm::Value* rightSlot = slotOf(right, "union.cmp.right");
+  llvm::Type* tagTy = getOrCreateUnionTagLlvmType(unionTy);
+  llvm::Value* leftTag = builder->CreateLoad(
+      tagTy, builder->CreateStructGEP(structTy, leftSlot, 0U, "union.cmp.ltag.ptr"),
+      "union.cmp.ltag");
+  llvm::Value* rightTag = builder->CreateLoad(
+      tagTy, builder->CreateStructGEP(structTy, rightSlot, 0U, "union.cmp.rtag.ptr"),
+      "union.cmp.rtag");
+  bool const isEqual = node->getOperator() == TokenType::EQUAL_EQUAL;
+
+  auto* sameBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.same", parent);
+  auto* differBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.differ", parent);
+  auto* invalidBlock =
+      llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.invalid", parent);
+  auto* mergeBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.merge", parent);
+  builder->CreateCondBr(builder->CreateICmpEQ(leftTag, rightTag, "union.cmp.sametag"), sameBlock,
+                        differBlock);
+  std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
+
+  builder->SetInsertPoint(differBlock);
+  incoming.emplace_back(builder->getInt1(!isEqual), differBlock);
+  builder->CreateBr(mergeBlock);
+
+  builder->SetInsertPoint(sameBlock);
+  const std::vector<Type*>& members = unionTy->getUnionMembers();
+  auto* switchInst = builder->CreateSwitch(leftTag, invalidBlock, members.size());
+  for (Type* memberTy : members) {
+    std::optional<unsigned> const index =
+        memberTy != nullptr ? unionVariantIndexOf(unionTy, memberTy) : std::nullopt;
+    if (!index.has_value()) {
+      continue;
+    }
+    auto* caseBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.case", parent);
+    switchInst->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagTy, *index)),
+                        caseBlock);
+    builder->SetInsertPoint(caseBlock);
+    llvm::Value* caseResult = builder->getInt1(isEqual);
+    lesma::Type* memberClass =
+        memberTy->is(BaseType::TY_PTR) ? memberTy->getElementType() : memberTy;
+    bool const comparesIdentity = memberClass != nullptr && memberClass->is(BaseType::TY_CLASS) &&
+                                  !classDeclaresOperator(memberClass, "__operator_equal");
+    if (comparesIdentity) {
+      // A list or dict member (`JsonValue`), or a class without `==`: the same object.
+      llvm::Value* lhs = emitUnionPayloadLoadFromSlot(leftSlot, unionTy, memberTy);
+      llvm::Value* rhs = emitUnionPayloadLoadFromSlot(rightSlot, unionTy, memberTy);
+      caseResult = isEqual ? builder->CreateICmpEQ(lhs, rhs, "union.cmp.same.object")
+                           : builder->CreateICmpNE(lhs, rhs, "union.cmp.other.object");
+    } else if (!memberTy->is(BaseType::TY_NULL)) {
+      auto lhs = std::make_unique<Value>("", memberTy,
+                                         emitUnionPayloadLoadFromSlot(leftSlot, unionTy, memberTy));
+      auto rhs = std::make_unique<Value>(
+          "", memberTy, emitUnionPayloadLoadFromSlot(rightSlot, unionTy, memberTy));
+      auto cmp = emitBinaryOpOnValues(node, std::move(lhs), std::move(rhs));
+      if (cmp == nullptr || cmp->getLlvmValue() == nullptr ||
+          !cmp->getLlvmValue()->getType()->isIntegerTy(1)) {
+        throw CodegenError(node->getSpan(), "Cannot compare {} values of union {}",
+                           memberTy->toString(), unionTy->toString());
+      }
+      caseResult = cmp->getLlvmValue();
+    }
+    incoming.emplace_back(caseResult, builder->GetInsertBlock());
+    builder->CreateBr(mergeBlock);
+  }
+  builder->SetInsertPoint(invalidBlock);
+  builder->CreateUnreachable();
+
+  builder->SetInsertPoint(mergeBlock);
+  llvm::PHINode* phi = builder->CreatePHI(
+      builder->getInt1Ty(), static_cast<unsigned>(incoming.size()), "union.cmp.result");
+  for (auto& [value, block] : incoming) {
+    phi->addIncoming(value, block);
+  }
+  releaseOwnedTemporary(left);
+  releaseOwnedTemporary(right);
+  return makeBoolCompareResult(phi);
+}
+
 auto Codegen::materializeNarrowedUnionValue(lesma::Value* value, lesma::Type* narrowedType,
                                             const std::string& tempName)
     -> std::unique_ptr<lesma::Value> {

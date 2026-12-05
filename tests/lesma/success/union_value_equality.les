@@ -1,0 +1,30 @@
+// `==` / `!=` on two values of a union type: equal when both hold the same member type and those
+// values are equal; lists, dicts and classes without `==` compare by identity.
+from json import Json, JsonValue
+
+type Scalar = int | str | float | null
+
+let one: Scalar = 1
+let alsoOne: Scalar = 1
+let word: Scalar = "one"
+let sameWord: Scalar = "one"
+let nothing: Scalar = null
+let alsoNothing: Scalar = null
+if not (one == alsoOne) or one == word or not (word == sameWord) {
+  exit(1)
+}
+if not (nothing == alsoNothing) or nothing == one or not (one != word) {
+  exit(2)
+}
+
+let values: list<JsonValue> = [1, "two", true, null]
+let two: JsonValue = "two"
+let missing: JsonValue = 3
+if (values.indexOf(two) ?? -1) != 1 or values.contains(missing) {
+  exit(3)
+}
+let flag: JsonValue = true
+let none: JsonValue = null
+if not values.contains(flag) or (values.indexOf(none) ?? -1) != 3 {
+  exit(4)
+}

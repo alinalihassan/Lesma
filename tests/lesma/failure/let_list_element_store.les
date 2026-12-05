@@ -1,0 +1,3 @@
+// A `let` list stays immutable all the way down.
+let xs = [1, 2]
+xs[0] = 5

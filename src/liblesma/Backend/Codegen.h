@@ -60,7 +60,7 @@ using namespace llvm;
 using namespace llvm::orc;
 
 namespace lesma {
-using MainFnTy = int();
+using MainFnTy = int(int, char**);
 
 class Class;
 class Enum;
@@ -158,6 +158,19 @@ struct CodegenProgramState {
   /// The program's build profile (imports' own Codegens are created as debug ones); the stdlib
   /// objects it uses were built for it.
   BuildProfile programProfile = BuildProfile::Debug;
+  /// Specialized generic class methods some module could not compile (see
+  /// Codegen::UncompilableSpecialization), by LLVM function name: a module that calls one fails.
+  struct UncompilableMethod {
+    llvm::SMRange span;
+    std::string message;
+    std::string method;
+  };
+  std::unordered_map<std::string, UncompilableMethod> uncompilableMethods;
+  /// C libraries named by `func extern "lib"` declarations in any module, in first-use order:
+  /// loaded into the JIT as they are declared, linked into compiled executables.
+  std::vector<std::string> externLibraries;
+  /// The C names each of those libraries' declarations name (macOS links a stub listing them).
+  std::unordered_map<std::string, std::vector<std::string>> externLibrarySymbols;
 };
 
 class Codegen final : public ASTVisitor {
@@ -192,6 +205,8 @@ private:
                                                     llvm::PointerType* ptrTyTyped,
                                                     llvm::Constant* c) -> llvm::Constant*;
 
+  /** A function, extern, class or enum: what a top-level statement above it may need declared. */
+  [[nodiscard]] static auto isHoistableTopLevelDeclaration(const Statement* stmt) -> bool;
   [[nodiscard]] static auto typeContainsUnboundGenericImpl(lesma::Type* type,
                                                            std::unordered_set<lesma::Type*>& active)
       -> bool;
@@ -262,6 +277,8 @@ private:
   std::vector<std::string> objectFiles;
   /// macOS: the libSystem stub the executable links against (darwinSystemStub), removed after.
   std::string systemStubFile;
+  /// macOS: stubs for the C libraries `func extern "lib"` names (darwinLibraryStub), removed after.
+  std::vector<std::string> libraryStubFiles;
   /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
   /// own, see buildObjects); the main module references their symbols.
   std::vector<std::unique_ptr<llvm::Module>> linkedImports;
@@ -337,6 +354,28 @@ private:
   llvm::Function* arcDebugCleanupStepFn = nullptr;
   llvm::Function* moduleCleanupFn = nullptr;
   std::vector<std::vector<ArcTrackedSlot>> arcOwnedSlotFrames;
+  /** A generic class method whose body does not compile for one specialization (`list<T>`'s
+   *  `contains` uses `==`, which `list<Foo>` lacks when Foo defines none): its function became a
+   *  stub, and the error is reported only if the program calls it (see
+   *  reportUsedUncompilableSpecializations). */
+  struct UncompilableSpecialization {
+    llvm::Function* fn;
+    llvm::SMRange span;
+    std::string message;
+    std::string method; ///< e.g. `list<Foo>.contains`
+  };
+  std::vector<UncompilableSpecialization> uncompilableSpecializations;
+  /** A variable re-declared in a block (see visit(VarDecl)): what its symbol meant before. */
+  struct BlockRebinding {
+    lesma::Value* symbol;
+    llvm::Value* storage;
+    lesma::Type* type;
+    bool isMutable;
+  };
+  std::vector<BlockRebinding> blockRebindings;
+  /** Specialized generic class methods whose bodies compiled: unused ones that call an
+   *  uncompilable specialization are dropped with it. */
+  std::unordered_set<llvm::Function*> compiledSpecializedMethods;
   /** Per frame: where an exit (a `return` before the function's end) released the frame's slots,
    *  and how many slots existed then. A slot registered later in codegen order (`let x` in a
    *  block after an early `return` in a loop body) still holds the previous iteration's value
@@ -356,6 +395,8 @@ private:
   bool emitDebugInfo = false;
   /// An import whose objects come from the stdlib object cache: emit declarations (and the
   /// metadata importers need) but no function bodies.
+  /** Scope of the module a `m.f(...)` call names, for the next call (see genFuncCall). */
+  SymbolTable* moduleQualifiedCallScope = nullptr;
   bool declarationsOnly = false;
   bool emitArcDebug = false;
   bool emitArcTrace = false;
@@ -447,7 +488,8 @@ public:
   auto buildObjects(BuildProfile profile, bool dumpIr)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   auto prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
-  auto executeJit() -> int;
+  /** Run the JIT'd program's `main` with \p args as its argv (argv[0] first). */
+  auto executeJit(const std::vector<std::string>& args = {}) -> int;
   /** Write \p objects next to \p output and link them into the executable \p output. */
   auto writeAndLinkExecutable(const std::string& output,
                               std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void;
@@ -486,6 +528,13 @@ protected:
   /** Runtime libraries shipped with the compiler (Linux: compiler-rt's builtins): `lesma-runtime/`
    *  beside the executable or `../lib/lesma/runtime/`; empty if there are none. */
   [[nodiscard]] static auto runtimeLibraryDir() -> const std::string&;
+
+public:
+  /** Whether a program built with these settings uses the stdlib's shipped objects (without
+   *  debug info or ARC diagnostics, when the compiler has them). */
+  [[nodiscard]] static auto usesStdlibObjects(bool emitDebug, bool emitArcDebug) -> bool;
+
+protected:
   [[nodiscard]] auto objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile) const
       -> std::string;
   /** The optimized IR shipped beside the stdlib's release objects at \p objectPath. */
@@ -509,9 +558,10 @@ protected:
                                           llvm::TargetMachine* reuseTm = nullptr)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   /** Optimize and code-generate a module given as bitcode, in its own LLVMContext. */
-  [[nodiscard]] static auto
-  optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode, BuildProfile profile,
-                            llvm::CodeGenOptLevel level, const std::string& moduleTag)
+  [[nodiscard]] static auto optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode,
+                                                      BuildProfile profile,
+                                                      llvm::CodeGenOptLevel level,
+                                                      const std::string& moduleTag, bool allowSplit)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   static auto runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
                                       BuildProfile profile) -> void;
@@ -519,14 +569,21 @@ protected:
   auto initializeTargetMachine() -> std::unique_ptr<llvm::TargetMachine>;
   auto initializeModule() -> std::unique_ptr<Module>;
   auto initializeJit() -> std::unique_ptr<LLJIT>;
+  /** JITLink plugin: an object's symbols outside the interface it was added with (see
+   *  prepareJit) become local before pruning, so code no other object references is dropped
+   *  instead of linked. */
+  class JitUnreferencedSymbolPruner;
   /** `exit` for JIT-ed programs: flush stdio and _Exit, skipping the compiler's destructors. */
   [[noreturn]] static auto exitFromJitProgram(int64_t code) -> void;
   /** File of the objects of stdlib module \p canonicalPath imported under \p alias (symbols are
    *  mangled with it) in \c stdlibObjectDir, or nullopt when the stdlib's objects are not used.
-   *  Named after the stdlib's contents, the module, the compiler build, target and -O level
+   *  Named after the sources it is built from (the module, the prelude and the modules it
+   *  imports, \p imports, directly or not), the module, the compiler build, target and -O level
    *  (not the IR, so a hit is known before any IR is generated). */
-  [[nodiscard]] auto stdlibObjectPath(const std::string& canonicalPath,
-                                      const std::string& alias) const -> std::optional<std::string>;
+  [[nodiscard]] auto stdlibObjectPath(
+      const std::string& canonicalPath, const std::string& alias,
+      const std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>& imports) const
+      -> std::optional<std::string>;
   static auto keepDebuggableSymbols(llvm::Module& mod) -> void;
   auto initializeTopLevel() -> llvm::Function*;
 
@@ -590,6 +647,50 @@ protected:
       -> std::unique_ptr<lesma::Value>;
 
   auto linkObjectFileWithLld(const std::string& objFilename) -> void;
+  /** `&x` for a variable \p expr of plain data: its storage, so C can write through it. Null
+   *  for anything else (which gets the address of a copy). */
+  auto addressOfScalarVariable(const Expression* expr) -> std::unique_ptr<lesma::Value>;
+  /** The operator of \p node applied to operands that are already lowered. */
+  auto emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::Value> left,
+                            std::unique_ptr<lesma::Value> right) -> std::unique_ptr<lesma::Value>;
+  /** `==` / `!=` where an operand is an optional `T?` (and neither is `null`): null equals only
+   *  null, otherwise the payloads are compared. Null when this does not apply. */
+  /** Whether \p classTy (or its generic template) declares the method \p operatorName. */
+  auto classDeclaresOperator(lesma::Type* classTy, const std::string& operatorName) -> bool;
+  /** `a == b` / `!=` on two values of one union type (same member type, equal values). */
+  auto emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+      -> std::unique_ptr<lesma::Value>;
+  auto emitOptionalEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+      -> std::unique_ptr<lesma::Value>;
+  /** The i1 "is null" test of an optional value (a tagged union with a null arm). */
+  auto emitOptionalIsNull(lesma::Value* optional) -> llvm::Value*;
+  /** `and` / `or` after \p left is lowered: branch to the right operand only when needed. */
+  auto emitShortCircuitLogical(const BinaryOp* node, lesma::Value* left)
+      -> std::unique_ptr<lesma::Value>;
+  /** Define the body of prototypes[\p index] (a function or method declared earlier). */
+  auto defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_t index) -> void;
+  /** A generic class method of a specialization that nothing calls (yet). */
+  auto isUnusedSpecializedMethod(lesma::Value* fn) -> bool;
+  /** Define a specialized generic class method; if its body does not compile for these type
+   *  arguments, leave a trapping stub and remember the error (see UncompilableSpecialization). */
+  auto defineSpecializedMethodOrStub(std::unique_ptr<lesma::Value>& result, lesma::Value* value,
+                                     const FuncDecl* node) -> void;
+  /** Replace \p fn's body with one that reports \p message and exits, keeping its linkage.
+   *  Reached only through objects compiled without the error check (the shipped stdlib's). */
+  auto replaceBodyWithRuntimeError(llvm::Function* fn, const std::string& message) -> void;
+  /** Throw the error of the first uncompilable specialization the module calls. */
+  auto reportUsedUncompilableSpecializations() -> void;
+  /** In the program's `main` \p mainFn: save argc/argv and define the functions that return
+   *  them (codegen::runtime::PROGRAM_ARGC / PROGRAM_ARGV). */
+  auto emitProgramArgumentAccessors(llvm::Function* mainFn) -> void;
+  /** Record that the program calls into the C library \p library (`func extern "lib"`); a JIT
+   *  run loads it now, so its symbols resolve when the program's objects are linked. */
+  auto useExternLibrary(llvm::SMRange span, const std::string& library) -> void;
+  /** The file that provides C library \p library on this host: a path (it contains '/') as is;
+   *  on macOS the leaf name `lib<name>.dylib`, which dlopen finds in the dyld shared cache; on
+   *  Linux `lib<name>.so` or its versioned soname (`libcurl.so.4`) from the system library
+   *  directories, so the development package is not needed. Empty if there is none. */
+  [[nodiscard]] static auto findExternLibrary(const std::string& library) -> std::string;
   /** Remove import objects (and \p mainObject) after linking, unless kept for DWARF debug maps. */
   auto removeIntermediateObjects(const std::string& mainObject) -> void;
   /** A text stub (TBD) of libSystem exporting exactly the symbols \p objects leave undefined:
@@ -598,7 +699,14 @@ protected:
    *  does under `lesma run`. */
   [[nodiscard]] static auto
   darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
-                   const llvm::Triple& triple) -> std::string;
+                   const llvm::Triple& triple, const llvm::StringSet<>& otherLibrarySymbols)
+      -> std::string;
+  /** A text stub (.tbd) for C library \p library exporting \p symbols (C names), installed at
+   *  the path its dylib is loaded from (the dyld shared cache for system libraries), so a macOS
+   *  executable links it without an SDK. */
+  [[nodiscard]] static auto darwinLibraryStub(const std::string& library,
+                                              const std::vector<std::string>& symbols,
+                                              const llvm::Triple& triple) -> std::string;
   /** What a Linux (glibc) executable links besides the program's objects, without the C
    *  development files or GCC a C compiler driver would use: before the objects, the dynamic
    *  loader the compiler itself runs with; after them, the libc.so.6 and libm.so.6 the compiler
@@ -621,6 +729,12 @@ protected:
   /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
   /** Release \p value if it is an owned (+1) temporary, and mark it released. */
   auto releaseOwnedTemporary(lesma::Value* value) -> void;
+  /** `==` / `!=` on these class operands (without an operator) compares identity: they are typed
+   *  `C` or `*C` (a list element is typed by the class) but both held by pointer. Not used in a
+   *  specialized generic body, where `==` on a T without the operator is an error
+   *  (`list<T>.contains`). */
+  [[nodiscard]] static auto comparesByReference(lesma::Type* finalType, lesma::Value* left,
+                                                lesma::Value* right) -> bool;
   /** Comparison on a class value through its operator method, or nullptr when it has none. */
   auto callClassComparisonOverload(std::unique_ptr<lesma::Value>& result, const BinaryOp* node,
                                    lesma::Value* left, lesma::Value* right)
@@ -807,6 +921,9 @@ protected:
                                  Type* classTy, const FuncCall* method);
   void emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
                                    lesma::Value* receiver, const FuncCall* method);
+  /** `obj.f(x)` where field `f` holds a function (FuncCall::getCallsFieldValue). */
+  void emitFunctionFieldCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                             lesma::Value* receiver, const FuncCall* call);
   auto emitClassStaticFieldGlobals(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy,
                                    const Class* astNode) -> void;
   /** LLVM global for a static field; uses the class template symbol when \p classTy is specialized.
@@ -951,6 +1068,15 @@ protected:
                                        lesma::Type* strClass) -> std::unique_ptr<lesma::Value>;
   auto emitInterpolationExprToCstr(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                    const Expression* expr, lesma::Type* exprTy) -> llvm::Value*;
+  /** The text of an interpolated value as a boxed `str` the caller owns (+1). */
+  auto emitInterpolationValueToBoxedStr(llvm::SMRange span, std::unique_ptr<lesma::Value> value,
+                                        lesma::Type* valueTy, lesma::Type* strClass)
+      -> std::unique_ptr<lesma::Value>;
+  /** The text of an interpolated value as a NUL-terminated C string. */
+  auto emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* value, lesma::Type* valueTy)
+      -> llvm::Value*;
+  /** `value.str()` for a value whose type implements Display. */
+  auto emitDisplayStrCall(llvm::SMRange span, lesma::Value* value) -> std::unique_ptr<lesma::Value>;
   auto emitRealloc(llvm::Value* ptr, llvm::Value* size, const llvm::Twine& name = "realloc.tmp")
       -> llvm::Value*;
   auto emitFree(llvm::Value* ptr) -> void;
@@ -1076,6 +1202,19 @@ protected:
                                 std::unordered_map<std::string, lesma::Type*>& env,
                                 bool* bindingConflict = nullptr) -> void;
 
+  /** Lowers a declared parameter's type (a class becomes a pointer to it) and its default. A
+   *  default whose type holds ARC-managed values (`str`, a class) allocates: it is recorded as
+   *  \c Field::defaultExpression and evaluated at each call site. Others (numbers, enum members)
+   *  are constants made here. */
+  auto lowerParameterField(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                           const Parameter* param) -> std::unique_ptr<Field>;
+  /** The argument for a parameter the call left out: its default, converted to the parameter's
+   *  type. Owned temporaries go to \p ownedTemps, to release after the call. */
+  /** A literal or enum member: a default built once, where the function is declared. */
+  [[nodiscard]] static auto isConstantDefaultValue(const Expression* value) -> bool;
+  auto emitDefaultArgument(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, Field* field,
+                           const std::string& calleeName,
+                           std::vector<std::unique_ptr<Value>>& ownedTemps) -> llvm::Value*;
   /** Self + parameter types for class method overload resolution; must match \c visit(FuncDecl). */
   auto buildClassMethodParamTypesForLookup(std::unique_ptr<lesma::Value>& result,
                                            const FuncDecl* node) -> std::vector<lesma::Type*>;
@@ -1097,6 +1236,14 @@ private:
   auto substituteTypeForSpecializationEnv(lesma::Type* t,
                                           const std::unordered_map<std::string, lesma::Type*>& env,
                                           std::set<lesma::Type const*>& active) -> lesma::Type*;
+  /** The generic template of nominal \p t (itself when \p t is not a specialization) and its
+   *  type arguments with \p env substituted into them. A specialization keeps its own arguments
+   *  (`dict<K, int>` in `class L<K, V>` does not take L's V); only the template itself takes
+   *  \p env by parameter name. */
+  auto substitutedNominalArguments(lesma::Type* t,
+                                   const std::unordered_map<std::string, lesma::Type*>& env,
+                                   std::set<lesma::Type const*>& active)
+      -> std::pair<lesma::Type*, std::unordered_map<std::string, lesma::Type*>>;
   auto
   tryReuseActiveSpecializedNominalType(lesma::Type* t,
                                        const std::unordered_map<std::string, lesma::Type*>& env,

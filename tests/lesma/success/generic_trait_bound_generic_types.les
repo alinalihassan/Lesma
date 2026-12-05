@@ -1,0 +1,59 @@
+// Trait-bounded generic functions with generic-class parameters and results (list<T>,
+// Result<list<T>, str>), explicit and inferred, and a lambda using the enclosing T's bound.
+trait Codec<T> {
+  static func decode(value: int) -> T
+  func encode() -> int
+}
+
+class Box impl Codec<Box> {
+  var value: int
+
+  func new(value: int) {
+    self.value = value
+  }
+  static func decode(value: int) -> Box {
+    return Box(value + 1)
+  }
+  func encode() -> int {
+    return self.value * 10
+  }
+}
+
+func decodeAll<T: Codec>(xs: list<int>) -> list<T> {
+  var out: list<T> = []
+  for x in xs {
+    out.push(T.decode(x))
+  }
+  return out
+}
+
+func encodeAll<T: Codec>(xs: list<T>) -> list<int> {
+  return xs.map(func(x: T) -> int => x.encode())
+}
+
+func tryDecode<T: Codec>(value: int) -> Result<list<T>, str> {
+  if value < 0 {
+    return Result<list<T>, str>.Err("negative")
+  }
+  return Result<list<T>, str>.Ok([T.decode(value)])
+}
+let bs = decodeAll<Box>([1, 2])
+if bs[1].value != 3 {
+  exit(1)
+}
+let es = encodeAll(bs)
+if es[0] != 20 {
+  exit(2)
+}
+let es2 = encodeAll<Box>(bs)
+if es2[1] != 30 {
+  exit(3)
+}
+let r = tryDecode<Box>(4)
+let v = r.unwrap()
+if v is null {
+  exit(5)
+}
+if v[0].value != 5 {
+  exit(6)
+}

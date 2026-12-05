@@ -1,0 +1,55 @@
+// A generic class's type parameters are not substituted into the generic types it uses:
+// `dict<K, int>` in `class Index<K, V>` keeps dict's own V = int, and `list<T?>` keeps its `?`.
+class Index<K, V> {
+  var index: dict<K, int>
+  var vals: list<V>
+  func new() {
+    self.index = {}
+    self.vals = []
+  }
+  func put(k: K, v: V) {
+    self.index.set(k, self.vals.len())
+    self.vals.push(v)
+  }
+  func get(k: K) -> V {
+    return self.vals[self.index[k]]
+  }
+}
+
+class Slots<T> {
+  var xs: list<T?>
+  func new() {
+    self.xs = []
+  }
+  func add(v: T?) {
+    self.xs.push(v)
+  }
+  func filled() -> int {
+    var n = 0
+    for x in self.xs {
+      if x is not null {
+        n += 1
+      }
+    }
+    return n
+  }
+}
+
+let l = Index<str, float>()
+l.put("a", 1.5)
+l.put("b", 2.5)
+if l.get("b") != 2.5 {
+  exit(1)
+}
+let s = Slots<int>()
+s.add(null)
+s.add(3)
+if s.xs.len() != 2 or s.filled() != 1 {
+  exit(2)
+}
+let t = Slots<str>()
+t.add("x")
+t.add(null)
+if t.filled() != 1 {
+  exit(3)
+}
