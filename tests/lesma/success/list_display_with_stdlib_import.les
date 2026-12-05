@@ -1,0 +1,15 @@
+// With a stdlib module imported, the prelude comes from its shipped object: `list<str>.str()`,
+// compiled in this program, still reaches the prelude's helper that quotes each string.
+import json
+
+let parsed = match json.Json.parse("[1]") {
+  Ok(_) => true
+  Err(_) => false
+}
+if not parsed or "${["a", "b"]}" != "[\"a\", \"b\"]" {
+  exit(1)
+}
+let bytes: list<uint8> = [1, 2]
+if "${bytes}" != "[1, 2]" {
+  exit(2)
+}
