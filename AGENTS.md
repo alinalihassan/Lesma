@@ -143,7 +143,6 @@ Open work, for us rather than for users (the guide in `tools/docs` does not list
 - **`join()` and top-level `await` hold their thread.** Calling `join()` inside an async function works (the worker is replaced) but costs a thread; `await` there does not.
 - **Not supported yet:** async lambdas, async trait requirements, constructors, operators and `extern` functions; cancelling a task; a result or error for a task that never finishes. The program exits when top-level code ends, without waiting for running tasks.
 - **Tooling shows the lowering.** Hover and some errors name the task type `__async.Task<int>` (the hidden import alias), and an async function's locals include `__task`.
-- **`scripts/linux.sh` fails from a git worktree** (the vcpkg submodule's gitdir is outside the mount): run it from a plain copy of the tree with `vcpkg` cloned in.
 
 ### Generic code from other modules
 
@@ -232,7 +231,7 @@ scripts/linux.sh test asan                          # ASan/LSan build; also: rel
 scripts/linux.sh unit                               # gtest binary; scripts/linux.sh shell for a shell
 ```
 
-The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; once `toolchain` has built the pinned LLVM into the `lesma-linux-toolchain` volume, builds use it instead of apt's (as on macOS), and the Linux compiler links libstdc++/libgcc statically, so it needs only glibc; the repository is mounted at `/src`, so runs always see the working tree. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default: half the Mac's RAM, at most 32G) size the VM, and `LESMA_LINUX_JOBS` the build parallelism (default: one job per 1.5G, since the VM has no swap).
+The image (`tools/linux/Containerfile`: Debian bookworm, LLVM/LLD from apt.llvm.org) holds only the toolchain; once `toolchain` has built the pinned LLVM into the `lesma-linux-toolchain` volume, builds use it instead of apt's (as on macOS), and the Linux compiler links libstdc++/libgcc statically, so it needs only glibc; the repository is mounted at `/src`, so runs always see the working tree. It works from a git worktree too: the vcpkg submodule's commit and git directory are resolved on the host and mounted, since a worktree's `vcpkg/.git` points outside the checkout. Build trees (`/build/<config>`) and a Linux vcpkg checkout with its binary cache live in the `lesma-linux-build` and `lesma-linux-vcpkg` volumes, so rebuilds are incremental. `LESMA_LINUX_CPUS` / `LESMA_LINUX_MEMORY` (default: half the Mac's RAM, at most 32G) size the VM, and `LESMA_LINUX_JOBS` the build parallelism (default: one job per 1.5G, since the VM has no swap).
 
 ## Memory and leak checking
 
