@@ -235,6 +235,8 @@ private:
       -> bool;
 
   [[nodiscard]] static auto typeContainsUnboundGeneric(lesma::Type* type) -> bool;
+  /** \p sub is \p base or one of its subclasses. */
+  [[nodiscard]] static auto classDerivesFrom(lesma::Type* sub, lesma::Type* base) -> bool;
 
   [[nodiscard]] static auto isStrBoxLesmaType(lesma::Type* t) -> bool;
 

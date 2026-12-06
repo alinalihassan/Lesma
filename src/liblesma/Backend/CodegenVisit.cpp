@@ -648,6 +648,15 @@ auto Codegen::typeContainsUnboundGenericImpl(lesma::Type* type,
   return false;
 }
 
+auto Codegen::classDerivesFrom(lesma::Type* sub, lesma::Type* base) -> bool {
+  for (lesma::Type* t = sub; t != nullptr; t = t->getClassSuperclass()) {
+    if (t->isEqual(base)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 auto Codegen::typeContainsUnboundGeneric(lesma::Type* type) -> bool {
   std::unordered_set<lesma::Type*> active;
   return typeContainsUnboundGenericImpl(type, active);
@@ -867,14 +876,17 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
     if (node->getValue() != nullptr) {
       result = node->getValue()->accept(*this);
       valueResult = std::move(result);
-      if (type->is(BaseType::TY_CLASS) && valueResult->getType() != nullptr &&
-          valueResult->getType()->is(BaseType::TY_CLASS)) {
-        type = valueResult->getType();
-      } else if (type->is(BaseType::TY_CLASS) && valueResult->getType() != nullptr &&
-                 valueResult->getType()->is(BaseType::TY_PTR) &&
-                 valueResult->getType()->getElementType() != nullptr &&
-                 valueResult->getType()->getElementType()->is(BaseType::TY_CLASS)) {
-        type = valueResult->getType()->getElementType();
+      // The value's class refines the symbol's (`Box<int>` for typecheck's `Box<T>`), except
+      // that a variable declared as a base class (`var x: Base = Derived()`) stays one, so a
+      // `Base` can be stored in it later.
+      lesma::Type* valueClass = valueResult->getType();
+      if (valueClass != nullptr && valueClass->is(BaseType::TY_PTR)) {
+        valueClass = valueClass->getElementType();
+      }
+      if (type->is(BaseType::TY_CLASS) && valueClass != nullptr &&
+          valueClass->is(BaseType::TY_CLASS) &&
+          (valueClass->isEqual(type) || !classDerivesFrom(valueClass, type))) {
+        type = valueClass;
       }
     }
     if (valueResult != nullptr && valueResult->getType() != nullptr &&
