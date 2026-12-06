@@ -1459,23 +1459,11 @@ auto Codegen::run() -> void {
   auto savedIp = builder->saveIP();
   auto* finalBlock =
       llvm::BasicBlock::Create(theModule->getContext(), "top.level.return", topLevelFunc);
-  bool wiredFinalBlock = false;
   for (llvm::BasicBlock& block : *topLevelFunc) {
-    if (&block == finalBlock || block.hasTerminator()) {
-      continue;
-    }
-    builder->SetInsertPoint(&block);
-    setDebugLoc(topLevelSpan);
-    builder->CreateBr(finalBlock);
-    wiredFinalBlock = true;
-  }
-  if (!wiredFinalBlock) {
-    llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
-    if (currentBlock != nullptr && currentBlock->getParent() == topLevelFunc &&
-        !currentBlock->hasTerminator()) {
+    if (&block != finalBlock && !block.hasTerminator()) {
+      builder->SetInsertPoint(&block);
       setDebugLoc(topLevelSpan);
       builder->CreateBr(finalBlock);
-      wiredFinalBlock = true;
     }
   }
   builder->restoreIP(savedIp);
