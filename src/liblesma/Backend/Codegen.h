@@ -509,7 +509,6 @@ public:
   Codegen(Codegen&&) = delete;
   auto operator=(Codegen&&) -> Codegen& = delete;
 
-  auto dump() -> void;
   [[nodiscard]] auto moduleToString() const -> std::string;
   auto run() -> void;
   /** Object code for the program module: reused from the object cache when this exact IR was
@@ -649,6 +648,8 @@ protected:
   auto finalizeDebugMetadata() -> void;
   auto getOrCreateDiFileForBuffer(unsigned bufferId) -> llvm::DIFile*;
   auto getDiTypeForLlvmType(llvm::Type* t) -> llvm::DIType*;
+  /** Debug-info file and line of \p span (the module's file, line 1, without one). */
+  auto debugFileAndLine(llvm::SMRange span) -> std::pair<llvm::DIFile*, unsigned>;
   auto attachFunctionDebugInfo(llvm::Function* f, llvm::StringRef displayName,
                                llvm::StringRef linkageName, llvm::SMRange declSpan,
                                llvm::GlobalValue::LinkageTypes linkage, bool isMainSubprogram)
@@ -750,6 +751,10 @@ protected:
   auto defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_t index) -> void;
   /** A generic class method of a specialization that nothing calls (yet). */
   auto isUnusedSpecializedMethod(lesma::Value* fn) -> bool;
+  /** The class a `*Class` receiver type points to; null for other types. */
+  static auto receiverClassType(lesma::Type* receiverType) -> lesma::Type*;
+  /** receiverClassType of \p fn's first parameter (a method's `self`). */
+  static auto firstParameterClassType(lesma::Value* fn) -> lesma::Type*;
   /** Define a specialized generic class method; if its body does not compile for these type
    *  arguments, leave a trapping stub and remember the error (see UncompilableSpecialization). */
   auto defineSpecializedMethodOrStub(std::unique_ptr<lesma::Value>& result, lesma::Value* value,
@@ -789,6 +794,17 @@ protected:
   [[nodiscard]] static auto darwinLibraryStub(const std::string& library,
                                               const std::vector<std::string>& symbols,
                                               const llvm::Triple& triple) -> std::string;
+  /** A TBD stub for the dylib \p installName exporting \p symbols (as linked: `_name`). */
+  [[nodiscard]] static auto darwinTbdStub(const llvm::Triple& triple,
+                                          const std::string& installName, int version,
+                                          const std::vector<std::string>& symbols) -> std::string;
+  /** Call \p fn with every symbol's name and whether it is undefined in \p object. */
+  static auto forEachObjectSymbol(const llvm::object::ObjectFile& object,
+                                  llvm::function_ref<void(llvm::StringRef, bool)> fn) -> void;
+  static auto writeFile(const std::string& path, llvm::StringRef contents) -> void;
+  /** Write \p contents to a new temporary file and return its path. */
+  static auto writeTemporaryFile(const llvm::Twine& prefix, llvm::StringRef suffix,
+                                 const char* what, llvm::StringRef contents) -> std::string;
   /** What a Linux (glibc) executable links besides the program's objects, without the C
    *  development files or GCC a C compiler driver would use: before the objects, the dynamic
    *  loader the compiler itself runs with; after them, the libc.so.6 and libm.so.6 the compiler

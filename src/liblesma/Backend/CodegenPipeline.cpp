@@ -197,6 +197,15 @@ auto Codegen::getDiTypeForLlvmType(llvm::Type* t) -> llvm::DIType* {
   return diBuilder->createBasicType("opaque", dl.getTypeSizeInBits(t), dwarf::DW_ATE_unsigned);
 }
 
+auto Codegen::debugFileAndLine(SMRange span) -> std::pair<DIFile*, unsigned> {
+  if (!span.isValid() || !span.Start.isValid()) {
+    return {moduleDiFile, 1U};
+  }
+  unsigned const bufId = sourceManager->FindBufferContainingLoc(span.Start);
+  return {bufId != 0U ? getOrCreateDiFileForBuffer(bufId) : moduleDiFile,
+          sourceManager->getLineAndColumn(span.Start).first};
+}
+
 auto Codegen::attachFunctionDebugInfo(Function* f, StringRef displayName, StringRef linkageName,
                                       SMRange declSpan, GlobalValue::LinkageTypes linkage,
                                       bool isMainSubprogram) -> void {
@@ -204,16 +213,7 @@ auto Codegen::attachFunctionDebugInfo(Function* f, StringRef displayName, String
       diCompileUnit == nullptr) {
     return;
   }
-  DIFile* file = moduleDiFile;
-  unsigned line = 1U;
-  if (declSpan.isValid() && declSpan.Start.isValid()) {
-    unsigned const bufId = sourceManager->FindBufferContainingLoc(declSpan.Start);
-    if (bufId != 0U) {
-      file = getOrCreateDiFileForBuffer(bufId);
-    }
-    auto const lc = sourceManager->getLineAndColumn(declSpan.Start);
-    line = lc.first;
-  }
+  auto const [file, line] = debugFileAndLine(declSpan);
   bool const localToUnit =
       linkage == GlobalValue::InternalLinkage || linkage == GlobalValue::PrivateLinkage;
   bool const isOpt = profile == BuildProfile::Release;
@@ -229,20 +229,15 @@ auto Codegen::emitParameterDebugDeclare(llvm::Function* fn, llvm::Value* storage
                                         llvm::StringRef name, unsigned dwArgNo, llvm::DIFile* file,
                                         unsigned line, llvm::Type* paramLlvmTy,
                                         llvm::Instruction* insertBefore) -> void {
-  if (!emitDebugInfo || diBuilder == nullptr || fn->getSubprogram() == nullptr) {
+  DISubprogram* sp = fn->getSubprogram();
+  if (!emitDebugInfo || diBuilder == nullptr || sp == nullptr || insertBefore == nullptr) {
     return;
   }
-  DISubprogram* sp = fn->getSubprogram();
-  DIType* ty = getDiTypeForLlvmType(paramLlvmTy);
-  if (ty == nullptr) {
-    ty = getDiTypeForLlvmType(builder->getInt64Ty());
-  }
+  DIType* ty = getDiTypeForLlvmType(paramLlvmTy != nullptr ? paramLlvmTy : builder->getInt64Ty());
   DILocalVariable* v = diBuilder->createParameterVariable(sp, name, dwArgNo, file, line, ty);
-  DILocation* dl = DILocation::get(fn->getContext(), line, 0, sp);
-  if (insertBefore != nullptr) {
-    diBuilder->insertDeclare(storage, v, diBuilder->createExpression(), dl,
-                             InsertPosition(insertBefore->getIterator()));
-  }
+  diBuilder->insertDeclare(storage, v, diBuilder->createExpression(),
+                           DILocation::get(fn->getContext(), line, 0, sp),
+                           InsertPosition(insertBefore->getIterator()));
 }
 
 auto Codegen::emitAutoVarDebugDeclare(llvm::AllocaInst* allocaInst, llvm::StringRef name,
@@ -250,64 +245,36 @@ auto Codegen::emitAutoVarDebugDeclare(llvm::AllocaInst* allocaInst, llvm::String
   if (!emitDebugInfo || diBuilder == nullptr) {
     return;
   }
-  Function* fn = allocaInst->getFunction();
-  DISubprogram* sp = fn->getSubprogram();
+  DISubprogram* sp = allocaInst->getFunction()->getSubprogram();
   if (sp == nullptr) {
     return;
   }
-  DIFile* file = moduleDiFile;
-  unsigned line = 1U;
-  if (span.isValid() && span.Start.isValid()) {
-    unsigned const bufId = sourceManager->FindBufferContainingLoc(span.Start);
-    if (bufId != 0U) {
-      file = getOrCreateDiFileForBuffer(bufId);
-    }
-    line = sourceManager->getLineAndColumn(span.Start).first;
-  }
+  auto const [file, line] = debugFileAndLine(span);
   DIType* ty = getDiTypeForLlvmType(allocaInst->getAllocatedType());
-  if (ty == nullptr) {
-    ty = getDiTypeForLlvmType(builder->getInt64Ty());
-  }
   DILocalVariable* v = diBuilder->createAutoVariable(sp, name, file, line, ty);
   DILocation* dl = DILocation::get(allocaInst->getContext(), line, 0, sp);
-  DIExpression* expr = diBuilder->createExpression();
-  if (insertBefore != nullptr) {
-    diBuilder->insertDeclare(allocaInst, v, expr, dl, InsertPosition(insertBefore->getIterator()));
-    return;
-  }
-  if (llvm::Instruction* next = allocaInst->getNextNode()) {
-    diBuilder->insertDeclare(allocaInst, v, expr, dl, InsertPosition(next->getIterator()));
-    return;
-  }
-  diBuilder->insertDeclare(allocaInst, v, expr, dl, InsertPosition(allocaInst->getParent()->end()));
+  // Before \p insertBefore, else right after the alloca.
+  diBuilder->insertDeclare(allocaInst, v, diBuilder->createExpression(), dl,
+                           InsertPosition(insertBefore != nullptr
+                                              ? insertBefore->getIterator()
+                                              : std::next(allocaInst->getIterator())));
 }
 
 auto Codegen::setDebugLoc(SMRange span) -> void {
-  if (!emitDebugInfo || diBuilder == nullptr) {
+  if (!emitDebugInfo || diBuilder == nullptr || builder->GetInsertBlock() == nullptr) {
     return;
   }
-  BasicBlock* bb = builder->GetInsertBlock();
-  if (bb == nullptr) {
-    return;
-  }
-  Function* fn = bb->getParent();
-  DISubprogram* sp = fn->getSubprogram();
-  if (sp == nullptr) {
-    builder->SetCurrentDebugLocation(DebugLoc());
-    return;
-  }
-  if (!span.isValid() || !span.Start.isValid()) {
-    builder->SetCurrentDebugLocation(DebugLoc());
-    return;
-  }
-  unsigned const bufId = sourceManager->FindBufferContainingLoc(span.Start);
+  DISubprogram* sp = builder->GetInsertBlock()->getParent()->getSubprogram();
+  unsigned const bufId = sp != nullptr && span.isValid() && span.Start.isValid()
+                             ? sourceManager->FindBufferContainingLoc(span.Start)
+                             : 0U;
   if (bufId == 0U) {
     builder->SetCurrentDebugLocation(DebugLoc());
     return;
   }
   auto const lc = sourceManager->getLineAndColumn(span.Start);
-  DILocation* loc = DILocation::get(theModule->getContext(), lc.first, lc.second, sp);
-  builder->SetCurrentDebugLocation(loc);
+  builder->SetCurrentDebugLocation(
+      DILocation::get(theModule->getContext(), lc.first, lc.second, sp));
 }
 
 auto Codegen::createAllocaInEntry(llvm::Function* fn, llvm::Type* elemTy, const std::string& name)
@@ -318,13 +285,7 @@ auto Codegen::createAllocaInEntry(llvm::Function* fn, llvm::Type* elemTy, const 
 }
 
 auto Codegen::emitEntryNullInit(llvm::AllocaInst* slot, llvm::Type* storageTy) -> void {
-  llvm::Instruction* next = slot->getNextNode();
-  llvm::IRBuilder<> atEntry(slot->getContext());
-  if (next != nullptr) {
-    atEntry.SetInsertPoint(next);
-  } else {
-    atEntry.SetInsertPoint(slot->getParent());
-  }
+  llvm::IRBuilder<> atEntry(slot->getParent(), std::next(slot->getIterator()));
   atEntry.CreateStore(llvm::Constant::getNullValue(storageTy), slot);
 }
 
@@ -542,77 +503,59 @@ auto Codegen::emitProgramArgumentAccessors(llvm::Function* mainFn) -> void {
   define(codegen::runtime::PROGRAM_ARGV, builder->getPtrTy(), argvSlot);
 }
 
+auto Codegen::receiverClassType(lesma::Type* receiverType) -> lesma::Type* {
+  return receiverType != nullptr && receiverType->is(BaseType::TY_PTR)
+             ? receiverType->getElementType()
+             : nullptr;
+}
+
+auto Codegen::firstParameterClassType(lesma::Value* fn) -> lesma::Type* {
+  auto fields = fn->getType()->getFields();
+  return fields.empty() ? nullptr : receiverClassType(fields.front()->type);
+}
+
 auto Codegen::isUnusedSpecializedMethod(lesma::Value* fn) -> bool {
   auto* llvmFn = llvm::dyn_cast_if_present<llvm::Function>(fn->getLlvmValue());
   if (llvmFn == nullptr || !llvmFn->use_empty() ||
       fn->getDeclarationKind() != ValueDeclarationKind::METHOD) {
     return false;
   }
-  auto fields = fn->getType()->getFields();
-  if (fields.empty() || fields.front()->type == nullptr ||
-      !fields.front()->type->is(BaseType::TY_PTR) ||
-      fields.front()->type->getElementType() == nullptr) {
-    return false;
-  }
-  return specializedClassTypeEnvs.contains(fields.front()->type->getElementType());
+  lesma::Type* classTy = firstParameterClassType(fn);
+  return classTy != nullptr && specializedClassTypeEnvs.contains(classTy);
 }
 
 auto Codegen::defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_t index) -> void {
   auto* fn = std::get<0>(prototypes[index]);
+  auto* cls = std::get<2>(prototypes[index]);
   auto savedGenerics = currentGenericTypes;
   auto* savedSelfForFnBody = selfSymbol;
+  // The formal receiver's class (`self`, or `cls` for static methods): its type parameters (`T` on
+  // `Cell<T>`) apply to the body too; `specializationEnvs` may only hold the method's own.
+  Type* classTy = cls != nullptr ? receiverClassType(cls->getType()) : nullptr;
+  if (classTy == nullptr) {
+    classTy = firstParameterClassType(fn);
+  }
+  auto clsEnv =
+      classTy != nullptr ? specializedClassTypeEnvs.find(classTy) : specializedClassTypeEnvs.end();
+  bool const isSpecializedClass = clsEnv != specializedClassTypeEnvs.end();
   if (auto env = specializationEnvs.find(fn); env != specializationEnvs.end()) {
     currentGenericTypes = env->second;
-  } else if (auto* cls = std::get<2>(prototypes[index]);
-             cls != nullptr && cls->getType() != nullptr && cls->getType()->is(BaseType::TY_PTR) &&
-             cls->getType()->getElementType() != nullptr) {
-    if (auto clsEnv = specializedClassTypeEnvs.find(cls->getType()->getElementType());
-        clsEnv != specializedClassTypeEnvs.end()) {
-      currentGenericTypes = clsEnv->second;
-    }
-  } else {
-    auto fields = fn->getType()->getFields();
-    if (!fields.empty() && fields.front()->type != nullptr &&
-        fields.front()->type->is(BaseType::TY_PTR) &&
-        fields.front()->type->getElementType() != nullptr) {
-      if (auto clsEnv = specializedClassTypeEnvs.find(fields.front()->type->getElementType());
-          clsEnv != specializedClassTypeEnvs.end()) {
-        currentGenericTypes = clsEnv->second;
-      }
-    }
-  }
-  // `specializationEnvs` may only store a function's own generic parameters; merge class type
-  // params (e.g. `T` on `Cell<T>`) from the formal receiver (`self` or `cls`) for method bodies.
-  Type* mergeClassTy = nullptr;
-  if (auto* clsSym = std::get<2>(prototypes[index]);
-      clsSym != nullptr && clsSym->getType() != nullptr &&
-      clsSym->getType()->is(BaseType::TY_PTR) && clsSym->getType()->getElementType() != nullptr) {
-    mergeClassTy = clsSym->getType()->getElementType();
-  }
-  if (mergeClassTy == nullptr) {
-    auto fields = fn->getType()->getFields();
-    if (!fields.empty() && fields.front()->type != nullptr &&
-        fields.front()->type->is(BaseType::TY_PTR) &&
-        fields.front()->type->getElementType() != nullptr) {
-      mergeClassTy = fields.front()->type->getElementType();
-    }
-  }
-  if (mergeClassTy != nullptr) {
-    if (auto clsEnv = specializedClassTypeEnvs.find(mergeClassTy);
-        clsEnv != specializedClassTypeEnvs.end()) {
+    if (isSpecializedClass) {
       for (const auto& kv : clsEnv->second) {
         currentGenericTypes[kv.first] = kv.second;
       }
     }
+  } else if (isSpecializedClass) {
+    currentGenericTypes = clsEnv->second;
   }
   // Prototypes store the owning class symbol in slot 2. Instance methods use `self` as the first
   // LLVM parameter; static methods use `cls` for overload identity—nested codegen still needs
   // `selfSymbol` set to the owning class so constructor lookup and `genericBindingHint` paths in
   // `callNamedFunction` see the monomorphized class.
-  if (auto* cls = std::get<2>(prototypes[index]); cls != nullptr) {
+  if (cls != nullptr) {
     selfSymbol = cls;
   }
-  if (mergeClassTy != nullptr && specializedClassTypeEnvs.contains(mergeClassTy)) {
+  if (isSpecializedClass) {
     defineSpecializedMethodOrStub(result, fn, std::get<1>(prototypes[index]));
   } else {
     defineFunction(result, fn, std::get<1>(prototypes[index]));
@@ -844,51 +787,42 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
   mpm.run(mod, mam);
 }
 
+auto Codegen::writeFile(const std::string& path, llvm::StringRef contents) -> void {
+  std::error_code err;
+  llvm::raw_fd_ostream out(path, err);
+  if (err) {
+    throw CodegenError({}, "Error opening file {} for writing: {}", path, err.message());
+  }
+  out << contents;
+}
+
+auto Codegen::writeTemporaryFile(const llvm::Twine& prefix, llvm::StringRef suffix,
+                                 const char* what, llvm::StringRef contents) -> std::string {
+  llvm::SmallString<128> path;
+  if (std::error_code const ec = llvm::sys::fs::createTemporaryFile(prefix, suffix, path)) {
+    throw CodegenError({}, "Could not create temporary {}: {}", what, ec.message());
+  }
+  writeFile(path.str().str(), contents);
+  return path.str().str();
+}
+
 auto Codegen::writeAndLinkExecutable(const std::string& output,
                                      std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects)
     -> void {
-  auto writeObject = [](const std::string& path, const llvm::MemoryBuffer& obj) -> void {
-    std::error_code err;
-    llvm::raw_fd_ostream out(path, err);
-    if (err) {
-      throw CodegenError({}, "Error opening file {} for writing: {}", path, err.message());
-    }
-    out << obj.getBuffer();
-  };
   // The first partition is `<output>.o` (kept next to the executable for -g debug maps); the
   // others go to unique temporary files so concurrent compiles cannot collide.
   std::string const mainObject = output + ".o";
-  writeObject(mainObject, *objects.front());
+  writeFile(mainObject, objects.front()->getBuffer());
   for (size_t i = 1; i < objects.size(); ++i) {
-    llvm::SmallString<128> objPath;
-    if (std::error_code const ec = llvm::sys::fs::createTemporaryFile("lesma-part", "o", objPath)) {
-      throw CodegenError({}, "Could not create temporary object file: {}", ec.message());
-    }
-    objectFiles.emplace_back(objPath.str());
-    writeObject(objectFiles.back(), *objects[i]);
+    objectFiles.push_back(
+        writeTemporaryFile("lesma-part", "o", "object file", objects[i]->getBuffer()));
   }
-  if (targetMachine->getTargetTriple().isOSLinux()) {
-    llvm::SmallString<128> startPath;
-    if (std::error_code const ec =
-            llvm::sys::fs::createTemporaryFile("lesma-start", "o", startPath)) {
-      throw CodegenError({}, "Could not create temporary object file: {}", ec.message());
-    }
-    objectFiles.emplace_back(startPath.str());
-    writeObject(objectFiles.back(), *elfStartObject(targetMachine->getTargetTriple()));
+  const llvm::Triple& triple = targetMachine->getTargetTriple();
+  if (triple.isOSLinux()) {
+    objectFiles.push_back(
+        writeTemporaryFile("lesma-start", "o", "object file", elfStartObject(triple)->getBuffer()));
   }
-  if (targetMachine->getTargetTriple().isOSDarwin()) {
-    llvm::SmallString<128> stubPath;
-    if (std::error_code const ec =
-            llvm::sys::fs::createTemporaryFile("lesma-libSystem", "tbd", stubPath)) {
-      throw CodegenError({}, "Could not create temporary file: {}", ec.message());
-    }
-    systemStubFile = stubPath.str().str();
-    std::error_code err;
-    llvm::raw_fd_ostream out(systemStubFile, err);
-    if (err) {
-      throw CodegenError({}, "Error opening file {} for writing: {}", systemStubFile,
-                         err.message());
-    }
+  if (triple.isOSDarwin()) {
     // The C libraries `func extern "lib"` names get stubs of their own; their symbols are not
     // libSystem's.
     llvm::StringSet<> librarySymbols;
@@ -897,25 +831,51 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
       for (const std::string& symbol : symbols) {
         librarySymbols.insert("_" + symbol);
       }
-      llvm::SmallString<128> libraryStubPath;
-      if (std::error_code const ec =
-              llvm::sys::fs::createTemporaryFile("lesma-lib" + library, "tbd", libraryStubPath)) {
-        throw CodegenError({}, "Could not create temporary file: {}", ec.message());
-      }
-      libraryStubFiles.emplace_back(libraryStubPath.str());
-      llvm::raw_fd_ostream libraryOut(libraryStubFiles.back(), err);
-      if (err) {
-        throw CodegenError({}, "Error opening file {} for writing: {}", libraryStubFiles.back(),
-                           err.message());
-      }
-      libraryOut << darwinLibraryStub(library, symbols, targetMachine->getTargetTriple());
+      libraryStubFiles.push_back(writeTemporaryFile("lesma-lib" + library, "tbd", "file",
+                                                    darwinLibraryStub(library, symbols, triple)));
     }
-    out << darwinSystemStub(objects, targetMachine->getTargetTriple(), librarySymbols);
+    systemStubFile = writeTemporaryFile("lesma-libSystem", "tbd", "file",
+                                        darwinSystemStub(objects, triple, librarySymbols));
   }
   if (performanceTimer != nullptr) {
     performanceTimer->measure("Linking", [&]() -> void { linkObjectFileWithLld(mainObject); });
   } else {
     linkObjectFileWithLld(mainObject);
+  }
+}
+
+auto Codegen::darwinTbdStub(const llvm::Triple& triple, const std::string& installName, int version,
+                            const std::vector<std::string>& symbols) -> std::string {
+  auto quote = [](const std::string& text) -> std::string {
+    std::string out = "'";
+    for (char c : text) {
+      out += c == '\'' ? std::string("''") : std::string(1, c);
+    }
+    return out + "'";
+  };
+  std::string const target = triple.getArchName().str() + "-macos";
+  std::string stub = fmt::format("--- !tapi-tbd\ntbd-version: 4\ntargets: [ {} ]\n"
+                                 "install-name: {}\n"
+                                 "current-version: {}\ncompatibility-version: {}\n"
+                                 "exports:\n  - targets: [ {} ]\n    symbols: [ ",
+                                 target, quote(installName), version, version, target);
+  for (size_t i = 0; i < symbols.size(); ++i) {
+    stub += (i == 0 ? "" : ", ") + quote(symbols[i]);
+  }
+  return stub + " ]\n...\n";
+}
+
+auto Codegen::forEachObjectSymbol(const llvm::object::ObjectFile& object,
+                                  llvm::function_ref<void(llvm::StringRef, bool)> fn) -> void {
+  for (const llvm::object::SymbolRef& sym : object.symbols()) {
+    llvm::Expected<uint32_t> flags = sym.getFlags();
+    llvm::Expected<llvm::StringRef> name = sym.getName();
+    if (!flags || !name) {
+      llvm::consumeError(flags.takeError());
+      llvm::consumeError(name.takeError());
+      continue;
+    }
+    fn(*name, (*flags & llvm::object::SymbolRef::SF_Undefined) != 0U);
   }
 }
 
@@ -939,24 +899,12 @@ auto Codegen::darwinLibraryStub(const std::string& library, const std::vector<st
     }
     dlclose(handle);
   }
-  auto quote = [](const std::string& text) -> std::string {
-    std::string out;
-    for (char c : text) {
-      out += c == '\'' ? std::string("''") : std::string(1, c);
-    }
-    return "'" + out + "'";
-  };
-  std::string const target = triple.getArchName().str() + "-macos";
-  std::string stub = fmt::format("--- !tapi-tbd\ntbd-version: 4\ntargets: [ {} ]\n"
-                                 "install-name: {}\n"
-                                 "current-version: 0\ncompatibility-version: 0\n"
-                                 "exports:\n  - targets: [ {} ]\n    symbols: [ ",
-                                 target, quote(installName), target);
-  for (size_t i = 0; i < symbols.size(); ++i) {
-    stub += fmt::format("{}{}", i == 0 ? "" : ", ", quote("_" + symbols[i]));
+  std::vector<std::string> exported;
+  exported.reserve(symbols.size());
+  for (const std::string& symbol : symbols) {
+    exported.push_back("_" + symbol);
   }
-  stub += " ]\n...\n";
-  return stub;
+  return darwinTbdStub(triple, installName, 0, exported);
 }
 
 auto Codegen::darwinUnusedLibraryStubs(const std::string& executable) -> std::vector<std::string> {
@@ -966,18 +914,11 @@ auto Codegen::darwinUnusedLibraryStubs(const std::string& executable) -> std::ve
     return {};
   }
   llvm::StringSet<> imported;
-  for (const llvm::object::SymbolRef& sym : fileOrErr->getBinary()->symbols()) {
-    llvm::Expected<uint32_t> flags = sym.getFlags();
-    llvm::Expected<llvm::StringRef> name = sym.getName();
-    if (!flags || !name) {
-      llvm::consumeError(flags.takeError());
-      llvm::consumeError(name.takeError());
-      continue;
+  forEachObjectSymbol(*fileOrErr->getBinary(), [&imported](llvm::StringRef name, bool undefined) {
+    if (undefined) {
+      imported.insert(name);
     }
-    if ((*flags & llvm::object::SymbolRef::SF_Undefined) != 0U) {
-      imported.insert(*name);
-    }
-  }
+  });
   std::vector<std::string> unused;
   for (size_t i = 0; i < libraryStubFiles.size() && i < programState->externLibraries.size(); ++i) {
     const std::vector<std::string>& symbols =
@@ -1002,43 +943,23 @@ auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuf
       throw CodegenError({}, "Cannot read an object file to link: {}",
                          llvm::toString(fileOrErr.takeError()));
     }
-    for (const llvm::object::SymbolRef& sym : (*fileOrErr)->symbols()) {
-      llvm::Expected<uint32_t> flags = sym.getFlags();
-      llvm::Expected<llvm::StringRef> name = sym.getName();
-      if (!flags || !name) {
-        llvm::consumeError(flags.takeError());
-        llvm::consumeError(name.takeError());
-        continue;
-      }
-      if ((*flags & llvm::object::SymbolRef::SF_Undefined) != 0U) {
-        undefined.insert(name->str());
+    forEachObjectSymbol(**fileOrErr, [&](llvm::StringRef name, bool isUndefined) {
+      if (isUndefined) {
+        undefined.insert(name.str());
       } else {
-        defined.insert(*name);
+        defined.insert(name);
       }
-    }
+    });
   }
   // Lazy binding (without chained fixups) goes through dyld_stub_binder.
   undefined.insert("dyld_stub_binder");
-  std::string const target = triple.getArchName().str() + "-macos";
-  std::string stub = fmt::format("--- !tapi-tbd\ntbd-version: 4\ntargets: [ {} ]\n"
-                                 "install-name: '/usr/lib/libSystem.B.dylib'\n"
-                                 "current-version: 1\ncompatibility-version: 1\n"
-                                 "exports:\n  - targets: [ {} ]\n    symbols: [ ",
-                                 target, target);
-  bool first = true;
+  std::vector<std::string> exported;
   for (const std::string& name : undefined) {
-    if (defined.contains(name) || otherLibrarySymbols.contains(name)) {
-      continue;
+    if (!defined.contains(name) && !otherLibrarySymbols.contains(name)) {
+      exported.push_back(name);
     }
-    std::string quoted;
-    for (char c : name) {
-      quoted += c == '\'' ? std::string("''") : std::string(1, c);
-    }
-    stub += fmt::format("{}'{}'", first ? "" : ", ", quoted);
-    first = false;
   }
-  stub += " ]\n...\n";
-  return stub;
+  return darwinTbdStub(triple, "/usr/lib/libSystem.B.dylib", 1, exported);
 }
 
 auto Codegen::removeIntermediateObjects(const std::string& mainObject) -> void {
@@ -1392,22 +1313,11 @@ auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> object
       throw CodegenError({}, std::string("JIT could not read an object file: ") +
                                  llvmErrorToString(fileOrErr.takeError()));
     }
-    for (const llvm::object::SymbolRef& sym : (*fileOrErr)->symbols()) {
-      llvm::Expected<uint32_t> flags = sym.getFlags();
-      if (!flags) {
-        llvm::consumeError(flags.takeError());
-        continue;
+    forEachObjectSymbol(**fileOrErr, [&](llvm::StringRef name, bool undefined) {
+      if (undefined) {
+        referenced.insert(session.intern(name));
       }
-      if ((*flags & llvm::object::SymbolRef::SF_Undefined) == 0U) {
-        continue;
-      }
-      llvm::Expected<llvm::StringRef> name = sym.getName();
-      if (!name) {
-        llvm::consumeError(name.takeError());
-        continue;
-      }
-      referenced.insert(session.intern(*name));
-    }
+    });
     interfaces.push_back(std::move(*interfaceOrErr));
   }
   llvm::orc::JITDylib& mainJd = theJit->getMainJITDylib();
@@ -1550,16 +1460,9 @@ auto Codegen::run() -> void {
       auto savedGenerics = currentGenericTypes;
       if (auto env = specializationEnvs.find(ctorSym); env != specializationEnvs.end()) {
         currentGenericTypes = env->second;
-      } else {
-        auto fields = ctorSym->getType()->getFields();
-        if (!fields.empty() && fields.front()->type != nullptr &&
-            fields.front()->type->is(BaseType::TY_PTR) &&
-            fields.front()->type->getElementType() != nullptr) {
-          if (auto clsEnv = specializedClassTypeEnvs.find(fields.front()->type->getElementType());
-              clsEnv != specializedClassTypeEnvs.end()) {
-            currentGenericTypes = clsEnv->second;
-          }
-        }
+      } else if (auto clsEnv = specializedClassTypeEnvs.find(firstParameterClassType(ctorSym));
+                 clsEnv != specializedClassTypeEnvs.end()) {
+        currentGenericTypes = clsEnv->second;
       }
       defineSynthesizedClassConstructor(result, ctorSym, cls);
       currentGenericTypes = std::move(savedGenerics);
@@ -2010,8 +1913,6 @@ auto Codegen::importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn
   destFn.setVisibility(llvm::GlobalValue::DefaultVisibility);
   return true;
 }
-
-auto Codegen::dump() -> void { theModule->print(outs(), nullptr); }
 
 auto Codegen::moduleToString() const -> std::string {
   std::string moduleText;
