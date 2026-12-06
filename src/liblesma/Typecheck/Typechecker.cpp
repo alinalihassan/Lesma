@@ -97,15 +97,8 @@ auto Typechecker::visitExprWithExpectedType(std::unique_ptr<lesma::Value>& resul
   result = node->accept(*this);
   expectedTypes.pop_back();
   checkIntegerLiteralFits(node, expected);
-  if (!declarationPass && warningDiagnostics != nullptr && expected != nullptr &&
-      result != nullptr) {
-    Type* got = result->getType();
-    if (got != nullptr && isAssignableTo(got, expected) &&
-        isLossyImplicitConversion(got, expected)) {
-      emitWarning(node->getSpan(),
-                  fmt::format("Implicit conversion from {} to {} may lose precision",
-                              got->toString(), expected->toString()));
-    }
+  if (result != nullptr) {
+    warnIfLossyConversion(node->getSpan(), result->getType(), expected);
   }
 }
 
