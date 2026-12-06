@@ -34,7 +34,7 @@ if [ ! -f "${EMSDK}/upstream/emscripten/emscripten-version.txt" ] ||
   "${EMSDK}/emsdk" install "${EMSCRIPTEN_VERSION}"
   "${EMSDK}/emsdk" activate "${EMSCRIPTEN_VERSION}"
 fi
-if [ -f "${PREFIX}/wasm/lesma-syscalls.o" ]; then
+if [ -f "${PREFIX}/wasm/host-imports.txt" ]; then
   echo "The WebAssembly runtime (Emscripten ${EMSCRIPTEN_VERSION}) is installed in ${PREFIX}"
   exit 0
 fi
@@ -51,10 +51,13 @@ emcc -O2 -m64 -sSTANDALONE_WASM -sALLOW_MEMORY_GROWTH "${WORK}/probe.c" -o "${WO
 SYSROOT_LIB="$(em-config CACHE)/sysroot/lib/wasm64-emscripten"
 rm -rf "${PREFIX}"
 mkdir -p "${PREFIX}/wasm"
-for lib in crt1.o libstandalonewasm-nocatch.a libstubs.a libc.a libdlmalloc.a libclang_rt.builtins.a; do
+for lib in crt1.o libstandalonewasm-nocatch-memgrow.a libstubs.a libc.a libdlmalloc.a libclang_rt.builtins.a; do
   cp "${SYSROOT_LIB}/${lib}" "${PREFIX}/wasm/${lib}"
 done
 # Lesma's own part of the runtime: files (tools/wasm/syscalls.c).
 emcc -O2 -m64 -c "${REPO_ROOT}/tools/wasm/syscalls.c" -o "${PREFIX}/wasm/lesma-syscalls.o"
+# What the C library asks of the host besides WASI: told when the memory has grown (the linker
+# is given this list of symbols that may stay undefined, as imports).
+printf 'emscripten_notify_memory_growth\n' >"${PREFIX}/wasm/host-imports.txt"
 cp "${EMSDK}/upstream/emscripten/LICENSE" "${PREFIX}/wasm/LICENSE.emscripten"
 echo "Installed the WebAssembly runtime (Emscripten ${EMSCRIPTEN_VERSION}) in ${PREFIX}"

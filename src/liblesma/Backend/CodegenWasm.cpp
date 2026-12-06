@@ -84,8 +84,8 @@ auto Codegen::wasmRuntimeDir() -> std::string {
 }
 
 /// The libraries a WebAssembly program links, in link order (see linkWasmExecutable).
-static constexpr const char* WASM_RUNTIME_LIBRARIES[] = {"standalonewasm-nocatch", "stubs", "c",
-                                                         "dlmalloc", "clang_rt.builtins"};
+static constexpr const char* WASM_RUNTIME_LIBRARIES[] = {"standalonewasm-nocatch-memgrow", "stubs",
+                                                         "c", "dlmalloc", "clang_rt.builtins"};
 
 /// The runtime archives, opened once, and the signatures looked up in them so far.
 class Codegen::WasmRuntimeLibraries {
@@ -99,7 +99,11 @@ public:
       auto buffer = llvm::MemoryBuffer::getFile(
           (std::filesystem::path(dir) / (std::string("lib") + library + ".a")).string());
       if (!buffer) {
-        continue;
+        // Without it calls would keep the declared signatures and fail to link, far from here.
+        throw CodegenError({},
+                           "The WebAssembly runtime is incomplete: lib{}.a is missing from {} "
+                           "(run scripts/build-wasm-runtime.sh)",
+                           library, dir);
       }
       auto archive = llvm::object::Archive::create((*buffer)->getMemBufferRef());
       if (!archive) {
@@ -306,6 +310,9 @@ auto Codegen::linkWasmExecutable(const std::string& output,
   // Lesma's file calls (tools/wasm/syscalls.c) replace the C library's weak ones.
   std::string const syscalls = (std::filesystem::path(runtime) / "lesma-syscalls.o").string();
   std::string const libraryPath = "-L" + runtime;
+  // The one import that is not WASI's: the C library reports that the memory has grown.
+  std::string const hostImports =
+      "--allow-undefined-file=" + (std::filesystem::path(runtime) / "host-imports.txt").string();
   // As emcc links a standalone module (-sSTANDALONE_WASM -sMEMORY64 -sALLOW_MEMORY_GROWTH): its
   // libc reaches the host only through WASI imports. The stack sits below the data, so running
   // out of it traps instead of overwriting globals; 8 MB as on the native targets. Unused code
@@ -328,6 +335,7 @@ auto Codegen::linkWasmExecutable(const std::string& output,
     args.push_back(object.c_str());
   }
   args.push_back(syscalls.c_str());
+  args.push_back(hostImports.c_str());
   args.push_back(libraryPath.c_str());
   std::vector<std::string> libraries;
   for (const char* library : WASM_RUNTIME_LIBRARIES) {

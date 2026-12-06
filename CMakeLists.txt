@@ -319,9 +319,11 @@ endif ()
 
 # WebAssembly programs link Emscripten's standalone libc (see Codegen::linkWasmExecutable), built
 # once by scripts/build-wasm-runtime.sh and shipped beside the compiler.
-set(LESMA_WASM_RUNTIME_DIR
-    "${LESMA_TOOLCHAIN_DIR}/wasm-runtime-${LESMA_TOOLCHAIN_EMSCRIPTEN_VERSION}-r${LESMA_TOOLCHAIN_LESMA_WASM_RUNTIME_REVISION}"
-    CACHE PATH "Emscripten runtime libraries for wasm (scripts/build-wasm-runtime.sh --prefix)")
+# Not cached: it follows tools/llvm/toolchain.env (pass -DLESMA_WASM_RUNTIME_DIR=... to override).
+if (NOT DEFINED LESMA_WASM_RUNTIME_DIR)
+  set(LESMA_WASM_RUNTIME_DIR
+      "${LESMA_TOOLCHAIN_DIR}/wasm-runtime-${LESMA_TOOLCHAIN_EMSCRIPTEN_VERSION}-r${LESMA_TOOLCHAIN_LESMA_WASM_RUNTIME_REVISION}")
+endif ()
 if (LESMA_WASM_TARGET)
   target_compile_definitions(${LIB_NAME} PUBLIC LESMA_WASM_TARGET=1)
   if (EXISTS "${LESMA_WASM_RUNTIME_DIR}/wasm/crt1.o")
