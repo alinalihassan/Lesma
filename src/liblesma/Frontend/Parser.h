@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -66,23 +67,6 @@ public:
 private:
   auto peek() -> Token* { return peek(0); }
   auto peek(unsigned long i) -> Token* { return tokens.at(visibleRawIndex(i)); }
-  [[nodiscard]] auto canPeek(unsigned long visibleOffset) const -> bool {
-    if (tokens.empty()) {
-      return false;
-    }
-    size_t rawIndex = index;
-    unsigned long remaining = visibleOffset;
-    while (rawIndex < tokens.size()) {
-      if (!isCommentToken(tokens[rawIndex]->type)) {
-        if (remaining == 0U) {
-          return true;
-        }
-        remaining--;
-      }
-      rawIndex++;
-    }
-    return false;
-  }
   [[nodiscard]] auto visibleRawIndex(unsigned long visibleOffset) const -> size_t {
     size_t rawIndex = index;
     unsigned long remaining = visibleOffset;
@@ -113,11 +97,9 @@ private:
   auto consumeNewline() -> Token*;
   /** Like `consumeNewline` but allows closing `}` without a newline (last stmt in `{` … `}`). */
   auto consumeNewlineOrBlockEnd() -> void;
-  [[nodiscard]] auto columnOf(llvm::SMLoc loc) const -> unsigned;
-  [[nodiscard]] auto columnOf(const Token* token) const -> unsigned;
-  auto consumeIndentedContinuationNewlines(unsigned anchorColumn) -> void;
+  /** Skips newlines while the next line is indented further than \p anchorLoc's column. */
   auto consumeIndentedContinuationNewlines(llvm::SMLoc anchorLoc) -> void;
-  auto consumeOperandContinuationNewlines() -> void;
+  auto skipNewlines() -> void;
 
   auto isAtEnd() -> bool { return peek()->type == TokenType::EOF_TOKEN; }
 
@@ -145,8 +127,22 @@ private:
   template <TokenType type, TokenType... remaining_types>
   auto checkAny() -> bool;
 
-  template <TokenType type, TokenType... remaining_types>
-  auto checkAnyInLine() -> bool;
+  /** `int`, `str`, `void`, `null`, ...: a token that is a type on its own. */
+  auto checkBuiltinType(unsigned long pos) -> bool;
+  /** `=`, `+=`, `??=`, ... */
+  auto checkAssignmentOperator(unsigned long pos) -> bool;
+  /** `==`, `<`, `is`, `is not`, ... */
+  auto checkComparisonOperator(unsigned long pos) -> bool;
+  /** Skips newlines while the next line starts with one of \p types (it continues this one). */
+  template <TokenType... types>
+  auto continueLineBefore() -> void;
+  /** `item, item, ...` up to (not including) \p close: newlines around items and a trailing
+   *  comma are allowed. */
+  template <typename ParseItem>
+  auto parseCommaList(TokenType close, ParseItem parseItem) -> void;
+  /** One left-associative precedence level: \p parseOperand operands joined by \p ops. */
+  template <auto parseOperand, TokenType... ops>
+  auto parseBinaryLevel() -> std::unique_ptr<Expression>;
   /** True if the line from token \p pos on has an assignment operator (`=`, `+=`, ...). */
   auto lineHasAssignmentOperatorAt(unsigned long pos) -> bool;
 
@@ -173,8 +169,8 @@ private:
 
   auto pushParserDiagnostic(llvm::SMRange span, std::string message) -> void;
 
-  auto error(Token* token, const std::string& errorMessage) -> void;
-  auto error(llvm::SMRange span, const std::string& errorMessage) -> void;
+  [[noreturn]] auto error(Token* token, const std::string& errorMessage) -> void;
+  [[noreturn]] auto error(llvm::SMRange span, const std::string& errorMessage) -> void;
   /** Skip tokens until the next newline (or EOF) after a recovered parse error. */
   auto synchronizeToNextLine() -> void;
   auto recoverFromParserError(const ParserError& err) -> void;
@@ -189,9 +185,11 @@ private:
     std::vector<std::unique_ptr<Parameter>> parameters;
     bool varargs = false;
   };
-  /// Parses `(` … `)` contents (caller consumes `(` before and `)` after). When
-  /// `allowVarargsEllipsis` is true, `...` is accepted as a trailing varargs marker.
+  /// Parses `(` … `)`. When `allowVarargsEllipsis` is true, `...` is accepted as a trailing
+  /// varargs marker.
   auto parseParameterList(bool allowVarargsEllipsis) -> ParameterListParseResult;
+  /** `-> T`, or a `void` type (at the token before) when there is no arrow. */
+  auto parseReturnTypeOrVoid() -> std::unique_ptr<TypeExpr>;
 
   auto parseFunctionDeclaration(bool methodIsPrivate = false,
                                 bool declaresInheritanceOverload = false,
@@ -220,7 +218,14 @@ private:
   /** Parses `<` … `>` as a comma-separated list of types (caller ensures current token is `<`). */
   auto parseAngleBracketTypeArgList() -> std::vector<std::unique_ptr<TypeExpr>>;
   /** True for value-position type receivers like `Result<int, bool>.Ok(...)`. */
-  auto hasTypeArgsAndDot() -> bool;
+  auto hasTypeArgsAndDot() -> bool { return hasTypeArgsFollowedBy(TokenType::DOT); }
+  /** `a | b`, `a, b`: the types' names joined by \p separator. */
+  [[nodiscard]] static auto joinTypeNames(const std::vector<std::unique_ptr<TypeExpr>>& types,
+                                          std::string_view separator) -> std::string;
+  /** `name<args>`, from \p start to the token just consumed (the closing `>`). */
+  auto makeTypeWithArgs(llvm::SMLoc start, const std::string& name,
+                        std::vector<std::unique_ptr<TypeExpr>> typeArgs)
+      -> std::unique_ptr<TypeExpr>;
   /** Parses a value-position nominal type expression like `Result<int, bool>`. */
   auto parseValueTypeExpr() -> std::unique_ptr<Expression>;
   /** One union arm: no top-level `|` (inner `parseType` still allows unions in parens / ptr). */
@@ -234,7 +239,6 @@ private:
   auto parseBitwiseXor() -> std::unique_ptr<Expression>;
   auto parseBitwiseAnd() -> std::unique_ptr<Expression>;
   auto parseShift() -> std::unique_ptr<Expression>;
-  auto parseDot() -> std::unique_ptr<Expression>;
   auto parsePostfix() -> std::unique_ptr<Expression>;
   auto parseCompare() -> std::unique_ptr<Expression>;
   auto parseAdd() -> std::unique_ptr<Expression>;
@@ -249,6 +253,8 @@ private:
   auto parseStringInterpolation() -> std::unique_ptr<Expression>;
   auto parseLambda() -> std::unique_ptr<Expression>;
   auto parseFunctionCall() -> std::unique_ptr<Expression>;
+  /** Comma-separated expressions up to (not including) \p close. */
+  auto parseExpressionList(TokenType close) -> std::vector<std::unique_ptr<Expression>>;
   auto parseListLiteral() -> std::unique_ptr<Expression>;
   auto parseDictLiteral() -> std::unique_ptr<Expression>;
   /** After `=>`, when the arm body starts with `{`, disambiguate dict literal `{ "k": v }` vs
@@ -257,14 +263,15 @@ private:
 
   // Lookahead: true if from current position we have IDENTIFIER LESS type-list
   // GREATER LEFT_PAREN (so parsing as call with explicit type args is valid).
-  auto hasExplicitTypeArgsAndParen() -> bool;
+  auto hasExplicitTypeArgsAndParen() -> bool {
+    return hasTypeArgsFollowedBy(TokenType::LEFT_PAREN);
+  }
+  /** Lookahead: `Name<type-list>` here, then \p next. */
+  auto hasTypeArgsFollowedBy(TokenType next) -> bool;
   /** Advances \p off past NEWLINE tokens (lookahead counterpart of skipping blank lines). */
   auto skipNewlinesAt(unsigned long& off) -> void;
-  auto parseTypeAt(unsigned long& off) -> bool;
+  /** Lookahead counterparts of parseType / parseTypePrimary: advance \p off past a type. */
   auto parseTypeAt(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool;
-  auto parseTypePrimaryAt(unsigned long& off) -> bool;
   auto parseTypePrimaryAt(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool;
-  auto skipOneTypeAt(unsigned long& off) -> bool;
-  auto skipOneTypeAt(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool;
 };
 } // namespace lesma
