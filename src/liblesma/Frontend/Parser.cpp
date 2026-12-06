@@ -541,8 +541,7 @@ auto Parser::recoverFromParserError(const ParserError& err) -> void {
   if (diagnosticsOut == nullptr) {
     throw; // not collecting diagnostics: the error the caller caught ends the parse
   }
-  llvm::SMRange const span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange();
-  pushParserDiagnostic(span, std::string(err.what()));
+  pushParserDiagnostic(err.getSpan(), std::string(err.what()));
   synchronizeToNextLine();
 }
 
@@ -1405,7 +1404,7 @@ auto Parser::parseOr() -> std::unique_ptr<Expression> {
 auto Parser::parseExpression() -> std::unique_ptr<Expression> { return parseOr(); }
 
 // Statements
-auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::unique_ptr<Statement> {
+auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::unique_ptr<VarDecl> {
   bool const isMutable = !check(TokenType::LET);
   Token const* startTok = isMutable ? consume(TokenType::VAR) : advance();
   std::vector<std::unique_ptr<Literal>> vars;
@@ -2013,7 +2012,6 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
 
   std::vector<std::unique_ptr<VarDecl>> fields;
   std::vector<std::unique_ptr<FuncDecl>> methods;
-  auto endLoc = token->getEnd();
 
   inClass = true;
   bool const savedInGenericTypeBody = inGenericTypeBody;
@@ -2057,27 +2055,15 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
           if (inheritanceOverload) {
             error(peek(), "`overload` is not valid on class fields");
           }
-          if (auto varDecl = llvm::unique_dyn_cast_or_null<VarDecl>(
-                  parseVarDecl(memberPrivate, memberStatic))) {
-            endLoc = varDecl->getEnd();
-            fields.push_back(std::move(varDecl));
-          }
-        } else if (checkAny<TokenType::FUNC>()) {
-          if (auto funcDecl = llvm::unique_dyn_cast_or_null<FuncDecl>(
-                  parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic))) {
-            endLoc = funcDecl->getEnd();
-            methods.push_back(std::move(funcDecl));
-          }
+          fields.push_back(parseVarDecl(memberPrivate, memberStatic));
+        } else if (check(TokenType::FUNC)) {
+          // Never an extern declaration: those are rejected inside a class.
+          methods.push_back(llvm::cast<FuncDecl>(
+              parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic)));
         } else {
           error(peek(), "Expected field or method after `private` / `overload` / `static`");
         }
-      } else if (check(TokenType::NEWLINE)) {
-        consume(TokenType::NEWLINE);
-      } else if (diagnosticsOut != nullptr) {
-        pushParserDiagnostic(peek()->span.isValid() ? peek()->span : llvm::SMRange(),
-                             "Expected field, method, or newline in class body");
-        synchronizeToNextLine();
-      } else {
+      } else if (!advanceIfMatchAny<TokenType::NEWLINE>()) {
         error(peek(), "Expected field, method, or newline in class body");
       }
     } catch (const ParserError& err) {
@@ -2087,9 +2073,7 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
   inClass = false;
   inGenericTypeBody = savedInGenericTypeBody;
 
-  auto* classClose = consume(TokenType::RIGHT_BRACE);
-  endLoc = classClose->getEnd();
-
+  auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
   return std::make_unique<Class>(
       llvm::SMRange{loc.Start, endLoc}, token->lexeme, token->span, std::move(genericParams),
       std::move(implTraitNames), std::move(implTraitSpans), std::move(implTraitTypeArgs),
@@ -2131,26 +2115,21 @@ auto Parser::parseTrait() -> std::unique_ptr<Statement> {
   skipNewlines();
   consume(TokenType::LEFT_BRACE);
   std::vector<std::unique_ptr<FuncDecl>> requirements;
-  auto endLoc = nameTok->getEnd();
   while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
     skipNewlines();
     if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
       break;
     }
     try {
-      if (check(TokenType::STATIC) || check(TokenType::FUNC)) {
-        auto req = parseTraitMethodDeclaration();
-        endLoc = req->getEnd();
-        requirements.push_back(std::move(req));
-      } else {
+      if (!checkAny<TokenType::STATIC, TokenType::FUNC>()) {
         error(peek(), "Expected 'func' or 'static func' in trait body");
       }
+      requirements.push_back(parseTraitMethodDeclaration());
     } catch (const ParserError& err) {
       recoverFromParserError(err);
     }
   }
-  auto* traitClose = consume(TokenType::RIGHT_BRACE);
-  endLoc = traitClose->getEnd();
+  auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
   return std::make_unique<TraitDecl>(llvm::SMRange{loc.Start, endLoc}, nameTok->lexeme,
                                      nameTok->span, std::move(genericParams),
                                      std::move(requirements), isExported);
@@ -2167,7 +2146,6 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
 
   std::vector<EnumValueDecl> values;
   std::vector<std::unique_ptr<FuncDecl>> methods;
-  auto endLoc = token->getEnd();
 
   inEnum = true;
   bool const savedInGenericTypeBody = inGenericTypeBody;
@@ -2180,14 +2158,9 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
       }
       if (check(TokenType::STATIC) || check(TokenType::FUNC)) {
         bool const methodStatic = advanceIfMatchAny<TokenType::STATIC>();
-        auto funcDecl = llvm::unique_dyn_cast_or_null<FuncDecl>(
-            parseFunctionDeclaration(false, false, methodStatic));
-        if (funcDecl == nullptr) {
-          error(peek(), "Expected enum method");
-          continue;
-        }
-        endLoc = funcDecl->getEnd();
-        methods.push_back(std::move(funcDecl));
+        // Never an extern declaration: those are rejected inside an enum.
+        methods.push_back(
+            llvm::cast<FuncDecl>(parseFunctionDeclaration(false, false, methodStatic)));
         continue;
       }
       auto* valueToken = consume(TokenType::IDENTIFIER);
@@ -2202,7 +2175,6 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
           .span = llvm::SMRange{valueToken->getStart(), valueEnd},
           .payloadTypes = std::move(payloadTypes),
       });
-      endLoc = valueEnd;
       consumeNewlineOrBlockEnd();
     } catch (const ParserError& err) {
       recoverFromParserError(err);
@@ -2211,9 +2183,7 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
   inEnum = false;
   inGenericTypeBody = savedInGenericTypeBody;
 
-  auto* enumClose = consume(TokenType::RIGHT_BRACE);
-  endLoc = enumClose->getEnd();
-
+  auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
   return std::make_unique<Enum>(llvm::SMRange{loc.Start, endLoc}, token->lexeme, token->span,
                                 std::move(genericParams), std::move(values), std::move(methods),
                                 isExported);

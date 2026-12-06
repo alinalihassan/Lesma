@@ -197,7 +197,7 @@ private:
   auto parseWhile() -> std::unique_ptr<Statement>;
   auto parseFor() -> std::unique_ptr<Statement>;
   auto parseVarDecl(bool fieldIsPrivate = false, bool fieldIsStatic = false)
-      -> std::unique_ptr<Statement>;
+      -> std::unique_ptr<VarDecl>;
   auto parseAssignment() -> std::unique_ptr<Statement>;
   auto parseBreak() -> std::unique_ptr<Statement>;
   auto parseContinue() -> std::unique_ptr<Statement>;
