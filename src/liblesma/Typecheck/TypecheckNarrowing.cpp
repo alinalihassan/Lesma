@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
@@ -31,69 +32,52 @@
 namespace lesma {
 
 auto Typechecker::isSupportedUnionMemberType(Type* t) -> bool {
-  if (t == nullptr) {
-    return false;
-  }
-  return t->is(BaseType::TY_INT) || t->isFloatingPoint() || t->is(BaseType::TY_BOOL) ||
-         t->is(BaseType::TY_CLASS) || t->is(BaseType::TY_ENUM) || t->is(BaseType::TY_ANY) ||
-         t->is(BaseType::TY_NULL);
+  return t != nullptr && (t->isFloatingPoint() ||
+                          t->isOneOf({BaseType::TY_INT, BaseType::TY_BOOL, BaseType::TY_CLASS,
+                                      BaseType::TY_ENUM, BaseType::TY_ANY, BaseType::TY_NULL}));
 }
 
-auto Typechecker::lookupUnionNarrowedType(Value* sym) const -> Type* {
-  if (sym == nullptr) {
-    return nullptr;
-  }
-  const UnionNarrowingStableKey key = unionNarrowingStableKeyForSymbol(sym);
-  if (!key.declarationSpan.isValid() && key.fallbackAnchor == nullptr) {
-    return nullptr;
-  }
-  for (auto it = unionNarrowingStack.rbegin(); it != unionNarrowingStack.rend(); ++it) {
-    auto j = it->find(key);
-    if (j != it->end()) {
-      return j->second;
+auto Typechecker::lookupUnionNarrowedType(const UnionNarrowingStableKey& key) const -> Type* {
+  for (const auto& frame : llvm::reverse(unionNarrowingStack)) {
+    if (auto it = frame.find(key); it != frame.end()) {
+      return it->second;
     }
   }
   return nullptr;
+}
+
+auto Typechecker::lookupUnionNarrowedType(Value* sym) const -> Type* {
+  return sym != nullptr ? lookupUnionNarrowedType(unionNarrowingStableKeyForSymbol(sym)) : nullptr;
 }
 
 auto Typechecker::lookupUnionNarrowedType(const Expression* expr) const -> Type* {
   auto key = tryGetUnionNarrowingKey(expr);
-  if (!key.has_value() || (!key->declarationSpan.isValid() && key->fallbackAnchor == nullptr)) {
-    return nullptr;
-  }
-  for (auto it = unionNarrowingStack.rbegin(); it != unionNarrowingStack.rend(); ++it) {
-    if (auto jt = it->find(*key); jt != it->end()) {
-      return jt->second;
-    }
-  }
-  return nullptr;
+  return key.has_value() ? lookupUnionNarrowedType(*key) : nullptr;
 }
 
 auto Typechecker::resolvedTypeIgnoringFlowNarrowing(std::unique_ptr<lesma::Value>& result,
                                                     const Expression* expr) -> Type* {
-  if (expr == nullptr) {
-    return nullptr;
-  }
+  auto typeOf = [](const Value* symbol) -> Type* {
+    return symbol != nullptr ? symbol->getType() : nullptr;
+  };
+  auto returnTypeOf = [&](const FuncCall* call) -> Type* {
+    Type* const calleeType = typeOf(call->getResolvedSymbol());
+    return calleeType != nullptr ? calleeType->getReturnType() : nullptr;
+  };
   if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
-    Value* const resolvedSymbol = lit->getResolvedSymbol();
-    return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
+    return typeOf(lit->getResolvedSymbol());
   }
   if (auto const* sip = llvm::dyn_cast_if_present<StringInterpolation>(expr)) {
     return sip->getResolvedStrClassType();
   }
   if (auto const* typeExpr = llvm::dyn_cast_if_present<TypeExpr>(expr)) {
-    Value* const resolvedSymbol = typeExpr->getResolvedSymbol();
-    return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
+    return typeOf(typeExpr->getResolvedSymbol());
   }
   if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
-    Value* const resolvedSymbol = call->getResolvedSymbol();
-    return resolvedSymbol != nullptr && resolvedSymbol->getType() != nullptr
-               ? resolvedSymbol->getType()->getReturnType()
-               : nullptr;
+    return returnTypeOf(call);
   }
   if (auto const* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expr)) {
-    Value* const resolvedSymbol = lambda->getResolvedSymbol();
-    return resolvedSymbol != nullptr ? resolvedSymbol->getType() : nullptr;
+    return typeOf(lambda->getResolvedSymbol());
   }
   if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
     return resolveType(result, castOp->getType());
@@ -107,14 +91,11 @@ auto Typechecker::resolvedTypeIgnoringFlowNarrowing(std::unique_ptr<lesma::Value
       baseType = baseType->getElementType();
     }
     if (auto const* rightCall = llvm::dyn_cast_if_present<FuncCall>(dot->getRight())) {
-      Value* const resolvedSymbol = rightCall->getResolvedSymbol();
-      return resolvedSymbol != nullptr && resolvedSymbol->getType() != nullptr
-                 ? resolvedSymbol->getType()->getReturnType()
-                 : nullptr;
+      return returnTypeOf(rightCall);
     }
     auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight());
     if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER ||
-        !baseType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+        !baseType->isNominal()) {
       return nullptr;
     }
     return TypeUtils::findTypeInFields(baseType, rightLit->getValue());
@@ -127,40 +108,25 @@ void Typechecker::invalidateUnionNarrowingForSymbol(Value* sym) {
     return;
   }
   const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(sym);
-  if (!rootKey.declarationSpan.isValid() && rootKey.fallbackAnchor == nullptr) {
-    return;
-  }
   for (auto& frame : unionNarrowingStack) {
-    for (auto it = frame.begin(); it != frame.end();) {
-      if (unionNarrowingSameRoot(it->first, rootKey)) {
-        it = frame.erase(it);
-      } else {
-        ++it;
-      }
-    }
+    std::erase_if(frame, [&rootKey](const auto& entry) -> bool {
+      return unionNarrowingSameRoot(entry.first, rootKey);
+    });
   }
 }
 
 auto Typechecker::isStableSubscriptNarrowingIndex(const Expression* expr) const -> bool {
   auto const* lit = llvm::dyn_cast_if_present<Literal>(expr);
-  if (lit == nullptr) {
-    return false;
-  }
-  return lit->getType() != TokenType::IDENTIFIER;
+  return lit != nullptr && lit->getType() != TokenType::IDENTIFIER;
 }
 
 auto Typechecker::rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value* {
-  if (lhs == nullptr) {
-    return nullptr;
-  }
   if (auto const* lit = llvm::dyn_cast_if_present<Literal>(lhs)) {
     if (lit->getType() != TokenType::IDENTIFIER) {
       return nullptr;
     }
-    if (Value* rs = lit->getResolvedSymbol()) {
-      return rs;
-    }
-    return scope->lookup(lit->getValue());
+    Value* resolved = lit->getResolvedSymbol();
+    return resolved != nullptr ? resolved : scope->lookup(lit->getValue());
   }
   if (auto* dot = llvm::dyn_cast_if_present<DotOp>(lhs)) {
     return rootStorageSymbolForAssignmentLhs(dot->getLeft());
@@ -195,7 +161,7 @@ auto Typechecker::assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& 
   if (base->is(BaseType::TY_PTR) && base->getElementType() != nullptr) {
     base = base->getElementType();
   }
-  if (!base->is(BaseType::TY_CLASS) && !base->is(BaseType::TY_ENUM)) {
+  if (!base->isNominal()) {
     return fallbackType;
   }
 
@@ -288,9 +254,6 @@ auto Typechecker::appendUnionNarrowingExprKey(std::string& out, const Expression
 
 auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
     -> std::optional<UnionNarrowingStableKey> {
-  if (expr == nullptr) {
-    return std::nullopt;
-  }
   if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     if (lit->getType() != TokenType::IDENTIFIER) {
       return std::nullopt;
@@ -299,10 +262,7 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
     if (root == nullptr) {
       root = scope->lookup(lit->getValue());
     }
-    if (root == nullptr) {
-      return std::nullopt;
-    }
-    return unionNarrowingStableKeyForSymbol(root);
+    return root != nullptr ? std::optional(unionNarrowingStableKeyForSymbol(root)) : std::nullopt;
   }
   if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
     auto key = tryGetUnionNarrowingKey(dot->getLeft());
@@ -315,14 +275,9 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
   }
   if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     auto key = tryGetUnionNarrowingKey(sub->getLeft());
-    if (!key.has_value()) {
-      return std::nullopt;
-    }
-    if (!isStableSubscriptNarrowingIndex(sub->getIndex())) {
-      return std::nullopt;
-    }
     std::string indexKey;
-    if (!appendUnionNarrowingExprKey(indexKey, sub->getIndex())) {
+    if (!key.has_value() || !isStableSubscriptNarrowingIndex(sub->getIndex()) ||
+        !appendUnionNarrowingExprKey(indexKey, sub->getIndex())) {
       return std::nullopt;
     }
     key->accessPath += "[" + indexKey + "]";
@@ -333,10 +288,7 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
 
 auto Typechecker::tryGetIsOpUnionNarrowingKey(const IsOp* is) const
     -> std::optional<UnionNarrowingStableKey> {
-  if (is == nullptr) {
-    return std::nullopt;
-  }
-  return tryGetUnionNarrowingKey(is->getLeft());
+  return is != nullptr ? tryGetUnionNarrowingKey(is->getLeft()) : std::nullopt;
 }
 
 auto Typechecker::narrowUnionByExcludingMembers(Type* unionTy, const std::vector<Type*>& toExclude)
@@ -363,9 +315,6 @@ auto Typechecker::narrowUnionByExcludingMembers(Type* unionTy, const std::vector
   auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(remainder));
   if (canonical.size() == 1U) {
     return canonical.front();
-  }
-  if (canonical.empty()) {
-    return nullptr;
   }
   auto u = std::make_unique<Type>(BaseType::TY_UNION);
   u->setDisplayName(displayName);
@@ -420,74 +369,64 @@ void Typechecker::appendExcludedTypesFromPriorIsArms(std::unique_ptr<lesma::Valu
   }
 }
 
-auto Typechecker::fillUnionNarrowingForIfBlock(
-    std::unique_ptr<lesma::Value>& result, const If* node, unsigned blockIndex,
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>& out) -> void {
+auto Typechecker::resolveIsTestOnUnion(std::unique_ptr<lesma::Value>& result, const IsOp* is,
+                                       bool recoverFromSubjectError)
+    -> std::optional<IsTestOnUnion> {
+  auto key = tryGetIsOpUnionNarrowingKey(is);
+  if (!key.has_value()) {
+    return std::nullopt;
+  }
+  try {
+    result = is->getLeft()->accept(*this);
+  } catch (const TypeCheckError&) {
+    if (!recoverFromSubjectError) {
+      throw;
+    }
+    return std::nullopt;
+  }
+  Type* unionTy = result != nullptr ? result->getType() : nullptr;
+  if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
+    return std::nullopt;
+  }
+  return IsTestOnUnion{std::move(*key), unionTy};
+}
+
+auto Typechecker::fillUnionNarrowingForIfBlock(std::unique_ptr<lesma::Value>& result,
+                                               const If* node, unsigned blockIndex,
+                                               UnionNarrowingMap& out) -> void {
   if (blockIndex >= node->getBlocks().size()) {
     return;
   }
   Expression* cond = node->getConds()[blockIndex];
-  if (llvm::dyn_cast_if_present<Else>(cond) != nullptr) {
-    if (blockIndex == 0) {
-      return;
+  const bool isElse = llvm::isa_and_present<Else>(cond);
+  if (isElse && blockIndex == 0) {
+    return;
+  }
+  // An `else` block is narrowed by the `if`'s first condition, assumed false.
+  const auto* is = llvm::dyn_cast_if_present<IsOp>(isElse ? node->getConds()[0] : cond);
+  auto test = is != nullptr ? resolveIsTestOnUnion(result, is, false) : std::nullopt;
+  if (!test.has_value()) {
+    if (!isElse) {
+      collectUnionNarrowingForConditionAssumption(result, cond, true, out);
+    } else if (is == nullptr && blockIndex == 1U) {
+      // `if cond {...} else {...}`: the else branch runs when `cond` was false.
+      collectUnionNarrowingForConditionAssumption(result, node->getConds()[0], false, out);
     }
-    const auto* is0 = llvm::dyn_cast_if_present<IsOp>(node->getConds()[0]);
-    if (is0 == nullptr) {
-      if (blockIndex == 1U) {
-        // `if cond {...} else {...}`: the else branch runs when `cond` was false.
-        collectUnionNarrowingForConditionAssumption(result, node->getConds()[0], false, out);
-      }
-      return;
+    return;
+  }
+  std::vector<Type*> excluded;
+  auto narrowByExcluded = [&]() -> void {
+    if (Type* narrowed = narrowUnionByExcludingMembers(test->unionType, excluded)) {
+      out[test->key] = narrowed;
     }
-    auto key = tryGetIsOpUnionNarrowingKey(is0);
-    if (!key.has_value()) {
-      return;
-    }
-    result = is0->getLeft()->accept(*this);
-    Type* unionTy = result != nullptr ? result->getType() : nullptr;
-    if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
-      return;
-    }
-    std::vector<Type*> excluded;
-    appendExcludedTypesFromPriorIsArms(result, node, blockIndex, *key, unionTy, excluded);
+  };
+  if (isElse) {
+    appendExcludedTypesFromPriorIsArms(result, node, blockIndex, test->key, test->unionType,
+                                       excluded);
     if (!excluded.empty()) {
-      Type* narrowed = narrowUnionByExcludingMembers(unionTy, excluded);
-      if (narrowed != nullptr) {
-        if (key->declarationSpan.isValid() || key->fallbackAnchor != nullptr) {
-          out[*key] = narrowed;
-        }
-      }
+      narrowByExcluded();
       return;
     }
-    Type* rhsTy = nullptr;
-    try {
-      rhsTy = resolveType(result, is0->getRight());
-    } catch (const TypeCheckError&) {
-      return;
-    }
-    if (is0->getOperator() == TokenType::IS_NOT && unionCanSatisfyIsCheck(unionTy, rhsTy)) {
-      if (key->declarationSpan.isValid() || key->fallbackAnchor != nullptr) {
-        out[*key] = rhsTy;
-      }
-    }
-    return;
-  }
-  const auto* is = llvm::dyn_cast_if_present<IsOp>(cond);
-  if (is == nullptr) {
-    collectUnionNarrowingForConditionAssumption(result, cond, true, out);
-    return;
-  }
-  auto key = tryGetIsOpUnionNarrowingKey(is);
-  if (!key.has_value()) {
-    collectUnionNarrowingForConditionAssumption(result, cond, true, out);
-    return;
-  }
-  result = is->getLeft()->accept(*this);
-  Type* unionTy = result != nullptr ? result->getType() : nullptr;
-  if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
-    collectUnionNarrowingForConditionAssumption(result, cond, true, out);
-    return;
   }
   Type* rhsTy = nullptr;
   try {
@@ -495,33 +434,26 @@ auto Typechecker::fillUnionNarrowingForIfBlock(
   } catch (const TypeCheckError&) {
     return;
   }
-  if (is->getOperator() == TokenType::IS) {
-    if (unionCanSatisfyIsCheck(unionTy, rhsTy)) {
-      if (key->declarationSpan.isValid() || key->fallbackAnchor != nullptr) {
-        out[*key] = rhsTy;
-      }
+  // The block runs when the subject is the tested type: `is` holds, or `is not` failed (else).
+  if (is->getOperator() == (isElse ? TokenType::IS_NOT : TokenType::IS)) {
+    if (unionCanSatisfyIsCheck(test->unionType, rhsTy)) {
+      out[test->key] = rhsTy;
     }
-  } else if (is->getOperator() == TokenType::IS_NOT) {
-    std::vector<Type*> excluded;
-    appendExcludedTypesFromPriorIsArms(result, node, blockIndex, *key, unionTy, excluded);
-    if (rhsTypeIsUnionMember(unionTy, rhsTy)) {
+  } else if (!isElse && is->getOperator() == TokenType::IS_NOT) {
+    appendExcludedTypesFromPriorIsArms(result, node, blockIndex, test->key, test->unionType,
+                                       excluded);
+    if (rhsTypeIsUnionMember(test->unionType, rhsTy)) {
       excluded.push_back(rhsTy);
     }
     if (!excluded.empty()) {
-      Type* narrowed = narrowUnionByExcludingMembers(unionTy, excluded);
-      if (narrowed != nullptr) {
-        if (key->declarationSpan.isValid() || key->fallbackAnchor != nullptr) {
-          out[*key] = narrowed;
-        }
-      }
+      narrowByExcluded();
     }
   }
 }
 
-auto Typechecker::fillUnionNarrowingForFollowingStatements(
-    std::unique_ptr<lesma::Value>& result, const If* node,
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>& out) -> void {
+auto Typechecker::fillUnionNarrowingForFollowingStatements(std::unique_ptr<lesma::Value>& result,
+                                                           const If* node, UnionNarrowingMap& out)
+    -> void {
   if (node == nullptr || node->getConds().empty() ||
       node->getConds().size() != node->getBlocks().size()) {
     return;
@@ -549,9 +481,7 @@ auto Typechecker::fillUnionNarrowingForFollowingStatements(
   }
   // Exactly one branch falls through, so what follows sees that branch's assumption, minus
   // whatever that branch assigned.
-  std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                     UnionNarrowingStableKeyEq>
-      assumed;
+  UnionNarrowingMap assumed;
   collectUnionNarrowingForConditionAssumption(result, node->getConds()[0], elseExits, assumed);
   eraseNarrowingAssignedIn(node->getBlocks()[elseExits ? 0 : 1]->getChildren(), assumed);
   for (auto& [key, narrowed] : assumed) {
@@ -559,10 +489,8 @@ auto Typechecker::fillUnionNarrowingForFollowingStatements(
   }
 }
 
-auto Typechecker::eraseNarrowingAssignedIn(
-    const std::vector<Statement*>& statements,
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>& narrowing) -> void {
+auto Typechecker::eraseNarrowingAssignedIn(const std::vector<Statement*>& statements,
+                                           UnionNarrowingMap& narrowing) -> void {
   for (Statement* stmt : statements) {
     if (narrowing.empty()) {
       return;
@@ -644,12 +572,12 @@ auto Typechecker::nullComparisonSubject(const Expression* cond, bool& subjectIsN
   return nullptr;
 }
 
-auto Typechecker::collectUnionNarrowingForNullComparison(
-    std::unique_ptr<lesma::Value>& result, const Expression* subject, bool assumeNotNull,
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>& out) -> bool {
+auto Typechecker::collectUnionNarrowingForNullComparison(std::unique_ptr<lesma::Value>& result,
+                                                         const Expression* subject,
+                                                         bool assumeNotNull, UnionNarrowingMap& out)
+    -> bool {
   auto key = tryGetUnionNarrowingKey(subject);
-  if (!key.has_value() || (!key->declarationSpan.isValid() && key->fallbackAnchor == nullptr)) {
+  if (!key.has_value()) {
     return false;
   }
   try {
@@ -673,10 +601,10 @@ auto Typechecker::collectUnionNarrowingForNullComparison(
   return true;
 }
 
-auto Typechecker::collectUnionNarrowingForConditionAssumption(
-    std::unique_ptr<lesma::Value>& result, const Expression* cond, bool assumeTrue,
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>& out) -> bool {
+auto Typechecker::collectUnionNarrowingForConditionAssumption(std::unique_ptr<lesma::Value>& result,
+                                                              const Expression* cond,
+                                                              bool assumeTrue,
+                                                              UnionNarrowingMap& out) -> bool {
   if (cond == nullptr) {
     return false;
   }
@@ -692,12 +620,8 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(
     if (!propagateChildren) {
       return false;
     }
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>
-        leftMap;
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>
-        rightMap;
+    UnionNarrowingMap leftMap;
+    UnionNarrowingMap rightMap;
     bool const leftCollected =
         collectUnionNarrowingForConditionAssumption(result, binary->getLeft(), assumeTrue, leftMap);
     bool pushedLeft = !leftMap.empty();
@@ -709,11 +633,7 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(
     if (pushedLeft) {
       unionNarrowingStack.pop_back();
     }
-    auto mergeNarrowMap =
-        [this](std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                                  UnionNarrowingStableKeyEq>& dst,
-               const std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                                        UnionNarrowingStableKeyEq>& src) -> bool {
+    auto mergeNarrowMap = [this](UnionNarrowingMap& dst, const UnionNarrowingMap& src) -> bool {
       for (const auto& [key, narrowed] : src) {
         auto it = dst.find(key);
         if (it == dst.end() || it->second == nullptr) {
@@ -741,20 +661,12 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(
   }
 
   const auto* is = llvm::dyn_cast_if_present<IsOp>(cond);
-  if (is == nullptr) {
+  const bool isTest = is != nullptr && is->getOperator() == TokenType::IS;
+  if (is == nullptr || (!isTest && is->getOperator() != TokenType::IS_NOT)) {
     return false;
   }
-  auto key = tryGetIsOpUnionNarrowingKey(is);
-  if (!key.has_value() || (!key->declarationSpan.isValid() && key->fallbackAnchor == nullptr)) {
-    return false;
-  }
-  try {
-    result = is->getLeft()->accept(*this);
-  } catch (const TypeCheckError&) {
-    return false;
-  }
-  Type* unionTy = result != nullptr ? result->getType() : nullptr;
-  if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
+  auto test = resolveIsTestOnUnion(result, is, true);
+  if (!test.has_value()) {
     return false;
   }
   Type* rhsTy = nullptr;
@@ -763,41 +675,18 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(
   } catch (const TypeCheckError&) {
     return false;
   }
-  if (is->getOperator() == TokenType::IS && assumeTrue) {
-    if (!unionCanSatisfyIsCheck(unionTy, rhsTy)) {
-      return false;
-    }
-    out[*key] = rhsTy;
-    return true;
+  // The subject is the tested type when `is` holds or `is not` fails; otherwise it is the rest.
+  Type* narrowed = nullptr;
+  if (isTest == assumeTrue) {
+    narrowed = unionCanSatisfyIsCheck(test->unionType, rhsTy) ? rhsTy : nullptr;
+  } else if (rhsTypeIsUnionMember(test->unionType, rhsTy)) {
+    narrowed = narrowUnionByExcludingMembers(test->unionType, {rhsTy});
   }
-  if (is->getOperator() == TokenType::IS && !assumeTrue) {
-    if (!rhsTypeIsUnionMember(unionTy, rhsTy)) {
-      return false;
-    }
-    Type* narrowed = narrowUnionByExcludingMembers(unionTy, {rhsTy});
-    if (narrowed == nullptr) {
-      return false;
-    }
-    out[*key] = narrowed;
-    return true;
+  if (narrowed == nullptr) {
+    return false;
   }
-  if (is->getOperator() == TokenType::IS_NOT && assumeTrue) {
-    if (!rhsTypeIsUnionMember(unionTy, rhsTy)) {
-      return false;
-    }
-    Type* narrowed = narrowUnionByExcludingMembers(unionTy, {rhsTy});
-    if (narrowed == nullptr) {
-      return false;
-    }
-    out[*key] = narrowed;
-    return true;
-  }
-  if (is->getOperator() == TokenType::IS_NOT && !assumeTrue &&
-      unionCanSatisfyIsCheck(unionTy, rhsTy)) {
-    out[*key] = rhsTy;
-    return true;
-  }
-  return false;
+  out[test->key] = narrowed;
+  return true;
 }
 
 auto Typechecker::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
@@ -841,40 +730,25 @@ auto Typechecker::visit(const IsOp* node) -> std::unique_ptr<lesma::Value> {
   Type* lhsTy = (result = node->getLeft()->accept(*this))->getType();
   Type* rhsTy = resolveType(result, node->getRight());
   node->setResolvedRhsType(rhsTy);
+  auto classOf = [](Type* type) -> Type* {
+    return type->is(BaseType::TY_PTR) && type->getElementType() != nullptr &&
+                   type->getElementType()->is(BaseType::TY_CLASS)
+               ? type->getElementType()
+               : type;
+  };
+  bool satisfiable = true;
   if (lhsTy != nullptr && lhsTy->is(BaseType::TY_ANY)) {
     if (rhsTy != nullptr && rhsTy->is(BaseType::TY_VOID)) {
       throw TypeCheckError(node->getSpan(), "`is` cannot test `any` against void");
     }
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
-    return result;
+  } else if (lhsTy != nullptr && lhsTy->is(BaseType::TY_UNION)) {
+    satisfiable = unionCanSatisfyIsCheck(lhsTy, rhsTy);
+  } else if (lhsTy != nullptr && rhsTy != nullptr) {
+    satisfiable = classOf(lhsTy)->isEqual(classOf(rhsTy));
   }
-  if (lhsTy != nullptr && lhsTy->is(BaseType::TY_UNION)) {
-    if (!unionCanSatisfyIsCheck(lhsTy, rhsTy)) {
-      emitWarning(node->getSpan(), node->getOperator() == TokenType::IS
-                                       ? "Type test is always false"
-                                       : "Type test is always true");
-      result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
-      return result;
-    }
-  }
-  if (lhsTy != nullptr && rhsTy != nullptr && !lhsTy->is(BaseType::TY_ANY) &&
-      !lhsTy->is(BaseType::TY_UNION)) {
-    Type* lhsCmp = lhsTy;
-    Type* rhsCmp = rhsTy;
-    if (lhsCmp->is(BaseType::TY_PTR) && lhsCmp->getElementType() != nullptr &&
-        lhsCmp->getElementType()->is(BaseType::TY_CLASS)) {
-      lhsCmp = lhsCmp->getElementType();
-    }
-    if (rhsCmp->is(BaseType::TY_PTR) && rhsCmp->getElementType() != nullptr &&
-        rhsCmp->getElementType()->is(BaseType::TY_CLASS)) {
-      rhsCmp = rhsCmp->getElementType();
-    }
-    bool satisfiable = lhsCmp->isEqual(rhsCmp);
-    if (!satisfiable) {
-      emitWarning(node->getSpan(), node->getOperator() == TokenType::IS
-                                       ? "Type test is always false"
-                                       : "Type test is always true");
-    }
+  if (!satisfiable) {
+    emitWarning(node->getSpan(), node->getOperator() == TokenType::IS ? "Type test is always false"
+                                                                      : "Type test is always true");
   }
   result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
   return result;

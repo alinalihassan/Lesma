@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 #include "llvm/Support/SMLoc.h"
 
@@ -64,6 +65,11 @@ struct UnionNarrowingStableKeyEq {
     return a == b;
   }
 };
+
+/** Narrowed type per storage identity (one frame of flow-sensitive union narrowing). */
+using UnionNarrowingMap =
+    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
+                       UnionNarrowingStableKeyEq>;
 
 [[nodiscard]] inline auto unionNarrowingStableRootKeyForSymbol(Value* sym)
     -> UnionNarrowingStableKey {

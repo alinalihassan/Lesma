@@ -177,9 +177,7 @@ class Typechecker final : public ASTVisitor {
   /** Guards recursive imported nominal materialization while trying canonical reuse. */
   std::vector<Type*> expectedTypes;
   /** Per `if` branch: stable storage identity → narrowed type for `is` / `is not` on unions. */
-  std::vector<std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                                 UnionNarrowingStableKeyEq>>
-      unionNarrowingStack;
+  std::vector<UnionNarrowingMap> unionNarrowingStack;
 
   /** Registered traits (name → AST) for impl checks and existential method lookup. */
   std::unordered_map<std::string, const TraitDecl*> traitRegistry;
@@ -421,6 +419,7 @@ class Typechecker final : public ASTVisitor {
   /** True when \p from can flow to \p to without precision loss. */
   auto isLosslesslyAssignableTo(Type* from, Type* to) -> bool;
   [[nodiscard]] static auto isSupportedUnionMemberType(Type* t) -> bool;
+  [[nodiscard]] auto lookupUnionNarrowedType(const UnionNarrowingStableKey& key) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(Value* sym) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(const Expression* expr) const -> Type*;
   [[nodiscard]] auto resolvedTypeIgnoringFlowNarrowing(std::unique_ptr<lesma::Value>& result,
@@ -431,33 +430,34 @@ class Typechecker final : public ASTVisitor {
       -> std::optional<UnionNarrowingStableKey>;
   [[nodiscard]] auto tryGetIsOpUnionNarrowingKey(const IsOp* is) const
       -> std::optional<UnionNarrowingStableKey>;
-  auto fillUnionNarrowingForIfBlock(
-      std::unique_ptr<lesma::Value>& result, const If* node, unsigned blockIndex,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> void;
-  auto fillUnionNarrowingForFollowingStatements(
-      std::unique_ptr<lesma::Value>& result, const If* node,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> void;
-  auto collectUnionNarrowingForConditionAssumption(
-      std::unique_ptr<lesma::Value>& result, const Expression* cond, bool assumeTrue,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> bool;
+  /** The subject of an `is` / `is not` test: its narrowing key and its (union) type. */
+  struct IsTestOnUnion {
+    UnionNarrowingStableKey key;
+    Type* unionType;
+  };
+  /** Checks \p is's subject; empty unless it is narrowable storage of union type. An error in
+   *  the subject is swallowed with \p recoverFromSubjectError. */
+  auto resolveIsTestOnUnion(std::unique_ptr<lesma::Value>& result, const IsOp* is,
+                            bool recoverFromSubjectError) -> std::optional<IsTestOnUnion>;
+  auto fillUnionNarrowingForIfBlock(std::unique_ptr<lesma::Value>& result, const If* node,
+                                    unsigned blockIndex, UnionNarrowingMap& out) -> void;
+  auto fillUnionNarrowingForFollowingStatements(std::unique_ptr<lesma::Value>& result,
+                                                const If* node, UnionNarrowingMap& out) -> void;
+  auto collectUnionNarrowingForConditionAssumption(std::unique_ptr<lesma::Value>& result,
+                                                   const Expression* cond, bool assumeTrue,
+                                                   UnionNarrowingMap& out) -> bool;
   /** For `x == null` / `x != null` (either operand order): `x`, and whether the condition means
    *  "not null". Null for any other condition. */
   /** True when control never reaches the end of \p statements (return, exit, break, continue). */
   [[nodiscard]] auto statementsAlwaysExit(const std::vector<Statement*>& statements) -> bool;
   /** Drop from \p narrowing every entry rooted at storage that \p statements assign to. */
-  auto eraseNarrowingAssignedIn(
-      const std::vector<Statement*>& statements,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& narrowing) -> void;
+  auto eraseNarrowingAssignedIn(const std::vector<Statement*>& statements,
+                                UnionNarrowingMap& narrowing) -> void;
   [[nodiscard]] static auto nullComparisonSubject(const Expression* cond, bool& subjectIsNotNull)
       -> const Expression*;
-  auto collectUnionNarrowingForNullComparison(
-      std::unique_ptr<lesma::Value>& result, const Expression* subject, bool assumeNotNull,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> bool;
+  auto collectUnionNarrowingForNullComparison(std::unique_ptr<lesma::Value>& result,
+                                              const Expression* subject, bool assumeNotNull,
+                                              UnionNarrowingMap& out) -> bool;
   [[nodiscard]] static auto rhsTypeIsUnionMember(Type* unionTy, Type* rhs) -> bool;
   [[nodiscard]] static auto unionCanSatisfyIsCheck(Type* unionTy, Type* rhs) -> bool;
   void appendExcludedTypesFromPriorIsArms(std::unique_ptr<lesma::Value>& result, const If* node,
