@@ -1,18 +1,15 @@
 #include "Typechecker.h"
 
-#include <algorithm>
-#include <filesystem>
 #include <memory>
 #include <optional>
-#include <sstream>
+#include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/SMLoc.h"
-#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include "fmt/format.h"
 #include "nameof.hpp"
@@ -23,18 +20,33 @@
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
-#include "liblesma/Driver/AnalysisDiagnostic.h"
-#include "liblesma/Frontend/Lexer.h"
-#include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Token/TokenType.h"
 
 namespace lesma {
 
 auto Typechecker::isControlFlowTerminator(const Statement* stmt) -> bool {
-  return stmt != nullptr && (llvm::dyn_cast_if_present<Return>(stmt) != nullptr ||
-                             llvm::dyn_cast_if_present<Break>(stmt) != nullptr ||
-                             llvm::dyn_cast_if_present<Continue>(stmt) != nullptr);
+  return llvm::isa_and_present<Return, Break, Continue>(stmt);
+}
+
+auto Typechecker::expressionFallsThrough(const Expression* expr) -> bool {
+  if (expr == nullptr) {
+    return true;
+  }
+  if (expressionCallsStdlibBaseLesExit(const_cast<Expression*>(expr))) {
+    return false;
+  }
+  if (auto const* blockExpr = llvm::dyn_cast<BlockExpr>(expr)) {
+    return (blockExpr->getBody() == nullptr ||
+            pathLeadsToEndWithoutReturn(blockExpr->getBody()->getChildren(), 0)) &&
+           expressionFallsThrough(blockExpr->getTailExpr());
+  }
+  if (auto const* matchExpr = llvm::dyn_cast<MatchExpr>(expr)) {
+    return llvm::any_of(matchExpr->getArms(), [this](const MatchArm& arm) {
+      return expressionFallsThrough(arm.body.get());
+    });
+  }
+  return true;
 }
 
 auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& statements,
@@ -42,68 +54,29 @@ auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& sta
   if (index >= statements.size()) {
     return true; // fell off the end
   }
-  std::function<bool(const Expression*)> expressionFallsThrough = [&](const Expression* expr) {
-    if (expr == nullptr) {
-      return true;
-    }
-    if (expressionCallsStdlibBaseLesExit(const_cast<Expression*>(expr))) {
-      return false;
-    }
-    if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
-      bool bodyFallsThrough = blockExpr->getBody() == nullptr ||
-                              pathLeadsToEndWithoutReturn(blockExpr->getBody()->getChildren(), 0);
-      if (!bodyFallsThrough) {
-        return false;
-      }
-      return expressionFallsThrough(blockExpr->getTailExpr());
-    }
-    if (auto const* matchExpr = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
-      for (const MatchArm& arm : matchExpr->getArms()) {
-        if (expressionFallsThrough(arm.body.get())) {
-          return true;
-        }
-      }
-      return false;
-    }
-    return true;
-  };
   Statement* s = statements[index];
-  if (llvm::dyn_cast_if_present<Return>(s) != nullptr) {
+  if (llvm::isa_and_present<Return>(s)) {
     return false; // this path returns
   }
-  if (auto* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(s)) {
-    if (!expressionFallsThrough(exprStmt->getExpression())) {
-      return false; // noreturn (stdlib extern exit in base.les)
-    }
+  if (auto* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(s);
+      exprStmt != nullptr && !expressionFallsThrough(exprStmt->getExpression())) {
+    return false; // noreturn (stdlib extern exit in base.les)
   }
-  if (auto* comp = llvm::dyn_cast_if_present<Compound>(s)) {
-    // If inner block always returns, we never fall off it.
-    if (!pathLeadsToEndWithoutReturn(comp->getChildren(), 0)) {
-      return false;
-    }
-    return pathLeadsToEndWithoutReturn(statements, index + 1);
+  if (auto* comp = llvm::dyn_cast_if_present<Compound>(s);
+      comp != nullptr && !pathLeadsToEndWithoutReturn(comp->getChildren(), 0)) {
+    return false; // the inner block always returns
   }
   if (auto* ifStmt = llvm::dyn_cast_if_present<If>(s)) {
-    const auto& blocks = ifStmt->getBlocks();
-    const bool someBranchFallsThrough =
-        std::any_of(blocks.begin(), blocks.end(), [this](Compound* block) {
+    // Any branch that falls through continues with the following statements. Without an
+    // else-branch, skipping the whole if also falls through.
+    const std::vector<Compound*> blocks = ifStmt->getBlocks();
+    if (blocks.size() != 1U && llvm::none_of(blocks, [this](Compound* block) {
           return pathLeadsToEndWithoutReturn(block->getChildren(), 0);
-        });
-    // Any branch that falls through continues with the following statements.
-    // Without an else-branch, skipping the whole if also falls through.
-    if (blocks.size() == 1U || someBranchFallsThrough) {
-      return pathLeadsToEndWithoutReturn(statements, index + 1);
+        })) {
+      return false; // all branches return
     }
-    return false; // all branches return
   }
-  if (llvm::dyn_cast_if_present<While>(s) != nullptr) {
-    // Can skip loop (0 iterations) and reach next statement.
-    return pathLeadsToEndWithoutReturn(statements, index + 1);
-  }
-  if (llvm::dyn_cast_if_present<ForIn>(s) != nullptr) {
-    return pathLeadsToEndWithoutReturn(statements, index + 1);
-  }
-  // VarDecl, Assignment, ExpressionStatement, Break, Continue, Defer, etc.: fall through
+  // Anything else (a loop may run zero times) falls through to the next statement.
   return pathLeadsToEndWithoutReturn(statements, index + 1);
 }
 
@@ -173,17 +146,11 @@ auto Typechecker::checkIntegerLiteralFits(const Expression* node, Type* expected
 }
 
 auto Typechecker::currentExpectedType() const -> Type* {
-  if (expectedTypes.empty()) {
-    return nullptr;
-  }
-  return expectedTypes.back();
+  return expectedTypes.empty() ? nullptr : expectedTypes.back();
 }
 
 auto Typechecker::currentFunctionRootScope() const -> SymbolTable* {
-  if (functionScopeStack.empty()) {
-    return nullptr;
-  }
-  return functionScopeStack.back();
+  return functionScopeStack.empty() ? nullptr : functionScopeStack.back();
 }
 
 auto Typechecker::getOrCreateLambdaCaptureShadow(Value* outerSym, const std::string& name,
@@ -199,12 +166,8 @@ auto Typechecker::getOrCreateLambdaCaptureShadow(Value* outerSym, const std::str
     throw TypeCheckError(span, "Lambda capture '{}' conflicts with a parameter or local", name);
   }
   currentFunction->pushClosureCaptureOuterIfNew(outerSym);
-  auto shadow = std::make_unique<Value>(name, outerSym->getType());
-  shadow->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-  shadow->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+  auto shadow = newStorageSymbol(name, outerSym->getType(), ValueDeclarationKind::VARIABLE, span);
   shadow->setClosureSlotOuter(outerSym);
-  shadow->setDeclarationSpan(span);
-  shadow->setDeclarationFilePath(mainFilePath);
   Value* raw = shadow.get();
   body->insertSymbol(std::move(shadow));
   return raw;
@@ -220,14 +183,9 @@ auto Typechecker::lambdaCaptureShadowFor(Value* sym, const std::string& name, ll
        sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER)) {
     return nullptr;
   }
-  SymbolTable* foundScope = nullptr;
-  for (SymbolTable* s = scope; s != nullptr && foundScope == nullptr; s = s->getParent()) {
-    for (Value* candidate : s->getSymbols()) {
-      if (candidate == sym) {
-        foundScope = s;
-        break;
-      }
-    }
+  SymbolTable* foundScope = scope;
+  while (foundScope != nullptr && !llvm::is_contained(foundScope->getSymbols(), sym)) {
+    foundScope = foundScope->getParent();
   }
   if (foundScope == nullptr || foundScope->getParent() == nullptr) {
     return nullptr;
@@ -256,6 +214,25 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
     }
     return resolveMethodReturnType(leftTy, std::string{*operatorName}, {rightTy}, span);
   };
+  // Arithmetic and bitwise operators: the unified type when \p operandsFit holds of it, else a
+  // user-defined operator.
+  auto numericOrOverload = [&](bool operandsFit, const char* requirement) -> Type* {
+    if (hasGeneric) {
+      return leftTy->is(BaseType::TY_GENERIC) ? leftTy : rightTy;
+    }
+    if (unified != nullptr && operandsFit) {
+      return unified;
+    }
+    if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
+      return overloadedType;
+    }
+    if (unified == nullptr) {
+      throw TypeCheckError(span, "Operator {} not applicable to {} and {}", NAMEOF_ENUM(op),
+                           leftTy->toString(), rightTy->toString());
+    }
+    throw TypeCheckError(span, std::string(requirement));
+  };
+  bool const equality = op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL;
 
   switch (op) {
   case TokenType::PLUS:
@@ -264,43 +241,14 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
   case TokenType::SLASH:
   case TokenType::MOD:
   case TokenType::POWER:
-    if (hasGeneric) {
-      return leftTy->is(BaseType::TY_GENERIC) ? leftTy : rightTy;
-    }
-    if (unified == nullptr) {
-      if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
-        return overloadedType;
-      }
-      throw TypeCheckError(span, "Operator {} not applicable to {} and {}", NAMEOF_ENUM(op),
-                           leftTy->toString(), rightTy->toString());
-    }
-    if (!unified->is(BaseType::TY_INT) && !unified->isFloatingPoint()) {
-      if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
-        return overloadedType;
-      }
-      throw TypeCheckError(span, "Arithmetic operator requires numeric types");
-    }
-    return unified;
+    return numericOrOverload(unified != nullptr &&
+                                 (unified->is(BaseType::TY_INT) || unified->isFloatingPoint()),
+                             "Arithmetic operator requires numeric types");
   case TokenType::AMPERSAND:
   case TokenType::PIPE:
   case TokenType::XOR:
-    if (hasGeneric) {
-      return leftTy->is(BaseType::TY_GENERIC) ? leftTy : rightTy;
-    }
-    if (unified == nullptr) {
-      if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
-        return overloadedType;
-      }
-      throw TypeCheckError(span, "Operator {} not applicable to {} and {}", NAMEOF_ENUM(op),
-                           leftTy->toString(), rightTy->toString());
-    }
-    if (!unified->is(BaseType::TY_INT)) {
-      if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
-        return overloadedType;
-      }
-      throw TypeCheckError(span, "Bitwise operator requires integer types");
-    }
-    return unified;
+    return numericOrOverload(unified != nullptr && unified->is(BaseType::TY_INT),
+                             "Bitwise operator requires integer types");
   case TokenType::SHIFT_LEFT:
   case TokenType::SHIFT_RIGHT:
     if (hasGeneric) {
@@ -320,28 +268,24 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
   case TokenType::GREATER_EQUAL:
   case TokenType::LESS:
   case TokenType::LESS_EQUAL:
-    if (!(op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) ||
-        (!leftTy->is(BaseType::TY_NULL) && !rightTy->is(BaseType::TY_NULL))) {
+    if (!equality || (!leftTy->is(BaseType::TY_NULL) && !rightTy->is(BaseType::TY_NULL))) {
       if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
         return overloadedType;
       }
     }
-    if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) &&
-        leftTy->is(BaseType::TY_NULL) && rightTy->is(BaseType::TY_NULL)) {
+    if (equality && leftTy->is(BaseType::TY_NULL) && rightTy->is(BaseType::TY_NULL)) {
       return types.primitive(BaseType::TY_BOOL);
     }
-    if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) &&
-        ((leftTy->is(BaseType::TY_NULL) && isNullableType(rightTy)) ||
-         (rightTy->is(BaseType::TY_NULL) && isNullableType(leftTy)))) {
+    if (equality && ((leftTy->is(BaseType::TY_NULL) && isNullableType(rightTy)) ||
+                     (rightTy->is(BaseType::TY_NULL) && isNullableType(leftTy)))) {
       return types.primitive(BaseType::TY_BOOL);
     }
-    if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) && leftTy != nullptr &&
-        rightTy != nullptr &&
+    if (equality && leftTy != nullptr && rightTy != nullptr &&
         ((leftTy->is(BaseType::TY_PTR) && rightTy->is(BaseType::TY_INT)) ||
          (leftTy->is(BaseType::TY_INT) && rightTy->is(BaseType::TY_PTR)))) {
       return types.primitive(BaseType::TY_BOOL);
     }
-    if (op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) {
+    if (equality) {
       // `T? == U`: null equals only null, otherwise the payloads compare as `T == U` would.
       auto singlePayload = [this](Type* t) -> Type* {
         Type* payload = getOptionalPayloadType(t);
@@ -377,8 +321,7 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
                              leftTy->toString(), rightTy->toString());
       }
     }
-    if ((op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) &&
-        (isAssignableTo(leftTy, rightTy) || isAssignableTo(rightTy, leftTy))) {
+    if (equality && (isAssignableTo(leftTy, rightTy) || isAssignableTo(rightTy, leftTy))) {
       return types.primitive(BaseType::TY_BOOL);
     }
     if (!hasGeneric && unified == nullptr && !leftTy->isEqual(rightTy)) {
@@ -464,11 +407,9 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
       scope->insertSymbol(std::move(typeSym));
     }
     if (sym->getDeclarationKind() == ValueDeclarationKind::VARIABLE) {
-      auto varSym = std::make_unique<Value>(name, sym->getType());
-      varSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-      varSym->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+      auto varSym = newStorageSymbol(name, sym->getType(), ValueDeclarationKind::VARIABLE,
+                                     sym->getDeclarationSpan());
       varSym->setMutable(sym->getMutability());
-      varSym->setDeclarationSpan(sym->getDeclarationSpan());
       varSym->setDeclarationFilePath(sym->getDeclarationFilePath());
       varSym->setExported(sym->isExported());
       scope->insertSymbol(std::move(varSym));
@@ -539,8 +480,7 @@ auto Typechecker::takeRootScope() -> std::unique_ptr<SymbolTable> {
 }
 
 auto Typechecker::takeTypeCache() -> std::vector<std::unique_ptr<Type>> {
-  for (auto& [path, mod] : importedModuleCache) {
-    (void) path;
+  for (auto& [_, mod] : importedModuleCache) {
     mergeImportedAnalysisTypeCachesInto(typeCache, mod);
   }
   if (rootScope != nullptr) {
@@ -580,12 +520,10 @@ auto Typechecker::takeImportedModules()
 }
 
 auto Typechecker::visit(const Statement* /*node*/) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  return result;
+  return nullptr;
 }
 auto Typechecker::visit(const Expression* /*node*/) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  return result;
+  return nullptr;
 }
 auto Typechecker::visit(const Else* /*node*/) -> std::unique_ptr<lesma::Value> {
   // The condition of an `else` arm: always true (codegen lowers it to `true` too). This used to
@@ -725,14 +663,10 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
     std::vector<Value*> resolved;
     resolved.reserve(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
-      Type* elemTy = rhsFields[i]->type;
-      auto symbol = std::make_unique<Value>(names[i]->getValue(), elemTy, SymbolState::INITIALIZED);
-      symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-      symbol->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+      auto symbol = newStorageSymbol(names[i]->getValue(), rhsFields[i]->type,
+                                     ValueDeclarationKind::VARIABLE, names[i]->getSpan());
       symbol->setMutable(node->getMutability());
       symbol->setExported(node->isExported());
-      symbol->setDeclarationSpan(names[i]->getSpan());
-      symbol->setDeclarationFilePath(mainFilePath);
       resolved.push_back(symbol.get());
       warnShadowingFromEnclosing(names[i]->getValue(), names[i]->getSpan());
       insertBlockLocalSymbol(std::move(symbol));
@@ -764,15 +698,11 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
                          node->getIdentifier()->getValue());
   }
   // Typechecker does not allocate; we only register the symbol for lookup.
-  auto symbol = std::make_unique<Value>(node->getIdentifier()->getValue(), declType,
-                                        SymbolState::INITIALIZED);
-  symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-  symbol->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+  auto symbol = newStorageSymbol(node->getIdentifier()->getValue(), declType,
+                                 ValueDeclarationKind::VARIABLE, node->getIdentifier()->getSpan());
   symbol->setMutable(node->getMutability());
   symbol->setExported(node->isExported());
-  symbol->setDeclarationSpan(node->getIdentifier()->getSpan());
-  symbol->setDeclarationFilePath(mainFilePath);
-  if (declType != nullptr && declType->is(BaseType::TY_FUNCTION)) {
+  if (declType->is(BaseType::TY_FUNCTION)) {
     symbol->setStoresFuncValuePair(true);
   }
   if (auto* lam = llvm::dyn_cast_if_present<LambdaExpr>(node->getValue())) {
@@ -829,20 +759,33 @@ auto Typechecker::insertBlockLocalSymbol(std::unique_ptr<Value> symbol) -> void 
   scope->insertSymbol(std::move(symbol));
 }
 
+void Typechecker::checkCondition(const Expression* cond) {
+  try {
+    std::unique_ptr<lesma::Value> const value = cond->accept(*this);
+    if (Type* type = value->getType();
+        type != nullptr && !type->is(BaseType::TY_BOOL) && !type->is(BaseType::TY_GENERIC)) {
+      throw TypeCheckError(cond->getSpan(), "Condition must be Bool, got {}", type->toString());
+    }
+    warnIfTrivialBoolCondition(cond);
+  } catch (const TypeCheckError& err) {
+    recoverFromTypeError(err);
+  }
+}
+
+void Typechecker::visitBranchBody(std::unique_ptr<lesma::Value>& result, const Compound* block,
+                                  const char* context) {
+  try {
+    warnIfEmptyCompoundBody(block, context);
+    result = visitBlockInOwnScope(block);
+  } catch (const TypeCheckError& err) {
+    recoverFromTypeError(err);
+  }
+}
+
 auto Typechecker::visit(const If* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   for (Expression* cond : node->getConds()) {
-    try {
-      result = cond->accept(*this);
-      if (result->getType() != nullptr && !result->getType()->is(BaseType::TY_BOOL) &&
-          !result->getType()->is(BaseType::TY_GENERIC)) {
-        throw TypeCheckError(cond->getSpan(), "Condition must be Bool, got {}",
-                             result->getType()->toString());
-      }
-      warnIfTrivialBoolCondition(cond);
-    } catch (const TypeCheckError& err) {
-      recoverFromTypeError(err);
-    }
+    checkCondition(cond);
   }
   std::vector<Compound*> const blocks = node->getBlocks();
   for (unsigned bi = 0; bi < blocks.size(); ++bi) {
@@ -854,12 +797,7 @@ auto Typechecker::visit(const If* node) -> std::unique_ptr<lesma::Value> {
     if (pushedNarrowing) {
       unionNarrowingStack.push_back(std::move(narrowMap));
     }
-    try {
-      warnIfEmptyCompoundBody(blocks[bi], "if/else branch");
-      result = visitBlockInOwnScope(blocks[bi]);
-    } catch (const TypeCheckError& err) {
-      recoverFromTypeError(err);
-    }
+    visitBranchBody(result, blocks[bi], "if/else branch");
     if (pushedNarrowing) {
       unionNarrowingStack.pop_back();
     }
@@ -869,115 +807,66 @@ auto Typechecker::visit(const If* node) -> std::unique_ptr<lesma::Value> {
 
 auto Typechecker::visit(const While* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
-  try {
-    result = node->getCond()->accept(*this);
-    if (result->getType() != nullptr && !result->getType()->is(BaseType::TY_BOOL) &&
-        !result->getType()->is(BaseType::TY_GENERIC)) {
-      throw TypeCheckError(node->getCond()->getSpan(), "Condition must be Bool, got {}",
-                           result->getType()->toString());
-    }
-    warnIfTrivialBoolCondition(node->getCond());
-  } catch (const TypeCheckError& err) {
-    recoverFromTypeError(err);
-  }
-  try {
-    warnIfEmptyCompoundBody(node->getBlock(), "while body");
-    result = visitBlockInOwnScope(node->getBlock());
-  } catch (const TypeCheckError& err) {
-    recoverFromTypeError(err);
-  }
+  checkCondition(node->getCond());
+  visitBranchBody(result, node->getBlock(), "while body");
   return result;
 }
 
 auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   Type* iterableType = (result = node->getIterable()->accept(*this))->getType();
+  llvm::SMRange const iterableSpan = node->getIterable()->getSpan();
+  // An Iterable class whose first field is its __buffer iterates that buffer's elements.
+  auto bufferOfIterable = [this](Type* type) -> Type* {
+    while (type != nullptr && type->is(BaseType::TY_PTR) && type->getElementType() != nullptr) {
+      type = type->getElementType();
+    }
+    if (type == nullptr || !type->is(BaseType::TY_CLASS) || !classDeclaresTrait(type, "Iterable")) {
+      return nullptr;
+    }
+    auto fields = type->getFields();
+    return !fields.empty() && fields.front()->type != nullptr &&
+                   fields.front()->type->is(BaseType::TY_ARRAY)
+               ? fields.front()->type
+               : nullptr;
+  };
   Type* loopVarType = nullptr;
-  auto peelPtr = [](Type* type) -> Type* {
-    Type* t = type;
-    while (t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
-      t = t->getElementType();
-    }
-    return t;
-  };
-  auto getBufferIterableArrayFieldType = [this, peelPtr](Type* type) -> Type* {
-    Type* t = peelPtr(type);
-    if (t == nullptr || !t->is(BaseType::TY_CLASS) || !classDeclaresTrait(t, "Iterable")) {
-      return nullptr;
-    }
-    auto fields = t->getFields();
-    if (fields.empty() || fields.front()->type == nullptr ||
-        !fields.front()->type->is(BaseType::TY_ARRAY)) {
-      return nullptr;
-    }
-    return fields.front()->type;
-  };
   if (iterableType != nullptr && iterableType->is(BaseType::TY_ARRAY) &&
       iterableType->getElementType() != nullptr) {
     loopVarType = iterableType->getElementType();
-  } else if (Type* bufferType = getBufferIterableArrayFieldType(iterableType);
+  } else if (Type* bufferType = bufferOfIterable(iterableType);
              bufferType != nullptr && bufferType->getElementType() != nullptr) {
     loopVarType = bufferType->getElementType();
   } else {
-    auto loopItemTypeForNext = [this](Type* nextType) -> Type* {
-      if (nextType == nullptr || !nextType->is(BaseType::TY_UNION)) {
-        return nextType;
-      }
-      std::vector<Type*> nonNullMembers;
-      bool sawNull = false;
-      for (Type* member : nextType->getUnionMembers()) {
-        if (member != nullptr && member->is(BaseType::TY_NULL)) {
-          sawNull = true;
-          continue;
-        }
-        if (member != nullptr) {
-          nonNullMembers.push_back(member);
-        }
-      }
-      if (!sawNull || nonNullMembers.empty()) {
-        return nextType;
-      }
-      auto [canonical, displayName] =
-          TypeUtils::canonicalizeUnionMembers(std::move(nonNullMembers));
-      if (canonical.size() == 1U) {
-        return canonical.front();
-      }
-      auto out = std::make_unique<Type>(BaseType::TY_UNION);
-      out->setDisplayName(displayName);
-      out->setUnionMembers(std::move(canonical));
-      return cacheType(std::move(out));
-    };
     Type* iteratorType = resolveMethodReturnType(iterableType, "iter", {}, node->getSpan());
     if (iteratorType == nullptr) {
       throw TypeCheckError(
-          node->getIterable()->getSpan(),
+          iterableSpan,
           "For-in requires an array type, Iterable with __buffer-backed first field, "
           "or iter() returning Iterator (next), got {}",
           iterableType != nullptr ? iterableType->toString() : "unknown");
     }
     Type* nextType = resolveMethodReturnType(iteratorType, "next", {}, node->getSpan());
     if (nextType == nullptr) {
-      throw TypeCheckError(node->getIterable()->getSpan(), "For-in iterator must define next()");
+      throw TypeCheckError(iterableSpan, "For-in iterator must define next()");
     }
-    if (getOptionalPayloadType(nextType) == nullptr) {
-      throw TypeCheckError(node->getIterable()->getSpan(),
+    // The loop variable is next()'s payload: null ends the iteration.
+    loopVarType = getOptionalPayloadType(nextType);
+    if (loopVarType == nullptr) {
+      throw TypeCheckError(iterableSpan,
                            "For-in iterator next() must return an optional item type");
     }
-    Type* payloadType = getOptionalPayloadType(nextType);
-    if (isNullableType(payloadType)) {
-      throw TypeCheckError(node->getIterable()->getSpan(),
+    if (isNullableType(loopVarType)) {
+      throw TypeCheckError(iterableSpan,
                            "For-in iterator next() payload type {} cannot be nullable because nil "
                            "marks the end of iteration",
-                           payloadType->toString());
+                           loopVarType->toString());
     }
-    loopVarType = loopItemTypeForNext(nextType);
   }
 
   SymbolTable* child = scope->createChildBlock("for");
   node->setBodyScope(child);
-  SymbolTable* savedScope = scope;
-  scope = child;
-
+  llvm::SaveAndRestore<SymbolTable*> const outerScope(scope, child);
   auto symbol = std::make_unique<Value>(node->getIdentifier()->getValue(), loopVarType,
                                         SymbolState::INITIALIZED);
   symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
@@ -990,7 +879,6 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   warnIfEmptyCompoundBody(node->getBlock(), "for-in body");
   result = node->getBlock()->accept(*this);
   checkUnusedBindingsInScope(child);
-  scope = savedScope;
   return result;
 }
 
@@ -1020,18 +908,63 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   return nullptr;
 }
 
+auto Typechecker::enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams,
+                                         const char* blockName) -> SymbolTable* {
+  scope = scope->createChildBlock(blockName);
+  for (const GenericParamDecl& param : genericParams) {
+    currentGenericTypes[param.name] = cacheType(std::make_unique<Type>(param.name));
+  }
+  insertGenericParamSymbols(scope, genericParams, currentGenericTypes, mainFilePath);
+  return scope;
+}
+
+auto Typechecker::setGenericSignature(Type* functionType,
+                                      const std::vector<GenericParamDecl>& genericParams) -> void {
+  std::vector<std::string> names;
+  std::vector<std::vector<std::string>> traitBounds;
+  names.reserve(genericParams.size());
+  traitBounds.reserve(genericParams.size());
+  for (const GenericParamDecl& param : genericParams) {
+    names.push_back(param.name);
+    traitBounds.push_back(param.traitBounds);
+  }
+  functionType->setGenericParams(std::move(names));
+  functionType->setGenericParamTraitBounds(std::move(traitBounds));
+}
+
+auto Typechecker::newStorageSymbol(const std::string& name, Type* type, ValueDeclarationKind kind,
+                                   llvm::SMRange span) -> std::unique_ptr<Value> {
+  auto symbol = std::make_unique<Value>(name, type);
+  symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+  symbol->setDeclarationKind(kind);
+  symbol->setDeclarationSpan(span);
+  symbol->setDeclarationFilePath(mainFilePath);
+  return symbol;
+}
+
+auto Typechecker::declareParameterSymbols(const std::vector<Parameter*>& params,
+                                          const std::vector<Type*>& paramTypes, size_t firstType,
+                                          bool storesFunctionValues, bool warnShadowing) -> void {
+  for (size_t i = 0; i < params.size(); ++i) {
+    Parameter* param = params[i];
+    Type* paramType = paramTypes[firstType + i];
+    auto paramSymbol =
+        newStorageSymbol(param->name, paramType, ValueDeclarationKind::PARAMETER, param->nameSpan);
+    if (storesFunctionValues && paramType != nullptr && paramType->is(BaseType::TY_FUNCTION)) {
+      paramSymbol->setStoresFuncValuePair(true);
+    }
+    param->setResolvedSymbol(paramSymbol.get());
+    if (warnShadowing) {
+      warnShadowingFromEnclosing(param->name, param->nameSpan);
+    }
+    scope->insertSymbol(std::move(paramSymbol));
+  }
+}
+
 auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
-  SymbolTable* genericsScope = scope->createChildBlock("generics");
-  scope = genericsScope;
-  node->setGenericScope(genericsScope);
-  for (const auto& param : node->getGenericParamDecls()) {
-    auto* genericType = cacheType(std::make_unique<Type>(param.name));
-    currentGenericTypes[param.name] = genericType;
-  }
-  insertGenericParamSymbols(genericsScope, node->getGenericParamDecls(), currentGenericTypes,
-                            mainFilePath);
+  node->setGenericScope(enterGenericParamScope(node->getGenericParamDecls(), "generics"));
   if (node->getIsStatic() && node->getName() == "new") {
     throw TypeCheckError(node->getNameSpan(), "Constructor `new` cannot be declared `static`");
   }
@@ -1053,16 +986,16 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     }
   };
   Type* returnType = wrapReturnTypeIfNominal(typeOrAnyOnError(node->getReturnType()));
+  // The class or enum this function is a method of (null for a free function).
+  Type* const memberOwner = currentClassType != nullptr ? currentClassType : currentEnumType;
   std::vector<std::unique_ptr<Field>> paramFields;
   std::vector<Type*> paramTypes;
-  if (currentClassType != nullptr && !node->getIsStatic()) {
-    Type* selfPtr = types.pointerTo(currentClassType);
-    paramFields.push_back(std::make_unique<Field>("self", selfPtr));
-    paramTypes.push_back(selfPtr);
-  } else if (currentEnumType != nullptr && !node->getIsStatic()) {
-    paramFields.push_back(std::make_unique<Field>("self", currentEnumType));
-    paramTypes.push_back(currentEnumType);
+  if (memberOwner != nullptr && !node->getIsStatic()) {
+    Type* selfType = currentClassType != nullptr ? types.pointerTo(currentClassType) : memberOwner;
+    paramFields.push_back(std::make_unique<Field>("self", selfType));
+    paramTypes.push_back(selfType);
   }
+  size_t const paramOffset = paramTypes.size();
   validateParameterDefaultOrdering(node->getSpan(), node->getParameters());
   for (Parameter* param : node->getParameters()) {
     Type* nominalParamType = nullptr;
@@ -1100,40 +1033,22 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
                          defaultType->toString(), paramType->toString()));
     }
     paramTypes.push_back(paramType);
-    std::unique_ptr<Field> field;
-    if (param->defaultVal != nullptr) {
-      field = std::make_unique<Field>(param->name, paramType, std::make_unique<Value>(paramType));
-    } else {
-      field = std::make_unique<Field>(param->name, paramType);
-    }
-    paramFields.push_back(std::move(field));
+    paramFields.push_back(parameterField(param, paramType));
   }
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(returnType);
   funcType->setVarArgs(node->getVarArgs());
   Type* funcTypePtr = cacheType(std::move(funcType));
-  funcTypePtr->setGenericParams(node->getGenericParams());
-  {
-    std::vector<std::vector<std::string>> tb;
-    tb.reserve(node->getGenericParamDecls().size());
-    for (const auto& p : node->getGenericParamDecls()) {
-      tb.push_back(p.traitBounds);
-    }
-    funcTypePtr->setGenericParamTraitBounds(std::move(tb));
-  }
+  setGenericSignature(funcTypePtr, node->getGenericParamDecls());
   SymbolTable* insertScope =
       currentMethodInsertScope != nullptr ? currentMethodInsertScope : scope->getParent();
-  Value* funcSymbol = nullptr;
-  if (!declarationPass) {
-    funcSymbol = node->getResolvedSymbol();
-  }
+  Value* funcSymbol = declarationPass ? nullptr : node->getResolvedSymbol();
   if (funcSymbol == nullptr) {
     funcSymbol = insertScope->lookupFunction(node->getName(), paramTypes,
                                              FunctionLookupKind::OVERLOAD_IDENTITY, nullptr,
                                              nullptr, node->getGenericParams().size());
     // Same name and parameters is not the same function when another class (or none) declares
     // it: a free `make(v: int)` beside a `static func make(v: int)` is a separate function.
-    Type* const memberOwner = currentClassType != nullptr ? currentClassType : currentEnumType;
     Type* const foundOwner =
         funcSymbol != nullptr ? funcSymbol->getMemberDeclaredInClass() : nullptr;
     if (funcSymbol != nullptr && ((memberOwner == nullptr) != (foundOwner == nullptr) ||
@@ -1141,78 +1056,36 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
       funcSymbol = nullptr;
     }
   }
-  bool const effectiveFuncExported = (currentClassType != nullptr || currentEnumType != nullptr)
-                                         ? currentClassExported
-                                         : node->isExported();
 
   if (declarationPass) {
+    // This exact overload (a lookup could find a same-signature function of another owner).
     if (funcSymbol == nullptr) {
       auto declaredFunc = std::make_unique<Value>(node->getName(), funcTypePtr);
       declaredFunc->setCategory(ValueCategory::CALLABLE_SYMBOL);
-      declaredFunc->setDeclarationKind((currentClassType != nullptr || currentEnumType != nullptr)
-                                           ? ValueDeclarationKind::METHOD
-                                           : ValueDeclarationKind::FUNCTION);
-      declaredFunc->setExported(effectiveFuncExported);
-      if (currentClassType != nullptr || currentEnumType != nullptr) {
-        declaredFunc->setPrivateMember(node->getIsPrivate());
-        declaredFunc->setMemberDeclaredInClass(currentClassType != nullptr ? currentClassType
-                                                                           : currentEnumType);
-      }
-      declaredFunc->setDeclarationSpan(node->getNameSpan());
-      declaredFunc->setDeclarationFilePath(mainFilePath);
-      declaredFunc->setStaticMethod(node->getIsStatic());
-      // This exact overload (a lookup could find a same-signature function of another owner).
       funcSymbol = declaredFunc.get();
       insertScope->insertSymbol(std::move(declaredFunc));
-      // Set resolvedSymbol immediately after we get the symbol for this exact overload
-      if (funcSymbol != nullptr) {
-        node->setResolvedSymbol(funcSymbol);
-      }
     } else {
       funcSymbol->setType(funcTypePtr);
-      funcSymbol->setDeclarationKind((currentClassType != nullptr || currentEnumType != nullptr)
-                                         ? ValueDeclarationKind::METHOD
-                                         : ValueDeclarationKind::FUNCTION);
-      funcSymbol->setExported(effectiveFuncExported);
-      if (currentClassType != nullptr || currentEnumType != nullptr) {
-        funcSymbol->setPrivateMember(node->getIsPrivate());
-        funcSymbol->setMemberDeclaredInClass(currentClassType != nullptr ? currentClassType
-                                                                         : currentEnumType);
-      }
-      funcSymbol->setStaticMethod(node->getIsStatic());
-      funcSymbol->setDeclarationSpan(node->getNameSpan());
-      funcSymbol->setDeclarationFilePath(mainFilePath);
-      // Set resolvedSymbol for existing symbol (this exact overload)
-      node->setResolvedSymbol(funcSymbol);
     }
-
-    if (signatureHadError && funcSymbol != nullptr) {
+    funcSymbol->setDeclarationKind(memberOwner != nullptr ? ValueDeclarationKind::METHOD
+                                                          : ValueDeclarationKind::FUNCTION);
+    funcSymbol->setExported(memberOwner != nullptr ? currentClassExported : node->isExported());
+    if (memberOwner != nullptr) {
+      funcSymbol->setPrivateMember(node->getIsPrivate());
+      funcSymbol->setMemberDeclaredInClass(memberOwner);
+    }
+    funcSymbol->setStaticMethod(node->getIsStatic());
+    funcSymbol->setDeclarationSpan(node->getNameSpan());
+    funcSymbol->setDeclarationFilePath(mainFilePath);
+    node->setResolvedSymbol(funcSymbol);
+    if (signatureHadError) {
       functionsWithSignatureErrors.insert(funcSymbol);
     }
-    if (funcSymbol != nullptr && funcSymbol->getBodyScope() == nullptr) {
+    if (funcSymbol->getBodyScope() == nullptr) {
       SymbolTable* child = scope->createChildBlock("function");
       funcSymbol->setBodyScope(child);
-      SymbolTable* savedScopePtr = scope;
-      scope = child;
-      const size_t paramOffset =
-          (currentClassType != nullptr || currentEnumType != nullptr) && !node->getIsStatic() ? 1U
-                                                                                              : 0U;
-      for (size_t i = 0; i < node->getParameters().size(); ++i) {
-        Parameter* param = node->getParameters()[i];
-        auto paramSymbol = std::make_unique<Value>(param->name, paramTypes[paramOffset + i]);
-        paramSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-        paramSymbol->setDeclarationKind(ValueDeclarationKind::PARAMETER);
-        paramSymbol->setDeclarationSpan(param->nameSpan);
-        paramSymbol->setDeclarationFilePath(mainFilePath);
-        if (paramTypes[paramOffset + i] != nullptr &&
-            paramTypes[paramOffset + i]->is(BaseType::TY_FUNCTION)) {
-          paramSymbol->setStoresFuncValuePair(true);
-        }
-        param->setResolvedSymbol(paramSymbol.get());
-        warnShadowingFromEnclosing(param->name, param->nameSpan);
-        scope->insertSymbol(std::move(paramSymbol));
-      }
-      scope = savedScopePtr;
+      llvm::SaveAndRestore<SymbolTable*> const inBody(scope, child);
+      declareParameterSymbols(node->getParameters(), paramTypes, paramOffset, true, true);
     }
   } else {
     currentFunction = funcSymbol;
@@ -1220,8 +1093,6 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
       throw TypeCheckError(node->getSpan(), "Function not found during definition pass: {}",
                            node->getName());
     }
-    // Set resolvedSymbol in definition pass (should already be set in declaration pass, but ensure
-    // it)
     node->setResolvedSymbol(currentFunction);
     scope = currentFunction->getBodyScope();
     functionScopeStack.push_back(scope);
@@ -1263,21 +1134,21 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   return result;
 }
 
+auto Typechecker::parameterField(const Parameter* param, Type* paramType)
+    -> std::unique_ptr<Field> {
+  // A parameter with a default carries a placeholder default value: calls may omit it.
+  return std::make_unique<Field>(param->name, paramType,
+                                 param->defaultVal != nullptr ? std::make_unique<Value>(paramType)
+                                                              : nullptr);
+}
+
 auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   if (!declarationPass) {
     return result;
   }
   auto savedGenerics = currentGenericTypes;
-  SymbolTable* genericsScope = scope->createChildBlock("generics");
-  scope = genericsScope;
-  node->setGenericScope(genericsScope);
-  for (const auto& param : node->getGenericParamDecls()) {
-    auto* genericType = cacheType(std::make_unique<Type>(param.name));
-    currentGenericTypes[param.name] = genericType;
-  }
-  insertGenericParamSymbols(genericsScope, node->getGenericParamDecls(), currentGenericTypes,
-                            mainFilePath);
+  node->setGenericScope(enterGenericParamScope(node->getGenericParamDecls(), "generics"));
   result = node->getReturnType()->accept(*this);
   Type* returnType = wrapReturnTypeIfNominal(result->getType());
   std::vector<std::unique_ptr<Field>> paramFields;
@@ -1290,13 +1161,10 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Va
     }
     if (param->defaultVal != nullptr) {
       if (nominalParamType != nullptr) {
-        Type* expectedForDefault = nominalParamType;
         // Match codegen: extern params use pointer-to-class; defaults must check against that type
         // so overload resolution agrees with Codegen::visit(ExternFuncDecl).
-        if (expectedForDefault->is(BaseType::TY_CLASS)) {
-          expectedForDefault = types.pointerTo(expectedForDefault);
-        }
-        visitExprWithExpectedType(result, param->defaultVal.get(), expectedForDefault);
+        visitExprWithExpectedType(result, param->defaultVal.get(),
+                                  typeAsPtrIfClassForOverload(nominalParamType));
       } else {
         nominalParamType = (result = param->defaultVal->accept(*this))->getType();
       }
@@ -1311,65 +1179,40 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Va
                            result->getType()->toString(), paramType->toString());
     }
     paramTypes.push_back(paramType);
-    if (param->defaultVal != nullptr) {
-      paramFields.push_back(
-          std::make_unique<Field>(param->name, paramType, std::make_unique<Value>(paramType)));
-    } else {
-      paramFields.push_back(std::make_unique<Field>(param->name, paramType));
-    }
+    paramFields.push_back(parameterField(param, paramType));
   }
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(returnType);
   funcType->setVarArgs(node->getVarArgs());
   Type* funcTypePtr = cacheType(std::move(funcType));
-  funcTypePtr->setGenericParams(node->getGenericParams());
-  {
-    std::vector<std::vector<std::string>> tb;
-    tb.reserve(node->getGenericParamDecls().size());
-    for (const auto& p : node->getGenericParamDecls()) {
-      tb.push_back(p.traitBounds);
-    }
-    funcTypePtr->setGenericParamTraitBounds(std::move(tb));
-  }
-  Value* existingFunc = scope->getParent()->lookupFunction(node->getName(), paramTypes);
-  if (existingFunc == nullptr) {
+  setGenericSignature(funcTypePtr, node->getGenericParamDecls());
+  // Declared in the enclosing scope, not the generics scope.
+  SymbolTable* const enclosing = scope->getParent();
+  Value* declared = enclosing->lookupFunction(node->getName(), paramTypes);
+  bool const isNew = declared == nullptr;
+  if (isNew) {
     auto funcSymbol = std::make_unique<Value>(node->getName(), funcTypePtr);
     funcSymbol->setCategory(ValueCategory::CALLABLE_SYMBOL);
-    funcSymbol->setDeclarationKind(ValueDeclarationKind::FUNCTION);
-    funcSymbol->setExported(node->isExported());
-    funcSymbol->setDeclarationSpan(node->getNameSpan());
-    funcSymbol->setDeclarationFilePath(mainFilePath);
-    scope->getParent()->insertSymbol(
-        std::move(funcSymbol)); // insert into enclosing scope, not generics
-    existingFunc = scope->getParent()->lookupFunction(node->getName(), paramTypes);
+    declared = funcSymbol.get();
+    enclosing->insertSymbol(std::move(funcSymbol));
   } else {
-    existingFunc->setType(funcTypePtr);
-    existingFunc->setDeclarationKind(ValueDeclarationKind::FUNCTION);
-    existingFunc->setExported(node->isExported());
-    existingFunc->setDeclarationSpan(node->getNameSpan());
-    existingFunc->setDeclarationFilePath(mainFilePath);
+    declared->setType(funcTypePtr);
   }
-  if (existingFunc != nullptr) {
+  declared->setDeclarationKind(ValueDeclarationKind::FUNCTION);
+  declared->setExported(node->isExported());
+  declared->setDeclarationSpan(node->getNameSpan());
+  declared->setDeclarationFilePath(mainFilePath);
+  if (Value* existingFunc =
+          isNew ? enclosing->lookupFunction(node->getName(), paramTypes) : declared) {
     node->setResolvedSymbol(existingFunc);
-  }
-  if (existingFunc != nullptr && existingFunc->getBodyScope() == nullptr) {
-    SymbolTable* child = scope->createChildBlock("extern_function");
-    existingFunc->setBodyScope(child);
-    SymbolTable* savedScopePtr = scope;
-    scope = child;
-    for (size_t i = 0; i < node->getParameters().size(); ++i) {
-      Parameter* param = node->getParameters()[i];
-      auto paramSymbol = std::make_unique<Value>(param->name, paramTypes[i]);
-      paramSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-      paramSymbol->setDeclarationKind(ValueDeclarationKind::PARAMETER);
-      paramSymbol->setDeclarationSpan(param->nameSpan);
-      paramSymbol->setDeclarationFilePath(mainFilePath);
-      param->setResolvedSymbol(paramSymbol.get());
-      scope->insertSymbol(std::move(paramSymbol));
+    if (existingFunc->getBodyScope() == nullptr) {
+      SymbolTable* child = scope->createChildBlock("extern_function");
+      existingFunc->setBodyScope(child);
+      llvm::SaveAndRestore<SymbolTable*> const inBody(scope, child);
+      declareParameterSymbols(node->getParameters(), paramTypes, 0, false, false);
     }
-    scope = savedScopePtr;
   }
-  scope = scope->getParent(); // pop generics scope
+  scope = enclosing; // pop generics scope
   currentGenericTypes = std::move(savedGenerics);
   return result;
 }
@@ -1403,30 +1246,70 @@ auto Typechecker::compoundToBinaryOp(TokenType op) -> std::optional<TokenType> {
   }
 }
 
+void Typechecker::validateNullCoalesceAssignment(const Assignment* node, Type* targetType,
+                                                 Type* rhsType, std::string_view targetKind) {
+  Type* payloadType = getOptionalPayloadType(targetType);
+  if (payloadType == nullptr) {
+    throw TypeCheckError(node->getSpan(),
+                         "Null-coalescing assignment requires {} to have an "
+                         "optional type",
+                         targetKind);
+  }
+  if (rhsType == nullptr || !isAssignableTo(rhsType, payloadType) ||
+      isLossyImplicitConversion(rhsType, payloadType)) {
+    throw TypeCheckError(node->getSpan(),
+                         "Null-coalescing assignment value type {} is not assignable to {} "
+                         "optional payload type {}",
+                         rhsType != nullptr ? rhsType->toString() : "void", targetKind,
+                         payloadType->toString());
+  }
+}
+
+void Typechecker::checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result,
+                                           const Assignment* node, Type* targetType,
+                                           const AssignmentTarget& target) {
+  TokenType const assignOp = node->getOperator();
+  std::optional<TokenType> const binaryOp = compoundToBinaryOp(assignOp);
+  Type* rhsExpectedType = targetType;
+  if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
+    rhsExpectedType = getOptionalPayloadType(targetType);
+    if (rhsExpectedType == nullptr && !target.variableName.empty()) {
+      throw TypeCheckError(node->getSpan(),
+                           "Null-coalescing assignment requires variable {} to have an optional "
+                           "type",
+                           target.variableName);
+    }
+    if (rhsExpectedType == nullptr) {
+      throw TypeCheckError(node->getSpan(), std::string(target.notOptionalMessage));
+    }
+  }
+  visitExprWithExpectedType(result, node->getRightHandSide(), rhsExpectedType);
+  Type* rhsType = result->getType();
+  if (binaryOp.has_value()) {
+    Type* resultType = typecheckBinaryOpResult(*binaryOp, targetType, rhsType, node->getSpan());
+    if (!isLosslesslyAssignableTo(resultType, targetType)) {
+      throw TypeCheckError(
+          node->getSpan(), "Compound assignment result type {} is not assignable to {} {}",
+          resultType->toString(), target.compoundDescription, targetType->toString());
+    }
+  } else if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
+    validateNullCoalesceAssignment(node, targetType, rhsType, target.kind);
+  } else if (assignOp != TokenType::EQUAL) {
+    throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
+                         NAMEOF_ENUM(assignOp));
+  } else if (!isLosslesslyAssignableTo(rhsType, targetType)) {
+    throw TypeCheckError(node->getSpan(), "Cannot assign type {} to {} {}", rhsType->toString(),
+                         target.description, targetType->toString());
+  }
+}
+
 auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   TokenType assignOp = node->getOperator();
   std::optional<TokenType> binaryOp = compoundToBinaryOp(assignOp);
-  auto validateNullCoalesceAssignment = [this, node](Type* targetType, Type* rhsType,
-                                                     std::string_view targetKind) {
-    Type* payloadType = getOptionalPayloadType(targetType);
-    if (payloadType == nullptr) {
-      throw TypeCheckError(node->getSpan(),
-                           "Null-coalescing assignment requires {} to have an "
-                           "optional type",
-                           targetKind);
-    }
-    if (rhsType == nullptr || !isAssignableTo(rhsType, payloadType) ||
-        isLossyImplicitConversion(rhsType, payloadType)) {
-      throw TypeCheckError(node->getSpan(),
-                           "Null-coalescing assignment value type {} is not assignable to {} "
-                           "optional payload type {}",
-                           rhsType != nullptr ? rhsType->toString() : "void", targetKind,
-                           payloadType->toString());
-    }
-  };
+  Expression* lhs = node->getLeftHandSide();
 
-  if (auto* lit = llvm::dyn_cast_if_present<Literal>(node->getLeftHandSide())) {
+  if (auto* lit = llvm::dyn_cast_if_present<Literal>(lhs)) {
     Value* sym = scope->lookup(lit->getValue());
     if (sym == nullptr) {
       throw TypeCheckError(node->getSpan(), "Variable not found: {}", lit->getValue());
@@ -1441,100 +1324,44 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
     if (binaryOp.has_value()) {
       markValueRead(sym);
     }
-    Type* lhsType = sym->getType();
-    Type* rhsExpectedType = lhsType;
-    if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-      rhsExpectedType = getOptionalPayloadType(lhsType);
-      if (rhsExpectedType == nullptr) {
-        throw TypeCheckError(node->getSpan(),
-                             "Null-coalescing assignment requires variable {} to have an optional "
-                             "type",
-                             lit->getValue());
-      }
-    }
-    visitExprWithExpectedType(result, node->getRightHandSide(), rhsExpectedType);
-    Type* rhsType = result->getType();
-    if (binaryOp.has_value()) {
-      Type* resultType = typecheckBinaryOpResult(*binaryOp, lhsType, rhsType, node->getSpan());
-      if (!isLosslesslyAssignableTo(resultType, lhsType)) {
-        throw TypeCheckError(
-            node->getSpan(),
-            "Compound assignment result type {} is not assignable to variable of type {}",
-            resultType->toString(), lhsType->toString());
-      }
-    } else {
-      if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-        validateNullCoalesceAssignment(lhsType, rhsType, "variable");
-      } else if (assignOp != TokenType::EQUAL) {
-        throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
-                             NAMEOF_ENUM(assignOp));
-      } else if (!isLosslesslyAssignableTo(rhsType, lhsType)) {
-        throw TypeCheckError(node->getSpan(), "Cannot assign type {} to variable of type {}",
-                             rhsType->toString(), lhsType->toString());
-      }
-    }
+    checkAssignmentToStorage(result, node, sym->getType(),
+                             {.kind = "variable",
+                              .description = "variable of type",
+                              .compoundDescription = "variable of type",
+                              .variableName = lit->getValue()});
     invalidateUnionNarrowingForSymbol(sym);
     return result;
   }
-  if (llvm::dyn_cast_if_present<DotOp>(node->getLeftHandSide()) != nullptr) {
-    auto* dotLhs = static_cast<DotOp*>(node->getLeftHandSide());
-    if (auto* dot = llvm::dyn_cast_if_present<DotOp>(node->getLeftHandSide())) {
-      if (auto* leftLit = llvm::dyn_cast_if_present<Literal>(dot->getLeft())) {
-        if (leftLit->getType() == TokenType::IDENTIFIER &&
-            importAliasToPath.contains(leftLit->getValue())) {
-          if (auto* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight())) {
-            if (rightLit->getType() == TokenType::IDENTIFIER) {
-              SymbolTable* imp = getOrTypecheckImport(importAliasToPath[leftLit->getValue()]);
-              if (imp != nullptr) {
-                Value* globalSym = imp->lookup(rightLit->getValue());
-                if (globalSym != nullptr &&
-                    globalSym->getDeclarationKind() == ValueDeclarationKind::VARIABLE &&
-                    globalSym->isExported() && !globalSym->getMutability()) {
-                  throw TypeCheckError(node->getSpan(), "Cannot assign to immutable variable {}",
-                                       rightLit->getValue());
-                }
-              }
-            }
-          }
-        }
+  if (auto* dotLhs = llvm::dyn_cast_if_present<DotOp>(lhs)) {
+    // `module.name = v` on a module's exported `let`.
+    auto* leftLit = llvm::dyn_cast_if_present<Literal>(dotLhs->getLeft());
+    auto* rightLit = llvm::dyn_cast_if_present<Literal>(dotLhs->getRight());
+    auto aliasIt = leftLit != nullptr && leftLit->getType() == TokenType::IDENTIFIER
+                       ? importAliasToPath.find(leftLit->getValue())
+                       : importAliasToPath.end();
+    if (aliasIt != importAliasToPath.end() && rightLit != nullptr &&
+        rightLit->getType() == TokenType::IDENTIFIER) {
+      SymbolTable* imp = getOrTypecheckImport(aliasIt->second);
+      Value* globalSym = imp != nullptr ? imp->lookup(rightLit->getValue()) : nullptr;
+      if (globalSym != nullptr &&
+          globalSym->getDeclarationKind() == ValueDeclarationKind::VARIABLE &&
+          globalSym->isExported() && !globalSym->getMutability()) {
+        throw TypeCheckError(node->getSpan(), "Cannot assign to immutable variable {}",
+                             rightLit->getValue());
       }
     }
-    Type* lhsType = (result = node->getLeftHandSide()->accept(*this))->getType();
+    Type* lhsType = (result = lhs->accept(*this))->getType();
     Type* targetType = assignmentStorageTypeForDotLhs(result, dotLhs, lhsType);
-    Type* rhsExpectedType = targetType;
-    if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-      rhsExpectedType = getOptionalPayloadType(targetType);
-      if (rhsExpectedType == nullptr) {
-        throw TypeCheckError(node->getSpan(),
-                             "Null-coalescing assignment requires field target to have an "
-                             "optional type");
-      }
-    }
-    visitExprWithExpectedType(result, node->getRightHandSide(), rhsExpectedType);
-    Type* rhsType = result->getType();
-    if (binaryOp.has_value()) {
-      Type* resultType = typecheckBinaryOpResult(*binaryOp, targetType, rhsType, node->getSpan());
-      if (targetType != nullptr && !isLosslesslyAssignableTo(resultType, targetType)) {
-        throw TypeCheckError(
-            node->getSpan(),
-            "Compound assignment result type {} is not assignable to field of type {}",
-            resultType->toString(), targetType->toString());
-      }
-    } else {
-      if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-        validateNullCoalesceAssignment(targetType, rhsType, "field");
-      } else if (assignOp != TokenType::EQUAL) {
-        throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
-                             NAMEOF_ENUM(assignOp));
-      } else if (targetType != nullptr && !isLosslesslyAssignableTo(rhsType, targetType)) {
-        throw TypeCheckError(node->getSpan(), "Cannot assign type {} to field of type {}",
-                             rhsType->toString(), targetType->toString());
-      }
-    }
-    invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(node->getLeftHandSide()));
+    checkAssignmentToStorage(result, node, targetType,
+                             {.kind = "field",
+                              .description = "field of type",
+                              .compoundDescription = "field of type",
+                              .notOptionalMessage = "Null-coalescing assignment requires field "
+                                                    "target to have an optional type"});
+    invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(lhs));
     return result;
   }
-  if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide())) {
+  if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(lhs)) {
     if (auto* baseLit = llvm::dyn_cast_if_present<Literal>(subscript->getLeft())) {
       Value* sym = scope->lookup(baseLit->getValue());
       if (bindingForbidsContentMutation(sym)) {
@@ -1546,97 +1373,69 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
     Type* indexType = (result = subscript->getIndex()->accept(*this))->getType();
     if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
         baseType->getElementType() != nullptr) {
-      result = node->getLeftHandSide()->accept(*this);
-      Type* targetType = baseType->getElementType();
-      Type* rhsExpectedType = targetType;
-      if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-        rhsExpectedType = getOptionalPayloadType(targetType);
-        if (rhsExpectedType == nullptr) {
-          throw TypeCheckError(node->getSpan(),
-                               "Null-coalescing assignment requires list element type to be "
-                               "optional");
-        }
-      }
-      visitExprWithExpectedType(result, node->getRightHandSide(), rhsExpectedType);
-      Type* rhsType = result->getType();
-      if (binaryOp.has_value()) {
-        Type* resultType = typecheckBinaryOpResult(*binaryOp, targetType, rhsType, node->getSpan());
-        if (targetType != nullptr && !isLosslesslyAssignableTo(resultType, targetType)) {
-          throw TypeCheckError(
-              node->getSpan(),
-              "Compound assignment result type {} is not assignable to list element type {}",
-              resultType->toString(), targetType->toString());
-        }
-      } else {
-        if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-          validateNullCoalesceAssignment(targetType, rhsType, "list element");
-        } else if (assignOp != TokenType::EQUAL) {
-          throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
-                               NAMEOF_ENUM(assignOp));
-        } else if (targetType != nullptr && !isLosslesslyAssignableTo(rhsType, targetType)) {
-          throw TypeCheckError(node->getSpan(), "Cannot assign type {} to list element of type {}",
-                               rhsType->toString(), targetType->toString());
-        }
-      }
-      invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(node->getLeftHandSide()));
+      result = lhs->accept(*this);
+      checkAssignmentToStorage(result, node, baseType->getElementType(),
+                               {.kind = "list element",
+                                .description = "list element of type",
+                                .compoundDescription = "list element type",
+                                .notOptionalMessage = "Null-coalescing assignment requires list "
+                                                      "element type to be optional"});
+      invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(lhs));
       return result;
     }
 
-    if (binaryOp.has_value()) {
+    // A user-defined `operator []` / `operator []=`.
+    auto requireGetter = [&]() -> Type* {
       Type* lhsType = resolveMethodReturnType(
           baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexType}, node->getSpan());
       if (lhsType == nullptr) {
         throw TypeCheckError(node->getSpan(), "Operator [] not found for assignment target");
       }
+      return lhsType;
+    };
+    auto hasSetter = [&](Type* valueType) {
+      return resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
+                                     {indexType, valueType}, node->getSpan()) != nullptr;
+    };
+    bool setterFound = true;
+    if (binaryOp.has_value()) {
+      Type* lhsType = requireGetter();
       visitExprWithExpectedType(result, node->getRightHandSide(), lhsType);
+      Type* resultType =
+          typecheckBinaryOpResult(*binaryOp, lhsType, result->getType(), node->getSpan());
+      setterFound = hasSetter(resultType);
+    } else if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
+      Type* lhsType = requireGetter();
+      Type* payloadType = getOptionalPayloadType(lhsType);
+      if (payloadType == nullptr) {
+        throw TypeCheckError(node->getSpan(),
+                             "Null-coalescing assignment requires subscript target to have an "
+                             "optional type");
+      }
+      visitExprWithExpectedType(result, node->getRightHandSide(), payloadType);
       Type* rhsType = result->getType();
-      Type* resultType = typecheckBinaryOpResult(*binaryOp, lhsType, rhsType, node->getSpan());
-      if (resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
-                                  {indexType, resultType}, node->getSpan()) == nullptr) {
-        throw TypeCheckError(node->getSpan(), "Operator []= not found for assignment target");
-      }
+      validateNullCoalesceAssignment(node, lhsType, rhsType, "subscript target");
+      auto setterAccepts = [&](Type* valueType) {
+        try {
+          return hasSetter(valueType);
+        } catch (const TypeCheckError&) {
+          return false;
+        }
+      };
+      setterFound = setterAccepts(rhsType) || setterAccepts(lhsType);
+    } else if (assignOp != TokenType::EQUAL) {
+      throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
+                           NAMEOF_ENUM(assignOp));
     } else {
-      if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
-        Type* lhsType = resolveMethodReturnType(
-            baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexType}, node->getSpan());
-        if (lhsType == nullptr) {
-          throw TypeCheckError(node->getSpan(), "Operator [] not found for assignment target");
-        }
-        Type* payloadType = getOptionalPayloadType(lhsType);
-        if (payloadType == nullptr) {
-          throw TypeCheckError(node->getSpan(),
-                               "Null-coalescing assignment requires subscript target to have an "
-                               "optional type");
-        }
-        visitExprWithExpectedType(result, node->getRightHandSide(), payloadType);
-        Type* rhsType = result->getType();
-        validateNullCoalesceAssignment(lhsType, rhsType, "subscript target");
-        auto hasSetter = [this, baseType, indexType, node](Type* valueType) -> bool {
-          try {
-            return resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
-                                           {indexType, valueType}, node->getSpan()) != nullptr;
-          } catch (const TypeCheckError&) {
-            return false;
-          }
-        };
-        if (!hasSetter(rhsType) && !hasSetter(lhsType)) {
-          throw TypeCheckError(node->getSpan(), "Operator []= not found for assignment target");
-        }
-      } else if (assignOp != TokenType::EQUAL) {
-        throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
-                             NAMEOF_ENUM(assignOp));
-      } else {
-        Type* rhsType = (result = node->getRightHandSide()->accept(*this))->getType();
-        if (resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
-                                    {indexType, rhsType}, node->getSpan()) == nullptr) {
-          throw TypeCheckError(node->getSpan(), "Operator []= not found for assignment target");
-        }
-      }
+      setterFound = hasSetter((result = node->getRightHandSide()->accept(*this))->getType());
     }
-    invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(node->getLeftHandSide()));
+    if (!setterFound) {
+      throw TypeCheckError(node->getSpan(), "Operator []= not found for assignment target");
+    }
+    invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(lhs));
     return result;
   }
-  if (auto* deref = llvm::dyn_cast_if_present<UnaryOp>(node->getLeftHandSide());
+  if (auto* deref = llvm::dyn_cast_if_present<UnaryOp>(lhs);
       deref != nullptr && deref->getOperator() == TokenType::STAR) {
     typecheckStoreThroughPointer(result, node, deref, binaryOp);
     return result;
@@ -1689,17 +1488,12 @@ auto Typechecker::typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& re
                          rhsType != nullptr ? rhsType->toString() : "void", targetType->toString());
   }
 }
-auto Typechecker::visit(const Break* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  (void) node;
-  // We don't track break targets in typecheck; Codegen will enforce.
-  return result;
-}
 
-auto Typechecker::visit(const Continue* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  (void) node;
-  return result;
+// Break targets are not tracked here; codegen enforces them.
+auto Typechecker::visit(const Break* /*node*/) -> std::unique_ptr<lesma::Value> { return nullptr; }
+
+auto Typechecker::visit(const Continue* /*node*/) -> std::unique_ptr<lesma::Value> {
+  return nullptr;
 }
 
 auto Typechecker::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
@@ -1724,37 +1518,25 @@ auto Typechecker::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
 }
 
 auto Typechecker::visit(const Defer* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  result = node->getStatement()->accept(*this);
-  return result;
+  return node->getStatement()->accept(*this);
 }
 
 auto Typechecker::visit(const UnimplementedStatement* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
   emitWarning(node->getSpan(), std::string("Unimplemented: ") + node->getMessage());
   throw TypeCheckError(node->getSpan(), "{}", node->getMessage());
 }
 
 auto Typechecker::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  result = node->getExpression()->accept(*this);
-  return result;
+  return node->getExpression()->accept(*this);
 }
 
 auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
-  SymbolTable* genericsScope = nullptr;
-  SymbolTable* savedScopeBeforeGenerics = scope;
-  if (!node->getGenericParamDecls().empty()) {
-    genericsScope = scope->createChildBlock("lambda_generics");
-    scope = genericsScope;
-    for (const auto& param : node->getGenericParamDecls()) {
-      auto* genericType = cacheType(std::make_unique<Type>(param.name));
-      currentGenericTypes[param.name] = genericType;
-    }
-    insertGenericParamSymbols(genericsScope, node->getGenericParamDecls(), currentGenericTypes,
-                              mainFilePath);
+  SymbolTable* const enclosing = scope;
+  bool const generic = !node->getGenericParamDecls().empty();
+  if (generic) {
+    enterGenericParamScope(node->getGenericParamDecls(), "lambda_generics");
   }
 
   std::vector<std::unique_ptr<Field>> paramFields;
@@ -1780,19 +1562,9 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
   }
 
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
-  if (returnType != nullptr) {
-    funcType->setReturnType(returnType);
-  }
+  funcType->setReturnType(returnType);
   Type* funcTypePtr = cacheType(std::move(funcType));
-  funcTypePtr->setGenericParams(node->getGenericParams());
-  if (!node->getGenericParamDecls().empty()) {
-    std::vector<std::vector<std::string>> tb;
-    tb.reserve(node->getGenericParamDecls().size());
-    for (const auto& p : node->getGenericParamDecls()) {
-      tb.push_back(p.traitBounds);
-    }
-    funcTypePtr->setGenericParamTraitBounds(std::move(tb));
-  }
+  setGenericSignature(funcTypePtr, node->getGenericParamDecls());
 
   auto lambdaName = fmt::format("__lambda_{}", lambdaCounter++);
   auto lambdaSymbol = std::make_unique<Value>(lambdaName, funcTypePtr);
@@ -1803,28 +1575,12 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
   SymbolTable* lambdaBodyScope = scope->createChildBlock("lambda");
   lambdaSymbol->setBodyScope(lambdaBodyScope);
   lambdaSymbol->clearClosureCaptureOuters();
-  savedScopeBeforeGenerics->insertSymbol(std::move(lambdaSymbol));
-  Value* lambdaSymbolPtr = savedScopeBeforeGenerics->lookup(lambdaName);
-  if (lambdaSymbolPtr == nullptr) {
-    throw TypeCheckError(node->getSpan(), "Internal error creating lambda symbol");
-  }
+  Value* const lambdaSymbolPtr = lambdaSymbol.get();
+  enclosing->insertSymbol(std::move(lambdaSymbol));
   node->setResolvedSymbol(lambdaSymbolPtr);
 
-  SymbolTable* savedScope = scope;
   scope = lambdaBodyScope;
-  for (size_t i = 0; i < node->getParameters().size(); ++i) {
-    Parameter* param = node->getParameters()[i];
-    auto paramSymbol = std::make_unique<Value>(param->name, paramTypes[i]);
-    paramSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-    paramSymbol->setDeclarationKind(ValueDeclarationKind::PARAMETER);
-    paramSymbol->setDeclarationSpan(param->nameSpan);
-    paramSymbol->setDeclarationFilePath(mainFilePath);
-    if (paramTypes[i] != nullptr && paramTypes[i]->is(BaseType::TY_FUNCTION)) {
-      paramSymbol->setStoresFuncValuePair(true);
-    }
-    param->setResolvedSymbol(paramSymbol.get());
-    scope->insertSymbol(std::move(paramSymbol));
-  }
+  declareParameterSymbols(node->getParameters(), paramTypes, 0, true, false);
 
   Value* savedFunction = currentFunction;
   bool const savedTopLevel = inTopLevel;
@@ -1838,48 +1594,42 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
     currentGenericParamTraitBounds[p.name] = p.traitBounds;
   }
   if (node->isExpressionBody()) {
-    if (returnType != nullptr) {
-      visitExprWithExpectedType(result, node->getExpressionBody(), returnType);
-    } else {
-      // The expected type is the lambda's own (function) type, not its body's.
-      visitExprWithExpectedType(result, node->getExpressionBody(), nullptr);
+    // Without a declared return type, the expected type is not the lambda's own (function) type
+    // but none: the body's type is the return type.
+    visitExprWithExpectedType(result, node->getExpressionBody(), returnType);
+    if (returnType == nullptr) {
       returnType = wrapReturnTypeIfNominal(result->getType());
-      lambdaSymbolPtr->getType()->setReturnType(returnType);
+      funcTypePtr->setReturnType(returnType);
     }
   } else if (!declarationPass && node->getBlockBody() != nullptr) {
     if (returnType == nullptr) {
       returnType = types.primitive(BaseType::TY_VOID);
-      lambdaSymbolPtr->getType()->setReturnType(returnType);
+      funcTypePtr->setReturnType(returnType);
     }
     // Statements in the body are not checked against the lambda's own (function) type.
     expectedTypes.push_back(nullptr);
     result = node->getBlockBody()->accept(*this);
     expectedTypes.pop_back();
-    if (returnType != nullptr && !returnType->is(BaseType::TY_VOID) &&
-        !blockAlwaysReturns(node->getBlockBody())) {
+    if (!returnType->is(BaseType::TY_VOID) && !blockAlwaysReturns(node->getBlockBody())) {
       throw TypeCheckError(node->getSpan(), "Non-void lambda may reach end without returning");
     }
   } else if (returnType == nullptr) {
-    returnType = types.primitive(BaseType::TY_VOID);
-    lambdaSymbolPtr->getType()->setReturnType(returnType);
+    funcTypePtr->setReturnType(types.primitive(BaseType::TY_VOID));
   }
 
   currentGenericParamTraitBounds = std::move(savedTraitBounds);
   functionScopeStack.pop_back();
   currentFunction = savedFunction;
   inTopLevel = savedTopLevel;
-  scope = savedScope;
-  if (genericsScope != nullptr) {
-    scope = genericsScope->getParent();
+  scope = enclosing;
+  if (generic) {
     currentGenericTypes = std::move(savedGenerics);
   }
-  if (!node->getGenericParamDecls().empty() &&
-      !lambdaSymbolPtr->getClosureCaptureOuters().empty()) {
+  if (generic && !lambdaSymbolPtr->getClosureCaptureOuters().empty()) {
     throw TypeCheckError(node->getSpan(),
                          "Generic lambdas that capture outer variables are not supported yet");
   }
-  result = std::make_unique<Value>(*lambdaSymbolPtr);
-  return result;
+  return std::make_unique<Value>(*lambdaSymbolPtr);
 }
 
 auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
@@ -2019,78 +1769,96 @@ auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
   return result;
 }
 
+auto Typechecker::nonNegativeIndexLiteral(const Expression* index, bool tuple)
+    -> std::optional<size_t> {
+  auto* idxLit = llvm::dyn_cast_if_present<Literal>(index);
+  if (idxLit == nullptr || idxLit->getType() != TokenType::INTEGER) {
+    return std::nullopt;
+  }
+  std::optional<long long> const value = parseLesmaIntegerLiteral(idxLit->getValue());
+  if (!value.has_value()) {
+    throw TypeCheckError(index->getSpan(), std::string(tuple ? "Invalid tuple index literal"
+                                                             : "Invalid list index literal"));
+  }
+  if (*value < 0) {
+    throw TypeCheckError(index->getSpan(), std::string(tuple ? "Tuple index must be non-negative"
+                                                             : "List index must be non-negative"));
+  }
+  return static_cast<size_t>(*value);
+}
+
 auto Typechecker::visit(const SubscriptOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   node->setLspFlowSensitiveType(nullptr);
-  auto applyFlowNarrowing = [this, node, &result]() {
-    if (result != nullptr) {
-      if (Type* narrowed = lookupUnionNarrowedType(node)) {
-        result->setType(narrowed);
-        node->setLspFlowSensitiveType(narrowed);
-      }
-    }
-  };
   Type* baseType = (result = node->getLeft()->accept(*this))->getType();
   Type* indexType = (result = node->getIndex()->accept(*this))->getType();
+  auto requireIntIndex = [node, indexType](const char* kind) {
+    if (indexType == nullptr || !indexType->is(BaseType::TY_INT)) {
+      throw TypeCheckError(node->getIndex()->getSpan(), "{} index must be int, got {}", kind,
+                           indexType != nullptr ? indexType->toString() : "unknown");
+    }
+  };
+  Type* elementType = nullptr;
   if (baseType != nullptr && baseType->is(BaseType::TY_TUPLE)) {
-    auto* idxLit = llvm::dyn_cast_if_present<Literal>(node->getIndex());
-    if (idxLit == nullptr || idxLit->getType() != TokenType::INTEGER) {
+    std::optional<size_t> const idx = nonNegativeIndexLiteral(node->getIndex(), true);
+    if (!idx.has_value()) {
       throw TypeCheckError(node->getIndex()->getSpan(),
                            "Tuple index must be a non-negative integer literal");
     }
-    long long idxVal = 0;
-    if (auto idxOpt = parseLesmaIntegerLiteral(idxLit->getValue())) {
-      idxVal = *idxOpt;
-    } else {
-      throw TypeCheckError(node->getIndex()->getSpan(), "Invalid tuple index literal");
-    }
-    if (idxVal < 0) {
-      throw TypeCheckError(node->getIndex()->getSpan(), "Tuple index must be non-negative");
-    }
     std::vector<Field*> const fields = baseType->getFields();
-    auto const idx = static_cast<size_t>(idxVal);
-    if (idx >= fields.size()) {
+    if (*idx >= fields.size()) {
       throw TypeCheckError(node->getSpan(), "Invalid index on type {}", baseType->toString());
     }
-    if (indexType == nullptr || !indexType->is(BaseType::TY_INT)) {
-      throw TypeCheckError(node->getIndex()->getSpan(), "Tuple index must be int, got {}",
-                           indexType != nullptr ? indexType->toString() : "unknown");
+    requireIntIndex("Tuple");
+    elementType = fields[*idx]->type;
+  } else if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
+             baseType->getElementType() != nullptr) {
+    requireIntIndex("List");
+    (void) nonNegativeIndexLiteral(node->getIndex(), false);
+    elementType = baseType->getElementType();
+  } else {
+    elementType = resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME},
+                                          {indexType}, node->getSpan());
+    if (elementType == nullptr) {
+      throw TypeCheckError(node->getSpan(),
+                           "Subscript requires an array type or operator [], got {}",
+                           baseType != nullptr ? baseType->toString() : "unknown");
     }
-    result = std::make_unique<Value>(fields[idx]->type);
-    applyFlowNarrowing();
-    return result;
   }
-  if (baseType != nullptr && baseType->is(BaseType::TY_ARRAY) &&
-      baseType->getElementType() != nullptr) {
-    if (indexType == nullptr || !indexType->is(BaseType::TY_INT)) {
-      throw TypeCheckError(node->getIndex()->getSpan(), "List index must be int, got {}",
-                           indexType != nullptr ? indexType->toString() : "unknown");
-    }
-    if (auto* idxLit = llvm::dyn_cast_if_present<Literal>(node->getIndex());
-        idxLit != nullptr && idxLit->getType() == TokenType::INTEGER) {
-      long long idxVal = 0;
-      if (auto idxOpt = parseLesmaIntegerLiteral(idxLit->getValue())) {
-        idxVal = *idxOpt;
-      } else {
-        throw TypeCheckError(node->getIndex()->getSpan(), "Invalid list index literal");
-      }
-      if (idxVal < 0) {
-        throw TypeCheckError(node->getIndex()->getSpan(), "List index must be non-negative");
-      }
-    }
-    result = std::make_unique<Value>(baseType->getElementType());
-    applyFlowNarrowing();
-    return result;
+  result = std::make_unique<Value>(elementType);
+  if (Type* narrowed = lookupUnionNarrowedType(node)) {
+    result->setType(narrowed);
+    node->setLspFlowSensitiveType(narrowed);
   }
-  Type* overloadType = resolveMethodReturnType(
-      baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexType}, node->getSpan());
-  if (overloadType == nullptr) {
-    throw TypeCheckError(node->getSpan(), "Subscript requires an array type or operator [], got {}",
-                         baseType != nullptr ? baseType->toString() : "unknown");
-  }
-  result = std::make_unique<Value>(overloadType);
-  applyFlowNarrowing();
   return result;
+}
+
+void Typechecker::declareMatchPatternBindings(const MatchPattern& pattern,
+                                              const EnumVariant* variant, bool warnShadowing) {
+  for (size_t i = 0; i < pattern.bindings.size(); ++i) {
+    const std::string& name = pattern.bindings[i];
+    if (name == "_") {
+      continue;
+    }
+    if (warnShadowing) {
+      warnShadowingFromEnclosing(name, pattern.span);
+    }
+    scope->insertSymbol(newStorageSymbol(name, variant->payloadTypes[i],
+                                         ValueDeclarationKind::VARIABLE, pattern.span));
+  }
+}
+
+auto Typechecker::checkMatchValuePattern(std::unique_ptr<lesma::Value>& result,
+                                         const MatchPattern& pattern, Type* scrutineeType)
+    -> Type* {
+  visitExprWithExpectedType(result, pattern.valueExpr.get(), scrutineeType);
+  Type* patternType = result->getType();
+  if (patternType == nullptr) {
+    throw TypeCheckError(pattern.span, "Match pattern value has unknown type");
+  }
+  (void) typecheckBinaryOpResult(TokenType::EQUAL_EQUAL, scrutineeType, patternType,
+                                 pattern.valueExpr->getSpan());
+  return patternType;
 }
 
 auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
@@ -2102,12 +1870,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
   bool const enumScrutinee = scrutineeType->is(BaseType::TY_ENUM);
   std::string enumBaseName;
   if (enumScrutinee) {
-    Type* templateEnumType = scrutineeType;
-    if (auto it = specializedTypeToTemplate.find(scrutineeType);
-        it != specializedTypeToTemplate.end()) {
-      templateEnumType = it->second;
-    }
-    enumBaseName = templateEnumType->getDisplayName();
+    enumBaseName = templateOrSelf(scrutineeType)->getDisplayName();
     if (enumBaseName.empty()) {
       enumBaseName = scrutineeType->getDisplayName();
     }
@@ -2127,46 +1890,12 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
   bool usesEnumDispatch = enumScrutinee;
   Type* expectedType = currentExpectedType();
   Type* matchResultType = nullptr;
-  std::function<bool(const Expression*)> expressionFallsThrough = [&](const Expression* expr) {
-    if (expr == nullptr) {
-      return true;
-    }
-    if (expressionCallsStdlibBaseLesExit(const_cast<Expression*>(expr))) {
-      return false;
-    }
-    if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
-      bool bodyFallsThrough = blockExpr->getBody() == nullptr ||
-                              pathLeadsToEndWithoutReturn(blockExpr->getBody()->getChildren(), 0);
-      if (!bodyFallsThrough) {
-        return false;
-      }
-      return expressionFallsThrough(blockExpr->getTailExpr());
-    }
-    if (auto const* matchExpr = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
-      for (const MatchArm& nestedArm : matchExpr->getArms()) {
-        if (expressionFallsThrough(nestedArm.body.get())) {
-          return true;
-        }
-      }
-      return false;
-    }
-    return true;
-  };
-
   for (size_t armIndex = 0; armIndex < arms.size(); ++armIndex) {
     const MatchArm& arm = arms[armIndex];
     Type* armType = nullptr;
     {
-      SymbolTable* savedScope = scope;
-      SymbolTable* armScope = scope->createChildBlock("match_arm");
-      arm.bodyScope = armScope;
-      struct MatchArmScopeGuard {
-        Typechecker* typechecker;
-        SymbolTable* savedScope;
-
-        ~MatchArmScopeGuard() { typechecker->scope = savedScope; }
-      } armScopeGuard{this, savedScope};
-      scope = armScope;
+      arm.bodyScope = scope->createChildBlock("match_arm");
+      llvm::SaveAndRestore<SymbolTable*> const armScope(scope, arm.bodyScope);
 
       const MatchPattern& pattern = arm.pattern;
       if (catchAllSeen) {
@@ -2215,18 +1944,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
               pattern.span, "Match arm for variant {} expects {} payload binding(s), got {}",
               pattern.variantName, variant->payloadTypes.size(), pattern.bindings.size());
         }
-        for (size_t i = 0; i < pattern.bindings.size(); ++i) {
-          if (pattern.bindings[i] == "_") {
-            continue;
-          }
-          auto bindingSym = std::make_unique<Value>(pattern.bindings[i], variant->payloadTypes[i]);
-          bindingSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-          bindingSym->setDeclarationKind(ValueDeclarationKind::VARIABLE);
-          bindingSym->setDeclarationSpan(pattern.span);
-          bindingSym->setDeclarationFilePath(mainFilePath);
-          warnShadowingFromEnclosing(pattern.bindings[i], pattern.span);
-          scope->insertSymbol(std::move(bindingSym));
-        }
+        declareMatchPatternBindings(pattern, variant, true);
         pattern.resolvedEnumType = scrutineeType;
         pattern.resolvedVariantIndex = static_cast<unsigned>(variantIndex);
       } else {
@@ -2237,14 +1955,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
         if (pattern.valueExpr == nullptr) {
           throw TypeCheckError(pattern.span, "Value match arm is missing its pattern expression");
         }
-        visitExprWithExpectedType(result, pattern.valueExpr.get(), scrutineeType);
-        Type* patternType = result->getType();
-        if (patternType == nullptr) {
-          throw TypeCheckError(pattern.span, "Match pattern value has unknown type");
-        }
-        (void) typecheckBinaryOpResult(TokenType::EQUAL_EQUAL, scrutineeType, patternType,
-                                       pattern.valueExpr->getSpan());
-        pattern.resolvedValueType = patternType;
+        pattern.resolvedValueType = checkMatchValuePattern(result, pattern, scrutineeType);
       }
 
       visitExprWithExpectedType(result, arm.body.get(), expectedType);
@@ -2320,41 +2031,22 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
 
   if (!matchResultType->is(BaseType::TY_VOID)) {
     for (const MatchArm& arm : arms) {
-      SymbolTable* savedScope = scope;
-      scope = scope->createChildBlock("match_arm_unified");
       // The arm body is checked again here, so codegen must use this scope's symbols.
-      arm.bodyScope = scope;
+      arm.bodyScope = scope->createChildBlock("match_arm_unified");
+      llvm::SaveAndRestore<SymbolTable*> const armScope(scope, arm.bodyScope);
       const MatchPattern& pattern = arm.pattern;
-      if (pattern.kind == MatchPatternKind::WILDCARD || pattern.kind == MatchPatternKind::ELSE_) {
-        // No pattern bindings.
-      } else if (pattern.kind == MatchPatternKind::VARIANT) {
+      if (pattern.kind == MatchPatternKind::VARIANT) {
         EnumVariant* variant =
             scrutineeType->getEnumVariants()[static_cast<size_t>(pattern.resolvedVariantIndex)];
         if (variant == nullptr) {
           throw TypeCheckError(pattern.span, "Invalid enum variant {}", pattern.variantName);
         }
-        for (size_t i = 0; i < pattern.bindings.size(); ++i) {
-          if (pattern.bindings[i] == "_") {
-            continue;
-          }
-          auto bindingSym = std::make_unique<Value>(pattern.bindings[i], variant->payloadTypes[i]);
-          bindingSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-          bindingSym->setDeclarationKind(ValueDeclarationKind::VARIABLE);
-          bindingSym->setDeclarationSpan(pattern.span);
-          bindingSym->setDeclarationFilePath(mainFilePath);
-          scope->insertSymbol(std::move(bindingSym));
-        }
-      } else {
-        visitExprWithExpectedType(result, pattern.valueExpr.get(), scrutineeType);
-        Type* patternType = result->getType();
-        if (patternType == nullptr) {
-          throw TypeCheckError(pattern.span, "Match pattern value has unknown type");
-        }
-        (void) typecheckBinaryOpResult(TokenType::EQUAL_EQUAL, scrutineeType, patternType,
-                                       pattern.valueExpr->getSpan());
+        declareMatchPatternBindings(pattern, variant, false);
+      } else if (pattern.kind != MatchPatternKind::WILDCARD &&
+                 pattern.kind != MatchPatternKind::ELSE_) {
+        checkMatchValuePattern(result, pattern, scrutineeType);
       }
       visitExprWithExpectedType(result, arm.body.get(), matchResultType);
-      scope = savedScope;
     }
   }
 
@@ -2373,78 +2065,60 @@ auto Typechecker::visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> 
     result = node->getBody()->accept(*this);
     expectedTypes.pop_back();
   }
+  Type* const voidType = types.primitive(BaseType::TY_VOID);
+  if (node->getTailExpr() == nullptr) {
+    node->setResolvedType(voidType);
+    return std::make_unique<Value>(voidType);
+  }
   bool const bodyFallsThrough =
       node->getBody() == nullptr || pathLeadsToEndWithoutReturn(node->getBody()->getChildren(), 0);
-  if (node->getTailExpr() != nullptr) {
-    visitExprWithExpectedType(result, node->getTailExpr(), currentExpectedType());
-    Type* tailTy = result != nullptr ? result->getType() : nullptr;
-    if (bodyFallsThrough) {
-      node->setResolvedType(tailTy);
-      result = std::make_unique<Value>(tailTy);
-      return result;
-    }
-    node->setResolvedType(types.primitive(BaseType::TY_VOID));
-    result = std::make_unique<Value>(tailTy);
-    return result;
-  }
-
-  Type* blockType = types.primitive(BaseType::TY_VOID);
-  node->setResolvedType(blockType);
-  result = std::make_unique<Value>(blockType);
-  return result;
+  visitExprWithExpectedType(result, node->getTailExpr(), currentExpectedType());
+  Type* tailTy = result != nullptr ? result->getType() : nullptr;
+  // A body that always leaves (returns, exits) never yields its tail's value.
+  node->setResolvedType(bodyFallsThrough ? tailTy : voidType);
+  return std::make_unique<Value>(tailTy);
 }
 
 auto Typechecker::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  Type* operand = (result = node->getExpression()->accept(*this))->getType();
-  auto tryOverload = [this, node, operand]() -> Type* {
-    auto operatorName = OperatorUtils::getUnaryOperatorName(node->getOperator());
-    if (!operatorName.has_value()) {
-      return nullptr;
+  Type* operand = node->getExpression()->accept(*this)->getType();
+  // The operator's result when \p operandFits, else a user-defined unary operator's.
+  auto builtinOrOverload = [this, node, operand](bool operandFits, Type* builtinResult,
+                                                 const char* requirement) {
+    if (operandFits) {
+      return std::make_unique<Value>(builtinResult);
     }
-    return resolveMethodReturnType(operand, std::string{*operatorName}, {}, node->getSpan());
+    auto operatorName = OperatorUtils::getUnaryOperatorName(node->getOperator());
+    if (Type* overloaded =
+            operatorName.has_value()
+                ? resolveMethodReturnType(operand, std::string{*operatorName}, {}, node->getSpan())
+                : nullptr) {
+      return std::make_unique<Value>(overloaded);
+    }
+    throw TypeCheckError(node->getSpan(), std::string(requirement));
   };
+  bool const generic = operand != nullptr && operand->is(BaseType::TY_GENERIC);
   switch (node->getOperator()) {
   case TokenType::MINUS:
-    if (operand != nullptr && operand->is(BaseType::TY_GENERIC)) {
-      result = std::make_unique<Value>(operand);
-      break;
-    }
-    if (operand == nullptr || (!operand->is(BaseType::TY_INT) && !operand->isFloatingPoint())) {
-      if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
-        result = std::make_unique<Value>(overloadedType);
-        break;
-      }
-      throw TypeCheckError(node->getSpan(), "Unary minus requires numeric type");
-    }
-    if (node->isNegatedInt64MinLiteral()) {
+    if (!generic && operand != nullptr && operand->is(BaseType::TY_INT) &&
+        node->isNegatedInt64MinLiteral()) {
       // `-9223372036854775808` is INT64_MIN, although its magnitude alone is a uint64.
-      result = std::make_unique<Value>(types.integer(64, true));
-      break;
+      return std::make_unique<Value>(types.integer(64, true));
     }
-    result = std::make_unique<Value>(operand);
-    break;
+    return builtinOrOverload(generic || (operand != nullptr && (operand->is(BaseType::TY_INT) ||
+                                                                operand->isFloatingPoint())),
+                             operand, "Unary minus requires numeric type");
   case TokenType::BANG:
   case TokenType::NOT:
-    if (operand != nullptr && operand->is(BaseType::TY_GENERIC)) {
-      result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
-      break;
-    }
-    if (operand == nullptr || !operand->is(BaseType::TY_BOOL)) {
-      if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
-        result = std::make_unique<Value>(overloadedType);
-        break;
-      }
-      throw TypeCheckError(node->getSpan(), "Unary not requires Bool type");
-    }
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
-    break;
+    return builtinOrOverload(generic || (operand != nullptr && operand->is(BaseType::TY_BOOL)),
+                             types.primitive(BaseType::TY_BOOL), "Unary not requires Bool type");
+  case TokenType::TILDE:
+    return builtinOrOverload(generic || (operand != nullptr && operand->is(BaseType::TY_INT)),
+                             operand, "Bitwise not requires integer type");
   case TokenType::AMPERSAND:
     if (operand == nullptr) {
       throw TypeCheckError(node->getSpan(), "Address-of requires a value");
     }
-    result = std::make_unique<Value>(types.pointerTo(operand));
-    break;
+    return std::make_unique<Value>(types.pointerTo(operand));
   case TokenType::STAR:
     if (operand == nullptr || !operand->is(BaseType::TY_PTR)) {
       throw TypeCheckError(node->getSpan(), "Dereference requires pointer type");
@@ -2453,90 +2127,72 @@ auto Typechecker::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
       throw TypeCheckError(node->getSpan(),
                            "Cannot dereference pointer without a known pointee type");
     }
-    result = std::make_unique<Value>(operand->getElementType());
-    break;
-  case TokenType::TILDE:
-    if (operand != nullptr && operand->is(BaseType::TY_GENERIC)) {
-      result = std::make_unique<Value>(operand);
-      break;
-    }
-    if (operand == nullptr || !operand->is(BaseType::TY_INT)) {
-      if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
-        result = std::make_unique<Value>(overloadedType);
-        break;
-      }
-      throw TypeCheckError(node->getSpan(), "Bitwise not requires integer type");
-    }
-    result = std::make_unique<Value>(operand);
-    break;
+    return std::make_unique<Value>(operand->getElementType());
   default:
     throw TypeCheckError(node->getSpan(), "Unsupported unary operator: {}",
                          NAMEOF_ENUM(node->getOperator()));
   }
-  return result;
+}
+
+auto Typechecker::specializePreludeCollection(const char* className,
+                                              std::unordered_map<std::string, Type*> env,
+                                              llvm::SMRange span) -> Type* {
+  SymbolTable* preludeScope = getOrTypecheckImport(Stdlib::preludePath());
+  if (preludeScope == nullptr) {
+    throw TypeCheckError(span, "Unable to load stdlib {} class", className);
+  }
+  Value* classSymbol = preludeScope->lookupStruct(className);
+  Type* classTemplate = materializeImportedType(
+      classSymbol != nullptr ? classSymbol->getType() : preludeScope->lookupType(className));
+  if (classTemplate == nullptr || !classTemplate->is(BaseType::TY_CLASS)) {
+    throw TypeCheckError(span, "Stdlib {} class not found", className);
+  }
+  return getOrCreateSpecializedClassType(classTemplate, classTemplate->getGenericParams(), env);
+}
+
+auto Typechecker::expectedCollectionShape(Type* expected,
+                                          llvm::function_ref<bool(Type*)> isCollection) -> Type* {
+  // Return contexts wrap nominal types (`list<T>` arrives as ptr list<T>); the literal resolves to
+  // the class itself (`return [a, b]` failed in codegen otherwise).
+  auto unwrapNominal = [](Type* t) -> Type* {
+    while (t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+           t->getElementType()->is(BaseType::TY_CLASS)) {
+      t = t->getElementType();
+    }
+    return t;
+  };
+  Type* shape = unwrapNominal(expected);
+  if (shape == nullptr || isCollection(shape)) {
+    return shape;
+  }
+  if (!shape->is(BaseType::TY_UNION)) {
+    return nullptr;
+  }
+  // `list<int>?`: the one collection member of the union.
+  Type* resolved = nullptr;
+  for (Type* member : shape->getUnionMembers()) {
+    member = unwrapNominal(member);
+    if (member != nullptr && isCollection(member)) {
+      if (resolved != nullptr) {
+        return nullptr;
+      }
+      resolved = member;
+    }
+  }
+  return resolved;
 }
 
 auto Typechecker::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   Type* expectedType = currentExpectedType();
-  auto getStdListType = [this, node](Type* elementType) -> Type* {
-    SymbolTable* listScope = getOrTypecheckImport(Stdlib::preludePath());
-    if (listScope == nullptr) {
-      throw TypeCheckError(node->getSpan(), "Unable to load stdlib list class");
-    }
-    Value* listSymbol = listScope->lookupStruct("list");
-    Type* listTemplate = listSymbol != nullptr
-                             ? materializeImportedType(listSymbol->getType())
-                             : materializeImportedType(listScope->lookupType("list"));
-    if (listTemplate == nullptr || !listTemplate->is(BaseType::TY_CLASS)) {
-      throw TypeCheckError(node->getSpan(), "Stdlib list class not found");
-    }
-    std::unordered_map<std::string, Type*> env = {{"T", elementType}};
-    return getOrCreateSpecializedClassType(listTemplate, listTemplate->getGenericParams(), env);
-  };
-  auto resolveExpectedListShape = [this](Type* type) -> Type* {
-    // Return contexts wrap nominal types (`list<T>` arrives as ptr list<T>), as for dict literals;
-    // the literal resolves to the class itself (`return [a, b]` failed in codegen otherwise).
-    auto unwrapNominal = [](Type* t) -> Type* {
-      while (t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
-             t->getElementType()->is(BaseType::TY_CLASS)) {
-        t = t->getElementType();
-      }
-      return t;
-    };
-    type = unwrapNominal(type);
-    if (type == nullptr) {
-      return nullptr;
-    }
-    if (type->is(BaseType::TY_ARRAY) || getStdListElementType(type) != nullptr) {
-      return type;
-    }
-    if (!type->is(BaseType::TY_UNION)) {
-      return nullptr;
-    }
-    Type* resolved = nullptr;
-    for (Type* member : type->getUnionMembers()) {
-      member = unwrapNominal(member);
-      if (member == nullptr) {
-        continue;
-      }
-      if (member->is(BaseType::TY_ARRAY) || getStdListElementType(member) != nullptr) {
-        if (resolved != nullptr) {
-          return nullptr;
-        }
-        resolved = member;
-      }
-    }
-    return resolved;
-  };
-  Type* listExpectedShape = resolveExpectedListShape(expectedType);
+  Type* listExpectedShape = expectedCollectionShape(expectedType, [this](Type* type) {
+    return type->is(BaseType::TY_ARRAY) || getStdListElementType(type) != nullptr;
+  });
   Type* expectedElementType = nullptr;
   if (listExpectedShape != nullptr) {
-    if (listExpectedShape->is(BaseType::TY_ARRAY)) {
-      expectedElementType = listExpectedShape->getElementType();
-    } else {
-      expectedElementType = getStdListElementType(listExpectedShape);
-    }
+    expectedElementType = listExpectedShape->is(BaseType::TY_ARRAY)
+                              ? listExpectedShape->getElementType()
+                              : getStdListElementType(listExpectedShape);
   }
   std::vector<Expression*> elements = node->getElements();
   if (elements.empty()) {
@@ -2545,8 +2201,7 @@ auto Typechecker::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value
                            "Empty list literal requires an explicit list<T> context");
     }
     node->setResolvedType(listExpectedShape);
-    result = std::make_unique<Value>(listExpectedShape);
-    return result;
+    return std::make_unique<Value>(listExpectedShape);
   }
 
   Type* elementType = expectedElementType;
@@ -2568,12 +2223,9 @@ auto Typechecker::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value
       elementType = current;
       continue;
     }
-    Type* unified = getExtendedType(elementType, current);
-    if (unified != nullptr) {
+    if (Type* unified = getExtendedType(elementType, current); unified != nullptr) {
       elementType = unified;
-      continue;
-    }
-    if (!current->isEqual(elementType)) {
+    } else if (!current->isEqual(elementType)) {
       throw TypeCheckError(element->getSpan(),
                            "List elements must have a common type, got {} and {}",
                            elementType->toString(), current->toString());
@@ -2584,122 +2236,37 @@ auto Typechecker::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value
     throw TypeCheckError(node->getSpan(), "List literal is not compatible with expected type {}",
                          expectedType->toString());
   }
-
-  Type* listType = listExpectedShape != nullptr ? listExpectedShape : expectedType;
-  if (listType == nullptr) {
-    listType = getStdListType(elementType);
-  }
+  Type* listType = listExpectedShape != nullptr
+                       ? listExpectedShape
+                       : specializePreludeCollection("list", {{"T", elementType}}, node->getSpan());
   node->setResolvedType(listType);
-  result = std::make_unique<Value>(listType);
-  return result;
+  return std::make_unique<Value>(listType);
+}
+
+auto Typechecker::stdDictTypeArg(Type* type, const char* param) const -> Type* {
+  if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
+    return nullptr;
+  }
+  const std::string& displayName = templateOrSelf(type)->getDisplayName();
+  if (displayName != "dict<K, V>" && displayName != "dict") {
+    return nullptr;
+  }
+  const auto* env = specializationEnvOf(type);
+  if (env == nullptr) {
+    return nullptr;
+  }
+  auto it = env->find(param);
+  return it != env->end() ? it->second : nullptr;
 }
 
 auto Typechecker::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   Type* expectedType = currentExpectedType();
-  // Return contexts use wrapReturnTypeIfNominal(), so e.g. dict<K,V> may appear as ptr dict<K,V>.
-  // Stdlib dict specialization maps live on the class type, not the pointer wrapper.
-  Type* dictExpectedShape = expectedType;
-  while (dictExpectedShape != nullptr && dictExpectedShape->is(BaseType::TY_PTR) &&
-         dictExpectedShape->getElementType() != nullptr &&
-         dictExpectedShape->getElementType()->is(BaseType::TY_CLASS)) {
-    dictExpectedShape = dictExpectedShape->getElementType();
-  }
-  auto isStdDictClassType = [this](Type* type) -> bool {
-    if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
-      return false;
-    }
-    Type* baseType = type;
-    if (auto it = specializedTypeToTemplate.find(type); it != specializedTypeToTemplate.end()) {
-      baseType = it->second;
-    }
-    const std::string& displayName = baseType->getDisplayName();
-    return displayName == "dict<K, V>" || displayName == "dict";
-  };
-  auto getStdDictKeyType = [this, &isStdDictClassType](Type* type) -> Type* {
-    if (!isStdDictClassType(type)) {
-      return nullptr;
-    }
-    if (auto it = specializedTypeEnv.find(type); it != specializedTypeEnv.end()) {
-      auto envIt = it->second.find("K");
-      if (envIt != it->second.end()) {
-        return envIt->second;
-      }
-    }
-    return nullptr;
-  };
-  auto getStdDictValueType = [this, &isStdDictClassType](Type* type) -> Type* {
-    if (!isStdDictClassType(type)) {
-      return nullptr;
-    }
-    if (auto it = specializedTypeEnv.find(type); it != specializedTypeEnv.end()) {
-      auto envIt = it->second.find("V");
-      if (envIt != it->second.end()) {
-        return envIt->second;
-      }
-    }
-    return nullptr;
-  };
-  auto getStdDictType = [this, node](Type* keyType, Type* valueType) -> Type* {
-    SymbolTable* dictScope = getOrTypecheckImport(Stdlib::preludePath());
-    if (dictScope == nullptr) {
-      throw TypeCheckError(node->getSpan(), "Unable to load stdlib dict class");
-    }
-    Value* dictSymbol = dictScope->lookupStruct("dict");
-    Type* dictTemplate = dictSymbol != nullptr
-                             ? materializeImportedType(dictSymbol->getType())
-                             : materializeImportedType(dictScope->lookupType("dict"));
-    if (dictTemplate == nullptr || !dictTemplate->is(BaseType::TY_CLASS)) {
-      throw TypeCheckError(node->getSpan(), "Stdlib dict class not found");
-    }
-    std::unordered_map<std::string, Type*> env = {{"K", keyType}, {"V", valueType}};
-    return getOrCreateSpecializedClassType(dictTemplate, dictTemplate->getGenericParams(), env);
-  };
-  auto resolveExpectedDictShape = [&getStdDictKeyType, &getStdDictValueType](Type* type) -> Type* {
-    if (type == nullptr) {
-      return nullptr;
-    }
-    Type* shape = type;
-    while (shape != nullptr && shape->is(BaseType::TY_PTR) && shape->getElementType() != nullptr &&
-           shape->getElementType()->is(BaseType::TY_CLASS)) {
-      shape = shape->getElementType();
-    }
-    if (shape != nullptr && getStdDictKeyType(shape) != nullptr &&
-        getStdDictValueType(shape) != nullptr) {
-      return shape;
-    }
-    if (shape == nullptr || !shape->is(BaseType::TY_UNION)) {
-      return nullptr;
-    }
-    Type* resolved = nullptr;
-    for (Type* member : shape->getUnionMembers()) {
-      if (member == nullptr) {
-        continue;
-      }
-      Type* memberShape = member;
-      while (memberShape != nullptr && memberShape->is(BaseType::TY_PTR) &&
-             memberShape->getElementType() != nullptr &&
-             memberShape->getElementType()->is(BaseType::TY_CLASS)) {
-        memberShape = memberShape->getElementType();
-      }
-      if (memberShape != nullptr && getStdDictKeyType(memberShape) != nullptr &&
-          getStdDictValueType(memberShape) != nullptr) {
-        if (resolved != nullptr) {
-          return nullptr;
-        }
-        resolved = memberShape;
-      }
-    }
-    return resolved;
-  };
-  dictExpectedShape = resolveExpectedDictShape(expectedType);
-
-  Type* expectedKeyType = nullptr;
-  Type* expectedValueType = nullptr;
-  if (dictExpectedShape != nullptr) {
-    expectedKeyType = getStdDictKeyType(dictExpectedShape);
-    expectedValueType = getStdDictValueType(dictExpectedShape);
-  }
+  Type* dictExpectedShape = expectedCollectionShape(expectedType, [this](Type* type) {
+    return stdDictTypeArg(type, "K") != nullptr && stdDictTypeArg(type, "V") != nullptr;
+  });
+  Type* expectedKeyType = stdDictTypeArg(dictExpectedShape, "K");
+  Type* expectedValueType = stdDictTypeArg(dictExpectedShape, "V");
 
   std::vector<Expression*> const keys = node->getKeys();
   std::vector<Expression*> const values = node->getValues();
@@ -2710,64 +2277,47 @@ auto Typechecker::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value
                            "Empty dict literal requires an explicit dict<K, V> context");
     }
     node->setResolvedType(dictExpectedShape);
-    result = std::make_unique<Value>(dictExpectedShape);
-    return result;
+    return std::make_unique<Value>(dictExpectedShape);
   }
-
   if (keys.size() != values.size()) {
     throw TypeCheckError(node->getSpan(), "Dict literal key/value count mismatch");
   }
 
+  // Checks \p expr against \p expected, or widens \p inferred by its type.
+  auto checkEntry = [this, &result](Expression* expr, Type* expected, Type*& inferred,
+                                    const char* part) {
+    visitExprWithExpectedType(result, expr, expected);
+    Type* type = result->getType();
+    if (type == nullptr) {
+      throw TypeCheckError(expr->getSpan(), "Dict {} has unknown type", part);
+    }
+    if (expected != nullptr) {
+      if (!isLosslesslyAssignableTo(type, expected)) {
+        throw TypeCheckError(expr->getSpan(),
+                             "Dict {} type {} is not assignable to expected type {}", part,
+                             type->toString(), expected->toString());
+      }
+    } else {
+      inferred = mergeLiteralInferredType(inferred, type);
+    }
+  };
   Type* keyType = expectedKeyType;
   Type* valueType = expectedValueType;
   for (size_t i = 0; i < keys.size(); ++i) {
-    visitExprWithExpectedType(result, keys[i], expectedKeyType);
-    Type* keyT = result->getType();
-    if (keyT == nullptr) {
-      throw TypeCheckError(keys[i]->getSpan(), "Dict key has unknown type");
-    }
-    if (expectedKeyType != nullptr) {
-      if (!isLosslesslyAssignableTo(keyT, expectedKeyType)) {
-        throw TypeCheckError(keys[i]->getSpan(),
-                             "Dict key type {} is not assignable to expected type {}",
-                             keyT->toString(), expectedKeyType->toString());
-      }
-    } else if (keyType == nullptr) {
-      keyType = keyT;
-    } else {
-      keyType = mergeLiteralInferredType(keyType, keyT);
-    }
-
-    visitExprWithExpectedType(result, values[i], expectedValueType);
-    Type* valT = result->getType();
-    if (valT == nullptr) {
-      throw TypeCheckError(values[i]->getSpan(), "Dict value has unknown type");
-    }
-    if (expectedValueType != nullptr) {
-      if (!isLosslesslyAssignableTo(valT, expectedValueType)) {
-        throw TypeCheckError(values[i]->getSpan(),
-                             "Dict value type {} is not assignable to expected type {}",
-                             valT->toString(), expectedValueType->toString());
-      }
-    } else if (valueType == nullptr) {
-      valueType = valT;
-    } else {
-      valueType = mergeLiteralInferredType(valueType, valT);
-    }
+    checkEntry(keys[i], expectedKeyType, keyType, "key");
+    checkEntry(values[i], expectedValueType, valueType, "value");
   }
 
   if (expectedType != nullptr && dictExpectedShape == nullptr) {
     throw TypeCheckError(node->getSpan(), "Dict literal is not compatible with expected type {}",
                          expectedType->toString());
   }
-
-  Type* dictTy = dictExpectedShape != nullptr ? dictExpectedShape : expectedType;
-  if (dictTy == nullptr) {
-    dictTy = getStdDictType(keyType, valueType);
-  }
+  Type* dictTy = dictExpectedShape != nullptr
+                     ? dictExpectedShape
+                     : specializePreludeCollection("dict", {{"K", keyType}, {"V", valueType}},
+                                                   node->getSpan());
   node->setResolvedType(dictTy);
-  result = std::make_unique<Value>(dictTy);
-  return result;
+  return std::make_unique<Value>(dictTy);
 }
 
 auto Typechecker::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> {
@@ -2833,8 +2383,18 @@ auto Typechecker::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Valu
   return result;
 }
 
+auto Typechecker::stringLiteralType(llvm::SMRange span) -> Type* {
+  Type* expected = currentExpectedType();
+  if (expected != nullptr && expected->is(BaseType::TY_STRING)) {
+    return types.primitive(BaseType::TY_STRING);
+  }
+  if (expected != nullptr && isStdStrClassType(expected)) {
+    return pointeeOrSelf(expected);
+  }
+  return getStdStrType(span);
+}
+
 auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
   switch (node->getType()) {
   case TokenType::INTEGER: {
     // A literal is an `int` unless its value only fits in 64 unsigned bits (`0xcbf29ce484222325`):
@@ -2846,114 +2406,66 @@ auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
                            node->getValue());
     }
     bool const isSigned = !integerLiteralNeedsUnsigned64(node->getValue());
-    result = std::make_unique<Value>(types.integer(64, isSigned));
-    break;
+    return std::make_unique<Value>(types.integer(64, isSigned));
   }
   case TokenType::DOUBLE:
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_FLOAT));
-    break;
+    return std::make_unique<Value>(types.primitive(BaseType::TY_FLOAT));
   case TokenType::STRING: {
-    Type* expected = currentExpectedType();
-    if (expected != nullptr && expected->is(BaseType::TY_STRING)) {
-      node->setResolvedStrClassType(nullptr);
-      result = std::make_unique<Value>(types.primitive(BaseType::TY_STRING));
-      break;
-    }
-    Type* strClassFromExpected = nullptr;
-    if (expected != nullptr) {
-      if (isStdStrClassType(expected)) {
-        strClassFromExpected =
-            expected->is(BaseType::TY_PTR) && expected->getElementType() != nullptr
-                ? expected->getElementType()
-                : expected;
-      }
-    }
-    if (strClassFromExpected != nullptr) {
-      node->setResolvedStrClassType(strClassFromExpected);
-      result = std::make_unique<Value>(strClassFromExpected);
-      break;
-    }
-    Type* strClass = getStdStrType(node->getSpan());
-    node->setResolvedStrClassType(strClass);
-    result = std::make_unique<Value>(strClass);
-    break;
+    // A `cstr` where one is expected, else a `str` (the expected specialization of it, if any).
+    Type* type = stringLiteralType(node->getSpan());
+    node->setResolvedStrClassType(type->is(BaseType::TY_STRING) ? nullptr : type);
+    return std::make_unique<Value>(type);
   }
   case TokenType::BOOL:
   case TokenType::TRUE_:
   case TokenType::FALSE_:
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
-    break;
+    return std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
   case TokenType::NIL:
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_NULL));
-    break;
-  case TokenType::IDENTIFIER: {
-    Value* sym = scope->lookup(node->getValue());
-    if (sym == nullptr) {
-      throw TypeCheckError(node->getSpan(), "Unknown name: {}", node->getValue());
-    }
-    noteModuleVariableUse(node->getValue(), sym);
-    // Bare `ErrMsg` after `return`: same as `PairOrErr<int, str>.ErrMsg` when the expected type is
-    // a matching specialized enum and the variant has no payload (constructors are registered as
-    // zero-arg callables, so lookup would otherwise yield a function value).
-    if (sym->getDeclarationKind() == ValueDeclarationKind::METHOD && sym->isStaticMethod() &&
-        sym->getMemberDeclaredInClass() != nullptr &&
-        sym->getMemberDeclaredInClass()->is(BaseType::TY_ENUM)) {
-      Type* ft = sym->getType();
-      if (ft != nullptr && ft->is(BaseType::TY_FUNCTION) && ft->getFields().empty()) {
-        Type* expectedShape = currentExpectedType();
-        if (expectedShape != nullptr && expectedShape->is(BaseType::TY_PTR) &&
-            expectedShape->getElementType() != nullptr) {
-          expectedShape = expectedShape->getElementType();
-        }
-        if (expectedShape != nullptr && expectedShape->is(BaseType::TY_ENUM)) {
-          Type* expectedTemplate = expectedShape;
-          if (auto it = specializedTypeToTemplate.find(expectedShape);
-              it != specializedTypeToTemplate.end()) {
-            expectedTemplate = it->second;
-          }
-          Type* ctorEnum = sym->getMemberDeclaredInClass();
-          if (expectedTemplate->isEqual(ctorEnum)) {
-            const EnumVariant* variant =
-                TypeUtils::findEnumVariant(expectedShape, node->getValue());
-            if (variant != nullptr && variant->payloadTypes.empty()) {
-              if (Field* variantField =
-                      TypeUtils::findFieldInFields(expectedShape, node->getValue());
-                  variantField != nullptr && variantField->getDeclarationSymbol() != nullptr) {
-                node->setResolvedSymbol(variantField->getDeclarationSymbol());
-                markValueRead(variantField->getDeclarationSymbol());
-                result = std::make_unique<Value>(expectedShape);
-                node->setLspFlowSensitiveType(nullptr);
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
-    if (Value* shadow = lambdaCaptureShadowFor(sym, node->getValue(), node->getSpan())) {
-      markValueRead(sym);
-      node->setResolvedSymbol(shadow);
-      result = std::make_unique<Value>(*shadow);
-      node->setLspFlowSensitiveType(nullptr);
-      if (Type* n = lookupUnionNarrowedType(node)) {
-        result->setType(n);
-        node->setLspFlowSensitiveType(n);
-      }
-      break;
-    }
-    node->setResolvedSymbol(sym);
-    markValueRead(sym);
-    result = std::make_unique<Value>(*sym);
-    node->setLspFlowSensitiveType(nullptr);
-    if (Type* n = lookupUnionNarrowedType(node)) {
-      result->setType(n);
-      node->setLspFlowSensitiveType(n);
-    }
-    break;
-  }
+    return std::make_unique<Value>(types.primitive(BaseType::TY_NULL));
+  case TokenType::IDENTIFIER:
+    return visitIdentifier(node);
   default:
     throw TypeCheckError(node->getSpan(), "Unsupported literal type: {}",
                          NAMEOF_ENUM(node->getType()));
+  }
+}
+
+auto Typechecker::visitIdentifier(const Literal* node) -> std::unique_ptr<lesma::Value> {
+  const std::string& name = node->getValue();
+  Value* sym = scope->lookup(name);
+  if (sym == nullptr) {
+    throw TypeCheckError(node->getSpan(), "Unknown name: {}", name);
+  }
+  noteModuleVariableUse(name, sym);
+  node->setLspFlowSensitiveType(nullptr);
+  // Bare `ErrMsg` after `return`: same as `PairOrErr<int, str>.ErrMsg` when the expected type is
+  // a matching specialized enum and the variant has no payload (constructors are registered as
+  // zero-arg callables, so lookup would otherwise yield a function value).
+  if (Type* ctorEnum = sym->getMemberDeclaredInClass();
+      sym->getDeclarationKind() == ValueDeclarationKind::METHOD && sym->isStaticMethod() &&
+      ctorEnum != nullptr && ctorEnum->is(BaseType::TY_ENUM) && sym->getType() != nullptr &&
+      sym->getType()->is(BaseType::TY_FUNCTION) && sym->getType()->getFields().empty()) {
+    Type* shape = expectedShape();
+    if (shape != nullptr && shape->is(BaseType::TY_ENUM) &&
+        templateOrSelf(shape)->isEqual(ctorEnum)) {
+      const EnumVariant* variant = TypeUtils::findEnumVariant(shape, name);
+      Field* variantField = variant != nullptr && variant->payloadTypes.empty()
+                                ? TypeUtils::findFieldInFields(shape, name)
+                                : nullptr;
+      if (variantField != nullptr && variantField->getDeclarationSymbol() != nullptr) {
+        node->setResolvedSymbol(variantField->getDeclarationSymbol());
+        markValueRead(variantField->getDeclarationSymbol());
+        return std::make_unique<Value>(shape);
+      }
+    }
+  }
+  Value* resolved = lambdaCaptureShadowFor(sym, name, node->getSpan());
+  markValueRead(sym);
+  node->setResolvedSymbol(resolved != nullptr ? resolved : sym);
+  auto result = std::make_unique<Value>(resolved != nullptr ? *resolved : *sym);
+  if (Type* narrowed = lookupUnionNarrowedType(node)) {
+    result->setType(narrowed);
+    node->setLspFlowSensitiveType(narrowed);
   }
   return result;
 }
@@ -2974,9 +2486,10 @@ auto Typechecker::isAllowedStringInterpolationExprType(Type* t, bool allowOption
   if (t->is(BaseType::TY_ARRAY)) {
     return isAllowedStringInterpolationExprType(t->getElementType()); // `list.str()`: `[1, 2]`
   }
-  if (t->is(BaseType::TY_GENERIC)) {
-    // Generic code (`list<T>.str()`): each specialization is checked when it is compiled, and one
-    // whose type has no text becomes an error if it is called.
+  // Generic code (`list<T>.str()`): each specialization is checked when it is compiled, and one
+  // whose type has no text becomes an error if it is called.
+  if (t->isOneOf({BaseType::TY_GENERIC, BaseType::TY_STRING, BaseType::TY_INT, BaseType::TY_FLOAT,
+                  BaseType::TY_FLOAT32, BaseType::TY_BOOL})) {
     return true;
   }
   if (Type* nominal = t->is(BaseType::TY_PTR) ? t->getElementType() : t;
@@ -2984,23 +2497,10 @@ auto Typechecker::isAllowedStringInterpolationExprType(Type* t, bool allowOption
       !isStdStrClassType(nominal) && classDeclaresTrait(nominal, "Display")) {
     return true; // its `str()`
   }
-  if (t->is(BaseType::TY_STRING)) {
-    return true;
-  }
-  if (t->is(BaseType::TY_INT)) {
-    return true;
-  }
-  if (t->is(BaseType::TY_FLOAT) || t->is(BaseType::TY_FLOAT32)) {
-    return true;
-  }
-  if (t->is(BaseType::TY_BOOL)) {
-    return true;
-  }
   return isStdStrClassType(t);
 }
 
 auto Typechecker::visit(const StringInterpolation* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
   const auto& chunks = node->getChunks();
   const std::vector<Expression*> exprs = node->getExprs();
   if (chunks.size() != exprs.size() + 1U) {
@@ -3011,37 +2511,17 @@ auto Typechecker::visit(const StringInterpolation* node) -> std::unique_ptr<lesm
   }
   node->clearInterpolatedExprTypes();
   for (Expression* e : exprs) {
-    result = e->accept(*this);
-    Type* t = result != nullptr ? result->getType() : nullptr;
+    std::unique_ptr<lesma::Value> const value = e->accept(*this);
+    Type* t = value != nullptr ? value->getType() : nullptr;
     if (!isAllowedStringInterpolationExprType(t)) {
       throw TypeCheckError(e->getSpan(), "Unsupported type in string interpolation: {}",
                            t != nullptr ? t->toString() : "?");
     }
     node->pushInterpolatedExprType(t);
   }
-  Type* expected = currentExpectedType();
-  if (expected != nullptr && expected->is(BaseType::TY_STRING)) {
-    node->setResolvedStrClassType(nullptr);
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_STRING));
-    return result;
-  }
-  Type* strClassFromExpected = nullptr;
-  if (expected != nullptr) {
-    if (isStdStrClassType(expected)) {
-      strClassFromExpected = expected->is(BaseType::TY_PTR) && expected->getElementType() != nullptr
-                                 ? expected->getElementType()
-                                 : expected;
-    }
-  }
-  if (strClassFromExpected != nullptr) {
-    node->setResolvedStrClassType(strClassFromExpected);
-    result = std::make_unique<Value>(strClassFromExpected);
-    return result;
-  }
-  Type* strClass = getStdStrType(node->getSpan());
-  node->setResolvedStrClassType(strClass);
-  result = std::make_unique<Value>(strClass);
-  return result;
+  Type* type = stringLiteralType(node->getSpan());
+  node->setResolvedStrClassType(type->is(BaseType::TY_STRING) ? nullptr : type);
+  return std::make_unique<Value>(type);
 }
 
 } // namespace lesma

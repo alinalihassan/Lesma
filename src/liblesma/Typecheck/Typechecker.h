@@ -5,10 +5,12 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -615,6 +617,61 @@ class Typechecker final : public ASTVisitor {
   /** Whether \p sym's binding forbids changing what it refers to (`xs[0] = v`, `xs.push(v)`):
    *  true for `let`, false for `var` and for parameters, which only forbid rebinding. */
   [[nodiscard]] static auto bindingForbidsContentMutation(const Value* sym) -> bool;
+  /** Whether evaluating \p expr may continue past it (not an `exit()` or always-returning block).
+   */
+  auto expressionFallsThrough(const Expression* expr) -> bool;
+  /** Checks an `if`/`while` condition is a Bool, recording the error if it is not. */
+  void checkCondition(const Expression* cond);
+  void visitBranchBody(std::unique_ptr<lesma::Value>& result, const Compound* block,
+                       const char* context);
+  /** Enters a child scope declaring \p genericParams (also in \c currentGenericTypes). */
+  auto enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams,
+                              const char* blockName) -> SymbolTable*;
+  static auto setGenericSignature(Type* functionType,
+                                  const std::vector<GenericParamDecl>& genericParams) -> void;
+  /** A variable or parameter of this unit named \p name, declared at \p span. */
+  auto newStorageSymbol(const std::string& name, Type* type, ValueDeclarationKind kind,
+                        llvm::SMRange span) -> std::unique_ptr<Value>;
+  /** Declares \p params in the current scope, typed by \p paramTypes from \p firstType. */
+  auto declareParameterSymbols(const std::vector<Parameter*>& params,
+                               const std::vector<Type*>& paramTypes, size_t firstType,
+                               bool storesFunctionValues, bool warnShadowing) -> void;
+  [[nodiscard]] static auto parameterField(const Parameter* param, Type* paramType)
+      -> std::unique_ptr<Field>;
+  void validateNullCoalesceAssignment(const Assignment* node, Type* targetType, Type* rhsType,
+                                      std::string_view targetKind);
+  /** How the diagnostics of an assignment name its target. */
+  struct AssignmentTarget {
+    std::string_view kind;
+    std::string_view description;
+    std::string_view compoundDescription;
+    std::string_view notOptionalMessage;
+    /** For a variable: its name, which the missing-optional error names. */
+    std::string_view variableName;
+  };
+  /** `target = v`, `target op= v` or `target ??= v` for storage of type \p targetType. */
+  void checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result, const Assignment* node,
+                                Type* targetType, const AssignmentTarget& target);
+  /** The value of an integer literal tuple or list index (null if \p index is no literal). */
+  [[nodiscard]] static auto nonNegativeIndexLiteral(const Expression* index, bool tuple)
+      -> std::optional<size_t>;
+  void declareMatchPatternBindings(const MatchPattern& pattern, const EnumVariant* variant,
+                                   bool warnShadowing);
+  auto checkMatchValuePattern(std::unique_ptr<lesma::Value>& result, const MatchPattern& pattern,
+                              Type* scrutineeType) -> Type*;
+  /** The prelude's \p className (`list`, `dict`) specialized with \p env. */
+  auto specializePreludeCollection(const char* className,
+                                   std::unordered_map<std::string, Type*> env, llvm::SMRange span)
+      -> Type*;
+  /** The collection type a literal builds for \p expected (its one collection arm for a union). */
+  [[nodiscard]] static auto expectedCollectionShape(Type* expected,
+                                                    llvm::function_ref<bool(Type*)> isCollection)
+      -> Type*;
+  /** Type argument \p param (`K`, `V`) of a `dict` specialization. */
+  [[nodiscard]] auto stdDictTypeArg(Type* type, const char* param) const -> Type*;
+  /** A string literal's type: `cstr` where one is expected, else `str`. */
+  auto stringLiteralType(llvm::SMRange span) -> Type*;
+  auto visitIdentifier(const Literal* node) -> std::unique_ptr<lesma::Value>;
 
   auto buildMethodFunctionType(std::unique_ptr<lesma::Value>& result, FuncDecl* decl,
                                Type* classType) -> Type*;

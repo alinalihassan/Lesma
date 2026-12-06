@@ -638,16 +638,18 @@ void Typechecker::inferClassTemplateParamsForStaticMethodCallOnTemplate(
                                      templateIt->second->isEqual(receiverForLookup)
                                  ? specializationEnvOf(shape)
                                  : nullptr;
-    auto contextIt = contextEnv != nullptr ? contextEnv->find(gn) : decltype(contextEnv->end()){};
-    if (contextEnv == nullptr || contextIt == contextEnv->end()) {
-      throw TypeCheckError(
-          span,
-          "Cannot infer type parameter `{}` from this static method call; use "
-          "arguments that determine `{}`, a contextual type (e.g. variable annotation), or "
-          "call through a specialized type",
-          gn, gn);
+    if (contextEnv != nullptr) {
+      if (auto contextIt = contextEnv->find(gn); contextIt != contextEnv->end()) {
+        traitBoundSubs[gn] = contextIt->second;
+        continue;
+      }
     }
-    traitBoundSubs[gn] = contextIt->second;
+    throw TypeCheckError(
+        span,
+        "Cannot infer type parameter `{}` from this static method call; use "
+        "arguments that determine `{}`, a contextual type (e.g. variable annotation), or "
+        "call through a specialized type",
+        gn, gn);
   }
 }
 
