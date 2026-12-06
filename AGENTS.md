@@ -31,31 +31,19 @@ Lesma is a compiled, statically typed, imperative, object-oriented language that
 
 ---
 
-## Performance baselines (`scripts/bench.py`)
+## Performance A/B (`scripts/bench.py`)
 
-**Every change that might affect performance** (parser, typechecker, codegen, emitted ARC/runtime calls, data-structure or ownership refactors) gets a before/after baseline committed to `benchmark/baselines/`. Docs, CI and test-script changes don't need one.
-
-```bash
-cmake --preset Bench && cmake --build --preset Bench        # optimized build with benchmarks (build/Bench)
-./scripts/bench.py record --label before-my-change          # on the base commit
-# ...make the change, rebuild Bench...
-./scripts/bench.py record --label my-change --note "what changed"
-./scripts/bench.py compare                                  # two most recent baselines
-```
-
-To decide whether a change really moved performance, prefer the **interleaved A/B**, which is robust to machine drift (on a busy laptop, sequential baselines drifted ~8% over an hour while the code got faster):
+**Every change that might affect performance** (parser, typechecker, codegen, emitted ARC/runtime calls, data-structure or ownership refactors) is measured against its base commit, and the result goes in the pull request description. Nothing is stored in the repository: recorded baselines were only comparable on one machine at one moment, and conflicted between branches. Docs, CI and test-script changes don't need a measurement.
 
 ```bash
-git worktree add --detach /tmp/lesma-base <base-commit>   # symlink vcpkg into it (ln -s "$PWD/vcpkg" /tmp/lesma-base/vcpkg), then build its Bench preset
-# (ab copies both binaries under build/ab-staging/ before timing, so the worktree's location does not matter)
-./scripts/bench.py ab /tmp/lesma-base/build/Bench/lesma build/Bench/lesma --rounds 4
+cmake --preset Bench && cmake --build --preset Bench       # optimized build with benchmarks (build/Bench)
+git worktree add --detach /tmp/lesma-base <base-commit>    # symlink vcpkg into it (ln -s "$PWD/vcpkg" /tmp/lesma-base/vcpkg), then build its Bench preset
+./scripts/bench.py /tmp/lesma-base/build/Bench/lesma build/Bench/lesma --rounds 4
 ```
 
-`ab --what programs` times the execution-heavy programs in `benchmark/programs/` instead (each side with its own primed object cache), and `--what both` does both: use it for changes to the optimization pipeline, which trade compile time against run time.
+Rounds alternate the two compilers, which is robust to machine drift (on a busy laptop, sequential runs drifted ~8% over an hour while the code got faster); a difference counts only when every round moves the same way. `--what suite` (the default) runs the wall-clock suite (`lesma run --release` on every success test, object cache disabled: mostly compile time), `--what programs` times the execution-heavy programs in `benchmark/programs/` (each side with its own primed object cache), `--what micro` runs each side's own Google Benchmark executable (beside its `lesma`), and `--what all` does all three: use it for changes to the optimization pipeline, which trade compile time against run time. `--profile debug` measures the default dev loop, where the compiler's own work is a larger share than LLVM's. When the change adds tests the base cannot compile, pass `--repo-root /tmp/lesma-base` so the suite runs the base's tests.
 
-A compiler run from its build tree reads the stdlib of the checkout it was built from (see *Standard library location*), so a base worktree's build measures its own stdlib. **Keep both binaries in the same place.** On a Mac with endpoint-security software, an executable launched from `/tmp` (or another temp dir) started ~2 ms slower per run than the same file under `build/`, and a freshly copied binary pays a one-time check on its first launches: a "before" binary in a temp worktree made several earlier A/Bs look 5–10% better than they were. `bench.py ab` therefore copies both binaries (with their `stdlib-objects/`) side by side into `build/ab-staging/` and launches each a few times before timing. Builds from before that change read `~/.lesma/stdlib`: copy their stdlib to `<dir>/.lesma/stdlib` and pass `--home <dir>` to `record` (or `--home-a`/`--home-b` to `ab`), which runs lesma with `HOME=<dir>`. `record --repo-root <worktree>` runs the suite on that checkout's tests, so a base build is not failed by tests added later; `compare` then also reports the total over the tests both baselines ran.
-
-`record` runs the wall-clock suite (`lesma run --release` on every success test) `--runs` times with the object cache disabled (`suite`: cold compiles, comparable with baselines from before the cache existed), then against a primed cache (`suite_warm`: re-running unchanged programs), times the execution-heavy programs in `benchmark/programs/` (`programs`, primed cache, 30s timeout each; failures are recorded rather than fatal), and runs the micro-benchmarks (~3 min in all). It stores medians with the git commit, machine and LLVM version. `compare` only flags deltas larger than both `--threshold` (default 5%) and the observed run-to-run spread. Wall-clock baselines are only comparable on the same machine: when a baseline from another machine is the latest one, record a fresh "before" first. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
+A compiler run from its build tree reads the stdlib of the checkout it was built from (see *Standard library location*), so a base worktree's build measures its own stdlib. **Both binaries must run from the same place.** On a Mac with endpoint-security software, an executable launched from `/tmp` (or another temp dir) started ~2 ms slower per run than the same file under `build/`, and a freshly copied binary pays a one-time check on its first launches: a "before" binary in a temp worktree made several earlier A/Bs look 5–10% better than they were. `bench.py` therefore copies both binaries (with their `stdlib-objects/`) side by side into `build/ab-staging/` and launches each a few times before timing. Builds from before the stdlib was read from the checkout read `~/.lesma/stdlib`: copy their stdlib to `<dir>/.lesma/stdlib` and pass `--home-a`/`--home-b`, which runs that side with `HOME=<dir>`. `--env-a`/`--env-b KEY=VALUE` A/B one binary under two settings. Google Benchmark comes from `FetchContent` (the pinned vcpkg port fails to configure under CMake 4).
 
 ## Wall-clock benchmark (`benchmark suite`)
 
@@ -156,7 +144,6 @@ Open work, for us rather than for users (the guide in `tools/docs` does not list
 - **Not supported yet:** async lambdas, async trait requirements, constructors, operators and `extern` functions; cancelling a task; a result or error for a task that never finishes. The program exits when top-level code ends, without waiting for running tasks.
 - **Tooling shows the lowering.** Hover and some errors name the task type `__async.Task<int>` (the hidden import alias), and an async function's locals include `__task`.
 - **`scripts/linux.sh` fails from a git worktree** (the vcpkg submodule's gitdir is outside the mount): run it from a plain copy of the tree with `vcpkg` cloned in.
-- **Benchmark baseline 024 (after) is missing.** 023 is the "before"; the machine was under load when the "after" was recorded, so it was discarded. Interleaved A/Bs against the base showed no measurable change. Record it on a quiet machine.
 
 ### Generic code from other modules
 
