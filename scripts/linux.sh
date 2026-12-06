@@ -98,8 +98,14 @@ in_container() {
       env_args+=(--env "$var=${!var}")
     fi
   done
+  # The vcpkg submodule's commit and git directory are resolved here: in a git worktree the
+  # submodule's `.git` points outside the checkout, where the container cannot follow it.
+  local vcpkg_commit vcpkg_git
+  vcpkg_commit="$(git -C "$REPO/vcpkg" rev-parse HEAD)"
+  vcpkg_git="$(git -C "$REPO/vcpkg" rev-parse --absolute-git-dir)"
   container run --rm ${tty_args[@]+"${tty_args[@]}"} --cpus "$CPUS" --memory "$MEMORY" \
     --volume "$REPO:/src" --volume "$BUILD_VOLUME:/build" --volume "$VCPKG_VOLUME:/opt/vcpkg" \
+    --volume "$vcpkg_git:/vcpkg-git" --env "VCPKG_COMMIT=$vcpkg_commit" \
     --volume "$TOOLCHAIN_VOLUME:/toolchain" --env "LESMA_TOOLCHAIN_DIR=/toolchain" \
     --env "LESMA_CACHE_DIR=/build/.object-cache" --env "CONFIG=$config" \
     --env "CMAKE_FLAGS=$flags" --env "TARGETS=$targets" --env "CMAKE_BUILD_PARALLEL_LEVEL=$JOBS" ${env_args[@]+"${env_args[@]}"} \
@@ -107,13 +113,12 @@ in_container() {
 set -euo pipefail
 # A Linux vcpkg at the submodule'"'"'s commit, with its binary cache, in the vcpkg volume.
 VCPKG=/opt/vcpkg/vcpkg
-want="$(git -C /src/vcpkg rev-parse HEAD)"
 if [[ ! -d "$VCPKG/.git" ]]; then
-  git clone --quiet /src/vcpkg "$VCPKG"
+  git clone --quiet --no-checkout /vcpkg-git "$VCPKG"
 fi
-if [[ "$(git -C "$VCPKG" rev-parse HEAD)" != "$want" ]]; then
-  git -C "$VCPKG" fetch --quiet /src/vcpkg
-  git -C "$VCPKG" checkout --quiet "$want"
+if [[ "$(git -C "$VCPKG" rev-parse HEAD)" != "$VCPKG_COMMIT" ]]; then
+  git -C "$VCPKG" fetch --quiet /vcpkg-git HEAD
+  git -C "$VCPKG" checkout --quiet "$VCPKG_COMMIT"
   rm -f "$VCPKG/vcpkg"
 fi
 [[ -x "$VCPKG/vcpkg" ]] || "$VCPKG/bootstrap-vcpkg.sh" -disableMetrics

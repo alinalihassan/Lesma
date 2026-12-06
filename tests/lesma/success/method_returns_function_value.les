@@ -1,0 +1,39 @@
+// Methods returning function values: the result is a closure pair like a free function's.
+class Maker {
+  var base: int = 10
+
+  func adder(n: int) -> func(int) -> int {
+    let b = self.base
+    return func(x: int) -> int => x + n + b
+  }
+
+  static func twice() -> func(int) -> int {
+    return func(x: int) -> int => x * 2
+  }
+}
+
+func apply(f: func(int) -> int, v: int) -> int {
+  return f(v)
+}
+
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+let m = Maker()
+let f = m.adder(2)
+check(f(3) == 15, 1)
+check(m.adder(1)(1) == 12, 2)
+check(apply(m.adder(5), 5) == 20, 3)
+let g = Maker.twice()
+check(g(4) == 8, 4)
+check(Maker.twice()(5) == 10, 5)
+let fs: list<func(int) -> int> = [m.adder(0), Maker.twice()]
+check(fs[0](1) == 11, 6)
+check(fs[1](1) == 2, 7)
+var h = m.adder(7)
+check(h(1) == 18, 8)
+h = Maker.twice()
+check(h(1) == 2, 9)

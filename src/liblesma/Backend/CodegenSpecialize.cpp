@@ -213,7 +213,7 @@ auto Codegen::emitClassMonomorph(std::unique_ptr<lesma::Value>& result, Type* sp
   elementLLVMTypes.push_back(builder->getPtrTy());
   for (Field* field : specialized->getFields()) {
     // Function fields hold (code, env) pairs, as in non-generic classes.
-    elementLLVMTypes.push_back(getClassFieldStorageLlvmType(field->type));
+    elementLLVMTypes.push_back(getStoredAggregateFieldLlvmType(field->type));
   }
   if (elementLLVMTypes.size() == 1U) {
     elementLLVMTypes.push_back(builder->getInt8Ty());
@@ -1107,23 +1107,16 @@ auto Codegen::specializeClass(std::unique_ptr<lesma::Value>& result, const Class
       if (field->getIsStatic()) {
         continue;
       }
-      if (field->getType() != nullptr) {
-        result = field->getType()->accept(*this);
-      } else {
-        result = field->getValue()->accept(*this);
-      }
-      elementLLVMTypes.push_back(getClassFieldStorageLlvmType(result->getType()));
-      std::unique_ptr<Value> defaultVal;
-      if (field->getValue() != nullptr) {
-        defaultVal = std::move(result);
-        if (field->getType() != nullptr) {
-          result = field->getType()->accept(*this);
-        } else {
-          result = std::make_unique<Value>(*defaultVal);
-        }
-      }
-      typePtr->addField(std::make_unique<Field>(field->getIdentifier()->getValue(),
-                                                result->getType(), std::move(defaultVal)));
+      // A field's type is the one written, else its default's.
+      result = field->getType() != nullptr ? field->getType()->accept(*this)
+                                           : field->getValue()->accept(*this);
+      Type* fieldType = result->getType();
+      elementLLVMTypes.push_back(getStoredAggregateFieldLlvmType(fieldType));
+      // The default itself is emitted from the AST where a constructor runs; the field only
+      // records that it has one (see Field::defaultValue).
+      auto hasDefault = field->getValue() != nullptr ? std::make_unique<Value>(fieldType) : nullptr;
+      typePtr->addField(std::make_unique<Field>(field->getIdentifier()->getValue(), fieldType,
+                                                std::move(hasDefault)));
     }
   }
 

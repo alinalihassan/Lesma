@@ -324,19 +324,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     return out;
   }
   case BuiltinIntrinsicKind::BufferClear: {
-    emitReleaseListElements(listType, listHandle, "list.clear", ".release.done", "");
-    auto* currentData = emitListDataPtr(listType, listHandle);
-    llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    auto* freeBlock = createBlock("list.clear.free", parentFunction);
-    auto* doneBlock = createBlock("list.clear.done", parentFunction);
-    builder->CreateCondBr(
-        builder->CreateICmpNE(currentData, llvm::ConstantPointerNull::get(builder->getPtrTy())),
-        freeBlock, doneBlock);
-    builder->SetInsertPoint(freeBlock);
-    emitFree(currentData);
-    builder->CreateBr(doneBlock);
-    builder->SetInsertPoint(doneBlock);
-    emitResetList(listType, listHandle);
+    emitListClear(listType, listHandle);
     return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferPush: {

@@ -3,6 +3,7 @@
 class Index<K, V> {
   var index: dict<K, int>
   var vals: list<V>
+
   func new() {
     self.index = {}
     self.vals = []
@@ -18,6 +19,7 @@ class Index<K, V> {
 
 class Slots<T> {
   var xs: list<T?>
+
   func new() {
     self.xs = []
   }

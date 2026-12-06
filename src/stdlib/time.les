@@ -1,11 +1,11 @@
-func extern usleep(usec: int) -> void
+func extern usleep(usec: int)
 
 /**
  * Suspends execution for a fractional number of seconds.
  *
  * @param seconds Delay in seconds.
  */
-export func sleep(seconds: float) -> void {
+export func sleep(seconds: float) {
   usleep((seconds * 1000000) as int)
 }
 
@@ -14,6 +14,6 @@ export func sleep(seconds: float) -> void {
  *
  * @param seconds Delay in seconds.
  */
-export func sleep(seconds: int) -> void {
+export func sleep(seconds: int) {
   usleep(seconds * 1000000)
 }

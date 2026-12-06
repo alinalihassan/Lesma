@@ -36,6 +36,7 @@ if sw[0][0] != 1 or sw[0][1] != "x" {
 
 class Pairs<A, B> {
   var xs: list<(A, B)>
+
   func new() {
     self.xs = []
   }

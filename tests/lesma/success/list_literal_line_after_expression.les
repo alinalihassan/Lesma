@@ -6,8 +6,7 @@ let n = 5
 if log.len() != 3 or log[2] != 15 {
   exit(1)
 }
-let total = [10, 20]
-  .len()
+let total = [10, 20].len()
 if total != 2 {
   exit(2)
 }

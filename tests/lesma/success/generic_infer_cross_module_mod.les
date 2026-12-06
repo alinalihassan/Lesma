@@ -1,19 +1,24 @@
 // Generic functions and a generic class used by generic_infer_cross_module.les.
 export class Box<T> {
   var v: T
+
   func new(v: T) {
     self.v = v
   }
 }
+
 export func ln<T>(xs: list<T>) -> int {
   return xs.len()
 }
+
 export func firstOf<T>(xs: list<T>) -> T {
   return xs[0]
 }
+
 export func unbox<T>(b: Box<T>) -> T {
   return b.v
 }
+
 export func mapAll<T, U>(xs: list<T>, f: func(T) -> U) -> list<U> {
   var out: list<U> = []
   for x in xs {

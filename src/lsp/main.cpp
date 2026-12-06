@@ -587,8 +587,10 @@ auto collectCallableCandidates(SymbolTable* scope, const std::string& name, Type
           break;
         }
         Type* expected = fields[paramOffset + i]->type;
+        // A class is passed by reference: `Point` and a pointer to it are the same argument.
         matches = expected == nullptr || typedArgs[i] == nullptr ||
-                  expected->isEqual(typedArgs[i]) || expected->is(BaseType::TY_GENERIC);
+                  pointee(expected)->isEqual(pointee(typedArgs[i])) ||
+                  expected->is(BaseType::TY_GENERIC);
       }
       if (matches) {
         candidates.push_back(CallableCandidate{.value = sym, .paramOffset = paramOffset});
@@ -818,11 +820,12 @@ void walkCalls(const AST* node, const Expression* receiver, const Enter& enter,
   });
 }
 
-/** The innermost call whose span contains the cursor (its end included). */
-auto findActiveCallSite(const AnalysisView& analysis, unsigned offset)
-    -> std::optional<ActiveCallSite> {
+/** The calls whose span contains the cursor (its end included), innermost first. */
+auto findActiveCallSites(const AnalysisView& analysis, unsigned offset)
+    -> std::vector<ActiveCallSite> {
+  std::vector<ActiveCallSite> sites;
   if (!isUsableAnalysis(analysis)) {
-    return std::nullopt;
+    return sites;
   }
   auto spanLength = [&](const Expression* expr) -> std::optional<unsigned> {
     llvm::SMRange const span = expr->getSpan();
@@ -833,17 +836,21 @@ auto findActiveCallSite(const AnalysisView& analysis, unsigned offset)
     }
     return end - start;
   };
-  ActiveCallSite best;
   walkCalls(
       analysis.ast, nullptr,
       [&](const Expression* expr) -> bool { return spanLength(expr).has_value(); },
       [&](const FuncCall* call, const Expression* receiver) -> void {
-        unsigned const len = *spanLength(call);
-        if (best.call == nullptr || len < best.spanLength) {
-          best = ActiveCallSite{.call = call, .receiver = receiver, .spanLength = len};
-        }
+        sites.push_back({.call = call, .receiver = receiver, .spanLength = *spanLength(call)});
       });
-  return best.call != nullptr ? std::optional(best) : std::nullopt;
+  std::ranges::stable_sort(sites, {}, &ActiveCallSite::spanLength);
+  return sites;
+}
+
+/** The innermost call whose span contains the cursor (its end included). */
+auto findActiveCallSite(const AnalysisView& analysis, unsigned offset)
+    -> std::optional<ActiveCallSite> {
+  std::vector<ActiveCallSite> sites = findActiveCallSites(analysis, offset);
+  return sites.empty() ? std::nullopt : std::optional(sites.front());
 }
 
 /** Index of the argument the cursor is in: the top-level commas between the call's `(` and it. */
@@ -895,33 +902,37 @@ auto callReceiver(const AnalysisView& view, unsigned offset, const Expression* r
   return out;
 }
 
-auto buildSignatureHelp(AnalysisResult& result, const ::lsp::Position& position)
-    -> std::optional<::lsp::SignatureHelp> {
-  AnalysisView const analysis = makeAnalysisView(result);
-  if (!isUsableAnalysis(analysis)) {
-    return std::nullopt;
-  }
-  unsigned const offset = analysis.offsetAt(position);
-  std::optional<ActiveCallSite> activeCall = findActiveCallSite(analysis, offset);
-  if (!activeCall) {
-    return std::nullopt;
-  }
-  const std::string& name = activeCall->call->getName();
+/** The signatures \p site can be calling, with the cursor's argument active; none if unknown. */
+auto signatureHelpForCall(AnalysisResult& result, const AnalysisView& analysis, unsigned offset,
+                          const ActiveCallSite& site) -> std::optional<::lsp::SignatureHelp> {
+  const std::string& name = site.call->getName();
   std::vector<Type*> argTypes;
-  for (Expression* arg : activeCall->call->getArguments()) {
+  for (Expression* arg : site.call->getArguments()) {
     if (Type* argType = expressionType(analysis, offset, arg)) {
       argTypes.push_back(argType);
     }
   }
-  CallReceiver const receiver = callReceiver(analysis, offset, activeCall->receiver);
-  std::vector<CallableCandidate> candidates = collectCallableCandidates(
-      scopeAt(analysis, offset), name, receiver.type, receiver.isTypeSymbol, argTypes);
+  CallReceiver const receiver = callReceiver(analysis, offset, site.receiver);
+  SymbolTable* const scope = scopeAt(analysis, offset);
+  std::vector<CallableCandidate> candidates =
+      collectCallableCandidates(scope, name, receiver.type, receiver.isTypeSymbol, argTypes);
+  // The arguments written so far may fit no overload yet (or be wrong): show every one then.
+  if (candidates.empty() && !argTypes.empty()) {
+    candidates = collectCallableCandidates(scope, name, receiver.type, receiver.isTypeSymbol, {});
+  }
   // Methods of generic classes are not in the symbol table: look in the class's declaration.
   if (candidates.empty() && receiver.type != nullptr) {
     candidates = findMethodCandidatesForReceiverType(result, receiver.type, name);
   }
+  // `Point(...)` calls the class's constructors.
+  if (candidates.empty() && site.receiver == nullptr) {
+    if (Value* named = scope->lookup(name);
+        named != nullptr && named->getCategory() == ValueCategory::TYPE_SYMBOL) {
+      candidates = findMethodCandidatesForReceiverType(result, named->getType(), "new");
+    }
+  }
 
-  unsigned const activeParam = activeParameterIndex(analysis, activeCall->call, offset);
+  unsigned const activeParam = activeParameterIndex(analysis, site.call, offset);
   ::lsp::SignatureHelp help{
       .signatures = {},
       .activeSignature = ::lsp::Opt<unsigned>(0U),
@@ -931,7 +942,7 @@ auto buildSignatureHelp(AnalysisResult& result, const ::lsp::Position& position)
     Type* const fnType = candidate.value->getType();
     std::vector<Field*> fields = fnType->getFields();
     ::lsp::SignatureInformation sig;
-    sig.label = candidate.value->getName() + "(";
+    sig.label = name + "(";
     sig.parameters.emplace();
     for (size_t i = candidate.paramOffset; i < fields.size(); ++i) {
       if (fields[i] == nullptr) {
@@ -953,6 +964,23 @@ auto buildSignatureHelp(AnalysisResult& result, const ::lsp::Position& position)
     help.signatures.push_back(std::move(sig));
   }
   return help.signatures.empty() ? std::nullopt : std::optional(std::move(help));
+}
+
+auto buildSignatureHelp(AnalysisResult& result, const ::lsp::Position& position)
+    -> std::optional<::lsp::SignatureHelp> {
+  AnalysisView const analysis = makeAnalysisView(result);
+  if (!isUsableAnalysis(analysis)) {
+    return std::nullopt;
+  }
+  unsigned const offset = analysis.offsetAt(position);
+  // A call nothing is known about (a class without a written constructor, an unresolved name)
+  // yields to the call it is an argument of.
+  for (const ActiveCallSite& site : findActiveCallSites(analysis, offset)) {
+    if (auto help = signatureHelpForCall(result, analysis, offset, site)) {
+      return help;
+    }
+  }
+  return std::nullopt;
 }
 
 /** `: T` after the names of `let`/`var` declarations without a type annotation. */
@@ -1486,7 +1514,8 @@ auto collectReferences(AnalysisResult& result, const ::lsp::Position& position,
 
   std::unordered_set<std::string> seen;
   bool const includeWorkspace = targetResolved && targetResolved->value->isExported();
-  for (const AnalysisView& analysis : collectReferenceAnalysisViews(result, includeWorkspace)) {
+  for (const AnalysisView& analysis :
+       collectReferenceAnalysisViews(result, includeWorkspace, targetIdentity->name)) {
     if (analysis.index == nullptr) {
       continue;
     }

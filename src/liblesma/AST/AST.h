@@ -1643,9 +1643,10 @@ public:
     const std::string inner = childPrefix(prefix, isTail);
     std::string fieldsStr;
     for (const auto& field : fields) {
-      fieldsStr += field->toString(srcMgr, inner, false);
+      // The last member is drawn as the tail: a field only when no method follows.
+      fieldsStr += field->toString(srcMgr, inner, methods.empty() && field == fields.back());
     }
-    return fmt::format("{}: {}: \n{}{}", treeLabel(srcMgr, prefix, isTail, "Class"), identifier,
+    return fmt::format("{}: {}\n{}{}", treeLabel(srcMgr, prefix, isTail, "Class"), identifier,
                        fieldsStr, joinTree(methods, srcMgr, inner));
   }
 };

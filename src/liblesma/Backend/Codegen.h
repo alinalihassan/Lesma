@@ -1455,6 +1455,8 @@ protected:
       -> void;
   auto emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHandle, llvm::Value* capacity)
       -> void;
+  /** `clear()`: release the elements, free the storage and leave \p listHandle empty. */
+  auto emitListClear(lesma::Type* listType, llvm::Value* listHandle) -> void;
   /** Empty \p listHandle: no data, length and capacity 0. */
   auto emitResetList(lesma::Type* listType, llvm::Value* listHandle) -> void;
   auto emitListElementPointer(llvm::SMRange span, lesma::Type* listType, llvm::Value* listHandle,
@@ -1487,10 +1489,9 @@ protected:
   /** LLVM integer tag type for \c TY_UNION (first struct field); requires \p unionTy to be a union.
    */
   [[nodiscard]] auto getOrCreateUnionTagLlvmType(lesma::Type* unionTy) -> llvm::Type*;
-  /** LLVM storage type for aggregate fields/slots after ABI lowering. */
+  /** LLVM storage type for aggregate fields/slots (class fields, list and dict elements, tuple
+   *  members) after ABI lowering; function values are stored as the full closure pair. */
   [[nodiscard]] auto getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::Type*;
-  /** Storage for a class instance field: function fields hold the full closure pair inline. */
-  [[nodiscard]] auto getClassFieldStorageLlvmType(lesma::Type* fieldType) -> llvm::Type*;
   /** Function value (pair aggregate, pointer to a pair, or null) as a pair aggregate. */
   auto emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name) -> llvm::Value*;
   /** Function parameters take a pointer to the closure pair; spill pair aggregates (e.g. a call

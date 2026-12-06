@@ -726,7 +726,7 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
                 classTy, object, TypeUtils::classDataFieldStructIndex(type, i), "arc.field.ptr");
             if (TypeUtils::containsArcManagedValue(fieldTy)) {
               emitReleaseLoadedValue(fieldTy,
-                                     builder->CreateLoad(getClassFieldStorageLlvmType(fieldTy),
+                                     builder->CreateLoad(getStoredAggregateFieldLlvmType(fieldTy),
                                                          slot, "arc.field.load"));
             } else if (type->isBuiltinStringClass() && fieldTy != nullptr &&
                        fieldTy->is(BaseType::TY_STRING)) {
@@ -751,9 +751,9 @@ auto Codegen::getOrCreateArcClosureDestroyFunction(const std::string& key,
             continue;
           }
           auto* slot = builder->CreateStructGEP(envStructTy, env, i, "arc.env.slot");
-          emitReleaseLoadedValue(captureTypes[i],
-                                 builder->CreateLoad(getClassFieldStorageLlvmType(captureTypes[i]),
-                                                     slot, "arc.env.load"));
+          emitReleaseLoadedValue(
+              captureTypes[i], builder->CreateLoad(getStoredAggregateFieldLlvmType(captureTypes[i]),
+                                                   slot, "arc.env.load"));
         }
         emitArcFreePayload(env);
       });
@@ -1026,6 +1026,12 @@ auto Codegen::emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHand
   auto* structType = getOrCreateListStructType(listType);
   builder->CreateStore(capacity,
                        builder->CreateStructGEP(structType, listHandle, 2, "list.cap.slot"));
+}
+
+auto Codegen::emitListClear(lesma::Type* listType, llvm::Value* listHandle) -> void {
+  emitReleaseListElements(listType, listHandle, "list.clear", ".release.done", "");
+  emitFreeUnlessNull(emitListDataPtr(listType, listHandle), "list.clear.free", "list.clear.done");
+  emitResetList(listType, listHandle);
 }
 
 auto Codegen::emitResetList(lesma::Type* listType, llvm::Value* listHandle) -> void {

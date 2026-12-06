@@ -2,6 +2,7 @@
 // does in a method.
 class Rev {
   var a: int
+
   func new(a: int) {
     self.a = a
   }
@@ -12,8 +13,7 @@ class Rev {
 }
 
 class Cmp<T> {
-  func new() {
-  }
+  func new() {}
   func viaMethod(a: T, b: T) -> bool {
     return a < b
   }

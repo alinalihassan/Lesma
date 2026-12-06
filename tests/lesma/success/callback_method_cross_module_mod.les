@@ -1,12 +1,15 @@
 // A class with methods taking callbacks, called from callback_method_cross_module.les.
 export class Item {
   var name: str
+
   func new(name: str) {
     self.name = name
   }
 }
+
 export class Bag {
   var items: list<Item>
+
   func new() {
     self.items = []
   }

@@ -1,6 +1,7 @@
 // list.map / reduce / filter / find to and from other element types, including classes.
 class P {
   var a: int
+
   func new(a: int) {
     self.a = a
   }

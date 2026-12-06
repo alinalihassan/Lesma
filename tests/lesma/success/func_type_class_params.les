@@ -13,6 +13,7 @@ func twice(s: str, f: func(str) -> str) -> str {
 
 class Q {
   var b: int
+
   func run(f: func(P) -> int) -> int {
     return f(P(self.b))
   }

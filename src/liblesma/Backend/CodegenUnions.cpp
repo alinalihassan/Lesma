@@ -890,15 +890,7 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
   emitAnyCastFailure(failBlock);
 
   builder->SetInsertPoint(okBlock);
-  auto out = payloadAs(targetType);
-  if (targetType->is(BaseType::TY_FUNCTION)) {
-    if (auto* flag = llvm::dyn_cast<llvm::ConstantInt>(
-            builder->CreateExtractValue(out->getLlvmValue(), {2U}, "any.unbox.fn.uses_env"));
-        flag != nullptr) {
-      out->setClosureCalleeUsesEnvParameter(flag->isOne());
-    }
-  }
-  return out;
+  return payloadAs(targetType);
 }
 
 auto Codegen::emitAnyIsCheck(llvm::SMRange span, lesma::Value* value, lesma::Type* testType,

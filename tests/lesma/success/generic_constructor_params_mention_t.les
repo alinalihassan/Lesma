@@ -2,6 +2,7 @@
 // func(T, T) -> bool with a class T (explicit and inferred type arguments).
 class P {
   var a: int
+
   func new(a: int) {
     self.a = a
   }
@@ -15,6 +16,7 @@ class V {
 
 class Holder<T> {
   var xs: list<T>
+
   func new(xs: list<T>) {
     self.xs = xs
   }
@@ -23,6 +25,7 @@ class Holder<T> {
 class Ranked<T> {
   var v: list<T>
   var less: func(T, T) -> bool
+
   func new(v: list<T>, less: func(T, T) -> bool) {
     self.v = v
     self.less = less

@@ -447,13 +447,13 @@ class Typechecker final : public ASTVisitor {
   auto collectUnionNarrowingForConditionAssumption(std::unique_ptr<lesma::Value>& result,
                                                    const Expression* cond, bool assumeTrue,
                                                    UnionNarrowingMap& out) -> bool;
-  /** For `x == null` / `x != null` (either operand order): `x`, and whether the condition means
-   *  "not null". Null for any other condition. */
   /** True when control never reaches the end of \p statements (return, exit, break, continue). */
   [[nodiscard]] auto statementsAlwaysExit(const std::vector<Statement*>& statements) -> bool;
   /** Drop from \p narrowing every entry rooted at storage that \p statements assign to. */
   auto eraseNarrowingAssignedIn(const std::vector<Statement*>& statements,
                                 UnionNarrowingMap& narrowing) -> void;
+  /** For `x == null` / `x != null` (either operand order): `x`, and whether the condition means
+   *  "not null". Null for any other condition. */
   [[nodiscard]] static auto nullComparisonSubject(const Expression* cond, bool& subjectIsNotNull)
       -> const Expression*;
   auto collectUnionNarrowingForNullComparison(std::unique_ptr<lesma::Value>& result,

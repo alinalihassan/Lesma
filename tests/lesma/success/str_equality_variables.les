@@ -11,10 +11,8 @@ if not (x == y) {
 func pair() -> (str, int) {
   return ("seed", 1)
 }
-let a,
-n = pair()
-let c,
-m = pair()
+let a, n = pair()
+let c, m = pair()
 if a != c or n != m {
   exit(3)
 }

@@ -990,7 +990,7 @@ auto Codegen::emitClassInstanceDataField(Value* classStructSym, llvm::Value* obj
   auto out = std::make_unique<Value>(
       "", isAssignment ? types.pointerTo(type, builder->getPtrTy()) : type, ptr);
   if (isFunctionField) {
-    // Function fields store the closure pair inline (see getClassFieldStorageLlvmType): like a
+    // Function fields store the closure pair inline (see getStoredAggregateFieldLlvmType): like a
     // local function variable, the value is the address of its pair storage.
     if (!isAssignment) {
       out->setCategory(ValueCategory::ADDRESSABLE_STORAGE);

@@ -16,8 +16,7 @@ class Box<T> {
 func make_pair() -> (Box<int>, Mode) {
   return (Box<int>(99), Mode.ON)
 }
-let box,
-mode = make_pair()
+let box, mode = make_pair()
 
 if box.x != 99 {
   exit(1)
