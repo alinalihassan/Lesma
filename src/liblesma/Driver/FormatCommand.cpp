@@ -17,15 +17,13 @@ using namespace lesma;
 auto Driver::normalizeNewlines(const std::string& input) -> std::string {
   std::string normalized;
   normalized.reserve(input.size());
+  // `\r\n` and a lone `\r` both become `\n`.
   for (size_t i = 0; i < input.size(); ++i) {
-    if (input[i] == '\r') {
-      if (i + 1U < input.size() && input[i + 1U] == '\n') {
-        continue;
-      }
+    if (input[i] != '\r') {
+      normalized.push_back(input[i]);
+    } else if (i + 1U == input.size() || input[i + 1U] != '\n') {
       normalized.push_back('\n');
-      continue;
     }
-    normalized.push_back(input[i]);
   }
   return normalized;
 }
@@ -42,40 +40,37 @@ auto Driver::isLesmaFile(const fs::path& path) -> bool {
 auto Driver::collectFiles(const std::vector<fs::path>& inputPaths, std::vector<fs::path>& files)
     -> bool {
   bool ok = true;
+  auto fail = [&ok](const char* problem, const fs::path& path) -> void {
+    lesma::print(LogType::ERROR, "{}: {}\n", problem, path.string());
+    ok = false;
+  };
   for (const fs::path& inputPath : inputPaths) {
     std::error_code errorCode;
     fs::path const path = fs::weakly_canonical(inputPath, errorCode);
     if (errorCode) {
-      lesma::print(LogType::ERROR, "Path not found: {}\n", inputPath.string());
-      ok = false;
+      fail("Path not found", inputPath);
       continue;
     }
     if (fs::is_regular_file(path)) {
-      if (!isLesmaFile(path)) {
-        lesma::print(LogType::ERROR, "Not a .les file: {}\n", path.string());
-        ok = false;
-        continue;
+      if (isLesmaFile(path)) {
+        files.push_back(path);
+      } else {
+        fail("Not a .les file", path);
       }
-      files.push_back(path);
       continue;
     }
     if (!fs::is_directory(path)) {
-      lesma::print(LogType::ERROR, "Unsupported path: {}\n", path.string());
-      ok = false;
+      fail("Unsupported path", path);
       continue;
     }
-
     fs::recursive_directory_iterator iter(path, fs::directory_options::none, errorCode);
-    fs::recursive_directory_iterator end;
     if (errorCode) {
-      lesma::print(LogType::ERROR, "Could not read directory: {}\n", path.string());
-      ok = false;
+      fail("Could not read directory", path);
       continue;
     }
-    for (; iter != end; iter.increment(errorCode)) {
+    for (; iter != fs::recursive_directory_iterator(); iter.increment(errorCode)) {
       if (errorCode) {
-        lesma::print(LogType::ERROR, "Could not walk directory: {}\n", path.string());
-        ok = false;
+        fail("Could not walk directory", path);
         break;
       }
       fs::path const current = iter->path();
@@ -97,18 +92,13 @@ auto Driver::collectFiles(const std::vector<fs::path>& inputPaths, std::vector<f
 auto Driver::formatPaths(const std::vector<fs::path>& paths, int width) -> int {
   std::vector<fs::path> files;
   bool ok = collectFiles(paths, files);
-  std::sort(files.begin(), files.end());
-  files.erase(std::unique(files.begin(), files.end()), files.end());
-  bool bestEffort = files.size() > 1U;
-  if (!bestEffort) {
-    for (const fs::path& inputPath : paths) {
-      std::error_code errorCode;
-      if (fs::is_directory(inputPath, errorCode) && !errorCode) {
-        bestEffort = true;
-        break;
-      }
-    }
-  }
+  std::ranges::sort(files);
+  files.erase(std::ranges::unique(files).begin(), files.end());
+  bool const bestEffort =
+      files.size() > 1U || std::ranges::any_of(paths, [](const fs::path& inputPath) -> bool {
+        std::error_code errorCode;
+        return fs::is_directory(inputPath, errorCode) && !errorCode;
+      });
 
   for (const fs::path& path : files) {
     auto formatted = formatFile(path, width);
@@ -128,37 +118,26 @@ auto Driver::formatPaths(const std::vector<fs::path>& paths, int width) -> int {
 
     std::ifstream ifs(path, std::ios::binary);
     std::string current((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    std::string const normalizedCurrent = normalizeNewlines(current);
-    std::string const normalizedFormatted = normalizeNewlines(*formatted);
-    if (normalizedCurrent == normalizedFormatted) {
+    if (normalizeNewlines(current) == normalizeNewlines(*formatted)) {
       continue;
     }
 
     fs::path tmpPath = path;
     tmpPath += ".lesmatmp";
+    bool written = false;
     {
       std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
-      if (!ofs) {
-        lesma::print(LogType::ERROR, "Could not write file: {}\n", tmpPath.string());
-        ok = false;
-        continue;
-      }
-      ofs << *formatted;
-      if (!ofs) {
-        lesma::print(LogType::ERROR, "Could not write file: {}\n", tmpPath.string());
-        std::error_code removeEc;
-        fs::remove(tmpPath, removeEc);
-        ok = false;
-        continue;
-      }
+      written = ofs && (ofs << *formatted);
     }
-    std::error_code renameEc;
-    fs::rename(tmpPath, path, renameEc);
-    if (renameEc) {
+    std::error_code ec;
+    if (!written) {
+      lesma::print(LogType::ERROR, "Could not write file: {}\n", tmpPath.string());
+    } else if (fs::rename(tmpPath, path, ec); ec) {
       lesma::print(LogType::ERROR, "Could not replace file: {} ({})\n", path.string(),
-                   renameEc.message());
-      std::error_code removeTmpEc;
-      fs::remove(tmpPath, removeTmpEc);
+                   ec.message());
+    }
+    if (!written || ec) {
+      fs::remove(tmpPath, ec);
       ok = false;
       continue;
     }
