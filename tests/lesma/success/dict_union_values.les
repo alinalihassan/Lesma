@@ -15,10 +15,12 @@ class Box {
   }
 }
 
-var d: dict<
-  str,
-  int | float | Box | Kind,
-> = {"count": 1, "ratio": 2.5, "box": Box(7), "kind": Kind.START}
+var d: dict<str, int | float | Box | Kind> = {
+  "count": 1,
+  "ratio": 2.5,
+  "box": Box(7),
+  "kind": Kind.START,
+}
 
 d.set("more", Box(9))
 d.set("state", Kind.STOP)

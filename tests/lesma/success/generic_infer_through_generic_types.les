@@ -2,22 +2,28 @@
 // optionals, dicts and function types (and can still be given explicitly).
 class Box<T> {
   var v: T
+
   func new(v: T) {
     self.v = v
   }
 }
+
 class P {
   var a: int
+
   func new(a: int) {
     self.a = a
   }
 }
+
 func unbox<T>(b: Box<T>) -> T {
   return b.v
 }
+
 func ln<T>(xs: list<T>) -> int {
   return xs.len()
 }
+
 func total<T>(xss: list<list<T>>) -> int {
   var n = 0
   for xs in xss {
@@ -25,9 +31,11 @@ func total<T>(xss: list<list<T>>) -> int {
   }
   return n
 }
+
 func countKeys<K, V>(d: dict<K, V>) -> int {
   return d.len()
 }
+
 func vals<T>(d: dict<str, T>) -> list<T> {
   var out: list<T> = []
   for k in d.keys() {
@@ -35,15 +43,18 @@ func vals<T>(d: dict<str, T>) -> list<T> {
   }
   return out
 }
+
 func orZero<T>(x: T?, dflt: T) -> T {
   if x is null {
     return dflt
   }
   return x
 }
+
 func apply<T, U>(x: T, f: func(T) -> U) -> U {
   return f(x)
 }
+
 func mapAll<T, U>(xs: list<T>, f: func(T) -> U) -> list<U> {
   var out: list<U> = []
   for x in xs {
@@ -51,25 +62,54 @@ func mapAll<T, U>(xs: list<T>, f: func(T) -> U) -> list<U> {
   }
   return out
 }
+
 func firstOf<T>(xs: list<T>) -> T {
   return xs[0]
 }
-if ln([1, 2]) != 2 { exit(1) }
-if ln<int>([1, 2, 3]) != 3 { exit(2) }
-if unbox(Box(5)) != 5 { exit(3) }
-if unbox(Box("s")) != "s" { exit(4) }
-if total([[1], [2, 3]]) != 3 { exit(5) }
+if ln([1, 2]) != 2 {
+  exit(1)
+}
+if ln<int>([1, 2, 3]) != 3 {
+  exit(2)
+}
+if unbox(Box(5)) != 5 {
+  exit(3)
+}
+if unbox(Box("s")) != "s" {
+  exit(4)
+}
+if total([[1], [2, 3]]) != 3 {
+  exit(5)
+}
 let d: dict<str, int> = {"a": 1, "b": 2}
-if countKeys(d) != 2 { exit(6) }
-if vals(d).len() != 2 { exit(7) }
+if countKeys(d) != 2 {
+  exit(6)
+}
+if vals(d).len() != 2 {
+  exit(7)
+}
 let nn: int? = null
-if orZero(nn, 4) != 4 { exit(8) }
-if apply(3, func(x: int) -> str => "${x}") != "3" { exit(9) }
+if orZero(nn, 4) != 4 {
+  exit(8)
+}
+if apply(3, func(x: int) -> str => "${x}") != "3" {
+  exit(9)
+}
 let strs = mapAll([1, 2], func(x: int) -> str => "<${x}>")
-if strs[1] != "<2>" { exit(10) }
+if strs[1] != "<2>" {
+  exit(10)
+}
 let ps = [P(1), P(2)]
-if firstOf(ps).a != 1 { exit(11) }
-if ln(ps) != 2 { exit(12) }
+if firstOf(ps).a != 1 {
+  exit(11)
+}
+if ln(ps) != 2 {
+  exit(12)
+}
 let ys = mapAll(ps, func(p: P) -> int => p.a * 10)
-if ys[1] != 20 { exit(13) }
-if unbox(Box(P(9))).a != 9 { exit(14) }
+if ys[1] != 20 {
+  exit(13)
+}
+if unbox(Box(P(9))).a != 9 {
+  exit(14)
+}

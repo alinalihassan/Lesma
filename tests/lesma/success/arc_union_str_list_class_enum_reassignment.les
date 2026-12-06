@@ -106,10 +106,11 @@ if popped is null {
   }
 }
 
-var d: dict<
-  str,
-  str | list<int> | Box | Kind,
-> = {"text": "hello", "box": Box(3), "state": Kind.START}
+var d: dict<str, str | list<int> | Box | Kind> = {
+  "text": "hello",
+  "box": Box(3),
+  "state": Kind.START,
+}
 d.set("text", [10, 11])
 d.set("box", Kind.STOP)
 d.set("state", Box(12))

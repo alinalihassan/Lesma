@@ -64,10 +64,10 @@ if mut != "cb" {
 if mut[1] != "b" {
   exit(20)
 }
-if "a" == "a" != true {
+if ("a" == "a") != true {
   exit(21)
 }
-if "a" != "b" != true {
+if ("a" != "b") != true {
   exit(22)
 }
 // split / join

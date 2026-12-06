@@ -47,12 +47,12 @@ if absent ?? fallback() != 7 {
 
 var missingA: int? = null
 var missingB: int? = null
-if missingA ?? missingB ?? 12 != 12 {
+if missingA ?? (missingB ?? 12) != 12 {
   exit(6)
 }
 
 missingB = 6
-if missingA ?? missingB ?? 12 != 6 {
+if missingA ?? (missingB ?? 12) != 6 {
   exit(7)
 }
 

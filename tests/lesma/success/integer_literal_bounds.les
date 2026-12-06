@@ -14,6 +14,6 @@ if a as int != 255 or b as int != -128 or c as int != 127 or d as int != -32768 
 if e as int != 65535 or f as int != -2147483648 or g as int != 4294967295 {
   exit(2)
 }
-if h != (0xffffffffffffffff as uint64) {
+if h != 0xffffffffffffffff as uint64 {
   exit(3)
 }

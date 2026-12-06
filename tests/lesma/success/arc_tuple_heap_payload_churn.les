@@ -19,10 +19,7 @@ func make_bundle(seed: int) -> (str, list<Box>, Box, Kind) {
   return ("seed", [Box(seed), Box(seed + 1)], Box(seed + 2), Kind.START)
 }
 
-let text,
-boxes,
-last,
-tag = make_bundle(3)
+let text, boxes, last, tag = make_bundle(3)
 if text != "seed" {
   exit(1)
 }
@@ -50,10 +47,7 @@ if packed[3] != Kind.STOP {
   exit(8)
 }
 
-let againText,
-againBoxes,
-againLast,
-againTag = make_bundle(10)
+let againText, againBoxes, againLast, againTag = make_bundle(10)
 if againText != "seed" {
   exit(9)
 }
