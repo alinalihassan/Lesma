@@ -163,6 +163,10 @@ auto Codegen::emitAtomicCellOp(const std::string& op, const std::vector<llvm::Va
 auto Codegen::emitCpuCount() -> llvm::Value* {
   // sysconf(_SC_NPROCESSORS_ONLN): the name's value differs per OS.
   llvm::Triple const& triple = theModule->getTargetTriple();
+  if (triple.isWasm()) {
+    // No threads in a WebAssembly module: the scheduler runs tasks on the one there is.
+    return builder->getInt64(0);
+  }
   int const name = triple.isOSDarwin() ? 58 : 84;
   auto sysconfFn = theModule->getOrInsertFunction(
       "sysconf", llvm::FunctionType::get(builder->getInt64Ty(), {builder->getInt32Ty()}, false));

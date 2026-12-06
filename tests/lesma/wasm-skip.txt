@@ -1,0 +1,3 @@
+# Tests that scripts/run_tests.sh leaves out with LESMA_TEST_WASM=1: one name per line (the file
+# name without .les), with the reason as a comment. A WebAssembly program cannot call into a C
+# library named by `func extern "lib"`, for instance. None so far.

@@ -167,7 +167,9 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
   std::string escaped;
   escaped.reserve(value.size());
   for (char ch : value) {
-    const auto* escape =
+    // std::array's iterator is a pointer only in some standard libraries.
+    // NOLINTNEXTLINE(readability-qualified-auto)
+    const auto escape =
         std::ranges::find(Lexer::STRING_ESCAPES, ch, &std::pair<char, char>::second);
     // `'` can be written escaped, but needs no escape.
     if (escape != std::end(Lexer::STRING_ESCAPES) && ch != '\'') {

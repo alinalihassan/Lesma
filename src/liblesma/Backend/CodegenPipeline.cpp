@@ -86,10 +86,13 @@
 #endif
 #ifndef LESMA_LLD_SHIM
 #include <lld/Common/Driver.h>
-#ifdef __APPLE__
+#if defined(__APPLE__)
 LLD_HAS_DRIVER(macho)
-#else
+#elif !defined(__EMSCRIPTEN__)
 LLD_HAS_DRIVER(elf)
+#endif
+#ifdef LESMA_WASM_TARGET
+LLD_HAS_DRIVER(wasm)
 #endif
 #endif
 
@@ -821,6 +824,16 @@ auto Codegen::writeTemporaryFile(const llvm::Twine& prefix, llvm::StringRef suff
 auto Codegen::writeAndLinkExecutable(const std::string& output,
                                      std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects)
     -> void {
+  const llvm::Triple& triple = targetMachine->getTargetTriple();
+  if (triple.isWasm()) {
+    auto link = [&]() -> void { linkWasmExecutable(output, objects); };
+    if (performanceTimer != nullptr) {
+      performanceTimer->measure("Linking", link);
+    } else {
+      link();
+    }
+    return;
+  }
   // The first partition is `<output>.o` (kept next to the executable for -g debug maps); the
   // others go to unique temporary files so concurrent compiles cannot collide.
   std::string const mainObject = output + ".o";
@@ -829,7 +842,6 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
     objectFiles.push_back(
         writeTemporaryFile("lesma-part", "o", "object file", objects[i]->getBuffer()));
   }
-  const llvm::Triple& triple = targetMachine->getTargetTriple();
   if (triple.isOSLinux()) {
     objectFiles.push_back(
         writeTemporaryFile("lesma-start", "o", "object file", elfStartObject(triple)->getBuffer()));
@@ -1263,13 +1275,18 @@ auto Codegen::runLld(const std::vector<const char*>& args) -> int {
   }();
   return linkFn(static_cast<int>(args.size()), args.data());
 #else
-#ifdef __APPLE__
-  lld::Result const result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Darwin, .d = &lld::macho::link}});
-#else
-  lld::Result const result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Gnu, .d = &lld::elf::link}});
+  // The first argument (`ld64.lld`, `ld.lld`, `wasm-ld`) selects the driver.
+  lld::Result const result = lld::lldMain(args, llvm::outs(), llvm::errs(),
+                                          {
+#if defined(__APPLE__)
+                                              {.f = lld::Darwin, .d = &lld::macho::link},
+#elif !defined(__EMSCRIPTEN__)
+                                              {.f = lld::Gnu, .d = &lld::elf::link},
 #endif
+#ifdef LESMA_WASM_TARGET
+                                              {.f = lld::Wasm, .d = &lld::wasm::link},
+#endif
+                                          });
   return result.retCode;
 #endif
 }
@@ -1529,6 +1546,19 @@ auto Codegen::markOdrDefinitions(llvm::Module& mod) -> void {
 }
 
 auto Codegen::prepareProgramModules() -> void {
+  if (targetMachine->getTargetTriple().isWasm()) {
+    // Before the modules are linked or import each other's bodies: all of them then declare a C
+    // function with the type its library gives it.
+    if (wasmRuntimeDir().empty()) {
+      throw CodegenError({}, "The WebAssembly runtime libraries (lesma-runtime/wasm) were not "
+                             "found beside the compiler; build them with "
+                             "scripts/build-wasm-runtime.sh");
+    }
+    adaptExternsToWasmLibraries(*theModule);
+    for (auto& mod : linkedImports) {
+      adaptExternsToWasmLibraries(*mod);
+    }
+  }
   for (auto& mod : linkedImports) {
     markOdrDefinitions(*mod);
   }
@@ -1585,6 +1615,23 @@ auto Codegen::prepareProgramModules() -> void {
   mpm.addPass(llvm::GlobalDCEPass());
   mpm.addPass(llvm::StripDeadPrototypesPass());
   mpm.run(*theModule, mam);
+  if (targetMachine->getTargetTriple().isWasm()) {
+    // What the C runtime calls for a `main` that takes arguments (clang names it so too), with
+    // C's `int` result: WebAssembly checks the signature.
+    if (llvm::Function* mainFn = theModule->getFunction("main")) {
+      llvm::IRBuilder<> entry(theModule->getContext());
+      auto* i32 = entry.getInt32Ty();
+      llvm::Function* cMain = llvm::Function::Create(
+          llvm::FunctionType::get(i32, mainFn->getFunctionType()->params(), false),
+          llvm::GlobalValue::ExternalLinkage, "__main_argc_argv", *theModule);
+      mainFn->setLinkage(llvm::GlobalValue::InternalLinkage);
+      entry.SetInsertPoint(llvm::BasicBlock::Create(theModule->getContext(), "entry", cMain));
+      llvm::Value* code = entry.CreateCall(mainFn, {cMain->getArg(0), cMain->getArg(1)});
+      entry.CreateRet(mainFn->getReturnType()->isVoidTy()
+                          ? static_cast<llvm::Value*>(entry.getInt32(0))
+                          : entry.CreateSExtOrTrunc(code, i32));
+    }
+  }
   if (emitDebugInfo) {
     // Private symbols are assembler-local: Mach-O drops them from the symbol table, so the
     // debugger's debug map cannot tie their DWARF to code (no breakpoints on `func add`).

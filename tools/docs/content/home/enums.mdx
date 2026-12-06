@@ -1,0 +1,36 @@
+```les
+// Enum variants can carry data; match takes them apart.
+enum Shape {
+  Circle(float)
+  Rectangle(float, float)
+  Unit
+
+  func area() -> float {
+    return match self {
+      Circle(radius) => 3.14159 * radius * radius
+      Rectangle(width, height) => width * height
+      Unit => 1.0
+    }
+  }
+}
+
+let shapes = [Shape.Circle(1.0), Shape.Rectangle(2.0, 3.5), Shape.Unit]
+for shape in shapes {
+  print("area = ${shape.area()}")
+}
+
+// A value that may be missing has a `?` type and must be checked before use.
+func firstLong(words: list<str>, length: int) -> str? {
+  for word in words {
+    if word.len() >= length {
+      return word
+    }
+  }
+  return null
+}
+
+let found = firstLong(["ant", "beetle", "cricket"], 6)
+if found != null {
+  print("found ${found}")
+}
+```

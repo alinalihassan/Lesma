@@ -1,179 +1,324 @@
 ---
 title: Control Flow
-description: |
-  Conditionals, match, loops, break and continue, defer, and terminal nodes (return, exit).
-category: Language
+description: Branch with if and match, repeat with while and for, leave early with break, continue and return, and clean up with defer.
 ---
 
-## Conditionals
+This page covers the statements that decide what runs and how often: `if`, `while`, `for`, `break` and `continue`, `match`, `return` and `exit`, and `defer`.
 
-`if` / `else` chains pick a branch. You can return early from a function.
+## `if` and `else`
+
+`if` runs a block when its condition is `true`. Add `else if` branches and a final `else` as needed. The braces are required; parentheses around the condition are not.
 
 ```les
-func sign(n: int) -> str {
-    if n < 0 {
-        return "neg"
-    }
-    else if n > 0 {
-        return "pos"
-    }
-    return "zero"
+func describe(temperature: int) -> str {
+  if temperature < 0 {
+    return "freezing"
+  } else if temperature < 20 {
+    return "cool"
+  } else {
+    return "warm"
+  }
+}
+
+print(describe(-5))
+print(describe(12))
+print(describe(25))
+```
+
+```text
+freezing
+cool
+warm
+```
+
+The condition must be a `bool`. Lesma does not treat `0`, an empty string or `null` as false, so `if count { ... }` is rejected with "Condition must be Bool, got int"; write `if count != 0`.
+
+`if` is a statement, not an expression: `let x = if a { 1 } else { 2 }` does not compile. Use a [`match`](#match) or assign in each branch instead.
+
+When a condition tests the type of a union or optional value (`x is int`, `x != null`), the variable has the narrower type inside the branch. See [Types](/docs/language/types#optionals-and-null).
+
+## `while`
+
+`while` repeats its block as long as the condition is `true`, checking it before each pass:
+
+```les
+var remaining = 3
+while remaining > 0 {
+  print("${remaining}...")
+  remaining -= 1
+}
+print("liftoff")
+```
+
+```text
+3...
+2...
+1...
+liftoff
+```
+
+Use `while true { ... }` with a `break` for a loop whose exit is in the middle.
+
+## `for` loops
+
+`for name in collection` runs its block once for each element. The loop variable is a new `let` binding on each pass, so you cannot assign to it.
+
+### Over a range of numbers
+
+`range` produces a sequence of integers. The end is exclusive:
+
+```les
+for i in range(0, 3) {
+  print(i)
+}
+print("--")
+for i in range(10, 0, -4) {
+  print(i)
 }
 ```
 
-When the condition uses **`x is SomeType`** on a **union** variable, the checker **narrows** the type of **`x`** inside the matching branch; see [Types](/docs/language/types) (sections *Union types* and *Flow narrowing*).
+```text
+0
+1
+2
+--
+10
+6
+2
+```
+
+| Call | Values |
+| --- | --- |
+| `range(start, stop)` | `start`, `start + 1`, ... up to but not including `stop` |
+| `range(start, stop, step)` | from `start` in steps of `step`; a negative step counts down, and a step of `0` produces nothing |
+| `range(stop)` | the same as `range(1, stop)` |
+
+<Callout type="warn">
+`range(stop)` starts at 1, not 0: `range(3)` yields `1` and `2`. Write `range(0, n)` when you want `n` values starting at zero.
+</Callout>
+
+### Over lists, dicts and strings
+
+A list yields its elements in order, a dict yields its keys in the order they were added, and a string yields its bytes as `uint8` values:
 
 ```les
-func describe(x: int | str) -> str {
-    if x is int {
-        return "integer: ${x}"
-    }
-    return "string: ${x}"
+let languages = ["C", "Rust", "Lesma"]
+for language in languages {
+  print(language)
+}
+
+let ages = {"ada": 36, "alan": 41}
+for name in ages {
+  print("${name} is ${ages[name]}")
+}
+
+for byte in "hi" {
+  print(byte)
 }
 ```
 
-Inside the **`if x is int`** block, **`x`** is treated as **`int`**. In the **`else`** branch of a two-member union, **`x`** is narrowed to the other member (**`str`** here).
-
-## Match
-
-Use **`match`** when you want to branch on a value and keep the cases together. `match` works as an
-expression or as a statement-style branch:
-
-```les
-let label = match code {
-    200 => "ok"
-    404 => "missing"
-    else => "other"
-}
+```text
+C
+Rust
+Lesma
+ada is 36
+alan is 41
+104
+105
 ```
 
-Each arm uses **`pattern => body`**. The body can be a single expression or a block expression:
+For both keys and values, loop over `ages.items()`, which gives `(key, value)` tuples. Your own classes can be used in a `for` loop by implementing the `Iterable` trait ([Traits and Generics](/docs/language/traits-generics)).
+
+## `break` and `continue`
+
+`continue` skips the rest of the current pass and moves to the next one. `break` leaves the loop. Both apply to the innermost loop they are in; there are no loop labels.
 
 ```les
-let picked = match 2 {
-    1 => {
-        print("one")
-        10
-    }
-    2 => {
-        print("two")
-        20
-    }
-    else => 0
+let numbers = [4, -1, 7, 0, 12, 99, 3]
+var total = 0
+for n in numbers {
+  if n < 0 {
+    continue // skip negative numbers
+  }
+  if n > 50 {
+    break // stop at the first large one
+  }
+  total += n
 }
+print(total)
 ```
 
-On an **enum** scrutinee, each arm can name a variant as **`EnumName.Variant`** or, when the enum type
-is clear from context, use the **shorthand** **`Variant`** alone (same as writing the qualified name):
+```text
+23
+```
+
+To leave several nested loops at once, put them in a function and `return` from it.
+
+## `match`
+
+`match` compares a value against a list of patterns and evaluates the arm of the first one that fits. Each arm is `pattern => result`, and `else` (or `_`) matches anything:
 
 ```les
-enum Status {
-    Idle
-    Running(str)
+func status(code: int) -> str {
+  return match code {
+    200 => "OK"
+    404 => "Not Found"
+    500 => "Server Error"
+    else => "Unknown"
+  }
 }
 
-func label(s: Status) -> str {
-    return match s {
-        Idle => "idle"
-        Running(msg) => msg
-    }
-}
+print(status(404))
+print(status(418))
 ```
 
-## Loops
+```text
+Not Found
+Unknown
+```
 
-`while` runs while a condition holds. `for` / `in` iterates any **iterable** (for example `range` or a `list`):
+A `match` is an expression: it has the value of the arm that ran, so you can return it, assign it or pass it along. Used as a statement, its arms can be calls such as `print(...)`. An arm whose body is a block evaluates to the block's last expression:
 
 ```les
-var i: int = 0
-while i < 3 {
-    print(i)
-    i = i + 1
+let day = 6
+
+match day {
+  6 => print("Saturday")
+  7 => print("Sunday")
+  else => print("a weekday")
 }
-for j in range(1, 4) {
-    print("${j}")
+
+let kind = match day % 2 {
+  0 => {
+    print("checking an even day")
+    "even"
+  }
+  else => "odd"
 }
+print(kind)
 ```
 
-You can iterate a **list literal** or a **variable** that holds a list:
+```text
+Saturday
+checking an even day
+even
+```
+
+Patterns can be integer or `bool` literals (a negative number such as `-1` works too), or enum variants. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
 
 ```les
-for v in [1, 2, 3] {
-    print("${v}")
+enum Shape {
+  Circle(float)
+  Rect(float, float)
+  Empty
 }
 
-let xs: list<int> = [10, 20, 30]
-for n in xs {
-    print("${n}")
+func area(shape: Shape) -> float {
+  return match shape {
+    Circle(r) => 3.14159 * r * r
+    Rect(w, h) => w * h
+    Empty => 0.0
+  }
 }
+
+print(area(Shape.Circle(1.0)))
+print(area(Shape.Rect(2.0, 3.0)))
+print(area(Shape.Empty))
 ```
 
-## Break and continue
+```text
+3.14159
+6
+0
+```
 
-`break` leaves the innermost loop; `continue` skips to the next iteration:
+A match on any other type needs an `else` arm, even when the listed values cover every case ("Non-exhaustive match requires an else arm"). Each arm lists one pattern. [Enums](/docs/language/enums) has more on payloads, `Result` and variant shorthand.
+
+<Callout type="warn">
+Matching a `str` against string literals does not work in the current compiler: the arms never match. Compare strings with `if` and `==` instead.
+</Callout>
+
+## `return` and `exit`
+
+`return` leaves the current function, with a value if the function declares a return type. Returning early from a branch keeps the main path of a function unindented:
 
 ```les
-for k in range(1, 10) {
-    if k == 3 {
-        continue
-    }
-    if k == 7 {
-        break
-    }
-    print("${k}")
+func check(n: int) {
+  if n < 0 {
+    print("${n} is negative")
+    return
+  }
+  print("${n} is fine")
 }
+
+check(-1)
+check(2)
 ```
 
-## Terminal nodes
+```text
+-1 is negative
+2 is fine
+```
 
-A **terminal node** is a statement that **ends execution along the current path**. The two you will use most often are **`return`**, which leaves the **current function** (and yields a value when the function’s return type is not `void`), and **`exit(code)`**, which stops the **whole process** and sets the program’s exit status for the shell.
+A function with a return type must return a value on every path, or the compiler reports "Non-void function may reach end without returning".
 
-`return` is what makes early exits in `if` branches work (see [Conditionals](#conditionals)). In a `void` function you can write a bare `return` to leave immediately:
+`exit(code)` stops the whole program at once with the given exit status (0 for success). It does not run pending `defer` statements.
+
+## `defer`
+
+`defer statement` schedules a statement to run when the enclosing function ends, whichever way it ends: falling off the end or any `return`. Write the cleanup right next to the setup, and it cannot be forgotten on an early return:
 
 ```les
-func setup() -> void {
-    if not ready {
-        return
-    }
-    run()
+func process(name: str, size: int) -> bool {
+  print("open ${name}")
+  defer print("close ${name}")
+
+  if size == 0 {
+    print("${name} is empty")
+    return false
+  }
+  print("process ${size} bytes of ${name}")
+  return true
 }
+
+process("report.txt", 120)
+process("notes.txt", 0)
 ```
 
-Call **`exit(code)`** when the program should signal success or failure to the environment (conventionally `0` for success, non-zero for failure):
+```text
+open report.txt
+process 120 bytes of report.txt
+close report.txt
+open notes.txt
+notes.txt is empty
+close notes.txt
+```
+
+The rules:
+
+- Deferred statements run in reverse order: the last one registered runs first.
+- They run after the `return` value has been computed, so `defer f.close()` followed by `return f.read()` reads before closing, and a deferred statement cannot change the returned value.
+- A `defer` inside a loop body runs at the end of each pass, including passes cut short by `break` or `continue`. In the current compiler, such a statement cannot refer to the loop variable or to names declared inside the loop body ("Unknown variable name").
+- `defer` takes a single statement, not a block. To run several, call a function.
+- At the top level of a program, deferred statements run when the top-level code finishes.
 
 ```les
-if bad_condition {
-    exit(1)
+func steps() {
+  defer print("registered first, runs last")
+  defer print("registered second, runs first")
+  print("body")
 }
+
+steps()
 ```
 
-## Defer
-
-**`defer`** takes a single statement and schedules it when the **current function** exits (every `return` path and fall-through). You can **`defer`** at **module** top level too; it runs when that initial codegen pass finishes (see the [language reference](/docs/language/reference)).
-
-Deferred statements run in **LIFO** order (the **last** `defer` registered runs **first**). They run **after** the **`return`** value is computed (as in Go, Swift and Zig), so `defer r.close()` followed by `return r.read()` reads before closing, and a deferred statement cannot change the returned value. A `defer` inside a loop body runs at the end of every iteration.
-
-A common pattern is to acquire something, **`defer`** its release right away, and then **`return`**
-early wherever needed without forgetting it:
-
-```les
-func scratchLength(path: str) -> int {
-    file.write(path, "draft")
-    defer file(path).delete()
-    let text = file(path).text()
-    if text is null {
-        return -1
-    }
-    return (text as str).len()
-}
+```text
+body
+registered second, runs first
+registered first, runs last
 ```
 
-See the [language reference](/docs/language/reference) keyword list for a short summary of **`defer`** semantics.
+## See also
 
-## Next steps
-
-- [Enums](/docs/language/enums) for enum payloads and variant matching.
-- [Types](/docs/language/types) for narrowing with `is` / `is not`.
-- [Functions](/docs/language/functions)
-- [Classes](/docs/language/classes)
-- [Foreign Function Interface](/docs/language/ffi)
+- [Functions](/docs/language/functions): declaring functions, parameters and return types.
+- [Enums](/docs/language/enums): enum variants and payloads for `match`.

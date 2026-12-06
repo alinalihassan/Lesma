@@ -1,88 +1,316 @@
 ---
-title: Literals & Expressions
-description: |
-  Numeric, string, and boolean literals, operators, and expression-oriented evaluation.
-category: Language
+title: Literals and Operators
+description: How to write numbers, strings, lists and dicts in source code, and the operators that combine them.
 ---
 
-Lesma programs are built from **expressions** that evaluate to typed values. Literals are the simplest expressions.
+This page shows how to write values directly in your code (literals) and how to combine them with operators, ending with the precedence rules that decide how an expression groups.
 
 ## Numbers
 
-Integer and floating-point literals behave as you would expect; types are inferred in context or annotated explicitly (see [Types](/docs/language/types)).
-
-Integer literals may use an explicit radix prefix:
-
-- **Binary:** `0b` or `0B` followed by binary digits (`0`–`1`), e.g. `0b1010`
-- **Octal:** `0o` or `0O` followed by octal digits (`0`–`7`), e.g. `0o755`
-- **Hexadecimal:** `0x` or `0X` followed by hex digits (`0`–`9`, `a`–`f`, `A`–`F`), e.g. `0xFF`
-
-Decimal literals are unchanged. Only a single leading `0` is allowed before the radix letter; for example use `0b1`, not `00b1`.
+Integer literals are decimal by default. Prefix them with `0b`, `0o` or `0x` (or the uppercase letters) for binary, octal or hexadecimal:
 
 ```les
-let n = 0b01010101 + 0x10 + 0o17
+let decimal = 255
+let binary = 0b11111111
+let octal = 0o377
+let hex = 0xFF
+
+print(decimal == binary and binary == octal and octal == hex)
 ```
 
-An integer literal is an `int` (64-bit signed). A literal above `9223372036854775807` (the largest
-`int`) but within 64 bits is a `uint64` with exactly the written bits, so 64-bit constants can be
-written directly; one beyond 64 bits is an error. `-9223372036854775808` is the smallest `int`.
+```text
+true
+```
+
+An integer literal is an `int` (64-bit signed). A literal too large for `int` but within 64 bits is a `uint64` with exactly the bits written, so hash constants and masks can be written directly. Digit separators such as `1_000` are not supported.
 
 ```les
-let fnvOffset: uint64 = 0xcbf29ce484222325
+let fnvOffset = 0xcbf29ce484222325
+let smallest = -9223372036854775808
+
+print(fnvOffset)
+print(smallest)
 ```
 
-A floating-point literal has a fractional part, an exponent (`e` or `E`, an optional sign, then
-digits), or both:
+```text
+14695981039346656037
+-9223372036854775808
+```
+
+A floating-point literal has a fractional part, an exponent, or both. There must be a digit on each side of the dot: write `0.5` and `5.0`, not `.5` or `5.`.
 
 ```les
-let tolerance = 1e-9
-let rate = 2.5E+3
-let avogadro = 6.02e23
+let half = 0.5
+let thousand = 1e3
+let tiny = 2.5E-4
+
+print(half + thousand + tiny)
 ```
+
+```text
+1000.5
+```
+
+## Booleans and null
+
+`true` and `false` are the two `bool` values. `null` is the absence of a value; it can only be stored where the type allows it, such as an optional `int?` ([Types](/docs/language/types#optionals-and-null)).
 
 ## Strings
 
-String literals use double quotes. You can splice values into a string with **`${…}`**:
+String literals use double quotes and may span several lines; the line breaks become part of the string. A backslash starts an escape sequence:
+
+| Escape | Character |
+| --- | --- |
+| `\n` | newline |
+| `\t` | tab |
+| `\r` | carriage return |
+| `\"` | double quote |
+| `\'` | single quote |
+| `\\` | backslash |
+| `\$` | dollar sign (to write `${` without interpolating) |
+| `\e` | escape (for terminal colors) |
+| `\b` | backspace |
+| `\0` | NUL byte |
+
+Any other character after a backslash is an error ("Unknown escape sequence"). Source files are UTF-8, so you can write non-ASCII text in a literal directly.
 
 ```les
-let name: str = "Lesma"
-print("Hello, ${name}!")
-let n: int = 7
-print("n=${n}")
+print("name:\tLesma")
+print("She said \"hi\"")
+print("C:\\temp")
+print("two
+lines")
 ```
 
-An interpolated value can be a `str`, a number, a `bool`, a value whose class or enum implements
-**`Display`** (its `str()` is used, also through a `Display`-typed value), or an optional of any
-of these, which is written as its payload or `null`:
+```text
+name:	Lesma
+She said "hi"
+C:\temp
+two
+lines
+```
+
+### Interpolation
+
+`${expression}` inside a string literal inserts the value of any expression:
 
 ```les
+let name = "Ada"
+let items = ["pen", "ink"]
+let price = 2.5
 let missing: int? = null
-print("got ${missing}") // got null
+
+print("Hi ${name}, you have ${items.len()} items")
+print("first: ${items[0].toUpper()}")
+print("total: ${price * 2.0}")
+print("items: ${items}")
+print("missing: ${missing}")
+print("literal: \${name}")
 ```
 
-For calling C libraries and using nul-terminated string parameters, see [Foreign Function Interface](/docs/language/ffi).
+```text
+Hi Ada, you have 2 items
+first: PEN
+total: 5
+items: ["pen", "ink"]
+missing: null
+literal: ${name}
+```
 
-## Booleans
+You can interpolate strings, numbers, `bool`s, lists of those, optionals of those (`null` prints as `null`), and values of any class or enum that implements the `Display` trait, whose `str()` method supplies the text. A union, a dict or a class without `Display` is rejected with "Unsupported type in string interpolation". See [Traits and Generics](/docs/language/traits-generics) for implementing `Display`.
 
-Boolean literals `true` and `false` participate in logical operators (see [Control Flow](/docs/language/control-flow)).
+## Lists, dicts and tuples
 
-## Operators
-
-Arithmetic (`+`, `-`, `*`, `/`, `%`), comparison (`==`, `!=`, `<`, `>`), and logical combinations (`and`, `or`, `not`) combine expressions as you would expect.
-
-## List and dict literals
-
-You can construct **`list<T>`** and **`dict<K, V>`** values with bracket literals; the compiler infers element types when possible.
+A list literal is a comma-separated sequence in square brackets, a dict literal is `key: value` pairs in braces, and a tuple is a parenthesized list of two or more values. All of them may span several lines, with an optional trailing comma:
 
 ```les
-let nums = [1, 2, 3]
-let table: dict<str, int> = {"a": 1, "b": 2}
+let primes = [2, 3, 5, 7]
+let grid = [[1, 2], [3, 4]]
+let ports = {
+  "http": 80,
+  "https": 443,
+}
+let pair = (404, "Not Found")
+
+print(primes[3])
+print(grid[1][0])
+print(ports["https"])
+print(pair[1])
 ```
 
-See the [standard library overview](/docs/language/stdlib-overview) for types like `list` and `dict` and how they are used in practice.
+```text
+7
+3
+443
+Not Found
+```
 
-## Next steps
+The element types come from the values (`[1, 2.5]` is a `list<float>`). An empty `[]` or `{}` needs a type from its context, such as an annotation (`var names: list<str> = []`) or a parameter type; without one the compiler reports `Empty list literal requires an explicit list<T> context`. [Collections](/docs/guides/collections) covers working with lists and dicts, and [Tuples](/docs/language/tuples) covers tuples.
 
-- [Variables](/docs/language/variables) to bind names to values.
-- [Tuples](/docs/language/tuples) for fixed-size heterogeneous bundles.
-- [Functions](/docs/language/functions) to abstract computation.
+## Arithmetic
+
+| Operator | Meaning | Example | Result |
+| --- | --- | --- | --- |
+| `+` | addition; also joins two strings | `7 + 2` | `9` |
+| `-` | subtraction, or negation as a prefix | `7 - 2` | `5` |
+| `*` | multiplication | `7 * 2` | `14` |
+| `/` | division; truncates toward zero for integers | `7 / 2` | `3` |
+| `%` | remainder; takes the sign of the left operand | `-7 % 3` | `-1` |
+| `**` | power | `2 ** 10` | `1024` |
+
+Both operands of an arithmetic operator must be numbers: `"n = " + 5` is rejected with "Operator PLUS not applicable to str and int". Use interpolation instead (`"n = ${5}"`). Dividing by a literal zero is a compile error; [Types](/docs/language/types#numbers) describes overflow and mixing integer and float operands.
+
+## Comparison and equality
+
+`==`, `!=`, `<`, `<=`, `>` and `>=` produce a `bool`. Numbers compare by value, also across types (`5 == 5.0` is `true`), and strings compare by content, with `<` ordering them byte by byte.
+
+For lists, dicts and class instances, `==` asks whether both sides are the same object, not whether they have equal contents: `[1, 2] == [1, 2]` is `false`. A class can define its own `==` ([Classes](/docs/language/classes)).
+
+```les
+let a = [1, 2]
+let b = a
+
+print("apple" < "banana")
+print("lesma" == "les" + "ma")
+print(a == b)
+print(a == [1, 2])
+```
+
+```text
+true
+true
+true
+false
+```
+
+Comparisons do not chain: `1 < x < 10` is an error. Write `1 < x and x < 10`.
+
+## Logical operators
+
+`and`, `or` and `not` work on `bool` values. `and` and `or` short-circuit: the right side is evaluated only when the left side does not already decide the result, so it is safe to write `index < items.len() and items[index] > 0`. `!x` is another spelling of `not x` that binds more tightly (see the precedence table).
+
+```les
+func check(label: str, result: bool) -> bool {
+  print("evaluated ${label}")
+  return result
+}
+
+if check("left", false) and check("right", true) {
+  print("both true")
+}
+print(not true)
+```
+
+```text
+evaluated left
+false
+```
+
+## Bitwise operators
+
+On integers, `&` (and), `|` (or), `^` (xor), `~` (complement), `<<` (shift left) and `>>` (shift right, keeping the sign for signed types) work on the bits:
+
+```les
+let read = 0b100
+let write = 0b010
+var mode = read | write
+
+print(mode)
+print(mode & write != 0)
+print(mode ^ read)
+print(~0)
+print(1 << 4)
+print(-16 >> 2)
+```
+
+```text
+6
+true
+2
+-1
+16
+-4
+```
+
+Unlike C, the bitwise operators bind more tightly than comparisons, so `mode & write != 0` means `(mode & write) != 0`.
+
+## Other operators
+
+| Operator | Meaning | Page |
+| --- | --- | --- |
+| `a ?? b` | `a`, or `b` when `a` is `null` | [Types](/docs/language/types#provide-a-fallback-with-) |
+| `x as T` | convert `x` to type `T` | [Types](/docs/language/types#converting-with-as) |
+| `x is T`, `x is not T` | whether `x` holds a `T` | [Types](/docs/language/types#checking-types-with-is) |
+| `x.name`, `f(...)`, `x[i]` | member access, call, index | |
+| `await task` | the result of an async task | [Functions](/docs/language/functions#async-functions) |
+| `&x`, `*p` | address of, dereference | [FFI](/docs/language/ffi) |
+
+Assignment (`=`, `+=` and the other compound forms) is a statement, not an operator that produces a value ([Variables](/docs/language/variables#compound-assignment)).
+
+## Precedence
+
+When an expression mixes operators, those higher in this table bind more tightly. Operators on the same row group left to right, except `??`, which groups right to left.
+
+| Precedence | Operators |
+| --- | --- |
+| 1 (tightest) | `.` member access, `()` call, `[]` index |
+| 2 | prefix `-`, `!`, `~`, `*`, `&`, `await` |
+| 3 | `as` |
+| 4 | `**` |
+| 5 | `*` `/` `%` |
+| 6 | `+` `-` |
+| 7 | `<<` `>>` |
+| 8 | `&` |
+| 9 | `^` |
+| 10 | `\|` |
+| 11 | `??` |
+| 12 | `==` `!=` `<` `<=` `>` `>=` `is` `is not` |
+| 13 | `not` |
+| 14 | `and` |
+| 15 (loosest) | `or` |
+
+Some consequences that differ from other languages:
+
+```les
+print(2 ** 3 ** 2) // ** groups left to right: (2 ** 3) ** 2
+print(-2 ** 2) // prefix minus binds first: (-2) ** 2
+let fallback: int? = null
+print(fallback ?? 1 + 1) // + binds first: fallback ?? (1 + 1)
+print(not 1 == 2) // not applies to the comparison: not (1 == 2)
+```
+
+```text
+64
+4
+2
+true
+```
+
+When in doubt, add parentheses.
+
+## Long expressions
+
+An expression can continue on the next line after an operator, after an opening bracket or comma, or when the next line starts with a binary operator or a `.` method call. A `\` at the end of a line also joins it with the next one.
+
+```les
+let subtotal = 120
+let tax = 24
+let total = subtotal
+  + tax
+  - 10
+let label = "total"
+  .toUpper()
+
+print("${label}: ${total}")
+```
+
+```text
+TOTAL: 134
+```
+
+`lesma fmt` joins such lines again when the result fits on one line.
+
+## See also
+
+- [Types](/docs/language/types): the types these literals produce and converting between them.
+- [Strings](/docs/guides/strings) and [Collections](/docs/guides/collections): the methods available on strings, lists and dicts.

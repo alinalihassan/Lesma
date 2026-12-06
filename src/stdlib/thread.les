@@ -13,6 +13,11 @@
 // worker starts, reference counting is atomic, so any object may be passed between tasks.
 // Changing a shared object from several tasks still needs a `Mutex`, an `AtomicInt` or a
 // `Channel`.
+//
+// Where a program cannot start threads (WebAssembly), tasks take turns on the program's one
+// thread instead: they run when something waits for a task (`join()`, a top-level `await`), for
+// a `Condition`, or asks `isDone()`. Waiting for something no queued task will ever do stops the
+// program with an error instead of hanging.
 func extern free(ptr: *int8)
 
 // The attribute arguments are always null, passed as 0 (both are a zero in an integer register on
@@ -61,6 +66,8 @@ class Scheduler {
   static var idle: int = 0
   static var blocked: int = 0
   static var joiners: int = 0
+  // No worker threads: whoever waits runs the queued tasks itself (see runQueued).
+  static var cooperative: bool = false
 
   // The first call comes from the program's main thread, before any worker exists.
   static func start() {
@@ -76,6 +83,7 @@ class Scheduler {
     pthread_cond_init(Scheduler.ready(), 0)
     pthread_cond_init(Scheduler.finished(), 0)
     Scheduler.target = __cpu_count()
+    Scheduler.cooperative = Scheduler.target == 0
   }
   static func lock() -> *int8 {
     return Scheduler.lockAddress as *int8
@@ -98,6 +106,9 @@ class Scheduler {
   }
   // With the lock held: hand queued work to an idle worker, or start one.
   static func dispatch() {
+    if Scheduler.cooperative {
+      return
+    }
     if Scheduler.idle > 0 {
       pthread_cond_signal(Scheduler.ready())
     } else if Scheduler.workers - Scheduler.blocked < Scheduler.target {
@@ -145,22 +156,42 @@ class Scheduler {
       Scheduler.dispatch()
     }
   }
+  // With the lock held, and held again on return: runs the oldest queued coroutine or closure
+  // on this thread. False when nothing is queued.
+  static func runQueued() -> bool {
+    if Scheduler.coroutineHead < Scheduler.coroutines.len() {
+      let coroutine = Scheduler.coroutines[Scheduler.coroutineHead]
+      Scheduler.coroutineHead += 1
+      if Scheduler.coroutineHead == Scheduler.coroutines.len() {
+        Scheduler.coroutines.clear()
+        Scheduler.coroutineHead = 0
+      }
+      Scheduler.release()
+      // Runs until the coroutine suspends in an `await` or returns.
+      __coro_resume(coroutine)
+      Scheduler.acquire()
+      return true
+    }
+    if Scheduler.closureHead < Scheduler.closures.len() {
+      Scheduler.runClosure()
+      return true
+    }
+    return false
+  }
+  // Without worker threads, with the lock held: gives one queued task a turn while this thread
+  // waits for `what`. Nothing queued means nothing can ever end the wait.
+  static func takeTurn(what: str) {
+    if not Scheduler.runQueued() {
+      Scheduler.release()
+      print("panic: waiting for ${what} that no task can complete (deadlock)")
+      exit(1)
+    }
+  }
   static func work() {
     Scheduler.acquire()
     while true {
-      if Scheduler.coroutineHead < Scheduler.coroutines.len() {
-        let coroutine = Scheduler.coroutines[Scheduler.coroutineHead]
-        Scheduler.coroutineHead += 1
-        if Scheduler.coroutineHead == Scheduler.coroutines.len() {
-          Scheduler.coroutines.clear()
-          Scheduler.coroutineHead = 0
-        }
-        Scheduler.release()
-        // Runs until the coroutine suspends in an `await` or returns.
-        __coro_resume(coroutine)
-        Scheduler.acquire()
-      } else if Scheduler.closureHead < Scheduler.closures.len() {
-        Scheduler.runClosure()
+      if Scheduler.runQueued() {
+        // Ran a task.
       } else if Scheduler.workers - Scheduler.blocked > Scheduler.target {
         // The worker this one stood in for is running again.
         Scheduler.workers -= 1
@@ -192,6 +223,10 @@ export class VoidTask {
   func isDone() -> bool {
     Scheduler.start()
     Scheduler.acquire()
+    if Scheduler.cooperative and not self.finished {
+      // So a loop that polls makes progress.
+      Scheduler.runQueued()
+    }
     let done = self.finished
     Scheduler.release()
     return done
@@ -207,7 +242,11 @@ export class VoidTask {
       Scheduler.enterBlocking()
       Scheduler.joiners += 1
       while not self.finished {
-        pthread_cond_wait(Scheduler.finished(), Scheduler.lock())
+        if Scheduler.cooperative {
+          Scheduler.takeTurn("a task")
+        } else {
+          pthread_cond_wait(Scheduler.finished(), Scheduler.lock())
+        }
       }
       Scheduler.joiners -= 1
       Scheduler.blocked -= 1
@@ -353,7 +392,24 @@ export func __leaveBlocking() {
  * Number of processors the program can run threads on.
  */
 export func cpuCount() -> int {
-  return __cpu_count()
+  let count = __cpu_count()
+  if count < 1 {
+    return 1
+  }
+  return count
+}
+
+// Without worker threads: whether the program runs its tasks on one thread, and a turn for one
+// queued task while the caller waits for `what` (see Scheduler.takeTurn).
+export func __cooperative() -> bool {
+  Scheduler.start()
+  return Scheduler.cooperative
+}
+
+export func __takeTurn(what: str) {
+  Scheduler.acquire()
+  Scheduler.takeTurn(what)
+  Scheduler.release()
 }
 
 /**
@@ -362,7 +418,7 @@ export func cpuCount() -> int {
  */
 export func parallelMap<T, U>(items: list<T>, f: func(T) -> U) -> list<U> {
   let n = items.len()
-  var workers = __cpu_count()
+  var workers = cpuCount()
   if workers > n {
     workers = n
   }
@@ -427,24 +483,39 @@ export class Mutex {
  */
 export class Condition {
   private var handle: *int8
+  // How often the condition was signalled (what `wait` watches without worker threads).
+  private var signals: int
 
   func new() {
     // pthread_cond_t is 48 bytes on macOS and Linux.
     self.handle = calloc(1, 64)
+    self.signals = 0
     pthread_cond_init(self.handle, 0)
   }
   /** Atomically unlocks `mutex` and sleeps until signalled; holds `mutex` again on return. */
   func wait(mutex: Mutex) {
+    if __cooperative() {
+      // Only another task can signal: let the queued ones run until one does.
+      let seen = self.signals
+      mutex.unlock()
+      while self.signals == seen {
+        __takeTurn("a condition")
+      }
+      mutex.lock()
+      return
+    }
     __enterBlocking()
     pthread_cond_wait(self.handle, mutex.handle)
     __leaveBlocking()
   }
   /** Wakes one waiting thread. */
   func signal() {
+    self.signals += 1
     pthread_cond_signal(self.handle)
   }
   /** Wakes every waiting thread. */
   func broadcast() {
+    self.signals += 1
     pthread_cond_broadcast(self.handle)
   }
   func deinit() {

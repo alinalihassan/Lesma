@@ -1,50 +1,87 @@
 ---
 title: Comments
-description: |
-  Line comments, line continuation, and how leading comments become documentation in the Lesma LSP.
-category: Language
+description: Line and block comments, and doc comments that your editor shows on hover.
 ---
 
-Use comments to explain **why** non-obvious code exists; let types and names carry the **what**.
+Comments are notes for people reading the code; the compiler ignores them. This page covers the two comment forms and the doc comments that the Lesma language server shows in your editor.
 
-## Line comments
+## Line and block comments
 
-`//` starts a line comment through the end of the line.
+`//` starts a comment that runs to the end of the line. It can sit on a line of its own or after code:
 
 ```les
-// Compute the next value
-let n = x + 1
+// Convert a temperature from Celsius to Fahrenheit.
+let celsius = 21.5
+let fahrenheit = celsius * 9.0 / 5.0 + 32.0 // exact, no rounding
+
+print(fahrenheit)
 ```
 
-## Block comments
+```text
+70.7
+```
 
-Lesma also supports JavaScript/TypeScript-style block comments:
+`/*` starts a block comment that runs until the next `*/`, across as many lines as needed. Block comments do not nest: the first `*/` ends the comment, even if another `/*` came after the opening one.
 
 ```les
 /*
- * Explain a larger chunk of logic.
- * These can span multiple lines.
+ * Prices are stored in cents to avoid
+ * rounding errors with floats.
  */
-let n = x + 1
+let priceInCents = 1999
+
+print(priceInCents / 100)
 ```
 
-## Documentation in the LSP
+```text
+19
+```
 
-When a `/* ... */` block sits **immediately above** a declaration, with only blank lines between the comment block and the declaration, the Lesma language server treats that text as **Markdown documentation** for the symbol. It is shown in **hover** (and in completion detail where applicable), so editors can surface the same prose you keep in source.
+Put comments on their own lines or at the end of a line. `lesma fmt` keeps those, but it can drop a comment placed in the middle of an expression, such as between the elements of a multi-line list.
 
-This applies to major declarations such as **functions**, **methods**, **classes**, **enums**, and **traits**—the same pattern you would use to document an API in-tree.
+## Doc comments
 
-## Line continuation
+A comment placed directly above a function, method, class, enum or trait documents it. The [language server](/docs/getting-started/editor-lsp) shows the text when you hover over the name anywhere it is used, and in the completion list. Two forms are recognized:
 
-A `\` at the end of a physical line continues the statement on the next line:
+- A block comment that opens with `/**`. A leading `*` on each line is removed.
+- One or more consecutive `//` lines.
+
+Blank lines between the comment and the declaration are allowed. The text is rendered as Markdown, so you can use backticks, lists and links in it.
 
 ```les
-let x = \
-    100 + \
-    1
+/**
+ * Returns the larger of `a` and `b`.
+ *
+ * Equal values return `a`.
+ */
+func larger(a: int, b: int) -> int {
+  if b > a {
+    return b
+  }
+  return a
+}
+
+// A point on a 2D grid.
+class Point {
+  var x: int
+  var y: int
+
+  // Distance from the origin, moving only along the grid.
+  func manhattan() -> int {
+    return larger(self.x, -self.x) + larger(self.y, -self.y)
+  }
+}
+
+print(Point(3, -4).manhattan())
 ```
 
-## Next steps
+```text
+7
+```
 
-- [Literals & Expressions](/docs/language/literals) for the full tutorial order.
-- [Traits & Generics](/docs/language/traits-generics) for traits and `impl` syntax.
+The prelude and the standard library are documented this way, with `@param` and `@returns` lines for parameters and results; those lines are shown as written, not given special formatting. A plain `/*` comment (with one star) above a declaration is not treated as documentation.
+
+## See also
+
+- [Editor and LSP](/docs/getting-started/editor-lsp): setting up the language server in your editor.
+- [Literals and Operators](/docs/language/literals#long-expressions): splitting a long expression over several lines.

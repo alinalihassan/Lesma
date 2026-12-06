@@ -1,6 +1,6 @@
 func extern printf(fmt: cstr, ...)
 
-func extern scanf(fmt: cstr, ...) -> int
+func extern scanf(fmt: cstr, ...) -> int32
 
 export func extern calloc(count: int, size: int) -> *int8
 
@@ -1437,7 +1437,7 @@ export func input(prompt: str) -> str {
   }
   var line: cstr = calloc(4096, 1) as cstr
   var ignored: cstr = calloc(2, 1) as cstr
-  let read: int = scanf("%4095[^\n]", line)
+  let read: int32 = scanf("%4095[^\n]", line)
 
   if read == 0 {
     scanf("%1c", ignored)

@@ -8,6 +8,8 @@ The playground UI lives in this app at [`/playground`](./app/routes/playground.t
 
 The Vite build (`bun run build`) is only **browser assets**. Production ships **`tools/playground/Dockerfile`** (or `bun run dev` / `wrangler deploy` there): one process serves `build/client` **and** **`/api`** (`lesma run`, compile, `lesma-lsp`). Use **`tools/playground/wrangler.jsonc`** on Cloudflare (Workers + **Containers**).
 
+**Running programs needs no server:** the playground compiles and runs them in the page with the compiler built for the web, which must be in `public/lesma/` (`scripts/build-web.sh --install` from the repository root; the directory is not checked in). A static `build/client` is enough for that; the server is only what the editor's LSP features talk to. Programs need 64-bit WebAssembly memories (Chrome/Edge 133+, Firefox 134+; not Safari, where Run reports that).
+
 ## Commands
 
 From `tools/docs`:
@@ -16,6 +18,7 @@ From `tools/docs`:
 - `bun run dev` — dev server on **port 5174**. Run the Bun API from `tools/playground` (`bun run dev`, default **8080**) so `/api` and LSP WebSockets work; Vite proxies `/api` to that server (see [`vite.config.ts`](./vite.config.ts)).
 - `bun run build` — production client build under `build/client/` (prerendered HTML + SPA assets).
 - `bun run types:check` — React Router typegen, MDX codegen, and `tsc`.
+- `bun run examples:check` — compiles and runs every Lesma code block in `content/` with the compiler in `build/Debug` (or `LESMA=<path>`). Each block must be a complete program; mark the exceptions ```` ```les nocheck ````. Those are also the blocks that get a **Run** button on the site.
 - **`bun run deploy:cloudflare`** — runs **`deploy:cloudflare`** in `tools/playground` (Workers + **Containers** with the unified image).
 - **`bun run dev:cloudflare`** — `wrangler dev` from `tools/playground`.
 

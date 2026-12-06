@@ -1,0 +1,18 @@
+```les
+// No main function: a program starts at its first statement.
+func greet(name: str) -> str {
+  return "Hello, ${name}!"
+}
+
+let languages = ["Lesma", "world"]
+for name in languages {
+  print(greet(name))
+}
+
+// Types are checked at compile time and inferred where they are obvious.
+var total = 0
+for n in range(1, 11) {
+  total += n
+}
+print("1 + 2 + ... + 10 = ${total}")
+```

@@ -181,10 +181,14 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
         reuseExistingLocal ? nullptr : std::make_unique<Value>(localName, funcSymbol->getType());
     Value* targetSymbol = reuseExistingLocal ? localSymbol : symbol.get();
     targetSymbol->setCategory(ValueCategory::CALLABLE_SYMBOL);
-    auto* fn =
-        isJit ? llvm::cast<Function>(
-                    theModule->getOrInsertFunction(sym->getMangledName(), fTy).getCallee())
-              : Function::Create(fTy, Function::ExternalLinkage, sym->getMangledName(), *theModule);
+    // A module imported twice (`import m`, then `from m import f as g`) declares each function
+    // once: a second declaration would be renamed by LLVM (`name.1`) and never be defined.
+    llvm::Function* declared = theModule->getFunction(sym->getMangledName());
+    auto* fn = declared != nullptr && declared->getFunctionType() == fTy ? declared
+               : isJit ? llvm::cast<Function>(
+                             theModule->getOrInsertFunction(sym->getMangledName(), fTy).getCallee())
+                       : Function::Create(fTy, Function::ExternalLinkage, sym->getMangledName(),
+                                          *theModule);
     targetSymbol->setType(funcSymbol->getType());
     targetSymbol->getType()->setLlvmType(fTy);
     targetSymbol->setLlvmValue(fn);

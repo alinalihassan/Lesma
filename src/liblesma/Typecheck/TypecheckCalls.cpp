@@ -299,7 +299,7 @@ auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& r
     }
   };
   if (name == "__cpu_count") {
-    // __cpu_count() -> int: processors online.
+    // __cpu_count() -> int: processors online; 0 where a program cannot start threads.
     requireArgs(0U);
     result = std::make_unique<Value>(types.integer(64, true));
     return true;

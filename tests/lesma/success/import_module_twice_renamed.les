@@ -1,0 +1,15 @@
+// A module imported whole and then by name with a rename declares each function once: the
+// second declaration used to be renamed by LLVM (`name.1`), which a compiled program could
+// not link (the JIT resolved it by accident).
+import math
+from math import round as nearest
+
+if nearest(2.5) != 3 {
+  exit(1)
+}
+if math.round(2.5) != 3 {
+  exit(2)
+}
+if math.abs(-4) != 4 {
+  exit(3)
+}

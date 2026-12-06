@@ -1,110 +1,183 @@
 ---
 title: CLI Reference
-description: |
-  lesma run, lesma compile, les.json projects, flags, optimization, and debugging options.
-category: Tooling
+description: The lesma command's subcommands, flags, les.json projects and environment variables.
 ---
 
-The **`lesma`** executable is the user-facing compiler driver. Every invocation uses a **subcommand** (`run` or `compile`).
+The `lesma` executable compiles, runs and formats Lesma code. This page lists its subcommands and
+every flag they take, how projects with a `les.json` work, and the environment variables the
+compiler reads.
 
-## Global flags
+```bash
+lesma run app.les                 # compile in memory and run
+lesma compile app.les             # build the executable ./app
+lesma compile --release app.les   # the same, optimized
+lesma fmt src                     # format every .les file under src
+```
 
-These apply before the subcommand:
-
-| Flag | Description |
-| --- | --- |
-| `-h`, `--help` | Print help and exit (also available on each subcommand). |
-| `-v`, `--version` | Print the Lesma version and exit. |
-| `-s`, `--subcommands` | Expand help to include each subcommand’s flags (use with `--help`). |
-
-Example:
+Every invocation names a subcommand. Each one has its own help:
 
 ```bash
 lesma --help
-lesma -s run --help
+lesma run --help
 ```
-
-## `lesma run`
-
-JIT-compile and run a `.les` file or a [project](#projects-lesjson) (typical development flow).
-
-**Usage:** `lesma run [options] [file | project] [-- program arguments]`
 
 | Option | Description |
 | --- | --- |
-| `<file>` | Lesma source file. Everything after it is passed to the program: `lesma run app.les a b`. A `--` right after the file is an optional separator and is not passed: `lesma run app.les -- a b`. |
-| `<project>` | A directory with a `les.json`, or the `les.json` itself. Default: the project of the current directory. The program's arguments follow `--`: `lesma run -- a b`. |
-| `--release` | Optimized build. Without it, a **debug** build: unoptimized, fastest to compile. |
-| `-g`, `--debug-info` | Emit LLVM debug metadata (use with `-d ir` to print IR with debug; best without **`--release`**). |
-| `--no-warnings` | Do not print compiler warnings to **stderr**. |
-| `-d`, `--debug [what…]` | Compiler debug output. Values: **`lexer`**, **`ast`**, **`ir`**, **`all`**. May be repeated; if `-d` is given with **no** values, it defaults to **`all`**. |
-| `-t`, `--timer` | Enable compiler timing output. |
+| `-h`, `--help` | Print help and exit. Works after any subcommand too. |
+| `-v`, `--version` | Print the compiler's version. |
+| `-s`, `--subcommands` | With `--help`, also list each subcommand's options. |
 
-```bash
-lesma run path/to/file.les             # debug build
-lesma run --release path/to/file.les   # optimized
-lesma run                              # the project of the current directory
-lesma run path/to/project -- a b       # a project, with program arguments
+## lesma run
+
+```text
+lesma run [options] [file | project] [program arguments]
 ```
 
-## `lesma compile`
+Compiles a program and runs it in the same process, without writing an executable. The input is a
+`.les` file, or a [project](#projects-lesjson); with neither, it is the project of the current
+directory.
 
-Compile a `.les` file (or a [project](#projects-lesjson)'s entry file) and its imports ahead of time and link them (with the bundled LLD) into a native executable.
+The compiled code is cached (see [`LESMA_CACHE_DIR`](#environment-variables)), so running a
+program again after a small change only recompiles what changed. The program's exit code becomes
+`lesma`'s exit code.
 
-**Usage:** `lesma compile [options] [file | project]`
+### Program arguments
+
+Everything after the source file is passed to the program, not read by `lesma`. A project run has
+no file name to mark where the arguments start, so they follow `--`:
+
+```bash
+lesma run app.les input.txt --verbose      # the program gets input.txt and --verbose
+lesma run app.les -- input.txt             # a -- right after the file is skipped
+lesma run -- input.txt                     # the project of the current directory
+lesma run path/to/project -- input.txt
+```
+
+Options for `lesma` itself go before the file: `lesma run --release app.les`, not
+`lesma run app.les --release`.
+
+<Callout type="info">
+The standard library has no function to read the arguments yet.
+</Callout>
+
+## lesma compile
+
+```text
+lesma compile [options] [file | project]
+```
+
+Compiles a program and links it into a native executable, with the linker built into `lesma`. On
+macOS the executable links only libSystem; on Linux, glibc. Neither needs Xcode, an SDK, a system
+C compiler or libc development packages.
+
+The output is the source file's name without `.les`, in the current directory
+(`lesma compile src/app.les` writes `./app`), or `build/<name>` for a project. `-o` chooses another path; its
+directory must already exist.
+
+```bash
+lesma compile app.les -o bin/app
+lesma compile --release app.les
+lesma compile --target wasm app.les      # writes ./app.wasm
+```
+
+`--target wasm` builds a WebAssembly module instead of an executable for your machine; see
+[WebAssembly](/docs/tooling/webassembly) for how to run it.
+
+## Options for run and compile
 
 | Option | Description |
 | --- | --- |
-| `<file>` | Lesma source file. |
-| `<project>` | A directory with a `les.json`, or the `les.json` itself. Default: the project of the current directory. |
-| `-o`, `--output <path>` | Output executable (default: the source file name without its extension, in the current directory, e.g. **`hello`** for `hello.les`; for a project, **`build/<name>`** beside its `les.json`; the `build` directory is created if needed). The intermediate `<path>.o` is removed after linking unless `-g` is given. |
-| `--release` | Optimized executable. Without it, a **debug** build: unoptimized, fastest to compile. |
-| `-g`, `--debug-info` | Emit **DWARF** debug info in the object file (and LLVM debug metadata; best without **`--release`** for sensible debugging). |
-| `--no-warnings` | Do not print compiler warnings to **stderr**. |
-| `-d`, `--debug [what…]` | Same as **`run`**: **`lexer`**, **`ast`**, **`ir`**, **`all`**; bare **`-d`** means **`all`**. |
-| `-t`, `--timer` | Enable compiler timing output. |
+| `--release` | Optimized build. Without it you get a debug build: unoptimized, and the fastest to compile. |
+| `-o`, `--output <path>` | `compile` only. Where to write the executable. |
+| `--target wasm` | `compile` only. Build a WebAssembly module. |
+| `-g`, `--debug-info` | Emit debug information. With `compile`, you can set breakpoints by file and line in LLDB or GDB; the object file (`<output>.o`) is kept, because on macOS the debugger reads the DWARF from it. With `run`, the metadata shows up in `-d ir`. Works best without `--release`. |
+| `--no-warnings` | Do not print warnings. Errors are still printed. |
+| `-t`, `--timer` | Print how long each compiler phase took (reading, lexing, parsing, type checking, code generation, then linking or JIT and execution), with a line per file. |
+| `-d`, `--debug <what>...` | Print the compiler's intermediate output: `lexer` (tokens), `ast` (syntax tree), `ir` (LLVM IR), or `all`. With no value, `all`. |
+| `--time-passes` | Print how long each LLVM pass took. Passes only run on a cache miss: combine with `LESMA_NO_CACHE=1`. |
+| `--time-trace <file>` | Write a Chrome trace of the compilation (compiler phases and LLVM passes, on every thread), for [ui.perfetto.dev](https://ui.perfetto.dev). |
+| `--arc-debug` | At exit, report how many reference-counted objects are still alive. For finding leaks. |
+| `--arc-trace` | Print a line for every allocation, retain, release and free of a reference-counted object. |
+
+All diagnostic output goes to standard error. `-d` accepts several values, so it also takes the
+file name that follows it as a value and fails. Put another option between them:
 
 ```bash
-lesma compile path/to/app.les                    # writes ./app (debug build)
-lesma compile --release path/to/app.les -o bin/app
-./bin/app
-lesma compile                                    # the current project: writes build/<name>
+lesma run -d ir --release app.les    # optimized LLVM IR, then the program's output
+lesma compile app.les -d ir          # compile has no program arguments, so this order works too
 ```
 
-## Projects (`les.json`)
+## lesma fmt
 
-A project is a directory with a **`les.json`**, Lesma's counterpart of `package.json`. It is JSON in which `//` and `/* */` comments and trailing commas are allowed:
+```text
+lesma fmt [-w width] [paths...]
+```
+
+Formats Lesma files in place: two-space indentation, spaces around operators, and long expressions
+wrapped over several lines. A directory is formatted recursively, and with no paths, `lesma fmt`
+formats the current directory. It prints the path of each file it changed.
+
+| Option | Description |
+| --- | --- |
+| `-w`, `--width <n>` | The line width to wrap long lines at. Default: 100. |
+
+The language server formats with the same rules, so formatting on save in an
+[editor](/docs/getting-started/editor-lsp) gives the same result.
+
+## Projects (les.json)
+
+A project is a directory with a `les.json` file that names the program and its entry file. Inside
+it, `lesma run` and `lesma compile` need no file name, from the project directory or any directory
+below it.
 
 ```jsonc
 {
-  "name": "hello",         // required: letters, digits, - and _
-  "version": "0.1.0",      // required: MAJOR.MINOR.PATCH, optionally -prerelease and +build
+  "name": "greeter",          // required
+  "version": "0.1.0",         // required
   "description": "Says hello",
-  "entry": "src/main.les", // optional; default: main.les
+  "entry": "src/main.les",    // default: main.les
 }
 ```
 
+The file is JSON that also allows `//` and `/* */` comments and trailing commas.
+
 | Field | Description |
 | --- | --- |
-| `name` | Required. The project's name, and the name of the executable: `lesma compile` writes it to **`build/<name>`** in the project. |
-| `version` | Required. A [semantic version](https://semver.org). |
+| `name` | Required. Letters, digits, `-` and `_`, starting with a letter or digit. `lesma compile` writes the executable to `build/<name>` beside the `les.json`, creating `build` if needed. |
+| `version` | Required. A [semantic version](https://semver.org): `MAJOR.MINOR.PATCH`, optionally followed by `-prerelease` and `+build`. |
 | `description` | Optional. |
-| `entry` | Optional. The program's main source file, relative to the `les.json` (default **`main.les`**). |
+| `entry` | Optional. The program's main file, relative to the `les.json`. Default: `main.les`. |
 
-Other fields are ignored, with a warning.
+Any other field is ignored, with a warning.
 
-With no file argument, **`lesma run`** and **`lesma compile`** use the `les.json` of the current directory, or of the nearest parent directory that has one, so they work anywhere inside a project. A directory or a `les.json` can also be named: `lesma run path/to/project`. Naming a source file ignores any `les.json` around it.
+`run` and `compile` choose their input like this:
+
+| Argument | Input |
+| --- | --- |
+| none | The `les.json` in the current directory or the nearest parent directory that has one. |
+| a directory | That directory's `les.json`. |
+| a `les.json` file | That project. |
+| a `.les` file | That file alone. Any `les.json` around it is ignored. |
+
+The entry file imports the project's other files with `import "file.les"`; see
+[Modules & Imports](/docs/language/modules). A project has no dependencies section: the standard
+library ships with the compiler, and there is no package manager yet.
 
 ## Environment variables
 
 | Variable | Effect |
 | --- | --- |
-| `LESMA_STDLIB` | Directory of the standard library to compile against, or `embedded` for the copy built into `lesma`. By default `lesma` uses a `stdlib` directory next to its `bin/` directory if there is one (for a compiler run from its build tree, the repository's `src/stdlib`), and otherwise its built-in copy, so the `lesma` executable works on its own. |
-| `LESMA_CACHE_DIR` | Where compiled objects are cached (default `~/.lesma/cache`). |
-| `LESMA_NO_CACHE` | Set to any value to disable the object cache. |
-| `MACOSX_DEPLOYMENT_TARGET` | Oldest macOS that executables from `lesma compile` run on (default `13.0`), as for clang and rustc. Linking needs no Xcode or SDK. |
+| `LESMA_CACHE_DIR` | Directory of the object cache. Default: `~/.lesma/cache`. |
+| `LESMA_NO_CACHE` | Any non-empty value turns the object cache off, so every run compiles from scratch. The precompiled standard library is still used. |
+| `LESMA_STDLIB` | Directory of the standard library to compile against, or `embedded` for the copy inside the `lesma` executable. |
+| `MACOSX_DEPLOYMENT_TARGET` | The oldest macOS version that executables from `lesma compile` run on. Default: `13.0`. |
 
-## Next steps
+Without `LESMA_STDLIB`, the compiler uses the first standard library it finds of: a `stdlib` or
+`share/lesma/stdlib` directory in the installation it belongs to (a release archive), the source
+tree a locally built compiler was built from, and the copy inside the executable. Error messages
+show the built-in copy's files under `/<lesma-stdlib>/`.
 
-- [Build From Source](/docs/getting-started/build-from-source) if you are compiling Lesma yourself.
-- [Hello World](/docs/getting-started/first-program) for a minimal edit–run loop.
+## See also
+
+- [Hello World](/docs/getting-started/first-program): a first run and compile.
+- [WebAssembly](/docs/tooling/webassembly): building and running `--target wasm` modules.

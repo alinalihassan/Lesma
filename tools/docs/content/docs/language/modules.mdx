@@ -1,72 +1,209 @@
 ---
-title: Modules & Imports
-description: |
-  import and from forms, exports, and organizing programs into multiple files.
-category: Language
+title: Modules
+description: Splitting a program across files with import, import as, from ... import and export, using standard library modules, and module-level code.
 ---
 
-Lesma programs split across **modules** (typically one `.les` file per unit of compilation, plus imports).
+Every `.les` file is a module. This page shows how to use another file's functions, classes and
+globals, how standard library modules are imported, what `export` does, and when a module's
+top-level code runs.
 
-## Import a file
+## Importing a file
 
-```les
-import "other.les"
-```
+`import` takes the path of another file in quotes, relative to the file that contains the `import`.
+The module's names are then reached through the file's name without `.les`:
 
-Paths are resolved relative to the file doing the import (and the compiler’s standard-library roots for bundled modules).
-
-## Import symbols
-
-Selective imports:
-
-```les
-from time import sleep as sleep_test
-from "class.les" import Animal
-```
-
-## Qualified names
-
-After `import json` (or `import json as j`), the module's exported names are reached through the
-module name, types included: write `json.Json` anywhere a type goes, call constructors and
-static methods as `mod.Point(1, 2)` / `mod.Point.origin()`, and name enum variants as
-`mod.Color.Red`.
-
-```les
-import json
-
-func describe(value: json.JsonValue?) -> str {
-  return "${value}"
+```les nocheck title="geometry.les"
+export class Point {
+  var x: float
+  var y: float
 }
 
-let pending: list<json.JsonErr> = []
+export func distance(a: Point, b: Point) -> float {
+  let dx = a.x - b.x
+  let dy = a.y - b.y
+  return squareRoot(dx * dx + dy * dy)
+}
+
+func squareRoot(x: float) -> float {
+  var guess = x / 2.0
+  for i in range(0, 20) {
+    guess = (guess + x / guess) / 2.0
+  }
+  return guess
+}
 ```
 
-`from m import name` also works for exported globals: `from math import pi`.
+```les nocheck title="main.les"
+import "geometry.les"
 
-## Star imports
+let a = geometry.Point(0.0, 0.0)
+let b = geometry.Point(3.0, 4.0)
+print(geometry.distance(a, b))
+```
 
-Import every exported name from a module:
+```text
+5
+```
+
+Run the program by naming the main file, `lesma run main.les`; the compiler finds and compiles the
+imported files itself.
+
+The qualified name works anywhere the imported name could go: calls (`geometry.distance(a, b)`),
+constructors (`geometry.Point(...)`), static members (`geometry.Point.origin()`), enum variants
+(`shapes.Kind.Small`), and types in annotations (`func f(p: geometry.Point)`,
+`list<geometry.Point>`).
+
+Paths can lead into subdirectories, and an imported file's own imports are relative to that file:
+
+```les nocheck title="text/format.les"
+import "pad.les"
+
+export func title(s: str) -> str {
+  return pad.around(s.toUpper(), "*")
+}
+```
+
+```les nocheck title="main.les"
+import "text/format.les"
+
+print(format.title("report"))
+```
+
+Here `pad.les` is `text/pad.les`, next to `format.les`. A missing file is reported at the
+`import`: ``Cannot find `pad.les` to import``.
+
+## Choosing names: `as` and `from`
+
+`import ... as name` picks the name the module is reached through. Use it to shorten a name, to
+avoid a clash, or when the file name is not a valid identifier (`import "my-utils.les" as utils`):
+
+```les nocheck title="main.les"
+import "geometry.les" as geo
+
+func origin() -> geo.Point {
+  return geo.Point(0.0, 0.0)
+}
+
+print(geo.distance(origin(), geo.Point(6.0, 8.0)))
+```
+
+`from ... import` brings specific names in directly, so they are used without a prefix. Each name
+can be renamed with `as`:
+
+```les nocheck title="main.les"
+from "geometry.les" import Point, distance as dist
+
+print(dist(Point(0.0, 0.0), Point(6.0, 8.0)))
+```
+
+`from ... import *` brings in every exported name. Two star imports that export the same name are an
+error (``Import * conflicts: `x` is already imported from another module``). Star imports make it
+harder to see where a name comes from, so prefer naming what you use.
+
+You can import the same module several times under different names, and from different files; it
+is still one module, compiled and initialized once.
+
+## Standard library modules
+
+A standard library module is imported by its bare name, without quotes or `.les`. The same forms
+work:
 
 ```les
-from "helpers.les" import *
+import math
+import time as clock
+from math import floor, round as nearest
+
+print(math.abs(-4))
+print(floor(2.7))
+print(nearest(2.5))
+clock.sleep(0.01)
+print("done")
 ```
 
-A module's names replace the prelude's names they share; two star-imported modules that export the
-same name are an error.
-
-## Export
-
-Mark declarations **export** when other modules should see them (`export class`, `export func`,
-`export enum`, `export type`, `export trait`, `export let`, `export var`, …).
-
-Type aliases can be exported and imported the same way as functions and nominal types:
-
-```les
-export type MaybeNum = int?
+```text
+4
+2
+3
+done
 ```
 
-## Next steps
+The modules are `fs`, `json`, `math`, `thread` and `time`; the
+[standard library overview](/docs/guides/overview) describes them. A bare name that is not one of
+them is an error, which points you at the quoted form if you meant a file of your own:
 
-- [Standard Library Overview](/docs/language/stdlib-overview)
-- [Types](/docs/language/types) for aliases, unions, and annotations.
-- [CLI Reference](/docs/tooling/cli) for compiling multi-file programs.
+```text
+Error: No module named `nosuchmodule` in the standard library (a file of your own is imported by path: `import "nosuchmodule.les"`)
+```
+
+The prelude (`print`, `str`, `list`, `dict`, `range`, `Result` and the built-in traits) needs no
+import: every file sees it.
+
+## Exporting
+
+Put `export` in front of a declaration to make it part of the module's interface: `export func`,
+`export class`, `export enum`, `export trait`, `export type`, `export let` and `export var`. Keep
+helpers like `squareRoot` above unexported.
+
+Only exported names are brought in by `from ... import *`, and only exported types can be named in
+annotations through the module (`geometry.Point`). A function that is generic or called from generic
+code may still use the module's unexported helpers; Lesma arranges that for you.
+
+<Callout type="warn">
+`export` is not yet enforced everywhere: a non-exported function or class can still be reached with
+`module.name` or `from module import name`. Do not rely on that; it will become an error.
+</Callout>
+
+## Module-level code and globals
+
+A module's top-level statements run once, when the program starts, before the code of the module
+that imports it. Top-level variables are globals that live for the whole program. An exported `var`
+can be read and assigned from other modules, and every name for it refers to the same variable:
+
+```les nocheck title="config.les"
+print("loading config")
+
+export let appName = "demo"
+export var verbose = false
+
+export func describe() -> str {
+  return "${appName} (verbose: ${verbose})"
+}
+```
+
+```les nocheck title="main.les"
+import "config.les"
+from "config.les" import verbose
+
+print("main starts")
+config.verbose = true
+print(verbose)
+print(config.describe())
+```
+
+```text
+loading config
+main starts
+true
+demo (verbose: true)
+```
+
+An exported `let` cannot be assigned from outside (`Cannot assign to immutable variable appName`).
+Destructuring is not allowed in an exported declaration (`export let a, b = ...`).
+
+Two modules cannot import each other, directly or through others: the compiler reports
+`Circular import detected` with the path of the file that closes the cycle. Move what both need into
+a third module that each imports.
+
+## Projects
+
+A directory with a `les.json` manifest is a project. The manifest names the project and its entry
+file (`main.les` unless `entry` says otherwise), so `lesma run` and `lesma compile` with no file
+argument build the project of the current directory, and `lesma compile` writes the executable to
+`build/<name>`. Imports inside the project work exactly as described above. See
+[the CLI reference](/docs/tooling/cli) for the manifest's fields.
+
+## See also
+
+- [Standard library overview](/docs/guides/overview) for what each module offers.
+- [Classes](/docs/language/classes) and [Traits and Generics](/docs/language/traits-generics) for
+  the declarations you export.

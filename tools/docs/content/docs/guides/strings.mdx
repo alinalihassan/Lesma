@@ -1,0 +1,463 @@
+---
+title: Strings
+description: Every method of the built-in str type, from slicing and searching to splitting, case and number conversion.
+---
+
+`str` is Lesma's text type. This page walks through what you can do with a string: measure and index it, search it, change its case and whitespace, split and join it, and convert it to and from numbers. A table of every method closes the page.
+
+`str` is part of the prelude, so none of this needs an import.
+
+## Length and bytes
+
+A string holds UTF-8 text, and its methods count in bytes, not characters. `len()` is the number of bytes:
+
+```les
+print("hello".len())
+print("héllo".len()) // é takes two bytes in UTF-8
+print("".isEmpty())
+```
+
+```text
+5
+6
+true
+```
+
+Indexes and lengths throughout this page are byte positions. For ASCII text, a byte is a character, so this only matters when your text contains accented letters, emoji or other non-ASCII characters.
+
+## Indexing and slicing
+
+`s[i]` is the one-byte string at position `i`, counting from 0. `get(i)` (or its alias `charAt(i)`) does the same but returns `null` when `i` is out of range:
+
+```les
+let word = "Lesma"
+print(word[0])
+print(word[4])
+print(word.get(1))
+print(word.get(10))
+```
+
+```text
+L
+a
+e
+null
+```
+
+<Callout type="warn">
+`s[i]` does not check its index: reading past the end gives garbage instead of an error. Use `get(i)` when the index might be out of range.
+</Callout>
+
+`slice(start, end)` returns the bytes from `start` up to, but not including, `end`. Negative positions count from the end, and positions past either end are clamped, as in Python's `s[start:end]`. `slice(start)` goes to the end of the string. `substring(start, length)` takes a length instead of an end position:
+
+```les
+let path = "docs/guide.txt"
+print(path.slice(0, 4))
+print(path.slice(5))
+print(path.slice(-3))
+print(path.slice(5, -4))
+print(path.substring(5, 5))
+```
+
+```text
+docs
+guide.txt
+txt
+guide
+guide
+```
+
+## Searching
+
+```les
+let line = "the cat sat on the mat"
+print(line.contains("sat"))
+print(line.startsWith("the"))
+print(line.endsWith("hat"))
+print(line.indexOf("at"))
+print(line.lastIndexOf("at"))
+print(line.indexOf("dog"))
+print(line.count("the"))
+```
+
+```text
+true
+true
+false
+5
+20
+null
+2
+```
+
+`indexOf` and `lastIndexOf` return an `int?`: the byte position of the first (or last) match, or `null` when there is none. Check for `null` before using the result:
+
+```les
+let email = "ada@example.com"
+let at = email.indexOf("@")
+if at is null {
+  print("not an email address")
+} else {
+  print("user: ${email.slice(0, at)}")
+  print("domain: ${email.slice(at + 1)}")
+}
+```
+
+```text
+user: ada
+domain: example.com
+```
+
+`count` counts non-overlapping occurrences, so `"aaaa".count("aa")` is 2.
+
+## Case and character classes
+
+`toUpper()` and `toLower()` change the ASCII letters A to Z and leave every other byte alone, so accented letters keep their case:
+
+```les
+print("Hello, World".toUpper())
+print("Hello, World".toLower())
+print("Émile".toUpper())
+```
+
+```text
+HELLO, WORLD
+hello, world
+ÉMILE
+```
+
+`isDigit()`, `isAlpha()`, `isAlnum()` and `isSpace()` return `true` when the string is not empty and every byte is an ASCII digit, letter, letter or digit, or whitespace:
+
+```les
+print("2026".isDigit())
+print("12a".isDigit())
+print("abc".isAlpha())
+print("abc123".isAlnum())
+print(" \t\n".isSpace())
+print("".isDigit())
+```
+
+```text
+true
+false
+true
+true
+true
+false
+```
+
+## Trimming and padding
+
+`trim()` removes ASCII whitespace (spaces, tabs, line breaks) from both ends, `trimStart()` and `trimEnd()` from one end. `removePrefix` and `removeSuffix` remove a given piece if it is there:
+
+```les
+let raw = "   padded   "
+print("[${raw.trim()}]")
+print("[${raw.trimStart()}]")
+print("[${raw.trimEnd()}]")
+print("v1.2.0".removePrefix("v"))
+print("report.txt".removeSuffix(".txt"))
+print("report.txt".removeSuffix(".csv"))
+```
+
+```text
+[padded]
+[padded   ]
+[   padded]
+1.2.0
+report
+report.txt
+```
+
+`padStart(width, pad)` and `padEnd(width, pad)` add copies of the first byte of `pad` until the string is `width` bytes long, which lines up columns. A string that is already long enough is returned unchanged. `repeat(n)` joins `n` copies of a string:
+
+```les
+print("7".padStart(3, "0"))
+print("Name".padEnd(8, ".") + "Ada")
+print("Age".padEnd(8, ".") + "36")
+print("=".repeat(11))
+```
+
+```text
+007
+Name....Ada
+Age.....36
+===========
+```
+
+## Splitting, joining and replacing
+
+`split(sep)` cuts a string at every occurrence of `sep` and returns a `list<str>`. Separators next to each other give empty strings, and an empty separator splits the string into single bytes. `lines()` splits at line breaks (`\n` or `\r\n`) and ignores a final one:
+
+```les
+print("a,b,,c".split(","))
+print("abc".split(""))
+print("first\nsecond\r\nthird\n".lines())
+```
+
+```text
+["a", "b", "", "c"]
+["a", "b", "c"]
+["first", "second", "third"]
+```
+
+`join` is called on the separator and takes the list to join, the opposite way round from `split`:
+
+```les
+let parts = ["2026", "12", "06"]
+print("-".join(parts))
+print(", ".join(["red", "green", "blue"]))
+print("".join(["no", "space"]))
+```
+
+```text
+2026-12-06
+red, green, blue
+nospace
+```
+
+`replace(old, new)` replaces every occurrence:
+
+```les
+print("a-b-c".replace("-", " + "))
+print("banana".replace("an", "AN"))
+```
+
+```text
+a + b + c
+bANANa
+```
+
+## Building strings
+
+`+` joins two strings and `+=` appends to a `var`. Each `+` copies both sides into a new string, so building a long string with `+=` in a loop copies everything built so far on every step. For that, use a `StringBuilder`, which collects the pieces and joins them once:
+
+```les
+let names = ["Ada", "Alan", "Grace"]
+
+let out = StringBuilder()
+for name in names {
+  out.append("Hello, ").append(name).appendLine("!")
+}
+print(out.len())
+print(out.str())
+```
+
+```text
+39
+Hello, Ada!
+Hello, Alan!
+Hello, Grace!
+
+```
+
+`append` and `appendLine` (which adds a `\n`) return the builder, so calls chain. `str()` returns the text so far, `len()` its length in bytes, `isEmpty()` whether it is empty, and `clear()` starts again. A `StringBuilder` is `Display`, so you can print or interpolate it directly.
+
+## Interpolation
+
+`${expression}` inside a string literal inserts the value of any expression whose type can be shown as text: strings, numbers, `bool`, lists of those, optionals (`null` when empty) and classes that implement `Display`. Write `\$` for a literal dollar sign:
+
+```les
+let name = "Ada"
+let items = 3
+let price = 2.5
+let note: str? = null
+print("${name} bought ${items} items for ${items * price}")
+print("note: ${note}, tags: ${["new", "sale"]}")
+print("Write \${name} to interpolate.")
+```
+
+```text
+Ada bought 3 items for 7.5
+note: null, tags: ["new", "sale"]
+Write ${name} to interpolate.
+```
+
+Interpolation is also how you turn a number into a string: there is no `str(42)`, but `"${42}"` is the string `42`. Floats show up to six significant digits; see [Console Input and Output](/docs/guides/console-io#formatting-numbers).
+
+## Converting to numbers
+
+`parseInt()` and `parseFloat()` read a whole string as a number. Spaces around the number are allowed; anything else makes them return `null`, so you can tell bad input from a real zero:
+
+```les
+let inputs = ["42", " -7 ", "3.5", "12abc", ""]
+for text in inputs {
+  let n = text.parseInt()
+  if n is null {
+    print("'${text}' is not an integer")
+  } else {
+    print("'${text}' -> ${n + 1}")
+  }
+}
+print("2.5e3".parseFloat())
+print("abc".parseFloat())
+```
+
+```text
+'42' -> 43
+' -7 ' -> -6
+'3.5' is not an integer
+'12abc' is not an integer
+'' is not an integer
+2500
+null
+```
+
+`toInt()` and `toFloat()` are the lenient versions, with C's `atoll` and `atof` behaviour: they read as many leading digits as they can and return `0` when there are none. Prefer `parseInt` and `parseFloat` for anything a user typed.
+
+```les
+print("42".toInt())
+print("42px".toInt())
+print("px".toInt())
+print("1.5kg".toFloat())
+```
+
+```text
+42
+42
+0
+1.5
+```
+
+## Bytes and characters
+
+`byteAt(i)` is the byte at position `i` as an `int` from 0 to 255, or -1 when `i` is out of range. `ord(text)` is the first byte of a string and `chr(byte)` (also written `str.fromByte(byte)`) the one-byte string for a byte value:
+
+```les
+print("A".byteAt(0))
+print(ord("a"))
+print(chr(72) + chr(105))
+print(str.fromByte(33))
+```
+
+```text
+65
+97
+Hi
+!
+```
+
+Together they let you work with character codes, for example to shift letters:
+
+```les
+func rot13(text: str) -> str {
+  let out = StringBuilder()
+  for i in range(0, text.len()) {
+    let b = text.byteAt(i)
+    if b >= ord("a") and b <= ord("z") {
+      out.append(chr((b - ord("a") + 13) % 26 + ord("a")))
+    } else {
+      out.append(text[i])
+    }
+  }
+  return out.str()
+}
+
+print(rot13("hello"))
+print(rot13(rot13("hello")))
+```
+
+```text
+uryyb
+hello
+```
+
+## Comparing
+
+`==` and `!=` compare the contents of two strings. `<`, `<=`, `>` and `>=` compare byte by byte, which puts ASCII text in dictionary order with every uppercase letter before every lowercase one. That is also the order `sort()` uses for a list of strings:
+
+```les
+print("apple" == "apple")
+print("apple" < "banana")
+print("Zebra" < "apple")
+print(["pear", "Fig", "apple"].sorted())
+```
+
+```text
+true
+true
+true
+["Fig", "apple", "pear"]
+```
+
+To compare without regard to case, compare `toLower()` versions of both strings.
+
+## Iterating
+
+A `for` loop over a string visits its bytes, as `uint8` values. To visit one-byte strings instead, loop over the positions:
+
+```les
+let word = "hey"
+for b in word {
+  print(b)
+}
+for i in range(0, word.len()) {
+  print(word[i])
+}
+```
+
+```text
+104
+101
+121
+h
+e
+y
+```
+
+## Strings are shared
+
+A `str` is an object, and assigning it or passing it to a function shares it rather than copying it. Every method on this page returns a new string and leaves the original alone, so sharing is invisible, with one exception: assigning to an index, `s[i] = "x"`, changes the string in place, and every variable that refers to it sees the change:
+
+```les
+var original = "cat"
+let alias = original
+original[0] = "b"
+print(original)
+print(alias)
+```
+
+```text
+bat
+bat
+```
+
+Build a new string with `slice` and `+` when other code may hold the old one.
+
+## Method summary
+
+| Method | Returns |
+| --- | --- |
+| `len()` | Length in bytes |
+| `isEmpty()` | Whether the length is 0 |
+| `s[i]` | The one-byte string at `i` (unchecked) |
+| `s[i] = c` | Replaces the byte at `i` with the first byte of `c`, in place |
+| `get(i)`, `charAt(i)` | The one-byte string at `i`, or `null` |
+| `slice(start)`, `slice(start, end)` | Bytes from `start` to `end` (exclusive); negative counts from the end |
+| `substring(start, length)` | `length` bytes from `start` |
+| `contains(sub)` | Whether `sub` occurs |
+| `startsWith(prefix)`, `endsWith(suffix)` | Whether the string begins or ends with it |
+| `indexOf(sub)`, `lastIndexOf(sub)` | Position of the first or last match as `int?` |
+| `count(sub)` | Number of non-overlapping matches |
+| `toUpper()`, `toLower()` | ASCII letters converted |
+| `isDigit()`, `isAlpha()`, `isAlnum()`, `isSpace()` | Whether every byte is in that ASCII class (false for "") |
+| `trim()`, `trimStart()`, `trimEnd()` | ASCII whitespace removed |
+| `removePrefix(p)`, `removeSuffix(s)` | The string without that prefix or suffix, if present |
+| `padStart(width, pad)`, `padEnd(width, pad)` | Padded to `width` bytes |
+| `repeat(n)` | `n` copies joined |
+| `split(sep)` | `list<str>` of the pieces between separators |
+| `lines()` | `list<str>` of the lines |
+| `sep.join(parts)` | The parts joined with `sep` between them |
+| `replace(old, new)` | Every `old` replaced by `new` |
+| `parseInt()`, `parseFloat()` | The number as `int?` or `float?`; `null` if the text is not one |
+| `toInt()`, `toFloat()` | Leading number, or 0 |
+| `byteAt(i)` | Byte at `i` as 0 to 255, or -1 |
+| `str.fromByte(b)` | One-byte string for `b` |
+| `+`, `==`, `!=`, `<`, `<=`, `>`, `>=` | Concatenation and byte-wise comparison |
+
+The prelude functions `chr(byte)` and `ord(text)` and the `StringBuilder` class (`append`, `appendLine`, `str`, `len`, `isEmpty`, `clear`) complete the set.
+
+## See also
+
+- [Lists and Dicts](/docs/guides/collections) for the `list<str>` that `split` and `lines` return.
+- [Console Input and Output](/docs/guides/console-io) for reading text and printing numbers.

@@ -91,6 +91,9 @@ auto Codegen::macosDeploymentTarget() -> const std::string& {
 
 auto Codegen::targetTriple() -> const llvm::Triple& {
   static const llvm::Triple triple = []() -> llvm::Triple {
+    if (targetIsWasm()) {
+      return llvm::Triple(WASM_TARGET_TRIPLE);
+    }
     llvm::Triple host(llvm::sys::getDefaultTargetTriple());
     if (host.isOSDarwin()) {
       host.setOSName("macosx" + macosDeploymentTarget());
@@ -102,6 +105,11 @@ auto Codegen::targetTriple() -> const llvm::Triple& {
 
 auto Codegen::hostTargetCpuAndFeatures() -> const std::pair<std::string, std::string>& {
   static const std::pair<std::string, std::string> cpuAndFeatures = []() {
+    if (targetIsWasm()) {
+      // What every engine with 64-bit memories implements (LLVM's `generic` CPU: bulk memory,
+      // multivalue, mutable globals, non-trapping conversions, reference types, sign extension).
+      return std::pair<std::string, std::string>{"generic", ""};
+    }
     if (baselineTargetCpu) {
       // Every Apple silicon Mac has at least an M1 (clang's default CPU for the target).
       llvm::Triple const triple(llvm::sys::getDefaultTargetTriple());
@@ -137,11 +145,12 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
   }
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
   llvm::TargetOptions opt;
-#ifndef __APPLE__
-  // Lets the ELF linker's --gc-sections drop unused functions (Mach-O already splits per symbol).
-  opt.FunctionSections = true;
-  opt.DataSections = true;
-#endif
+  // Lets the ELF and wasm linkers' --gc-sections drop unused functions (Mach-O already splits
+  // per symbol).
+  if (!triple.isOSDarwin()) {
+    opt.FunctionSections = true;
+    opt.DataSections = true;
+  }
   return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
       triple, cpu, features, opt, llvm::Reloc::Model(), std::nullopt, level));
 }
@@ -216,6 +225,11 @@ auto Codegen::compilerBuildIdentity() -> const std::string& {
   // (copying, rpath edits, code signing); size + mtime is the fallback for binaries without one.
   static const std::string identity = []() {
     std::string id = fmt::format("{}|{}|", LESMA_VERSION, LLVM_VERSION_STRING);
+#ifdef __EMSCRIPTEN__
+    // One build per distribution: scripts/build-web.sh makes the stdlib's objects with the very
+    // module it ships them with.
+    return id + "web";
+#endif
     if (std::string const buildId = executableBuildId(); !buildId.empty()) {
       return id + buildId;
     }
@@ -233,11 +247,17 @@ auto Codegen::compilerBuildIdentity() -> const std::string& {
 
 auto Codegen::directoryBesideCompiler(const std::filesystem::path& besideExecutable,
                                       const std::filesystem::path& installed) -> std::string {
+#ifdef __EMSCRIPTEN__
+  // The compiler as WebAssembly has no executable on its virtual disk: whoever runs it puts
+  // these directories under /lesma (tools/wasm/compiler.mjs).
+  std::filesystem::path const exeDir = "/lesma";
+#else
   std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
   if (exe.empty()) {
     return {};
   }
   std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
+#endif
   std::error_code ec;
   for (const auto& candidate : {exeDir / besideExecutable, exeDir / ".." / "lib" / installed}) {
     if (std::filesystem::is_directory(candidate, ec)) {

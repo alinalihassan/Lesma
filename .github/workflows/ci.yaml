@@ -71,6 +71,27 @@ jobs:
           key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
           fail-on-cache-miss: true
 
+      # The C runtime of WebAssembly programs (`lesma compile --target wasm`), shipped with the
+      # compiler; building it installs the Emscripten SDK, so it is cached. Node runs those tests.
+      - name: Locate the WebAssembly runtime
+        run: echo "LESMA_WASM_RUNTIME_PREFIX=$(./scripts/build-wasm-runtime.sh --prefix)" >> $GITHUB_ENV
+
+      - name: Cache the WebAssembly runtime
+        id: wasm-runtime
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
+          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
+
+      - name: Build the WebAssembly runtime
+        if: steps.wasm-runtime.outputs.cache-hit != 'true'
+        run: ./scripts/build-wasm-runtime.sh
+
+      - name: Setup Node.JS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: Bootstrap vcpkg
         run: ./vcpkg/bootstrap-vcpkg.sh
 

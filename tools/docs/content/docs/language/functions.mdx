@@ -1,191 +1,392 @@
 ---
 title: Functions
-description: |
-  Defining and calling functions, lambdas, parameters, return types, and recursion.
-category: Language
+description: Declare functions with parameters, defaults and return types, overload them, and pass functions around as values with lambdas and closures.
 ---
 
-Functions bundle behavior with a typed interface.
+This page covers named functions (parameters, default values, return values, overloading and recursion), then function values: function types, lambdas and closures, and finally `async` functions.
 
-## Definition
+## Declaring and calling
 
-Define a function with `func`, parameters, an optional return type, and a braced body:
+A function is declared with `func`, a name, a parameter list where every parameter has a type, and a return type after `->`:
 
 ```les
 func add(a: int, b: int) -> int {
-    return a + b
+  return a + b
 }
+
+print(add(2, 3))
+print(add(add(1, 2), 10))
 ```
 
-## Calls
+```text
+5
+13
+```
 
-Call with parentheses and comma-separated arguments. Calls can nest:
+A function that returns nothing leaves out the `->` part (or writes `-> void`):
 
 ```les
-print("${add(1, add(2, 3))}")
+func greet(name: str) {
+  print("Hello, ${name}!")
+}
+
+greet("Ada")
 ```
 
-A function or class can be used anywhere in its file, also above its declaration, including in
-top-level code:
+```text
+Hello, Ada!
+```
+
+Functions are declared at the top level of a file. They can be called from anywhere in the file, including code above the declaration, so you can order a file top-down. A named function cannot be declared inside another function ("Statement not allowed inside a block"); use a [lambda](#lambdas) for a local helper.
+
+## Parameters
+
+Parameters are passed by position; there are no named arguments. Inside the function, a parameter behaves like a `let`: assigning to it is an error ("Cannot assign to immutable variable"). Copy it into a `var` if you need to change it.
+
+Lists, dicts and objects are passed by reference, so a function can change their contents and the caller sees the change:
 
 ```les
-let total = sumTo(4)
-
-func sumTo(n: int) -> int {
-    return n * (n + 1) / 2
+func addDefaults(settings: dict<str, str>) {
+  if not settings.has("theme") {
+    settings["theme"] = "dark"
+  }
 }
+
+var settings = {"lang": "en"}
+addDefaults(settings)
+print(settings.keys())
 ```
+
+```text
+["lang", "theme"]
+```
+
+An argument must have the parameter's type. Integer literals adapt to a sized integer parameter (`5` for a `uint8`), but not to a `float` one: a function taking `x: float` must be called with `3.0`, not `3` (with `3` the compiler reports "Function not found", since no overload accepts an `int`).
+
+### Default values
+
+A parameter can have a default value, used when the call leaves that argument out. Parameters with defaults come after those without:
+
+```les
+func greet(name: str, greeting: str = "Hello", times: int = 1) {
+  for i in range(0, times) {
+    print("${greeting}, ${name}!")
+  }
+}
+
+greet("Ada")
+greet("Ada", "Welcome")
+greet("Ada", "Hi", 2)
+```
+
+```text
+Hello, Ada!
+Welcome, Ada!
+Hi, Ada!
+Hi, Ada!
+```
+
+A default is evaluated again at every call that uses it, so a default list or object is never shared between calls. Methods and constructors take defaults the same way.
+
+## Return values
+
+`return value` ends the function and hands the value back. The compiler checks that every path through a function with a return type ends in a `return` ("Non-void function may reach end without returning").
+
+To return several values, return a [tuple](/docs/language/tuples) and unpack it at the call site:
+
+```les
+func minMax(values: list<int>) -> (int, int) {
+  var lo = values[0]
+  var hi = values[0]
+  for v in values {
+    if v < lo {
+      lo = v
+    }
+    if v > hi {
+      hi = v
+    }
+  }
+  return (lo, hi)
+}
+
+let lo, hi = minMax([3, 9, 1, 4])
+print("min ${lo}, max ${hi}")
+```
+
+```text
+min 1, max 9
+```
+
+To signal that there may be no result, return an optional (`-> int?`) or a `Result` ([Enums](/docs/language/enums)).
+
+## Overloading
+
+Several functions can share a name if their parameter types differ. The compiler picks the one whose parameters match the arguments:
+
+```les
+func describe(value: int) -> str {
+  return "the number ${value}"
+}
+
+func describe(value: str) -> str {
+  return "the text \"${value}\""
+}
+
+func describe(values: list<int>) -> str {
+  return "${values.len()} numbers"
+}
+
+print(describe(42))
+print(describe("hi"))
+print(describe([1, 2, 3]))
+```
+
+```text
+the number 42
+the text "hi"
+3 numbers
+```
+
+Overloads must differ in their parameters; two functions that differ only in their return type are not allowed. Different integer types count as different parameter types, so `f(x: int)` and `f(x: uint64)` are separate overloads. The prelude's `print` is overloaded this way for every built-in type.
 
 ## Recursion
 
-Functions may call themselves:
+A function can call itself, and functions can call each other in a cycle:
 
 ```les
-func countdown(n: int) -> void {
-    if n <= 0 {
-        return
-    }
-    print(n)
-    countdown(n - 1)
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
 }
+
+func isEven(n: int) -> bool {
+  if n == 0 {
+    return true
+  }
+  return isOdd(n - 1)
+}
+
+func isOdd(n: int) -> bool {
+  if n == 0 {
+    return false
+  }
+  return isEven(n - 1)
+}
+
+print(fib(20))
+print(isEven(10))
 ```
 
-## Default arguments
-
-Parameters may provide defaults (the default must match the declared type):
-
-```les
-func bump(n: int = 0) -> int {
-    return n + 1
-}
-print("${bump()}")
-print("${bump(5)}")
+```text
+6765
+true
 ```
 
-Methods, static methods and constructors take defaults the same way. A default that allocates
-(a `str`, a list, a class instance) is evaluated again at every call that leaves it out, so calls
-never share it.
+Each call uses stack space, so very deep recursion (hundreds of thousands of calls) can overflow the stack; write those as loops.
 
-## Changing what a parameter refers to
+## Generic functions
 
-A parameter cannot be rebound (`xs = [0]` is an error), but a list, dict or object passed in can
-be changed through it, and the caller sees the change:
+A function can take type parameters in angle brackets, so one definition works for many types. The compiler infers them from the arguments:
 
 ```les
-func fill(xs: list<int>) {
-    xs[0] = 5
-    xs.push(9)
+func firstOr<T>(items: list<T>, fallback: T) -> T {
+  if items.isEmpty() {
+    return fallback
+  }
+  return items[0]
 }
-var values = [1, 2]
-fill(values)
-print("${values.len()}") // 3
+
+let empty: list<str> = []
+print(firstOr([3, 4], 0))
+print(firstOr(empty, "none"))
+```
+
+```text
+3
+none
+```
+
+[Traits and Generics](/docs/language/traits-generics) covers type parameters, explicit type arguments and trait bounds.
+
+## Function types
+
+Functions are values: you can store them in variables, pass them as arguments and return them. A function type is written `func(ParameterTypes) -> ReturnType`; without `->`, the function returns nothing:
+
+| Type | Describes |
+| --- | --- |
+| `func(int) -> int` | takes an `int`, returns an `int` |
+| `func(str, int) -> bool` | takes a `str` and an `int`, returns a `bool` |
+| `func() -> str` | takes nothing, returns a `str` |
+| `func(int)` | takes an `int`, returns nothing |
+
+A named function can be used wherever a function value is expected, by writing its name without calling it:
+
+```les
+func double(x: int) -> int {
+  return x * 2
+}
+
+func applyTwice(f: func(int) -> int, x: int) -> int {
+  return f(f(x))
+}
+
+print(applyTwice(double, 5))
+```
+
+```text
+20
 ```
 
 ## Lambdas
 
-A **lambda** (anonymous function) is a function **value** written as an expression. It uses the same `func` keyword as a named definition, but the next token must be **`(`** so the parser knows it is a lambda, not a top-level `func name(...)` declaration.
-
-Lambdas have the same **function type** as named functions: `func(parameterTypes...) -> returnType` (see [Types → Function types](/docs/language/types#function-types)).
-
-### Expression body (`=>`)
-
-Use **`=>`** for a single expression whose value is the lambda’s result. The return type is **inferred** from that expression unless you add an explicit **`-> T`** before **`=>`**:
+A lambda is a function written as an expression, without a name. It starts with `func` and a parameter list like a declaration, followed by either `=> expression` or a block:
 
 ```les
-let inc: func(int) -> int = func(x: int) => x + 1
-let doubled = inc(21)
+let square = func(x: int) => x * x
+let add = func(a: int, b: int) -> int => a + b
+let report = func(label: str, value: int) {
+  print("${label}: ${value}")
+}
+
+report("square", square(7))
+report("sum", add(2, 3))
 ```
 
-Explicit return type (optional, checked against the expression):
+```text
+square: 49
+sum: 5
+```
+
+- With `=>`, the body is a single expression and the return type is inferred from it, unless you write `-> Type` before the `=>`.
+- With a block, the return type is written as for a named function, and without one the lambda returns nothing. `return` inside the block returns from the lambda.
+
+Parameter types are always written out, and lambda parameters cannot have default values.
+
+Lambdas are most often passed straight to another function. The list methods `map`, `filter`, `reduce` and `sorted` take them:
 
 ```les
-let add: func(int, int) -> int = func(a: int, b: int) -> int => a + b
+let numbers = [5, 2, 8, 1]
+
+print(numbers.map(func(n: int) => n * 10))
+print(numbers.filter(func(n: int) => n % 2 == 0))
+print(numbers.reduce(func(total: int, n: int) => total + n, 0))
+
+let words = ["pear", "fig", "banana"]
+print(words.sorted(func(a: str, b: str) => a.len() < b.len()))
 ```
 
-### Block body (`{` … `}`)
+```text
+[50, 20, 80, 10]
+[2, 8]
+16
+["fig", "pear", "banana"]
+```
 
-Use a normal braced body when you need statements, `return`, `defer`, or multiple steps. If you omit **`-> T`**, the return type defaults to **`void`** (same rule as named functions):
+Any expression whose value is a function can be called: a variable, an element of a list or dict, a field, or the result of another call.
 
 ```les
-let log_pos: func(int) = func(n: int) {
-    if n >= 0 {
-        print("${n}")
-    }
+let operations: dict<str, func(int, int) -> int> = {
+  "add": func(a: int, b: int) => a + b,
+  "mul": func(a: int, b: int) => a * b,
 }
 
-let producer = func() -> int {
-    return 7
-}
+print(operations["add"](3, 4))
+print(operations["mul"](3, 4))
+print((func() => 41)() + 1)
 ```
 
-`return` inside the block returns from the **lambda**, not from an enclosing function.
+```text
+7
+12
+42
+```
 
-### Passing lambdas to other functions
+## Closures
 
-Anywhere a value of type `func(...)` is expected, you can pass a lambda or a named function with a matching signature:
+A lambda can use the local variables and parameters of the function it is written in. It captures them when it is created: the lambda keeps a copy of each value, so it still works after that function has returned, and later changes to the variable do not affect it.
 
 ```les
-func apply(f: func(int) -> int, x: int) -> int {
-    return f(x)
+func makeMultiplier(factor: int) -> func(int) -> int {
+  return func(x: int) => x * factor
 }
 
-let triple: func(int) -> int = func(x: int) => x * 3
-if apply(triple, 5) != 15 {
-    exit(1)
+let triple = makeMultiplier(3)
+let tenfold = makeMultiplier(10)
+print(triple(5))
+print(tenfold(5))
+
+func snapshot() {
+  var count = 1
+  let show = func() => count
+  count = 2
+  print(show()) // the value when the lambda was created
 }
+snapshot()
 ```
 
-### Calling any function value
+```text
+15
+50
+1
+```
 
-A call works on any expression whose value is a function: a lambda written in place, the result
-of another call, an element of a list or dict, or a field. Closures keep what they captured when
-stored in a list or dict, even after the function that made them returned.
+Because a lambda copies the locals it uses, assigning to one of them inside the lambda (`count += 1`) is not supported. To keep state that a lambda changes, store it in an object: the lambda copies the reference, and both sides see the same object.
 
 ```les
-func makeAdder(n: int) -> func(int) -> int {
-    return func(x: int) -> int => x + n
+class Counter {
+  var count: int = 0
 }
 
-print((func() -> int => 41)())       // 41
-print(makeAdder(1)(2))               // 3
-let adders = [makeAdder(10), makeAdder(20)]
-print(adders[1](5))                  // 25
+func makeCounter() -> func() -> int {
+  let counter = Counter()
+  return func() -> int {
+    counter.count += 1
+    return counter.count
+  }
+}
+
+let next = makeCounter()
+next()
+next()
+print(next())
 ```
 
-### Limitations (current language)
+```text
+3
+```
 
-- **Closures** capture the enclosing function's locals, loop variables and parameters they use (see
-  `tests/lesma/success/union_narrowing_lambda_capture.les`); generic lambdas that capture are not
-  supported yet.
-- **No parameter defaults** on lambdas (each parameter needs an explicit type; use a named `func` if you need defaults).
-- **No generic lambdas** (`func<T>(...)`) in this form; use a named generic function instead.
-- **`let f = func(...) => f(...)`** does not work: the initializer does not see `f` yet (same as other `let` bindings).
+Top-level variables are not copied: a lambda reads and writes the variable itself, like a named function does.
+
+A lambda cannot call itself through the variable it is assigned to (`let f = func(...) => f(...)` fails with "Function value f is not initialized"). Write a named function for recursion.
 
 ## Async functions
 
-Put **`async`** before `func` and the function runs as a task, in parallel with its caller. The
-call returns the task at once (a `Task<int>` here); **`await`** waits for it and is its result:
+Put `async` before `func` and calling the function starts it as a task that runs alongside the caller. The call returns the task (here a `Task<int>`) right away, and `await` waits for it and gives its result:
 
 ```les
 async func total(values: list<int>) -> int {
-    var sum = 0
-    for value in values {
-        sum += value
-    }
-    return sum
+  var sum = 0
+  for value in values {
+    sum += value
+  }
+  return sum
 }
 
 let first = total([1, 2, 3])
 let second = total([4, 5, 6])
-print(await first + await second)   // 21
+print(await first + await second)
 ```
 
-`await` is allowed inside an `async func` and at the top level of a program; anywhere else it is
-a compile error. Methods can be `async` as well; constructors, operators, lambdas and `extern`
-functions cannot. See [Threads and Async](/docs/guides/threads) for more, including async file
-access and sharing data between tasks.
+```text
+21
+```
 
-## Next steps
+`await` is allowed inside an `async func` and at the top level of a program; anywhere else it is a compile error. Methods can be `async` too; constructors, operators, lambdas and `extern` functions cannot. [Threads and Async](/docs/guides/threads) covers tasks, sharing data between them and async file access.
 
-- [Control Flow](/docs/language/control-flow)
-- [Modules](/docs/language/modules) to split functions across files.
+## See also
+
+- [Control Flow](/docs/language/control-flow): `return`, `defer` and the statements used inside functions.
+- [Classes](/docs/language/classes): methods, constructors and operator overloading.
+- [Modules](/docs/language/modules): exporting functions for other files.

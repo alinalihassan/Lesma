@@ -1,116 +1,284 @@
 ---
 title: Enums
-description: |
-  Declaring enums, payload variants, enum methods, and matching on enum values in Lesma.
-category: Language
+description: Enums with plain and payload-carrying variants, methods on enums, generic enums such as the prelude's Result, and matching on them.
 ---
 
-## Enumerations
+An enum is a type whose values are one of a fixed set of variants. A variant can be a plain name or
+carry values of its own. This page shows how to declare enums, take them apart with `match`, give
+them methods, and use the prelude's generic `Result` enum for errors.
 
-An **`enum`** declares a nominal type with a fixed set of **variants**. Variants can be plain named
-cases or carry **payload values**. Reference them as **`EnumName.Variant`**.
+## Plain enums
+
+List the variants inside the braces, one per line, and refer to them as `EnumName.Variant`:
 
 ```les
-enum Color {
-    RED
-    BLUE
-    GREEN
+enum Direction {
+  North
+  East
+  South
+  West
 }
 
-var paint: Color = Color.RED
+func turnRight(d: Direction) -> Direction {
+  return match d {
+    Direction.North => Direction.East
+    Direction.East => Direction.South
+    Direction.South => Direction.West
+    Direction.West => Direction.North
+  }
+}
 
-if Color.BLUE == Color.BLUE and Color.GREEN != Color.RED {
-    print("ok")
+let heading = turnRight(Direction.West)
+print(heading == Direction.North)
+print(heading != Direction.South)
+```
+
+```text
+true
+true
+```
+
+Enum values can be compared with `==` and `!=`, passed to and returned from functions, and stored in
+variables, fields and collections like any other value.
+
+They have no numeric value and no ordering: `Direction.North as int` and
+`Direction.North < Direction.South` are compile errors. They also cannot be printed or interpolated
+directly; write a method that returns a string ([below](#methods)).
+
+## Variants with payloads
+
+A variant can carry one or more values. Declare their types in parentheses, and pass the values when
+you build it:
+
+```les
+enum Shape {
+  Circle(float)
+  Rect(float, float)
+  Empty
+}
+
+func area(s: Shape) -> float {
+  return match s {
+    Shape.Circle(r) => 3.14159 * r * r
+    Shape.Rect(w, h) => w * h
+    Shape.Empty => 0.0
+  }
+}
+
+let shapes = [Shape.Circle(1.0), Shape.Rect(2.0, 3.0), Shape.Empty]
+for s in shapes {
+  print(area(s))
 }
 ```
 
-Enums can be used as parameter and return types like any other nominal type.
-
-## Payload variants
-
-Variants can store values:
-
-```les
-enum Result {
-    Ok(int)
-    Err(str)
-}
-
-let success: Result = Result.Ok(42)
-let failure: Result = Result.Err("no data")
+```text
+3.14159
+6
+0
 ```
 
-Each variant has a fixed payload shape. The compiler checks arity and payload types at construction
-sites and in `match` arms.
+The compiler checks the number and types of payload values where a variant is built and where it is
+matched. The only way to read a payload is to match on the value.
+
+<Callout type="warn">
+`==` and `!=` on enum values compare only the variant, not the payload: `Shape.Circle(1.0) ==
+Shape.Circle(2.0)` is `true`. To compare payloads, `match` on the values.
+</Callout>
 
 ## Matching on enums
 
-Use **`match`** to branch on enum variants and bind payloads:
+`match` picks the arm whose variant matches and binds the payload values to the names in the
+pattern. Use `_` for a value you do not need, and `else` for every variant you do not list:
 
 ```les
-enum MaybeInt {
-    None
-    Some(int)
+enum Event {
+  Click(int, int)
+  Key(str)
+  Resize(int, int)
+  Quit
 }
 
-func value_or(x: MaybeInt, fallback: int) -> int {
-    return match x {
-        MaybeInt.Some(value) => value
-        MaybeInt.None => fallback
+func describe(e: Event) -> str {
+  return match e {
+    Event.Click(x, y) => "click at ${x},${y}"
+    Event.Key(k) => "key ${k}"
+    Event.Resize(w, _) => "width now ${w}"
+    else => "something else"
+  }
+}
+
+print(describe(Event.Click(1, 2)))
+print(describe(Event.Key("q")))
+print(describe(Event.Resize(800, 600)))
+print(describe(Event.Quit))
+```
+
+```text
+click at 1,2
+key q
+width now 800
+something else
+```
+
+A `match` must cover every variant. Leave one out without an `else` and the compiler names it:
+
+```text
+Error: Non-exhaustive match; missing variant Resize
+```
+
+When the type being matched is known, you can leave the enum name off the patterns and write
+`Click(x, y)` instead of `Event.Click(x, y)`. An arm can also be a block; its last expression is the
+arm's value:
+
+```les
+enum Event {
+  Click(int, int)
+  Key(str)
+  Quit
+}
+
+func describe(e: Event) -> str {
+  return match e {
+    Click(x, y) => "click at ${x},${y}"
+    Key(k) => {
+      let upper = k.toUpper()
+      "key ${upper}"
     }
+    Quit => "quit"
+  }
+}
+
+print(describe(Event.Key("q")))
+print(describe(Event.Quit))
+```
+
+`match` also works on numbers, strings and unions; see [Control Flow](/docs/language/control-flow).
+
+## Methods
+
+An enum can declare methods after its variants, as a class does. Inside an instance method, `self` is
+the enum value, and `match self` can use the short variant names. A `static` method belongs to the
+enum type and is called on its name:
+
+```les
+enum Direction {
+  North
+  South
+
+  func label() -> str {
+    return match self {
+      North => "north"
+      South => "south"
+    }
+  }
+
+  func opposite() -> Direction {
+    return match self {
+      North => Direction.South
+      South => Direction.North
+    }
+  }
+
+  static func all() -> list<Direction> {
+    return [Direction.North, Direction.South]
+  }
+}
+
+for d in Direction.all() {
+  print(d.label() + " <-> " + d.opposite().label())
 }
 ```
 
-You can list every variant, or use an **`else`** arm instead of naming the remaining variants
-explicitly.
-
-Inside an enum method, `match` on **`self`** can use **shorthand** variant patterns (**`Some(x)`**)
-as well as the qualified form (**`MaybeInt.Some(x)`**).
-
-When the expected return type already names an enum, Lesma also accepts contextual shorthand such as
-`return Ok(value)` for `Result.Ok(value)`.
-
-## Enum methods
-
-Enums can define instance and static methods, just like classes:
-
-```les
-enum MaybeInt {
-    None
-    Some(int)
-
-    func valueOr(defaultValue: int) -> int {
-        return match self {
-            Some(value) => value
-            None => defaultValue
-        }
-    }
-
-    static func some(value: int) -> MaybeInt {
-        return MaybeInt.Some(value)
-    }
-}
+```text
+north <-> south
+south <-> north
 ```
 
-Instance methods use `self` as the current enum value. Static methods are called on the enum type
-itself.
+Instance methods are called on values (`d.label()`) and static methods on the type
+(`Direction.all()`); mixing them up is a compile error. Enums cannot have fields, a `deinit` or
+an `impl` clause, so an enum cannot implement a trait such as `Display`.
 
 ## Generic enums
 
-Enums can also be generic:
+An enum can take type parameters, which its variants use in their payloads:
 
 ```les
-enum Result<T, E> {
-    Ok(T)
-    Err(E)
+enum Tree<T> {
+  Leaf
+  Node(T)
+}
+
+let t = Tree<int>.Node(3)
+let u: Tree<str> = Tree.Node("x")
+
+match t {
+  Tree.Node(v) => print(v)
+  Tree.Leaf => print("leaf")
+}
+match u {
+  Node(v) => print(v)
+  Leaf => print("empty")
 }
 ```
 
-This is useful for sum types such as `Result<T, E>` and other typed state machines.
+Give the type arguments on the enum name (`Tree<int>.Node(3)`), or let an annotation supply them
+(`let u: Tree<str> = Tree.Node("x")`).
 
-## Next steps
+<Callout type="info">
+An enum cannot contain itself yet: a variant such as `Node(Expr, Expr)` inside `enum Expr` crashes
+the compiler. Use a class for recursive structures such as trees.
+</Callout>
 
-- [Control flow](/docs/language/control-flow) for `match`.
-- [Tuples](/docs/language/tuples) for tuple types and unpacking.
-- [Types](/docs/language/types) for annotations, `is` / `is not`, and `as`.
-- [Classes](/docs/language/classes) and [Traits & Generics](/docs/language/traits-generics) for larger type patterns.
+## `Result`: success or error
+
+The prelude declares a generic enum for operations that can fail, available everywhere without an
+import:
+
+```les nocheck
+enum Result<T, E> {
+  Ok(T)
+  Err(E)
+
+  func unwrap() -> T?            // the Ok value, or null
+  func unwrapOr(defaultValue: T) -> T
+}
+```
+
+A function that returns a `Result` can write the bare variant names, because the return type tells
+the compiler which enum they belong to:
+
+```les
+func divide(a: int, b: int) -> Result<int, str> {
+  if b == 0 {
+    return Err("division by zero")
+  }
+  return Ok(a / b)
+}
+
+for b in [2, 0] {
+  match divide(10, b) {
+    Ok(q) => print("quotient ${q}")
+    Err(message) => print("error: ${message}")
+  }
+}
+
+print(divide(9, 3).unwrapOr(-1))
+print(divide(9, 0).unwrapOr(-1))
+```
+
+```text
+quotient 5
+error: division by zero
+3
+-1
+```
+
+There is no `Option` enum: a value that may be missing is an optional type such as `int?`, see
+[Types](/docs/language/types). The standard library's [JSON module](/docs/guides/json) reports
+errors with `Result`.
+
+## See also
+
+- [Control Flow](/docs/language/control-flow) for every form of `match`.
+- [Classes](/docs/language/classes) when you need fields, constructors or traits.
+- [Traits and Generics](/docs/language/traits-generics) for generic types in general.

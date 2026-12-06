@@ -1,4 +1,4 @@
-import type { RunResponse } from './models/run'
+import type { EvalEvent, RunResponse } from './models/run'
 
 export type RunRequestOptions = {
   /** Lesma `-d` flags: lexer, ast, ir (matches CLI). */
@@ -7,6 +7,13 @@ export type RunRequestOptions = {
   timer?: boolean
 }
 
+/** Called with each piece of output as the program produces it (the response lists them all). */
+export type RunEventListener = (event: EvalEvent) => void
+
 export interface IAPIClient {
-  run: (files: Record<string, string>, options?: RunRequestOptions) => Promise<RunResponse>
+  run: (
+    files: Record<string, string>,
+    options?: RunRequestOptions,
+    onEvent?: RunEventListener,
+  ) => Promise<RunResponse>
 }

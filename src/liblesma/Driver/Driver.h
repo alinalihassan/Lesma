@@ -64,6 +64,8 @@ struct Options {
   /** JIT runs: arguments after the source file, passed to the program's `main` (its argv[0] is
    *  the source file). */
   std::vector<std::string> programArgs;
+  /** `--target`: empty for the host, or a name Codegen::targetPlatformNamed knows (`wasm`). */
+  std::string target;
   /** Leave the stdlib's non-generic function bodies unchecked, since the stdlib's shipped
    *  objects supply their code (Typechecker::skipStdlibFunctionBodies). compileProgram sets it
    *  when those objects are used, and clears allowSkippingStdlibBodies if it has to start over. */
@@ -103,6 +105,9 @@ public:
   static auto formatPaths(const std::vector<std::filesystem::path>& paths, int width) -> int;
   /** Compile the stdlib's objects into \p dir (run when the compiler is built; see
    *  Codegen::prebuiltStdlibObjectDir). */
-  static auto buildStdlibObjects(const std::string& dir) -> int;
+  static auto buildStdlibObjects(const std::string& dir, const std::string& target = "") -> int;
+  /** Select the platform programs are compiled for (see Options::target); false, with the error
+   *  printed, when this compiler cannot build for it. */
+  static auto selectTarget(const std::string& target) -> bool;
 };
 } // namespace lesma

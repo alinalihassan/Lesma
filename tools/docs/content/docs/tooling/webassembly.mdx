@@ -1,0 +1,76 @@
+---
+title: WebAssembly
+description: Compile a Lesma program to a WebAssembly module and run it in a browser or in Node.
+---
+
+`lesma compile --target wasm` builds a WebAssembly module instead of an executable for your
+machine:
+
+```bash
+lesma compile --target wasm app.les     # writes ./app.wasm
+lesma compile --target wasm --release app.les -o site/app.wasm
+```
+
+The module is self-contained (the standard library and the C runtime are linked in) and talks to
+its host through a small set of imports, so the same file runs in a browser and in Node.
+
+## Running a module
+
+The Lesma repository has the host side in `tools/wasm/`: two JavaScript modules with no
+dependencies.
+
+In Node (24 or newer):
+
+```bash
+node tools/wasm/run.mjs app.wasm arg1 arg2
+```
+
+In a page or a worker, import `runtime.mjs` and hand it the module's bytes:
+
+```js
+import { runProgram } from './runtime.mjs'
+
+const bytes = await (await fetch('app.wasm')).arrayBuffer()
+const decoder = new TextDecoder()
+const { exitCode } = await runProgram(bytes, {
+  args: ['app'],
+  stdout: (chunk) => console.log(decoder.decode(chunk)),
+  stderr: (chunk) => console.error(decoder.decode(chunk)),
+})
+```
+
+`runProgram` resolves when the program ends. A program runs to completion on the thread that
+called it, so run long programs in a worker.
+
+## What works
+
+Programs behave as they do natively, with these differences:
+
+| | In a WebAssembly module |
+|-|-|
+| **Browsers** | The module uses a 64-bit memory: Chrome and Edge 133+, Firefox 134+, Node 24+. Safari does not run it yet. |
+| **Threads** | There is one thread. `async`, `await`, `spawn`, channels and mutexes work, but tasks take turns instead of running in parallel: a task runs when something waits for it. See [Threads and Async](/docs/guides/threads). |
+| **Files** | `file(...)` and the `fs` module read and write the files the host provides: in Node (`run.mjs`) the real disk, in a browser an in-memory store you can fill before the program starts (`files` option of `runProgram`). |
+| **Input** | `input()` reads what the host's `stdin` callback returns; with none, it sees the end of input. |
+| **C libraries** | `func extern` works for the C standard library. A library named with `func extern "lib"` is not available. |
+| **`lesma run`** | Cannot run a WebAssembly build: compile, then run the module. |
+
+## The compiler in the browser
+
+The [playground](/playground) compiles and runs programs entirely in the page: the compiler itself
+is a WebAssembly module there, so it needs no server and works offline once loaded. Building it
+from the repository is `scripts/build-web.sh`; `tools/wasm/compiler.mjs` is its JavaScript
+interface:
+
+```js
+import { loadCompiler } from './compiler.mjs'
+import { runProgram } from './runtime.mjs'
+
+const compiler = await loadCompiler()
+const { ok, wasm, output } = await compiler.compile('print("Hello from the browser")')
+if (ok) {
+  await runProgram(wasm, { stdout: (chunk) => show(chunk) })
+} else {
+  showErrors(output)
+}
+```

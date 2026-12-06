@@ -1,28 +1,137 @@
 ---
 title: Tuples
-description: |
-  Tuple types, return values, unpacking, and indexing in Lesma.
-category: Language
+description: Fixed-size groups of values of different types, how to build, index and unpack them, and how to return several values from a function.
 ---
 
-## Tuple types and values
+A tuple is a fixed number of values, each with its own type, kept together without declaring a
+class. This page shows tuple types, building and reading tuples, and their most common use:
+returning more than one value from a function.
 
-Tuple types are written with parentheses and comma-separated element types. A single-element tuple keeps a trailing comma: **`(int,)`**.
+## Building and reading tuples
+
+Write the values in parentheses, separated by commas. The type is written the same way, with the
+element types:
 
 ```les
-func sumAndMul(x: int, y: int) -> (int, int) {
-    return (x + y, x * y)
-}
-let sumRes, mulRes = sumAndMul(5, 10)
-let both = sumAndMul(5, 10)
-print(both[0])
-print(both[1])
+let point = (3, 4)
+let entry: (str, int, bool) = ("ana", 31, true)
+
+print(point[0] + point[1])
+print(entry[0])
+print(entry[2])
 ```
 
-Unpacking (`let a, b = …`) and indexing (`both[0]`) work as in the example above.
+```text
+7
+ana
+true
+```
 
-## Next steps
+Elements are read with `[index]`, counting from 0. The index must be an integer literal, because each
+position can have a different type: `point[i]` with a variable `i` is an error
+(`Tuple index must be a non-negative integer literal`), and so is an index past the end
+(`Invalid index on type tuple<int, int>`).
 
-- [Literals & Expressions](/docs/language/literals) for list and dict literals.
-- [Types](/docs/language/types) for annotations and related type operations.
-- [Control flow](/docs/language/control-flow) for conditionals and loops.
+A tuple with one element keeps a trailing comma, in the type and in the value, so it is not read as a
+parenthesized expression:
+
+```les
+let single: (int,) = (1,)
+print(single[0])
+```
+
+Tuples can hold any type, including lists, class objects, enums and other tuples:
+
+```les
+let nested = ((1, 2), "label")
+print(nested[0][1])
+print(nested[1])
+```
+
+## Unpacking
+
+`let a, b = tuple` (or `var`) declares one variable per element. The number of names must match the
+number of elements; use `_` for an element you do not need:
+
+```les
+let entry = ("ana", 31, true)
+let name, age, active = entry
+print("${name} is ${age}, active: ${active}")
+
+let first, _, _ = entry
+print(first)
+```
+
+```text
+ana is 31, active: true
+ana
+```
+
+With the wrong number of names the compiler reports, for example,
+`Tuple has 3 elements but 2 names were given`.
+
+## Returning several values
+
+A function returns a tuple to hand back more than one result, and the caller unpacks it:
+
+```les
+func minMax(xs: list<int>) -> (int, int) {
+  var lo = xs[0]
+  var hi = xs[0]
+  for x in xs {
+    if x < lo {
+      lo = x
+    }
+    if x > hi {
+      hi = x
+    }
+  }
+  return (lo, hi)
+}
+
+let lo, hi = minMax([3, 9, 1, 4])
+print("min ${lo}, max ${hi}")
+```
+
+```text
+min 1, max 9
+```
+
+`dict.items()` returns its entries as a list of `(key, value)` tuples:
+
+```les
+let scores = {"ana": 3, "bo": 5}
+for item in scores.items() {
+  let name, score = item
+  print("${name}: ${score}")
+}
+```
+
+## Tuples are values
+
+A tuple cannot be changed after it is built: `pair[0] = 5` is an error. To change one element, build
+a new tuple and assign it to a `var`:
+
+```les
+var position = (0, 0)
+position = (position[0] + 1, position[1] + 2)
+print(position[0])
+print(position[1])
+```
+
+Some things you might expect from other languages are not available:
+
+| You might write | Instead |
+|-----------------|---------|
+| `print(t)` or `"${t}"` | Print the elements: `"${t[0]}, ${t[1]}"` |
+| `t1 == t2` | Compare the elements one by one |
+| `a, b = b, a` (swap) | `let tmp = a`, then `a = b` and `b = tmp` |
+| `for k, v in pairs` | `for item in pairs { let k, v = item ... }` |
+
+When the elements have meanings worth naming, or you need methods, a [class](/docs/language/classes)
+is usually clearer than a tuple.
+
+## See also
+
+- [Functions](/docs/language/functions) for function signatures and return types.
+- [Collections](/docs/guides/collections) for lists and dicts, including `dict.items()`.

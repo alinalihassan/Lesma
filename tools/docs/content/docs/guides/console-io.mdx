@@ -1,76 +1,221 @@
 ---
 title: Console Input and Output
-description: |
-  Use `print` for standard output and `input` for line-based reads.
-category: Guides
+description: Print values, format numbers and tables, read lines of input and end a program with an exit code.
 ---
 
-## Printing values
+This page covers talking to the terminal: printing values with `print`, formatting numbers and columns, reading what the user types with `input`, and ending the program with an exit code. All of it is in the prelude.
 
-The standard library provides **`print`** for values that implement **`Display`**. Built-in and
-stdlib types such as `str`, numbers, `bool`, and other common values already work. Each call adds a
-trailing newline, similar to many scripting languages.
+## Printing
+
+`print(value)` writes a value to standard output, followed by a newline. It takes strings, every number type, `bool`, lists of printable values, optionals (which print `null` when empty) and any class that implements `Display`:
 
 ```les
-let n: int = 42
-print("n is ${n}")
-print(n)
+print("text")
+print(42)
+print(2.5)
+print(true)
+print([1, 2, 3])
+let missing: int? = null
+print(missing)
+let byte: uint8 = 200
+print(byte)
 ```
 
-Use **`${expression}`** inside string literals for interpolation. It accepts the same values, and
-optionals of them print as their value or `null`. Every integer type prints as a number, `uint8`
-(a byte) included.
-
-Lists print their elements in brackets, strings quoted, whenever the elements can be printed
-themselves; `xs.str()` gives the same text:
-
-```les
-print([1, 2, 3])          // [1, 2, 3]
-print(["a", "b"])         // ["a", "b"]
-let bytes: list<uint8> = [0, 255]
-print("bytes: ${bytes}")  // bytes: [0, 255]
+```text
+text
+42
+2.5
+true
+[1, 2, 3]
+null
+200
 ```
 
-Custom types can opt in by implementing `Display`; then `print(value)` and `"${value}"` both use
-its `str()` (an optional one prints `null` when it is empty):
+`print` always ends the line. To print several values on one line, put them in one string with interpolation:
 
 ```les
-class Box impl Display {
-    var value: int
+let name = "Ada"
+let year = 1843
+print("${name} published her notes in ${year}.")
+print("Two years later it was ${year + 2}.")
+```
 
-    func new(value: int) {
-        self.value = value
-    }
+```text
+Ada published her notes in 1843.
+Two years later it was 1845.
+```
 
-    func str() -> str {
-        return "Box(${self.value})"
-    }
+To print an empty line, use `print("")`.
+
+## Printing your own types
+
+A class that implements the `Display` trait, a `str()` method returning its text, works with `print`, with interpolation, and inside printed lists:
+
+```les
+class Point impl Display {
+  var x: int
+  var y: int
+
+  func new(x: int, y: int) {
+    self.x = x
+    self.y = y
+  }
+
+  func str() -> str {
+    return "(${self.x}, ${self.y})"
+  }
 }
 
-print(Box(7))
+let p = Point(3, 4)
+print(p)
+print("p is ${p}")
+print([Point(0, 0), p])
 ```
 
-## Reading a line from the terminal
+```text
+(3, 4)
+p is (3, 4)
+[(0, 0), (3, 4)]
+```
 
-**`input()`** reads a line from standard input. An optional prompt string is printed first (without
-a newline), matching the usual “prompt then read” pattern.
+Printing a class that does not implement `Display` is a compile error.
+
+## Formatting numbers
+
+Integers print in full. Floats print with up to six significant digits, drop trailing zeros, and switch to exponent notation for very large or very small values:
 
 ```les
-let name: str = input("Your name: ")
+print(3.14159265)
+print(2.0)
+print(0.1 + 0.2)
+print(1234567.0)
+print(10.0 / 4.0)
+print(10 / 4)
+```
+
+```text
+3.14159
+2
+0.3
+1.23457e+06
+2.5
+2
+```
+
+The last line is `2` because dividing two integers gives an integer.
+
+There are no format specifiers. To show a fixed number of decimal places, round the value yourself with `round` from the [math module](/docs/guides/math):
+
+```les
+from math import round
+
+func twoDecimals(x: float) -> float {
+  return round(x * 100.0) as float / 100.0
+}
+
+print(twoDecimals(3.14159))
+print(twoDecimals(19.999))
+```
+
+```text
+3.14
+20
+```
+
+## Lining up columns
+
+`padStart` and `padEnd` pad a string to a width, which lines up a table. Pad numbers on the left so their digits line up:
+
+```les
+let items = ["apples", "kiwis", "watermelons"]
+let counts = [12, 7, 104]
+for i in range(0, items.len()) {
+  print(items[i].padEnd(12, " ") + "${counts[i]}".padStart(5, " "))
+}
+print("-".repeat(17))
+```
+
+```text
+apples         12
+kiwis           7
+watermelons   104
+-----------------
+```
+
+See [Strings](/docs/guides/strings) for these and the other `str` methods.
+
+## Reading input
+
+`input()` reads one line from standard input and returns it without the line break. `input(prompt)` first prints `prompt`, without a newline, so the user types on the same line:
+
+```les nocheck
+let name = input("What is your name? ")
 print("Hello, ${name}!")
 ```
 
-## Formatted output
-
-Build formatted text with interpolation and `str` methods: `padStart(width, pad)` and
-`padEnd(width, pad)` align columns, and `repeat(n)` draws rules.
-
-```les
-let name = "total"
-print("${name.padEnd(8, ".")}${"42".padStart(5, " ")}") // total...   42
+```text
+What is your name? Ada
+Hello, Ada!
 ```
 
-## Next steps
+`input` always returns a `str`. To read a number, convert it with `parseInt` or `parseFloat`, which return `null` when the text is not a number, and handle that case:
 
-- [Reading and Writing Files](/docs/guides/working-with-files) for disk I/O with the `file` type.
-- [Literals & Expressions](/docs/language/literals) for strings and interpolation details.
+```les nocheck
+let answer = input("How old are you? ")
+let age = answer.parseInt()
+if age is null {
+  print("'${answer}' is not a number")
+  exit(1)
+}
+print("Next year you will be ${age + 1}.")
+```
+
+At the end of input (the user pressed Ctrl-D, or a pipe ran out), `input` returns an empty string. A loop that reads until then looks like this:
+
+```les nocheck
+var total = 0
+while true {
+  let line = input()
+  if line.isEmpty() {
+    break
+  }
+  total += line.parseInt() ?? 0
+}
+print("sum: ${total}")
+```
+
+An empty line also ends this loop, since it reads the same as the end of input. `input` reads lines of up to 4,095 bytes; read longer data from a file.
+
+<Callout type="info">
+The Run buttons on this site and the [playground](/playground) have no keyboard input: `input()` there returns an empty string right away. Run programs that read input with `lesma run` on your machine.
+</Callout>
+
+## Exit codes
+
+A program that reaches the end of its code exits with code 0. `exit(code)` ends it immediately with the code you give, which shells and scripts read as success (0) or failure (anything else):
+
+```les
+let setting = "8080"
+let port = setting.parseInt()
+if port is null {
+  print("invalid port: ${setting}")
+  exit(2)
+}
+print("listening on port ${port}")
+exit(0)
+print("never printed")
+```
+
+```text
+listening on port 8080
+```
+
+## What is not there yet
+
+- `print` writes only to standard output; there is no function for standard error.
+- `lesma run app.les a b` passes `a` and `b` to the program, but the standard library has no function to read command-line arguments yet.
+
+## See also
+
+- [Strings](/docs/guides/strings) for interpolation, padding and number parsing.
+- [Files](/docs/guides/working-with-files) for reading and writing files instead of the terminal.

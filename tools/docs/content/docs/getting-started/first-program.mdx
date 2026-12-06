@@ -1,16 +1,18 @@
 ---
 title: Hello World
-description: |
-  Create a minimal Lesma source file and run it with the lesma CLI.
-category: First steps
+description: Write a first Lesma program, run it, and compile it to an executable.
 ---
 
-## Create and run
+This page takes you from an empty file to a running program and a standalone executable. It
+assumes `lesma` is on your `PATH` ([Installing Lesma](/docs/getting-started/install)); you can
+also run the examples in the [playground](/playground).
 
-Create `hello.les`:
+## Write and run a program
+
+Create a file named `hello.les`:
 
 ```les
-print("Hello World")
+print("Hello, World!")
 ```
 
 Run it:
@@ -19,20 +21,81 @@ Run it:
 lesma run hello.les
 ```
 
-`print` is part of the standard environment loaded for every program.
+```text
+Hello, World!
+```
 
-## Compile to an executable
+The whole program is that one line. Lesma has no `main` function: running a file executes its
+top-level statements from top to bottom. `print` comes from the prelude, the part of the standard
+library every program sees without an import.
 
-To build a native executable instead of using the JIT:
+`lesma run` compiles the program in memory and runs it straight away, with no files left behind.
+Compiled code is cached in `~/.lesma/cache`, so running an unchanged program again is faster.
+
+## Add some logic
+
+A slightly longer program, with a function and a loop:
+
+```les
+func fizzbuzz(n: int) -> str {
+  if n % 15 == 0 {
+    return "FizzBuzz"
+  } else if n % 3 == 0 {
+    return "Fizz"
+  } else if n % 5 == 0 {
+    return "Buzz"
+  }
+  return "${n}"
+}
+
+for i in range(1, 16) {
+  print(fizzbuzz(i))
+}
+```
+
+`range(1, 16)` counts from 1 up to 15, and `"${n}"` turns the number into a string through
+interpolation.
+
+Reading from the keyboard works with `input`, which prints a prompt and returns the line the user
+typed:
+
+```les nocheck
+let name = input("What is your name? ")
+print("Hello, ${name}!")
+```
+
+## Build an executable
+
+`lesma compile` builds a native executable instead of running the program:
 
 ```bash
-lesma compile hello.les   # writes ./hello
+lesma compile hello.les       # writes ./hello
 ./hello
 ```
 
-Use `-o <path>` to choose the output name. Linking uses the LLD linker bundled with the compiler; on macOS it needs the Xcode Command Line Tools SDK (or `SDKROOT`).
+`-o` picks another output path. Both `run` and `compile` make a debug build by default, which is
+the fastest to compile; add `--release` for an optimized one:
 
-## Next steps
+```bash
+lesma compile --release hello.les -o bin/hello
+```
 
-- [Variables](/docs/language/variables) and [Functions](/docs/language/functions).
-- [Playground](/docs/getting-started/playground) to try snippets in the browser.
+The directory of the `-o` path must exist. The executable depends only on the system's C library
+(libSystem on macOS, glibc on Linux), so you can copy it to another machine with the same operating
+system and architecture. Linking needs no Xcode, SDK or system C compiler: the linker is built into
+`lesma`.
+
+## Format your code
+
+`lesma fmt` rewrites files in the standard style (two-space indentation, spaces around operators):
+
+```bash
+lesma fmt hello.les
+```
+
+## See also
+
+- [A Tour of Lesma](/docs/getting-started/tour): the rest of the language in short examples.
+- [CLI Reference](/docs/tooling/cli): every command and flag, and `les.json` projects.
+- [Editor & Language Server](/docs/getting-started/editor-lsp): diagnostics and completion while
+  you type.

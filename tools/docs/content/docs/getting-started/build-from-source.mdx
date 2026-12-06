@@ -1,69 +1,147 @@
 ---
 title: Build From Source
-description: |
-  Install toolchain dependencies, clone Lesma, configure with CMake, and build the CLI, tests, and lesma-lsp.
-category: First steps
+description: Build the lesma compiler and language server from the repository with CMake.
 ---
 
-You need a **C++23** toolchain (Clang from the same generation as your **LLVM** libraries is recommended). Lesma targets **LLVM 23** (older releases are rejected at configure time).
+This page builds `lesma` (and `lesma-lsp`, the language server) from a checkout of the repository,
+and runs the test suite. It works on macOS and Linux, on x86_64 and ARM64.
 
-## Install dependencies
+## Prerequisites
 
-Install **CMake 3.24+** and **Ninja** (on macOS: `brew install cmake ninja`), clone the repository
-(below), then build the pinned **LLVM** and **LLD** that Lesma links statically, once:
+You need Git, CMake 3.24 or newer, Ninja, and a C++23 compiler. Clang is recommended.
+
+<Tabs items={['macOS', 'Linux']}>
+<Tab value="macOS">
+
+Install the Xcode Command Line Tools for Clang, then CMake and Ninja, for example with Homebrew:
 
 ```bash
-./scripts/build-llvm.sh   # a few minutes on a fast machine; installs into ~/.lesma/toolchain
+xcode-select --install
+brew install cmake ninja
 ```
 
-CMake finds them without configuration. A system LLVM 23 and LLD (Homebrew's `llvm@23` / `lld@23`,
-[apt.llvm.org](https://apt.llvm.org/)) also work: set **`LLVM_DIR`** and **`LLD_DIR`** to their
-CMake package directories. The compiler then depends on those libraries at run time.
+</Tab>
+<Tab value="Linux">
 
-## Clone the repository
+The build tools, plus the packages vcpkg (which fetches the compiler's C++ libraries) needs, on
+Debian or Ubuntu:
 
-CMake presets use **vcpkg** from the **`vcpkg/`** directory in this repo (for libraries such as **fmt** and **CLI11**—nothing extra to install beyond cloning). Clone with submodules so that tree is present, then bootstrap it once:
+```bash
+sudo apt install build-essential cmake ninja-build git curl zip unzip tar pkg-config python3
+```
+
+The distribution's own Clang or GCC may be too old for C++23. The tested setup is Debian bookworm
+with Clang 23 from [apt.llvm.org](https://apt.llvm.org/), selected for every step below with:
+
+```bash
+export CC=clang-23 CXX=clang++-23
+```
+
+</Tab>
+</Tabs>
+
+## Get the source
+
+The repository includes vcpkg as a Git submodule, so clone with submodules and bootstrap vcpkg
+once:
 
 ```bash
 git clone --recurse-submodules https://github.com/alinalihassan/Lesma
 cd Lesma
+./vcpkg/bootstrap-vcpkg.sh
 ```
 
-If you already cloned without submodules:
+If you cloned without `--recurse-submodules`, run `git submodule update --init --recursive` first.
+
+## Build LLVM
+
+Lesma links a pinned release of LLVM and LLD statically, so the compiler you build does not depend
+on any LLVM installed on your system. Build it once:
 
 ```bash
-git submodule update --init --recursive
-cd vcpkg && ./bootstrap-vcpkg.sh && cd ..
+./scripts/build-llvm.sh
 ```
 
-## Configure and build
+This downloads the LLVM source release named in `tools/llvm/toolchain.env`, checks its hash, and
+installs a static build into `~/.lesma/toolchain`, where CMake finds it without further
+configuration. It takes about five minutes on a 15-core Mac and longer on smaller machines. Every
+checkout shares the same build, and running the script again does nothing until the pinned version
+changes.
 
-Using the Debug preset (recommended):
+<Callout type="info">
+You can use a system LLVM 23 and LLD instead (for example Homebrew's `llvm@23` and `lld@23`, or
+the packages from [apt.llvm.org](https://apt.llvm.org/)) by setting `LLVM_DIR` and `LLD_DIR` to
+their `lib/cmake/llvm` and `lib/cmake/lld` directories. The compiler then depends on those
+libraries at run time.
+</Callout>
+
+## Build the compiler
+
+Configure and build with a CMake preset:
 
 ```bash
 cmake --preset Debug
 cmake --build --preset Debug
 ```
 
-Enable the CLI, tests, and LSP as needed with CMake cache variables such as `LESMA_BUILD_CLI`,
-`LESMA_BUILD_TESTS`, and `LESMA_BUILD_LSP`.
+The first configure also builds the C++ dependencies through vcpkg, which takes a few minutes. The
+result is in `build/Debug`:
 
-Typical binaries:
+| File | What it is |
+| --- | --- |
+| `build/Debug/lesma` | The compiler. |
+| `build/Debug/lesma-lsp` | The language server, for [editors](/docs/getting-started/editor-lsp). |
+| `build/Debug/stdlib-objects/` | The standard library, precompiled after each build so programs do not recompile it. |
 
-- `build/Debug/lesma` (or `build/lesma` depending on generator)
-- `build/Debug/lesma-lsp` when the LSP target is enabled
-
-## Validate
-
-After building, check that the tools are on your path:
+Check it:
 
 ```bash
-lesma --version
+./build/Debug/lesma --version
 ```
 
-The CMake presets also include an optional **AddressSanitizer** configuration (`Debug_Asan`) if you need
-memory-error checking while developing the toolchain.
+The presets are:
 
-## Next steps
+| Preset | Directory | Builds |
+| --- | --- | --- |
+| `Debug` | `build/Debug` | The compiler with assertions and IR verification, `lesma-lsp`, and the unit tests. Use it when working on Lesma. |
+| `Release` | `build/Release` | An optimized compiler and the unit tests, without `lesma-lsp`. Use it when you only want to use Lesma. |
+| `Debug_Asan` | `build/Debug_Asan` | `Debug` with AddressSanitizer and LeakSanitizer. |
+| `Bench` | `build/Bench` | An optimized compiler and the benchmarks. |
 
-- [CLI Reference](/docs/tooling/cli) for `lesma run` / `compile`.
+Each preset has a matching build preset (`cmake --build --preset Release`). To add the language
+server to a release build, configure with `cmake --preset Release -DLESMA_BUILD_LSP=ON`.
+
+## WebAssembly support
+
+`lesma compile --target wasm` links programs against a C library for WebAssembly, which is built
+separately with Emscripten. The script installs Emscripten itself if needed:
+
+```bash
+./scripts/build-wasm-runtime.sh
+cmake --preset Debug     # reconfigure so the build picks the runtime up
+cmake --build --preset Debug
+```
+
+Without it, everything else works and only the WebAssembly target is unavailable. See
+[WebAssembly](/docs/tooling/webassembly).
+
+## Run the tests
+
+`scripts/run_tests.sh` runs every program in `tests/lesma/success` (each must exit with 0) and every
+program in `tests/lesma/failure` (each must be rejected), using `build/Debug/lesma`:
+
+```bash
+./scripts/run_tests.sh
+LESMA_TEST_FILTER=closure ./scripts/run_tests.sh   # only tests whose file name contains "closure"
+```
+
+`ctest --test-dir build/Debug --output-on-failure` runs the unit tests and the suite in its other
+configurations (compiled executables, release builds).
+
+Rebuild before testing: the script runs whatever `lesma` is in the build directory. `AGENTS.md`
+and `CONTRIBUTING.md` in the repository cover the rest of the development workflow.
+
+## See also
+
+- [Installing Lesma](/docs/getting-started/install): putting the compiler on your `PATH`.
+- [Editor & Language Server](/docs/getting-started/editor-lsp)
