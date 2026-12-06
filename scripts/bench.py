@@ -52,10 +52,13 @@ PROGRAMS = REPO / "benchmark" / "programs"
 PROGRAM_TIMEOUT_S = 30
 
 
-def lesma_env(args: argparse.Namespace, **extra: str) -> dict[str, str]:
-    env = dict(extra)
-    if getattr(args, "home", None):
-        env["HOME"] = str(Path(args.home).resolve())
+def lesma_env(args: argparse.Namespace, side: str = "", **extra: str) -> dict[str, str]:
+    """Environment for lesma: `extra`, the side's --env-a/--env-b pairs (`ab`) and its --home."""
+    suffix = f"_{side.lower()}" if side else ""
+    env = {**extra, **dict(p.split("=", 1) for p in getattr(args, "env" + suffix, []))}
+    home = getattr(args, "home" + suffix, None)
+    if home:
+        env["HOME"] = str(Path(home).resolve())
     return env
 
 
@@ -75,22 +78,40 @@ def suite_args(lesma: Path, profile: str) -> list[str]:
     return ["--profile", profile] + ([] if has_profiles(lesma) else ["--legacy-opt-flags"])
 
 
+def suite_json(bench: Path, lesma: Path, out: Path, env: dict[str, str], profile: str,
+               failed_hint: str, root: Path = REPO) -> dict | None:
+    """One pass of the wall-clock suite; None (after reporting) if it or any program failed."""
+    res = run([str(bench), "suite", str(lesma), "--repo-root", str(root),
+               *suite_args(lesma, profile), "--json-out", str(out)], env=env)
+    if res.returncode != 0 or not out.exists():
+        print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
+        return None
+    data = json.loads(out.read_text())
+    if data["aggregate"].get("failures"):
+        print(f"error: {data['aggregate']['failures']} suite programs failed{failed_hint}",
+              file=sys.stderr)
+        return None
+    return data
+
+
+def timed_program(lesma: Path, prog: Path, profile: str,
+                  env: dict[str, str]) -> tuple[float, int]:
+    """Wall milliseconds and exit code of `lesma run prog` (raises TimeoutExpired)."""
+    start = time.perf_counter()
+    res = run([str(lesma), "run", *profile_args(lesma, profile), str(prog)], env=env,
+              timeout=PROGRAM_TIMEOUT_S)
+    return (time.perf_counter() - start) * 1000.0, res.returncode
+
+
 def run_suite(bench: Path, lesma: Path, runs: int, env: dict[str, str], tmp: str,
               tag: str, root: Path = REPO) -> tuple[list[float], dict[str, list[float]]] | None:
     totals: list[float] = []
     per_test: dict[str, list[float]] = {}
     for i in range(runs):
-        out = Path(tmp) / f"{tag}{i}.json"
         print(f"{tag} suite run {i + 1}/{runs} ...", flush=True)
-        res = run([str(bench), "suite", str(lesma), "--repo-root", str(root),
-                   *suite_args(lesma, "release"), "--json-out", str(out)], env=env)
-        if res.returncode != 0 or not out.exists():
-            print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
-            return None
-        data = json.loads(out.read_text())
-        if data["aggregate"].get("failures"):
-            print(f"error: {data['aggregate']['failures']} suite programs failed; "
-                  "fix them before recording a baseline", file=sys.stderr)
+        data = suite_json(bench, lesma, Path(tmp) / f"{tag}{i}.json", env, "release",
+                          "; fix them before recording a baseline", root)
+        if data is None:
             return None
         totals.append(data["aggregate"]["total_wall_milliseconds"])
         for row in data["tests"]:
@@ -99,22 +120,19 @@ def run_suite(bench: Path, lesma: Path, runs: int, env: dict[str, str], tmp: str
     return totals, per_test
 
 
-def run_programs(lesma: Path, runs: int, env: dict[str, str]) -> dict[str, dict] | None:
+def run_programs(lesma: Path, runs: int, env: dict[str, str]) -> dict[str, dict]:
     results: dict[str, dict] = {}
     for prog in sorted(PROGRAMS.glob("*.les")):
         times: list[float] = []
         failure = None
         for i in range(runs + 1):  # first run primes the object cache and is not counted
-            start = time.perf_counter()
             try:
-                res = run([str(lesma), "run", *profile_args(lesma, "release"), str(prog)], env=env,
-                          timeout=PROGRAM_TIMEOUT_S)
+                elapsed, code = timed_program(lesma, prog, "release", env)
             except subprocess.TimeoutExpired:
                 failure = f"timeout after {PROGRAM_TIMEOUT_S}s"
                 break
-            elapsed = (time.perf_counter() - start) * 1000.0
-            if res.returncode != 0:
-                failure = f"exit {res.returncode}"
+            if code != 0:
+                failure = f"exit {code}"
                 break
             if i > 0:
                 times.append(elapsed)
@@ -188,8 +206,6 @@ def record(args: argparse.Namespace) -> int:
         warm_totals = warm[0][1:]  # the first pass populated the cache
         print("runtime programs ...", flush=True)
         programs = run_programs(lesma, args.runs, warm_env)
-        if programs is None:
-            return 1
 
         print("micro-benchmarks ...", flush=True)
         micro_out = Path(tmp) / "micro.json"
@@ -244,14 +260,23 @@ def pct(new: float, old: float) -> float:
     return (new - old) / old * 100.0 if old else 0.0
 
 
+def one_direction(deltas: list[float]) -> bool:
+    """Whether every round moved the same way (otherwise the difference is noise)."""
+    return all(d > 0 for d in deltas) or all(d < 0 for d in deltas)
+
+
+def commit_tag(baseline: dict) -> str:
+    return f"{baseline['git']['commit']}{'*' if baseline['git']['dirty'] else ''}"
+
+
 def compare(args: argparse.Namespace) -> int:
     files = [Path(f) for f in args.files] or baseline_files()[-2:]
     if len(files) != 2:
         print("error: need two baselines (record more, or pass two files)", file=sys.stderr)
         return 1
     a, b = (json.loads(f.read_text()) for f in files)
-    print(f"A: {files[0].name}  [{a['git']['commit']}{'*' if a['git']['dirty'] else ''}] {a['label']}")
-    print(f"B: {files[1].name}  [{b['git']['commit']}{'*' if b['git']['dirty'] else ''}] {b['label']}")
+    for side, f, d in (("A", files[0], a), ("B", files[1], b)):
+        print(f"{side}: {f.name}  [{commit_tag(d)}] {d['label']}")
     llvm_a, llvm_b = a.get("llvm"), b.get("llvm")
     if a["machine"] != b["machine"] or (llvm_a and llvm_b and llvm_a != llvm_b):
         print("warning: different machine or LLVM version; wall-clock deltas are not comparable")
@@ -316,21 +341,6 @@ def compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def suite_total(bench: Path, lesma: Path, out: Path, env: dict[str, str],
-                profile: str = "release") -> float | None:
-    res = run([str(bench), "suite", str(lesma), *suite_args(lesma, profile), "--json-out",
-               str(out)], env=env)
-    if res.returncode != 0 or not out.exists():
-        print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
-        return None
-    data = json.loads(out.read_text())
-    if data["aggregate"].get("failures"):
-        print(f"error: {data['aggregate']['failures']} suite programs failed with {lesma}",
-              file=sys.stderr)
-        return None
-    return data["aggregate"]["total_wall_milliseconds"]
-
-
 def ab(args: argparse.Namespace) -> int:
     """Interleaved A/B of two lesma binaries: machine drift hits both sides equally."""
     bench = (REPO / args.bench_dir / "benchmark").resolve()
@@ -366,29 +376,21 @@ def ab(args: argparse.Namespace) -> int:
             order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
             for side, exe in order:
                 print(f"round {r + 1}/{args.rounds}: {side} ...", flush=True)
-                env = {"LESMA_NO_CACHE": "1", **side_env(args, side)}
-                home = args.home_a if side == "A" else args.home_b
-                if home:
-                    env["HOME"] = str(Path(home).resolve())
-                t = suite_total(bench, exe, Path(tmp) / f"{side}{r}.json", env, args.profile)
-                if t is None:
+                data = suite_json(bench, exe, Path(tmp) / f"{side}{r}.json",
+                                  lesma_env(args, side, LESMA_NO_CACHE="1"), args.profile,
+                                  f" with {exe}")
+                if data is None:
                     return 1
-                totals[side].append(t)
+                totals[side].append(data["aggregate"]["total_wall_milliseconds"])
     ma, mb = statistics.median(totals["A"]), statistics.median(totals["B"])
     print(f"\nA {a}\n  runs: {', '.join(f'{t:.0f}' for t in totals['A'])} ms  median {ma:.0f} ms")
     print(f"B {b}\n  runs: {', '.join(f'{t:.0f}' for t in totals['B'])} ms  median {mb:.0f} ms")
     paired = [pct(tb, ta) for ta, tb in zip(totals["A"], totals["B"])]
     print(f"\nB vs A: {pct(mb, ma):+.1f}% (median); per-round: "
           f"{', '.join(f'{d:+.1f}%' for d in paired)}")
-    consistent = all(d > 0 for d in paired) or all(d < 0 for d in paired)
-    print("direction consistent across rounds" if consistent else
+    print("direction consistent across rounds" if one_direction(paired) else
           "direction flips between rounds: difference is within noise")
     return 0
-
-
-def side_env(args: argparse.Namespace, side: str) -> dict[str, str]:
-    pairs = args.env_a if side == "A" else args.env_b
-    return dict(p.split("=", 1) for p in pairs)
 
 
 def ab_programs(a: Path, b: Path, args: argparse.Namespace) -> int:
@@ -399,27 +401,17 @@ def ab_programs(a: Path, b: Path, args: argparse.Namespace) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         envs = {}
         for side, exe in (("A", a), ("B", b)):
-            env = {"LESMA_CACHE_DIR": str(Path(tmp) / side), **side_env(args, side)}
-            home = args.home_a if side == "A" else args.home_b
-            if home:
-                env["HOME"] = str(Path(home).resolve())
-            envs[side] = env
+            envs[side] = lesma_env(args, side, LESMA_CACHE_DIR=str(Path(tmp) / side))
             for prog in progs:  # prime the cache
-                run([str(exe), "run", *profile_args(exe, args.profile), str(prog)], env=env,
-                    timeout=PROGRAM_TIMEOUT_S)
+                timed_program(exe, prog, args.profile, envs[side])
         for r in range(args.rounds):
             order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
             print(f"programs round {r + 1}/{args.rounds} ...", flush=True)
             for prog in progs:
                 for side, exe in order:
-                    start = time.perf_counter()
-                    res = run([str(exe), "run", *profile_args(exe, args.profile), str(prog)],
-                              env=envs[side],
-                              timeout=PROGRAM_TIMEOUT_S)
-                    elapsed = (time.perf_counter() - start) * 1000.0
-                    if res.returncode != 0:
-                        print(f"error: {prog.name} exited {res.returncode} with {exe}",
-                              file=sys.stderr)
+                    elapsed, code = timed_program(exe, prog, args.profile, envs[side])
+                    if code != 0:
+                        print(f"error: {prog.name} exited {code} with {exe}", file=sys.stderr)
                         return 1
                     times[side].setdefault(prog.name, []).append(elapsed)
     print(f"\nruntime programs, {args.profile}, median wall ms (A -> B):")
@@ -428,8 +420,7 @@ def ab_programs(a: Path, b: Path, args: argparse.Namespace) -> int:
         ta, tb = times["A"][prog.name], times["B"][prog.name]
         ma, mb = statistics.median(ta), statistics.median(tb)
         sum_a, sum_b = sum_a + ma, sum_b + mb
-        paired = [pct(y, x) for x, y in zip(ta, tb)]
-        same = all(d > 0 for d in paired) or all(d < 0 for d in paired)
+        same = one_direction([pct(y, x) for x, y in zip(ta, tb)])
         print(f"  {prog.name:16s} {ma:9.1f} -> {mb:9.1f} ({pct(mb, ma):+6.1f}%)"
               f"{'' if same else '  (noise: direction flips)'}")
     print(f"  {'total':16s} {sum_a:9.1f} -> {sum_b:9.1f} ({pct(sum_b, sum_a):+6.1f}%)\n")
@@ -439,7 +430,7 @@ def ab_programs(a: Path, b: Path, args: argparse.Namespace) -> int:
 def list_baselines(_: argparse.Namespace) -> int:
     for f in baseline_files():
         d = json.loads(f.read_text())
-        print(f"{f.name:40s} {d['git']['commit']}{'*' if d['git']['dirty'] else ' '} "
+        print(f"{f.name:40s} {commit_tag(d):{len(d['git']['commit']) + 1}s} "
               f"{d['suite']['total_ms']['median']:8.0f} ms  {d['created']}  {d.get('note') or ''}")
     return 0
 
