@@ -446,7 +446,7 @@ class Typechecker final : public ASTVisitor {
                                                llvm::SMRange span) -> ResolvedMethodCallInfo;
   auto resolveMethodReturnType(Type* baseType, const std::string& methodName,
                                const std::vector<Type*>& argTypes, llvm::SMRange span) -> Type*;
-  auto isMutableListReceiver(std::unique_ptr<lesma::Value>& result, const Expression* expr) -> bool;
+  auto isMutableListReceiver(const Expression* expr) -> bool;
   [[nodiscard]] auto isMutatingListFunction(const std::string& functionName) const -> bool;
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
@@ -460,10 +460,52 @@ class Typechecker final : public ASTVisitor {
   auto compoundToBinaryOp(TokenType op) -> std::optional<TokenType>;
 
   [[nodiscard]] auto typeAsPtrIfClassForOverload(Type* t) -> Type*;
-  /** When no overload took a call's list/dict literal arguments as typed on their own, retype
-   *  them with the parameter types of the first same-arity non-generic \p candidates entry that
-   *  accepts them (`f([1, 2])` for `f(xs: list<uint32>)`), with a receiver's type arguments
-   *  \p env substituted. Updates \p argTypes on success. */
+  /** \p t's pointee for a pointer, else \p t. */
+  [[nodiscard]] static auto pointeeOrSelf(Type* t) -> Type*;
+  /** \p t's pointee for a pointer to a class (as nominal types are passed), else \p t. */
+  [[nodiscard]] static auto classPointeeOrSelf(Type* t) -> Type*;
+  /** The generic template \p t specializes, else \p t. */
+  [[nodiscard]] auto templateOrSelf(Type* t) const -> Type*;
+  /** The type arguments of the specialization \p t (null if it is none). */
+  [[nodiscard]] auto specializationEnvOf(Type* t) const
+      -> const std::unordered_map<std::string, Type*>*;
+  /** The expected type, seen through a pointer. */
+  [[nodiscard]] auto expectedShape() const -> Type*;
+  /** The expected type when it is a specialization of the enum \p enumType's template. */
+  [[nodiscard]] auto expectedEnumSpecialization(Type* enumType) const -> Type*;
+  /** Overload signatures of \p methodName in trait \p traitName (null if none). */
+  [[nodiscard]] auto traitMethodOverloads(const std::string& traitName,
+                                          const std::string& methodName) const
+      -> const std::vector<Type*>*;
+  /** First non-null \p lookup result over the root scopes of the imported modules. */
+  template <typename Lookup>
+  auto lookupInImportedModules(Lookup&& lookup) -> Value*;
+  /** Functions named \p name declared in \p declaredInClass, here and in imported modules. */
+  [[nodiscard]] auto methodsNamed(const std::string& name, Type* declaredInClass)
+      -> std::vector<Value*>;
+  [[nodiscard]] static auto explicitGenericArity(const FuncCall* call) -> std::optional<size_t>;
+  /** Binds \p generic's type parameters to \p call's explicit type arguments in \p env; false
+   *  when the call has none. */
+  auto bindExplicitTypeArgs(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
+                            Type* generic, llvm::SMRange span,
+                            std::unordered_map<std::string, Type*>& env,
+                            bool genericIsClass = false) -> bool;
+  /** Checks \p argTypes against \p params (from \p firstParam) with \p env substituted. */
+  void checkArgsMatchExplicitParams(const std::vector<Field*>& params, size_t firstParam,
+                                    const std::vector<Type*>& argTypes,
+                                    const std::unordered_map<std::string, Type*>& env,
+                                    llvm::SMRange span);
+  void inferGenericBindingsFromArgs(const std::vector<Field*>& params, size_t firstParam,
+                                    const std::vector<Type*>& argTypes,
+                                    std::unordered_map<std::string, Type*>& bindings,
+                                    llvm::SMRange span);
+  /** Checks \p call as a call of a function variable \p name of \p functionType, bound in a
+   *  child scope (a narrowed variable, a field holding a function, a called expression). */
+  auto visitCallOfFunctionValue(const std::string& name, Type* functionType, const char* blockName,
+                                const FuncCall* call) -> std::unique_ptr<lesma::Value>;
+  /** `new` lookup types for building \p classType from \p argTypes: the receiver, then them. */
+  [[nodiscard]] auto constructorLookupTypes(Type* classType, const std::vector<Type*>& argTypes)
+      -> std::vector<Type*>;
   /** Functions whose signature had an error (already reported): their calls are not checked
    *  further, and neither are their bodies. */
   std::unordered_set<const Value*> functionsWithSignatureErrors;
@@ -486,8 +528,6 @@ class Typechecker final : public ASTVisitor {
       -> bool;
   [[nodiscard]] auto overloadArgTypesFromCall(std::unique_ptr<lesma::Value>& result,
                                               const FuncCall* fc) -> std::vector<Type*>;
-  void collectExplicitTypesFromCallByVisit(std::unique_ptr<lesma::Value>& result,
-                                           const FuncCall* call, std::vector<Type*>& out);
   [[nodiscard]] auto lookupFunctionInScopeThenImportedModuleCaches(
       const std::string& name, const std::vector<Type*>& methodArgTypes,
       Type* requiredDeclaredInClass = nullptr,
@@ -511,14 +551,15 @@ class Typechecker final : public ASTVisitor {
       SymbolTable* insertScope, Type* superTy, const std::string& methodName,
       const std::vector<Type*>& argTypes, const std::unordered_map<std::string, Type*>* superSeed)
       -> Value*;
-  void finalizeResolvedMethodCallTyping(
-      std::unique_ptr<lesma::Value>& result, FuncCall* fc, Value* method,
-      std::unordered_map<std::string, Type*>& methodTypeEnv,
-      const std::vector<Type*>& methodArgTypes, llvm::SMRange span,
-      const std::function<void(std::unordered_map<std::string, Type*>&)>& afterExplicitBindings =
-          {});
+  void finalizeResolvedMethodCallTyping(std::unique_ptr<lesma::Value>& result, FuncCall* fc,
+                                        Value* method,
+                                        std::unordered_map<std::string, Type*>& methodTypeEnv,
+                                        const std::vector<Type*>& methodArgTypes,
+                                        llvm::SMRange span, Type* staticReceiverTemplate = nullptr);
   void handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result, const DotOp* node);
   void typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  void typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                FuncCall* fc, Type* base, bool dotLeftDenotesTypeName);
   void typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::Value>& result,
                                              const DotOp* node, Type* base,
                                              bool dotLeftDenotesTypeName);
@@ -550,21 +591,15 @@ class Typechecker final : public ASTVisitor {
   void completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                                       Value* callee, SymbolTable* importedScope,
                                       std::vector<Type*> argTypes);
-  void finishGenericClassCallWithExplicitTypeArgs(
-      std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
-      const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
-      bool markConstructorSymbolRead, const std::function<void()>& afterSpecialize = {});
+  void finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<lesma::Value>& result,
+                                                  const FuncCall* callSite, Type* classType,
+                                                  const std::vector<Type*>& argTypes,
+                                                  SymbolTable* ctorLookupScope,
+                                                  bool markConstructorSymbolRead);
   [[nodiscard]] auto tryFinishGenericClassCallWithInferredTypeArgs(
       std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
       const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
-      bool markConstructorSymbolRead, const std::function<void()>& afterSuccess) -> bool;
-  void typecheckExplicitResolvedMethodTypeArgsIfPresent(
-      std::unique_ptr<lesma::Value>& result, const FuncCall* fc, Type* methodType,
-      std::unordered_map<std::string, Type*>& methodTypeEnv,
-      const std::vector<Type*>& methodArgTypes, llvm::SMRange span);
-  void mergeMethodGenericParamsFromArgumentsWhenNoExplicitTypeArgs(
-      const FuncCall* fc, Type* methodType, const std::vector<Type*>& methodArgTypes,
-      std::unordered_map<std::string, Type*>& traitBoundSubs, llvm::SMRange span);
+      bool markConstructorSymbolRead) -> bool;
   void mergeInferredGenericBindings(std::unordered_map<std::string, Type*>& targetBindings,
                                     const std::unordered_map<std::string, Type*>& inferredBindings,
                                     llvm::SMRange span,
