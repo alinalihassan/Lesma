@@ -198,6 +198,12 @@ private:
       -> std::string;
 
   [[nodiscard]] static auto makeResolvedCallableKey(const lesma::Value* symbol) -> std::string;
+  /** In a specialization, the non-generic overload of \p functionName that takes exactly
+   *  \p argTypes, if any: it is called instead of the generic one the template's call was
+   *  checked against. */
+  [[nodiscard]] auto findExactNonGenericOverload(const std::string& functionName,
+                                                 const std::vector<lesma::Type*>& argTypes)
+      -> Value*;
 
   /** Vtable initializers must reference Function* in the emitting module; imported codegen may
    * still hold pointers into a module that was already moved to the JIT. */

@@ -1,0 +1,11 @@
+// The util module is compiled for this file, which imports it first; the second module that
+// imports it reuses that compile and must still instantiate its generic function and class.
+import "generic_second_importer_util.les" as util
+import "generic_second_importer_mod.les" as second
+
+if util.pairOf("a").len() != 2 {
+  exit(1)
+}
+if second.secondUse() != 6 {
+  exit(2)
+}
