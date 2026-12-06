@@ -273,6 +273,7 @@ auto Codegen::emitArcRefcountInline(llvm::Value* payloadPtr, bool release) -> vo
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
   auto* countBlock = createBlock(stem, parentFn);
   auto* atomicBlock = createBlock(stem + ".atomic", parentFn);
+  llvm::BasicBlock* fenceBlock = release ? createBlock(stem + ".fence", parentFn) : nullptr;
   auto* plainBlock = createBlock(stem + ".plain", parentFn);
   llvm::BasicBlock* destroyBlock = release ? createBlock(stem + ".destroy", parentFn) : nullptr;
   auto* doneBlock = createBlock(stem + ".done", parentFn);
@@ -296,7 +297,6 @@ auto Codegen::emitArcRefcountInline(llvm::Value* payloadPtr, bool release) -> vo
                              : builder->CreateAdd(previous, one, stem + ".anext");
   emitArcDebugTraceCounts("[arc] " + op, payloadPtr, previous, atomicNext);
   if (release) {
-    auto* fenceBlock = createBlock(stem + ".fence", parentFn);
     builder->CreateCondBr(builder->CreateICmpEQ(atomicNext, builder->getInt64(0)), fenceBlock,
                           doneBlock);
     builder->SetInsertPoint(fenceBlock);
