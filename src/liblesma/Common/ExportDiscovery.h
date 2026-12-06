@@ -14,10 +14,6 @@ struct ExportDiscoveryResult {
 
 /** Parse a file and return exported top-level names, or a failure message. */
 auto discoverExportedTopLevelNames(const std::string& filepath, bool isStd,
-                                     const std::string& mainFilePath) -> ExportDiscoveryResult;
-
-/** Returns \p names only; on failure returns an empty vector (legacy / codegen helper). */
-auto getExportedTopLevelNamesFromFile(const std::string& filepath, bool isStd,
-                                      const std::string& mainFilePath) -> std::vector<std::string>;
+                                   const std::string& mainFilePath) -> ExportDiscoveryResult;
 
 } // namespace lesma

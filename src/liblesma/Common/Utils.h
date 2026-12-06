@@ -155,6 +155,21 @@ private:
     aggregate.details[it->second].elapsedMs += elapsedMs;
   }
 
+  /** Record the time since \p start, minus that of the measurements nested in it. */
+  auto finishMeasurement(const std::string& phase, const std::string* detailLabel,
+                         std::chrono::steady_clock::time_point start) -> void {
+    auto elapsedMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    double nestedElapsedMs = activeScopes.back().nestedElapsedMs;
+    activeScopes.pop_back();
+    if (!activeScopes.empty()) {
+      activeScopes.back().nestedElapsedMs += elapsedMs;
+    }
+    double exclusiveElapsedMs = std::max(0.0, elapsedMs - nestedElapsedMs);
+    total += exclusiveElapsedMs;
+    recordPhaseMeasurement(phase, detailLabel, exclusiveElapsedMs);
+  }
+
   template <typename F>
   auto measureImpl(const std::string& phase, const std::string* detailLabel, F&& func)
       -> decltype(auto) {
@@ -163,30 +178,10 @@ private:
     activeScopes.push_back(ActiveScope{});
     if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
       std::forward<F>(func)();
-      auto elapsedMs =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-              .count();
-      double nestedElapsedMs = activeScopes.back().nestedElapsedMs;
-      activeScopes.pop_back();
-      if (!activeScopes.empty()) {
-        activeScopes.back().nestedElapsedMs += elapsedMs;
-      }
-      double exclusiveElapsedMs = std::max(0.0, elapsedMs - nestedElapsedMs);
-      total += exclusiveElapsedMs;
-      recordPhaseMeasurement(phase, detailLabel, exclusiveElapsedMs);
+      finishMeasurement(phase, detailLabel, start);
     } else {
       decltype(auto) result = std::forward<F>(func)();
-      auto elapsedMs =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-              .count();
-      double nestedElapsedMs = activeScopes.back().nestedElapsedMs;
-      activeScopes.pop_back();
-      if (!activeScopes.empty()) {
-        activeScopes.back().nestedElapsedMs += elapsedMs;
-      }
-      double exclusiveElapsedMs = std::max(0.0, elapsedMs - nestedElapsedMs);
-      total += exclusiveElapsedMs;
-      recordPhaseMeasurement(phase, detailLabel, exclusiveElapsedMs);
+      finishMeasurement(phase, detailLabel, start);
       return result;
     }
   }
@@ -206,8 +201,6 @@ public:
       -> decltype(auto) {
     return measureImpl(phase, &fileLabel, std::forward<F>(func));
   }
-
-  [[nodiscard]] auto getTotal() const -> double { return total; }
 
   auto printReport() const -> void {
     if (enabled) {
