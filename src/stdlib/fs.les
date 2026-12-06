@@ -41,7 +41,7 @@ func writeWithMode(path: str, text: str, mode: cstr) -> bool {
  * @return The contents, or null when the file cannot be read.
  */
 export async func read(path: str) -> str? {
-  return thread.blocking(func() -> str? => file(path.cstr()).text())
+  return thread.blocking(func() -> str? => file(path).text())
 }
 
 /**

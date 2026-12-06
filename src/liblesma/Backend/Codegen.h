@@ -613,6 +613,9 @@ protected:
                                                       llvm::CodeGenOptLevel level,
                                                       const std::string& moduleTag, bool allowSplit)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  /** Whether a debug build must still run LLVM's pipeline over \p mod: coroutines are split in
+   *  it, which adds functions, so such a module is not partitioned for code generation first. */
+  [[nodiscard]] static auto moduleHasCoroutines(const llvm::Module& mod) -> bool;
   static auto runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
                                       BuildProfile profile) -> void;
 

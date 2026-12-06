@@ -612,7 +612,10 @@ auto Codegen::defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_
   if (auto* cls = std::get<2>(prototypes[index]); cls != nullptr) {
     selfSymbol = cls;
   }
-  if (mergeClassTy != nullptr && specializedClassTypeEnvs.contains(mergeClassTy)) {
+  // A specialization of a generic free function may fail to compile for some type arguments too
+  // (`__display_element<func()>`, reached from `list<func()>.str`): it is a stub the same way.
+  if ((mergeClassTy != nullptr && specializedClassTypeEnvs.contains(mergeClassTy)) ||
+      specializationEnvs.contains(fn)) {
     defineSpecializedMethodOrStub(result, fn, std::get<1>(prototypes[index]));
   } else {
     defineFunction(result, fn, std::get<1>(prototypes[index]));
@@ -809,15 +812,18 @@ auto Codegen::optimize(BuildProfile buildProfile) -> void {
   runOptimizationPipeline(*theModule, *targetMachine, buildProfile);
 }
 
+auto Codegen::moduleHasCoroutines(const llvm::Module& mod) -> bool {
+  return llvm::any_of(mod, [](const llvm::Function& fn) -> bool {
+    return fn.isPresplitCoroutine() || fn.getName().starts_with("llvm.coro.");
+  });
+}
+
 auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
                                       BuildProfile profile) -> void {
   // Debug builds run no passes, except to lower `async` functions and the scheduler's resume of
   // one: LLVM turns a coroutine into its ramp and resume functions in the pipeline (the release
   // one includes those passes).
-  bool const debugCoroutines =
-      profile == BuildProfile::Debug && llvm::any_of(mod, [](const llvm::Function& fn) -> bool {
-        return fn.isPresplitCoroutine() || fn.getName().starts_with("llvm.coro.");
-      });
+  bool const debugCoroutines = profile == BuildProfile::Debug && moduleHasCoroutines(mod);
   if (profile == BuildProfile::Debug && !debugCoroutines) {
     return;
   }
