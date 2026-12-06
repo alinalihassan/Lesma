@@ -1,9 +1,9 @@
 #include "SuiteWallClock.h"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -11,232 +11,139 @@
 #include <utility>
 #include <vector>
 
-#include <llvm/ADT/SmallVector.h>
 #include <llvm/Support/FormatVariadic.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/Program.h>
-#include <llvm/Support/raw_ostream.h>
 
 #include "CLI/CLI.hpp"
 #include "fmt/format.h"
 
 namespace fs = std::filesystem;
+namespace json = llvm::json;
 
 namespace lesma {
 namespace {
 
-constexpr double kSecondsToMilliseconds = 1000.0;
-
 enum class ExpectExit : std::uint8_t { Zero, NonZero };
+
+/** How one `lesma run` went: its wall time and exit code, or why there is none. */
+struct RunOutcome {
+  double milliseconds = 0.0;
+  int exitCode = 0;
+  std::string error; // "timeout", or the reason the process could not be run
+};
 
 [[nodiscard]] auto roundDigits(double x, int digits) -> double {
   const double m = std::pow(10.0, static_cast<double>(digits));
   return std::round(x * m) / m;
 }
 
-[[nodiscard]] auto chartTestLabel(std::string_view filePath) -> std::string {
-  auto const slash = filePath.find_last_of('/');
-  std::string base = slash == std::string_view::npos ? std::string(filePath)
-                                                     : std::string(filePath.substr(slash + 1));
-  if (base.size() >= 4 && base.compare(base.size() - 4, 4, ".les") == 0) {
-    base.resize(base.size() - 4);
-  }
-  return base;
-}
-
-void appendLesFiles(fs::path const& dir, std::vector<fs::path>& out) {
+/** Appends the `.les` files of \p dir, sorted by path. */
+void appendTests(fs::path const& dir, ExpectExit expect,
+                 std::vector<std::pair<fs::path, ExpectExit>>& tests) {
   if (!fs::exists(dir)) {
     return;
   }
+  auto const first = static_cast<std::ptrdiff_t>(tests.size());
   for (auto const& e : fs::directory_iterator(dir)) {
-    if (!e.is_regular_file()) {
-      continue;
-    }
-    if (e.path().extension() == ".les") {
-      out.push_back(e.path());
+    if (e.is_regular_file() && e.path().extension() == ".les") {
+      tests.emplace_back(e.path(), expect);
     }
   }
-  std::sort(out.begin(), out.end());
+  std::sort(tests.begin() + first, tests.end());
 }
 
-[[nodiscard]] auto writeJsonDocumentPretty(fs::path const& path, llvm::json::Value const& root)
-    -> bool {
-  std::string buffer;
-  llvm::raw_string_ostream os(buffer);
-  os << llvm::formatv("{0:2}", root);
-  os.flush();
+/** Writes \p root pretty-printed, creating the directory; reports a failure on stderr. */
+[[nodiscard]] auto writeJson(fs::path const& path, json::Value const& root) -> bool {
   fs::path const outPath = fs::absolute(path);
   fs::create_directories(outPath.parent_path());
   std::ofstream f(outPath);
+  f << llvm::formatv("{0:2}", root).str();
   if (!f) {
-    return false;
+    fmt::print(stderr, "error: could not write {}\n", outPath.string());
   }
-  f << buffer;
   return static_cast<bool>(f);
 }
 
-[[nodiscard]] auto buildVegaLiteSpec(std::string const& suite, llvm::json::Object const& aggregate,
-                                     llvm::json::Array const& testRows) -> llvm::json::Object {
-  llvm::json::Array values;
-  for (llvm::json::Value const& el : testRows) {
-    auto const* obj = el.getAsObject();
-    if (obj == nullptr) {
+/** A bar per test that ran, labelled with the file's stem. */
+[[nodiscard]] auto buildVegaLiteSpec(std::string const& suite, double totalMs,
+                                     std::optional<double> meanMs, json::Array const& testRows)
+    -> json::Object {
+  json::Array values;
+  for (json::Value const& el : testRows) {
+    json::Object const& row = *el.getAsObject();
+    if (!row.getNumber("milliseconds").has_value()) {
       continue;
     }
-    if (!obj->getNumber("milliseconds").has_value()) {
-      continue;
-    }
-    llvm::json::Object copy;
-    if (auto fp = obj->getString("file")) {
-      copy["file"] = chartTestLabel(*fp);
-    }
-    copy["milliseconds"] = *obj->getNumber("milliseconds");
-    if (auto c = obj->getInteger("exit_code")) {
-      copy["exit_code"] = *c;
-    }
-    if (auto b = obj->getBoolean("unexpected")) {
-      copy["unexpected"] = *b;
-    }
-    if (auto er = obj->getString("error")) {
-      copy["error"] = er->str();
-    }
-    values.push_back(llvm::json::Value(std::move(copy)));
+    json::Object value = row;
+    value["file"] = fs::path(row.getString("file")->str()).stem().string();
+    values.push_back(std::move(value));
   }
 
-  std::string meanPart = "n/a";
-  if (auto m = aggregate.getNumber("mean_milliseconds_per_test")) {
-    meanPart = fmt::format("{} ms/test", *m);
-  }
-  double const total = aggregate.getNumber("total_wall_milliseconds").value_or(0.0);
-  std::string const description = fmt::format("suite total: {} ms, mean: {}", total, meanPart);
-  std::string const title = suite == "success"
-                                ? "Lesma run() wall time per success test (ms)"
-                                : fmt::format("Lesma run() wall time ({} suite, ms)", suite);
-
-  llvm::json::Object encX;
-  encX["field"] = "milliseconds";
-  encX["type"] = "quantitative";
-  encX["title"] = "Wall time (ms)";
-  llvm::json::Object encY;
-  encY["field"] = "file";
-  encY["type"] = "nominal";
-  encY["sort"] = "-x";
-  encY["title"] = nullptr;
-  llvm::json::Object tipA;
-  tipA["field"] = "file";
-  tipA["type"] = "nominal";
-  tipA["title"] = "test";
-  llvm::json::Object tipB;
-  tipB["field"] = "milliseconds";
-  tipB["type"] = "quantitative";
-  tipB["title"] = "ms";
-  tipB["format"] = ".2f";
-  llvm::json::Array tooltips;
-  tooltips.push_back(llvm::json::Value(std::move(tipA)));
-  tooltips.push_back(llvm::json::Value(std::move(tipB)));
-  llvm::json::Object encoding;
-  encoding["x"] = llvm::json::Value(std::move(encX));
-  encoding["y"] = llvm::json::Value(std::move(encY));
-  encoding["tooltip"] = llvm::json::Value(std::move(tooltips));
-  llvm::json::Object mark;
-  mark["type"] = "bar";
-  mark["tooltip"] = true;
-  llvm::json::Object data;
-  data["values"] = llvm::json::Value(std::move(values));
-  llvm::json::Object height;
-  height["step"] = 12;
-
-  llvm::json::Object spec;
-  spec["$schema"] = "https://vega.github.io/schema/vega-lite/v5.json";
-  spec["title"] = title;
-  spec["description"] = description;
-  spec["data"] = llvm::json::Value(std::move(data));
-  spec["mark"] = llvm::json::Value(std::move(mark));
-  spec["encoding"] = llvm::json::Value(std::move(encoding));
-  spec["width"] = 640;
-  spec["height"] = llvm::json::Value(std::move(height));
-  return spec;
+  std::string const mean = meanMs ? fmt::format("{} ms/test", *meanMs) : "n/a";
+  return json::Object{
+      {"$schema", "https://vega.github.io/schema/vega-lite/v5.json"},
+      {"title", suite == "success" ? "Lesma run() wall time per success test (ms)"
+                                   : fmt::format("Lesma run() wall time ({} suite, ms)", suite)},
+      {"description", fmt::format("suite total: {} ms, mean: {}", totalMs, mean)},
+      {"data", json::Object{{"values", std::move(values)}}},
+      {"mark", json::Object{{"type", "bar"}, {"tooltip", true}}},
+      {"encoding",
+       json::Object{
+           {"x", json::Object{{"field", "milliseconds"},
+                              {"type", "quantitative"},
+                              {"title", "Wall time (ms)"}}},
+           {"y",
+            json::Object{
+                {"field", "file"}, {"type", "nominal"}, {"sort", "-x"}, {"title", nullptr}}},
+           {"tooltip",
+            json::Array{json::Object{{"field", "file"}, {"type", "nominal"}, {"title", "test"}},
+                        json::Object{{"field", "milliseconds"},
+                                     {"type", "quantitative"},
+                                     {"title", "ms"},
+                                     {"format", ".2f"}}}},
+       }},
+      {"width", 640},
+      {"height", json::Object{{"step", 12}}},
+  };
 }
 
+/** Runs `lesma run --no-warnings <lesmaArgs> <testArg>` from \p repoRoot, output discarded. */
 [[nodiscard]] auto runLesmaOnTest(fs::path const& lesmaExe, fs::path const& repoRoot,
-                                  fs::path const& testFile,
-                                  std::vector<std::string> const& lesmaArgs, double timeoutSec,
-                                  double& outSeconds, int& outExitCode, std::string& outError)
-    -> bool {
-  outError.clear();
+                                  std::string const& testArg,
+                                  std::vector<std::string> const& lesmaArgs, double timeoutSec)
+    -> RunOutcome {
   std::error_code ec;
   fs::path const prevCwd = fs::current_path(ec);
   if (ec) {
-    outError = "getcwd_failed";
-    return false;
+    return {.error = "getcwd_failed"};
   }
   fs::current_path(repoRoot, ec);
   if (ec) {
-    outError = "chdir_failed";
-    return false;
-  }
-  std::error_code relEc;
-  auto const rel = fs::relative(testFile, repoRoot, relEc);
-  std::string const testArg =
-      relEc ? testFile.lexically_normal().generic_string() : rel.generic_string();
-  std::string const exeStr = lesmaExe.generic_string();
-
-  std::vector<std::string> storage;
-  storage.push_back(exeStr);
-  storage.emplace_back("run");
-  storage.emplace_back("--no-warnings");
-  storage.insert(storage.end(), lesmaArgs.begin(), lesmaArgs.end());
-  storage.push_back(testArg);
-
-  llvm::SmallVector<llvm::StringRef, 4> args;
-  for (auto& s : storage) {
-    args.push_back(s);
+    return {.error = "chdir_failed"};
   }
 
+  std::string const exe = lesmaExe.generic_string();
+  std::vector<llvm::StringRef> args = {exe, "run", "--no-warnings"};
+  args.insert(args.end(), lesmaArgs.begin(), lesmaArgs.end());
+  args.emplace_back(testArg);
   std::array<std::optional<llvm::StringRef>, 3> const redirects = {
-      std::nullopt,
-      std::optional<llvm::StringRef>(llvm::StringRef("")),
-      std::optional<llvm::StringRef>(llvm::StringRef("")),
-  };
+      std::nullopt, llvm::StringRef(""), llvm::StringRef("")};
 
   auto const t0 = std::chrono::steady_clock::now();
   unsigned const wait = timeoutSec > 0.0 ? static_cast<unsigned>(std::ceil(timeoutSec)) : 0U;
   std::string errMsg;
-  int const ret = llvm::sys::ExecuteAndWait(
-      exeStr, args, std::nullopt, llvm::ArrayRef<std::optional<llvm::StringRef>>(redirects), wait,
-      0, &errMsg, nullptr, nullptr, nullptr);
-  auto const t1 = std::chrono::steady_clock::now();
-  outSeconds = std::chrono::duration<double>(t1 - t0).count();
+  int const ret = llvm::sys::ExecuteAndWait(exe, args, std::nullopt, redirects, wait, 0, &errMsg);
+  std::chrono::duration<double, std::milli> const elapsed = std::chrono::steady_clock::now() - t0;
+  fs::current_path(prevCwd, ec);
 
-  std::error_code ecRestore;
-  fs::current_path(prevCwd, ecRestore);
-  (void) ecRestore;
-
+  RunOutcome outcome{.milliseconds = elapsed.count(), .exitCode = ret};
   if (ret == -1) {
-    outError = errMsg.empty() ? "spawn_failed" : errMsg;
-    return false;
+    outcome.error = errMsg.empty() ? "spawn_failed" : errMsg;
+  } else if (ret == -2) {
+    outcome.error = "timeout";
   }
-  if (ret == -2) {
-    outError = "timeout";
-    return false;
-  }
-  outExitCode = ret;
-  return true;
-}
-
-[[nodiscard]] auto argvStrings(int argc, char** argv) -> std::vector<std::string> {
-  std::vector<std::string> out;
-  if (argc <= 0 || argv == nullptr) {
-    return out;
-  }
-  out.reserve(static_cast<std::size_t>(argc));
-  for (int i = 0; i < argc; ++i) {
-    // argv is OS-supplied; copy to owned strings for CLI11.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    char* p = argv[i];
-    out.emplace_back(p != nullptr ? p : "");
-  }
-  return out;
+  return outcome;
 }
 
 } // namespace
@@ -260,9 +167,8 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
   app.add_option("--timeout", timeoutSec);
   app.add_option("--profile", profile, "Build profile for `lesma run` (default: release)")
       ->check(CLI::IsMember({"release", "debug"}));
-  app.add_flag_callback(
-      "--legacy-opt-flags", [&legacyOptFlags]() -> void { legacyOptFlags = true; },
-      "Pass -O3 / -O0 instead (compilers from before --release)");
+  app.add_flag("--legacy-opt-flags", legacyOptFlags,
+               "Pass -O3 / -O0 instead (compilers from before --release)");
   app.add_option("--json-out", jsonOut)
       ->description("Write full results JSON (includes embedded vegaLite for convenience)");
   app.add_option("--vega-lite-out", vegaLiteOut)
@@ -272,27 +178,14 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
           "vl-convert (cargo install vl-convert; vl-convert vl2png -i spec.vl.json -o chart.png) "
           "— Node vl2png/vg2png need node-canvas/Cairo and often fail under npx alone.");
   app.add_option("--gha-benchmark-json", ghaOut)->description("Write github-action-benchmark JSON");
-  app.add_flag_callback(
-      "--quiet", [&quiet]() -> void { quiet = true; }, "Suppress per-test stderr lines");
-
-  std::vector<std::string> const argvOwned = argvStrings(argc, argv);
-  std::vector<std::string> ownedArgv;
-  if (!argvOwned.empty()) {
-    ownedArgv.push_back(argvOwned.front());
-  } else {
-    ownedArgv.emplace_back("");
-  }
-  for (std::size_t i = 2; i < argvOwned.size(); ++i) {
-    ownedArgv.push_back(argvOwned[i]);
-  }
-  std::vector<char*> parseArgv;
-  parseArgv.reserve(ownedArgv.size());
-  for (auto& s : ownedArgv) {
-    parseArgv.push_back(s.data());
-  }
+  app.add_flag("--quiet", quiet, "Suppress per-test stderr lines");
 
   try {
-    app.parse(static_cast<int>(parseArgv.size()), parseArgv.data());
+    // argv is `benchmark suite <args>`: parse it without the subcommand word.
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    argv[1] = argv[0];
+    app.parse(argc - 1, argv + 1);
+    // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
   } catch (CLI::ParseError const& e) {
     return app.exit(e);
   }
@@ -311,182 +204,108 @@ auto runSuiteWallClock(int argc, char** argv) -> int {
   }
 
   std::vector<std::pair<fs::path, ExpectExit>> tests;
-  if (suite == "success" || suite == "both") {
-    std::vector<fs::path> paths;
-    appendLesFiles(repoRoot / "tests" / "lesma" / "success", paths);
-    for (auto const& p : paths) {
-      tests.emplace_back(p, ExpectExit::Zero);
-    }
+  if (suite != "failure") {
+    appendTests(repoRoot / "tests" / "lesma" / "success", ExpectExit::Zero, tests);
   }
-  if (suite == "failure" || suite == "both") {
-    std::vector<fs::path> paths;
-    appendLesFiles(repoRoot / "tests" / "lesma" / "failure", paths);
-    for (auto const& p : paths) {
-      tests.emplace_back(p, ExpectExit::NonZero);
-    }
+  if (suite != "success") {
+    appendTests(repoRoot / "tests" / "lesma" / "failure", ExpectExit::NonZero, tests);
   }
 
-  llvm::json::Array testRows;
+  json::Array testRows;
   int failures = 0;
-  double totalWall = 0.0;
+  int okCount = 0;
+  double okMs = 0.0; // sum of the rounded times of the tests that exited as expected
+  double totalMs = 0.0;
 
   for (auto const& [path, expect] : tests) {
     std::error_code ec;
     auto const rel = fs::relative(path, repoRoot, ec);
     std::string const relStr = ec ? path.generic_string() : rel.generic_string();
 
-    double elapsed = 0.0;
-    int code = 0;
-    std::string err;
-    bool const ran =
-        runLesmaOnTest(lesmaPath, repoRoot, path, lesmaArgs, timeoutSec, elapsed, code, err);
-
-    if (!ran) {
-      if (err == "timeout") {
-        ++failures;
-        if (!quiet) {
-          fmt::print(stderr, "TIMEOUT {}\n", relStr);
-        }
-        llvm::json::Object row;
-        row["file"] = relStr;
-        row["milliseconds"] = nullptr;
-        row["exit_code"] = nullptr;
-        row["error"] = "timeout";
-        testRows.push_back(llvm::json::Value(std::move(row)));
-      } else {
-        ++failures;
-        if (!quiet) {
-          fmt::print(stderr, "ERROR {} ({})\n", relStr, err);
-        }
-        llvm::json::Object row;
-        row["file"] = relStr;
-        row["milliseconds"] = nullptr;
-        row["exit_code"] = nullptr;
-        row["error"] = err;
-        testRows.push_back(llvm::json::Value(std::move(row)));
-      }
-      continue;
-    }
-
-    totalWall += elapsed;
-    bool const okExit = expect == ExpectExit::Zero ? code == 0 : code != 0;
-    bool const bad = !okExit;
-    if (bad) {
+    RunOutcome const run = runLesmaOnTest(lesmaPath, repoRoot, relStr, lesmaArgs, timeoutSec);
+    if (!run.error.empty()) {
       ++failures;
-    }
-    llvm::json::Object row;
-    row["file"] = relStr;
-    row["milliseconds"] = roundDigits(elapsed * kSecondsToMilliseconds, 3);
-    row["exit_code"] = code;
-    row["unexpected"] = bad;
-    testRows.push_back(llvm::json::Value(std::move(row)));
-    if (bad && !quiet) {
-      char const* want = expect == ExpectExit::Zero ? "0" : "non-zero";
-      fmt::print(stderr, "UNEXPECTED exit {} (want {}) {}\n", code, want, relStr);
-    }
-  }
-
-  std::vector<double> okTimes;
-  for (llvm::json::Value const& el : testRows) {
-    auto const* o = el.getAsObject();
-    if (o == nullptr) {
+      if (!quiet && run.error == "timeout") {
+        fmt::print(stderr, "TIMEOUT {}\n", relStr);
+      } else if (!quiet) {
+        fmt::print(stderr, "ERROR {} ({})\n", relStr, run.error);
+      }
+      testRows.push_back(json::Object{{"file", relStr},
+                                      {"milliseconds", nullptr},
+                                      {"exit_code", nullptr},
+                                      {"error", run.error}});
       continue;
     }
-    if (o->getBoolean("unexpected").value_or(false)) {
+
+    totalMs += run.milliseconds;
+    double const ms = roundDigits(run.milliseconds, 3);
+    bool const bad = (run.exitCode == 0) != (expect == ExpectExit::Zero);
+    testRows.push_back(json::Object{
+        {"file", relStr}, {"milliseconds", ms}, {"exit_code", run.exitCode}, {"unexpected", bad}});
+    if (!bad) {
+      ++okCount;
+      okMs += ms;
       continue;
     }
-    if (std::optional<double> ms = o->getNumber("milliseconds")) {
-      okTimes.push_back(*ms);
+    ++failures;
+    if (!quiet) {
+      fmt::print(stderr, "UNEXPECTED exit {} (want {}) {}\n", run.exitCode,
+                 expect == ExpectExit::Zero ? "0" : "non-zero", relStr);
     }
   }
 
-  double meanOk = 0.0;
-  if (!okTimes.empty()) {
-    double sum = 0.0;
-    for (double t : okTimes) {
-      sum += t;
-    }
-    meanOk = sum / static_cast<double>(okTimes.size());
-  }
+  totalMs = roundDigits(totalMs, 2);
+  std::optional<double> const meanMs =
+      okCount == 0 ? std::nullopt : std::optional<double>(roundDigits(okMs / okCount, 3));
 
-  llvm::json::Object aggregate;
-  aggregate["count"] = static_cast<int64_t>(tests.size());
-  aggregate["ok_count"] = static_cast<int64_t>(okTimes.size());
-  aggregate["failures"] = failures;
-  aggregate["total_wall_milliseconds"] = roundDigits(totalWall * kSecondsToMilliseconds, 2);
-  if (okTimes.empty()) {
-    aggregate["mean_milliseconds_per_test"] = nullptr;
-  } else {
-    aggregate["mean_milliseconds_per_test"] = roundDigits(meanOk, 3);
-  }
-
-  double const totalPrint = roundDigits(totalWall * kSecondsToMilliseconds, 2);
-  std::optional<double> const meanPrint =
-      okTimes.empty() ? std::nullopt : std::optional<double>(roundDigits(meanOk, 3));
-
-  if (!vegaLiteOut.empty()) {
-    llvm::json::Object vegaStandalone = buildVegaLiteSpec(suite, aggregate, testRows);
-    if (!writeJsonDocumentPretty(vegaLiteOut, llvm::json::Value(std::move(vegaStandalone)))) {
-      fmt::print(stderr, "error: could not write {}\n", fs::absolute(vegaLiteOut).string());
-      return 2;
-    }
+  if (!vegaLiteOut.empty() &&
+      !writeJson(vegaLiteOut, buildVegaLiteSpec(suite, totalMs, meanMs, testRows))) {
+    return 2;
   }
 
   if (!jsonOut.empty()) {
-    llvm::json::Object vega = buildVegaLiteSpec(suite, aggregate, testRows);
-    llvm::json::Object payload;
-    payload["lesma"] = lesmaPath.generic_string();
-    payload["repo_root"] = repoRoot.generic_string();
-    payload["suite"] = suite;
-    payload["profile"] = profile;
-    payload["aggregate"] = llvm::json::Value(std::move(aggregate));
-    payload["tests"] = llvm::json::Value(std::move(testRows));
-    payload["vegaLite"] = llvm::json::Value(std::move(vega));
-
-    if (!writeJsonDocumentPretty(jsonOut, llvm::json::Value(std::move(payload)))) {
-      fmt::print(stderr, "error: could not write {}\n", fs::absolute(jsonOut).string());
+    json::Object vega = buildVegaLiteSpec(suite, totalMs, meanMs, testRows);
+    json::Object payload{
+        {"lesma", lesmaPath.generic_string()},
+        {"repo_root", repoRoot.generic_string()},
+        {"suite", suite},
+        {"profile", profile},
+        {"aggregate",
+         json::Object{
+             {"count", static_cast<int64_t>(tests.size())},
+             {"ok_count", okCount},
+             {"failures", failures},
+             {"total_wall_milliseconds", totalMs},
+             {"mean_milliseconds_per_test", meanMs ? json::Value(*meanMs) : json::Value(nullptr)},
+         }},
+        {"tests", std::move(testRows)},
+        {"vegaLite", std::move(vega)},
+    };
+    if (!writeJson(jsonOut, std::move(payload))) {
       return 2;
     }
   }
 
   if (!ghaOut.empty()) {
-    llvm::json::Object bench;
-    bench["tool"] = "customSmallerIsBetter";
-    bench["output_file"] = fs::path(ghaOut).filename().string();
-    llvm::json::Array benches;
-    llvm::json::Object b1;
-    b1["name"] = fmt::format("lesma_suite_{}_wall_total_ms", suite);
-    b1["unit"] = "millisecond";
-    b1["value"] = roundDigits(totalWall * kSecondsToMilliseconds, 2);
-    llvm::json::Object b2;
-    b2["name"] = fmt::format("lesma_suite_{}_mean_run_ms", suite);
-    b2["unit"] = "millisecond";
-    b2["value"] = okTimes.empty() ? 0.0 : roundDigits(meanOk, 3);
-    benches.push_back(llvm::json::Value(std::move(b1)));
-    benches.push_back(llvm::json::Value(std::move(b2)));
-    bench["benches"] = llvm::json::Value(std::move(benches));
-    llvm::json::Value ghRoot(std::move(bench));
-    std::string ghBuf;
-    llvm::raw_string_ostream ghOs(ghBuf);
-    ghOs << llvm::formatv("{0:2}", ghRoot);
-    ghOs.flush();
-    fs::path const ghPath = fs::absolute(ghaOut);
-    fs::create_directories(ghPath.parent_path());
-    std::ofstream gf(ghPath);
-    if (!gf) {
-      fmt::print(stderr, "error: could not write {}\n", ghPath.string());
+    auto bench = [&suite](const char* metric, double value) -> json::Object {
+      return json::Object{{"name", fmt::format("lesma_suite_{}_{}", suite, metric)},
+                          {"unit", "millisecond"},
+                          {"value", value}};
+    };
+    json::Object gha{
+        {"tool", "customSmallerIsBetter"},
+        {"output_file", fs::path(ghaOut).filename().string()},
+        {"benches",
+         json::Array{bench("wall_total_ms", totalMs), bench("mean_run_ms", meanMs.value_or(0.0))}},
+    };
+    if (!writeJson(ghaOut, std::move(gha))) {
       return 2;
     }
-    gf << ghBuf;
   }
 
-  fmt::print("Lesma benchmark ({}): {}/{} ok, total wall {} ms, mean ", suite,
-             static_cast<int>(okTimes.size()), static_cast<int>(tests.size()), totalPrint);
-  if (!meanPrint.has_value()) {
-    fmt::print("{}\n", "None");
-  } else {
-    fmt::print("{} ms/test\n", *meanPrint);
-  }
+  fmt::print("Lesma benchmark ({}): {}/{} ok, total wall {} ms, mean {}\n", suite, okCount,
+             static_cast<int>(tests.size()), totalMs,
+             meanMs ? fmt::format("{} ms/test", *meanMs) : "None");
   if (failures != 0 && !quiet) {
     fmt::print(stderr, "({} test(s) failed or timed out)\n", failures);
   }
