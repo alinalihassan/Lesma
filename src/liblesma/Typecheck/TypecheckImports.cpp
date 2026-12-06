@@ -1,34 +1,26 @@
 // Typechecker: imports (one analysis per module per program), the implicit stdlib and imported
 // traits.
-#include <algorithm>
 #include <filesystem>
 #include <memory>
-#include <optional>
-#include <sstream>
-#include <unordered_map>
+#include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SMLoc.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include "Typechecker.h"
 #include "fmt/format.h"
-#include "nameof.hpp"
 
 #include "liblesma/AST/AST.h"
-#include "liblesma/Common/IntegerLiteralParse.h"
-#include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
-#include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
-#include "liblesma/Symbol/TypeUtils.h"
-#include "liblesma/Token/TokenType.h"
 
 namespace lesma {
 
@@ -66,8 +58,7 @@ void Typechecker::mergeImportedAnalysisTypeCachesInto(
   if (mod->rootScope != nullptr) {
     mod->rootScope->releaseOwnedTypesInto(dest);
   }
-  for (auto& [path, nested] : mod->importedModules) {
-    (void) path;
+  for (auto& [_, nested] : mod->importedModules) {
     mergeImportedAnalysisTypeCachesInto(dest, nested);
   }
 }
@@ -84,11 +75,9 @@ void Typechecker::insertImportedVariableAlias(const std::string& resolvedPath,
       !vs->isExported()) {
     return;
   }
-  auto clone = std::make_unique<Value>(localName, vs->getType());
-  clone->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-  clone->setDeclarationKind(ValueDeclarationKind::VARIABLE);
+  auto clone = newStorageSymbol(localName, vs->getType(), ValueDeclarationKind::VARIABLE,
+                                vs->getDeclarationSpan());
   clone->setMutable(vs->getMutability());
-  clone->setDeclarationSpan(vs->getDeclarationSpan());
   clone->setDeclarationFilePath(vs->getDeclarationFilePath());
   clone->setExported(false);
   scope->insertSymbol(std::move(clone));
@@ -118,13 +107,11 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
     return shared->second->rootScope.get();
   }
   TypecheckImportActiveGuard const activeGuard(normPath);
-  auto buffer =
-      phaseTimer != nullptr
-          ? phaseTimer->measureFile("Reading", normPath,
-                                    [&]() -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> {
-                                      return Stdlib::openFile(normPath);
-                                    })
-          : Stdlib::openFile(normPath);
+  // Each phase of reading the module is timed when phase timing is on.
+  auto measured = [this, &normPath](const char* phase, auto&& work) -> decltype(auto) {
+    return phaseTimer != nullptr ? phaseTimer->measureFile(phase, normPath, work) : work();
+  };
+  auto buffer = measured("Reading", [&]() { return Stdlib::openFile(normPath); });
   if (!buffer) {
     return nullptr;
   }
@@ -135,19 +122,11 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   std::shared_ptr<llvm::SourceMgr> srcMgr = programSourceMgr;
   unsigned const bufferId = srcMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
   auto lexer = std::make_unique<Lexer>(srcMgr);
-  if (phaseTimer != nullptr) {
-    phaseTimer->measureFile("Lexing", normPath, [&]() -> void { lexer->scanAll(); });
-  } else {
-    lexer->scanAll();
-  }
+  measured("Lexing", [&]() { lexer->scanAll(); });
   auto parser = std::make_unique<Parser>(lexer->getTokens(), nullptr, srcMgr, bufferId, normPath);
   // The bodies this unit does not check (see skipStdlibFunctionBodies) need not be parsed.
   parser->setSkipFunctionBodies(skipStdlibFunctionBodies && Stdlib::contains(normPath));
-  if (phaseTimer != nullptr) {
-    phaseTimer->measureFile("Parsing", normPath, [&]() -> void { parser->parse(); });
-  } else {
-    parser->parse();
-  }
+  measured("Parsing", [&]() { parser->parse(); });
   Compound* ast = parser->getAst();
   if (ast == nullptr) {
     return nullptr;
@@ -158,11 +137,7 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   sub.programSourceMgr = programSourceMgr;
   sub.buildImportIndexes = buildImportIndexes;
   sub.skipStdlibFunctionBodies = skipStdlibFunctionBodies;
-  if (phaseTimer != nullptr) {
-    phaseTimer->measureFile("Typecheck", normPath, [&]() -> void { sub.run(ast); });
-  } else {
-    sub.run(ast);
-  }
+  measured("Typecheck", [&]() { sub.run(ast); });
   auto imported = std::make_shared<ImportedModuleAnalysis>();
   imported->sourceMgr = std::move(srcMgr);
   imported->mainBufferId = bufferId;
@@ -197,11 +172,11 @@ auto Typechecker::mergeImportedSpecializations(const ImportedModuleAnalysis& imp
       specializedTypeEnv[ty] = env;
     }
   }
-  for (const auto& [specPtr, tmplPtr] : imported.specializedTypeToTemplate) {
-    specializedTypeToTemplate[specPtr] = tmplPtr;
+  for (const auto& [specialized, classTemplate] : imported.specializedTypeToTemplate) {
+    specializedTypeToTemplate[specialized] = classTemplate;
   }
-  for (const auto& kv : imported.specializedClassTypes) {
-    specializedClassTypes[kv.first] = kv.second;
+  for (const auto& [key, specialized] : imported.specializedClassTypes) {
+    specializedClassTypes[key] = specialized;
   }
 }
 
@@ -214,10 +189,7 @@ void Typechecker::markImportNameStubUsedForQualifiedAccess(const std::string& mo
     if (src.first != modulePath || src.second != exportedName) {
       continue;
     }
-    Value* stub = scope->lookupImportModuleSymbol(localName);
-    if (stub != nullptr) {
-      markValueRead(stub);
-    }
+    markValueRead(scope->lookupImportModuleSymbol(localName));
     return;
   }
 }
@@ -230,36 +202,33 @@ auto Typechecker::registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>
   const std::string normPath = normalizeResolvedFilesystemPath(absolutePath);
   (void) getOrTypecheckImport(normPath);
   auto it = importedModuleCache.find(normPath);
-  if (it == importedModuleCache.end() || it->second == nullptr || it->second->parser == nullptr) {
+  const ImportedModuleAnalysis* imported =
+      it != importedModuleCache.end() ? it->second.get() : nullptr;
+  Compound* ast =
+      imported != nullptr && imported->parser != nullptr ? imported->parser->getAst() : nullptr;
+  if (ast == nullptr || imported->rootScope == nullptr) {
     return;
   }
-  Compound* ast = it->second->parser->getAst();
-  if (ast == nullptr || it->second->rootScope == nullptr) {
-    return;
-  }
-  SymbolTable* savedScope = scope;
-  scope = it->second->rootScope.get();
+  llvm::SaveAndRestore<SymbolTable*> const moduleScope(scope, imported->rootScope.get());
   for (Statement* stmt : ast->getChildren()) {
-    if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
-      if (!traitRegistry.contains(tr->getIdentifier())) {
-        traitRegistry[tr->getIdentifier()] = tr;
-        traitMethodSignatures[tr->getIdentifier()].clear();
-        auto savedImpTraitG = currentGenericTypes;
-        for (const auto& p : tr->getGenericParamDecls()) {
-          currentGenericTypes[p.name] = cacheType(std::make_unique<Type>(p.name));
-        }
-        Type* traitTy = scope->lookupType(tr->getIdentifier());
-        for (FuncDecl* req : tr->getRequirements()) {
-          if (traitTy != nullptr) {
-            traitMethodSignatures[tr->getIdentifier()][req->getName()].push_back(
-                buildMethodFunctionType(result, req, traitTy));
-          }
-        }
-        currentGenericTypes = std::move(savedImpTraitG);
+    auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt);
+    if (tr == nullptr || traitRegistry.contains(tr->getIdentifier())) {
+      continue;
+    }
+    traitRegistry[tr->getIdentifier()] = tr;
+    auto& signatures = traitMethodSignatures[tr->getIdentifier()];
+    signatures.clear();
+    llvm::SaveAndRestore<std::unordered_map<std::string, Type*>> const traitGenerics(
+        currentGenericTypes);
+    for (const auto& p : tr->getGenericParamDecls()) {
+      currentGenericTypes[p.name] = cacheType(std::make_unique<Type>(p.name));
+    }
+    if (Type* traitTy = scope->lookupType(tr->getIdentifier())) {
+      for (FuncDecl* req : tr->getRequirements()) {
+        signatures[req->getName()].push_back(buildMethodFunctionType(result, req, traitTy));
       }
     }
   }
-  scope = savedScope;
 }
 
 auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
@@ -286,9 +255,6 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
                              "is imported by path: `import \"{}.les\"`)",
                              name, name)
             : TypeCheckError(node->getSpan(), "Cannot find `{}` to import", node->getFilePath());
-    if (warningDiagnostics == nullptr) {
-      throw error;
-    }
     recoverFromTypeError(error);
     return result;
   }
@@ -303,15 +269,20 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
       scope->insertSymbol(std::move(symbol));
     }
   };
+  // `import m` / `import m as alias`: the module's own name.
+  auto addModuleAlias = [&]() {
+    std::string aliasName =
+        node->getAlias().empty() ? getBasename(node->getFilePath()) : node->getAlias();
+    addImportSymbol(aliasName,
+                    node->getAliasSpan().isValid() ? node->getAliasSpan() : node->getSpan());
+    importAliasToPath[aliasName] = resolvedPath;
+  };
   if (node->getImportAll() && node->getImportScope() && getExports) {
     ExportDiscoveryResult const discovery =
         getExports(node->getFilePath(), node->isStd(), mainFilePath);
     if (!discovery.failureMessage.empty()) {
-      std::string const msg = fmt::format("Import * failed: {}", discovery.failureMessage);
-      if (warningDiagnostics == nullptr) {
-        throw TypeCheckError(node->getSpan(), msg);
-      }
-      recoverFromTypeError(TypeCheckError(node->getSpan(), msg));
+      recoverFromTypeError(
+          TypeCheckError(node->getSpan(), "Import * failed: {}", discovery.failureMessage));
       return result;
     }
     for (const std::string& name : discovery.names) {
@@ -331,19 +302,11 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
       importedNameToSource[name] = std::make_pair(resolvedPath, name);
       insertImportedVariableAlias(resolvedPath, name, name);
     }
-    std::string aliasName =
-        node->getAlias().empty() ? getBasename(node->getFilePath()) : node->getAlias();
-    addImportSymbol(aliasName,
-                    node->getAliasSpan().isValid() ? node->getAliasSpan() : node->getSpan());
-    importAliasToPath[aliasName] = resolvedPath;
+    addModuleAlias();
     return result;
   }
   if (node->getImportedNames().empty()) {
-    std::string aliasName =
-        node->getAlias().empty() ? getBasename(node->getFilePath()) : node->getAlias();
-    addImportSymbol(aliasName,
-                    node->getAliasSpan().isValid() ? node->getAliasSpan() : node->getSpan());
-    importAliasToPath[aliasName] = resolvedPath;
+    addModuleAlias();
     return result;
   }
   for (const ImportedNameBinding& binding : node->getImportedNames()) {
