@@ -1004,6 +1004,11 @@ protected:
                                         lesma::Type* finalType) -> std::unique_ptr<lesma::Value>;
   [[nodiscard]] static auto comparisonPredicate(TokenType op, lesma::Type* type)
       -> llvm::CmpInst::Predicate;
+  /** The type both operands of binary \p op are converted to (null when there is none). */
+  [[nodiscard]] static auto binaryOperandType(TokenType op, lesma::Type* left, lesma::Type* right)
+      -> lesma::Type*;
+  /** Call `llvm.trap` and end the block. */
+  auto emitTrap() -> void;
   /** `+` for `+=` and so on; \c NULL_TOKEN for a token that is not a compound assignment. */
   [[nodiscard]] static auto compoundAssignBinaryOperator(TokenType compoundOp) -> TokenType;
   /** A new ARC object of class \p classType with its vtable pointer set. */

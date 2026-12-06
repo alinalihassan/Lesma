@@ -48,56 +48,46 @@ auto Codegen::makeBoolCompareResult(llvm::Value* cmpVal) -> std::unique_ptr<lesm
                                  cmpVal);
 }
 
+auto Codegen::emitTrap() -> void {
+  builder->CreateCall(
+      llvm::Intrinsic::getOrInsertDeclaration(theModule.get(), llvm::Intrinsic::trap, {}), {});
+  builder->CreateUnreachable();
+}
+
 auto Codegen::emitPromotedArithmetic(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                      TokenType op, std::unique_ptr<lesma::Value>& left,
                                      std::unique_ptr<lesma::Value>& right, lesma::Type* finalType)
     -> std::unique_ptr<lesma::Value> {
   left = cast(result, span, left.get(), finalType);
   right = cast(result, span, right.get(), finalType);
-  if (finalType == nullptr) {
+  if (finalType == nullptr || (!finalType->isFloatingPoint() && !finalType->is(BaseType::TY_INT))) {
     return nullptr;
   }
-  llvm::Value* const l = left->getLlvmValue();
-  llvm::Value* const r = right->getLlvmValue();
-  if (finalType->isFloatingPoint()) {
-    switch (op) {
-    case TokenType::MINUS:
-      return std::make_unique<Value>("", finalType, builder->CreateFSub(l, r));
-    case TokenType::PLUS:
-      return std::make_unique<Value>("", finalType, builder->CreateFAdd(l, r));
-    case TokenType::STAR:
-      return std::make_unique<Value>("", finalType, builder->CreateFMul(l, r));
-    case TokenType::SLASH:
-      return std::make_unique<Value>("", finalType, builder->CreateFDiv(l, r));
-    case TokenType::MOD:
-      return std::make_unique<Value>("", finalType, builder->CreateFRem(l, r));
-    default:
-      return nullptr;
-    }
+  using BinaryOps = llvm::Instruction::BinaryOps;
+  bool const isFloat = finalType->isFloatingPoint();
+  bool const isSigned = finalType->isSigned();
+  BinaryOps opcode{};
+  switch (op) {
+  case TokenType::MINUS:
+    opcode = isFloat ? BinaryOps::FSub : BinaryOps::Sub;
+    break;
+  case TokenType::PLUS:
+    opcode = isFloat ? BinaryOps::FAdd : BinaryOps::Add;
+    break;
+  case TokenType::STAR:
+    opcode = isFloat ? BinaryOps::FMul : BinaryOps::Mul;
+    break;
+  case TokenType::SLASH:
+    opcode = isFloat ? BinaryOps::FDiv : (isSigned ? BinaryOps::SDiv : BinaryOps::UDiv);
+    break;
+  case TokenType::MOD:
+    opcode = isFloat ? BinaryOps::FRem : (isSigned ? BinaryOps::SRem : BinaryOps::URem);
+    break;
+  default:
+    return nullptr;
   }
-  if (finalType->is(BaseType::TY_INT)) {
-    switch (op) {
-    case TokenType::MINUS:
-      return std::make_unique<Value>("", finalType, builder->CreateSub(l, r));
-    case TokenType::PLUS:
-      return std::make_unique<Value>("", finalType, builder->CreateAdd(l, r));
-    case TokenType::STAR:
-      return std::make_unique<Value>("", finalType, builder->CreateMul(l, r));
-    case TokenType::SLASH: {
-      llvm::Value* const div =
-          finalType->isSigned() ? builder->CreateSDiv(l, r) : builder->CreateUDiv(l, r);
-      return std::make_unique<Value>("", finalType, div);
-    }
-    case TokenType::MOD: {
-      llvm::Value* const rem =
-          finalType->isSigned() ? builder->CreateSRem(l, r) : builder->CreateURem(l, r);
-      return std::make_unique<Value>("", finalType, rem);
-    }
-    default:
-      return nullptr;
-    }
-  }
-  return nullptr;
+  return std::make_unique<Value>(
+      "", finalType, builder->CreateBinOp(opcode, left->getLlvmValue(), right->getLlvmValue()));
 }
 
 auto Codegen::emitPromotedBitwise(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
@@ -109,60 +99,50 @@ auto Codegen::emitPromotedBitwise(std::unique_ptr<lesma::Value>& result, llvm::S
     return nullptr;
   }
   llvm::Value* const l = left->getLlvmValue();
-  switch (op) {
-  case TokenType::AMPERSAND:
+  if (op == TokenType::AMPERSAND || op == TokenType::PIPE || op == TokenType::XOR) {
     right = cast(result, span, right.get(), finalType);
-    return std::make_unique<Value>("", finalType, builder->CreateAnd(l, right->getLlvmValue()));
-  case TokenType::PIPE:
-    right = cast(result, span, right.get(), finalType);
-    return std::make_unique<Value>("", finalType, builder->CreateOr(l, right->getLlvmValue()));
-  case TokenType::XOR:
-    right = cast(result, span, right.get(), finalType);
-    return std::make_unique<Value>("", finalType, builder->CreateXor(l, right->getLlvmValue()));
-  case TokenType::SHIFT_LEFT:
-  case TokenType::SHIFT_RIGHT: {
-    llvm::Value* const originalR = right->getLlvmValue();
-    lesma::Type* const originalRightType = right->getType();
-    llvm::Type* const rangeType =
-        originalRightType != nullptr ? originalRightType->getLlvmType() : nullptr;
-    if (originalR == nullptr || rangeType == nullptr || !rangeType->isIntegerTy()) {
-      return nullptr;
-    }
-    llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    llvm::BasicBlock* const validBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "shift.valid", parentFunction);
-    llvm::BasicBlock* const invalidBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "shift.invalid", parentFunction);
-    llvm::Value* inRange = nullptr;
-    llvm::Value* const bitWidth = llvm::ConstantInt::get(rangeType, finalType->getIntWidth());
-    if (originalRightType->isSigned()) {
-      llvm::Value* const nonNegative =
-          builder->CreateICmpSGE(originalR, llvm::ConstantInt::get(rangeType, 0));
-      llvm::Value* const belowWidth = builder->CreateICmpSLT(originalR, bitWidth);
-      inRange = builder->CreateAnd(nonNegative, belowWidth, "shift.in.range");
-    } else {
-      inRange = builder->CreateICmpULT(originalR, bitWidth, "shift.in.range");
-    }
-    builder->CreateCondBr(inRange, validBlock, invalidBlock);
-
-    builder->SetInsertPoint(invalidBlock);
-    auto* trapFn =
-        llvm::Intrinsic::getOrInsertDeclaration(theModule.get(), llvm::Intrinsic::trap, {});
-    builder->CreateCall(trapFn, {});
-    builder->CreateUnreachable();
-
-    builder->SetInsertPoint(validBlock);
-    right = cast(result, span, right.get(), finalType);
-    llvm::Value* const r = right->getLlvmValue();
-    llvm::Value* shift =
-        op == TokenType::SHIFT_LEFT
-            ? builder->CreateShl(l, r)
-            : (finalType->isSigned() ? builder->CreateAShr(l, r) : builder->CreateLShr(l, r));
-    return std::make_unique<Value>("", finalType, shift);
+    auto const opcode = op == TokenType::AMPERSAND ? llvm::Instruction::And
+                        : op == TokenType::PIPE    ? llvm::Instruction::Or
+                                                   : llvm::Instruction::Xor;
+    return std::make_unique<Value>("", finalType,
+                                   builder->CreateBinOp(opcode, l, right->getLlvmValue()));
   }
-  default:
+  if (op != TokenType::SHIFT_LEFT && op != TokenType::SHIFT_RIGHT) {
     return nullptr;
   }
+  // The shift amount is checked in its own type, before it is converted: shifting by the
+  // width or more (or a negative amount) traps.
+  llvm::Value* const originalR = right->getLlvmValue();
+  lesma::Type* const originalRightType = right->getType();
+  llvm::Type* const rangeType =
+      originalRightType != nullptr ? originalRightType->getLlvmType() : nullptr;
+  if (originalR == nullptr || rangeType == nullptr || !rangeType->isIntegerTy()) {
+    return nullptr;
+  }
+  llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
+  llvm::BasicBlock* const validBlock = createBlock("shift.valid", parentFunction);
+  llvm::BasicBlock* const invalidBlock = createBlock("shift.invalid", parentFunction);
+  llvm::Value* inRange = nullptr;
+  llvm::Value* const bitWidth = llvm::ConstantInt::get(rangeType, finalType->getIntWidth());
+  if (originalRightType->isSigned()) {
+    llvm::Value* const nonNegative =
+        builder->CreateICmpSGE(originalR, llvm::ConstantInt::get(rangeType, 0));
+    llvm::Value* const belowWidth = builder->CreateICmpSLT(originalR, bitWidth);
+    inRange = builder->CreateAnd(nonNegative, belowWidth, "shift.in.range");
+  } else {
+    inRange = builder->CreateICmpULT(originalR, bitWidth, "shift.in.range");
+  }
+  builder->CreateCondBr(inRange, validBlock, invalidBlock);
+  builder->SetInsertPoint(invalidBlock);
+  emitTrap();
+  builder->SetInsertPoint(validBlock);
+  right = cast(result, span, right.get(), finalType);
+  llvm::Value* const r = right->getLlvmValue();
+  llvm::Value* shift =
+      op == TokenType::SHIFT_LEFT
+          ? builder->CreateShl(l, r)
+          : (finalType->isSigned() ? builder->CreateAShr(l, r) : builder->CreateLShr(l, r));
+  return std::make_unique<Value>("", finalType, shift);
 }
 
 auto Codegen::emitPowerOperation(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
@@ -174,83 +154,69 @@ auto Codegen::emitPowerOperation(std::unique_ptr<lesma::Value>& result, llvm::SM
   if (finalType == nullptr || (!finalType->is(BaseType::TY_INT) && !finalType->isFloatingPoint())) {
     return nullptr;
   }
-  if (finalType->is(BaseType::TY_INT)) {
-    llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    llvm::Type* llvmIntTy = finalType->getLlvmType();
-    llvm::Value* const zero = llvm::ConstantInt::get(llvmIntTy, 0);
-    llvm::Value* const one = llvm::ConstantInt::get(llvmIntTy, 1);
-    llvm::AllocaInst* resultSlot = createAllocaInEntry(parentFunction, llvmIntTy, "pow.result");
-    llvm::AllocaInst* baseSlot = createAllocaInEntry(parentFunction, llvmIntTy, "pow.base");
-    llvm::AllocaInst* expSlot = createAllocaInEntry(parentFunction, llvmIntTy, "pow.exp");
-    builder->CreateStore(one, resultSlot);
-    builder->CreateStore(left->getLlvmValue(), baseSlot);
-    builder->CreateStore(right->getLlvmValue(), expSlot);
-
-    llvm::BasicBlock* const validateBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "pow.int.validate", parentFunction);
-    llvm::BasicBlock* const invalidBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "pow.int.invalid", parentFunction);
-    llvm::BasicBlock* const loopBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "pow.int.loop", parentFunction);
-    llvm::BasicBlock* const maybeMultiplyBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "pow.int.maybe_mul", parentFunction);
-    llvm::BasicBlock* const multiplyBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "pow.int.mul", parentFunction);
-    llvm::BasicBlock* const updateBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "pow.int.update", parentFunction);
-    llvm::BasicBlock* const doneBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "pow.int.done", parentFunction);
-    builder->CreateBr(validateBlock);
-
-    builder->SetInsertPoint(validateBlock);
-    llvm::Value* exponentValue = builder->CreateLoad(llvmIntTy, expSlot, "pow.exp.cur");
-    llvm::Value* exponentValid =
-        finalType->isSigned() ? builder->CreateICmpSGE(exponentValue, zero) : builder->getTrue();
-    builder->CreateCondBr(exponentValid, loopBlock, invalidBlock);
-
-    builder->SetInsertPoint(invalidBlock);
-    auto* trapFn =
-        llvm::Intrinsic::getOrInsertDeclaration(theModule.get(), llvm::Intrinsic::trap, {});
-    builder->CreateCall(trapFn, {});
-    builder->CreateUnreachable();
-
-    builder->SetInsertPoint(loopBlock);
-    exponentValue = builder->CreateLoad(llvmIntTy, expSlot, "pow.exp.loop");
-    llvm::Value* isDone = builder->CreateICmpEQ(exponentValue, zero, "pow.done");
-    builder->CreateCondBr(isDone, doneBlock, maybeMultiplyBlock);
-
-    builder->SetInsertPoint(maybeMultiplyBlock);
-    llvm::Value* multiplyNeeded =
-        builder->CreateICmpNE(builder->CreateAnd(exponentValue, one), zero, "pow.odd");
-    builder->CreateCondBr(multiplyNeeded, multiplyBlock, updateBlock);
-
-    builder->SetInsertPoint(multiplyBlock);
-    llvm::Value* resultValue = builder->CreateLoad(llvmIntTy, resultSlot, "pow.result.mul.cur");
-    llvm::Value* baseValue = builder->CreateLoad(llvmIntTy, baseSlot, "pow.base.mul.cur");
-    llvm::Value* multiplied = builder->CreateMul(resultValue, baseValue, "pow.result.mul");
-    builder->CreateStore(multiplied, resultSlot);
-    builder->CreateBr(updateBlock);
-
-    builder->SetInsertPoint(updateBlock);
-    baseValue = builder->CreateLoad(llvmIntTy, baseSlot, "pow.base.square.cur");
-    llvm::Value* squared = builder->CreateMul(baseValue, baseValue, "pow.base.square");
-    builder->CreateStore(squared, baseSlot);
-    exponentValue = builder->CreateLoad(llvmIntTy, expSlot, "pow.exp.square.cur");
-    llvm::Value* shifted = builder->CreateLShr(exponentValue, one, "pow.exp.shift");
-    builder->CreateStore(shifted, expSlot);
-    builder->CreateBr(loopBlock);
-
-    builder->SetInsertPoint(doneBlock);
-    llvm::Value* finalResult = builder->CreateLoad(llvmIntTy, resultSlot, "pow.result.out");
-    return std::make_unique<Value>("", finalType, finalResult);
+  if (!finalType->is(BaseType::TY_INT)) {
+    auto* powFn = llvm::Intrinsic::getOrInsertDeclaration(theModule.get(), llvm::Intrinsic::pow,
+                                                          {finalType->getLlvmType()});
+    return std::make_unique<Value>(
+        "", finalType,
+        builder->CreateCall(powFn, {left->getLlvmValue(), right->getLlvmValue()}, "pow.tmp"));
   }
-  llvm::Type* intrinsicType = finalType->getLlvmType();
-  llvm::Value* base = left->getLlvmValue();
-  llvm::Value* exponent = right->getLlvmValue();
-  auto* powFn = llvm::Intrinsic::getOrInsertDeclaration(theModule.get(), llvm::Intrinsic::pow,
-                                                        {intrinsicType});
-  llvm::Value* powVal = builder->CreateCall(powFn, {base, exponent}, "pow.tmp");
-  return std::make_unique<Value>("", finalType, powVal);
+  // Exponentiation by squaring; a negative exponent of a signed type traps.
+  llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
+  llvm::Type* llvmIntTy = finalType->getLlvmType();
+  llvm::Value* const zero = llvm::ConstantInt::get(llvmIntTy, 0);
+  llvm::Value* const one = llvm::ConstantInt::get(llvmIntTy, 1);
+  llvm::AllocaInst* resultSlot = createAllocaInEntry(parentFunction, llvmIntTy, "pow.result");
+  llvm::AllocaInst* baseSlot = createAllocaInEntry(parentFunction, llvmIntTy, "pow.base");
+  llvm::AllocaInst* expSlot = createAllocaInEntry(parentFunction, llvmIntTy, "pow.exp");
+  builder->CreateStore(one, resultSlot);
+  builder->CreateStore(left->getLlvmValue(), baseSlot);
+  builder->CreateStore(right->getLlvmValue(), expSlot);
+
+  llvm::BasicBlock* const validateBlock = createBlock("pow.int.validate", parentFunction);
+  llvm::BasicBlock* const invalidBlock = createBlock("pow.int.invalid", parentFunction);
+  llvm::BasicBlock* const loopBlock = createBlock("pow.int.loop", parentFunction);
+  llvm::BasicBlock* const maybeMultiplyBlock = createBlock("pow.int.maybe_mul", parentFunction);
+  llvm::BasicBlock* const multiplyBlock = createBlock("pow.int.mul", parentFunction);
+  llvm::BasicBlock* const updateBlock = createBlock("pow.int.update", parentFunction);
+  llvm::BasicBlock* const doneBlock = createBlock("pow.int.done", parentFunction);
+  builder->CreateBr(validateBlock);
+
+  builder->SetInsertPoint(validateBlock);
+  llvm::Value* exponentValue = builder->CreateLoad(llvmIntTy, expSlot, "pow.exp.cur");
+  llvm::Value* exponentValid =
+      finalType->isSigned() ? builder->CreateICmpSGE(exponentValue, zero) : builder->getTrue();
+  builder->CreateCondBr(exponentValid, loopBlock, invalidBlock);
+
+  builder->SetInsertPoint(invalidBlock);
+  emitTrap();
+
+  builder->SetInsertPoint(loopBlock);
+  exponentValue = builder->CreateLoad(llvmIntTy, expSlot, "pow.exp.loop");
+  builder->CreateCondBr(builder->CreateICmpEQ(exponentValue, zero, "pow.done"), doneBlock,
+                        maybeMultiplyBlock);
+
+  builder->SetInsertPoint(maybeMultiplyBlock);
+  llvm::Value* multiplyNeeded =
+      builder->CreateICmpNE(builder->CreateAnd(exponentValue, one), zero, "pow.odd");
+  builder->CreateCondBr(multiplyNeeded, multiplyBlock, updateBlock);
+
+  builder->SetInsertPoint(multiplyBlock);
+  llvm::Value* resultValue = builder->CreateLoad(llvmIntTy, resultSlot, "pow.result.mul.cur");
+  llvm::Value* baseValue = builder->CreateLoad(llvmIntTy, baseSlot, "pow.base.mul.cur");
+  builder->CreateStore(builder->CreateMul(resultValue, baseValue, "pow.result.mul"), resultSlot);
+  builder->CreateBr(updateBlock);
+
+  builder->SetInsertPoint(updateBlock);
+  baseValue = builder->CreateLoad(llvmIntTy, baseSlot, "pow.base.square.cur");
+  builder->CreateStore(builder->CreateMul(baseValue, baseValue, "pow.base.square"), baseSlot);
+  exponentValue = builder->CreateLoad(llvmIntTy, expSlot, "pow.exp.square.cur");
+  builder->CreateStore(builder->CreateLShr(exponentValue, one, "pow.exp.shift"), expSlot);
+  builder->CreateBr(loopBlock);
+
+  builder->SetInsertPoint(doneBlock);
+  return std::make_unique<Value>("", finalType,
+                                 builder->CreateLoad(llvmIntTy, resultSlot, "pow.result.out"));
 }
 
 auto Codegen::emitPromotedBinary(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
@@ -274,7 +240,6 @@ auto Codegen::emitPromotedBinary(std::unique_ptr<lesma::Value>& result, llvm::SM
 auto Codegen::emitShortCircuitLogical(const BinaryOp* node, lesma::Value* left)
     -> std::unique_ptr<lesma::Value> {
   bool const isAnd = node->getOperator() == TokenType::AND;
-  lesma::Type* boolType = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
   if (!left->getType()->is(BaseType::TY_BOOL)) {
     throw CodegenError(node->getSpan(), "Cannot use non-booleans for {}: {}", isAnd ? "and" : "or",
                        node->getLeft()->toString(sourceManager.get(), "", true));
@@ -282,16 +247,11 @@ auto Codegen::emitShortCircuitLogical(const BinaryOp* node, lesma::Value* left)
   // `a and b` evaluates b only when a is true, `a or b` only when a is false: b may depend on
   // a (`i < n and xs[i] > 0`) or have side effects.
   llvm::Function* fn = builder->GetInsertBlock()->getParent();
-  auto* rhsBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), isAnd ? "and.rhs" : "or.rhs", fn);
-  auto* mergeBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), isAnd ? "and.end" : "or.end", fn);
+  auto* rhsBlock = createBlock(isAnd ? "and.rhs" : "or.rhs", fn);
+  auto* mergeBlock = createBlock(isAnd ? "and.end" : "or.end", fn);
   llvm::BasicBlock* lhsEnd = builder->GetInsertBlock();
-  if (isAnd) {
-    builder->CreateCondBr(left->getLlvmValue(), rhsBlock, mergeBlock);
-  } else {
-    builder->CreateCondBr(left->getLlvmValue(), mergeBlock, rhsBlock);
-  }
+  builder->CreateCondBr(left->getLlvmValue(), isAnd ? rhsBlock : mergeBlock,
+                        isAnd ? mergeBlock : rhsBlock);
   builder->SetInsertPoint(rhsBlock);
   auto right = node->getRight()->accept(*this);
   setDebugLoc(node->getSpan());
@@ -306,11 +266,11 @@ auto Codegen::emitShortCircuitLogical(const BinaryOp* node, lesma::Value* left)
   }
   builder->SetInsertPoint(mergeBlock);
   auto* phi = builder->CreatePHI(builder->getInt1Ty(), 2U, isAnd ? "and.result" : "or.result");
-  phi->addIncoming(isAnd ? builder->getFalse() : builder->getTrue(), lhsEnd);
+  phi->addIncoming(builder->getInt1(!isAnd), lhsEnd);
   if (rhsFallsThrough) {
     phi->addIncoming(right->getLlvmValue(), rhsEnd);
   }
-  return std::make_unique<Value>("", boolType, phi);
+  return makeBoolCompareResult(phi);
 }
 
 auto Codegen::comparesByReference(lesma::Type* finalType, lesma::Value* left, lesma::Value* right)
@@ -342,7 +302,6 @@ auto Codegen::comparesByReference(lesma::Type* finalType, lesma::Value* left, le
   };
   return derivesFrom(l, r) || derivesFrom(r, l);
 }
-
 auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
@@ -353,29 +312,14 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     if (optionalType == nullptr || payloadType == nullptr || left->getLlvmValue() == nullptr) {
       throw CodegenError(node->getSpan(), "Nil-coalescing requires an optional left operand");
     }
-    auto nullIndex = unionNullMemberIndex(optionalType);
-    if (nullIndex == std::nullopt) {
-      throw CodegenError(node->getSpan(), "Nil-coalescing could not resolve null union arm");
-    }
-
-    getOrCreateLlvmType(optionalType);
-    getOrCreateLlvmType(payloadType);
-
-    llvm::Value* leftAgg = left->getLlvmValue();
-    if (llvm::isa<llvm::PointerType>(leftAgg->getType())) {
-      leftAgg = builder->CreateLoad(optionalType->getLlvmType(), leftAgg, "coalesce.left");
-    }
-    llvm::Value* tagVal = builder->CreateExtractValue(leftAgg, {0U}, "coalesce.tag");
     llvm::Value* isNull =
-        builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagVal->getType(), *nullIndex));
-
+        emitOptionalIsNullTag(node->getSpan(), optionalType, left->getLlvmValue(), "coalesce.left",
+                              "coalesce.tag", "Nil-coalescing could not resolve null union arm");
+    getOrCreateLlvmType(payloadType);
     llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    auto* useDefaultBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "coalesce.default", parentFunction);
-    auto* useLeftBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "coalesce.left", parentFunction);
-    auto* mergeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "coalesce.merge", parentFunction);
+    auto* useDefaultBlock = createBlock("coalesce.default", parentFunction);
+    auto* useLeftBlock = createBlock("coalesce.left", parentFunction);
+    auto* mergeBlock = createBlock("coalesce.merge", parentFunction);
     builder->CreateCondBr(isNull, useDefaultBlock, useLeftBlock);
 
     builder->SetInsertPoint(useLeftBlock);
@@ -387,31 +331,21 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
 
     builder->SetInsertPoint(useDefaultBlock);
     auto right = node->getRight()->accept(*this);
-    if (right != nullptr && !right->getType()->isEqual(payloadType)) {
+    if (!right->getType()->isEqual(payloadType)) {
       right = cast(result, node->getSpan(), right.get(), payloadType);
     }
-    if (payloadType->is(BaseType::TY_FUNCTION) && right != nullptr &&
-        right->getStoresFuncValuePair() && right->getLlvmValue() != nullptr &&
+    bool const isPairPayload = payloadType->is(BaseType::TY_FUNCTION);
+    if (isPairPayload && right->getStoresFuncValuePair() && right->getLlvmValue() != nullptr &&
         right->getLlvmValue()->getType()->isPointerTy()) {
-      llvm::StructType* pairTy = getFuncValuePairLlvmType();
-      right->setLlvmValue(builder->CreateLoad(pairTy, right->getLlvmValue(), "coalesce.right.fn"));
+      right->setLlvmValue(builder->CreateLoad(getFuncValuePairLlvmType(), right->getLlvmValue(),
+                                              "coalesce.right.fn"));
       right->setCategory(ValueCategory::DIRECT_VALUE);
     }
-    llvm::Value* rightValue = right->getLlvmValue();
     llvm::Type* phiType = leftValue->getType();
-    if (rightValue->getType() != phiType) {
-      if (rightValue->getType()->isIntegerTy() && phiType->isIntegerTy()) {
-        rightValue = builder->CreateIntCast(rightValue, phiType, /*isSigned=*/true, "coalesce.ic");
-      } else if (rightValue->getType()->isFloatingPointTy() && phiType->isFloatingPointTy()) {
-        rightValue = builder->CreateFPCast(rightValue, phiType, "coalesce.fc");
-      } else if (rightValue->getType()->isPointerTy() && phiType->isPointerTy()) {
-        rightValue = builder->CreateBitCast(rightValue, phiType, "coalesce.ptr.cast");
-      } else if (theModule->getDataLayout().getTypeSizeInBits(rightValue->getType()) ==
-                 theModule->getDataLayout().getTypeSizeInBits(phiType)) {
-        rightValue = builder->CreateBitCast(rightValue, phiType, "coalesce.cast");
-      } else {
-        throw CodegenError(node->getSpan(), "Nil-coalescing operands lower to incompatible values");
-      }
+    llvm::Value* rightValue =
+        coerceToStorageType(right->getLlvmValue(), phiType, /*isSigned=*/true, "coalesce");
+    if (rightValue == nullptr) {
+      throw CodegenError(node->getSpan(), "Nil-coalescing operands lower to incompatible values");
     }
     llvm::BasicBlock* rightIncoming = builder->GetInsertBlock();
     builder->CreateBr(mergeBlock);
@@ -419,10 +353,10 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     // Both arms must hand over the same ownership. The left payload comes out of the optional:
     // it is owned when the optional was (a call's +1 result). Retain whichever arm is borrowed so
     // the result is always +1 (it was +1 only when both were, so mixed cases leaked one).
-    bool const arcPayload = TypeUtils::containsArcManagedValue(payloadType);
     bool const leftOwned = leftPayload->getArcOwnedValue() || left->getArcOwnedValue();
-    bool const rightOwned = right != nullptr && right->getArcOwnedValue();
-    bool const isPairPayload = payloadType->is(BaseType::TY_FUNCTION);
+    bool const rightOwned = right->getArcOwnedValue();
+    bool const resultOwned =
+        TypeUtils::containsArcManagedValue(payloadType) && (leftOwned || rightOwned);
     // The retain branches on null, so it ends in a new block: re-terminate the arm from there.
     auto retainArmValue = [&](llvm::BasicBlock*& incoming, llvm::Value* value) -> void {
       incoming->getTerminator()->eraseFromParent();
@@ -431,28 +365,23 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
       incoming = builder->GetInsertBlock();
       builder->CreateBr(mergeBlock);
     };
-    if (arcPayload && (leftOwned || rightOwned)) {
-      if (!leftOwned) {
-        retainArmValue(leftIncoming, leftValue);
-      }
-      if (!rightOwned) {
-        retainArmValue(rightIncoming, rightValue);
-      }
+    if (resultOwned && !leftOwned) {
+      retainArmValue(leftIncoming, leftValue);
+    }
+    if (resultOwned && !rightOwned) {
+      retainArmValue(rightIncoming, rightValue);
     }
     builder->SetInsertPoint(mergeBlock);
     auto* phi = builder->CreatePHI(phiType, 2U, "coalesce.result");
     phi->addIncoming(leftValue, leftIncoming);
     phi->addIncoming(rightValue, rightIncoming);
     result = std::make_unique<Value>("", payloadType, phi);
-    if (arcPayload && (leftOwned || rightOwned)) {
-      result->setArcOwnedValue(true);
-    }
-    if (payloadType->is(BaseType::TY_FUNCTION)) {
+    result->setArcOwnedValue(resultOwned);
+    if (isPairPayload) {
       result->setStoresFuncValuePair(true);
       result->setCategory(ValueCategory::DIRECT_VALUE);
-      result->setClosureCalleeUsesEnvParameter(
-          leftPayload->getClosureCalleeUsesEnvParameter() ||
-          (right != nullptr && right->getClosureCalleeUsesEnvParameter()));
+      result->setClosureCalleeUsesEnvParameter(leftPayload->getClosureCalleeUsesEnvParameter() ||
+                                               right->getClosureCalleeUsesEnvParameter());
     }
     return result;
   }
@@ -464,124 +393,98 @@ auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
   return emitBinaryOpOnValues(node, std::move(left), std::move(right));
 }
 
+auto Codegen::binaryOperandType(TokenType op, lesma::Type* left, lesma::Type* right)
+    -> lesma::Type* {
+  // A shift keeps its left operand's type; two values of one enum compare as that enum.
+  if (op == TokenType::SHIFT_LEFT || op == TokenType::SHIFT_RIGHT) {
+    return left;
+  }
+  lesma::Type* type = CodegenTypeUtils::getExtendedType(left, right);
+  if (type == nullptr && left->is(BaseType::TY_ENUM) && right->is(BaseType::TY_ENUM) &&
+      left->isEqual(right)) {
+    return left;
+  }
+  return type;
+}
+
 auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::Value> left,
                                    std::unique_ptr<lesma::Value> right)
     -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   lesma::Type* finalType =
-      (node->getOperator() == TokenType::SHIFT_LEFT ||
-       node->getOperator() == TokenType::SHIFT_RIGHT)
-          ? left->getType()
-          : CodegenTypeUtils::getExtendedType(left->getType(), right->getType());
-  if (finalType == nullptr && left->getType()->is(BaseType::TY_ENUM) &&
-      right->getType()->is(BaseType::TY_ENUM) && left->getType()->isEqual(right->getType())) {
-    finalType = left->getType();
-  }
+      binaryOperandType(node->getOperator(), left->getType(), right->getType());
   auto emitUnionScalarEquality = [this, node,
                                   &result](lesma::Value* unionValue, lesma::Value* scalarValue,
                                            bool isEqual) -> std::unique_ptr<lesma::Value> {
-    lesma::Type* unionTy = unionValue != nullptr ? unionValue->getType() : nullptr;
-    lesma::Type* scalarTy = scalarValue != nullptr ? scalarValue->getType() : nullptr;
-    if (unionTy == nullptr || scalarTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
-      return nullptr;
-    }
-    std::optional<unsigned> memberIndex;
-    for (unsigned i = 0; i < unionTy->getUnionMembers().size(); ++i) {
-      Type* memberTy = unionTy->getUnionMembers()[i];
-      if (memberTy != nullptr && memberTy->isEqual(scalarTy)) {
-        memberIndex = i;
-        break;
-      }
-    }
+    // `u == 3` / `u == null` on a union holding a plain scalar arm of that type.
+    lesma::Type* unionTy = unionValue->getType();
+    auto memberIndex = unionVariantIndexOf(unionTy, scalarValue->getType());
     if (!memberIndex.has_value()) {
       return nullptr;
     }
-
-    Type* memberTy = unionTy->getUnionMembers().at(*memberIndex);
-    if (!(memberTy->is(BaseType::TY_NULL) || memberTy->isFloatingPoint() ||
-          memberTy->is(BaseType::TY_INT) || memberTy->is(BaseType::TY_BOOL) ||
-          memberTy->is(BaseType::TY_PTR))) {
+    Type* memberTy = unionTy->getUnionMembers()[*memberIndex];
+    if (!memberTy->isFloatingPoint() && !memberTy->isOneOf({BaseType::TY_NULL, BaseType::TY_INT,
+                                                            BaseType::TY_BOOL, BaseType::TY_PTR})) {
       return nullptr;
     }
     llvm::Function* parent = builder->GetInsertBlock()->getParent();
-    auto* unionStructTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(unionTy));
-    llvm::Value* unionStorage = unionValue->getLlvmValue();
-    llvm::Value* unionPtr = unionStorage;
-    if (!unionStorage->getType()->isPointerTy()) {
-      llvm::AllocaInst* tmpSlot = createAllocaInEntry(parent, unionStructTy, "union.cmp.slot");
-      builder->CreateStore(unionStorage, tmpSlot);
-      unionPtr = tmpSlot;
-    }
-
-    llvm::Value* tagPtr =
-        builder->CreateStructGEP(unionStructTy, unionPtr, 0U, "union.cmp.tag.ptr");
-    llvm::Type* tagTy = getOrCreateUnionTagLlvmType(unionTy);
-    llvm::Value* tagVal = builder->CreateLoad(tagTy, tagPtr, "union.cmp.tag");
-    llvm::Value* isActive =
-        builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagTy, *memberIndex), "union.cmp.arm");
+    llvm::Value* unionPtr =
+        spillToSlot(unionValue->getLlvmValue(), getOrCreateLlvmType(unionTy), "union.cmp.slot");
+    llvm::Value* tagVal = emitTagLoad(unionTy, unionPtr, "union.cmp.tag");
+    llvm::Value* isActive = builder->CreateICmpEQ(
+        tagVal, llvm::ConstantInt::get(tagVal->getType(), *memberIndex), "union.cmp.arm");
     if (memberTy->is(BaseType::TY_NULL)) {
       llvm::Value* isNull = isEqual ? isActive : builder->CreateNot(isActive, "union.cmp.ne");
       releaseOwnedTemporary(unionValue); // `f() == null`: the call's result is not kept
       return makeBoolCompareResult(isNull);
     }
-    llvm::BasicBlock* const activeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.active", parent);
-    llvm::BasicBlock* const inactiveBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.inactive", parent);
-    llvm::BasicBlock* const mergeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.merge", parent);
+    llvm::BasicBlock* const activeBlock = createBlock("union.cmp.active", parent);
+    llvm::BasicBlock* const inactiveBlock = createBlock("union.cmp.inactive", parent);
+    llvm::BasicBlock* const mergeBlock = createBlock("union.cmp.merge", parent);
     builder->CreateCondBr(isActive, activeBlock, inactiveBlock);
 
     builder->SetInsertPoint(activeBlock);
     llvm::Value* payload = emitUnionPayloadLoadFromSlot(unionPtr, unionTy, memberTy);
     auto scalarCasted = cast(result, node->getSpan(), scalarValue, memberTy);
-    llvm::Value* payloadEq = nullptr;
-    if (memberTy->isFloatingPoint()) {
-      payloadEq = builder->CreateFCmpOEQ(payload, scalarCasted->getLlvmValue());
-    } else {
-      payloadEq = builder->CreateICmpEQ(payload, scalarCasted->getLlvmValue());
-    }
+    llvm::Value* payloadEq = memberTy->isFloatingPoint()
+                                 ? builder->CreateFCmpOEQ(payload, scalarCasted->getLlvmValue())
+                                 : builder->CreateICmpEQ(payload, scalarCasted->getLlvmValue());
     llvm::BasicBlock* activeIncoming = builder->GetInsertBlock();
     builder->CreateBr(mergeBlock);
 
     builder->SetInsertPoint(inactiveBlock);
-    llvm::BasicBlock* inactiveIncoming = builder->GetInsertBlock();
     builder->CreateBr(mergeBlock);
 
     builder->SetInsertPoint(mergeBlock);
     llvm::PHINode* eqPhi = builder->CreatePHI(builder->getInt1Ty(), 2U, "union.cmp.eq");
     eqPhi->addIncoming(payloadEq, activeIncoming);
-    eqPhi->addIncoming(builder->getFalse(), inactiveIncoming);
+    eqPhi->addIncoming(builder->getFalse(), inactiveBlock);
     return makeBoolCompareResult(isEqual ? eqPhi : builder->CreateNot(eqPhi, "union.cmp.ne"));
   };
-  auto emitNullEquality = [this](lesma::Value* lhs, lesma::Value* rhs,
-                                 bool isEqual) -> std::unique_ptr<lesma::Value> {
-    Type* lhsTy = lhs != nullptr ? lhs->getType() : nullptr;
-    Type* rhsTy = rhs != nullptr ? rhs->getType() : nullptr;
-    if (lhsTy == nullptr || rhsTy == nullptr) {
-      return nullptr;
+  // `x == null` for a non-union `x`: a pointer is tested, anything else is never null.
+  auto compareWithNull = [this](lesma::Value* nonNullSide, bool isEqual, const char* isNullName,
+                                const char* notName) -> std::unique_ptr<lesma::Value> {
+    llvm::Value* value = nonNullSide != nullptr ? nonNullSide->getLlvmValue() : nullptr;
+    if (value == nullptr || !value->getType()->isPointerTy()) {
+      return makeBoolCompareResult(builder->getInt1(!isEqual));
     }
-    bool lhsNull = lhsTy->is(BaseType::TY_NULL);
-    bool rhsNull = rhsTy->is(BaseType::TY_NULL);
-    if ((lhsTy->is(BaseType::TY_UNION) && rhsNull) || (rhsTy->is(BaseType::TY_UNION) && lhsNull)) {
-      return nullptr;
-    }
-    if (!lhsNull && !rhsNull) {
-      return nullptr;
-    }
+    llvm::Value* isNullPtr = builder->CreateIsNull(value, isNullName);
+    return makeBoolCompareResult(isEqual ? isNullPtr : builder->CreateNot(isNullPtr, notName));
+  };
+  auto emitNullEquality = [&](lesma::Value* lhs, lesma::Value* rhs,
+                              bool isEqual) -> std::unique_ptr<lesma::Value> {
+    bool const lhsNull = lhs->getType()->is(BaseType::TY_NULL);
+    bool const rhsNull = rhs->getType()->is(BaseType::TY_NULL);
     if (lhsNull && rhsNull) {
-      return makeBoolCompareResult(isEqual ? builder->getTrue() : builder->getFalse());
+      return makeBoolCompareResult(builder->getInt1(isEqual));
     }
-
-    lesma::Value* nonNullSide = lhsNull ? rhs : lhs;
-    llvm::Value* nonNullValue = nonNullSide != nullptr ? nonNullSide->getLlvmValue() : nullptr;
-    if (nonNullValue != nullptr && nonNullValue->getType()->isPointerTy()) {
-      llvm::Value* isNullPtr =
-          builder->CreateIsNull(nonNullValue, isEqual ? "cmp.null.eq" : "cmp.null.ne.base");
-      return makeBoolCompareResult(isEqual ? isNullPtr
-                                           : builder->CreateNot(isNullPtr, "cmp.null.ne"));
+    lesma::Value* other = lhsNull ? rhs : lhs;
+    // A union compared with null tests its tag (emitUnionScalarEquality).
+    if ((!lhsNull && !rhsNull) || other->getType()->is(BaseType::TY_UNION)) {
+      return nullptr;
     }
-    return makeBoolCompareResult(isEqual ? builder->getFalse() : builder->getTrue());
+    return compareWithNull(other, isEqual, isEqual ? "cmp.null.eq" : "cmp.null.ne.base",
+                           "cmp.null.ne");
   };
 
   TokenType const op = node->getOperator();
@@ -690,15 +593,8 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
     if (leftIsNullLiteral && rightIsNullLiteral) {
       return makeBoolCompareResult(builder->getInt1(isEqual));
     }
-    lesma::Value* nonNullSide = leftIsNullLiteral ? right.get() : left.get();
-    llvm::Value* nonNullValue = nonNullSide != nullptr ? nonNullSide->getLlvmValue() : nullptr;
-    if (nonNullValue != nullptr && nonNullValue->getType()->isPointerTy()) {
-      llvm::Value* isNullPtr =
-          builder->CreateIsNull(nonNullValue, isEqual ? "cmp.ast.null.eq" : "cmp.ast.null.ne");
-      return makeBoolCompareResult(isEqual ? isNullPtr
-                                           : builder->CreateNot(isNullPtr, "cmp.ast.null.not"));
-    }
-    return makeBoolCompareResult(builder->getInt1(!isEqual));
+    return compareWithNull(leftIsNullLiteral ? right.get() : left.get(), isEqual,
+                           isEqual ? "cmp.ast.null.eq" : "cmp.ast.null.ne", "cmp.ast.null.not");
   }
 
   if (auto operatorName = OperatorUtils::getBinaryOperatorName(op); operatorName.has_value()) {
@@ -1466,19 +1362,12 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
         val->getCategory() == ValueCategory::CALLABLE_SYMBOL &&
         val->getDeclarationKind() == ValueDeclarationKind::FUNCTION &&
         val->getLlvmValue() != nullptr && !val->getStoresFuncValuePair()) {
-      llvm::StructType* pairTy = getFuncValuePairLlvmType();
-      llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
+      // A named function as a value: a closure pair without an environment.
       llvm::AllocaInst* pairSlot =
-          createAllocaInEntry(parentFct, pairTy, val->getName() + ".fnval");
-      llvm::Value* fnVal = val->getLlvmValue();
-      llvm::Value* codePtr = llvm::isa<llvm::Function>(fnVal)
-                                 ? builder->CreateBitCast(fnVal, builder->getPtrTy())
-                                 : fnVal;
-      builder->CreateStore(codePtr, builder->CreateStructGEP(pairTy, pairSlot, 0U));
-      builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()),
-                           builder->CreateStructGEP(pairTy, pairSlot, 1U));
-      builder->CreateStore(llvm::ConstantInt::getFalse(theModule->getContext()),
-                           builder->CreateStructGEP(pairTy, pairSlot, 2U));
+          createAllocaInEntry(builder->GetInsertBlock()->getParent(), getFuncValuePairLlvmType(),
+                              val->getName() + ".fnval");
+      emitStoreFuncValuePair(pairSlot, val->getLlvmValue(),
+                             llvm::ConstantPointerNull::get(builder->getPtrTy()), false);
       auto wrapped = std::make_unique<Value>("", val->getType(), pairSlot);
       wrapped->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       wrapped->setStoresFuncValuePair(true);
@@ -1563,13 +1452,7 @@ auto Codegen::emitCompoundSubscriptNewValue(std::unique_ptr<lesma::Value>& resul
   bool const isBitwise = isShift || binOp == TokenType::AMPERSAND || binOp == TokenType::PIPE ||
                          binOp == TokenType::XOR;
 
-  lesma::Type* lhsTy = currentElem->getType();
-  lesma::Type* rhsTy = rhs->getType();
-  lesma::Type* finalType = isShift ? lhsTy : CodegenTypeUtils::getExtendedType(lhsTy, rhsTy);
-  if (finalType == nullptr && lhsTy->is(BaseType::TY_ENUM) && rhsTy->is(BaseType::TY_ENUM) &&
-      lhsTy->isEqual(rhsTy)) {
-    finalType = lhsTy;
-  }
+  lesma::Type* finalType = binaryOperandType(binOp, currentElem->getType(), rhs->getType());
   auto left = cast(result, span, currentElem, finalType);
   auto right = std::make_unique<Value>(*rhs);
   if (binOp == TokenType::POWER) {
