@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
@@ -53,10 +55,12 @@ void Typechecker::insertGenericParamSymbols(
 }
 
 auto Typechecker::isTypeSymbolForCustomTypeName(Value const* sym) -> bool {
-  if (sym == nullptr) {
-    return false;
-  }
-  return sym->getCategory() == ValueCategory::TYPE_SYMBOL;
+  return sym != nullptr && sym->getCategory() == ValueCategory::TYPE_SYMBOL;
+}
+
+auto Typechecker::templateOf(Type* type) const -> Type* {
+  auto it = specializedTypeToTemplate.find(type);
+  return it == specializedTypeToTemplate.end() ? type : it->second;
 }
 
 auto Typechecker::isStdListClassType(Type* type) const -> bool {
@@ -69,231 +73,227 @@ auto Typechecker::isStdListClassType(Type* type) const -> bool {
   if (!type->is(BaseType::TY_CLASS)) {
     return false;
   }
-  Type* baseType = type;
-  if (auto it = specializedTypeToTemplate.find(type); it != specializedTypeToTemplate.end()) {
-    baseType = it->second;
-  }
-  const std::string& displayName = baseType->getDisplayName();
+  const std::string& displayName = templateOf(type)->getDisplayName();
   return displayName == "list<T>" || displayName == "list";
 }
 
 auto Typechecker::getStdListElementType(Type* type) const -> Type* {
-  if (type == nullptr) {
-    return nullptr;
-  }
-  Type* cls = type;
-  if (cls->is(BaseType::TY_PTR) && cls->getElementType() != nullptr) {
-    cls = cls->getElementType();
-  }
   if (!isStdListClassType(type)) {
     return nullptr;
   }
+  Type* cls = type->is(BaseType::TY_PTR) ? type->getElementType() : type;
   if (auto it = specializedTypeEnv.find(cls); it != specializedTypeEnv.end()) {
-    auto envIt = it->second.find("T");
-    if (envIt != it->second.end()) {
+    if (auto envIt = it->second.find("T"); envIt != it->second.end()) {
       return envIt->second;
     }
   }
   return nullptr;
 }
 
+auto Typechecker::makeUnionType(std::vector<Type*> arms, const Type* like) -> Type* {
+  auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(arms));
+  // A single arm is the arm type itself, not a tagged singleton union (as
+  // Codegen::substituteTypeForSpecializationEnv; avoids a union layout for one type).
+  if (canonical.size() == 1U) {
+    return canonical.front();
+  }
+  auto unionType = std::make_unique<Type>(BaseType::TY_UNION);
+  unionType->setUnionMembers(std::move(canonical));
+  unionType->setDisplayName(displayName);
+  if (like != nullptr) {
+    if (!like->getDisplayName().empty()) {
+      unionType->setDisplayName(like->getDisplayName());
+    }
+    unionType->setDeclarationSpan(like->getDeclarationSpan());
+    unionType->setDeclarationFilePath(like->getDeclarationFilePath());
+  }
+  return cacheType(std::move(unionType));
+}
+
+auto Typechecker::cloneFieldAs(Field* field, Type* type) -> std::unique_ptr<Field> {
+  auto copy = std::make_unique<Field>(field->name, type);
+  copy->setDeclarationSpan(field->getDeclarationSpan());
+  copy->setDeclarationFilePath(field->getDeclarationFilePath());
+  if (Value* declarationSymbol = field->getDeclarationSymbol()) {
+    auto symbolCopy = std::make_unique<Value>(*declarationSymbol);
+    symbolCopy->setType(type);
+    symbolCopy->setUsageOrigin(declarationSymbol);
+    copy->setDeclarationSymbol(std::move(symbolCopy));
+  }
+  return copy;
+}
+
+auto Typechecker::cloneEnumVariants(const Type* source, llvm::function_ref<Type*(Type*)> mapType)
+    -> std::vector<std::unique_ptr<EnumVariant>> {
+  std::vector<std::unique_ptr<EnumVariant>> copies;
+  for (EnumVariant* variant : source->getEnumVariants()) {
+    std::vector<Type*> payloadTypes;
+    payloadTypes.reserve(variant->payloadTypes.size());
+    for (Type* payload : variant->payloadTypes) {
+      payloadTypes.push_back(mapType(payload));
+    }
+    auto copy = std::make_unique<EnumVariant>(variant->name, std::move(payloadTypes));
+    copy->setDeclarationSpan(variant->getDeclarationSpan());
+    copy->setDeclarationFilePath(variant->getDeclarationFilePath());
+    copies.push_back(std::move(copy));
+  }
+  return copies;
+}
+
+auto Typechecker::copyMembersInto(Type* dest, const Type* source,
+                                  llvm::function_ref<Type*(Type*)> mapType) -> void {
+  auto cloneFields = [&](const auto& fields) {
+    std::vector<std::unique_ptr<Field>> copies;
+    for (Field* field : fields) {
+      copies.push_back(cloneFieldAs(field, mapType(field->type)));
+    }
+    return copies;
+  };
+  dest->replaceFields(cloneFields(source->getFields()));
+  dest->replaceStaticFields(cloneFields(source->getStaticFields()));
+  dest->replaceEnumVariants(cloneEnumVariants(source, mapType));
+}
+
+auto Typechecker::materializeImportedNominalType(Type* type) -> Type* {
+  const std::string& name = type->getDisplayName();
+  // This module may already hold the type: the same declaration under the same name.
+  auto reusable = [&](Type* candidate) -> bool {
+    return candidate != nullptr && candidate->is(type->getBaseType()) &&
+           candidate->getDisplayName() == name && !candidate->getDeclarationFilePath().empty() &&
+           !type->getDeclarationFilePath().empty() &&
+           normalizeResolvedFilesystemPath(candidate->getDeclarationFilePath()) ==
+               normalizeResolvedFilesystemPath(type->getDeclarationFilePath());
+  };
+  if (!name.empty()) {
+    Value* existing = rootScope != nullptr ? rootScope->lookupStruct(name) : nullptr;
+    Type* reused =
+        existing != nullptr && reusable(existing->getType()) ? existing->getType() : nullptr;
+    if (reused == nullptr) {
+      auto it = llvm::find_if(specializedClassTypes,
+                              [&](const auto& entry) -> bool { return reusable(entry.second); });
+      reused = it != specializedClassTypes.end() ? it->second : nullptr;
+    }
+    if (reused != nullptr) {
+      importedTypeCopies[type] = reused;
+      return reused;
+    }
+  }
+  // Registered before its members are copied: they may refer back to the type.
+  Type* copy = cacheType(
+      std::make_unique<Type>(type->getBaseType(), nullptr, std::vector<std::unique_ptr<Field>>{}));
+  importedTypeCopies[type] = copy;
+  copy->setDisplayName(name);
+  copy->setBuiltinStringClass(type->isBuiltinStringClass());
+  copy->setGenericParams(type->getGenericParams());
+  copy->setImplTraitNames(type->getImplTraitNames());
+  copy->setDeclarationSpan(type->getDeclarationSpan());
+  copy->setDeclarationFilePath(type->getDeclarationFilePath());
+  for (Field* field : type->getFields()) {
+    copy->addField(cloneImportedField(field));
+  }
+  copy->replaceEnumVariants(cloneEnumVariants(
+      type, [this](Type* payload) -> Type* { return materializeImportedType(payload); }));
+  if (type->is(BaseType::TY_CLASS)) {
+    for (Field* field : type->getStaticFields()) {
+      copy->addStaticField(cloneImportedField(field));
+    }
+    copy->setClassSuperclass(materializeImportedType(type->getClassSuperclass()));
+    copy->setClassVtableMethodOrder(type->getClassVtableMethodOrder());
+    copy->setClassHasDerivedClass(type->getClassHasDerivedClass());
+  }
+  if (auto tmplIt = specializedTypeToTemplate.find(type);
+      tmplIt != specializedTypeToTemplate.end()) {
+    Type* importedTemplate = tmplIt->second;
+    std::unordered_map<std::string, Type*> envCopy;
+    if (auto envIt = specializedTypeEnv.find(type); envIt != specializedTypeEnv.end()) {
+      envCopy = materializeImportedEnv(envIt->second);
+    }
+    registerSpecializedClassType(copy, materializeImportedType(importedTemplate),
+                                 std::move(envCopy));
+  }
+  return copy;
+}
+
+auto Typechecker::materializeImportedEnv(const std::unordered_map<std::string, Type*>& env)
+    -> std::unordered_map<std::string, Type*> {
+  std::unordered_map<std::string, Type*> copy;
+  for (const auto& [name, type] : env) {
+    copy[name] = materializeImportedType(type);
+  }
+  return copy;
+}
+
 auto Typechecker::materializeImportedType(Type* type) -> Type* {
   if (type == nullptr) {
     return nullptr;
   }
-  auto existing = importedTypeCopies.find(type);
-  if (existing != importedTypeCopies.end()) {
+  if (auto existing = importedTypeCopies.find(type); existing != importedTypeCopies.end()) {
     return existing->second;
   }
-  if (type->is(BaseType::TY_CLASS) || type->is(BaseType::TY_ENUM)) {
-    const bool canAttemptCanonicalReuse = importedTypeMaterializationInProgress.insert(type).second;
-    auto sameDeclarationPath = [](const std::string& lhs, const std::string& rhs) -> bool {
-      if (lhs.empty() || rhs.empty()) {
-        return false;
-      }
-      return normalizeResolvedFilesystemPath(lhs) == normalizeResolvedFilesystemPath(rhs);
-    };
-    auto reuseExistingNominal = [&](Type* candidate) -> Type* {
-      if (candidate == nullptr || !candidate->is(type->getBaseType())) {
-        return nullptr;
-      }
-      if (!type->getDisplayName().empty() &&
-          candidate->getDisplayName() == type->getDisplayName() &&
-          sameDeclarationPath(candidate->getDeclarationFilePath(),
-                              type->getDeclarationFilePath())) {
-        return candidate;
-      }
-      return nullptr;
-    };
-    if (canAttemptCanonicalReuse) {
-      if (rootScope != nullptr && !type->getDisplayName().empty()) {
-        if (Value* existingNominal = rootScope->lookupStruct(type->getDisplayName());
-            existingNominal != nullptr) {
-          if (Type* reused = reuseExistingNominal(existingNominal->getType()); reused != nullptr) {
-            importedTypeCopies[type] = reused;
-            importedTypeMaterializationInProgress.erase(type);
-            return reused;
-          }
-        }
-      }
-      if (!type->getDisplayName().empty()) {
-        for (const auto& [specializationKey, existingSpecialized] : specializedClassTypes) {
-          (void) specializationKey;
-          if (Type* reused = reuseExistingNominal(existingSpecialized); reused != nullptr) {
-            importedTypeCopies[type] = reused;
-            importedTypeMaterializationInProgress.erase(type);
-            return reused;
-          }
-        }
-      }
-    }
-    auto placeholder =
-        std::make_unique<Type>(type->getBaseType(), nullptr, std::vector<std::unique_ptr<Field>>{});
-    Type* copy = cacheType(std::move(placeholder));
-    importedTypeCopies[type] = copy;
-    if (canAttemptCanonicalReuse) {
-      importedTypeMaterializationInProgress.erase(type);
-    }
-    copy->setDisplayName(type->getDisplayName());
-    copy->setBuiltinStringClass(type->isBuiltinStringClass());
-    copy->setGenericParams(type->getGenericParams());
-    copy->setImplTraitNames(std::vector<std::string>(type->getImplTraitNames()));
-    copy->setDeclarationSpan(type->getDeclarationSpan());
-    copy->setDeclarationFilePath(type->getDeclarationFilePath());
-    for (Field* field : type->getFields()) {
-      copy->addField(cloneImportedField(field));
-    }
-    for (EnumVariant* variant : type->getEnumVariants()) {
-      if (variant == nullptr) {
-        continue;
-      }
-      std::vector<Type*> payloadTypes;
-      payloadTypes.reserve(variant->payloadTypes.size());
-      for (Type* payload : variant->payloadTypes) {
-        payloadTypes.push_back(materializeImportedType(payload));
-      }
-      auto clonedVariant = std::make_unique<EnumVariant>(variant->name, std::move(payloadTypes));
-      clonedVariant->setDeclarationSpan(variant->getDeclarationSpan());
-      clonedVariant->setDeclarationFilePath(variant->getDeclarationFilePath());
-      copy->addEnumVariant(std::move(clonedVariant));
-    }
-    if (type->is(BaseType::TY_CLASS)) {
-      for (Field* field : type->getStaticFields()) {
-        copy->addStaticField(cloneImportedField(field));
-      }
-      copy->setClassSuperclass(materializeImportedType(type->getClassSuperclass()));
-      copy->setClassVtableMethodOrder(std::vector<std::string>(type->getClassVtableMethodOrder()));
-      copy->setClassHasDerivedClass(type->getClassHasDerivedClass());
-    }
-    if (auto tmplIt = specializedTypeToTemplate.find(type);
-        tmplIt != specializedTypeToTemplate.end()) {
-      std::unordered_map<std::string, Type*> envCopy;
-      if (auto envIt = specializedTypeEnv.find(type); envIt != specializedTypeEnv.end()) {
-        for (const auto& [name, envType] : envIt->second) {
-          envCopy[name] = materializeImportedType(envType);
-        }
-      }
-      registerSpecializedClassType(copy, materializeImportedType(tmplIt->second),
-                                   std::move(envCopy));
-    }
-    return copy;
+  if (type->isNominal()) {
+    return materializeImportedNominalType(type);
   }
-  if (type->is(BaseType::TY_PTR)) {
-    Type* copy = types.pointerTo(materializeImportedType(type->getElementType()));
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  if (type->is(BaseType::TY_ARRAY)) {
-    auto* copy = cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr,
-                                                  materializeImportedType(type->getElementType())));
-    copy->setDisplayName(type->getDisplayName());
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  if (type->is(BaseType::TY_FUNCTION)) {
+  auto cloneFields = [&]() {
     std::vector<std::unique_ptr<Field>> fields;
     for (Field* field : type->getFields()) {
       fields.push_back(cloneImportedField(field));
     }
-    auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
-    funcType->setReturnType(materializeImportedType(type->getReturnType()));
-    funcType->setGenericParams(type->getGenericParams());
-    funcType->setGenericParamTraitBounds(
-        std::vector<std::vector<std::string>>(type->getGenericParamTraitBounds()));
-    funcType->setVarArgs(type->isVarArgs());
-    Type* copy = cacheType(std::move(funcType));
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  if (type->is(BaseType::TY_UNION)) {
+    return fields;
+  };
+  Type* copy = nullptr;
+  switch (type->getBaseType()) {
+  case BaseType::TY_PTR:
+    copy = types.pointerTo(materializeImportedType(type->getElementType()));
+    break;
+  case BaseType::TY_ARRAY:
+    copy = cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr,
+                                            materializeImportedType(type->getElementType())));
+    copy->setDisplayName(type->getDisplayName());
+    break;
+  case BaseType::TY_FUNCTION:
+    copy = cacheType(std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, cloneFields()));
+    copy->setReturnType(materializeImportedType(type->getReturnType()));
+    copy->setGenericParams(type->getGenericParams());
+    copy->setGenericParamTraitBounds(type->getGenericParamTraitBounds());
+    copy->setVarArgs(type->isVarArgs());
+    break;
+  case BaseType::TY_UNION: {
     std::vector<Type*> members;
     members.reserve(type->getUnionMembers().size());
     for (Type* m : type->getUnionMembers()) {
       members.push_back(materializeImportedType(m));
     }
-    auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
-    if (canonical.size() == 1U) {
-      Type* single = canonical.front();
-      importedTypeCopies[type] = single;
-      return single;
-    }
-    auto u = std::make_unique<Type>(BaseType::TY_UNION);
-    u->setUnionMembers(std::move(canonical));
-    u->setDisplayName(type->getDisplayName().empty() ? displayName : type->getDisplayName());
-    u->setDeclarationSpan(type->getDeclarationSpan());
-    u->setDeclarationFilePath(type->getDeclarationFilePath());
-    Type* copy = cacheType(std::move(u));
-    importedTypeCopies[type] = copy;
-    return copy;
+    copy = makeUnionType(std::move(members), type);
+    break;
   }
-  if (type->is(BaseType::TY_TUPLE)) {
-    std::vector<std::unique_ptr<Field>> fields;
-    for (Field* field : type->getFields()) {
-      fields.push_back(cloneImportedField(field));
-    }
-    auto tupleType = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
-    tupleType->setDisplayName(type->getDisplayName());
-    Type* copy = cacheType(std::move(tupleType));
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  if (type->is(BaseType::TY_GENERIC)) {
-    Type* copy = cacheType(std::make_unique<Type>(type->getGenericName()));
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  if (type->is(BaseType::TY_INT)) {
-    Type* u = types.integer(static_cast<std::uint16_t>(type->getIntWidth()), type->isSigned());
-    Type* copy = u;
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  if (type->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    auto u = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
-    u->setDisplayName(type->getDisplayName());
-    Type* copy = cacheType(std::move(u));
+  case BaseType::TY_TUPLE:
+    copy = cacheType(std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, cloneFields()));
+    copy->setDisplayName(type->getDisplayName());
+    break;
+  case BaseType::TY_GENERIC:
+    copy = cacheType(std::make_unique<Type>(type->getGenericName()));
+    break;
+  case BaseType::TY_INT:
+    copy = types.integer(static_cast<std::uint16_t>(type->getIntWidth()), type->isSigned());
+    break;
+  case BaseType::TY_FLOAT:
+  case BaseType::TY_FLOAT32:
+    copy = types.primitive(type->getBaseType());
+    break;
+  case BaseType::TY_TRAIT_EXISTENTIAL:
+    copy = cacheType(std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr));
+    copy->setDisplayName(type->getDisplayName());
     importedTypeCopies[type] = copy;
     if (auto envIt = specializedTraitExistentialEnv.find(type);
         envIt != specializedTraitExistentialEnv.end()) {
-      std::unordered_map<std::string, Type*> envCopy;
-      for (const auto& [name, envType] : envIt->second) {
-        envCopy[name] = materializeImportedType(envType);
-      }
+      auto envCopy = materializeImportedEnv(envIt->second);
       specializedTraitExistentialEnv[copy] = std::move(envCopy);
     }
-    return copy;
+    break;
+  default:
+    copy = cacheType(std::make_unique<Type>(type->getBaseType()));
+    break;
   }
-  if (type->is(BaseType::TY_FLOAT)) {
-    Type* copy = types.primitive(BaseType::TY_FLOAT);
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  if (type->is(BaseType::TY_FLOAT32)) {
-    Type* copy = types.primitive(BaseType::TY_FLOAT32);
-    importedTypeCopies[type] = copy;
-    return copy;
-  }
-  Type* copy = cacheType(std::make_unique<Type>(type->getBaseType()));
   importedTypeCopies[type] = copy;
   return copy;
 }
@@ -322,57 +322,23 @@ auto Typechecker::cloneImportedField(Field* field) -> std::unique_ptr<Field> {
 
 auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& result,
                                               const TypeExpr* node) -> Type* {
-  const TokenType tt = node->getType();
-  switch (tt) {
+  switch (node->getType()) {
   case TokenType::INT_TYPE:
+    return types.integer(64, true);
   case TokenType::INT8_TYPE:
+    return types.integer(8, true);
   case TokenType::INT16_TYPE:
+    return types.integer(16, true);
   case TokenType::INT32_TYPE:
+    return types.integer(32, true);
   case TokenType::UINT_TYPE:
+    return types.integer(64, false);
   case TokenType::UINT8_TYPE:
+    return types.integer(8, false);
   case TokenType::UINT16_TYPE:
-  case TokenType::UINT32_TYPE: {
-    unsigned width = 64;
-    bool isSignedInt = true;
-    switch (tt) {
-    case TokenType::INT_TYPE:
-      width = 64;
-      isSignedInt = true;
-      break;
-    case TokenType::INT8_TYPE:
-      width = 8;
-      isSignedInt = true;
-      break;
-    case TokenType::INT16_TYPE:
-      width = 16;
-      isSignedInt = true;
-      break;
-    case TokenType::INT32_TYPE:
-      width = 32;
-      isSignedInt = true;
-      break;
-    case TokenType::UINT_TYPE:
-      width = 64;
-      isSignedInt = false;
-      break;
-    case TokenType::UINT8_TYPE:
-      width = 8;
-      isSignedInt = false;
-      break;
-    case TokenType::UINT16_TYPE:
-      width = 16;
-      isSignedInt = false;
-      break;
-    case TokenType::UINT32_TYPE:
-      width = 32;
-      isSignedInt = false;
-      break;
-    default:
-      break;
-    }
-    Type* u = types.integer(static_cast<std::uint16_t>(width), isSignedInt);
-    return u;
-  }
+    return types.integer(16, false);
+  case TokenType::UINT32_TYPE:
+    return types.integer(32, false);
   case TokenType::FLOAT_TYPE:
     return types.primitive(BaseType::TY_FLOAT);
   case TokenType::FLOAT32_TYPE:
@@ -389,10 +355,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
     return types.primitive(BaseType::TY_NULL);
   case TokenType::PTR_TYPE: {
     Type* elem = (result = node->getElementType()->accept(*this))->getType();
-    if (elem->is(BaseType::TY_FUNCTION)) {
-      return elem;
-    }
-    return types.pointerTo(elem);
+    return elem->is(BaseType::TY_FUNCTION) ? elem : types.pointerTo(elem);
   }
   case TokenType::FUNC_TYPE: {
     result = node->getReturnType()->accept(*this);
@@ -411,19 +374,13 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
   }
   case TokenType::TUPLE_TYPE: {
     std::vector<std::unique_ptr<Field>> fields;
-    std::string displayName = "tuple<";
-    for (size_t i = 0; i < node->getParams().size(); ++i) {
-      TypeExpr* param = node->getParams()[i];
+    for (TypeExpr* param : node->getParams()) {
       Type* elemTy = (result = param->accept(*this))->getType();
-      if (i > 0) {
-        displayName += ", ";
-      }
-      displayName += elemTy->toString();
-      fields.push_back(std::make_unique<Field>("_" + std::to_string(i), elemTy));
+      fields.push_back(std::make_unique<Field>("_" + std::to_string(fields.size()), elemTy));
     }
-    displayName += ">";
     auto tup = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
-    tup->setDisplayName(displayName);
+    // Without a display name, toString() spells the tuple out: `tuple<int, str>`.
+    tup->setDisplayName(tup->toString());
     return cacheType(std::move(tup));
   }
   case TokenType::UNION_TYPE: {
@@ -431,27 +388,12 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
     for (TypeExpr* arm : node->getParams()) {
       Type* t = resolveType(result, arm);
       if (t->is(BaseType::TY_UNION)) {
-        for (Type* inner : t->getUnionMembers()) {
-          flat.push_back(inner);
-        }
+        llvm::append_range(flat, t->getUnionMembers());
       } else {
         flat.push_back(t);
       }
     }
-    std::vector<Type*> unique;
     for (Type* t : flat) {
-      bool dup = false;
-      for (Type* u : unique) {
-        if (t->isEqual(u)) {
-          dup = true;
-          break;
-        }
-      }
-      if (!dup) {
-        unique.push_back(t);
-      }
-    }
-    for (Type* t : unique) {
       if (t->is(BaseType::TY_ARRAY)) {
         if (!mainFileIsStdlib()) {
           throw TypeCheckError(node->getSpan(),
@@ -475,7 +417,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
             t->toString());
       }
     }
-    auto [canonicalMembers, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(unique));
+    auto [canonicalMembers, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(flat));
     auto u = std::make_unique<Type>(BaseType::TY_UNION);
     u->setUnionMembers(std::move(canonicalMembers));
     u->setDisplayName(displayName);
@@ -492,6 +434,12 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
 auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
     -> Type* {
   const std::string lookupName = node->getLookupName();
+  auto notFound = [&]() -> TypeCheckError {
+    return TypeCheckError(node->getSpan(),
+                          "Type '{}' not found. If you meant a generic type parameter, add it "
+                          "to the generic parameter list (e.g. func foo<T>(x: T) -> T).",
+                          node->getName());
+  };
   auto genericIt = currentGenericTypes.find(lookupName);
   if (genericIt != currentGenericTypes.end()) {
     if (Value* genericSymbol = scope->lookup(lookupName)) {
@@ -551,10 +499,7 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     }
   }
   if (typ == nullptr && sym == nullptr) {
-    throw TypeCheckError(node->getSpan(),
-                         "Type '{}' not found. If you meant a generic type parameter, add it "
-                         "to the generic parameter list (e.g. func foo<T>(x: T) -> T).",
-                         node->getName());
+    throw notFound();
   }
   if (resolvedFromImport) {
     if (Value* localImportSym =
@@ -569,41 +514,27 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
   if (sym != nullptr && !isTypeSymbolForCustomTypeName(sym)) {
     sym = nullptr;
   }
-  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE &&
-      !explicitTypeArgs.empty()) {
-    throw TypeCheckError(node->getSpan(), "Type alias {} is not generic", lookupName);
-  }
-  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE &&
-      sym->getType() != nullptr && !sym->getType()->is(BaseType::TY_INVALID) &&
-      explicitTypeArgs.empty()) {
-    node->setResolvedSymbol(sym);
+  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE) {
+    if (!explicitTypeArgs.empty()) {
+      throw TypeCheckError(node->getSpan(), "Type alias {} is not generic", lookupName);
+    }
+    // An alias that is already resolved, or one declared further down.
     Type* aliasType = sym->getType();
-    if (resolvedFromImport) {
+    if (aliasType == nullptr || aliasType->is(BaseType::TY_INVALID)) {
+      aliasType = resolveTypeAlias(result, lookupName, node->getSpan());
+    } else if (resolvedFromImport) {
       aliasType = materializeImportedType(aliasType);
     }
-    return aliasType;
-  }
-  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE &&
-      explicitTypeArgs.empty()) {
-    if (Type* aliasType = resolveTypeAlias(result, lookupName, node->getSpan());
-        aliasType != nullptr) {
+    if (aliasType != nullptr) {
       node->setResolvedSymbol(sym);
       return aliasType;
     }
   }
   if (typ == nullptr && sym == nullptr) {
-    throw TypeCheckError(node->getSpan(),
-                         "Type '{}' not found. If you meant a generic type parameter, add it "
-                         "to the generic parameter list (e.g. func foo<T>(x: T) -> T).",
-                         node->getName());
+    throw notFound();
   }
   node->setResolvedSymbol(sym);
-  Type* resolvedType = nullptr;
-  if (typ != nullptr) {
-    resolvedType = typ;
-  } else if (sym != nullptr) {
-    resolvedType = sym->getType();
-  }
+  Type* resolvedType = typ != nullptr ? typ : sym->getType();
   if (resolvedFromImport) {
     resolvedType = materializeImportedType(resolvedType);
   }
@@ -620,22 +551,13 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
       throw TypeCheckError(node->getSpan(), "Trait {} expects {} type argument(s), got {}",
                            lookupName, traitGen.size(), explicitTypeArgs.size());
     }
-    std::vector<std::string> genericParamNames;
-    genericParamNames.reserve(traitGen.size());
-    for (const auto& p : traitGen) {
-      genericParamNames.push_back(p.name);
-    }
-    return getOrCreateSpecializedTraitExistentialType(resolvedType, lookupName, genericParamNames,
-                                                      explicitTypeArgs);
+    return getOrCreateSpecializedTraitExistentialType(
+        resolvedType, lookupName, trIt->second->getGenericParams(), explicitTypeArgs);
   }
-  if (resolvedType == nullptr || !resolvedType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+  if (resolvedType == nullptr || !resolvedType->isNominal()) {
     throw TypeCheckError(node->getSpan(), "Type {} is not a generic nominal type", node->getName());
   }
-  Type* classTemplate = resolvedType;
-  auto templateIt = specializedTypeToTemplate.find(classTemplate);
-  if (templateIt != specializedTypeToTemplate.end()) {
-    classTemplate = templateIt->second;
-  }
+  Type* classTemplate = templateOf(resolvedType);
   const auto& genericParamNames = classTemplate->getGenericParams();
   if (genericParamNames.size() != explicitTypeArgs.size()) {
     throw TypeCheckError(node->getSpan(), "Generic type {} expects {} type arguments, got {}",
@@ -717,64 +639,22 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
   if (aliasStub == nullptr || resolvedType == nullptr || aliasStub == resolvedType) {
     return aliasStub != nullptr ? aliasStub : resolvedType;
   }
-
-  auto cloneFields = [](const std::vector<Field*>& source) {
-    std::vector<std::unique_ptr<Field>> copies;
-    copies.reserve(source.size());
-    for (Field* field : source) {
-      if (field == nullptr) {
-        continue;
-      }
-      auto fieldCopy = std::make_unique<Field>(field->name, field->type);
-      fieldCopy->setDeclarationSpan(field->getDeclarationSpan());
-      fieldCopy->setDeclarationFilePath(field->getDeclarationFilePath());
-      if (Value* declarationSymbol = field->getDeclarationSymbol()) {
-        auto symbolCopy = std::make_unique<Value>(*declarationSymbol);
-        symbolCopy->setType(field->type);
-        symbolCopy->setUsageOrigin(declarationSymbol);
-        fieldCopy->setDeclarationSymbol(std::move(symbolCopy));
-      }
-      copies.push_back(std::move(fieldCopy));
-    }
-    return copies;
-  };
-
-  auto cloneVariants = [](const std::vector<EnumVariant*>& source) {
-    std::vector<std::unique_ptr<EnumVariant>> copies;
-    copies.reserve(source.size());
-    for (EnumVariant* variant : source) {
-      if (variant == nullptr) {
-        continue;
-      }
-      auto variantCopy = std::make_unique<EnumVariant>(variant->name, variant->payloadTypes);
-      variantCopy->setDeclarationSpan(variant->getDeclarationSpan());
-      variantCopy->setDeclarationFilePath(variant->getDeclarationFilePath());
-      copies.push_back(std::move(variantCopy));
-    }
-    return copies;
-  };
-
   aliasStub->setBaseType(resolvedType->getBaseType());
   aliasStub->setElementType(resolvedType->getElementType());
   aliasStub->setReturnType(resolvedType->getReturnType());
   aliasStub->setGenericName(resolvedType->getGenericName());
-  aliasStub->setGenericParams(std::vector<std::string>(resolvedType->getGenericParams()));
-  aliasStub->setGenericParamTraitBounds(
-      std::vector<std::vector<std::string>>(resolvedType->getGenericParamTraitBounds()));
-  aliasStub->setImplTraitNames(std::vector<std::string>(resolvedType->getImplTraitNames()));
+  aliasStub->setGenericParams(resolvedType->getGenericParams());
+  aliasStub->setGenericParamTraitBounds(resolvedType->getGenericParamTraitBounds());
+  aliasStub->setImplTraitNames(resolvedType->getImplTraitNames());
   aliasStub->setClassSuperclass(resolvedType->getClassSuperclass());
   aliasStub->setClassHasDerivedClass(resolvedType->getClassHasDerivedClass());
   aliasStub->setBuiltinStringClass(resolvedType->isBuiltinStringClass());
-  aliasStub->setClassVtableMethodOrder(
-      std::vector<std::string>(resolvedType->getClassVtableMethodOrder()));
-  aliasStub->replaceFields(cloneFields(resolvedType->getFields()));
-  aliasStub->replaceStaticFields(cloneFields(resolvedType->getStaticFields()));
-  aliasStub->replaceEnumVariants(cloneVariants(resolvedType->getEnumVariants()));
+  aliasStub->setClassVtableMethodOrder(resolvedType->getClassVtableMethodOrder());
+  copyMembersInto(aliasStub, resolvedType, [](Type* type) -> Type* { return type; });
   aliasStub->setVarArgs(resolvedType->isVarArgs());
   aliasStub->setSigned(resolvedType->isSigned());
   aliasStub->setIntWidth(static_cast<std::uint16_t>(resolvedType->getIntWidth()));
-  aliasStub->setUnionMembers(std::vector<Type*>(resolvedType->getUnionMembers().begin(),
-                                                resolvedType->getUnionMembers().end()));
+  aliasStub->setUnionMembers(resolvedType->getUnionMembers());
   aliasStub->setDeclarationSpan(resolvedType->getDeclarationSpan());
   aliasStub->setDeclarationFilePath(resolvedType->getDeclarationFilePath());
   aliasStub->setDisplayName(aliasName);
@@ -783,58 +663,58 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
 
 auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env)
     -> Type* {
-  std::set<Type const*> active;
+  ActiveTypes active;
   return substituteInType(t, env, active);
 }
 
+auto Typechecker::substitutedSpecializationEnv(Type* t,
+                                               const std::vector<std::string>& genericParamNames,
+                                               const std::unordered_map<std::string, Type*>& env,
+                                               ActiveTypes& active)
+    -> std::optional<std::unordered_map<std::string, Type*>> {
+  const std::unordered_map<std::string, Type*>* ownArgs = nullptr;
+  if (specializedTypeToTemplate.contains(t)) {
+    if (auto envIt = specializedTypeEnv.find(t); envIt != specializedTypeEnv.end()) {
+      ownArgs = &envIt->second;
+    }
+  }
+  std::unordered_map<std::string, Type*> nominalEnv;
+  for (const auto& name : genericParamNames) {
+    // A specialization's own arguments are substituted; only the template itself (`self` inside
+    // `class C<T>`) takes the env by parameter name. Otherwise `dict<K, int>` in `class L<K, V>`
+    // would pick up L's V.
+    if (ownArgs != nullptr && ownArgs->contains(name)) {
+      nominalEnv[name] = substituteInType(ownArgs->at(name), env, active);
+    } else if (auto it = env.find(name); it != env.end()) {
+      nominalEnv[name] = it->second;
+    } else {
+      return std::nullopt;
+    }
+  }
+  return nominalEnv;
+}
+
 auto Typechecker::tryReuseActiveSpecializedNominalType(
-    Type* t, const std::unordered_map<std::string, Type*>& env, std::set<Type const*>& active)
-    -> Type* {
-  if (t == nullptr || !active.contains(t) || !t->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+    Type* t, const std::unordered_map<std::string, Type*>& env, ActiveTypes& active) -> Type* {
+  if (t == nullptr || !active.contains(t) || !t->isNominal()) {
     return nullptr;
   }
-  Type* nominalTemplate = t;
-  if (auto tmplIt = specializedTypeToTemplate.find(t); tmplIt != specializedTypeToTemplate.end()) {
-    nominalTemplate = tmplIt->second;
-  }
+  Type* nominalTemplate = templateOf(t);
   const auto& genericParamNames = nominalTemplate->getGenericParams();
   if (genericParamNames.empty()) {
     return nullptr;
   }
-  std::unordered_map<std::string, Type*> nominalEnv;
-  if (auto specTmpl = specializedTypeToTemplate.find(t);
-      specTmpl != specializedTypeToTemplate.end()) {
-    if (auto envIt = specializedTypeEnv.find(t); envIt != specializedTypeEnv.end()) {
-      for (const auto& name : genericParamNames) {
-        auto boundIt = envIt->second.find(name);
-        if (boundIt != envIt->second.end()) {
-          nominalEnv[name] = substituteInType(boundIt->second, env, active);
-        }
-      }
-    }
+  auto nominalEnv = substitutedSpecializationEnv(t, genericParamNames, env, active);
+  if (!nominalEnv.has_value()) {
+    return nullptr;
   }
-  // A specialization's own arguments are already substituted above; only the template
-  // itself (`self` inside `class C<T>`) takes the env by parameter name. Otherwise
-  // `dict<K, int>` in `class L<K, V>` would pick up L's V.
-  for (const auto& name : genericParamNames) {
-    if (auto it = env.find(name); it != env.end() && !nominalEnv.contains(name)) {
-      nominalEnv[name] = it->second;
-    }
-  }
-  for (const auto& name : genericParamNames) {
-    if (!nominalEnv.contains(name)) {
-      return nullptr;
-    }
-  }
-  auto key = TypeUtils::makeSpecializedClassKey(nominalTemplate, genericParamNames, nominalEnv);
-  if (auto it = specializedClassTypes.find(key); it != specializedClassTypes.end()) {
-    return it->second;
-  }
-  return nullptr;
+  auto it = specializedClassTypes.find(
+      TypeUtils::makeSpecializedClassKey(nominalTemplate, genericParamNames, *nominalEnv));
+  return it != specializedClassTypes.end() ? it->second : nullptr;
 }
 
 auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env,
-                                   std::set<Type const*>& active) -> Type* {
+                                   ActiveTypes& active) -> Type* {
   if (t == nullptr) {
     return nullptr;
   }
@@ -844,21 +724,13 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
   if (!active.insert(t).second) {
     return t;
   }
-  struct ActiveGuard {
-    std::set<Type const*>* const setPtr;
-    Type const* key;
-    ~ActiveGuard() { setPtr->erase(key); }
-  } guard{&active, t};
+  auto const leave = llvm::scope_exit([&]() -> void { active.erase(t); });
   if (t->is(BaseType::TY_GENERIC)) {
     auto it = env.find(t->getGenericName());
-    if (it != env.end()) {
-      return it->second;
-    }
-    return t;
+    return it != env.end() ? it->second : t;
   }
   if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
-    Type* elem = substituteInType(t->getElementType(), env, active);
-    return types.pointerTo(elem);
+    return types.pointerTo(substituteInType(t->getElementType(), env, active));
   }
   if (t->is(BaseType::TY_ARRAY) && t->getElementType() != nullptr) {
     Type* elem = substituteInType(t->getElementType(), env, active);
@@ -876,49 +748,9 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
     funcType->setReturnType(
         wrapReturnTypeIfNominal(substituteInType(t->getReturnType(), env, active)));
     funcType->setGenericParams(t->getGenericParams());
-    funcType->setGenericParamTraitBounds(
-        std::vector<std::vector<std::string>>(t->getGenericParamTraitBounds()));
+    funcType->setGenericParamTraitBounds(t->getGenericParamTraitBounds());
     funcType->setVarArgs(t->isVarArgs());
     return cacheType(std::move(funcType));
-  }
-  if (t->is(BaseType::TY_ENUM)) {
-    Type* enumTemplate = t;
-    if (auto tmplIt = specializedTypeToTemplate.find(t);
-        tmplIt != specializedTypeToTemplate.end()) {
-      enumTemplate = tmplIt->second;
-    }
-    const auto& genericParamNames = enumTemplate->getGenericParams();
-    if (genericParamNames.empty()) {
-      return t;
-    }
-    std::unordered_map<std::string, Type*> enumEnv;
-    if (auto specTmpl = specializedTypeToTemplate.find(t);
-        specTmpl != specializedTypeToTemplate.end()) {
-      if (auto envIt = specializedTypeEnv.find(t); envIt != specializedTypeEnv.end()) {
-        for (const auto& name : genericParamNames) {
-          auto boundIt = envIt->second.find(name);
-          if (boundIt != envIt->second.end()) {
-            enumEnv[name] = substituteInType(boundIt->second, env, active);
-          }
-        }
-      }
-    }
-    // Only the template itself takes env by name (see tryReuseActiveSpecializedNominalType).
-    for (const auto& name : genericParamNames) {
-      if (auto it = env.find(name); it != env.end() && !enumEnv.contains(name)) {
-        enumEnv[name] = it->second;
-      }
-    }
-    bool allBound = true;
-    for (const auto& name : genericParamNames) {
-      if (!enumEnv.contains(name)) {
-        allBound = false;
-        break;
-      }
-    }
-    if (allBound) {
-      return getOrCreateSpecializedClassType(enumTemplate, genericParamNames, enumEnv);
-    }
   }
   if (t->is(BaseType::TY_TUPLE)) {
     std::vector<std::unique_ptr<Field>> fields;
@@ -926,10 +758,9 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
       fields.push_back(
           std::make_unique<Field>(field->name, substituteInType(field->type, env, active)));
     }
-    auto tupleType = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
     // No display name: the template's (`tuple<K, V>`) names the LLVM struct, so every
     // specialization would share the first one's layout. toString() spells the fields.
-    return cacheType(std::move(tupleType));
+    return cacheType(std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields)));
   }
   if (t->is(BaseType::TY_UNION)) {
     std::vector<Type*> arms;
@@ -937,56 +768,15 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
     for (Type* m : t->getUnionMembers()) {
       arms.push_back(substituteInType(m, env, active));
     }
-    auto [unique, dn] = TypeUtils::canonicalizeUnionMembers(std::move(arms));
-    // Match Codegen::substituteTypeForSpecializationEnv: a single arm is the arm type itself, not a
-    // tagged singleton union (avoids reintroducing union layout after specialization).
-    if (unique.size() == 1U) {
-      return unique.front();
-    }
-    auto u = std::make_unique<Type>(BaseType::TY_UNION);
-    u->setDisplayName(t->getDisplayName().empty() ? dn : t->getDisplayName());
-    u->setUnionMembers(std::move(unique));
-    u->setDeclarationSpan(t->getDeclarationSpan());
-    u->setDeclarationFilePath(t->getDeclarationFilePath());
-    return cacheType(std::move(u));
+    return makeUnionType(std::move(arms), t);
   }
-  if (t->is(BaseType::TY_CLASS)) {
-    Type* classTemplate = t;
-    if (auto tmplIt = specializedTypeToTemplate.find(t);
-        tmplIt != specializedTypeToTemplate.end()) {
-      classTemplate = tmplIt->second;
-    }
-    const auto& genericParamNames = classTemplate->getGenericParams();
-    if (genericParamNames.empty()) {
-      return t;
-    }
-    std::unordered_map<std::string, Type*> classEnv;
-    if (auto specTmpl = specializedTypeToTemplate.find(t);
-        specTmpl != specializedTypeToTemplate.end()) {
-      if (auto envIt = specializedTypeEnv.find(t); envIt != specializedTypeEnv.end()) {
-        for (const auto& name : genericParamNames) {
-          auto b = envIt->second.find(name);
-          if (b != envIt->second.end()) {
-            classEnv[name] = substituteInType(b->second, env, active);
-          }
-        }
+  if (t->isNominal()) {
+    Type* nominalTemplate = templateOf(t);
+    const auto& genericParamNames = nominalTemplate->getGenericParams();
+    if (!genericParamNames.empty()) {
+      if (auto nominalEnv = substitutedSpecializationEnv(t, genericParamNames, env, active)) {
+        return getOrCreateSpecializedClassType(nominalTemplate, genericParamNames, *nominalEnv);
       }
-    }
-    // Only the template itself takes env by name (see tryReuseActiveSpecializedNominalType).
-    for (const auto& name : genericParamNames) {
-      if (auto it = env.find(name); it != env.end() && !classEnv.contains(name)) {
-        classEnv[name] = it->second;
-      }
-    }
-    bool allBound = true;
-    for (const auto& name : genericParamNames) {
-      if (!classEnv.contains(name)) {
-        allBound = false;
-        break;
-      }
-    }
-    if (allBound) {
-      return getOrCreateSpecializedClassType(classTemplate, genericParamNames, classEnv);
     }
   }
   return t;
@@ -1005,127 +795,90 @@ auto Typechecker::typeUsesClassTypeParameter(Type* t,
   if (t == nullptr) {
     return false;
   }
-  if (t->is(BaseType::TY_GENERIC)) {
+  auto uses = [&](Type* inner) -> bool {
+    return typeUsesClassTypeParameter(inner, classParamNames, visitedNominalClasses);
+  };
+  auto anyArgUses = [&](const std::unordered_map<std::string, Type*>& typeArgs) -> bool {
+    return llvm::any_of(typeArgs, [&](const auto& arg) -> bool { return uses(arg.second); });
+  };
+  switch (t->getBaseType()) {
+  case BaseType::TY_GENERIC:
     return classParamNames.contains(t->getGenericName());
-  }
-  if (t->is(BaseType::TY_PTR) || t->is(BaseType::TY_ARRAY)) {
-    return typeUsesClassTypeParameter(t->getElementType(), classParamNames, visitedNominalClasses);
-  }
-  if (t->is(BaseType::TY_FUNCTION)) {
-    for (Field* field : t->getFields()) {
-      if (typeUsesClassTypeParameter(field->type, classParamNames, visitedNominalClasses)) {
-        return true;
-      }
-    }
-    return typeUsesClassTypeParameter(t->getReturnType(), classParamNames, visitedNominalClasses);
-  }
-  if (t->is(BaseType::TY_TUPLE)) {
-    for (Field* field : t->getFields()) {
-      if (typeUsesClassTypeParameter(field->type, classParamNames, visitedNominalClasses)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  if (t->is(BaseType::TY_UNION)) {
-    for (Type* m : t->getUnionMembers()) {
-      if (typeUsesClassTypeParameter(m, classParamNames, visitedNominalClasses)) {
-        return true;
-      }
-    }
-    return false;
-  }
-  if (t->is(BaseType::TY_CLASS)) {
+  case BaseType::TY_PTR:
+  case BaseType::TY_ARRAY:
+    return uses(t->getElementType());
+  case BaseType::TY_FUNCTION:
+  case BaseType::TY_TUPLE:
+    return llvm::any_of(t->getFields(), [&](Field* field) -> bool { return uses(field->type); }) ||
+           uses(t->getReturnType());
+  case BaseType::TY_UNION:
+    return llvm::any_of(t->getUnionMembers(), uses);
+  case BaseType::TY_CLASS: {
     auto envIt = specializedTypeEnv.find(t);
     if (envIt == specializedTypeEnv.end()) {
       // Unspecialized generic class template (declaration type) is not in specializedTypeEnv;
       // treat it as using type parameters for static-field / similar restrictions.
-      Type* classTemplate = t;
-      if (auto tmplIt = specializedTypeToTemplate.find(t);
-          tmplIt != specializedTypeToTemplate.end()) {
-        classTemplate = tmplIt->second;
-      }
-      return !classTemplate->getGenericParams().empty();
+      return !templateOf(t)->getGenericParams().empty();
     }
-    if (visitedNominalClasses.contains(t)) {
+    if (!visitedNominalClasses.insert(t).second) {
       return false;
     }
-    visitedNominalClasses.insert(t);
-    for (const auto& kv : envIt->second) {
-      if (typeUsesClassTypeParameter(kv.second, classParamNames, visitedNominalClasses)) {
-        visitedNominalClasses.erase(t);
-        return true;
-      }
-    }
+    const bool found = anyArgUses(envIt->second);
     visitedNominalClasses.erase(t);
+    return found;
+  }
+  case BaseType::TY_TRAIT_EXISTENTIAL: {
+    auto it = specializedTraitExistentialEnv.find(t);
+    return it != specializedTraitExistentialEnv.end() && anyArgUses(it->second);
+  }
+  default:
     return false;
   }
-  if (t->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    if (auto it = specializedTraitExistentialEnv.find(t);
-        it != specializedTraitExistentialEnv.end()) {
-      for (const auto& kv : it->second) {
-        if (typeUsesClassTypeParameter(kv.second, classParamNames, visitedNominalClasses)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-  return false;
 }
 
 auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
                                        std::unordered_map<std::string, Type*>& bindings,
                                        llvm::SMRange span) -> void {
-  std::set<std::pair<Type*, Type*>> activePairs;
+  ActiveTypePairs activePairs;
   inferGenericBindings(pattern, actual, bindings, span, activePairs);
+}
+
+auto Typechecker::bindInferredGeneric(std::unordered_map<std::string, Type*>& bindings,
+                                      const std::string& genericName, Type* actual,
+                                      llvm::SMRange span) -> void {
+  auto [it, inserted] = bindings.try_emplace(genericName, actual);
+  if (inserted || actual->isEqual(it->second) || isLosslesslyAssignableTo(actual, it->second)) {
+    return;
+  }
+  if (!isLosslesslyAssignableTo(it->second, actual)) {
+    throw TypeCheckError(span, "Conflicting inferred types for generic parameter {}: {} and {}",
+                         genericName, it->second->toString(), actual->toString());
+  }
+  it->second = actual;
 }
 
 auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
                                        std::unordered_map<std::string, Type*>& bindings,
-                                       llvm::SMRange span,
-                                       std::set<std::pair<Type*, Type*>>& activePairs) -> void {
+                                       llvm::SMRange span, ActiveTypePairs& activePairs) -> void {
   if (pattern == nullptr || actual == nullptr) {
     return;
   }
   const auto pairKey = std::pair<Type*, Type*>(pattern, actual);
-  if (!activePairs.insert(pairKey).second) {
+  if (llvm::is_contained(activePairs, pairKey)) {
     return;
   }
-  struct ActivePairGuard {
-    std::set<std::pair<Type*, Type*>>* setPtr;
-    std::pair<Type*, Type*> key;
-    ~ActivePairGuard() { setPtr->erase(key); }
-  } activePairGuard{&activePairs, pairKey};
+  activePairs.push_back(pairKey);
+  auto const popPair = llvm::scope_exit([&activePairs]() -> void { activePairs.pop_back(); });
+  auto infer = [&](Type* innerPattern, Type* innerActual) -> void {
+    inferGenericBindings(innerPattern, innerActual, bindings, span, activePairs);
+  };
   if (pattern->is(BaseType::TY_GENERIC)) {
-    const std::string genericName = pattern->getGenericName();
     // Class-typed arguments use pointer types at the call/overload boundary (`*U`) while generic
     // bindings and class specializations use the nominal class type `U`. Bind the parameter to
     // the pointee so inference matches `specializedTypeEnv` and method signatures written as `K`.
-    Type* bindingActual = actual;
-    Type* const pointee =
-        actual != nullptr && actual->is(BaseType::TY_PTR) ? actual->getElementType() : nullptr;
-    if (pointee != nullptr && pointee->isNominal()) {
-      bindingActual = pointee;
-    }
-    auto it = bindings.find(genericName);
-    if (it == bindings.end()) {
-      bindings[genericName] = bindingActual;
-      return;
-    }
-    if (!bindingActual->isEqual(it->second)) {
-      if (isAssignableTo(bindingActual, it->second) &&
-          !isLossyImplicitConversion(bindingActual, it->second)) {
-        return;
-      }
-      if (isAssignableTo(it->second, bindingActual) &&
-          !isLossyImplicitConversion(it->second, bindingActual)) {
-        bindings[genericName] = bindingActual;
-        return;
-      }
-      throw TypeCheckError(span, "Conflicting inferred types for generic parameter {}: {} and {}",
-                           genericName, it->second->toString(), bindingActual->toString());
-    }
+    Type* const pointee = actual->is(BaseType::TY_PTR) ? actual->getElementType() : nullptr;
+    bindInferredGeneric(bindings, pattern->getGenericName(),
+                        pointee != nullptr && pointee->isNominal() ? pointee : actual, span);
     return;
   }
   if (pattern->is(BaseType::TY_UNION) && actual->is(BaseType::TY_UNION)) {
@@ -1135,36 +888,16 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
       return;
     }
     std::vector<bool> used(amem.size(), false);
-    std::unordered_map<std::string, Type*> const emptyAcc;
     auto tryInfer = [&](auto&& self, size_t fi,
                         const std::unordered_map<std::string, Type*>& acc) -> bool {
       if (fi == pmem.size()) {
-        for (const auto& kv : acc) {
-          auto it = bindings.find(kv.first);
-          if (it == bindings.end()) {
-            bindings[kv.first] = kv.second;
-          } else if (!it->second->isEqual(kv.second)) {
-            if (isAssignableTo(kv.second, it->second) &&
-                !isLossyImplicitConversion(kv.second, it->second)) {
-              continue;
-            }
-            if (isAssignableTo(it->second, kv.second) &&
-                !isLossyImplicitConversion(it->second, kv.second)) {
-              bindings[kv.first] = kv.second;
-              continue;
-            }
-            throw TypeCheckError(span,
-                                 "Conflicting inferred types for generic parameter {}: {} and {}",
-                                 kv.first, it->second->toString(), kv.second->toString());
-          }
+        for (const auto& [name, type] : acc) {
+          bindInferredGeneric(bindings, name, type, span);
         }
         return true;
       }
       for (size_t aj = 0; aj < amem.size(); ++aj) {
-        if (used[aj]) {
-          continue;
-        }
-        if (!pmem[fi]->isEqual(amem[aj])) {
+        if (used[aj] || !pmem[fi]->isEqual(amem[aj])) {
           continue;
         }
         auto probe = acc;
@@ -1181,89 +914,56 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
       }
       return false;
     };
-    if (!tryInfer(tryInfer, 0, emptyAcc)) {
-      return;
-    }
+    tryInfer(tryInfer, 0, {});
     return;
   }
   if (pattern->getBaseType() != actual->getBaseType()) {
     return;
   }
-  if (pattern->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-    Type* patternTemplate = pattern;
-    if (auto it = specializedTypeToTemplate.find(pattern); it != specializedTypeToTemplate.end()) {
-      patternTemplate = it->second;
-    }
-    Type* actualTemplate = actual;
-    if (auto it = specializedTypeToTemplate.find(actual); it != specializedTypeToTemplate.end()) {
-      actualTemplate = it->second;
-    }
-    if (!patternTemplate->isEqual(actualTemplate)) {
+  if (pattern->isNominal()) {
+    Type* patternTemplate = templateOf(pattern);
+    auto actualEnvIt = specializedTypeEnv.find(actual);
+    if (!patternTemplate->isEqual(templateOf(actual)) || actualEnvIt == specializedTypeEnv.end()) {
       return;
     }
     auto patternEnvIt = specializedTypeEnv.find(pattern);
-    auto actualEnvIt = specializedTypeEnv.find(actual);
-    if (patternEnvIt == specializedTypeEnv.end() && actualEnvIt != specializedTypeEnv.end()) {
-      for (const auto& genericName : getDeclaredGenericParams(patternTemplate)) {
-        auto ait = actualEnvIt->second.find(genericName);
-        if (ait != actualEnvIt->second.end()) {
-          inferGenericBindings(cacheType(std::make_unique<Type>(genericName)), ait->second,
-                               bindings, span, activePairs);
-        }
+    const auto* patternEnv =
+        patternEnvIt != specializedTypeEnv.end() ? &patternEnvIt->second : nullptr;
+    const auto& actualEnv = actualEnvIt->second;
+    for (const auto& genericName : getDeclaredGenericParams(patternTemplate)) {
+      auto ait = actualEnv.find(genericName);
+      if (ait == actualEnv.end()) {
+        continue;
       }
-      return;
-    }
-    if (patternEnvIt != specializedTypeEnv.end() && actualEnvIt != specializedTypeEnv.end()) {
-      for (const auto& genericName : getDeclaredGenericParams(patternTemplate)) {
-        auto pit = patternEnvIt->second.find(genericName);
-        auto ait = actualEnvIt->second.find(genericName);
-        if (pit != patternEnvIt->second.end() && ait != actualEnvIt->second.end()) {
-          inferGenericBindings(pit->second, ait->second, bindings, span, activePairs);
-        }
+      // The template itself stands for its own parameters.
+      if (patternEnv == nullptr) {
+        infer(cacheType(std::make_unique<Type>(genericName)), ait->second);
+      } else if (auto pit = patternEnv->find(genericName); pit != patternEnv->end()) {
+        infer(pit->second, ait->second);
       }
     }
     return;
   }
   if (pattern->isOneOf({BaseType::TY_PTR, BaseType::TY_ARRAY})) {
-    inferGenericBindings(pattern->getElementType(), actual->getElementType(), bindings, span,
-                         activePairs);
+    infer(pattern->getElementType(), actual->getElementType());
     return;
   }
-  if (pattern->is(BaseType::TY_FUNCTION)) {
-    if (!pattern->functionGenericSignatureEqual(actual)) {
+  if (pattern->isOneOf({BaseType::TY_FUNCTION, BaseType::TY_TUPLE})) {
+    if (pattern->is(BaseType::TY_FUNCTION) && !pattern->functionGenericSignatureEqual(actual)) {
       return;
     }
     auto patternFields = pattern->getFields();
     auto actualFields = actual->getFields();
     for (size_t i = 0; i < patternFields.size() && i < actualFields.size(); ++i) {
-      inferGenericBindings(patternFields[i]->type, actualFields[i]->type, bindings, span,
-                           activePairs);
+      infer(patternFields[i]->type, actualFields[i]->type);
     }
-    inferGenericBindings(pattern->getReturnType(), actual->getReturnType(), bindings, span,
-                         activePairs);
-    return;
-  }
-  if (pattern->is(BaseType::TY_TUPLE)) {
-    auto patternFields = pattern->getFields();
-    auto actualFields = actual->getFields();
-    for (size_t i = 0; i < patternFields.size() && i < actualFields.size(); ++i) {
-      inferGenericBindings(patternFields[i]->type, actualFields[i]->type, bindings, span,
-                           activePairs);
-    }
+    infer(pattern->getReturnType(), actual->getReturnType());
   }
 }
 
 auto Typechecker::getDeclaredGenericParams(Type* type) const -> const std::vector<std::string>& {
   static const std::vector<std::string> emptyParams;
-  if (type == nullptr) {
-    return emptyParams;
-  }
-  Type* key = type;
-  auto it = specializedTypeToTemplate.find(type);
-  if (it != specializedTypeToTemplate.end()) {
-    key = it->second;
-  }
-  return key->getGenericParams();
+  return type == nullptr ? emptyParams : templateOf(type)->getGenericParams();
 }
 
 void Typechecker::registerSpecializedClassType(Type* specialized, Type* classTemplate,
@@ -1272,23 +972,21 @@ void Typechecker::registerSpecializedClassType(Type* specialized, Type* classTem
     return;
   }
   const auto& genericParamNames = classTemplate->getGenericParams();
-  specializedTypeEnv[specialized] = std::move(env);
+  const auto& storedEnv = specializedTypeEnv[specialized] = std::move(env);
   specializedTypeToTemplate[specialized] = classTemplate;
   specialized->setGenericParams(genericParamNames);
   specialized->setImplTraitNames(classTemplate->getImplTraitNames());
   specialized->setDeclarationSpan(classTemplate->getDeclarationSpan());
   specialized->setDeclarationFilePath(classTemplate->getDeclarationFilePath());
   if (classTemplate->is(BaseType::TY_CLASS)) {
-    specialized->setClassVtableMethodOrder(
-        std::vector<std::string>(classTemplate->getClassVtableMethodOrder()));
+    specialized->setClassVtableMethodOrder(classTemplate->getClassVtableMethodOrder());
     specialized->setClassHasDerivedClass(classTemplate->getClassHasDerivedClass());
   }
-  specialized->setDisplayName(makeSpecializedDisplayName(classTemplate, genericParamNames,
-                                                         specializedTypeEnv[specialized]));
-  specializedClassTypes[TypeUtils::makeSpecializedClassKey(
-      classTemplate, genericParamNames, specializedTypeEnv[specialized])] = specialized;
-  TypeUtils::recordSpecialization(specialized, classTemplate, genericParamNames,
-                                  specializedTypeEnv[specialized]);
+  specialized->setDisplayName(
+      makeSpecializedDisplayName(classTemplate, genericParamNames, storedEnv));
+  specializedClassTypes[TypeUtils::makeSpecializedClassKey(classTemplate, genericParamNames,
+                                                           storedEnv)] = specialized;
+  TypeUtils::recordSpecialization(specialized, classTemplate, genericParamNames, storedEnv);
 }
 
 auto Typechecker::getOrCreateSpecializedClassType(Type* classTemplate,
@@ -1298,84 +996,27 @@ auto Typechecker::getOrCreateSpecializedClassType(Type* classTemplate,
   if (genericParamNames.empty()) {
     return classTemplate;
   }
-
-  std::string keyStr = TypeUtils::makeSpecializedClassKey(classTemplate, genericParamNames, env);
-  auto it = specializedClassTypes.find(keyStr);
+  auto it = specializedClassTypes.find(
+      TypeUtils::makeSpecializedClassKey(classTemplate, genericParamNames, env));
   if (it != specializedClassTypes.end()) {
     return it->second;
   }
-  const bool templateIncomplete = classTemplateBeingDeclared != nullptr &&
-                                  classTemplate == classTemplateBeingDeclared &&
-                                  classTemplate->getFields().size() < classFieldCountExpected;
-  if (templateIncomplete) {
-    auto specialized = std::make_unique<Type>(classTemplate->getBaseType(), nullptr,
-                                              std::vector<std::unique_ptr<Field>>{});
-    Type* ptr = cacheType(std::move(specialized));
-    registerSpecializedClassType(ptr, classTemplate, std::unordered_map<std::string, Type*>(env));
-    if (classTemplate->getClassSuperclass() != nullptr) {
-      ptr->setClassSuperclass(substituteInType(classTemplate->getClassSuperclass(), env));
-    }
-    return ptr;
-  }
   // Cache an empty specialization before substituting fields so recursive references (e.g. *Node<T>
   // to Node<T>) hit specializedClassTypes and do not recurse infinitely in substituteInType.
-  auto specializedShell = std::make_unique<Type>(classTemplate->getBaseType(), nullptr,
-                                                 std::vector<std::unique_ptr<Field>>{});
-  Type* ptr = cacheType(std::move(specializedShell));
+  Type* ptr = cacheType(std::make_unique<Type>(classTemplate->getBaseType(), nullptr,
+                                               std::vector<std::unique_ptr<Field>>{}));
   registerSpecializedClassType(ptr, classTemplate, std::unordered_map<std::string, Type*>(env));
   if (classTemplate->getClassSuperclass() != nullptr) {
     ptr->setClassSuperclass(substituteInType(classTemplate->getClassSuperclass(), env));
   }
-
-  std::vector<std::unique_ptr<Field>> newFields;
-  for (Field* f : classTemplate->getFields()) {
-    Type* subst = substituteInType(f->type, env);
-    auto nf = std::make_unique<Field>(f->name, subst);
-    nf->setDeclarationSpan(f->getDeclarationSpan());
-    nf->setDeclarationFilePath(f->getDeclarationFilePath());
-    if (Value* ds = f->getDeclarationSymbol()) {
-      auto symCopy = std::make_unique<Value>(*ds);
-      symCopy->setType(subst);
-      symCopy->setUsageOrigin(ds);
-      nf->setDeclarationSymbol(std::move(symCopy));
-    }
-    newFields.push_back(std::move(nf));
-  }
-  ptr->replaceFields(std::move(newFields));
-  if (classTemplate->is(BaseType::TY_ENUM)) {
-    std::vector<std::unique_ptr<EnumVariant>> newVariants;
-    for (EnumVariant* variant : classTemplate->getEnumVariants()) {
-      if (variant == nullptr) {
-        continue;
-      }
-      std::vector<Type*> payloadTypes;
-      payloadTypes.reserve(variant->payloadTypes.size());
-      for (Type* payload : variant->payloadTypes) {
-        payloadTypes.push_back(substituteInType(payload, env));
-      }
-      auto nv = std::make_unique<EnumVariant>(variant->name, std::move(payloadTypes));
-      nv->setDeclarationSpan(variant->getDeclarationSpan());
-      nv->setDeclarationFilePath(variant->getDeclarationFilePath());
-      newVariants.push_back(std::move(nv));
-    }
-    ptr->replaceEnumVariants(std::move(newVariants));
-  }
-  {
-    std::vector<std::unique_ptr<Field>> newStaticFields;
-    for (Field* f : classTemplate->getStaticFields()) {
-      Type* subst = substituteInType(f->type, env);
-      auto nf = std::make_unique<Field>(f->name, subst);
-      nf->setDeclarationSpan(f->getDeclarationSpan());
-      nf->setDeclarationFilePath(f->getDeclarationFilePath());
-      if (Value* ds = f->getDeclarationSymbol()) {
-        auto symCopy = std::make_unique<Value>(*ds);
-        symCopy->setType(subst);
-        symCopy->setUsageOrigin(ds);
-        nf->setDeclarationSymbol(std::move(symCopy));
-      }
-      newStaticFields.push_back(std::move(nf));
-    }
-    ptr->replaceStaticFields(std::move(newStaticFields));
+  // A template whose fields are still being declared is filled in by
+  // finalizeSpecializedTypesForTemplate.
+  const bool templateIncomplete = classTemplateBeingDeclared != nullptr &&
+                                  classTemplate == classTemplateBeingDeclared &&
+                                  classTemplate->getFields().size() < classFieldCountExpected;
+  if (!templateIncomplete) {
+    copyMembersInto(ptr, classTemplate,
+                    [&](Type* type) -> Type* { return substituteInType(type, env); });
   }
   return ptr;
 }
@@ -1394,65 +1035,12 @@ void Typechecker::finalizeSpecializedTypesForTemplate(Type* classTemplate) {
       continue;
     }
     const auto& env = envIt->second;
-    std::vector<std::unique_ptr<Field>> newFields;
-    for (Field* f : classTemplate->getFields()) {
-      Type* subst = substituteInType(f->type, env);
-      auto nf = std::make_unique<Field>(f->name, subst);
-      nf->setDeclarationSpan(f->getDeclarationSpan());
-      nf->setDeclarationFilePath(f->getDeclarationFilePath());
-      if (Value* ds = f->getDeclarationSymbol()) {
-        auto symCopy = std::make_unique<Value>(*ds);
-        symCopy->setType(subst);
-        symCopy->setUsageOrigin(ds);
-        nf->setDeclarationSymbol(std::move(symCopy));
-      }
-      newFields.push_back(std::move(nf));
-    }
-    specPtr->replaceFields(std::move(newFields));
-    if (classTemplate->is(BaseType::TY_ENUM)) {
-      std::vector<std::unique_ptr<EnumVariant>> newVariants;
-      for (EnumVariant* variant : classTemplate->getEnumVariants()) {
-        if (variant == nullptr) {
-          continue;
-        }
-        std::vector<Type*> payloadTypes;
-        payloadTypes.reserve(variant->payloadTypes.size());
-        for (Type* payload : variant->payloadTypes) {
-          payloadTypes.push_back(substituteInType(payload, env));
-        }
-        auto nv = std::make_unique<EnumVariant>(variant->name, std::move(payloadTypes));
-        nv->setDeclarationSpan(variant->getDeclarationSpan());
-        nv->setDeclarationFilePath(variant->getDeclarationFilePath());
-        newVariants.push_back(std::move(nv));
-      }
-      specPtr->replaceEnumVariants(std::move(newVariants));
-    }
-    {
-      std::vector<std::unique_ptr<Field>> newStaticFields;
-      for (Field* f : classTemplate->getStaticFields()) {
-        Type* subst = substituteInType(f->type, env);
-        auto nf = std::make_unique<Field>(f->name, subst);
-        nf->setDeclarationSpan(f->getDeclarationSpan());
-        nf->setDeclarationFilePath(f->getDeclarationFilePath());
-        if (Value* ds = f->getDeclarationSymbol()) {
-          auto symCopy = std::make_unique<Value>(*ds);
-          symCopy->setType(subst);
-          symCopy->setUsageOrigin(ds);
-          nf->setDeclarationSymbol(std::move(symCopy));
-        }
-        newStaticFields.push_back(std::move(nf));
-      }
-      specPtr->replaceStaticFields(std::move(newStaticFields));
-    }
+    copyMembersInto(specPtr, classTemplate,
+                    [&](Type* type) -> Type* { return substituteInType(type, env); });
     specPtr->setDisplayName(makeSpecializedDisplayName(classTemplate, genericParamNames, env));
-    if (classTemplate->is(BaseType::TY_CLASS) && classTemplate->getClassSuperclass() != nullptr) {
-      specPtr->setClassSuperclass(substituteInType(classTemplate->getClassSuperclass(), env));
-    } else if (classTemplate->is(BaseType::TY_CLASS)) {
-      specPtr->setClassSuperclass(nullptr);
-    }
     if (classTemplate->is(BaseType::TY_CLASS)) {
-      specPtr->setClassVtableMethodOrder(
-          std::vector<std::string>(classTemplate->getClassVtableMethodOrder()));
+      specPtr->setClassSuperclass(substituteInType(classTemplate->getClassSuperclass(), env));
+      specPtr->setClassVtableMethodOrder(classTemplate->getClassVtableMethodOrder());
       specPtr->setClassHasDerivedClass(classTemplate->getClassHasDerivedClass());
     }
   }
@@ -1465,12 +1053,10 @@ auto Typechecker::getOrCreateSpecializedTraitExistentialType(
   if (traitTemplate == nullptr || genericParamNames.size() != explicitTypeArgs.size()) {
     return traitTemplate;
   }
-  std::ostringstream key;
-  key << lookupName;
+  std::string keyStr = lookupName;
   for (Type* t : explicitTypeArgs) {
-    key << "|" << (t != nullptr ? t->toString() : "?");
+    keyStr += "|" + (t != nullptr ? t->toString() : "?");
   }
-  const std::string keyStr = key.str();
   if (auto it = specializedTraitExistentialTypes.find(keyStr);
       it != specializedTraitExistentialTypes.end()) {
     return it->second;
@@ -1501,48 +1087,39 @@ auto Typechecker::getExtendedType(Type* left, Type* right) -> Type* {
     return left;
   }
   if (left->is(BaseType::TY_INT) && right->is(BaseType::TY_INT)) {
-    if (left->getIntWidth() > right->getIntWidth()) {
-      return left;
+    if (left->getIntWidth() != right->getIntWidth()) {
+      return left->getIntWidth() > right->getIntWidth() ? left : right;
     }
-    if (right->getIntWidth() > left->getIntWidth()) {
-      return right;
-    }
-    if (!left->isSigned()) {
-      return left;
-    }
-    if (!right->isSigned()) {
-      return right;
-    }
-    return left;
+    return !left->isSigned() || right->isSigned() ? left : right;
   }
-  if (left->is(BaseType::TY_INT) && right->is(BaseType::TY_FLOAT)) {
-    return right;
+  // float over float32 over int.
+  auto numericRank = [](const Type* type) -> int {
+    return type->is(BaseType::TY_FLOAT)     ? 3
+           : type->is(BaseType::TY_FLOAT32) ? 2
+           : type->is(BaseType::TY_INT)     ? 1
+                                            : 0;
+  };
+  if (numericRank(left) != 0 && numericRank(right) != 0) {
+    return numericRank(right) > numericRank(left) ? right : left;
   }
-  if (left->is(BaseType::TY_FLOAT) && right->is(BaseType::TY_INT)) {
-    return left;
+  return unifyTypesForExtendedType(left, right, false);
+}
+
+auto Typechecker::allSpecializationArgs(
+    Type* a, Type* b, const std::vector<std::string>& genericNames,
+    llvm::function_ref<bool(const std::string&, Type*, Type*)> holds) const -> bool {
+  auto aEnvIt = specializedTypeEnv.find(a);
+  auto bEnvIt = specializedTypeEnv.find(b);
+  if (aEnvIt == specializedTypeEnv.end() || bEnvIt == specializedTypeEnv.end()) {
+    return false;
   }
-  if (left->is(BaseType::TY_INT) && right->is(BaseType::TY_FLOAT32)) {
-    return right;
-  }
-  if (left->is(BaseType::TY_FLOAT32) && right->is(BaseType::TY_INT)) {
-    return left;
-  }
-  if (left->is(BaseType::TY_FLOAT) && right->is(BaseType::TY_FLOAT32)) {
-    return left;
-  }
-  if (left->is(BaseType::TY_FLOAT32) && right->is(BaseType::TY_FLOAT)) {
-    return right;
-  }
-  if (left->is(BaseType::TY_FLOAT) && right->is(BaseType::TY_FLOAT)) {
-    return left;
-  }
-  if (left->is(BaseType::TY_FLOAT32) && right->is(BaseType::TY_FLOAT32)) {
-    return left;
-  }
-  if (Type* nominal = unifyTypesForExtendedType(left, right, false); nominal != nullptr) {
-    return nominal;
-  }
-  return nullptr;
+  const auto& aEnv = aEnvIt->second;
+  const auto& bEnv = bEnvIt->second;
+  return llvm::all_of(genericNames, [&](const std::string& name) -> bool {
+    auto ai = aEnv.find(name);
+    auto bi = bEnv.find(name);
+    return ai != aEnv.end() && bi != bEnv.end() && holds(name, ai->second, bi->second);
+  });
 }
 
 auto Typechecker::unifyTypesForExtendedType(Type* a, Type* b, bool allowIncompatibleUnionLub)
@@ -1560,86 +1137,35 @@ auto Typechecker::unifyTypesForExtendedType(Type* a, Type* b, bool allowIncompat
     return a;
   }
   if (a->is(BaseType::TY_UNION) && b->is(BaseType::TY_UNION)) {
-    std::vector<Type*> combined;
-    combined.reserve(a->getUnionMembers().size() + b->getUnionMembers().size());
-    combined.insert(combined.end(), a->getUnionMembers().begin(), a->getUnionMembers().end());
-    combined.insert(combined.end(), b->getUnionMembers().begin(), b->getUnionMembers().end());
-    auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(combined));
-    if (canonical.empty()) {
-      return nullptr;
-    }
-    if (canonical.size() == 1U) {
-      return canonical.front();
-    }
-    auto u = std::make_unique<Type>(BaseType::TY_UNION);
-    u->setUnionMembers(std::move(canonical));
-    u->setDisplayName(displayName);
-    return cacheType(std::move(u));
+    std::vector<Type*> combined = a->getUnionMembers();
+    llvm::append_range(combined, b->getUnionMembers());
+    return makeUnionType(std::move(combined));
   }
   if (a->is(BaseType::TY_CLASS) && b->is(BaseType::TY_CLASS)) {
-    Type* aTemplate = a;
-    if (auto it = specializedTypeToTemplate.find(a); it != specializedTypeToTemplate.end()) {
-      aTemplate = it->second;
-    }
-    Type* bTemplate = b;
-    if (auto it = specializedTypeToTemplate.find(b); it != specializedTypeToTemplate.end()) {
-      bTemplate = it->second;
-    }
-    if (!aTemplate->isEqual(bTemplate)) {
+    Type* aTemplate = templateOf(a);
+    if (!aTemplate->isEqual(templateOf(b))) {
       return nullptr;
     }
     const auto& genericNames = getDeclaredGenericParams(aTemplate);
-    if (genericNames.empty()) {
-      return nullptr;
-    }
-    auto aEnvIt = specializedTypeEnv.find(a);
-    auto bEnvIt = specializedTypeEnv.find(b);
-    if (aEnvIt == specializedTypeEnv.end() || bEnvIt == specializedTypeEnv.end()) {
-      return nullptr;
-    }
     std::unordered_map<std::string, Type*> unifiedEnv;
-    for (const auto& name : genericNames) {
-      auto ai = aEnvIt->second.find(name);
-      auto bi = bEnvIt->second.find(name);
-      if (ai == aEnvIt->second.end() || bi == bEnvIt->second.end()) {
-        return nullptr;
-      }
-      Type* part = unifyTypesForExtendedType(ai->second, bi->second, true);
-      if (part == nullptr) {
-        return nullptr;
-      }
-      unifiedEnv[name] = part;
-    }
-    return getOrCreateSpecializedClassType(aTemplate, genericNames, unifiedEnv);
+    const bool unified =
+        !genericNames.empty() &&
+        allSpecializationArgs(a, b, genericNames,
+                              [&](const std::string& name, Type* aArg, Type* bArg) -> bool {
+                                Type* part = unifyTypesForExtendedType(aArg, bArg, true);
+                                unifiedEnv[name] = part;
+                                return part != nullptr;
+                              });
+    return unified ? getOrCreateSpecializedClassType(aTemplate, genericNames, unifiedEnv) : nullptr;
   }
-  if (allowIncompatibleUnionLub) {
-    std::vector<Type*> lubMembers = {a, b};
-    auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(lubMembers));
-    if (canonical.empty()) {
-      return nullptr;
-    }
-    if (canonical.size() == 1U) {
-      return canonical.front();
-    }
-    auto lub = std::make_unique<Type>(BaseType::TY_UNION);
-    lub->setUnionMembers(std::move(canonical));
-    lub->setDisplayName(displayName);
-    return cacheType(std::move(lub));
-  }
-  return nullptr;
+  return allowIncompatibleUnionLub ? makeUnionType({a, b}) : nullptr;
 }
 
 auto Typechecker::mergeLiteralInferredType(Type* current, Type* next) -> Type* {
   if (current == nullptr) {
     return next;
   }
-  if (next == nullptr) {
-    return current;
-  }
-  if (current->isEqual(next)) {
-    return current;
-  }
-  if (isAssignableTo(next, current)) {
+  if (next == nullptr || current->isEqual(next) || isAssignableTo(next, current)) {
     return current;
   }
   if (isAssignableTo(current, next)) {
@@ -1648,15 +1174,7 @@ auto Typechecker::mergeLiteralInferredType(Type* current, Type* next) -> Type* {
   if (Type* widened = getExtendedType(current, next); widened != nullptr) {
     return widened;
   }
-  std::vector<Type*> members = {current, next};
-  auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
-  if (canonical.size() == 1U) {
-    return canonical.front();
-  }
-  auto unionType = std::make_unique<Type>(BaseType::TY_UNION);
-  unionType->setDisplayName(displayName);
-  unionType->setUnionMembers(std::move(canonical));
-  return cacheType(std::move(unionType));
+  return makeUnionType({current, next});
 }
 
 auto Typechecker::getOptionalPayloadType(Type* type) -> Type* {
@@ -1688,15 +1206,10 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
     return false;
   }
   if (from->is(BaseType::TY_NULL)) {
-    if (to->is(BaseType::TY_NULL)) {
-      return true;
-    }
-    if (to->is(BaseType::TY_UNION)) {
-      return std::ranges::any_of(to->getUnionMembers(), [](Type* m) -> bool {
-        return m != nullptr && m->is(BaseType::TY_NULL);
-      });
-    }
-    return false;
+    return to->is(BaseType::TY_NULL) ||
+           (to->is(BaseType::TY_UNION) && llvm::any_of(to->getUnionMembers(), [](Type* m) -> bool {
+              return m != nullptr && m->is(BaseType::TY_NULL);
+            }));
   }
   if (from->is(BaseType::TY_GENERIC) || to->is(BaseType::TY_GENERIC)) {
     return true;
@@ -1727,51 +1240,17 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
       }
     }
   }
-  if (from->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
-      to->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-    Type* fromTemplate = from;
-    if (auto it = specializedTypeToTemplate.find(from); it != specializedTypeToTemplate.end()) {
-      fromTemplate = it->second;
-    }
-    Type* toTemplate = to;
-    if (auto it = specializedTypeToTemplate.find(to); it != specializedTypeToTemplate.end()) {
-      toTemplate = it->second;
-    }
-    if (fromTemplate->isEqual(toTemplate)) {
+  // Two specializations of one template: every type argument must be assignable.
+  if (from->isNominal() && to->isNominal()) {
+    Type* fromTemplate = templateOf(from);
+    if (fromTemplate->isEqual(templateOf(to))) {
       const auto& genericNames = getDeclaredGenericParams(fromTemplate);
-      if (genericNames.empty()) {
-        return false;
-      }
-      auto fromEnvIt = specializedTypeEnv.find(from);
-      auto toEnvIt = specializedTypeEnv.find(to);
-      if (fromEnvIt == specializedTypeEnv.end() || toEnvIt == specializedTypeEnv.end()) {
-        return false;
-      }
-      for (const auto& genericName : genericNames) {
-        auto fromArgIt = fromEnvIt->second.find(genericName);
-        auto toArgIt = toEnvIt->second.find(genericName);
-        if (fromArgIt == fromEnvIt->second.end() || toArgIt == toEnvIt->second.end()) {
-          return false;
-        }
-        if (!isAssignableTo(fromArgIt->second, toArgIt->second)) {
-          return false;
-        }
-      }
-      return true;
-    }
-  }
-  if (from->is(BaseType::TY_PTR) && from->getElementType() != nullptr && to->is(BaseType::TY_PTR) &&
-      to->getElementType() != nullptr && from->getElementType()->is(BaseType::TY_CLASS) &&
-      to->getElementType()->is(BaseType::TY_CLASS)) {
-    Type* fromCls = from->getElementType();
-    Type* toCls = to->getElementType();
-    if (fromCls->isEqual(toCls)) {
-      return true;
-    }
-    for (Type* t = fromCls; t != nullptr; t = t->getClassSuperclass()) {
-      if (t->isEqual(toCls)) {
-        return true;
-      }
+      return !genericNames.empty() &&
+             allSpecializationArgs(
+                 from, to, genericNames,
+                 [this](const std::string& /*name*/, Type* fromArg, Type* toArg) -> bool {
+                   return isAssignableTo(fromArg, toArg);
+                 });
     }
   }
   if (from->is(BaseType::TY_PTR) && from->getElementType() != nullptr &&
@@ -1792,10 +1271,7 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   if (from->is(BaseType::TY_VOID)) {
     return to->is(BaseType::TY_VOID);
   }
-  if (to->is(BaseType::TY_INT)) {
-    return from->is(BaseType::TY_INT) || from->isFloatingPoint();
-  }
-  if (to->is(BaseType::TY_FLOAT)) {
+  if (to->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT})) {
     return from->is(BaseType::TY_INT) || from->isFloatingPoint();
   }
   if (to->is(BaseType::TY_FLOAT32)) {
@@ -1809,57 +1285,25 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   }
   if (to->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     const std::string& want = to->getDisplayName();
-    Type* cls = from;
-    if (from->is(BaseType::TY_PTR) && from->getElementType() != nullptr &&
-        from->getElementType()->is(BaseType::TY_CLASS)) {
-      cls = from->getElementType();
-    }
-    if (cls->is(BaseType::TY_CLASS)) {
+    if (Type* cls = classOf(from); cls != nullptr) {
       return classDeclaresTrait(cls, traitExistentialBaseName(want));
     }
-    if (from->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-      return from->getDisplayName() == want;
-    }
-    return false;
+    return from->is(BaseType::TY_TRAIT_EXISTENTIAL) && from->getDisplayName() == want;
   }
   if (from->is(BaseType::TY_TUPLE) && to->is(BaseType::TY_TUPLE)) {
-    std::vector<Field*> const fromFields = from->getFields();
-    std::vector<Field*> const toFields = to->getFields();
-    if (fromFields.size() != toFields.size()) {
-      return false;
-    }
-    for (size_t i = 0; i < fromFields.size(); ++i) {
-      if (toFields[i]->type == nullptr) {
-        continue;
-      }
-      if (fromFields[i]->type == nullptr ||
-          !isAssignableTo(fromFields[i]->type, toFields[i]->type)) {
-        return false;
-      }
-    }
-    return true;
+    // isAssignableTo accepts anything for a missing target type and nothing for a missing source.
+    return std::ranges::equal(from->getFields(), to->getFields(),
+                              [this](Field* fromField, Field* toField) -> bool {
+                                return isAssignableTo(fromField->type, toField->type);
+                              });
   }
   if (to->is(BaseType::TY_UNION)) {
-    if (from->is(BaseType::TY_UNION)) {
-      for (Type* fm : from->getUnionMembers()) {
-        bool memberOk = false;
-        for (Type* tm : to->getUnionMembers()) {
-          if (isAssignableTo(fm, tm)) {
-            memberOk = true;
-            break;
-          }
-        }
-        if (!memberOk) {
-          return false;
-        }
-      }
-      return true;
-    }
-    return std::ranges::any_of(to->getUnionMembers(),
-                               [this, from](Type* m) -> bool { return isAssignableTo(from, m); });
-  }
-  if (from->is(BaseType::TY_ANY)) {
-    return to->is(BaseType::TY_ANY);
+    auto fitsSomeMember = [this, to](Type* source) -> bool {
+      return llvm::any_of(to->getUnionMembers(),
+                          [&](Type* member) -> bool { return isAssignableTo(source, member); });
+    };
+    return from->is(BaseType::TY_UNION) ? llvm::all_of(from->getUnionMembers(), fitsSomeMember)
+                                        : fitsSomeMember(from);
   }
   return false;
 }
@@ -1869,82 +1313,27 @@ auto Typechecker::isLosslesslyAssignableTo(Type* from, Type* to) -> bool {
 }
 
 auto Typechecker::functionTypesMatchForTraitImpl(Type* actualFn, Type* expectedFn) -> bool {
-  if (actualFn == nullptr || expectedFn == nullptr || !actualFn->is(BaseType::TY_FUNCTION) ||
-      !expectedFn->is(BaseType::TY_FUNCTION)) {
+  if (actualFn == nullptr || expectedFn == nullptr ||
+      !actualFn->functionGenericSignatureEqual(expectedFn) ||
+      !std::ranges::equal(actualFn->getFields(), expectedFn->getFields(),
+                          [](Field* actual, Field* expected) -> bool {
+                            return actual->type != nullptr && expected->type != nullptr &&
+                                   actual->type->isEqual(expected->type);
+                          })) {
     return false;
-  }
-  if (!actualFn->functionGenericSignatureEqual(expectedFn)) {
-    return false;
-  }
-  auto af = actualFn->getFields();
-  auto ef = expectedFn->getFields();
-  if (af.size() != ef.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < af.size(); ++i) {
-    if (af[i]->type == nullptr || ef[i]->type == nullptr || !af[i]->type->isEqual(ef[i]->type)) {
-      return false;
-    }
   }
   Type* ar = actualFn->getReturnType();
   Type* er = expectedFn->getReturnType();
-  if (ar == nullptr && er == nullptr) {
-    return true;
-  }
   if (ar == nullptr || er == nullptr) {
-    return false;
+    return ar == er;
   }
-  if (ar->isEqual(er)) {
-    return true;
-  }
-  if (isLosslesslyAssignableTo(ar, er)) {
-    return true;
-  }
-  if (ar->is(BaseType::TY_ENUM) && er->is(BaseType::TY_ENUM)) {
-    Type* actualTemplate = ar;
-    if (auto it = specializedTypeToTemplate.find(ar); it != specializedTypeToTemplate.end()) {
-      actualTemplate = it->second;
-    }
-    Type* expectedTemplate = er;
-    if (auto it = specializedTypeToTemplate.find(er); it != specializedTypeToTemplate.end()) {
-      expectedTemplate = it->second;
-    }
-    if (!actualTemplate->isEqual(expectedTemplate)) {
-      return false;
-    }
-    const auto& genericNames = getDeclaredGenericParams(actualTemplate);
-    if (genericNames.empty()) {
-      return ar->isEqual(er);
-    }
-    auto actualEnvIt = specializedTypeEnv.find(ar);
-    auto expectedEnvIt = specializedTypeEnv.find(er);
-    if (actualEnvIt == specializedTypeEnv.end() || expectedEnvIt == specializedTypeEnv.end()) {
-      return false;
-    }
-    for (const auto& genericName : genericNames) {
-      auto actualArgIt = actualEnvIt->second.find(genericName);
-      auto expectedArgIt = expectedEnvIt->second.find(genericName);
-      if (actualArgIt == actualEnvIt->second.end() ||
-          expectedArgIt == expectedEnvIt->second.end()) {
-        return false;
-      }
-      if (!isAssignableTo(actualArgIt->second, expectedArgIt->second)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
+  // Covers a generic enum result whose type arguments are assignable (`Option<int>`).
+  return ar->isEqual(er) || isLosslesslyAssignableTo(ar, er);
 }
 
 auto Typechecker::wrapReturnTypeIfNominal(Type* returnType) -> Type* {
-  if (returnType == nullptr) {
-    return nullptr;
-  }
-  if (returnType->is(BaseType::TY_PTR)) {
-    return returnType;
-  }
-  if (TypeUtils::passesByPointerInAbi(returnType)) {
+  if (returnType != nullptr &&
+      returnType->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL})) {
     return types.pointerTo(returnType);
   }
   return returnType;
@@ -1981,10 +1370,7 @@ auto Typechecker::visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> 
     aliasSymbol->setDeclarationFilePath(mainFilePath);
     scope->insertSymbol(std::move(aliasSymbol));
     node->setResolvedSymbol(scope->lookup(aliasName));
-    std::ignore = resolveTypeAlias(result, aliasName, node->getSpan());
-    return result;
   }
-
   std::ignore = resolveTypeAlias(result, aliasName, node->getSpan());
   return result;
 }
@@ -1993,14 +1379,10 @@ auto Typechecker::isStdStrClassType(Type* type) const -> bool {
   if (type == nullptr) {
     return false;
   }
-  Type* baseType = type;
   if (type->is(BaseType::TY_PTR) && type->getElementType() != nullptr) {
-    baseType = type->getElementType();
+    type = type->getElementType();
   }
-  if (auto it = specializedTypeToTemplate.find(baseType); it != specializedTypeToTemplate.end()) {
-    baseType = it->second;
-  }
-  return baseType->isBuiltinStringClass();
+  return templateOf(type)->isBuiltinStringClass();
 }
 
 auto Typechecker::getStdStrType(llvm::SMRange span) -> Type* {

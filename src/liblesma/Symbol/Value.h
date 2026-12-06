@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -47,88 +48,52 @@ enum class ValueDeclarationKind : std::uint8_t {
  * Entry of a symbol table, representing an individual symbol with all its
  * properties
  */
-class Value {
+class Value : public DeclarationSite {
+  /** The type of a Value that created its own. Copies of the Value refer to it without owning
+   *  it, so they must not outlive the original. */
+  struct OwnedType : std::unique_ptr<Type> {
+    OwnedType() = default;
+    explicit OwnedType(std::unique_ptr<Type> owned) : std::unique_ptr<Type>(std::move(owned)) {}
+    OwnedType(const OwnedType& /*other*/) noexcept {}
+    auto operator=(const OwnedType& other) noexcept -> OwnedType& {
+      if (this != &other) {
+        reset();
+      }
+      return *this;
+    }
+    OwnedType(OwnedType&&) = default;
+    auto operator=(OwnedType&&) -> OwnedType& = default;
+    ~OwnedType() = default;
+  };
+
 public:
   // Constructors that take ownership of Type
-  explicit Value(std::unique_ptr<Type> type)
-      : ownedType(std::move(type)), state(SymbolState::INITIALIZED) {}
+  explicit Value(std::unique_ptr<Type> type) : ownedType(std::move(type)), type(ownedType.get()) {}
 
   // `mangledName` starts empty ("not mangled yet"); codegen sets it via setMangledName(). The
   // constructors used to read the moved-from `name` parameter, which left it empty as well.
   Value(std::string name, std::unique_ptr<Type> type)
-      : name(std::move(name)), ownedType(std::move(type)), state(SymbolState::INITIALIZED) {}
+      : name(std::move(name)), ownedType(std::move(type)), type(ownedType.get()) {}
 
   Value(std::string name, std::unique_ptr<Type> type, llvm::Value* value)
-      : name(std::move(name)), ownedType(std::move(type)), state(SymbolState::INITIALIZED),
-        llvmValue(value) {}
+      : name(std::move(name)), ownedType(std::move(type)), type(ownedType.get()), llvmValue(value) {
+  }
 
   // Constructors with non-owning Type reference (existing behavior)
-  explicit Value(Type* type) : type(type), state(SymbolState::INITIALIZED) {}
+  explicit Value(Type* type) : type(type) {}
 
-  Value(std::string name, Type* type)
-      : name(std::move(name)), type(type), state(SymbolState::INITIALIZED) {}
+  Value(std::string name, Type* type) : name(std::move(name)), type(type) {}
 
   Value(std::string name, Type* type, llvm::Value* value)
-      : name(std::move(name)), type(type), state(SymbolState::INITIALIZED), llvmValue(value) {}
+      : name(std::move(name)), type(type), llvmValue(value) {}
 
-  Value(std::string name, Type* type, SymbolState state)
-      : name(std::move(name)), type(type), state(state) {}
+  // \p state is not recorded: nothing reads it.
+  Value(std::string name, Type* type, SymbolState /*state*/) : Value(std::move(name), type) {}
 
-  Value(std::string name, Type* type, SymbolState state, bool mutableVar, bool signedVar)
-      : name(std::move(name)), type(type), state(state), mutableVar(mutableVar),
-        signedVar(signedVar) {}
-
-  // Copy constructor - creates a shallow copy with non-owning Type reference
-  Value(const Value& other)
-      : name(other.name), mangledName(other.mangledName), type(other.getType()), state(other.state),
-        llvmValue(other.llvmValue), category(other.category), used(other.used),
-        usageOrigin(other.usageOrigin), mutableVar(other.mutableVar), signedVar(other.signedVar),
-        exported(other.exported), calledFromGenericCode(other.calledFromGenericCode),
-        constructor(other.constructor), genericClassTemplate(other.genericClassTemplate),
-        bodyScope(other.bodyScope), declarationKind(other.declarationKind),
-        declarationSpan(other.declarationSpan), declarationFilePath(other.declarationFilePath),
-        privateMember(other.privateMember), memberDeclaredInClass(other.memberDeclaredInClass),
-        closureCaptureOuters(other.closureCaptureOuters), closureSlotOuter(other.closureSlotOuter),
-        storesFuncValuePair(other.storesFuncValuePair), originLambdaExpr(other.originLambdaExpr),
-        arcOwnedValue(other.arcOwnedValue),
-        closureCalleeUsesEnvParameter(other.closureCalleeUsesEnvParameter),
-        staticMethod(other.staticMethod), referencedFromFunction(other.referencedFromFunction) {}
-
+  // A copy shares the type without owning it (see OwnedType); everything else is copied.
+  Value(const Value&) = default;
+  auto operator=(const Value&) -> Value& = default;
   ~Value() = default;
-  auto operator=(const Value& other) -> Value& {
-    if (this != &other) {
-      name = other.name;
-      mangledName = other.mangledName;
-      ownedType.reset(); // Release any owned type
-      type = other.getType();
-      state = other.state;
-      llvmValue = other.llvmValue;
-      category = other.category;
-      used = other.used;
-      usageOrigin = other.usageOrigin;
-      mutableVar = other.mutableVar;
-      signedVar = other.signedVar;
-      exported = other.exported;
-      calledFromGenericCode = other.calledFromGenericCode;
-      constructor = other.constructor;
-      genericClassTemplate = other.genericClassTemplate;
-      bodyScope = other.bodyScope;
-      declarationKind = other.declarationKind;
-      declarationSpan = other.declarationSpan;
-      declarationFilePath = other.declarationFilePath;
-      privateMember = other.privateMember;
-      memberDeclaredInClass = other.memberDeclaredInClass;
-      closureCaptureOuters = other.closureCaptureOuters;
-      closureSlotOuter = other.closureSlotOuter;
-      storesFuncValuePair = other.storesFuncValuePair;
-      originLambdaExpr = other.originLambdaExpr;
-      arcOwnedValue = other.arcOwnedValue;
-      closureCalleeUsesEnvParameter = other.closureCalleeUsesEnvParameter;
-      staticMethod = other.staticMethod;
-      referencedFromFunction = other.referencedFromFunction;
-    }
-    return *this;
-  }
   Value(Value&&) = default;
   auto operator=(Value&&) -> Value& = default;
 
@@ -136,9 +101,7 @@ public:
   [[nodiscard]] auto getMangledName() const -> std::string { return mangledName; }
   [[nodiscard]] auto getLlvmValue() const -> llvm::Value* { return llvmValue; }
   [[nodiscard]] auto getMutability() const -> bool { return mutableVar; }
-  [[nodiscard]] auto getSigned() const -> bool { return signedVar; }
-  [[nodiscard]] auto getState() const -> SymbolState { return state; }
-  [[nodiscard]] auto getType() const -> Type* { return ownedType ? ownedType.get() : type; }
+  [[nodiscard]] auto getType() const -> Type* { return type; }
   [[nodiscard]] auto getCategory() const -> ValueCategory { return category; }
   [[nodiscard]] auto getConstructor() const -> lesma::Value* { return constructor; }
   [[nodiscard]] auto getBodyScope() const -> SymbolTable* { return bodyScope; }
@@ -156,11 +119,6 @@ public:
   [[nodiscard]] auto isReferencedFromFunction() const -> bool { return referencedFromFunction; }
   auto setReferencedFromFunction(bool value) -> void { referencedFromFunction = value; }
   [[nodiscard]] auto isUsed() const -> bool { return used; }
-  /** Declaration location for LSP go-to-definition. */
-  [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
-  [[nodiscard]] auto getDeclarationFilePath() const -> const std::string& {
-    return declarationFilePath;
-  }
 
   auto setLlvmValue(llvm::Value* value) -> void { llvmValue = value; }
   auto setName(const std::string& value) -> void { name = value; }
@@ -181,7 +139,6 @@ public:
   /** A generic specialization's copy of a member symbol forwards uses to the template's symbol,
    *  which is the one unused-member diagnostics look at. \p origin must outlive this value. */
   auto setUsageOrigin(Value* origin) -> void { usageOrigin = origin; }
-  auto setSigned(bool value) -> void { signedVar = value; }
   auto setMutable(bool value) -> void { mutableVar = value; }
   auto setCategory(ValueCategory value) -> void { category = value; }
   auto setExported(bool value) -> void { exported = value; }
@@ -190,8 +147,6 @@ public:
   auto setGenericClassTemplate(const void* ptr) -> void { genericClassTemplate = ptr; }
   auto setBodyScope(SymbolTable* value) -> void { bodyScope = value; }
   auto setDeclarationKind(ValueDeclarationKind value) -> void { declarationKind = value; }
-  auto setDeclarationSpan(llvm::SMRange span) -> void { declarationSpan = span; }
-  auto setDeclarationFilePath(std::string path) -> void { declarationFilePath = std::move(path); }
   /** Class field or method: visible only in methods of the declaring class (not subclasses). */
   [[nodiscard]] auto isPrivateMember() const -> bool { return privateMember; }
   [[nodiscard]] auto getMemberDeclaredInClass() const -> Type* { return memberDeclaredInClass; }
@@ -209,15 +164,10 @@ public:
   }
   auto clearClosureCaptureOuters() -> void { closureCaptureOuters.clear(); }
   auto pushClosureCaptureOuterIfNew(Value* outer) -> void {
-    if (outer == nullptr) {
-      return;
+    if (outer != nullptr &&
+        std::ranges::find(closureCaptureOuters, outer) == closureCaptureOuters.end()) {
+      closureCaptureOuters.push_back(outer);
     }
-    for (Value* v : closureCaptureOuters) {
-      if (v == outer) {
-        return;
-      }
-    }
-    closureCaptureOuters.push_back(outer);
   }
   /** Lambda body shadow slot; non-null ⇒ load this binding from the closure env. */
   [[nodiscard]] auto getClosureSlotOuter() const -> Value* { return closureSlotOuter; }
@@ -241,28 +191,11 @@ public:
   [[nodiscard]] auto isStaticMethod() const -> bool { return staticMethod; }
   auto setStaticMethod(bool v) -> void { staticMethod = v; }
 
-  [[nodiscard]] auto toString() const -> std::string {
-    std::string typeStr;
-    std::string valueStr;
-    llvm::raw_string_ostream rso(typeStr);
-    llvm::raw_string_ostream rso2(valueStr);
-
-    auto* type = getType();
-    if (type != nullptr && type->getLlvmType() != nullptr) {
-      type->getLlvmType()->print(rso);
-    }
-    if (llvmValue != nullptr) {
-      llvmValue->print(rso2);
-    }
-    return name + ": " + typeStr + " = " + valueStr;
-  }
-
 private:
   std::string name;
   std::string mangledName;
-  std::unique_ptr<Type> ownedType; // Owned Type (when Value creates its own)
-  Type* type = nullptr;            // Non-owning reference (when Type is owned elsewhere)
-  SymbolState state = SymbolState::DECLARED;
+  OwnedType ownedType;  // Owned Type (when Value creates its own)
+  Type* type = nullptr; // The value's type: \c ownedType, or one owned elsewhere
   llvm::Value* llvmValue = nullptr;
   ValueCategory category = ValueCategory::DIRECT_VALUE;
   // For analysis
@@ -270,8 +203,6 @@ private:
   Value* usageOrigin = nullptr; // non-owning, see setUsageOrigin
   // For variables
   bool mutableVar = false;
-  // For integers
-  bool signedVar = true;
   // For functions
   bool exported = false;
   bool calledFromGenericCode = false;
@@ -280,9 +211,6 @@ private:
   const void* genericClassTemplate = nullptr;
   SymbolTable* bodyScope = nullptr;
   ValueDeclarationKind declarationKind = ValueDeclarationKind::UNKNOWN;
-  // For LSP: declaration location
-  llvm::SMRange declarationSpan;
-  std::string declarationFilePath;
   bool privateMember = false;
   Type* memberDeclaredInClass = nullptr;
   std::vector<Value*> closureCaptureOuters;

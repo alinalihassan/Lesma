@@ -1,7 +1,6 @@
 #include "TypeUtils.h"
 
 #include <algorithm>
-#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -11,10 +10,12 @@
 
 namespace lesma::TypeUtils {
 auto findIndexInFields(Type* structType, const std::string& field) -> int {
-  for (unsigned int i = 0; i < structType->getFields().size(); i++) {
-    if (structType->getFields()[i]->name == field) {
-      return static_cast<int>(i);
+  int index = 0;
+  for (const Field* candidate : structType->getFields()) {
+    if (candidate->name == field) {
+      return index;
     }
+    ++index;
   }
   return -1;
 }
@@ -23,46 +24,33 @@ auto findIndexInEnumVariants(const Type* enumType, const std::string& variantNam
   if (enumType == nullptr || !enumType->is(BaseType::TY_ENUM)) {
     return -1;
   }
-  auto variants = enumType->getEnumVariants();
-  for (size_t i = 0; i < variants.size(); ++i) {
-    if (variants[i] != nullptr && variants[i]->name == variantName) {
-      return static_cast<int>(i);
+  int index = 0;
+  for (const EnumVariant* variant : enumType->getEnumVariants()) {
+    if (variant->name == variantName) {
+      return index;
     }
+    ++index;
   }
   return -1;
 }
 
 auto findEnumVariant(const Type* enumType, const std::string& variantName) -> const EnumVariant* {
-  if (enumType == nullptr || !enumType->is(BaseType::TY_ENUM)) {
-    return nullptr;
-  }
-  for (EnumVariant* variant : enumType->getEnumVariants()) {
-    if (variant != nullptr && variant->name == variantName) {
-      return variant;
-    }
-  }
-  return nullptr;
+  const int index = findIndexInEnumVariants(enumType, variantName);
+  return index >= 0 ? enumType->getEnumVariants()[static_cast<size_t>(index)] : nullptr;
 }
 
 auto classDataFieldStructIndex(Type* classTy, unsigned logicalIndex) -> unsigned {
-  if (classTy != nullptr && classTy->is(BaseType::TY_CLASS)) {
-    return logicalIndex + 1U;
-  }
-  return logicalIndex;
+  return classTy != nullptr && classTy->is(BaseType::TY_CLASS) ? logicalIndex + 1U : logicalIndex;
 }
 
 auto findTypeInFields(Type* structType, const std::string& field) -> Type* {
-  for (const auto& i : structType->getFields()) {
-    if (i->name == field) {
-      return i->type;
-    }
-  }
-  return nullptr;
+  const Field* found = findFieldInFields(structType, field);
+  return found != nullptr ? found->type : nullptr;
 }
 
 auto findFieldInFields(Type* structType, const std::string& field) -> Field* {
   for (Field* candidate : structType->getFields()) {
-    if (candidate != nullptr && candidate->name == field) {
+    if (candidate->name == field) {
       return candidate;
     }
   }
@@ -74,7 +62,7 @@ auto findStaticFieldInClass(Type* classType, const std::string& field) -> Field*
     return nullptr;
   }
   for (Field* candidate : classType->getStaticFields()) {
-    if (candidate != nullptr && candidate->name == field) {
+    if (candidate->name == field) {
       return candidate;
     }
   }
@@ -86,13 +74,8 @@ auto isNominalTypeForIdentity(Type const* t) -> bool {
 }
 
 auto passesByPointerInAbi(Type const* t) -> bool {
-  if (t == nullptr) {
-    return false;
-  }
-  if (t->is(BaseType::TY_PTR)) {
-    return true;
-  }
-  return t->is(BaseType::TY_CLASS) || t->is(BaseType::TY_TRAIT_EXISTENTIAL);
+  return t != nullptr &&
+         t->isOneOf({BaseType::TY_PTR, BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL});
 }
 
 auto isFunctionType(Type const* t) -> bool { return t != nullptr && t->is(BaseType::TY_FUNCTION); }
@@ -101,18 +84,15 @@ auto isArcReferenceType(Type const* t) -> bool {
   if (t == nullptr) {
     return false;
   }
-  if (t->is(BaseType::TY_CLASS) || t->is(BaseType::TY_ARRAY)) {
-    return true;
-  }
-  return t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
-         t->getElementType()->is(BaseType::TY_CLASS);
+  return t->isOneOf({BaseType::TY_CLASS, BaseType::TY_ARRAY}) ||
+         (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+          t->getElementType()->is(BaseType::TY_CLASS));
 }
 
 auto containsArcManagedValue(Type const* t, std::unordered_set<Type const*>& visited) -> bool {
-  if (t == nullptr || visited.contains(t)) {
+  if (t == nullptr || !visited.insert(t).second) {
     return false;
   }
-  visited.insert(t);
   if (isArcReferenceType(t)) {
     return true;
   }
@@ -127,16 +107,14 @@ auto containsArcManagedValue(Type const* t, std::unordered_set<Type const*>& vis
     });
   case BaseType::TY_ENUM:
     return std::ranges::any_of(t->getEnumVariants(), [&](EnumVariant const* variant) {
-      if (variant == nullptr) {
-        return false;
-      }
       return std::ranges::any_of(variant->payloadTypes, [&](Type const* payload) {
         return containsArcManagedValue(payload, visited);
       });
     });
   case BaseType::TY_UNION:
-    return std::ranges::any_of(t->getUnionMembers(),
-                               [&](Type const* member) { return containsArcManagedValue(member, visited); });
+    return std::ranges::any_of(t->getUnionMembers(), [&](Type const* member) {
+      return containsArcManagedValue(member, visited);
+    });
   default:
     return false;
   }
@@ -146,11 +124,9 @@ auto isRawPointerLike(Type const* t) -> bool {
   if (t == nullptr) {
     return false;
   }
-  if (t->is(BaseType::TY_STRING)) {
-    return true;
-  }
-  return t->is(BaseType::TY_PTR) &&
-         (t->getElementType() == nullptr || !t->getElementType()->is(BaseType::TY_CLASS));
+  return t->is(BaseType::TY_STRING) ||
+         (t->is(BaseType::TY_PTR) &&
+          (t->getElementType() == nullptr || !t->getElementType()->is(BaseType::TY_CLASS)));
 }
 
 auto mayBorrowRawStorage(Type const* t) -> bool {
@@ -232,19 +208,14 @@ auto specializationArgKey(Type* t, std::unordered_set<Type const*>& active) -> s
 
 auto makeSpecializedClassKey(Type* classTemplate, const std::vector<std::string>& genericParamNames,
                              const std::unordered_map<std::string, Type*>& env) -> std::string {
-  std::ostringstream key;
-  key << classTemplate->toString();
+  std::string key = classTemplate->toString();
   for (const auto& name : genericParamNames) {
+    std::unordered_set<Type const*> active;
     auto it = env.find(name);
-    key << "|";
-    if (it != env.end()) {
-      std::unordered_set<Type const*> active;
-      key << specializationArgKey(it->second, active);
-      continue;
-    }
-    key << "<unbound:" << name << ">";
+    key += "|" +
+           (it != env.end() ? specializationArgKey(it->second, active) : "<unbound:" + name + ">");
   }
-  return key.str();
+  return key;
 }
 
 auto recordSpecialization(Type* specialized, Type* classTemplate,
@@ -284,27 +255,21 @@ auto canonicalizeUnionMembers(std::vector<Type*> arms)
   for (Type* a : arms) {
     appendFlattened(a, appendFlattened);
   }
-  std::vector<Type*> unique;
-  unique.reserve(flat.size());
+  // Each member's name is computed once: it is both the sort key and its part of the display name.
+  std::vector<std::pair<std::string, Type*>> named;
+  named.reserve(flat.size());
   for (Type* m : flat) {
-    bool duplicate = false;
-    for (Type* u : unique) {
-      if (m->isEqual(u)) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (!duplicate) {
-      unique.push_back(m);
+    if (std::ranges::none_of(named, [m](const auto& u) -> bool { return m->isEqual(u.second); })) {
+      named.emplace_back(m->toString(), m);
     }
   }
-  std::ranges::sort(unique, [](Type* a, Type* b) { return a->toString() < b->toString(); });
+  std::ranges::sort(named, [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<Type*> unique;
+  unique.reserve(named.size());
   std::string displayName;
-  for (size_t i = 0; i < unique.size(); ++i) {
-    if (i > 0U) {
-      displayName += " | ";
-    }
-    displayName += unique[i]->toString();
+  for (const auto& [name, member] : named) {
+    displayName += (unique.empty() ? "" : " | ") + name;
+    unique.push_back(member);
   }
   return {std::move(unique), std::move(displayName)};
 }

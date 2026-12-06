@@ -65,6 +65,7 @@ auto recordSpecialization(Type* specialized, Type* classTemplate,
     -> std::pair<std::vector<Type*>, std::string>;
 /** If \p type is an optional union (`T | null` or wider), return its canonical non-null payload
  *  members and display name; otherwise return \c std::nullopt. */
-[[nodiscard]] auto computeOptionalPayloadMembers(Type* type) -> std::optional<OptionalPayloadMembers>;
+[[nodiscard]] auto computeOptionalPayloadMembers(Type* type)
+    -> std::optional<OptionalPayloadMembers>;
 } // namespace TypeUtils
 } // namespace lesma
