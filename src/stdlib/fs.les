@@ -1,0 +1,79 @@
+// Files without holding up the program: every function here is async, so the read or write runs
+// while other tasks do.
+//
+//   import fs
+//
+//   let config = fs.read("config.json")      // starts reading
+//   let data = fs.read("data.csv")           // at the same time
+//   print((await config) ?? "{}")
+//
+// The operating system has no way to wait for an ordinary file as it has for a socket, so each
+// call runs on a worker thread that another one stands in for while it waits (`thread.blocking`),
+// as in other async runtimes. For a file read once at startup, `file(path).text()` is simpler.
+import thread
+
+func extern fopen(path: cstr, mode: cstr) -> *int8
+
+func extern fclose(fp: *int8) -> int32
+
+func extern fwrite(data: cstr, size: int, count: int, fp: *int8) -> int
+
+func extern remove(path: cstr) -> int32
+
+func extern access(path: cstr, mode: int32) -> int32
+
+func writeWithMode(path: str, text: str, mode: cstr) -> bool {
+  var fp: *int8 = fopen(path.cstr(), mode)
+  if fp == 0 {
+    return false
+  }
+  let n = text.len()
+  var written = 0
+  if n > 0 {
+    written = fwrite(text.cstr(), 1, n, fp)
+  }
+  return fclose(fp) == 0 and written == n
+}
+
+/**
+ * Reads a whole file as text.
+ *
+ * @return The contents, or null when the file cannot be read.
+ */
+export async func read(path: str) -> str? {
+  return thread.blocking(func() -> str? => file(path.cstr()).text())
+}
+
+/**
+ * Replaces a file's contents with `text`, creating the file if needed.
+ *
+ * @return Whether everything was written.
+ */
+export async func write(path: str, text: str) -> bool {
+  return thread.blocking(func() -> bool => writeWithMode(path, text, "wb"))
+}
+
+/**
+ * Adds `text` to the end of a file, creating the file if needed.
+ *
+ * @return Whether everything was written.
+ */
+export async func append(path: str, text: str) -> bool {
+  return thread.blocking(func() -> bool => writeWithMode(path, text, "ab"))
+}
+
+/**
+ * Deletes a file.
+ *
+ * @return Whether it was deleted.
+ */
+export async func delete(path: str) -> bool {
+  return thread.blocking(func() -> bool => remove(path.cstr()) == 0)
+}
+
+/**
+ * Whether a file or directory exists at `path`.
+ */
+export async func exists(path: str) -> bool {
+  return thread.blocking(func() -> bool => access(path.cstr(), 0 as int32) == 0)
+}

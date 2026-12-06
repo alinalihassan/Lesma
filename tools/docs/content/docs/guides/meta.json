@@ -4,6 +4,7 @@
     "json",
     "console-io",
     "random-time-and-sleep",
+    "threads",
     "math"
   ]
 }

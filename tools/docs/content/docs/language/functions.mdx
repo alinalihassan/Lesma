@@ -154,12 +154,36 @@ print(adders[1](5))                  // 25
 
 ### Limitations (current language)
 
-- **Closures** capture the enclosing function's locals and parameters they use (see
+- **Closures** capture the enclosing function's locals, loop variables and parameters they use (see
   `tests/lesma/success/union_narrowing_lambda_capture.les`); generic lambdas that capture are not
   supported yet.
 - **No parameter defaults** on lambdas (each parameter needs an explicit type; use a named `func` if you need defaults).
 - **No generic lambdas** (`func<T>(...)`) in this form; use a named generic function instead.
 - **`let f = func(...) => f(...)`** does not work: the initializer does not see `f` yet (same as other `let` bindings).
+
+## Async functions
+
+Put **`async`** before `func` and the function runs as a task, in parallel with its caller. The
+call returns the task at once (a `Task<int>` here); **`await`** waits for it and is its result:
+
+```les
+async func total(values: list<int>) -> int {
+    var sum = 0
+    for value in values {
+        sum += value
+    }
+    return sum
+}
+
+let first = total([1, 2, 3])
+let second = total([4, 5, 6])
+print(await first + await second)   // 21
+```
+
+`await` is allowed inside an `async func` and at the top level of a program; anywhere else it is
+a compile error. Methods can be `async` as well; constructors, operators, lambdas and `extern`
+functions cannot. See [Threads and Async](/docs/guides/threads) for more, including async file
+access and sharing data between tasks.
 
 ## Next steps
 

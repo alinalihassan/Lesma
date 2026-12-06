@@ -1,0 +1,7 @@
+// `await` needs a task.
+func plain() -> int {
+  return 1
+}
+
+let value = await plain()
+print(value)

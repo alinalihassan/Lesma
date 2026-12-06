@@ -686,6 +686,10 @@ public:
       break;
     case BaseType::TY_CLASS:
       result = displayName.empty() ? "Class" : displayName;
+      // The `thread` module's task without a result is written `Task<void>`.
+      if (displayName == "VoidTask" && declarationFilePath.ends_with("thread.les")) {
+        result = "Task<void>";
+      }
       break;
     case BaseType::TY_ENUM:
       result = displayName.empty() ? "Enum" : displayName;

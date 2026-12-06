@@ -4,6 +4,8 @@
 #include <string_view>
 #include <unordered_map>
 
+#include <llvm/IR/Intrinsics.h>
+
 #include "Codegen.h"
 
 #include "liblesma/Backend/CodegenError.h"
@@ -31,6 +33,14 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   BufferPop,
   Hash,
   Hashable,
+  ThreadSpawn,
+  ThreadJoin,
+  ThreadDetach,
+  CpuCount,
+  Atomic,
+  CoroResume,
+  CoroBegin,
+  CoroAwait,
 };
 
 auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
@@ -52,6 +62,17 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__buffer_pop", BuiltinIntrinsicKind::BufferPop},
       {"__hash", BuiltinIntrinsicKind::Hash},
       {"__hashable", BuiltinIntrinsicKind::Hashable},
+      {"__thread_spawn", BuiltinIntrinsicKind::ThreadSpawn},
+      {"__thread_join", BuiltinIntrinsicKind::ThreadJoin},
+      {"__thread_detach", BuiltinIntrinsicKind::ThreadDetach},
+      {"__cpu_count", BuiltinIntrinsicKind::CpuCount},
+      {"__coro_resume", BuiltinIntrinsicKind::CoroResume},
+      {"__coro_begin", BuiltinIntrinsicKind::CoroBegin},
+      {"__coro_await", BuiltinIntrinsicKind::CoroAwait},
+      {"__atomic_load", BuiltinIntrinsicKind::Atomic},
+      {"__atomic_store", BuiltinIntrinsicKind::Atomic},
+      {"__atomic_add", BuiltinIntrinsicKind::Atomic},
+      {"__atomic_cas", BuiltinIntrinsicKind::Atomic},
   };
   auto const it = kTable.find(name);
   if (it == kTable.end()) {
@@ -75,6 +96,50 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   BuiltinIntrinsicKind const kind = *kindOpt;
 
   switch (kind) {
+  case BuiltinIntrinsicKind::ThreadSpawn:
+    if (paramsLLVM.size() != 1U || paramsLLVM[0] == nullptr) {
+      throw CodegenError(node->getSpan(), "__thread_spawn expects one closure");
+    }
+    return std::make_unique<Value>("", types.integer(64, true, builder->getInt64Ty()),
+                                   emitThreadSpawn(paramsLLVM[0]));
+  case BuiltinIntrinsicKind::ThreadJoin:
+  case BuiltinIntrinsicKind::ThreadDetach:
+    if (paramsLLVM.size() != 1U) {
+      throw CodegenError(node->getSpan(), "{} expects a thread handle", node->getName());
+    }
+    emitThreadJoinOrDetach(paramsLLVM[0], kind == BuiltinIntrinsicKind::ThreadJoin);
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
+  case BuiltinIntrinsicKind::CoroResume:
+    if (paramsLLVM.size() != 1U) {
+      throw CodegenError(node->getSpan(), "__coro_resume expects a coroutine handle");
+    }
+    builder->CreateIntrinsic(llvm::Intrinsic::coro_resume, {},
+                             {builder->CreateIntToPtr(paramsLLVM[0], builder->getPtrTy())});
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                   nullptr);
+  case BuiltinIntrinsicKind::CoroBegin:
+  case BuiltinIntrinsicKind::CoroAwait:
+    // Lowered where the call's argument values are at hand (see Codegen::genFuncCall).
+    throw CodegenError(node->getSpan(), "{} is only valid in an async function", node->getName());
+  case BuiltinIntrinsicKind::CpuCount:
+    return std::make_unique<Value>("", types.integer(64, true, builder->getInt64Ty()),
+                                   emitCpuCount());
+  case BuiltinIntrinsicKind::Atomic: {
+    if (paramsLLVM.empty()) {
+      throw CodegenError(node->getSpan(), "{} expects a cell", node->getName());
+    }
+    llvm::Value* out = emitAtomicCellOp(node->getName(), paramsLLVM);
+    if (node->getName() == "__atomic_store") {
+      return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                     nullptr);
+    }
+    if (node->getName() == "__atomic_cas") {
+      return std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                     out);
+    }
+    return std::make_unique<Value>("", types.integer(64, true, builder->getInt64Ty()), out);
+  }
   case BuiltinIntrinsicKind::Hashable: {
     if (paramTypes.size() != 1U) {
       throw CodegenError(node->getSpan(), "__hashable expects one argument");

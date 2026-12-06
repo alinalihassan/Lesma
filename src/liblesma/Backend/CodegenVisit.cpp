@@ -218,6 +218,13 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
   deferStack.emplace_back();
   pushDeferBaseline();
   pushArcOwnedSlotFrame();
+  std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
+  coroutine.reset();
+  if (node->isCoroutine()) {
+    coroutine.emplace();
+  }
+  llvm::scope_exit restoreCoroutine(
+      [this, &enclosingCoroutine] { coroutine = std::move(enclosingCoroutine); });
 
   if (value->getLlvmValue() == nullptr) {
     throw CodegenError(node->getSpan(), "Function {} is declared but has no LLVM body",
@@ -264,6 +271,9 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
       existingParam->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       emitParameterDebugDeclare(f, param, paramName, static_cast<unsigned>(fieldIndex + 1),
                                 declFile, declLine, param->getType(), nullptr);
+      if (coroutine.has_value()) {
+        ownCoroutineParameter(f, existingParam);
+      }
       fieldIndex++;
       continue;
     }
@@ -273,6 +283,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
     emitParameterDebugDeclare(f, ptr, paramName, static_cast<unsigned>(fieldIndex + 1), declFile,
                               declLine, param->getType(), storeParam);
 
+    Value* paramSymbol = existingParam;
     if (existingParam != nullptr && existingParam->getLlvmValue() == nullptr) {
       existingParam->setType(field->type);
       existingParam->setLlvmValue(ptr);
@@ -280,7 +291,11 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
     } else {
       auto symbol = std::make_unique<Value>(field->name, field->type, ptr);
       symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      paramSymbol = symbol.get();
       scope->insertSymbol(std::move(symbol));
+    }
+    if (coroutine.has_value()) {
+      ownCoroutineParameter(f, paramSymbol);
     }
 
     fieldIndex++;
@@ -315,6 +330,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
 
   deferStack.pop_back();
   deferBaselineStack.pop();
+  finishCoroutine();
 
   // Check for well-formness of all BBs. In particular, look for
   // any unterminated BB and try to add a Return to it.
@@ -389,6 +405,11 @@ auto Codegen::defineLambdaFunction(std::unique_ptr<lesma::Value>& result, lesma:
   deferStack.emplace_back();
   pushDeferBaseline();
   pushArcOwnedSlotFrame();
+  // A lambda inside an async function is an ordinary function.
+  std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
+  coroutine.reset();
+  llvm::scope_exit restoreCoroutine(
+      [this, &enclosingCoroutine] { coroutine = std::move(enclosingCoroutine); });
 
   if (value->getLlvmValue() == nullptr) {
     throw CodegenError(node->getSpan(), "Lambda specialization has no LLVM function");
@@ -1738,7 +1759,8 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   capTypes.reserve(caps.size());
   for (Value* cap : caps) {
     Value* site = cap;
-    if (specializing) {
+    // `self` too: the typechecker's symbol for it is not the one the method body binds.
+    if (specializing || cap->getLlvmValue() == nullptr) {
       if (Value* found = scope->lookup(cap->getName()); found != nullptr) {
         site = found;
       }
@@ -1799,6 +1821,11 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   llvm::BasicBlock* resumeBlock = builder->GetInsertBlock();
   SymbolTable* savedScope = scope;
   Value* savedCurrentFunction = currentFunction;
+  // A lambda inside an async function is an ordinary function.
+  std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
+  coroutine.reset();
+  llvm::scope_exit restoreCoroutine(
+      [this, &enclosingCoroutine] { coroutine = std::move(enclosingCoroutine); });
   scope = resolved->getBodyScope() != nullptr
               ? remapCodegenTemplateBodyScope(resolved->getBodyScope())
               : savedScope;

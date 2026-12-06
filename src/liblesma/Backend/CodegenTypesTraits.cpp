@@ -237,6 +237,17 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     if (sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
     }
+    // `Task<void>` is the `thread` module's `VoidTask` class (as in the typechecker).
+    if (explicitTypeArgs.size() == 1U && explicitTypeArgs.front() != nullptr &&
+        explicitTypeArgs.front()->is(BaseType::TY_VOID) && sym->getType() != nullptr &&
+        sym->getType()->getDisplayName() == "Task<T>") {
+      if (Value* voidTask = threadModuleVoidTask(); voidTask != nullptr) {
+        getOrCreateLlvmType(voidTask->getType());
+        result = std::make_unique<Value>(*voidTask);
+        result->setType(voidTask->getType());
+        return result;
+      }
+    }
     if (!explicitTypeArgs.empty()) {
       const Class* templateClass = nullptr;
       const Enum* templateEnum = nullptr;
@@ -843,6 +854,8 @@ auto Codegen::captureImportedSpecializationState() const -> ImportedSpecializati
   importedState.codegenEnumAstByDisplayName = codegenEnumAstByDisplayName;
   importedState.traitRequirementMethodOrder = traitRequirementMethodOrder;
   importedState.traitDeclByName = traitDeclByName;
+  importedState.genericFunctions = genericFunctions;
+  importedState.genericMethods = genericMethods;
   return importedState;
 }
 
@@ -853,6 +866,20 @@ auto Codegen::mergeImportedSpecializationState(ImportedSpecializationState const
   }
   for (const auto& entry : imported.genericEnums) {
     genericEnums.insert(entry);
+  }
+  // Also for a module some other module imported first: this one instantiates its templates too.
+  for (const auto& [key, fn] : imported.genericFunctions) {
+    if (!key.empty() && fn != nullptr) {
+      genericFunctions[key] = fn;
+    }
+  }
+  for (const auto& [owner, methods] : imported.genericMethods) {
+    auto& dest = genericMethods[owner];
+    for (const auto& [methodKey, methodAst] : methods) {
+      if (!methodKey.empty() && methodAst != nullptr) {
+        dest[methodKey] = methodAst;
+      }
+    }
   }
   for (const auto& entry : imported.specializedClassTypesByKey) {
     specializedClassTypesByKey.insert(entry);

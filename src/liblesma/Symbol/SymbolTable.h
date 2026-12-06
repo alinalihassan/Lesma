@@ -177,6 +177,9 @@ public:
     return res;
   }
 
+  /** Whether \p type is or mentions (in arguments, elements, fields) a generic parameter. */
+  [[nodiscard]] static auto typeContainsGeneric(Type* type) -> bool;
+
 private:
   friend auto selectBestFunctionTypeMatch(const std::vector<Type*>& candidateFunctionTypes,
                                           const std::vector<Type*>& paramTypes) -> Type*;
@@ -195,7 +198,6 @@ private:
   [[nodiscard]] static auto superCallSelfPointerMatches(Type* formalTy, Type* argTy,
                                                         Type* staticSuperType) -> bool;
   [[nodiscard]] static auto receiverClassTypeForMethodFn(Type* fnTy) -> Type*;
-  [[nodiscard]] static auto typeContainsGeneric(Type* type) -> bool;
   [[nodiscard]] static auto rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> int;
 
   static auto matchGenericParameter(Type* formalTy, Type* argTy,

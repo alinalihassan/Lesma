@@ -208,6 +208,7 @@ set(COMMON_SOURCES
   src/liblesma/Backend/CodegenExpressions.cpp
   src/liblesma/Backend/CodegenStrings.cpp
   src/liblesma/Backend/CodegenUnions.cpp
+  src/liblesma/Backend/CodegenConcurrency.cpp
   src/liblesma/Backend/CodegenImport.cpp
   src/liblesma/Backend/CodegenPipeline.cpp
   src/liblesma/Backend/CodegenObjects.cpp

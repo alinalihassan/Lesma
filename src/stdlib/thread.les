@@ -1,0 +1,556 @@
+// Tasks: what `async` functions run as, and the tools for sharing data between them.
+//
+//   async func slowFib(n: int) -> int { ... }
+//
+//   let a = slowFib(30)                  // starts on a worker thread
+//   let b = slowFib(31)                  // runs at the same time
+//   print(await a + await b)
+//
+// An async function is a coroutine: calling it queues it for a pool of worker threads (one per
+// processor) and returns its task. `await` inside an async function suspends it without holding
+// a thread, so a program may have many more tasks than threads; at the top level of a program
+// `await` waits. Tasks run in parallel, and objects are shared by reference: once the first
+// worker starts, reference counting is atomic, so any object may be passed between tasks.
+// Changing a shared object from several tasks still needs a `Mutex`, an `AtomicInt` or a
+// `Channel`.
+func extern free(ptr: *int8)
+
+// The attribute arguments are always null, passed as 0 (both are a zero in an integer register on
+// every supported ABI).
+func extern pthread_mutex_init(mutex: *int8, attr: int) -> int32
+
+func extern pthread_mutex_destroy(mutex: *int8) -> int32
+
+func extern pthread_mutex_lock(mutex: *int8) -> int32
+
+func extern pthread_mutex_trylock(mutex: *int8) -> int32
+
+func extern pthread_mutex_unlock(mutex: *int8) -> int32
+
+func extern pthread_cond_init(cond: *int8, attr: int) -> int32
+
+func extern pthread_cond_destroy(cond: *int8) -> int32
+
+func extern pthread_cond_wait(cond: *int8, mutex: *int8) -> int32
+
+func extern pthread_cond_signal(cond: *int8) -> int32
+
+func extern pthread_cond_broadcast(cond: *int8) -> int32
+
+// The pool of worker threads and its run queue. One lock guards the queue and every task's
+// state. Workers start on demand, up to one per processor that is not blocked: a worker that
+// waits (for a task at the top of a non-async call chain, on a `Condition`, inside `blocking`)
+// is replaced while it does, so waiting never leaves runnable tasks without a thread.
+class Scheduler {
+  static var started: bool = false
+  // The pthread mutex and condition variables, as addresses.
+  static var lockAddress: int = 0
+  // Signalled when work is queued; idle workers wait on it.
+  static var readyAddress: int = 0
+  // Broadcast when a task finishes while some thread waits in `join()`.
+  static var finishedAddress: int = 0
+  // Suspended coroutines to resume, and closures to call (`spawn`), oldest first.
+  static var coroutines: list<int> = []
+  static var coroutineHead: int = 0
+  static var closures: list<func()> = []
+  // The task each of those closures completes.
+  static var closureJobs: list<VoidTask> = []
+  static var closureHead: int = 0
+  static var target: int = 1
+  static var workers: int = 0
+  static var idle: int = 0
+  static var blocked: int = 0
+  static var joiners: int = 0
+
+  // The first call comes from the program's main thread, before any worker exists.
+  static func start() {
+    if Scheduler.started {
+      return
+    }
+    Scheduler.started = true
+    // pthread_mutex_t is 64 bytes on macOS and at most 48 on Linux; pthread_cond_t is 48.
+    Scheduler.lockAddress = calloc(1, 64) as int
+    Scheduler.readyAddress = calloc(1, 64) as int
+    Scheduler.finishedAddress = calloc(1, 64) as int
+    pthread_mutex_init(Scheduler.lock(), 0)
+    pthread_cond_init(Scheduler.ready(), 0)
+    pthread_cond_init(Scheduler.finished(), 0)
+    Scheduler.target = __cpu_count()
+  }
+  static func lock() -> *int8 {
+    return Scheduler.lockAddress as *int8
+  }
+  static func ready() -> *int8 {
+    return Scheduler.readyAddress as *int8
+  }
+  static func finished() -> *int8 {
+    return Scheduler.finishedAddress as *int8
+  }
+  static func acquire() {
+    pthread_mutex_lock(Scheduler.lock())
+  }
+  static func release() {
+    pthread_mutex_unlock(Scheduler.lock())
+  }
+  static func hasWork() -> bool {
+    return Scheduler.coroutineHead < Scheduler.coroutines.len()
+      or Scheduler.closureHead < Scheduler.closures.len()
+  }
+  // With the lock held: hand queued work to an idle worker, or start one.
+  static func dispatch() {
+    if Scheduler.idle > 0 {
+      pthread_cond_signal(Scheduler.ready())
+    } else if Scheduler.workers - Scheduler.blocked < Scheduler.target {
+      Scheduler.workers += 1
+      __thread_detach(__thread_spawn(func() {
+            Scheduler.work()
+          }))
+    }
+  }
+  static func resume(coroutine: int) {
+    Scheduler.start()
+    Scheduler.acquire()
+    Scheduler.coroutines.push(coroutine)
+    Scheduler.dispatch()
+    Scheduler.release()
+  }
+  static func run(body: func(), job: VoidTask) {
+    Scheduler.start()
+    Scheduler.acquire()
+    Scheduler.closures.push(body)
+    Scheduler.closureJobs.push(job)
+    Scheduler.dispatch()
+    Scheduler.release()
+  }
+  // With the lock held, and held again on return: runs the oldest closure and completes its
+  // task. The closure and what it captured are released under the lock, before anything
+  // waiting for the task continues.
+  static func runClosure() {
+    let body = Scheduler.closures[Scheduler.closureHead]
+    let job = Scheduler.closureJobs[Scheduler.closureHead]
+    Scheduler.closureHead += 1
+    if Scheduler.closureHead == Scheduler.closures.len() {
+      Scheduler.closures.clear()
+      Scheduler.closureJobs.clear()
+      Scheduler.closureHead = 0
+    }
+    Scheduler.release()
+    body()
+    job.__wake()
+  }
+  // With the lock held: this thread is about to wait, so another may take its place.
+  static func enterBlocking() {
+    Scheduler.blocked += 1
+    if Scheduler.hasWork() {
+      Scheduler.dispatch()
+    }
+  }
+  static func work() {
+    Scheduler.acquire()
+    while true {
+      if Scheduler.coroutineHead < Scheduler.coroutines.len() {
+        let coroutine = Scheduler.coroutines[Scheduler.coroutineHead]
+        Scheduler.coroutineHead += 1
+        if Scheduler.coroutineHead == Scheduler.coroutines.len() {
+          Scheduler.coroutines.clear()
+          Scheduler.coroutineHead = 0
+        }
+        Scheduler.release()
+        // Runs until the coroutine suspends in an `await` or returns.
+        __coro_resume(coroutine)
+        Scheduler.acquire()
+      } else if Scheduler.closureHead < Scheduler.closures.len() {
+        Scheduler.runClosure()
+      } else if Scheduler.workers - Scheduler.blocked > Scheduler.target {
+        // The worker this one stood in for is running again.
+        Scheduler.workers -= 1
+        break
+      } else {
+        Scheduler.idle += 1
+        pthread_cond_wait(Scheduler.ready(), Scheduler.lock())
+        Scheduler.idle -= 1
+      }
+    }
+    Scheduler.release()
+  }
+}
+
+/**
+ * A running task that has no result: what calling an `async func` without a return type gives.
+ * `await` it to wait until it is done.
+ */
+export class VoidTask {
+  private var finished: bool
+  // Coroutines suspended in `await` on this task.
+  private var waiters: list<int>
+
+  func new() {
+    self.finished = false
+    self.waiters = []
+  }
+  /** Whether the task has finished. */
+  func isDone() -> bool {
+    Scheduler.start()
+    Scheduler.acquire()
+    let done = self.finished
+    Scheduler.release()
+    return done
+  }
+  /**
+   * Waits, holding this thread, until the task is done: what `await` does at the top level of a
+   * program. Inside an async function use `await`, which lets the thread run other tasks.
+   */
+  func join() {
+    Scheduler.start()
+    Scheduler.acquire()
+    if not self.finished {
+      Scheduler.enterBlocking()
+      Scheduler.joiners += 1
+      while not self.finished {
+        pthread_cond_wait(Scheduler.finished(), Scheduler.lock())
+      }
+      Scheduler.joiners -= 1
+      Scheduler.blocked -= 1
+    }
+    Scheduler.release()
+  }
+  // The compiler's side of `async` and `await` (see Codegen::emitCoroutineBegin):
+  // queue the task's coroutine for its first run,
+  func __start(coroutine: int) {
+    Scheduler.resume(coroutine)
+  }
+  // have `coroutine` resumed when the task is done (false when it already is),
+  func __addWaiter(coroutine: int) -> bool {
+    Scheduler.acquire()
+    if self.finished {
+      Scheduler.release()
+      return false
+    }
+    self.waiters.push(coroutine)
+    Scheduler.release()
+    return true
+  }
+  // and mark the task done, resuming everything that waits for it. Returns the scheduler's
+  // lock (its address) still held: the caller drops its last references to the task and then
+  // unlocks, so nothing that waited for the task runs before those are gone.
+  func __wake() -> int {
+    Scheduler.start()
+    Scheduler.acquire()
+    self.finished = true
+    for coroutine in self.waiters {
+      Scheduler.coroutines.push(coroutine)
+      Scheduler.dispatch()
+    }
+    self.waiters.clear()
+    if Scheduler.joiners > 0 {
+      pthread_cond_broadcast(Scheduler.finished())
+    }
+    return Scheduler.lockAddress
+  }
+  func __result() {}
+}
+
+/**
+ * A running task that produces a value: what calling an `async func` gives. `await` it for the
+ * value.
+ */
+export class Task<T> {
+  private var job: VoidTask
+  // Holds the result once the task is done.
+  private var value: list<T>
+
+  func new() {
+    self.job = VoidTask()
+    self.value = []
+  }
+  /** Whether the task has finished. */
+  func isDone() -> bool {
+    return self.job.isDone()
+  }
+  /**
+   * Waits, holding this thread, for the task's result: what `await` does at the top level of a
+   * program. Inside an async function use `await`, which lets the thread run other tasks.
+   */
+  func join() -> T {
+    self.job.join()
+    return self.value[0]
+  }
+  func __start(coroutine: int) {
+    self.job.__start(coroutine)
+  }
+  func __addWaiter(coroutine: int) -> bool {
+    return self.job.__addWaiter(coroutine)
+  }
+  func __set(value: T) -> Task<T> {
+    self.value.push(value)
+    return self
+  }
+  func __wake() -> int {
+    return self.job.__wake()
+  }
+  func __job() -> VoidTask {
+    return self.job
+  }
+  func __result() -> T {
+    return self.value[0]
+  }
+}
+
+// For `spawn` (generic code may only use exported names).
+export func __run(body: func(), job: VoidTask) {
+  Scheduler.run(body, job)
+}
+
+/**
+ * Runs `body` as a task, like calling an async function.
+ *
+ * @return The task; `await` it to wait until `body` has returned.
+ */
+export func spawn(body: func()) -> VoidTask {
+  let job = VoidTask()
+  Scheduler.run(body, job)
+  return job
+}
+
+/**
+ * Runs `body` as a task, like calling an async function.
+ *
+ * @return The task; `await` it for what `body` returned.
+ */
+export func spawn<T>(body: func() -> T) -> Task<T> {
+  let task = Task<T>()
+  __run(func() {
+      task.__set(body())
+    }, task.__job())
+  return task
+}
+
+/**
+ * Runs `body`, which waits for something outside the program (reading a file, a child process,
+ * `sleep`), and returns its result. Meanwhile another worker thread takes this one's place, so
+ * the other tasks keep running.
+ */
+export func blocking<T>(body: func() -> T) -> T {
+  __enterBlocking()
+  defer __leaveBlocking()
+  return body()
+}
+
+export func __enterBlocking() {
+  Scheduler.start()
+  Scheduler.acquire()
+  Scheduler.enterBlocking()
+  Scheduler.release()
+}
+
+export func __leaveBlocking() {
+  Scheduler.acquire()
+  Scheduler.blocked -= 1
+  Scheduler.release()
+}
+
+/**
+ * Number of processors the program can run threads on.
+ */
+export func cpuCount() -> int {
+  return __cpu_count()
+}
+
+/**
+ * Calls `f` on every item, spread over one task per processor, and returns the results in the
+ * items' order.
+ */
+export func parallelMap<T, U>(items: list<T>, f: func(T) -> U) -> list<U> {
+  let n = items.len()
+  var workers = __cpu_count()
+  if workers > n {
+    workers = n
+  }
+  var tasks: list<Task<list<U>>> = []
+  for w in range(0, workers) {
+    let first = w * n / workers
+    let last = (w + 1) * n / workers
+    tasks.push(spawn<list<U>>(func() -> list<U> {
+            var part: list<U> = []
+            for i in range(first, last) {
+              part.push(f(items[i]))
+            }
+            return part
+          }))
+  }
+  var results: list<U> = []
+  for task in tasks {
+    for value in task.join() {
+      results.push(value)
+    }
+  }
+  return results
+}
+
+/**
+ * Mutual exclusion lock: only one task at a time runs the code between `lock()` and `unlock()`.
+ * Hold it briefly, and not across an `await`.
+ * Prefer `withLock`, which also unlocks on every path out of the closure.
+ */
+export class Mutex {
+  var handle: *int8
+
+  func new() {
+    // pthread_mutex_t is 64 bytes on macOS and at most 48 on Linux.
+    self.handle = calloc(1, 64)
+    pthread_mutex_init(self.handle, 0)
+  }
+  func lock() {
+    pthread_mutex_lock(self.handle)
+  }
+  /** Takes the lock if it is free; returns whether it did. */
+  func tryLock() -> bool {
+    return pthread_mutex_trylock(self.handle) == 0
+  }
+  func unlock() {
+    pthread_mutex_unlock(self.handle)
+  }
+  /** Runs `body` while holding the lock. */
+  func withLock(body: func()) {
+    pthread_mutex_lock(self.handle)
+    defer pthread_mutex_unlock(self.handle)
+    body()
+  }
+  func deinit() {
+    pthread_mutex_destroy(self.handle)
+    free(self.handle)
+  }
+}
+
+/**
+ * Condition variable: lets threads sleep until another thread signals that state changed.
+ */
+export class Condition {
+  private var handle: *int8
+
+  func new() {
+    // pthread_cond_t is 48 bytes on macOS and Linux.
+    self.handle = calloc(1, 64)
+    pthread_cond_init(self.handle, 0)
+  }
+  /** Atomically unlocks `mutex` and sleeps until signalled; holds `mutex` again on return. */
+  func wait(mutex: Mutex) {
+    __enterBlocking()
+    pthread_cond_wait(self.handle, mutex.handle)
+    __leaveBlocking()
+  }
+  /** Wakes one waiting thread. */
+  func signal() {
+    pthread_cond_signal(self.handle)
+  }
+  /** Wakes every waiting thread. */
+  func broadcast() {
+    pthread_cond_broadcast(self.handle)
+  }
+  func deinit() {
+    pthread_cond_destroy(self.handle)
+    free(self.handle)
+  }
+}
+
+/**
+ * Integer that threads can read and update without a lock.
+ */
+export class AtomicInt {
+  private var cell: *int8
+
+  func new(value: int) {
+    self.cell = calloc(1, 8)
+    __atomic_store(self.cell, value)
+  }
+  func load() -> int {
+    return __atomic_load(self.cell)
+  }
+  func store(value: int) {
+    __atomic_store(self.cell, value)
+  }
+  /** Adds `delta` and returns the new value. */
+  func add(delta: int) -> int {
+    return __atomic_add(self.cell, delta) + delta
+  }
+  /** Subtracts `delta` and returns the new value. */
+  func sub(delta: int) -> int {
+    return __atomic_add(self.cell, 0 - delta) - delta
+  }
+  /** Replaces the value with `desired` if it is `expected`; returns whether it did. */
+  func compareExchange(expected: int, desired: int) -> bool {
+    return __atomic_cas(self.cell, expected, desired)
+  }
+  func deinit() {
+    free(self.cell)
+  }
+}
+
+/**
+ * Queue for handing values from one thread to another. `recv()` waits for a value and returns
+ * null once the channel is closed and empty; `for value in channel` receives until then.
+ */
+export class Channel<T> impl Iterable<T>, Iterator<T> {
+  private var items: list<T>
+  private var head: int
+  private var closed: bool
+  private var lock: Mutex
+  private var ready: Condition
+
+  func new() {
+    self.items = []
+    self.head = 0
+    self.closed = false
+    self.lock = Mutex()
+    self.ready = Condition()
+  }
+  /** Queues `value` and wakes a receiver. Sending on a closed channel is a no-op. */
+  func send(value: T) {
+    self.lock.lock()
+    if not self.closed {
+      self.items.push(value)
+      self.ready.signal()
+    }
+    self.lock.unlock()
+  }
+  /** Next value, waiting for one if the channel is empty; null when closed and drained. */
+  func recv() -> T? {
+    self.lock.lock()
+    while self.head >= self.items.len() and not self.closed {
+      self.ready.wait(self.lock)
+    }
+    if self.head >= self.items.len() {
+      self.lock.unlock()
+      return null
+    }
+    let value = self.items[self.head]
+    self.head += 1
+    if self.head == self.items.len() {
+      // Drained: drop the consumed prefix so a long-lived channel does not grow forever.
+      self.items.clear()
+      self.head = 0
+    }
+    self.lock.unlock()
+    return value
+  }
+  func iter() -> Channel<T> {
+    return self
+  }
+  func next() -> T? {
+    return self.recv()
+  }
+  /** Number of values waiting to be received. */
+  func len() -> int {
+    self.lock.lock()
+    let n = self.items.len() - self.head
+    self.lock.unlock()
+    return n
+  }
+  /** Stops accepting values and wakes every waiting receiver. */
+  func close() {
+    self.lock.lock()
+    self.closed = true
+    self.ready.broadcast()
+    self.lock.unlock()
+  }
+}

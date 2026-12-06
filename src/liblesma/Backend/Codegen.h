@@ -86,6 +86,9 @@ struct ImportedSpecializationState {
   std::unordered_map<std::string, const Enum*> codegenEnumAstByDisplayName;
   std::unordered_map<std::string, std::vector<std::string>> traitRequirementMethodOrder;
   std::unordered_map<std::string, const TraitDecl*> traitDeclByName;
+  /// Generic function and method templates, for importers that instantiate them.
+  std::unordered_map<std::string, const FuncDecl*> genericFunctions;
+  std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>> genericMethods;
 };
 
 enum class SyntheticEnumMethodKind : std::uint8_t { CONSTRUCTOR };
@@ -115,6 +118,18 @@ struct ModuleArcTrackedRoot {
  * the \c Codegen of every (nested) import borrows it. Imports' codegens never outlive the main
  * one (it keeps them in \c importedCodegens), so they hold plain pointers into this.
  */
+/** The `async func` being emitted (see Codegen::emitCoroutineBegin). */
+struct CoroutineState {
+  llvm::Value* id = nullptr;
+  llvm::Value* handle = nullptr;
+  /** The function's task: what the call returns, at the coroutine's first suspension. */
+  llvm::Value* task = nullptr;
+  /** `coro.end` and the return of the task. */
+  llvm::BasicBlock* retBlock = nullptr;
+  /** Frees the coroutine frame once the body has returned. */
+  llvm::BasicBlock* cleanupBlock = nullptr;
+};
+
 struct CodegenProgramState {
   explicit CodegenProgramState(std::vector<std::string> imports)
       : context(std::make_unique<LLVMContext>()), importedModules(std::move(imports)) {
@@ -1088,6 +1103,52 @@ protected:
   auto emitRealloc(llvm::Value* ptr, llvm::Value* size, const llvm::Twine& name = "realloc.tmp")
       -> llvm::Value*;
   auto emitFree(llvm::Value* ptr) -> void;
+  /** Set while an `async func` is emitted; empty in the lambdas inside it. */
+  std::optional<CoroutineState> coroutine;
+  /** `__coro_begin(task)`: the function becomes an LLVM coroutine whose frame is on the heap. It
+   *  hands itself to the task (`__start`, which queues it for a worker thread) and suspends, which
+   *  returns the task to the caller; the rest of the body runs when a worker resumes it. */
+  auto emitCoroutineBegin(llvm::SMRange span, lesma::Value* task, llvm::Value* taskPtr) -> void;
+  /** `__coro_await(task)`: registers this coroutine with the task (`__addWaiter`) and suspends
+   *  unless the task is already done; the value is the task's `__result()`. */
+  auto emitCoroutineAwait(llvm::SMRange span, lesma::Value* task, llvm::Value* taskPtr)
+      -> std::unique_ptr<lesma::Value>;
+  /** `coro.suspend` after \p save: execution continues in a new block when a worker resumes. */
+  auto emitCoroutineSuspend(llvm::Value* save) -> void;
+  /** A `return` of the task \p taskPtr (typed as \p task) in an `async func`, after the
+   *  function's cleanups: marks the task done (`__wake`) and frees the frame. */
+  auto emitCoroutineReturn(llvm::SMRange span, lesma::Value* task, llvm::Value* taskPtr) -> void;
+  /** The blocks every suspension and return of a coroutine ends in. */
+  auto finishCoroutine() -> void;
+  /** An `async func` outlives its call: it takes its own references to its parameters. */
+  auto ownCoroutineParameter(llvm::Function* fn, lesma::Value* symbol) -> void;
+  /** The coroutine's handle as the `int` the scheduler queues. */
+  auto coroutineHandleValue() -> std::unique_ptr<lesma::Value>;
+  /** `void* (void*)` pthread start routine: calls the boxed closure, releases it, frees the box. */
+  auto getOrCreateThreadEntryFunction() -> llvm::Function*;
+  /** Start a thread running \p closure; returns its pthread handle as i64. */
+  auto emitThreadSpawn(llvm::Value* closure) -> llvm::Value*;
+  auto emitThreadJoinOrDetach(llvm::Value* handle, bool join) -> void;
+  /** `__atomic_load/store/add/cas` on an 8-byte cell (sequentially consistent). */
+  auto emitAtomicCellOp(const std::string& op, const std::vector<llvm::Value*>& args)
+      -> llvm::Value*;
+  /** Processors online (at least 1). */
+  auto emitCpuCount() -> llvm::Value*;
+  /** Call the `deinit()` methods of \p classTy and its bases on \p object (in its destroy fn). */
+  auto emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) -> void;
+  /** Process-wide flag set once a second thread may exist; switches refcounting to atomics. */
+  auto getOrCreateArcThreadsActiveFlag() -> llvm::GlobalVariable*;
+  /** The program's main module defines the flag (constant 0 when no thread can start). */
+  auto defineArcThreadsActiveFlag() -> void;
+  /** The `thread` module's class for `Task<void>`, when the program imports the module. */
+  auto threadModuleVoidTask() -> lesma::Value*;
+  /** Whether the program imports the stdlib's `thread` module. */
+  [[nodiscard]] auto programMayStartThreads() const -> bool;
+  /** i1: whether refcount updates must be atomic (see getOrCreateArcThreadsActiveFlag). */
+  auto emitArcThreadsActive() -> llvm::Value*;
+  /** Address of ARC header field \p field (0 = refcount, 1 = destroy fn) of \p payloadPtr. */
+  auto emitArcRefSlot(llvm::Value* payloadPtr, unsigned field, const llvm::Twine& name)
+      -> llvm::Value*;
   auto emitRuntimeStderrMessage(std::string_view message) -> void;
   auto emitExit(int code) -> void;
   auto getOrCreateArcDebugDeltaFunction() -> llvm::Function*;

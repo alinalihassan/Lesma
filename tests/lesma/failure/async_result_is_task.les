@@ -1,0 +1,7 @@
+// Calling an async function gives a task, not its result.
+async func compute() -> int {
+  return 1
+}
+
+let value: int = compute()
+print(value)
