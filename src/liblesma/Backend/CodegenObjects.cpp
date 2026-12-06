@@ -137,7 +137,7 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
   }
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
   llvm::TargetOptions opt;
-#if !defined(__APPLE__) && !defined(_WIN32)
+#ifndef __APPLE__
   // Lets the ELF linker's --gc-sections drop unused functions (Mach-O already splits per symbol).
   opt.FunctionSections = true;
   opt.DataSections = true;

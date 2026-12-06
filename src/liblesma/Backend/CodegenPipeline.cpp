@@ -88,8 +88,6 @@
 #include <lld/Common/Driver.h>
 #ifdef __APPLE__
 LLD_HAS_DRIVER(macho)
-#elif defined(_WIN32)
-LLD_HAS_DRIVER(coff)
 #else
 LLD_HAS_DRIVER(elf)
 #endif
@@ -1140,92 +1138,66 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   outputRef.consume_back(".o");
   std::string const output = outputRef.str();
 
-  std::vector<const char*> args;
-
-  // First arg determines linker flavor: ld.lld (ELF), ld64.lld (MachO),
-  // lld-link (COFF)
 #ifdef __APPLE__
-  args.push_back("ld64.lld");
-#elif defined(_WIN32)
-  args.push_back("lld-link");
+  constexpr bool DARWIN = true;
 #else
-  args.push_back("ld.lld");
+  constexpr bool DARWIN = false;
 #endif
-
-  // Suppress linker warnings
-  args.push_back("-w");
-  // Each import (stdlib included) is its own object holding all of its code; drop what the
-  // program does not reach.
-#ifdef __APPLE__
-  args.push_back("-dead_strip");
-  // A C library only the dead-stripped code called (an imported module's unused functions) is
-  // not loaded at launch either.
-  args.push_back("-dead_strip_dylibs");
-#elif !defined(_WIN32)
-  args.push_back("--gc-sections");
-#endif
-#if !defined(__APPLE__) && !defined(_WIN32)
+  // The first argument selects LLD's flavor. Suppress linker warnings. Each import (stdlib
+  // included) is its own object holding all of its code: drop what the program does not reach
+  // (and, on macOS, a C library only the dead-stripped code called).
+  std::vector<const char*> args{DARWIN ? "ld64.lld" : "ld.lld", "-w"};
+  if (DARWIN) {
+    args.insert(args.end(), {"-dead_strip", "-dead_strip_dylibs"});
+  } else {
+    args.push_back("--gc-sections");
+  }
   // ld.lld links only what it is given: the C runtime a C compiler driver would add comes first.
-  ElfStartupLinkArgs const startup = elfStartupLinkArgs(targetMachine->getTargetTriple());
+  ElfStartupLinkArgs const startup =
+      DARWIN ? ElfStartupLinkArgs{} : elfStartupLinkArgs(targetMachine->getTargetTriple());
   for (const auto& arg : startup.before) {
     args.push_back(arg.c_str());
   }
-#endif
-  // Files
-  args.push_back("-o");
-  args.push_back(output.c_str());
-  args.push_back(objFilename.c_str());
+  args.insert(args.end(), {"-o", output.c_str(), objFilename.c_str()});
   for (const auto& obj : objectFiles) {
     args.push_back(obj.c_str());
   }
   // C libraries the program's `func extern "lib"` declarations name: on macOS the stubs made for
   // them (darwinLibraryStub), elsewhere the library itself (findExternLibrary).
   std::vector<std::string> libraryArgs;
-#ifdef __APPLE__
-  libraryArgs = libraryStubFiles;
-#else
-  for (const auto& library : programState->externLibraries) {
-    std::string path = findExternLibrary(library);
-    if (path.empty()) {
-      throw CodegenError({}, "Could not find the C library '{}' to link against", library);
+  if (DARWIN) {
+    libraryArgs = libraryStubFiles;
+  } else {
+    for (const auto& library : programState->externLibraries) {
+      std::string path = findExternLibrary(library);
+      if (path.empty()) {
+        throw CodegenError({}, "Could not find the C library '{}' to link against", library);
+      }
+      libraryArgs.push_back(std::move(path));
     }
-    libraryArgs.push_back(std::move(path));
   }
-#endif
-#if !defined(__APPLE__) && !defined(_WIN32)
-  // Needed only if the code --gc-sections keeps calls into it.
-  if (!libraryArgs.empty()) {
+  // macOS: the executable runs on macOS macosDeploymentTarget() and up, and links only
+  // libSystem: the stub generated for it (no SDK needed). There is no SDK version either: use
+  // the minimum. ELF: a library is needed only if the code --gc-sections keeps calls into it.
+  std::string const arch = targetMachine->getTargetTriple().getArchName().str();
+  if (DARWIN) {
+    args.insert(args.end(), {"-arch", arch.c_str(), "-platform_version", "macos",
+                             macosDeploymentTarget().c_str(), macosDeploymentTarget().c_str(),
+                             systemStubFile.c_str()});
+  } else if (!libraryArgs.empty()) {
     args.push_back("--as-needed");
   }
   for (const auto& arg : libraryArgs) {
     args.push_back(arg.c_str());
   }
-  if (!libraryArgs.empty()) {
+  if (!DARWIN && !libraryArgs.empty()) {
     args.push_back("--no-as-needed");
   }
   for (const auto& arg : startup.after) {
     args.push_back(arg.c_str());
   }
-#endif
-
-#ifdef __APPLE__
-  // The executable runs on macOS macosDeploymentTarget() and up, and links only libSystem: the
-  // stub generated for it (no SDK needed). There is no SDK version either: use the minimum.
-  std::string const arch = targetMachine->getTargetTriple().getArchName().str();
-  args.push_back("-arch");
-  args.push_back(arch.c_str());
-  args.push_back("-platform_version");
-  args.push_back("macos");
-  args.push_back(macosDeploymentTarget().c_str());
-  args.push_back(macosDeploymentTarget().c_str());
-  args.push_back(systemStubFile.c_str());
-  for (const auto& arg : libraryArgs) {
-    args.push_back(arg.c_str());
-  }
-#endif
 
   int retCode = runLld(args);
-#ifdef __APPLE__
   // lld keeps a dylib that only dead-stripped code referenced (`import requests` without a
   // request still loaded libcurl at launch): link again without those the executable does not
   // import from.
@@ -1238,7 +1210,6 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
       retCode = runLld(args);
     }
   }
-#endif
   if (!systemStubFile.empty()) {
     std::ignore = llvm::sys::fs::remove(systemStubFile);
   }
@@ -1281,9 +1252,6 @@ auto Codegen::runLld(const std::vector<const char*>& args) -> int {
 #ifdef __APPLE__
   lld::Result const result =
       lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Darwin, .d = &lld::macho::link}});
-#elif defined(_WIN32)
-  lld::Result const result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::WinLink, .d = &lld::coff::link}});
 #else
   lld::Result const result =
       lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Gnu, .d = &lld::elf::link}});
