@@ -108,6 +108,25 @@ Field defaults are applied before the constructor body runs, so `label` is alrea
 `new` starts. Once you write any `new`, the generated constructor is gone: every way of building the
 object is one you declared.
 
+A constructor must give a value to every field that has no default, on every path through it, and
+before it reads the field. Forgetting one is a compile error rather than a field with a made-up
+value:
+
+```les nocheck
+class Person {
+  var name: str
+  var age: int
+
+  func new(age: int) {
+    self.age = age
+  }
+}
+```
+
+```text
+Error: Constructor of 'Person' does not give field 'name' a value on every path
+```
+
 A constructor can hand off to another one with `self.new(...)`:
 
 ```les
@@ -199,7 +218,8 @@ Calling `increment()` without `self.` inside `incrementBy` fails with
 ## Static members
 
 A `static` field belongs to the class, not to any one object: there is one copy, shared by all
-instances. A `static` method has no `self`. Reach both through the class name:
+instances, so it needs its value where it is declared. A `static` method has no `self`. Reach both
+through the class name:
 
 ```les
 class Ticket {

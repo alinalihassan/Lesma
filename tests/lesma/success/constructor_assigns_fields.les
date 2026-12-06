@@ -1,0 +1,30 @@
+// A constructor gives every field declared without a value its value, on every path.
+class Account {
+  var owner: str
+  var balance: int
+  var note: str = "none"
+  var next: *Account
+
+  func new(owner: str) {
+    self.new(owner, 0)
+  }
+
+  func new(owner: str, balance: int) {
+    self.owner = owner
+    if balance < 0 {
+      self.balance = 0
+    } else {
+      self.balance = balance
+    }
+  }
+}
+
+let a = Account("ada")
+let b = Account("bob", -5)
+let c = Account("cy", 7)
+if a.owner != "ada" or a.balance != 0 or a.note != "none" {
+  exit(1)
+}
+if b.balance != 0 or c.balance != 7 {
+  exit(2)
+}

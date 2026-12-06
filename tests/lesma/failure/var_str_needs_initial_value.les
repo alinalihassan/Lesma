@@ -1,4 +1,0 @@
-// A `str` has no zero value: declaring one without a value is an error (it was a null string
-// that crashed on first use).
-var name: str
-print(name)

@@ -1,0 +1,5 @@
+// A lambda copies the locals it uses when it is created.
+var greeting: str
+let greet = func() -> str => greeting
+greeting = "hi"
+print(greet())

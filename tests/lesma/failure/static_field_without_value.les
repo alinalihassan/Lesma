@@ -1,0 +1,6 @@
+// A static field has no constructor to give it a value.
+class Counter {
+  static var count: int
+}
+
+print(Counter.count)

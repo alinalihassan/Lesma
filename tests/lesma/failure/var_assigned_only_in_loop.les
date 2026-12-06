@@ -1,0 +1,6 @@
+// A loop body may not run.
+var last: int
+for i in range(3) {
+  last = i
+}
+print(last)

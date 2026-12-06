@@ -1,0 +1,93 @@
+// A variable may be declared without a value and given one later, as long as every path to a
+// use assigns it first (definite assignment).
+class Point {
+  var x: int
+}
+
+func plural(count: int) -> str {
+  var word: str
+  if count == 1 {
+    word = "item"
+  } else {
+    word = "items"
+  }
+  return word
+}
+
+func sign(n: int) -> int {
+  var result: int
+  if n < 0 {
+    result = -1
+  } else if n == 0 {
+    return 0
+  } else {
+    result = 1
+  }
+  return result
+}
+
+func describe(n: int) -> str {
+  var text: str
+  match n {
+    0 => {
+      text = "none"
+    }
+    else => {
+      text = "some"
+    }
+  }
+  return text
+}
+
+func checked(n: int) -> int {
+  var doubled: int
+  if n < 0 {
+    exit(9)
+  } else {
+    doubled = n * 2
+  }
+  return doubled
+}
+
+if plural(1) != "item" or plural(3) != "items" {
+  exit(1)
+}
+if sign(-4) != -1 or sign(0) != 0 or sign(7) != 1 {
+  exit(2)
+}
+if describe(0) != "none" or describe(5) != "some" {
+  exit(3)
+}
+if checked(4) != 8 {
+  exit(4)
+}
+
+// Every type: numbers, strings, optionals, objects, lists.
+var total: int
+var name: str
+var maybe: int?
+var point: Point
+var words: list<str>
+total = 3
+name = "ada"
+maybe = null
+point = Point(4)
+words = ["a"]
+words.push("b")
+if total != 3 or name != "ada" or maybe != null or point.x != 4 or words.len() != 2 {
+  exit(5)
+}
+
+// A lambda written after the assignment sees the value.
+var greeting: str
+greeting = "hi"
+let greet = func() -> str => greeting
+if greet() != "hi" {
+  exit(6)
+}
+
+// A raw pointer starts as the null pointer.
+var buffer: *int8
+if buffer as int != 0 {
+  exit(7)
+}

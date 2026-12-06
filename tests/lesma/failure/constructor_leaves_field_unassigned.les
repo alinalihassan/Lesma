@@ -1,0 +1,11 @@
+// `name` never gets a value (it was a null string that crashed when read).
+class Person {
+  var name: str
+  var age: int
+
+  func new(age: int) {
+    self.age = age
+  }
+}
+
+let p = Person(3)

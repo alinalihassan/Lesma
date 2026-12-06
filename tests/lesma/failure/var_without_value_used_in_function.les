@@ -1,0 +1,9 @@
+// A function may be called before the assignment, wherever it is written.
+var greeting: str
+
+func greet() {
+  print(greeting)
+}
+
+greeting = "hi"
+greet()

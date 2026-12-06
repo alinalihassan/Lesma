@@ -86,20 +86,56 @@ total = 2.5
 Error: Cannot assign type float to variable of type int
 ```
 
-A `var` of a number type, `bool` or a raw pointer type may be declared with a type and no value; it starts at zero, `false` or a null pointer:
+## Declaring now, assigning later
+
+A `var` can be declared with a type and no value, and given its value later. This is useful when
+the value depends on a condition:
 
 ```les
-var count: int
-var done: bool
-count += 3
-print("${count} ${done}")
+let count = 3
+var label: str
+if count == 1 {
+  label = "item"
+} else {
+  label = "items"
+}
+print("${count} ${label}")
 ```
 
 ```text
-3 false
+3 items
 ```
 
-Any other type needs an initial value, since there is no sensible default for a string, a collection or an object. `var s: str` is a compile error ("Variable s of type str needs an initial value"), and so is `var n: int?`: write `var n: int? = null`.
+The compiler checks that the variable has a value before every use, on every path that reaches
+it. Using it too early is a compile error, whatever its type: there is no default value, not even
+0 for a number.
+
+```les nocheck
+var label: str
+if args().len() > 0 {
+  label = "given"
+}
+print(label)
+```
+
+```text
+Error: Variable 'label' is used before it is given a value
+```
+
+The check is deliberately simple, so you can predict it:
+
+- After `if`/`else` or `match`, a variable has a value when every branch that continues gave it
+  one. A branch that ends in `return`, `break`, `continue` or `exit(...)` does not count against
+  it.
+- A loop body may not run at all, so what is assigned only inside a loop has no value after it.
+- A lambda copies the variables it uses when it is created, so they need their values at that
+  point.
+- A named function can be called from anywhere, so it cannot use a variable of the code around
+  it that was declared without a value. Give such a variable its value where it is declared.
+
+A `let` always needs its value where it is declared. Raw pointers (`*T` and `cstr`, used when
+[calling C](/docs/language/ffi)) are the one exception to the rule: they start as the null
+pointer.
 
 The [Types](/docs/language/types) page lists the built-in types and how to convert between them.
 
