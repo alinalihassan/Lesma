@@ -1028,8 +1028,19 @@ protected:
       -> std::unique_ptr<lesma::Value>;
   auto callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                             lesma::Value* receiver, const std::string& methodName,
-                            const std::vector<lesma::Value*>& args = {},
-                            const std::vector<lesma::Type*>& explicitTypeArgs = {})
+                            const std::vector<lesma::Value*>& args = {})
+      -> std::unique_ptr<lesma::Value>;
+  /** \p value as a buffer element of \p elementType, retained unless it is already owned. */
+  auto emitStoredElementValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                              lesma::Value* value, lesma::Type* elementType) -> llvm::Value*;
+  [[nodiscard]] auto findEnumTemplateAst(lesma::Type* templateType) const -> const Enum*;
+  /** \p type with the current specialization's bindings substituted (as is outside one). */
+  auto substituteCurrentGenerics(lesma::Type* type) -> lesma::Type*;
+  /** A call's +1 result of \p returnType (a function result is a closure pair). */
+  auto makeCallResult(lesma::Type* returnType, llvm::Value* value) -> std::unique_ptr<lesma::Value>;
+  /** Call \p call through \p binding, a function value bound under its name in a child scope. */
+  auto callThroughBinding(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
+                          const char* scopeName, std::unique_ptr<lesma::Value> binding)
       -> std::unique_ptr<lesma::Value>;
   /** True for methods lowered via buffer unwrapping (list-like class layout). */
   [[nodiscard]] auto isBuiltinListBuiltinMethodName(const std::string& methodName) const -> bool;
@@ -1060,6 +1071,9 @@ protected:
                                  Type* classTy, const FuncCall* method);
   void emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
                                    lesma::Value* receiver, const FuncCall* method);
+  /** `receiver.method(...)`: evaluate the arguments, call, release the owned ones. */
+  void emitMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                      lesma::Value* receiver, const FuncCall* method);
   /** `obj.f(x)` where field `f` holds a function (FuncCall::getCallsFieldValue). */
   void emitFunctionFieldCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
                              lesma::Value* receiver, const FuncCall* call);
