@@ -978,6 +978,47 @@ protected:
                              std::vector<lesma::Value*>& argsOut) -> void;
   auto evaluateCallExplicitTypeArgs(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                                     std::vector<lesma::Type*>& typesOut) -> void;
+  /** A call's evaluated arguments (\c values point into \c storage) and explicit type args. */
+  struct EvaluatedCallArgs {
+    std::vector<std::unique_ptr<lesma::Value>> storage;
+    std::vector<lesma::Value*> values;
+    std::vector<lesma::Type*> explicitTypes;
+  };
+  auto evaluateCallArgs(std::unique_ptr<lesma::Value>& result, const FuncCall* call)
+      -> EvaluatedCallArgs;
+  /** What `a.b` / `a.b()` names: an identifier or a call (the other is null). Throws for anything
+   *  else, naming what it found when \p describeFound. */
+  [[nodiscard]] auto dotMember(const DotOp* node, bool describeFound) const
+      -> std::pair<const Literal*, const FuncCall*>;
+  auto emitPayloadlessEnumVariant(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                  lesma::Type* enumType, const std::string& name)
+      -> std::unique_ptr<lesma::Value>;
+  /** Narrows a union-typed \p result to \p flowType (the typechecker's flow-sensitive type). */
+  auto applyFlowNarrowing(std::unique_ptr<lesma::Value>& result, lesma::Type* flowType,
+                          const char* name) -> void;
+  /** Power, bitwise or arithmetic \p op on operands promoted to \p finalType; null if it does not
+   *  apply to that type. */
+  [[nodiscard]] auto emitPromotedBinary(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                        TokenType op, std::unique_ptr<lesma::Value>& left,
+                                        std::unique_ptr<lesma::Value>& right,
+                                        lesma::Type* finalType) -> std::unique_ptr<lesma::Value>;
+  [[nodiscard]] static auto comparisonPredicate(TokenType op, lesma::Type* type)
+      -> llvm::CmpInst::Predicate;
+  /** `+` for `+=` and so on; \c NULL_TOKEN for a token that is not a compound assignment. */
+  [[nodiscard]] static auto compoundAssignBinaryOperator(TokenType compoundOp) -> TokenType;
+  /** A new ARC object of class \p classType with its vtable pointer set. */
+  auto emitClassObjectAlloc(lesma::Type* classType, const llvm::Twine& name) -> llvm::Value*;
+  /** Pieces of a list/dict literal: the buffer's header, its element storage (null when empty),
+   *  one evaluated element stored (retained unless owned) at \p index, and the header's fields. */
+  auto emitBufferHeaderAlloc(lesma::Type* bufferType, const llvm::Twine& name) -> llvm::Value*;
+  auto emitBufferLiteralData(llvm::Type* storedType, size_t count, const llvm::Twine& name)
+      -> llvm::Value*;
+  auto emitStoreLiteralElement(const Expression* element, llvm::SMRange literalSpan,
+                               llvm::SMRange elementSpan, lesma::Type* elementType,
+                               llvm::Type* storedType, llvm::Value* dataPtr, size_t index,
+                               const char* slotName) -> void;
+  auto emitInitBufferHeader(lesma::Type* bufferType, llvm::Value* header, llvm::Value* dataPtr,
+                            size_t count) -> void;
   auto callNamedFunction(
       std::unique_ptr<lesma::Value>& result, llvm::SMRange span, const std::string& functionName,
       const std::vector<lesma::Type*>& paramTypes, const std::vector<llvm::Value*>& paramsLLVM,
