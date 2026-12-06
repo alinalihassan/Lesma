@@ -85,6 +85,35 @@ auto lesma::Codegen::makeCallableSignatureKey(const std::string& name,
   return key;
 }
 
+auto lesma::Codegen::findExactNonGenericOverload(const std::string& functionName,
+                                                 const std::vector<lesma::Type*>& argTypes)
+    -> Value* {
+  // Only a specialization has concrete types where its template had type parameters: there
+  // `bracket(value)` with `value: str` calls `bracket(text: str)`, as in a generic class's method.
+  if (currentGenericTypes.empty()) {
+    return nullptr;
+  }
+  for (lesma::Type* argType : argTypes) {
+    if (argType == nullptr || typeContainsUnboundGeneric(argType)) {
+      return nullptr;
+    }
+  }
+  auto nonGeneric = [](Value* fn) -> Value* {
+    bool const isNonGeneric = fn != nullptr && fn->getType() != nullptr &&
+                              fn->getType()->is(BaseType::TY_FUNCTION) &&
+                              fn->getType()->getGenericParams().empty();
+    return isNonGeneric ? fn : nullptr;
+  };
+  if (Value* found = nonGeneric(scope->lookupFunction(functionName, argTypes))) {
+    return found;
+  }
+  // The template's own module (its private overloads are not names of this one).
+  if (!specializationHomeScopes.empty() && specializationHomeScopes.back() != nullptr) {
+    return nonGeneric(specializationHomeScopes.back()->lookupFunction(functionName, argTypes));
+  }
+  return nullptr;
+}
+
 auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std::string {
   if (symbol == nullptr) {
     return {};
@@ -654,10 +683,15 @@ auto Codegen::callNamedFunction(
       typecheckCalleeFallback->getType()->is(BaseType::TY_FUNCTION) &&
       !typecheckCalleeFallback->getType()->getGenericParams().empty() &&
       genericFuncTemplateForLookup != nullptr) {
-    std::vector<std::string> genericNames = genericFuncTemplateForLookup->getGenericParams();
-    auto bindingEnv = buildFunctionSpecializationEnv(genericFuncTemplateForLookup, genericNames);
-    symbol = specializeFunction(result, genericFuncTemplateForLookup, localParamTypes, genericNames,
-                                explicitTypeArgs, bindingEnv.empty() ? nullptr : &bindingEnv);
+    if (Value* exact = findExactNonGenericOverload(functionName, localParamTypes)) {
+      symbol = exact;
+    } else {
+      std::vector<std::string> genericNames = genericFuncTemplateForLookup->getGenericParams();
+      auto bindingEnv = buildFunctionSpecializationEnv(genericFuncTemplateForLookup, genericNames);
+      symbol =
+          specializeFunction(result, genericFuncTemplateForLookup, localParamTypes, genericNames,
+                             explicitTypeArgs, bindingEnv.empty() ? nullptr : &bindingEnv);
+    }
   }
 
   if (classSym == nullptr || (classSym->getType()->is(BaseType::TY_CLASS) &&

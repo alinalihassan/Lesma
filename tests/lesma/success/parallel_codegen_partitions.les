@@ -1,0 +1,746 @@
+// Large enough to be code-generated on several threads (one object per partition): functions in
+// different partitions share string literals, a module-level variable, a static field, a generic
+// class and closures.
+class Counter {
+  static var calls: int = 0
+}
+
+class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func get() -> T {
+    return self.value
+  }
+}
+
+var total = 0
+
+func step0(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 1
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 0
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step1(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 2
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 1
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step2(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 3
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 2
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step3(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 4
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 3
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step4(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 5
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 4
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step5(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 6
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 5
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step6(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 7
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 6
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step7(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 8
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 7
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step8(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 9
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 8
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step9(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 10
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 9
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step10(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 11
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 10
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step11(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 12
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 11
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step12(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 13
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 12
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step13(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 14
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 13
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step14(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 15
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 14
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step15(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 16
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 15
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step16(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 17
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 16
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step17(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 18
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 17
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step18(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 19
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 18
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step19(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 20
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 19
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step20(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 21
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 20
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step21(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 22
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 21
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step22(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 23
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 22
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+func step23(n: int) -> int {
+  Counter.calls = Counter.calls + 1
+  var acc = 0
+  var i = 0
+  var seen: list<int> = []
+  while i < n {
+    if i % 3 == 0 {
+      acc = acc + i * 24
+    } else if i % 3 == 1 {
+      acc = acc - i
+    } else {
+      acc = acc + 1
+    }
+    seen.push(acc)
+    i = i + 1
+  }
+  let label = "shared-label"
+  let line = "{label}:{acc}"
+  if line.len() < label.len() {
+    return -1
+  }
+  let box = Box<int>(acc)
+  let add = func(x: int) -> int {
+    return x + 23
+  }
+  total = total + 1
+  return add(box.get()) + seen.len()
+}
+
+var sum = 0
+sum = sum + step0(6)
+sum = sum + step1(6)
+sum = sum + step2(6)
+sum = sum + step3(6)
+sum = sum + step4(6)
+sum = sum + step5(6)
+sum = sum + step6(6)
+sum = sum + step7(6)
+sum = sum + step8(6)
+sum = sum + step9(6)
+sum = sum + step10(6)
+sum = sum + step11(6)
+sum = sum + step12(6)
+sum = sum + step13(6)
+sum = sum + step14(6)
+sum = sum + step15(6)
+sum = sum + step16(6)
+sum = sum + step17(6)
+sum = sum + step18(6)
+sum = sum + step19(6)
+sum = sum + step20(6)
+sum = sum + step21(6)
+sum = sum + step22(6)
+sum = sum + step23(6)
+if sum != 1248 or total != 24 or Counter.calls != 24 {
+  print("sum={sum} total={total} calls={Counter.calls}")
+  exit(1)
+}

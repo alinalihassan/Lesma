@@ -1,0 +1,6 @@
+// The literal does not fit the parameter: the error says so, not "Function not found".
+func byte(b: uint8) -> int {
+  return b as int
+}
+
+print(byte(256))

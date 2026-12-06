@@ -2,7 +2,7 @@ from json import Json, JsonValue
 
 func runRoundtrip() -> int {
   let path: str = "tests/lesma/success/json_file_roundtrip_${random(0, 2000000000)}_${random(0, 2000000000)}.json"
-  defer file(path.cstr()).delete()
+  defer file(path).delete()
 
   var payload: dict<str, JsonValue> = {}
   payload["name"] = "Lesma"
@@ -56,8 +56,8 @@ func runRoundtrip() -> int {
     return 9
   }
 
-  file(path.cstr()).delete()
-  if file(path.cstr()).text() is not null {
+  file(path).delete()
+  if file(path).text() is not null {
     return 10
   }
   return 0

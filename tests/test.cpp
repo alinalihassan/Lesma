@@ -20,6 +20,7 @@
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Driver/Driver.h"
+#include "liblesma/Driver/ProjectManifest.h"
 #include "liblesma/Formatter/SourceFormatter.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
@@ -1494,6 +1495,19 @@ TEST(FormatterTests, FormatSourceNormalizesDocComments) {
                         "}\n");
 }
 
+TEST(FormatterTests, FormatSourceKeepsTextBeforeDocCommentEnd) {
+  auto formatted =
+      formatSource("/** First line\n *  second line. */\nfunc work() -> int { return 1 }\n",
+                   "doc_comment_last_line_test.les", 100);
+  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
+  EXPECT_EQ(*formatted, "/** First line\n"
+                        " *  second line.\n"
+                        " */\n"
+                        "func work() -> int {\n"
+                        "  return 1\n"
+                        "}\n");
+}
+
 TEST(FormatterTests, FormatSourceIsParseStable) {
   auto formatted = formatSource(
       "// heading\nfunc add(a:int,b:int)->int{\nreturn a+b\n}\n\nlet result=add(1,2)\n",
@@ -2468,4 +2482,121 @@ TEST(StdlibTests, EmbeddedCopyMatchesTheStdlibOnDisk) {
   EXPECT_TRUE(lesma::Stdlib::isPrelude(lesma::Stdlib::preludePath()));
   EXPECT_TRUE(lesma::Stdlib::contains(lesma::Stdlib::modulePath("math.les")));
   EXPECT_FALSE(lesma::Stdlib::contains("/tmp/not-the-stdlib.les"));
+}
+
+class ProjectManifestTest : public ::testing::Test {
+public:
+  std::filesystem::path root;
+
+  auto SetUp() -> void override {
+    root = std::filesystem::temp_directory_path() /
+           ("lesma-manifest-test-" +
+            std::string(::testing::UnitTest::GetInstance()->current_test_info()->name()));
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "src" / "deep");
+    root = std::filesystem::canonical(root);
+  }
+  auto TearDown() -> void override { std::filesystem::remove_all(root); }
+
+  static auto write(const std::filesystem::path& path, const std::string& text) -> void {
+    std::ofstream(path, std::ios::binary) << text;
+  }
+  /** The message ProjectManifest::parse rejects \p text with ("" if it is accepted). */
+  static auto parseError(const std::string& text) -> std::string {
+    try {
+      (void) ProjectManifest::parse(text, "/p/les.json");
+    } catch (const ProjectManifestError& e) {
+      return e.what();
+    }
+    return "";
+  }
+};
+
+TEST_F(ProjectManifestTest, ParsesJsonWithCommentsAndTrailingCommas) {
+  auto manifest = ProjectManifest::parse(R"(// A project
+{
+  "name": "hello-app", /* the executable's name */
+  "version": "1.2.3-beta.1+build.5",
+  "description": "not a // comment, nor a /* comment */",
+  "entry": "src/main.les", // relative to this file
+  "scripts": ["a", "b",],
+}
+)",
+                                         "/p/les.json");
+  EXPECT_EQ(manifest.name, "hello-app");
+  EXPECT_EQ(manifest.version, "1.2.3-beta.1+build.5");
+  EXPECT_EQ(manifest.description, "not a // comment, nor a /* comment */");
+  EXPECT_EQ(manifest.entry, std::filesystem::path("/p/src/main.les"));
+  EXPECT_EQ(manifest.unknownFields, std::vector<std::string>{"scripts"});
+}
+
+TEST_F(ProjectManifestTest, EntryDefaultsToMainLes) {
+  auto manifest = ProjectManifest::parse(R"({"name": "a", "version": "0.1.0"})", "/p/les.json");
+  EXPECT_EQ(manifest.entry, std::filesystem::path("/p/main.les"));
+  EXPECT_TRUE(manifest.unknownFields.empty());
+}
+
+TEST_F(ProjectManifestTest, PlainJsonKeepsPositions) {
+  std::string const text = "{ /* a\n b */ \"k\": \"x,}\", // c\n}";
+  std::string const plain = ProjectManifest::toPlainJson(text);
+  EXPECT_EQ(plain, "{     \n      \"k\": \"x,}\"      \n}");
+  EXPECT_EQ(plain.size(), text.size());
+}
+
+TEST_F(ProjectManifestTest, RejectsInvalidManifests) {
+  EXPECT_EQ(parseError(R"({"version": "0.1.0"})"), "/p/les.json: missing required field \"name\"");
+  EXPECT_EQ(parseError(R"({"name": "a"})"), "/p/les.json: missing required field \"version\"");
+  EXPECT_EQ(parseError(R"({"name": 1, "version": "0.1.0"})"),
+            "/p/les.json: \"name\" must be a string");
+  EXPECT_EQ(parseError(R"(["name"])"),
+            "/p/les.json: expected an object: { \"name\": ..., \"version\": ... }");
+  EXPECT_EQ(parseError("{\n  \"name\": \"a\"\n  \"version\": \"0.1.0\"}"),
+            "/p/les.json:3:3: Expected , or } after object property");
+  EXPECT_EQ(parseError(R"({"name": "a", /* "version": "0.1.0"})"),
+            "/p/les.json: unterminated /* comment");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "entry": "/abs/main.les"})"), "");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "entry": ""})"), "");
+  for (const char* name : {"", "a b", "../a", "a/b", "-a", "a.b"}) {
+    EXPECT_NE(parseError(std::string(R"({"version": "0.1.0", "name": ")") + name + "\"}"), "")
+        << name;
+  }
+  for (const char* version :
+       {"", "1", "1.0", "1.0.0.0", "v1.0.0", "1.0.x", "01.0.0", "1.0.0-", "1.0.0-a..b", "1.0.0+"}) {
+    EXPECT_NE(parseError(std::string(R"({"name": "a", "version": ")") + version + "\"}"), "")
+        << version;
+  }
+  for (const char* version : {"0.0.0", "10.20.30", "1.0.0-rc.1", "1.0.0+5", "1.0.0-a-b+c.d"}) {
+    EXPECT_EQ(parseError(std::string(R"({"name": "a", "version": ")") + version + "\"}"), "")
+        << version;
+  }
+}
+
+TEST_F(ProjectManifestTest, FindsTheNearestManifestAndResolvesInputs) {
+  EXPECT_FALSE(ProjectManifest::forInput("src/main.les", root).has_value());
+  EXPECT_THROW((void) ProjectManifest::forInput("src", root), ProjectManifestError);
+
+  write(root / "les.json", R"({"name": "app", "version": "0.1.0", "entry": "src/main.les"})");
+  // The entry file must exist.
+  EXPECT_THROW((void) ProjectManifest::forInput("", root), ProjectManifestError);
+  write(root / "src" / "main.les", "print(1)\n");
+
+  EXPECT_EQ(ProjectManifest::find(root / "src" / "deep"), root / "les.json");
+  for (const auto& [input, cwd] : std::vector<std::pair<std::string, std::filesystem::path>>{
+           {"", root},
+           {"", root / "src" / "deep"},
+           {".", root},
+           {"..", root / "src"},
+           {"les.json", root},
+           {(root / "les.json").string(), root / "src"},
+           {root.string(), root / "src"}}) {
+    auto manifest = ProjectManifest::forInput(input, cwd);
+    ASSERT_TRUE(manifest.has_value()) << input;
+    EXPECT_EQ(manifest->name, "app");
+    EXPECT_EQ(manifest->path, root / "les.json");
+    EXPECT_EQ(manifest->entry, root / "src" / "main.les");
+    EXPECT_EQ(manifest->defaultExecutablePath(), root / "build" / "app");
+  }
+  // A source file is not a project, even inside one; a directory is only its own project.
+  EXPECT_FALSE(ProjectManifest::forInput("src/main.les", root).has_value());
+  EXPECT_THROW((void) ProjectManifest::forInput("src", root), ProjectManifestError);
 }

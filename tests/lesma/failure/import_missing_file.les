@@ -1,0 +1,4 @@
+// The named file does not exist.
+from "no_such_file_here.les" import helper
+
+print("unreachable")

@@ -440,7 +440,10 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
   importType->setDeclarationFilePath(basePath);
   for (auto* sym : baseScope->getSymbols()) {
-    if (!sym->isExported()) {
+    // Methods of exported classes (`file.text`, `dict.values`) are not names of the prelude: a
+    // local `text` shadows nothing. (An enum's members are: `Ok(v)` names `Result.Ok`.)
+    Type* const memberOf = sym->getMemberDeclaredInClass();
+    if (!sym->isExported() || (memberOf != nullptr && memberOf->is(BaseType::TY_CLASS))) {
       continue;
     }
     const std::string& name = sym->getName();
@@ -2969,6 +2972,14 @@ auto Typechecker::isAllowedStringInterpolationExprType(Type* t, bool allowOption
   }
   if (t->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return traitExistentialBaseName(t->toString()) == "Display";
+  }
+  if (t->is(BaseType::TY_ARRAY)) {
+    return isAllowedStringInterpolationExprType(t->getElementType()); // `list.str()`: `[1, 2]`
+  }
+  if (t->is(BaseType::TY_GENERIC)) {
+    // Generic code (`list<T>.str()`): each specialization is checked when it is compiled, and one
+    // whose type has no text becomes an error if it is called.
+    return true;
   }
   if (Type* nominal = t->is(BaseType::TY_PTR) ? t->getElementType() : t;
       nominal != nullptr && nominal->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&

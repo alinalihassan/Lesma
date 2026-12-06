@@ -1,7 +1,7 @@
 ---
 title: Console Input and Output
 description: |
-  Use `print` for standard output and `input` for line-based reads; use the FFI when you need C library formatting.
+  Use `print` for standard output and `input` for line-based reads.
 category: Guides
 ---
 
@@ -18,7 +18,18 @@ print(n)
 ```
 
 Use **`${expression}`** inside string literals for interpolation. It accepts the same values, and
-optionals of them print as their value or `null`.
+optionals of them print as their value or `null`. Every integer type prints as a number, `uint8`
+(a byte) included.
+
+Lists print their elements in brackets, strings quoted, whenever the elements can be printed
+themselves; `xs.str()` gives the same text:
+
+```les
+print([1, 2, 3])          // [1, 2, 3]
+print(["a", "b"])         // ["a", "b"]
+let bytes: list<uint8> = [0, 255]
+print("bytes: ${bytes}")  // bytes: [0, 255]
+```
 
 Custom types can opt in by implementing `Display`; then `print(value)` and `"${value}"` both use
 its `str()` (an optional one prints `null` when it is empty):
@@ -51,9 +62,13 @@ print("Hello, ${name}!")
 
 ## Formatted output
 
-**`print`** is the usual choice. When you need C-style format strings (fixed width, hex, and so on),
-declare the C function and call it through the [Foreign Function Interface](/docs/language/ffi)—for
-example `printf` with a format string and matching arguments.
+Build formatted text with interpolation and `str` methods: `padStart(width, pad)` and
+`padEnd(width, pad)` align columns, and `repeat(n)` draws rules.
+
+```les
+let name = "total"
+print("${name.padEnd(8, ".")}${"42".padStart(5, " ")}") // total...   42
+```
 
 ## Next steps
 

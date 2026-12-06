@@ -1192,8 +1192,14 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
       return result;
     }
   }
-  auto linkage = shouldExport ? Function::ExternalLinkage : Function::PrivateLinkage;
   Value* templateFuncSymbol = node->getResolvedSymbol();
+  // A private helper that this module's generic code calls is called from every module that
+  // instantiates that code: linkable across the program (hidden), though still not exported.
+  bool const calledFromGenericCode = !shouldExport && selfSymbol == nullptr &&
+                                     templateFuncSymbol != nullptr &&
+                                     templateFuncSymbol->isCalledFromGenericCode();
+  auto linkage =
+      shouldExport || calledFromGenericCode ? Function::ExternalLinkage : Function::PrivateLinkage;
 
   llvm::Type* llvmReturnType = nullptr;
   if (returnType->is(BaseType::TY_FUNCTION)) {
@@ -1206,6 +1212,9 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   llvm::FunctionType* funcType =
       FunctionType::get(llvmReturnType, paramLLVMTypes, node->getVarArgs());
   Function* f = Function::Create(funcType, linkage, mangledName, *theModule);
+  if (calledFromGenericCode) {
+    f->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  }
   attachFunctionDebugInfo(f, node->getName(), mangledName, node->getSpan(), linkage, false);
   auto loweredType = std::make_unique<Type>(BaseType::TY_FUNCTION, funcType, std::move(fields));
   loweredType->setReturnType(returnType);

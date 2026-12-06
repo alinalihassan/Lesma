@@ -1,0 +1,8 @@
+// Imports the util module after the program has compiled it for the main file, and instantiates
+// its generic function and class in its own code.
+import "generic_second_importer_util.les" as util
+from "generic_second_importer_util.les" import pairOf
+
+export func secondUse() -> int {
+  return util.pairOf(1).len() + pairOf("x").len() + util.Holder<int>(5).twice().len()
+}

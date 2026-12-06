@@ -276,6 +276,22 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
     importType->setDeclarationFilePath(
         std::filesystem::absolute(std::filesystem::path(resolvedPath)).lexically_normal().string());
   }
+  // A module that does not exist is an error here, at its import, not "void" at every use.
+  if (!Stdlib::fileExists(importType->getDeclarationFilePath())) {
+    std::string const name = getBasename(node->getFilePath());
+    TypeCheckError const error =
+        node->isStd()
+            ? TypeCheckError(node->getSpan(),
+                             "No module named `{}` in the standard library (a file of your own "
+                             "is imported by path: `import \"{}.les\"`)",
+                             name, name)
+            : TypeCheckError(node->getSpan(), "Cannot find `{}` to import", node->getFilePath());
+    if (warningDiagnostics == nullptr) {
+      throw error;
+    }
+    recoverFromTypeError(error);
+    return result;
+  }
   registerTraitsFromImportedModule(result, importType->getDeclarationFilePath());
   auto addImportSymbol = [this, &importType](const std::string& name, llvm::SMRange declSpan) {
     if (!name.empty()) {

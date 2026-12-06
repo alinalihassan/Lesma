@@ -1,0 +1,14 @@
+// A list literal passed to a module-qualified function takes its type from the parameter,
+// as it does for an unqualified call: `[0, 255]` is a `list<uint8>` here.
+import "list_literal_argument_qualified_call_mod.les" as m
+
+if m.count([1, 2]) != 2 {
+  exit(1)
+}
+if m.total([0, 255, 10]) != 265 {
+  exit(2)
+}
+let empty: list<uint8> = []
+if m.count(empty) != 0 {
+  exit(3)
+}

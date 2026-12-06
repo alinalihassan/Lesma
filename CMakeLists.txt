@@ -222,6 +222,7 @@ set(COMMON_SOURCES
   src/liblesma/Symbol/TypeUtils.cpp
   src/liblesma/Driver/Driver.cpp
   src/liblesma/Driver/FormatCommand.cpp
+  src/liblesma/Driver/ProjectManifest.cpp
   )
 
 
@@ -369,6 +370,8 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources_embedded_stdlib ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_embedded_stdlib PROPERTIES
                          WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "LESMA_STDLIB=embedded")
+    # `lesma run` / `lesma compile` on a project (les.json).
+    add_test(test_lesma_project ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_project.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
   endif (BASH_PROGRAM)
 
   add_test(AllTestsInMain ${TESTS_NAME})

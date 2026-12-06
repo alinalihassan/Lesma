@@ -1,0 +1,10 @@
+// A generic function and a generic class method from another module call that module's private
+// functions; each specialization picks its overload (`bracket(str)` / `bracket(int)`).
+import "generic_code_calls_private_helper_mod.les" as m
+
+if m.wrap("a") != "[a]" or m.wrap(3) != "#3" {
+  exit(1)
+}
+if m.Shelf<str>("b").label() != "[b]" or m.Shelf<int>(4).label() != "#4" {
+  exit(2)
+}

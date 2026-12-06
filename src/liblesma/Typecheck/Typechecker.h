@@ -476,6 +476,14 @@ class Typechecker final : public ASTVisitor {
    *  (null for a free function). */
   [[nodiscard]] auto functionWithSignatureErrorsNamed(const std::vector<Value*>& candidates,
                                                       Type* declaredInClass) const -> Value*;
+  /** In generic code, marks this module's non-exported functions named \p name as called from
+   *  it, so the modules that instantiate the code can link to them
+   * (`Value::isCalledFromGenericCode`). */
+  void markPrivateFunctionsCalledFromGenericCode(const std::string& name);
+  /** Whether \p node is an integer literal or its negation (`5`, `-5`). */
+  [[nodiscard]] static auto isIntegerLiteral(const Expression* node) -> bool;
+  /** Retypes the list, dict and integer literal arguments of \p call by the parameters of the
+   *  first candidate they fit; returns whether one did (\p argTypes then holds the new types). */
   auto retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                                       const std::vector<Value*>& candidates,
                                       std::vector<Type*>& argTypes,
