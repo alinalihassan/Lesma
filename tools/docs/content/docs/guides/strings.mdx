@@ -27,7 +27,7 @@ Indexes and lengths throughout this page are byte positions. For ASCII text, a b
 
 ## Indexing and slicing
 
-`s[i]` is the one-byte string at position `i`, counting from 0. `get(i)` (or its alias `charAt(i)`) does the same but returns `null` when `i` is out of range:
+`s[i]` is the one-byte string at position `i`, counting from 0; an index outside the string stops the program with `Index out of range`, as it does for a list. `get(i)` (or its alias `charAt(i)`) does the same but returns `null` when `i` is out of range:
 
 ```les
 let word = "Lesma"
@@ -43,10 +43,6 @@ a
 e
 null
 ```
-
-<Callout type="warn">
-`s[i]` does not check its index: reading past the end gives garbage instead of an error. Use `get(i)` when the index might be out of range.
-</Callout>
 
 `slice(start, end)` returns the bytes from `start` up to, but not including, `end`. Negative positions count from the end, and positions past either end are clamped, as in Python's `s[start:end]`. `slice(start)` goes to the end of the string. `substring(start, length)` takes a length instead of an end position:
 
@@ -342,7 +338,7 @@ Together they let you work with character codes, for example to shift letters:
 ```les
 func rot13(text: str) -> str {
   let out = StringBuilder()
-  for i in range(0, text.len()) {
+  for i in range(text.len()) {
     let b = text.byteAt(i)
     if b >= ord("a") and b <= ord("z") {
       out.append(chr((b - ord("a") + 13) % 26 + ord("a")))
@@ -391,7 +387,7 @@ let word = "hey"
 for b in word {
   print(b)
 }
-for i in range(0, word.len()) {
+for i in range(word.len()) {
   print(word[i])
 }
 ```
@@ -430,8 +426,8 @@ Build a new string with `slice` and `+` when other code may hold the old one.
 | --- | --- |
 | `len()` | Length in bytes |
 | `isEmpty()` | Whether the length is 0 |
-| `s[i]` | The one-byte string at `i` (unchecked) |
-| `s[i] = c` | Replaces the byte at `i` with the first byte of `c`, in place |
+| `s[i]` | The one-byte string at `i`; stops the program when out of range |
+| `s[i] = c` | Replaces the byte at `i` with the first byte of `c`, in place; stops the program when out of range |
 | `get(i)`, `charAt(i)` | The one-byte string at `i`, or `null` |
 | `slice(start)`, `slice(start, end)` | Bytes from `start` to `end` (exclusive); negative counts from the end |
 | `substring(start, length)` | `length` bytes from `start` |

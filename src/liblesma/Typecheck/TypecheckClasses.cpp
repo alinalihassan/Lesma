@@ -336,6 +336,25 @@ auto Typechecker::enterGenericScope(const std::string& blockName,
   return scope;
 }
 
+auto Typechecker::typeStoresInline(Type* type, Type* inner) -> bool {
+  if (type == nullptr) {
+    return false;
+  }
+  if (type == inner) {
+    return true;
+  }
+  if (type->is(BaseType::TY_UNION)) {
+    return llvm::any_of(type->getUnionMembers(),
+                        [inner](Type* member) -> bool { return typeStoresInline(member, inner); });
+  }
+  if (type->is(BaseType::TY_TUPLE)) {
+    return llvm::any_of(type->getFields(), [inner](const Field* field) -> bool {
+      return typeStoresInline(field->type, inner);
+    });
+  }
+  return false;
+}
+
 auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
@@ -376,6 +395,15 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
       payloadTypes.reserve(value.payloadTypes.size());
       for (TypeExpr* payloadTypeExpr : value.getPayloadTypes()) {
         payloadTypes.push_back(resolveType(result, payloadTypeExpr));
+        // An enum is stored inline, so one that held itself would have no size (codegen
+        // recursed until the stack ran out).
+        if (typeStoresInline(payloadTypes.back(), enumTypePtr)) {
+          throw TypeCheckError(
+              value.span,
+              "Enum '{0}' cannot hold itself directly in variant '{1}': put the nested value "
+              "behind a reference, such as list<{0}> or a class that holds one",
+              node->getIdentifier(), value.name);
+        }
       }
       auto field = std::make_unique<Field>(value.name, enumTypePtr);
       field->setDeclarationSpan(value.span);

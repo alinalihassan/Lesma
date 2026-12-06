@@ -1,0 +1,7 @@
+// An enum is stored inline, so it cannot hold itself directly (the compiler used to crash).
+enum Expr {
+  Num(int)
+  Neg(Expr)
+}
+
+let e = Expr.Num(1)

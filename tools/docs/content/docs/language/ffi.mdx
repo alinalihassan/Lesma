@@ -64,9 +64,7 @@ mistake. `float32` values can be made from integers (`4 as float32`), but a `flo
 converted to `float32` yet.
 
 C structs and unions have no Lesma equivalent; pass a pointer to memory you lay out yourself, as
-described under [Pointers](#pointers). C callbacks are not supported either: a Lesma function value
-is not a C function pointer, and passing one where C expects a function pointer (`qsort`'s
-comparator, say) compiles but crashes when C calls it.
+described under [Pointers](#pointers).
 
 ## Strings
 
@@ -181,8 +179,8 @@ func extern strtol(text: cstr, end: *int, base: int32) -> int
 func parseHex(text: str) -> (int, int) {
   var end: int = 0
   let start = text.cstr()
-  let value = strtol(start, &end, 16)
-  return (value, end - start as int)
+  let parsed = strtol(start, &end, 16)
+  return (parsed, end - start as int)
 }
 
 let value, used = parseHex("ff zz")
@@ -211,13 +209,13 @@ let count = 4
 let block = malloc(count * 8)
 let base = block as int
 
-for i in range(0, count) {
+for i in range(count) {
   let slot = (base + i * 8) as *int
   *slot = i * i
 }
 
 var total = 0
-for i in range(0, count) {
+for i in range(count) {
   total += *((base + i * 8) as *int)
 }
 print(total)
@@ -237,6 +235,35 @@ counted, and raw memory is not, so writing one through a pointer is rejected:
 ```text
 Error: Storing through `*` requires a raw pointer, got *str
 ```
+
+## Callbacks
+
+A C function that takes a function pointer, such as `qsort`'s comparator, takes a Lesma function:
+declare the parameter with a function type and pass a named function. C receives a pointer to its
+code:
+
+```les
+func extern qsort(base: *int8, count: int, size: int, compare: func(*int8, *int8) -> int32)
+
+func extern memcmp(a: *int8, b: *int8, n: int) -> int32
+
+func byByte(a: *int8, b: *int8) -> int32 {
+  return memcmp(a, b, 1)
+}
+
+var word = "dbca"
+qsort(word.cstr() as *int8, word.len(), 1, byByte)
+print(word)
+```
+
+```text
+abcd
+```
+
+The callback's parameter and return types must match what C passes and expects, here two
+`const void *` and an `int` (`int32`). A lambda that captures local variables cannot be passed, because C
+has nowhere to keep what it captured: the program stops with "A function that captures variables
+cannot be passed to a C function" when it tries.
 
 ## Safety
 

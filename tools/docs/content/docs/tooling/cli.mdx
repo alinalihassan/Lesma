@@ -56,9 +56,8 @@ lesma run path/to/project -- input.txt
 Options for `lesma` itself go before the file: `lesma run --release app.les`, not
 `lesma run app.les --release`.
 
-<Callout type="info">
-The standard library has no function to read the arguments yet.
-</Callout>
+The program reads them with `args()`, which returns them as a `list<str>` without the program's
+own name ([Console Input and Output](/docs/guides/console-io#command-line-arguments)).
 
 ## lesma compile
 
@@ -93,18 +92,18 @@ lesma compile --target wasm app.les      # writes ./app.wasm
 | `-g`, `--debug-info` | Emit debug information. With `compile`, you can set breakpoints by file and line in LLDB or GDB; the object file (`<output>.o`) is kept, because on macOS the debugger reads the DWARF from it. With `run`, the metadata shows up in `-d ir`. Works best without `--release`. |
 | `--no-warnings` | Do not print warnings. Errors are still printed. |
 | `-t`, `--timer` | Print how long each compiler phase took (reading, lexing, parsing, type checking, code generation, then linking or JIT and execution), with a line per file. |
-| `-d`, `--debug <what>...` | Print the compiler's intermediate output: `lexer` (tokens), `ast` (syntax tree), `ir` (LLVM IR), or `all`. With no value, `all`. |
+| `-d`, `--debug <what>...` | Print the compiler's intermediate output: `lexer` (tokens), `ast` (syntax tree), `ir` (LLVM IR), or `all`. With no value, `all`. Several values go one after another (`-d ir ast`) or comma-separated in the long form (`--debug=ir,ast`). |
 | `--time-passes` | Print how long each LLVM pass took. Passes only run on a cache miss: combine with `LESMA_NO_CACHE=1`. |
 | `--time-trace <file>` | Write a Chrome trace of the compilation (compiler phases and LLVM passes, on every thread), for [ui.perfetto.dev](https://ui.perfetto.dev). |
 | `--arc-debug` | At exit, report how many reference-counted objects are still alive. For finding leaks. |
 | `--arc-trace` | Print a line for every allocation, retain, release and free of a reference-counted object. |
 
-All diagnostic output goes to standard error. `-d` accepts several values, so it also takes the
-file name that follows it as a value and fails. Put another option between them:
+All diagnostic output goes to standard error. `-d` only takes the values above, so the file name
+can follow it directly:
 
 ```bash
-lesma run -d ir --release app.les    # optimized LLVM IR, then the program's output
-lesma compile app.les -d ir          # compile has no program arguments, so this order works too
+lesma run -d ir app.les              # LLVM IR, then the program's output
+lesma run --release -d ir ast app.les
 ```
 
 ## lesma fmt

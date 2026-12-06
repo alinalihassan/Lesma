@@ -1,0 +1,5 @@
+// `args()` is the program's own arguments, without its name: none here.
+let given = args()
+if given.len() != 0 {
+  exit(1)
+}

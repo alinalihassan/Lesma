@@ -8,7 +8,7 @@ The `json` module reads and writes JSON. This page shows how to parse text into 
 Import the names you use from the module:
 
 ```les
-from json import Json, JsonValue
+from json import Json
 
 match Json.parse("[1, 2, 3]") {
   Result.Ok(_) => print("valid JSON")
@@ -74,7 +74,7 @@ false
 ```
 
 <Callout type="warn">
-Indexing a dict with a key it does not have, `project["license"]`, ends the program. Read fields of parsed JSON with `get`, `getOr` or `has`, since the input decides which keys exist.
+Indexing a dict with a key it does not have, `project["license"]`, ends the program with `Key not found in dict`. Read fields of parsed JSON with `get`, `getOr` or `has`, since the input decides which keys exist.
 </Callout>
 
 `Json.parseArray(text)` does the same for a top-level array and gives you a `list<JsonValue>`. `Json.parse(text)` accepts either and returns a `JsonRoot` (an object or an array) for you to check:

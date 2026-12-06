@@ -165,7 +165,7 @@ class Version impl Parse<Version> {
 
 let v = Version.parse("1.4")
 if v is not null {
-  print(v.minor)
+  print("${v.major}.${v.minor}")
 }
 ```
 

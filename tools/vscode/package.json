@@ -20,7 +20,7 @@
   "engines": {
     "vscode": "^1.97.0"
   },
-  "main": "./client/out/extension",
+  "main": "./client/out/extension.js",
   "contributes": {
     "configuration": {
       "title": "Lesma",

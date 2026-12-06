@@ -309,9 +309,28 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
     addModuleAlias();
     return result;
   }
+  // `from m import name`: only what the module exports. A name it declares without `export`
+  // is an error here; one it does not declare at all is reported where it is used.
+  SymbolTable* importScope = getOrTypecheckImport(resolvedPath);
   for (const ImportedNameBinding& binding : node->getImportedNames()) {
     const std::string& name = binding.name;
     const std::string& alias = binding.alias;
+    if (importScope != nullptr) {
+      bool declared = false;
+      bool exported = false;
+      for (Value* symbol : importScope->getSymbols()) {
+        if (symbol != nullptr && symbol->getName() == name) {
+          declared = true;
+          exported = exported || symbol->isExported();
+        }
+      }
+      if (declared && !exported) {
+        recoverFromTypeError(
+            TypeCheckError(binding.nameSpan.isValid() ? binding.nameSpan : node->getSpan(),
+                           "`{}` is not exported by `{}`", name, getBasename(node->getFilePath())));
+        continue;
+      }
+    }
     const std::string localName = alias.empty() ? name : alias;
     llvm::SMRange const localSpan =
         !alias.empty() && binding.aliasSpan.isValid()

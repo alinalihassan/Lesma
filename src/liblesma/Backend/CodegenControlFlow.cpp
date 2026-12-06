@@ -685,12 +685,14 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
       llvm::Value* left = scrutinee->getLlvmValue();
       llvm::Value* right =
           cast(result, node->getSpan(), patternValue, scrutineeType)->getLlvmValue();
-      if (scrutineeType->is(BaseType::TY_ENUM)) {
-        llvm::Value* leftTag = builder->CreateExtractValue(left, {0U});
-        llvm::Value* rightTag = builder->CreateExtractValue(right, {0U});
-        return builder->CreateICmpEQ(leftTag, rightTag, "match.eq.enum");
-      }
-      if (scrutineeType->isOneOf({BaseType::TY_PTR, BaseType::TY_CLASS, BaseType::TY_STRING})) {
+      // As `==`: enums by variant and payload, a class through its `==` operator (a `str`
+      // pattern compared pointers here, so no string arm ever matched).
+      if (scrutineeType->is(BaseType::TY_ENUM) ||
+          scrutineeType->isOneOf({BaseType::TY_PTR, BaseType::TY_CLASS, BaseType::TY_STRING})) {
+        if (llvm::Value* equal =
+                emitValuesEqual(result, node->getSpan(), scrutineeType, left, right)) {
+          return equal;
+        }
         return builder->CreateICmpEQ(left, right, "match.eq.ptr");
       }
       if (scrutineeType->isFloatingPoint()) {

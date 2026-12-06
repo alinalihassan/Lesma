@@ -1,0 +1,4 @@
+// A function without `export` is not part of its module's interface.
+import "../success/export_private_names_mod.les"
+
+print(export_private_names_mod.secret())

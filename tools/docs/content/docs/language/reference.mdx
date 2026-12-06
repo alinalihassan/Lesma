@@ -102,9 +102,11 @@ These names are available in every file without an import. They are defined in t
 | Name | What it does | Page |
 | --- | --- | --- |
 | `print(value)` | write a value and a newline to standard output; accepts strings, numbers, `bool`s, lists, optionals and `Display` values | [Console I/O](/docs/guides/console-io) |
+| `eprint(text)` | write a string and a newline to standard error | [Console I/O](/docs/guides/console-io#printing-to-standard-error) |
 | `input()`, `input(prompt)` | read a line from standard input, without the newline | [Console I/O](/docs/guides/console-io) |
+| `args()` | the program's command-line arguments as a `list<str>`, without its own name | [Console I/O](/docs/guides/console-io#command-line-arguments) |
 | `exit(code)` | stop the program with an exit status | [Control Flow](/docs/language/control-flow#return-and-exit) |
-| `range(stop)`, `range(start, stop)`, `range(start, stop, step)` | integers for a `for` loop; `stop` is exclusive and `range(stop)` starts at 1 | [Control Flow](/docs/language/control-flow#over-a-range-of-numbers) |
+| `range(stop)`, `range(start, stop)`, `range(start, stop, step)` | integers for a `for` loop; `stop` is exclusive and `range(stop)` starts at 0 | [Control Flow](/docs/language/control-flow#over-a-range-of-numbers) |
 | `random(a, b)` | a pseudorandom integer between `a` and `b`, inclusive | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
 | `chr(byte)`, `ord(text)` | the one-byte string for a byte value, and back | [Strings](/docs/guides/strings) |
 | `str`, `StringBuilder` | text, and building text piece by piece | [Strings](/docs/guides/strings) |
@@ -118,7 +120,7 @@ These names are available in every file without an import. They are defined in t
 
 | Import | Contents | Page |
 | --- | --- | --- |
-| `import math` | `abs`, `floor`, `ceil`, `round`, trigonometry and more | [Math](/docs/guides/math) |
+| `import math` | `abs`, `min`, `max`, rounding, `sqrt`, `pow`, logarithms, trigonometry, `pi` and `e` | [Math](/docs/guides/math) |
 | `import time` | `sleep` | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
 | `import fs` | async file functions | [Working with Files](/docs/guides/working-with-files) |
 | `import json` | parse and write JSON | [JSON](/docs/guides/json) |

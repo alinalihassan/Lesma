@@ -1,9 +1,9 @@
 ---
 title: Math
-description: Absolute values, rounding and trigonometry from the math module, and how to reach the rest of the C math library.
+description: Absolute values, minimum and maximum, rounding, powers, roots, logarithms, trigonometry and the constants pi and e from the math module.
 ---
 
-The `math` module has absolute values, rounding and the basic trigonometric functions. This page lists them all and shows how to call the C math functions the module does not cover yet, such as `sqrt` and `pow`.
+The `math` module has absolute values, minimum and maximum, rounding, powers, roots and logarithms, the basic trigonometric functions and the constants `pi` and `e`. This page lists them all.
 
 Import the names you use, or import the module and qualify them:
 
@@ -36,6 +36,24 @@ print(abs(-0.25))
 12
 7
 0.25
+```
+
+## Minimum and maximum
+
+`min` and `max` take two integers or two floats and return the smaller or larger one, with the same type:
+
+```les
+import math
+
+print(math.min(3, 8))
+print(math.max(3, 8))
+print(math.max(-0.5, -2.0))
+```
+
+```text
+3
+8
+-0.5
 ```
 
 ## Rounding
@@ -75,56 +93,71 @@ print("${items} items fill ${pages} pages")
 
 ## Trigonometry
 
-`sin`, `cos` and `tan` take an angle in radians; `asin`, `acos` and `atan` return one. The module has no constant for pi, but `atan(1.0) * 4.0` computes it:
+`sin`, `cos` and `tan` take an angle in radians; `asin`, `acos` and `atan` return one. `math.pi` converts between degrees and radians:
 
 ```les
-from math import sin, cos, atan
+import math
 
-let pi = atan(1.0) * 4.0
 let degrees = 30.0
-let radians = degrees * pi / 180.0
-print(pi)
-print(sin(radians))
-print(cos(0.0))
+let radians = degrees * math.pi / 180.0
+print(math.pi)
+print(math.sin(radians))
+print(math.cos(0.0))
+print(math.atan(1.0) * 4.0)
 ```
 
 ```text
 3.14159
 0.5
 1
+3.14159
 ```
 
-## Other C math functions
+`math.pi` and `math.e` are `float` constants, printed with six significant digits like any `float`.
 
-`sqrt`, `pow`, `exp`, `log` and the rest of the C math library are not in the module yet. You can declare the ones you need with `func extern` and call them directly; they are part of every Lesma program's C runtime:
+## Powers, roots and logarithms
+
+`sqrt` is the square root and `pow(base, exponent)` raises `base` to a power. `exp(x)` is e to the power `x`, `log` is the natural logarithm and `log10` the base-10 one. All of them take and return `float`:
 
 ```les
-func extern sqrt(x: float) -> float
+import math
 
-func extern pow(base: float, exponent: float) -> float
-
-print(sqrt(2.0))
-print(pow(2.0, 10.0))
+print(math.sqrt(2.0))
+print(math.pow(2.0, 10.0))
+print(math.pow(8.0, 1.0 / 3.0))
+print(math.exp(1.0))
+print(math.log(math.e))
+print(math.log10(1000.0))
 ```
 
 ```text
 1.41421
 1024
+2
+2.71828
+1
+3
 ```
 
-See [Foreign Function Interface](/docs/language/ffi) for how `func extern` works.
+They follow C's math library for values outside their domain: `sqrt(-1.0)` is `nan` and `log(0.0)` is `-inf`, not an error.
 
 ## Function summary
 
 | Function | Returns |
 | --- | --- |
 | `abs(x: int) -> int`, `abs(x: float) -> float` | Absolute value |
+| `min(a, b)`, `max(a, b)` | The smaller or larger of two `int`s or two `float`s |
 | `floor(x: float) -> float` | Largest whole number not greater than `x` |
 | `ceil(x: float) -> float` | Smallest whole number not less than `x` |
 | `trunc(x: float) -> float` | `x` without its fractional part |
 | `round(x: float) -> int` | Nearest integer, halves away from zero |
+| `sqrt(x: float) -> float` | Square root |
+| `pow(base: float, exponent: float) -> float` | `base` raised to `exponent` |
+| `exp(x: float) -> float` | e raised to `x` |
+| `log(x: float) -> float`, `log10(x: float) -> float` | Natural and base-10 logarithm |
 | `sin(x)`, `cos(x)`, `tan(x)` | Sine, cosine and tangent of `x` radians |
 | `asin(x)`, `acos(x)`, `atan(x)` | Inverse functions, in radians |
+| `pi`, `e` | The constants π and e, as `float` |
 
 ## See also
 

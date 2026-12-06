@@ -212,9 +212,9 @@ import thread
 
 let hits = thread.AtomicInt(0)
 var workers: list<thread.Task<void>> = []
-for _ in range(0, 4) {
+for _ in range(4) {
   workers.push(thread.spawn(func() {
-    for _ in range(0, 1000) {
+    for _ in range(1000) {
       hits.add(1)
     }
   }))
@@ -254,9 +254,9 @@ class Account {
 let account = Account()
 let lock = thread.Mutex()
 var workers: list<thread.Task<void>> = []
-for _ in range(0, 4) {
+for _ in range(4) {
   workers.push(thread.spawn(func() {
-    for _ in range(0, 500) {
+    for _ in range(500) {
       lock.withLock(func() {
         account.balance += 1
       })
@@ -317,7 +317,7 @@ import thread
 
 let lines = thread.Channel<str>()
 let producer = thread.spawn(func() {
-  for i in range(0, 3) {
+  for i in range(3) {
     lines.send("line ${i}")
   }
   lines.close()

@@ -181,7 +181,7 @@ class Counter {
   }
 
   func incrementBy(n: int) {
-    for i in range(0, n) {
+    for i in range(n) {
       self.increment()
     }
   }
@@ -358,8 +358,6 @@ class Animal {
 }
 
 class Dog : Animal {
-  var tricks: int = 0
-
   func new(name: str) {
     super.new(self, name)
   }
@@ -472,7 +470,7 @@ class Connection {
 
 func work() {
   let c = Connection("db")
-  print("working")
+  print("working with ${c.name}")
 }
 
 work()
@@ -480,18 +478,18 @@ print("after work")
 
 var current = Connection("first")
 current = Connection("second")
-print("end of program")
+print("end of program, holding ${current.name}")
 ```
 
 ```text
 open db
-working
+working with db
 close db
 after work
 open first
 open second
 close first
-end of program
+end of program, holding second
 close second
 ```
 

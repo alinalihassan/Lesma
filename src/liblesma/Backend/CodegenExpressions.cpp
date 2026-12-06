@@ -546,9 +546,11 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
         throw CodegenError(node->getSpan(), "Illegal comparison of two different enums: {} and {}",
                            leftName, rightName);
       }
-      llvm::Value* leftVal = builder->CreateExtractValue(left->getLlvmValue(), {0});
-      llvm::Value* rightVal = builder->CreateExtractValue(right->getLlvmValue(), {0});
-      return makeBoolCompareResult(builder->CreateICmp(identity, leftVal, rightVal));
+      // The same variant holding equal payloads (comparing tags alone made
+      // `Shape.Circle(1.0) == Shape.Circle(2.0)` true).
+      llvm::Value* equal = emitEnumEquality(result, node->getSpan(), finalType,
+                                            left->getLlvmValue(), right->getLlvmValue());
+      return makeBoolCompareResult(isEqual ? equal : builder->CreateNot(equal, "enum.ne"));
     }
     if (finalType->isFloatingPoint() ||
         finalType->isOneOf({BaseType::TY_PTR, BaseType::TY_INT, BaseType::TY_BOOL})) {

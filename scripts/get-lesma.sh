@@ -32,37 +32,32 @@ ask() {
 # Exit if any command fails
 set -e
 
-# Check which OS the user has
-case $(uname | tr '[:upper:]' '[:lower:]') in
-  linux*)
-    export OS_NAME=linux
-    export FILE_NAME="browser_download_url.*Linux-x86_64.tar.gz"
-    ;;
-  darwin*)
-    export OS_NAME=osx
-    export FILE_NAME="browser_download_url.*Darwin-x86_64.tar.gz"
-    ;;
-  msys*)
-    export OS_NAME=windows
+# The release archive for this machine: Lesma-<system>-<processor>.tar.gz, as CPack names it
+# (Lesma-Darwin-arm64, Lesma-Linux-x86_64, ...).
+case $(uname -s) in
+  Linux | Darwin)
+    SYSTEM=$(uname -s)
     ;;
   *)
-    export OS_NAME=notset
+    echo "Lesma is not yet supported on Windows or other operating systems."
+    exit 1
     ;;
 esac
+PROCESSOR=$(uname -m)
+ARCHIVE="Lesma-${SYSTEM}-${PROCESSOR}.tar.gz"
 
-# Stop installation if it's an unsupported OS
-if [[ "$OS_NAME" == windows || "$OS_NAME" == notset ]]; then
-  echo "Lesma is not yet supported on Windows or other operating systems."
+# Download the latest release's archive for the platform
+echo "Downloading the latest Lesma release"
+RELEASE_URL=$(curl -fsSL https://api.github.com/repos/alinalihassan/Lesma/releases/latest \
+  | grep "browser_download_url.*/${ARCHIVE}\"" \
+  | cut -d '"' -f 4 \
+  | head -n 1)
+if [ -z "$RELEASE_URL" ]; then
+  echo "The latest release has no archive for this machine (${ARCHIVE})."
+  echo "Build Lesma from source instead: https://github.com/alinalihassan/Lesma#readme"
   exit 1
 fi
-
-# Download latest asset for the platform
-echo "Downloading the latest Lesma release"
-curl -s https://api.github.com/repos/alinalihassan/Lesma/releases/latest \
-| grep "$FILE_NAME" \
-| cut -d : -f 2,3 \
-| tr -d \" \
-| wget -qi -
+curl -fsSL -o "$ARCHIVE" "$RELEASE_URL"
 
 # Create Directory
 echo "Creating directory at $HOME/.lesma"

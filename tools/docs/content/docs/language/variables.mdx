@@ -86,6 +86,21 @@ total = 2.5
 Error: Cannot assign type float to variable of type int
 ```
 
+A `var` of a number type, `bool` or a raw pointer type may be declared with a type and no value; it starts at zero, `false` or a null pointer:
+
+```les
+var count: int
+var done: bool
+count += 3
+print("${count} ${done}")
+```
+
+```text
+3 false
+```
+
+Any other type needs an initial value, since there is no sensible default for a string, a collection or an object. `var s: str` is a compile error ("Variable s of type str needs an initial value"), and so is `var n: int?`: write `var n: int? = null`.
+
 The [Types](/docs/language/types) page lists the built-in types and how to convert between them.
 
 ## Several names at once
@@ -203,10 +218,6 @@ anonymous
 | `??=` | assign only if the current value is `null` |
 
 Assignment is a statement, not an expression: `x = y = 0` and `if (x = 1)` do not compile. The target can be a variable, a field (`point.x = 3`), an element (`items[0] = 5`) or a pointer dereference (`*ptr = 1`, see [FFI](/docs/language/ffi)).
-
-<Callout type="info">
-A `var` may be declared with a type and no value (`var total: int`), but the compiler does not yet check that it is assigned before it is read. Give every variable an initial value.
-</Callout>
 
 ## See also
 

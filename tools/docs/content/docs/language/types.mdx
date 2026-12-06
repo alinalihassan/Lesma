@@ -134,7 +134,7 @@ Lesma
 null
 ```
 
-The element types are inferred from a literal; an empty one needs an annotation (`var names: list<str> = []`). Reading past the end of a list stops the program with `Index out of range`, and reading a missing key with `stars["Go"]` stops it too; `get` returns an optional instead, which is `null` when the index or key is missing. The [Collections guide](/docs/guides/collections) covers every method, and [Tuples](/docs/language/tuples) covers fixed groups of values like `(int, str)`.
+The element types are inferred from a literal; an empty one needs an annotation (`var names: list<str> = []`). Reading past the end of a list stops the program with `Index out of range`, and reading a missing key with `stars["Go"]` stops it with `Key not found in dict`; `get` returns an optional instead, which is `null` when the index or key is missing. The [Collections guide](/docs/guides/collections) covers every method, and [Tuples](/docs/language/tuples) covers fixed groups of values like `(int, str)`.
 
 ## Optionals and null
 

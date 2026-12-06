@@ -35,7 +35,8 @@ builds it next to the compiler, in `build/Debug/lesma-lsp`; for an optimized bui
 ## VS Code
 
 The extension lives in `tools/vscode` in the repository. It adds syntax highlighting, starts
-`lesma-lsp`, and adds a Lesma: Run command that runs the active file.
+`lesma-lsp`, and adds a Lesma: Run command that runs the active file, plus Lesma: Run with Flags,
+which first asks for options such as `--release` or `-t` and passes them to `lesma run`.
 
 <Callout type="warn">
 The Lesma extension on the Visual Studio Marketplace (1.0.7, from 2023) predates `lesma-lsp`, so it

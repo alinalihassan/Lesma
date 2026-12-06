@@ -1,0 +1,4 @@
+// Reading a key that is not in the dict stops the program with "Key not found in dict" (it used
+// to exit without a word).
+let ages = {"ada": 36}
+print(ages["grace"])

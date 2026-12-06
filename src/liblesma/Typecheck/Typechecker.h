@@ -414,6 +414,10 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto isNullableType(Type* type) -> bool;
   /** Broad compatibility relation used for unions, matching, and coercion-aware checks. */
   auto isAssignableTo(Type* from, Type* to) -> bool;
+  /** Whether a value of \p type holds a value of \p inner in its own storage: it is \p inner,
+   *  or a union (an optional) or tuple with such a member. Classes, lists and dicts hold
+   *  references. */
+  [[nodiscard]] static auto typeStoresInline(Type* type, Type* inner) -> bool;
   /** Explicit `as` between raw memory views: raw pointer <-> raw pointer, raw pointer <-> 64-bit
    *  integer (see Type::isRawPointer). Never implicit. */
   [[nodiscard]] static auto isRawPointerCast(Type* from, Type* to) -> bool;

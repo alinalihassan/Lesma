@@ -26,6 +26,7 @@
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenTypeUtils.h"
 #include "liblesma/Backend/MangleUtils.h"
+#include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Symbol/Type.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
@@ -219,6 +220,125 @@ auto Codegen::emitEnumPayloadLoadFromSlot(llvm::Value* enumAllocaPtr, lesma::Typ
   llvm::Type* payloadLt = getStoredAggregateFieldLlvmType(payloadType);
   llvm::Value* payloadPtr = builder->CreateStructGEP(st, enumAllocaPtr, 1U, "enum.payload.ptr");
   return builder->CreateLoad(payloadLt, payloadPtr, "enum.payload");
+}
+
+auto Codegen::emitValuesEqual(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                              lesma::Type* type, llvm::Value* left, llvm::Value* right)
+    -> llvm::Value* {
+  if (type == nullptr || left == nullptr || right == nullptr ||
+      left->getType() != right->getType()) {
+    return nullptr;
+  }
+  if (type->is(BaseType::TY_ENUM)) {
+    return emitEnumEquality(result, span, type, left, right);
+  }
+  lesma::Type* classTy = type->is(BaseType::TY_PTR) ? type->getElementType() : type;
+  if (classTy != nullptr && classTy->is(BaseType::TY_CLASS) && left->getType()->isPointerTy()) {
+    auto const operatorName = OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL);
+    lesma::Value leftValue("", type, left);
+    lesma::Value rightValue("", type, right);
+    std::vector<lesma::Type*> paramTypes;
+    std::vector<llvm::Value*> paramsLLVM;
+    appendCallableArgument(&leftValue, paramTypes, paramsLLVM);
+    appendCallableArgument(&rightValue, paramTypes, paramsLLVM);
+    if (operatorName.has_value() &&
+        scope->lookupFunction(std::string{*operatorName}, paramTypes) != nullptr) {
+      auto equal =
+          callMethodByName(result, span, &leftValue, std::string{*operatorName}, {&rightValue});
+      return equal != nullptr ? equal->getLlvmValue() : nullptr;
+    }
+    return builder->CreateICmpEQ(left, right, "eq.ref");
+  }
+  if (left->getType()->isFloatingPointTy()) {
+    return builder->CreateFCmpOEQ(left, right, "eq.float");
+  }
+  if (left->getType()->isIntegerTy() || left->getType()->isPointerTy()) {
+    return builder->CreateICmpEQ(left, right, "eq");
+  }
+  return nullptr;
+}
+
+auto Codegen::emitEnumEquality(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                               lesma::Type* enumTy, llvm::Value* left, llvm::Value* right)
+    -> llvm::Value* {
+  llvm::Value* sameTag =
+      builder->CreateICmpEQ(builder->CreateExtractValue(left, {0U}),
+                            builder->CreateExtractValue(right, {0U}), "enum.eq.tag");
+  auto variants = enumTy->getEnumVariants();
+  // A payload of the enum's own type (through a recursive enum) is compared by tag only: this
+  // is expanded in place, and would never end.
+  bool const hasPayloads = llvm::any_of(variants, [](const EnumVariant* variant) -> bool {
+    return variant != nullptr && !variant->payloadTypes.empty();
+  });
+  if (!hasPayloads || llvm::is_contained(enumEqualityInProgress, enumTy)) {
+    return sameTag;
+  }
+  enumEqualityInProgress.push_back(enumTy);
+  auto substitute = [this, enumTy, &result](lesma::Type* type) -> lesma::Type* {
+    if (!currentGenericTypes.empty()) {
+      return substituteTypeForSpecializationEnv(type, currentGenericTypes);
+    }
+    if (const auto* env = specializedNominalEnvFor(result, enumTy); env != nullptr) {
+      return substituteTypeForSpecializationEnv(type, *env);
+    }
+    return type;
+  };
+
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  llvm::Type* enumLlvmTy = getOrCreateLlvmType(enumTy);
+  llvm::AllocaInst* leftSlot = createAllocaInEntry(parentFn, enumLlvmTy, "enum.eq.lhs");
+  llvm::AllocaInst* rightSlot = createAllocaInEntry(parentFn, enumLlvmTy, "enum.eq.rhs");
+  builder->CreateStore(left, leftSlot);
+  builder->CreateStore(right, rightSlot);
+  llvm::BasicBlock* dispatchBlock = createBlock("enum.eq.payload", parentFn);
+  llvm::BasicBlock* mergeBlock = createBlock("enum.eq.done", parentFn);
+  std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incomings;
+  incomings.emplace_back(builder->getFalse(), builder->GetInsertBlock());
+  builder->CreateCondBr(sameTag, dispatchBlock, mergeBlock);
+
+  builder->SetInsertPoint(dispatchBlock);
+  llvm::Value* tag = emitTagLoad(enumTy, leftSlot, "enum.eq.which");
+  // Variants without a payload are equal once their tags are.
+  llvm::BasicBlock* noPayloadBlock = createBlock("enum.eq.same", parentFn);
+  auto* dispatch =
+      builder->CreateSwitch(tag, noPayloadBlock, static_cast<unsigned>(variants.size()));
+  builder->SetInsertPoint(noPayloadBlock);
+  incomings.emplace_back(builder->getTrue(), noPayloadBlock);
+  builder->CreateBr(mergeBlock);
+  for (unsigned index = 0; index < variants.size(); ++index) {
+    const EnumVariant* variant = variants[index];
+    if (variant == nullptr || variant->payloadTypes.empty()) {
+      continue;
+    }
+    llvm::BasicBlock* variantBlock = createBlock("enum.eq." + variant->name, parentFn);
+    dispatch->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tag->getType(), index)),
+                      variantBlock);
+    builder->SetInsertPoint(variantBlock);
+    llvm::Value* leftPayload = emitEnumPayloadLoadFromSlot(leftSlot, enumTy, index);
+    llvm::Value* rightPayload = emitEnumPayloadLoadFromSlot(rightSlot, enumTy, index);
+    llvm::Value* equal = builder->getTrue();
+    bool const single = variant->payloadTypes.size() == 1U;
+    for (unsigned i = 0; i < variant->payloadTypes.size(); ++i) {
+      llvm::Value* leftPart = single ? leftPayload : builder->CreateExtractValue(leftPayload, {i});
+      llvm::Value* rightPart =
+          single ? rightPayload : builder->CreateExtractValue(rightPayload, {i});
+      if (llvm::Value* partEqual = emitValuesEqual(
+              result, span, substitute(variant->payloadTypes[i]), leftPart, rightPart)) {
+        equal = builder->CreateAnd(equal, partEqual, "enum.eq.part");
+      }
+    }
+    incomings.emplace_back(equal, builder->GetInsertBlock());
+    builder->CreateBr(mergeBlock);
+  }
+  enumEqualityInProgress.pop_back();
+
+  builder->SetInsertPoint(mergeBlock);
+  llvm::PHINode* phi =
+      builder->CreatePHI(builder->getInt1Ty(), static_cast<unsigned>(incomings.size()), "enum.eq");
+  for (const auto& [value, block] : incomings) {
+    phi->addIncoming(value, block);
+  }
+  return phi;
 }
 
 auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,

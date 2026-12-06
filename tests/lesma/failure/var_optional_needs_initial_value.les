@@ -1,0 +1,3 @@
+// Nor has an optional: without a value it was not `null`.
+var count: int?
+print(count)

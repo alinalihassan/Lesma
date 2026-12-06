@@ -1,0 +1,23 @@
+// A recursive enum goes through a reference: a list of itself.
+enum Expr {
+  Num(int)
+  Sum(list<Expr>)
+
+  func value() -> int {
+    return match self {
+      Num(n) => n
+      Sum(parts) => {
+        var total = 0
+        for part in parts {
+          total += part.value()
+        }
+        total
+      }
+    }
+  }
+}
+
+let tree = Expr.Sum([Expr.Num(1), Expr.Sum([Expr.Num(2), Expr.Num(3)])])
+if tree.value() != 6 {
+  exit(1)
+}

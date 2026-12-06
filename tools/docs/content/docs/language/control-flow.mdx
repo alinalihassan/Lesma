@@ -68,7 +68,7 @@ Use `while true { ... }` with a `break` for a loop whose exit is in the middle.
 `range` produces a sequence of integers. The end is exclusive:
 
 ```les
-for i in range(0, 3) {
+for i in range(3) {
   print(i)
 }
 print("--")
@@ -91,11 +91,7 @@ for i in range(10, 0, -4) {
 | --- | --- |
 | `range(start, stop)` | `start`, `start + 1`, ... up to but not including `stop` |
 | `range(start, stop, step)` | from `start` in steps of `step`; a negative step counts down, and a step of `0` produces nothing |
-| `range(stop)` | the same as `range(1, stop)` |
-
-<Callout type="warn">
-`range(stop)` starts at 1, not 0: `range(3)` yields `1` and `2`. Write `range(0, n)` when you want `n` values starting at zero.
-</Callout>
+| `range(stop)` | the same as `range(stop)`: `stop` values starting at 0 |
 
 ### Over lists, dicts and strings
 
@@ -204,7 +200,7 @@ checking an even day
 even
 ```
 
-Patterns can be integer or `bool` literals (a negative number such as `-1` works too), or enum variants. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
+Patterns can be integer, `bool` or string literals (a negative number such as `-1` works too), or enum variants. A string arm matches when the text is equal. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
 
 ```les
 enum Shape {
@@ -234,9 +230,25 @@ print(area(Shape.Empty))
 
 A match on any other type needs an `else` arm, even when the listed values cover every case ("Non-exhaustive match requires an else arm"). Each arm lists one pattern. [Enums](/docs/language/enums) has more on payloads, `Result` and variant shorthand.
 
-<Callout type="warn">
-Matching a `str` against string literals does not work in the current compiler: the arms never match. Compare strings with `if` and `==` instead.
-</Callout>
+Matching a `str` compares its content with each literal:
+
+```les
+func greet(language: str) -> str {
+  return match language {
+    "en" => "hello"
+    "fr" => "bonjour"
+    else => "?"
+  }
+}
+
+print(greet("fr"))
+print(greet("de"))
+```
+
+```text
+bonjour
+?
+```
 
 ## `return` and `exit`
 

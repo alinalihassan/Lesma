@@ -39,10 +39,10 @@ Run all commands from `tools/vscode`:
 
 For local development in VS Code:
 
-1. Open `tools/vscode`.
-2. Start the `watch` task.
-3. Launch the `Launch Client` debug configuration.
-4. Open a `.les` file in the Extension Development Host.
+1. Open the repository root in VS Code (the launch configurations are in its `.vscode/launch.json`).
+2. Launch the `Lesma: Run Extension` debug configuration (`Lesma: Run Extension (watch)` rebuilds
+   as you edit).
+3. Open a `.les` file in the Extension Development Host.
 
 ## Troubleshooting
 

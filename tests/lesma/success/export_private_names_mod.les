@@ -1,0 +1,20 @@
+// Support module for the failure tests export_private_*: only `open` and `Shown` are exported.
+func secret() -> int {
+  return 1
+}
+
+class Hidden {
+  var x: int
+}
+
+export class Shown {
+  var x: int
+}
+
+export func open() -> int {
+  return secret() + Hidden(1).x
+}
+
+if open() != 2 {
+  exit(1)
+}
