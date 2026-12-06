@@ -6,3 +6,6 @@
 /build/
 /.source/
 /.wrangler/
+
+# The compiler built for the web (scripts/build-web.sh --install)
+/public/lesma/

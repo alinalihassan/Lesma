@@ -6,7 +6,7 @@ import { newErrorAction } from '@/playground/store/actions/ui'
 import type { Dispatcher } from './utils'
 
 /**
- * Runs the current workspace on the playground API (`POST /v2/run`).
+ * Compiles and runs the current workspace in the page (see `LocalClient`).
  */
 export const runFileDispatcher: Dispatcher = async (dispatch: DispatchFn, getState: StateProvider) => {
   const { workspace, settings } = getState()
@@ -30,10 +30,8 @@ export const runFileDispatcher: Dispatcher = async (dispatch: DispatchFn, getSta
 
   dispatch(newProgramStartAction())
   try {
-    const { events } = await client.run(files, runOptions)
-    for (const ev of events) {
-      dispatch(newProgramWriteAction(ev))
-    }
+    // Output is shown as it arrives (a program compiled in the page streams it).
+    await client.run(files, runOptions, (ev) => dispatch(newProgramWriteAction(ev)))
   } catch (e) {
     dispatch(newErrorAction(e instanceof Error ? e.message : String(e)))
   } finally {

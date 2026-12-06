@@ -107,7 +107,11 @@ endif ()
 # Drop unreferenced code and dylibs from the compiler binaries: LLVM's static libraries list
 # dependencies (e.g. libz3) that Lesma never calls, and every listed dylib costs dyld time on each
 # `lesma` invocation. JIT-ed programs only resolve libc symbols from the process, never ours.
-if (APPLE)
+if (EMSCRIPTEN)
+  # The compiler as WebAssembly (scripts/build-web.sh): it throws and catches C++ exceptions.
+  add_compile_options(-fwasm-exceptions)
+  add_link_options(-fwasm-exceptions)
+elseif (APPLE)
   add_link_options(LINKER:-dead_strip LINKER:-dead_strip_dylibs)
 elseif (UNIX)
   add_link_options(LINKER:--as-needed)
@@ -150,6 +154,16 @@ list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
 include(HandleLLVMOptions)
 add_definitions(${LLVM_DEFINITIONS})
 llvm_map_components_to_libnames(LLVM_LIBS core support demangle native orcjit linker ipo passes bitreader bitwriter transformutils)
+# `lesma compile --target wasm` needs LLVM's WebAssembly backend (the pinned toolchain has it).
+if ("WebAssembly" IN_LIST LLVM_TARGETS_TO_BUILD)
+  set(LESMA_WASM_TARGET ON)
+  llvm_map_components_to_libnames(LLVM_WASM_LIBS webassemblycodegen webassemblyasmparser webassemblydesc webassemblyinfo)
+  list(APPEND LLVM_LIBS ${LLVM_WASM_LIBS})
+  list(REMOVE_DUPLICATES LLVM_LIBS)
+else ()
+  set(LESMA_WASM_TARGET OFF)
+endif ()
+message(STATUS "WebAssembly target: ${LESMA_WASM_TARGET}")
 
 # LLD configuration
 find_package(LLD CONFIG REQUIRED)
@@ -158,6 +172,11 @@ if (DEFINED LLD_VERSION AND NOT LLD_VERSION VERSION_EQUAL LLVM_PACKAGE_VERSION)
   message(WARNING "LLD ${LLD_VERSION} does not match LLVM ${LLVM_PACKAGE_VERSION}; use the same release for both")
 endif ()
 set(LLD_LIBS lldCommon lldELF lldCOFF lldMachO)
+if (LESMA_WASM_TARGET AND TARGET lldWasm)
+  list(APPEND LLD_LIBS lldWasm)
+else ()
+  set(LESMA_WASM_TARGET OFF)
+endif ()
 
 # When LLD is only available as shared libraries (Homebrew), those libraries load a second copy
 # of LLVM (libLLVM.dylib). Keep them out of the compiler binary and put the linker behind a small
@@ -202,6 +221,7 @@ set(COMMON_SOURCES
   src/liblesma/Typecheck/TypecheckNarrowing.cpp
   src/liblesma/Typecheck/TypecheckTypes.cpp
   src/liblesma/Backend/CodegenVisit.cpp
+  src/liblesma/Backend/CodegenWasm.cpp
   src/liblesma/Backend/CodegenCalls.cpp
   src/liblesma/Backend/CodegenClasses.cpp
   src/liblesma/Backend/CodegenControlFlow.cpp
@@ -249,7 +269,15 @@ function(lesma_link_executable target)
   # libraries (~19k exported symbols) is coalesced against libc++ and libSystem by dyld at each
   # launch, which was ~2/3 of `lesma --version`. JIT-ed programs resolve only libc symbols from the
   # process, and the LLD shim module carries its own LLVM.
-  if (APPLE)
+  if (EMSCRIPTEN)
+    # A module factory (tools/wasm/compiler.mjs makes one instance per compile and calls `main`
+    # itself) for browsers, workers and Node, with its virtual file system exposed: the caller
+    # writes the sources and the sysroot there and reads the result back.
+    target_link_options(${target} PRIVATE
+      -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createLesma -sENVIRONMENT=web,worker,node
+      -sINVOKE_RUN=0 -sEXIT_RUNTIME=1 -sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,NODEFS
+      -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=67108864 -sSTACK_SIZE=8388608 -lnodefs.js)
+  elseif (APPLE)
     target_link_options(${target} PRIVATE LINKER:-exported_symbols_list,/dev/null)
   elseif (UNIX)
     # Identifies the compiler build (Codegen::compilerBuildIdentity), as LC_UUID does on macOS.
@@ -289,6 +317,24 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${LESMA_LLVM_PREFIX}/lib/lesm
   install(FILES ${LESMA_RUNTIME_LIBS} DESTINATION lib/lesma/runtime)
 endif ()
 
+# WebAssembly programs link Emscripten's standalone libc (see Codegen::linkWasmExecutable), built
+# once by scripts/build-wasm-runtime.sh and shipped beside the compiler.
+set(LESMA_WASM_RUNTIME_DIR
+    "${LESMA_TOOLCHAIN_DIR}/wasm-runtime-${LESMA_TOOLCHAIN_EMSCRIPTEN_VERSION}-r${LESMA_TOOLCHAIN_LESMA_WASM_RUNTIME_REVISION}"
+    CACHE PATH "Emscripten runtime libraries for wasm (scripts/build-wasm-runtime.sh --prefix)")
+if (LESMA_WASM_TARGET)
+  target_compile_definitions(${LIB_NAME} PUBLIC LESMA_WASM_TARGET=1)
+  if (EXISTS "${LESMA_WASM_RUNTIME_DIR}/wasm/crt1.o")
+    file(GLOB LESMA_WASM_RUNTIME_LIBS "${LESMA_WASM_RUNTIME_DIR}/wasm/*")
+    file(COPY ${LESMA_WASM_RUNTIME_LIBS} DESTINATION "${CMAKE_BINARY_DIR}/lesma-runtime/wasm")
+    install(FILES ${LESMA_WASM_RUNTIME_LIBS} DESTINATION lib/lesma/runtime/wasm)
+    set(LESMA_WASM_RUNTIME ON)
+  else ()
+    message(STATUS "No WebAssembly runtime in ${LESMA_WASM_RUNTIME_DIR}: `lesma compile --target wasm` cannot link (run scripts/build-wasm-runtime.sh)")
+    set(LESMA_WASM_RUNTIME OFF)
+  endif ()
+endif ()
+
 if (LESMA_LLD_SHIM)
   # Placed next to the compiler executables; Codegen::loadLldShim looks there, then in ../lib.
   add_library(lesma_lld MODULE src/liblesma/Backend/LldShim.cpp)
@@ -297,6 +343,10 @@ if (LESMA_LLD_SHIM)
     target_link_libraries(lesma_lld PRIVATE lldCommon lldMachO LLVM)
   else ()
     target_link_libraries(lesma_lld PRIVATE lldCommon lldELF LLVM)
+  endif ()
+  if (LESMA_WASM_TARGET)
+    target_link_libraries(lesma_lld PRIVATE lldWasm)
+    target_compile_definitions(lesma_lld PRIVATE LESMA_WASM_TARGET=1)
   endif ()
   set_target_properties(lesma_lld PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
@@ -338,6 +388,14 @@ if (LESMA_BUILD_CLI)
               build-stdlib-objects $<TARGET_FILE_DIR:${CLI_NAME}>/stdlib-objects
       COMMENT "Compiling the stdlib's objects"
       VERBATIM)
+    if (LESMA_WASM_TARGET AND LESMA_WASM_RUNTIME)
+      # The same for WebAssembly programs, into the same directory (names carry the target).
+      add_custom_command(TARGET ${CLI_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E env ${STDLIB_OBJECT_ENV} $<TARGET_FILE:${CLI_NAME}>
+                build-stdlib-objects --target wasm $<TARGET_FILE_DIR:${CLI_NAME}>/stdlib-objects
+        COMMENT "Compiling the stdlib's objects for WebAssembly"
+        VERBATIM)
+    endif ()
   endif ()
 endif ()
 
@@ -370,6 +428,18 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources_embedded_stdlib ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_embedded_stdlib PROPERTIES
                          WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "LESMA_STDLIB=embedded")
+    # The WebAssembly target: every test compiled with --target wasm and run in Node (24 or
+    # newer, for 64-bit memories).
+    find_program(NODE_PROGRAM node)
+    if (LESMA_WASM_TARGET AND LESMA_WASM_RUNTIME AND NODE_PROGRAM)
+      execute_process(COMMAND ${NODE_PROGRAM} -p "process.versions.node.split('.')[0]"
+                      OUTPUT_VARIABLE NODE_MAJOR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+      if (NODE_MAJOR GREATER_EQUAL 24)
+        add_test(test_lesma_sources_wasm ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+        set_tests_properties(test_lesma_sources_wasm PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                             ENVIRONMENT "LESMA_TEST_WASM=1")
+      endif ()
+    endif ()
     # `lesma run` / `lesma compile` on a project (les.json).
     add_test(test_lesma_project ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_project.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
   endif (BASH_PROGRAM)

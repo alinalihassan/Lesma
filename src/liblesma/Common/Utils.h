@@ -52,6 +52,8 @@ struct CLIOptions {
   std::string timeTraceFile;
   /** `lesma run file.les a b` or `lesma run -- a b`: the program's own arguments (`a`, `b`). */
   std::vector<std::string> programArgs;
+  /** `--target wasm`: build for WebAssembly instead of the host; empty: the host. */
+  std::string target;
 };
 
 /** Smallest event (microseconds) a `--time-trace` keeps; Lesma's programs compile in

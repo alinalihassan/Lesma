@@ -19,11 +19,14 @@ using namespace lesma;
 
 namespace {
 
-// `lesma compile src/app.les` -> `./app`. A source without an extension gets `.out` appended so
-// the default can never overwrite the input file.
-auto defaultExecutableName(const std::string& sourceFile) -> std::string {
+// `lesma compile src/app.les` -> `./app` (`./app.wasm` for WebAssembly). A source without an
+// extension gets `.out` appended so the default can never overwrite the input file.
+auto defaultExecutableName(const std::string& sourceFile, bool wasm) -> std::string {
   std::filesystem::path const source(sourceFile);
   std::string const stem = source.stem().string();
+  if (wasm) {
+    return (stem.empty() ? "a" : stem) + ".wasm";
+  }
   if (stem.empty()) {
     return "a.out";
   }
@@ -92,6 +95,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   bool arcTrace = false;
   bool timePasses = false;
   std::string timeTraceFile;
+  std::string target;
 
   CLI::App app{"Lesma programming language", "lesma"};
   app.set_version_flag("-v,--version", LESMA_VERSION, "Print the Lesma version");
@@ -105,6 +109,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       app.add_subcommand("build-stdlib-objects", "Compile the stdlib's objects")->group("");
   std::string stdlibObjectDir;
   stdlibObjects->add_option("dir", stdlibObjectDir, "Output directory")->required();
+  stdlibObjects->add_option("--target", target, "Target platform");
   app.require_subcommand();
 
   // Without a source file, `run` and `compile` build the project of the current directory (the
@@ -120,6 +125,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   compile->add_option("-o,--output", output,
                       "Output executable (default: the source file name without its extension, in "
                       "the current directory; for a project, build/<name> beside its les.json)");
+  compile->add_option("--target", target,
+                      "Build for another platform: wasm (a WebAssembly module with a 64-bit "
+                      "memory that needs only WASI; run it with tools/wasm/run.mjs)");
   fmt->add_option("-w,--width", formatWidth, "Doc layout ribbon width")->check(CLI::PositiveNumber);
   // add_flag(bool&) uses lexical_cast on flag values; it fails with "--timer = true" on CLI11 2.6.
   auto addFlag = [](CLI::App* sub, const std::string& name, bool& target,
@@ -194,7 +202,10 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
         file = manifest->entry.string();
         // A project's executable goes to its build directory, wherever the compiler is run.
         if (output.empty() && compile->parsed()) {
-          std::filesystem::path const executable = manifest->defaultExecutablePath();
+          std::filesystem::path executable = manifest->defaultExecutablePath();
+          if (!target.empty()) {
+            executable += ".wasm";
+          }
           std::error_code ec;
           std::filesystem::create_directories(executable.parent_path(), ec);
           if (ec) {
@@ -222,7 +233,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                                            : CliCommand::Compile,
       .file = file.empty() ? std::string{} : std::filesystem::absolute(file).string(),
       .output = stdlibObjects->parsed() ? std::filesystem::absolute(stdlibObjectDir).string()
-                : output.empty()        ? defaultExecutableName(file)
+                : output.empty()        ? defaultExecutableName(file, !target.empty())
                                         : output,
       .fmtPaths = std::move(fmtPaths),
       .debug = debug,
@@ -237,6 +248,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .timePasses = timePasses,
       .timeTraceFile = timeTraceFile,
       .programArgs = std::move(programArgs),
+      .target = target,
   });
 }
 
@@ -249,7 +261,7 @@ auto main(int argc, char** argv) -> int {
     exitNow(Driver::formatPaths(options->fmtPaths, options->formatWidth));
   }
   if (options->command == CliCommand::BuildStdlibObjects) {
-    exitNow(Driver::buildStdlibObjects(options->output));
+    exitNow(Driver::buildStdlibObjects(options->output, options->target));
   }
 
   auto debugFlags = parseDebugFlags(options->debug);
@@ -268,6 +280,7 @@ auto main(int argc, char** argv) -> int {
       .timePasses = options->timePasses,
       .timeTraceFile = options->timeTraceFile,
       .programArgs = options->programArgs,
+      .target = options->target,
   });
   exitNow(options->jit ? Driver::run(std::move(driverOptions))
                        : Driver::compile(std::move(driverOptions)));

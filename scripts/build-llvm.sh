@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the LLVM and LLD that Lesma links statically, as Rust, Swift and Zig build their own:
-# a pinned source release (tools/llvm/toolchain.env), static libraries only, the AArch64 and X86
-# targets, and no optional host libraries (zlib, zstd, z3, libxml2, libedit, ...), so the compiler
+# a pinned source release (tools/llvm/toolchain.env), static libraries only, the AArch64, X86 and
+# WebAssembly targets, and no optional host libraries (zlib, zstd, z3, libxml2, libedit, ...), so the compiler
 # depends on nothing beyond the C/C++ runtime of the system.
 #
 #   scripts/build-llvm.sh            # build and install (skipped when already installed)
@@ -96,7 +96,7 @@ cmake -G Ninja -S "${SRC}/llvm" -B "${WORK}/build" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="${PREFIX}" \
   -DLLVM_ENABLE_PROJECTS=lld \
-  -DLLVM_TARGETS_TO_BUILD="AArch64;X86" \
+  -DLLVM_TARGETS_TO_BUILD="AArch64;X86;WebAssembly" \
   -DBUILD_SHARED_LIBS=OFF \
   -DLLVM_BUILD_LLVM_DYLIB=OFF \
   -DLLVM_LINK_LLVM_DYLIB=OFF \

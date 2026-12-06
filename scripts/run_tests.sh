@@ -52,6 +52,13 @@ LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
 # instead of the default debug build.
 [ "${LESMA_TEST_RELEASE:-0}" = 1 ] || LESMA_TEST_RELEASE=0
 
+# LESMA_TEST_WASM=1 tests the WebAssembly target instead of the host: every test is built with
+# `lesma compile --target wasm` and the module run in Node (tools/wasm/run.mjs; Node 24+ for
+# 64-bit memories). Tests named in tests/lesma/wasm-skip.txt need what a WebAssembly module does
+# not have (threads, a file system) and are skipped.
+[ "${LESMA_TEST_WASM:-0}" = 1 ] || LESMA_TEST_WASM=0
+LESMA_TEST_WASM_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/wasm-skip.txt" 2>/dev/null | tr '\n' ' ') "
+
 # Watchdog timeout must not reuse a process exit code. The old LESMA_TEST_TIMEOUT_EXIT=124 matched
 # GNU timeout but collided with forwarded codes: Driver returns LesmaError::getExitCode() (uint8_t,
 # LesmaError.h) from Driver.cpp; src/cli/main.cpp forwards that to std::_Exit. Any 0–255 can be a
@@ -163,6 +170,29 @@ run_single_test() {
   elif [ "${LESMA_TEST_VERBOSE}" -eq 1 ]; then
     quiet=
   fi
+  if [ "${LESMA_TEST_WASM}" -eq 1 ]; then
+    # The module stands in for the JIT run: a test expected to fail may fail in either step.
+    bin="${AOT_DIR}/${name}.wasm"
+    test_compiler "${file}" "compile" "${compiler_path}" "${quiet}" --target wasm -o "${bin}"
+    ret=$?
+    if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 0 ] && [ "${ret}" -eq 0 ]; then
+      LESMA_TEST_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT}" run_with_watchdog "${quiet}" \
+        node "${REPO_ROOT}/tools/wasm/run.mjs" "${bin}"
+      ret=$?
+    elif [ "${expected_to_fail}" -eq 0 ] && [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 0 ]; then
+      result="fail-compile ${name} ${ret}"
+    fi
+    rm -f "${bin}"
+    if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
+      result="fail-timeout ${name}"
+    elif [ "${expected_to_fail}" -eq 1 ]; then
+      [ "${ret}" -ne 0 ] || result="fail-expect ${name}"
+    elif [ "${ret}" -ne 0 ] && [ "${result#fail-compile}" = "${result}" ]; then
+      result="fail-binary ${name} ${ret}"
+    fi
+    printf '%s\n' "${result}" >"${result_file}"
+    return
+  fi
   test_compiler "${file}" "run" "${compiler_path}" "${quiet}"
   ret=$?
 
@@ -211,7 +241,7 @@ process_result_line() {
     success_count=$((success_count + 1))
     if [ "$3" -eq 1 ]; then
       printf '  %s\n' "Fail succeeded"
-    elif [ "${LESMA_TEST_COMPILE}" -eq 1 ]; then
+    elif [ "${LESMA_TEST_COMPILE}" -eq 1 ] || [ "${LESMA_TEST_WASM}" -eq 1 ]; then
       printf '  %s\n' "Run and compile succeeded"
     else
       printf '  %s\n' "Run succeeded"
@@ -341,7 +371,22 @@ if [ -n "${LESMA_TEST_FILTER}" ]; then
   keep_matching "${failure_files[@]}"
   failure_files=("${filtered[@]}")
 fi
-if [ "${LESMA_TEST_COMPILE}" -eq 0 ]; then
+if [ "${LESMA_TEST_WASM}" -eq 1 ]; then
+  # skip_wasm FILES...: sets `filtered` to the files not named in wasm-skip.txt.
+  skip_wasm() {
+    local f
+    filtered=()
+    for f in "$@"; do
+      case "${LESMA_TEST_WASM_SKIP}" in *" $(basename -s .les -- "${f}") "*) ;; *) filtered+=("${f}") ;; esac
+    done
+  }
+  skip_wasm "${success_files[@]}"
+  printf 'Note: WebAssembly target (run in Node); %d tests skipped (tests/lesma/wasm-skip.txt).\n' \
+    "$((${#success_files[@]} - ${#filtered[@]}))"
+  success_files=("${filtered[@]}")
+  skip_wasm "${failure_files[@]}"
+  failure_files=("${filtered[@]}")
+elif [ "${LESMA_TEST_COMPILE}" -eq 0 ]; then
   printf 'Note: JIT only; set LESMA_TEST_COMPILE=1 to also compile and run executables.\n'
 fi
 

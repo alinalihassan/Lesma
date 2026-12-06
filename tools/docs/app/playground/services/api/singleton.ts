@@ -1,10 +1,6 @@
-import environment from '@/playground/environment'
-import { Client } from './client'
+import { LocalClient } from './local'
 
-const createClient = () => {
-  const apiUrl = `${environment.apiUrl}/api`
-  return new Client(apiUrl)
-}
+/** Programs are compiled and run in the page (see {@link LocalClient}); there is no server side. */
+const instance = new LocalClient()
 
-const instance = createClient()
 export default instance

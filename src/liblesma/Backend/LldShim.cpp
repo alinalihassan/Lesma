@@ -14,18 +14,25 @@ LLD_HAS_DRIVER(macho)
 #else
 LLD_HAS_DRIVER(elf)
 #endif
+#ifdef LESMA_WASM_TARGET
+LLD_HAS_DRIVER(wasm)
+#endif
 
 extern "C"
     __attribute__((visibility("default"))) auto lesmaLldLink(int argc, const char* const* argv)
         -> int {
   llvm::ArrayRef<const char*> const args(argv, static_cast<size_t>(argc));
+  lld::Result const result = lld::lldMain(args, llvm::outs(), llvm::errs(),
+                                          {
 #ifdef __APPLE__
-  lld::Result const result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Darwin, .d = &lld::macho::link}});
+                                              {.f = lld::Darwin, .d = &lld::macho::link},
 #else
-  lld::Result const result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Gnu, .d = &lld::elf::link}});
+                                              {.f = lld::Gnu, .d = &lld::elf::link},
 #endif
+#ifdef LESMA_WASM_TARGET
+                                              {.f = lld::Wasm, .d = &lld::wasm::link},
+#endif
+                                          });
   llvm::outs().flush();
   llvm::errs().flush();
   return result.retCode;

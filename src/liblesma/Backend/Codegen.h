@@ -33,6 +33,7 @@ class AllocaInst;
 
 #include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSet.h>
+#include <llvm/BinaryFormat/Wasm.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/BasicBlock.h>
@@ -195,6 +196,31 @@ class Codegen final : public ASTVisitor {
 
   /// See useBaselineTargetCpu.
   static inline bool baselineTargetCpu = false;
+
+public:
+  /** What programs are compiled for: the machine the compiler runs on, or WebAssembly with a
+   *  64-bit memory (`wasm64-unknown-emscripten`, linked against Emscripten's standalone libc, so
+   *  the module imports only WASI functions). A compiler that itself runs as WebAssembly (the
+   *  playground's) only has the second. */
+  enum class TargetPlatform : std::uint8_t { Host, Wasm };
+  /** Select the target; call before any Codegen exists (the triple is resolved once). */
+  static auto useTargetPlatform(TargetPlatform platform) -> void { targetPlatform = platform; }
+  [[nodiscard]] static auto targetIsWasm() -> bool {
+    return targetPlatform == TargetPlatform::Wasm;
+  }
+  /** `--target` names: `wasm`; none for anything else. */
+  [[nodiscard]] static auto targetPlatformNamed(std::string_view name)
+      -> std::optional<TargetPlatform>;
+  /** Whether this compiler was built with LLVM's WebAssembly backend and LLD's wasm linker. */
+  [[nodiscard]] static auto supportsWasmTarget() -> bool;
+  static constexpr const char* WASM_TARGET_TRIPLE = "wasm64-unknown-emscripten";
+
+private:
+#ifdef __EMSCRIPTEN__
+  static inline TargetPlatform targetPlatform = TargetPlatform::Wasm;
+#else
+  static inline TargetPlatform targetPlatform = TargetPlatform::Host;
+#endif
 
 public:
   /// Directory of the stdlib's objects beside the compiler (see prebuiltStdlibObjectDir).
@@ -553,8 +579,8 @@ protected:
   /** The oldest macOS that executables run on: $MACOSX_DEPLOYMENT_TARGET (as clang and rustc
    *  read it), else the compiler's own (LESMA_MACOS_DEPLOYMENT_TARGET). */
   [[nodiscard]] static auto macosDeploymentTarget() -> const std::string&;
-  /** The host's target triple; on macOS with the deployment target as its OS version, so objects
-   *  and executables agree on it. */
+  /** The triple programs are compiled for (see TargetPlatform); for macOS with the deployment
+   *  target as its OS version, so objects and executables agree on it. */
   [[nodiscard]] static auto targetTriple() -> const llvm::Triple&;
   [[nodiscard]] static auto hostTargetCpuAndFeatures()
       -> const std::pair<std::string, std::string>&;
@@ -570,8 +596,9 @@ protected:
   /** The stdlib's objects shipped with the compiler: `stdlib-objects/` beside the executable
    *  (build tree) or `../lib/lesma/stdlib-objects/` (install); empty if there are none. */
   [[nodiscard]] static auto prebuiltStdlibObjectDir() -> const std::string&;
-  /** Runtime libraries shipped with the compiler (Linux: compiler-rt's builtins): `lesma-runtime/`
-   *  beside the executable or `../lib/lesma/runtime/`; empty if there are none. */
+  /** Runtime libraries shipped with the compiler (Linux: compiler-rt's builtins; WebAssembly:
+   *  Emscripten's libc in `wasm/`): `lesma-runtime/` beside the executable or
+   *  `../lib/lesma/runtime/`; empty if there are none. */
   [[nodiscard]] static auto runtimeLibraryDir() -> const std::string&;
   /** \p besideExecutable in the compiler's directory, else `../lib/`\p installed (an install). */
   [[nodiscard]] static auto directoryBesideCompiler(const std::filesystem::path& besideExecutable,
@@ -755,6 +782,26 @@ protected:
       -> std::unique_ptr<lesma::Value>;
 
   auto linkObjectFileWithLld(const std::string& objFilename) -> void;
+  /** Link \p objects into the WebAssembly module \p output with LLD's wasm linker, against the
+   *  Emscripten libc shipped in wasmRuntimeDir(): a standalone module whose only imports are
+   *  WASI's (and `env.emscripten_notify_memory_growth`), run by `tools/wasm/run.mjs`. */
+  auto linkWasmExecutable(const std::string& output,
+                          const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects) -> void;
+  /** `wasm/` in runtimeLibraryDir(): crt1.o and Emscripten's libc, allocator and builtins. */
+  [[nodiscard]] static auto wasmRuntimeDir() -> std::string;
+  /** WebAssembly checks a call's signature against the function's, and Lesma's `int` is 64 bits
+   *  where C's is 32: `func extern rand() -> int` or `exit(code: int)` would not link. For every
+   *  C function \p mod declares and calls, read the signature its definition has in the runtime
+   *  libraries (wasmLibrarySignature) and, where only widths differ, call it through a wrapper
+   *  that converts the arguments and the result (a variadic function: at each call). */
+  static auto adaptExternsToWasmLibraries(llvm::Module& mod) -> void;
+  /** The wasm parameter and result types of the function \p name as the runtime libraries
+   *  (wasmRuntimeDir) define it; null when they do not. Results are kept for the process. */
+  [[nodiscard]] static auto wasmLibrarySignature(llvm::StringRef name)
+      -> const llvm::wasm::WasmSignature*;
+  class WasmRuntimeLibraries;
+  /** Register LLVM's backend for the target platform (and the host's, for the JIT). */
+  static auto initializeLlvmTargets() -> void;
   /** `&x` for a variable \p expr of plain data: its storage, so C can write through it. Null
    *  for anything else (which gets the address of a copy). */
   auto addressOfScalarVariable(const Expression* expr) -> std::unique_ptr<lesma::Value>;

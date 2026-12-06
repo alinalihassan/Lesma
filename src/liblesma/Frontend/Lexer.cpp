@@ -346,7 +346,9 @@ auto Lexer::scanStringContentUnit(std::string& acc) -> StringScanStep {
     return StringScanStep::ClosedQuote;
   }
 
-  const auto* escape = std::ranges::find(STRING_ESCAPES, peek(), &std::pair<char, char>::first);
+  // std::array's iterator is a pointer only in some standard libraries.
+  // NOLINTNEXTLINE(readability-qualified-auto)
+  const auto escape = std::ranges::find(STRING_ESCAPES, peek(), &std::pair<char, char>::first);
   if (escape == std::end(STRING_ESCAPES)) {
     lexError(currentSpan(), "Unknown escape sequence.");
   } else {

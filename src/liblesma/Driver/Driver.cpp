@@ -174,7 +174,33 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
   return result;
 }
 
+auto Driver::selectTarget(const std::string& target) -> bool {
+  if (target.empty()) {
+    return true;
+  }
+  auto platform = Codegen::targetPlatformNamed(target);
+  if (!platform) {
+    lesma::print(LogType::ERROR, "Unknown target '{}' (supported: wasm)\n", target);
+    return false;
+  }
+  if (!Codegen::supportsWasmTarget()) {
+    lesma::print(LogType::ERROR, "This compiler was built without the WebAssembly target\n");
+    return false;
+  }
+  Codegen::useTargetPlatform(*platform);
+  return true;
+}
+
 auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> int {
+  if (!selectTarget(options->target)) {
+    return 1;
+  }
+  if (jit && Codegen::targetIsWasm()) {
+    lesma::print(LogType::ERROR,
+                 "A WebAssembly program cannot be run by the compiler: build it with `lesma "
+                 "compile --target wasm` and run the module (tools/wasm/run.mjs)\n");
+    return 1;
+  }
   Timer timer(options->timer);
   std::string const timeTraceFile = options->timeTraceFile;
   if (options->timePasses) {
@@ -299,12 +325,18 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   }
 }
 
-auto Driver::buildStdlibObjects(const std::string& dir) -> int {
+auto Driver::buildStdlibObjects(const std::string& dir, const std::string& target) -> int {
+  if (!selectTarget(target)) {
+    return 1;
+  }
   // The objects ship with the compiler, so they must run on any CPU of the target.
   Codegen::useBaselineTargetCpu();
-  // Objects of earlier builds of the compiler are never used again.
+  // Objects of earlier builds of the compiler are never used again. (The build makes the host's
+  // first; another target's are added to them.)
   std::error_code ec;
-  std::filesystem::remove_all(dir, ec);
+  if (target.empty()) {
+    std::filesystem::remove_all(dir, ec);
+  }
   std::filesystem::create_directories(dir, ec);
   if (ec) {
     lesma::print(LogType::ERROR, "Cannot create {}: {}\n", dir, ec.message());
@@ -331,7 +363,7 @@ auto Driver::buildStdlibObjects(const std::string& dir) -> int {
       options->profile = buildProfile;
       options->suppressWarnings = true;
       options->writeStdlibObjectsTo = dir;
-      exitCode = compileProgram(std::move(options), /*jit=*/true, timer);
+      exitCode = compileProgram(std::move(options), /*jit=*/!Codegen::targetIsWasm(), timer);
       if (exitCode != 0) {
         break;
       }

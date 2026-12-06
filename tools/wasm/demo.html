@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- The smallest page that compiles and runs Lesma with no server behind it: serve this
+     directory (build/Web/dist) with any static file server and open demo.html. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lesma in the browser</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+      }
+      body {
+        max-width: 60rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+      }
+      textarea,
+      pre {
+        box-sizing: border-box;
+        width: 100%;
+        font: 0.9rem/1.4 ui-monospace, monospace;
+        padding: 0.75rem;
+        border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+        border-radius: 0.4rem;
+      }
+      textarea {
+        height: 16rem;
+        resize: vertical;
+      }
+      pre {
+        min-height: 6rem;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      button {
+        font: inherit;
+        padding: 0.4rem 1.2rem;
+        margin: 0.75rem 0;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Lesma in the browser</h1>
+    <textarea id="source" spellcheck="false">
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+print("fib(25) = ${fib(25)}")
+</textarea>
+    <button id="run">Run</button>
+    <pre id="output" aria-live="polite"></pre>
+    <script type="module">
+      const output = document.getElementById('output');
+      const button = document.getElementById('run');
+      // Diagnostics are colored for a terminal.
+      const plain = (text) => text.replace(/\x1b\[[0-9;]*m/g, '');
+      const worker = new Worker(new URL('./playground-worker.mjs', import.meta.url), { type: 'module' });
+      let run = 0;
+      worker.onmessage = ({ data }) => {
+        if (data.id !== run) {
+          return;
+        }
+        if (data.type === 'output') {
+          output.textContent += plain(data.text);
+        } else {
+          if (data.type === 'unavailable') {
+            output.textContent += `The compiler could not be loaded: ${data.reason}\n`;
+          }
+          button.disabled = false;
+          output.dataset.state = 'done';
+        }
+      };
+      button.onclick = () => {
+        run += 1;
+        output.textContent = '';
+        output.dataset.state = 'running';
+        button.disabled = true;
+        worker.postMessage({ id: run, type: 'run', files: { 'main.les': document.getElementById('source').value } });
+      };
+      if (new URLSearchParams(location.search).has('run')) {
+        button.click();
+      }
+    </script>
+  </body>
+</html>

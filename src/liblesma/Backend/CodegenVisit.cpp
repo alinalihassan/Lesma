@@ -59,9 +59,7 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
                      preImportedModuleAnalyses,
                  Timer* performanceTimer, bool emitDebug, bool emitArcDebugArg,
                  bool emitArcTraceArg, BuildProfile profileArg) {
-  InitializeNativeTarget();
-  InitializeNativeTargetAsmPrinter();
-  InitializeNativeTargetAsmParser();
+  initializeLlvmTargets();
 
   if (program == nullptr) {
     ownedProgramState = std::make_unique<CodegenProgramState>(std::move(imports));

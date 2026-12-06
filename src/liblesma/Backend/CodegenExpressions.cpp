@@ -1369,7 +1369,9 @@ auto Codegen::compoundAssignBinaryOperator(TokenType compoundOp) -> TokenType {
       {TokenType::SHIFT_LEFT_EQUAL, TokenType::SHIFT_LEFT},
       {TokenType::SHIFT_RIGHT_EQUAL, TokenType::SHIFT_RIGHT},
   }};
-  const auto* found =
+  // std::array's iterator is a pointer only in some standard libraries.
+  // NOLINTNEXTLINE(readability-qualified-auto)
+  const auto found =
       std::ranges::find(OPERATORS, compoundOp, &std::pair<TokenType, TokenType>::first);
   return found != OPERATORS.end() ? found->second : TokenType::NULL_TOKEN;
 }
