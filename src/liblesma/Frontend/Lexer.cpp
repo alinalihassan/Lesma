@@ -1,6 +1,6 @@
 #include "Lexer.h"
 
-#include <cassert>
+#include <cctype>
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -41,7 +41,7 @@ auto Lexer::scanOne(bool continuation) -> std::unique_ptr<Token> {
   }
   if (resumeTemplateStringChunk) {
     resumeTemplateStringChunk = false;
-    return continueTemplateStringChunk();
+    return scanStringChunk(true);
   }
   if (isAtEnd()) {
     return std::make_unique<Token>(TokenType::EOF_TOKEN, "EOF", llvm::SMRange{beginLoc, loc});
@@ -78,119 +78,66 @@ auto Lexer::scanOne(bool continuation) -> std::unique_ptr<Token> {
   case ',':
     return makeToken(TokenType::COMMA);
   case '|':
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::PIPE_EQUAL);
-    }
-    return makeToken(TokenType::PIPE);
+    return makeToken(matchAndAdvance('=') ? TokenType::PIPE_EQUAL : TokenType::PIPE);
   case '?':
     if (matchAndAdvance('?')) {
-      if (matchAndAdvance('=')) {
-        return makeToken(TokenType::NULL_COALESCE_EQUAL);
-      }
-      return makeToken(TokenType::NULL_COALESCE);
+      return makeToken(matchAndAdvance('=') ? TokenType::NULL_COALESCE_EQUAL
+                                            : TokenType::NULL_COALESCE);
     }
     return makeToken(TokenType::QUESTION);
-  case '.': {
+  case '.':
     if (matchAndAdvance('.')) {
-      if (matchAndAdvance('.')) {
-        return makeToken(TokenType::ELLIPSIS);
-      }
-
-      return makeToken(TokenType::RANGE);
+      return makeToken(matchAndAdvance('.') ? TokenType::ELLIPSIS : TokenType::RANGE);
     }
-
     return makeToken(TokenType::DOT);
-  }
-  case '-': {
+  case '-':
     if (matchAndAdvance('>')) {
       return makeToken(TokenType::ARROW);
     }
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::MINUS_EQUAL);
-    }
-
-    return makeToken(TokenType::MINUS);
-  }
-  case '+': {
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::PLUS_EQUAL);
-    }
-
-    return makeToken(TokenType::PLUS);
-  }
+    return makeToken(matchAndAdvance('=') ? TokenType::MINUS_EQUAL : TokenType::MINUS);
+  case '+':
+    return makeToken(matchAndAdvance('=') ? TokenType::PLUS_EQUAL : TokenType::PLUS);
   case ';':
     return makeToken(TokenType::SEMICOLON);
-  case '*': {
+  case '*':
     if (matchAndAdvance('*')) {
-      if (matchAndAdvance('=')) {
-        return makeToken(TokenType::POWER_EQUAL);
-      }
-      return makeToken(TokenType::POWER);
+      return makeToken(matchAndAdvance('=') ? TokenType::POWER_EQUAL : TokenType::POWER);
     }
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::STAR_EQUAL);
-    }
-    return makeToken(TokenType::STAR);
-  }
+    return makeToken(matchAndAdvance('=') ? TokenType::STAR_EQUAL : TokenType::STAR);
   case '&':
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::AMPERSAND_EQUAL);
-    }
-    return makeToken(TokenType::AMPERSAND);
+    return makeToken(matchAndAdvance('=') ? TokenType::AMPERSAND_EQUAL : TokenType::AMPERSAND);
   case '~':
     return makeToken(TokenType::TILDE);
   case '!':
     return makeToken(matchAndAdvance('=') ? TokenType::BANG_EQUAL : TokenType::BANG);
-  case '=': {
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::EQUAL_EQUAL);
-    }
+  case '=':
     if (matchAndAdvance('>')) {
       return makeToken(TokenType::FAT_ARROW);
     }
-
-    return makeToken(TokenType::EQUAL);
-  }
+    return makeToken(matchAndAdvance('=') ? TokenType::EQUAL_EQUAL : TokenType::EQUAL);
   case '<':
     if (matchAndAdvance('<')) {
-      if (matchAndAdvance('=')) {
-        return makeToken(TokenType::SHIFT_LEFT_EQUAL);
-      }
-      return makeToken(TokenType::SHIFT_LEFT);
+      return makeToken(matchAndAdvance('=') ? TokenType::SHIFT_LEFT_EQUAL : TokenType::SHIFT_LEFT);
     }
     return makeToken(matchAndAdvance('=') ? TokenType::LESS_EQUAL : TokenType::LESS);
   case '>':
     if (matchAndAdvance('>')) {
-      if (matchAndAdvance('=')) {
-        return makeToken(TokenType::SHIFT_RIGHT_EQUAL);
-      }
-      return makeToken(TokenType::SHIFT_RIGHT);
+      return makeToken(matchAndAdvance('=') ? TokenType::SHIFT_RIGHT_EQUAL
+                                            : TokenType::SHIFT_RIGHT);
     }
     return makeToken(matchAndAdvance('=') ? TokenType::GREATER_EQUAL : TokenType::GREATER);
-  case '/': {
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::SLASH_EQUAL);
-    }
+  case '/':
     if (matchAndAdvance('/')) {
       return scanLineComment();
     }
     if (matchAndAdvance('*')) {
       return scanBlockComment();
     }
-    return makeToken(TokenType::SLASH);
-  }
-  case '%': {
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::MOD_EQUAL);
-    }
-    return makeToken(TokenType::MOD);
-  }
-  case '^': {
-    if (matchAndAdvance('=')) {
-      return makeToken(TokenType::XOR_EQUAL);
-    }
-    return makeToken(TokenType::XOR);
-  }
+    return makeToken(matchAndAdvance('=') ? TokenType::SLASH_EQUAL : TokenType::SLASH);
+  case '%':
+    return makeToken(matchAndAdvance('=') ? TokenType::MOD_EQUAL : TokenType::MOD);
+  case '^':
+    return makeToken(matchAndAdvance('=') ? TokenType::XOR_EQUAL : TokenType::XOR);
   case '\\':
     c = advance();
     continuation = true;
@@ -215,9 +162,7 @@ auto Lexer::scanOne(bool continuation) -> std::unique_ptr<Token> {
       return scanOne(false);
     }
 
-    line++;
     col = 1;
-
     return scanOne(continuation);
   case ' ':
   case '\r':
@@ -230,7 +175,6 @@ auto Lexer::scanOne(bool continuation) -> std::unique_ptr<Token> {
     }
     return scanOne(continuation);
   case '\n':
-    line++;
     col = 1;
     // Emit NEWLINE at every physical line break (including inside `{` … `}` blocks) so the
     // parser can separate statements. INDENT/DEDENT are no longer used at brace depth 0.
@@ -241,20 +185,17 @@ auto Lexer::scanOne(bool continuation) -> std::unique_ptr<Token> {
     handleIndentation(continuation);
     return scanOne(false);
   case '"':
-    return openStringLiteral();
+    return scanStringChunk(false);
   default:
     if (isDigit(c)) {
       return addNumToken();
-    } else if (isAlpha(c)) {
-      return addIdentifierToken();
-    } else {
-      lexError(currentSpan(), fmt::format("Unexpected character: {}", c));
-      return scanOne(continuation);
     }
+    if (isAlpha(c)) {
+      return addIdentifierToken();
+    }
+    lexError(currentSpan(), fmt::format("Unexpected character: {}", c));
+    return scanOne(continuation);
   }
-  assert(false && "Lexer::scanOne should not fall through");
-  lexError(currentSpan(), "Unknown lexer error");
-  return scanOne(continuation);
 }
 
 auto Lexer::handleWhitespace(char c) -> bool {
@@ -276,39 +217,31 @@ auto Lexer::handleWhitespace(char c) -> bool {
   return true;
 }
 
-// NOLINTNEXTLINE(readability-function-cognitive-complexity)
-auto Lexer::handleIndentation(bool continuation) -> bool {
+auto Lexer::handleIndentation(bool continuation) -> void {
+  // Skip the line's leading spaces and tabs, stopping in front of the first other character.
+  size_t const start = curPos;
   char c = 0;
-  bool advanced = false;
-  for (;;) {
-    if (isAtEnd()) {
-      break;
-    }
+  while (!isAtEnd()) {
     c = advance();
-    advanced = true;
     if (c != ' ' && c != '\t') {
       break;
     }
   }
-
-  if (!isAtEnd() || advanced) {
+  if (curPos != start) {
     fallback();
   }
 
   if (continuation || level != 0 || c == '\n' || c == '\r') {
     // Collapse repeated blank lines at brace depth 0 only; inside `{` … `}` we keep every emitted
     // NEWLINE so statements stay separated.
-    if (level == 0 && c == '\n') {
-      if (!tokens.empty() && tokens.back()->type == TokenType::NEWLINE) {
-        tokens.pop_back();
-      }
+    if (level == 0 && c == '\n' && !tokens.empty() && tokens.back()->type == TokenType::NEWLINE) {
+      tokens.pop_back();
     }
-    return true;
+    return;
   }
 
   // At brace depth 0, leading spaces/tabs are not significant; brace blocks use `{}`.
   firstIndentChar.reset();
-  return true;
 }
 
 auto Lexer::makeToken(TokenType type) -> std::unique_ptr<Token> {
@@ -362,20 +295,15 @@ auto Lexer::advance() -> char {
 auto Lexer::advanceWithNewlineTracking() -> char {
   char const c = advance();
   if (c == '\n') {
-    line++;
     col = 1;
   }
   return c;
 }
 
 auto Lexer::matchAndAdvance(char expected) -> bool {
-  if (isAtEnd()) {
+  if (isAtEnd() || lastChar() != expected) {
     return false;
   }
-  if (lastChar() != expected) {
-    return false;
-  }
-
   advance();
   return true;
 }
@@ -395,7 +323,6 @@ auto Lexer::scanStringContentUnit(std::string& acc) -> StringScanStep {
   }
   if (peek() == '\n') {
     acc.push_back(advance());
-    ++line;
     col = 1;
     return StringScanStep::Continue;
   }
@@ -458,160 +385,92 @@ auto Lexer::scanStringContentUnit(std::string& acc) -> StringScanStep {
   return StringScanStep::Continue;
 }
 
-auto Lexer::openStringLiteral() -> std::unique_ptr<Token> {
+// The text of a string up to its closing quote or the next `${`: a whole STRING (from the opening
+// quote in \p beginLoc), or one chunk of an interpolated string (\p inTemplate: after a `}`).
+auto Lexer::scanStringChunk(bool inTemplate) -> std::unique_ptr<Token> {
   llvm::SMLoc const openQuoteLoc = beginLoc;
   resetTokenBeg();
   std::string acc;
-  bool sawTemplate = false;
-  for (;;) {
-    StringScanStep const step = scanStringContentUnit(acc);
-    if (step == StringScanStep::ClosedQuote) {
-      llvm::SMRange const fullSpan{openQuoteLoc, loc};
-      if (!sawTemplate) {
-        auto tok = std::make_unique<Token>(TokenType::STRING, acc, fullSpan);
-        resetTokenBeg();
-        return tok;
-      }
-      auto tok = std::make_unique<Token>(TokenType::STRING_TEMPLATE_CHUNK, acc,
-                                         llvm::SMRange{beginLoc, loc});
-      resetTokenBeg();
-      return tok;
-    }
-    if (step == StringScanStep::StartInterpolation) {
-      sawTemplate = true;
-      llvm::SMLoc const exprStartSml = loc;
-      advance();
-      advance();
-      pendingTokens.push_back(std::make_unique<Token>(TokenType::STRING_TEMPLATE_EXPR_START, "${",
-                                                      llvm::SMRange{exprStartSml, loc}));
-      templateInterpolationDepth++;
-      auto tok = std::make_unique<Token>(TokenType::STRING_TEMPLATE_CHUNK, acc,
-                                         llvm::SMRange{beginLoc, loc});
-      resetTokenBeg();
-      return tok;
-    }
+  StringScanStep step = StringScanStep::Continue;
+  while (step == StringScanStep::Continue) {
+    step = scanStringContentUnit(acc);
+  }
+  if (step == StringScanStep::StartInterpolation) {
+    llvm::SMLoc const exprStartSml = loc;
+    advance();
+    advance();
+    pendingTokens.push_back(std::make_unique<Token>(TokenType::STRING_TEMPLATE_EXPR_START, "${",
+                                                    llvm::SMRange{exprStartSml, loc}));
+    templateInterpolationDepth++;
+  } else if (!inTemplate) {
+    beginLoc = openQuoteLoc;
+    return makeToken(TokenType::STRING, acc);
+  }
+  return makeToken(TokenType::STRING_TEMPLATE_CHUNK, acc);
+}
+
+auto Lexer::skipDigits() -> void {
+  while (isDigit(peek())) {
+    advance();
   }
 }
 
-auto Lexer::continueTemplateStringChunk() -> std::unique_ptr<Token> {
-  resetTokenBeg();
-  std::string acc;
-  for (;;) {
-    StringScanStep const step = scanStringContentUnit(acc);
-    if (step == StringScanStep::ClosedQuote) {
-      auto tok = std::make_unique<Token>(TokenType::STRING_TEMPLATE_CHUNK, acc,
-                                         llvm::SMRange{beginLoc, loc});
-      resetTokenBeg();
-      return tok;
-    }
-    if (step == StringScanStep::StartInterpolation) {
-      llvm::SMLoc const exprStartSml = loc;
-      advance();
-      advance();
-      pendingTokens.push_back(std::make_unique<Token>(TokenType::STRING_TEMPLATE_EXPR_START, "${",
-                                                      llvm::SMRange{exprStartSml, loc}));
-      templateInterpolationDepth++;
-      auto tok = std::make_unique<Token>(TokenType::STRING_TEMPLATE_CHUNK, acc,
-                                         llvm::SMRange{beginLoc, loc});
-      resetTokenBeg();
-      return tok;
-    }
+auto Lexer::consumeFraction() -> bool {
+  if (peek() != '.' || !isDigit(peek(1))) {
+    return false;
   }
+  advance();
+  skipDigits();
+  return true;
+}
+
+auto Lexer::scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixDigit)(char))
+    -> std::unique_ptr<Token> {
+  auto capitalized = [name] {
+    return fmt::format("{}{}", static_cast<char>(std::toupper(name[0])), name.substr(1));
+  };
+  advance();
+  bool any = false;
+  while (isRadixDigit(peek())) {
+    advance();
+    any = true;
+  }
+  if (isDigit(peek())) {
+    // A decimal digit the radix does not have (`0b12`, `0o8`).
+    lexError(currentSpan(), fmt::format("Invalid digit in {} integer literal", name));
+    skipDigits();
+  } else if (!any) {
+    lexError(currentSpan(), fmt::format("{} integer literal requires at least one digit after 0{}",
+                                        capitalized(), prefix));
+  }
+  if (peek() == '.' && isDigit(peek(1))) {
+    lexError(currentSpan(),
+             fmt::format("{} integer literal cannot have a fractional part", capitalized()));
+    consumeFraction();
+    return makeToken(TokenType::DOUBLE);
+  }
+  return makeToken(TokenType::INTEGER);
 }
 
 auto Lexer::addNumToken() -> std::unique_ptr<Token> {
   char const* const start = beginLoc.getPointer();
   if (*start == '0') {
-    char const n = peek();
-    if (n == 'b' || n == 'B') {
-      advance();
-      bool any = false;
-      while (peek() == '0' || peek() == '1') {
-        advance();
-        any = true;
-      }
-      if (!any) {
-        if (isDigit(peek()) && peek() != '0' && peek() != '1') {
-          lexError(currentSpan(), "Invalid digit in binary integer literal");
-          while (isDigit(peek())) {
-            advance();
-          }
-        } else {
-          lexError(currentSpan(), "Binary integer literal requires at least one digit after 0b");
-        }
-      } else if (isDigit(peek()) && peek() != '0' && peek() != '1') {
-        lexError(currentSpan(), "Invalid digit in binary integer literal");
-        while (isDigit(peek())) {
-          advance();
-        }
-      }
-      if ((peek() == '.') && isDigit(peek(1))) {
-        lexError(currentSpan(), "Binary integer literal cannot have a fractional part");
-        advance();
-        while (isDigit(peek())) {
-          advance();
-        }
-        return makeToken(TokenType::DOUBLE);
-      }
-      return makeToken(TokenType::INTEGER);
-    }
-    if (n == 'o' || n == 'O') {
-      advance();
-      bool any = false;
-      while (isOctalDigit(peek())) {
-        advance();
-        any = true;
-      }
-      if (!any) {
-        if (peek() == '8' || peek() == '9') {
-          lexError(currentSpan(), "Invalid digit in octal integer literal");
-          while (isDigit(peek())) {
-            advance();
-          }
-        } else {
-          lexError(currentSpan(), "Octal integer literal requires at least one digit after 0o");
-        }
-      } else if (peek() == '8' || peek() == '9') {
-        lexError(currentSpan(), "Invalid digit in octal integer literal");
-        while (isDigit(peek())) {
-          advance();
-        }
-      }
-      if ((peek() == '.') && isDigit(peek(1))) {
-        lexError(currentSpan(), "Octal integer literal cannot have a fractional part");
-        advance();
-        while (isDigit(peek())) {
-          advance();
-        }
-        return makeToken(TokenType::DOUBLE);
-      }
-      return makeToken(TokenType::INTEGER);
-    }
-    if (n == 'x' || n == 'X') {
-      advance();
-      bool any = false;
-      while (isHexDigit(peek())) {
-        advance();
-        any = true;
-      }
-      if (!any) {
-        lexError(currentSpan(), "Hexadecimal integer literal requires at least one digit after 0x");
-      }
-      if ((peek() == '.') && isDigit(peek(1))) {
-        lexError(currentSpan(), "Hexadecimal integer literal cannot have a fractional part");
-        advance();
-        while (isDigit(peek())) {
-          advance();
-        }
-        return makeToken(TokenType::DOUBLE);
-      }
-      return makeToken(TokenType::INTEGER);
+    switch (peek()) {
+    case 'b':
+    case 'B':
+      return scanRadixLiteral("binary", 'b', [](char c) { return c == '0' || c == '1'; });
+    case 'o':
+    case 'O':
+      return scanRadixLiteral("octal", 'o', isOctalDigit);
+    case 'x':
+    case 'X':
+      return scanRadixLiteral("hexadecimal", 'x', isHexDigit);
+    default:
+      break;
     }
   }
 
-  while (isDigit(peek())) {
-    advance();
-  }
+  skipDigits();
 
   char const radixProbe = peek();
   if ((radixProbe == 'b' || radixProbe == 'B' || radixProbe == 'o' || radixProbe == 'O' ||
@@ -621,24 +480,11 @@ auto Lexer::addNumToken() -> std::unique_ptr<Token> {
              "Invalid numeric literal: use 0b, 0o, or 0x with a single leading 0 only");
   }
 
-  bool isFloat = false;
-  // Look for a fractional part.
-  if ((peek() == '.') && isDigit(peek(1))) {
-    // Consume the "."
-    advance();
-
-    while (isDigit(peek())) {
-      advance();
-    }
-    isFloat = true;
-  }
-
-  // Look for an exponent: `e` or `E`, an optional sign, then at least one digit (`1e5`, `2.5E-3`).
-  if (consumeExponent()) {
-    isFloat = true;
-  }
-
-  return makeToken(isFloat ? TokenType::DOUBLE : TokenType::INTEGER);
+  // A fractional part, then an exponent: `e` or `E`, an optional sign, then at least one digit
+  // (`1e5`, `2.5E-3`). Both are always consumed.
+  bool const hasFraction = consumeFraction();
+  bool const hasExponent = consumeExponent();
+  return makeToken(hasFraction || hasExponent ? TokenType::DOUBLE : TokenType::INTEGER);
 }
 
 auto Lexer::consumeExponent() -> bool {
@@ -653,18 +499,11 @@ auto Lexer::consumeExponent() -> bool {
   if (signWidth != 0) {
     advance();
   }
-  while (isDigit(peek())) {
-    advance();
-  }
+  skipDigits();
   return true;
 }
 
-auto Lexer::getLastToken() -> Token* {
-  if (!tokens.empty()) {
-    return tokens.back().get();
-  }
-  return nullptr;
-}
+auto Lexer::getLastToken() -> Token* { return tokens.empty() ? nullptr : tokens.back().get(); }
 
 auto Lexer::addIdentifierToken() -> std::unique_ptr<Token> {
   while (isAlphaNumeric(peek())) {
@@ -700,12 +539,9 @@ auto Lexer::lexError(llvm::SMRange span, const std::string& msg) -> void {
 
 auto Lexer::skipRestOfPhysicalLine() -> void {
   while (!isAtEnd()) {
-    if (peek() == '\n') {
-      advance();
-      line++;
+    if (advance() == '\n') {
       col = 1;
       return;
     }
-    advance();
   }
 }

@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <llvm/Support/MemoryBuffer.h>
@@ -41,13 +42,11 @@ public:
 
   auto scanAll() -> void;
   [[nodiscard]] auto getTokens() -> std::vector<Token*>;
-  auto getOwnedTokens() -> std::vector<std::unique_ptr<Token>>& { return tokens; };
 
 private:
   auto scanOne(bool continuation = false) -> std::unique_ptr<Token>;
 
-  auto openStringLiteral() -> std::unique_ptr<Token>;
-  auto continueTemplateStringChunk() -> std::unique_ptr<Token>;
+  auto scanStringChunk(bool inTemplate) -> std::unique_ptr<Token>;
   enum class StringScanStep { Continue, ClosedQuote, StartInterpolation };
   auto scanStringContentUnit(std::string& acc) -> StringScanStep;
   auto scanLineComment() -> std::unique_ptr<Token>;
@@ -73,6 +72,12 @@ private:
   static auto isAlphaNumeric(char c) -> bool { return isAlpha(c) || isDigit(c); }
 
   auto addNumToken() -> std::unique_ptr<Token>;
+  /** The rest of a `0b` / `0o` / `0x` literal (the `0` is consumed); \p name is "binary", ... */
+  auto scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixDigit)(char))
+      -> std::unique_ptr<Token>;
+  auto skipDigits() -> void;
+  /** Consumes `.digits` if it follows; true if it did. */
+  auto consumeFraction() -> bool;
   /** Consumes a float exponent (`e`/`E`, optional sign, digits) if one follows; true if it did. */
   auto consumeExponent() -> bool;
 
@@ -83,7 +88,7 @@ private:
 
   auto lexError(llvm::SMRange span, const std::string& msg) -> void;
 
-  /** Consume until after the next `\n`, or EOF. Updates line/col. */
+  /** Consume until after the next `\n`, or EOF. Updates col. */
   auto skipRestOfPhysicalLine() -> void;
 
   auto isAtEnd() -> bool { return curPos >= curBuffer->getBufferSize(); }
@@ -93,12 +98,6 @@ private:
   [[nodiscard]] auto getLocPointer() const -> const char* {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     return curBuffer->getBufferStart() + curPos;
-  }
-
-  // Helper to get pointer at specific offset for SMLoc
-  [[nodiscard]] auto getLocPointer(size_t offset) const -> const char* {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    return curBuffer->getBufferStart() + offset;
   }
 
   // Helper to get character at specific position (isolates array subscript)
@@ -116,12 +115,11 @@ private:
 
   /** Returns false if the caller should immediately `return scanOne(continuation)`. */
   auto handleWhitespace(char c) -> bool;
-  auto handleIndentation(bool continuation) -> bool;
+  auto handleIndentation(bool continuation) -> void;
   auto fallback() -> void;
 
   const llvm::MemoryBuffer* curBuffer;
   size_t curPos = 0;
-  unsigned int line = 1;
   unsigned int col = 1;
   llvm::SMLoc beginLoc;
   llvm::SMLoc loc;
