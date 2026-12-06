@@ -31,6 +31,7 @@ class Instruction;
 class AllocaInst;
 } // namespace llvm
 
+#include <llvm/ADT/StringMap.h>
 #include <llvm/ADT/StringSet.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
@@ -569,6 +570,30 @@ protected:
   [[nodiscard]] static auto codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level,
                                           bool allowSplit, const std::string& moduleTag,
                                           llvm::TargetMachine* reuseTm = nullptr)
+      -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
+  /** How a module is code-generated as several objects, each on its own thread: the partition
+   *  that defines each function (by name). */
+  struct CodegenPartitionPlan {
+    unsigned count = 1;
+    llvm::StringMap<unsigned> owners;
+  };
+  /** Decide whether \p mod is worth code-generating on several threads and, if so, prepare it:
+   *  local symbols the partitions share become hidden externals (named after \p moduleTag) and
+   *  every function definition gets a partition, balanced by size. */
+  [[nodiscard]] static auto planCodegenPartitions(llvm::Module& mod, const std::string& moduleTag)
+      -> CodegenPartitionPlan;
+  /** A local constant every partition that uses it keeps its own copy of. */
+  [[nodiscard]] static auto isSharedCodegenConstant(const llvm::GlobalObject& gv) -> bool;
+  /** Partition \p partition of the module in \p bitcode (written after planCodegenPartitions):
+   *  only the bodies of the functions it owns are read. */
+  [[nodiscard]] static auto
+  readCodegenPartition(llvm::ArrayRef<char> bitcode, llvm::LLVMContext& ctx,
+                       const CodegenPartitionPlan& plan, unsigned partition)
+      -> std::unique_ptr<llvm::Module>;
+  /** Code-generate every partition of the module in \p bitcode, one object each. */
+  [[nodiscard]] static auto codegenPartitions(llvm::ArrayRef<char> bitcode,
+                                              const CodegenPartitionPlan& plan,
+                                              llvm::CodeGenOptLevel level)
       -> std::vector<std::unique_ptr<llvm::MemoryBuffer>>;
   /** Optimize and code-generate a module given as bitcode, in its own LLVMContext. */
   [[nodiscard]] static auto optimizeAndCodegenBitcode(llvm::ArrayRef<char> bitcode,
