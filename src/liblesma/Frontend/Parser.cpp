@@ -40,27 +40,18 @@ struct Parser::LeadingTriviaBlock {
 
 class Parser::TriviaAttacher {
 public:
-  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& tokens) : srcMgr(srcMgr) {
-    if (srcMgr == nullptr) {
-      return;
-    }
-    // Resolve comment lines once: every statement queries the comments around it, and scanning
-    // all tokens per query made parsing quadratic (most of the parse time for the stdlib).
-    for (Token* token : tokens) {
-      if (isCommentToken(token->type)) {
-        comments.push_back(CommentLines{.token = token,
-                                        .startLine = lineOf(srcMgr, token->span),
-                                        .endLine = lineOf(srcMgr, token->span, true)});
-      }
+  // Resolves comment lines once: every statement queries the comments around it, and scanning
+  // all tokens per query made parsing quadratic (most of the parse time for the stdlib).
+  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& commentTokens)
+      : srcMgr(srcMgr) {
+    for (Token* token : commentTokens) {
+      comments.push_back(CommentLines{.token = token,
+                                      .startLine = lineOf(srcMgr, token->span),
+                                      .endLine = lineOf(srcMgr, token->span, true)});
     }
   }
 
-  auto attach(Compound* root) -> void {
-    if (root == nullptr || srcMgr == nullptr) {
-      return;
-    }
-    attachCompound(root, 0U);
-  }
+  auto attach(Compound* root) -> void { attachCompound(root, 0U); }
 
 private:
   struct CommentLines {
@@ -79,18 +70,6 @@ private:
     return std::ranges::upper_bound(comments, line, {}, &CommentLines::startLine);
   }
 
-  [[nodiscard]] auto commentTokensBetween(unsigned previousEndLine, unsigned currentStartLine) const
-      -> std::vector<Token*> {
-    std::vector<Token*> out;
-    for (auto it = firstCommentAfterLine(previousEndLine);
-         it != comments.end() && it->startLine < currentStartLine; ++it) {
-      if (it->endLine < currentStartLine) {
-        out.push_back(it->token);
-      }
-    }
-    return out;
-  }
-
   [[nodiscard]] auto collectLeadingTrivia(unsigned previousEndLine, unsigned currentStartLine) const
       -> LeadingTriviaBlock {
     LeadingTriviaBlock block;
@@ -98,70 +77,78 @@ private:
       return block;
     }
 
-    bool sawBlankLine = false;
-    bool sawComment = false;
+    // The comments that start and end on the lines strictly between the two.
     unsigned previousCommentEndLine = previousEndLine;
-    for (Token* comment : commentTokensBetween(previousEndLine, currentStartLine)) {
-      unsigned const commentStartLine = lineOf(srcMgr, comment->span);
-      unsigned const commentEndLine = lineOf(srcMgr, comment->span, true);
-      sawBlankLine = commentStartLine > previousCommentEndLine + 1U;
-      CommentTrivia trivia{
-          .text = comment->lexeme,
-          .span = comment->span,
-          .blankLinesBefore = 0U,
-      };
-      if (!sawComment) {
-        block.extraBlankLinesBefore = sawBlankLine ? 1U : 0U;
-      } else {
-        trivia.blankLinesBefore = sawBlankLine ? 1U : 0U;
+    for (auto it = firstCommentAfterLine(previousEndLine);
+         it != comments.end() && it->startLine < currentStartLine; ++it) {
+      if (it->endLine >= currentStartLine) {
+        continue;
       }
-      sawBlankLine = false;
-      sawComment = true;
-      previousCommentEndLine = commentEndLine;
-      block.comments.push_back(std::move(trivia));
+      unsigned const blankLinesBefore = it->startLine > previousCommentEndLine + 1U ? 1U : 0U;
+      if (block.comments.empty()) {
+        block.extraBlankLinesBefore = blankLinesBefore;
+      }
+      block.comments.push_back(CommentTrivia{
+          .text = it->token->lexeme,
+          .span = it->token->span,
+          .blankLinesBefore = block.comments.empty() ? 0U : blankLinesBefore,
+      });
+      previousCommentEndLine = it->endLine;
     }
 
-    if (!sawComment && currentStartLine > previousEndLine + 1U) {
+    if (block.comments.empty()) {
       block.extraBlankLinesBefore = 1U;
-    }
-    if (sawComment && currentStartLine > previousCommentEndLine + 1U) {
+    } else if (currentStartLine > previousCommentEndLine + 1U) {
       block.extraBlankLinesAfterComments = 1U;
     }
     return block;
   }
 
   [[nodiscard]] auto findTrailingComment(llvm::SMLoc endLoc) const -> std::optional<CommentTrivia> {
-    if (comments.empty()) {
-      return std::nullopt;
-    }
     unsigned const targetLine = lineOf(srcMgr, endLoc);
     const char* const endPtr = endLoc.getPointer();
     for (auto it = firstCommentAfterLine(targetLine - 1U);
          it != comments.end() && it->startLine == targetLine; ++it) {
-      if (it->token->getStart().getPointer() <= endPtr) {
-        continue;
+      if (it->token->getStart().getPointer() > endPtr) {
+        return CommentTrivia{
+            .text = it->token->lexeme, .span = it->token->span, .blankLinesBefore = 0U};
       }
-      return CommentTrivia{
-          .text = it->token->lexeme,
-          .span = it->token->span,
-          .blankLinesBefore = 0U,
-      };
     }
     return std::nullopt;
   }
 
   auto attachCompound(Compound* node, unsigned baselineLine) -> void {
-    if (node == nullptr) {
-      return;
-    }
     attachStatementList(node->getChildren(), node, baselineLine);
   }
 
-  auto attachEnum(Enum* node, unsigned baselineLine) -> void {
-    if (node == nullptr) {
-      return;
-    }
-    unsigned previousEndLine = baselineLine;
+  /** A block's statements, with the line of its `{` as the line before the first one. */
+  auto attachBlock(Compound* block) -> void {
+    attachCompound(block, lineOf(srcMgr, block->getStart()));
+  }
+
+  [[nodiscard]] auto startLine(const AST* node) const -> unsigned {
+    return lineOf(srcMgr, node->getStart());
+  }
+  [[nodiscard]] auto endLine(const AST* node) const -> unsigned {
+    return lineOf(srcMgr, node->getEnd());
+  }
+
+  /** Comments between the last item of \p node (ending on \p previousEndLine) and its `}`. */
+  template <typename Node>
+  auto attachTrailingDetached(Node* node, unsigned previousEndLine) -> void {
+    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, endLine(node));
+    node->setExtraBlankLinesBeforeTrailingDetachedComments(tail.extraBlankLinesBefore);
+    node->setTrailingDetachedComments(std::move(tail.comments));
+  }
+
+  /** Fields and methods are stored apart: \p members in the order they were written. */
+  static auto sortBySourceOrder(std::vector<Statement*>& members) -> void {
+    std::ranges::sort(members, {},
+                      [](const Statement* member) { return member->getStart().getPointer(); });
+  }
+
+  auto attachEnum(Enum* node) -> void {
+    unsigned previousEndLine = startLine(node);
     std::vector<EnumValueDecl> const& values = node->getValueDecls();
     for (size_t i = 0; i < values.size(); ++i) {
       LeadingTriviaBlock block =
@@ -170,265 +157,198 @@ private:
                            findTrailingComment(values[i].span.End));
       previousEndLine = lineOf(srcMgr, values[i].span.End);
     }
-    std::vector<Statement*> methodStatements;
-    for (FuncDecl* method : node->getMethods()) {
-      if (method != nullptr) {
-        methodStatements.push_back(method);
-      }
+    std::vector<Statement*> methods(node->getMethods().begin(), node->getMethods().end());
+    sortBySourceOrder(methods);
+    if (!methods.empty()) {
+      attachStatementList(methods, nullptr, previousEndLine);
+      previousEndLine = endLine(methods.back());
     }
-    std::sort(methodStatements.begin(), methodStatements.end(),
-              [](const Statement* lhs, const Statement* rhs) {
-                return lhs->getStart().getPointer() < rhs->getStart().getPointer();
-              });
-    if (!methodStatements.empty()) {
-      attachStatementList(methodStatements, nullptr, previousEndLine);
-      previousEndLine = lineOf(srcMgr, methodStatements.back()->getEnd());
-    }
-    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, lineOf(srcMgr, node->getEnd()));
-    node->setExtraBlankLinesBeforeTrailingDetachedComments(tail.extraBlankLinesBefore);
-    node->setTrailingDetachedComments(std::move(tail.comments));
+    attachTrailingDetached(node, previousEndLine);
   }
 
   auto attachMatchExpr(MatchExpr* node) -> void {
-    if (node == nullptr) {
-      return;
-    }
     attachExpression(node->getScrutinee());
     if (node->getArms().empty()) {
       return;
     }
-    unsigned previousEndLine = lineOf(srcMgr, node->getScrutinee()->getEnd());
-    size_t const armCount = node->getArms().size();
-    for (size_t i = 0; i < armCount; ++i) {
-      llvm::SMLoc const patternStart = node->getArms()[i].pattern.span.Start;
+    unsigned previousEndLine = endLine(node->getScrutinee());
+    for (size_t i = 0; i < node->getArms().size(); ++i) {
+      const MatchArm& arm = node->getArms()[i];
       LeadingTriviaBlock block =
-          collectLeadingTrivia(previousEndLine, lineOf(srcMgr, patternStart));
+          collectLeadingTrivia(previousEndLine, lineOf(srcMgr, arm.pattern.span.Start));
       node->setArmTrivia(i, block.extraBlankLinesBefore, std::move(block.comments));
-      attachExpression(node->getArmBody(i));
-      Expression* bodyExpr = node->getArmBody(i);
-      if (bodyExpr != nullptr) {
-        previousEndLine = lineOf(srcMgr, bodyExpr->getEnd());
-      }
+      attachExpression(arm.body.get());
+      previousEndLine = endLine(arm.body.get());
     }
-    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, lineOf(srcMgr, node->getEnd()));
+    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, endLine(node));
     node->setTrailingDetachedTrivia(tail.extraBlankLinesBefore, std::move(tail.comments));
   }
 
   auto attachIf(If* node) -> void {
-    if (node == nullptr) {
-      return;
-    }
-    std::vector<Expression*> const conds = node->getConds();
-    std::vector<Compound*> const blocks = node->getBlocks();
-    for (Compound* block : blocks) {
-      if (block != nullptr) {
-        attachCompound(block, lineOf(srcMgr, block->getStart()));
+    auto conds = node->getConds();
+    auto blocks = node->getBlocks();
+    for (size_t i = 0; i < conds.size(); ++i) {
+      attachExpression(conds[i]);
+      attachBlock(blocks[i]);
+      if (i > 0) {
+        LeadingTriviaBlock block =
+            collectLeadingTrivia(endLine(blocks[i - 1]), startLine(conds[i]));
+        node->setBranchTrivia(i, block.extraBlankLinesBefore, std::move(block.comments));
       }
-    }
-    for (size_t i = 1; i < conds.size() && i < blocks.size(); ++i) {
-      LeadingTriviaBlock block = collectLeadingTrivia(lineOf(srcMgr, blocks[i - 1]->getEnd()),
-                                                      lineOf(srcMgr, conds[i]->getStart()));
-      node->setBranchTrivia(i, block.extraBlankLinesBefore, std::move(block.comments));
     }
   }
 
-  auto attachStatementList(std::vector<Statement*> statements, Statement* container,
+  template <typename Statements>
+  auto attachStatementList(const Statements& statements, Statement* container,
                            unsigned baselineLine) -> void {
     unsigned previousEndLine = baselineLine;
     for (Statement* statement : statements) {
-      if (statement == nullptr) {
-        continue;
-      }
-      LeadingTriviaBlock block =
-          collectLeadingTrivia(previousEndLine, lineOf(srcMgr, statement->getStart()));
+      LeadingTriviaBlock block = collectLeadingTrivia(previousEndLine, startLine(statement));
       statement->setExtraBlankLinesBefore(block.extraBlankLinesBefore);
       statement->setLeadingComments(std::move(block.comments));
       statement->setExtraBlankLinesAfterLeadingComments(block.extraBlankLinesAfterComments);
       statement->setTrailingComment(findTrailingComment(statement->getEnd()));
       attachNested(statement);
-      previousEndLine = lineOf(srcMgr, statement->getEnd());
+      previousEndLine = endLine(statement);
     }
-
-    if (container == nullptr) {
-      return;
+    if (container != nullptr) {
+      attachTrailingDetached(container, previousEndLine);
     }
-    LeadingTriviaBlock tail =
-        collectLeadingTrivia(previousEndLine, lineOf(srcMgr, container->getEnd()));
-    container->setExtraBlankLinesBeforeTrailingDetachedComments(tail.extraBlankLinesBefore);
-    container->setTrailingDetachedComments(std::move(tail.comments));
   }
 
+  template <typename Exprs>
+  auto attachExpressions(const Exprs& expressions) -> void {
+    for (Expression* expression : expressions) {
+      attachExpression(expression);
+    }
+  }
+
+  // Only lambdas, block expressions and matches hold statements or arms: the rest is walked to
+  // reach them.
   auto attachExpression(Expression* expression) -> void {
     if (expression == nullptr) {
       return;
     }
-    if (auto* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expression); lambda != nullptr) {
+    switch (expression->getKind()) {
+    case ASTKind::LambdaExpr: {
+      auto* lambda = llvm::cast<LambdaExpr>(expression);
       if (lambda->isExpressionBody()) {
         attachExpression(lambda->getExpressionBody());
       } else {
-        attachCompound(lambda->getBlockBody(),
-                       lambda->getBlockBody() != nullptr
-                           ? lineOf(srcMgr, lambda->getBlockBody()->getStart())
-                           : lineOf(srcMgr, lambda->getEnd()));
+        attachBlock(lambda->getBlockBody());
       }
-      return;
+      break;
     }
-    if (auto* binary = llvm::dyn_cast_if_present<BinaryOp>(expression); binary != nullptr) {
-      attachExpression(binary->getLeft());
-      attachExpression(binary->getRight());
-      return;
-    }
-    if (auto* unary = llvm::dyn_cast_if_present<UnaryOp>(expression); unary != nullptr) {
-      attachExpression(unary->getExpression());
-      return;
-    }
-    if (auto* cast = llvm::dyn_cast_if_present<CastOp>(expression); cast != nullptr) {
-      attachExpression(cast->getExpression());
-      return;
-    }
-    if (auto* isOp = llvm::dyn_cast_if_present<IsOp>(expression); isOp != nullptr) {
-      attachExpression(isOp->getLeft());
-      return;
-    }
-    if (auto* dot = llvm::dyn_cast_if_present<DotOp>(expression); dot != nullptr) {
-      attachExpression(dot->getLeft());
-      attachExpression(dot->getRight());
-      return;
-    }
-    if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expression);
-        subscript != nullptr) {
-      attachExpression(subscript->getLeft());
-      attachExpression(subscript->getIndex());
-      return;
-    }
-    if (auto* call = llvm::dyn_cast_if_present<FuncCall>(expression); call != nullptr) {
-      for (Expression* argument : call->getArguments()) {
-        attachExpression(argument);
-      }
-      return;
-    }
-    if (auto* callExpr = llvm::dyn_cast_if_present<CallExpr>(expression); callExpr != nullptr) {
-      attachExpression(callExpr->getCallee());
-      for (Expression* argument : callExpr->getArguments()) {
-        attachExpression(argument);
-      }
-      return;
-    }
-    if (auto* interpolation = llvm::dyn_cast_if_present<StringInterpolation>(expression);
-        interpolation != nullptr) {
-      for (Expression* expr : interpolation->getExprs()) {
-        attachExpression(expr);
-      }
-      return;
-    }
-    if (auto* list = llvm::dyn_cast_if_present<ListLiteral>(expression); list != nullptr) {
-      for (Expression* element : list->getElements()) {
-        attachExpression(element);
-      }
-      return;
-    }
-    if (auto* dict = llvm::dyn_cast_if_present<DictLiteral>(expression); dict != nullptr) {
-      for (Expression* key : dict->getKeys()) {
-        attachExpression(key);
-      }
-      for (Expression* value : dict->getValues()) {
-        attachExpression(value);
-      }
-      return;
-    }
-    if (auto* tuple = llvm::dyn_cast_if_present<TupleLiteral>(expression); tuple != nullptr) {
-      for (Expression* element : tuple->getElements()) {
-        attachExpression(element);
-      }
-      return;
-    }
-    if (auto* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expression); blockExpr != nullptr) {
-      if (blockExpr->getBody() != nullptr) {
-        attachCompound(blockExpr->getBody(), lineOf(srcMgr, blockExpr->getBody()->getStart()));
-      }
-      attachExpression(blockExpr->getTailExpr());
-      return;
-    }
-    if (auto* matchExpr = llvm::dyn_cast_if_present<MatchExpr>(expression); matchExpr != nullptr) {
-      attachMatchExpr(matchExpr);
-      return;
+    case ASTKind::BinaryOp:
+      attachExpression(llvm::cast<BinaryOp>(expression)->getLeft());
+      attachExpression(llvm::cast<BinaryOp>(expression)->getRight());
+      break;
+    case ASTKind::UnaryOp:
+      attachExpression(llvm::cast<UnaryOp>(expression)->getExpression());
+      break;
+    case ASTKind::CastOp:
+      attachExpression(llvm::cast<CastOp>(expression)->getExpression());
+      break;
+    case ASTKind::IsOp:
+      attachExpression(llvm::cast<IsOp>(expression)->getLeft());
+      break;
+    case ASTKind::DotOp:
+      attachExpression(llvm::cast<DotOp>(expression)->getLeft());
+      attachExpression(llvm::cast<DotOp>(expression)->getRight());
+      break;
+    case ASTKind::SubscriptOp:
+      attachExpression(llvm::cast<SubscriptOp>(expression)->getLeft());
+      attachExpression(llvm::cast<SubscriptOp>(expression)->getIndex());
+      break;
+    case ASTKind::FuncCall:
+      attachExpressions(llvm::cast<FuncCall>(expression)->getArguments());
+      break;
+    case ASTKind::CallExpr:
+      attachExpression(llvm::cast<CallExpr>(expression)->getCallee());
+      attachExpressions(llvm::cast<CallExpr>(expression)->getArguments());
+      break;
+    case ASTKind::StringInterpolation:
+      attachExpressions(llvm::cast<StringInterpolation>(expression)->getExprs());
+      break;
+    case ASTKind::ListLiteral:
+      attachExpressions(llvm::cast<ListLiteral>(expression)->getElements());
+      break;
+    case ASTKind::DictLiteral:
+      attachExpressions(llvm::cast<DictLiteral>(expression)->getKeys());
+      attachExpressions(llvm::cast<DictLiteral>(expression)->getValues());
+      break;
+    case ASTKind::TupleLiteral:
+      attachExpressions(llvm::cast<TupleLiteral>(expression)->getElements());
+      break;
+    case ASTKind::BlockExpr:
+      attachBlock(llvm::cast<BlockExpr>(expression)->getBody());
+      attachExpression(llvm::cast<BlockExpr>(expression)->getTailExpr());
+      break;
+    case ASTKind::MatchExpr:
+      attachMatchExpr(llvm::cast<MatchExpr>(expression));
+      break;
+    default:
+      break;
     }
   }
 
   auto attachNested(Statement* statement) -> void {
-    if (auto* ifStmt = llvm::dyn_cast_if_present<If>(statement); ifStmt != nullptr) {
-      for (Expression* condition : ifStmt->getConds()) {
-        attachExpression(condition);
-      }
-      attachIf(ifStmt);
-      return;
-    }
-    if (auto* whileStmt = llvm::dyn_cast_if_present<While>(statement); whileStmt != nullptr) {
-      attachExpression(whileStmt->getCond());
-      attachCompound(whileStmt->getBlock(), lineOf(srcMgr, whileStmt->getBlock()->getStart()));
-      return;
-    }
-    if (auto* forStmt = llvm::dyn_cast_if_present<ForIn>(statement); forStmt != nullptr) {
-      attachExpression(forStmt->getIterable());
-      attachCompound(forStmt->getBlock(), lineOf(srcMgr, forStmt->getBlock()->getStart()));
-      return;
-    }
-    if (auto* funcDecl = llvm::dyn_cast_if_present<FuncDecl>(statement); funcDecl != nullptr) {
+    switch (statement->getKind()) {
+    case ASTKind::If:
+      attachIf(llvm::cast<If>(statement));
+      break;
+    case ASTKind::While:
+      attachExpression(llvm::cast<While>(statement)->getCond());
+      attachBlock(llvm::cast<While>(statement)->getBlock());
+      break;
+    case ASTKind::ForIn:
+      attachExpression(llvm::cast<ForIn>(statement)->getIterable());
+      attachBlock(llvm::cast<ForIn>(statement)->getBlock());
+      break;
+    case ASTKind::FuncDecl: {
+      auto* funcDecl = llvm::cast<FuncDecl>(statement);
       for (Parameter* parameter : funcDecl->getParameters()) {
         attachExpression(parameter->defaultVal.get());
       }
-      attachCompound(funcDecl->getBody(), funcDecl->getBody() != nullptr
-                                              ? lineOf(srcMgr, funcDecl->getBody()->getStart())
-                                              : lineOf(srcMgr, funcDecl->getEnd()));
-      return;
-    }
-    if (auto* traitDecl = llvm::dyn_cast_if_present<TraitDecl>(statement); traitDecl != nullptr) {
-      std::vector<Statement*> requirements;
-      for (FuncDecl* requirement : traitDecl->getRequirements()) {
-        requirements.push_back(requirement);
+      if (funcDecl->getBody() != nullptr) {
+        attachBlock(funcDecl->getBody());
       }
-      attachStatementList(requirements, traitDecl, lineOf(srcMgr, traitDecl->getStart()));
-      return;
+      break;
     }
-    if (auto* classDecl = llvm::dyn_cast_if_present<Class>(statement); classDecl != nullptr) {
-      std::vector<Statement*> members;
-      for (VarDecl* field : classDecl->getFields()) {
-        members.push_back(field);
-      }
-      for (FuncDecl* method : classDecl->getMethods()) {
-        members.push_back(method);
-      }
-      std::sort(members.begin(), members.end(), [](const Statement* lhs, const Statement* rhs) {
-        return lhs->getStart().getPointer() < rhs->getStart().getPointer();
-      });
-      attachStatementList(members, classDecl, lineOf(srcMgr, classDecl->getStart()));
-      return;
+    case ASTKind::TraitDecl: {
+      auto* traitDecl = llvm::cast<TraitDecl>(statement);
+      attachStatementList(traitDecl->getRequirements(), traitDecl, startLine(traitDecl));
+      break;
     }
-    if (auto* enumDecl = llvm::dyn_cast_if_present<Enum>(statement); enumDecl != nullptr) {
-      attachEnum(enumDecl, lineOf(srcMgr, enumDecl->getStart()));
-      return;
+    case ASTKind::Class: {
+      auto* classDecl = llvm::cast<Class>(statement);
+      std::vector<Statement*> members(classDecl->getFields().begin(), classDecl->getFields().end());
+      members.insert(members.end(), classDecl->getMethods().begin(), classDecl->getMethods().end());
+      sortBySourceOrder(members);
+      attachStatementList(members, classDecl, startLine(classDecl));
+      break;
     }
-    if (auto* varDecl = llvm::dyn_cast_if_present<VarDecl>(statement); varDecl != nullptr) {
-      attachExpression(varDecl->getValue());
-      return;
-    }
-    if (auto* assignment = llvm::dyn_cast_if_present<Assignment>(statement);
-        assignment != nullptr) {
-      attachExpression(assignment->getLeftHandSide());
-      attachExpression(assignment->getRightHandSide());
-      return;
-    }
-    if (auto* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(statement);
-        exprStmt != nullptr) {
-      attachExpression(exprStmt->getExpression());
-      return;
-    }
-    if (auto* returnStmt = llvm::dyn_cast_if_present<Return>(statement); returnStmt != nullptr) {
-      attachExpression(returnStmt->getValue());
-      return;
-    }
-    if (auto* deferStmt = llvm::dyn_cast_if_present<Defer>(statement); deferStmt != nullptr) {
-      attachNested(deferStmt->getStatement());
+    case ASTKind::Enum:
+      attachEnum(llvm::cast<Enum>(statement));
+      break;
+    case ASTKind::VarDecl:
+      attachExpression(llvm::cast<VarDecl>(statement)->getValue());
+      break;
+    case ASTKind::Assignment:
+      attachExpression(llvm::cast<Assignment>(statement)->getLeftHandSide());
+      attachExpression(llvm::cast<Assignment>(statement)->getRightHandSide());
+      break;
+    case ASTKind::ExpressionStatement:
+      attachExpression(llvm::cast<ExpressionStatement>(statement)->getExpression());
+      break;
+    case ASTKind::Return:
+      attachExpression(llvm::cast<Return>(statement)->getValue());
+      break;
+    case ASTKind::Defer:
+      attachNested(llvm::cast<Defer>(statement)->getStatement());
+      break;
+    default:
+      break;
     }
   }
 };
@@ -449,19 +369,6 @@ auto Parser::checkAny() -> bool {
 }
 
 template <TokenType type, TokenType... remaining_types>
-auto Parser::checkAnyInLine() -> bool {
-  int i = 0;
-  while (!checkAny<TokenType::NEWLINE, TokenType::EOF_TOKEN>(i)) {
-    if (checkAny<type, remaining_types...>(i)) {
-      return true;
-    }
-    i++;
-  }
-
-  return false;
-}
-
-template <TokenType type, TokenType... remaining_types>
 auto Parser::checkAny(unsigned long pos) -> bool {
   if (!check(type, pos)) {
     if constexpr (sizeof...(remaining_types) > 0) {
@@ -471,6 +378,43 @@ auto Parser::checkAny(unsigned long pos) -> bool {
     }
   }
   return true;
+}
+
+template <typename ParseItem>
+auto Parser::parseCommaList(TokenType close, ParseItem parseItem) -> void {
+  while (!check(close)) {
+    skipNewlines();
+    if (check(close)) {
+      break;
+    }
+    parseItem();
+    skipNewlines();
+    if (!check(close)) {
+      consume(TokenType::COMMA);
+    }
+  }
+}
+
+auto Parser::checkBuiltinType(unsigned long pos) -> bool {
+  return checkAny<TokenType::INT_TYPE, TokenType::FLOAT_TYPE, TokenType::STRING_TYPE,
+                  TokenType::BOOL_TYPE, TokenType::INT8_TYPE, TokenType::INT16_TYPE,
+                  TokenType::INT32_TYPE, TokenType::UINT_TYPE, TokenType::UINT8_TYPE,
+                  TokenType::UINT16_TYPE, TokenType::UINT32_TYPE, TokenType::FLOAT32_TYPE,
+                  TokenType::ANY_TYPE, TokenType::VOID_TYPE, TokenType::NIL>(pos);
+}
+
+auto Parser::checkAssignmentOperator(unsigned long pos) -> bool {
+  return checkAny<TokenType::EQUAL, TokenType::PLUS_EQUAL, TokenType::MINUS_EQUAL,
+                  TokenType::STAR_EQUAL, TokenType::SLASH_EQUAL, TokenType::MOD_EQUAL,
+                  TokenType::POWER_EQUAL, TokenType::AMPERSAND_EQUAL, TokenType::PIPE_EQUAL,
+                  TokenType::XOR_EQUAL, TokenType::SHIFT_LEFT_EQUAL, TokenType::SHIFT_RIGHT_EQUAL,
+                  TokenType::NULL_COALESCE_EQUAL>(pos);
+}
+
+auto Parser::checkComparisonOperator(unsigned long pos) -> bool {
+  return checkAny<TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL, TokenType::LESS,
+                  TokenType::LESS_EQUAL, TokenType::GREATER, TokenType::GREATER_EQUAL,
+                  TokenType::IS, TokenType::IS_NOT>(pos);
 }
 
 auto Parser::consume(TokenType type) -> Token* {
@@ -483,55 +427,39 @@ auto Parser::consume(TokenType type, const std::string& errorMessage) -> Token* 
     return advance();
   }
   error(peek(), errorMessage);
-  return nullptr;
 }
 
-auto Parser::isTypeArgClose() -> bool {
-  return pendingTypeArgClosers > 0U || check(TokenType::GREATER) || check(TokenType::SHIFT_RIGHT);
-}
+auto Parser::isTypeArgClose() -> bool { return isTypeArgClose(0, pendingTypeArgClosers); }
 
 auto Parser::consumeTypeArgClose(const std::string& errorMessage) -> void {
-  if (pendingTypeArgClosers > 0U) {
-    pendingTypeArgClosers--;
-    return;
+  unsigned long consumed = 0;
+  if (!consumeTypeArgClose(consumed, pendingTypeArgClosers)) {
+    error(peek(), errorMessage);
   }
-  if (check(TokenType::GREATER)) {
+  if (consumed > 0U) {
     advance();
-    return;
   }
-  if (check(TokenType::SHIFT_RIGHT)) {
-    advance();
-    pendingTypeArgClosers++;
-    return;
-  }
-  error(peek(), errorMessage);
 }
 
 auto Parser::isTypeArgClose(unsigned long off, unsigned short pendingTypeArgClosers) -> bool {
-  return pendingTypeArgClosers > 0U ||
-         (canPeek(off) &&
-          (peek(off)->type == TokenType::GREATER || peek(off)->type == TokenType::SHIFT_RIGHT));
+  return pendingTypeArgClosers > 0U || check(TokenType::GREATER, off) ||
+         check(TokenType::SHIFT_RIGHT, off);
 }
 
+// `>>` closes two lists: the second close is taken from \p pendingTypeArgClosers.
 auto Parser::consumeTypeArgClose(unsigned long& off, unsigned short& pendingTypeArgClosers)
     -> bool {
   if (pendingTypeArgClosers > 0U) {
     pendingTypeArgClosers--;
     return true;
   }
-  if (!canPeek(off)) {
+  if (check(TokenType::SHIFT_RIGHT, off)) {
+    pendingTypeArgClosers++;
+  } else if (!check(TokenType::GREATER, off)) {
     return false;
   }
-  if (peek(off)->type == TokenType::GREATER) {
-    off++;
-    return true;
-  }
-  if (peek(off)->type == TokenType::SHIFT_RIGHT) {
-    off++;
-    pendingTypeArgClosers++;
-    return true;
-  }
-  return false;
+  off++;
+  return true;
 }
 
 auto Parser::consumeNewline() -> Token* {
@@ -539,7 +467,6 @@ auto Parser::consumeNewline() -> Token* {
     return advance();
   }
   error(peek(), fmt::format("Expected: NEWLINE or EOF, found: {}", NAMEOF_ENUM(peek()->type)));
-  return nullptr;
 }
 
 auto Parser::consumeNewlineOrBlockEnd() -> void {
@@ -554,38 +481,28 @@ auto Parser::consumeNewlineOrBlockEnd() -> void {
                             NAMEOF_ENUM(peek()->type)));
 }
 
-auto Parser::columnOf(llvm::SMLoc loc) const -> unsigned {
-  if (diagnosticSpanSrcMgr == nullptr) {
-    return 0U;
-  }
-  return diagnosticSpanSrcMgr->getLineAndColumn(loc).second;
-}
-
-auto Parser::columnOf(const Token* token) const -> unsigned {
-  return token == nullptr ? 0U : columnOf(token->getStart());
-}
-
-auto Parser::consumeIndentedContinuationNewlines(unsigned anchorColumn) -> void {
+auto Parser::consumeIndentedContinuationNewlines(llvm::SMLoc anchorLoc) -> void {
   if (diagnosticSpanSrcMgr == nullptr) {
     return;
   }
-  while (check(TokenType::NEWLINE) && canPeek(1)) {
+  auto columnOf = [this](llvm::SMLoc loc) {
+    return diagnosticSpanSrcMgr->getLineAndColumn(loc).second;
+  };
+  unsigned const anchorColumn = columnOf(anchorLoc);
+  while (check(TokenType::NEWLINE)) {
     Token* nextToken = peek(1);
     if (nextToken->type == TokenType::NEWLINE || nextToken->type == TokenType::RIGHT_BRACE ||
-        nextToken->type == TokenType::EOF_TOKEN || columnOf(nextToken) <= anchorColumn) {
+        nextToken->type == TokenType::EOF_TOKEN ||
+        columnOf(nextToken->getStart()) <= anchorColumn) {
       break;
     }
-    consume(TokenType::NEWLINE);
+    advance();
   }
 }
 
-auto Parser::consumeIndentedContinuationNewlines(llvm::SMLoc anchorLoc) -> void {
-  consumeIndentedContinuationNewlines(columnOf(anchorLoc));
-}
-
-auto Parser::consumeOperandContinuationNewlines() -> void {
+auto Parser::skipNewlines() -> void {
   while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
+    advance();
   }
 }
 
@@ -598,31 +515,13 @@ auto Parser::error(llvm::SMRange span, const std::string& errorMessage) -> void 
 }
 
 auto Parser::synchronizeToNextLine() -> void {
-  while (!isAtEnd()) {
-    TokenType const t = peek()->type;
-    if (t == TokenType::EOF_TOKEN) {
-      return;
-    }
-    if (t == TokenType::NEWLINE) {
-      advance();
-      while (!isAtEnd()) {
-        TokenType const t2 = peek()->type;
-        if (t2 == TokenType::NEWLINE) {
-          advance();
-          continue;
-        }
-        if (t2 == TokenType::SEMICOLON) {
-          advance();
-          continue;
-        }
-        break;
+  while (!isAtEnd() && !check(TokenType::RIGHT_BRACE)) {
+    if (advance()->type == TokenType::NEWLINE) {
+      while (checkAny<TokenType::NEWLINE, TokenType::SEMICOLON>()) {
+        advance();
       }
       return;
     }
-    if (t == TokenType::RIGHT_BRACE) {
-      return;
-    }
-    advance();
   }
 }
 
@@ -639,52 +538,32 @@ auto Parser::pushParserDiagnostic(llvm::SMRange span, std::string message) -> vo
 }
 
 auto Parser::recoverFromParserError(const ParserError& err) -> void {
-  llvm::SMRange const span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange();
-  pushParserDiagnostic(span, std::string(err.what()));
+  if (diagnosticsOut == nullptr) {
+    throw; // not collecting diagnostics: the error the caller caught ends the parse
+  }
+  pushParserDiagnostic(err.getSpan(), std::string(err.what()));
   synchronizeToNextLine();
 }
 
 auto Parser::parseGenericParamList() -> std::vector<GenericParamDecl> {
   std::vector<GenericParamDecl> genericParams;
-  if (!check(TokenType::LESS)) {
+  if (!advanceIfMatchAny<TokenType::LESS>()) {
     return genericParams;
   }
-  consume(TokenType::LESS);
-  while (!check(TokenType::GREATER)) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (check(TokenType::GREATER)) {
-      break;
-    }
-    auto* genericParam = consume(TokenType::IDENTIFIER);
-    std::vector<std::string> bounds;
-    std::vector<llvm::SMRange> boundSpans;
+  parseCommaList(TokenType::GREATER, [&] {
+    auto* name = consume(TokenType::IDENTIFIER);
+    GenericParamDecl param{
+        .name = name->lexeme, .span = name->span, .traitBounds = {}, .traitBoundSpans = {}};
     if (advanceIfMatchAny<TokenType::COLON>()) {
-      auto* boundId = consume(TokenType::IDENTIFIER);
-      bounds.push_back(boundId->lexeme);
-      boundSpans.push_back(boundId->span);
-      parseIgnoredTypeArgList();
-      while (advanceIfMatchAny<TokenType::AMPERSAND>()) {
-        boundId = consume(TokenType::IDENTIFIER);
-        bounds.push_back(boundId->lexeme);
-        boundSpans.push_back(boundId->span);
+      do {
+        auto* bound = consume(TokenType::IDENTIFIER);
+        param.traitBounds.push_back(bound->lexeme);
+        param.traitBoundSpans.push_back(bound->span);
         parseIgnoredTypeArgList();
-      }
+      } while (advanceIfMatchAny<TokenType::AMPERSAND>());
     }
-    genericParams.push_back(GenericParamDecl{
-        .name = genericParam->lexeme,
-        .span = genericParam->span,
-        .traitBounds = std::move(bounds),
-        .traitBoundSpans = std::move(boundSpans),
-    });
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (!check(TokenType::GREATER)) {
-      consume(TokenType::COMMA);
-    }
-  }
+    genericParams.push_back(std::move(param));
+  });
   consume(TokenType::GREATER);
   return genericParams;
 }
@@ -693,16 +572,12 @@ auto Parser::parseAngleBracketTypeArgList() -> std::vector<std::unique_ptr<TypeE
   std::vector<std::unique_ptr<TypeExpr>> outs;
   consume(TokenType::LESS);
   while (true) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     if (isTypeArgClose()) {
       break;
     }
     outs.push_back(parseType());
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     if (!advanceIfMatchAny<TokenType::COMMA>()) {
       break;
     }
@@ -712,20 +587,14 @@ auto Parser::parseAngleBracketTypeArgList() -> std::vector<std::unique_ptr<TypeE
 }
 
 auto Parser::parseIgnoredTypeArgList() -> void {
-  if (!check(TokenType::LESS)) {
+  if (!advanceIfMatchAny<TokenType::LESS>()) {
     return;
   }
-
-  consume(TokenType::LESS);
   while (!isTypeArgClose()) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
 
     std::ignore = parseType();
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     if (!isTypeArgClose()) {
       consume(TokenType::COMMA);
     }
@@ -733,31 +602,36 @@ auto Parser::parseIgnoredTypeArgList() -> void {
   consumeTypeArgClose();
 }
 
+auto Parser::joinTypeNames(const std::vector<std::unique_ptr<TypeExpr>>& types,
+                           std::string_view separator) -> std::string {
+  std::string names;
+  for (const auto& type : types) {
+    names += (names.empty() ? "" : separator);
+    names += type->getName();
+  }
+  return names;
+}
+
+auto Parser::makeTypeWithArgs(llvm::SMLoc start, const std::string& name,
+                              std::vector<std::unique_ptr<TypeExpr>> typeArgs)
+    -> std::unique_ptr<TypeExpr> {
+  std::string lexeme = name + "<" + joinTypeNames(typeArgs, ", ") + ">";
+  return std::make_unique<TypeExpr>(llvm::SMRange{start, previous()->getEnd()}, std::move(lexeme),
+                                    TokenType::CUSTOM_TYPE, std::move(typeArgs));
+}
+
 auto Parser::parseType() -> std::unique_ptr<TypeExpr> {
   std::vector<std::unique_ptr<TypeExpr>> arms;
   arms.push_back(parseTypePrimary());
-  if (arms[0] == nullptr) {
-    return nullptr;
-  }
   while (advanceIfMatchAny<TokenType::PIPE>()) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    std::unique_ptr<TypeExpr> next = parseTypePrimary();
-    if (next == nullptr) {
-      return nullptr;
-    }
-    arms.push_back(std::move(next));
+    skipNewlines();
+    arms.push_back(parseTypePrimary());
   }
   if (arms.size() == 1U) {
     return std::move(arms[0]);
   }
-  std::string lexeme = arms[0]->getName();
-  for (size_t i = 1; i < arms.size(); ++i) {
-    lexeme += " | ";
-    lexeme += arms[i]->getName();
-  }
-  // Compute the span before moving `arms`: argument evaluation order is unspecified.
+  // Compute name and span before moving `arms`: argument evaluation order is unspecified.
+  std::string lexeme = joinTypeNames(arms, " | ");
   llvm::SMRange const unionSpan{arms.front()->getStart(), arms.back()->getEnd()};
   return TypeExpr::makeUnionType(unionSpan, std::move(lexeme), std::move(arms));
 }
@@ -776,114 +650,63 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
     }
     return baseType;
   };
+  auto pointerTo = [](llvm::SMLoc start, std::unique_ptr<TypeExpr> elementType) {
+    llvm::SMRange const span{start, elementType->getEnd()};
+    std::string name = "*" + elementType->getName();
+    return std::make_unique<TypeExpr>(span, std::move(name), TokenType::PTR_TYPE,
+                                      std::move(elementType));
+  };
   auto* type = peek();
   if (check(TokenType::LEFT_PAREN)) {
     auto* left = consume(TokenType::LEFT_PAREN);
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     std::unique_ptr<TypeExpr> innerFirst = parseType();
-    while (check(TokenType::NEWLINE)) {
-      advance();
+    skipNewlines();
+    if (!advanceIfMatchAny<TokenType::COMMA>()) {
+      std::ignore = consume(TokenType::RIGHT_PAREN);
+      return wrapOptionalType(std::move(innerFirst));
     }
-    const bool hadTrailingComma = advanceIfMatchAny<TokenType::COMMA>();
-    if (hadTrailingComma) {
-      std::vector<std::unique_ptr<TypeExpr>> elems;
-      elems.push_back(std::move(innerFirst));
-      while (!check(TokenType::RIGHT_PAREN)) {
-        while (check(TokenType::NEWLINE)) {
-          advance();
-        }
-        if (check(TokenType::RIGHT_PAREN)) {
-          break;
-        }
-        elems.push_back(parseType());
-        while (check(TokenType::NEWLINE)) {
-          advance();
-        }
-        if (!check(TokenType::RIGHT_PAREN)) {
-          consume(TokenType::COMMA);
-        }
-      }
-      auto* right = consume(TokenType::RIGHT_PAREN);
-      std::string lexeme = "(";
-      for (size_t i = 0; i < elems.size(); ++i) {
-        if (i > 0) {
-          lexeme += ", ";
-        }
-        lexeme += elems[i]->getName();
-      }
-      if (elems.size() == 1U) {
-        lexeme += ",";
-      }
-      lexeme += ")";
-      return wrapOptionalType(TypeExpr::makeTupleType(
-          llvm::SMRange{left->getStart(), right->getEnd()}, std::move(lexeme), std::move(elems)));
-    }
-    std::ignore = consume(TokenType::RIGHT_PAREN);
-    return wrapOptionalType(std::move(innerFirst));
+    std::vector<std::unique_ptr<TypeExpr>> elems;
+    elems.push_back(std::move(innerFirst));
+    parseCommaList(TokenType::RIGHT_PAREN, [&] { elems.push_back(parseType()); });
+    auto* right = consume(TokenType::RIGHT_PAREN);
+    std::string lexeme = "(" + joinTypeNames(elems, ", ") + (elems.size() == 1U ? ",)" : ")");
+    return wrapOptionalType(TypeExpr::makeTupleType(
+        llvm::SMRange{left->getStart(), right->getEnd()}, std::move(lexeme), std::move(elems)));
   }
-  if (check(TokenType::STAR)) {
-    advance();
-    auto elementType = parseTypePrimary();
-    return wrapOptionalType(std::make_unique<TypeExpr>(
-        llvm::SMRange{type->getStart(), elementType->getEnd()}, "*" + elementType->getName(),
-        TokenType::PTR_TYPE, std::move(elementType)));
+  if (advanceIfMatchAny<TokenType::STAR>()) {
+    return wrapOptionalType(pointerTo(type->getStart(), parseTypePrimary()));
   }
-  if (check(TokenType::POWER)) {
+  if (advanceIfMatchAny<TokenType::POWER>()) {
     // `**int` lexes as the power operator: a pointer to a pointer.
-    advance();
-    auto elementType = parseTypePrimary();
-    llvm::SMRange const innerSpan{llvm::SMLoc::getFromPointer(type->getStart().getPointer() + 1),
-                                  elementType->getEnd()};
-    auto inner = std::make_unique<TypeExpr>(innerSpan, "*" + elementType->getName(),
-                                            TokenType::PTR_TYPE, std::move(elementType));
-    std::string name = "*" + inner->getName();
-    return wrapOptionalType(
-        std::make_unique<TypeExpr>(llvm::SMRange{type->getStart(), inner->getEnd()},
-                                   std::move(name), TokenType::PTR_TYPE, std::move(inner)));
+    auto inner = pointerTo(llvm::SMLoc::getFromPointer(type->getStart().getPointer() + 1),
+                           parseTypePrimary());
+    return wrapOptionalType(pointerTo(type->getStart(), std::move(inner)));
   }
-  if (checkAny<TokenType::INT_TYPE, TokenType::FLOAT_TYPE, TokenType::STRING_TYPE,
-               TokenType::BOOL_TYPE, TokenType::INT8_TYPE, TokenType::INT16_TYPE,
-               TokenType::INT32_TYPE, TokenType::UINT_TYPE, TokenType::UINT8_TYPE,
-               TokenType::UINT16_TYPE, TokenType::UINT32_TYPE, TokenType::FLOAT32_TYPE,
-               TokenType::ANY_TYPE, TokenType::VOID_TYPE, TokenType::NIL>()) {
+  if (checkBuiltinType(0)) {
     advance();
     std::string displayName = type->type == TokenType::NIL ? "null" : type->lexeme;
     return wrapOptionalType(
         std::make_unique<TypeExpr>(type->span, std::move(displayName), type->type));
   }
-  if (check(TokenType::FUNC)) {
+  if (advanceIfMatchAny<TokenType::FUNC>()) {
     std::vector<std::unique_ptr<TypeExpr>> params;
-    std::unique_ptr<TypeExpr> ret;
-    std::string lexeme = type->lexeme + " (";
-
-    advance();
     consume(TokenType::LEFT_PAREN);
     while (true) {
-      while (check(TokenType::NEWLINE)) {
-        advance();
-      }
+      skipNewlines();
       if (check(TokenType::RIGHT_PAREN)) {
         break;
       }
-      if (!params.empty()) {
-        lexeme += ", ";
-      }
       params.push_back(parseType());
-      lexeme += params.back()->getName();
-      while (check(TokenType::NEWLINE)) {
-        advance();
-      }
-
+      skipNewlines();
       if (!advanceIfMatchAny<TokenType::COMMA>()) {
         break;
       }
     }
-
     Token* closeParen = consume(TokenType::RIGHT_PAREN);
-    lexeme += ")";
+    std::string lexeme = type->lexeme + " (" + joinTypeNames(params, ", ") + ")";
 
+    std::unique_ptr<TypeExpr> ret;
     if (advanceIfMatchAny<TokenType::ARROW>()) {
       ret = parseType();
       lexeme += " -> " + ret->getName();
@@ -900,60 +723,37 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
         std::make_unique<TypeExpr>(llvm::SMRange{type->getStart(), ret->getEnd()}, lexeme,
                                    TokenType::FUNC_TYPE, std::move(params), std::move(ret)));
   }
-
-  if (check(TokenType::IDENTIFIER)) {
-    advance();
+  if (advanceIfMatchAny<TokenType::IDENTIFIER>()) {
     // `module.Type`: a type exported by an imported module, named through its alias.
     std::string qualifiedName = type->lexeme;
     while (check(TokenType::DOT) && check(TokenType::IDENTIFIER, 1)) {
       advance();
       qualifiedName += "." + advance()->lexeme;
     }
-    Token* const nameEnd = previous();
     if (check(TokenType::LESS)) {
-      std::vector<std::unique_ptr<TypeExpr>> typeArgs = parseAngleBracketTypeArgList();
-      Token* const greater = previous();
-      std::string lexeme = qualifiedName + "<";
-      for (size_t i = 0; i < typeArgs.size(); ++i) {
-        lexeme += typeArgs[i]->getName();
-        if (i + 1U < typeArgs.size()) {
-          lexeme += ", ";
-        }
-      }
-      lexeme += ">";
       return wrapOptionalType(
-          std::make_unique<TypeExpr>(llvm::SMRange{type->getStart(), greater->getEnd()}, lexeme,
-                                     TokenType::CUSTOM_TYPE, std::move(typeArgs)));
+          makeTypeWithArgs(type->getStart(), qualifiedName, parseAngleBracketTypeArgList()));
     }
-    return wrapOptionalType(std::make_unique<TypeExpr>(
-        llvm::SMRange{type->getStart(), nameEnd->getEnd()}, qualifiedName, TokenType::CUSTOM_TYPE));
+    return wrapOptionalType(
+        std::make_unique<TypeExpr>(llvm::SMRange{type->getStart(), previous()->getEnd()},
+                                   qualifiedName, TokenType::CUSTOM_TYPE));
   }
-
   error(type, fmt::format("Unknown type: {}", type->lexeme));
-
-  return nullptr;
 }
 
 auto Parser::skipNewlinesAt(unsigned long& off) -> void {
-  while (canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
+  while (check(TokenType::NEWLINE, off)) {
     off++;
   }
-}
-
-auto Parser::parseTypeAt(unsigned long& off) -> bool {
-  unsigned short pendingTypeArgClosers = 0;
-  return parseTypeAt(off, pendingTypeArgClosers);
 }
 
 auto Parser::parseTypeAt(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool {
   if (!parseTypePrimaryAt(off, pendingTypeArgClosers)) {
     return false;
   }
-  while (canPeek(off) && peek(off)->type == TokenType::PIPE) {
+  while (check(TokenType::PIPE, off)) {
     off++;
-    while (canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-      off++;
-    }
+    skipNewlinesAt(off);
     if (!parseTypePrimaryAt(off, pendingTypeArgClosers)) {
       return false;
     }
@@ -961,239 +761,124 @@ auto Parser::parseTypeAt(unsigned long& off, unsigned short& pendingTypeArgClose
   return true;
 }
 
-auto Parser::parseTypePrimaryAt(unsigned long& off) -> bool {
-  unsigned short pendingTypeArgClosers = 0;
-  return parseTypePrimaryAt(off, pendingTypeArgClosers);
-}
-
+// Offsets past the last token read as EOF (peek clamps), so no bounds checks are needed here.
 auto Parser::parseTypePrimaryAt(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool {
-  if (!canPeek(off)) {
-    return false;
-  }
-
   if (check(TokenType::STAR, off) || check(TokenType::POWER, off)) {
     off++;
     if (!parseTypePrimaryAt(off, pendingTypeArgClosers)) {
       return false;
     }
-    while (canPeek(off) && peek(off)->type == TokenType::QUESTION) {
-      off++;
-    }
-    return true;
-  }
-
-  if (check(TokenType::LEFT_PAREN, off)) {
+  } else if (check(TokenType::LEFT_PAREN, off)) {
     off++;
     skipNewlinesAt(off);
     if (!parseTypeAt(off, pendingTypeArgClosers)) {
       return false;
     }
     skipNewlinesAt(off);
-    if (canPeek(off) && peek(off)->type == TokenType::COMMA) {
+    if (check(TokenType::COMMA, off)) {
       off++;
       skipNewlinesAt(off);
-      while (canPeek(off) && peek(off)->type != TokenType::RIGHT_PAREN) {
+      while (!check(TokenType::RIGHT_PAREN, off)) {
         if (!parseTypeAt(off, pendingTypeArgClosers)) {
           return false;
         }
         skipNewlinesAt(off);
-        if (canPeek(off) && peek(off)->type == TokenType::COMMA) {
+        if (check(TokenType::COMMA, off)) {
           off++;
           skipNewlinesAt(off);
-        } else if (canPeek(off) && peek(off)->type != TokenType::RIGHT_PAREN) {
+        } else if (!check(TokenType::RIGHT_PAREN, off)) {
           return false;
         }
       }
     }
-    if (!canPeek(off) || peek(off)->type != TokenType::RIGHT_PAREN) {
+    if (!check(TokenType::RIGHT_PAREN, off)) {
       return false;
     }
     off++;
-    while (canPeek(off) && peek(off)->type == TokenType::QUESTION) {
+  } else if (checkBuiltinType(off)) {
+    off++;
+  } else if (check(TokenType::FUNC, off)) {
+    off++;
+    if (!check(TokenType::LEFT_PAREN, off)) {
+      return false;
+    }
+    do {
       off++;
-    }
-    return true;
-  }
-
-  if (checkAny<TokenType::INT_TYPE, TokenType::FLOAT_TYPE, TokenType::STRING_TYPE,
-               TokenType::BOOL_TYPE, TokenType::INT8_TYPE, TokenType::INT16_TYPE,
-               TokenType::INT32_TYPE, TokenType::UINT_TYPE, TokenType::UINT8_TYPE,
-               TokenType::UINT16_TYPE, TokenType::UINT32_TYPE, TokenType::FLOAT32_TYPE,
-               TokenType::ANY_TYPE, TokenType::VOID_TYPE, TokenType::NIL>(off)) {
-    off++;
-    while (canPeek(off) && peek(off)->type == TokenType::QUESTION) {
-      off++;
-    }
-    return true;
-  }
-
-  if (check(TokenType::FUNC, off)) {
-    off++;
-
-    if (!canPeek(off) || peek(off)->type != TokenType::LEFT_PAREN) {
+      if (!parseTypeAt(off, pendingTypeArgClosers)) {
+        return false;
+      }
+    } while (check(TokenType::COMMA, off));
+    if (!check(TokenType::RIGHT_PAREN, off)) {
       return false;
     }
     off++;
-
-    if (!parseTypeAt(off, pendingTypeArgClosers)) {
-      return false;
-    }
-
-    while (canPeek(off) && peek(off)->type == TokenType::COMMA) {
+    if (check(TokenType::ARROW, off)) {
       off++;
       if (!parseTypeAt(off, pendingTypeArgClosers)) {
         return false;
       }
     }
-
-    if (!canPeek(off) || peek(off)->type != TokenType::RIGHT_PAREN) {
-      return false;
-    }
+  } else if (check(TokenType::IDENTIFIER, off)) {
     off++;
-
-    if (canPeek(off) && peek(off)->type == TokenType::ARROW) {
-      off++;
-      if (!parseTypeAt(off, pendingTypeArgClosers)) {
-        return false;
-      }
-      while (canPeek(off) && peek(off)->type == TokenType::QUESTION) {
-        off++;
-      }
-      return true;
-    }
-
-    while (canPeek(off) && peek(off)->type == TokenType::QUESTION) {
-      off++;
-    }
-    return true;
-  }
-
-  if (check(TokenType::IDENTIFIER, off) || check(TokenType::STRING_TYPE, off)) {
-    bool const isIdentifier = check(TokenType::IDENTIFIER, off);
-    off++;
-    while (isIdentifier && check(TokenType::DOT, off) && check(TokenType::IDENTIFIER, off + 1)) {
+    while (check(TokenType::DOT, off) && check(TokenType::IDENTIFIER, off + 1)) {
       off += 2; // `module.Type`
     }
-    if (canPeek(off) && peek(off)->type == TokenType::LESS) {
-      off++;
-      while (canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
+    if (check(TokenType::LESS, off)) {
+      do {
         off++;
-      }
-      if (!parseTypeAt(off, pendingTypeArgClosers)) {
-        return false;
-      }
-      while (canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-        off++;
-      }
-      while (canPeek(off) && peek(off)->type == TokenType::COMMA) {
-        off++;
-        while (canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-          off++;
-        }
+        skipNewlinesAt(off);
         if (!parseTypeAt(off, pendingTypeArgClosers)) {
           return false;
         }
-        while (canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-          off++;
-        }
-      }
+        skipNewlinesAt(off);
+      } while (check(TokenType::COMMA, off));
       if (!consumeTypeArgClose(off, pendingTypeArgClosers)) {
         return false;
       }
     }
-    while (canPeek(off) && peek(off)->type == TokenType::QUESTION) {
-      off++;
-    }
-    return true;
+  } else {
+    return false;
   }
-
-  return false;
+  while (check(TokenType::QUESTION, off)) {
+    off++;
+  }
+  return true;
 }
 
-auto Parser::skipOneTypeAt(unsigned long& off) -> bool {
-  unsigned short pendingTypeArgClosers = 0;
-  return skipOneTypeAt(off, pendingTypeArgClosers);
-}
-
-auto Parser::skipOneTypeAt(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool {
-  return parseTypeAt(off, pendingTypeArgClosers);
-}
-
-auto Parser::hasExplicitTypeArgsAndParen() -> bool {
+auto Parser::hasTypeArgsFollowedBy(TokenType next) -> bool {
   if (!(check(TokenType::IDENTIFIER) || check(TokenType::STRING_TYPE)) ||
       !check(TokenType::LESS, 1)) {
     return false;
   }
   unsigned long off = 2;
   unsigned short pendingTypeArgClosers = 0;
-  while (canPeek(off) || pendingTypeArgClosers > 0U) {
-    while (pendingTypeArgClosers == 0U && canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-      off++;
+  while (true) {
+    if (pendingTypeArgClosers == 0U) {
+      skipNewlinesAt(off);
     }
     if (isTypeArgClose(off, pendingTypeArgClosers)) {
-      unsigned long closeOff = off;
-      unsigned short closePending = pendingTypeArgClosers;
-      if (!consumeTypeArgClose(closeOff, closePending)) {
+      if (!consumeTypeArgClose(off, pendingTypeArgClosers)) {
         return false;
       }
-      return canPeek(closeOff) && peek(closeOff)->type == TokenType::LEFT_PAREN;
+      // A `.` may start the next line (a method chain); a `(` may not.
+      if (next == TokenType::DOT) {
+        skipNewlinesAt(off);
+      }
+      return check(next, off);
     }
-    if (!canPeek(off)) {
+    // Fails at the end of the file, which ends the loop.
+    if (!parseTypeAt(off, pendingTypeArgClosers)) {
       return false;
     }
-    if (!skipOneTypeAt(off, pendingTypeArgClosers)) {
-      return false;
+    if (pendingTypeArgClosers == 0U) {
+      skipNewlinesAt(off);
     }
-    while (pendingTypeArgClosers == 0U && canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-      off++;
-    }
-    if (pendingTypeArgClosers == 0U && canPeek(off) && peek(off)->type == TokenType::COMMA) {
+    if (pendingTypeArgClosers == 0U && check(TokenType::COMMA, off)) {
       off++;
     } else if (!isTypeArgClose(off, pendingTypeArgClosers)) {
       return false;
     }
   }
-  return false;
-}
-
-auto Parser::hasTypeArgsAndDot() -> bool {
-  if (!(check(TokenType::IDENTIFIER) || check(TokenType::STRING_TYPE)) ||
-      !check(TokenType::LESS, 1)) {
-    return false;
-  }
-  unsigned long off = 2;
-  unsigned short pendingTypeArgClosers = 0;
-  while (canPeek(off) || pendingTypeArgClosers > 0U) {
-    while (pendingTypeArgClosers == 0U && canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-      off++;
-    }
-    if (isTypeArgClose(off, pendingTypeArgClosers)) {
-      unsigned long closeOff = off;
-      unsigned short closePending = pendingTypeArgClosers;
-      if (!consumeTypeArgClose(closeOff, closePending)) {
-        return false;
-      }
-      while (canPeek(closeOff) && peek(closeOff)->type == TokenType::NEWLINE) {
-        closeOff++;
-      }
-      return canPeek(closeOff) && peek(closeOff)->type == TokenType::DOT;
-    }
-    if (!canPeek(off)) {
-      return false;
-    }
-    if (!skipOneTypeAt(off, pendingTypeArgClosers)) {
-      return false;
-    }
-    while (pendingTypeArgClosers == 0U && canPeek(off) && peek(off)->type == TokenType::NEWLINE) {
-      off++;
-    }
-    if (pendingTypeArgClosers == 0U && canPeek(off) && peek(off)->type == TokenType::COMMA) {
-      off++;
-    } else if (!isTypeArgClose(off, pendingTypeArgClosers)) {
-      return false;
-    }
-  }
-  return false;
 }
 
 auto Parser::parseValueTypeExpr() -> std::unique_ptr<Expression> {
@@ -1209,17 +894,13 @@ auto Parser::parseValueTypeExpr() -> std::unique_ptr<Expression> {
   if (typeArgs.empty()) {
     return std::make_unique<TypeExpr>(token->span, token->lexeme, TokenType::CUSTOM_TYPE);
   }
-  Token* const greater = previous();
-  std::string lexeme = token->lexeme + "<";
-  for (size_t i = 0; i < typeArgs.size(); ++i) {
-    lexeme += typeArgs[i]->getName();
-    if (i + 1U < typeArgs.size()) {
-      lexeme += ", ";
-    }
-  }
-  lexeme += ">";
-  return std::make_unique<TypeExpr>(llvm::SMRange{token->getStart(), greater->getEnd()}, lexeme,
-                                    TokenType::CUSTOM_TYPE, std::move(typeArgs));
+  return makeTypeWithArgs(token->getStart(), token->lexeme, std::move(typeArgs));
+}
+
+auto Parser::parseExpressionList(TokenType close) -> std::vector<std::unique_ptr<Expression>> {
+  std::vector<std::unique_ptr<Expression>> exprs;
+  parseCommaList(close, [&] { exprs.push_back(parseExpression()); });
+  return exprs;
 }
 
 // Expression
@@ -1236,28 +917,7 @@ auto Parser::parseFunctionCall() -> std::unique_ptr<Expression> {
   }
 
   consume(TokenType::LEFT_PAREN);
-
-  std::vector<std::unique_ptr<Expression>> params;
-
-  while (!check(TokenType::RIGHT_PAREN)) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (check(TokenType::RIGHT_PAREN)) {
-      break;
-    }
-    auto param = parseExpression();
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-
-    if (!check(TokenType::RIGHT_PAREN)) {
-      consume(TokenType::COMMA);
-    }
-
-    params.push_back(std::move(param));
-  }
-
+  auto params = parseExpressionList(TokenType::RIGHT_PAREN);
   auto* paren = consume(TokenType::RIGHT_PAREN);
 
   return std::make_unique<FuncCall>(llvm::SMRange{token->getStart(), paren->span.End},
@@ -1266,22 +926,7 @@ auto Parser::parseFunctionCall() -> std::unique_ptr<Expression> {
 
 auto Parser::parseListLiteral() -> std::unique_ptr<Expression> {
   auto* start = consume(TokenType::LEFT_SQUARE);
-  std::vector<std::unique_ptr<Expression>> elements;
-  while (!check(TokenType::RIGHT_SQUARE)) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (check(TokenType::RIGHT_SQUARE)) {
-      break;
-    }
-    elements.push_back(parseExpression());
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (!check(TokenType::RIGHT_SQUARE)) {
-      consume(TokenType::COMMA);
-    }
-  }
+  auto elements = parseExpressionList(TokenType::RIGHT_SQUARE);
   auto* end = consume(TokenType::RIGHT_SQUARE);
   return std::make_unique<ListLiteral>(llvm::SMRange{start->getStart(), end->getEnd()},
                                        std::move(elements));
@@ -1291,23 +936,11 @@ auto Parser::parseDictLiteral() -> std::unique_ptr<Expression> {
   auto* start = consume(TokenType::LEFT_BRACE);
   std::vector<std::unique_ptr<Expression>> keyExprs;
   std::vector<std::unique_ptr<Expression>> valueExprs;
-  while (!check(TokenType::RIGHT_BRACE)) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (check(TokenType::RIGHT_BRACE)) {
-      break;
-    }
+  parseCommaList(TokenType::RIGHT_BRACE, [&] {
     keyExprs.push_back(parseExpression());
     consume(TokenType::COLON);
     valueExprs.push_back(parseExpression());
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (!check(TokenType::RIGHT_BRACE)) {
-      consume(TokenType::COMMA);
-    }
-  }
+  });
   auto* end = consume(TokenType::RIGHT_BRACE);
   return std::make_unique<DictLiteral>(llvm::SMRange{start->getStart(), end->getEnd()},
                                        std::move(keyExprs), std::move(valueExprs));
@@ -1375,7 +1008,6 @@ auto Parser::parseMatchPattern() -> MatchPattern {
   }
 
   if (advanceIfMatchAny<TokenType::LEFT_PAREN>()) {
-    auto* leftParen = previous();
     while (!check(TokenType::RIGHT_PAREN)) {
       auto* binding =
           consume(TokenType::IDENTIFIER, "Expected identifier or '_' in match pattern payload");
@@ -1387,7 +1019,6 @@ auto Parser::parseMatchPattern() -> MatchPattern {
     }
     auto* rightParen = consume(TokenType::RIGHT_PAREN);
     pattern.span = llvm::SMRange{pattern.span.Start, rightParen->getEnd()};
-    (void) leftParen;
   }
 
   return pattern;
@@ -1395,36 +1026,27 @@ auto Parser::parseMatchPattern() -> MatchPattern {
 
 auto Parser::parseMatchExpr() -> std::unique_ptr<Expression> {
   auto* matchTok = consume(TokenType::MATCH);
-  consumeOperandContinuationNewlines();
+  skipNewlines();
   auto scrutinee = parseExpression();
   consume(TokenType::LEFT_BRACE, "Expected '{' to start match arms");
-  while (check(TokenType::NEWLINE)) {
-    advance();
-  }
+  skipNewlines();
 
   std::vector<MatchArm> arms;
   while (!check(TokenType::RIGHT_BRACE)) {
     MatchPattern pattern = parseMatchPattern();
     consume(TokenType::FAT_ARROW, "Expected '=>' after match arm pattern");
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     std::unique_ptr<Expression> body;
     if (check(TokenType::LEFT_BRACE)) {
       body = matchArmOpeningBraceBeginsDictLiteral() ? parseDictLiteral() : parseBlockExpr();
     } else {
       body = parseExpression();
     }
-    llvm::SMRange armSpan{pattern.span.Start, body->getEnd()};
-    (void) armSpan;
     arms.push_back(MatchArm{std::move(pattern), std::move(body), /*leadingComments=*/{},
                             /*extraBlankLinesBefore=*/0U});
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (!check(TokenType::RIGHT_BRACE) && check(TokenType::COMMA)) {
-      advance();
-      while (check(TokenType::NEWLINE)) {
-        advance();
-      }
+    skipNewlines();
+    if (advanceIfMatchAny<TokenType::COMMA>()) {
+      skipNewlines();
     }
   }
   auto* end = consume(TokenType::RIGHT_BRACE);
@@ -1433,75 +1055,10 @@ auto Parser::parseMatchExpr() -> std::unique_ptr<Expression> {
 }
 
 auto Parser::parseBlockExpr() -> std::unique_ptr<Expression> {
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
-  auto* openBrace = consume(TokenType::LEFT_BRACE);
-  std::vector<std::unique_ptr<Statement>> statements;
   std::unique_ptr<Expression> tailExpr;
-
-  auto startsStatement = [this]() -> bool {
-    return checkAny<TokenType::FUNC, TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
-                    TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT, TokenType::LET,
-                    TokenType::VAR, TokenType::IF, TokenType::WHILE, TokenType::FOR,
-                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER>();
-  };
-
-  auto onlyBlockEndAfterExpression = [this]() -> bool {
-    unsigned long offset = 0;
-    while (check(TokenType::NEWLINE, offset)) {
-      ++offset;
-    }
-    return check(TokenType::RIGHT_BRACE, offset);
-  };
-
-  while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
-    while (check(TokenType::NEWLINE)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
-      break;
-    }
-    try {
-      if (startsStatement() ||
-          checkAnyInLine<TokenType::EQUAL, TokenType::PLUS_EQUAL, TokenType::MINUS_EQUAL,
-                         TokenType::STAR_EQUAL, TokenType::SLASH_EQUAL, TokenType::MOD_EQUAL,
-                         TokenType::POWER_EQUAL, TokenType::AMPERSAND_EQUAL, TokenType::PIPE_EQUAL,
-                         TokenType::XOR_EQUAL, TokenType::SHIFT_LEFT_EQUAL,
-                         TokenType::SHIFT_RIGHT_EQUAL, TokenType::NULL_COALESCE_EQUAL>()) {
-        std::unique_ptr<Statement> stmt = parseStatement(false);
-        if (stmt != nullptr) {
-          statements.push_back(std::move(stmt));
-        }
-        continue;
-      }
-
-      std::unique_ptr<Expression> expr = parseExpression();
-      if (expr == nullptr) {
-        error(peek(), "Expected expression in block expression");
-      }
-      if (onlyBlockEndAfterExpression()) {
-        while (check(TokenType::NEWLINE)) {
-          consume(TokenType::NEWLINE);
-        }
-        tailExpr = std::move(expr);
-        break;
-      }
-      consumeNewlineOrBlockEnd();
-      statements.push_back(std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr)));
-    } catch (const ParserError& err) {
-      if (diagnosticsOut == nullptr) {
-        throw;
-      }
-      recoverFromParserError(err);
-    }
-  }
-
-  auto* closeBrace = consume(TokenType::RIGHT_BRACE);
-  auto body = std::make_unique<Compound>(llvm::SMRange{openBrace->getStart(), closeBrace->getEnd()},
-                                         std::move(statements));
-  return std::make_unique<BlockExpr>(llvm::SMRange{openBrace->getStart(), closeBrace->getEnd()},
-                                     std::move(body), std::move(tailExpr));
+  auto body = parseBlock(&tailExpr);
+  llvm::SMRange const span = body->getSpan();
+  return std::make_unique<BlockExpr>(span, std::move(body), std::move(tailExpr));
 }
 
 auto Parser::parseTerm() -> std::unique_ptr<Expression> {
@@ -1517,7 +1074,6 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
       return parseLambda();
     }
     error(peek(), "Expected 'func<' or 'func(' to start a lambda");
-    return nullptr;
   }
   case TokenType::STRING_TEMPLATE_CHUNK:
     return parseStringInterpolation();
@@ -1525,8 +1081,7 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
   case TokenType::INTEGER:
   case TokenType::DOUBLE:
   case TokenType::NIL: {
-    auto* token = peek();
-    consume(token->type);
+    auto* token = advance();
     return std::make_unique<Literal>(token->span, token->lexeme, token->type);
   }
   case TokenType::STRING_TYPE:
@@ -1538,39 +1093,20 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
       return parseValueTypeExpr();
     }
 
-    auto* token = peek();
-    consume(token->type);
+    auto* token = advance();
     TokenType const litType =
         token->type == TokenType::STRING_TYPE ? TokenType::IDENTIFIER : token->type;
     return std::make_unique<Literal>(token->span, token->lexeme, litType);
   }
   case TokenType::LEFT_PAREN: {
     auto* left = consume(TokenType::LEFT_PAREN);
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     auto first = parseExpression();
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     if (advanceIfMatchAny<TokenType::COMMA>()) {
       std::vector<std::unique_ptr<Expression>> elems;
       elems.push_back(std::move(first));
-      while (!check(TokenType::RIGHT_PAREN)) {
-        while (check(TokenType::NEWLINE)) {
-          advance();
-        }
-        if (check(TokenType::RIGHT_PAREN)) {
-          break;
-        }
-        elems.push_back(parseExpression());
-        while (check(TokenType::NEWLINE)) {
-          advance();
-        }
-        if (!check(TokenType::RIGHT_PAREN)) {
-          consume(TokenType::COMMA);
-        }
-      }
+      parseCommaList(TokenType::RIGHT_PAREN, [&] { elems.push_back(parseExpression()); });
       auto* right = consume(TokenType::RIGHT_PAREN);
       return std::make_unique<TupleLiteral>(llvm::SMRange{left->getStart(), right->getEnd()},
                                             std::move(elems));
@@ -1584,14 +1120,11 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
     return parseDictLiteral();
   case TokenType::TRUE_:
   case TokenType::FALSE_: {
-    auto* token = peek();
-    consume(token->type);
+    auto* token = advance();
     return std::make_unique<Literal>(token->span, token->lexeme, TokenType::BOOL);
   }
-  case TokenType::SUPER: {
-    auto* token = consume(TokenType::SUPER);
-    return std::make_unique<SuperExpr>(token->span);
-  }
+  case TokenType::SUPER:
+    return std::make_unique<SuperExpr>(advance()->span);
   default:
     error(peek(), fmt::format("Unknown literal: {}", peek()->lexeme));
   }
@@ -1602,10 +1135,7 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
 auto Parser::parseLambda() -> std::unique_ptr<Expression> {
   auto* start = consume(TokenType::FUNC);
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
-  consume(TokenType::LEFT_PAREN);
-  auto paramList = parseParameterList(false);
-  std::vector<std::unique_ptr<Parameter>> parameters = std::move(paramList.parameters);
-  consume(TokenType::RIGHT_PAREN);
+  std::vector<std::unique_ptr<Parameter>> parameters = parseParameterList(false).parameters;
 
   std::unique_ptr<TypeExpr> returnType;
   if (advanceIfMatchAny<TokenType::ARROW>()) {
@@ -1613,11 +1143,10 @@ auto Parser::parseLambda() -> std::unique_ptr<Expression> {
   }
 
   if (advanceIfMatchAny<TokenType::FAT_ARROW>()) {
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     auto bodyExpr = parseExpression();
     if (bodyExpr == nullptr) {
       error(peek(), "Expected expression after '=>'");
-      return nullptr;
     }
     return std::make_unique<LambdaExpr>(llvm::SMRange{start->getStart(), bodyExpr->getEnd()},
                                         std::move(genericParams), std::move(parameters),
@@ -1659,9 +1188,7 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
   while (true) {
     // A line starting with `.` continues a method chain. One starting with `[` is a list
     // literal of its own, not a subscript of the line before.
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::DOT>(1)) {
-      consume(TokenType::NEWLINE);
-    }
+    continueLineBefore<TokenType::DOT>();
     if (advanceIfMatchAny<TokenType::DOT>()) {
       auto* op = previous();
       auto expr = parseTerm();
@@ -1688,22 +1215,7 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
     if (check(TokenType::LEFT_PAREN)) {
       llvm::SMLoc const argsStart = peek()->getStart();
       consume(TokenType::LEFT_PAREN);
-      std::vector<std::unique_ptr<Expression>> args;
-      while (!check(TokenType::RIGHT_PAREN)) {
-        while (check(TokenType::NEWLINE)) {
-          advance();
-        }
-        if (check(TokenType::RIGHT_PAREN)) {
-          break;
-        }
-        args.push_back(parseExpression());
-        while (check(TokenType::NEWLINE)) {
-          advance();
-        }
-        if (!check(TokenType::RIGHT_PAREN)) {
-          consume(TokenType::COMMA);
-        }
-      }
+      auto args = parseExpressionList(TokenType::RIGHT_PAREN);
       auto* paren = consume(TokenType::RIGHT_PAREN);
       auto call =
           std::make_unique<FuncCall>(llvm::SMRange{argsStart, paren->getEnd()},
@@ -1714,13 +1226,9 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
       continue;
     }
     if (advanceIfMatchAny<TokenType::LEFT_SQUARE>()) {
-      while (check(TokenType::NEWLINE)) {
-        advance();
-      }
+      skipNewlines();
       auto index = parseExpression();
-      while (check(TokenType::NEWLINE)) {
-        advance();
-      }
+      skipNewlines();
       auto* end = consume(TokenType::RIGHT_SQUARE, "Expected ']' after subscript index");
       left = std::make_unique<SubscriptOp>(llvm::SMRange{left->getStart(), end->getEnd()},
                                            std::move(left), std::move(index));
@@ -1732,14 +1240,12 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
   return left;
 }
 
-auto Parser::parseDot() -> std::unique_ptr<Expression> { return parsePostfix(); }
-
 auto Parser::parseUnary() -> std::unique_ptr<Expression> {
   // Handle unary operators recursively to allow chaining: - - x, * * ptr, etc.
   if (advanceIfMatchAny<TokenType::MINUS, TokenType::STAR, TokenType::AMPERSAND, TokenType::BANG,
                         TokenType::TILDE>()) {
     auto* op = previous();
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     auto expr = parseUnary(); // Recursive call for chained unary operators
     return std::make_unique<UnaryOp>(llvm::SMRange{op->getStart(), expr->getEnd()}, op->type,
                                      std::move(expr));
@@ -1747,7 +1253,7 @@ auto Parser::parseUnary() -> std::unique_ptr<Expression> {
   // `**pp` lexes as the power operator; in prefix position it is two dereferences.
   if (advanceIfMatchAny<TokenType::POWER>()) {
     auto* op = previous();
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     auto expr = parseUnary();
     llvm::SMRange const innerSpan{llvm::SMLoc::getFromPointer(op->getStart().getPointer() + 1),
                                   expr->getEnd()};
@@ -1756,19 +1262,17 @@ auto Parser::parseUnary() -> std::unique_ptr<Expression> {
                                      TokenType::STAR, std::move(inner));
   }
 
-  return parseDot();
+  return parsePostfix();
 }
 
 auto Parser::parseCast() -> std::unique_ptr<Expression> {
   auto left = parseUnary();
   while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::AS>(1)) {
-      consume(TokenType::NEWLINE);
-    }
+    continueLineBefore<TokenType::AS>();
     if (!advanceIfMatchAny<TokenType::AS>()) {
       break;
     }
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     auto type = parseType();
     left = std::make_unique<CastOp>(llvm::SMRange{left->getStart(), type->getEnd()},
                                     std::move(left), std::move(type));
@@ -1777,95 +1281,65 @@ auto Parser::parseCast() -> std::unique_ptr<Expression> {
 }
 
 auto Parser::lineHasAssignmentOperatorAt(unsigned long pos) -> bool {
-  for (unsigned long i = pos; canPeek(i) && !checkAny<TokenType::NEWLINE, TokenType::EOF_TOKEN>(i);
-       ++i) {
-    if (checkAny<TokenType::EQUAL, TokenType::PLUS_EQUAL, TokenType::MINUS_EQUAL,
-                 TokenType::STAR_EQUAL, TokenType::SLASH_EQUAL, TokenType::MOD_EQUAL,
-                 TokenType::POWER_EQUAL, TokenType::AMPERSAND_EQUAL, TokenType::PIPE_EQUAL,
-                 TokenType::XOR_EQUAL, TokenType::SHIFT_LEFT_EQUAL, TokenType::SHIFT_RIGHT_EQUAL,
-                 TokenType::NULL_COALESCE_EQUAL>(i)) {
+  for (unsigned long i = pos; !checkAny<TokenType::NEWLINE, TokenType::EOF_TOKEN>(i); ++i) {
+    if (checkAssignmentOperator(i)) {
       return true;
     }
   }
   return false;
 }
 
-auto Parser::parseMult() -> std::unique_ptr<Expression> {
-  auto left = parsePower();
+template <TokenType... types>
+auto Parser::continueLineBefore() -> void {
+  while (check(TokenType::NEWLINE) && checkAny<types...>(1)) {
+    advance();
+  }
+}
+
+template <auto parseOperand, TokenType... ops>
+auto Parser::parseBinaryLevel() -> std::unique_ptr<Expression> {
+  auto left = (this->*parseOperand)();
   while (true) {
-    // A line starting with `*` continues the product, unless it is an assignment through a
-    // pointer (`*p = v`), which starts a new statement.
-    while (check(TokenType::NEWLINE) && canPeek(1) &&
-           checkAny<TokenType::STAR, TokenType::SLASH, TokenType::MOD>(1) &&
-           !(check(TokenType::STAR, 1) && lineHasAssignmentOperatorAt(1))) {
-      consume(TokenType::NEWLINE);
+    // A line starting with an operator continues the expression, unless it is an assignment
+    // through a pointer (`*p = v`, `**pp = v`), which starts a new statement.
+    while (check(TokenType::NEWLINE) && checkAny<ops...>(1) &&
+           !(checkAny<TokenType::STAR, TokenType::POWER>(1) && lineHasAssignmentOperatorAt(1))) {
+      advance();
     }
-    if (!advanceIfMatchAny<TokenType::STAR, TokenType::SLASH, TokenType::MOD>()) {
-      break;
+    if (!advanceIfMatchAny<ops...>()) {
+      return left;
     }
     auto op = previous()->type;
-    consumeOperandContinuationNewlines();
-    auto right = parsePower();
+    skipNewlines();
+    auto right = (this->*parseOperand)();
     left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
                                       std::move(left), op, std::move(right));
   }
-  return left;
+}
+
+auto Parser::parseMult() -> std::unique_ptr<Expression> {
+  return parseBinaryLevel<&Parser::parsePower, TokenType::STAR, TokenType::SLASH, TokenType::MOD>();
 }
 
 auto Parser::parsePower() -> std::unique_ptr<Expression> {
-  auto left = parseCast();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::POWER>(1) &&
-           !lineHasAssignmentOperatorAt(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::POWER>()) {
-      break;
-    }
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
-    auto right = parseCast();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), op, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseCast, TokenType::POWER>();
 }
 
 auto Parser::parseAdd() -> std::unique_ptr<Expression> {
-  auto left = parseMult();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) &&
-           checkAny<TokenType::PLUS, TokenType::MINUS>(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::PLUS, TokenType::MINUS>()) {
-      break;
-    }
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
-    auto right = parseMult();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), op, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseMult, TokenType::PLUS, TokenType::MINUS>();
 }
 
 auto Parser::parseCompare() -> std::unique_ptr<Expression> {
   auto left = parseCoalesce();
   while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) &&
-           checkAny<TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL, TokenType::LESS,
-                    TokenType::LESS_EQUAL, TokenType::GREATER, TokenType::GREATER_EQUAL,
-                    TokenType::IS, TokenType::IS_NOT>(1)) {
-      consume(TokenType::NEWLINE);
+    while (check(TokenType::NEWLINE) && checkComparisonOperator(1)) {
+      advance();
     }
-    if (!advanceIfMatchAny<TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL, TokenType::LESS,
-                           TokenType::LESS_EQUAL, TokenType::GREATER, TokenType::GREATER_EQUAL,
-                           TokenType::IS, TokenType::IS_NOT>()) {
-      break;
+    if (!checkComparisonOperator(0)) {
+      return left;
     }
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
+    auto op = advance()->type;
+    skipNewlines();
     if (op == TokenType::IS || op == TokenType::IS_NOT) {
       auto right = parseType();
       left = std::make_unique<IsOp>(llvm::SMRange{left->getStart(), right->getEnd()},
@@ -1876,165 +1350,68 @@ auto Parser::parseCompare() -> std::unique_ptr<Expression> {
                                         std::move(left), op, std::move(right));
     }
   }
-  return left;
 }
 
 auto Parser::parseCoalesce() -> std::unique_ptr<Expression> {
   auto left = parseBitwiseOr();
-  while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::NULL_COALESCE>(1)) {
-    consume(TokenType::NEWLINE);
-  }
+  continueLineBefore<TokenType::NULL_COALESCE>();
   if (!advanceIfMatchAny<TokenType::NULL_COALESCE>()) {
     return left;
   }
   auto op = previous()->type;
-  consumeOperandContinuationNewlines();
+  skipNewlines();
   auto right = parseCoalesce();
   return std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
                                     std::move(left), op, std::move(right));
 }
 
 auto Parser::parseShift() -> std::unique_ptr<Expression> {
-  auto left = parseAdd();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) &&
-           checkAny<TokenType::SHIFT_LEFT, TokenType::SHIFT_RIGHT>(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::SHIFT_LEFT, TokenType::SHIFT_RIGHT>()) {
-      break;
-    }
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
-    auto right = parseAdd();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), op, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseAdd, TokenType::SHIFT_LEFT, TokenType::SHIFT_RIGHT>();
 }
 
 auto Parser::parseBitwiseAnd() -> std::unique_ptr<Expression> {
-  auto left = parseShift();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::AMPERSAND>(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::AMPERSAND>()) {
-      break;
-    }
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
-    auto right = parseShift();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), op, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseShift, TokenType::AMPERSAND>();
 }
 
 auto Parser::parseBitwiseXor() -> std::unique_ptr<Expression> {
-  auto left = parseBitwiseAnd();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::XOR>(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::XOR>()) {
-      break;
-    }
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
-    auto right = parseBitwiseAnd();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), op, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseBitwiseAnd, TokenType::XOR>();
 }
 
 auto Parser::parseBitwiseOr() -> std::unique_ptr<Expression> {
-  auto left = parseBitwiseXor();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::PIPE>(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::PIPE>()) {
-      break;
-    }
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
-    auto right = parseBitwiseXor();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), op, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseBitwiseXor, TokenType::PIPE>();
 }
 
 auto Parser::parseNot() -> std::unique_ptr<Expression> {
-  // Handle 'not' as a prefix unary operator, allowing chaining: not not x
+  // `not` is a prefix operator that chains: `not not x`.
   if (advanceIfMatchAny<TokenType::NOT>()) {
     auto* op = previous();
-    // Recursively call ParseNot() to handle chained 'not' operators
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     auto expr = parseNot();
     return std::make_unique<UnaryOp>(llvm::SMRange{op->getStart(), expr->getEnd()}, TokenType::NOT,
                                      std::move(expr));
   }
-
   return parseCompare();
 }
 
 auto Parser::parseAnd() -> std::unique_ptr<Expression> {
-  auto left = parseNot();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::AND>(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::AND>()) {
-      break;
-    }
-    consumeOperandContinuationNewlines();
-    auto right = parseNot();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), TokenType::AND, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseNot, TokenType::AND>();
 }
 
 auto Parser::parseOr() -> std::unique_ptr<Expression> {
-  auto left = parseAnd();
-  while (true) {
-    while (check(TokenType::NEWLINE) && canPeek(1) && checkAny<TokenType::OR>(1)) {
-      consume(TokenType::NEWLINE);
-    }
-    if (!advanceIfMatchAny<TokenType::OR>()) {
-      break;
-    }
-    consumeOperandContinuationNewlines();
-    auto right = parseAnd();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), TokenType::OR, std::move(right));
-  }
-  return left;
+  return parseBinaryLevel<&Parser::parseAnd, TokenType::OR>();
 }
 
 auto Parser::parseExpression() -> std::unique_ptr<Expression> { return parseOr(); }
 
 // Statements
-auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::unique_ptr<Statement> {
-  bool isMutable = false;
-  Token const* startTok = nullptr;
-  if (advanceIfMatchAny<TokenType::LET>()) {
-    startTok = previous();
-    isMutable = false;
-  } else {
-    startTok = consume(TokenType::VAR);
-    isMutable = true;
-  }
+auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::unique_ptr<VarDecl> {
+  bool const isMutable = !check(TokenType::LET);
+  Token const* startTok = isMutable ? consume(TokenType::VAR) : advance();
   std::vector<std::unique_ptr<Literal>> vars;
   auto* firstId = consume(TokenType::IDENTIFIER);
   vars.push_back(std::make_unique<Literal>(firstId->span, firstId->lexeme, firstId->type));
   while (advanceIfMatchAny<TokenType::COMMA>()) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     auto* nextId = consume(TokenType::IDENTIFIER);
     vars.push_back(std::make_unique<Literal>(nextId->span, nextId->lexeme, nextId->type));
   }
@@ -2051,7 +1428,7 @@ auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::uniqu
 
   std::unique_ptr<Expression> expr;
   if (advanceIfMatchAny<TokenType::EQUAL>()) {
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     expr = parseExpression();
   }
 
@@ -2086,7 +1463,7 @@ auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::uniqu
 auto Parser::parseIf() -> std::unique_ptr<Statement> {
   auto loc = peek()->span;
   consume(TokenType::IF);
-  consumeOperandContinuationNewlines();
+  skipNewlines();
 
   std::vector<std::unique_ptr<Expression>> conds;
   std::vector<std::unique_ptr<Compound>> blocks;
@@ -2096,19 +1473,15 @@ auto Parser::parseIf() -> std::unique_ptr<Statement> {
   blocks.push_back(parseBlock());
 
   while (true) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
+    skipNewlines();
     if (!advanceIfMatchAny<TokenType::ELSE_IF>()) {
       break;
     }
-    consumeOperandContinuationNewlines();
+    skipNewlines();
     conds.push_back(parseExpression());
     blocks.push_back(parseBlock());
   }
-  while (check(TokenType::NEWLINE)) {
-    advance();
-  }
+  skipNewlines();
   if (advanceIfMatchAny<TokenType::ELSE>()) {
     conds.push_back(std::make_unique<Else>(peek()->span));
     blocks.push_back(parseBlock());
@@ -2121,7 +1494,7 @@ auto Parser::parseIf() -> std::unique_ptr<Statement> {
 auto Parser::parseWhile() -> std::unique_ptr<Statement> {
   auto loc = peek()->span;
   consume(TokenType::WHILE);
-  consumeOperandContinuationNewlines();
+  skipNewlines();
 
   auto cond = parseExpression();
   auto block = parseBlock();
@@ -2135,7 +1508,7 @@ auto Parser::parseFor() -> std::unique_ptr<Statement> {
   consume(TokenType::FOR);
   auto* identifier = consume(TokenType::IDENTIFIER);
   consume(TokenType::IN);
-  consumeOperandContinuationNewlines();
+  skipNewlines();
   auto iterable = parseExpression();
   auto block = parseBlock();
   auto var = std::make_unique<Literal>(identifier->span, identifier->lexeme, identifier->type);
@@ -2159,13 +1532,9 @@ auto Parser::parseAssignment() -> std::unique_ptr<Statement> {
                                              "pointer dereference for assignment");
   }
 
-  if (advanceIfMatchAny<TokenType::EQUAL, TokenType::PLUS_EQUAL, TokenType::MINUS_EQUAL,
-                        TokenType::STAR_EQUAL, TokenType::SLASH_EQUAL, TokenType::MOD_EQUAL,
-                        TokenType::POWER_EQUAL, TokenType::AMPERSAND_EQUAL, TokenType::PIPE_EQUAL,
-                        TokenType::XOR_EQUAL, TokenType::SHIFT_LEFT_EQUAL,
-                        TokenType::SHIFT_RIGHT_EQUAL, TokenType::NULL_COALESCE_EQUAL>()) {
-    auto op = previous()->type;
-    consumeOperandContinuationNewlines();
+  if (checkAssignmentOperator(0)) {
+    auto op = advance()->type;
+    skipNewlines();
     auto expr = parseExpression();
 
     consumeNewlineOrBlockEnd();
@@ -2174,8 +1543,6 @@ auto Parser::parseAssignment() -> std::unique_ptr<Statement> {
   }
 
   error(peek(), fmt::format("Unsupported assignment operator: {}", peek()->lexeme));
-
-  return nullptr;
 }
 
 auto Parser::parseBreak() -> std::unique_ptr<Statement> {
@@ -2214,9 +1581,7 @@ auto Parser::parseDefer() -> std::unique_ptr<Statement> {
 }
 
 auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
-  while (check(TokenType::NEWLINE)) {
-    advance();
-  }
+  skipNewlines();
 
   if (checkAny<TokenType::FUNC, TokenType::IMPORT, TokenType::CLASS, TokenType::ENUM,
                TokenType::TYPE, TokenType::TRAIT, TokenType::EXPORT>() &&
@@ -2230,74 +1595,54 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   if (check(TokenType::STATIC)) {
     error(peek(), "`static` is only valid on class fields and methods");
   }
-  if (check(TokenType::FUNC)) {
+  switch (peek()->type) {
+  case TokenType::FUNC:
     return parseFunctionDeclaration();
-  }
-  if (check(TokenType::TRAIT)) {
+  case TokenType::TRAIT:
     return parseTrait();
-  }
-  if (checkAny<TokenType::IMPORT, TokenType::FROM>()) {
+  case TokenType::IMPORT:
+  case TokenType::FROM:
     return parseImport();
-  }
-  if (check(TokenType::TYPE)) {
+  case TokenType::TYPE:
     return parseTypeAlias();
-  }
-  if (check(TokenType::CLASS)) {
+  case TokenType::CLASS:
     return parseClass();
-  }
-  if (check(TokenType::ENUM)) {
+  case TokenType::ENUM:
     return parseEnum();
-  }
-  if (check(TokenType::EXPORT)) {
+  case TokenType::EXPORT:
     return parseExport();
-  }
-  if (check(TokenType::LET) || check(TokenType::VAR)) {
+  case TokenType::LET:
+  case TokenType::VAR:
     return parseVarDecl();
-  }
-  if (check(TokenType::IF)) {
+  case TokenType::IF:
     return parseIf();
-  }
-  if (check(TokenType::WHILE)) {
+  case TokenType::WHILE:
     return parseWhile();
-  }
-  if (check(TokenType::FOR)) {
+  case TokenType::FOR:
     return parseFor();
-  }
-  if (check(TokenType::BREAK)) {
+  case TokenType::BREAK:
     return parseBreak();
-  }
-  if (check(TokenType::CONTINUE)) {
+  case TokenType::CONTINUE:
     return parseContinue();
-  }
-  if (check(TokenType::RETURN)) {
+  case TokenType::RETURN:
     return parseReturn();
-  }
-  if (check(TokenType::DEFER)) {
+  case TokenType::DEFER:
     return parseDefer();
+  default:
+    break;
   }
-  if (checkAnyInLine<TokenType::EQUAL, TokenType::PLUS_EQUAL, TokenType::MINUS_EQUAL,
-                     TokenType::STAR_EQUAL, TokenType::SLASH_EQUAL, TokenType::MOD_EQUAL,
-                     TokenType::POWER_EQUAL, TokenType::AMPERSAND_EQUAL, TokenType::PIPE_EQUAL,
-                     TokenType::XOR_EQUAL, TokenType::SHIFT_LEFT_EQUAL,
-                     TokenType::SHIFT_RIGHT_EQUAL, TokenType::NULL_COALESCE_EQUAL>()) {
+  if (lineHasAssignmentOperatorAt(0)) {
     return parseAssignment();
   }
 
-  // Check if it's just an expression statement
+  // Anything else is an expression statement.
   auto expr = parseExpression();
-  if (expr) {
-    consumeNewlineOrBlockEnd();
-    return std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr));
-  }
-
-  error(peek(), "Unknown statement");
-  return nullptr;
+  consumeNewlineOrBlockEnd();
+  return std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr));
 }
 
 auto Parser::skipBlock() -> Token* {
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
+  skipNewlines();
   consume(TokenType::LEFT_BRACE);
   // `${...}` in strings has its own token types, so braces balance.
   unsigned depth = 1;
@@ -2310,32 +1655,42 @@ auto Parser::skipBlock() -> Token* {
     }
   }
   error(peek(), "Expected '}' at the end of the function body");
-  return peek();
 }
 
-auto Parser::parseBlock() -> std::unique_ptr<Compound> {
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
+auto Parser::parseBlock(std::unique_ptr<Expression>* tailExpr) -> std::unique_ptr<Compound> {
+  skipNewlines();
   auto* openBrace = consume(TokenType::LEFT_BRACE);
   std::vector<std::unique_ptr<Statement>> statements;
 
-  while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
-    while (peek()->type == TokenType::NEWLINE) {
-      consume(TokenType::NEWLINE);
-    }
+  auto startsStatement = [this]() -> bool {
+    return checkAny<TokenType::FUNC, TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
+                    TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT, TokenType::LET,
+                    TokenType::VAR, TokenType::IF, TokenType::WHILE, TokenType::FOR,
+                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER>();
+  };
+
+  while (true) {
+    skipNewlines();
     if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
       break;
     }
     try {
-      std::unique_ptr<Statement> stmt = parseStatement(false);
-      if (stmt != nullptr) {
-        statements.push_back(std::move(stmt));
+      if (tailExpr == nullptr || startsStatement() || lineHasAssignmentOperatorAt(0)) {
+        statements.push_back(parseStatement(false));
+        continue;
       }
+      // In a block expression, an expression followed only by the closing brace is its value.
+      std::unique_ptr<Expression> expr = parseExpression();
+      unsigned long offset = 0;
+      skipNewlinesAt(offset);
+      if (check(TokenType::RIGHT_BRACE, offset)) {
+        skipNewlines();
+        *tailExpr = std::move(expr);
+        break;
+      }
+      consumeNewlineOrBlockEnd();
+      statements.push_back(std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr)));
     } catch (const ParserError& err) {
-      if (diagnosticsOut == nullptr) {
-        throw;
-      }
       recoverFromParserError(err);
     }
   }
@@ -2347,52 +1702,41 @@ auto Parser::parseBlock() -> std::unique_ptr<Compound> {
 
 auto Parser::parseParameterList(bool allowVarargsEllipsis) -> ParameterListParseResult {
   ParameterListParseResult result;
-  while (!check(TokenType::RIGHT_PAREN)) {
-    while (check(TokenType::NEWLINE)) {
-      advance();
-    }
-    if (check(TokenType::RIGHT_PAREN)) {
-      break;
-    }
+  consume(TokenType::LEFT_PAREN);
+  parseCommaList(TokenType::RIGHT_PAREN, [&] {
     if (result.varargs) {
       error(peek(), "Varargs should be the last parameter");
     }
-
-    if (allowVarargsEllipsis && check(TokenType::ELLIPSIS)) {
-      consume(TokenType::ELLIPSIS);
+    if (allowVarargsEllipsis && advanceIfMatchAny<TokenType::ELLIPSIS>()) {
       result.varargs = true;
-    } else {
-      std::unique_ptr<Expression> defaultVal;
-      std::unique_ptr<TypeExpr> type;
-      auto* paramIdent = consume(TokenType::IDENTIFIER);
-
-      if (advanceIfMatchAny<TokenType::COLON>()) {
-        type = parseType();
-      }
-
-      if (advanceIfMatchAny<TokenType::EQUAL>()) {
-        consumeOperandContinuationNewlines();
-        defaultVal = parseExpression();
-      }
-
-      if (!defaultVal && !type) {
-        throw ParserError(paramIdent->span,
-                          "{} should have either a type, a value or both specified",
-                          paramIdent->lexeme);
-      }
-
-      result.parameters.push_back(std::make_unique<Parameter>(
-          paramIdent->lexeme, paramIdent->span, std::move(type), false, std::move(defaultVal)));
+      return;
     }
-
-    while (check(TokenType::NEWLINE)) {
-      advance();
+    std::unique_ptr<Expression> defaultVal;
+    std::unique_ptr<TypeExpr> type;
+    auto* paramIdent = consume(TokenType::IDENTIFIER);
+    if (advanceIfMatchAny<TokenType::COLON>()) {
+      type = parseType();
     }
-    if (!check(TokenType::RIGHT_PAREN)) {
-      consume(TokenType::COMMA);
+    if (advanceIfMatchAny<TokenType::EQUAL>()) {
+      skipNewlines();
+      defaultVal = parseExpression();
     }
-  }
+    if (!defaultVal && !type) {
+      throw ParserError(paramIdent->span, "{} should have either a type, a value or both specified",
+                        paramIdent->lexeme);
+    }
+    result.parameters.push_back(std::make_unique<Parameter>(
+        paramIdent->lexeme, paramIdent->span, std::move(type), false, std::move(defaultVal)));
+  });
+  consume(TokenType::RIGHT_PAREN);
   return result;
+}
+
+auto Parser::parseReturnTypeOrVoid() -> std::unique_ptr<TypeExpr> {
+  if (advanceIfMatchAny<TokenType::ARROW>()) {
+    return parseType();
+  }
+  return std::make_unique<TypeExpr>(previous()->span, "void", TokenType::VOID_TYPE);
 }
 
 auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInheritanceOverload,
@@ -2400,7 +1744,6 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   auto loc = isExported ? previous()->span : peek()->span;
   if (methodIsStatic && !inClass && !inEnum) {
     error(peek(), "`static func` is only allowed inside class or enum bodies");
-    return nullptr;
   }
   consume(TokenType::FUNC);
   // `export class` / `export func` leave isExported set; locals inside the body must not inherit
@@ -2417,14 +1760,12 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
       externLibrary = libraryTok->lexeme;
       if (externLibrary.empty()) {
         error(libraryTok, "Expected a library name after `extern`");
-        return nullptr;
       }
     }
   }
 
   if (externFunc && (inClass || inEnum)) {
     error(previous(), "Extern functions are not allowed in class or enum definitions.");
-    return nullptr;
   }
 
   std::string functionName;
@@ -2434,11 +1775,9 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   if (advanceIfMatchAny<TokenType::OPERATOR>()) {
     if (methodIsStatic) {
       error(previous(), "`static` cannot be used with `operator` declarations");
-      return nullptr;
     }
     if (!inClass) {
       error(previous(), "Operator declarations are only allowed in class definition.");
-      return nullptr;
     }
     llvm::SMLoc operatorStart = previous()->getStart();
     llvm::SMLoc operatorEnd = previous()->getEnd();
@@ -2458,7 +1797,6 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
       if (!OperatorUtils::isOverloadableDeclarationToken(opToken->type)) {
         error(opToken,
               fmt::format("Unsupported operator declaration token {}", NAMEOF_ENUM(opToken->type)));
-        return nullptr;
       }
       operatorEnd = opToken->getEnd();
       overloadGlyphSpan = opToken->span;
@@ -2466,55 +1804,31 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     }
     functionNameSpan = llvm::SMRange{operatorStart, operatorEnd};
   } else {
-    Token* nameTok = nullptr;
-    if (check(TokenType::IDENTIFIER)) {
-      nameTok = consume(TokenType::IDENTIFIER);
-    } else if (check(TokenType::STRING_TYPE)) {
-      nameTok = consume(TokenType::STRING_TYPE);
-    } else {
+    if (!checkAny<TokenType::IDENTIFIER, TokenType::STRING_TYPE>()) {
       error(peek(), "Expected function name");
-      return nullptr;
     }
+    Token* nameTok = advance();
     functionName = nameTok->lexeme;
     functionNameSpan = nameTok->span;
   }
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
 
-  consume(TokenType::LEFT_PAREN);
-  auto paramList = parseParameterList(externFunc);
-  std::vector<std::unique_ptr<Parameter>> parameters = std::move(paramList.parameters);
-  bool varargs = paramList.varargs;
-  consume(TokenType::RIGHT_PAREN);
+  auto [parameters, varargs] = parseParameterList(externFunc);
 
   if (pendingOverloadOperatorToken.has_value()) {
     const TokenType opKind = *pendingOverloadOperatorToken;
-    if (parameters.empty()) {
-      auto unaryName = OperatorUtils::getUnaryOperatorName(opKind);
-      if (!unaryName.has_value()) {
-        error(previous(),
-              fmt::format("Operator {} is not overloadable as a unary operator (no parameters)",
-                          NAMEOF_ENUM(opKind)));
-        return nullptr;
-      }
-      functionName = std::string{*unaryName};
-    } else {
-      auto binaryName = OperatorUtils::getBinaryOperatorName(opKind);
-      if (!binaryName.has_value()) {
-        error(previous(),
-              fmt::format("Operator {} is not overloadable as a binary operator (with parameters)",
-                          NAMEOF_ENUM(opKind)));
-        return nullptr;
-      }
-      functionName = std::string{*binaryName};
+    bool const unary = parameters.empty();
+    auto operatorName = unary ? OperatorUtils::getUnaryOperatorName(opKind)
+                              : OperatorUtils::getBinaryOperatorName(opKind);
+    if (!operatorName.has_value()) {
+      error(previous(),
+            fmt::format("Operator {} is not overloadable as a {} operator ({} parameters)",
+                        NAMEOF_ENUM(opKind), unary ? "unary" : "binary", unary ? "no" : "with"));
     }
+    functionName = std::string{*operatorName};
   }
 
-  std::unique_ptr<TypeExpr> returnType;
-  if (advanceIfMatchAny<TokenType::ARROW>()) {
-    returnType = parseType();
-  } else {
-    returnType = std::make_unique<TypeExpr>(previous()->span, "void", TokenType::VOID_TYPE);
-  }
+  std::unique_ptr<TypeExpr> returnType = parseReturnTypeOrVoid();
 
   if (externFunc) {
     consumeNewline();
@@ -2524,37 +1838,37 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
         funcExported, std::move(externLibrary));
   }
 
-  if (skipFunctionBodies && genericParams.empty() && !inGenericTypeBody) {
-    Token* closeBrace = skipBlock();
-    auto decl = std::make_unique<FuncDecl>(
-        llvm::SMRange{loc.Start, closeBrace->getEnd()}, functionName, functionNameSpan,
-        overloadGlyphSpan, std::move(genericParams), std::move(returnType), std::move(parameters),
-        nullptr, varargs, funcExported, methodIsPrivate, declaresInheritanceOverload,
-        methodIsStatic);
-    decl->markBodySkipped();
-    return decl;
+  std::unique_ptr<Compound> body;
+  llvm::SMLoc funcEnd;
+  bool const skipBody = skipFunctionBodies && genericParams.empty() && !inGenericTypeBody;
+  if (skipBody) {
+    funcEnd = skipBlock()->getEnd();
+  } else {
+    bool const savedExported = isExported;
+    isExported = false;
+    // A method body is ordinary code: `let a, b = …` there is a destructuring local, not a field,
+    // and class-only rules (operators, `static`) apply again only after the body.
+    bool const savedInClass = inClass;
+    bool const savedInEnum = inEnum;
+    inClass = false;
+    inEnum = false;
+    llvm::scope_exit restoreMemberContext([this, savedInClass, savedInEnum] {
+      inClass = savedInClass;
+      inEnum = savedInEnum;
+    });
+    body = parseBlock();
+    isExported = savedExported;
+    funcEnd = body->getEnd();
   }
 
-  bool const savedExported = isExported;
-  isExported = false;
-  // A method body is ordinary code: `let a, b = …` there is a destructuring local, not a field,
-  // and class-only rules (operators, `static`) apply again only after the body.
-  bool const savedInClass = inClass;
-  bool const savedInEnum = inEnum;
-  inClass = false;
-  inEnum = false;
-  llvm::scope_exit restoreMemberContext([this, savedInClass, savedInEnum] {
-    inClass = savedInClass;
-    inEnum = savedInEnum;
-  });
-  auto body = parseBlock();
-  isExported = savedExported;
-  auto funcEnd = body ? body->getEnd() : returnType->getEnd();
-
-  return std::make_unique<FuncDecl>(
+  auto decl = std::make_unique<FuncDecl>(
       llvm::SMRange{loc.Start, funcEnd}, functionName, functionNameSpan, overloadGlyphSpan,
       std::move(genericParams), std::move(returnType), std::move(parameters), std::move(body),
       false, funcExported, methodIsPrivate, declaresInheritanceOverload, methodIsStatic);
+  if (skipBody) {
+    decl->markBodySkipped();
+  }
+  return decl;
 }
 
 auto Parser::parseExport() -> std::unique_ptr<Statement> {
@@ -2564,9 +1878,7 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
     error(peek(), "Cannot export class members");
   }
 
-  while (check(TokenType::NEWLINE)) {
-    advance();
-  }
+  skipNewlines();
 
   if (!checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::TRAIT,
                 TokenType::TYPE, TokenType::LET, TokenType::VAR>()) {
@@ -2574,117 +1886,73 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
   }
 
   isExported = true;
-  std::unique_ptr<Statement> statement;
-  if (check(TokenType::FUNC)) {
-    statement = parseFunctionDeclaration();
-  } else if (check(TokenType::LET) || check(TokenType::VAR)) {
-    statement = parseVarDecl();
-    if (auto* vd = llvm::dyn_cast_if_present<VarDecl>(statement.get());
-        vd != nullptr && vd->getVarLiterals().size() > 1U) {
-      error(vd->getSpan(), "Cannot export destructuring declarations");
-    }
-  } else if (check(TokenType::IMPORT)) {
-    statement = parseImport();
-  } else if (check(TokenType::CLASS)) {
-    statement = parseClass();
-  } else if (check(TokenType::TRAIT)) {
-    statement = parseTrait();
-  } else if (check(TokenType::TYPE)) {
-    statement = parseTypeAlias();
-  } else if (check(TokenType::ENUM)) {
-    statement = parseEnum();
-  } else {
-    error(peek(), "Unexpected statement after export");
+  std::unique_ptr<Statement> statement = parseStatement(true);
+  if (auto* vd = llvm::dyn_cast<VarDecl>(statement.get());
+      vd != nullptr && vd->getVarLiterals().size() > 1U) {
+    error(vd->getSpan(), "Cannot export destructuring declarations");
   }
-
   isExported = false;
   return statement;
 }
 
 auto Parser::parseImport() -> std::unique_ptr<Statement> {
   auto loc = peek()->span;
-  bool selectiveImport = false;
-  if (advanceIfMatchAny<TokenType::FROM>()) {
-    selectiveImport = true;
-  } else {
+  bool const selectiveImport = advanceIfMatchAny<TokenType::FROM>();
+  if (!selectiveImport) {
     consume(TokenType::IMPORT);
   }
 
-  Token const* token = nullptr;
+  Token* token = peek();
   std::string filepath;
-
-  if (peek()->type == TokenType::STRING) {
-    token = consume(TokenType::STRING);
+  if (advanceIfMatchAny<TokenType::STRING>()) {
     filepath = token->lexeme;
-  } else if (peek()->type == TokenType::IDENTIFIER) {
-    token = consume(TokenType::IDENTIFIER);
+  } else if (advanceIfMatchAny<TokenType::IDENTIFIER>()) {
     filepath = Stdlib::modulePath(token->lexeme + ".les");
   } else {
-    error(peek(), "Imports must be either strings for files or identifiers for "
-                  "standard library");
-    return nullptr;
+    error(token, "Imports must be either strings for files or identifiers for "
+                 "standard library");
   }
 
-  if (!selectiveImport) {
-    std::string alias = getBasename(token->lexeme);
-    llvm::SMRange aliasSpan = token->type == TokenType::IDENTIFIER ? token->span : llvm::SMRange();
+  // `x` or `x as y`: the local name and where it is written.
+  auto parseAlias = [this](std::string& alias, llvm::SMRange& aliasSpan) {
     if (advanceIfMatchAny<TokenType::AS>()) {
       Token const* aliasToken = consume(TokenType::IDENTIFIER);
       alias = aliasToken->lexeme;
       aliasSpan = aliasToken->span;
     }
-
-    // The import ends at its last token: the newlines consumed after it may span comment lines,
-    // which belong to the next statement (the formatter dropped them).
-    auto endLoc = previous()->getEnd();
-    consumeNewline();
-    return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, filepath, alias, aliasSpan,
-                                    token->type == TokenType::IDENTIFIER, true, false,
-                                    std::vector<ImportedNameBinding>{});
-  }
-
-  consume(TokenType::IMPORT);
-
-  if (advanceIfMatchAny<TokenType::STAR>()) {
-    // The import ends at its last token: the newlines consumed after it may span comment lines,
-    // which belong to the next statement (the formatter dropped them).
-    auto endLoc = previous()->getEnd();
-    consumeNewline();
-    return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, filepath, std::string{},
-                                    llvm::SMRange(), token->type == TokenType::IDENTIFIER, true,
-                                    true, std::vector<ImportedNameBinding>{});
-  }
-
+  };
+  bool const isStd = token->type == TokenType::IDENTIFIER;
+  std::string alias;
+  llvm::SMRange aliasSpan;
+  bool importAll = true;
   std::vector<ImportedNameBinding> importedNames;
-
-  while (true) {
-    Token const* identToken = consume(TokenType::IDENTIFIER);
-    auto ident = identToken->lexeme;
-    auto alias = ident;
-    llvm::SMRange aliasSpan = identToken->span;
-    if (advanceIfMatchAny<TokenType::AS>()) {
-      Token const* aliasToken = consume(TokenType::IDENTIFIER);
-      alias = aliasToken->lexeme;
-      aliasSpan = aliasToken->span;
-    }
-
-    importedNames.push_back(ImportedNameBinding{
-        .name = ident,
-        .alias = alias,
-        .nameSpan = identToken->span,
-        .aliasSpan = aliasSpan,
-    });
-
-    if (!advanceIfMatchAny<TokenType::COMMA>()) {
-      break;
+  if (!selectiveImport) {
+    alias = getBasename(token->lexeme);
+    aliasSpan = isStd ? token->span : llvm::SMRange();
+    parseAlias(alias, aliasSpan);
+  } else {
+    consume(TokenType::IMPORT);
+    importAll = advanceIfMatchAny<TokenType::STAR>();
+    while (!importAll) {
+      Token const* identToken = consume(TokenType::IDENTIFIER);
+      ImportedNameBinding binding{.name = identToken->lexeme,
+                                  .alias = identToken->lexeme,
+                                  .nameSpan = identToken->span,
+                                  .aliasSpan = identToken->span};
+      parseAlias(binding.alias, binding.aliasSpan);
+      importedNames.push_back(std::move(binding));
+      if (!advanceIfMatchAny<TokenType::COMMA>()) {
+        break;
+      }
     }
   }
 
+  // The import ends at its last token: the newlines consumed after it may span comment lines,
+  // which belong to the next statement (the formatter dropped them).
   auto endLoc = previous()->getEnd();
   consumeNewline();
-  return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, filepath, std::string{},
-                                  llvm::SMRange(), token->type == TokenType::IDENTIFIER, false,
-                                  true, importedNames);
+  return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, filepath, alias, aliasSpan,
+                                  isStd, importAll, selectiveImport, std::move(importedNames));
 }
 
 auto Parser::parseTypeAlias() -> std::unique_ptr<Statement> {
@@ -2692,9 +1960,7 @@ auto Parser::parseTypeAlias() -> std::unique_ptr<Statement> {
   consume(TokenType::TYPE);
   auto* nameTok = consume(TokenType::IDENTIFIER);
   consume(TokenType::EQUAL, "Expected '=' in type alias");
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
+  skipNewlines();
   auto aliasedType = parseType();
   consumeNewlineOrBlockEnd();
   return std::make_unique<TypeAlias>(llvm::SMRange{loc.Start, aliasedType->getEnd()},
@@ -2719,20 +1985,14 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
   std::vector<std::vector<std::unique_ptr<TypeExpr>>> implTraitTypeArgs;
   if (advanceIfMatchAny<TokenType::IMPL>()) {
     while (true) {
-      while (check(TokenType::NEWLINE)) {
-        advance();
-      }
+      skipNewlines();
       auto* traitName = consume(TokenType::IDENTIFIER);
       std::vector<std::unique_ptr<TypeExpr>> traitArgs;
       if (advanceIfMatchAny<TokenType::LESS>()) {
         while (true) {
-          while (check(TokenType::NEWLINE)) {
-            advance();
-          }
+          skipNewlines();
           traitArgs.push_back(parseType());
-          while (check(TokenType::NEWLINE)) {
-            advance();
-          }
+          skipNewlines();
           if (!advanceIfMatchAny<TokenType::COMMA>()) {
             break;
           }
@@ -2747,14 +2007,11 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
       }
     }
   }
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
+  skipNewlines();
   consume(TokenType::LEFT_BRACE);
 
   std::vector<std::unique_ptr<VarDecl>> fields;
   std::vector<std::unique_ptr<FuncDecl>> methods;
-  auto endLoc = token->getEnd();
 
   inClass = true;
   bool const savedInGenericTypeBody = inGenericTypeBody;
@@ -2789,55 +2046,34 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
         if (inheritanceOverload && memberStatic) {
           error(peek(), "`overload` cannot be used with `static` methods");
         }
+        // Members reuse parseVarDecl / parseFunctionDeclaration; they do not inherit `export`
+        // from `export class …`.
+        bool const savedExported = isExported;
+        isExported = false;
+        llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
         if (checkAny<TokenType::LET, TokenType::VAR>()) {
           if (inheritanceOverload) {
             error(peek(), "`overload` is not valid on class fields");
           }
-          // Class fields reuse parseVarDecl; do not inherit `export` from `export class …`.
-          bool const savedExported = isExported;
-          isExported = false;
-          llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
-          if (auto varDecl = llvm::unique_dyn_cast_or_null<VarDecl>(
-                  parseVarDecl(memberPrivate, memberStatic))) {
-            endLoc = varDecl->getEnd();
-            fields.push_back(std::move(varDecl));
-          }
-        } else if (checkAny<TokenType::FUNC>()) {
-          // Class methods reuse parseFunctionDeclaration; do not inherit `export` from `export
-          // class …`.
-          bool const savedExported = isExported;
-          isExported = false;
-          llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
-          if (auto funcDecl = llvm::unique_dyn_cast_or_null<FuncDecl>(
-                  parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic))) {
-            endLoc = funcDecl->getEnd();
-            methods.push_back(std::move(funcDecl));
-          }
+          fields.push_back(parseVarDecl(memberPrivate, memberStatic));
+        } else if (check(TokenType::FUNC)) {
+          // Never an extern declaration: those are rejected inside a class.
+          methods.push_back(llvm::cast<FuncDecl>(
+              parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic)));
         } else {
           error(peek(), "Expected field or method after `private` / `overload` / `static`");
         }
-      } else if (check(TokenType::NEWLINE)) {
-        consume(TokenType::NEWLINE);
-      } else if (diagnosticsOut != nullptr) {
-        pushParserDiagnostic(peek()->span.isValid() ? peek()->span : llvm::SMRange(),
-                             "Expected field, method, or newline in class body");
-        synchronizeToNextLine();
-      } else {
+      } else if (!advanceIfMatchAny<TokenType::NEWLINE>()) {
         error(peek(), "Expected field, method, or newline in class body");
       }
     } catch (const ParserError& err) {
-      if (diagnosticsOut == nullptr) {
-        throw;
-      }
       recoverFromParserError(err);
     }
   }
   inClass = false;
   inGenericTypeBody = savedInGenericTypeBody;
 
-  auto* classClose = consume(TokenType::RIGHT_BRACE);
-  endLoc = classClose->getEnd();
-
+  auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
   return std::make_unique<Class>(
       llvm::SMRange{loc.Start, endLoc}, token->lexeme, token->span, std::move(genericParams),
       std::move(implTraitNames), std::move(implTraitSpans), std::move(implTraitTypeArgs),
@@ -2846,44 +2082,27 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
 
 auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
   auto loc = peek()->span;
-  bool methodStatic = false;
-  if (advanceIfMatchAny<TokenType::STATIC>()) {
-    methodStatic = true;
-  }
+  bool const methodStatic = advanceIfMatchAny<TokenType::STATIC>();
   consume(TokenType::FUNC);
   if (inClass) {
     error(previous(), "Trait requirements cannot be declared inside a class");
   }
   auto* identifier = consume(TokenType::IDENTIFIER);
-  std::string functionName = identifier->lexeme;
-  llvm::SMRange functionNameSpan = identifier->span;
   if (check(TokenType::LESS)) {
     error(peek(), "Generic parameters are not allowed on trait requirement methods");
   }
-  consume(TokenType::LEFT_PAREN);
-  auto traitParamList = parseParameterList(false);
-  std::vector<std::unique_ptr<Parameter>> parameters = std::move(traitParamList.parameters);
-  consume(TokenType::RIGHT_PAREN);
-  std::unique_ptr<TypeExpr> returnType;
-  if (advanceIfMatchAny<TokenType::ARROW>()) {
-    returnType = parseType();
-  } else {
-    returnType = std::make_unique<TypeExpr>(previous()->span, "void", TokenType::VOID_TYPE);
-  }
+  std::vector<std::unique_ptr<Parameter>> parameters = parseParameterList(false).parameters;
+  std::unique_ptr<TypeExpr> returnType = parseReturnTypeOrVoid();
   // Requirement: signature only, or default body `{ ... }`.
   std::unique_ptr<Compound> body;
   llvm::SMLoc funcEndLoc = returnType->getEnd();
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
+  skipNewlines();
   if (check(TokenType::LEFT_BRACE)) {
     body = parseBlock();
     funcEndLoc = body->getEnd();
-  } else {
-    funcEndLoc = returnType->getEnd();
   }
   return std::make_unique<FuncDecl>(
-      llvm::SMRange{loc.Start, funcEndLoc}, functionName, functionNameSpan, llvm::SMRange{},
+      llvm::SMRange{loc.Start, funcEndLoc}, identifier->lexeme, identifier->span, llvm::SMRange{},
       std::vector<GenericParamDecl>{}, std::move(returnType), std::move(parameters),
       std::move(body), false, false, false, false, methodStatic);
 }
@@ -2893,36 +2112,24 @@ auto Parser::parseTrait() -> std::unique_ptr<Statement> {
   consume(TokenType::TRAIT);
   auto* nameTok = consume(TokenType::IDENTIFIER);
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
+  skipNewlines();
   consume(TokenType::LEFT_BRACE);
   std::vector<std::unique_ptr<FuncDecl>> requirements;
-  auto endLoc = nameTok->getEnd();
   while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
-    while (peek()->type == TokenType::NEWLINE) {
-      consume(TokenType::NEWLINE);
-    }
+    skipNewlines();
     if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
       break;
     }
     try {
-      if (check(TokenType::STATIC) || check(TokenType::FUNC)) {
-        auto req = parseTraitMethodDeclaration();
-        endLoc = req->getEnd();
-        requirements.push_back(std::move(req));
-      } else {
+      if (!checkAny<TokenType::STATIC, TokenType::FUNC>()) {
         error(peek(), "Expected 'func' or 'static func' in trait body");
       }
+      requirements.push_back(parseTraitMethodDeclaration());
     } catch (const ParserError& err) {
-      if (diagnosticsOut == nullptr) {
-        throw;
-      }
       recoverFromParserError(err);
     }
   }
-  auto* traitClose = consume(TokenType::RIGHT_BRACE);
-  endLoc = traitClose->getEnd();
+  auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
   return std::make_unique<TraitDecl>(llvm::SMRange{loc.Start, endLoc}, nameTok->lexeme,
                                      nameTok->span, std::move(genericParams),
                                      std::move(requirements), isExported);
@@ -2934,84 +2141,49 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
 
   auto* token = consume(TokenType::IDENTIFIER);
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
-  while (check(TokenType::NEWLINE)) {
-    consume(TokenType::NEWLINE);
-  }
+  skipNewlines();
   consume(TokenType::LEFT_BRACE);
 
   std::vector<EnumValueDecl> values;
   std::vector<std::unique_ptr<FuncDecl>> methods;
-  auto endLoc = token->getEnd();
 
   inEnum = true;
   bool const savedInGenericTypeBody = inGenericTypeBody;
   inGenericTypeBody = !genericParams.empty();
   while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
     try {
-      while (check(TokenType::NEWLINE)) {
-        consume(TokenType::NEWLINE);
-      }
+      skipNewlines();
       if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
         break;
       }
       if (check(TokenType::STATIC) || check(TokenType::FUNC)) {
-        bool methodStatic = false;
-        if (advanceIfMatchAny<TokenType::STATIC>()) {
-          methodStatic = true;
-        }
-        auto funcDecl = llvm::unique_dyn_cast_or_null<FuncDecl>(
-            parseFunctionDeclaration(false, false, methodStatic));
-        if (funcDecl == nullptr) {
-          error(peek(), "Expected enum method");
-          continue;
-        }
-        endLoc = funcDecl->getEnd();
-        methods.push_back(std::move(funcDecl));
+        bool const methodStatic = advanceIfMatchAny<TokenType::STATIC>();
+        // Never an extern declaration: those are rejected inside an enum.
+        methods.push_back(
+            llvm::cast<FuncDecl>(parseFunctionDeclaration(false, false, methodStatic)));
         continue;
       }
       auto* valueToken = consume(TokenType::IDENTIFIER);
       std::vector<std::unique_ptr<TypeExpr>> payloadTypes;
       llvm::SMLoc valueEnd = valueToken->getEnd();
       if (advanceIfMatchAny<TokenType::LEFT_PAREN>()) {
-        while (!check(TokenType::RIGHT_PAREN)) {
-          while (check(TokenType::NEWLINE)) {
-            consume(TokenType::NEWLINE);
-          }
-          if (check(TokenType::RIGHT_PAREN)) {
-            break;
-          }
-          payloadTypes.push_back(parseType());
-          valueEnd = payloadTypes.back()->getEnd();
-          while (check(TokenType::NEWLINE)) {
-            consume(TokenType::NEWLINE);
-          }
-          if (!check(TokenType::RIGHT_PAREN)) {
-            consume(TokenType::COMMA);
-          }
-        }
-        auto* closeParen = consume(TokenType::RIGHT_PAREN);
-        valueEnd = closeParen->getEnd();
+        parseCommaList(TokenType::RIGHT_PAREN, [&] { payloadTypes.push_back(parseType()); });
+        valueEnd = consume(TokenType::RIGHT_PAREN)->getEnd();
       }
       values.push_back(EnumValueDecl{
           .name = valueToken->lexeme,
           .span = llvm::SMRange{valueToken->getStart(), valueEnd},
           .payloadTypes = std::move(payloadTypes),
       });
-      endLoc = valueEnd;
       consumeNewlineOrBlockEnd();
     } catch (const ParserError& err) {
-      if (diagnosticsOut == nullptr) {
-        throw;
-      }
       recoverFromParserError(err);
     }
   }
   inEnum = false;
   inGenericTypeBody = savedInGenericTypeBody;
 
-  auto* enumClose = consume(TokenType::RIGHT_BRACE);
-  endLoc = enumClose->getEnd();
-
+  auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
   return std::make_unique<Enum>(llvm::SMRange{loc.Start, endLoc}, token->lexeme, token->span,
                                 std::move(genericParams), std::move(values), std::move(methods),
                                 isExported);
@@ -3021,21 +2193,13 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
   std::vector<std::unique_ptr<Statement>> statements;
   while (!isAtEnd()) {
     // Remove lingering newlines
-    while (peek()->type == TokenType::NEWLINE) {
-      consume(TokenType::NEWLINE);
-    }
+    skipNewlines();
     if (isAtEnd()) {
       break;
     }
     try {
-      std::unique_ptr<Statement> stmt = parseStatement(true);
-      if (stmt != nullptr) {
-        statements.push_back(std::move(stmt));
-      }
+      statements.push_back(parseStatement(true));
     } catch (const ParserError& err) {
-      if (diagnosticsOut == nullptr) {
-        throw;
-      }
       recoverFromParserError(err);
       if (peek()->type == TokenType::RIGHT_BRACE) {
         advance();
@@ -3049,17 +2213,11 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
                                     std::move(statements));
 }
 
-auto Parser::attachTrivia() -> void {
-  if (diagnosticSpanSrcMgr == nullptr || tree == nullptr) {
-    return;
-  }
-  TriviaAttacher attacher(diagnosticSpanSrcMgr.get(), tokens);
-  attacher.attach(tree.get());
-}
-
 auto Parser::parse() -> void { tree = parseCompound(); }
 
 auto Parser::parseWithTrivia() -> void {
   parse();
-  attachTrivia();
+  if (diagnosticSpanSrcMgr != nullptr) {
+    TriviaAttacher(diagnosticSpanSrcMgr.get(), comments).attach(tree.get());
+  }
 }
