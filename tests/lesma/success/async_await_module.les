@@ -1,0 +1,28 @@
+// Tasks from another module's async functions, and tasks started with thread.spawn.
+import thread
+from "async_await_module_mod.les" import double, Greeter
+from thread import Task
+
+if await double(21) != 42 {
+  exit(1)
+}
+if await Greeter("hi").greet("there") != "hi, there" {
+  exit(2)
+}
+
+// The task's type can be written out.
+let stored: Task<int> = double(4)
+if await stored != 8 {
+  exit(3)
+}
+
+// `await` works on anything `thread.spawn` returns.
+let spawned = thread.spawn(func() -> int => 7)
+let flag = thread.AtomicInt(0)
+let worker = thread.spawn(func() {
+      flag.store(1)
+    })
+await worker
+if await spawned != 7 or flag.load() != 1 {
+  exit(4)
+}

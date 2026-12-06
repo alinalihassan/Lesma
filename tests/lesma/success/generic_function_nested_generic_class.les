@@ -1,0 +1,26 @@
+// A generic function may build a generic class from a type that mentions its own parameters.
+class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+}
+
+func collect<T, U>(items: list<T>, f: func(T) -> U) -> list<U> {
+  var out: list<U> = []
+  for item in items {
+    out.push(f(item))
+  }
+  let boxed = Box<list<U>>(out)
+  return boxed.value
+}
+
+let lengths = collect(["a", "bb", "ccc"], func(s: str) -> int => s.len())
+if lengths.len() != 3 or lengths[2] != 3 {
+  exit(1)
+}
+let labels = collect([1, 2], func(n: int) -> str => "#${n}")
+if labels[1] != "#2" {
+  exit(2)
+}
