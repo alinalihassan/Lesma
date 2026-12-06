@@ -96,11 +96,11 @@ struct EnumVariant : DeclarationSite {
 
 class Type : public DeclarationSite {
   BaseType baseType;
-  llvm::Type* llvmType;
+  llvm::Type* llvmType = nullptr;
 
   // Non-owning references to other Types (owned elsewhere)
-  Type* elementType;
-  Type* returnType;
+  Type* elementType = nullptr;
+  Type* returnType = nullptr;
   /** For TY_CLASS: direct superclass (single inheritance), or nullptr. */
   Type* classSuperclass = nullptr;
   /** True once another class declares this type as its base (needs vtable dispatch via base ptr).
@@ -137,18 +137,12 @@ class Type : public DeclarationSite {
   std::vector<Type*> specializationArgs;
 
 public:
-  explicit Type(BaseType baseType)
-      : baseType(baseType), llvmType(nullptr), elementType(nullptr), returnType(nullptr) {}
-  explicit Type(BaseType baseType, llvm::Type* llvmType)
-      : baseType(baseType), llvmType(llvmType), elementType(nullptr), returnType(nullptr) {}
-  explicit Type(BaseType baseType, llvm::Type* llvmType, Type* elementType)
-      : baseType(baseType), llvmType(llvmType), elementType(elementType), returnType(nullptr) {}
+  explicit Type(BaseType baseType, llvm::Type* llvmType = nullptr, Type* elementType = nullptr)
+      : baseType(baseType), llvmType(llvmType), elementType(elementType) {}
   explicit Type(std::string genericName)
-      : baseType(BaseType::TY_GENERIC), llvmType(nullptr), elementType(nullptr),
-        returnType(nullptr), genericName(std::move(genericName)) {}
-  explicit Type(BaseType baseType, llvm::Type* llvmType, std::vector<std::unique_ptr<Field>> fields)
-      : baseType(baseType), llvmType(llvmType), elementType(nullptr), returnType(nullptr),
-        fields(std::move(fields)) {}
+      : baseType(BaseType::TY_GENERIC), genericName(std::move(genericName)) {}
+  Type(BaseType baseType, llvm::Type* llvmType, std::vector<std::unique_ptr<Field>> fields)
+      : baseType(baseType), llvmType(llvmType), fields(std::move(fields)) {}
 
   ~Type() = default;
   Type(const Type&) = delete;
@@ -203,32 +197,13 @@ public:
   auto setIntWidth(std::uint16_t width) -> void { intWidth = width; }
   auto setSigned(bool value) -> void { signedInt = value; }
 
-  // Returns raw pointers for non-owning access
-  [[nodiscard]] auto getFields() const -> std::vector<Field*> {
-    std::vector<Field*> result;
-    result.reserve(fields.size());
-    for (const auto& field : fields) {
-      result.push_back(field.get());
-    }
-    return result;
-  }
-
+  // Raw pointers for non-owning access (a copy: it stays valid while the type's list changes).
+  [[nodiscard]] auto getFields() const -> std::vector<Field*> { return rawPointers(fields); }
   [[nodiscard]] auto getStaticFields() const -> std::vector<Field*> {
-    std::vector<Field*> result;
-    result.reserve(staticFields.size());
-    for (const auto& field : staticFields) {
-      result.push_back(field.get());
-    }
-    return result;
+    return rawPointers(staticFields);
   }
-
   [[nodiscard]] auto getEnumVariants() const -> std::vector<EnumVariant*> {
-    std::vector<EnumVariant*> result;
-    result.reserve(enumVariants.size());
-    for (const auto& variant : enumVariants) {
-      result.push_back(variant.get());
-    }
-    return result;
+    return rawPointers(enumVariants);
   }
 
   auto setLlvmType(llvm::Type* type) -> void { llvmType = type; }
@@ -337,6 +312,16 @@ public:
 private:
   using ActivePairs = llvm::SmallVector<std::pair<Type const*, Type const*>, 8>;
   using FieldList = std::vector<std::unique_ptr<Field>>;
+
+  template <typename T>
+  static auto rawPointers(const std::vector<std::unique_ptr<T>>& owned) -> std::vector<T*> {
+    std::vector<T*> result;
+    result.reserve(owned.size());
+    for (const auto& item : owned) {
+      result.push_back(item.get());
+    }
+    return result;
+  }
 
   static auto equalOrBothNull(Type const* lhs, Type const* rhs, ActivePairs& active) -> bool {
     return lhs == nullptr || rhs == nullptr ? lhs == rhs : lhs->isEqualImpl(rhs, active);
