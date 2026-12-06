@@ -1,32 +1,63 @@
 ---
 title: Lesma Documentation
-description: |
-  Welcome to the Lesma language documentation: installation, language tutorials,
-  the `lesma` CLI, and practical guides.
+description: Learn the Lesma programming language, its standard library and its tools.
 ---
 
-Lesma is a **compiled**, **statically typed**, **imperative**, **object-oriented** language you can
-install locally or try in the browser. Programs start from **top-level statements** in the file you
-run—there is no required `main` function.
+Lesma is a statically typed language that compiles to native code. A program is a file of
+statements that run from the top, so the smallest one is a single line:
 
-Use this site in three ways:
+```les
+print("Hello, World!")
+```
 
-- **Start at the hub** — [Back to home](/) lists the main tracks with links into each section.
-- **Read [Why Lesma](/docs/getting-started/why-lesma)** for goals and tradeoffs in one page.
-- **Follow Getting Started** — [Installing Lesma](/docs/getting-started/install), then
-  [A Tour of Lesma](/docs/getting-started/tour) or [Hello World](/docs/getting-started/first-program).
-- **Use [Language reference](/docs/language/reference)** for keywords, precedence, and imports.
-- **Try code in the browser** — [Playground](/playground) (embedded UI; same origin in production —
-  see [Playground](/docs/getting-started/playground)).
+Press **Run**: every example in these docs is a complete program, compiled and run in your browser.
 
-The compiler ships with a small CLI (`lesma run`, `lesma compile`) and an optional language server
-(`lesma-lsp`) for editor support.
+## Where to start
 
 <Cards>
-  <Card title="Why Lesma" href="/docs/getting-started/why-lesma" />
-  <Card title="Language reference" href="/docs/language/reference" />
-  <Card title="Install Lesma" href="/docs/getting-started/install" />
-  <Card title="Language tutorials" href="/docs/language/literals" />
-  <Card title="CLI & workflow" href="/docs/tooling/cli" />
-  <Card title="Guides" href="/docs/guides/working-with-files" />
+  <Card title="Install Lesma" href="/docs/getting-started/install">
+    Get the compiler on macOS or Linux and run a file.
+  </Card>
+  <Card title="A Tour of Lesma" href="/docs/getting-started/tour">
+    The whole language in one page, for people who already program.
+  </Card>
+  <Card title="Playground" href="/playground">
+    An editor and a terminal in the browser. Nothing to install.
+  </Card>
+  <Card title="Why Lesma" href="/docs/getting-started/why-lesma">
+    What the language is for and the choices it makes.
+  </Card>
 </Cards>
+
+## What is in these docs
+
+| Section | What it covers |
+| --- | --- |
+| [Getting Started](/docs/getting-started/install) | Installing, your first program, the tour, editor setup, building the compiler from source. |
+| [Language](/docs/language/variables) | One page per feature: variables, types, control flow, functions, classes, enums, traits and generics, modules, calling C. The [reference](/docs/language/reference) has the lookup tables. |
+| [Standard Library](/docs/guides/overview) | Strings, lists and dicts, console and file I/O, JSON, math, time, and async tasks and threads. |
+| [Tooling](/docs/tooling/cli) | The `lesma` command line and projects, and building for [WebAssembly](/docs/tooling/webassembly). |
+
+## A slightly longer example
+
+```les
+class Account {
+  var owner: str
+  var balance: int
+
+  func new(owner: str, balance: int) {
+    self.owner = owner
+    self.balance = balance
+  }
+
+  func deposit(amount: int) {
+    self.balance += amount
+  }
+}
+
+let accounts = [Account("Ada", 120), Account("Linus", 80)]
+for account in accounts {
+  account.deposit(50)
+  print("${account.owner} has ${account.balance}")
+}
+```

@@ -1,232 +1,294 @@
 import type { Route } from './+types/home';
-import { Card, Cards } from 'fumadocs-ui/components/card';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
-import { BookOpen, Download, Gamepad2, Hammer } from 'lucide-react';
+import {
+  ArrowRight,
+  Blocks,
+  BookOpen,
+  Boxes,
+  Cpu,
+  Globe,
+  Recycle,
+  ShieldCheck,
+  Split,
+  Terminal,
+  Wrench,
+  type LucideIcon,
+} from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router';
+import browserCollections from 'collections/browser';
+import { useMDXComponents } from '@/components/mdx';
 import { HomeSiteHeader } from '@/components/site-header';
+import { cn } from '@/lib/cn';
 import { baseOptions } from '@/lib/layout.shared';
-import { gitConfig, playgroundNavPath } from '@/lib/shared';
+import { githubRepoWebUrl, playgroundNavPath } from '@/lib/shared';
 
 export function meta({}: Route.MetaArgs) {
   return [
-    { title: 'Lesma — Documentation' },
+    { title: 'Lesma: a compiled language that reads like a script' },
     {
       name: 'description',
       content:
-        'Learn the Lesma programming language: install, language tutorials, tooling, and guides.',
+        'Lesma is a statically typed, compiled programming language with classes, traits, generics and async/await. Try it in your browser or install the compiler.',
     },
   ];
 }
 
-export default function Home() {
-  const playHref = playgroundNavPath;
-  const playIsInternal = playHref.startsWith('/');
+/** The hero's programs: `content/home/<file>`, each a single runnable code block. */
+const EXAMPLES = [
+  { file: 'hello.mdx', label: 'Basics' },
+  { file: 'classes.mdx', label: 'Classes and generics' },
+  { file: 'enums.mdx', label: 'Enums and optionals' },
+  { file: 'async.mdx', label: 'Async' },
+] as const;
 
+const exampleLoader = browserCollections.home.createClientLoader({
+  id: 'home',
+  component({ default: Mdx }) {
+    return <Mdx components={useMDXComponents()} />;
+  },
+});
+
+const FEATURES: { icon: LucideIcon; title: string; text: string }[] = [
+  {
+    icon: Cpu,
+    title: 'Compiled to native code',
+    text: 'Programs go through LLVM to machine code. `lesma run` starts a file in milliseconds; `lesma compile --release` gives you an optimized executable.',
+  },
+  {
+    icon: ShieldCheck,
+    title: 'Static types that stay out of the way',
+    text: 'Types are checked before the program runs and inferred where they are obvious. A value that may be missing is a `T?` you have to check.',
+  },
+  {
+    icon: Boxes,
+    title: 'Classes, enums, traits and generics',
+    text: 'Model data with classes and enums that carry values, share behaviour through traits, and write code once for many types.',
+  },
+  {
+    icon: Recycle,
+    title: 'Memory managed for you',
+    text: 'Objects are reference counted and freed the moment nothing uses them: no garbage collector pauses, no manual free.',
+  },
+  {
+    icon: Split,
+    title: 'Async and threads built in',
+    text: '`async` functions run as tasks on a pool of worker threads, `await` waits without holding one, and channels and mutexes share data safely.',
+  },
+  {
+    icon: Globe,
+    title: 'Runs in the browser',
+    text: 'The same program compiles to WebAssembly. Every example on this site runs in your browser, compiler included, with no server.',
+  },
+];
+
+const TRACKS: { icon: LucideIcon; title: string; text: string; href: string; links: [string, string][] }[] = [
+  {
+    icon: Terminal,
+    title: 'Get started',
+    text: 'Install the compiler and run your first program.',
+    href: '/docs/getting-started/install',
+    links: [
+      ['Install', '/docs/getting-started/install'],
+      ['Hello World', '/docs/getting-started/first-program'],
+      ['A tour of Lesma', '/docs/getting-started/tour'],
+    ],
+  },
+  {
+    icon: BookOpen,
+    title: 'The language',
+    text: 'Every feature, one page each, with examples you can run.',
+    href: '/docs/language/variables',
+    links: [
+      ['Types', '/docs/language/types'],
+      ['Functions', '/docs/language/functions'],
+      ['Classes', '/docs/language/classes'],
+    ],
+  },
+  {
+    icon: Blocks,
+    title: 'Standard library',
+    text: 'Strings, collections, files, JSON, math, time and tasks.',
+    href: '/docs/guides/overview',
+    links: [
+      ['Strings', '/docs/guides/strings'],
+      ['Lists and dicts', '/docs/guides/collections'],
+      ['Async and threads', '/docs/guides/threads'],
+    ],
+  },
+  {
+    icon: Wrench,
+    title: 'Tooling',
+    text: 'The command line, projects, the editor and WebAssembly.',
+    href: '/docs/tooling/cli',
+    links: [
+      ['CLI reference', '/docs/tooling/cli'],
+      ['WebAssembly', '/docs/tooling/webassembly'],
+      ['Editor support', '/docs/getting-started/editor-lsp'],
+    ],
+  },
+];
+
+/** Text with `code` spans. */
+function Rich({ text }: { text: string }) {
+  return (
+    <>
+      {text.split('`').map((part, index) =>
+        index % 2 === 1 ? (
+          <code key={index} className="bg-fd-muted rounded px-1 py-0.5 font-mono text-[0.85em] whitespace-nowrap">
+            {part}
+          </code>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+function Examples() {
+  const [selected, setSelected] = useState<(typeof EXAMPLES)[number]['file']>(EXAMPLES[0].file);
+  return (
+    <div className="min-w-0">
+      <div className="mb-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Example programs">
+        {EXAMPLES.map(({ file, label }) => (
+          <button
+            key={file}
+            type="button"
+            role="tab"
+            aria-selected={selected === file}
+            onClick={() => setSelected(file)}
+            className={cn(
+              'rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+              selected === file
+                ? 'border-fd-primary bg-fd-primary text-fd-primary-foreground'
+                : 'text-fd-muted-foreground hover:text-fd-foreground bg-fd-background',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {/* The example's own margin is the docs'; here the tabs set the spacing. */}
+      <div className="min-h-[22rem] [&_.lesma-example]:my-0" role="tabpanel">
+        {exampleLoader.useContent(selected)}
+      </div>
+    </div>
+  );
+}
+
+export default function Home() {
   return (
     <HomeLayout {...baseOptions()} slots={{ header: HomeSiteHeader }}>
-      <div className="flex flex-col flex-1">
-        <section className="border-b bg-fd-secondary/30">
-          <div className="mx-auto flex max-w-[1100px] flex-col gap-6 px-4 py-16 text-center">
-            <h1 className="text-balance text-3xl font-bold tracking-tight md:text-4xl">
-              Explore Lesma
-            </h1>
-            <p className="text-fd-muted-foreground mx-auto max-w-2xl text-lg text-pretty">
-              Lesma is a compiled, statically typed, imperative, object-oriented language that targets
-              LLVM. Install the toolchain, read the language tutorials, use the CLI and editor support,
-              and try code in the browser playground.
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-3">
-              <Link
-                className="bg-fd-primary text-fd-primary-foreground inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium"
-                to="/docs/getting-started/install"
-              >
-                <Download className="size-4" />
-                Install Lesma
-              </Link>
-              {playIsInternal ? (
+      <div className="flex flex-1 flex-col">
+        <section className="lesma-hero border-b">
+          <div className="mx-auto grid max-w-[1200px] items-start gap-10 px-4 py-14 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] lg:gap-12 lg:py-20">
+            <div className="flex flex-col gap-6 lg:pt-8">
+              <h1 className="text-4xl font-bold tracking-tight text-balance md:text-5xl">
+                A compiled language that reads like a script
+              </h1>
+              <p className="text-fd-muted-foreground max-w-xl text-lg text-pretty">
+                Lesma is statically typed and compiles to native code, yet a program is a file you
+                run: no main function, no build setup. Classes, traits, generics and async are part
+                of the language.
+              </p>
+              <div className="flex flex-wrap items-center gap-3">
                 <Link
-                  className="border-fd-border inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-medium"
-                  to={playHref}
+                  className="bg-fd-primary text-fd-primary-foreground inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium transition-opacity hover:opacity-90"
+                  to="/docs/getting-started/install"
                 >
-                  <Gamepad2 className="size-4" />
-                  Open playground
+                  Get started
+                  <ArrowRight className="size-4" />
                 </Link>
-              ) : (
-                <a
-                  className="border-fd-border inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-medium"
-                  href={playHref}
+                <Link
+                  className="bg-fd-background hover:bg-fd-accent inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-medium transition-colors"
+                  to={playgroundNavPath}
                 >
-                  <Gamepad2 className="size-4" />
-                  Open playground
-                </a>
-              )}
-              <Link
-                className="border-fd-border inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-medium"
-                to="/docs"
-              >
-                <BookOpen className="size-4" />
-                Browse docs
-              </Link>
+                  Open the playground
+                </Link>
+              </div>
+              <p className="text-fd-muted-foreground text-sm">
+                Runs on macOS and Linux, and in your browser: press Run on the example.
+              </p>
             </div>
+            <Examples />
           </div>
         </section>
 
-        <div className="mx-auto w-full max-w-[1100px] space-y-16 px-4 py-14">
-          <section>
-            <p className="text-fd-muted-foreground mb-2 text-xs font-semibold tracking-wider uppercase">
-              Foundations
+        <div className="mx-auto w-full max-w-[1200px] space-y-20 px-4 py-16">
+          <section aria-labelledby="why">
+            <h2 id="why" className="mb-2 text-2xl font-semibold tracking-tight">
+              What you get
+            </h2>
+            <p className="text-fd-muted-foreground mb-8 max-w-2xl">
+              The convenience of a scripting language with the checks and speed of a compiled one.
             </p>
-            <h2 className="mb-2 text-2xl font-semibold">Get started</h2>
-            <p className="text-fd-muted-foreground mb-6 max-w-2xl">
-              Install a release or build the compiler from source, then write and run your first program.
-            </p>
-            <Cards className="grid gap-4 sm:grid-cols-2">
-              <Card
-                title="Installing Lesma"
-                description="Use the installer script or build from source with CMake, vcpkg, and LLVM."
-                href="/docs/getting-started/install"
-              />
-              <Card
-                title="A Tour of Lesma"
-                description="A longer example with comments: no main function, imports, types, classes, and control flow."
-                href="/docs/getting-started/tour"
-              />
-              <Card
-                title="Hello World"
-                description="Create a small program and run it with the `lesma` CLI."
-                href="/docs/getting-started/first-program"
-              />
-              <Card
-                title="Editor & Language Server"
-                description="VS Code extension and `lesma-lsp` for diagnostics, completion, and navigation."
-                href="/docs/getting-started/editor-lsp"
-              />
-            </Cards>
-            <p className="mt-4">
-              <Link className="text-fd-primary text-sm font-medium" to="/docs/getting-started/install">
-                Getting started →
-              </Link>
-            </p>
+            <div className="grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
+              {FEATURES.map(({ icon: Icon, title, text }) => (
+                <div key={title} className="flex flex-col gap-2">
+                  <div className="bg-fd-accent text-fd-primary mb-1 flex size-9 items-center justify-center rounded-lg">
+                    <Icon className="size-5" />
+                  </div>
+                  <h3 className="font-semibold">{title}</h3>
+                  <p className="text-fd-muted-foreground text-sm leading-relaxed">
+                    <Rich text={text} />
+                  </p>
+                </div>
+              ))}
+            </div>
           </section>
 
-          <section>
-            <p className="text-fd-muted-foreground mb-2 text-xs font-semibold tracking-wider uppercase">
-              Language
+          <section aria-labelledby="learn">
+            <h2 id="learn" className="mb-2 text-2xl font-semibold tracking-tight">
+              Documentation
+            </h2>
+            <p className="text-fd-muted-foreground mb-8 max-w-2xl">
+              Every code example in the docs is a complete program with a Run button.
             </p>
-            <h2 className="mb-2 text-2xl font-semibold">The Lesma language</h2>
-            <p className="text-fd-muted-foreground mb-6 max-w-2xl">
-              Progressive tutorials covering types, functions, control flow, classes, traits, generics,
-              and modules.
-            </p>
-            <Cards className="grid gap-4 sm:grid-cols-2">
-              <Card
-                title="Literals & Expressions"
-                description="Numbers, strings, booleans, operators, and how expressions are typed."
-                href="/docs/language/literals"
-              />
-              <Card
-                title="Variables & Assignment"
-                description="Mutable bindings, patterns, and updating state."
-                href="/docs/language/variables"
-              />
-              <Card
-                title="Functions"
-                description="Definitions, parameters, return types, and recursion."
-                href="/docs/language/functions"
-              />
-              <Card
-                title="Classes & OOP"
-                description="Classes, constructors, methods, and `self`."
-                href="/docs/language/classes"
-              />
-            </Cards>
-            <p className="mt-4">
-              <Link className="text-fd-primary text-sm font-medium" to="/docs/language/literals">
-                Language documentation →
-              </Link>
-            </p>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {TRACKS.map(({ icon: Icon, title, text, href, links }) => (
+                <div key={title} className="bg-fd-card flex flex-col rounded-xl border p-5">
+                  <Icon className="text-fd-primary mb-3 size-5" />
+                  <h3 className="font-semibold">
+                    <Link to={href} className="hover:text-fd-primary transition-colors">
+                      {title}
+                    </Link>
+                  </h3>
+                  <p className="text-fd-muted-foreground mt-1 mb-4 text-sm">{text}</p>
+                  <ul className="mt-auto space-y-1.5 text-sm">
+                    {links.map(([label, to]) => (
+                      <li key={to}>
+                        <Link
+                          to={to}
+                          className="text-fd-primary inline-flex items-center gap-1 font-medium hover:underline"
+                        >
+                          {label}
+                          <ArrowRight className="size-3.5" />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
           </section>
 
-          <section>
-            <p className="text-fd-muted-foreground mb-2 text-xs font-semibold tracking-wider uppercase">
-              Tooling
-            </p>
-            <h2 className="mb-2 text-2xl font-semibold">Command line</h2>
-            <p className="text-fd-muted-foreground mb-6 max-w-2xl">
-              Run and compile programs with the `lesma` CLI, including optimization flags for release
-              builds.
-            </p>
-            <Cards className="grid gap-4 sm:grid-cols-2">
-              <Card
-                icon={<Hammer className="size-5" />}
-                title="CLI Reference"
-                description="`lesma run`, `lesma compile`, optimization levels, and common workflows."
-                href="/docs/tooling/cli"
-              />
-            </Cards>
-            <p className="mt-4">
-              <Link className="text-fd-primary text-sm font-medium" to="/docs/tooling/cli">
-                Tooling →
-              </Link>
-            </p>
-          </section>
-
-          <section>
-            <p className="text-fd-muted-foreground mb-2 text-xs font-semibold tracking-wider uppercase">
-              Guides
-            </p>
-            <h2 className="mb-2 text-2xl font-semibold">Practical guides</h2>
-            <p className="text-fd-muted-foreground mb-6 max-w-2xl">
-              Short recipes for everyday tasks using the standard library: files, console I/O, JSON,
-              math, randomness, and sleep.
-            </p>
-            <Cards className="grid gap-4 sm:grid-cols-2">
-              <Card
-                title="Reading and Writing Files"
-                description="Use the `file` type to read text, write bytes, and delete paths."
-                href="/docs/guides/working-with-files"
-              />
-              <Card
-                title="Console Input and Output"
-                description="`print`, `input`, and C-style `printf` when you need precise formatting."
-                href="/docs/guides/console-io"
-              />
-              <Card
-                title="Random, Time, and Sleep"
-                description="Inclusive `random`, wall-clock `time`, and `sleep` from the `time` module."
-                href="/docs/guides/random-time-and-sleep"
-              />
-              <Card
-                title="JSON"
-                description="Parse and stringify with the `json` module and `Serializable` types."
-                href="/docs/guides/json"
-              />
-              <Card
-                title="Math"
-                description="Import `abs`, rounding, and trig helpers from the `math` module."
-                href="/docs/guides/math"
-              />
-            </Cards>
-            <p className="mt-4">
-              <Link className="text-fd-primary text-sm font-medium" to="/docs/guides/working-with-files">
-                Guides →
-              </Link>
-            </p>
-          </section>
-
-          <section className="border-fd-border rounded-xl border p-6">
-            <h2 className="mb-2 text-lg font-semibold">Repository</h2>
-            <p className="text-fd-muted-foreground mb-4 text-sm">
-              Source code, issues, and releases live on GitHub. Contributions follow the usual pull
-              request workflow.
-            </p>
+          <section className="bg-fd-card flex flex-col items-start justify-between gap-6 rounded-2xl border p-8 md:flex-row md:items-center">
+            <div>
+              <h2 className="text-xl font-semibold tracking-tight">Lesma is open source</h2>
+              <p className="text-fd-muted-foreground mt-1 max-w-xl text-sm">
+                The compiler, the standard library and this site live in one repository under the MIT
+                license. Issues and pull requests are welcome.
+              </p>
+            </div>
             <a
-              className="text-fd-primary text-sm font-medium"
-              href={`https://github.com/${gitConfig.user}/${gitConfig.repo}`}
+              className="bg-fd-background hover:bg-fd-accent inline-flex shrink-0 items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-medium transition-colors"
+              href={githubRepoWebUrl}
               rel="noreferrer"
               target="_blank"
             >
-              github.com/{gitConfig.user}/{gitConfig.repo} →
+              View on GitHub
+              <ArrowRight className="size-4" />
             </a>
           </section>
         </div>

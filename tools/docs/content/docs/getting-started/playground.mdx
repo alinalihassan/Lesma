@@ -1,23 +1,36 @@
 ---
 title: Playground
-description: |
-  Try Lesma in the browser: editor, LSP, and API-backed execution from the same site as these docs.
-category: First steps
+description: Write and run Lesma in the browser, with nothing to install.
 ---
 
-The **Lesma playground** is a web UI (Monaco editor + terminal) backed by a small API server that runs the compiler. On the main deployment it is served **under `/playground/`** on the same origin as this documentation, and linked from the header as [**Playground**](/playground) (embedded in the docs chrome).
+The [playground](/playground) is an editor and a terminal on this site. Programs are compiled and
+run in the page itself: the compiler is a [WebAssembly](/docs/tooling/webassembly) module, so
+nothing is sent to a server. The first run downloads the compiler (several megabytes); after
+that, compiling takes a fraction of a second.
 
-## Open the playground
+The Run button on the code examples in these docs works the same way.
 
-Use the **Playground** item in the site header, or open [**/playground**](/playground) from the hub.
+## Using it
 
-For **local development**, clone the Lesma repository and follow the README to run the documentation
-dev server and the playground API together so **`/playground`** and **`/api`** work on the same origin.
+- **Run** (or Ctrl+Enter) compiles the workspace and runs it. Output appears in the terminal as
+  the program prints it.
+- A workspace can have several files. The program starts in `main.les`; the other files can be
+  [imported](/docs/language/modules) from it, and are also the files the program sees when it
+  [reads and writes files](/docs/guides/working-with-files).
+- **Examples** loads ready-made programs.
+- **Settings** has the editor options (font, Vim mode, layout) and compiler switches: printing the
+  tokens, the syntax tree or the LLVM IR, and timing each compiler phase.
 
-In production, documentation and the playground are served from the **same origin** (docs at `/` and
-the playground under `/playground/`), sharing the **`/api`** routes that run the compiler.
+## What is different from running locally
 
-## Next steps
+| | In the playground |
+| --- | --- |
+| Browser | Chrome or Edge 133+, or Firefox 134+. Safari cannot run the programs yet: they use 64-bit WebAssembly memories. |
+| Threads | There is one thread, so [tasks](/docs/guides/threads) take turns instead of running in parallel. |
+| Files | Files live in memory and are gone when you reload the page. |
+| Input | `input()` sees the end of input: there is no way to type into a running program. |
+| Time limit | A program that runs longer than 30 seconds is stopped. |
+| C libraries | Only the C standard library can be called through [`func extern`](/docs/language/ffi). |
 
-- [Hello World](/docs/getting-started/first-program) for local CLI workflow.
-- [CLI Reference](/docs/tooling/cli).
+For anything beyond that, [install Lesma](/docs/getting-started/install): the same program runs
+unchanged with `lesma run`.

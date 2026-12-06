@@ -1,44 +1,102 @@
 ---
 title: Why Lesma
-description: |
-  What the language optimizes for: LLVM-native code, static typing with familiar OOP, script-style
-  entry and the base standard library, FFI, and CLI or editor workflows.
-category: First steps
+description: What Lesma is, what it is designed for, and where it stands today.
 ---
 
-Lesma is a **compiled**, **statically typed**, **imperative** language with **classes** and an
-**LLVM** backend. This page is a short orientation before you install or work through the tour.
+Lesma is a compiled, statically typed language with classes, generics and a small standard library.
+It aims to read like a scripting language while compiling to native code through LLVM. This page
+explains the main design choices and the current limits, so you can decide whether it fits what you
+want to do.
 
-## Native code via LLVM
+```les
+class Item {
+  let name: str
+  let price: float
+}
 
-The compiler lowers to **LLVM IR**, then **`lesma run`** can JIT and **`lesma compile`** can emit an
-object file. As with Cargo, builds are **debug** by default (fastest to compile) and optimized with
-**`--release`** ([CLI reference](/docs/tooling/cli)). You get predictable performance for typical loops and data structures
-without a Lesma-owned VM in the hot path.
+let cart = [Item("coffee", 3.5), Item("bagel", 2.25), Item("juice", 4.0)]
+let total = cart
+  .map(func(i: Item) -> float => i.price)
+  .reduce(func(sum: float, p: float) -> float => sum + p, 0.0)
+let cheap = cart.filter(func(i: Item) -> bool => i.price < 4.0)
 
-## Static types and familiar OOP
+print("Total: ${total}")
+for item in cheap {
+  print("Under 4: ${item.name}")
+}
+```
 
-Types are checked **before** codegen. You get **functions**, **classes** with explicit **`self`**,
-**enums**, **tuples**, **generics**, and **traits** ([Classes](/docs/language/classes), [Traits &
-Generics](/docs/language/traits-generics)). Many operators can be overloaded as methods where the
-typechecker allows it. **`is`** / **`is not`** and **`as`** handle runtime type tests and casts ([Types](/docs/language/types)).
+```text
+Total: 9.75
+Under 4: coffee
+Under 4: bagel
+```
 
-## Scripts, no `main`, and `base.les`
+## Script-like, but compiled
 
-The file you **run** executes **top-level statements** in order—no required **`main`** ([Tour](/docs/getting-started/tour)). Every program **implicitly** loads **`base.les`**: names like **`print`**, **`range`**, **`list`**, **`str`**, and **`input`** are available without an import ([Standard library overview](/docs/language/stdlib-overview), [Language reference](/docs/language/reference) for details).
+A Lesma file runs from its first top-level statement; there is no `main` function and no project
+setup needed for a one-file program. `lesma run app.les` compiles the program in memory and runs it
+at once, which makes the edit-and-run loop feel like using an interpreter.
 
-Other stdlib modules (**`math`**, **`time`**, …) still use **`from … import`**.
+Underneath, every program is compiled to machine code by LLVM. Builds are debug builds by default,
+which compile fastest; `--release` turns on LLVM's optimizer, as `cargo build --release` does.
+`lesma compile` writes a standalone executable that depends only on the system C library.
 
-## FFI and the platform
+## Types checked before anything runs
 
-**`func extern`** declares C functions; **`cstr`** and pointer types (**`*T`**) match the usual C ABI ([FFI](/docs/language/ffi)). The standard library uses this for the OS and libc—FFI is the escape hatch when something is not wrapped yet.
+Every expression has a type known at compile time, so mistakes such as calling a missing method or
+passing a `str` where an `int` is expected are reported before the program starts. Local types are
+inferred, so most variables need no annotation.
 
-## CLI, playground, and editors
+The type system covers what you would expect from a modern object-oriented language:
 
-**`lesma run`** and **`lesma compile`** are the day-to-day commands. The docs site can host a **playground** that talks to the same compiler over the network ([Playground](/docs/getting-started/playground)). **`lesma-lsp`** provides diagnostics, completion, and navigation for editors ([Editor & LSP](/docs/getting-started/editor-lsp)).
+- classes with single inheritance, and traits (interfaces) with default methods
+- generic functions and classes, optionally bounded by traits
+- enums whose variants carry values, taken apart with `match`
+- optional types (`int?`) that must be checked before use, and union types (`int | str`)
+- tuples, lambdas and closures
 
-## Next steps
+The [Tour](/docs/getting-started/tour) shows each of these in a few lines.
 
-- [Install Lesma](/docs/getting-started/install) or [build from source](/docs/getting-started/build-from-source).
-- [A Tour of Lesma](/docs/getting-started/tour) for one commented example.
-- [Language reference](/docs/language/reference) for keywords, precedence, and imports in one place.
+## Memory without a garbage collector
+
+Objects, strings and collections are reference counted: the compiler inserts the bookkeeping, and an
+object is freed the moment its last reference disappears. There are no collection pauses, and a
+class can run code when it is freed with a `deinit` method. As in Swift, reference cycles are not
+collected: two objects that point at each other are never freed.
+
+## Concurrency built in
+
+`async func` and `await` run work as tasks on a pool of threads sized to the machine, and the
+`thread` module adds `spawn`, channels, mutexes and atomic integers. See
+[Threads and Async](/docs/guides/threads).
+
+## C when you need it
+
+`func extern` declares a C function, which Lesma code then calls directly, with no wrapper. The
+standard library is built on this, and it is the way to reach any C library the standard library
+does not cover. See [FFI](/docs/language/ffi).
+
+## One executable
+
+The `lesma` executable contains the compiler, the linker and the standard library: nothing else needs
+to be installed to compile and link programs. It also formats code (`lesma fmt`), and `lesma-lsp`
+gives editors diagnostics, completion and navigation. The same compiler builds to WebAssembly, which
+is how the [playground](/playground) runs programs in your browser.
+
+## Where Lesma stands
+
+Lesma is a young language, and some things are still missing:
+
+- It runs on macOS and Linux. Windows is not supported.
+- The standard library is small: strings, collections, files, JSON, threads, basic math and time.
+  There is no networking module and no package manager yet; larger programs are split into files
+  with `import`.
+- The language still changes between versions, and the published release archives lag behind the
+  language these pages describe (see [Installing Lesma](/docs/getting-started/install)).
+
+## See also
+
+- [Installing Lesma](/docs/getting-started/install)
+- [A Tour of Lesma](/docs/getting-started/tour)
+- [Playground](/playground)

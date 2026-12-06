@@ -1,0 +1,29 @@
+```les
+// Any class can say how it prints by implementing Display.
+class Point impl Display {
+  var x: float
+  var y: float
+
+  func new(x: float, y: float) {
+    self.x = x
+    self.y = y
+  }
+
+  func scaled(factor: float) -> Point {
+    return Point(self.x * factor, self.y * factor)
+  }
+
+  func str() -> str {
+    return "(${self.x}, ${self.y})"
+  }
+}
+
+// Generic functions work for every type that fits their bounds.
+func describe<T: Display>(label: str, value: T) -> str {
+  return "${label}: ${value}"
+}
+
+let p = Point(1.5, 2.0)
+print(describe("point", p))
+print(describe("doubled", p.scaled(2.0)))
+```

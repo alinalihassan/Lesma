@@ -1,18 +1,17 @@
 {
   "pages": [
-    "literals",
     "variables",
     "types",
-    "ffi",
+    "literals",
+    "control-flow",
+    "functions",
+    "classes",
     "enums",
     "tuples",
-    "functions",
-    "control-flow",
-    "classes",
-    "comments",
     "traits-generics",
     "modules",
-    "stdlib-overview",
+    "ffi",
+    "comments",
     "reference"
   ]
 }

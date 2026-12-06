@@ -1,23 +1,97 @@
 ---
 title: Editor & Language Server
-description: |
-  Use the VS Code extension and lesma-lsp for diagnostics, completion, and go-to-definition in .les files.
-category: First steps
+description: Set up VS Code or another editor with lesma-lsp for diagnostics, completion and navigation.
 ---
 
-## VS Code extension
+This page sets up editor support for `.les` files. It comes from `lesma-lsp`, a language server
+built alongside the compiler, so it understands code exactly as `lesma` does. The VS Code extension
+in the repository starts it for you; any other editor with a Language Server Protocol client can
+use it too.
 
-The Lesma VS Code extension starts the native **`lesma-lsp`** executable and talks to it over the
-standard Language Server Protocol (stdio).
+## What you get
 
-1. Build or install **`lesma-lsp`** (enable the LSP target when you configure CMake) and ensure the
-   binary is on your `PATH`.
-2. Install the Lesma extension in VS Code (from the marketplace when available, or from a `.vsix`
-   supplied with your Lesma install), then open a folder with `.les` files.
+`lesma-lsp` checks each file as you type and provides:
 
-You should see diagnostics, completion, and navigation features as you edit.
+| Feature | Notes |
+| --- | --- |
+| Diagnostics | The compiler's errors and warnings, as you type. |
+| Hover | The type of a name, and its doc comment. |
+| Completion | Names in scope, members after `.`, and module paths inside `import "..."`. |
+| Signature help | Parameter lists while you type a call's arguments. |
+| Go to definition and declaration | Including into other files of the project and the standard library. |
+| Find references | Across the `.les` files of the workspace. |
+| Document symbols | The outline of functions, classes and their members. |
+| Semantic highlighting | Classes, enums, functions, parameters and so on colored by what they are. |
+| Inlay hints | The inferred type after `let x = ...` (click to insert it), and parameter names in calls. |
+| Formatting | The same style as `lesma fmt`. |
 
-## Next steps
+## Get lesma-lsp
 
-- [CLI Reference](/docs/tooling/cli) for running programs from the terminal.
-- [Standard Library Overview](/docs/language/stdlib-overview) for modules you can import.
+`lesma-lsp` is not part of the release archives yet, so build it from source. The `Debug` preset
+builds it next to the compiler, in `build/Debug/lesma-lsp`; for an optimized build, add
+`-DLESMA_BUILD_LSP=ON` to the `Release` preset. See
+[Build From Source](/docs/getting-started/build-from-source).
+
+## VS Code
+
+The extension lives in `tools/vscode` in the repository. It adds syntax highlighting, starts
+`lesma-lsp`, and adds a Lesma: Run command that runs the active file.
+
+<Callout type="warn">
+The Lesma extension on the Visual Studio Marketplace (1.0.7, from 2023) predates `lesma-lsp`, so it
+has no diagnostics, completion or navigation. Use the extension from the repository instead.
+</Callout>
+
+To run it, install its dependencies once, then open the repository root in VS Code:
+
+```bash
+cd tools/vscode && npm install && cd ../..
+code .
+```
+
+In Run and Debug, start Lesma: Run Extension. It builds `lesma` and `lesma-lsp` (`build/Debug`)
+and the extension, then opens a second VS Code window with the extension loaded; open a folder of
+`.les` files there.
+
+The extension looks for `lesma` and `lesma-lsp` on your `PATH`. If they are elsewhere, point the
+`lesma.compilerPath` setting at the `lesma` executable; `lesma-lsp` is taken from the same
+directory:
+
+```json
+{
+  "lesma.compilerPath": "/path/to/Lesma/build/Debug/lesma",
+  "[lesma]": { "editor.formatOnSave": true }
+}
+```
+
+If nothing happens, open the Output panel and select Lesma Language Server: a working server logs
+`lesma-lsp connected`.
+
+## Other editors
+
+`lesma-lsp` speaks the Language Server Protocol over standard input and output and takes no
+arguments, so an editor only needs to start it for files with the `.les` extension. Two details
+matter when configuring a client:
+
+- Positions are in UTF-8 bytes. The server announces this (`positionEncoding: utf-8`), and clients
+  that support LSP 3.17 position encodings pick it up; with others, columns are off on lines that
+  contain non-ASCII characters.
+- The workspace root decides which files find-references and completion of import paths look at.
+  In a Git repository, the server uses the files Git knows about.
+
+For example, in Neovim 0.11 or newer (in `init.lua`):
+
+```lua
+vim.filetype.add({ extension = { les = 'lesma' } })
+vim.lsp.config('lesma', {
+  cmd = { 'lesma-lsp' },
+  filetypes = { 'lesma' },
+  root_markers = { 'les.json', '.git' },
+})
+vim.lsp.enable('lesma')
+```
+
+## See also
+
+- [CLI Reference](/docs/tooling/cli): `lesma fmt` and the rest of the command line.
+- [Hello World](/docs/getting-started/first-program)

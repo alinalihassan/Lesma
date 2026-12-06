@@ -1,0 +1,136 @@
+---
+title: Overview
+description: What the prelude gives every program without an import, and the modules you import for JSON, math, time, files and threads.
+---
+
+Lesma's standard library comes in two parts. The prelude is loaded into every program automatically and holds the everyday types and functions: strings, lists, dicts, printing, input and files. Everything else lives in a handful of modules that you import by name. This page lists both and points to the guide for each.
+
+The standard library ships inside the compiler, so there is nothing to install.
+
+## The prelude
+
+You can use these names in any program without an `import`:
+
+```les
+var words = "the quick brown fox".split(" ")
+words.sort()
+print(words)
+print("${words.len()} words, first: ${words[0].toUpper()}")
+```
+
+```text
+["brown", "fox", "quick", "the"]
+4 words, first: BROWN
+```
+
+| Name | What it is | Guide |
+| --- | --- | --- |
+| `str` | Text, with methods for searching, slicing, splitting, case and number parsing | [Strings](/docs/guides/strings) |
+| `StringBuilder` | Builds a long string piece by piece | [Strings](/docs/guides/strings#building-strings) |
+| `chr(byte)`, `ord(text)` | Convert between a byte value and a one-byte string | [Strings](/docs/guides/strings#bytes-and-characters) |
+| `list<T>` | Growable ordered collection | [Lists and Dicts](/docs/guides/collections) |
+| `dict<K, V>` | Map from keys to values, in insertion order | [Lists and Dicts](/docs/guides/collections#creating-a-dict) |
+| `print(value)` | Writes a value and a newline to standard output | [Console Input and Output](/docs/guides/console-io) |
+| `input()`, `input(prompt)` | Reads a line from standard input | [Console Input and Output](/docs/guides/console-io#reading-input) |
+| `exit(code)` | Ends the program with an exit code | [Console Input and Output](/docs/guides/console-io#exit-codes) |
+| `file` | Reads, writes, copies and deletes files | [Files](/docs/guides/working-with-files) |
+| `random(a, b)` | Random integer from `a` to `b`, inclusive | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
+| `range(...)` | Integer sequence for `for` loops | [Below](#range) |
+| `Result<T, E>` | `Ok(value)` or `Err(error)`, returned by operations that can fail | [Below](#result) |
+| `Display` | Trait for types that can be printed and interpolated | [Console Input and Output](/docs/guides/console-io#printing-your-own-types) |
+| `Iterable<T>`, `Iterator<T>` | Traits that make a type usable in a `for` loop | [Traits and Generics](/docs/language/traits-generics) |
+
+### `range`
+
+`range(start, stop)` counts from `start` up to, but not including, `stop`. `range(start, stop, step)` takes a step, which may be negative to count down:
+
+```les
+var up: list<int> = []
+for i in range(0, 5) {
+  up.push(i)
+}
+var down: list<int> = []
+for i in range(10, 0, -3) {
+  down.push(i)
+}
+print(up)
+print(down)
+```
+
+```text
+[0, 1, 2, 3, 4]
+[10, 7, 4, 1]
+```
+
+<Callout type="warn">
+`range(stop)` with one argument starts at 1, not 0: `range(4)` is 1, 2, 3. Write `range(0, n)` when you want `n` values starting at 0, for example to loop over the indexes of a list.
+</Callout>
+
+### `Result`
+
+Operations that can fail, such as parsing JSON, return a `Result<T, E>`: either `Result.Ok(value)` or `Result.Err(error)`. Take it apart with `match`, or use `unwrap()` (the value, or `null` on an error) and `unwrapOr(fallback)`:
+
+```les
+func divide(a: int, b: int) -> Result<int, str> {
+  if b == 0 {
+    return Result.Err("division by zero")
+  }
+  return Result.Ok(a / b)
+}
+
+match divide(10, 2) {
+  Result.Ok(value) => print("result: ${value}")
+  Result.Err(message) => print("error: ${message}")
+}
+print(divide(1, 0).unwrapOr(-1))
+print(divide(1, 0).unwrap())
+```
+
+```text
+result: 5
+-1
+null
+```
+
+## Modules
+
+The rest of the standard library is in modules. Import a whole module and qualify its names, or import the names you need:
+
+```les
+import math
+from time import sleep
+
+print(math.abs(-3))
+sleep(0.01)
+print("done")
+```
+
+```text
+3
+done
+```
+
+| Module | What it has | Guide |
+| --- | --- | --- |
+| `json` | `Json.parse`, `Json.stringify`, reading and writing JSON files, the `JsonValue` type and the `Serializable` trait | [JSON](/docs/guides/json) |
+| `math` | `abs`, `floor`, `ceil`, `trunc`, `round`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan` | [Math](/docs/guides/math) |
+| `time` | `sleep(seconds)` | [Random, Time and Sleep](/docs/guides/random-time-and-sleep#sleeping) |
+| `fs` | Async file functions: `read`, `write`, `append`, `delete`, `exists` | [Files](/docs/guides/working-with-files#the-fs-module) |
+| `thread` | `Task`, `spawn`, `parallelMap`, `blocking`, `Mutex`, `Condition`, `AtomicInt`, `Channel` | [Async and Threads](/docs/guides/threads) |
+
+`async` and `await` need no import: the compiler imports `thread` for you when a program uses them. Import it yourself to use `spawn`, the synchronization types or the `Task` type name.
+
+See [Modules](/docs/language/modules) for how `import` and `from ... import` work with your own files.
+
+## Guides
+
+<Cards>
+  <Card title="Strings" href="/docs/guides/strings" />
+  <Card title="Lists and Dicts" href="/docs/guides/collections" />
+  <Card title="Files" href="/docs/guides/working-with-files" />
+  <Card title="Console Input and Output" href="/docs/guides/console-io" />
+  <Card title="JSON" href="/docs/guides/json" />
+  <Card title="Math" href="/docs/guides/math" />
+  <Card title="Random, Time and Sleep" href="/docs/guides/random-time-and-sleep" />
+  <Card title="Async and Threads" href="/docs/guides/threads" />
+</Cards>

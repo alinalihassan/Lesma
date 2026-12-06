@@ -1,53 +1,163 @@
 ---
-title: Reading and Writing Files
-description: |
-  Use the standard library `file` type to read text, write bytes, and delete paths on disk.
-category: Guides
+title: Files
+description: Read, write, append to and delete files with the prelude's file type and the async fs module.
 ---
 
-The **`file`** type is part of the standard environment (you do not need an explicit `import` to use
-it). It wraps the platform C library (`fopen`, `fread`, `fwrite`, …) so you do not have to declare
-those low-level bindings yourself. Path arguments follow the same rules as other C-linked APIs in the
-standard library: **string literals** work directly; if you need details on how Lesma bridges string
-values to C, see [Foreign Function Interface](/docs/language/ffi).
+Lesma gives you two ways to work with files. The `file` type in the prelude reads and writes whole files in one call and needs no import. The `fs` module does the same work as async functions, so a program can keep doing other things while a file is read or written, and it adds appending and checking whether a file exists.
 
-## Read a whole file as text
+Paths are relative to the directory the program runs in, or absolute.
 
-`text()` reads the file into a **`str?`**. On failure (missing file, I/O error), you get
-**`null`**.
+## Writing and reading a file
+
+`file.write(path, text)` creates the file, or replaces what was in it. `file(path).text()` reads the whole file and returns a `str?`: the contents, or `null` when the file cannot be read (it does not exist, or it is not readable):
 
 ```les
-let data = file("notes.txt").text()
-if data is null {
-    print("missing")
+file.write("greeting.txt", "Hello from Lesma\nSecond line\n")
+
+let text = file("greeting.txt").text()
+if text is null {
+  print("could not read the file")
 } else {
-    print(data)
+  print(text.lines().len())
+  print(text)
 }
+
+file("greeting.txt").delete()
 ```
 
-## Write text to a path
+```text
+2
+Hello from Lesma
+Second line
 
-`file.write` is a static-style call: the first argument is the path, the second is the content.
+```
+
+Because `text()` returns an optional, check it before you use it as a string. Inside the `else` branch the compiler knows `text` is a `str`. When a default value will do, `??` is shorter:
 
 ```les
-file.write("out.txt", "hello\n")
+let config = file("missing.conf").text() ?? "verbose=false"
+print(config)
 ```
 
-You can also copy a file by reading `text()` from one path and writing that string to another, or
-use the `file.write` overload that accepts a `file` value when you want to duplicate contents without
-an intermediate `str`. If the source file cannot be read, that overload does nothing.
+```text
+verbose=false
+```
 
-## Delete a file
+## Processing a file line by line
 
-Construct a `file` for the path, then call **`delete()`** (this uses the C `remove` function under
-the hood).
+`text()` reads everything at once; split the result with `lines()` to work through it a line at a time. This example writes a small CSV file, adds up one column and deletes the file:
 
 ```les
-var f = file("out.txt")
-f.delete()
+file.write("sales.csv", "region,amount\nnorth,120\nsouth,80\neast,45\n")
+
+let text = file("sales.csv").text() ?? ""
+var total = 0
+for line in text.lines().slice(1) {
+  let fields = line.split(",")
+  let amount = fields[1].parseInt()
+  if amount is not null {
+    total += amount
+  }
+}
+print("total: ${total}")
+
+file("sales.csv").delete()
 ```
 
-## Next steps
+```text
+total: 245
+```
 
-- [Console Input and Output](/docs/guides/console-io) for `print` and typed `input`.
-- [Standard Library Overview](/docs/language/stdlib-overview) for modules such as `math` and `time`.
+## Copying and deleting
+
+`file.write(path, source)` with a `file` as its second argument copies that file's contents to `path`, without reading them into a string first. If the source cannot be read, nothing happens. `delete()` removes a file:
+
+```les
+file.write("original.txt", "keep me")
+file.write("backup.txt", file("original.txt"))
+print(file("backup.txt").text() ?? "no backup")
+
+file("original.txt").delete()
+file("backup.txt").delete()
+print(file("backup.txt").text() ?? "deleted")
+```
+
+```text
+keep me
+deleted
+```
+
+<Callout type="info">
+`file.write` and `delete()` do not report failure. When you need to know whether a write worked, use `fs.write`, which returns a `bool`, or read the file back.
+</Callout>
+
+## The `fs` module
+
+`import fs` gives you async versions of the same operations, plus `append` and `exists`. Each function returns a task; `await` it for the result. At the top level of a program `await` waits for the task. Inside an `async func` it lets other tasks run while the file operation finishes (see [Async and Threads](/docs/guides/threads)).
+
+```les
+import fs
+
+await fs.write("log.txt", "started\n")
+await fs.append("log.txt", "working\n")
+await fs.append("log.txt", "done\n")
+
+let text = await fs.read("log.txt")
+print(text ?? "")
+print(await fs.exists("log.txt"))
+print(await fs.delete("log.txt"))
+print(await fs.exists("log.txt"))
+```
+
+```text
+started
+working
+done
+
+true
+true
+false
+```
+
+| Function | Result after `await` |
+| --- | --- |
+| `fs.read(path)` | The contents as `str?`, `null` when the file cannot be read |
+| `fs.write(path, text)` | `bool`: whether all of `text` was written; replaces the file |
+| `fs.append(path, text)` | `bool`: whether all of `text` was written to the end; creates the file if needed |
+| `fs.delete(path)` | `bool`: whether the file was deleted |
+| `fs.exists(path)` | `bool`: whether a file or directory exists at `path` |
+
+The benefit of `fs` is that several operations can be in flight at once: start them all, then await the results:
+
+```les
+import fs
+
+await fs.write("a.txt", "first file")
+await fs.write("b.txt", "second file")
+
+let a = fs.read("a.txt") // starts reading
+let b = fs.read("b.txt") // reads at the same time
+print(await a ?? "")
+print(await b ?? "")
+
+await fs.delete("a.txt")
+await fs.delete("b.txt")
+```
+
+```text
+first file
+second file
+```
+
+Use `file` for the occasional read at startup, and `fs` in async code or when you have many files to handle.
+
+## Things to know
+
+- Text is read and written as bytes, with no conversion of line endings or byte-order marks.
+- There are no functions for directories, renaming or file sizes yet.
+- In a [WebAssembly](/docs/tooling/webassembly) build, files are whatever the host provides: the real disk under Node, an in-memory store in the browser (including the Run buttons on this site, where each run starts with no files).
+
+## See also
+
+- [Strings](/docs/guides/strings) for `lines`, `split` and `parseInt`, which you will use on file contents.
+- [JSON](/docs/guides/json) for `Json.read` and `Json.write`, which read and write JSON files directly.

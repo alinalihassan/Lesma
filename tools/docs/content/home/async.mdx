@@ -1,0 +1,19 @@
+```les
+// An async function runs as a task: on a pool of worker threads natively,
+// taking turns on one thread in the browser.
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+async func slowFib(n: int) -> int {
+  return fib(n)
+}
+
+// Both tasks are started before either result is awaited.
+let a = slowFib(24)
+let b = slowFib(25)
+print("fib(24) + fib(25) = ${await a + await b}")
+```

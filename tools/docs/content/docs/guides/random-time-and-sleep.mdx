@@ -1,51 +1,121 @@
 ---
-title: Random Numbers, Time, and Sleep
-description: |
-  Inclusive integer ranges with `random`, wall-clock seconds with `time`, and pauses with `sleep` from the `time` module.
-category: Guides
+title: Random, Time and Sleep
+description: Pick random integers, read the current time and pause a program.
 ---
 
-## Random integers in a range
+This page covers three small things programs often need: a random number, the current time, and a pause. `random` is in the prelude; `sleep` comes from the `time` module; the clock comes from the C library.
 
-The standard library defines **`random(bound1, bound2)`** with **inclusive** endpoints. The
-arguments may be given in either order; the implementation normalizes the min and max for you.
+## Random integers
+
+`random(a, b)` returns a random integer between `a` and `b`, including both ends. The bounds can be given in either order:
 
 ```les
-let roll: int = random(1, 6)
-print("rolled ${roll}")
+let roll = random(1, 6)
+print("You rolled ${roll}")
+print(random(10, 1) >= 1)
+print(random(4, 4))
 ```
 
-Each call re-seeds using the wall clock (`time(0)`), so consecutive rolls in a tight loop still
-vary. If you need reproducible sequences for tests, seed explicitly via the C runtime (for example
-`srand` / `rand`) using `func extern` declarations.
+```text
+You rolled 3
+true
+4
+```
 
-## Wall-clock seconds
+The first line varies from run to run.
 
-Lesma’s **`base`** module exposes C **`time`** for a coarse timestamp. Typical usage passes **`0`**
-to mean “now”, matching the usual C convention:
+<Callout type="warn">
+`random` seeds the generator from the clock, in whole seconds, on every call. Calls in the same second therefore return the same number: a loop that rolls a die five times prints the same roll five times. Use the approach below when you need more than one random number.
+</Callout>
+
+## Several random numbers
+
+For a sequence of random numbers, seed C's generator once and then call `rand()`, which returns a different integer each time. Declare both with `func extern`, along with `time` for the seed:
+
+```les
+func extern srand(seed: int)
+
+func extern rand() -> int
+
+func extern time(timer: int) -> int
+
+func roll(sides: int) -> int {
+  return 1 + rand() % sides
+}
+
+srand(time(0))
+var rolls: list<int> = []
+for i in range(0, 5) {
+  rolls.push(roll(6))
+}
+print(rolls)
+```
+
+```text
+[4, 1, 6, 6, 2]
+```
+
+The rolls vary from run to run. Seeding with a fixed number instead of the time gives the same sequence every run, which makes tests reproducible:
+
+```les
+func extern srand(seed: int)
+
+func extern rand() -> int
+
+srand(42)
+let first = rand()
+srand(42)
+print(first == rand())
+```
+
+```text
+true
+```
+
+Avoid mixing the two: each call to `random` reseeds the generator from the clock.
+
+## The current time
+
+The standard library has no clock function yet; declare C's `time` with `func extern`. `time(0)` returns the number of seconds since 1 January 1970 (Unix time):
 
 ```les
 func extern time(timer: int) -> int
 
-let t: int = time(0)
-print("epoch seconds: ${t}")
+let now = time(0)
+print("Unix time: ${now}")
+print("Days since 1970: ${now / 86400}")
 ```
 
-## Sleep
+```text
+Unix time: 1796586204
+Days since 1970: 20793
+```
 
-Pauses live in the small **`time`** standard library module. Import **`sleep`** and pass either a
-**`float`** (fractional seconds) or an **`int`** (whole seconds).
+The output depends on when you run it. Subtracting two readings measures elapsed time in whole seconds.
+
+## Sleeping
+
+`sleep` from the `time` module pauses the program. Give it a `float` for fractions of a second or an `int` for whole seconds:
 
 ```les
 from time import sleep
 
-sleep(0.25)
-print("awake")
-sleep(2)
-print("done")
+print("waiting...")
+sleep(0.5)
+print("half a second later")
+sleep(1)
+print("and another second")
 ```
 
-## Next steps
+```text
+waiting...
+half a second later
+and another second
+```
 
-- [Math](/docs/guides/math) for `abs`, trig, rounding, and related helpers.
-- [Standard Library Overview](/docs/language/stdlib-overview) for how modules are organized.
+`sleep` holds the thread that calls it. Inside an `async` function, wrap it in `thread.blocking` so other tasks keep running while it waits; see [Async and Threads](/docs/guides/threads#waiting-for-something-outside-the-program).
+
+## See also
+
+- [Math](/docs/guides/math) for rounding and absolute values.
+- [Foreign Function Interface](/docs/language/ffi) for `func extern`, used here for `rand` and `time`.

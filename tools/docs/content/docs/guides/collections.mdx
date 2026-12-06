@@ -1,0 +1,470 @@
+---
+title: Lists and Dicts
+description: Create, change, search, sort and transform the built-in list<T> and dict<K, V> collections.
+---
+
+Lesma has two built-in collections: `list<T>`, an ordered sequence of values of one type, and `dict<K, V>`, a map from keys to values that remembers insertion order. This page covers every method of both, how they are shared between variables, and how to print them. Both are part of the prelude, so nothing needs an import.
+
+## Creating a list
+
+Write a list literal in square brackets. The element type comes from the values; an empty list needs a type annotation, because there are no values to infer it from:
+
+```les
+var numbers = [3, 1, 2]
+var names: list<str> = []
+var scores = list<float>()
+names.push("Ada")
+scores.push(9.5)
+print(numbers)
+print(names)
+print(scores)
+```
+
+```text
+[3, 1, 2]
+["Ada"]
+[9.5]
+```
+
+Writing `var names = []` without the type is a compile error: `Empty list literal requires an explicit list<T> context`.
+
+Declare a list with `var` when you are going to change it. The compiler rejects `push`, `pop`, `clear` and assigning an element through a name declared with `let`.
+
+## Reading elements
+
+`xs[i]` is the element at position `i`, counting from 0. An index outside the list stops the program with `Index out of range`. `get(i)` returns `null` instead, and `first()` and `last()` do the same for the ends of the list:
+
+```les
+let colors = ["red", "green", "blue"]
+print(colors.len())
+print(colors[0])
+print(colors.get(2))
+print(colors.get(3))
+print(colors.first())
+print(colors.last())
+print(colors.isEmpty())
+```
+
+```text
+3
+red
+blue
+null
+red
+blue
+false
+```
+
+Negative indexes do not count from the end in `xs[i]`; use `xs[xs.len() - 1]` or `last()`.
+
+## Adding and removing
+
+```les
+var queue = ["b", "c"]
+queue.push("d") // add at the end
+queue.insert(0, "a") // add at a position
+queue.extend(["e", "f"]) // add every element of another list
+print(queue)
+
+print(queue.pop()) // remove and return the last element
+print(queue.removeAt(1)) // remove and return the element at a position
+print(queue.remove("d")) // remove the first element equal to a value
+print(queue.remove("z"))
+print(queue)
+
+queue[0] = "A" // replace an element
+print(queue)
+queue.clear()
+print(queue.len())
+```
+
+```text
+["a", "b", "c", "d", "e", "f"]
+f
+b
+true
+false
+["a", "c", "e"]
+["A", "c", "e"]
+0
+```
+
+`pop()` and `removeAt(i)` return `null` when there is nothing to remove. `insert(i, value)` clamps the position, so `insert(0, v)` puts `v` first and any position at or past the end appends it. `remove(value)` returns whether it found the value.
+
+## Looping
+
+A `for` loop visits the elements in order. When you also need the position, loop over a range of indexes:
+
+```les
+let planets = ["Mercury", "Venus", "Earth"]
+for planet in planets {
+  print(planet)
+}
+for i in range(0, planets.len()) {
+  print("${i + 1}. ${planets[i]}")
+}
+```
+
+```text
+Mercury
+Venus
+Earth
+1. Mercury
+2. Venus
+3. Earth
+```
+
+## Searching
+
+`contains`, `indexOf` and `count` compare elements with `==`:
+
+```les
+let rolls = [4, 2, 6, 2, 5]
+print(rolls.contains(6))
+print(rolls.indexOf(2))
+print(rolls.indexOf(1))
+print(rolls.count(2))
+```
+
+```text
+true
+1
+null
+2
+```
+
+To search by a condition rather than by value, pass a function. `find` returns the first matching element (or `null`), `some` whether any element matches, and `every` whether all of them do:
+
+```les
+let rolls = [4, 2, 6, 2, 5]
+print(rolls.find(func(n: int) -> bool => n > 4))
+print(rolls.some(func(n: int) -> bool => n == 1))
+print(rolls.every(func(n: int) -> bool => n >= 1 and n <= 6))
+```
+
+```text
+6
+false
+true
+```
+
+## Sorting and reversing
+
+`sort()` sorts a list in place in ascending order, using `<`. `sort(less)` takes a function that says whether its first argument goes before its second. Both sorts are stable: elements that compare equal keep their order. `sorted()` and `sorted(less)` return a sorted copy and leave the list alone:
+
+```les
+var numbers = [5, 3, 8, 1]
+print(numbers.sorted())
+numbers.sort(func(a: int, b: int) -> bool => a > b)
+print(numbers)
+
+let words = ["banana", "fig", "cherry", "kiwi"]
+print(words.sorted(func(a: str, b: str) -> bool => a.len() < b.len()))
+print(words)
+```
+
+```text
+[1, 3, 5, 8]
+[8, 5, 3, 1]
+["fig", "kiwi", "banana", "cherry"]
+["banana", "fig", "cherry", "kiwi"]
+```
+
+`reverse()` reverses a list in place and `reversed()` returns a reversed copy.
+
+The methods that compare elements (`contains`, `indexOf`, `remove`, `count` with `==`, and `sort()` and `sorted()` with `<`) work for any element type that has those operators: numbers, strings, and your own classes once they define `operator ==` or `operator <`. Calling one on a list of a class without the operator is a compile error. The versions that take a function work for every element type.
+
+## Slicing
+
+`slice(start, end)` returns a new list of the elements from `start` up to, but not including, `end`. Negative positions count from the end and out-of-range positions are clamped. `slice(start)` goes to the end:
+
+```les
+let letters = ["a", "b", "c", "d", "e"]
+print(letters.slice(1, 3))
+print(letters.slice(2))
+print(letters.slice(-2))
+print(letters.slice(0, 100))
+```
+
+```text
+["b", "c"]
+["c", "d", "e"]
+["d", "e"]
+["a", "b", "c", "d", "e"]
+```
+
+## Transforming
+
+`map` calls a function on every element and returns a list of the results, which may have a different type. `filter` keeps the elements a function accepts. `reduce` combines the elements into one value, starting from an initial value. `forEach` calls a function on every element for its effect:
+
+```les
+let prices = [12, 5, 30, 8]
+let labels = prices.map(func(p: int) -> str => "\$${p}")
+let cheap = prices.filter(func(p: int) -> bool => p < 10)
+let total = prices.reduce(func(sum: int, p: int) -> int => sum + p, 0)
+print(labels)
+print(cheap)
+print(total)
+cheap.forEach(func(p: int) {
+  print("cheap: ${p}")
+})
+```
+
+```text
+["$12", "$5", "$30", "$8"]
+[5, 8]
+55
+cheap: 5
+cheap: 8
+```
+
+## Lists are shared
+
+A list is an object. Assigning it to another variable, storing it in a field or passing it to a function shares the same list; it does not copy it. A change through any of those names is visible through all of them. Call `copy()` when you need an independent list:
+
+```les
+var original = [1, 2]
+var shared = original
+var separate = original.copy()
+shared.push(3)
+separate.push(99)
+print(original)
+print(separate)
+```
+
+```text
+[1, 2, 3]
+[1, 2, 99]
+```
+
+`copy()` is shallow: a copied list of lists holds the same inner lists. `sorted()`, `reversed()`, `slice()`, `map()` and `filter()` all return new lists.
+
+## Printing a list
+
+A list whose elements can be printed prints as `[a, b, c]`, with strings in quotes. That works for numbers, `bool`, strings, optionals, nested lists and classes that implement `Display`. `xs.str()` returns the same text, and interpolation uses it too:
+
+```les
+print([1, 2, 3])
+print([["x", "y"], ["z"]])
+let flags: list<bool?> = [true, null]
+print("flags: ${flags}")
+```
+
+```text
+[1, 2, 3]
+[["x", "y"], ["z"]]
+flags: [true, null]
+```
+
+Printing a list of a class that does not implement `Display` is a compile error.
+
+## Creating a dict
+
+A dict literal lists `key: value` pairs in braces. As with lists, an empty dict needs its type written out:
+
+```les
+var ages = {"Ada": 36, "Alan": 41}
+var codes: dict<int, str> = {}
+codes[404] = "Not Found"
+print(ages.len())
+print(codes.len())
+```
+
+```text
+2
+1
+```
+
+Keys are usually strings or integers. Any type that has `==` works as a key; strings and integers are also hashed, so lookups in large dicts stay fast.
+
+## Reading and writing entries
+
+`d[key] = value` adds an entry or replaces the value of an existing key; `set(key, value)` does the same. To read a value, choose by what should happen when the key is missing:
+
+- `get(key)` returns the value, or `null` when the key is missing.
+- `getOr(key, fallback)` returns the value, or `fallback`.
+- `has(key)` tells you whether the key is there.
+- `d[key]` returns the value, and stops the program when the key is missing.
+
+```les
+var stock = {"apples": 5}
+stock["pears"] = 2
+stock.set("apples", 7)
+
+print(stock["apples"])
+print(stock.get("plums"))
+print(stock.getOr("plums", 0))
+print(stock.has("pears"))
+```
+
+```text
+7
+null
+0
+true
+```
+
+<Callout type="warn">
+`d[key]` with a missing key ends the program with exit code 1 and no message. Use `get`, `getOr` or `has` unless the key is certainly there.
+</Callout>
+
+`getOr` makes counting short:
+
+```les
+var counts: dict<str, int> = {}
+for word in "the cat and the hat".split(" ") {
+  counts[word] = counts.getOr(word, 0) + 1
+}
+for word in counts {
+  print("${word}: ${counts[word]}")
+}
+```
+
+```text
+the: 2
+cat: 1
+and: 1
+hat: 1
+```
+
+## Removing entries
+
+`remove(key)` deletes an entry and returns its value, or `null` if the key was not there. The other entries keep their order. `clear()` removes everything:
+
+```les
+var stock = {"apples": 5, "pears": 2, "plums": 9}
+print(stock.remove("pears"))
+print(stock.remove("pears"))
+print(stock.keys())
+stock.clear()
+print(stock.isEmpty())
+```
+
+```text
+2
+null
+["apples", "plums"]
+true
+```
+
+## Looping over a dict
+
+A `for` loop over a dict visits its keys in the order they were first added. `keys()` and `values()` return them as lists, and `items()` returns a list of `(key, value)` tuples, which you can take apart with `let key, value = pair`:
+
+```les
+let capitals = {"France": "Paris", "Japan": "Tokyo", "Peru": "Lima"}
+for country in capitals {
+  print("${country}: ${capitals[country]}")
+}
+print(capitals.keys())
+print(capitals.values())
+for pair in capitals.items() {
+  let country, city = pair
+  print("${city} is in ${country}")
+}
+```
+
+```text
+France: Paris
+Japan: Tokyo
+Peru: Lima
+["France", "Japan", "Peru"]
+["Paris", "Tokyo", "Lima"]
+Paris is in France
+Tokyo is in Japan
+Lima is in Peru
+```
+
+The loop works on a snapshot of the keys, so it is safe to add or remove entries inside it. `keys()`, `values()` and `items()` are copies too: changing the dict afterwards does not change them.
+
+## Dicts are shared
+
+Like lists, dicts are objects: another variable or a function parameter refers to the same dict. `copy()` makes an independent one (shallow, like a list's):
+
+```les
+var settings = {"theme": "dark"}
+var alias = settings
+var backup = settings.copy()
+alias["theme"] = "light"
+print(settings["theme"])
+print(backup["theme"])
+```
+
+```text
+light
+dark
+```
+
+A dict cannot be printed directly. Print its `keys()` or `values()`, or loop over it as above.
+
+## Collections of collections
+
+Values can be lists or dicts themselves. Indexing returns the shared inner collection, so you can change it in place:
+
+```les
+var groups: dict<str, list<str>> = {}
+groups["fruit"] = ["apple"]
+groups["veg"] = list<str>()
+groups["fruit"].push("pear")
+groups["veg"].push("leek")
+for name in groups {
+  print("${name}: ${groups[name]}")
+}
+
+var grid = [[0, 0], [0, 0]]
+grid[1][0] = 7
+print(grid)
+```
+
+```text
+fruit: ["apple", "pear"]
+veg: ["leek"]
+[[0, 0], [7, 0]]
+```
+
+## List methods
+
+| Method | What it does |
+| --- | --- |
+| `len()`, `isEmpty()` | Number of elements; whether there are none |
+| `xs[i]`, `xs[i] = v` | Read or replace the element at `i`; stops the program when out of range |
+| `get(i)` | Element at `i`, or `null` |
+| `first()`, `last()` | First or last element, or `null` |
+| `push(v)` | Append `v` |
+| `insert(i, v)` | Insert `v` at `i` (clamped to the list) |
+| `extend(other)` | Append every element of `other` |
+| `pop()` | Remove and return the last element, or `null` |
+| `removeAt(i)` | Remove and return the element at `i`, or `null` |
+| `remove(v)` | Remove the first element equal to `v`; whether one was found |
+| `clear()` | Remove every element |
+| `contains(v)`, `indexOf(v)`, `count(v)` | Search by `==`; `indexOf` returns `int?` |
+| `find(pred)`, `some(pred)`, `every(pred)` | Search with a function |
+| `sort()`, `sort(less)` | Stable sort in place, by `<` or by `less` |
+| `sorted()`, `sorted(less)` | Sorted copy |
+| `reverse()`, `reversed()` | Reverse in place; reversed copy |
+| `slice(start)`, `slice(start, end)` | Copy of a range; negative positions count from the end |
+| `map(f)`, `filter(pred)`, `reduce(f, init)`, `forEach(f)` | Transform, keep, combine or visit the elements |
+| `copy()` | Shallow copy |
+| `str()` | The list as text, as `print` shows it |
+
+## Dict methods
+
+| Method | What it does |
+| --- | --- |
+| `len()`, `isEmpty()` | Number of entries; whether there are none |
+| `d[k] = v`, `set(k, v)` | Add an entry or replace its value |
+| `d[k]` | Value for `k`; ends the program when `k` is missing |
+| `get(k)` | Value for `k`, or `null` |
+| `getOr(k, fallback)` | Value for `k`, or `fallback` |
+| `has(k)` | Whether `k` is a key |
+| `remove(k)` | Remove the entry and return its value, or `null` |
+| `clear()` | Remove every entry |
+| `keys()`, `values()` | Lists of the keys or values, in insertion order |
+| `items()` | `list<(K, V)>` of the entries, in insertion order |
+| `copy()` | Shallow copy |
+
+## See also
+
+- [Strings](/docs/guides/strings) for `split`, `lines` and `join`, which produce and consume `list<str>`.
+- [Functions](/docs/language/functions) for the lambda syntax used by `map`, `filter` and `sort`.
+- [Tuples](/docs/language/tuples) for the pairs `items()` returns.

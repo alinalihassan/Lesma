@@ -1,32 +1,214 @@
 ---
-title: Variables & Assignment
-description: |
-  Mutable bindings, assignment, and working with updatable state in Lesma.
-category: Language
+title: Variables
+description: Declare values with let and var, let the compiler infer their types, and update them with assignment.
 ---
 
-Lesma supports imperative programming: you can introduce **mutable** storage and update it with assignment.
+This page covers how to name values in Lesma: `let` and `var`, type inference and annotations, where a name is visible, and the assignment operators.
 
-## `var` and `let`
+## `let` and `var`
 
-Use **`let`** when the binding should not be reassigned, and **`var`** when you plan to assign to it again:
-
-```les
-let message: str = "hi"
-var total: int = 0
-total = total + 1
-```
-
-## Assignment
-
-Ordinary `=` updates a `var`. Compound assignment operators work too:
+`let` declares a name whose value never changes. `var` declares one you can assign again later.
 
 ```les
-var y: int = 100
-y += 1
+let greeting = "Hello"
+var count = 0
+
+count = count + 1
+count = count + 1
+
+print("${greeting}, count is ${count}")
 ```
 
-## Next steps
+```text
+Hello, count is 2
+```
 
-- [Types](/docs/language/types) for annotations, inference, `is` / `is not`, and `as`.
-- [Control Flow](/docs/language/control-flow) for loops and conditionals.
+Prefer `let`, and reach for `var` when the value really has to change: a reader then knows that a `let` keeps the value it was given. Assigning to a `let` is a compile error:
+
+```les nocheck
+let limit = 10
+limit = 20
+```
+
+```text
+Error: Cannot assign to immutable variable limit
+```
+
+A `let` also needs a value when it is declared (`let limit: int` on its own is rejected with "Cannot declare an immutable variable without an initial expression").
+
+### `let` and collections
+
+For a list or a dict, `let` also keeps the collection itself from changing through that name: `push`, `pop` and assigning to an element are rejected. Declare a list you plan to fill with `var`:
+
+```les
+let primes = [2, 3, 5]
+var squares: list<int> = []
+
+for p in primes {
+  squares.push(p * p)
+}
+
+print(squares)
+```
+
+```text
+[4, 9, 25]
+```
+
+Objects of your own classes are different: `let` fixes which object the name refers to, but you can still assign to the object's `var` fields. See [Classes](/docs/language/classes).
+
+## Type inference and annotations
+
+Every variable has one type, fixed when it is declared. Usually the compiler infers it from the value. Write `name: Type` to state it yourself:
+
+```les
+let inferred = 42 // int
+let ratio = 0.75 // float
+let name: str = "Lesma"
+var scores: list<int> = [] // an empty list needs its element type
+
+scores.push(90)
+print("${inferred} ${ratio} ${name} ${scores}")
+```
+
+```text
+42 0.75 Lesma [90]
+```
+
+An annotation is needed when the value alone does not say enough: an empty list or dict, `null` for an [optional](/docs/language/types#optionals-and-null), or a number of a sized type such as `uint8`. Assigning a value of another type later is an error:
+
+```les nocheck
+var total = 0
+total = 2.5
+```
+
+```text
+Error: Cannot assign type float to variable of type int
+```
+
+The [Types](/docs/language/types) page lists the built-in types and how to convert between them.
+
+## Several names at once
+
+A tuple can be unpacked into several names in one declaration:
+
+```les
+let name, age = ("Ada", 36)
+print("${name} is ${age}")
+```
+
+```text
+Ada is 36
+```
+
+This works with any expression that produces a tuple, such as a function returning `(int, str)`. See [Tuples](/docs/language/tuples).
+
+## Scope and shadowing
+
+A name declared inside a block (the body of an `if`, a loop or a function) is visible until the end of that block. Code after the block cannot see it:
+
+```les
+let total = 12
+
+if total > 10 {
+  let label = "large"
+  print(label)
+}
+
+// `label` is out of scope here; `total` is still visible.
+print(total)
+```
+
+```text
+large
+12
+```
+
+Declaring a name that already exists **shadows** it: the new declaration hides the old one until the end of the block, and it may even have a different type. When the block ends, the outer name is visible again:
+
+```les
+let value = 10
+
+if value > 5 {
+  let value = "ten"
+  print("inside: ${value}")
+}
+
+print("outside: ${value}")
+```
+
+```text
+inside: ten
+outside: 10
+```
+
+## Top-level variables and constants
+
+Variables declared at the top level of a file are visible in every function of that file, including functions written above the declaration. A top-level `let` is the way to write a constant:
+
+```les
+let MAX_ATTEMPTS = 3
+var attempts = 0
+
+func tryOnce() -> bool {
+  attempts += 1
+  return attempts >= MAX_ATTEMPTS
+}
+
+while not tryOnce() {
+  print("attempt ${attempts} failed")
+}
+print("done after ${attempts} attempts")
+```
+
+```text
+attempt 1 failed
+attempt 2 failed
+done after 3 attempts
+```
+
+Put `export` in front of a top-level `let` or `var` to make it visible to other files ([Modules](/docs/language/modules)). Constants that belong to a class can be `static` fields ([Classes](/docs/language/classes)).
+
+## Compound assignment
+
+Each arithmetic and bitwise operator has an assignment form that updates a `var` in place: `x += 2` means `x = x + 2`.
+
+```les
+var n = 10
+n += 5 // 15
+n -= 3 // 12
+n *= 2 // 24
+n /= 5 // 4 (integer division)
+n %= 3 // 1
+n **= 4 // 1
+n <<= 3 // 8
+n |= 1 // 9
+print(n)
+
+var nickname: str? = null
+nickname ??= "anonymous" // assigns only when the left side is null
+print(nickname)
+```
+
+```text
+9
+anonymous
+```
+
+| Operator | Meaning |
+| --- | --- |
+| `=` | assign |
+| `+=` `-=` `*=` `/=` `%=` `**=` | arithmetic, then assign |
+| `&=` `\|=` `^=` `<<=` `>>=` | bitwise, then assign |
+| `??=` | assign only if the current value is `null` |
+
+Assignment is a statement, not an expression: `x = y = 0` and `if (x = 1)` do not compile. The target can be a variable, a field (`point.x = 3`), an element (`items[0] = 5`) or a pointer dereference (`*ptr = 1`, see [FFI](/docs/language/ffi)).
+
+<Callout type="info">
+A `var` may be declared with a type and no value (`var total: int`), but the compiler does not yet check that it is assigned before it is read. Give every variable an initial value.
+</Callout>
+
+## See also
+
+- [Types](/docs/language/types): the types a variable can have.
+- [Literals and Operators](/docs/language/literals): the values and operators used on this page.

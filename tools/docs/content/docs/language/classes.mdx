@@ -1,282 +1,521 @@
 ---
-title: Classes & OOP
-description: |
-  Classes, constructors, synthesized and private constructors, fields, methods, static members, inheritance, object construction, and deinitializers.
-category: Language
+title: Classes
+description: Fields, constructors, methods, static and private members, inheritance, deinitializers and how objects are shared and freed.
 ---
 
-Lesma is **object-oriented**: you model state and behavior with **classes**, construct instances with
-constructor calls, and call methods on **objects**.
+A class groups data (fields) with the code that works on it (methods). This page covers declaring
+and constructing classes, methods and `self`, static and private members, operators, inheritance,
+and what happens to an object when the last reference to it goes away.
 
-## Minimal class
+## Declaring a class
 
-```les
-export class Animal {
-    var x: int
-
-    func new() {
-        self.x = 101
-    }
-    func getX() -> int {
-        return self.x
-    }
-}
-
-var z = Animal()
-```
-
-## Fields and methods
-
-Classes hold **fields** and **methods**.
-
-- Use **`let`** for fields that should not be reassigned after instantiation.
-- Use **`var`** for fields that may change over the object's lifetime.
-- Fields may have explicit types, default values, or both.
-- When a field has a default value, Lesma can infer the field type from that value.
-
-In a non-static method, **`self`** is available implicitly as the current instance. You do **not**
-write it in the parameter list.
+A class lists its fields with `var` or `let`. If you write no constructor, Lesma makes one that takes
+the fields in the order they are declared:
 
 ```les
-class User {
-    let id: int
-    let active = true
-    var name: str
-    var loginCount: int = 0
-    var email = ""
-
-    func new(id: int, name: str) {
-        self.id = id
-        self.name = name
-    }
-
-    func rename(name: str) {
-        self.name = name
-    }
-
-    func label() -> str {
-        return "${self.id}: ${self.name}"
-    }
+class Point {
+  var x: int
+  var y: int
 }
+
+let p = Point(3, 4)
+print("${p.x}, ${p.y}")
+p.x = 10
+print(p.x)
 ```
 
-Here `active` is inferred as `bool`, `email` is inferred as `str`, and `loginCount` has an explicit
-type plus a default value.
+```text
+3, 4
+10
+```
+
+Calling the class name (`Point(3, 4)`) creates an object. There is no `new` keyword at the call site.
+
+Note that `p` is declared with `let` and its field still changes: `let` stops you from pointing `p`
+at another object, not from changing the object itself.
+
+## Fields
+
+A field has a type, a default value, or both. With only a default, the type is inferred from it.
+Fields with a default are left out of the generated constructor:
+
+```les
+class Account {
+  let owner: str
+  var balance: int = 0
+  var currency = "EUR"
+}
+
+let acct = Account("ana")
+acct.balance += 25
+print("${acct.owner}: ${acct.balance} ${acct.currency}")
+```
+
+```text
+ana: 25 EUR
+```
+
+Use `let` for a field that is set once, when the object is built, and `var` for one that changes over
+the object's lifetime.
+
+<Callout type="warn">
+The compiler does not yet reject assigning to a `let` field after construction, so treat `let` on a
+field as documentation of intent for now.
+</Callout>
+
+An empty list or dict default needs a type annotation, as everywhere else:
+`var tags: list<str> = []`.
 
 ## Constructors
 
-`func new(...)` defines a constructor. Calls such as `Animal()` or `Point(1, 2)` allocate the object
-and route to the matching `new` overload.
+Write `func new(...)` to control how objects are built. A class may have several constructors with
+different parameters; the call picks the one whose parameters match:
 
-When a class has fields but no explicit constructor, Lesma can synthesize a constructor from the
-required fields.
+```les
+class Rect {
+  var width: int
+  var height: int
+  var label = "rect"
+
+  func new(width: int, height: int) {
+    self.width = width
+    self.height = height
+  }
+
+  func new(side: int) {
+    self.width = side
+    self.height = side
+    self.label = "square"
+  }
+
+  func area() -> int {
+    return self.width * self.height
+  }
+}
+
+let r = Rect(2, 3)
+let s = Rect(4)
+print("${r.label}: ${r.area()}")
+print("${s.label}: ${s.area()}")
+```
+
+```text
+rect: 6
+square: 16
+```
+
+Field defaults are applied before the constructor body runs, so `label` is already `"rect"` when
+`new` starts. Once you write any `new`, the generated constructor is gone: every way of building the
+object is one you declared.
+
+A constructor can hand off to another one with `self.new(...)`:
 
 ```les
 class User {
-    let name: str
-    let email: str
-    let active: bool = true
+  var name: str
+  var admin: bool
+
+  func new(name: str) {
+    self.new(name, false)
+  }
+
+  func new(name: str, admin: bool) {
+    self.name = name
+    self.admin = admin
+  }
 }
 
-let myUser = User("John", "johndear@myemail.com")
+print(User("ana").admin)
+print(User("root", true).admin)
 ```
 
-The synthesized constructor takes the required fields in declaration order. Fields with defaults, such
-as `active`, do not need an argument.
+Parameters of constructors and methods can have default values, as for any function; see
+[Functions](/docs/language/functions).
 
 ### Private constructors
 
-Mark a constructor `private` when only the class itself should be allowed to call it:
+Mark a constructor `private` to allow only the class's own code to call it. A common use is a
+factory method that validates its input:
 
 ```les
-class User {
-    var name: str
-    var admin: bool
+class Percent {
+  let value: int
 
-    func new(name: str) {
-        self.new(name, false)
-    }
+  private func new(value: int) {
+    self.value = value
+  }
 
-    private func new(name: str, admin: bool) {
-        self.name = name
-        self.admin = admin
+  static func of(value: int) -> Percent? {
+    if value < 0 or value > 100 {
+      return null
     }
+    return Percent(value)
+  }
 }
 
-let user = User("John")
-
-// Error: this constructor is private outside the class body.
-let bad = User("Root", true)
+let half = Percent.of(50)
+if half is not null {
+  print(half.value)
+}
+print(Percent.of(250) is null)
 ```
 
-Code outside the declaring class cannot call a private constructor directly.
+Calling `Percent(50)` outside the class is an error:
 
-## Static fields and methods
+```text
+Error: Cannot access private member 'new' from this context
+```
 
-Use **`static`** for members that belong to the class rather than an instance:
+## Methods and `self`
+
+A method is a function declared inside the class. In a method, `self` is the object the method was
+called on. You do not list it as a parameter, but you do have to write it: fields and other methods
+are always reached through `self.`.
 
 ```les
-class Token {
-    static var created: int = 0
-    var text: str
+class Counter {
+  var count: int = 0
 
-    func new(text: str) {
-        self.text = text
-        Token.created = Token.created + 1
-    }
+  func increment() {
+    self.count += 1
+  }
 
-    static func totalCreated() -> int {
-        return Token.created
+  func incrementBy(n: int) {
+    for i in range(0, n) {
+      self.increment()
     }
+  }
 }
 
-let a = Token("first")
-let b = Token("second")
-print(Token.totalCreated())
+let c = Counter()
+c.increment()
+c.incrementBy(3)
+print(c.count)
 ```
 
-Call static methods on the type name, not on an instance. The standard library's classes have
-them too: `str.fromByte(65)` is `"A"`.
+Calling `increment()` without `self.` inside `incrementBy` fails with
+`Function not found: increment`.
 
-## Inheritance
+## Static members
 
-A subclass lists its base class after a colon. Call **`super.new(self, …)`** from the subclass constructor when the base type defines `new`:
+A `static` field belongs to the class, not to any one object: there is one copy, shared by all
+instances. A `static` method has no `self`. Reach both through the class name:
 
 ```les
-class Base {
-    var k: int
+class Ticket {
+  static var issued = 0
+  let number: int
 
-    func new(n: int) {
-        self.k = n
-    }
+  func new() {
+    Ticket.issued += 1
+    self.number = Ticket.issued
+  }
+
+  static func reset() {
+    Ticket.issued = 0
+  }
 }
 
-class Derived: Base {
-    func new(n: int) {
-        super.new(self, n)
-    }
-}
-
-var d = Derived(7)
+let a = Ticket()
+let b = Ticket()
+print("${a.number} ${b.number} issued=${Ticket.issued}")
+Ticket.reset()
+print(Ticket.issued)
 ```
 
-## Private and overload
+```text
+1 2 issued=2
+0
+```
 
-### `private`
+Static methods are called on the class, never on an object: `a.reset()` is an error
+(`Function not found: reset`). Built-in types have them too: `str.fromByte(65)` is `"A"`.
 
-Put **`private`** before a field or method so it is only usable **inside the same class body** where it is declared. Subclasses do not inherit access (they need their own fields or protected-style patterns), and code outside the class cannot use the member.
+## Private members
+
+`private` on a field or method hides it from all code outside the class body, subclasses included:
 
 ```les
 class Wallet {
-    private var balance: int
+  private var balance: int
 
-    func new(initial: int) {
-        self.balance = initial
+  func new(balance: int) {
+    self.balance = balance
+  }
+
+  func spend(amount: int) -> bool {
+    if not self.canAfford(amount) {
+      return false
     }
-    func spend(amount: int) -> bool {
-        if amount > self.balance {
-            return false
-        }
-        self.balance = self.balance - amount
-        return true
-    }
+    self.balance -= amount
+    return true
+  }
+
+  func remaining() -> int {
+    return self.balance
+  }
+
+  private func canAfford(amount: int) -> bool {
+    return amount <= self.balance
+  }
 }
+
+let w = Wallet(10)
+print(w.spend(4))
+print(w.spend(20))
+print(w.remaining())
 ```
 
-### `overload`
+Reading `w.balance` from outside fails with
+`Cannot access private member 'balance' from this context`.
 
-If a subclass defines a method with the **same name** as one on its base class, Lesma requires the **`overload`** keyword. That makes the replacement explicit and keeps accidental shadowing from compiling.
+## Operators
+
+A class can define what operators mean for its objects with `func operator <symbol>`. Binary
+operators take the right-hand operand as their parameter; unary `-` and `~` take none. Compound
+assignment (`+=`, `*=`, ...) uses the matching binary operator.
 
 ```les
-class Base {
-    var tag: int
+class Vec impl Display {
+  var x: int
+  var y: int
 
-    func new(t: int) {
-        self.tag = t
-    }
-    func bump() -> int {
-        return self.tag + 1
-    }
+  func operator +(other: Vec) -> Vec {
+    return Vec(self.x + other.x, self.y + other.y)
+  }
+
+  func operator *(factor: int) -> Vec {
+    return Vec(self.x * factor, self.y * factor)
+  }
+
+  func operator -() -> Vec {
+    return Vec(-self.x, -self.y)
+  }
+
+  func operator ==(other: Vec) -> bool {
+    return self.x == other.x and self.y == other.y
+  }
+
+  func operator !=(other: Vec) -> bool {
+    return not (self == other)
+  }
+
+  func str() -> str {
+    return "(${self.x}, ${self.y})"
+  }
 }
 
-class Child: Base {
-    private var extra: int
-
-    func new(t: int, e: int) {
-        super.new(self, t)
-        self.extra = e
-    }
-    overload func bump() -> int
-        return self.tag + self.extra + 10
-}
-
-var c = Child(2, 3)
-// c.bump() uses Child’s overload; Base.bump is not called for a Child receiver.
+var v = Vec(1, 2)
+print(v + Vec(3, 4))
+print(v * 3)
+print(-v)
+print(v == Vec(1, 2))
+v += Vec(10, 10)
+print(v)
 ```
 
-An overload can still call the base class's version with **`super.method(…)`**. Unlike `super.new`, it passes `self` implicitly:
+```text
+(4, 6)
+(3, 6)
+(-1, -2)
+true
+(11, 12)
+```
+
+| Kind | Operators |
+|------|-----------|
+| Arithmetic | `+` `-` `*` `/` `%` `**` |
+| Bitwise | `&` `\|` `^` `<<` `>>` `~` (unary) |
+| Comparison | `==` `!=` `<` `<=` `>` `>=` |
+| Unary | `-` `~` |
+| Indexing | `[]` (read, `func operator [](index: int) -> T`) and `[]=` (write, `func operator []=(index: int, value: T)`) |
+
+Each operator is defined on its own: defining `==` does not give you `!=`, and without its own `!=`
+the class falls back to comparing identity (see below). The `impl Display` and `str()` method are
+what let `print` and `${...}` show a `Vec`; see
+[Traits and Generics](/docs/language/traits-generics#display).
+
+## Inheritance
+
+A class names its base class after a colon. The subclass has all of the base's fields and methods
+and adds its own. It must define a constructor, which calls the base's with `super.new(self, ...)`:
 
 ```les
-class Loud: Base {
-    func new(t: int) {
-        super.new(self, t)
-    }
-    overload func bump() -> int {
-        return super.bump() * 10
-    }
+class Animal {
+  let name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+
+  func sound() -> str {
+    return "..."
+  }
+
+  func describe() -> str {
+    return "${self.name} says ${self.sound()}"
+  }
+}
+
+class Dog : Animal {
+  var tricks: int = 0
+
+  func new(name: str) {
+    super.new(self, name)
+  }
+
+  overload func sound() -> str {
+    return "woof"
+  }
+}
+
+class Puppy : Dog {
+  func new(name: str) {
+    super.new(self, name)
+  }
+
+  overload func sound() -> str {
+    return super.sound() + " (squeaky)"
+  }
+}
+
+let animals: list<Animal> = [Animal("generic"), Dog("Rex"), Puppy("Bit")]
+for a in animals {
+  print(a.describe())
 }
 ```
 
-Default arguments come from the type a call is made through, as in C++ or Swift: if `Base` declared `func describe(suffix: str = ".")` and `Child` overloads it with `suffix: str = "?"`, then `child.describe()` passes `"?"`, while the same object reached as a `Base` value passes `"."` (and still runs `Child`'s body).
+```text
+generic says ...
+Rex says woof
+Bit says woof (squeaky)
+```
 
-Deeper inheritance works the same way: each subclass that redefines `bump` uses **`overload func bump()`**. Method lookup picks the **most specific** receiver type that matches the call.
+The rules:
+
+- `super.new(self, ...)` passes `self` explicitly. It works when the base has a generated
+  constructor too (`super.new(self, name)` for a base whose only field is `name`).
+- Replacing an inherited method needs the `overload` keyword; without it the compiler reports
+  ``Method overrides an inherited method; add the `overload` keyword before `func` ``. The
+  replacement must have the same parameters and return type as the method it replaces.
+- `super.method(...)` calls the base class's version. Unlike `super.new`, it passes `self` for you.
+- Calls dispatch on the object's actual class. `describe` is defined once, in `Animal`, but calls
+  each subclass's `sound`.
+- A variable, parameter or list typed as the base class holds any subclass, as `animals` does above.
+
+A class has one base class. To share behaviour across unrelated classes, use a
+[trait](/docs/language/traits-generics). A class can do both: `class Dog : Animal impl Display`.
+
+Default argument values come from the type the call is made through, as in C++ or Swift. If
+`Base.describe(suffix: str = ".")` is overloaded as `Child.describe(suffix: str = "?")`, then
+calling `describe()` on a variable of type `Child` passes `"?"`, while the same object reached
+through a `Base` variable passes `"."` (and still runs `Child`'s body).
+
+## Objects are references
+
+A variable holds a reference to an object, not a copy of it. Assigning an object to another
+variable, passing it to a function or putting it in a list shares the same object:
+
+```les
+class Counter {
+  var count = 0
+}
+
+func bump(c: Counter) {
+  c.count += 1
+}
+
+let a = Counter()
+let b = a
+bump(b)
+print(a.count)
+print(a == b)
+print(a == Counter())
+```
+
+```text
+1
+true
+false
+```
+
+Unless the class defines `operator ==`, `==` and `!=` compare identity: whether both sides are the
+same object.
+
+Lesma frees objects with automatic reference counting. Each object counts the references to it, and
+it is freed as soon as the count drops to zero: when the last variable holding it goes out of scope
+or is reassigned, or the list or object that held it is freed. There is no garbage collector and no
+pause; memory is returned at a predictable point. Strings, lists and dicts are managed the same way.
+
+Reference counting cannot free a cycle: two objects that refer to each other (a parent with a
+`children` list whose children hold their `parent`) keep each other alive. When you build such a
+structure, break the cycle when you are done with it, for example by setting one side to `null`.
 
 ## Deinitializers
 
-Objects are reference counted. When the last reference to an object goes away (a local goes out of
-scope, a variable or list slot is overwritten, the object holding it is destroyed), Lesma frees it.
-A class can run code at that moment with **`func deinit()`**, for example to close a file or a
-native handle it owns:
+A class can run code at the moment one of its objects is freed by declaring `func deinit()`. Use
+it to release something the object owns, such as a native handle or a temporary file:
 
 ```les
-class TempFile {
-    let path: str
+class Connection {
+  let name: str
 
-    func new(path: str) {
-        self.path = path
-        file.write(path, "")
-    }
+  func new(name: str) {
+    self.name = name
+    print("open ${name}")
+  }
 
-    func deinit() {
-        file(self.path).delete()
-    }
+  func deinit() {
+    print("close ${self.name}")
+  }
 }
 
 func work() {
-    let scratch = TempFile("scratch.txt")
-    // ... use scratch ...
-}   // scratch.txt is deleted here
+  let c = Connection("db")
+  print("working")
+}
 
 work()
+print("after work")
+
+var current = Connection("first")
+current = Connection("second")
+print("end of program")
 ```
 
-- `deinit` takes no parameters and returns nothing. It runs **exactly once**, and only the runtime
-  calls it: `obj.deinit()` and `super.deinit()` are compile errors.
-- The object's fields are still there while it runs; they are released afterwards.
-- In a class hierarchy, every class's `deinit` runs, the subclass's first and then each base's, so
-  a subclass does not override (or `overload`) its base's `deinit`.
-- Generic classes may declare one; it runs for every specialization.
-- It runs on whichever thread drops the last reference, which may be a worker thread when objects
-  are shared with [`spawn`](/docs/guides/threads) or `async` functions. Guard shared state it touches
-  with a `Mutex` or an `AtomicInt`.
-- `self` may be used freely inside `deinit` (call methods, pass it to functions), but must not be
-  kept: storing it in a list, a global or another object would leave a reference to freed memory, so
-  the program stops with a runtime error instead.
-- Only classes have deinitializers; enum values do not.
+```text
+open db
+working
+close db
+after work
+open first
+open second
+close first
+end of program
+close second
+```
 
-## Next steps
+`c` is freed when `work` returns, `first` when `current` is reassigned, and `second` when the
+program ends.
 
-- [Types](/docs/language/types) for unions, optionals, and type aliases used in fields and APIs.
-- [Comments](/docs/language/comments) for how leading `//` lines and block comments become LSP documentation on declarations.
-- [Traits & Generics](/docs/language/traits-generics)
-- [Modules](/docs/language/modules)
+- `deinit` takes no parameters and returns nothing. It cannot be `static`, and you cannot call it
+  yourself: `obj.deinit()` and `super.deinit()` are compile errors.
+- It runs exactly once. The fields are still there while it runs and are released afterwards.
+- In a hierarchy, every class's `deinit` runs, the subclass's first and then each base's in turn.
+  A subclass does not replace its base's `deinit`, so it is never marked `overload`.
+- Generic classes can declare one; it runs for every specialization.
+- `self` can be used inside `deinit` (read fields, call methods, pass it to a function), but must not
+  be kept: storing it in a list, a global or another object would leave a reference to freed memory,
+  so the program stops with a runtime error instead
+  (`` Runtime error: `Handle.deinit` kept a reference to `self` ``).
+- It runs on the thread that dropped the last reference. With objects shared between
+  [threads or async tasks](/docs/guides/threads), guard shared state it touches with a `Mutex` or an
+  `AtomicInt`.
+- Only classes have deinitializers; enums do not.
+
+## See also
+
+- [Traits and Generics](/docs/language/traits-generics): shared interfaces, `Display`, iterable
+  classes and generic classes.
+- [Enums](/docs/language/enums): types with a fixed set of variants.
+- [Modules](/docs/language/modules): using classes from other files.

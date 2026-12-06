@@ -1,115 +1,505 @@
 ---
-title: Traits & Generics
-description: |
-  Traits, impls, static and instance requirements, bounds, and generic functions, enums, and classes.
-category: Language
+title: Traits and Generics
+description: Traits and impl, generic functions and classes, trait bounds, and the built-in traits that make a class printable, iterable or serializable.
 ---
 
-Lesma supports **traits** (interfaces with optional default method bodies) and **generics** on functions and classes.
+A trait names a set of methods that several classes provide, so code can work with any of them.
+Generics let one function or class work with many types. This page covers both, how they combine
+through bounds, and the built-in traits (`Display`, `Iterable`, `Iterator`, `Serializable`) that
+plug your classes into string interpolation, `for` loops and JSON.
 
 ## Traits
 
-A trait declares required methods. A class **implements** a trait with `impl`:
+A trait lists method signatures. A class declares that it provides them with `impl`, and must then
+define every one:
 
 ```les
-export trait Describable {
-    func label() -> str
+trait HasArea {
+  func area() -> float
 }
 
-export class Box impl Describable {
-    func label() -> str {
-        return "box"
+class Circle impl HasArea {
+  var r: float
+
+  func area() -> float {
+    return 3.14159 * self.r * self.r
+  }
+}
+
+class Square impl HasArea {
+  var side: float
+
+  func area() -> float {
+    return self.side * self.side
+  }
+}
+
+func totalArea(shapes: list<HasArea>) -> float {
+  var total = 0.0
+  for s in shapes {
+    total += s.area()
+  }
+  return total
+}
+
+print(totalArea([Circle(1.0), Square(2.0)]))
+```
+
+```text
+7.14159
+```
+
+A trait can be used as a type, as `list<HasArea>` is here: the value can be any class that
+implements the trait, and calls go to that class's method.
+
+Leaving out a method is an error at the class:
+
+```text
+Error: Class Circle does not implement trait method 'area' required by HasArea
+```
+
+Traits are explicit. A class that happens to have an `area()` method but does not say
+`impl HasArea` is not a `HasArea`.
+
+<Callout type="warn">
+Calling a method through a trait-typed variable declared at the top level of a file fails to
+compile (`Method 'area' not found on trait 'HasArea'`). Trait-typed parameters, and variables inside
+functions, work.
+</Callout>
+
+### Default methods
+
+A trait method can have a body. Classes that implement the trait get it for free and can define
+their own version instead:
+
+```les
+trait Greeter {
+  func name() -> str
+
+  func greet() -> str {
+    return "Hello, ${self.name()}!"
+  }
+}
+
+class English impl Greeter {
+  func name() -> str {
+    return "world"
+  }
+}
+
+class Pirate impl Greeter {
+  var crew = "matey"
+
+  func name() -> str {
+    return "pirate"
+  }
+
+  func greet() -> str {
+    return "Ahoy, ${self.crew}!"
+  }
+}
+
+print(English().greet())
+print(Pirate().greet())
+```
+
+```text
+Hello, world!
+Ahoy, matey!
+```
+
+### Several traits, and a base class
+
+Separate several traits with commas. A subclass lists its base class first:
+`class Dog : Animal impl Named, Display`.
+
+```les
+trait Named {
+  func name() -> str
+}
+
+trait Aged {
+  func age() -> int
+}
+
+class Person impl Named, Aged {
+  var n: str
+  var a: int
+
+  func name() -> str {
+    return self.n
+  }
+
+  func age() -> int {
+    return self.a
+  }
+}
+
+let ada = Person("Ada", 36)
+print("${ada.name()} is ${ada.age()}")
+```
+
+### Generic traits and static requirements
+
+A trait can take type parameters, which the class fills in when it implements it
+(`impl Boxed<int>`). A trait can also require a `static` method, which the class must declare
+`static` too. Together they describe things like "a type that can be parsed from text":
+
+```les
+trait Parse<T> {
+  static func parse(text: str) -> T?
+}
+
+class Version impl Parse<Version> {
+  var major: int
+  var minor: int
+
+  static func parse(text: str) -> Version? {
+    let parts = text.split(".")
+    if parts.len() != 2 {
+      return null
     }
+    return Version(parts[0].toInt(), parts[1].toInt())
+  }
 }
 
-var b = Box()
-print(b.label())
-```
-
-Default bodies on trait methods are allowed—classes that `impl` the trait inherit them unless they override.
-
-Traits can also declare **static requirements**:
-
-```les
-trait Codec<T> {
-    static func decode(value: int) -> Result<T, str>
+let v = Version.parse("1.4")
+if v is not null {
+  print(v.minor)
 }
 ```
 
-If a trait requires a static method, the implementation must also be static.
+A trait cannot declare a constructor (`func new`).
 
 ## Generic functions
 
-Type parameters appear in angle brackets before the parameter list:
+Type parameters go in angle brackets after the function name. The compiler infers them from the
+arguments, or you can write them out:
 
 ```les
-func identity<T>(x: T) -> T {
-    return x
+func largest<T>(a: T, b: T) -> T {
+  if a > b {
+    return a
+  }
+  return b
 }
-func max_val<T>(a: T, b: T) -> T {
-    if a > b {
-        return a
-    }
-    return b
-}
+
+print(largest(3, 7))
+print(largest("pear", "apple"))
+print(largest<float>(1.5, 0.5))
 ```
 
-Type arguments are inferred from the arguments, also through generic types and function
-types; you can still pass them explicitly (`count<int>([1, 2])`):
+```text
+7
+pear
+1.5
+```
+
+Inference also works through generic types and function types:
 
 ```les
-func count<T>(xs: list<T>) -> int {
-    return xs.len()
-}
-func mapAll<T, U>(xs: list<T>, f: func(T) -> U) -> list<U> {
-    var out: list<U> = []
-    for x in xs {
-        out.push(f(x))
-    }
-    return out
+func apply<T, U>(xs: list<T>, f: func(T) -> U) -> list<U> {
+  var out: list<U> = []
+  for x in xs {
+    out.push(f(x))
+  }
+  return out
 }
 
-print(count([1, 2, 3]))                                  // T = int
-let labels = mapAll([1, 2], func(x: int) -> str => "#${x}") // T = int, U = str: list<str>
+let labels = apply([1, 2, 3], func(x: int) -> str => "#${x}")
+print(labels)
 ```
 
-## Bounds
-
-Require that a type parameter implements a trait:
-
-```les
-func print_label<T: Describable>(x: T) -> void {
-    print(x.label())
-}
+```text
+["#1", "#2", "#3"]
 ```
 
-Bounds also apply to static requirements:
-
-```les
-func decode_with_trait<T: Codec>(value: int) -> Result<T, str> {
-    return T.decode(value)
-}
-```
+A generic function is compiled separately for each set of types it is called with, so `largest`
+works for any type that has `>`. Calling it with a type that does not (a class without
+`operator >`) is a compile error at the use of `>`.
 
 ## Generic classes
 
-Classes can carry type parameters and participate in inheritance; combine generics with `:` / `impl` as needed for your program.
-
-## Generic enums
-
-Enums can be generic too:
+A class takes type parameters the same way and uses them in its fields and methods:
 
 ```les
-enum Result<T, E> {
-    Ok(T)
-    Err(E)
+class Stack<T> {
+  var items: list<T> = []
+
+  func push(item: T) {
+    self.items.push(item)
+  }
+
+  func pop() -> T? {
+    return self.items.pop()
+  }
+
+  func size() -> int {
+    return self.items.len()
+  }
+}
+
+let words = Stack<str>()
+words.push("a")
+words.push("b")
+print(words.size())
+print(words.pop() ?? "empty")
+
+let numbers = Stack<int>()
+print(numbers.pop() ?? -1)
+```
+
+```text
+2
+b
+-1
+```
+
+The type arguments are inferred from the constructor's arguments when it has some
+(`Pair("a", 2)` is a `Pair<str, int>`), and written out otherwise (`Stack<str>()`). Static methods of
+a generic class are called with the type arguments on the class name: `Cell<int>.count()`.
+
+A generic class can inherit from another, passing its parameters on:
+`class Labeled<T> : Box<T>`. Enums can be generic too; see
+[Enums](/docs/language/enums#generic-enums).
+
+## Bounds
+
+A bound restricts a type parameter to types that implement a trait, which lets the body call the
+trait's methods. Write it after the parameter: `T: Trait`. Join several traits with `&`:
+
+```les
+trait Named {
+  func name() -> str
+}
+
+trait Aged {
+  func age() -> int
+}
+
+class Person impl Named, Aged {
+  var n: str
+  var a: int
+
+  func name() -> str {
+    return self.n
+  }
+
+  func age() -> int {
+    return self.a
+  }
+}
+
+func introduce<T: Named & Aged>(x: T) -> str {
+  return "${x.name()} (${x.age()})"
+}
+
+print(introduce(Person("Ada", 36)))
+```
+
+A bound also gives access to the trait's static methods through the type parameter, `T.parse(...)`:
+
+```les
+trait Parse<T> {
+  static func parse(text: str) -> T?
+}
+
+class Version impl Parse<Version> {
+  var major: int
+  var minor: int
+
+  static func parse(text: str) -> Version? {
+    let parts = text.split(".")
+    if parts.len() != 2 {
+      return null
+    }
+    return Version(parts[0].toInt(), parts[1].toInt())
+  }
+}
+
+func parseAll<T: Parse>(texts: list<str>) -> list<T> {
+  var out: list<T> = []
+  for t in texts {
+    let v = T.parse(t)
+    if v is not null {
+      out.push(v)
+    }
+  }
+  return out
+}
+
+for v in parseAll<Version>(["1.2", "bad", "3.4"]) {
+  print("${v.major}.${v.minor}")
 }
 ```
 
-This pattern works well with `match`, trait bounds, and API return types.
+```text
+1.2
+3.4
+```
 
-## Next steps
+Only classes implement traits, so a bounded parameter accepts only classes. Passing a class that
+does not declare the trait is reported at the call:
 
-- [Modules](/docs/language/modules) for exporting traits and generic types.
-- [Types](/docs/language/types) for pointers, type parameters, and aliases.
-- [Enums](/docs/language/enums) for enum methods and variant matching.
+```text
+Error: Type Dog does not declare impl Named
+```
+
+## Built-in traits
+
+The prelude declares these traits, available without an import (except `Serializable`, which comes
+from the `json` module):
+
+| Trait | Methods | What it enables |
+|-------|---------|-----------------|
+| `Display` | `func str() -> str` | `print(x)`, `"${x}"`, and printing lists of `x` |
+| `Iterable<T>` | `func iter() -> Iterator<T>` | `for item in x` |
+| `Iterator<T>` | `func next() -> T?` | Produces the values of a `for` loop, `null` at the end |
+| `Serializable<T>` (`json`) | `static func decode(value: JsonValue) -> Result<T, JsonErr>`, `func encode() -> Result<JsonValue, JsonErr>` | `Json.parse<T>`, `Json.stringify`, `Json.read<T>`, `Json.write` |
+
+### Display
+
+Implement `Display` to control how an object prints. `print`, string interpolation and the `str()`
+of a list all use it:
+
+```les
+class Money impl Display {
+  var cents: int
+
+  func str() -> str {
+    let whole = self.cents / 100
+    let rest = "${self.cents % 100}".padStart(2, "0")
+    return "${whole}.${rest} EUR"
+  }
+}
+
+let price = Money(1999)
+print(price)
+print("Total: ${price}")
+print([Money(5), Money(250)])
+```
+
+```text
+19.99 EUR
+Total: 19.99 EUR
+[0.05 EUR, 2.50 EUR]
+```
+
+Without `impl Display`, interpolating an object is an error
+(`Unsupported type in string interpolation`), even if the class has a `str()` method.
+
+### Iterable and Iterator
+
+A `for` loop calls `iter()` on the value once, then `next()` on the iterator until it returns
+`null`. A class becomes loopable by implementing `Iterable<T>` with an iterator class that
+implements `Iterator<T>`:
+
+```les
+class Countdown impl Iterable<int> {
+  var start: int
+
+  func iter() -> CountdownIter {
+    return CountdownIter(self.start)
+  }
+}
+
+class CountdownIter impl Iterator<int> {
+  var current: int
+
+  func next() -> int? {
+    if self.current <= 0 {
+      return null
+    }
+    self.current -= 1
+    return self.current + 1
+  }
+}
+
+for n in Countdown(3) {
+  print(n)
+}
+```
+
+```text
+3
+2
+1
+```
+
+Each loop gets a fresh iterator from `iter()`, so the same `Countdown` can be looped over again, or
+inside another loop over itself. Declare the iterator's own class as the return type of `iter()`:
+with `-> Iterator<int>` the loop currently fails to compile (`For-in iterator must define next()`).
+
+A class that wraps a list can hand out the list's iterator, whose class is `list_iter<T>`:
+
+```les
+class Playlist impl Iterable<str> {
+  var songs: list<str> = []
+
+  func add(song: str) {
+    self.songs.push(song)
+  }
+
+  func iter() -> list_iter<str> {
+    return self.songs.iter()
+  }
+}
+
+let p = Playlist()
+p.add("intro")
+p.add("outro")
+for song in p {
+  print(song)
+}
+```
+
+### Serializable
+
+The [`json` module](/docs/guides/json) reads and writes classes that implement `Serializable<T>`:
+`decode` builds an object from a parsed JSON value and `encode` turns one into a JSON value.
+
+```les
+from json import Json, JsonErr, JsonValue, Serializable
+
+class User impl Serializable<User> {
+  var name: str
+  var age: int
+
+  static func decode(value: JsonValue) -> Result<User, JsonErr> {
+    if value is not dict<str, JsonValue> {
+      return Err(JsonErr("expected an object"))
+    }
+    let name = value["name"]
+    let age = value["age"]
+    if name is not str or age is not int {
+      return Err(JsonErr("expected name and age"))
+    }
+    return Ok(User(name, age))
+  }
+
+  func encode() -> Result<JsonValue, JsonErr> {
+    return Ok({"name": self.name, "age": self.age})
+  }
+}
+
+match Json.stringify(User("Ada", 36)) {
+  Ok(text) => print(text)
+  Err(e) => print("error: ${e}")
+}
+
+match Json.parse<User>("{\"name\": \"Alan\", \"age\": 41}") {
+  Ok(user) => print("${user.name} is ${user.age}")
+  Err(e) => print("error: ${e}")
+}
+```
+
+```text
+{"name":"Ada","age":36}
+Alan is 41
+```
+
+## See also
+
+- [Classes](/docs/language/classes) for constructors, inheritance and operators.
+- [Enums](/docs/language/enums) for generic enums and `Result`.
+- [Modules](/docs/language/modules) for sharing traits and generic classes between files.

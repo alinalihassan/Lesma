@@ -1,10 +1,13 @@
 {
   "pages": [
+    "overview",
+    "strings",
+    "collections",
+    "console-io",
     "working-with-files",
     "json",
-    "console-io",
+    "math",
     "random-time-and-sleep",
-    "threads",
-    "math"
+    "threads"
   ]
 }

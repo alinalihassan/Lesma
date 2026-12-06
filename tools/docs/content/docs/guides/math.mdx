@@ -1,36 +1,132 @@
 ---
 title: Math
-description: |
-  Import numeric helpers from the `math` standard library module: absolute value, rounding, and trigonometry.
-category: Guides
+description: Absolute values, rounding and trigonometry from the math module, and how to reach the rest of the C math library.
 ---
 
-The **`math`** module ships with the toolchain. Import the
-symbols you need so the compiler only pulls in what you use.
+The `math` module has absolute values, rounding and the basic trigonometric functions. This page lists them all and shows how to call the C math functions the module does not cover yet, such as `sqrt` and `pow`.
 
-## Absolute value and rounding
-
-```les
-from math import abs, ceil, floor, round
-
-print("${abs(-5)}")
-let x: float = 3.7
-print("${ceil(x)} ${floor(x)} ${round(x)}")
-```
-
-## Trigonometry and friends
-
-The module forwards common `<math.h>` functions, **`sin`**, **`cos`**, **`tan`**, **`asin`**, and
-others, so you can call them directly after importing.
+Import the names you use, or import the module and qualify them:
 
 ```les
-from math import sin, cos
+from math import abs
+import math
 
-let r: float = sin(0.0)
-print("${r}")
+print(abs(-4))
+print(math.floor(2.7))
 ```
 
-## Next steps
+```text
+4
+2
+```
 
-- [Random Numbers, Time, and Sleep](/docs/guides/random-time-and-sleep) for ranges and delays.
-- [Types](/docs/language/types) when you need to mix integers and floats carefully.
+## Absolute value
+
+`abs` works on both integers and floats, and returns the same type it was given:
+
+```les
+from math import abs
+
+print(abs(-12))
+print(abs(7))
+print(abs(-0.25))
+```
+
+```text
+12
+7
+0.25
+```
+
+## Rounding
+
+`floor` rounds down, `ceil` rounds up and `trunc` drops the fractional part (rounding toward zero). All three take and return a `float`. `round` rounds to the nearest whole number, with halves rounded away from zero, and returns an `int`:
+
+```les
+from math import ceil, floor, round, trunc
+
+let values = [2.5, -2.5, 3.7, -3.7]
+for x in values {
+  print("${x}: floor ${floor(x)}, ceil ${ceil(x)}, trunc ${trunc(x)}, round ${round(x)}")
+}
+```
+
+```text
+2.5: floor 2, ceil 3, trunc 2, round 3
+-2.5: floor -3, ceil -2, trunc -2, round -3
+3.7: floor 3, ceil 4, trunc 3, round 4
+-3.7: floor -4, ceil -3, trunc -3, round -4
+```
+
+These functions take a `float`, and Lesma does not convert an `int` argument for you: `ceil(3)` is a compile error (`Function not found: ceil`). Convert first with `as float`, and turn a rounded float back into an `int` with `as int`:
+
+```les
+from math import ceil
+
+let items = 17
+let perPage = 5
+let pages = ceil(items as float / perPage as float) as int
+print("${items} items fill ${pages} pages")
+```
+
+```text
+17 items fill 4 pages
+```
+
+## Trigonometry
+
+`sin`, `cos` and `tan` take an angle in radians; `asin`, `acos` and `atan` return one. The module has no constant for pi, but `atan(1.0) * 4.0` computes it:
+
+```les
+from math import sin, cos, atan
+
+let pi = atan(1.0) * 4.0
+let degrees = 30.0
+let radians = degrees * pi / 180.0
+print(pi)
+print(sin(radians))
+print(cos(0.0))
+```
+
+```text
+3.14159
+0.5
+1
+```
+
+## Other C math functions
+
+`sqrt`, `pow`, `exp`, `log` and the rest of the C math library are not in the module yet. You can declare the ones you need with `func extern` and call them directly; they are part of every Lesma program's C runtime:
+
+```les
+func extern sqrt(x: float) -> float
+
+func extern pow(base: float, exponent: float) -> float
+
+print(sqrt(2.0))
+print(pow(2.0, 10.0))
+```
+
+```text
+1.41421
+1024
+```
+
+See [Foreign Function Interface](/docs/language/ffi) for how `func extern` works.
+
+## Function summary
+
+| Function | Returns |
+| --- | --- |
+| `abs(x: int) -> int`, `abs(x: float) -> float` | Absolute value |
+| `floor(x: float) -> float` | Largest whole number not greater than `x` |
+| `ceil(x: float) -> float` | Smallest whole number not less than `x` |
+| `trunc(x: float) -> float` | `x` without its fractional part |
+| `round(x: float) -> int` | Nearest integer, halves away from zero |
+| `sin(x)`, `cos(x)`, `tan(x)` | Sine, cosine and tangent of `x` radians |
+| `asin(x)`, `acos(x)`, `atan(x)` | Inverse functions, in radians |
+
+## See also
+
+- [Random, Time and Sleep](/docs/guides/random-time-and-sleep) for random numbers.
+- [Console Input and Output](/docs/guides/console-io#formatting-numbers) for printing floats with a fixed number of decimals.

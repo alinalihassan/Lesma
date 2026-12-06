@@ -1,281 +1,348 @@
 ---
-title: Threads and Async
-description: |
-  Run functions in parallel with `async` and `await`, read files without waiting, and share data safely between tasks.
-category: Guides
+title: Async and Threads
+description: Run work in parallel with async and await or spawn, and share data between tasks with atomics, mutexes, conditions and channels.
 ---
 
-Mark a function **`async`** and it runs as a **task** when you call it. **`await`** waits for
-the task and gives you its result. Tasks run on a pool of worker threads, one per processor, so
-they really run in parallel, and a task that is waiting in `await` does not hold a thread: a
-program can have many thousands of tasks.
+This page shows how to run code in parallel: async functions and `await`, running a lambda as a task with `spawn`, mapping over a list in parallel, and the tools for sharing data between tasks safely (`AtomicInt`, `Mutex`, `Condition` and `Channel`).
+
+Mark a function `async` and calling it starts a task. `await` waits for the task and gives you its result. Tasks run on a pool of worker threads, one per processor, so they really run in parallel; a task waiting in `await` does not hold a thread, so a program can have many thousands of tasks.
+
+<Callout type="info">
+A [WebAssembly](/docs/tooling/webassembly) build, including the Run buttons on this site, has a single thread. The same code runs, but tasks take turns instead of running in parallel: a task runs when something waits for it.
+</Callout>
 
 ## Async functions
 
-Calling an `async func` starts it and returns right away with its task. `await` waits for the
-task to finish and is the value the function returned:
+Calling an `async func` starts it and returns right away with its task. `await task` waits for the task to finish and is the value the function returned:
 
 ```les
 func fib(n: int) -> int {
-    if n < 2 {
-        return n
-    }
-    return fib(n - 1) + fib(n - 2)
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
 }
 
 async func slowFib(n: int) -> int {
-    return fib(n)
+  return fib(n)
 }
 
-let a = slowFib(30)       // starts now
-let b = slowFib(31)       // runs at the same time
-print(await a + await b)  // 2178309
+let a = slowFib(25) // starts now
+let b = slowFib(26) // runs at the same time
+print(await a + await b)
 ```
 
-To run things in parallel, start them all first and `await` afterwards. `await slowFib(30)` on
-its own starts the function and waits for it straight away.
+```text
+196418
+```
+
+To run things in parallel, start them all first and `await` afterwards. `await slowFib(25)` on its own starts the function and waits for it straight away, so nothing overlaps.
 
 ```les
 async func square(n: int) -> int {
-    return n * n
+  return n * n
 }
 
 var tasks = [square(1), square(2), square(3)]
 for task in tasks {
-    print(await task)     // 1, 4, 9
+  print(await task)
 }
 ```
 
-An async function that returns nothing works the same way; `await` then only waits. Methods can
-be async too:
+```text
+1
+4
+9
+```
+
+An async function without a return type works the same way; `await` then only waits. Methods can be async too:
 
 ```les
 class Inbox {
-    var messages: list<str>
+  var messages: list<str>
 
-    func new() {
-        self.messages = []
-    }
+  func new() {
+    self.messages = []
+  }
 
-    async func deliver(text: str) {
-        self.messages.push(text)
-    }
+  async func deliver(text: str) {
+    self.messages.push(text)
+  }
 }
 
 let inbox = Inbox()
 await inbox.deliver("hello")
-print(inbox.messages.len())   // 1
+print(inbox.messages.len())
+```
+
+```text
+1
 ```
 
 ## Where `await` is allowed
 
-`await` suspends the function it is in until the task is done, and the worker thread runs other
-tasks meanwhile. A function that can be suspended has to be async, so `await` is allowed:
+`await` is allowed in two places:
 
-- inside an **`async func`**, and
-- at the **top level** of a program, where it simply waits.
+- inside an `async func`, where it suspends the function until the task is done and lets the worker thread run other tasks meanwhile, and
+- at the top level of a program, where it waits.
 
-Anywhere else (an ordinary function, a lambda) it is a compile error. An ordinary function that
-needs a result from an async one becomes async itself:
+Anywhere else, in an ordinary function or a lambda, it is a compile error. An ordinary function that needs the result of an async one becomes async itself:
 
 ```les
 async func load(id: int) -> str {
-    return "item ${id}"
+  return "item ${id}"
 }
 
 async func loadBoth() -> str {
-    let one = load(1)
-    let two = load(2)
-    return await one + ", " + await two
+  let one = load(1)
+  let two = load(2)
+  return await one + ", " + await two
 }
 
-print(await loadBoth())       // item 1, item 2
+print(await loadBoth())
 ```
 
-Awaiting a task a second time gives the same result again. Await the tasks you start: the
-program ends when its top-level code finishes, even if a task is still running.
+```text
+item 1, item 2
+```
+
+Awaiting a task a second time gives the same result again. Await every task you start: the program ends when its top-level code finishes, even if a task is still running.
 
 ## The type of a task
 
-A task is a `Task<T>`, where `T` is what the function returns: `Task<int>` for
-`async func f() -> int`, and `Task<void>` for an async function without a return type. Import
-the name from the `thread` module to write it out:
+A task is a `Task<T>`, where `T` is what the function returns: `Task<int>` for `async func f() -> int`, and `Task<void>` for an async function without a return type. Import `Task` from the `thread` module to write the type out. `isDone()` tells you whether a task has finished without waiting for it:
 
 ```les
 from thread import Task
 
 async func answer() -> int {
-    return 42
+  return 42
 }
 
 async func log(text: str) {
-    print(text)
+  print(text)
 }
 
 let pending: Task<int> = answer()
 let written: Task<void> = log("saved")
 await written
 print(await pending)
+print(pending.isDone())
 ```
 
-## Without declaring a function
+```text
+saved
+42
+true
+```
 
-The **`thread`** module's `spawn` runs any function or lambda as a task:
+## Running a lambda as a task
+
+`thread.spawn` runs any function or lambda as a task, without declaring an async function:
 
 ```les
 import thread
 
 let task = thread.spawn(func() -> int => 6 * 7)
-print(await task)         // 42
+print(await task)
 ```
 
-## Files
+```text
+42
+```
 
-Reading and writing files takes time the program could spend on something else. The **`fs`**
-module's functions are async, so a file operation is a task like any other:
+## Mapping over a list in parallel
+
+`thread.parallelMap(items, f)` calls `f` on every item, spread over one task per processor, and returns the results in the items' order:
 
 ```les
-import fs
+import thread
 
-await fs.write("notes.txt", "first line\n")
-await fs.append("notes.txt", "second line\n")
-
-let notes = fs.read("notes.txt")          // starts reading
-let exists = fs.exists("missing.txt")     // at the same time
-print((await notes) ?? "")
-print(await exists)                       // false
-await fs.delete("notes.txt")
+let words = ["a", "bb", "ccc", "dddd"]
+let lengths = thread.parallelMap(words, func(s: str) -> int => s.len())
+print(lengths)
+print(thread.cpuCount() >= 1)
 ```
 
-`fs.read` gives the text, or `null` when the file cannot be read; `write`, `append` and `delete`
-give whether they succeeded.
+```text
+[1, 2, 3, 4]
+true
+```
 
-A call that waits for something outside the program (the built-in `file`, `input`, `sleep`)
-keeps its worker thread busy. Inside an async function, wrap such a call in `thread.blocking`
-and another thread stands in while it waits:
+`thread.cpuCount()` is the number of processors the program can use.
+
+## Waiting for something outside the program
+
+A call that waits for the outside world, such as `sleep`, `input()` or the prelude's `file(...).text()`, keeps its worker thread busy while it waits. Inside an async function, wrap such a call in `thread.blocking`, and another thread stands in for this one until the call returns. `blocking` returns what its function returns:
 
 ```les
 import thread
 from time import sleep
 
-async func pause() {
-    thread.blocking(func() -> bool {
-        sleep(0.01)
-        return true
-    })
+async func slowDouble(n: int) -> int {
+  return thread.blocking(func() -> int {
+    sleep(0.05)
+    return n * 2
+  })
 }
 
-await pause()
+let a = slowDouble(1)
+let b = slowDouble(2)
+print(await a + await b)
 ```
 
-## Map over a list in parallel
-
-`parallelMap` calls a function on every item, spread over one task per processor, and returns
-the results in the items' order:
-
-```les
-import thread
-
-let lengths = thread.parallelMap(["a", "bb", "ccc"], func(s: str) -> int => s.len())
-print(lengths[2])         // 3
+```text
+6
 ```
 
-`thread.cpuCount()` tells you how many processors there are.
+The `fs` module does this for you: its functions are async and run each file operation under `thread.blocking`. See [Files](/docs/guides/working-with-files#the-fs-module).
 
 ## What a task sees
 
-An async function gets its arguments as any function does, and a lambda passed to `spawn` gets
-**its own copy** of the local variables it uses, taken when it is created. Objects (class
-instances, lists, dicts, strings) are **shared**: every task that holds one sees the same object,
-and it is freed when the last one lets go of it.
+An async function gets its arguments as any function does. A lambda passed to `spawn` gets its own copy of the local variables it uses, taken when the lambda is created. Objects (class instances, lists, dicts, strings) are shared: every task that holds one sees the same object, and the object is freed when the last task lets go of it.
 
-Reading a shared object from several tasks is always fine. Changing one from several tasks at
-the same time is not; use one of the tools below.
+Reading a shared object from several tasks at once is fine. Changing one from several tasks at the same time is not: use one of the tools below.
 
 ## Counters: `AtomicInt`
+
+An `AtomicInt` is an integer that any number of tasks can update at once without losing updates:
 
 ```les
 import thread
 
 let hits = thread.AtomicInt(0)
 var workers: list<thread.Task<void>> = []
-for _worker in range(0, 4) {
-    workers.push(thread.spawn(func() {
-        for _step in range(0, 1000) {
-            hits.add(1)
-        }
-    }))
+for _ in range(0, 4) {
+  workers.push(thread.spawn(func() {
+    for _ in range(0, 1000) {
+      hits.add(1)
+    }
+  }))
 }
 for worker in workers {
-    await worker
+  await worker
 }
-print(hits.load())        // 4000
+print(hits.load())
 ```
 
-`AtomicInt` has `load()`, `store(value)`, `add(n)` and `sub(n)` (both return the new value), and
-`compareExchange(expected, desired)`.
+```text
+4000
+```
+
+| Method | What it does |
+| --- | --- |
+| `AtomicInt(value)` | Creates the counter |
+| `load()`, `store(value)` | Reads or sets the value |
+| `add(n)`, `sub(n)` | Adds or subtracts `n` and returns the new value |
+| `compareExchange(expected, desired)` | Sets the value to `desired` if it is `expected`; returns whether it did |
 
 ## Anything else: `Mutex`
 
-A `Mutex` lets one task at a time run a piece of code. `withLock` takes the lock, runs the
-function, and unlocks afterwards:
+A `Mutex` lets one task at a time run a piece of code. `withLock` takes the lock, runs the function, and unlocks afterwards, also when the function returns early:
 
 ```les
 import thread
 
 class Account {
-    var balance: int
+  var balance: int
 
-    func new() {
-        self.balance = 0
-    }
+  func new() {
+    self.balance = 0
+  }
 }
 
 let account = Account()
 let lock = thread.Mutex()
 var workers: list<thread.Task<void>> = []
-for _worker in range(0, 4) {
-    workers.push(thread.spawn(func() {
-        for _step in range(0, 500) {
-            lock.withLock(func() {
-                account.balance += 1
-            })
-        }
-    }))
+for _ in range(0, 4) {
+  workers.push(thread.spawn(func() {
+    for _ in range(0, 500) {
+      lock.withLock(func() {
+        account.balance += 1
+      })
+    }
+  }))
 }
 for worker in workers {
-    await worker
+  await worker
 }
-print(account.balance)    // 2000
+print(account.balance)
 ```
 
-`lock()`, `unlock()` and `tryLock()` are there too, for the cases a closure does not fit; pair
-`lock()` with `defer lock.unlock()`.
+```text
+2000
+```
+
+`lock()`, `unlock()` and `tryLock()` (which takes the lock only if it is free and returns whether it did) are there for code that does not fit in a closure; pair `lock()` with `defer lock.unlock()`. Hold a lock briefly, and never across an `await`.
+
+## Waiting for a change: `Condition`
+
+A `Condition` lets a task sleep until another task says something changed. `wait(mutex)` must be called with the mutex locked: it unlocks the mutex, sleeps until signalled, and locks it again before returning. Check the state you are waiting for in a loop, because a wake-up does not guarantee it has changed. `signal()` wakes one waiting task and `broadcast()` all of them:
+
+```les
+import thread
+
+let lock = thread.Mutex()
+let changed = thread.Condition()
+var results: list<str> = []
+
+let worker = thread.spawn(func() {
+  lock.withLock(func() {
+    results.push("done")
+    changed.signal()
+  })
+})
+
+lock.lock()
+while results.isEmpty() {
+  changed.wait(lock)
+}
+print(results[0])
+lock.unlock()
+await worker
+```
+
+```text
+done
+```
+
+For handing values from one task to another, a `Channel` does this for you.
 
 ## Passing values between tasks: `Channel`
 
-A `Channel<T>` is a queue: one task sends, another receives. A `for` loop over a channel
-receives values until the channel is closed:
+A `Channel<T>` is a queue between tasks: one task sends values, another receives them. A `for` loop over a channel receives values until the channel is closed and empty:
 
 ```les
 import thread
 
 let lines = thread.Channel<str>()
 let producer = thread.spawn(func() {
-    for i in range(0, 3) {
-        lines.send("line ${i}")
-    }
-    lines.close()
+  for i in range(0, 3) {
+    lines.send("line ${i}")
+  }
+  lines.close()
 })
 for line in lines {
-    print(line)
+  print(line)
 }
 await producer
 ```
 
-`recv()` waits for the next value and returns `null` once the channel is closed and empty.
+```text
+line 0
+line 1
+line 2
+```
 
-## Next steps
+| Method | What it does |
+| --- | --- |
+| `Channel<T>()` | Creates an empty channel |
+| `send(value)` | Queues a value; does nothing once the channel is closed |
+| `recv()` | Waits for the next value; `null` once the channel is closed and empty |
+| `len()` | Number of values waiting |
+| `close()` | Stops accepting values and wakes every waiting receiver |
+
+## See also
 
 - [Functions](/docs/language/functions) for lambdas and what they capture.
-- [Random Numbers, Time, and Sleep](/docs/guides/random-time-and-sleep) for `sleep`.
+- [Files](/docs/guides/working-with-files) for the async `fs` module.

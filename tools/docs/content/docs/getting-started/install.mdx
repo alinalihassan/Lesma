@@ -1,32 +1,80 @@
 ---
 title: Installing Lesma
-description: |
-  Install a release with the official script, or build the compiler and language server from source.
-category: First steps
+description: Get the lesma compiler on macOS or Linux, from a release archive or from source.
 ---
 
-You can use Lesma in two ways: install a **prebuilt release** (fastest), or **build from source** (for contributors and bleeding-edge features).
+This page explains how to get a working `lesma` command and check that it runs. Lesma runs on
+macOS and Linux; Windows is not supported. To try the language without installing anything, use the
+[playground](/playground), which runs the compiler in your browser.
 
-## Quick install (release)
+<Callout type="warn">
+The most recent release archive (v0.18.1, from 2023) is much older than the language these pages
+describe: it lacks features most examples here use, such as string interpolation. Until a new
+release is published, [build the compiler from source](/docs/getting-started/build-from-source).
+</Callout>
 
-Run the installer script from the Lesma repository. It downloads the latest release for your platform and lays out the `lesma` binary and standard library:
+## Install a release
+
+Each [GitHub release](https://github.com/alinalihassan/Lesma/releases) has an archive per platform
+with the `lesma` executable and the standard library. The install script downloads the latest one
+for your system into `~/.lesma` and offers to add `~/.lesma/bin` to your `PATH` in `~/.bashrc` and
+`~/.zshrc`:
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)"
 ```
 
-Verify the install:
+The script needs `curl` and `wget`, and only knows about the x86_64 archives. To add Lesma to your
+`PATH` without being asked, pass `--non-interactive`:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)" -- --non-interactive
+```
+
+## Build from source
+
+Building takes a C++ compiler, CMake and Ninja. The first build also compiles LLVM, once: about
+five minutes on a 15-core Mac, longer on smaller machines.
+[Build From Source](/docs/getting-started/build-from-source) has the steps. The compiler ends up in `build/Debug/lesma` (or `build/Release/lesma`); put that directory
+on your `PATH`, or link the executable into a directory that is on it, such as `~/.local/bin`:
+
+```bash
+ln -s "$PWD/build/Release/lesma" ~/.local/bin/lesma
+```
+
+A compiler built this way reads the standard library from the checkout it was built from, so
+edits to `src/stdlib` take effect without a rebuild. If that checkout is gone, it uses the copy of
+the standard library built into the executable.
+
+## Check the installation
 
 ```bash
 lesma --version
 ```
 
-## Build From Source
+Then save a one-line program and run it:
 
-If you develop the compiler or need a custom build, see [Build From Source](/docs/getting-started/build-from-source) for dependencies, cloning, and CMake presets.
+```bash
+echo 'print("Hello from Lesma")' > hello.les
+lesma run hello.les
+```
 
-## Next steps
+```text
+Hello from Lesma
+```
 
-- [A Tour of Lesma](/docs/getting-started/tour) — walk through a longer example and how programs start.
-- [Hello World](/docs/getting-started/first-program) — minimal `.les` file and `lesma run`.
-- [Editor & Language Server](/docs/getting-started/editor-lsp) — VS Code and `lesma-lsp`.
+## What lives where
+
+| Path | Contents |
+| --- | --- |
+| `~/.lesma/bin`, `~/.lesma/stdlib` | A release installed by the script. |
+| `~/.lesma/cache` | Compiled objects, reused when a program or module has not changed. Safe to delete. |
+| `~/.lesma/toolchain` | The LLVM build used to compile Lesma from source. |
+
+To uninstall a release, delete `~/.lesma` and remove the `PATH` line the script added to your shell
+startup files.
+
+## See also
+
+- [Hello World](/docs/getting-started/first-program)
+- [Editor & Language Server](/docs/getting-started/editor-lsp)

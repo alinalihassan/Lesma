@@ -2,10 +2,10 @@
   "pages": [
     "why-lesma",
     "install",
-    "build-from-source",
-    "tour",
     "first-program",
+    "tour",
+    "playground",
     "editor-lsp",
-    "playground"
+    "build-from-source"
   ]
 }

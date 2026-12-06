@@ -1,229 +1,440 @@
 ---
 title: Types
-description: |
-  Static typing, annotations, inference, unions, narrowing, casts, built-ins, and runtime `is` checks.
-category: Language
+description: The built-in types, optionals and null, union types, any, type aliases, and converting between types with as and is.
 ---
 
-Lesma is **statically typed**: every expression has a type known at compile time, and the type checker rejects invalid combinations before codegen.
+Lesma is statically typed: every value has a type the compiler knows before the program runs, and code that mixes types incorrectly does not compile. This page walks through the types you will use every day and the tools for moving between them.
 
-## Type annotations
+## Overview
 
-**Type annotations** are explicit types written next to parameters, return types, fields, and locals. They tell the checker what shape of value is allowed—they are not metadata decorators attached to declarations.
+| Type | Values | Example |
+| --- | --- | --- |
+| `int` | 64-bit signed integers | `42`, `-7`, `0xFF` |
+| `int8` `int16` `int32` `int64` | signed integers of that many bits (`int64` is `int`) | `let b: int8 = -3` |
+| `uint` `uint8` `uint16` `uint32` `uint64` | unsigned integers (`uint` is `uint64`) | `let b: uint8 = 255` |
+| `float` | 64-bit floating point (`float64` is the same type) | `3.14`, `1e-9` |
+| `float32` | 32-bit floating point, mainly for C libraries | `x as float32` |
+| `bool` | `true` and `false` | `n > 0` |
+| `str` | text, as UTF-8 bytes | `"hello"` |
+| `list<T>` | a growable sequence of `T` | `[1, 2, 3]` |
+| `dict<K, V>` | a map from keys `K` to values `V` | `{"a": 1}` |
+| `(A, B, ...)` | a tuple: a fixed group of values | `(1, "one")` |
+| `T?` | a `T` or `null` | `let n: int? = null` |
+| `A \| B` | a value of one of several types | `let id: int \| str = 7` |
+| `any` | a value of any type, checked at run time | `let v: any = 1` |
+| `func(A) -> R` | a function value | `func(x: int) => x * 2` |
+| `void` | no value: the result of a function that returns nothing | `func log() -> void` |
 
-Function parameters, return types, fields, and locals can carry explicit types:
+Your own [classes](/docs/language/classes), [enums](/docs/language/enums) and [traits](/docs/language/traits-generics) are types too, and so are raw pointers (`*int`), which belong to [FFI](/docs/language/ffi) code.
+
+## Numbers
+
+An integer literal is an `int` and a literal with a fractional part or exponent is a `float`. Use an annotation or `as` to get one of the sized types:
 
 ```les
-func clamp(value: int, lo: int, hi: int) -> int {
-    if value < lo {
-        return lo
-    }
-    if value > hi {
-        return hi
-    }
-    return value
+let count = 42 // int
+let ratio = 0.25 // float
+let level: uint8 = 200
+let offset: int16 = -1200
+
+print("${count} ${ratio} ${level} ${offset}")
+```
+
+```text
+42 0.25 200 -1200
+```
+
+A few rules worth knowing:
+
+- Integer division truncates toward zero: `7 / 2` is `3`, and `-7 / 2` is `-3`.
+- Combining an integer and a float in arithmetic gives a float (`7 / 2.0` is `3.5`). Combining two integer types gives the wider one, and an integer literal counts as an `int`.
+- Integers wrap around on overflow, like C's fixed-size integers: an `int8` holding `127` plus `int8` `1` is `-128`.
+- An integer literal must fit its type: `let b: uint8 = 256` is rejected with "Integer literal 256 does not fit in uint8".
+- `print` writes a float with up to six significant digits: `1.0 / 3.0` prints as `0.333333`, `100.0` as `100`.
+
+```les
+let small: int8 = 127
+let one: int8 = 1
+print(small + one)
+
+var counter: uint8 = 255
+counter += 1
+print(counter)
+
+print(7 / 2)
+print(7 / 2.0)
+print(1.0 / 3.0)
+```
+
+```text
+-128
+0
+3
+3.5
+0.333333
+```
+
+## Booleans
+
+`bool` has two values, `true` and `false`. Conditions in `if` and `while` must be a `bool`: Lesma does not treat `0`, `""` or `null` as false, so write the comparison out (`if count > 0`, not `if count`).
+
+```les
+let age = 20
+let isAdult = age >= 18
+let hasTicket = false
+
+print(isAdult and not hasTicket)
+```
+
+```text
+true
+```
+
+## Strings
+
+`str` holds text as a sequence of UTF-8 bytes. Strings are written in double quotes, joined with `+`, compared with `==` and `<`, and can embed values with `${...}`:
+
+```les
+let language = "Lesma"
+let message = "Hello, " + language + "!"
+
+print(message)
+print("${language} has ${language.len()} letters")
+print(language.toUpper())
+```
+
+```text
+Hello, Lesma!
+Lesma has 5 letters
+LESMA
+```
+
+`len()` counts bytes, so `"日本".len()` is `6`. Indexing a string (`text[0]`) gives a one-byte `str`, and a `for` loop over a string visits its bytes as `uint8` values. The [Strings guide](/docs/guides/strings) lists every method; [Literals and Operators](/docs/language/literals#strings) covers escapes and interpolation.
+
+## Lists and dicts
+
+`list<T>` is an ordered, growable sequence, and `dict<K, V>` maps keys to values and remembers the order keys were added:
+
+```les
+var languages = ["C", "Rust"]
+languages.push("Lesma")
+print(languages)
+print(languages[2])
+
+var stars = {"C": 5, "Rust": 4}
+stars["Lesma"] = 5
+print(stars["Rust"])
+print(stars.get("Go"))
+```
+
+```text
+["C", "Rust", "Lesma"]
+Lesma
+4
+null
+```
+
+The element types are inferred from a literal; an empty one needs an annotation (`var names: list<str> = []`). Reading past the end of a list stops the program with `Index out of range`, and reading a missing key with `stars["Go"]` stops it too; `get` returns an optional instead, which is `null` when the index or key is missing. The [Collections guide](/docs/guides/collections) covers every method, and [Tuples](/docs/language/tuples) covers fixed groups of values like `(int, str)`.
+
+## Optionals and null
+
+A value that might be missing has an optional type, written `T?`. It holds either a `T` or `null`. Only optional types accept `null`: `let n: int = null` is a compile error.
+
+```les
+func findUser(id: int) -> str? {
+  if id == 1 {
+    return "ada"
+  }
+  return null
+}
+
+print(findUser(1))
+print(findUser(2))
+```
+
+```text
+ada
+null
+```
+
+You cannot use an optional as if it were the value inside it. Calling a method on a `str?` or doing arithmetic with an `int?` does not compile:
+
+```les nocheck
+let name = findUser(2)
+print(name.toUpper())
+```
+
+```text
+Error: Calling a method on a union requires every variant to be a class type
+```
+
+(The message mentions a union because `str?` is shorthand for the union `str | null`.) There are two ways to get at the value.
+
+### Provide a fallback with `??`
+
+`a ?? b` is `a` when it is not `null`, and `b` otherwise. The fallback must have the optional's inner type. `??=` assigns only when a variable is `null`:
+
+```les
+let scores: dict<str, int> = {"ada": 12}
+
+let mine = scores.get("ada") ?? 0
+let yours = scores.get("bob") ?? 0
+print("${mine} ${yours}")
+
+var nickname: str? = null
+nickname ??= "anonymous"
+print(nickname)
+```
+
+```text
+12 0
+anonymous
+```
+
+### Check for null
+
+After you compare an optional with `null` (or test it with `is null`), the compiler narrows its type: inside the branch where it cannot be `null`, it is the plain type. When a branch ends with `return`, `break`, `continue` or `exit`, the narrowing carries on to the code after the `if`:
+
+```les
+func findUser(id: int) -> str? {
+  if id == 1 {
+    return "ada"
+  }
+  return null
+}
+
+func greet(id: int) -> str {
+  let name = findUser(id)
+  if name == null {
+    return "no user ${id}"
+  }
+  // From here on, `name` is a str.
+  return "hello, ${name.toUpper()}"
+}
+
+print(greet(1))
+print(greet(2))
+```
+
+```text
+hello, ADA
+no user 2
+```
+
+`if name != null { ... }` and `if name is str { ... }` narrow the same way inside their block.
+
+## Union types
+
+A union type `A | B` holds a value of any of its member types. It is useful for a result that can be one of a few shapes. `T?` is the union `T | null`.
+
+To use the value, test which type it holds with `is`. Inside the branch, the variable has that type:
+
+```les
+func parsePort(text: str) -> int | str {
+  let n = text.parseInt()
+  if n == null {
+    return "not a number: ${text}"
+  }
+  if n < 1 or n > 65535 {
+    return "out of range: ${n}"
+  }
+  return n
+}
+
+for text in ["8080", "http", "70000"] {
+  let result = parsePort(text)
+  if result is int {
+    print("port ${result}")
+  } else {
+    print("error: ${result}")
+  }
 }
 ```
 
-When types can be inferred reliably, you can omit annotations on locals:
+```text
+port 8080
+error: not a number: http
+error: out of range: 70000
+```
+
+How narrowing works:
+
+- Inside `if x is T { ... }`, `x` has type `T`. `is not` narrows the other way.
+- In the `else` of a two-member union, `x` has the other member's type. With three or more members, chain `else if x is U` or return early after each check; the type left over after the last check is the remaining member.
+- An `and` keeps the narrowing for its right side: `if x is int and x > 7`.
+- Assigning a new value to `x` ends the narrowing.
+
+A union value cannot be printed or used in arithmetic before it is narrowed. The member order does not matter (`int | str` and `str | int` are the same type), and a value of any member type can be assigned to the union.
+
+If every member of a union is a class with a method of the same name and signature, you can call that method without narrowing:
 
 ```les
-let n = 40 + 2
+class Cat {
+  func sound() -> str {
+    return "meow"
+  }
+}
+
+class Dog {
+  func sound() -> str {
+    return "woof"
+  }
+}
+
+let pets: list<Cat | Dog> = [Cat(), Dog()]
+for pet in pets {
+  print(pet.sound())
+}
 ```
+
+```text
+meow
+woof
+```
+
+[Enums](/docs/language/enums) with payloads are the other way to model "one of several shapes", and `match` checks that you handled every variant.
+
+## `any`
+
+A variable of type `any` can hold a value of any type. The compiler no longer knows what is inside, so you test it with `is` and take the value out with `as`, which is checked when the program runs:
+
+```les
+let values: list<any> = [42, "hello", 2.5]
+
+for value in values {
+  if value is int {
+    print("int: ${value as int}")
+  } else if value is str {
+    print("str: ${value as str}")
+  } else {
+    print("something else")
+  }
+}
+```
+
+```text
+int: 42
+str: hello
+something else
+```
+
+Unlike a union, `is` does not narrow an `any`: you still write `value as int`. A cast to the wrong type stops the program with `Runtime cast from any failed`. Prefer a union or a [trait](/docs/language/traits-generics) when you know the possible types; `any` is for values that really can be anything, such as parsed JSON.
 
 ## Type aliases
 
-Use **`type`** to give a reusable name to another type expression:
+`type Name = ...` gives a name to a type. An alias is the type it names, not a new type, so values move freely between the two:
 
 ```les
-type Small = int | bool
-type Word = str
-type Numbers = list<int>
-```
+type UserId = int
+type Shape = Circle | Square
+type Transform = func(str) -> str
 
-Aliases are **compile-time only**: they improve readability and API design, but they do not create a
-new runtime wrapper or a distinct nominal type.
-
-You can export and import type aliases like other top-level declarations:
-
-```les
-export type MaybeNum = int?
-export type JsonText = str
-```
-
-Lesma also supports self-referential aliases when the aliased type can be resolved recursively.
-
-## Pointers
-
-Pointer types use a leading `*`. They show up in low-level code and in [FFI](/docs/language/ffi) declarations:
-
-```les
-var x: int = 5
-let x_ptr: *int = &x
-*x_ptr = 6 // x is now 6
-```
-
-## Generics
-
-Functions and classes can take type parameters. A minimal generic function:
-
-```les
-func identity<T>(x: T) -> T {
-    return x
-}
-```
-
-See [Traits & Generics](/docs/language/traits-generics) for traits, bounds, and class-level generics.
-
-## Function types
-
-**Function types** describe callable values: parameters as a parenthesized list of types, optional **`-> returnType`**. If you omit **`->`**, the return type is **`void`**:
-
-```les
-func run_twice(callback: func(int)) {
-    callback(1)
-    callback(2)
+class Circle {
+  var radius: float
 }
 
-let printer: func(int) = func(n: int) {
-    print("${n}")
-}
-```
-
-Use **`func(T1, T2) -> R`** in annotations; [lambda expressions](/docs/language/functions#lambdas) produce values of these types.
-
-## Union types (`|`)
-
-A **union type** **`T1 | T2 | …`** is a single value type: at runtime each value remembers which variant it holds (a tag) and stores a payload large enough for the largest member. Use **`|`** between types in annotations (and anywhere a type is written):
-
-```les
-var u: int | float = 7
-var v: float | int = 3.5
-```
-
-For the common nullable case, **`T?`** is shorthand for **`T | null`**:
-
-```les
-var maybeCount: int? = null
-var maybeName: str? = str("lesma")
-```
-
-The compiler **normalizes** unions: member types are **deduplicated** and sorted into a **canonical order** (stable in a given compiler version). So **`int | float`** and **`float | int`** are the **same** type, with the same tag assignment and layout.
-
-**Supported members** in normal code are the scalar primitives **`int`**, **`float`**, **`float32`**, **`bool`**, **`null`**, and **class** types — including stdlib **`str`**, generic classes like **`list<T>`**, and your own classes (classes are passed by value in the ABI; the union stores the class layout). Other forms (arbitrary pointer unions as a single tagged union, tuples in unions, stdlib-internal type forms in unions, etc.) may be rejected.
-
-A value of type **`T`** is assignable to **`T | U | …`** when it is assignable to **at least one** member: the compiler **wraps** it with the correct tag. Calls and assignments use the same rules.
-
-The **`null`** literal is only assignable where the target type explicitly includes the **`null`** arm, such as **`T?`** or **`T | null`**. Assigning **`null`** to a non-optional type is a type error.
-
-For the common “default when null” case, use **`??`** with an optional on the left and a value of
-the payload type on the right:
-
-```les
-let count: int? = null
-let value = count ?? 0
-```
-
-The right-hand fallback must match the optional payload type. For example, **`int? ?? 0`** is
-valid, but **`int? ?? "hello"`** is a type error.
-
-## Flow narrowing (`if` + `is`)
-
-When a variable’s static type is a **union** and you branch on **`x is SomeType`** or
-**`x is not SomeType`**, the checker **narrows** the type of **`x`** inside certain blocks. This
-includes nullable unions such as **`T?`**:
-
-- **`if x is T { … }`**: inside the **then** block, **`x`** has type **`T`** (when **`T`** is a member of the union).
-- **`else`** attached to **`if x is T`** when the union has **exactly two** members: in the **else** block, **`x`** has the **other** member type.
-- After the full **`if`** (or when code is **not** inside such a branch), **`x`** is again the **full** union.
-
-Narrowing applies to storage-backed expressions the checker can tie to a stable location, including
-simple variables and common access paths like fields and subscripts.
-
-Logical conditions can preserve narrowing too:
-
-```les
-var x: int | str = 9
-if x is int and x > 7 {
-    let narrowed: int = x
-}
-```
-
-**Important:** narrowing applies to code **inside** the **`if` / `else` blocks**. A statement that comes **after** the closing brace of **`if x is T { … }`** but is **not** inside an **`else { … }`** is still in the outer scope, so **`x`** is **not** narrowed there. Use an explicit **`else { … }`** when you need the complement type:
-
-```les
-func f(x: int | float) -> int {
-    if x is float {
-        return 0
-    } else {
-        return x + 1
-    }
-}
-```
-
-For **`is not`** with a two-member union, the checker narrows analogously (then-branch to “not that member”, else-branch to that member when applicable).
-
-## Shared methods on class unions
-
-If **every** class member of a union defines a method with the **same name** and **compatible** signatures (including the same return type), you can call that method **without** narrowing:
-
-```les
-class A {
-    func new() {}
-    func id() -> int { return 1 }
-}
-class B {
-    func new() {}
-    func id() -> int { return 2 }
+class Square {
+  var side: float
 }
 
-func pick() -> int {
-    var x: A | B = A()
-    return x.id()
+func area(shape: Shape) -> float {
+  if shape is Circle {
+    return 3.14159 * shape.radius * shape.radius
+  }
+  return shape.side * shape.side
 }
+
+let id: UserId = 7
+let plain: int = id
+let shout: Transform = func(s: str) => s.toUpper()
+
+print(plain)
+print(area(Circle(1.0)))
+print(area(Square(2.0)))
+print(shout("hey"))
 ```
 
-The same idea applies when both classes **implement a trait** and you call a **required** method: **`x.say()`** can type-check on **`Frog | Toad`** when both implement **`Speaker`**.
+```text
+7
+3.14159
+4
+HEY
+```
 
-## `is` and `is not`
+An alias can refer to itself, which is how recursive data is described: `type Json = null | bool | float | str | list<Json> | dict<str, Json>`. Aliases can be exported like other top-level declarations ([Modules](/docs/language/modules)).
 
-**`is`** and **`is not`** compare a value to a type and produce **`bool`**.
+## Converting with `as`
 
-- If the left-hand expression has a **union** type, the check uses the **runtime tag**: **`x is int`** is true exactly when the stored variant is **`int`** (per the canonical member list).
-- For **non-union** values (for example pointers and classes in the usual **`p is *T`** style), the compiler keeps the existing **static** comparison behavior.
+Lesma does not convert between numeric types on its own when you assign: assigning an `int` variable to a `float` one is an error. Convert explicitly with `as`:
+
+```les nocheck
+let count = 7
+let half: float = count / 2
+```
+
+```text
+Error: Variable initializer type int is not assignable to declared type float
+```
 
 ```les
-var x: int = 5
-let p: *int = &x
+let count = 7
+let half = count as float / 2.0
+print(half)
 
-if p is not *int {
-    exit(1)
-}
+print(3.99 as int) // truncates toward zero
+print(-3.99 as int)
+print(300 as uint8) // keeps the low 8 bits
+print(-1 as uint8)
+
+let level: uint8 = 200
+print(level as int + 100)
 ```
 
-The right-hand side must be a **type** the compiler accepts in that position. For a union **`x`**, **`x is U`** requires **`U`** to be one of the union’s members (after normalization). You can still test other type forms where the checker allows them (for example **`list<int>`**) when the left-hand type is not a union.
+```text
+3.5
+3
+-3
+44
+255
+300
+```
 
-## `as` casts
+| Conversion | What happens |
+| --- | --- |
+| integer to `float` / `float32` | the nearest floating-point value |
+| float to an integer type | the fractional part is dropped (toward zero) |
+| wider integer to narrower | the high bits are dropped, so the value wraps |
+| narrower integer to wider | the value is kept (sign-extended for signed types) |
+| `any` to `T` | checked at run time; stops the program if the value is not a `T` |
 
-Numeric and other conversions can be written with **`as`**, when the conversion is defined by the type checker:
+`as` does not parse text: `"12" as int` is rejected with "Cannot cast from str to int". Use `"12".parseInt()`, which returns an `int?` that is `null` when the text is not a number, and `"${n}"` to turn a number into a string.
+
+`as` binds more tightly than arithmetic, so `count as float / 2.0` means `(count as float) / 2.0`.
+
+## Checking types with `is`
+
+`x is T` is a `bool`: whether `x` currently holds a `T`. On a union, an optional or `any` it checks the value at run time; on a plain type the answer is known when compiling. `x is not T` is its negation.
 
 ```les
-let y: float = 101.5
-let z: int = y as int
+let maybe: int? = 5
+let mixed: int | str = "seven"
+let anything: any = 2.5
+
+print(maybe is null)
+print(mixed is str)
+print(anything is float)
+print(anything is not int)
 ```
 
-## IDE support (LSP)
+```text
+false
+true
+true
+true
+```
 
-When **`lesma-lsp`** is enabled, **hover** on an identifier can show the **flow-narrowed** type (for example **`int`** on **`x`** inside an **`else`** branch after **`x is float`**), not only the declared **`int | float`**.
+## See also
 
-**Go to definition** on a method name called on a **class union** (for example **`x.id()`** on **`A | B`**) may return **multiple locations**—one per implementing class—so you can jump to **`A::id`** or **`B::id`**.
-
-## Next steps
-
-- [Modules](/docs/language/modules) for exporting and importing aliases.
-- [Control flow](/docs/language/control-flow) for **`if` / `else`** structure used with narrowing.
-- [Enums](/docs/language/enums) and [Tuples](/docs/language/tuples) for more type forms.
-- [Foreign Function Interface](/docs/language/ffi) for `func extern` and C-compatible types.
-- [Functions](/docs/language/functions)
-- [Classes](/docs/language/classes)
-- [Traits & Generics](/docs/language/traits-generics) for trait methods on union receivers.
+- [Literals and Operators](/docs/language/literals): writing values of these types and the operators that work on them.
+- [Functions](/docs/language/functions#function-types): function types and lambdas.
+- [Traits and Generics](/docs/language/traits-generics): generic types such as `list<T>` and writing your own.

@@ -1,90 +1,157 @@
 ---
-title: Language reference
-description: |
-  One-page lookup: reserved keywords, operator precedence, implicit prelude from base.les, import
-  forms, and how names resolve—alongside the narrative tutorials.
-category: Language
+title: Language Reference
+description: Compact tables of Lesma's keywords, operators, built-in types, prelude functions and import forms, with links to the pages that explain them.
 ---
 
-Use the [language tutorials](/docs/language/literals) to learn features; use this page when you need a **compact fact**.
+This page is for looking things up. Each table links to the page that explains the feature.
 
 ## Keywords
 
-Reserved identifiers come from the compiler’s keyword table (everything below is always a keyword, not a user-chosen name).
+These words are reserved and cannot be used as names.
 
-**Control flow:** `if`, `else` (and **`else if`** as two tokens), `match`, `while`, `for`, `break`, `continue`, `return`, `defer` (deferred statements run when the enclosing function or module finishes, **LIFO**—last `defer` first—after the `return` value is computed). Example with C **`fopen`/`fclose`**: [Control flow → Defer](/docs/language/control-flow#defer).
+| Keyword | Use | Page |
+| --- | --- | --- |
+| `let`, `var` | declare a constant or a variable | [Variables](/docs/language/variables) |
+| `func` | declare a function, write a lambda or a function type | [Functions](/docs/language/functions) |
+| `async`, `await` | declare an async function, wait for a task | [Functions](/docs/language/functions#async-functions) |
+| `return` | leave a function, optionally with a value | [Control Flow](/docs/language/control-flow#return-and-exit) |
+| `if`, `else` | conditional branches (`else if` for a chain) | [Control Flow](/docs/language/control-flow#if-and-else) |
+| `while` | loop while a condition holds | [Control Flow](/docs/language/control-flow#while) |
+| `for`, `in` | loop over a range or collection | [Control Flow](/docs/language/control-flow#for-loops) |
+| `break`, `continue` | leave a loop, skip to its next pass | [Control Flow](/docs/language/control-flow#break-and-continue) |
+| `match` | choose an arm by value or enum variant | [Control Flow](/docs/language/control-flow#match) |
+| `defer` | run a statement when the function ends | [Control Flow](/docs/language/control-flow#defer) |
+| `class` | declare a class | [Classes](/docs/language/classes) |
+| `private`, `static`, `overload` | class member modifiers | [Classes](/docs/language/classes) |
+| `super` | the superclass's constructor or methods | [Classes](/docs/language/classes) |
+| `operator` | declare an operator method | [Classes](/docs/language/classes) |
+| `enum` | declare an enum | [Enums](/docs/language/enums) |
+| `trait`, `impl` | declare a trait, implement one | [Traits and Generics](/docs/language/traits-generics) |
+| `type` | declare a type alias | [Types](/docs/language/types#type-aliases) |
+| `import`, `from`, `export` | use and share code between files | [Modules](/docs/language/modules) |
+| `extern` | declare a C function | [FFI](/docs/language/ffi) |
+| `and`, `or`, `not` | logical operators | [Literals and Operators](/docs/language/literals#logical-operators) |
+| `is`, `as` | type test (`is`, `is not`) and conversion | [Types](/docs/language/types#converting-with-as) |
+| `true`, `false`, `null` | literal values | [Literals and Operators](/docs/language/literals#booleans-and-null) |
+| `this` | reserved, unused (methods use `self`) | |
 
-**Bindings and declarations:** `let`, `var`, `func` (named functions, **`func(...)`** function types, and **`func(`**…**`) =>`** / **`func(`**…**`) {`** … **`}`** [lambdas](/docs/language/functions#lambdas)), `class`, `enum`, `trait`, `impl`, `type`.
+The built-in type names in the next section are keywords too. `self`, `new`, `str`, `list` and `dict` are not keywords: `self` is the receiver inside methods, `new` is the name of a constructor, and the others are classes from the prelude.
 
-**Class and enum members:** `private` (field, method, or constructor visible only in the class that declares it), `static` (member belongs to the type rather than an instance), `overload` (mark a method that **replaces** a superclass method with the same name; without `overload`, reusing the name is an error). See [Classes → Private and overload](/docs/language/classes#private-and-overload).
+## Built-in types
 
-**Modules:** `import`, `from`, `export`, `extern`.
+| Type | Description | Page |
+| --- | --- | --- |
+| `int` (`int64`), `int8`, `int16`, `int32` | signed integers | [Types](/docs/language/types#numbers) |
+| `uint` (`uint64`), `uint8`, `uint16`, `uint32` | unsigned integers | [Types](/docs/language/types#numbers) |
+| `float` (`float64`), `float32` | floating point | [Types](/docs/language/types#numbers) |
+| `bool` | `true` or `false` | [Types](/docs/language/types#booleans) |
+| `str` | UTF-8 text | [Strings](/docs/guides/strings) |
+| `list<T>`, `dict<K, V>` | growable list, ordered map | [Collections](/docs/guides/collections) |
+| `(A, B)` | tuple | [Tuples](/docs/language/tuples) |
+| `T?` | `T` or `null` | [Types](/docs/language/types#optionals-and-null) |
+| `A \| B` | union | [Types](/docs/language/types#union-types) |
+| `any` | any value, checked at run time | [Types](/docs/language/types#any) |
+| `func(A) -> R` | function value | [Functions](/docs/language/functions#function-types) |
+| `void` | no value | [Functions](/docs/language/functions#declaring-and-calling) |
+| `*T`, `cstr` | raw pointer, C string | [FFI](/docs/language/ffi) |
 
-**Types:** `void`, `bool`, `int`, `int8`, `int16`, `int32`, `int64`, `uint`, `uint8`, `uint16`, `uint32`, `uint64`, `float`, `float32`, `float64`, `cstr`. (`int`/`int64` and `uint`/`uint64` and `float`/`float64` are aliases.)
+## Operators
 
-**Literals / values:** `true`, `false`, `null`.
+From the tightest binding to the loosest. Operators on one row group left to right, except `??`, which groups right to left.
 
-**Optional types:** postfix **`?`** in type position is shorthand for **`T | null`**.
-
-**Expressions:** `and`, `or`, `not`, `in`, `is`, **`is not`** (after `is`), `as`, `??`, **`=>`** (lambda expression body after `func(...)`), `operator`, `super`. **`this`** is reserved; ordinary methods and operators use **`self`** for the receiver ([Classes](/docs/language/classes)).
-
-**User names:** Any other identifier spelling is yours. Types like **`str`** come from the prelude, not the keyword list.
-
-## Operators and precedence
-
-From tight binding to loose (see `Parser.cpp`):
-
-| Level | Operators |
+| Operators | Meaning |
 | --- | --- |
-| Postfix | **`.`** (member), **`[]`** (subscript). A call **`f(args)`** parses with the callee, then postfix can follow. |
-| Unary | **`-`**, **`!`**, **`not`**, **`*`**, **`&`** (prefix; chains inward). |
-| Cast | **`as`** (chains left-to-right). |
-| Power | **`**`** |
-| Multiplicative | **`*`**, **`/`**, **`%`** |
-| Additive | **`+`**, **`-`** |
-| Nil-coalescing | **`??`** |
-| Comparison | **`==`**, **`!=`**, **`<`**, **`<=`**, **`>`**, **`>=`** |
-| Type test | **`is`**, **`is not`** (right-hand side is a **type**). |
-| Logical | **`and`**, then **`or`** |
+| `x.y` `f(x)` `x[i]` | member access, call, index |
+| `-x` `!x` `~x` `*p` `&x` `await t` | negate, logical not, bitwise complement, dereference, address of, await |
+| `as` | conversion |
+| `**` | power |
+| `*` `/` `%` | multiply, divide, remainder |
+| `+` `-` | add (or join strings), subtract |
+| `<<` `>>` | shift |
+| `&` | bitwise and |
+| `^` | bitwise xor |
+| `\|` | bitwise or |
+| `??` | null fallback |
+| `==` `!=` `<` `<=` `>` `>=` `is` `is not` | comparison, type test |
+| `not` | logical not |
+| `and` | logical and (short-circuits) |
+| `or` | logical or (short-circuits) |
 
-**`=`** and compound assignments (**`+=`**, **`-=`**, …) are statements, not expression operators ([Variables](/docs/language/variables)).
+Assignment is a statement: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `**=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, and `??=` (assign if `null`). Details and examples: [Literals and Operators](/docs/language/literals#precedence). Classes can define most operators for their own types ([Classes](/docs/language/classes)).
 
-**`..`** is the integer **range** literal token.
+## Literals
 
-Comparison and arithmetic operators may resolve to **instance methods** (`__operator_*`) when the typechecker allows it ([Traits & Generics](/docs/language/traits-generics)).
+| Literal | Example | Type |
+| --- | --- | --- |
+| decimal, binary, octal, hex integer | `42`, `0b1010`, `0o755`, `0xFF` | `int` (`uint64` above the `int` range) |
+| float | `3.14`, `1e-9`, `2.5E3` | `float` |
+| boolean | `true`, `false` | `bool` |
+| null | `null` | an optional or union with `null` |
+| string | `"text"`, `"sum: ${a + b}"` | `str` |
+| list | `[1, 2, 3]` | `list<int>` |
+| dict | `{"a": 1}` | `dict<str, int>` |
+| tuple | `(1, "one")` | `(int, str)` |
+| lambda | `func(x: int) => x * 2` | `func(int) -> int` |
 
-## Built-ins and prelude
+String escapes: `\n` `\t` `\r` `\"` `\'` `\\` `\$` `\e` `\b` `\0`. See [Literals and Operators](/docs/language/literals).
 
-Except when compiling **`base.les` itself**, every module **implicitly** loads **`base.les`**. All **exported** names from that file are in scope without **import**.
+## The prelude
 
-Common prelude items include: **`print`**, **`input`**, **`exit`**, **`range`**, generic **`list`**, **`str`**, **`dict`**, **`file`**, **`Iterator`**, **`Iterable`**, **`Display`**, and **`Result`**. The source of truth is **`src/stdlib/base.les`** in the repository.
+These names are available in every file without an import. They are defined in the standard library's `base.les`.
 
-**`range`:** **`range(stop)`** is **`range(1, stop, 1)`** (default start is **1**). Two- and three-argument forms use an **exclusive** stop and optional step; **step 0** yields no iterations.
+| Name | What it does | Page |
+| --- | --- | --- |
+| `print(value)` | write a value and a newline to standard output; accepts strings, numbers, `bool`s, lists, optionals and `Display` values | [Console I/O](/docs/guides/console-io) |
+| `input()`, `input(prompt)` | read a line from standard input, without the newline | [Console I/O](/docs/guides/console-io) |
+| `exit(code)` | stop the program with an exit status | [Control Flow](/docs/language/control-flow#return-and-exit) |
+| `range(stop)`, `range(start, stop)`, `range(start, stop, step)` | integers for a `for` loop; `stop` is exclusive and `range(stop)` starts at 1 | [Control Flow](/docs/language/control-flow#over-a-range-of-numbers) |
+| `random(a, b)` | a pseudorandom integer between `a` and `b`, inclusive | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
+| `chr(byte)`, `ord(text)` | the one-byte string for a byte value, and back | [Strings](/docs/guides/strings) |
+| `str`, `StringBuilder` | text, and building text piece by piece | [Strings](/docs/guides/strings) |
+| `list<T>`, `dict<K, V>` | collections | [Collections](/docs/guides/collections) |
+| `file` | read, write and delete files | [Working with Files](/docs/guides/working-with-files) |
+| `Result<T, E>` | an enum of `Ok(T)` or `Err(E)` | [Enums](/docs/language/enums) |
+| `Display` | trait for values that can be printed and interpolated | [Traits and Generics](/docs/language/traits-generics) |
+| `Iterable<T>`, `Iterator<T>` | traits for values a `for` loop can walk | [Traits and Generics](/docs/language/traits-generics) |
 
-Some list and string behavior lowers to **compiler intrinsics** that are not part of the everyday language surface. Prefer **`list`** and **`str`** APIs in normal code.
+## Standard library modules
 
-## Imports
+| Import | Contents | Page |
+| --- | --- | --- |
+| `import math` | `abs`, `floor`, `ceil`, `round`, trigonometry and more | [Math](/docs/guides/math) |
+| `import time` | `sleep` | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
+| `import fs` | async file functions | [Working with Files](/docs/guides/working-with-files) |
+| `import json` | parse and write JSON | [JSON](/docs/guides/json) |
+| `import thread` | tasks, `spawn`, mutexes, channels | [Threads and Async](/docs/guides/threads) |
 
-```les
-import "path.les"
-from "helpers.les" import foo, bar
-from math import sqrt
-from time import sleep as delay
-from "helpers.les" import *
-```
+The [standard library overview](/docs/guides/overview) describes each module.
 
-- Quoted paths resolve relative to the **importing file** (or stdlib roots for bundled modules).
-- **`from math import …`** uses a **module name** for stdlib discovery.
+## Import forms
 
-Only **exported** declarations are visible to importers. Star imports bring every export into scope—watch for name clashes ([Modules & Imports](/docs/language/modules)).
+| Form | Brings into scope |
+| --- | --- |
+| `import math` | the module as `math`: `math.floor(x)` |
+| `import math as m` | the module under another name: `m.floor(x)` |
+| `from math import floor, ceil` | the listed names, used unqualified: `floor(x)` |
+| `from math import floor as down` | a name under another name |
+| `from math import *` | every exported name |
+| `import "shapes.les"` | your own file as a module named `shapes` |
+| `from "util/strings.les" import pad` | names from your own file |
 
-## Name lookup
+A quoted path is relative to the importing file; a bare name is a standard library module. Only declarations marked `export` can be imported. See [Modules](/docs/language/modules).
 
-- **Module scope** holds top-level bindings and imports; **function** / **method** bodies add inner scopes.
-- **Class** fields and methods belong to the class; use **`self`** inside methods.
-- From **`base.les`**, exported **classes** are registered so **`str`**, **`list`**, etc. work in **type** and **value** positions.
+## Declarations
 
-## See also
+| Form | Declares |
+| --- | --- |
+| `let name = value`, `var name: T = value` | a constant, a variable |
+| `func name(p: T) -> R { ... }` | a function |
+| `async func name(...) -> R { ... }` | an async function |
+| `func extern name(p: T) -> R` | a C function |
+| `class Name { ... }` | a class |
+| `enum Name { ... }` | an enum |
+| `trait Name { ... }` | a trait |
+| `type Name = T` | a type alias |
+| `export` before any of these at the top level | makes it importable |
 
-- [Why Lesma](/docs/getting-started/why-lesma) for design context.
-- [Modules & Imports](/docs/language/modules), [Types](/docs/language/types), [FFI](/docs/language/ffi).
+Functions, classes, enums, traits, type aliases and imports appear only at the top level of a file. Statements (`let`, `if`, `for`, calls, ...) can appear at the top level too: they run in order when the program starts.
