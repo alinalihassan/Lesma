@@ -1,0 +1,194 @@
+---
+title: Regular Expressions
+description: |
+  Search, match, replace, and split text with the `regex` standard library module: Python/JavaScript-style patterns, capture groups, and flags.
+category: Guides
+---
+
+The **`regex`** module is a regular-expression engine written in Lesma itself, so a pattern
+behaves the same on every platform. Compile a pattern once with **`regex.compile`**, then reuse
+the **`Regex`** for as many searches as you like.
+
+```les
+import regex
+
+let date = regex.compile("(\\d{4})-(\\d\\d)-(\\d\\d)").unwrap()
+if date is not null {
+  let m = date.search("Released on 2024-05-17.")
+  if m is not null {
+    print(m.text())               // 2024-05-17
+    print(m.group(1) ?? "")       // 2024
+    print("${m.start()}..${m.end()}") // 12..22
+  }
+}
+```
+
+Patterns are ordinary strings, so a regex backslash is written twice: `"\\d+"` is the pattern
+`\d+`.
+
+## Compiling and errors
+
+`regex.compile(pattern)` returns `Result<Regex, RegexError>`. An invalid pattern gives an error
+with a message and the byte offset of the problem:
+
+```les
+import regex
+
+match regex.compile("(\\d+") {
+  Result.Ok(re) => print("compiled ${re.pattern()}")
+  Result.Err(err) => print(err.str()) // missing ), unterminated subpattern at position 0
+}
+```
+
+`regex.compile(pattern, flags)` takes flag letters in a string (`flags` defaults to `""`, no
+flags; an unknown letter is an error):
+
+| Flag | Meaning |
+| --- | --- |
+| `"i"` | Ignore case (ASCII letters). |
+| `"m"` | Multiline: `^` and `$` also match at the start and end of each line. |
+| `"s"` | DotAll: `.` also matches `"\n"`. |
+
+The same flags can be set inside a pattern: `(?i)` for the rest of the enclosing group,
+`(?i:...)` for just that group, and `(?-i:...)` to turn one off.
+
+## Matching
+
+| Method | Returns |
+| --- | --- |
+| `re.test(text)` | `bool`: is there a match anywhere? |
+| `re.search(text, start = 0)` | The first match at or after byte offset `start`, or `null`. |
+| `re.prefixMatch(text)` | A match that starts at offset 0 (it need not reach the end), or `null`. |
+| `re.fullMatch(text)` | A match covering the whole text, or `null`. |
+| `re.findAll(text)` | Every non-overlapping match, as `list<Match>` (`.len()` counts them). |
+
+A **`Match`** has `text()` (also its `str()`), `start()` and `end()` (byte offsets), and its
+capture groups: `group(i)` (0 is the whole match) and `group("name")` return `str?` (null when the
+group did not take part), `start(i)` / `end(i)` (`i` defaults to 0, the whole match; -1 when the
+group did not take part), `groups()` (groups 1..n as `list<str>`, "" for groups that did not take
+part), and `groupCount()`. Matches have no `==` or `<`: compare their `text()`, `start()` and
+`end()`.
+
+```les
+import regex
+
+let pair = regex.compile("(?<key>\\w+)=(?<value>\\w*)").unwrap()
+if pair is not null {
+  for m in pair.findAll("a=1 b=two c=") {
+    print("${m.group("key") ?? ""} -> '${m.group("value") ?? ""}'")
+  }
+}
+```
+
+## Replacing and splitting
+
+`re.replace(text, replacement, limit = -1)` replaces the first `limit` matches, or every match
+when `limit` is negative (the default), like the `count` of Python's `re.sub`:
+`re.replace(text, r, 1)` replaces only the first. In the replacement, `$0` is the whole match,
+`$1`...`$99` a group, `$<name>` a named group, and `$$` a literal `$`. (Inside a Lesma string, `$1`
+can be written as is; only `${` starts interpolation.)
+
+```les
+import regex
+
+let email = regex.compile("(\\w+)@(\\w+)\\.com").unwrap()
+if email is not null {
+  print(email.replace("joe@home.com, ann@work.com", "$2:$1"))    // home:joe, work:ann
+  print(email.replace("joe@home.com, ann@work.com", "$2:$1", 1)) // home:joe, ann@work.com
+}
+```
+
+To compute each replacement, pass a function instead of a string:
+**`re.replace(text, f, limit = -1)`** calls `f` with each replaced `Match`, left to right
+(`regex.replace(pattern, text, f, limit)` does the same as a free function):
+
+```les
+import regex
+from regex import Match
+
+let numbers = regex.compile("\\d+").unwrap()
+if numbers is not null {
+  let doubled = numbers.replace("a1 b22 c3", func(m: Match) -> str {
+    return "${(m.text().parseInt() ?? 0) * 2}"
+  })
+  print(doubled) // a2 b44 c6
+}
+```
+
+`re.split(text, limit = 0)` splits around the first `limit` matches, or every match when `limit`
+is 0 or less (the default); the rest of the text is the last element, and capture groups are not
+included in the result.
+
+```les
+import regex
+
+let comma = regex.compile("\\s*,\\s*").unwrap()
+if comma is not null {
+  print(" | ".join(comma.split("a , b,c ,  d")))    // a | b | c | d
+  print(" | ".join(comma.split("a , b,c ,  d", 1))) // a | b,c ,  d
+}
+```
+
+A pattern that can match the empty string (`x*`, `\b`, `^` with `"m"`) is fine in `findAll`,
+`replace` and `split`: after an empty match the search continues one character later, as in
+JavaScript and Python.
+
+## One-off helpers
+
+For a pattern used once, the module-level functions compile (and cache) it for you. An invalid
+pattern simply does not match: `false`, `null`, an empty list, or the text unchanged.
+
+```les
+import regex
+
+print(regex.test("^\\d+$", "12345"))                  // true
+print(regex.replace("\\s+", "too   many  spaces", " "))    // too many spaces
+print(regex.split("[,;]", "a,b;c").len())              // 3
+print(regex.escape("1+1=2?"))                         // 1\+1=2\?
+```
+
+`regex.replace` and `regex.split` work like Python's `re.sub` and `re.split`, and take the same
+optional `limit` as the methods. `regex.test`, `regex.search`, `prefixMatch`, `fullMatch` and
+`findAll` mirror the methods. **`regex.escape`**
+backslash-escapes every metacharacter so any text matches literally.
+
+## Pattern syntax
+
+| Syntax | Matches |
+| --- | --- |
+| `abc`, `\.`, `\\`, `\n`, `\t`, `\r`, `\f`, `\v`, `\0` | Literal characters. |
+| `\xHH`, `\uHHHH`, `\u{H...}` | A character by its code point. |
+| `.` | Any character except `"\n"` (any character with `"s"`). |
+| `[abc]`, `[a-z]`, `[^0-9]`, `[\d_]` | A character in (or, with `^`, not in) a set. |
+| `\d` `\w` `\s` | ASCII digit, word character (`[A-Za-z0-9_]`), whitespace. |
+| `\D` `\W` `\S` | Anything else. |
+| `^` `$` | Start / end of the text (of a line with `"m"`). |
+| `\A` `\z` (`\Z`) | Start / end of the text, always. |
+| `\b` `\B` | A word boundary / not a word boundary. |
+| `(...)`, `(?<name>...)`, `(?P<name>...)` | Capturing groups. |
+| `(?:...)` | A non-capturing group. |
+| `a\|b` | Either alternative (the first that leads to a match wins). |
+| `*` `+` `?` `{n}` `{n,}` `{,m}` `{n,m}` | Repetition (greedy; at most 1000 for counted forms). |
+| `*?` `+?` `??` `{n,m}?` | Lazy repetition: as few as possible. |
+| `(?i)`, `(?i:...)`, `(?#...)` | Inline flags, a comment. |
+
+Not supported (compiling them reports an error): back-references (`\1`), look-ahead and
+look-behind. They are what makes the matcher below safe.
+
+## Text, characters, and offsets
+
+Offsets are **byte** offsets into the UTF-8 text, the same as `str.len()` and `str.slice`. A
+character is a whole UTF-8 sequence: `.` and `[^a]` match `é` in one step, `é+` repeats the whole
+`é`, and `[à-ü]` is a range of code points. `\d`, `\w`, `\s`, `\b` and the `"i"` flag only know
+ASCII, so `é` is a `\W` character.
+
+`$` matches only at the very end of the text (or of a line with `"m"`), as in JavaScript; Python's
+`$` also matches before a final `"\n"`.
+
+A repetition whose iteration matches the empty string ends there, so `(a*)+b` on `"aab"` leaves
+group 1 as `"aa"` (as in JavaScript; Python reports `""`).
+
+## Next steps
+
+- [Working with Files](/docs/guides/working-with-files) to search the contents of a file.
+- [JSON](/docs/guides/json) for structured text.

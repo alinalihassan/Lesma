@@ -1,0 +1,49 @@
+---
+title: URLs
+description: |
+  Parse and build URLs, percent-encode text, and read or write query strings with the url module.
+category: Guides
+---
+
+```les
+import url
+
+let u = url.parse("https://user@example.com:8443/search?q=lesma+lang&tag=a&tag=b#top")
+if u is not null {
+    print(u.scheme)              // https
+    print(u.host)                // example.com
+    print(u.port ?? 443)         // 8443 (port is null when the URL names none)
+    print(u.path)                // /search
+    print(u.param("q") ?? "")    // lesma lang (the first value for a name)
+    for pair in u.params() {     // every (key, value) pair in order, repeats included
+        print("${pair[0]} = ${pair[1]}")
+    }
+    print(u.str())               // the URL again, rebuilt from its parts
+}
+```
+
+`url.parse` returns `null` for text that is not a URL (bad port, unclosed IPv6 bracket); relative
+references such as `"/a/b?x=1"` parse with an empty scheme and host. A `Url`'s fields keep the
+text as written, still percent-encoded; `port` is an `int?`, `null` when the URL has none.
+
+## Encoding
+
+| Function | Example |
+| --- | --- |
+| `encode(text)` | `"a b&c"` becomes `"a%20b%26c"` (UTF-8, only `A-Z a-z 0-9 - . _ ~` kept) |
+| `encodePath(text)` | like `encode` but keeps `/` |
+| `decode(text)` | `str?`: `null` for a malformed `%` escape |
+| `encodeQuery(dict)` | `{"q": "a b", "n": "1"}` becomes `"q=a+b&n=1"` |
+| `encodeQuery(pairs)` | a `list<(str, str)>`, for repeated keys: `[("tag", "a"), ("tag", "b")]` becomes `"tag=a&tag=b"` |
+| `parseQuery(text)` | the decoded `(key, value)` pairs in order (`list<(str, str)>`), repeated keys included, with or without a leading `?` |
+
+## Resolving links
+
+`url.join(base, reference)` resolves a link the way a browser does:
+
+```les
+import url
+
+print(url.join("https://a.com/docs/intro", "../api?v=2"))   // https://a.com/api?v=2
+print(url.join("https://a.com/docs/intro", "//cdn.net/x"))  // https://cdn.net/x
+```

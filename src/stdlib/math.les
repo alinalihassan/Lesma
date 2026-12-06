@@ -89,3 +89,446 @@ export func extern acos(x: float) -> float
 
 /** Returns the arctangent of x in radians. */
 export func extern atan(x: float) -> float
+
+/** Returns the arctangent of y / x in radians, using the signs of both to pick the quadrant. */
+export func extern atan2(y: float, x: float) -> float
+
+/** Returns the hyperbolic sine of x. */
+export func extern sinh(x: float) -> float
+
+/** Returns the hyperbolic cosine of x. */
+export func extern cosh(x: float) -> float
+
+/** Returns the hyperbolic tangent of x. */
+export func extern tanh(x: float) -> float
+
+/** Returns the inverse hyperbolic sine of x. */
+export func extern asinh(x: float) -> float
+
+/** Returns the inverse hyperbolic cosine of x (x >= 1). */
+export func extern acosh(x: float) -> float
+
+/** Returns the inverse hyperbolic tangent of x (-1 < x < 1). */
+export func extern atanh(x: float) -> float
+
+/** Converts an angle from radians to degrees. */
+export func degrees(radians: float) -> float {
+  return radians * (180.0 / pi)
+}
+
+/** Converts an angle from degrees to radians. */
+export func radians(degrees: float) -> float {
+  return degrees * (pi / 180.0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------------------------
+
+/** The ratio of a circle's circumference to its diameter, 3.14159... */
+export let pi: float = 3.141592653589793
+
+/** Euler's number, the base of the natural logarithm, 2.71828... */
+export let e: float = 2.718281828459045
+
+/** One full turn in radians, 2 * pi. */
+export let tau: float = 6.283185307179586
+
+/** Positive infinity. */
+export let inf: float = 1.0 / 0.0
+
+/** A quiet NaN ("not a number"). Test for it with isNan, since nan != nan. */
+export let nan: float = 0.0 / 0.0
+
+// ---------------------------------------------------------------------------------------------
+// Powers, roots and logarithms
+// ---------------------------------------------------------------------------------------------
+
+/** Returns the non-negative square root of x (nan for x < 0). */
+export func extern sqrt(x: float) -> float
+
+/** Returns the cube root of x (negative for negative x). */
+export func extern cbrt(x: float) -> float
+
+/** Returns base raised to the power exponent. */
+export func extern pow(base: float, exponent: float) -> float
+
+/**
+ * Returns base raised to a non-negative integer power, by repeated squaring. Overflow wraps
+ * around like other int arithmetic. A negative exponent gives the truncated result of
+ * 1 / base^-exponent: 1 for base 1, 1 or -1 for base -1, and 0 otherwise.
+ */
+export func pow(base: int, exponent: int) -> int {
+  if exponent < 0 {
+    if base == 1 {
+      return 1
+    }
+    if base == -1 {
+      if exponent % 2 == 0 {
+        return 1
+      }
+      return -1
+    }
+    return 0
+  }
+  var result = 1
+  var b = base
+  var n = exponent
+  while n > 0 {
+    if n % 2 == 1 {
+      result = result * b
+    }
+    n = n / 2
+    if n > 0 {
+      b = b * b
+    }
+  }
+  return result
+}
+
+/** Returns e raised to the power x. */
+export func extern exp(x: float) -> float
+
+/** Returns 2 raised to the power x. */
+export func extern exp2(x: float) -> float
+
+/** Returns exp(x) - 1, accurate even when x is close to zero. */
+export func extern expm1(x: float) -> float
+
+/** Returns the natural (base e) logarithm of x. */
+export func extern log(x: float) -> float
+
+/** Returns the logarithm of x in the given base. */
+export func log(x: float, base: float) -> float {
+  return log(x) / log(base)
+}
+
+/** Returns the base-2 logarithm of x. */
+export func extern log2(x: float) -> float
+
+/** Returns the base-10 logarithm of x. */
+export func extern log10(x: float) -> float
+
+/** Returns log(1 + x), accurate even when x is close to zero. */
+export func extern log1p(x: float) -> float
+
+/** Returns sqrt(x * x + y * y) without intermediate overflow or underflow. */
+export func extern hypot(x: float, y: float) -> float
+
+/** Returns the remainder of x / y with the sign of x (C's fmod). */
+export func extern fmod(x: float, y: float) -> float
+
+// ---------------------------------------------------------------------------------------------
+// Comparisons and classification
+// ---------------------------------------------------------------------------------------------
+
+/** Returns the smaller of a and b. */
+export func min(a: int, b: int) -> int {
+  if b < a {
+    return b
+  }
+  return a
+}
+
+/** Returns the smaller of a and b (b when a is nan). */
+export func min(a: float, b: float) -> float {
+  if b < a or isNan(a) {
+    return b
+  }
+  return a
+}
+
+/** Returns the larger of a and b. */
+export func max(a: int, b: int) -> int {
+  if b > a {
+    return b
+  }
+  return a
+}
+
+/** Returns the larger of a and b (b when a is nan). */
+export func max(a: float, b: float) -> float {
+  if b > a or isNan(a) {
+    return b
+  }
+  return a
+}
+
+/** Returns value limited to the range [low, high]. */
+export func clamp(value: int, low: int, high: int) -> int {
+  if value < low {
+    return low
+  }
+  if value > high {
+    return high
+  }
+  return value
+}
+
+/** Returns value limited to the range [low, high] (nan stays nan). */
+export func clamp(value: float, low: float, high: float) -> float {
+  if value < low {
+    return low
+  }
+  if value > high {
+    return high
+  }
+  return value
+}
+
+/** Returns -1, 0 or 1 according to the sign of value. */
+export func sign(value: int) -> int {
+  if value > 0 {
+    return 1
+  }
+  if value < 0 {
+    return -1
+  }
+  return 0
+}
+
+/** Returns -1.0, 0.0 or 1.0 according to the sign of value (nan for nan). */
+export func sign(value: float) -> float {
+  if value > 0.0 {
+    return 1.0
+  }
+  if value < 0.0 {
+    return -1.0
+  }
+  // 0.0 stays 0.0 and nan stays nan.
+  return value
+}
+
+/** Returns true when x is nan. */
+export func isNan(x: float) -> bool {
+  // Written as not (x == x): the compiler currently lowers float != to an ordered comparison,
+  // which is false for nan.
+  return not (x == x)
+}
+
+/** Returns true when x is positive or negative infinity. */
+export func isInf(x: float) -> bool {
+  return x == inf or x == -inf
+}
+
+/** Returns true when x is neither infinite nor nan. */
+export func isFinite(x: float) -> bool {
+  // inf - inf and nan - nan are both nan.
+  return x - x == 0.0
+}
+
+/**
+ * Returns true when a and b are close: |a - b| <= max(relTol * max(|a|, |b|), absTol).
+ * The default relTol of 1e-9 asks for about nine matching digits; pass an absTol to compare
+ * values near zero. Infinities are only close to themselves; nan is close to nothing.
+ */
+export func isClose(a: float, b: float, relTol: float = 1e-9, absTol: float = 0.0) -> bool {
+  if a == b {
+    return true
+  }
+  if isInf(a) or isInf(b) {
+    return false
+  }
+  let diff = fabs(a - b)
+  let scale = max(fabs(a), fabs(b))
+  return diff <= relTol * scale or diff <= absTol
+}
+
+// ---------------------------------------------------------------------------------------------
+// Integer number theory
+// ---------------------------------------------------------------------------------------------
+
+/** Returns the greatest common divisor of a and b (non-negative; gcd(0, 0) is 0). */
+export func gcd(a: int, b: int) -> int {
+  var x = llabs(a)
+  var y = llabs(b)
+  while y != 0 {
+    let t = x % y
+    x = y
+    y = t
+  }
+  return x
+}
+
+/** Returns the least common multiple of a and b (non-negative; 0 when either is 0). */
+export func lcm(a: int, b: int) -> int {
+  if a == 0 or b == 0 {
+    return 0
+  }
+  return llabs(a / gcd(a, b) * b)
+}
+
+/**
+ * Returns n! = 1 * 2 * ... * n. Only 0 <= n <= 20 fit in an int; larger n overflow (wrap around).
+ * Returns 0 for negative n.
+ */
+export func factorial(n: int) -> int {
+  if n < 0 {
+    return 0
+  }
+  var result = 1
+  var i = 2
+  while i <= n {
+    result = result * i
+    i += 1
+  }
+  return result
+}
+
+// ---------------------------------------------------------------------------------------------
+// Lists of numbers
+// ---------------------------------------------------------------------------------------------
+
+/** Returns the sum of values (0 for an empty list). */
+export func sum(values: list<int>) -> int {
+  var total = 0
+  for v in values {
+    total += v
+  }
+  return total
+}
+
+/**
+ * Returns the sum of values (0.0 for an empty list), with compensated (Neumaier) summation so
+ * rounding errors do not pile up over long lists.
+ */
+export func sum(values: list<float>) -> float {
+  var total = 0.0
+  var compensation = 0.0
+  for v in values {
+    let t = total + v
+    if fabs(total) >= fabs(v) {
+      compensation += total - t + v
+    } else {
+      compensation += v - t + total
+    }
+    total = t
+  }
+  return total + compensation
+}
+
+/** Returns the smallest of values, or null when the list is empty. */
+export func min(values: list<int>) -> int? {
+  if values.len() == 0 {
+    return null
+  }
+  var best = values[0]
+  for v in values {
+    if v < best {
+      best = v
+    }
+  }
+  return best
+}
+
+/** Returns the smallest of values, or null when the list is empty. nan elements are skipped. */
+export func min(values: list<float>) -> float? {
+  if values.len() == 0 {
+    return null
+  }
+  var best = values[0]
+  for v in values {
+    best = min(best, v)
+  }
+  return best
+}
+
+/** Returns the largest of values, or null when the list is empty. */
+export func max(values: list<int>) -> int? {
+  if values.len() == 0 {
+    return null
+  }
+  var best = values[0]
+  for v in values {
+    if v > best {
+      best = v
+    }
+  }
+  return best
+}
+
+/** Returns the largest of values, or null when the list is empty. nan elements are skipped. */
+export func max(values: list<float>) -> float? {
+  if values.len() == 0 {
+    return null
+  }
+  var best = values[0]
+  for v in values {
+    best = max(best, v)
+  }
+  return best
+}
+
+func toFloats(values: list<int>) -> list<float> {
+  var out: list<float> = []
+  for v in values {
+    out.push(v as float)
+  }
+  return out
+}
+
+/** Returns the arithmetic mean of values (nan for an empty list). */
+export func mean(values: list<float>) -> float {
+  if values.len() == 0 {
+    return nan
+  }
+  return sum(values) / values.len() as float
+}
+
+/** Returns the arithmetic mean of values (nan for an empty list). */
+export func mean(values: list<int>) -> float {
+  return mean(toFloats(values))
+}
+
+/**
+ * Returns the median of values: the middle element once sorted, or the mean of the two middle
+ * elements for an even count (nan for an empty list). values is not modified.
+ */
+export func median(values: list<float>) -> float {
+  let n = values.len()
+  if n == 0 {
+    return nan
+  }
+  let sorted = values.sorted()
+  if n % 2 == 1 {
+    return sorted[n / 2]
+  }
+  return (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+}
+
+/** Returns the median of values (nan for an empty list). values is not modified. */
+export func median(values: list<int>) -> float {
+  return median(toFloats(values))
+}
+
+/**
+ * Returns the sample variance of values (sum of squared deviations from the mean divided by
+ * n - 1), or nan with fewer than two values.
+ */
+export func variance(values: list<float>) -> float {
+  let n = values.len()
+  if n < 2 {
+    return nan
+  }
+  let m = mean(values)
+  var squares: list<float> = []
+  for v in values {
+    squares.push((v - m) * (v - m))
+  }
+  return sum(squares) / (n - 1) as float
+}
+
+/** Returns the sample variance of values, or nan with fewer than two values. */
+export func variance(values: list<int>) -> float {
+  return variance(toFloats(values))
+}
+
+/** Returns the sample standard deviation of values, or nan with fewer than two values. */
+export func stdev(values: list<float>) -> float {
+  return sqrt(variance(values))
+}
+
+/** Returns the sample standard deviation of values, or nan with fewer than two values. */
+export func stdev(values: list<int>) -> float {
+  return sqrt(variance(values))
+}

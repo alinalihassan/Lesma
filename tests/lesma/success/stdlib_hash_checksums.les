@@ -1,0 +1,27 @@
+// CRC-32 (zlib polynomial) against zlib.crc32.
+import hash
+from hash import crc32
+
+func checkInt(got: int, want: int, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+checkInt(crc32(""), 0, 1)
+checkInt(crc32("a"), 3904355907, 3)
+checkInt(crc32("123456789"), 3421780262, 5)
+checkInt(crc32("foobar"), 2666930069, 7)
+checkInt(crc32("The quick brown fox jumps over the lazy dog"), 1095738169, 9)
+checkInt(crc32("héllo ✓"), 2199276268, 11)
+checkInt(crc32(chr(255).repeat(300)), 470423681, 13)
+// The documented check value, and the result is never negative.
+checkInt(crc32("123456789"), 0xcbf43926, 15)
+if crc32(chr(255).repeat(4)) < 0 {
+  exit(16)
+}
+// Module-qualified access works too, and near-identical inputs differ.
+if hash.crc32("key1") == hash.crc32("key2") or hash.crc32("same") != crc32("same") {
+  exit(17)
+}

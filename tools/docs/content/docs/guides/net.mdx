@@ -1,0 +1,68 @@
+---
+title: TCP Networking
+description: |
+  Open TCP connections, write servers that accept them, and resolve host names with the net
+  module.
+category: Guides
+---
+
+`net` is a thin, typed layer over sockets: IPv4 and IPv6, timeouts, line-oriented reading. For
+HTTP use [requests](/docs/guides/requests) instead.
+
+## A client
+
+```les
+import net
+
+match net.connect("example.com", 80, 5.0) {      // 5 s timeout for connect, reads and writes
+    Ok(conn) => {
+        conn.write("HEAD / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+        print(conn.readLine() ?? "")              // HTTP/1.0 200 OK
+        conn.close()
+    }
+    Err(err) => print("failed: ${err.str()}")
+}
+```
+
+`net.connect(host, port, timeout)` takes the timeout in seconds; leave it out (or pass `0.0`) to
+wait forever.
+
+A **`TcpStream`** has `write(text) -> bool`, `read(maxBytes)` (`""` at end of stream, `null` on
+error or timeout), `readLine()` (without the line ending, `null` at the end), `readAll()`,
+`setTimeout(seconds)`, `closeWrite()`, `peerAddress()` and `close()`. There is no `writeLine`:
+text protocols such as HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`.
+Text stops at a zero byte, so binary protocols use `writeBytes(bytes)`, `readBytes(maxBytes)` and
+`readAllBytes()`, with `list<uint8>` bytes; they mix freely with `readLine`, whose read-ahead
+keeps every byte.
+
+## A server
+
+```les
+import net
+
+from net import TcpListener
+
+func serve(listener: TcpListener) {
+    print("listening on ${listener.port()}")
+    while true {
+        let conn = listener.accept()
+        if conn is not null {
+            let line = conn.readLine() ?? ""
+            conn.write("you said: " + line + "\r\n")
+            conn.close()
+        }
+    }
+}
+
+match net.listen("127.0.0.1", 8080) {   // port 0 picks a free port
+    Ok(listener) => serve(listener)
+    Err(err) => print("cannot listen: ${err.str()}")
+}
+```
+
+Servers handle one connection at a time (there are no threads yet).
+
+## Names
+
+`net.resolve("example.com")` returns the numeric addresses (`list<str>`, IPv4 and IPv6), or an
+empty list when the name does not resolve.
