@@ -360,8 +360,6 @@ private:
   std::unordered_map<std::string, const TraitDecl*> traitDeclByName;
   std::unordered_map<std::string, llvm::GlobalVariable*> witnessGlobalCache;
   std::unordered_map<std::string, llvm::GlobalVariable*> anyTypeInfoGlobals;
-  std::unordered_map<std::string, llvm::Function*> anyTypeInfoRetainFns;
-  std::unordered_map<std::string, llvm::Function*> anyTypeInfoReleaseFns;
   std::unordered_map<lesma::Type*, llvm::GlobalVariable*> classVtableGlobals;
   std::unordered_map<std::string, llvm::Function*> arcDestroyFns;
   std::unordered_map<std::string, llvm::Function*> arcPayloadDestroyFns;
@@ -1140,23 +1138,57 @@ protected:
   auto getListStoredElementValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                  lesma::Value* value, lesma::Type* elementType, bool& ownsResult)
       -> llvm::Value*;
-  auto emitCalloc(llvm::Value* count, llvm::Value* size, const llvm::Twine& name = "calloc.tmp")
-      -> llvm::Value*;
   auto emitMalloc(llvm::Value* size, const llvm::Twine& name = "malloc.tmp") -> llvm::Value*;
   auto getOrCreateArcHeaderType() -> llvm::StructType*;
   auto emitArcAlloc(llvm::Value* payloadSize, llvm::Function* destroyFn, const llvm::Twine& name)
       -> llvm::Value*;
-  auto emitArcRetain(llvm::Value* payloadPtr) -> void;
-  auto emitArcRetainInline(llvm::Value* payloadPtr) -> void;
   /** Closure value (stored pair, pair value or named function) as a `lesma.funcval` pair. */
   auto emitClosurePairValue(llvm::Value* closure) -> llvm::Value*;
   /** \p value, or a declaration in this module when it is a function defined in another one. */
   auto localizeFunctionValue(llvm::Value* value) -> llvm::Value*;
-  auto emitArcReleaseInline(llvm::Value* payloadPtr) -> void;
-  auto emitArcReleaseNullableInline(llvm::Value* payloadPtr) -> void;
   /** Shared null-safe `__lesma_arc_retain` / `__lesma_arc_release` for this module. */
   auto getOrCreateArcRefcountHelper(bool release) -> llvm::Function*;
-  auto emitArcRelease(llvm::Value* payloadPtr) -> void;
+  /** Null-safe retain or release of an ARC payload: a call of the shared helper, or inline with
+   *  --arc-debug/--arc-trace. */
+  auto emitArcRefcount(llvm::Value* payloadPtr, bool release) -> void;
+  auto emitArcRefcountInline(llvm::Value* payloadPtr, bool release) -> void;
+  /** Retain or release everything a loaded value of \p type holds. */
+  auto emitArcLoadedValue(lesma::Type* type, llvm::Value* value, bool release) -> void;
+  /** Call \p type's storage release function on \p slot; false if it has none. */
+  auto emitArcStorageReleaseCall(lesma::Type* type, llvm::Value* slot) -> bool;
+  auto arcHeaderSize() -> llvm::ConstantInt*;
+  /** The ARC header (and allocation start) in front of \p payloadPtr. */
+  auto emitArcHeaderPtr(llvm::Value* payloadPtr, const llvm::Twine& name) -> llvm::Value*;
+  /** `void(ptr)`, the type of every ARC helper function. */
+  auto voidPtrFnTy() -> llvm::FunctionType*;
+  /** Declaration of the C function \p name in this module. */
+  auto runtimeFunction(std::string_view name, llvm::Type* returnType,
+                       llvm::ArrayRef<llvm::Type*> params) -> llvm::FunctionCallee;
+  auto memcpyFunction() -> llvm::FunctionCallee;
+  auto emitFreeUnlessNull(llvm::Value* ptr, const char* freeBlockName, const char* doneBlockName)
+      -> void;
+  auto emitPrintf(std::initializer_list<llvm::Value*> formatAndArgs) -> void;
+  /** Emit \p fn's body (from a new entry block) with \p body, keeping the insert point. */
+  auto emitHelperBody(llvm::Function* fn, bool clearDebugLoc, llvm::function_ref<void()> body)
+      -> llvm::Function*;
+  /** A private `void(ptr)` ARC helper named \p namePrefix + \p key, made once per \p cache. */
+  auto getOrCreateArcFunction(std::unordered_map<std::string, llvm::Function*>& cache,
+                              const char* namePrefix, const std::string& key,
+                              llvm::function_ref<void(llvm::Function*)> body) -> llvm::Function*;
+  /** getOrCreateArcFunction keyed by \p type's mangled name; null if it cannot be mangled yet. */
+  auto getOrCreateArcTypeFunction(std::unordered_map<std::string, llvm::Function*>& cache,
+                                  const char* namePrefix, lesma::Type* type,
+                                  llvm::function_ref<void(llvm::Function*)> body)
+      -> llvm::Function*;
+  auto getOrCreateArcStorageFunction(lesma::Type* type, bool release) -> llvm::Function*;
+  auto emitReleaseListElements(lesma::Type* listType, llvm::Value* listHandle,
+                               const std::string& stem, const char* doneSuffix,
+                               const char* elementName) -> void;
+  auto getOrCreateArcDebugCounter(std::string_view name) -> llvm::GlobalVariable*;
+  auto getOrCreateArcDebugFunction(llvm::Function*& cached, std::string_view name,
+                                   llvm::FunctionType* fnTy, bool noInline,
+                                   llvm::function_ref<void(llvm::Function*)> body)
+      -> llvm::Function*;
   auto emitArcReleaseNullable(llvm::Value* payloadPtr) -> void;
   auto emitArcFreePayload(llvm::Value* payloadPtr) -> void;
   auto emitRetainLoadedValue(lesma::Type* type, llvm::Value* value,
@@ -1233,8 +1265,6 @@ protected:
       -> void;
   auto emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHandle, llvm::Value* capacity)
       -> void;
-  auto emitListBoundsCheck(llvm::SMRange span, lesma::Type* listType, llvm::Value* listHandle,
-                           llvm::Value* index) -> void;
   auto emitListElementPointer(llvm::SMRange span, lesma::Type* listType, llvm::Value* listHandle,
                               llvm::Value* index) -> llvm::Value*;
   auto emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,
@@ -1415,12 +1445,11 @@ private:
                                            lesma::Type* storedType, const std::string& dbgName,
                                            bool destStoresFuncValuePair = false)
       -> llvm::Instruction*;
-  auto emitForEachEnumVariantPayloadWithTagDispatch(
-      lesma::Type* enumTy, llvm::Value* enumSlot, llvm::Value* tagVal, std::string_view blockStem,
-      const std::function<void(lesma::Type*, llvm::Value*)>& callback) -> void;
-  auto emitForEachUnionMemberWithTagDispatch(
-      lesma::Type* unionTy, llvm::Value* unionSlot, llvm::Value* tagVal, std::string_view blockStem,
-      const std::function<void(lesma::Type*, llvm::Value*)>& callback) -> void;
+  /** Run \p callback on the payload of the enum variant or union member \p tagVal selects,
+   *  for those holding ARC-managed values. */
+  auto emitForEachArcPayloadWithTagDispatch(
+      lesma::Type* type, llvm::Value* slot, llvm::Value* tagVal, const std::string& blockStem,
+      llvm::function_ref<void(lesma::Type*, llvm::Value*)> callback) -> void;
   [[nodiscard]] auto makeBoolCompareResult(llvm::Value* cmpVal) -> std::unique_ptr<lesma::Value>;
   [[nodiscard]] auto
   emitPromotedArithmetic(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, TokenType op,

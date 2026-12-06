@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <string>
 
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
@@ -30,45 +31,32 @@ auto Codegen::isLesmaTypeReadyForArcTypeMangling(lesma::Type* type) -> bool {
   if (type->getLlvmType() == nullptr) {
     return false;
   }
-  if (type->is(BaseType::TY_ARRAY)) {
+  auto fieldReady = [](Field* field) -> bool {
+    return field != nullptr && isLesmaTypeReadyForArcTypeMangling(field->type);
+  };
+  switch (type->getBaseType()) {
+  case BaseType::TY_ARRAY:
+  case BaseType::TY_PTR:
     return isLesmaTypeReadyForArcTypeMangling(type->getElementType());
-  }
-  if (type->is(BaseType::TY_PTR)) {
-    return isLesmaTypeReadyForArcTypeMangling(type->getElementType());
-  }
-  if (type->is(BaseType::TY_FUNCTION)) {
-    return std::ranges::all_of(type->getFields(), [](Field* field) -> bool {
-      return field != nullptr && isLesmaTypeReadyForArcTypeMangling(field->type);
-    });
-  }
-  if (type->is(BaseType::TY_ENUM)) {
+  case BaseType::TY_FUNCTION:
+  case BaseType::TY_TUPLE:
+    return std::ranges::all_of(type->getFields(), fieldReady);
+  case BaseType::TY_ENUM:
     return llvm::isa<llvm::StructType>(type->getLlvmType()) &&
            std::ranges::all_of(type->getEnumVariants(), [](EnumVariant* variant) -> bool {
              return variant != nullptr &&
-                    std::ranges::all_of(variant->payloadTypes,
-                                        [](lesma::Type* payloadType) -> bool {
-                                          return payloadType != nullptr &&
-                                                 isLesmaTypeReadyForArcTypeMangling(payloadType);
-                                        });
+                    std::ranges::all_of(variant->payloadTypes, isLesmaTypeReadyForArcTypeMangling);
            });
-  }
-  if (type->is(BaseType::TY_CLASS)) {
+  case BaseType::TY_CLASS:
     return llvm::isa<llvm::StructType>(type->getLlvmType());
-  }
-  if (type->is(BaseType::TY_TUPLE)) {
-    return std::ranges::all_of(type->getFields(), [](Field* field) -> bool {
-      return field != nullptr && isLesmaTypeReadyForArcTypeMangling(field->type);
-    });
-  }
-  if (type->is(BaseType::TY_UNION)) {
-    return std::ranges::all_of(type->getUnionMembers(), [](lesma::Type* m) -> bool {
-      return m != nullptr && isLesmaTypeReadyForArcTypeMangling(m);
-    });
-  }
-  if (type->is(BaseType::TY_IMPORT) || type->is(BaseType::TY_INVALID)) {
+  case BaseType::TY_UNION:
+    return std::ranges::all_of(type->getUnionMembers(), isLesmaTypeReadyForArcTypeMangling);
+  case BaseType::TY_IMPORT:
+  case BaseType::TY_INVALID:
     return false;
+  default:
+    return true;
   }
-  return true;
 }
 
 auto Codegen::getOrCreateListStructType(lesma::Type* listType) -> llvm::StructType* {
@@ -77,13 +65,11 @@ auto Codegen::getOrCreateListStructType(lesma::Type* listType) -> llvm::StructTy
     getOrCreateLlvmType(listType->getElementType());
     typeName += "." + MangleUtils::getTypeMangledName({}, listType->getElementType());
   }
-  auto existing = listStructTypes.find(typeName);
-  if (existing != listStructTypes.end()) {
-    return existing->second;
+  llvm::StructType*& structType = listStructTypes[typeName];
+  if (structType == nullptr) {
+    structType = getOrCreateSharedStruct(
+        typeName, {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()});
   }
-  auto* structType = getOrCreateSharedStruct(
-      typeName, {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()});
-  listStructTypes[typeName] = structType;
   return structType;
 }
 
@@ -115,36 +101,64 @@ auto Codegen::getListStoredElementValue(std::unique_ptr<lesma::Value>& result, l
   return castVal->getLlvmValue();
 }
 
-auto Codegen::emitCalloc(llvm::Value* count, llvm::Value* size, const llvm::Twine& name)
-    -> llvm::Value* {
-  auto callocFn = theModule->getOrInsertFunction(
-      std::string{codegen::runtime::CALLOC},
-      llvm::FunctionType::get(builder->getPtrTy(), {builder->getInt64Ty(), builder->getInt64Ty()},
-                              false));
-  return builder->CreateCall(callocFn, {count, size}, name);
+auto Codegen::runtimeFunction(std::string_view name, llvm::Type* returnType,
+                              llvm::ArrayRef<llvm::Type*> params) -> llvm::FunctionCallee {
+  return theModule->getOrInsertFunction(name, llvm::FunctionType::get(returnType, params, false));
 }
 
 auto Codegen::emitMalloc(llvm::Value* size, const llvm::Twine& name) -> llvm::Value* {
-  auto mallocFn = theModule->getOrInsertFunction(
-      std::string{codegen::runtime::MALLOC},
-      llvm::FunctionType::get(builder->getPtrTy(), {builder->getInt64Ty()}, false));
-  return builder->CreateCall(mallocFn, {size}, name);
+  return builder->CreateCall(
+      runtimeFunction(codegen::runtime::MALLOC, builder->getPtrTy(), {builder->getInt64Ty()}),
+      {size}, name);
 }
 
 auto Codegen::emitRealloc(llvm::Value* ptr, llvm::Value* size, const llvm::Twine& name)
     -> llvm::Value* {
-  auto reallocFn = theModule->getOrInsertFunction(
-      std::string{codegen::runtime::REALLOC},
-      llvm::FunctionType::get(builder->getPtrTy(), {builder->getPtrTy(), builder->getInt64Ty()},
-                              false));
-  return builder->CreateCall(reallocFn, {ptr, size}, name);
+  return builder->CreateCall(runtimeFunction(codegen::runtime::REALLOC, builder->getPtrTy(),
+                                             {builder->getPtrTy(), builder->getInt64Ty()}),
+                             {ptr, size}, name);
 }
 
 auto Codegen::emitFree(llvm::Value* ptr) -> void {
-  auto freeFn = theModule->getOrInsertFunction(
-      std::string{codegen::runtime::FREE},
-      llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false));
-  builder->CreateCall(freeFn, {ptr});
+  builder->CreateCall(
+      runtimeFunction(codegen::runtime::FREE, builder->getVoidTy(), {builder->getPtrTy()}), {ptr});
+}
+
+auto Codegen::memcpyFunction() -> llvm::FunctionCallee {
+  return runtimeFunction(codegen::runtime::MEMCPY, builder->getPtrTy(),
+                         {builder->getPtrTy(), builder->getPtrTy(), builder->getInt64Ty()});
+}
+
+auto Codegen::emitFreeUnlessNull(llvm::Value* ptr, const char* freeBlockName,
+                                 const char* doneBlockName) -> void {
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  auto* freeBlock = createBlock(freeBlockName, parentFn);
+  auto* doneBlock = createBlock(doneBlockName, parentFn);
+  builder->CreateCondBr(builder->CreateIsNull(ptr), doneBlock, freeBlock);
+  builder->SetInsertPoint(freeBlock);
+  emitFree(ptr);
+  builder->CreateBr(doneBlock);
+  builder->SetInsertPoint(doneBlock);
+}
+
+auto Codegen::emitHelperBody(llvm::Function* fn, bool clearDebugLoc,
+                             llvm::function_ref<void()> body) -> llvm::Function* {
+  auto savedIp = builder->saveIP();
+  auto savedLoc = builder->getCurrentDebugLocation();
+  if (clearDebugLoc) {
+    builder->SetCurrentDebugLocation(llvm::DebugLoc());
+  }
+  builder->SetInsertPoint(createBlock("entry", fn));
+  body();
+  builder->restoreIP(savedIp);
+  if (clearDebugLoc) {
+    builder->SetCurrentDebugLocation(savedLoc);
+  }
+  return fn;
+}
+
+auto Codegen::voidPtrFnTy() -> llvm::FunctionType* {
+  return llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
 }
 
 auto Codegen::getOrCreateArcHeaderType() -> llvm::StructType* {
@@ -155,41 +169,37 @@ auto Codegen::getOrCreateArcHeaderType() -> llvm::StructType* {
   return arcHeaderLlvmType;
 }
 
+auto Codegen::arcHeaderSize() -> llvm::ConstantInt* {
+  return builder->getInt64(
+      theModule->getDataLayout().getTypeAllocSize(getOrCreateArcHeaderType()).getFixedValue());
+}
+
+auto Codegen::emitArcHeaderPtr(llvm::Value* payloadPtr, const llvm::Twine& name) -> llvm::Value* {
+  return builder->CreateInBoundsGEP(builder->getInt8Ty(), payloadPtr,
+                                    builder->CreateNeg(arcHeaderSize()), name);
+}
+
 auto Codegen::emitArcAlloc(llvm::Value* payloadSize, llvm::Function* destroyFn,
                            const llvm::Twine& name) -> llvm::Value* {
   if (destroyFn == nullptr) {
     throw CodegenError({}, "ARC allocation '{}' is missing a destroy function", name.str());
   }
   auto* headerTy = getOrCreateArcHeaderType();
-  auto* headerSize =
-      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
+  auto* headerSize = arcHeaderSize();
   auto* totalSize = builder->CreateAdd(payloadSize, headerSize, name + ".arc.bytes");
   auto* raw = emitMalloc(totalSize, name + ".arc.raw");
-  auto* headerPtr = builder->CreateBitCast(raw, llvm::PointerType::get(headerTy->getContext(), 0U),
-                                           name + ".arc.header");
-  builder->CreateStore(builder->getInt64(1), builder->CreateStructGEP(headerTy, headerPtr, 0U));
-  llvm::Value* destroyValue = builder->CreateBitCast(destroyFn, builder->getPtrTy());
-  builder->CreateStore(destroyValue, builder->CreateStructGEP(headerTy, headerPtr, 1U));
+  builder->CreateStore(builder->getInt64(1), builder->CreateStructGEP(headerTy, raw, 0U));
+  builder->CreateStore(destroyFn, builder->CreateStructGEP(headerTy, raw, 1U));
   auto* payload =
       builder->CreateInBoundsGEP(builder->getInt8Ty(), raw, headerSize, name + ".arc.payload");
   builder->CreateMemSet(payload, builder->getInt8(0), payloadSize, llvm::MaybeAlign(1U));
-  auto* payloadPtr = builder->CreateBitCast(payload, builder->getPtrTy(), name);
-  if (emitArcDebug) {
-    emitArcDebugDelta(1, payloadPtr, "[arc] alloc");
-  }
-  return payloadPtr;
+  emitArcDebugDelta(1, payload, "[arc] alloc");
+  return payload;
 }
 
 auto Codegen::emitArcFreePayload(llvm::Value* payloadPtr) -> void {
-  auto* headerTy = getOrCreateArcHeaderType();
-  auto* headerSize =
-      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
-  auto* payloadRaw = builder->CreateBitCast(payloadPtr, builder->getPtrTy(), "arc.payload.raw");
-  auto* raw = builder->CreateInBoundsGEP(builder->getInt8Ty(), payloadRaw,
-                                         builder->CreateNeg(headerSize), "arc.raw");
-  if (emitArcDebug) {
-    emitArcDebugDelta(-1, payloadPtr, "[arc] free");
-  }
+  auto* raw = emitArcHeaderPtr(payloadPtr, "arc.raw");
+  emitArcDebugDelta(-1, payloadPtr, "[arc] free");
   emitFree(raw);
 }
 
@@ -201,214 +211,145 @@ auto Codegen::getOrCreateArcRefcountHelper(bool release) -> llvm::Function* {
   if (llvm::Function* existing = theModule->getFunction(name)) {
     return existing;
   }
-  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::LinkOnceODRLinkage, name, *theModule);
+  auto* fn = llvm::Function::Create(voidPtrFnTy(), llvm::GlobalValue::LinkOnceODRLinkage, name,
+                                    *theModule);
   fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
   fn->addFnAttr(llvm::Attribute::NoUnwind);
   fn->addFnAttr(llvm::Attribute::InlineHint);
-  auto savedIp = builder->saveIP();
-  auto savedLoc = builder->getCurrentDebugLocation();
-  builder->SetCurrentDebugLocation(llvm::DebugLoc());
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  llvm::Value* payload = fn->getArg(0);
-  if (release) {
-    emitArcReleaseNullableInline(payload);
-  } else {
-    emitArcRetainInline(payload);
-  }
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  builder->SetCurrentDebugLocation(savedLoc);
-  return fn;
+  return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
+    emitArcRefcountInline(fn->getArg(0), release);
+    builder->CreateRetVoid();
+  });
 }
 
-auto Codegen::emitArcRetain(llvm::Value* payloadPtr) -> void {
+auto Codegen::emitArcRefcount(llvm::Value* payloadPtr, bool release) -> void {
   if (emitArcDebug || emitArcTrace) {
-    emitArcRetainInline(payloadPtr);
+    emitArcRefcountInline(payloadPtr, release);
     return;
   }
-  builder->CreateCall(getOrCreateArcRefcountHelper(false), {payloadPtr});
-}
-
-auto Codegen::emitArcRetainInline(llvm::Value* payloadPtr) -> void {
-  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto* retainBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.retain", parentFn);
-  auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.retain.done", parentFn);
-  builder->CreateCondBr(
-      builder->CreateICmpEQ(payloadPtr, llvm::ConstantPointerNull::get(builder->getPtrTy())),
-      doneBlock, retainBlock);
-
-  builder->SetInsertPoint(retainBlock);
-  auto* headerTy = getOrCreateArcHeaderType();
-  auto* headerSize =
-      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
-  auto* raw = builder->CreateInBoundsGEP(builder->getInt8Ty(),
-                                         builder->CreateBitCast(payloadPtr, builder->getPtrTy()),
-                                         builder->CreateNeg(headerSize), "arc.retain.raw");
-  auto* headerPtr = builder->CreateBitCast(raw, llvm::PointerType::get(headerTy->getContext(), 0U),
-                                           "arc.retain.header");
-  auto* refSlot = builder->CreateStructGEP(headerTy, headerPtr, 0U);
-  auto* refCount = builder->CreateLoad(builder->getInt64Ty(), refSlot, "arc.retain.count");
-  if (emitArcDebug) {
-    emitArcDebugValidateRefcount(refCount, "[arc] retain on zero-count object\n");
-  }
-  auto* next = builder->CreateAdd(refCount, builder->getInt64(1), "arc.retain.next");
-  builder->CreateStore(next, refSlot);
-  emitArcDebugTraceCounts("[arc] retain", payloadPtr, refCount, next);
-  builder->CreateBr(doneBlock);
-
-  builder->SetInsertPoint(doneBlock);
-}
-
-// Precondition: `payloadPtr` is non-null. Callers that may have a null payload must route through
-// `emitArcReleaseNullable()`, which performs the null check before delegating here.
-auto Codegen::emitArcRelease(llvm::Value* payloadPtr) -> void {
-  if (emitArcDebug || emitArcTrace) {
-    emitArcReleaseInline(payloadPtr);
-    return;
-  }
-  builder->CreateCall(getOrCreateArcRefcountHelper(true), {payloadPtr});
-}
-
-auto Codegen::emitArcReleaseInline(llvm::Value* payloadPtr) -> void {
-  auto* headerTy = getOrCreateArcHeaderType();
-  auto* headerSize =
-      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(headerTy).getFixedValue());
-  auto* raw = builder->CreateInBoundsGEP(builder->getInt8Ty(),
-                                         builder->CreateBitCast(payloadPtr, builder->getPtrTy()),
-                                         builder->CreateNeg(headerSize), "arc.release.raw");
-  auto* headerPtr = builder->CreateBitCast(raw, llvm::PointerType::get(headerTy->getContext(), 0U),
-                                           "arc.release.header");
-  auto* refSlot = builder->CreateStructGEP(headerTy, headerPtr, 0U);
-  auto* destroySlot = builder->CreateStructGEP(headerTy, headerPtr, 1U);
-  auto* refCount = builder->CreateLoad(builder->getInt64Ty(), refSlot, "arc.release.count");
-  if (emitArcDebug) {
-    emitArcDebugValidateRefcount(refCount, "[arc] release on zero-count object\n");
-  }
-  auto* next = builder->CreateSub(refCount, builder->getInt64(1), "arc.release.next");
-  builder->CreateStore(next, refSlot);
-  emitArcDebugTraceCounts("[arc] release", payloadPtr, refCount, next);
-
-  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto* destroyBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "arc.release.destroy", parentFn);
-  auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.release.done", parentFn);
-  builder->CreateCondBr(builder->CreateICmpEQ(next, builder->getInt64(0)), destroyBlock, doneBlock);
-
-  builder->SetInsertPoint(destroyBlock);
-  auto* destroyPtr = builder->CreateLoad(builder->getPtrTy(), destroySlot, "arc.release.destroyfn");
-  auto* destroyTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  builder->CreateCall(destroyTy, destroyPtr, {payloadPtr});
-  builder->CreateBr(doneBlock);
-
-  builder->SetInsertPoint(doneBlock);
+  builder->CreateCall(getOrCreateArcRefcountHelper(release), {payloadPtr});
 }
 
 auto Codegen::emitArcReleaseNullable(llvm::Value* payloadPtr) -> void {
-  if (emitArcDebug || emitArcTrace) {
-    emitArcReleaseNullableInline(payloadPtr);
-    return;
-  }
-  builder->CreateCall(getOrCreateArcRefcountHelper(true), {payloadPtr});
+  emitArcRefcount(payloadPtr, /*release=*/true);
 }
 
-auto Codegen::emitArcReleaseNullableInline(llvm::Value* payloadPtr) -> void {
+auto Codegen::emitArcRefcountInline(llvm::Value* payloadPtr, bool release) -> void {
+  // Null-safe: `if (payload != null) { --/++count; if (released to zero) destroy(payload); }`.
+  std::string const op = release ? "release" : "retain";
+  std::string const stem = "arc." + op;
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto* releaseBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.release", parentFn);
-  auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.release.done", parentFn);
-  builder->CreateCondBr(
-      builder->CreateICmpEQ(payloadPtr, llvm::ConstantPointerNull::get(builder->getPtrTy())),
-      doneBlock, releaseBlock);
-  builder->SetInsertPoint(releaseBlock);
-  emitArcReleaseInline(payloadPtr);
+  auto* countBlock = createBlock(stem, parentFn);
+  auto* doneBlock = createBlock(stem + ".done", parentFn);
+  builder->CreateCondBr(builder->CreateIsNull(payloadPtr), doneBlock, countBlock);
+
+  builder->SetInsertPoint(countBlock);
+  auto* headerTy = getOrCreateArcHeaderType();
+  auto* headerPtr = emitArcHeaderPtr(payloadPtr, stem + ".raw");
+  auto* refSlot = builder->CreateStructGEP(headerTy, headerPtr, 0U);
+  llvm::Value* destroySlot = release ? builder->CreateStructGEP(headerTy, headerPtr, 1U) : nullptr;
+  auto* refCount = builder->CreateLoad(builder->getInt64Ty(), refSlot, stem + ".count");
+  emitArcDebugValidateRefcount(refCount, "[arc] " + op + " on zero-count object\n");
+  auto* one = builder->getInt64(1);
+  auto* next = release ? builder->CreateSub(refCount, one, stem + ".next")
+                       : builder->CreateAdd(refCount, one, stem + ".next");
+  builder->CreateStore(next, refSlot);
+  emitArcDebugTraceCounts("[arc] " + op, payloadPtr, refCount, next);
+  if (release) {
+    auto* destroyBlock = createBlock("arc.release.destroy", parentFn);
+    auto* releasedBlock = createBlock("arc.release.done", parentFn);
+    builder->CreateCondBr(builder->CreateICmpEQ(next, builder->getInt64(0)), destroyBlock,
+                          releasedBlock);
+
+    builder->SetInsertPoint(destroyBlock);
+    auto* destroyPtr =
+        builder->CreateLoad(builder->getPtrTy(), destroySlot, "arc.release.destroyfn");
+    builder->CreateCall(voidPtrFnTy(), destroyPtr, {payloadPtr});
+    builder->CreateBr(releasedBlock);
+
+    builder->SetInsertPoint(releasedBlock);
+  }
   builder->CreateBr(doneBlock);
+
   builder->SetInsertPoint(doneBlock);
 }
 
-auto Codegen::emitRetainLoadedValue(lesma::Type* type, llvm::Value* value, bool storesFuncValuePair)
-    -> void {
+auto Codegen::emitArcLoadedValue(lesma::Type* type, llvm::Value* value, bool release) -> void {
   if (type == nullptr || value == nullptr) {
     return;
   }
   if (TypeUtils::isArcReferenceType(type)) {
-    emitArcRetain(value);
+    emitArcRefcount(value, release);
     return;
   }
+  auto forPayload = [this, release](Type* payloadType, llvm::Value* payload) -> void {
+    emitArcLoadedValue(payloadType, payload, release);
+  };
   switch (type->getBaseType()) {
   case BaseType::TY_PTR:
     if (type->getElementType() != nullptr && type->getElementType()->is(BaseType::TY_CLASS)) {
-      emitArcRetain(value);
+      emitArcRefcount(value, release);
     }
     return;
   case BaseType::TY_FUNCTION:
-    // A loaded closure pair (whatever the caller flagged: elements of lists and dicts are
-    // pairs too, see getStoredAggregateFieldLlvmType); a bare function pointer owns nothing.
-    (void) storesFuncValuePair;
-    if (value->getType() != getFuncValuePairLlvmType()) {
-      return;
+    // A loaded closure pair (elements of lists and dicts are pairs too, see
+    // getStoredAggregateFieldLlvmType); a bare function pointer owns nothing.
+    if (value->getType() == getFuncValuePairLlvmType()) {
+      emitArcRefcount(builder->CreateExtractValue(value, {1U}, "arc.fn.env"), release);
     }
-    emitArcRetain(builder->CreateExtractValue(value, {1U}, "arc.fn.env"));
     return;
   case BaseType::TY_TRAIT_EXISTENTIAL:
-    emitArcRetain(builder->CreateExtractValue(value, {0U}, "arc.existential.payload"));
+    emitArcRefcount(builder->CreateExtractValue(value, {0U}, "arc.existential.payload"), release);
+    return;
+  case BaseType::TY_ANY:
+    emitArcRefcount(builder->CreateExtractValue(value, {1U}, "arc.any.payload"), release);
     return;
   case BaseType::TY_TUPLE: {
     auto fields = type->getFields();
     for (unsigned i = 0; i < fields.size(); ++i) {
-      if (!TypeUtils::containsArcManagedValue(fields[i]->type)) {
-        continue;
+      if (TypeUtils::containsArcManagedValue(fields[i]->type)) {
+        forPayload(fields[i]->type, builder->CreateExtractValue(value, {i}, "arc.tuple.v"));
       }
-      emitRetainLoadedValue(fields[i]->type, builder->CreateExtractValue(value, {i}, "arc.tuple.v"),
-                            false);
     }
     return;
   }
-  case BaseType::TY_ENUM: {
-    bool const hasArcVariantPayload =
-        std::ranges::any_of(type->getEnumVariants(), [](EnumVariant const* variant) {
-          if (variant == nullptr) {
-            return false;
-          }
-          return std::ranges::any_of(variant->payloadTypes, TypeUtils::containsArcManagedValue);
-        });
-    if (!hasArcVariantPayload) {
-      return;
-    }
-    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-    auto* slot = createAllocaInEntry(parentFn, type->getLlvmType(), "arc.enum.retain.slot");
-    builder->CreateStore(value, slot);
-    llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, "arc.enum.tag");
-    emitForEachEnumVariantPayloadWithTagDispatch(
-        type, slot, tagVal, "arc.enum.retain", [this](Type* payloadType, llvm::Value* payload) {
-          emitRetainLoadedValue(payloadType, payload, false);
-        });
-    return;
-  }
+  case BaseType::TY_ENUM:
   case BaseType::TY_UNION: {
-    bool const hasArcMember =
-        std::ranges::any_of(type->getUnionMembers(), TypeUtils::containsArcManagedValue);
-    if (!hasArcMember) {
+    bool const isEnum = type->is(BaseType::TY_ENUM);
+    bool const hasArcPayload =
+        isEnum
+            ? std::ranges::any_of(type->getEnumVariants(),
+                                  [](EnumVariant const* variant) {
+                                    return variant != nullptr &&
+                                           std::ranges::any_of(variant->payloadTypes,
+                                                               TypeUtils::containsArcManagedValue);
+                                  })
+            : std::ranges::any_of(type->getUnionMembers(), TypeUtils::containsArcManagedValue);
+    if (!hasArcPayload) {
       return;
     }
-    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-    auto* slot = createAllocaInEntry(parentFn, type->getLlvmType(), "arc.union.retain.slot");
+    std::string const kind = isEnum ? "arc.enum" : "arc.union";
+    std::string const stem = kind + (release ? ".release" : ".retain");
+    auto* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(), type->getLlvmType(),
+                                     stem + ".slot");
     builder->CreateStore(value, slot);
-    llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, "arc.union.tag");
-    emitForEachUnionMemberWithTagDispatch(type, slot, tagVal, "arc.union.retain",
-                                          [this](Type* member, llvm::Value* payload) {
-                                            emitRetainLoadedValue(member, payload, false);
-                                          });
-    return;
-  }
-  case BaseType::TY_ANY: {
-    llvm::Value* payloadPtr = builder->CreateExtractValue(value, {1U}, "arc.any.payload");
-    emitArcRetain(payloadPtr);
+    llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, kind + ".tag");
+    emitForEachArcPayloadWithTagDispatch(type, slot, tagVal, stem, forPayload);
     return;
   }
   default:
     return;
   }
+}
+
+auto Codegen::emitRetainLoadedValue(lesma::Type* type, llvm::Value* value,
+                                    bool /*storesFuncValuePair*/) -> void {
+  emitArcLoadedValue(type, value, /*release=*/false);
+}
+
+auto Codegen::emitReleaseLoadedValue(lesma::Type* type, llvm::Value* value,
+                                     bool /*storesFuncValuePair*/) -> void {
+  emitArcLoadedValue(type, value, /*release=*/true);
 }
 
 auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, lesma::Value* callee,
@@ -427,6 +368,10 @@ auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, l
   if (params.size() < args.size()) {
     return;
   }
+  // A class object passed for a `*Class` parameter is the same pointer, not a conversion.
+  auto objectType = [](lesma::Type* t) -> lesma::Type* {
+    return isLesmaPtrToClass(t) ? t->getElementType() : t;
+  };
   size_t const offset = params.size() - args.size();
   for (size_t i = 0; i < args.size(); ++i) {
     lesma::Value* arg = args[i];
@@ -434,143 +379,52 @@ auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, l
         !TypeUtils::containsArcManagedValue(arg->getType())) {
       continue;
     }
-    // A class object passed for a `*Class` parameter is the same pointer, not a conversion.
-    auto objectType = [](lesma::Type* t) -> lesma::Type* {
-      return t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
-                     t->getElementType()->is(BaseType::TY_CLASS)
-                 ? t->getElementType()
-                 : t;
-    };
     lesma::Type* paramTy = objectType(params[offset + i]->type);
     if (!conversionsBorrow &&
         (paramTy == nullptr || !paramTy->isEqual(objectType(arg->getType())))) {
       continue; // converted at the call: ownership moved into the converted value
     }
     llvm::Value* value = arg->getLlvmValue();
-    bool const isPair = arg->getType()->is(BaseType::TY_FUNCTION) && arg->getStoresFuncValuePair();
-    if (isPair && value->getType()->isPointerTy()) {
+    if (arg->getType()->is(BaseType::TY_FUNCTION) && arg->getStoresFuncValuePair() &&
+        value->getType()->isPointerTy()) {
       // Closure literals are owned pair slots; release the loaded pair's env.
       value = builder->CreateLoad(getFuncValuePairLlvmType(), value, "arg.fnpair.release");
     }
-    emitReleaseLoadedValue(arg->getType(), value, isPair);
+    emitReleaseLoadedValue(arg->getType(), value);
   }
 }
 
-auto Codegen::emitReleaseLoadedValue(lesma::Type* type, llvm::Value* value,
-                                     bool storesFuncValuePair) -> void {
-  if (type == nullptr || value == nullptr) {
-    return;
-  }
-  if (TypeUtils::isArcReferenceType(type)) {
-    emitArcReleaseNullable(value);
-    return;
-  }
-  switch (type->getBaseType()) {
-  case BaseType::TY_PTR:
-    if (type->getElementType() != nullptr && type->getElementType()->is(BaseType::TY_CLASS)) {
-      emitArcReleaseNullable(value);
-    }
-    return;
-  case BaseType::TY_FUNCTION:
-    // A loaded closure pair (whatever the caller flagged: elements of lists and dicts are
-    // pairs too, see getStoredAggregateFieldLlvmType); a bare function pointer owns nothing.
-    (void) storesFuncValuePair;
-    if (value->getType() != getFuncValuePairLlvmType()) {
-      return;
-    }
-    emitArcReleaseNullable(builder->CreateExtractValue(value, {1U}, "arc.fn.env"));
-    return;
-  case BaseType::TY_TRAIT_EXISTENTIAL:
-    emitArcReleaseNullable(builder->CreateExtractValue(value, {0U}, "arc.existential.payload"));
-    return;
-  case BaseType::TY_TUPLE: {
-    auto fields = type->getFields();
-    for (unsigned i = 0; i < fields.size(); ++i) {
-      if (!TypeUtils::containsArcManagedValue(fields[i]->type)) {
-        continue;
-      }
-      emitReleaseLoadedValue(fields[i]->type,
-                             builder->CreateExtractValue(value, {i}, "arc.tuple.v"), false);
-    }
-    return;
-  }
-  case BaseType::TY_ENUM: {
-    bool const hasArcVariantPayload =
-        std::ranges::any_of(type->getEnumVariants(), [](EnumVariant const* variant) {
-          if (variant == nullptr) {
-            return false;
-          }
-          return std::ranges::any_of(variant->payloadTypes, TypeUtils::containsArcManagedValue);
-        });
-    if (!hasArcVariantPayload) {
-      return;
-    }
-    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-    auto* slot = createAllocaInEntry(parentFn, type->getLlvmType(), "arc.enum.release.slot");
-    builder->CreateStore(value, slot);
-    llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, "arc.enum.tag");
-    emitForEachEnumVariantPayloadWithTagDispatch(
-        type, slot, tagVal, "arc.enum.release", [this](Type* payloadType, llvm::Value* payload) {
-          emitReleaseLoadedValue(payloadType, payload, false);
-        });
-    return;
-  }
-  case BaseType::TY_UNION: {
-    bool const hasArcMember =
-        std::ranges::any_of(type->getUnionMembers(), TypeUtils::containsArcManagedValue);
-    if (!hasArcMember) {
-      return;
-    }
-    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-    auto* slot = createAllocaInEntry(parentFn, type->getLlvmType(), "arc.union.release.slot");
-    builder->CreateStore(value, slot);
-    llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, "arc.union.tag");
-    emitForEachUnionMemberWithTagDispatch(type, slot, tagVal, "arc.union.release",
-                                          [this](Type* member, llvm::Value* payload) {
-                                            emitReleaseLoadedValue(member, payload, false);
-                                          });
-    return;
-  }
-  case BaseType::TY_ANY: {
-    llvm::Value* payloadPtr = builder->CreateExtractValue(value, {1U}, "arc.any.payload");
-    emitArcReleaseNullable(payloadPtr);
-    return;
-  }
-  default:
-    return;
-  }
-}
-
-auto Codegen::emitForEachEnumVariantPayloadWithTagDispatch(
-    lesma::Type* enumTy, llvm::Value* enumSlot, llvm::Value* tagVal, std::string_view blockStem,
-    const std::function<void(lesma::Type*, llvm::Value*)>& callback) -> void {
-  if (enumTy == nullptr || enumSlot == nullptr || tagVal == nullptr) {
-    return;
-  }
+auto Codegen::emitForEachArcPayloadWithTagDispatch(
+    lesma::Type* type, llvm::Value* slot, llvm::Value* tagVal, const std::string& blockStem,
+    llvm::function_ref<void(lesma::Type*, llvm::Value*)> callback) -> void {
+  // One `tag == index` test per enum variant or union member that holds ARC-managed values.
+  bool const isEnum = type->is(BaseType::TY_ENUM);
+  auto variants = isEnum ? type->getEnumVariants() : std::vector<EnumVariant*>{};
+  size_t const count = isEnum ? variants.size() : type->getUnionMembers().size();
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  llvm::BasicBlock* mergeBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), std::string(blockStem) + ".done", parentFn);
+  llvm::BasicBlock* mergeBlock = createBlock(blockStem + ".done", parentFn);
   llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
-  auto variants = enumTy->getEnumVariants();
-  for (unsigned idx = 0; idx < variants.size(); ++idx) {
-    EnumVariant* variant = variants[idx];
-    if (variant == nullptr || variant->payloadTypes.empty()) {
+  for (unsigned idx = 0; idx < count; ++idx) {
+    Type* payloadType = nullptr;
+    if (!isEnum) {
+      payloadType = type->getUnionMembers()[idx];
+    } else if (variants[idx] != nullptr && !variants[idx]->payloadTypes.empty()) {
+      payloadType = getEnumVariantAggregatePayloadType(type, idx);
+    } else {
       continue;
     }
-    Type* payloadType = getEnumVariantAggregatePayloadType(enumTy, idx);
     if (!TypeUtils::containsArcManagedValue(payloadType)) {
       continue;
     }
-    auto* matchBlock = llvm::BasicBlock::Create(theModule->getContext(),
-                                                std::string(blockStem) + ".match", parentFn);
-    auto* nextBlock = llvm::BasicBlock::Create(theModule->getContext(),
-                                               std::string(blockStem) + ".next", parentFn);
+    auto* matchBlock = createBlock(blockStem + ".match", parentFn);
+    auto* nextBlock = createBlock(blockStem + ".next", parentFn);
     builder->SetInsertPoint(currentBlock);
     builder->CreateCondBr(
         builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagVal->getType(), idx)), matchBlock,
         nextBlock);
     builder->SetInsertPoint(matchBlock);
-    callback(payloadType, emitEnumPayloadLoadFromSlot(enumSlot, enumTy, idx));
+    callback(payloadType, isEnum ? emitEnumPayloadLoadFromSlot(slot, type, idx)
+                                 : emitUnionPayloadLoadFromSlot(slot, type, payloadType));
     builder->CreateBr(mergeBlock);
     currentBlock = nextBlock;
   }
@@ -579,59 +433,27 @@ auto Codegen::emitForEachEnumVariantPayloadWithTagDispatch(
   builder->SetInsertPoint(mergeBlock);
 }
 
-auto Codegen::emitForEachUnionMemberWithTagDispatch(
-    lesma::Type* unionTy, llvm::Value* unionSlot, llvm::Value* tagVal, std::string_view blockStem,
-    const std::function<void(lesma::Type*, llvm::Value*)>& callback) -> void {
-  if (unionTy == nullptr || unionSlot == nullptr || tagVal == nullptr) {
-    return;
+auto Codegen::emitArcStorageReleaseCall(lesma::Type* type, llvm::Value* slot) -> bool {
+  llvm::Function* releaseFn = getOrCreateArcStorageReleaseFunction(type);
+  if (releaseFn != nullptr) {
+    builder->CreateCall(voidPtrFnTy(), releaseFn, {slot});
   }
-  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  llvm::BasicBlock* mergeBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), std::string(blockStem) + ".done", parentFn);
-  llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
-  for (unsigned idx = 0; idx < unionTy->getUnionMembers().size(); ++idx) {
-    Type* member = unionTy->getUnionMembers()[idx];
-    if (!TypeUtils::containsArcManagedValue(member)) {
-      continue;
-    }
-    auto* matchBlock = llvm::BasicBlock::Create(theModule->getContext(),
-                                                std::string(blockStem) + ".match", parentFn);
-    auto* nextBlock = llvm::BasicBlock::Create(theModule->getContext(),
-                                               std::string(blockStem) + ".next", parentFn);
-    builder->SetInsertPoint(currentBlock);
-    builder->CreateCondBr(
-        builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagVal->getType(), idx)), matchBlock,
-        nextBlock);
-    builder->SetInsertPoint(matchBlock);
-    callback(member, emitUnionPayloadLoadFromSlot(unionSlot, unionTy, member));
-    builder->CreateBr(mergeBlock);
-    currentBlock = nextBlock;
-  }
-  builder->SetInsertPoint(currentBlock);
-  builder->CreateBr(mergeBlock);
-  builder->SetInsertPoint(mergeBlock);
+  return releaseFn != nullptr;
 }
 
 auto Codegen::emitReleaseTrackedSlot(const ArcTrackedSlot& tracked) -> void {
   if (tracked.slot == nullptr || tracked.type == nullptr ||
-      !TypeUtils::containsArcManagedValue(tracked.type)) {
-    return;
-  }
-  if (llvm::Function* releaseFn = getOrCreateArcStorageReleaseFunction(tracked.type);
-      releaseFn != nullptr) {
-    auto* releaseTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-    builder->CreateCall(releaseTy, releaseFn, {tracked.slot});
+      !TypeUtils::containsArcManagedValue(tracked.type) ||
+      emitArcStorageReleaseCall(tracked.type, tracked.slot)) {
     return;
   }
   llvm::Type* slotTy = tracked.type->is(BaseType::TY_FUNCTION) && tracked.storesFuncValuePair
                            ? static_cast<llvm::Type*>(getFuncValuePairLlvmType())
                            : getStoredAggregateFieldLlvmType(tracked.type);
-  if (slotTy == nullptr) {
-    return;
+  if (slotTy != nullptr) {
+    emitReleaseLoadedValue(tracked.type,
+                           builder->CreateLoad(slotTy, tracked.slot, "arc.slot.release"));
   }
-  emitReleaseLoadedValue(tracked.type,
-                         builder->CreateLoad(slotTy, tracked.slot, "arc.slot.release"),
-                         tracked.storesFuncValuePair);
 }
 
 auto Codegen::pushArcOwnedSlotFrame() -> void {
@@ -665,9 +487,8 @@ auto Codegen::popArcOwnedSlotFrame(bool emitCleanup) -> void {
     arcOwnedSlotFrameExits.pop_back();
   }
   if (emitCleanup) {
-    for (auto it = arcOwnedSlotFrames.back().rbegin(); it != arcOwnedSlotFrames.back().rend();
-         ++it) {
-      emitReleaseTrackedSlot(*it);
+    for (const ArcTrackedSlot& slot : llvm::reverse(slots)) {
+      emitReleaseTrackedSlot(slot);
     }
   }
   arcOwnedSlotFrames.pop_back();
@@ -680,10 +501,8 @@ auto Codegen::registerArcOwnedSlot(llvm::Value* slot, lesma::Type* type, bool st
     return;
   }
   auto& frame = arcOwnedSlotFrames.back();
-  for (const ArcTrackedSlot& tracked : frame) {
-    if (tracked.slot == slot) {
-      return;
-    }
+  if (llvm::any_of(frame, [slot](const ArcTrackedSlot& t) -> bool { return t.slot == slot; })) {
+    return;
   }
   // Exits emitted earlier release this slot too (see popArcOwnedSlotFrame), possibly before any
   // store reached it: start it out null.
@@ -698,8 +517,8 @@ auto Codegen::emitReleaseCurrentArcOwnedSlots() -> void {
   if (arcOwnedSlotFrames.empty()) {
     return;
   }
-  for (auto it = arcOwnedSlotFrames.back().rbegin(); it != arcOwnedSlotFrames.back().rend(); ++it) {
-    emitReleaseTrackedSlot(*it);
+  for (const ArcTrackedSlot& slot : llvm::reverse(arcOwnedSlotFrames.back())) {
+    emitReleaseTrackedSlot(slot);
   }
   if (!arcOwnedSlotFrameExits.empty() && builder->GetInsertBlock() != nullptr) {
     llvm::BasicBlock* bb = builder->GetInsertBlock();
@@ -714,479 +533,296 @@ auto Codegen::emitReleaseCurrentArcOwnedSlots() -> void {
 auto Codegen::registerModuleArcRoot(llvm::GlobalVariable* slot, lesma::Type* type,
                                     const std::string& debugName, bool storesFuncValuePair)
     -> void {
-  if (slot == nullptr || type == nullptr || !TypeUtils::containsArcManagedValue(type)) {
+  if (slot == nullptr || type == nullptr || !TypeUtils::containsArcManagedValue(type) ||
+      llvm::any_of(moduleArcTrackedRoots,
+                   [slot](const ModuleArcTrackedRoot& t) -> bool { return t.slot == slot; })) {
     return;
-  }
-  for (const ModuleArcTrackedRoot& tracked : moduleArcTrackedRoots) {
-    if (tracked.slot == slot) {
-      return;
-    }
   }
   moduleArcTrackedRoots.push_back(ModuleArcTrackedRoot{slot, type, storesFuncValuePair, debugName});
 }
 
 auto Codegen::emitReleaseRegisteredModuleArcRoots() -> void {
-  for (auto it = moduleArcTrackedRoots.rbegin(); it != moduleArcTrackedRoots.rend(); ++it) {
-    if (emitArcTrace) {
-      emitArcDebugTraceModuleRoot(*it);
+  for (const ModuleArcTrackedRoot& root : llvm::reverse(moduleArcTrackedRoots)) {
+    emitArcDebugTraceModuleRoot(root);
+    llvm::Type* storageTy = root.slot->getValueType();
+    if (!emitArcStorageReleaseCall(root.type, root.slot)) {
+      emitReleaseLoadedValue(root.type, builder->CreateLoad(storageTy, root.slot, "arc.root.load"));
     }
-    if (llvm::Function* releaseFn = getOrCreateArcStorageReleaseFunction(it->type);
-        releaseFn != nullptr) {
-      auto* releaseTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-      builder->CreateCall(releaseTy, releaseFn, {it->slot});
-    } else {
-      llvm::Type* storageTy = it->slot->getValueType();
-      emitReleaseLoadedValue(it->type, builder->CreateLoad(storageTy, it->slot, "arc.root.load"),
-                             it->storesFuncValuePair);
-    }
-    builder->CreateStore(llvm::Constant::getNullValue(it->slot->getValueType()), it->slot);
+    builder->CreateStore(llvm::Constant::getNullValue(storageTy), root.slot);
     if (emitArcDebug) {
       builder->CreateCall(getOrCreateArcDebugCleanupStepFunction());
     }
   }
 }
 
-auto Codegen::getOrCreateArcStorageRetainFunction(lesma::Type* type) -> llvm::Function* {
-  if (type == nullptr) {
-    return nullptr;
-  }
-  if (!isLesmaTypeReadyForArcTypeMangling(type)) {
-    return nullptr;
-  }
-  const std::string typeKey = MangleUtils::getTypeMangledName({}, type);
-  if (auto it = arcStorageRetainFns.find(typeKey); it != arcStorageRetainFns.end()) {
+auto Codegen::getOrCreateArcFunction(std::unordered_map<std::string, llvm::Function*>& cache,
+                                     const char* namePrefix, const std::string& key,
+                                     llvm::function_ref<void(llvm::Function*)> body)
+    -> llvm::Function* {
+  if (auto it = cache.find(key); it != cache.end()) {
     return it->second;
   }
-  std::string fnName = "__lesma_arc_retain_storage_" + typeKey;
-  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::PrivateLinkage, fnName, *theModule);
-  arcStorageRetainFns[typeKey] = fn;
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  llvm::Value* storage = fn->getArg(0U);
-  llvm::Type* storageTy = type->is(BaseType::TY_FUNCTION)
-                              ? static_cast<llvm::Type*>(getFuncValuePairLlvmType())
-                              : getStoredAggregateFieldLlvmType(type);
-  llvm::Value* typedStorage =
-      builder->CreateBitCast(storage, llvm::PointerType::get(storageTy->getContext(), 0U));
-  emitRetainLoadedValue(type, builder->CreateLoad(storageTy, typedStorage, "arc.storage.load"),
-                        type->is(BaseType::TY_FUNCTION));
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  auto* fn = llvm::Function::Create(voidPtrFnTy(), llvm::GlobalValue::PrivateLinkage,
+                                    namePrefix + key, *theModule);
+  cache[key] = fn; // before the body: a recursive type's function calls itself
+  return emitHelperBody(fn, /*clearDebugLoc=*/false, [&]() -> void {
+    body(fn);
+    builder->CreateRetVoid();
+  });
+}
+
+auto Codegen::getOrCreateArcTypeFunction(std::unordered_map<std::string, llvm::Function*>& cache,
+                                         const char* namePrefix, lesma::Type* type,
+                                         llvm::function_ref<void(llvm::Function*)> body)
+    -> llvm::Function* {
+  if (type == nullptr || !isLesmaTypeReadyForArcTypeMangling(type)) {
+    return nullptr;
+  }
+  return getOrCreateArcFunction(cache, namePrefix, MangleUtils::getTypeMangledName({}, type), body);
+}
+
+auto Codegen::getOrCreateArcStorageFunction(lesma::Type* type, bool release) -> llvm::Function* {
+  return getOrCreateArcTypeFunction(
+      release ? arcStorageReleaseFns : arcStorageRetainFns,
+      release ? "__lesma_arc_release_storage_" : "__lesma_arc_retain_storage_", type,
+      [&](llvm::Function* fn) -> void {
+        llvm::Type* storageTy = type->is(BaseType::TY_FUNCTION)
+                                    ? static_cast<llvm::Type*>(getFuncValuePairLlvmType())
+                                    : getStoredAggregateFieldLlvmType(type);
+        emitArcLoadedValue(type, builder->CreateLoad(storageTy, fn->getArg(0U), "arc.storage.load"),
+                           release);
+      });
+}
+
+auto Codegen::getOrCreateArcStorageRetainFunction(lesma::Type* type) -> llvm::Function* {
+  return getOrCreateArcStorageFunction(type, /*release=*/false);
 }
 
 auto Codegen::getOrCreateArcStorageReleaseFunction(lesma::Type* type) -> llvm::Function* {
-  if (type == nullptr) {
-    return nullptr;
-  }
-  if (!isLesmaTypeReadyForArcTypeMangling(type)) {
-    return nullptr;
-  }
-  const std::string typeKey = MangleUtils::getTypeMangledName({}, type);
-  if (auto it = arcStorageReleaseFns.find(typeKey); it != arcStorageReleaseFns.end()) {
-    return it->second;
-  }
-  std::string fnName = "__lesma_arc_release_storage_" + typeKey;
-  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::PrivateLinkage, fnName, *theModule);
-  arcStorageReleaseFns[typeKey] = fn;
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  llvm::Value* storage = fn->getArg(0U);
-  llvm::Type* storageTy = type->is(BaseType::TY_FUNCTION)
-                              ? static_cast<llvm::Type*>(getFuncValuePairLlvmType())
-                              : getStoredAggregateFieldLlvmType(type);
-  llvm::Value* typedStorage =
-      builder->CreateBitCast(storage, llvm::PointerType::get(storageTy->getContext(), 0U));
-  emitReleaseLoadedValue(type, builder->CreateLoad(storageTy, typedStorage, "arc.storage.load"),
-                         type->is(BaseType::TY_FUNCTION));
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  return getOrCreateArcStorageFunction(type, /*release=*/true);
 }
 
 auto Codegen::getOrCreateArcPayloadDestroyFunction(lesma::Type* type) -> llvm::Function* {
-  if (type == nullptr) {
-    return nullptr;
+  return getOrCreateArcTypeFunction(arcPayloadDestroyFns, "__lesma_arc_destroy_payload_", type,
+                                    [&](llvm::Function* fn) -> void {
+                                      emitArcStorageReleaseCall(type, fn->getArg(0U));
+                                      emitArcFreePayload(fn->getArg(0U));
+                                    });
+}
+
+auto Codegen::emitReleaseListElements(lesma::Type* listType, llvm::Value* listHandle,
+                                      const std::string& stem, const char* doneSuffix,
+                                      const char* elementName) -> void {
+  lesma::Type* elementType = listType->getElementType();
+  if (elementType == nullptr || !TypeUtils::containsArcManagedValue(elementType)) {
+    return;
   }
-  if (!isLesmaTypeReadyForArcTypeMangling(type)) {
-    return nullptr;
-  }
-  const std::string typeKey = MangleUtils::getTypeMangledName({}, type);
-  if (auto it = arcPayloadDestroyFns.find(typeKey); it != arcPayloadDestroyFns.end()) {
-    return it->second;
-  }
-  std::string fnName = "__lesma_arc_destroy_payload_" + typeKey;
-  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::PrivateLinkage, fnName, *theModule);
-  arcPayloadDestroyFns[typeKey] = fn;
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  auto* releaseFn = getOrCreateArcStorageReleaseFunction(type);
-  auto* releaseTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  builder->CreateCall(releaseTy, releaseFn, {fn->getArg(0U)});
-  emitArcFreePayload(fn->getArg(0U));
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  auto* loopCond = createBlock(stem + ".cond", parentFn);
+  auto* loopBody = createBlock(stem + ".body", parentFn);
+  auto* loopInc = createBlock(stem + ".inc", parentFn);
+  auto* loopDone = createBlock(stem + doneSuffix, parentFn);
+  auto* indexPtr = createAllocaInEntry(parentFn, builder->getInt64Ty(), stem + ".idx");
+  builder->CreateStore(builder->getInt64(0), indexPtr);
+  builder->CreateBr(loopCond);
+
+  builder->SetInsertPoint(loopCond);
+  auto* index = builder->CreateLoad(builder->getInt64Ty(), indexPtr);
+  auto* length = emitListLength(listType, listHandle);
+  builder->CreateCondBr(builder->CreateICmpSLT(index, length), loopBody, loopDone);
+
+  builder->SetInsertPoint(loopBody);
+  auto* elemPtr = emitListElementPointer({}, listType, listHandle, index);
+  emitReleaseLoadedValue(
+      elementType, builder->CreateLoad(getListStoredElementType(listType), elemPtr, elementName));
+  builder->CreateBr(loopInc);
+
+  builder->SetInsertPoint(loopInc);
+  builder->CreateStore(builder->CreateAdd(builder->CreateLoad(builder->getInt64Ty(), indexPtr),
+                                          builder->getInt64(1)),
+                       indexPtr);
+  builder->CreateBr(loopCond);
+  builder->SetInsertPoint(loopDone);
 }
 
 auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function* {
-  if (type == nullptr) {
-    return nullptr;
-  }
-  if (!isLesmaTypeReadyForArcTypeMangling(type)) {
-    return nullptr;
-  }
-  const std::string typeKey = MangleUtils::getTypeMangledName({}, type);
-  if (auto it = arcDestroyFns.find(typeKey); it != arcDestroyFns.end()) {
-    return it->second;
-  }
-  std::string fnName = "__lesma_arc_destroy_" + typeKey;
-  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::PrivateLinkage, fnName, *theModule);
-  arcDestroyFns[typeKey] = fn;
-
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  llvm::Value* payload = fn->getArg(0U);
-
-  if (type->is(BaseType::TY_ARRAY)) {
-    auto* listHandle = builder->CreateBitCast(
-        payload, llvm::PointerType::get(builder->getContext(), 0U), "arc.list.handle");
-    if (type->getElementType() != nullptr &&
-        TypeUtils::containsArcManagedValue(type->getElementType())) {
-      llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-      auto* loopCond =
-          llvm::BasicBlock::Create(theModule->getContext(), "arc.list.release.cond", parentFn);
-      auto* loopBody =
-          llvm::BasicBlock::Create(theModule->getContext(), "arc.list.release.body", parentFn);
-      auto* loopInc =
-          llvm::BasicBlock::Create(theModule->getContext(), "arc.list.release.inc", parentFn);
-      auto* loopDone =
-          llvm::BasicBlock::Create(theModule->getContext(), "arc.list.release.done", parentFn);
-      auto* indexPtr = createAllocaInEntry(parentFn, builder->getInt64Ty(), "arc.list.release.idx");
-      builder->CreateStore(builder->getInt64(0), indexPtr);
-      builder->CreateBr(loopCond);
-
-      builder->SetInsertPoint(loopCond);
-      auto* index = builder->CreateLoad(builder->getInt64Ty(), indexPtr);
-      auto* length = emitListLength(type, listHandle);
-      builder->CreateCondBr(builder->CreateICmpSLT(index, length), loopBody, loopDone);
-
-      builder->SetInsertPoint(loopBody);
-      auto* elemPtr = emitListElementPointer({}, type, listHandle, index);
-      auto* elemVal = builder->CreateLoad(getListStoredElementType(type), elemPtr, "arc.list.elem");
-      emitReleaseLoadedValue(type->getElementType(), elemVal,
-                             TypeUtils::isFunctionType(type->getElementType()));
-      builder->CreateBr(loopInc);
-
-      builder->SetInsertPoint(loopInc);
-      builder->CreateStore(builder->CreateAdd(builder->CreateLoad(builder->getInt64Ty(), indexPtr),
-                                              builder->getInt64(1)),
-                           indexPtr);
-      builder->CreateBr(loopCond);
-      builder->SetInsertPoint(loopDone);
-    }
-
-    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-    auto* freeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "arc.list.data.free", parentFn);
-    auto* doneBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "arc.list.data.done", parentFn);
-    auto* data = emitListDataPtr(type, listHandle);
-    builder->CreateCondBr(
-        builder->CreateICmpEQ(data, llvm::ConstantPointerNull::get(builder->getPtrTy())), doneBlock,
-        freeBlock);
-    builder->SetInsertPoint(freeBlock);
-    emitFree(data);
-    builder->CreateBr(doneBlock);
-    builder->SetInsertPoint(doneBlock);
-    emitArcFreePayload(listHandle);
-    builder->CreateRetVoid();
-    builder->restoreIP(savedIp);
-    return fn;
-  }
-
-  if (type->is(BaseType::TY_ENUM)) {
-    auto* enumTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
-    auto* enumValue = builder->CreateBitCast(
-        payload, llvm::PointerType::get(enumTy->getContext(), 0U), "arc.enum.obj");
-    auto* tagPtr = builder->CreateStructGEP(enumTy, enumValue, 0U, "arc.enum.tag.ptr");
-    auto* tagVal = builder->CreateLoad(getOrCreateEnumTagLlvmType(type), tagPtr, "arc.enum.tag");
-    emitForEachEnumVariantPayloadWithTagDispatch(type, enumValue, tagVal, "arc.enum.destroy",
-                                                 [this](Type* payloadType, llvm::Value* payload) {
-                                                   emitReleaseLoadedValue(payloadType, payload,
-                                                                          false);
-                                                 });
-    emitArcFreePayload(enumValue);
-    builder->CreateRetVoid();
-    builder->restoreIP(savedIp);
-    return fn;
-  }
-
-  auto* classTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
-  auto* object = builder->CreateBitCast(payload, llvm::PointerType::get(classTy->getContext(), 0U),
-                                        "arc.class.obj");
-  auto fields = type->getFields();
-  for (unsigned i = 0; i < fields.size(); ++i) {
-    Type* fieldTy = fields[i]->type;
-    unsigned const structIdx = TypeUtils::classDataFieldStructIndex(type, i);
-    auto* slot = builder->CreateStructGEP(classTy, object, structIdx, "arc.field.ptr");
-    if (TypeUtils::containsArcManagedValue(fieldTy)) {
-      bool const isFunctionField = fieldTy->is(BaseType::TY_FUNCTION);
-      llvm::Type* storageTy = getClassFieldStorageLlvmType(fieldTy);
-      emitReleaseLoadedValue(fieldTy, builder->CreateLoad(storageTy, slot, "arc.field.load"),
-                             isFunctionField);
-      continue;
-    }
-    if (type->isBuiltinStringClass() && fieldTy != nullptr && fieldTy->is(BaseType::TY_STRING)) {
-      llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-      auto* freeBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.str.free", parentFn);
-      auto* doneBlock =
-          llvm::BasicBlock::Create(theModule->getContext(), "arc.str.free.done", parentFn);
-      auto* raw = builder->CreateLoad(builder->getPtrTy(), slot, "arc.str.raw");
-      builder->CreateCondBr(
-          builder->CreateICmpEQ(raw, llvm::ConstantPointerNull::get(builder->getPtrTy())),
-          doneBlock, freeBlock);
-      builder->SetInsertPoint(freeBlock);
-      emitFree(raw);
-      builder->CreateBr(doneBlock);
-      builder->SetInsertPoint(doneBlock);
-    }
-  }
-  emitArcFreePayload(object);
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  return getOrCreateArcTypeFunction(
+      arcDestroyFns, "__lesma_arc_destroy_", type, [&](llvm::Function* fn) -> void {
+        llvm::Value* object = fn->getArg(0U);
+        if (type->is(BaseType::TY_ARRAY)) {
+          emitReleaseListElements(type, object, "arc.list.release", ".done", "arc.list.elem");
+          emitFreeUnlessNull(emitListDataPtr(type, object), "arc.list.data.free",
+                             "arc.list.data.done");
+        } else if (type->is(BaseType::TY_ENUM)) {
+          auto* enumTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
+          auto* tagPtr = builder->CreateStructGEP(enumTy, object, 0U, "arc.enum.tag.ptr");
+          auto* tagVal =
+              builder->CreateLoad(getOrCreateEnumTagLlvmType(type), tagPtr, "arc.enum.tag");
+          emitForEachArcPayloadWithTagDispatch(type, object, tagVal, "arc.enum.destroy",
+                                               [this](Type* payloadType, llvm::Value* payload) {
+                                                 emitReleaseLoadedValue(payloadType, payload);
+                                               });
+        } else {
+          auto* classTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
+          auto fields = type->getFields();
+          for (unsigned i = 0; i < fields.size(); ++i) {
+            Type* fieldTy = fields[i]->type;
+            auto* slot = builder->CreateStructGEP(
+                classTy, object, TypeUtils::classDataFieldStructIndex(type, i), "arc.field.ptr");
+            if (TypeUtils::containsArcManagedValue(fieldTy)) {
+              emitReleaseLoadedValue(fieldTy,
+                                     builder->CreateLoad(getClassFieldStorageLlvmType(fieldTy),
+                                                         slot, "arc.field.load"));
+            } else if (type->isBuiltinStringClass() && fieldTy != nullptr &&
+                       fieldTy->is(BaseType::TY_STRING)) {
+              emitFreeUnlessNull(builder->CreateLoad(builder->getPtrTy(), slot, "arc.str.raw"),
+                                 "arc.str.free", "arc.str.free.done");
+            }
+          }
+        }
+        emitArcFreePayload(object);
+      });
 }
 
 auto Codegen::getOrCreateArcClosureDestroyFunction(const std::string& key,
                                                    llvm::StructType* envStructTy,
                                                    const std::vector<lesma::Type*>& captureTypes)
     -> llvm::Function* {
-  if (auto it = arcClosureDestroyFns.find(key); it != arcClosureDestroyFns.end()) {
-    return it->second;
-  }
-  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
-  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::PrivateLinkage,
-                                    "__lesma_arc_destroy_env_" + key, *theModule);
-  arcClosureDestroyFns[key] = fn;
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  auto* env = builder->CreateBitCast(
-      fn->getArg(0U), llvm::PointerType::get(envStructTy->getContext(), 0U), "arc.env");
-  for (unsigned i = 0; i < captureTypes.size(); ++i) {
-    if (!TypeUtils::containsArcManagedValue(captureTypes[i])) {
-      continue;
-    }
-    auto* slot = builder->CreateStructGEP(envStructTy, env, i, "arc.env.slot");
-    bool const isClosure = captureTypes[i]->is(BaseType::TY_FUNCTION);
-    llvm::Type* storageTy = getClassFieldStorageLlvmType(captureTypes[i]);
-    emitReleaseLoadedValue(captureTypes[i], builder->CreateLoad(storageTy, slot, "arc.env.load"),
-                           isClosure);
-  }
-  emitArcFreePayload(env);
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  return getOrCreateArcFunction(
+      arcClosureDestroyFns, "__lesma_arc_destroy_env_", key, [&](llvm::Function* fn) -> void {
+        llvm::Value* env = fn->getArg(0U);
+        for (unsigned i = 0; i < captureTypes.size(); ++i) {
+          if (!TypeUtils::containsArcManagedValue(captureTypes[i])) {
+            continue;
+          }
+          auto* slot = builder->CreateStructGEP(envStructTy, env, i, "arc.env.slot");
+          emitReleaseLoadedValue(captureTypes[i],
+                                 builder->CreateLoad(getClassFieldStorageLlvmType(captureTypes[i]),
+                                                     slot, "arc.env.load"));
+        }
+        emitArcFreePayload(env);
+      });
 }
 
 auto Codegen::emitRuntimeStderrMessage(std::string_view message) -> void {
-  auto writeFn = theModule->getOrInsertFunction(
-      "write", llvm::FunctionType::get(
-                   builder->getInt64Ty(),
-                   {builder->getInt32Ty(), builder->getPtrTy(), builder->getInt64Ty()}, false));
-  llvm::GlobalVariable* messageGlobal = builder->CreateGlobalString(message, "runtime.errmsg");
-  builder->CreateCall(writeFn, {builder->getInt32(2),
-                                builder->CreateBitCast(messageGlobal, builder->getPtrTy()),
-                                builder->getInt64(message.size())});
+  auto writeFn =
+      runtimeFunction("write", builder->getInt64Ty(),
+                      {builder->getInt32Ty(), builder->getPtrTy(), builder->getInt64Ty()});
+  builder->CreateCall(writeFn,
+                      {builder->getInt32(2), builder->CreateGlobalString(message, "runtime.errmsg"),
+                       builder->getInt64(message.size())});
 }
 
 auto Codegen::emitExit(int code) -> void {
-  auto exitFn = theModule->getOrInsertFunction(
-      std::string{codegen::runtime::EXIT},
-      llvm::FunctionType::get(builder->getVoidTy(), {builder->getInt64Ty()}, false));
-  builder->CreateCall(exitFn, {builder->getInt64(code)});
+  builder->CreateCall(
+      runtimeFunction(codegen::runtime::EXIT, builder->getVoidTy(), {builder->getInt64Ty()}),
+      {builder->getInt64(code)});
+}
+
+auto Codegen::emitPrintf(std::initializer_list<llvm::Value*> formatAndArgs) -> void {
+  auto printfFn = theModule->getOrInsertFunction(
+      "printf", llvm::FunctionType::get(builder->getInt32Ty(), {builder->getPtrTy()}, true));
+  builder->CreateCall(printfFn, formatAndArgs);
+}
+
+auto Codegen::getOrCreateArcDebugCounter(std::string_view name) -> llvm::GlobalVariable* {
+  if (auto* counter = theModule->getGlobalVariable(name, true)) {
+    return counter;
+  }
+  return new llvm::GlobalVariable(*theModule, builder->getInt64Ty(), false,
+                                  llvm::GlobalValue::CommonLinkage, builder->getInt64(0), name);
+}
+
+auto Codegen::getOrCreateArcDebugFunction(llvm::Function*& cached, std::string_view name,
+                                          llvm::FunctionType* fnTy, bool noInline,
+                                          llvm::function_ref<void(llvm::Function*)> body)
+    -> llvm::Function* {
+  if (cached != nullptr) {
+    return cached;
+  }
+  cached = theModule->getFunction(name);
+  if (cached == nullptr) {
+    cached = llvm::Function::Create(fnTy, llvm::Function::LinkOnceODRLinkage, name, *theModule);
+  }
+  if (!cached->empty()) {
+    return cached;
+  }
+  if (noInline) {
+    cached->addFnAttr(llvm::Attribute::NoInline);
+  }
+  return emitHelperBody(cached, /*clearDebugLoc=*/false, [&]() -> void { body(cached); });
 }
 
 auto Codegen::getOrCreateArcDebugDeltaFunction() -> llvm::Function* {
-  if (arcDebugDeltaFn != nullptr) {
-    return arcDebugDeltaFn;
-  }
-  auto* fn = theModule->getFunction(std::string{codegen::runtime::ARC_DEBUG_DELTA});
-  if (fn == nullptr) {
-    auto* fnTy = llvm::FunctionType::get(builder->getInt64Ty(), {builder->getInt64Ty()}, false);
-    fn = llvm::Function::Create(fnTy, llvm::Function::LinkOnceODRLinkage,
-                                std::string{codegen::runtime::ARC_DEBUG_DELTA}, *theModule);
-  }
-  arcDebugDeltaFn = fn;
-  if (!fn->empty()) {
-    return fn;
-  }
-
-  fn->addFnAttr(llvm::Attribute::NoInline);
-  auto* liveCount =
-      theModule->getGlobalVariable(std::string{codegen::runtime::ARC_DEBUG_LIVE_COUNT}, true);
-  if (liveCount == nullptr) {
-    liveCount = new llvm::GlobalVariable(*theModule, builder->getInt64Ty(), false,
-                                         llvm::GlobalValue::CommonLinkage, builder->getInt64(0),
-                                         std::string{codegen::runtime::ARC_DEBUG_LIVE_COUNT});
-  }
-
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  auto* current = builder->CreateLoad(builder->getInt64Ty(), liveCount, "arc.debug.live.current");
-  auto* next = builder->CreateAdd(current, fn->getArg(0U), "arc.debug.live.next");
-  builder->CreateStore(next, liveCount);
-  builder->CreateRet(next);
-  builder->restoreIP(savedIp);
-  return fn;
+  auto* fnTy = llvm::FunctionType::get(builder->getInt64Ty(), {builder->getInt64Ty()}, false);
+  return getOrCreateArcDebugFunction(
+      arcDebugDeltaFn, codegen::runtime::ARC_DEBUG_DELTA, fnTy, /*noInline=*/true,
+      [&](llvm::Function* fn) -> void {
+        auto* liveCount = getOrCreateArcDebugCounter(codegen::runtime::ARC_DEBUG_LIVE_COUNT);
+        auto* current =
+            builder->CreateLoad(builder->getInt64Ty(), liveCount, "arc.debug.live.current");
+        auto* next = builder->CreateAdd(current, fn->getArg(0U), "arc.debug.live.next");
+        builder->CreateStore(next, liveCount);
+        builder->CreateRet(next);
+      });
 }
 
 auto Codegen::getOrCreateArcDebugReportFunction() -> llvm::Function* {
-  if (arcDebugReportFn != nullptr) {
-    return arcDebugReportFn;
-  }
-  auto* fn = theModule->getFunction(std::string{codegen::runtime::ARC_DEBUG_REPORT});
-  if (fn == nullptr) {
-    auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {}, false);
-    fn = llvm::Function::Create(fnTy, llvm::Function::LinkOnceODRLinkage,
-                                std::string{codegen::runtime::ARC_DEBUG_REPORT}, *theModule);
-  }
-  arcDebugReportFn = fn;
-  if (!fn->empty()) {
-    return fn;
-  }
-
-  fn->addFnAttr(llvm::Attribute::NoInline);
-  auto* liveCount =
-      theModule->getGlobalVariable(std::string{codegen::runtime::ARC_DEBUG_LIVE_COUNT}, true);
-  if (liveCount == nullptr) {
-    liveCount = new llvm::GlobalVariable(*theModule, builder->getInt64Ty(), false,
-                                         llvm::GlobalValue::CommonLinkage, builder->getInt64(0),
-                                         std::string{codegen::runtime::ARC_DEBUG_LIVE_COUNT});
-  }
-  auto* rootsTotal = theModule->getGlobalVariable(
-      std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_TOTAL}, true);
-  if (rootsTotal == nullptr) {
-    rootsTotal = new llvm::GlobalVariable(
-        *theModule, builder->getInt64Ty(), false, llvm::GlobalValue::CommonLinkage,
-        builder->getInt64(0), std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_TOTAL});
-  }
-  auto* rootsRemaining = theModule->getGlobalVariable(
-      std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING}, true);
-  if (rootsRemaining == nullptr) {
-    rootsRemaining = new llvm::GlobalVariable(
-        *theModule, builder->getInt64Ty(), false, llvm::GlobalValue::CommonLinkage,
-        builder->getInt64(0), std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING});
-  }
-
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  auto printfFn = theModule->getOrInsertFunction(
-      "printf", llvm::FunctionType::get(builder->getInt32Ty(), {builder->getPtrTy()}, true));
-  auto* format = builder->CreateBitCast(
-      builder->CreateGlobalString("[arc] live objects: %lld (roots tracked: %lld, "
-                                  "roots remaining: %lld)\n",
-                                  "arc.debug.report"),
-      builder->getPtrTy());
-  auto* count = builder->CreateLoad(builder->getInt64Ty(), liveCount, "arc.debug.live.report");
-  auto* total = builder->CreateLoad(builder->getInt64Ty(), rootsTotal, "arc.debug.roots.total");
-  auto* remaining =
-      builder->CreateLoad(builder->getInt64Ty(), rootsRemaining, "arc.debug.roots.remaining");
-  builder->CreateCall(printfFn, {format, count, total, remaining});
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {}, false);
+  return getOrCreateArcDebugFunction(
+      arcDebugReportFn, codegen::runtime::ARC_DEBUG_REPORT, fnTy, /*noInline=*/true,
+      [&](llvm::Function* /*fn*/) -> void {
+        auto* i64 = builder->getInt64Ty();
+        auto* liveCount = getOrCreateArcDebugCounter(codegen::runtime::ARC_DEBUG_LIVE_COUNT);
+        auto* rootsTotal =
+            getOrCreateArcDebugCounter(codegen::runtime::ARC_DEBUG_MODULE_ROOTS_TOTAL);
+        auto* rootsRemaining =
+            getOrCreateArcDebugCounter(codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING);
+        auto* format = builder->CreateGlobalString("[arc] live objects: %lld (roots tracked: %lld, "
+                                                   "roots remaining: %lld)\n",
+                                                   "arc.debug.report");
+        emitPrintf({format, builder->CreateLoad(i64, liveCount, "arc.debug.live.report"),
+                    builder->CreateLoad(i64, rootsTotal, "arc.debug.roots.total"),
+                    builder->CreateLoad(i64, rootsRemaining, "arc.debug.roots.remaining")});
+        builder->CreateRetVoid();
+      });
 }
 
 auto Codegen::getOrCreateArcDebugCleanupBeginFunction() -> llvm::Function* {
-  if (arcDebugCleanupBeginFn != nullptr) {
-    return arcDebugCleanupBeginFn;
-  }
-  auto* fn = theModule->getFunction(std::string{codegen::runtime::ARC_DEBUG_CLEANUP_BEGIN});
-  if (fn == nullptr) {
-    auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getInt64Ty()}, false);
-    fn = llvm::Function::Create(fnTy, llvm::Function::LinkOnceODRLinkage,
-                                std::string{codegen::runtime::ARC_DEBUG_CLEANUP_BEGIN}, *theModule);
-  }
-  arcDebugCleanupBeginFn = fn;
-  if (!fn->empty()) {
-    return fn;
-  }
-
-  auto* rootsTotal = theModule->getGlobalVariable(
-      std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_TOTAL}, true);
-  if (rootsTotal == nullptr) {
-    rootsTotal = new llvm::GlobalVariable(
-        *theModule, builder->getInt64Ty(), false, llvm::GlobalValue::CommonLinkage,
-        builder->getInt64(0), std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_TOTAL});
-  }
-  auto* rootsRemaining = theModule->getGlobalVariable(
-      std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING}, true);
-  if (rootsRemaining == nullptr) {
-    rootsRemaining = new llvm::GlobalVariable(
-        *theModule, builder->getInt64Ty(), false, llvm::GlobalValue::CommonLinkage,
-        builder->getInt64(0), std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING});
-  }
-
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  auto* currentTotal =
-      builder->CreateLoad(builder->getInt64Ty(), rootsTotal, "arc.debug.cleanup.total.current");
-  auto* currentRemaining = builder->CreateLoad(builder->getInt64Ty(), rootsRemaining,
-                                               "arc.debug.cleanup.remaining.current");
-  auto* delta = fn->getArg(0U);
-  builder->CreateStore(builder->CreateAdd(currentTotal, delta), rootsTotal);
-  builder->CreateStore(builder->CreateAdd(currentRemaining, delta), rootsRemaining);
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getInt64Ty()}, false);
+  return getOrCreateArcDebugFunction(
+      arcDebugCleanupBeginFn, codegen::runtime::ARC_DEBUG_CLEANUP_BEGIN, fnTy, /*noInline=*/false,
+      [&](llvm::Function* fn) -> void {
+        auto* i64 = builder->getInt64Ty();
+        auto* rootsTotal =
+            getOrCreateArcDebugCounter(codegen::runtime::ARC_DEBUG_MODULE_ROOTS_TOTAL);
+        auto* rootsRemaining =
+            getOrCreateArcDebugCounter(codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING);
+        auto* currentTotal =
+            builder->CreateLoad(i64, rootsTotal, "arc.debug.cleanup.total.current");
+        auto* currentRemaining =
+            builder->CreateLoad(i64, rootsRemaining, "arc.debug.cleanup.remaining.current");
+        auto* delta = fn->getArg(0U);
+        builder->CreateStore(builder->CreateAdd(currentTotal, delta), rootsTotal);
+        builder->CreateStore(builder->CreateAdd(currentRemaining, delta), rootsRemaining);
+        builder->CreateRetVoid();
+      });
 }
 
 auto Codegen::getOrCreateArcDebugCleanupStepFunction() -> llvm::Function* {
-  if (arcDebugCleanupStepFn != nullptr) {
-    return arcDebugCleanupStepFn;
-  }
-  auto* fn = theModule->getFunction(std::string{codegen::runtime::ARC_DEBUG_CLEANUP_STEP});
-  if (fn == nullptr) {
-    auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {}, false);
-    fn = llvm::Function::Create(fnTy, llvm::Function::LinkOnceODRLinkage,
-                                std::string{codegen::runtime::ARC_DEBUG_CLEANUP_STEP}, *theModule);
-  }
-  arcDebugCleanupStepFn = fn;
-  if (!fn->empty()) {
-    return fn;
-  }
-
-  auto* rootsRemaining = theModule->getGlobalVariable(
-      std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING}, true);
-  if (rootsRemaining == nullptr) {
-    rootsRemaining = new llvm::GlobalVariable(
-        *theModule, builder->getInt64Ty(), false, llvm::GlobalValue::CommonLinkage,
-        builder->getInt64(0), std::string{codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING});
-  }
-
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  builder->SetInsertPoint(entry);
-  auto* current =
-      builder->CreateLoad(builder->getInt64Ty(), rootsRemaining, "arc.debug.cleanup.step.current");
-  auto* next = builder->CreateSub(current, builder->getInt64(1), "arc.debug.cleanup.step.next");
-  builder->CreateStore(next, rootsRemaining);
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {}, false);
+  return getOrCreateArcDebugFunction(
+      arcDebugCleanupStepFn, codegen::runtime::ARC_DEBUG_CLEANUP_STEP, fnTy, /*noInline=*/false,
+      [&](llvm::Function* /*fn*/) -> void {
+        auto* rootsRemaining =
+            getOrCreateArcDebugCounter(codegen::runtime::ARC_DEBUG_MODULE_ROOTS_REMAINING);
+        auto* current = builder->CreateLoad(builder->getInt64Ty(), rootsRemaining,
+                                            "arc.debug.cleanup.step.current");
+        auto* next =
+            builder->CreateSub(current, builder->getInt64(1), "arc.debug.cleanup.step.next");
+        builder->CreateStore(next, rootsRemaining);
+        builder->CreateRetVoid();
+      });
 }
 
 auto Codegen::emitArcDebugDelta(std::int64_t delta, llvm::Value* payloadPtr,
@@ -1195,31 +831,21 @@ auto Codegen::emitArcDebugDelta(std::int64_t delta, llvm::Value* payloadPtr,
     return;
   }
   auto* next = builder->CreateCall(getOrCreateArcDebugDeltaFunction(), {builder->getInt64(delta)});
-  if (!emitArcTrace) {
-    return;
+  if (emitArcTrace) {
+    auto* format = builder->CreateGlobalString(
+        std::string(traceMessagePrefix) + " ptr=%p live=%lld\n", "arc.debug.live.trace");
+    emitPrintf({format, payloadPtr, next});
   }
-  auto printfFn = theModule->getOrInsertFunction(
-      "printf", llvm::FunctionType::get(builder->getInt32Ty(), {builder->getPtrTy()}, true));
-  auto* format = builder->CreateBitCast(
-      builder->CreateGlobalString(std::string(traceMessagePrefix) + " ptr=%p live=%lld\n",
-                                  "arc.debug.live.trace"),
-      builder->getPtrTy());
-  builder->CreateCall(printfFn, {format, payloadPtr, next});
 }
 
 auto Codegen::emitArcDebugTraceCounts(std::string_view traceMessagePrefix, llvm::Value* payloadPtr,
                                       llvm::Value* before, llvm::Value* after) -> void {
-  if (!emitArcTrace) {
-    return;
+  if (emitArcTrace) {
+    auto* format = builder->CreateGlobalString(std::string(traceMessagePrefix) +
+                                                   " ptr=%p before=%lld after=%lld\n",
+                                               "arc.debug.count.trace");
+    emitPrintf({format, payloadPtr, before, after});
   }
-  auto printfFn = theModule->getOrInsertFunction(
-      "printf", llvm::FunctionType::get(builder->getInt32Ty(), {builder->getPtrTy()}, true));
-  auto* format =
-      builder->CreateBitCast(builder->CreateGlobalString(std::string(traceMessagePrefix) +
-                                                             " ptr=%p before=%lld after=%lld\n",
-                                                         "arc.debug.count.trace"),
-                             builder->getPtrTy());
-  builder->CreateCall(printfFn, {format, payloadPtr, before, after});
 }
 
 auto Codegen::emitArcDebugValidateRefcount(llvm::Value* refCount, std::string_view message)
@@ -1228,8 +854,8 @@ auto Codegen::emitArcDebugValidateRefcount(llvm::Value* refCount, std::string_vi
     return;
   }
   llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto* failBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.debug.fail", parentFn);
-  auto* okBlock = llvm::BasicBlock::Create(theModule->getContext(), "arc.debug.ok", parentFn);
+  auto* failBlock = createBlock("arc.debug.fail", parentFn);
+  auto* okBlock = createBlock("arc.debug.ok", parentFn);
   builder->CreateCondBr(builder->CreateICmpSGE(refCount, builder->getInt64(1)), okBlock, failBlock);
   builder->SetInsertPoint(failBlock);
   emitRuntimeStderrMessage(message);
@@ -1239,58 +865,42 @@ auto Codegen::emitArcDebugValidateRefcount(llvm::Value* refCount, std::string_vi
 }
 
 auto Codegen::emitArcDebugTraceModuleRoot(const ModuleArcTrackedRoot& tracked) -> void {
-  if (!emitArcTrace) {
-    return;
+  if (emitArcTrace) {
+    auto* format = builder->CreateGlobalString("[arc] cleanup root %s\n", "arc.debug.root.trace");
+    emitPrintf({format, builder->CreateGlobalString(tracked.debugName, "arc.debug.root.name")});
   }
-  auto printfFn = theModule->getOrInsertFunction(
-      "printf", llvm::FunctionType::get(builder->getInt32Ty(), {builder->getPtrTy()}, true));
-  auto* format = builder->CreateBitCast(
-      builder->CreateGlobalString("[arc] cleanup root %s\n", "arc.debug.root.trace"),
-      builder->getPtrTy());
-  auto* name = builder->CreateBitCast(
-      builder->CreateGlobalString(tracked.debugName, "arc.debug.root.name"), builder->getPtrTy());
-  builder->CreateCall(printfFn, {format, name});
 }
 
 auto Codegen::getOrCreateModuleCleanupFunction() -> llvm::Function* {
-  if (moduleCleanupFn != nullptr) {
+  if (moduleCleanupFn != nullptr || moduleArcTrackedRoots.empty()) {
     return moduleCleanupFn;
   }
-  if (moduleArcTrackedRoots.empty()) {
-    return nullptr;
-  }
-  auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {}, false);
   auto* fn = llvm::Function::Create(
-      fnTy, llvm::GlobalValue::PrivateLinkage,
-      MangleUtils::getImportedModuleFiniSymbolName(filename.empty() ? std::string() : filename),
-      *theModule);
+      llvm::FunctionType::get(builder->getVoidTy(), {}, false), llvm::GlobalValue::PrivateLinkage,
+      MangleUtils::getImportedModuleFiniSymbolName(filename), *theModule);
   moduleCleanupFn = fn;
-
   auto* doneGlobal = new llvm::GlobalVariable(*theModule, builder->getInt1Ty(), false,
                                               llvm::GlobalValue::PrivateLinkage,
                                               builder->getFalse(), fn->getName().str() + ".done");
-  auto savedIp = builder->saveIP();
-  auto* entry = llvm::BasicBlock::Create(theModule->getContext(), "entry", fn);
-  auto* cleanupBlock = llvm::BasicBlock::Create(theModule->getContext(), "cleanup", fn);
-  auto* doneBlock = llvm::BasicBlock::Create(theModule->getContext(), "done", fn);
-  builder->SetInsertPoint(entry);
-  auto* alreadyDone = builder->CreateLoad(builder->getInt1Ty(), doneGlobal, "arc.cleanup.done");
-  builder->CreateCondBr(alreadyDone, doneBlock, cleanupBlock);
+  return emitHelperBody(fn, /*clearDebugLoc=*/false, [&]() -> void {
+    auto* cleanupBlock = createBlock("cleanup", fn);
+    auto* doneBlock = createBlock("done", fn);
+    auto* alreadyDone = builder->CreateLoad(builder->getInt1Ty(), doneGlobal, "arc.cleanup.done");
+    builder->CreateCondBr(alreadyDone, doneBlock, cleanupBlock);
 
-  builder->SetInsertPoint(cleanupBlock);
-  builder->CreateStore(builder->getTrue(), doneGlobal);
-  if (emitArcDebug) {
-    builder->CreateCall(
-        getOrCreateArcDebugCleanupBeginFunction(),
-        {builder->getInt64(static_cast<std::int64_t>(moduleArcTrackedRoots.size()))});
-  }
-  emitReleaseRegisteredModuleArcRoots();
-  builder->CreateBr(doneBlock);
+    builder->SetInsertPoint(cleanupBlock);
+    builder->CreateStore(builder->getTrue(), doneGlobal);
+    if (emitArcDebug) {
+      builder->CreateCall(
+          getOrCreateArcDebugCleanupBeginFunction(),
+          {builder->getInt64(static_cast<std::int64_t>(moduleArcTrackedRoots.size()))});
+    }
+    emitReleaseRegisteredModuleArcRoots();
+    builder->CreateBr(doneBlock);
 
-  builder->SetInsertPoint(doneBlock);
-  builder->CreateRetVoid();
-  builder->restoreIP(savedIp);
-  return fn;
+    builder->SetInsertPoint(doneBlock);
+    builder->CreateRetVoid();
+  });
 }
 
 auto Codegen::emitCallPendingModuleFinis() -> void {
@@ -1298,12 +908,10 @@ auto Codegen::emitCallPendingModuleFinis() -> void {
     return;
   }
   auto* fnTy = llvm::FunctionType::get(builder->getVoidTy(), {}, false);
-  for (auto it = pendingModuleFinis->rbegin(); it != pendingModuleFinis->rend(); ++it) {
-    if (it->empty()) {
-      continue;
+  for (const std::string& fini : llvm::reverse(*pendingModuleFinis)) {
+    if (!fini.empty()) {
+      builder->CreateCall(theModule->getOrInsertFunction(fini, fnTy));
     }
-    auto finiFn = theModule->getOrInsertFunction(*it, fnTy);
-    builder->CreateCall(finiFn);
   }
 }
 
@@ -1346,32 +954,30 @@ auto Codegen::emitListDataPtr(lesma::Type* listType, llvm::Value* listHandle) ->
 auto Codegen::emitStoreListDataPtr(lesma::Type* listType, llvm::Value* listHandle,
                                    llvm::Value* dataValue) -> void {
   auto* structType = getOrCreateListStructType(listType);
-  auto* slot = builder->CreateStructGEP(structType, listHandle, 0, "list.data.slot");
-  builder->CreateStore(dataValue, slot);
+  builder->CreateStore(dataValue,
+                       builder->CreateStructGEP(structType, listHandle, 0, "list.data.slot"));
 }
 
 auto Codegen::emitStoreListLength(lesma::Type* listType, llvm::Value* listHandle,
                                   llvm::Value* length) -> void {
   auto* structType = getOrCreateListStructType(listType);
-  auto* slot = builder->CreateStructGEP(structType, listHandle, 1, "list.len.slot");
-  builder->CreateStore(length, slot);
+  builder->CreateStore(length,
+                       builder->CreateStructGEP(structType, listHandle, 1, "list.len.slot"));
 }
 
 auto Codegen::emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHandle,
                                     llvm::Value* capacity) -> void {
   auto* structType = getOrCreateListStructType(listType);
-  auto* slot = builder->CreateStructGEP(structType, listHandle, 2, "list.cap.slot");
-  builder->CreateStore(capacity, slot);
+  builder->CreateStore(capacity,
+                       builder->CreateStructGEP(structType, listHandle, 2, "list.cap.slot"));
 }
 
-auto Codegen::emitListBoundsCheck(llvm::SMRange span, lesma::Type* listType,
-                                  llvm::Value* listHandle, llvm::Value* index) -> void {
-  (void) span;
+auto Codegen::emitListElementPointer(llvm::SMRange /*span*/, lesma::Type* listType,
+                                     llvm::Value* listHandle, llvm::Value* index) -> llvm::Value* {
+  // Bounds check: 0 <= index < length, else a runtime error.
   llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-  auto* okBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "list.bounds.ok", parentFunction);
-  auto* failBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "list.bounds.fail", parentFunction);
+  auto* okBlock = createBlock("list.bounds.ok", parentFunction);
+  auto* failBlock = createBlock("list.bounds.fail", parentFunction);
   auto* length = emitListLength(listType, listHandle);
   auto* nonNegative = builder->CreateICmpSGE(index, builder->getInt64(0));
   auto* inRange = builder->CreateICmpSLT(index, length);
@@ -1383,11 +989,6 @@ auto Codegen::emitListBoundsCheck(llvm::SMRange span, lesma::Type* listType,
   builder->CreateUnreachable();
 
   builder->SetInsertPoint(okBlock);
-}
-
-auto Codegen::emitListElementPointer(llvm::SMRange span, lesma::Type* listType,
-                                     llvm::Value* listHandle, llvm::Value* index) -> llvm::Value* {
-  emitListBoundsCheck(span, listType, listHandle, index);
   auto* dataPtr = emitListDataPtr(listType, listHandle);
   return builder->CreateGEP(getListStoredElementType(listType), dataPtr, index, "list.elem.ptr");
 }
@@ -1396,9 +997,8 @@ auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHan
                                      llvm::Value* minCapacity) -> void {
   llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
   auto* currentBlock = builder->GetInsertBlock();
-  auto* growBlock = llvm::BasicBlock::Create(theModule->getContext(), "list.grow", parentFunction);
-  auto* doneBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "list.grow.done", parentFunction);
+  auto* growBlock = createBlock("list.grow", parentFunction);
+  auto* doneBlock = createBlock("list.grow.done", parentFunction);
   auto* capacity = emitListCapacity(listType, listHandle);
   auto* currentData = emitListDataPtr(listType, listHandle);
   builder->CreateCondBr(builder->CreateICmpSGE(capacity, minCapacity), doneBlock, growBlock);
@@ -1413,13 +1013,9 @@ auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHan
                                             .getTypeAllocSize(getListStoredElementType(listType))
                                             .getFixedValue());
   auto* newBytes = builder->CreateMul(newCap, elementSize, "list.grow.bytes");
-  auto* allocBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "list.grow.alloc", parentFunction);
-  auto* reallocBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "list.grow.realloc", parentFunction);
-  builder->CreateCondBr(
-      builder->CreateICmpEQ(currentData, llvm::ConstantPointerNull::get(builder->getPtrTy())),
-      allocBlock, reallocBlock);
+  auto* allocBlock = createBlock("list.grow.alloc", parentFunction);
+  auto* reallocBlock = createBlock("list.grow.realloc", parentFunction);
+  builder->CreateCondBr(builder->CreateIsNull(currentData), allocBlock, reallocBlock);
 
   builder->SetInsertPoint(allocBlock);
   auto* allocatedData = emitMalloc(newBytes, "list.grow.alloc");
@@ -1444,9 +1040,9 @@ auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHan
 
 auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Type* listType,
                                llvm::Value* listHandle) -> llvm::Value* {
-  auto* structType = getOrCreateListStructType(listType);
-  auto* headerSize =
-      builder->getInt64(theModule->getDataLayout().getTypeAllocSize(structType).getFixedValue());
+  auto& dataLayout = theModule->getDataLayout();
+  auto* headerSize = builder->getInt64(
+      dataLayout.getTypeAllocSize(getOrCreateListStructType(listType)).getFixedValue());
   auto* newHandle =
       emitArcAlloc(headerSize, getOrCreateArcDestroyFunction(listType), "list.copy.header");
   auto* length = emitListLength(listType, listHandle);
@@ -1455,17 +1051,15 @@ auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Typ
   emitStoreListCapacity(listType, newHandle, capacity);
   auto* elementType = listType->getElementType();
   auto* elementLlvmType = getListStoredElementType(listType);
-  auto* elementSize = builder->getInt64(
-      theModule->getDataLayout().getTypeAllocSize(elementLlvmType).getFixedValue());
+  auto* elementSize =
+      builder->getInt64(dataLayout.getTypeAllocSize(elementLlvmType).getFixedValue());
   auto* hasCapacity = builder->CreateICmpSGT(capacity, builder->getInt64(0));
   auto* dataSlot = builder->CreateAlloca(builder->getPtrTy(), nullptr, "list.copy.data.slot");
   builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), dataSlot);
 
   llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-  auto* copyElementsBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "list.copy.elements", parentFunction);
-  auto* doneBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "list.copy.done", parentFunction);
+  auto* copyElementsBlock = createBlock("list.copy.elements", parentFunction);
+  auto* doneBlock = createBlock("list.copy.done", parentFunction);
   builder->CreateCondBr(hasCapacity, copyElementsBlock, doneBlock);
 
   builder->SetInsertPoint(copyElementsBlock);
@@ -1473,24 +1067,20 @@ auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Typ
   auto* initBytes = builder->CreateMul(length, elementSize, "list.copy.initbytes");
   auto* newData = emitMalloc(newBytes, "list.copy.data");
   builder->CreateStore(newData, dataSlot);
-  auto isNestedListLike = [elementType]() -> bool {
-    if (elementType == nullptr || !elementType->is(BaseType::TY_CLASS)) {
-      return false;
-    }
+  // A class whose first field is a buffer (`list<T>`) is copied with its `copy` method.
+  bool isNestedListLike = false;
+  if (elementType->is(BaseType::TY_CLASS)) {
     auto fields = elementType->getFields();
-    return !fields.empty() && fields.front()->type != nullptr &&
-           fields.front()->type->is(BaseType::TY_ARRAY);
-  };
-  if (elementType->is(BaseType::TY_ARRAY) || isNestedListLike() ||
+    isNestedListLike = !fields.empty() && fields.front()->type != nullptr &&
+                       fields.front()->type->is(BaseType::TY_ARRAY);
+  }
+  if (elementType->is(BaseType::TY_ARRAY) || isNestedListLike ||
       TypeUtils::containsArcManagedValue(elementType)) {
     auto* indexPtr = builder->CreateAlloca(builder->getInt64Ty(), nullptr, "list.copy.index");
     builder->CreateStore(builder->getInt64(0), indexPtr);
-    auto* loopCond =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.copy.loop.cond", parentFunction);
-    auto* loopBody =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.copy.loop.body", parentFunction);
-    auto* loopInc =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.copy.loop.inc", parentFunction);
+    auto* loopCond = createBlock("list.copy.loop.cond", parentFunction);
+    auto* loopBody = createBlock("list.copy.loop.body", parentFunction);
+    auto* loopInc = createBlock("list.copy.loop.inc", parentFunction);
     builder->CreateBr(loopCond);
 
     builder->SetInsertPoint(loopCond);
@@ -1499,20 +1089,17 @@ auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Typ
 
     builder->SetInsertPoint(loopBody);
     auto* oldElementPtr = emitListElementPointer({}, listType, listHandle, index);
-    auto* oldElement = builder->CreateLoad(elementLlvmType, oldElementPtr);
-    llvm::Value* copiedElement = nullptr;
+    llvm::Value* element = builder->CreateLoad(elementLlvmType, oldElementPtr);
     if (elementType->is(BaseType::TY_ARRAY)) {
-      copiedElement = emitListDeepCopy(result, elementType, oldElement);
-    } else if (isNestedListLike()) {
-      lesma::Value oldValue("", elementType, oldElement);
-      auto copiedValue = callMethodByName(result, {}, &oldValue, "copy");
-      copiedElement = copiedValue->getLlvmValue();
+      element = emitListDeepCopy(result, elementType, element);
+    } else if (isNestedListLike) {
+      lesma::Value oldValue("", elementType, element);
+      element = callMethodByName(result, {}, &oldValue, "copy")->getLlvmValue();
     } else {
-      copiedElement = oldElement;
-      emitRetainLoadedValue(elementType, copiedElement, false);
+      emitRetainLoadedValue(elementType, element);
     }
-    auto* newElementPtr = builder->CreateGEP(elementLlvmType, newData, index, "list.copy.elem.ptr");
-    builder->CreateStore(copiedElement, newElementPtr);
+    builder->CreateStore(element,
+                         builder->CreateGEP(elementLlvmType, newData, index, "list.copy.elem.ptr"));
     builder->CreateBr(loopInc);
 
     builder->SetInsertPoint(loopInc);
@@ -1521,12 +1108,8 @@ auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Typ
     builder->CreateStore(nextIndex, indexPtr);
     builder->CreateBr(loopCond);
   } else {
-    auto memcpyFn = theModule->getOrInsertFunction(
-        std::string{codegen::runtime::MEMCPY},
-        llvm::FunctionType::get(builder->getPtrTy(),
-                                {builder->getPtrTy(), builder->getPtrTy(), builder->getInt64Ty()},
-                                false));
-    builder->CreateCall(memcpyFn, {newData, emitListDataPtr(listType, listHandle), initBytes});
+    builder->CreateCall(memcpyFunction(),
+                        {newData, emitListDataPtr(listType, listHandle), initBytes});
     builder->CreateBr(doneBlock);
   }
 
@@ -1545,90 +1128,52 @@ auto Codegen::lookupClassStructSymbol(std::unique_ptr<lesma::Value>& result, les
     return it->second;
   }
   if (auto envIt = specializedClassTypeEnvs.find(classTy);
-      envIt != specializedClassTypeEnvs.end()) {
-    bool isConcrete = true;
-    for (const auto& [name, ty] : envIt->second) {
-      (void) name;
-      if (!isTypeFullyConcrete(ty)) {
-        isConcrete = false;
-        break;
-      }
-    }
-    if (isConcrete) {
-      Type* templateTy = classTy;
-      if (auto it = specializedClassTemplateOf.find(classTy);
-          it != specializedClassTemplateOf.end()) {
-        templateTy = it->second;
-      }
-      if (const Class* templateAst = findGenericClassAstForTemplateType(templateTy);
-          templateAst != nullptr) {
-        return emitClassMonomorph(result, classTy, templateAst);
-      }
+      envIt != specializedClassTypeEnvs.end() &&
+      llvm::all_of(envIt->second,
+                   [this](const auto& binding) { return isTypeFullyConcrete(binding.second); })) {
+    if (const Class* templateAst =
+            findGenericClassAstForTemplateType(templateOfSpecialization(classTy))) {
+      return emitClassMonomorph(result, classTy, templateAst);
     }
   }
   // Only this very class: a module may declare a class with the name of an imported one
   // (`class Item` beside `m.Item`); then the imported one is found below. Importers may hold
   // their own copy of an imported class type; the declaration identifies the class.
-  auto isThisClass = [classTy](Value* v) -> bool {
+  llvm::SMLoc const declared = classTy->getDeclarationSpan().Start;
+  auto lookup = [&](SymbolTable* table, const std::string& name, bool needsDeclaration) -> Value* {
+    Value* v = table->lookupStruct(name);
     if (v == nullptr || v->getType() == nullptr) {
-      return false;
+      return nullptr;
     }
-    llvm::SMLoc const declared = classTy->getDeclarationSpan().Start;
-    return v->getType() == classTy || !declared.isValid() ||
-           v->getType()->getDeclarationSpan().Start == declared;
+    bool const sameDeclaration = declared.isValid()
+                                     ? v->getType()->getDeclarationSpan().Start == declared
+                                     : !needsDeclaration;
+    return v->getType() == classTy || sameDeclaration ? v : nullptr;
   };
-  llvm::Type* lt = classTy->getLlvmType();
-  if (lt != nullptr) {
-    if (auto* st = llvm::dyn_cast<llvm::StructType>(lt)) {
-      if (st->hasName()) {
-        if (Value* v = scope->lookupStruct(st->getName().str()); isThisClass(v)) {
-          return v;
-        }
-      }
-    }
-  }
-  if (!classTy->getDisplayName().empty()) {
-    if (Value* v = scope->lookupStruct(classTy->getDisplayName()); isThisClass(v)) {
+  if (auto* st = llvm::dyn_cast_if_present<llvm::StructType>(classTy->getLlvmType());
+      st != nullptr && st->hasName()) {
+    if (Value* v = lookup(scope, st->getName().str(), false)) {
       return v;
     }
   }
-  lt = classTy->getLlvmType();
-  if (lt != nullptr) {
-    if (auto* st = llvm::dyn_cast<llvm::StructType>(lt)) {
-      if (st->hasName()) {
-        if (Value* v = scope->lookupStruct(st->getName().str()); isThisClass(v)) {
-          return v;
-        }
-      }
-    }
+  const std::string& displayName = classTy->getDisplayName();
+  if (displayName.empty()) {
+    return nullptr;
+  }
+  if (Value* v = lookup(scope, displayName, false)) {
+    return v;
   }
   // Not visible from here: a class that generic code from another module uses (`Condition` inside
   // `Channel<T>` when only `Channel` was imported). Types are shared between modules, so match the
   // class itself in the template's home scope and the imported modules.
-  if (!classTy->getDisplayName().empty()) {
-    auto findIn = [&](SymbolTable* table) -> Value* {
-      if (table == nullptr) {
-        return nullptr;
-      }
-      Value* v = table->lookupStruct(classTy->getDisplayName());
-      if (v == nullptr || v->getType() == nullptr) {
-        return nullptr;
-      }
-      // Importers may hold their own copy of an imported class type; the declaration identifies
-      // the class.
-      llvm::SMLoc const declared = classTy->getDeclarationSpan().Start;
-      bool const sameClass =
-          v->getType() == classTy ||
-          (declared.isValid() && v->getType()->getDeclarationSpan().Start == declared);
-      return sameClass ? v : nullptr;
-    };
-    if (!specializationHomeScopes.empty()) {
-      if (Value* v = findIn(specializationHomeScopes.back())) {
-        return v;
-      }
+  if (!specializationHomeScopes.empty() && specializationHomeScopes.back() != nullptr) {
+    if (Value* v = lookup(specializationHomeScopes.back(), displayName, true)) {
+      return v;
     }
-    for (const auto& imported : *importedScopes) {
-      if (Value* v = findIn(imported.get())) {
+  }
+  for (const auto& imported : *importedScopes) {
+    if (imported != nullptr) {
+      if (Value* v = lookup(imported.get(), displayName, true)) {
         return v;
       }
     }
@@ -1657,8 +1202,7 @@ auto Codegen::specializedClassEnvFor(std::unique_ptr<lesma::Value>& result, lesm
 auto Codegen::specializedNominalEnvFor(std::unique_ptr<lesma::Value>& result,
                                        lesma::Type* nominalTy)
     -> const std::unordered_map<std::string, lesma::Type*>* {
-  if (nominalTy == nullptr || !nominalTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM,
-                                                   BaseType::TY_TRAIT_EXISTENTIAL})) {
+  if (nominalTy == nullptr) {
     return nullptr;
   }
   if (nominalTy->is(BaseType::TY_CLASS)) {
@@ -1680,11 +1224,8 @@ auto Codegen::specializedTraitExistentialEnvFor(lesma::Type* existentialTy)
   if (existentialTy == nullptr || !existentialTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return nullptr;
   }
-  if (auto it = specializedClassTypeEnvs.find(existentialTy);
-      it != specializedClassTypeEnvs.end()) {
-    return &it->second;
-  }
-  return nullptr;
+  auto it = specializedClassTypeEnvs.find(existentialTy);
+  return it != specializedClassTypeEnvs.end() ? &it->second : nullptr;
 }
 
 auto Codegen::lookupClassVtableGlobal(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)
