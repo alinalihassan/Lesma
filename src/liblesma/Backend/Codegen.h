@@ -1279,20 +1279,18 @@ protected:
   auto getOrCreateArcClosureDestroyFunction(const std::string& key, llvm::StructType* envStructTy,
                                             const std::vector<lesma::Type*>& captureTypes)
       -> llvm::Function*;
-  auto emitCstrConcatValues(llvm::SMRange span, llvm::Value* a, llvm::Value* b) -> llvm::Value*;
-  auto emitFormatIntegerToCstr(llvm::SMRange span, llvm::Value* intVal, lesma::Type* intTy)
+  auto emitCstrConcatValues(llvm::Value* a, llvm::Value* b) -> llvm::Value*;
+  /** A new 80-byte C string holding \p value printed with \p format. */
+  auto emitSnprintfToCstr(const char* format, llvm::Value* value, const llvm::Twine& bufName)
       -> llvm::Value*;
-  auto emitFormatFloatToCstr(llvm::SMRange span, llvm::Value* floatVal, lesma::Type* floatTy)
-      -> llvm::Value*;
+  /** Text for an optional: \p some of its payload, or \p none when it is null, met in a phi. */
+  auto emitOptionalText(lesma::Value* optional, lesma::Type* payloadTy,
+                        llvm::function_ref<llvm::Value*(std::unique_ptr<lesma::Value>)> some,
+                        llvm::function_ref<llvm::Value*()> none) -> llvm::PHINode*;
   auto emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text, lesma::Type* strClass)
       -> std::unique_ptr<lesma::Value>;
   auto emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,
                                  lesma::Type* strClass) -> std::unique_ptr<lesma::Value>;
-  auto emitInterpolationExprToBoxedStr(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
-                                       const Expression* expr, lesma::Type* exprTy,
-                                       lesma::Type* strClass) -> std::unique_ptr<lesma::Value>;
-  auto emitInterpolationExprToCstr(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
-                                   const Expression* expr, lesma::Type* exprTy) -> llvm::Value*;
   /** The text of an interpolated value as a boxed `str` the caller owns (+1). */
   auto emitInterpolationValueToBoxedStr(llvm::SMRange span, std::unique_ptr<lesma::Value> value,
                                         lesma::Type* valueTy, lesma::Type* strClass)
