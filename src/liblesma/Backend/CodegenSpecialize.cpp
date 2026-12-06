@@ -245,10 +245,8 @@ auto Codegen::emitClassMonomorph(std::unique_ptr<lesma::Value>& result, Type* sp
 auto Codegen::emitSpecializedClassMembers(std::unique_ptr<lesma::Value>& result, const Class* node,
                                           Type* classType, Value* structSymbol,
                                           const std::string& concreteName) -> void {
-  auto* selfType = types.pointerTo(classType, builder->getPtrTy());
-  methodSelfSymbols.push_back(std::make_unique<Value>(concreteName, selfType));
-  methodSelfSymbols.back()->setExported(node->isExported());
-  selfSymbol = methodSelfSymbols.back().get();
+  pushMethodSelfSymbol(concreteName, types.pointerTo(classType, builder->getPtrTy()),
+                       node->isExported());
 
   bool hasConstructor = false;
   for (auto* method : node->getMethods()) {
@@ -819,11 +817,7 @@ auto Codegen::specializeFunction(
 
   std::vector<std::unique_ptr<Field>> fields;
   if (takesSelf) {
-    Type* recvType = selfSymbol->getType();
-    if (recvType != nullptr && recvType->is(BaseType::TY_CLASS)) {
-      recvType = types.pointerTo(recvType, builder->getPtrTy());
-    }
-    fields.push_back(std::make_unique<Field>("self", recvType));
+    fields.push_back(std::make_unique<Field>("self", classAsPointerType(selfSymbol->getType())));
   }
   for (auto* param : node->getParameters()) {
     // Keeps the parameter's default: a specialization is called with the same arguments.

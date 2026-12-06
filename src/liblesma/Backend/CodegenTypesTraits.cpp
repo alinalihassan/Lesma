@@ -766,11 +766,7 @@ auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::s
   std::vector<lesma::Type*> lookupArgs = {selfPtr};
   for (Parameter* p : req->getParameters()) {
     if (p->type != nullptr) {
-      lesma::Type* pt = p->type->accept(*this)->getType();
-      if (pt->is(BaseType::TY_CLASS)) {
-        pt = types.pointerTo(pt, builder->getPtrTy());
-      }
-      lookupArgs.push_back(pt);
+      lookupArgs.push_back(classAsPointerType(p->type->accept(*this)->getType()));
     }
   }
   Value* methodSym = scope->lookupFunction(req->getName(), lookupArgs);

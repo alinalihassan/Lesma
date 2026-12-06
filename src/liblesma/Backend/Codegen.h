@@ -208,13 +208,11 @@ private:
 
   /** Vtable initializers must reference Function* in the emitting module; imported codegen may
    * still hold pointers into a module that was already moved to the JIT. */
-  [[nodiscard]] static auto materializeVtableFunctionPointer(llvm::Module* mod,
-                                                             llvm::PointerType* ptrTyTyped,
-                                                             lesma::Value* rs) -> llvm::Constant*;
-
-  [[nodiscard]] static auto remapVtableSlotConstant(llvm::Module* mod,
-                                                    llvm::PointerType* ptrTyTyped,
-                                                    llvm::Constant* c) -> llvm::Constant*;
+  [[nodiscard]] static auto materializeVtableFunctionPointer(llvm::Module* mod, lesma::Value* rs)
+      -> llvm::Constant*;
+  /** \p fn, or a hidden external declaration of it in \p mod when another module defines it. */
+  [[nodiscard]] static auto declareFunctionIn(llvm::Module* mod, llvm::Function* fn)
+      -> llvm::Function*;
 
   /** A function, extern, class or enum: what a top-level statement above it may need declared. */
   [[nodiscard]] static auto isHoistableTopLevelDeclaration(const Statement* stmt) -> bool;
@@ -1098,6 +1096,13 @@ protected:
   auto emitClassMonomorph(std::unique_ptr<lesma::Value>& result, lesma::Type* specialized,
                           const Class* templateAst) -> lesma::Value*;
   auto emitEnumMonomorph(lesma::Type* specialized, const Enum* templateAst) -> lesma::Value*;
+  /** Lower enum \p type and declare its methods and variant constructors, with a `self` symbol
+   *  named \p selfName (left as \c selfSymbol). */
+  auto emitEnumMembers(lesma::Type* type, const Enum* node, const std::string& selfName) -> void;
+  /** `*C` for a class type `C` (how class values are passed and stored); other types as is. */
+  auto classAsPointerType(lesma::Type* type) -> lesma::Type*;
+  /** Make a new `self` symbol of \p type the current \c selfSymbol. */
+  auto pushMethodSelfSymbol(const std::string& name, lesma::Type* type, bool exported) -> void;
   auto declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const Enum* astNode,
                                           EnumVariant* variant, unsigned variantIndex,
                                           SyntheticEnumMethodKind kind) -> lesma::Value*;
