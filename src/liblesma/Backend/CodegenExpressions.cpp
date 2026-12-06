@@ -1149,9 +1149,7 @@ auto Codegen::emitInitBufferHeader(lesma::Type* bufferType, llvm::Value* header,
 auto Codegen::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value> {
   setDebugLoc(node->getSpan());
   lesma::Type* listType = node->getResolvedType();
-  if (listType != nullptr && !currentGenericTypes.empty() && typeContainsUnboundGeneric(listType)) {
-    listType = substituteTypeForSpecializationEnv(listType, currentGenericTypes);
-  }
+  listType = substituteCurrentGenerics(listType);
   // A `list<T>` is a class around one `__buffer<T>` field; a buffer literal is the buffer itself.
   bool const isClass = listType != nullptr && listType->is(BaseType::TY_CLASS);
   lesma::Type* bufferType = listType;
@@ -1199,9 +1197,7 @@ auto Codegen::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value> {
 auto Codegen::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value> {
   setDebugLoc(node->getSpan());
   lesma::Type* dictType = node->getResolvedType();
-  if (dictType != nullptr && !currentGenericTypes.empty() && typeContainsUnboundGeneric(dictType)) {
-    dictType = substituteTypeForSpecializationEnv(dictType, currentGenericTypes);
-  }
+  dictType = substituteCurrentGenerics(dictType);
   if (dictType == nullptr || !dictType->is(BaseType::TY_CLASS)) {
     throw CodegenError(node->getSpan(), "Dict literal has no resolved dict type");
   }
@@ -1257,10 +1253,7 @@ auto Codegen::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   lesma::Type* tupleType = node->getResolvedType();
-  if (tupleType != nullptr && !currentGenericTypes.empty() &&
-      typeContainsUnboundGeneric(tupleType)) {
-    tupleType = substituteTypeForSpecializationEnv(tupleType, currentGenericTypes);
-  }
+  tupleType = substituteCurrentGenerics(tupleType);
   if (tupleType == nullptr || !tupleType->is(BaseType::TY_TUPLE)) {
     throw CodegenError(node->getSpan(), "Tuple literal has no resolved tuple type");
   }
@@ -1332,18 +1325,15 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     // Typechecker may resolve bare enum variant names (e.g. `return ErrMsg`) to ENUM_MEMBER.
     if (Value* rs = node->getResolvedSymbol();
         rs != nullptr && rs->getDeclarationKind() == ValueDeclarationKind::ENUM_MEMBER) {
-      Type* enumTy = rs->getType();
-      enumTy = pointeeOrSelf(enumTy);
-      if (enumTy != nullptr && enumTy->is(BaseType::TY_ENUM)) {
-        int const vidx = TypeUtils::findIndexInEnumVariants(enumTy, rs->getName());
-        if (vidx >= 0) {
-          EnumVariant* variant = enumTy->getEnumVariants()[static_cast<size_t>(vidx)];
-          if (variant != nullptr && variant->payloadTypes.empty()) {
-            result = emitEnumConstructValue(result, node->getSpan(), enumTy,
-                                            static_cast<unsigned>(vidx), {});
-            return result;
-          }
-        }
+      Type* enumTy = pointeeOrSelf(rs->getType());
+      int const vidx = enumTy != nullptr && enumTy->is(BaseType::TY_ENUM)
+                           ? TypeUtils::findIndexInEnumVariants(enumTy, rs->getName())
+                           : -1;
+      EnumVariant* variant =
+          vidx >= 0 ? enumTy->getEnumVariants()[static_cast<size_t>(vidx)] : nullptr;
+      if (variant != nullptr && variant->payloadTypes.empty()) {
+        return emitEnumConstructValue(result, node->getSpan(), enumTy, static_cast<unsigned>(vidx),
+                                      {});
       }
     }
     // Prefer scope lookup here: resolvedSymbol may be ENUM_MEMBER (e.g. from dot on a payload

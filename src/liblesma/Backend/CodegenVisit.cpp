@@ -698,9 +698,7 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
         typeContainsUnboundGeneric(type) && !typeContainsUnboundGeneric(valueResult->getType())) {
       type = valueResult->getType();
     }
-    if (type != nullptr && !currentGenericTypes.empty() && typeContainsUnboundGeneric(type)) {
-      type = substituteTypeForSpecializationEnv(type, currentGenericTypes);
-    }
+    type = substituteCurrentGenerics(type);
     bool const isClassReference = type->is(BaseType::TY_CLASS) || isLesmaPtrToClass(type);
     if (existing->getType() != type && !isClassReference) {
       existing->setType(type);
@@ -1636,9 +1634,7 @@ auto Codegen::materializeSymbolValue(lesma::Value* symbol) -> std::unique_ptr<le
   }
 
   Type* lesmaTy = symbol->getType();
-  if (lesmaTy != nullptr && !currentGenericTypes.empty() && typeContainsUnboundGeneric(lesmaTy)) {
-    lesmaTy = substituteTypeForSpecializationEnv(lesmaTy, currentGenericTypes);
-  }
+  lesmaTy = substituteCurrentGenerics(lesmaTy);
   if (lesmaTy == nullptr) {
     throw CodegenError({}, "Symbol {} has no type for materialization", symbol->getName());
   }
