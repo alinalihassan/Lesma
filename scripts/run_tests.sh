@@ -17,11 +17,16 @@ repo_relative_path() {
   esac
 }
 
+# int_setting VALUE DEFAULT: VALUE as a decimal number, or DEFAULT if it is not one.
+int_setting() {
+  case "$1" in
+  '' | *[!0-9]*) printf '%s' "$2" ;;
+  *) printf '%s' "$((10#$1))" ;;
+  esac
+}
+
 # Parallelism: default to CPU count, override with LESMA_TEST_JOBS (e.g. 1 for serial).
-NUM_JOBS="${LESMA_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
-case "${NUM_JOBS}" in
-'' | *[!0-9]*) NUM_JOBS=4 ;;
-esac
+NUM_JOBS=$(int_setting "${LESMA_TEST_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}" 4)
 if [ "${NUM_JOBS}" -lt 1 ]; then
   NUM_JOBS=1
 fi
@@ -31,40 +36,21 @@ success_count=0
 failed_tests=()
 
 # Wall-clock limit per compiler invocation (seconds). Use 0 to disable. Override with LESMA_TEST_TIMEOUT.
-LESMA_TEST_TIMEOUT="${LESMA_TEST_TIMEOUT:-2}"
+LESMA_TEST_TIMEOUT=$(int_setting "${LESMA_TEST_TIMEOUT:-}" 2)
 # Success tests hide JIT program stdout by default. Set LESMA_TEST_VERBOSE=1 to print it.
-LESMA_TEST_VERBOSE="${LESMA_TEST_VERBOSE:-0}"
+LESMA_TEST_VERBOSE=$(int_setting "${LESMA_TEST_VERBOSE:-}" 0)
 # LESMA_TEST_COMPILE=1 also builds each success test with `lesma compile` and runs the executable
 # (expects exit 0). Off by default for fast local iteration (~4x slower); ctest and CI turn it on.
-LESMA_TEST_COMPILE="${LESMA_TEST_COMPILE:-0}"
+LESMA_TEST_COMPILE=$(int_setting "${LESMA_TEST_COMPILE:-}" 0)
 # LESMA_TEST_FILTER=<substring> runs only tests whose file name contains it (e.g. "closure").
 # Timeout for running each compiled executable. macOS assesses every freshly linked binary on its
 # first launch, which takes seconds when many start at once, so this is much larger than
 # LESMA_TEST_TIMEOUT. The AOT stage checks correctness, not speed.
-LESMA_TEST_AOT_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT:-20}"
+LESMA_TEST_AOT_TIMEOUT=$(int_setting "${LESMA_TEST_AOT_TIMEOUT:-}" 20)
 LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
 # LESMA_TEST_RELEASE=1 runs (and, with LESMA_TEST_COMPILE=1, compiles) every test with --release
 # instead of the default debug build.
-LESMA_TEST_RELEASE="${LESMA_TEST_RELEASE:-0}"
-case "${LESMA_TEST_RELEASE}" in
-1) ;;
-*) LESMA_TEST_RELEASE=0 ;;
-esac
-case "${LESMA_TEST_TIMEOUT}" in
-'' | *[!0-9]*) LESMA_TEST_TIMEOUT=2 ;;
-esac
-case "${LESMA_TEST_VERBOSE}" in
-'' | *[!0-9]*) LESMA_TEST_VERBOSE=0 ;;
-esac
-case "${LESMA_TEST_COMPILE}" in
-'' | *[!0-9]*) LESMA_TEST_COMPILE=0 ;;
-esac
-case "${LESMA_TEST_AOT_TIMEOUT}" in
-'' | *[!0-9]*) LESMA_TEST_AOT_TIMEOUT=20 ;;
-esac
-LESMA_TEST_TIMEOUT=$((10#${LESMA_TEST_TIMEOUT}))
-LESMA_TEST_VERBOSE=$((10#${LESMA_TEST_VERBOSE}))
-LESMA_TEST_COMPILE=$((10#${LESMA_TEST_COMPILE}))
+[ "${LESMA_TEST_RELEASE:-0}" = 1 ] || LESMA_TEST_RELEASE=0
 
 # Watchdog timeout must not reuse a process exit code. The old LESMA_TEST_TIMEOUT_EXIT=124 matched
 # GNU timeout but collided with forwarded codes: Driver returns LesmaError::getExitCode() (uint8_t,
@@ -72,43 +58,33 @@ LESMA_TEST_COMPILE=$((10#${LESMA_TEST_COMPILE}))
 # real JIT/compiler exit. Timeouts are indicated only by LESMA_WATCHDOG_TIMED_OUT=1 (see
 # run_with_watchdog).
 
-# run_with_watchdog QUIET CMD [ARGS...]: run CMD under the LESMA_TEST_TIMEOUT watchdog.
+# exec_quietly QUIET CMD [ARGS...]: replace this (sub)shell with CMD.
 # QUIET: "out" = drop stdout; "all" = drop stdout+stderr; anything else = keep both.
-run_with_watchdog() {
+exec_quietly() {
   local quiet="$1"
   shift
+  case "${quiet}" in
+  all) exec "$@" >/dev/null 2>&1 ;;
+  out) exec "$@" >/dev/null ;;
+  *) exec "$@" ;;
+  esac
+}
+
+# run_with_watchdog QUIET CMD [ARGS...]: run CMD under the LESMA_TEST_TIMEOUT watchdog.
+run_with_watchdog() {
   local cpid kpid hard_pid ret timeout_flag
 
   LESMA_WATCHDOG_TIMED_OUT=0
 
   if [ "${LESMA_TEST_TIMEOUT}" -eq 0 ]; then
-    case "${quiet}" in
-    all)
-      "$@" >/dev/null 2>&1
-      ;;
-    out)
-      "$@" >/dev/null
-      ;;
-    *)
-      "$@"
-      ;;
-    esac
+    (exec_quietly "$@")
     return $?
   fi
 
   timeout_flag=$(mktemp "${TMPDIR:-/tmp}/lesma-test-timeout.XXXXXX") || return 1
 
-  case "${quiet}" in
-  all)
-    "$@" >/dev/null 2>&1 &
-    ;;
-  out)
-    "$@" >/dev/null &
-    ;;
-  *)
-    "$@" &
-    ;;
-  esac
+  # The subshell execs CMD, so $! is CMD itself and the watchdog's signals reach it.
+  exec_quietly "$@" &
   cpid=$!
 
   # Watchdog: after LESMA_TEST_TIMEOUT, SIGTERM then SIGKILL after ~1s if still alive.
@@ -177,52 +153,42 @@ run_single_test() {
   local expected_to_fail="$2"
   local compiler_path="$3"
   local result_file="$4"
-  local name test_jit_ret_value test_expected_ret_value=0 bin ret
+  local name bin ret quiet=out result
 
   name=$(basename -s .les "${file}")
+  result="pass ${name} ${expected_to_fail}"
 
   if [ "${expected_to_fail}" -eq 1 ]; then
-    test_compiler "${file}" "run" "${compiler_path}" all
-    test_jit_ret_value=$?
+    quiet=all
   elif [ "${LESMA_TEST_VERBOSE}" -eq 1 ]; then
-    test_compiler "${file}" "run" "${compiler_path}"
-    test_jit_ret_value=$?
-  else
-    test_compiler "${file}" "run" "${compiler_path}" out
-    test_jit_ret_value=$?
+    quiet=
   fi
+  test_compiler "${file}" "run" "${compiler_path}" "${quiet}"
+  ret=$?
 
   if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
-    printf 'fail-timeout %s\n' "${name}" >"${result_file}"
-  elif [ "${test_jit_ret_value}" -ne "${test_expected_ret_value}" ] && [ "${expected_to_fail}" -eq 0 ]; then
-    printf 'fail-run %s %s %s\n' "${name}" "${test_expected_ret_value}" "${test_jit_ret_value}" >"${result_file}"
-  elif [ "${expected_to_fail}" -eq 1 ] && [ "${test_jit_ret_value}" -eq "${test_expected_ret_value}" ]; then
-    printf 'fail-expect %s\n' "${name}" >"${result_file}"
-  elif [ "${expected_to_fail}" -eq 0 ] && [ "${LESMA_TEST_COMPILE}" -eq 1 ]; then
+    result="fail-timeout ${name}"
+  elif [ "${expected_to_fail}" -eq 1 ]; then
+    [ "${ret}" -ne 0 ] || result="fail-expect ${name}"
+  elif [ "${ret}" -ne 0 ]; then
+    result="fail-run ${name} 0 ${ret}"
+  elif [ "${LESMA_TEST_COMPILE}" -eq 1 ]; then
     # Ahead-of-time path: object emission, linking, and imported module initializers.
     bin="${AOT_DIR}/${name}"
     test_compiler "${file}" "compile" "${compiler_path}" all -o "${bin}"
     ret=$?
-    if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
-      printf 'fail-timeout %s\n' "${name}" >"${result_file}"
-    elif [ "${ret}" -ne 0 ]; then
-      printf 'fail-compile %s %s\n' "${name}" "${ret}" >"${result_file}"
-    else
+    if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 0 ] && [ "${ret}" -eq 0 ]; then
       # Temporary assignment: bash applies it only while the function runs.
       LESMA_TEST_TIMEOUT="${LESMA_TEST_AOT_TIMEOUT}" run_with_watchdog out "${bin}"
       ret=$?
-      if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
-        printf 'fail-timeout %s\n' "${name}" >"${result_file}"
-      elif [ "${ret}" -ne 0 ]; then
-        printf 'fail-binary %s %s\n' "${name}" "${ret}" >"${result_file}"
-      else
-        printf 'pass %s %s\n' "${name}" "${expected_to_fail}" >"${result_file}"
-      fi
+      [ "${ret}" -eq 0 ] || result="fail-binary ${name} ${ret}"
+    else
+      result="fail-compile ${name} ${ret}"
     fi
+    [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 0 ] || result="fail-timeout ${name}"
     rm -f "${bin}"
-  else
-    printf 'pass %s %s\n' "${name}" "${expected_to_fail}" >"${result_file}"
   fi
+  printf '%s\n' "${result}" >"${result_file}"
 }
 
 result_path_for_file() {
@@ -232,15 +198,17 @@ result_path_for_file() {
   printf '%s' "${base}.result"
 }
 
+# process_result_line LINE FILE: count and print one result; failures are kept for the summary.
 process_result_line() {
   local line="$1"
-  local file="${2:-}"
+  local file="$2"
+  local detail summary
   # shellcheck disable=SC2086
   set -- ${line}
+  printf 'Testing %s\n' "$2"
   case "$1" in
   pass)
     success_count=$((success_count + 1))
-    printf 'Testing %s\n' "$2"
     if [ "$3" -eq 1 ]; then
       printf '  %s\n' "Fail succeeded"
     elif [ "${LESMA_TEST_COMPILE}" -eq 1 ]; then
@@ -248,62 +216,36 @@ process_result_line() {
     else
       printf '  %s\n' "Run succeeded"
     fi
+    return
     ;;
   fail-compile)
-    fail_count=$((fail_count + 1))
-    printf 'Testing %s\n' "$2"
-    printf '  Compile failed with exit code %s\n' "$3"
-    if [ -n "${file}" ]; then
-      failed_tests+=("${file}"$'\t'"compile failed (exit $3)")
-    else
-      failed_tests+=("$2: compile failed (exit $3)")
-    fi
+    detail="Compile failed with exit code $3"
+    summary="compile failed (exit $3)"
     ;;
   fail-binary)
-    fail_count=$((fail_count + 1))
-    printf 'Testing %s\n' "$2"
-    printf '  Compiled executable failed, expected 0, got %s\n' "$3"
-    if [ -n "${file}" ]; then
-      failed_tests+=("${file}"$'\t'"compiled executable failed (expected 0, got $3)")
-    else
-      failed_tests+=("$2: compiled executable failed (expected 0, got $3)")
-    fi
+    detail="Compiled executable failed, expected 0, got $3"
+    summary="compiled executable failed (expected 0, got $3)"
     ;;
   fail-run)
-    fail_count=$((fail_count + 1))
-    printf 'Testing %s\n' "$2"
-    printf '  Run failed, expected %s, got %s\n' "$3" "$4"
-    if [ -n "${file}" ]; then
-      failed_tests+=("${file}"$'\t'"run failed (expected $3, got $4)")
-    else
-      failed_tests+=("$2: run failed (expected $3, got $4)")
-    fi
+    detail="Run failed, expected $3, got $4"
+    summary="run failed (expected $3, got $4)"
     ;;
   fail-expect)
-    fail_count=$((fail_count + 1))
-    printf 'Testing %s\n' "$2"
-    printf '  Run succeeded but was expected to fail\n'
-    if [ -n "${file}" ]; then
-      failed_tests+=("${file}"$'\t'"expected failure but run succeeded")
-    else
-      failed_tests+=("$2: expected failure but run succeeded")
-    fi
+    detail="Run succeeded but was expected to fail"
+    summary="expected failure but run succeeded"
     ;;
   fail-timeout)
-    fail_count=$((fail_count + 1))
-    printf 'Testing %s\n' "$2"
-    printf '  Timed out after %ss (LESMA_TEST_TIMEOUT)\n' "${LESMA_TEST_TIMEOUT}"
-    if [ -n "${file}" ]; then
-      failed_tests+=("${file}"$'\t'"timed out after ${LESMA_TEST_TIMEOUT}s")
-    else
-      failed_tests+=("$2: timed out after ${LESMA_TEST_TIMEOUT}s")
-    fi
+    detail="Timed out after ${LESMA_TEST_TIMEOUT}s (LESMA_TEST_TIMEOUT)"
+    summary="timed out after ${LESMA_TEST_TIMEOUT}s"
     ;;
   *)
     printf 'Internal error: bad result line: %s\n' "${line}" >&2
     exit 1
     ;;
   esac
+  fail_count=$((fail_count + 1))
+  printf '  %s\n' "${detail}"
+  failed_tests+=("$(repo_relative_path "${file}"): ${summary}")
 }
 
 # Run tests with up to NUM_JOBS concurrent compiler processes, but print each result as soon as
@@ -384,17 +326,19 @@ mkdir -p "${AOT_DIR}"
 success_files=("${SCRIPT_DIR}"/../tests/lesma/success/*.les)
 failure_files=("${SCRIPT_DIR}"/../tests/lesma/failure/*.les)
 
+# keep_matching FILES...: sets `filtered` to the files whose name contains LESMA_TEST_FILTER
+# (bash 3.2 on macOS has no mapfile, so the array is rebuilt by hand).
+keep_matching() {
+  local f
+  filtered=()
+  for f in "$@"; do
+    case "$(basename -- "${f}")" in *"${LESMA_TEST_FILTER}"*) filtered+=("${f}") ;; esac
+  done
+}
 if [ -n "${LESMA_TEST_FILTER}" ]; then
-  # bash 3.2 (macOS) has no mapfile; rebuild the arrays by hand.
-  filtered=()
-  for f in "${success_files[@]}"; do
-    case "$(basename -- "${f}")" in *"${LESMA_TEST_FILTER}"*) filtered+=("${f}") ;; esac
-  done
+  keep_matching "${success_files[@]}"
   success_files=("${filtered[@]}")
-  filtered=()
-  for f in "${failure_files[@]}"; do
-    case "$(basename -- "${f}")" in *"${LESMA_TEST_FILTER}"*) filtered+=("${f}") ;; esac
-  done
+  keep_matching "${failure_files[@]}"
   failure_files=("${filtered[@]}")
 fi
 if [ "${LESMA_TEST_COMPILE}" -eq 0 ]; then
@@ -410,20 +354,7 @@ printf '  fail:    %d\n' "${fail_count}"
 printf '  success: %d\n' "${success_count}"
 if [ "${fail_count}" -gt 0 ]; then
   printf 'Failed tests summary:\n'
-  for failed in "${failed_tests[@]}"; do
-    case "${failed}" in
-    *$'\t'*)
-      rel=$(repo_relative_path "${failed%%$'\t'*}")
-      msg="${failed#*$'\t'}"
-      printf '  - %s: %s\n' "${rel}" "${msg}"
-      ;;
-    *)
-      printf '  - %s\n' "${failed}"
-      ;;
-    esac
-  done
-fi
-if [ "${fail_count}" -gt 0 ]; then
+  printf '  - %s\n' "${failed_tests[@]}"
   exit 1
 fi
 exit 0
