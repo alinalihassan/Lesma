@@ -1,0 +1,21 @@
+// A deinit that stores `self` somewhere would leave a reference to freed memory: the program
+// stops with a runtime error instead.
+class Handle {
+  var id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+
+  func deinit() {
+    survivors.push(self)
+  }
+}
+
+var survivors: list<Handle> = []
+
+func drop() {
+  let h = Handle(1)
+}
+drop()
+print(survivors.len())

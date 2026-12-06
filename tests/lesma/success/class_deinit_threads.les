@@ -1,0 +1,135 @@
+// A deinit runs once, on whichever thread drops the last reference: objects made and dropped on
+// workers, one object shared by every worker, objects handed over through a channel, and objects
+// held by async functions.
+from thread import AtomicInt, Channel, Mutex, Task, spawn
+
+let created = AtomicInt(0)
+let destroyed = AtomicInt(0)
+let lock = Mutex()
+var milestones: list<int> = []
+
+class Resource {
+  var id: int
+  var name: str
+
+  func new(id: int) {
+    self.id = id
+    self.name = "r${id}"
+    created.add(1)
+  }
+
+  func deinit() {
+    destroyed.add(1)
+    if self.id % 500 == 0 {
+      lock.withLock(func() {
+            milestones.push(self.id)
+          })
+    }
+  }
+}
+
+class Pair<T> {
+  var a: T
+  var b: T
+
+  func new(a: T, b: T) {
+    self.a = a
+    self.b = b
+  }
+
+  func deinit() {
+    destroyed.add(1)
+  }
+}
+
+var workers: list<Task<void>> = []
+for t in range(0, 4) {
+  workers.push(spawn(func() {
+          var k = 0
+          while k < 1000 {
+            let r = Resource(t * 1000 + k)
+            let p = Pair<Resource>(r, Resource(10000 + t * 1000 + k))
+            k += 1
+          }
+        }))
+}
+for w in workers {
+  w.join()
+}
+workers.clear()
+// 8000 resources and 4000 pairs; ids 0, 500, ..., 3500 and 10000, ..., 13500.
+if created.load() != 8000 or destroyed.load() != 12000 or milestones.len() != 16 {
+  exit(1)
+}
+
+func shareOne() -> list<Task<void>> {
+  let shared = Resource(1)
+  var tasks: list<Task<void>> = []
+  for t in range(0, 4) {
+    tasks.push(spawn(func() {
+            var keep: list<Resource> = []
+            var k = 0
+            while k < 2000 {
+              keep.push(shared)
+              if keep.len() > 8 {
+                keep.clear()
+              }
+              k += 1
+            }
+          }))
+  }
+  return tasks
+}
+let beforeShared = destroyed.load()
+var sharing = shareOne()
+for w in sharing {
+  w.join()
+}
+sharing.clear()
+if destroyed.load() != beforeShared + 1 {
+  exit(2)
+}
+
+let ch = Channel<Resource>()
+let consumer = spawn(func() -> int {
+    var sum = 0
+    for r in ch {
+      sum += r.id
+    }
+    return sum
+  })
+let beforeChannel = destroyed.load()
+for i in range(0, 200) {
+  ch.send(Resource(i))
+}
+ch.close()
+if consumer.join() != 19900 or destroyed.load() != beforeChannel + 200 {
+  exit(3)
+}
+
+async func useResource(id: int) -> int {
+  let r = Resource(id)
+  return r.id
+}
+
+async func useMany(n: int) -> int {
+  var total = 0
+  for i in range(0, n) {
+    total += await useResource(i)
+  }
+  return total
+}
+
+let beforeAsync = destroyed.load()
+var jobs: list<Task<int>> = []
+for k in range(0, 8) {
+  jobs.push(useMany(20))
+}
+var total = 0
+for j in jobs {
+  total += await j
+}
+jobs.clear()
+if total != 8 * 190 or destroyed.load() != beforeAsync + 160 {
+  exit(4)
+}

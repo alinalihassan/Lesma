@@ -1,0 +1,30 @@
+// Imported by class_deinit_module.les.
+export var closed: list<str> = []
+
+export class Handle {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+
+  func deinit() {
+    closed.push(self.name)
+  }
+}
+
+export class Holder<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func deinit() {
+    closed.push("holder ${self.value}")
+  }
+}
+
+export func open(name: str) -> Handle {
+  return Handle(name)
+}

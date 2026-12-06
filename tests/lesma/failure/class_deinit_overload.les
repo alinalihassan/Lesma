@@ -1,0 +1,18 @@
+// A subclass's deinit does not override its base's (both run): `overload` is an error.
+class Base {
+  func deinit() {
+    print("base")
+  }
+}
+
+class Derived : Base {
+  func new() {
+    super.new(self)
+  }
+
+  overload func deinit() {
+    print("derived")
+  }
+}
+
+let d = Derived()

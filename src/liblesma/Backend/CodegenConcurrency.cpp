@@ -173,40 +173,78 @@ auto Codegen::emitCpuCount() -> llvm::Value* {
 
 auto Codegen::emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) -> void {
   // `func deinit()` runs when the last reference goes away, most-derived class first, before the
-  // fields are released. The count is set back to 1 for the call, so references the body takes
-  // and drops again (e.g. calling a method on `self`) cannot free the object a second time.
+  // fields are released, on whichever thread dropped that reference (the atomic release that got
+  // there is followed by an acquire fence, so it sees every other thread's writes). The count is
+  // set back to 1 for the calls, so references the body takes and drops again (calling a method
+  // on `self`, `let me = self`) cannot free the object a second time.
   bool countRestored = false;
   for (lesma::Type* cls = classTy; cls != nullptr; cls = cls->getClassSuperclass()) {
-    const Class* ast = nullptr;
-    if (auto it = codegenClassAstByType.find(cls); it != codegenClassAstByType.end()) {
-      ast = it->second;
-    } else if (auto dit = codegenClassAstByDisplayName.find(cls->getDisplayName());
-               dit != codegenClassAstByDisplayName.end()) {
-      ast = dit->second;
-    }
-    if (ast == nullptr) {
+    lesma::Value* deinit = classDeinitSymbol(cls);
+    if (deinit == nullptr) {
       continue;
     }
-    for (FuncDecl* method : ast->getMethods()) {
-      if (method->getName() != "deinit" || method->getIsStatic() ||
-          !method->getParameters().empty()) {
-        continue;
-      }
-      llvm::Constant* fn = materializeVtableFunctionPointer(
-          theModule.get(), llvm::cast<llvm::PointerType>(builder->getPtrTy()),
-          method->getResolvedSymbol());
-      if (fn == nullptr) {
-        continue;
-      }
-      if (!countRestored) {
-        builder->CreateStore(builder->getInt64(1), emitArcRefSlot(object, 0U, "arc.deinit.count"));
-        countRestored = true;
-      }
-      builder->CreateCall(
-          llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false), fn,
-          {object});
+    llvm::Constant* fn = materializeVtableFunctionPointer(
+        theModule.get(), llvm::cast<llvm::PointerType>(builder->getPtrTy()), deinit);
+    if (fn == nullptr) {
+      throw CodegenError({}, "Internal error: no code for {}.deinit", cls->getDisplayName());
+    }
+    if (!countRestored) {
+      builder->CreateStore(builder->getInt64(1), emitArcRefSlot(object, 0U, "arc.deinit.count"));
+      countRestored = true;
+    }
+    builder->CreateCall(llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false),
+                        fn, {object});
+  }
+  if (countRestored) {
+    emitDeinitEscapeCheck(classTy, object);
+  }
+}
+
+auto Codegen::classDeinitSymbol(lesma::Type* cls) -> lesma::Value* {
+  // A specialization's deinit is its own function (recorded by emitClassMonomorph); the template's
+  // FuncDecl only resolves to the template, so it must never stand in for one.
+  if (specializedClassTypeEnvs.contains(cls) || specializedClassTemplateOf.contains(cls)) {
+    auto it = specializedClassDeinits.find(cls);
+    return it != specializedClassDeinits.end() ? it->second : nullptr;
+  }
+  const Class* ast = nullptr;
+  if (auto it = codegenClassAstByType.find(cls); it != codegenClassAstByType.end()) {
+    ast = it->second;
+  } else if (auto dit = codegenClassAstByDisplayName.find(cls->getDisplayName());
+             dit != codegenClassAstByDisplayName.end()) {
+    ast = dit->second;
+  }
+  if (ast == nullptr || !ast->getGenericParams().empty()) {
+    return nullptr;
+  }
+  for (FuncDecl* method : ast->getMethods()) {
+    if (method->getName() == "deinit" && !method->getIsStatic() &&
+        method->getParameters().empty()) {
+      return method->getResolvedSymbol();
     }
   }
+  return nullptr;
+}
+
+auto Codegen::emitDeinitEscapeCheck(lesma::Type* classTy, llvm::Value* object) -> void {
+  // A deinit that stored `self` somewhere (a global, a list, another object) left a reference
+  // to memory about to be freed. Stop there, as Swift does, instead of a use-after-free later.
+  // Acquire pairs with the release of a reference handed to another thread meanwhile.
+  auto* countSlot = emitArcRefSlot(object, 0U, "arc.deinit.after");
+  auto* count = builder->CreateLoad(builder->getInt64Ty(), countSlot, "arc.deinit.count.after");
+  count->setAtomic(llvm::AtomicOrdering::Acquire);
+  count->setAlignment(llvm::Align(8));
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  auto& ctx = theModule->getContext();
+  auto* escaped = llvm::BasicBlock::Create(ctx, "arc.deinit.escaped", parentFn);
+  auto* done = llvm::BasicBlock::Create(ctx, "arc.deinit.done", parentFn);
+  builder->CreateCondBr(builder->CreateICmpEQ(count, builder->getInt64(1)), done, escaped);
+  builder->SetInsertPoint(escaped);
+  emitRuntimeStderrMessage(fmt::format("Runtime error: `{}.deinit` kept a reference to `self`\n",
+                                       classTy->getDisplayName()));
+  emitExit(1);
+  builder->CreateUnreachable();
+  builder->SetInsertPoint(done);
 }
 
 auto Codegen::coroutineHandleValue() -> std::unique_ptr<lesma::Value> {

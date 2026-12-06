@@ -2085,6 +2085,7 @@ void Typechecker::retypeCallArgumentsWithExpectedParams(
 
 void Typechecker::typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result,
                                               const DotOp* node) {
+  rejectExplicitDeinitCall(node);
   if (currentClassType == nullptr || currentClassType->getClassSuperclass() == nullptr) {
     throw TypeCheckError(node->getSpan(),
                          "`super` is only valid in a method of a class that has a superclass");
@@ -2415,6 +2416,7 @@ auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
     handleDotOpTyImportReceiver(result, node);
     return result;
   }
+  rejectExplicitDeinitCall(node);
   if (base->is(BaseType::TY_PTR) && base->getElementType() != nullptr) {
     base = base->getElementType();
   }
@@ -2526,6 +2528,17 @@ auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   typecheckDotOpClassOrEnumMemberAccess(result, node, base, dotLeftDenotesTypeName);
   applyFlowNarrowing();
   return result;
+}
+
+void Typechecker::rejectExplicitDeinitCall(const DotOp* node) {
+  // The runtime calls `deinit` once, when the last reference goes away; a call by hand would run
+  // it twice (and `super.deinit()` runs anyway, after the subclass's).
+  if (const auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+      fc != nullptr && fc->getName() == "deinit") {
+    throw TypeCheckError(node->getSpan(),
+                         "`deinit` runs by itself when the last reference to an object goes "
+                         "away; it cannot be called");
+  }
 }
 
 auto Typechecker::visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> {

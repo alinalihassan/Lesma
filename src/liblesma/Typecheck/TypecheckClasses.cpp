@@ -461,6 +461,11 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
   currentEnumType = enumTypePtr;
   currentClassExported = node->isExported();
   for (FuncDecl* func : node->getMethods()) {
+    if (func->getName() == "deinit") {
+      throw TypeCheckError(func->getNameSpan(),
+                           "Only classes can declare `deinit`; enum values are not destroyed one "
+                           "by one");
+    }
     SymbolTable* methodScope = scope->createChildBlock("enum_method");
     scope = methodScope;
     if (!func->getIsStatic()) {
@@ -547,6 +552,23 @@ void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* c
   }
 }
 
+void Typechecker::checkDeinitDeclaration(const FuncDecl* method) {
+  if (method->getIsStatic()) {
+    throw TypeCheckError(method->getNameSpan(), "`deinit` cannot be static: it runs on an object");
+  }
+  const TypeExpr* ret = method->getReturnType();
+  if (!method->getParameters().empty() || !method->getGenericParams().empty() ||
+      (ret != nullptr && ret->getType() != TokenType::VOID_TYPE)) {
+    throw TypeCheckError(method->getNameSpan(),
+                         "`deinit` takes no parameters and returns nothing: `func deinit()`");
+  }
+  if (method->getDeclaresOverload()) {
+    throw TypeCheckError(method->getNameSpan(),
+                         "`deinit` does not override: every class in a hierarchy runs its own, "
+                         "the subclass's first; remove `overload`");
+  }
+}
+
 void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
                                         SymbolTable* methodLookupScope) {
   std::vector<std::string> order;
@@ -565,17 +587,8 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
     if (m->getName() == "deinit") {
       // The class's destroy function calls it when the last reference goes away (see
       // Codegen::emitClassDeinitCalls). Every class in a chain runs its own, so it is not
-      // virtual. Only the stdlib may declare one for now: it releases OS handles (threads,
-      // locks) with it.
-      if (!mainFileIsStdlib()) {
-        throw TypeCheckError(m->getNameSpan(),
-                             "`deinit` is reserved for the standard library; name the method "
-                             "something else");
-      }
-      if (m->getIsStatic() || !m->getParameters().empty() || !node->getGenericParams().empty()) {
-        throw TypeCheckError(m->getNameSpan(),
-                             "`deinit` must be `func deinit()` on a non-generic class");
-      }
+      // virtual and never overrides the base's.
+      checkDeinitDeclaration(m);
       continue;
     }
     if (m->getName() == "new" || m->getIsStatic()) {

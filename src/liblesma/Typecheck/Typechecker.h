@@ -523,6 +523,8 @@ class Typechecker final : public ASTVisitor {
       const std::function<void(std::unordered_map<std::string, Type*>&)>& afterExplicitBindings =
           {});
   void handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  /** `x.deinit()` / `super.deinit()`: only the runtime calls it. */
+  static void rejectExplicitDeinitCall(const DotOp* node);
   void typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result, const DotOp* node);
   void typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::Value>& result,
                                              const DotOp* node, Type* base,
@@ -636,6 +638,8 @@ class Typechecker final : public ASTVisitor {
   /** When a class has no `func new`, register a constructor taking each field without a default. */
   void registerSynthesizedClassConstructor(const Class* node, Type* classTypePtr,
                                            SymbolTable* outerScope);
+  /** A class's `func deinit()`: no parameters, result, type parameters or `overload`. */
+  static void checkDeinitDeclaration(const FuncDecl* method);
   /** Merge superclass vtable slots with methods declared on \p classTy (see \c Class). */
   void mergeClassVtableOrder(const Class* node, Type* classTy, SymbolTable* methodLookupScope);
   /** Resolve an inherited method symbol for the same logical overload as \p derivedSym (walks
