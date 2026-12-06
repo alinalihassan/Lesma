@@ -27,17 +27,6 @@ enum class FunctionLookupKind : std::uint8_t {
   OVERLOAD_IDENTITY,
 };
 
-/** Pick the best-matching overload from candidate function types (same rules as
- * SymbolTable::lookupFunction). Returns nullptr if none match. */
-[[nodiscard]] auto selectBestFunctionTypeMatch(const std::vector<Type*>& candidateFunctionTypes,
-                                               const std::vector<Type*>& paramTypes) -> Type*;
-
-/** Like selectBestFunctionTypeMatch, but ignores the first formal parameter (implicit self).
- * Used when the receiver is a generic type parameter with trait bounds. */
-[[nodiscard]] auto selectBestFunctionTypeMatchTail(const std::vector<Type*>& candidateFunctionTypes,
-                                                   const std::vector<Type*>& paramTypesAfterSelf)
-    -> Type*;
-
 class SymbolTable {
   [[nodiscard]] static auto sameResolvedModulePath(const std::string& a, const std::string& b)
       -> bool;
@@ -105,39 +94,6 @@ public:
     }
     return result;
   }
-  [[nodiscard]] auto getSymbols() const -> std::vector<const Value*> {
-    std::vector<const Value*> result;
-    result.reserve(symbols.size());
-    for (const auto& val : symbols) {
-      result.push_back(val.get());
-    }
-    return result;
-  }
-
-  [[nodiscard]] auto getTypes() -> std::vector<Type*> {
-    std::vector<Type*> result;
-    result.reserve(types.size() + typeRefs.size());
-    for (const auto& [key, val] : types) {
-      result.push_back(val.get());
-    }
-    for (const auto& [key, val] : typeRefs) {
-      result.push_back(val);
-    }
-    return result;
-  }
-  [[nodiscard]] auto getTypes() const -> std::vector<const Type*> {
-    std::vector<const Type*> result;
-    result.reserve(types.size() + typeRefs.size());
-    for (const auto& [key, val] : types) {
-      result.push_back(val.get());
-    }
-    for (const auto& [key, val] : typeRefs) {
-      result.push_back(val);
-    }
-    return result;
-  }
-
-  auto getChild(const std::string& scopeId) -> SymbolTable*;
 
   /** Move owning entries from \c types into \p dest and record non-owning \c typeRefs so
    * \c lookupType still works after ownership is unified elsewhere (e.g. Driver/Codegen). */
@@ -162,27 +118,15 @@ public:
   auto remapValueBodyScopesForCodegenClone(
       std::unordered_map<SymbolTable*, SymbolTable*> const& oldToNew) -> void;
 
-  [[nodiscard]] auto toString(int ind) -> std::string {
-    std::string res;
-    for (const auto& symbol : symbols) {
-      res += std::string(ind, ' ') + "Symbols: \n";
-      res += std::string(ind + 2, ' ') + symbol->toString() + '\n';
-    }
-    for (const auto& [key, child] : children) {
-      res += std::string(ind, ' ') + "Tables: \n";
-      res += std::string(ind + 2, ' ') + key + ": \n";
-      res += child->toString(ind + 2) + '\n';
-    }
-
-    return res;
-  }
+  /** The best-matching overload among \p candidateFunctionTypes for \p argTypes (same rules as
+   *  lookupFunction), or nullptr. Formal parameters before \p firstFormal are ignored; skipping
+   *  the receiver this way also skips the trait-bound check. */
+  [[nodiscard]] static auto selectBestFunctionType(const std::vector<Type*>& candidateFunctionTypes,
+                                                   const std::vector<Type*>& argTypes,
+                                                   size_t firstFormal) -> Type*;
 
 private:
-  friend auto selectBestFunctionTypeMatch(const std::vector<Type*>& candidateFunctionTypes,
-                                          const std::vector<Type*>& paramTypes) -> Type*;
-  friend auto selectBestFunctionTypeMatchTail(const std::vector<Type*>& candidateFunctionTypes,
-                                              const std::vector<Type*>& paramTypesAfterSelf)
-      -> Type*;
+  using ActivePairs = llvm::SmallVector<std::pair<Type*, Type*>, 8>;
 
   static constexpr int RANK_EXACT = 3;
   static constexpr int RANK_GENERIC = 2;
@@ -192,6 +136,17 @@ private:
 
   [[nodiscard]] static auto rankVectorBetter(const std::vector<int>& ranksA,
                                              const std::vector<int>& ranksB) -> bool;
+  /** \p cls is \p base or one of its subclasses. */
+  [[nodiscard]] static auto isSubclassOf(Type* cls, Type* base) -> bool;
+  [[nodiscard]] static auto isImportModuleSymbol(const Value* symbol) -> bool;
+  /** Ranks \p functionType's parameters from \p firstFormal on against \p argTypes (one rank per
+   *  parameter, appended to \p ranks); false when the arguments do not fit. With
+   *  \p staticSuperclassType, a first argument `*Derived` fits a receiver of that superclass. */
+  [[nodiscard]] static auto rankOverload(Type* functionType, size_t firstFormal,
+                                         const std::vector<Type*>& argTypes,
+                                         std::unordered_map<std::string, Type*>& genericBindings,
+                                         FunctionLookupKind lookupKind, Type* staticSuperclassType,
+                                         std::vector<int>& ranks) -> bool;
   [[nodiscard]] static auto superCallSelfPointerMatches(Type* formalTy, Type* argTy,
                                                         Type* staticSuperType) -> bool;
   [[nodiscard]] static auto receiverClassTypeForMethodFn(Type* fnTy) -> Type*;
@@ -203,23 +158,20 @@ private:
                                     FunctionLookupKind lookupKind) -> bool;
   static auto matchGenericParameter(Type* formalTy, Type* argTy,
                                     std::unordered_map<std::string, Type*>& genericBindings,
-                                    FunctionLookupKind lookupKind,
-                                    std::set<std::pair<Type*, Type*>>& activePairs) -> bool;
+                                    FunctionLookupKind lookupKind, ActivePairs& activePairs)
+      -> bool;
   /** `formalCls` is a specialization whose type arguments mention generic parameters (`list<T>`)
    *  and `argCls` specializes the same template: unify the arguments pairwise. Empty when the pair
    *  is not of that shape. */
-  [[nodiscard]] static auto
-  matchGenericSpecialization(Type* formalCls, Type* argCls,
-                             std::unordered_map<std::string, Type*>& genericBindings,
-                             FunctionLookupKind lookupKind,
-                             std::set<std::pair<Type*, Type*>>& activePairs) -> std::optional<bool>;
+  [[nodiscard]] static auto matchGenericSpecialization(
+      Type* formalCls, Type* argCls, std::unordered_map<std::string, Type*>& genericBindings,
+      FunctionLookupKind lookupKind, ActivePairs& activePairs) -> std::optional<bool>;
   [[nodiscard]] static auto
   matchGenericUnionAgainstUnion(const std::vector<Type*>& formalMembers, size_t formalIndex,
                                 const std::vector<Type*>& argMembers, std::vector<bool>& usedArg,
                                 std::unordered_map<std::string, Type*> trialBindings,
                                 std::unordered_map<std::string, Type*>& genericBindings,
-                                FunctionLookupKind lookupKind,
-                                std::set<std::pair<Type*, Type*>>& activePairs) -> bool;
+                                FunctionLookupKind lookupKind, ActivePairs& activePairs) -> bool;
 
   SymbolTable* parent;
   /** Owning types and symbols: destroy symbols before types (Values may point into \c types). */
@@ -240,4 +192,20 @@ private:
   /** Child scopes last so they are destroyed before this table's types/symbols. */
   std::unordered_map<std::string, std::unique_ptr<SymbolTable>> children;
 };
+
+/** Pick the best-matching overload from candidate function types (same rules as
+ * SymbolTable::lookupFunction). Returns nullptr if none match. */
+[[nodiscard]] inline auto
+selectBestFunctionTypeMatch(const std::vector<Type*>& candidateFunctionTypes,
+                            const std::vector<Type*>& paramTypes) -> Type* {
+  return SymbolTable::selectBestFunctionType(candidateFunctionTypes, paramTypes, 0);
+}
+
+/** Like selectBestFunctionTypeMatch, but ignores the first formal parameter (implicit self).
+ * Used when the receiver is a generic type parameter with trait bounds. */
+[[nodiscard]] inline auto
+selectBestFunctionTypeMatchTail(const std::vector<Type*>& candidateFunctionTypes,
+                                const std::vector<Type*>& paramTypesAfterSelf) -> Type* {
+  return SymbolTable::selectBestFunctionType(candidateFunctionTypes, paramTypesAfterSelf, 1);
+}
 } // namespace lesma

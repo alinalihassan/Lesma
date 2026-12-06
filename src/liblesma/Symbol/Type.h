@@ -46,7 +46,22 @@ enum class BaseType : std::uint8_t {
 class Type;
 class Expression;
 
-struct Field {
+/** Where a type, field, enum variant or symbol was declared (diagnostics, LSP go-to-definition). */
+class DeclarationSite {
+public:
+  [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
+  [[nodiscard]] auto getDeclarationFilePath() const -> const std::string& {
+    return declarationFilePath;
+  }
+  auto setDeclarationSpan(llvm::SMRange span) -> void { declarationSpan = span; }
+  auto setDeclarationFilePath(std::string path) -> void { declarationFilePath = std::move(path); }
+
+protected:
+  llvm::SMRange declarationSpan;
+  std::string declarationFilePath;
+};
+
+struct Field : DeclarationSite {
   std::string name;
   Type* type;
   std::unique_ptr<Value> defaultValue;
@@ -54,8 +69,6 @@ struct Field {
   /// \c defaultValue only marks that the parameter has a default and carries no LLVM value.
   const Expression* defaultExpression = nullptr;
   std::unique_ptr<Value> declarationSymbol;
-  llvm::SMRange declarationSpan;
-  std::string declarationFilePath;
 
   // Constructor for fields without default value
   Field(std::string n, Type* t);
@@ -69,34 +82,19 @@ struct Field {
   Field(const Field&) = delete;
   auto operator=(const Field&) -> Field& = delete;
 
-  [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
-  [[nodiscard]] auto getDeclarationFilePath() const -> const std::string& {
-    return declarationFilePath;
-  }
   [[nodiscard]] auto getDeclarationSymbol() const -> Value* { return declarationSymbol.get(); }
-  auto setDeclarationSpan(llvm::SMRange span) -> void { declarationSpan = span; }
-  auto setDeclarationFilePath(std::string path) -> void { declarationFilePath = std::move(path); }
   auto setDeclarationSymbol(std::unique_ptr<Value> value) -> void;
 };
 
-struct EnumVariant {
+struct EnumVariant : DeclarationSite {
   std::string name;
   std::vector<Type*> payloadTypes;
-  llvm::SMRange declarationSpan;
-  std::string declarationFilePath;
 
   EnumVariant(std::string n, std::vector<Type*> payloads)
       : name(std::move(n)), payloadTypes(std::move(payloads)) {}
-
-  [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
-  [[nodiscard]] auto getDeclarationFilePath() const -> const std::string& {
-    return declarationFilePath;
-  }
-  auto setDeclarationSpan(llvm::SMRange span) -> void { declarationSpan = span; }
-  auto setDeclarationFilePath(std::string path) -> void { declarationFilePath = std::move(path); }
 };
 
-class Type {
+class Type : public DeclarationSite {
   BaseType baseType;
   llvm::Type* llvmType;
 
@@ -124,8 +122,6 @@ class Type {
   std::vector<std::unique_ptr<Field>> fields;
   /** For TY_CLASS: static `let`/`var` (not part of instance layout). */
   std::vector<std::unique_ptr<Field>> staticFields;
-  llvm::SMRange declarationSpan;
-  std::string declarationFilePath;
   bool varArgs = false;
   bool signedInt = true;
   /** For TY_INT when LLVM type is not yet set: 0 means default width (64). */
@@ -161,10 +157,6 @@ public:
   auto operator=(Type&&) -> Type& = default;
 
   [[nodiscard]] auto is(BaseType type) const -> bool { return baseType == type; }
-  [[nodiscard]] auto isPrimitive() const -> bool {
-    return isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32, BaseType::TY_STRING,
-                    BaseType::TY_BOOL});
-  }
   /** `class` and `enum`: compared by nominal identity in \c isEqual (not structural shape). */
   [[nodiscard]] auto isNominal() const -> bool {
     return isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM});
@@ -183,22 +175,18 @@ public:
                                   BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_UNION,
                                   BaseType::TY_FUNCTION});
   }
-  [[nodiscard]] auto isOneOf(const std::vector<BaseType>& baseTypes) const -> bool {
+  [[nodiscard]] auto isOneOf(std::initializer_list<BaseType> baseTypes) const -> bool {
     return std::ranges::any_of(baseTypes, [this](BaseType type) { return type == this->baseType; });
   }
   [[nodiscard]] auto getBaseType() const -> BaseType { return baseType; }
   [[nodiscard]] auto getElementType() const -> Type* { return elementType; }
   [[nodiscard]] auto getReturnType() const -> Type* { return returnType; }
   [[nodiscard]] auto getLlvmType() const -> llvm::Type* { return llvmType; }
-  [[nodiscard]] auto getGenericName() const -> std::string { return genericName; }
+  [[nodiscard]] auto getGenericName() const -> const std::string& { return genericName; }
   [[nodiscard]] auto getDisplayName() const -> const std::string& { return displayName; }
   /** Declared generic parameter names in order (for class/function types). */
   [[nodiscard]] auto getGenericParams() const -> const std::vector<std::string>& {
     return genericParams;
-  }
-  [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
-  [[nodiscard]] auto getDeclarationFilePath() const -> const std::string& {
-    return declarationFilePath;
   }
   [[nodiscard]] auto isVarArgs() const -> bool { return varArgs; }
   [[nodiscard]] auto isSigned() const -> bool { return signedInt; }
@@ -210,10 +198,7 @@ public:
     if (llvmType != nullptr && llvmType->isIntegerTy()) {
       return llvmType->getIntegerBitWidth();
     }
-    if (intWidth != 0) {
-      return intWidth;
-    }
-    return 64U;
+    return intWidth != 0 ? intWidth : 64U;
   }
   auto setIntWidth(std::uint16_t width) -> void { intWidth = width; }
   auto setSigned(bool value) -> void { signedInt = value; }
@@ -280,8 +265,6 @@ public:
   auto setClassVtableMethodOrder(std::vector<std::string> order) -> void {
     classVtableMethodOrder = std::move(order);
   }
-  auto setDeclarationSpan(llvm::SMRange span) -> void { declarationSpan = span; }
-  auto setDeclarationFilePath(std::string path) -> void { declarationFilePath = std::move(path); }
   auto setVarArgs(bool value) -> void { varArgs = value; }
   auto addField(std::unique_ptr<Field> field) -> void { fields.push_back(std::move(field)); }
   auto addStaticField(std::unique_ptr<Field> field) -> void {
@@ -326,38 +309,102 @@ public:
   /** When both sides are TY_FUNCTION: compares varargs, generic parameter names, and trait bounds.
    */
   [[nodiscard]] auto functionGenericSignatureEqual(Type const* rhs) const -> bool {
-    if (rhs == nullptr || baseType != BaseType::TY_FUNCTION ||
-        rhs->getBaseType() != BaseType::TY_FUNCTION) {
-      return false;
+    return rhs != nullptr && baseType == BaseType::TY_FUNCTION &&
+           rhs->baseType == BaseType::TY_FUNCTION && varArgs == rhs->varArgs &&
+           genericParams == rhs->genericParams &&
+           genericParamTraitBounds == rhs->genericParamTraitBounds;
+  }
+
+  [[nodiscard]] auto toString() const -> std::string {
+    std::string result = baseName();
+    if (elementType != nullptr && baseType != BaseType::TY_PTR) {
+      result += "<" + elementType->toString() + ">";
     }
-    if (varArgs != rhs->isVarArgs()) {
-      return false;
-    }
-    const std::vector<std::string>& lp = getGenericParams();
-    const std::vector<std::string>& rp = rhs->getGenericParams();
-    if (lp.size() != rp.size()) {
-      return false;
-    }
-    for (size_t i = 0; i < lp.size(); ++i) {
-      if (lp[i] != rp[i]) {
-        return false;
+    if (!fields.empty() &&
+        !isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TUPLE, BaseType::TY_UNION})) {
+      result += baseType == BaseType::TY_FUNCTION ? " ( " : " { ";
+      for (const auto& field : fields) {
+        result += field->name + ": " + field->type->toString() + "; ";
       }
+      result += baseType == BaseType::TY_FUNCTION ? ")" : "}";
     }
-    const auto& lb = getGenericParamTraitBounds();
-    const auto& rb = rhs->getGenericParamTraitBounds();
-    if (lb.size() != rb.size()) {
-      return false;
+    if (returnType != nullptr) {
+      result += " -> " + returnType->toString();
     }
-    for (size_t i = 0; i < lb.size(); ++i) {
-      if (lb[i] != rb[i]) {
-        return false;
-      }
-    }
-    return true;
+    return result;
   }
 
 private:
   using ActivePairs = llvm::SmallVector<std::pair<Type const*, Type const*>, 8>;
+  using FieldList = std::vector<std::unique_ptr<Field>>;
+
+  static auto equalOrBothNull(Type const* lhs, Type const* rhs, ActivePairs& active) -> bool {
+    return lhs == nullptr || rhs == nullptr ? lhs == rhs : lhs->isEqualImpl(rhs, active);
+  }
+  static auto typesEqual(const std::vector<Type*>& lhs, const std::vector<Type*>& rhs,
+                         ActivePairs& active) -> bool {
+    return std::ranges::equal(
+        lhs, rhs, [&](Type* l, Type* r) -> bool { return equalOrBothNull(l, r, active); });
+  }
+  static auto fieldsEqual(const FieldList& lhs, const FieldList& rhs, bool compareNames,
+                          ActivePairs& active) -> bool {
+    return std::ranges::equal(lhs, rhs, [&](const auto& l, const auto& r) -> bool {
+      return (!compareNames || l->name == r->name) && equalOrBothNull(l->type, r->type, active);
+    });
+  }
+
+  /** Class/enum types: when both have LLVM types, compare by pointer identity (or same non-empty
+   *  displayName, then structure) for lowered/import variants. When neither is lowered yet,
+   *  require matching non-empty displayName before structural comparison so distinct nominal types
+   *  are not equated by shape alone. */
+  auto nominalEqual(Type const* rhs, ActivePairs& active) const -> bool {
+    const bool sameName = displayName == rhs->displayName && !displayName.empty();
+    if (llvmType != nullptr && rhs->llvmType != nullptr) {
+      if (llvmType == rhs->llvmType) {
+        return true;
+      }
+      // With the same name, fall through to structural comparison for semantically identical
+      // specializations materialized through different codegen/import paths.
+      if (!sameName) {
+        return false;
+      }
+    } else if (llvmType == nullptr && rhs->llvmType == nullptr && !sameName) {
+      return false;
+    }
+    return genericParams == rhs->genericParams && fieldsEqual(fields, rhs->fields, true, active) &&
+           fieldsEqual(staticFields, rhs->staticFields, true, active) &&
+           std::ranges::equal(
+               enumVariants, rhs->enumVariants, [&](const auto& l, const auto& r) -> bool {
+                 return l->name == r->name && typesEqual(l->payloadTypes, r->payloadTypes, active);
+               });
+  }
+
+  /** Union members match in any order. */
+  auto unionEqual(Type const* rhs, ActivePairs& active) const -> bool {
+    if (declarationSpan.isValid() && declarationSpan.Start == rhs->declarationSpan.Start &&
+        declarationSpan.End == rhs->declarationSpan.End &&
+        (declarationFilePath == rhs->declarationFilePath || declarationFilePath.empty() ||
+         rhs->declarationFilePath.empty())) {
+      return true;
+    }
+    const auto& others = rhs->unionMembers;
+    if (unionMembers.size() != others.size()) {
+      return false;
+    }
+    llvm::SmallVector<bool, 8> used(others.size(), false);
+    for (Type* member : unionMembers) {
+      size_t i = 0;
+      while (i < others.size() && (used[i] || !equalOrBothNull(member, others[i], active))) {
+        ++i;
+      }
+      if (i == others.size()) {
+        return false;
+      }
+      used[i] = true;
+    }
+    return true;
+  }
+
   auto isEqualImpl(Type const* rhs, ActivePairs& active) const -> bool {
     if (rhs == nullptr) {
       return false;
@@ -365,11 +412,7 @@ private:
     if (this == rhs) {
       return true;
     }
-    if (getBaseType() == BaseType::TY_INVALID && rhs->getBaseType() == BaseType::TY_INVALID &&
-        !getDisplayName().empty() && !rhs->getDisplayName().empty()) {
-      return getDisplayName() == rhs->getDisplayName();
-    }
-    if (this->getBaseType() != rhs->getBaseType()) {
+    if (baseType != rhs->baseType) {
       return false;
     }
 
@@ -380,136 +423,19 @@ private:
     active.push_back(pairKey);
     auto const popPair = llvm::scope_exit([&active]() -> void { active.pop_back(); });
 
-    // Class/enum types: when both have LLVM types, compare by pointer identity
-    // (or same non-empty displayName, then structure) for lowered/import
-    // variants. When neither is lowered yet, require matching non-empty
-    // displayName before structural comparison so distinct nominal types are
-    // not equated by shape alone.
-    if (isNominal()) {
-      if (llvmType != nullptr && rhs->llvmType != nullptr) {
-        if (llvmType == rhs->llvmType) {
-          return true;
-        }
-        if (displayName == rhs->displayName && !displayName.empty()) {
-          // Fall through to structural comparison for semantically identical
-          // specializations materialized through different codegen/import paths.
-        } else {
-          return false;
-        }
-      } else if (llvmType == nullptr && rhs->llvmType == nullptr) {
-        if (displayName != rhs->displayName || displayName.empty()) {
-          return false;
-        }
-      }
-      // Semantic identity: same nominal name (when pre-LLVM), same generic
-      // params and fields.
-      const std::vector<std::string>& lp = getGenericParams();
-      const std::vector<std::string>& rp = rhs->getGenericParams();
-      if (lp.size() != rp.size()) {
-        return false;
-      }
-      for (size_t i = 0; i < lp.size(); ++i) {
-        if (lp[i] != rp[i]) {
-          return false;
-        }
-      }
-      auto lf = getFields();
-      auto rf = rhs->getFields();
-      if (lf.size() != rf.size()) {
-        return false;
-      }
-      for (size_t i = 0; i < lf.size(); ++i) {
-        if (lf[i]->name != rf[i]->name) {
-          return false;
-        }
-        Type* lt = lf[i]->type;
-        Type* rt = rf[i]->type;
-        if (lt == nullptr || rt == nullptr) {
-          if (lt != rt) {
-            return false;
-          }
-          continue;
-        }
-        if (!lt->isEqualImpl(rt, active)) {
-          return false;
-        }
-      }
-      auto lsf = getStaticFields();
-      auto rsf = rhs->getStaticFields();
-      if (lsf.size() != rsf.size()) {
-        return false;
-      }
-      for (size_t i = 0; i < lsf.size(); ++i) {
-        if (lsf[i]->name != rsf[i]->name) {
-          return false;
-        }
-        Type* lt = lsf[i]->type;
-        Type* rt = rsf[i]->type;
-        if (lt == nullptr || rt == nullptr) {
-          if (lt != rt) {
-            return false;
-          }
-          continue;
-        }
-        if (!lt->isEqualImpl(rt, active)) {
-          return false;
-        }
-      }
-      if (baseType == BaseType::TY_ENUM) {
-        auto lev = getEnumVariants();
-        auto rev = rhs->getEnumVariants();
-        if (lev.size() != rev.size()) {
-          return false;
-        }
-        for (size_t i = 0; i < lev.size(); ++i) {
-          if (lev[i]->name != rev[i]->name) {
-            return false;
-          }
-          const auto& lpt = lev[i]->payloadTypes;
-          const auto& rpt = rev[i]->payloadTypes;
-          if (lpt.size() != rpt.size()) {
-            return false;
-          }
-          for (size_t j = 0; j < lpt.size(); ++j) {
-            Type* lt = lpt[j];
-            Type* rt = rpt[j];
-            if (lt == nullptr || rt == nullptr) {
-              if (lt != rt) {
-                return false;
-              }
-              continue;
-            }
-            if (!lt->isEqualImpl(rt, active)) {
-              return false;
-            }
-          }
-        }
-      }
-      return true;
-    }
-
     switch (baseType) {
-    case BaseType::TY_INT: {
-      if (isSigned() != rhs->isSigned()) {
-        return false;
-      }
-      return getIntWidth() == rhs->getIntWidth();
-    }
+    case BaseType::TY_CLASS:
+    case BaseType::TY_ENUM:
+      return nominalEqual(rhs, active);
+    case BaseType::TY_INT:
+      return signedInt == rhs->signedInt && getIntWidth() == rhs->getIntWidth();
     case BaseType::TY_FLOAT:
     case BaseType::TY_FLOAT32: {
-      llvm::Type* l = getLlvmType();
-      llvm::Type* r = rhs->getLlvmType();
-      if (l == nullptr && r == nullptr) {
-        return true;
+      llvm::Type* concrete = llvmType != nullptr ? llvmType : rhs->llvmType;
+      if (llvmType == nullptr || rhs->llvmType == nullptr) {
+        return concrete == nullptr || concrete->isFloatingPointTy();
       }
-      if (l == nullptr || r == nullptr) {
-        llvm::Type* concrete = (l != nullptr) ? l : r;
-        return concrete != nullptr && concrete->isFloatingPointTy();
-      }
-      if (!l->isFloatingPointTy() || !r->isFloatingPointTy()) {
-        return false;
-      }
-      return l == r;
+      return llvmType == rhs->llvmType && llvmType->isFloatingPointTy();
     }
     case BaseType::TY_STRING:
     case BaseType::TY_BOOL:
@@ -519,204 +445,95 @@ private:
     case BaseType::TY_IMPORT:
       return true;
     case BaseType::TY_INVALID:
-      if (!displayName.empty() || !rhs->getDisplayName().empty()) {
-        return displayName == rhs->getDisplayName();
-      }
-      return true;
+      return displayName == rhs->displayName;
     case BaseType::TY_PTR:
-    case BaseType::TY_ARRAY: {
-      Type const* thisElementType = getElementType();
-      Type* rhsElementType = rhs->getElementType();
-      if (thisElementType == nullptr && rhsElementType == nullptr) {
-        return true;
-      }
-      if (thisElementType == nullptr || rhsElementType == nullptr) {
-        return false;
-      }
-      return thisElementType->isEqualImpl(rhsElementType, active);
-    }
-    case BaseType::TY_FUNCTION: {
-      if (!functionGenericSignatureEqual(rhs)) {
-        return false;
-      }
-      auto lf = getFields();
-      auto rf = rhs->getFields();
-      if (lf.size() != rf.size()) {
-        return false;
-      }
-      for (size_t i = 0; i < lf.size(); ++i) {
-        if (!lf[i]->type->isEqualImpl(rf[i]->type, active)) {
-          return false;
-        }
-      }
-      Type* lret = getReturnType();
-      Type* rret = rhs->getReturnType();
-      if (lret == nullptr && rret == nullptr) {
-        return true;
-      }
-      if (lret == nullptr || rret == nullptr) {
-        return false;
-      }
-      return lret->isEqualImpl(rret, active);
-    }
+    case BaseType::TY_ARRAY:
+      return equalOrBothNull(elementType, rhs->elementType, active);
+    case BaseType::TY_FUNCTION:
+      return functionGenericSignatureEqual(rhs) &&
+             fieldsEqual(fields, rhs->fields, false, active) &&
+             equalOrBothNull(returnType, rhs->returnType, active);
     case BaseType::TY_GENERIC:
-      return genericName == rhs->getGenericName();
+      return genericName == rhs->genericName;
     case BaseType::TY_TRAIT_EXISTENTIAL:
-      return displayName == rhs->getDisplayName() && !displayName.empty();
-    case BaseType::TY_TUPLE: {
-      auto lf = getFields();
-      auto rf = rhs->getFields();
-      if (lf.size() != rf.size()) {
-        return false;
-      }
-      for (size_t i = 0; i < lf.size(); ++i) {
-        Type* lt = lf[i]->type;
-        Type* rt = rf[i]->type;
-        if (lt == nullptr || rt == nullptr) {
-          if (lt != rt) {
-            return false;
-          }
-          continue;
-        }
-        if (!lt->isEqualImpl(rt, active)) {
-          return false;
-        }
-      }
-      return true;
-    }
-    case BaseType::TY_UNION: {
-      if (declarationSpan.isValid() && rhs->getDeclarationSpan().isValid() &&
-          declarationSpan.Start == rhs->getDeclarationSpan().Start &&
-          declarationSpan.End == rhs->getDeclarationSpan().End &&
-          (declarationFilePath == rhs->getDeclarationFilePath() || declarationFilePath.empty() ||
-           rhs->getDeclarationFilePath().empty())) {
-        return true;
-      }
-      const auto& lu = getUnionMembers();
-      const auto& ru = rhs->getUnionMembers();
-      if (lu.size() != ru.size()) {
-        return false;
-      }
-      std::vector<bool> used(ru.size(), false);
-      for (Type* lt : lu) {
-        bool matched = false;
-        for (size_t i = 0; i < ru.size(); ++i) {
-          if (used[i]) {
-            continue;
-          }
-          Type* rt = ru[i];
-          if (lt == nullptr || rt == nullptr) {
-            if (lt != rt) {
-              continue;
-            }
-            used[i] = true;
-            matched = true;
-            break;
-          }
-          if (!lt->isEqualImpl(rt, active)) {
-            continue;
-          }
-          used[i] = true;
-          matched = true;
-          break;
-        }
-        if (!matched) {
-          return false;
-        }
-      }
-      return true;
-    }
-    case BaseType::TY_CLASS:
-    case BaseType::TY_ENUM:
-      // Handled above; unreachable but required for switch completeness.
-      return llvmType != nullptr && rhs->llvmType != nullptr && llvmType == rhs->llvmType;
+      return displayName == rhs->displayName && !displayName.empty();
+    case BaseType::TY_TUPLE:
+      return fieldsEqual(fields, rhs->fields, false, active);
+    case BaseType::TY_UNION:
+      return unionEqual(rhs, active);
     }
     return false;
   }
 
-public:
-  [[nodiscard]] auto toString() const -> std::string {
-    std::string result;
+  [[nodiscard]] auto namedOr(const char* fallback) const -> std::string {
+    return displayName.empty() ? fallback : displayName;
+  }
 
+  template <typename Range, typename TypeOf>
+  static auto joinTypeNames(const Range& items, const char* separator, TypeOf typeOf)
+      -> std::string {
+    std::string result;
+    for (const auto& item : items) {
+      if (&item != &*std::begin(items)) {
+        result += separator;
+      }
+      Type const* type = typeOf(item);
+      result += type != nullptr ? type->toString() : "?";
+    }
+    return result;
+  }
+
+  /** toString() without the element type, parameter list and return type. */
+  [[nodiscard]] auto baseName() const -> std::string {
     switch (baseType) {
     case BaseType::TY_INVALID:
-      result = displayName.empty() ? "Invalid" : displayName;
-      break;
+      return namedOr("Invalid");
     case BaseType::TY_INT: {
-      const unsigned w = getIntWidth();
-      if (w == 64U) {
-        result = signedInt ? "int" : "uint";
-      } else {
-        result = signedInt ? ("int" + std::to_string(w)) : ("uint" + std::to_string(w));
-      }
-      break;
+      const unsigned width = getIntWidth();
+      return (signedInt ? "int" : "uint") + (width == 64U ? "" : std::to_string(width));
     }
     case BaseType::TY_FLOAT:
-      result = "float";
-      break;
+      return "float";
     case BaseType::TY_FLOAT32:
-      result = "float32";
-      break;
+      return "float32";
     case BaseType::TY_STRING:
-      result = "cstr";
-      break;
+      return "cstr";
     case BaseType::TY_BOOL:
-      result = "bool";
-      break;
+      return "bool";
     case BaseType::TY_PTR:
-      result = elementType != nullptr ? "*" + elementType->toString() : "*";
-      break;
+      return elementType != nullptr ? "*" + elementType->toString() : "*";
     case BaseType::TY_ARRAY:
-      result = displayName.empty() ? "list" : displayName;
-      break;
+      return namedOr("list");
     case BaseType::TY_ANY:
-      result = "any";
-      break;
+      return "any";
     case BaseType::TY_VOID:
-      result = "void";
-      break;
+      return "void";
     case BaseType::TY_NULL:
-      result = "null";
-      break;
+      return "null";
     case BaseType::TY_FUNCTION:
-      result = "Function";
-      break;
+      return "Function";
     case BaseType::TY_GENERIC:
-      result = genericName;
-      break;
+      return genericName;
     case BaseType::TY_CLASS:
-      result = displayName.empty() ? "Class" : displayName;
-      break;
+      return namedOr("Class");
     case BaseType::TY_ENUM:
-      result = displayName.empty() ? "Enum" : displayName;
-      break;
+      return namedOr("Enum");
     case BaseType::TY_IMPORT:
-      result = "Import";
-      break;
+      return "Import";
     case BaseType::TY_TRAIT_EXISTENTIAL:
-      result = displayName.empty() ? "trait" : displayName;
-      break;
-    case BaseType::TY_TUPLE: {
+      return namedOr("trait");
+    case BaseType::TY_TUPLE:
       if (!displayName.empty()) {
-        result = displayName;
-        break;
+        return displayName;
       }
-      result = "tuple<";
-      auto fs = getFields();
-      for (size_t i = 0; i < fs.size(); ++i) {
-        if (i > 0) {
-          result += ", ";
-        }
-        result += fs[i]->type != nullptr ? fs[i]->type->toString() : "?";
-      }
-      result += ">";
-      break;
-    }
+      return "tuple<" +
+             joinTypeNames(fields, ", ", [](const auto& field) -> Type* { return field->type; }) +
+             ">";
     case BaseType::TY_UNION: {
       if (!displayName.empty()) {
-        result = displayName;
-        break;
+        return displayName;
       }
+      // `T | null` reads `T?`.
       if (unionMembers.size() == 2U) {
         Type* nonNullMember = nullptr;
         bool sawNullMember = false;
@@ -728,38 +545,13 @@ public:
           nonNullMember = member;
         }
         if (sawNullMember && nonNullMember != nullptr) {
-          result = nonNullMember->toString() + "?";
-          break;
+          return nonNullMember->toString() + "?";
         }
       }
-      for (size_t i = 0; i < unionMembers.size(); ++i) {
-        if (i > 0) {
-          result += " | ";
-        }
-        result += unionMembers[i] != nullptr ? unionMembers[i]->toString() : "?";
-      }
-      break;
+      return joinTypeNames(unionMembers, " | ", [](Type* member) -> Type* { return member; });
     }
     }
-
-    if (elementType != nullptr && baseType != BaseType::TY_PTR) {
-      result += "<" + elementType->toString() + ">";
-    }
-
-    if (!fields.empty() &&
-        !isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TUPLE, BaseType::TY_UNION})) {
-      result += baseType == BaseType::TY_FUNCTION ? " ( " : " { ";
-      for (const auto& field : fields) {
-        result += field->name + ": " + field->type->toString() + "; ";
-      }
-      result += baseType == BaseType::TY_FUNCTION ? ")" : "}";
-    }
-
-    if (returnType != nullptr) {
-      result += " -> " + returnType->toString();
-    }
-
-    return result;
+    return {};
   }
 };
 } // namespace lesma

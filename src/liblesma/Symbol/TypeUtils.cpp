@@ -135,8 +135,9 @@ auto containsArcManagedValue(Type const* t, std::unordered_set<Type const*>& vis
       });
     });
   case BaseType::TY_UNION:
-    return std::ranges::any_of(t->getUnionMembers(),
-                               [&](Type const* member) { return containsArcManagedValue(member, visited); });
+    return std::ranges::any_of(t->getUnionMembers(), [&](Type const* member) {
+      return containsArcManagedValue(member, visited);
+    });
   default:
     return false;
   }

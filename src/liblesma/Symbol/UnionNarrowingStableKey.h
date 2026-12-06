@@ -65,7 +65,8 @@ struct UnionNarrowingStableKeyEq {
   }
 };
 
-[[nodiscard]] inline auto unionNarrowingStableRootKeyForSymbol(Value* sym) -> UnionNarrowingStableKey {
+[[nodiscard]] inline auto unionNarrowingStableRootKeyForSymbol(Value* sym)
+    -> UnionNarrowingStableKey {
   Value* anchor = sym;
   while (anchor != nullptr && anchor->getClosureSlotOuter() != nullptr) {
     anchor = anchor->getClosureSlotOuter();
@@ -80,8 +81,7 @@ struct UnionNarrowingStableKeyEq {
   return {std::string_view{}, llvm::SMRange(), anchor, ""};
 }
 
-[[nodiscard]] inline auto unionNarrowingStableKeyForSymbol(Value* sym,
-                                                           std::string accessPath = {})
+[[nodiscard]] inline auto unionNarrowingStableKeyForSymbol(Value* sym, std::string accessPath = {})
     -> UnionNarrowingStableKey {
   UnionNarrowingStableKey key = unionNarrowingStableRootKeyForSymbol(sym);
   key.accessPath = std::move(accessPath);
