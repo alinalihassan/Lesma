@@ -662,6 +662,19 @@ protected:
                                 bool retainBorrowedPayload = true) -> std::unique_ptr<lesma::Value>;
   [[nodiscard]] auto unionVariantIndexOf(lesma::Type* unionTy, lesma::Type* memberTy) const
       -> std::optional<unsigned>;
+  /** Index of the `null` member of union \p unionTy, if it has one. */
+  [[nodiscard]] static auto unionNullMemberIndex(lesma::Type* unionTy) -> std::optional<unsigned>;
+  /** \p value if it is already an address, else an entry-block slot of \p type holding it. */
+  auto spillToSlot(llvm::Value* value, llvm::Type* type, const std::string& name) -> llvm::Value*;
+  /** The tag of the union or enum stored at \p slot, named \p name (its address `name.ptr`). */
+  auto emitTagLoad(lesma::Type* taggedTy, llvm::Value* slot, const llvm::Twine& name)
+      -> llvm::Value*;
+  /** \p value as \p storedTy (int/float conversion, or a same-size bitcast); null if neither
+   *  applies. Instructions are named `name.ic` / `.fc` / `.cast`. */
+  auto coerceToStorageType(llvm::Value* value, llvm::Type* storedTy, bool isSigned,
+                           const llvm::Twine& name) -> llvm::Value*;
+  /** A new block named \p name, appended to \p parent when given. */
+  auto createBlock(const llvm::Twine& name, llvm::Function* parent = nullptr) -> llvm::BasicBlock*;
   auto emitUnionPayloadLoadFromSlot(llvm::Value* unionAllocaPtr, lesma::Type* unionTy,
                                     lesma::Type* memberTy) -> llvm::Value*;
   [[nodiscard]] auto getOrCreateEnumTagLlvmType(lesma::Type* enumTy) -> llvm::Type*;
@@ -679,6 +692,10 @@ protected:
                                      const std::string& tempName) -> std::unique_ptr<lesma::Value>;
   auto getOrCreateAnyTypeInfoGlobal(lesma::Type* type) -> llvm::GlobalVariable*;
   auto emitAnyTypeInfoPtr(lesma::Type* type) -> llvm::Value*;
+  /** The lowered builtin `str` class visible from this module (its own or an import's). */
+  auto resolveBuiltinStrClass() -> lesma::Type*;
+  /** Fill \p failBlock: report a failed cast from `any` and exit. */
+  auto emitAnyCastFailure(llvm::BasicBlock* failBlock) -> void;
   auto emitAnyTypeInfoMatches(llvm::Value* typeInfo, lesma::Type* candidate,
                               const llvm::Twine& name = "any.type.match") -> llvm::Value*;
   auto emitBoxToAny(llvm::SMRange span, lesma::Value* value, lesma::Type* anyType)
@@ -911,6 +928,12 @@ protected:
 
   auto cast(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, lesma::Value* val,
             lesma::Type* type) -> std::unique_ptr<lesma::Value>;
+  /** \p val wrapped into (or widened to) union \p type; null when no member takes it. */
+  auto castToUnion(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, lesma::Value* val,
+                   lesma::Type* type) -> std::unique_ptr<lesma::Value>;
+  /** Whether a value of type \p from can be stored as union member \p to as is (same handle). */
+  auto unionArmAccepts(std::unique_ptr<lesma::Value>& result, lesma::Type* from, lesma::Type* to)
+      -> bool;
 
   auto getMangledName(llvm::SMRange span, std::string funcName,
                       const std::vector<lesma::Type*>& paramTypes, bool isMethod = false,
@@ -1269,6 +1292,8 @@ protected:
 
   [[nodiscard]] auto findGenericClassAstForTemplateType(lesma::Type* classTemplateTy) const
       -> const Class*;
+  /** The generic template \p type is a specialization of, or \p type itself. */
+  [[nodiscard]] auto templateOfSpecialization(lesma::Type* type) const -> lesma::Type*;
   [[nodiscard]] auto isTypeFullyConcrete(lesma::Type* t) const -> bool;
   /** Substitute generic parameters (and nested specialized classes) for lowering a template field
    * or superclass type. */

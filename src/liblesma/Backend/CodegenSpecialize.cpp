@@ -46,6 +46,11 @@ auto Codegen::findGenericClassAstForTemplateType(Type* classTemplateTy) const ->
   return nullptr;
 }
 
+auto Codegen::templateOfSpecialization(Type* type) const -> Type* {
+  auto it = specializedClassTemplateOf.find(type);
+  return it != specializedClassTemplateOf.end() ? it->second : type;
+}
+
 auto Codegen::isTypeFullyConcrete(Type* t) const -> bool {
   std::unordered_set<Type*> active;
   auto isTypeFullyConcreteImpl = [&](auto&& self, Type* cur) -> bool {

@@ -86,6 +86,10 @@ auto Codegen::releaseLoopSlotBeforeReinit(llvm::Value* slot, lesma::Type* type,
   emitReleaseTrackedSlot(ArcTrackedSlot{slot, type, storesFuncValuePair});
 }
 
+auto Codegen::createBlock(const llvm::Twine& name, llvm::Function* parent) -> llvm::BasicBlock* {
+  return llvm::BasicBlock::Create(theModule->getContext(), name, parent);
+}
+
 void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* node,
                                      SymbolTable* outerScope, SymbolTable* loopBodyScope,
                                      llvm::BasicBlock* bLoop, llvm::BasicBlock* bInc,
