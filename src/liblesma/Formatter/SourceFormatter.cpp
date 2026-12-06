@@ -166,37 +166,14 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
   std::string escaped;
   escaped.reserve(value.size());
   for (char ch : value) {
-    switch (ch) {
-    case '\n':
-      escaped += "\\n";
-      break;
-    case '\r':
-      escaped += "\\r";
-      break;
-    case '\t':
-      escaped += "\\t";
-      break;
-    case '\b':
-      escaped += "\\b";
-      break;
-    case '\0':
-      escaped += "\\0";
-      break;
-    case '"':
-      escaped += "\\\"";
-      break;
-    case '\\':
-      escaped += "\\\\";
-      break;
-    case '$':
-      escaped += "\\$";
-      break;
-    case static_cast<char>(0x1B):
-      escaped += "\\e";
-      break;
-    default:
+    const auto* escape =
+        std::ranges::find(Lexer::STRING_ESCAPES, ch, &std::pair<char, char>::second);
+    // `'` can be written escaped, but needs no escape.
+    if (escape != std::end(Lexer::STRING_ESCAPES) && ch != '\'') {
+      escaped += '\\';
+      escaped += escape->first;
+    } else {
       escaped.push_back(ch);
-      break;
     }
   }
   return escaped;
@@ -312,6 +289,14 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
   return lines;
 }
 
+/** \p line without the ` * ` that starts a line inside a block comment. */
+[[nodiscard]] auto stripCommentStar(std::string_view line) -> std::string_view {
+  if (line.starts_with('*')) {
+    line.remove_prefix(line.starts_with("* ") ? 2U : 1U);
+  }
+  return line;
+}
+
 [[nodiscard]] auto formatMultilineBlockComment(std::string_view text) -> Doc {
   std::vector<std::string> lines = splitLines(text);
   if (lines.size() <= 1U) {
@@ -324,12 +309,7 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 
   for (size_t i = 1; i + 1U < lines.size(); ++i) {
     std::string_view content = trimLeft(lines[i]);
-    if (!content.empty() && content.front() == '*') {
-      content.remove_prefix(1U);
-      if (!content.empty() && content.front() == ' ') {
-        content.remove_prefix(1U);
-      }
-    }
+    content = stripCommentStar(content);
     out.push_back(hardLine());
     out.push_back(docText(content.empty() ? " *" : " * " + std::string(content)));
   }
@@ -340,12 +320,7 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
     last.remove_suffix(2U);
   }
   last = trimRight(last);
-  if (!last.empty() && last.front() == '*') {
-    last.remove_prefix(1U);
-    if (!last.empty() && last.front() == ' ') {
-      last.remove_prefix(1U);
-    }
-  }
+  last = stripCommentStar(last);
   if (!last.empty()) {
     out.push_back(hardLine());
     out.push_back(docText(" * " + std::string(last)));

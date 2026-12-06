@@ -1,7 +1,9 @@
 #include "Lexer.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -344,43 +346,12 @@ auto Lexer::scanStringContentUnit(std::string& acc) -> StringScanStep {
     return StringScanStep::ClosedQuote;
   }
 
-  switch (peek()) {
-  case 'n':
-    acc.push_back('\n');
-    break;
-  case 'r':
-    acc.push_back('\r');
-    break;
-  case 't':
-    acc.push_back('\t');
-    break;
-  case 'b':
-    acc.push_back('\b');
-    break;
-  case '0':
-    acc.push_back('\0');
-    break;
-  case '"':
-    acc.push_back('"');
-    break;
-  case 'e':
-    acc.push_back(static_cast<char>(0x1B));
-    break;
-  case '\'':
-    acc.push_back('\'');
-    break;
-  case '\\':
-    acc.push_back('\\');
-    break;
-  case '$':
-    acc.push_back('$');
-    break;
-  default:
+  const auto* escape = std::ranges::find(STRING_ESCAPES, peek(), &std::pair<char, char>::first);
+  if (escape == std::end(STRING_ESCAPES)) {
     lexError(currentSpan(), "Unknown escape sequence.");
-    advance();
-    return StringScanStep::Continue;
+  } else {
+    acc.push_back(escape->second);
   }
-
   advance();
   return StringScanStep::Continue;
 }

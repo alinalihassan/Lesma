@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <llvm/Support/MemoryBuffer.h>
@@ -39,6 +40,11 @@ public:
   auto operator=(const Lexer&) -> Lexer& = delete;
   Lexer(Lexer&&) = default;
   auto operator=(Lexer&&) -> Lexer& = default;
+
+  /** String escapes: the letter after the backslash and the character it stands for. */
+  static constexpr std::pair<char, char> STRING_ESCAPES[] = {
+      {'n', '\n'}, {'r', '\r'},   {'t', '\t'},  {'b', '\b'},  {'0', '\0'},
+      {'"', '"'},  {'e', '\x1B'}, {'\'', '\''}, {'\\', '\\'}, {'$', '$'}};
 
   auto scanAll() -> void;
   [[nodiscard]] auto getTokens() -> std::vector<Token*>;
