@@ -888,18 +888,13 @@ protected:
   auto compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
                      const std::string& alias, bool importAll, bool importToScope,
                      const std::vector<ImportedNameBinding>& importedNames) -> void;
-  auto getExportsFromFile(const std::string& filepath, bool isStd, const std::string& mainFilePath)
-      -> ExportDiscoveryResult;
-  auto typecheckModule(const Compound* ast, const std::string& modulePath)
-      -> std::tuple<std::unique_ptr<SymbolTable>, std::vector<std::unique_ptr<lesma::Type>>,
-                    std::unordered_map<lesma::Type*, std::unordered_map<std::string, lesma::Type*>>,
-                    std::unordered_map<lesma::Type*, lesma::Type*>,
-                    std::unordered_map<std::string, lesma::Type*>,
-                    std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>>;
-  [[nodiscard]] auto isImported(const std::vector<ImportedNameBinding>& importedNames,
-                                const std::string& importName) const -> bool;
-  [[nodiscard]] auto getImportedLocalName(const std::vector<ImportedNameBinding>& importedNames,
-                                          const std::string& importName) const -> std::string;
+  /** \p fn, timed as \p phase of \p file with -t (CodegenImport.cpp). */
+  template <typename F>
+  auto timedFile(const char* phase, const std::string& file, F&& fn) -> decltype(auto);
+  /** The binding of \p importName in a `from m import ...` list; null if it is not named. */
+  [[nodiscard]] static auto findImportedName(const std::vector<ImportedNameBinding>& importedNames,
+                                             const std::string& importName)
+      -> const ImportedNameBinding*;
   auto insertImportAlias(const std::string& moduleAlias, bool importToScope,
                          const std::string& importedModuleAbsolutePath) -> void;
   auto exposeImportedSymbols(llvm::SMRange span, SymbolTable* importedScope, bool importAll,
