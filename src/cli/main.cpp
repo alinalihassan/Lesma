@@ -11,6 +11,7 @@
 #include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/Driver.h"
+#include "liblesma/Driver/ProjectManifest.h"
 
 using namespace lesma;
 
@@ -45,13 +46,22 @@ auto parseDebugFlags(const std::vector<std::string>& debugOptions) -> Debug {
 
 auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   // `lesma run app.les -v x`: everything after the source file belongs to the program, even
-  // what looks like a compiler option, so it is split off before CLI11 sees it.
+  // what looks like a compiler option, so it is split off before CLI11 sees it. A project
+  // (`lesma run`, `lesma run <dir>`) names no source file, so there `--` starts the program's
+  // arguments: `lesma run --release -- -v x`. A `--` right after the source file is that same
+  // separator, not an argument (`lesma run app.les -- a` passes `a`).
   std::vector<std::string> programArgs;
   if (argc > 2 && std::string_view(argv[1]) == "run") {
     for (int i = 2; i < argc; ++i) {
-      if (std::string_view(argv[i]).ends_with(".les")) {
-        programArgs.assign(argv + i + 1, argv + argc);
-        argc = i + 1;
+      std::string_view const arg(argv[i]);
+      if (arg.ends_with(".les") || arg == "--") {
+        int const end = arg == "--" ? i : i + 1;
+        int first = i + 1;
+        if (arg != "--" && first < argc && std::string_view(argv[first]) == "--") {
+          ++first;
+        }
+        programArgs.assign(argv + first, argv + argc);
+        argc = end;
         break;
       }
     }
@@ -92,13 +102,19 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
         ->expected(0, -1)
         ->check(CLI::IsMember({"lexer", "ast", "ir", "all"}));
   };
-  run->add_option("file", file, "Lesma source filename")->required();
-
-  compile->add_option("file", file, "Lesma source filename")->required();
+  // Without a source file, `run` and `compile` build the project of the current directory (the
+  // nearest les.json, as `cargo run` and `npm start`); see ProjectManifest::forInput.
+  constexpr const char* INPUT_HELP =
+      "Lesma source file, or a project: a directory with a les.json, or the les.json itself "
+      "(default: the les.json of the current directory or the nearest parent that has one)";
+  run->add_option("file", file, INPUT_HELP);
+  run->footer("Program arguments follow -- (lesma run -- a b, lesma run app.les -- a b); after a "
+              "source file the -- is optional (lesma run app.les a b).");
+  compile->add_option("file", file, INPUT_HELP);
   fmt->add_option("paths", fmtPaths, "Files or directories to format")->expected(0, -1);
   compile->add_option("-o,--output", output,
-                      "Output executable (default: the source file name without its extension, "
-                      "in the current directory)");
+                      "Output executable (default: the source file name without its extension, in "
+                      "the current directory; for a project, build/<name> beside its les.json)");
   fmt->add_option("-w,--width", formatWidth, "Doc layout ribbon width")->check(CLI::PositiveNumber);
   for (CLI::App* sub : {run, compile}) {
     sub->add_flag_callback(
@@ -157,15 +173,13 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   try {
     app.parse(argc, argv);
   } catch (const CLI::ParseError& e) {
-    // Bare `lesma` or `lesma <subcommand>`: show the relevant help instead of a parse error.
+    // Bare `lesma`: show the help instead of a parse error.
     // Help text contains `{...}` (e.g. option choices), so it must not be used as a format string.
     // Leave without running static destructors, as main() does: on Linux they double-free after
     // LLVM's own teardown (`lesma --version` aborted with "double free detected").
     int exitCode = 0;
     if (app.get_subcommands().empty() && argc == 1) {
       lesma::print("{}", app.help());
-    } else if (!app.get_subcommands().empty() && argc == 2) {
-      lesma::print("{}", app.get_subcommands().front()->help());
     } else {
       exitCode = app.exit(e);
     }
@@ -184,6 +198,42 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   }
   for (auto& path : fmtPaths) {
     path = std::filesystem::absolute(path);
+  }
+
+  // `run`/`compile` on a project: its les.json names the entry file and the executable.
+  if (run->parsed() || compile->parsed()) {
+    try {
+      if (auto manifest = ProjectManifest::forInput(file, std::filesystem::current_path())) {
+        if (!suppressWarnings) {
+          for (const std::string& field : manifest->unknownFields) {
+            lesma::print(LogType::WARNING, "{}: unknown field \"{}\" is ignored\n",
+                         manifest->path.string(), field);
+          }
+        }
+        file = manifest->entry.string();
+        // A project's executable goes to its build directory, wherever the compiler is run.
+        if (output.empty() && compile->parsed()) {
+          std::filesystem::path const executable = manifest->defaultExecutablePath();
+          std::error_code ec;
+          std::filesystem::create_directories(executable.parent_path(), ec);
+          if (ec) {
+            throw ProjectManifestError(fmt::format(
+                "cannot create {}: {}", executable.parent_path().string(), ec.message()));
+          }
+          output = executable.string();
+        }
+      }
+    } catch (const ProjectManifestError& e) {
+      lesma::print(LogType::ERROR, "{}\n", e.what());
+      if (file.empty() && !ProjectManifest::find(std::filesystem::current_path())) {
+        lesma::print("Pass a source file (lesma {0} app.les) or create a les.json; see lesma {0} "
+                     "--help.\n",
+                     run->parsed() ? "run" : "compile");
+      }
+      std::fflush(stdout);
+      std::fflush(stderr);
+      std::_Exit(1);
+    }
   }
 
   bool const timer = runTimer || compileTimer;

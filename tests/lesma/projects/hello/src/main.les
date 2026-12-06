@@ -1,0 +1,6 @@
+import "greeting.les"
+
+func extern __lesma_argc() -> int
+
+print(greeting.message())
+print(__lesma_argc())
