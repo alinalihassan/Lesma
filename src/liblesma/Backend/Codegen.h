@@ -282,6 +282,26 @@ private:
     ScopeRestore(ScopeRestore&&) = delete;
     auto operator=(ScopeRestore&&) -> ScopeRestore& = delete;
   };
+  /** Makes \p env the generic bindings (\c currentGenericTypes) while a specialization is
+   *  lowered; restores the previous bindings and \c selfSymbol when it goes out of scope. */
+  struct SpecializationScope {
+    Codegen& cg;
+    std::unordered_map<std::string, lesma::Type*> savedGenerics;
+    lesma::Value* savedSelf;
+    // \p env may be the current bindings themselves: copy first, then swap the copy in.
+    SpecializationScope(Codegen& codegen, const std::unordered_map<std::string, lesma::Type*>& env)
+        : cg(codegen), savedGenerics(env), savedSelf(codegen.selfSymbol) {
+      std::swap(savedGenerics, cg.currentGenericTypes);
+    }
+    ~SpecializationScope() {
+      cg.currentGenericTypes = std::move(savedGenerics);
+      cg.selfSymbol = savedSelf;
+    }
+    SpecializationScope(const SpecializationScope&) = delete;
+    auto operator=(const SpecializationScope&) -> SpecializationScope& = delete;
+    SpecializationScope(SpecializationScope&&) = delete;
+    auto operator=(SpecializationScope&&) -> SpecializationScope& = delete;
+  };
   /** Per defineFunction: the scope a specialized template was declared in (null otherwise). */
   std::vector<SymbolTable*> specializationHomeScopes;
 
@@ -678,7 +698,11 @@ protected:
   auto emitUnionPayloadLoadFromSlot(llvm::Value* unionAllocaPtr, lesma::Type* unionTy,
                                     lesma::Type* memberTy) -> llvm::Value*;
   [[nodiscard]] auto getOrCreateEnumTagLlvmType(lesma::Type* enumTy) -> llvm::Type*;
-  [[nodiscard]] auto getEnumPayloadLlvmType(lesma::Type* enumTy) -> llvm::Type*;
+  /** Tag and payload types of a tagged union with \p memberCount members: the payload is an
+   *  array of i64 that holds the largest of \p payloadTypes. */
+  auto taggedUnionLayout(std::size_t memberCount, llvm::ArrayRef<llvm::Type*> payloadTypes)
+      -> std::pair<llvm::Type*, llvm::Type*>;
+  auto setEnumStructBody(lesma::Type* enumTy, llvm::StructType* st) -> void;
   [[nodiscard]] auto getEnumVariantAggregatePayloadType(lesma::Type* enumTy, unsigned variantIndex)
       -> lesma::Type*;
   auto emitEnumPayloadLoadFromSlot(llvm::Value* enumAllocaPtr, lesma::Type* enumTy,
@@ -1019,11 +1043,32 @@ protected:
                                         const std::vector<std::string>& genericNames,
                                         const std::vector<lesma::Type*>& explicitTypeArgs)
       -> std::unordered_map<std::string, lesma::Type*>;
-  auto computeGenericLambdaBindingEnv(std::unique_ptr<lesma::Value>& result, const LambdaExpr* node,
-                                      const std::vector<lesma::Type*>& paramTypes,
-                                      const std::vector<std::string>& genericNames,
-                                      const std::vector<lesma::Type*>& explicitTypeArgs)
+  /** Generic bindings for a call: the explicit type arguments, then what the declared types of
+   *  \p parameters bind against \p paramTypes (which start at \p offset: after `self`). */
+  auto bindingEnvFromParameters(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                const std::vector<Parameter*>& parameters, size_t offset,
+                                const std::vector<lesma::Type*>& paramTypes,
+                                const std::vector<std::string>& genericNames,
+                                const std::vector<lesma::Type*>& explicitTypeArgs)
       -> std::unordered_map<std::string, lesma::Type*>;
+  /** Lower every non-null type of \p typesToLower. */
+  auto lowerLlvmTypes(const std::vector<lesma::Type*>& typesToLower) -> void;
+  /** The symbol and LLVM function of a specialization named \p mangledName taking \p fields. */
+  auto makeSpecializedFunctionSymbol(const std::string& name, const std::string& mangledName,
+                                     std::vector<std::unique_ptr<Field>> fields,
+                                     lesma::Type* returnType, bool varArgs,
+                                     llvm::GlobalValue::LinkageTypes linkage)
+      -> std::unique_ptr<lesma::Value>;
+  /** Bind generic class \p node's type parameters in \p env from the types of the arguments its
+   *  constructor is called with. */
+  auto inferClassTypeArguments(std::unique_ptr<lesma::Value>& result, const Class* node,
+                               const std::vector<std::string>& genericNames,
+                               const std::vector<lesma::Type*>& constructorArgTypes,
+                               std::unordered_map<std::string, lesma::Type*>& env) -> void;
+  /** Methods, constructor and vtable of specialized class \p classType (named \p concreteName). */
+  auto emitSpecializedClassMembers(std::unique_ptr<lesma::Value>& result, const Class* node,
+                                   lesma::Type* classType, lesma::Value* structSymbol,
+                                   const std::string& concreteName) -> void;
   auto appendGenericBindingSuffix(llvm::SMRange span, std::string& base,
                                   const std::vector<std::string>& genericNames,
                                   const std::unordered_map<std::string, lesma::Type*>& env) -> void;
@@ -1245,12 +1290,16 @@ protected:
 
   auto collectTraitMetadataFromAst() -> void;
   auto mergeImportedTraitMetadata(ImportedSpecializationState const& imported) -> void;
-  auto mergeImportedTraitMetadata(Codegen const& imported) -> void;
   [[nodiscard]] auto captureImportedSpecializationState() const -> ImportedSpecializationState;
   auto mergeImportedSpecializationState(ImportedSpecializationState const& imported) -> void;
-  /// Copy specialization env maps from an imported module codegen so call sites in this module
-  /// can resolve TY_GENERIC when invoking methods on specialized types from the import.
-  auto mergeImportedSpecializationState(Codegen const& imported) -> void;
+  /** What a builtin type keyword names (`int16`: a signed 16-bit TY_INT); none for other tokens
+   *  and for `void` / `null`. */
+  struct BuiltinTypeSpec {
+    BaseType base;
+    std::uint16_t intWidth = 0U;
+    bool isSigned = false;
+  };
+  [[nodiscard]] static auto builtinTypeSpec(TokenType token) -> std::optional<BuiltinTypeSpec>;
   auto emitErasedThunkForTraitMethod(lesma::Type* classType, const std::string& traitName,
                                      const FuncDecl* req) -> llvm::Function*;
   auto getOrEmitWitnessTable(lesma::Type* classType, const std::string& traitName)
@@ -1306,6 +1355,12 @@ protected:
   auto typeWithSingletonUnionsCollapsed(lesma::Type* t) -> lesma::Type*;
 
 private:
+  /** A new specialization of generic enum \p templateType for \p env, registered under
+   *  \p registryKey, with its fields and payload types substituted. */
+  auto instantiateGenericEnumType(lesma::Type* templateType,
+                                  const std::unordered_map<std::string, lesma::Type*>& env,
+                                  const std::string& registryKey, const std::string& displayName,
+                                  std::set<lesma::Type const*>& active) -> lesma::Type*;
   auto substituteTypeForSpecializationEnv(lesma::Type* t,
                                           const std::unordered_map<std::string, lesma::Type*>& env,
                                           std::set<lesma::Type const*>& active) -> lesma::Type*;
