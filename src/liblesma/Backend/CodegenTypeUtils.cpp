@@ -11,6 +11,23 @@
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma::CodegenTypeUtils {
+/** \p cls is \p base or one of its subclasses. */
+static auto isSameOrSubclass(Type* cls, Type* base) -> bool {
+  for (Type* t = cls; t != nullptr; t = t->getClassSuperclass()) {
+    if (t->isEqual(base)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** \p val as a \p type value \p llvmValue, keeping its ownership. */
+static auto retyped(Value* val, Type* type, llvm::Value* llvmValue) -> std::unique_ptr<Value> {
+  auto out = std::make_unique<Value>("", type, llvmValue);
+  out->setArcOwnedValue(val->getArcOwnedValue());
+  return out;
+}
+
 auto getExtendedType(Type* left, Type* right) -> Type* {
   if (left->isEqual(right)) {
     return left;
@@ -37,23 +54,16 @@ auto getExtendedType(Type* left, Type* right) -> Type* {
     }
     return left;
   }
-  if (left->is(BaseType::TY_INT) && right->is(BaseType::TY_FLOAT)) {
+  // An int meets a float as the float; `float` (f64) is wider than `float32`.
+  auto isFloat = [](Type* t) { return t->is(BaseType::TY_FLOAT) || t->is(BaseType::TY_FLOAT32); };
+  if (left->is(BaseType::TY_INT) && isFloat(right)) {
     return right;
   }
-  if (left->is(BaseType::TY_FLOAT) && right->is(BaseType::TY_INT)) {
+  if (isFloat(left) && right->is(BaseType::TY_INT)) {
     return left;
   }
-  if (left->is(BaseType::TY_INT) && right->is(BaseType::TY_FLOAT32)) {
-    return right;
-  }
-  if (left->is(BaseType::TY_FLOAT32) && right->is(BaseType::TY_INT)) {
-    return left;
-  }
-  if (left->is(BaseType::TY_FLOAT) && right->is(BaseType::TY_FLOAT32)) {
-    return left;
-  }
-  if (left->is(BaseType::TY_FLOAT32) && right->is(BaseType::TY_FLOAT)) {
-    return right;
+  if (isFloat(left) && isFloat(right) && left->getBaseType() != right->getBaseType()) {
+    return left->is(BaseType::TY_FLOAT) ? left : right;
   }
   if (left->is(BaseType::TY_FLOAT32) && right->is(BaseType::TY_FLOAT32)) {
     return left;
@@ -77,11 +87,7 @@ auto getExtendedType(Type* left, Type* right) -> Type* {
 
 auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder)
     -> std::unique_ptr<Value> {
-  if (type == nullptr) {
-    return std::make_unique<Value>(*val); // Copy for borrowed value
-  }
-
-  if (val->getType()->isEqual(type)) {
+  if (type == nullptr || val->getType()->isEqual(type)) {
     return std::make_unique<Value>(*val); // Copy for borrowed value
   }
 
@@ -101,14 +107,9 @@ auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder
 
   if (type->is(BaseType::TY_CLASS) && val->getType()->is(BaseType::TY_PTR)) {
     Type* fromElem = val->getType()->getElementType();
-    if (fromElem != nullptr && fromElem->is(BaseType::TY_CLASS)) {
-      for (Type* t = fromElem; t != nullptr; t = t->getClassSuperclass()) {
-        if (t->isEqual(type)) {
-          auto out = std::make_unique<Value>("", type, val->getLlvmValue());
-          out->setArcOwnedValue(val->getArcOwnedValue());
-          return out;
-        }
-      }
+    if (fromElem != nullptr && fromElem->is(BaseType::TY_CLASS) &&
+        isSameOrSubclass(fromElem, type)) {
+      return retyped(val, type, val->getLlvmValue());
     }
   }
 
@@ -144,10 +145,7 @@ auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder
           elem != nullptr && elem->is(BaseType::TY_INT) && elem->getLlvmType() != nullptr &&
           elem->getLlvmType()->isIntegerTy() && elem->getLlvmType()->getIntegerBitWidth() == 8U;
       if (isPtrToVoid || isPtrToByte) {
-        auto out = std::make_unique<Value>(
-            "", type, builder->CreateBitCast(val->getLlvmValue(), type->getLlvmType()));
-        out->setArcOwnedValue(val->getArcOwnedValue());
-        return out;
+        return retyped(val, type, builder->CreateBitCast(val->getLlvmValue(), type->getLlvmType()));
       }
     }
   }
@@ -157,29 +155,16 @@ auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder
   bool const fromClassObject = val->getType()->is(BaseType::TY_CLASS) &&
                                val->getLlvmValue() != nullptr &&
                                val->getLlvmValue()->getType()->isPointerTy();
-  if (fromClassObject && type->is(BaseType::TY_CLASS)) {
-    for (Type* t = val->getType()->getClassSuperclass(); t != nullptr;
-         t = t->getClassSuperclass()) {
-      if (t->isEqual(type)) {
-        auto out = std::make_unique<Value>("", type, val->getLlvmValue());
-        out->setArcOwnedValue(val->getArcOwnedValue());
-        return out;
-      }
-    }
+  if (fromClassObject && type->is(BaseType::TY_CLASS) &&
+      isSameOrSubclass(val->getType()->getClassSuperclass(), type)) {
+    return retyped(val, type, val->getLlvmValue());
   }
   if (type->is(BaseType::TY_PTR) && (val->getType()->is(BaseType::TY_PTR) || fromClassObject)) {
     Type* toElem = type->getElementType();
     Type* fromElem = fromClassObject ? val->getType() : val->getType()->getElementType();
     if (fromElem != nullptr && toElem != nullptr && fromElem->is(BaseType::TY_CLASS) &&
-        toElem->is(BaseType::TY_CLASS)) {
-      for (Type* t = fromElem; t != nullptr; t = t->getClassSuperclass()) {
-        if (t->isEqual(toElem)) {
-          auto out = std::make_unique<Value>(
-              "", type, builder->CreateBitCast(val->getLlvmValue(), type->getLlvmType()));
-          out->setArcOwnedValue(val->getArcOwnedValue());
-          return out;
-        }
-      }
+        toElem->is(BaseType::TY_CLASS) && isSameOrSubclass(fromElem, toElem)) {
+      return retyped(val, type, builder->CreateBitCast(val->getLlvmValue(), type->getLlvmType()));
     }
   }
 
@@ -211,9 +196,7 @@ auto cast(llvm::SMRange span, Value* val, Type* type, llvm::IRBuilder<>* builder
       agg = builder->CreateInsertValue(agg, casted->getLlvmValue(), static_cast<unsigned>(i),
                                        "tup.cast");
     }
-    auto out = std::make_unique<Value>("", type, agg);
-    out->setArcOwnedValue(val->getArcOwnedValue());
-    return out;
+    return retyped(val, type, agg);
   }
 
   throw CodegenError(span, "Unsupported Cast between {} and {}", val->getType()->toString(),

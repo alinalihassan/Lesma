@@ -15,12 +15,11 @@
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Symbol/Type.h"
 
-namespace {
-
+namespace lesma::MangleUtils {
 // FNV-1a 64-bit: published test-vector constants (same as Wikipedia / chongo’s FNV page),
 // not magic picks — xor each byte into the hash, then multiply by the FNV prime.
 // Deterministic everywhere; std::hash<std::string> is not.
-auto stableHash64(std::string_view data) -> unsigned long long {
+static auto stableHash64(std::string_view data) -> unsigned long long {
   constexpr unsigned long long offsetBasis = 0xCBF29CE484222325ULL;
   constexpr unsigned long long prime = 0x100000001B3ULL;
   unsigned long long h = offsetBasis;
@@ -31,9 +30,6 @@ auto stableHash64(std::string_view data) -> unsigned long long {
   return h;
 }
 
-} // namespace
-
-namespace lesma::MangleUtils {
 auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   if (type->is(BaseType::TY_GENERIC)) {
     return "(gen_" + type->getGenericName() + ")";
@@ -45,44 +41,32 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   if (llvmTy == nullptr) {
     throw CodegenError(span, "Type has no LLVM type for mangling: {}", type->toString());
   }
-  if (type->is(BaseType::TY_BOOL)) {
+  switch (type->getBaseType()) {
+  case BaseType::TY_BOOL:
     return "b";
-  }
-  if (type->is(BaseType::TY_INT) && !type->isSigned()) {
-    // Signed and unsigned overloads (`print(int)`, `print(uint64)`) need different symbols:
-    // modules call each other's functions by name.
+  case BaseType::TY_INT: {
     unsigned const width = llvmTy->getIntegerBitWidth();
-    return width == 64U ? "u" : "u" + std::to_string(width);
+    if (!type->isSigned()) {
+      // Signed and unsigned overloads (`print(int)`, `print(uint64)`) need different symbols:
+      // modules call each other's functions by name.
+      return width == 64U ? "u" : "u" + std::to_string(width);
+    }
+    return width == 8U ? "c" : width == 16U || width == 32U ? "i" + std::to_string(width) : "i";
   }
-  if (type->is(BaseType::TY_INT) && llvmTy->isIntegerTy(8)) {
-    return "c";
-  }
-  if (type->is(BaseType::TY_INT) && llvmTy->isIntegerTy(16)) {
-    return "i16";
-  }
-  if (type->is(BaseType::TY_INT) && llvmTy->isIntegerTy(32)) {
-    return "i32";
-  }
-  if (type->is(BaseType::TY_INT)) {
-    return "i";
-  }
-  if (type->is(BaseType::TY_FLOAT32)) {
+  case BaseType::TY_FLOAT32:
     return "f32";
-  }
-  if (type->is(BaseType::TY_FLOAT)) {
+  case BaseType::TY_FLOAT:
     return "f";
-  }
-  if (type->is(BaseType::TY_STRING)) {
+  case BaseType::TY_STRING:
     return "str";
-  }
-  if (type->is(BaseType::TY_ANY)) {
+  case BaseType::TY_ANY:
     return "any";
-  }
-  if (type->is(BaseType::TY_VOID)) {
+  case BaseType::TY_VOID:
     return "void";
-  }
-  if (type->is(BaseType::TY_NULL)) {
+  case BaseType::TY_NULL:
     return "null";
+  default:
+    break;
   }
   if (type->is(BaseType::TY_ARRAY)) {
     return "(arr_" + getTypeMangledName(span, type->getElementType()) + ")";
@@ -136,14 +120,17 @@ auto isMethod(const std::string& mangledName) -> bool {
   return mangledName.find("::") != std::string::npos;
 }
 
+/** \p modulePathNormalized as module symbols name it (`<stdin>` for a program without a file). */
+static auto symbolModulePath(const std::string& modulePathNormalized) -> std::string {
+  return modulePathNormalized.empty() ? std::string("<stdin>")
+                                      : Stdlib::portablePath(modulePathNormalized);
+}
+
 auto getGlobalVariableSymbolName(const std::string& modulePathNormalized,
                                  const std::string& variableName) -> std::string {
-  std::string const norm = modulePathNormalized.empty()
-                               ? std::string("<stdin>")
-                               : Stdlib::portablePath(modulePathNormalized);
-  std::string const key = norm + '\0' + variableName;
-  unsigned long long const h = stableHash64(key);
-  return fmt::format("__lesma_g_{:x}_{}", static_cast<unsigned long long>(h), variableName);
+  unsigned long long const h =
+      stableHash64(symbolModulePath(modulePathNormalized) + '\0' + variableName);
+  return fmt::format("__lesma_g_{:x}_{}", h, variableName);
 }
 
 auto getModuleSymbolPrefix(const std::string& modulePathNormalized) -> std::string {
@@ -157,18 +144,10 @@ auto getModuleSymbolPrefix(const std::string& modulePathNormalized) -> std::stri
 }
 
 auto getImportedModuleInitSymbolName(const std::string& modulePathNormalized) -> std::string {
-  std::string const norm = modulePathNormalized.empty()
-                               ? std::string("<stdin>")
-                               : Stdlib::portablePath(modulePathNormalized);
-  unsigned long long const h = stableHash64(norm);
-  return fmt::format("__lesma_mod_init_{:x}", static_cast<unsigned long long>(h));
+  return fmt::format("__lesma_mod_init_{:x}", stableHash64(symbolModulePath(modulePathNormalized)));
 }
 
 auto getImportedModuleFiniSymbolName(const std::string& modulePathNormalized) -> std::string {
-  std::string const norm = modulePathNormalized.empty()
-                               ? std::string("<stdin>")
-                               : Stdlib::portablePath(modulePathNormalized);
-  unsigned long long const h = stableHash64(norm);
-  return fmt::format("__lesma_mod_fini_{:x}", static_cast<unsigned long long>(h));
+  return fmt::format("__lesma_mod_fini_{:x}", stableHash64(symbolModulePath(modulePathNormalized)));
 }
 } // namespace lesma::MangleUtils
