@@ -502,6 +502,14 @@ auto Codegen::emitProgramArgumentAccessors(llvm::Function* mainFn) -> void {
   };
   define(codegen::runtime::PROGRAM_ARGC, builder->getInt64Ty(), argcSlot);
   define(codegen::runtime::PROGRAM_ARGV, builder->getPtrTy(), argvSlot);
+  // argv[i] (the prelude's `args()` asks for 1 .. argc - 1).
+  Function* argFn =
+      Function::Create(FunctionType::get(builder->getPtrTy(), {builder->getInt64Ty()}, false),
+                       Function::ExternalLinkage, codegen::runtime::PROGRAM_ARG, *theModule);
+  builder->SetInsertPoint(BasicBlock::Create(theModule->getContext(), "entry", argFn));
+  llvm::Value* slot = builder->CreateGEP(
+      builder->getPtrTy(), builder->CreateLoad(builder->getPtrTy(), argvSlot), argFn->getArg(0));
+  builder->CreateRet(builder->CreateLoad(builder->getPtrTy(), slot));
 }
 
 auto Codegen::receiverClassType(lesma::Type* receiverType) -> lesma::Type* {
@@ -1596,6 +1604,7 @@ auto Codegen::prepareProgramModules() -> void {
     llvm::StringRef const name = gv.getName();
     return name == "main" || name == llvm::StringRef(codegen::runtime::PROGRAM_ARGC) ||
            name == llvm::StringRef(codegen::runtime::PROGRAM_ARGV) ||
+           name == llvm::StringRef(codegen::runtime::PROGRAM_ARG) ||
            name == llvm::StringRef(codegen::runtime::ARC_THREADS_ACTIVE);
   });
   bool const shippedStdlibIr =

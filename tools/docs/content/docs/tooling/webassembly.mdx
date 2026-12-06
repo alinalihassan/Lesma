@@ -25,6 +25,8 @@ In Node (24 or newer):
 node tools/wasm/run.mjs app.wasm arg1 arg2
 ```
 
+The program's `args()` returns `["arg1", "arg2"]`.
+
 In a page or a worker, import `runtime.mjs` and hand it the module's bytes:
 
 ```js
@@ -39,7 +41,8 @@ const { exitCode } = await runProgram(bytes, {
 })
 ```
 
-`runProgram` resolves when the program ends. A program runs to completion on the thread that
+The first entry of `args` is the program's name, which `args()` leaves out. `runProgram` resolves
+when the program ends. A program runs to completion on the thread that
 called it, so run long programs in a worker.
 
 ## What works

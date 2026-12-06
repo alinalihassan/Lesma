@@ -80,7 +80,53 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       }
     }
   }
+  // `-d` takes any number of values, which made it swallow what followed (`lesma run -d ir
+  // app.les` read the file as a value): its values are taken here, only as long as they are
+  // debug options, and CLI11 sees a plain flag.
   std::vector<std::string> debug;
+  bool debugRequested = false;
+  std::vector<char*> arguments(argv, argv + argc);
+  if (argc > 1 && (std::string_view(argv[1]) == "run" || std::string_view(argv[1]) == "compile")) {
+    auto isDebugValue = [](std::string_view value) -> bool {
+      return value == "lexer" || value == "ast" || value == "ir" || value == "all";
+    };
+    arguments.assign(argv, argv + 2);
+    for (int i = 2; i < argc; ++i) {
+      std::string_view const arg(argv[i]);
+      if (arg == "--") {
+        arguments.insert(arguments.end(), argv + i, argv + argc);
+        break;
+      }
+      if (arg.starts_with("--debug=")) {
+        debugRequested = true;
+        size_t start = std::string_view("--debug=").size();
+        while (start <= arg.size()) {
+          size_t const comma = std::min(arg.find(',', start), arg.size());
+          if (comma > start) {
+            debug.emplace_back(arg.substr(start, comma - start));
+          }
+          start = comma + 1;
+        }
+        continue;
+      }
+      if (arg != "-d" && arg != "--debug") {
+        arguments.push_back(argv[i]);
+        continue;
+      }
+      debugRequested = true;
+      while (i + 1 < argc && isDebugValue(argv[i + 1])) {
+        debug.emplace_back(argv[++i]);
+      }
+    }
+    for (const std::string& value : debug) {
+      if (!isDebugValue(value)) {
+        lesma::print(LogType::ERROR, "--debug: {} is not one of lexer, ast, ir, all\n", value);
+        exitNow(1);
+      }
+    }
+    argc = static_cast<int>(arguments.size());
+    argv = arguments.data();
+  }
   std::vector<std::filesystem::path> fmtPaths;
   bool timer = false;
   std::string output; // default: see defaultExecutableName()
@@ -134,7 +180,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                     const std::string& description) -> void {
     sub->add_flag_callback(name, [&target]() -> void { target = true; }, description);
   };
-  std::vector<CLI::Option*> debugOptions;
+  bool debugFlagUnused = false; // -d is parsed above; declared for --help
   for (CLI::App* sub : {run, compile}) {
     addFlag(sub, "--release", release,
             "Optimized build (default: debug, unoptimized and fastest to compile)");
@@ -157,10 +203,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
     sub->add_option("--time-trace", timeTraceFile,
                     "Write a Chrome trace of the compile (phases and LLVM passes, every thread) "
                     "to this file; open it in ui.perfetto.dev");
-    debugOptions.push_back(
-        sub->add_option("-d,--debug", debug, "Debug options: lexer, ast, ir, all (default: all)")
-            ->expected(0, -1)
-            ->check(CLI::IsMember({"lexer", "ast", "ir", "all"})));
+    addFlag(sub, "-d,--debug", debugFlagUnused,
+            "Print compiler stages: any of lexer, ast, ir, all after it (default: all), e.g. "
+            "-d ir or -d lexer ast");
     addFlag(sub, "-t,--timer", timer, "Enable compiler timer");
   }
 
@@ -177,8 +222,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   }
 
   // Default to "all" when -d is specified without arguments
-  if (llvm::any_of(debugOptions, [](CLI::Option* opt) { return opt->count() > 0; }) &&
-      debug.empty()) {
+  if (debugRequested && debug.empty()) {
     debug.emplace_back("all");
   }
 

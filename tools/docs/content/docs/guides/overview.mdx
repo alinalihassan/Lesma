@@ -31,7 +31,9 @@ print("${words.len()} words, first: ${words[0].toUpper()}")
 | `list<T>` | Growable ordered collection | [Lists and Dicts](/docs/guides/collections) |
 | `dict<K, V>` | Map from keys to values, in insertion order | [Lists and Dicts](/docs/guides/collections#creating-a-dict) |
 | `print(value)` | Writes a value and a newline to standard output | [Console Input and Output](/docs/guides/console-io) |
+| `eprint(text)` | Writes a string and a newline to standard error | [Console Input and Output](/docs/guides/console-io#printing-to-standard-error) |
 | `input()`, `input(prompt)` | Reads a line from standard input | [Console Input and Output](/docs/guides/console-io#reading-input) |
+| `args()` | The program's command-line arguments, as a `list<str>` | [Console Input and Output](/docs/guides/console-io#command-line-arguments) |
 | `exit(code)` | Ends the program with an exit code | [Console Input and Output](/docs/guides/console-io#exit-codes) |
 | `file` | Reads, writes, copies and deletes files | [Files](/docs/guides/working-with-files) |
 | `random(a, b)` | Random integer from `a` to `b`, inclusive | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
@@ -42,11 +44,11 @@ print("${words.len()} words, first: ${words[0].toUpper()}")
 
 ### `range`
 
-`range(start, stop)` counts from `start` up to, but not including, `stop`. `range(start, stop, step)` takes a step, which may be negative to count down:
+`range(stop)` counts from 0 up to, but not including, `stop`, which makes it the usual way to loop over the indexes of a list. `range(start, stop)` starts at `start` instead, and `range(start, stop, step)` takes a step, which may be negative to count down:
 
 ```les
 var up: list<int> = []
-for i in range(0, 5) {
+for i in range(5) {
   up.push(i)
 }
 var down: list<int> = []
@@ -61,10 +63,6 @@ print(down)
 [0, 1, 2, 3, 4]
 [10, 7, 4, 1]
 ```
-
-<Callout type="warn">
-`range(stop)` with one argument starts at 1, not 0: `range(4)` is 1, 2, 3. Write `range(0, n)` when you want `n` values starting at 0, for example to loop over the indexes of a list.
-</Callout>
 
 ### `Result`
 
@@ -113,7 +111,7 @@ done
 | Module | What it has | Guide |
 | --- | --- | --- |
 | `json` | `Json.parse`, `Json.stringify`, reading and writing JSON files, the `JsonValue` type and the `Serializable` trait | [JSON](/docs/guides/json) |
-| `math` | `abs`, `floor`, `ceil`, `trunc`, `round`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan` | [Math](/docs/guides/math) |
+| `math` | `abs`, `min`, `max`, `floor`, `ceil`, `trunc`, `round`, `sqrt`, `pow`, `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, and the constants `pi` and `e` | [Math](/docs/guides/math) |
 | `time` | `sleep(seconds)` | [Random, Time and Sleep](/docs/guides/random-time-and-sleep#sleeping) |
 | `fs` | Async file functions: `read`, `write`, `append`, `delete`, `exists` | [Files](/docs/guides/working-with-files#the-fs-module) |
 | `thread` | `Task`, `spawn`, `parallelMap`, `blocking`, `Mutex`, `Condition`, `AtomicInt`, `Channel` | [Async and Threads](/docs/guides/threads) |

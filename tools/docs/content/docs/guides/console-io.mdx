@@ -1,9 +1,9 @@
 ---
 title: Console Input and Output
-description: Print values, format numbers and tables, read lines of input and end a program with an exit code.
+description: Print values, format numbers and tables, write errors to standard error, read input and command-line arguments, and end a program with an exit code.
 ---
 
-This page covers talking to the terminal: printing values with `print`, formatting numbers and columns, reading what the user types with `input`, and ending the program with an exit code. All of it is in the prelude.
+This page covers talking to the terminal: printing values with `print` and `eprint`, formatting numbers and columns, reading what the user types with `input`, reading command-line arguments with `args`, and ending the program with an exit code. All of it is in the prelude.
 
 ## Printing
 
@@ -46,6 +46,24 @@ Two years later it was 1845.
 ```
 
 To print an empty line, use `print("")`.
+
+## Printing to standard error
+
+`eprint(text)` writes a string and a newline to standard error instead of standard output. Use it for error messages and diagnostics, so they still reach the terminal when the program's output is piped into a file or another program:
+
+```les
+let setting = "80a"
+if setting.parseInt() is null {
+  eprint("invalid port: ${setting}")
+}
+print("done")
+```
+
+```text
+done
+```
+
+The `done` above is standard output; `invalid port: 80a` goes to standard error. `eprint` takes a `str`; use interpolation for other values.
 
 ## Printing your own types
 
@@ -129,7 +147,7 @@ print(twoDecimals(19.999))
 ```les
 let items = ["apples", "kiwis", "watermelons"]
 let counts = [12, 7, 104]
-for i in range(0, items.len()) {
+for i in range(items.len()) {
   print(items[i].padEnd(12, " ") + "${counts[i]}".padStart(5, " "))
 }
 print("-".repeat(17))
@@ -190,6 +208,32 @@ An empty line also ends this loop, since it reads the same as the end of input. 
 The Run buttons on this site and the [playground](/playground) have no keyboard input: `input()` there returns an empty string right away. Run programs that read input with `lesma run` on your machine.
 </Callout>
 
+## Command-line arguments
+
+`args()` returns the program's command-line arguments as a `list<str>`, without the program's own name. With no arguments it returns an empty list:
+
+```les nocheck
+let names = args()
+if names.isEmpty() {
+  eprint("usage: greet NAME...")
+  exit(2)
+}
+for name in names {
+  print("Hello, ${name}!")
+}
+```
+
+```sh
+lesma run greet.les Ada Alan
+```
+
+```text
+Hello, Ada!
+Hello, Alan!
+```
+
+`lesma run` passes everything after the file name to the program. A compiled program gets the arguments it is started with, and so does a WebAssembly build run with `node tools/wasm/run.mjs app.wasm a b`. See [the CLI page](/docs/tooling/cli#program-arguments) for how arguments are passed in a project.
+
 ## Exit codes
 
 A program that reaches the end of its code exits with code 0. `exit(code)` ends it immediately with the code you give, which shells and scripts read as success (0) or failure (anything else):
@@ -198,7 +242,7 @@ A program that reaches the end of its code exits with code 0. `exit(code)` ends 
 let setting = "8080"
 let port = setting.parseInt()
 if port is null {
-  print("invalid port: ${setting}")
+  eprint("invalid port: ${setting}")
   exit(2)
 }
 print("listening on port ${port}")
@@ -209,11 +253,6 @@ print("never printed")
 ```text
 listening on port 8080
 ```
-
-## What is not there yet
-
-- `print` writes only to standard output; there is no function for standard error.
-- `lesma run app.les a b` passes `a` and `b` to the program, but the standard library has no function to read command-line arguments yet.
 
 ## See also
 

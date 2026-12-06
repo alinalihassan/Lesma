@@ -1,0 +1,6 @@
+// Assigned on one branch only: not on every path to the use.
+var label: str
+if args().len() > 0 {
+  label = "given"
+}
+print(label)

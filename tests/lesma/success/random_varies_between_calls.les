@@ -1,0 +1,18 @@
+// `random` is seeded once per program: seeding on every call returned one number for a second.
+let first = random(1, 1000000000)
+var different = false
+for i in range(50) {
+  if random(1, 1000000000) != first {
+    different = true
+  }
+}
+if not different {
+  exit(1)
+}
+// Bounds are inclusive, in either order.
+for i in range(200) {
+  let roll = random(6, 1)
+  if roll < 1 or roll > 6 {
+    exit(2)
+  }
+}

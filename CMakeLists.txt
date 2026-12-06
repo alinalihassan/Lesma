@@ -213,6 +213,7 @@ set(COMMON_SOURCES
   src/liblesma/Frontend/Parser.cpp
   src/liblesma/Token/Token.cpp
   src/liblesma/Typecheck/AnalysisIndex.cpp
+  src/liblesma/Typecheck/DefiniteAssignment.cpp
   src/liblesma/Typecheck/Typechecker.cpp
   src/liblesma/Typecheck/TypecheckCalls.cpp
   src/liblesma/Typecheck/TypecheckClasses.cpp

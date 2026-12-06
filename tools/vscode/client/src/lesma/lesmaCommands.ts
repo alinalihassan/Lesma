@@ -73,9 +73,10 @@ export async function executeLesma(
     return;
   }
 
+  // Options belong to the subcommand: `lesma run -t file.les`, not `lesma -t run file.les`.
   const args = [
-    ...(flags?.trim() ? flags.trim().split(/\s+/) : []),
     subcommand,
+    ...(flags?.trim() ? flags.trim().split(/\s+/) : []),
     filename,
   ];
 

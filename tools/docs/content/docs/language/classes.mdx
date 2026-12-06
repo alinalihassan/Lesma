@@ -108,6 +108,25 @@ Field defaults are applied before the constructor body runs, so `label` is alrea
 `new` starts. Once you write any `new`, the generated constructor is gone: every way of building the
 object is one you declared.
 
+A constructor must give a value to every field that has no default, on every path through it, and
+before it reads the field. Forgetting one is a compile error rather than a field with a made-up
+value:
+
+```les nocheck
+class Person {
+  var name: str
+  var age: int
+
+  func new(age: int) {
+    self.age = age
+  }
+}
+```
+
+```text
+Error: Constructor of 'Person' does not give field 'name' a value on every path
+```
+
 A constructor can hand off to another one with `self.new(...)`:
 
 ```les
@@ -181,7 +200,7 @@ class Counter {
   }
 
   func incrementBy(n: int) {
-    for i in range(0, n) {
+    for i in range(n) {
       self.increment()
     }
   }
@@ -199,7 +218,8 @@ Calling `increment()` without `self.` inside `incrementBy` fails with
 ## Static members
 
 A `static` field belongs to the class, not to any one object: there is one copy, shared by all
-instances. A `static` method has no `self`. Reach both through the class name:
+instances, so it needs its value where it is declared. A `static` method has no `self`. Reach both
+through the class name:
 
 ```les
 class Ticket {
@@ -358,8 +378,6 @@ class Animal {
 }
 
 class Dog : Animal {
-  var tricks: int = 0
-
   func new(name: str) {
     super.new(self, name)
   }
@@ -472,7 +490,7 @@ class Connection {
 
 func work() {
   let c = Connection("db")
-  print("working")
+  print("working with ${c.name}")
 }
 
 work()
@@ -480,18 +498,18 @@ print("after work")
 
 var current = Connection("first")
 current = Connection("second")
-print("end of program")
+print("end of program, holding ${current.name}")
 ```
 
 ```text
 open db
-working
+working with db
 close db
 after work
 open first
 open second
 close first
-end of program
+end of program, holding second
 close second
 ```
 

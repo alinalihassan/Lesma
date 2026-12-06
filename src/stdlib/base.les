@@ -1,5 +1,12 @@
 func extern printf(fmt: cstr, ...)
 
+func extern dprintf(fd: int, fmt: cstr, ...) -> int32
+
+// Defined by every program's main module: its command line (see `args`).
+func extern __lesma_argc() -> int
+
+func extern __lesma_arg(index: int) -> cstr
+
 func extern scanf(fmt: cstr, ...) -> int32
 
 export func extern calloc(count: int, size: int) -> *int8
@@ -94,7 +101,13 @@ export enum Result<T, E> {
   }
 }
 
-// Integer sequence for `for i in range(...)`. Stop is exclusive. `range(n)` is `range(1, n)`.
+// Stops the program with a message on stderr: what indexing past the end of a list also does.
+func runtimeError(message: str) {
+  dprintf(2, "%s\n", message.cstr())
+  exit(1)
+}
+
+// Integer sequence for `for i in range(...)`. Stop is exclusive. `range(n)` is `range(0, n)`.
 // Step may be negative; step 0 yields no values (Python raises on zero step).
 class range_iter impl Iterator<int> {
   var current: int
@@ -142,13 +155,13 @@ class range_values impl Iterable<int> {
 }
 
 /**
- * Builds an integer range from 1 up to, but not including, stop.
+ * Builds an integer range from 0 up to, but not including, stop: `range(3)` is 0, 1, 2.
  *
  * @param stop Exclusive upper bound.
  * @returns An iterable range of integers.
  */
 export func range(stop: int) -> range_values {
-  return range_values(1, stop, 1)
+  return range_values(0, stop, 1)
 }
 
 /**
@@ -672,7 +685,7 @@ export class dict<K, V> impl Iterable<K> {
   func operator [](key: K) -> V {
     let i = self.find(key)
     if i < 0 {
-      exit(1)
+      runtimeError("Key not found in dict")
     }
     return __buffer_get(self.valBuf, i)
   }
@@ -785,9 +798,15 @@ export class str impl Iterable<uint8> {
     return self.len() == 0
   }
   func operator [](index: int) -> str {
+    if index < 0 or index >= self.len() {
+      runtimeError("Index out of range")
+    }
     return str(__str_slice(self.storage, index, 1), true)
   }
   func operator []=(index: int, value: str) {
+    if index < 0 or index >= self.len() {
+      runtimeError("Index out of range")
+    }
     if value.len() == 0 {
       return
     }
@@ -1451,6 +1470,34 @@ export func input(prompt: str) -> str {
   return result
 }
 
+class RandomState {
+  static var seeded: bool = false
+}
+
+/**
+ * The program's command-line arguments, without its own name: for `lesma run app.les a b` (or
+ * `./app a b`), `["a", "b"]`.
+ */
+export func args() -> list<str> {
+  var out: list<str> = []
+  var i = 1
+  let n = __lesma_argc()
+  while i < n {
+    out.push(str(__lesma_arg(i)))
+    i += 1
+  }
+  return out
+}
+
+/**
+ * Prints a string followed by a newline to standard error.
+ *
+ * @param text The line to write.
+ */
+export func eprint(text: str) {
+  dprintf(2, "%s\n", text.cstr())
+}
+
 // Inclusive integer in either order (min/max need not match argument order).
 /**
  * Returns a pseudorandom integer between the two bounds, inclusive.
@@ -1460,7 +1507,11 @@ export func input(prompt: str) -> str {
  * @returns A value in the inclusive range [min(bound1, bound2), max(bound1, bound2)].
  */
 export func random(bound1: int, bound2: int) -> int {
-  srand(time(0))
+  // Seeded once per program: seeding on every call repeated one number for a whole second.
+  if not RandomState.seeded {
+    RandomState.seeded = true
+    srand(time(0))
+  }
 
   if bound1 == bound2 {
     return bound1

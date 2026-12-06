@@ -874,6 +874,11 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
       result = std::make_unique<Value>(voidType);
       return;
     }
+    if (!sym->isExported()) {
+      throw TypeCheckError(fc->getSpan(), "{} '{}' is not exported by module `{}`",
+                           symType->is(BaseType::TY_FUNCTION) ? "Function" : "Type", name,
+                           pathIt->first);
+    }
     if (symType->is(BaseType::TY_CLASS)) {
       fc->setResolvedSymbol(sym);
       Type* classType = materializeImportedType(symType);
@@ -892,6 +897,12 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
       return;
     }
     func = sym;
+  }
+  // `export` is what makes a function part of its module's interface (it used to be checked
+  // for `import *`, variables and type annotations only).
+  if (!func->isExported()) {
+    throw TypeCheckError(fc->getSpan(), "Function '{}' is not exported by module `{}`", name,
+                         pathIt->first);
   }
   markImportNameStubUsedForQualifiedAccess(modulePath, name);
   fc->setResolvedSymbol(func);

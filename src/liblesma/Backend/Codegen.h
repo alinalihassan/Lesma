@@ -759,6 +759,18 @@ protected:
       -> lesma::Type*;
   auto emitEnumPayloadLoadFromSlot(llvm::Value* enumAllocaPtr, lesma::Type* enumTy,
                                    unsigned variantIndex) -> llvm::Value*;
+  /// Enum types whose equality is being expanded (see emitEnumEquality).
+  std::vector<lesma::Type*> enumEqualityInProgress;
+  /** Whether two values of \p type are equal, as `==` decides it (an `i1`): numbers and pointers
+   *  by value, a class through its `==` operator when it has one (so `str` by content) and by
+   *  identity otherwise, an enum through emitEnumEquality. Null for a type this cannot compare
+   *  (tuples, unions, functions). */
+  auto emitValuesEqual(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, lesma::Type* type,
+                       llvm::Value* left, llvm::Value* right) -> llvm::Value*;
+  /** Whether two values of the enum \p enumTy are the same variant holding equal payloads (an
+   *  `i1`). Payloads emitValuesEqual cannot compare count as equal. */
+  auto emitEnumEquality(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                        lesma::Type* enumTy, llvm::Value* left, llvm::Value* right) -> llvm::Value*;
   auto emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                               lesma::Type* enumTy, unsigned variantIndex,
                               const std::vector<lesma::Value*>& payloadValues)
@@ -1054,6 +1066,11 @@ protected:
 
   auto genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                    const std::vector<lesma::Value*>& extraParams) -> std::unique_ptr<lesma::Value>;
+  /** A call to a C function (`func extern`): a function argument is passed as its code pointer,
+   *  which is what C calls, instead of the pointer to a closure pair that Lesma functions take
+   *  (C then called into the pair's bytes). A closure with captured variables has nowhere to
+   *  put them: passing one stops the program with a message. */
+  auto passFunctionPointersToC(lesma::Value* callee, std::vector<llvm::Value*>& args) -> void;
   auto appendCallableArgument(lesma::Value* arg, std::vector<lesma::Type*>& paramTypes,
                               std::vector<llvm::Value*>& paramsLLVM) -> void;
   /** Visit positional args; \p storage owns values, \p argsOut holds raw pointers into it. */

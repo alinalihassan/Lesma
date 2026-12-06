@@ -24,29 +24,12 @@ true
 
 The first line varies from run to run.
 
-<Callout type="warn">
-`random` seeds the generator from the clock, in whole seconds, on every call. Calls in the same second therefore return the same number: a loop that rolls a die five times prints the same roll five times. Use the approach below when you need more than one random number.
-</Callout>
-
-## Several random numbers
-
-For a sequence of random numbers, seed C's generator once and then call `rand()`, which returns a different integer each time. Declare both with `func extern`, along with `time` for the seed:
+The generator is seeded from the clock once, on the first call, so consecutive calls give different numbers:
 
 ```les
-func extern srand(seed: int)
-
-func extern rand() -> int
-
-func extern time(timer: int) -> int
-
-func roll(sides: int) -> int {
-  return 1 + rand() % sides
-}
-
-srand(time(0))
 var rolls: list<int> = []
-for i in range(0, 5) {
-  rolls.push(roll(6))
+for i in range(5) {
+  rolls.push(random(1, 6))
 }
 print(rolls)
 ```
@@ -55,24 +38,7 @@ print(rolls)
 [4, 1, 6, 6, 2]
 ```
 
-The rolls vary from run to run. Seeding with a fixed number instead of the time gives the same sequence every run, which makes tests reproducible:
-
-```les
-func extern srand(seed: int)
-
-func extern rand() -> int
-
-srand(42)
-let first = rand()
-srand(42)
-print(first == rand())
-```
-
-```text
-true
-```
-
-Avoid mixing the two: each call to `random` reseeds the generator from the clock.
+The seed is the time in whole seconds, so two runs started within the same second produce the same sequence.
 
 ## The current time
 
@@ -118,4 +84,4 @@ and another second
 ## See also
 
 - [Math](/docs/guides/math) for rounding and absolute values.
-- [Foreign Function Interface](/docs/language/ffi) for `func extern`, used here for `rand` and `time`.
+- [Foreign Function Interface](/docs/language/ffi) for `func extern`, used here for `time`.

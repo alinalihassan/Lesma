@@ -26,7 +26,7 @@ export func distance(a: Point, b: Point) -> float {
 
 func squareRoot(x: float) -> float {
   var guess = x / 2.0
-  for i in range(0, 20) {
+  for i in range(20) {
     guess = (guess + x / guess) / 2.0
   }
   return guess
@@ -148,10 +148,9 @@ Only exported names are brought in by `from ... import *`, and only exported typ
 annotations through the module (`geometry.Point`). A function that is generic or called from generic
 code may still use the module's unexported helpers; Lesma arranges that for you.
 
-<Callout type="warn">
-`export` is not yet enforced everywhere: a non-exported function or class can still be reached with
-`module.name` or `from module import name`. Do not rely on that; it will become an error.
-</Callout>
+Reaching an unexported function or class from another file is a compile error:
+`geometry.squareRoot(2.0)` reports "Function 'squareRoot' is not exported by module `geometry`", and
+`from "geometry.les" import squareRoot` reports "`squareRoot` is not exported by `geometry`".
 
 ## Module-level code and globals
 

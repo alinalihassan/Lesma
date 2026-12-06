@@ -89,3 +89,90 @@ export func extern acos(x: float) -> float
 
 /** Returns the arctangent of x in radians. */
 export func extern atan(x: float) -> float
+
+/** The ratio of a circle's circumference to its diameter. */
+export let pi: float = 3.141592653589793
+
+/** The base of the natural logarithm. */
+export let e: float = 2.718281828459045
+
+/**
+ * Square root.
+ *
+ * @param x A non-negative number.
+ * @returns The number whose square is x (NaN for a negative x).
+ */
+export func extern sqrt(x: float) -> float
+
+/**
+ * Raises base to a power.
+ *
+ * @param base The number to raise.
+ * @param exponent The power.
+ * @returns base multiplied by itself exponent times (fractional exponents are roots).
+ */
+export func extern pow(base: float, exponent: float) -> float
+
+/**
+ * The exponential function.
+ *
+ * @param x The exponent.
+ * @returns e raised to x.
+ */
+export func extern exp(x: float) -> float
+
+/**
+ * Natural logarithm.
+ *
+ * @param x A positive number.
+ * @returns The power e must be raised to for x.
+ */
+export func extern log(x: float) -> float
+
+/**
+ * Base-10 logarithm.
+ *
+ * @param x A positive number.
+ * @returns The power 10 must be raised to for x.
+ */
+export func extern log10(x: float) -> float
+
+/**
+ * The smaller of two integers.
+ */
+export func min(a: int, b: int) -> int {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+/**
+ * The smaller of two floating-point numbers.
+ */
+export func min(a: float, b: float) -> float {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+/**
+ * The larger of two integers.
+ */
+export func max(a: int, b: int) -> int {
+  if a > b {
+    return a
+  }
+  return b
+}
+
+/**
+ * The larger of two floating-point numbers.
+ */
+export func max(a: float, b: float) -> float {
+  if a > b {
+    return a
+  }
+  return b
+}

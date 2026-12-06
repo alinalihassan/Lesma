@@ -80,10 +80,26 @@ for s in shapes {
 The compiler checks the number and types of payload values where a variant is built and where it is
 matched. The only way to read a payload is to match on the value.
 
-<Callout type="warn">
-`==` and `!=` on enum values compare only the variant, not the payload: `Shape.Circle(1.0) ==
-Shape.Circle(2.0)` is `true`. To compare payloads, `match` on the values.
-</Callout>
+`==` and `!=` compare the variant and then its payload values, each the way `==` compares that type:
+numbers by value, strings by content, enums recursively, and class instances through their `==`
+operator, or by identity when the class has none:
+
+```les
+enum Shape {
+  Circle(float)
+  Rect(float, float)
+}
+
+print(Shape.Circle(1.0) == Shape.Circle(1.0))
+print(Shape.Circle(1.0) == Shape.Circle(2.0))
+print(Shape.Rect(2.0, 3.0) != Shape.Circle(2.0))
+```
+
+```text
+true
+false
+true
+```
 
 ## Matching on enums
 
@@ -224,10 +240,42 @@ match u {
 Give the type arguments on the enum name (`Tree<int>.Node(3)`), or let an annotation supply them
 (`let u: Tree<str> = Tree.Node("x")`).
 
-<Callout type="info">
-An enum cannot contain itself yet: a variant such as `Node(Expr, Expr)` inside `enum Expr` crashes
-the compiler. Use a class for recursive structures such as trees.
-</Callout>
+## Recursive enums
+
+A variant cannot hold its own enum directly: `Neg(Expr)` inside `enum Expr` is a compile error
+("Enum 'Expr' cannot hold itself directly in variant 'Neg': put the nested value behind a
+reference, such as `list<Expr>` or a class that holds one"). Put the nested values in a list
+instead, which holds them by reference:
+
+```les
+enum Expr {
+  Num(int)
+  Sum(list<Expr>)
+
+  func value() -> int {
+    return match self {
+      Num(n) => n
+      Sum(parts) => {
+        var total = 0
+        for part in parts {
+          total += part.value()
+        }
+        total
+      }
+    }
+  }
+}
+
+let e = Expr.Sum([Expr.Num(1), Expr.Sum([Expr.Num(2), Expr.Num(3)])])
+print(e.value())
+```
+
+```text
+6
+```
+
+A class that holds the nested value works too, and is the usual choice for trees whose nodes have
+fields of their own.
 
 ## `Result`: success or error
 

@@ -1,0 +1,4 @@
+// Reading a variable that has no value yet is an error (a `str` used to be a null string that
+// crashed, a number silently 0).
+var name: str
+print(name)

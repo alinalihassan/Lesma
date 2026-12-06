@@ -1,0 +1,11 @@
+class Person {
+  var name: str
+
+  func new(known: bool) {
+    if known {
+      self.name = "ada"
+    }
+  }
+}
+
+let p = Person(true)

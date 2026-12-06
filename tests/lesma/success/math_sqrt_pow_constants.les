@@ -1,0 +1,29 @@
+import math
+
+if math.sqrt(81.0) != 9.0 {
+  exit(1)
+}
+if math.pow(2.0, 10.0) != 1024.0 {
+  exit(2)
+}
+if math.pi < 3.14159 or math.pi > 3.1416 {
+  exit(3)
+}
+if math.e < 2.71828 or math.e > 2.71829 {
+  exit(4)
+}
+if math.abs(math.log(math.e) - 1.0) > 0.000001 {
+  exit(5)
+}
+if math.abs(math.exp(0.0) - 1.0) > 0.000001 {
+  exit(6)
+}
+if math.log10(1000.0) < 2.999999 or math.log10(1000.0) > 3.000001 {
+  exit(7)
+}
+if math.min(3, 9) != 3 or math.max(3, 9) != 9 {
+  exit(8)
+}
+if math.min(2.5, 1.5) != 1.5 or math.max(2.5, 1.5) != 2.5 {
+  exit(9)
+}

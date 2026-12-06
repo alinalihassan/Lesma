@@ -1,0 +1,10 @@
+class Person {
+  var name: str
+
+  func new() {
+    print(self.name)
+    self.name = "ada"
+  }
+}
+
+let p = Person()

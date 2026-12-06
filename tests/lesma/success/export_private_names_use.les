@@ -1,0 +1,9 @@
+import "export_private_names_mod.les"
+from "export_private_names_mod.les" import open, Shown
+
+if export_private_names_mod.open() != 2 or open() != 2 {
+  exit(1)
+}
+if Shown(4).x != 4 {
+  exit(2)
+}

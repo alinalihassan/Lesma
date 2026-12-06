@@ -1,0 +1,3 @@
+from "../success/export_private_names_mod.les" import Hidden
+
+let h = Hidden(3)

@@ -151,6 +151,38 @@ auto Codegen::callClassComparisonOverload(std::unique_ptr<lesma::Value>& result,
   return callMethodByName(result, node->getSpan(), left, std::string{*operatorName}, {right});
 }
 
+auto Codegen::passFunctionPointersToC(lesma::Value* callee, std::vector<llvm::Value*>& args)
+    -> void {
+  // A `func extern` symbol keeps its C name; every Lesma function's mangled name has a `:`.
+  if (callee == nullptr || callee->getType() == nullptr || callee->getMangledName().empty() ||
+      callee->getMangledName().find(':') != std::string::npos) {
+    return;
+  }
+  auto fields = callee->getType()->getFields();
+  llvm::StructType* pairTy = getFuncValuePairLlvmType();
+  for (size_t i = 0; i < args.size() && i < fields.size(); ++i) {
+    if (fields[i]->type == nullptr || !fields[i]->type->is(BaseType::TY_FUNCTION) ||
+        args[i] == nullptr || !args[i]->getType()->isPointerTy()) {
+      continue;
+    }
+    // C calls the code directly, so there is nowhere to pass what a closure captured.
+    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+    auto* failBlock = createBlock("c.callback.closure", parentFn);
+    auto* okBlock = createBlock("c.callback.ok", parentFn);
+    llvm::Value* usesEnv = builder->CreateLoad(
+        builder->getInt1Ty(), builder->CreateStructGEP(pairTy, args[i], 2U), "c.callback.env");
+    builder->CreateCondBr(usesEnv, failBlock, okBlock);
+    builder->SetInsertPoint(failBlock);
+    emitRuntimeStderrMessage(
+        "A function that captures variables cannot be passed to a C function\n");
+    emitExit(1);
+    builder->CreateUnreachable();
+    builder->SetInsertPoint(okBlock);
+    args[i] = builder->CreateLoad(builder->getPtrTy(),
+                                  builder->CreateStructGEP(pairTy, args[i], 0U), "c.callback");
+  }
+}
+
 auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
   auto* fn = llvm::dyn_cast_or_null<llvm::Function>(value);
   if (fn == nullptr || fn->getParent() == theModule.get()) {
@@ -945,6 +977,7 @@ auto Codegen::callNamedFunction(
       callParamsLLVM.insert(callParamsLLVM.begin(), envArgForCall);
     }
     spillFuncValuePairArgs(func->getFunctionType(), callParamsLLVM);
+    passFunctionPointersToC(symbol, callParamsLLVM);
     callInst = builder->CreateCall(func, callParamsLLVM);
   } else {
     llvm::Value* calleePtr = callableValue;

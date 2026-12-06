@@ -6,7 +6,7 @@
   scripts/check-examples.py -v ...               # full compiler output for failures
 
 Each block is run as its own program with `lesma run` (LESMA=<path>, default: the repository's
-build/Debug/lesma) and must exit 0. A block that cannot run alone (one file of a multi-file
+build/Debug/lesma) and must exit 0 without compiler warnings. A block that cannot run alone (one file of a multi-file
 example, a program that reads input, code that is wrong on purpose) is marked ```les nocheck.
 """
 import os
@@ -38,10 +38,12 @@ def main() -> int:
                 pathlib.Path(source).write_text(match.group(2))
                 try:
                     run = subprocess.run(
-                        [LESMA, "run", "--no-warnings", source],
+                        [LESMA, "run", source],
                         capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, cwd=directory,
                     )
-                    ok, output = run.returncode == 0, run.stdout + run.stderr
+                    output = run.stdout + run.stderr
+                    # The Run button shows compiler warnings: an example must not have any.
+                    ok = run.returncode == 0 and "Warning:" not in output
                 except subprocess.TimeoutExpired:
                     ok, output = False, "timed out"
             if not ok:

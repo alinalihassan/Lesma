@@ -1,0 +1,3 @@
+// Indexing past the end of a string is an error, as for a list (it used to read stray bytes).
+let word = "abc"
+print(word[3])

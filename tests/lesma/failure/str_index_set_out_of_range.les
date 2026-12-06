@@ -1,0 +1,3 @@
+// Writing past the end of a string is an error too.
+var word = "abc"
+word[7] = "x"

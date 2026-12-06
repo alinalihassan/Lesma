@@ -100,7 +100,7 @@ let planets = ["Mercury", "Venus", "Earth"]
 for planet in planets {
   print(planet)
 }
-for i in range(0, planets.len()) {
+for i in range(planets.len()) {
   print("${i + 1}. ${planets[i]}")
 }
 ```
@@ -304,9 +304,16 @@ null
 true
 ```
 
-<Callout type="warn">
-`d[key]` with a missing key ends the program with exit code 1 and no message. Use `get`, `getOr` or `has` unless the key is certainly there.
-</Callout>
+`d[key]` with a missing key prints an error to standard error and ends the program with exit code 1, so use `get`, `getOr` or `has` unless the key is certainly there:
+
+```les nocheck
+let stock = {"apples": 5}
+print(stock["plums"])
+```
+
+```text
+Key not found in dict
+```
 
 `getOr` makes counting short:
 

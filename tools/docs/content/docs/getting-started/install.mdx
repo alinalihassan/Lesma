@@ -24,8 +24,10 @@ for your system into `~/.lesma` and offers to add `~/.lesma/bin` to your `PATH` 
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)"
 ```
 
-The script needs `curl` and `wget`, and only knows about the x86_64 archives. To add Lesma to your
-`PATH` without being asked, pass `--non-interactive`:
+The script needs only `curl`. It picks the archive for your operating system and processor
+(`Lesma-<uname -s>-<uname -m>.tar.gz`, such as `Lesma-Darwin-arm64.tar.gz`), and says so when the
+latest release has none for your machine. To add Lesma to your `PATH` without being asked, pass
+`--non-interactive`:
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)" -- --non-interactive

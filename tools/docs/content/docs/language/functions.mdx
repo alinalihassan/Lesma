@@ -69,7 +69,7 @@ A parameter can have a default value, used when the call leaves that argument ou
 
 ```les
 func greet(name: str, greeting: str = "Hello", times: int = 1) {
-  for i in range(0, times) {
+  for i in range(times) {
     print("${greeting}, ${name}!")
   }
 }
@@ -109,8 +109,8 @@ func minMax(values: list<int>) -> (int, int) {
   return (lo, hi)
 }
 
-let lo, hi = minMax([3, 9, 1, 4])
-print("min ${lo}, max ${hi}")
+let smallest, largest = minMax([3, 9, 1, 4])
+print("min ${smallest}, max ${largest}")
 ```
 
 ```text

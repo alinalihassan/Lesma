@@ -20,6 +20,7 @@
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
+#include "liblesma/Typecheck/DefiniteAssignment.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Token/TokenType.h"
 
@@ -449,6 +450,12 @@ auto Typechecker::run(const Compound* ast) -> void {
     blockScope->unhideSymbol(symbol);
   }
   hiddenBlockSymbols.clear();
+  // A stdlib module whose bodies the shipped objects supply was checked when those were built.
+  if (!(skipStdlibFunctionBodies && mainFileIsStdlib())) {
+    for (const DefiniteAssignment::Error& error : DefiniteAssignment::check(ast)) {
+      recoverFromTypeError(TypeCheckError(error.span, "{}", error.message));
+    }
+  }
   if (warningDiagnostics != nullptr && rootScope != nullptr) {
     for (const Class* classNode : classesPendingUnusedMemberDiagnosis) {
       diagnoseUnusedNonExportedClassMembers(classNode);
@@ -681,6 +688,8 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
     throw TypeCheckError(node->getSpan(), "Variable {} has no type and no initializer",
                          node->getIdentifier()->getValue());
   }
+  // A variable declared without a value is given one later: DefiniteAssignment checks that it
+  // is before any use (the parser already rejects a `let` without one).
   // Typechecker does not allocate; we only register the symbol for lookup.
   auto symbol = newStorageSymbol(node->getIdentifier()->getValue(), declType,
                                  ValueDeclarationKind::VARIABLE, node->getIdentifier()->getSpan());
