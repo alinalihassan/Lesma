@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -44,7 +46,13 @@ public:
       : tokens(std::move(tokens)), diagnosticsOut(diagnosticSink),
         diagnosticSpanSrcMgr(std::move(diagnosticSpanSrcMgr)),
         diagnosticSpanBufferId(diagnosticSpanBufferId),
-        diagnosticSpanDisplayPath(std::move(diagnosticSpanDisplayPath)) {}
+        diagnosticSpanDisplayPath(std::move(diagnosticSpanDisplayPath)) {
+    // Only parseWithTrivia() reads comments: they are set aside once, so that looking ahead is
+    // an index instead of a scan over the comments in between.
+    auto isComment = [](const Token* token) { return isCommentToken(token->type); };
+    std::ranges::copy_if(this->tokens, std::back_inserter(comments), isComment);
+    std::erase_if(this->tokens, isComment);
+  }
   ~Parser() = default;
 
   Parser(const Parser&) = delete;
@@ -65,32 +73,10 @@ public:
   auto setSkipFunctionBodies(bool skip) -> void { skipFunctionBodies = skip; }
 
 private:
-  auto peek() -> Token* { return peek(0); }
-  auto peek(unsigned long i) -> Token* { return tokens.at(visibleRawIndex(i)); }
-  [[nodiscard]] auto visibleRawIndex(unsigned long visibleOffset) const -> size_t {
-    size_t rawIndex = index;
-    unsigned long remaining = visibleOffset;
-    while (rawIndex < tokens.size()) {
-      if (!isCommentToken(tokens[rawIndex]->type)) {
-        if (remaining == 0U) {
-          return rawIndex;
-        }
-        remaining--;
-      }
-      rawIndex++;
-    }
-    return tokens.empty() ? 0U : tokens.size() - 1U;
-  }
-  [[nodiscard]] auto previous() -> Token* {
-    size_t rawIndex = index;
-    while (rawIndex > 0U) {
-      rawIndex--;
-      if (!isCommentToken(tokens[rawIndex]->type)) {
-        return tokens[rawIndex];
-      }
-    }
-    return nullptr;
-  }
+  auto peek() -> Token* { return tokens[index]; }
+  /** The token \p i ahead; past the end, the last one (EOF). */
+  auto peek(unsigned long i) -> Token* { return tokens[std::min(index + i, tokens.size() - 1U)]; }
+  [[nodiscard]] auto previous() -> Token* { return index > 0U ? tokens[index - 1U] : nullptr; }
 
   auto consume(TokenType type) -> Token*;
   auto consume(TokenType type, const std::string& errorMessage) -> Token*;
@@ -106,7 +92,7 @@ private:
   auto advance() -> Token* {
     Token* current = peek();
     if (!isAtEnd()) {
-      index = visibleRawIndex(1);
+      index++;
     }
     return current;
   }
@@ -149,7 +135,9 @@ private:
   template <TokenType type, TokenType... remaining_types>
   auto checkAny(unsigned long pos) -> bool;
 
+  /** The tokens without comments; the last one is EOF. */
   std::vector<Token*> tokens;
+  std::vector<Token*> comments;
   size_t index = 0;
   unsigned short pendingTypeArgClosers = 0;
   bool inClass = false;
@@ -174,10 +162,11 @@ private:
   /** Skip tokens until the next newline (or EOF) after a recovered parse error. */
   auto synchronizeToNextLine() -> void;
   auto recoverFromParserError(const ParserError& err) -> void;
-  auto attachTrivia() -> void;
 
   auto parseCompound() -> std::unique_ptr<Compound>;
-  auto parseBlock() -> std::unique_ptr<Compound>;
+  /** `{ statements }`. With \p tailExpr (a block expression), a final expression directly before
+   *  the `}` is stored there instead of becoming a statement. */
+  auto parseBlock(std::unique_ptr<Expression>* tailExpr = nullptr) -> std::unique_ptr<Compound>;
   /** Consumes a `{ ... }` block without building it; returns the closing brace. */
   auto skipBlock() -> Token*;
 

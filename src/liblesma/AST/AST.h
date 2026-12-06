@@ -1313,12 +1313,6 @@ public:
   [[nodiscard]] auto getExtraBlankLinesBeforeTrailingDetachedComments() const -> unsigned {
     return extraBlankLinesBeforeTrailingDetachedComments;
   }
-  [[nodiscard]] auto getArmBody(size_t index) -> Expression* {
-    if (index >= arms.size()) {
-      return nullptr;
-    }
-    return arms[index].body.get();
-  }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
   [[nodiscard]] auto getUsesEnumDispatch() const -> bool { return usesEnumDispatch; }

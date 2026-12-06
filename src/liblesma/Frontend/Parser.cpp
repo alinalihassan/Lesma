@@ -40,27 +40,18 @@ struct Parser::LeadingTriviaBlock {
 
 class Parser::TriviaAttacher {
 public:
-  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& tokens) : srcMgr(srcMgr) {
-    if (srcMgr == nullptr) {
-      return;
-    }
-    // Resolve comment lines once: every statement queries the comments around it, and scanning
-    // all tokens per query made parsing quadratic (most of the parse time for the stdlib).
-    for (Token* token : tokens) {
-      if (isCommentToken(token->type)) {
-        comments.push_back(CommentLines{.token = token,
-                                        .startLine = lineOf(srcMgr, token->span),
-                                        .endLine = lineOf(srcMgr, token->span, true)});
-      }
+  // Resolves comment lines once: every statement queries the comments around it, and scanning
+  // all tokens per query made parsing quadratic (most of the parse time for the stdlib).
+  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& commentTokens)
+      : srcMgr(srcMgr) {
+    for (Token* token : commentTokens) {
+      comments.push_back(CommentLines{.token = token,
+                                      .startLine = lineOf(srcMgr, token->span),
+                                      .endLine = lineOf(srcMgr, token->span, true)});
     }
   }
 
-  auto attach(Compound* root) -> void {
-    if (root == nullptr || srcMgr == nullptr) {
-      return;
-    }
-    attachCompound(root, 0U);
-  }
+  auto attach(Compound* root) -> void { attachCompound(root, 0U); }
 
 private:
   struct CommentLines {
@@ -79,18 +70,6 @@ private:
     return std::ranges::upper_bound(comments, line, {}, &CommentLines::startLine);
   }
 
-  [[nodiscard]] auto commentTokensBetween(unsigned previousEndLine, unsigned currentStartLine) const
-      -> std::vector<Token*> {
-    std::vector<Token*> out;
-    for (auto it = firstCommentAfterLine(previousEndLine);
-         it != comments.end() && it->startLine < currentStartLine; ++it) {
-      if (it->endLine < currentStartLine) {
-        out.push_back(it->token);
-      }
-    }
-    return out;
-  }
-
   [[nodiscard]] auto collectLeadingTrivia(unsigned previousEndLine, unsigned currentStartLine) const
       -> LeadingTriviaBlock {
     LeadingTriviaBlock block;
@@ -98,70 +77,78 @@ private:
       return block;
     }
 
-    bool sawBlankLine = false;
-    bool sawComment = false;
+    // The comments that start and end on the lines strictly between the two.
     unsigned previousCommentEndLine = previousEndLine;
-    for (Token* comment : commentTokensBetween(previousEndLine, currentStartLine)) {
-      unsigned const commentStartLine = lineOf(srcMgr, comment->span);
-      unsigned const commentEndLine = lineOf(srcMgr, comment->span, true);
-      sawBlankLine = commentStartLine > previousCommentEndLine + 1U;
-      CommentTrivia trivia{
-          .text = comment->lexeme,
-          .span = comment->span,
-          .blankLinesBefore = 0U,
-      };
-      if (!sawComment) {
-        block.extraBlankLinesBefore = sawBlankLine ? 1U : 0U;
-      } else {
-        trivia.blankLinesBefore = sawBlankLine ? 1U : 0U;
+    for (auto it = firstCommentAfterLine(previousEndLine);
+         it != comments.end() && it->startLine < currentStartLine; ++it) {
+      if (it->endLine >= currentStartLine) {
+        continue;
       }
-      sawBlankLine = false;
-      sawComment = true;
-      previousCommentEndLine = commentEndLine;
-      block.comments.push_back(std::move(trivia));
+      unsigned const blankLinesBefore = it->startLine > previousCommentEndLine + 1U ? 1U : 0U;
+      if (block.comments.empty()) {
+        block.extraBlankLinesBefore = blankLinesBefore;
+      }
+      block.comments.push_back(CommentTrivia{
+          .text = it->token->lexeme,
+          .span = it->token->span,
+          .blankLinesBefore = block.comments.empty() ? 0U : blankLinesBefore,
+      });
+      previousCommentEndLine = it->endLine;
     }
 
-    if (!sawComment && currentStartLine > previousEndLine + 1U) {
+    if (block.comments.empty()) {
       block.extraBlankLinesBefore = 1U;
-    }
-    if (sawComment && currentStartLine > previousCommentEndLine + 1U) {
+    } else if (currentStartLine > previousCommentEndLine + 1U) {
       block.extraBlankLinesAfterComments = 1U;
     }
     return block;
   }
 
   [[nodiscard]] auto findTrailingComment(llvm::SMLoc endLoc) const -> std::optional<CommentTrivia> {
-    if (comments.empty()) {
-      return std::nullopt;
-    }
     unsigned const targetLine = lineOf(srcMgr, endLoc);
     const char* const endPtr = endLoc.getPointer();
     for (auto it = firstCommentAfterLine(targetLine - 1U);
          it != comments.end() && it->startLine == targetLine; ++it) {
-      if (it->token->getStart().getPointer() <= endPtr) {
-        continue;
+      if (it->token->getStart().getPointer() > endPtr) {
+        return CommentTrivia{
+            .text = it->token->lexeme, .span = it->token->span, .blankLinesBefore = 0U};
       }
-      return CommentTrivia{
-          .text = it->token->lexeme,
-          .span = it->token->span,
-          .blankLinesBefore = 0U,
-      };
     }
     return std::nullopt;
   }
 
   auto attachCompound(Compound* node, unsigned baselineLine) -> void {
-    if (node == nullptr) {
-      return;
-    }
     attachStatementList(node->getChildren(), node, baselineLine);
   }
 
-  auto attachEnum(Enum* node, unsigned baselineLine) -> void {
-    if (node == nullptr) {
-      return;
-    }
-    unsigned previousEndLine = baselineLine;
+  /** A block's statements, with the line of its `{` as the line before the first one. */
+  auto attachBlock(Compound* block) -> void {
+    attachCompound(block, lineOf(srcMgr, block->getStart()));
+  }
+
+  [[nodiscard]] auto startLine(const AST* node) const -> unsigned {
+    return lineOf(srcMgr, node->getStart());
+  }
+  [[nodiscard]] auto endLine(const AST* node) const -> unsigned {
+    return lineOf(srcMgr, node->getEnd());
+  }
+
+  /** Comments between the last item of \p node (ending on \p previousEndLine) and its `}`. */
+  template <typename Node>
+  auto attachTrailingDetached(Node* node, unsigned previousEndLine) -> void {
+    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, endLine(node));
+    node->setExtraBlankLinesBeforeTrailingDetachedComments(tail.extraBlankLinesBefore);
+    node->setTrailingDetachedComments(std::move(tail.comments));
+  }
+
+  /** Fields and methods are stored apart: \p members in the order they were written. */
+  static auto sortBySourceOrder(std::vector<Statement*>& members) -> void {
+    std::ranges::sort(members, {},
+                      [](const Statement* member) { return member->getStart().getPointer(); });
+  }
+
+  auto attachEnum(Enum* node) -> void {
+    unsigned previousEndLine = startLine(node);
     std::vector<EnumValueDecl> const& values = node->getValueDecls();
     for (size_t i = 0; i < values.size(); ++i) {
       LeadingTriviaBlock block =
@@ -170,265 +157,198 @@ private:
                            findTrailingComment(values[i].span.End));
       previousEndLine = lineOf(srcMgr, values[i].span.End);
     }
-    std::vector<Statement*> methodStatements;
-    for (FuncDecl* method : node->getMethods()) {
-      if (method != nullptr) {
-        methodStatements.push_back(method);
-      }
+    std::vector<Statement*> methods(node->getMethods().begin(), node->getMethods().end());
+    sortBySourceOrder(methods);
+    if (!methods.empty()) {
+      attachStatementList(methods, nullptr, previousEndLine);
+      previousEndLine = endLine(methods.back());
     }
-    std::sort(methodStatements.begin(), methodStatements.end(),
-              [](const Statement* lhs, const Statement* rhs) {
-                return lhs->getStart().getPointer() < rhs->getStart().getPointer();
-              });
-    if (!methodStatements.empty()) {
-      attachStatementList(methodStatements, nullptr, previousEndLine);
-      previousEndLine = lineOf(srcMgr, methodStatements.back()->getEnd());
-    }
-    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, lineOf(srcMgr, node->getEnd()));
-    node->setExtraBlankLinesBeforeTrailingDetachedComments(tail.extraBlankLinesBefore);
-    node->setTrailingDetachedComments(std::move(tail.comments));
+    attachTrailingDetached(node, previousEndLine);
   }
 
   auto attachMatchExpr(MatchExpr* node) -> void {
-    if (node == nullptr) {
-      return;
-    }
     attachExpression(node->getScrutinee());
     if (node->getArms().empty()) {
       return;
     }
-    unsigned previousEndLine = lineOf(srcMgr, node->getScrutinee()->getEnd());
-    size_t const armCount = node->getArms().size();
-    for (size_t i = 0; i < armCount; ++i) {
-      llvm::SMLoc const patternStart = node->getArms()[i].pattern.span.Start;
+    unsigned previousEndLine = endLine(node->getScrutinee());
+    for (size_t i = 0; i < node->getArms().size(); ++i) {
+      const MatchArm& arm = node->getArms()[i];
       LeadingTriviaBlock block =
-          collectLeadingTrivia(previousEndLine, lineOf(srcMgr, patternStart));
+          collectLeadingTrivia(previousEndLine, lineOf(srcMgr, arm.pattern.span.Start));
       node->setArmTrivia(i, block.extraBlankLinesBefore, std::move(block.comments));
-      attachExpression(node->getArmBody(i));
-      Expression* bodyExpr = node->getArmBody(i);
-      if (bodyExpr != nullptr) {
-        previousEndLine = lineOf(srcMgr, bodyExpr->getEnd());
-      }
+      attachExpression(arm.body.get());
+      previousEndLine = endLine(arm.body.get());
     }
-    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, lineOf(srcMgr, node->getEnd()));
+    LeadingTriviaBlock tail = collectLeadingTrivia(previousEndLine, endLine(node));
     node->setTrailingDetachedTrivia(tail.extraBlankLinesBefore, std::move(tail.comments));
   }
 
   auto attachIf(If* node) -> void {
-    if (node == nullptr) {
-      return;
-    }
-    std::vector<Expression*> const conds = node->getConds();
-    std::vector<Compound*> const blocks = node->getBlocks();
-    for (Compound* block : blocks) {
-      if (block != nullptr) {
-        attachCompound(block, lineOf(srcMgr, block->getStart()));
+    auto conds = node->getConds();
+    auto blocks = node->getBlocks();
+    for (size_t i = 0; i < conds.size(); ++i) {
+      attachExpression(conds[i]);
+      attachBlock(blocks[i]);
+      if (i > 0) {
+        LeadingTriviaBlock block =
+            collectLeadingTrivia(endLine(blocks[i - 1]), startLine(conds[i]));
+        node->setBranchTrivia(i, block.extraBlankLinesBefore, std::move(block.comments));
       }
-    }
-    for (size_t i = 1; i < conds.size() && i < blocks.size(); ++i) {
-      LeadingTriviaBlock block = collectLeadingTrivia(lineOf(srcMgr, blocks[i - 1]->getEnd()),
-                                                      lineOf(srcMgr, conds[i]->getStart()));
-      node->setBranchTrivia(i, block.extraBlankLinesBefore, std::move(block.comments));
     }
   }
 
-  auto attachStatementList(std::vector<Statement*> statements, Statement* container,
+  template <typename Statements>
+  auto attachStatementList(const Statements& statements, Statement* container,
                            unsigned baselineLine) -> void {
     unsigned previousEndLine = baselineLine;
     for (Statement* statement : statements) {
-      if (statement == nullptr) {
-        continue;
-      }
-      LeadingTriviaBlock block =
-          collectLeadingTrivia(previousEndLine, lineOf(srcMgr, statement->getStart()));
+      LeadingTriviaBlock block = collectLeadingTrivia(previousEndLine, startLine(statement));
       statement->setExtraBlankLinesBefore(block.extraBlankLinesBefore);
       statement->setLeadingComments(std::move(block.comments));
       statement->setExtraBlankLinesAfterLeadingComments(block.extraBlankLinesAfterComments);
       statement->setTrailingComment(findTrailingComment(statement->getEnd()));
       attachNested(statement);
-      previousEndLine = lineOf(srcMgr, statement->getEnd());
+      previousEndLine = endLine(statement);
     }
-
-    if (container == nullptr) {
-      return;
+    if (container != nullptr) {
+      attachTrailingDetached(container, previousEndLine);
     }
-    LeadingTriviaBlock tail =
-        collectLeadingTrivia(previousEndLine, lineOf(srcMgr, container->getEnd()));
-    container->setExtraBlankLinesBeforeTrailingDetachedComments(tail.extraBlankLinesBefore);
-    container->setTrailingDetachedComments(std::move(tail.comments));
   }
 
+  template <typename Exprs>
+  auto attachExpressions(const Exprs& expressions) -> void {
+    for (Expression* expression : expressions) {
+      attachExpression(expression);
+    }
+  }
+
+  // Only lambdas, block expressions and matches hold statements or arms: the rest is walked to
+  // reach them.
   auto attachExpression(Expression* expression) -> void {
     if (expression == nullptr) {
       return;
     }
-    if (auto* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expression); lambda != nullptr) {
+    switch (expression->getKind()) {
+    case ASTKind::LambdaExpr: {
+      auto* lambda = llvm::cast<LambdaExpr>(expression);
       if (lambda->isExpressionBody()) {
         attachExpression(lambda->getExpressionBody());
       } else {
-        attachCompound(lambda->getBlockBody(),
-                       lambda->getBlockBody() != nullptr
-                           ? lineOf(srcMgr, lambda->getBlockBody()->getStart())
-                           : lineOf(srcMgr, lambda->getEnd()));
+        attachBlock(lambda->getBlockBody());
       }
-      return;
+      break;
     }
-    if (auto* binary = llvm::dyn_cast_if_present<BinaryOp>(expression); binary != nullptr) {
-      attachExpression(binary->getLeft());
-      attachExpression(binary->getRight());
-      return;
-    }
-    if (auto* unary = llvm::dyn_cast_if_present<UnaryOp>(expression); unary != nullptr) {
-      attachExpression(unary->getExpression());
-      return;
-    }
-    if (auto* cast = llvm::dyn_cast_if_present<CastOp>(expression); cast != nullptr) {
-      attachExpression(cast->getExpression());
-      return;
-    }
-    if (auto* isOp = llvm::dyn_cast_if_present<IsOp>(expression); isOp != nullptr) {
-      attachExpression(isOp->getLeft());
-      return;
-    }
-    if (auto* dot = llvm::dyn_cast_if_present<DotOp>(expression); dot != nullptr) {
-      attachExpression(dot->getLeft());
-      attachExpression(dot->getRight());
-      return;
-    }
-    if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expression);
-        subscript != nullptr) {
-      attachExpression(subscript->getLeft());
-      attachExpression(subscript->getIndex());
-      return;
-    }
-    if (auto* call = llvm::dyn_cast_if_present<FuncCall>(expression); call != nullptr) {
-      for (Expression* argument : call->getArguments()) {
-        attachExpression(argument);
-      }
-      return;
-    }
-    if (auto* callExpr = llvm::dyn_cast_if_present<CallExpr>(expression); callExpr != nullptr) {
-      attachExpression(callExpr->getCallee());
-      for (Expression* argument : callExpr->getArguments()) {
-        attachExpression(argument);
-      }
-      return;
-    }
-    if (auto* interpolation = llvm::dyn_cast_if_present<StringInterpolation>(expression);
-        interpolation != nullptr) {
-      for (Expression* expr : interpolation->getExprs()) {
-        attachExpression(expr);
-      }
-      return;
-    }
-    if (auto* list = llvm::dyn_cast_if_present<ListLiteral>(expression); list != nullptr) {
-      for (Expression* element : list->getElements()) {
-        attachExpression(element);
-      }
-      return;
-    }
-    if (auto* dict = llvm::dyn_cast_if_present<DictLiteral>(expression); dict != nullptr) {
-      for (Expression* key : dict->getKeys()) {
-        attachExpression(key);
-      }
-      for (Expression* value : dict->getValues()) {
-        attachExpression(value);
-      }
-      return;
-    }
-    if (auto* tuple = llvm::dyn_cast_if_present<TupleLiteral>(expression); tuple != nullptr) {
-      for (Expression* element : tuple->getElements()) {
-        attachExpression(element);
-      }
-      return;
-    }
-    if (auto* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expression); blockExpr != nullptr) {
-      if (blockExpr->getBody() != nullptr) {
-        attachCompound(blockExpr->getBody(), lineOf(srcMgr, blockExpr->getBody()->getStart()));
-      }
-      attachExpression(blockExpr->getTailExpr());
-      return;
-    }
-    if (auto* matchExpr = llvm::dyn_cast_if_present<MatchExpr>(expression); matchExpr != nullptr) {
-      attachMatchExpr(matchExpr);
-      return;
+    case ASTKind::BinaryOp:
+      attachExpression(llvm::cast<BinaryOp>(expression)->getLeft());
+      attachExpression(llvm::cast<BinaryOp>(expression)->getRight());
+      break;
+    case ASTKind::UnaryOp:
+      attachExpression(llvm::cast<UnaryOp>(expression)->getExpression());
+      break;
+    case ASTKind::CastOp:
+      attachExpression(llvm::cast<CastOp>(expression)->getExpression());
+      break;
+    case ASTKind::IsOp:
+      attachExpression(llvm::cast<IsOp>(expression)->getLeft());
+      break;
+    case ASTKind::DotOp:
+      attachExpression(llvm::cast<DotOp>(expression)->getLeft());
+      attachExpression(llvm::cast<DotOp>(expression)->getRight());
+      break;
+    case ASTKind::SubscriptOp:
+      attachExpression(llvm::cast<SubscriptOp>(expression)->getLeft());
+      attachExpression(llvm::cast<SubscriptOp>(expression)->getIndex());
+      break;
+    case ASTKind::FuncCall:
+      attachExpressions(llvm::cast<FuncCall>(expression)->getArguments());
+      break;
+    case ASTKind::CallExpr:
+      attachExpression(llvm::cast<CallExpr>(expression)->getCallee());
+      attachExpressions(llvm::cast<CallExpr>(expression)->getArguments());
+      break;
+    case ASTKind::StringInterpolation:
+      attachExpressions(llvm::cast<StringInterpolation>(expression)->getExprs());
+      break;
+    case ASTKind::ListLiteral:
+      attachExpressions(llvm::cast<ListLiteral>(expression)->getElements());
+      break;
+    case ASTKind::DictLiteral:
+      attachExpressions(llvm::cast<DictLiteral>(expression)->getKeys());
+      attachExpressions(llvm::cast<DictLiteral>(expression)->getValues());
+      break;
+    case ASTKind::TupleLiteral:
+      attachExpressions(llvm::cast<TupleLiteral>(expression)->getElements());
+      break;
+    case ASTKind::BlockExpr:
+      attachBlock(llvm::cast<BlockExpr>(expression)->getBody());
+      attachExpression(llvm::cast<BlockExpr>(expression)->getTailExpr());
+      break;
+    case ASTKind::MatchExpr:
+      attachMatchExpr(llvm::cast<MatchExpr>(expression));
+      break;
+    default:
+      break;
     }
   }
 
   auto attachNested(Statement* statement) -> void {
-    if (auto* ifStmt = llvm::dyn_cast_if_present<If>(statement); ifStmt != nullptr) {
-      for (Expression* condition : ifStmt->getConds()) {
-        attachExpression(condition);
-      }
-      attachIf(ifStmt);
-      return;
-    }
-    if (auto* whileStmt = llvm::dyn_cast_if_present<While>(statement); whileStmt != nullptr) {
-      attachExpression(whileStmt->getCond());
-      attachCompound(whileStmt->getBlock(), lineOf(srcMgr, whileStmt->getBlock()->getStart()));
-      return;
-    }
-    if (auto* forStmt = llvm::dyn_cast_if_present<ForIn>(statement); forStmt != nullptr) {
-      attachExpression(forStmt->getIterable());
-      attachCompound(forStmt->getBlock(), lineOf(srcMgr, forStmt->getBlock()->getStart()));
-      return;
-    }
-    if (auto* funcDecl = llvm::dyn_cast_if_present<FuncDecl>(statement); funcDecl != nullptr) {
+    switch (statement->getKind()) {
+    case ASTKind::If:
+      attachIf(llvm::cast<If>(statement));
+      break;
+    case ASTKind::While:
+      attachExpression(llvm::cast<While>(statement)->getCond());
+      attachBlock(llvm::cast<While>(statement)->getBlock());
+      break;
+    case ASTKind::ForIn:
+      attachExpression(llvm::cast<ForIn>(statement)->getIterable());
+      attachBlock(llvm::cast<ForIn>(statement)->getBlock());
+      break;
+    case ASTKind::FuncDecl: {
+      auto* funcDecl = llvm::cast<FuncDecl>(statement);
       for (Parameter* parameter : funcDecl->getParameters()) {
         attachExpression(parameter->defaultVal.get());
       }
-      attachCompound(funcDecl->getBody(), funcDecl->getBody() != nullptr
-                                              ? lineOf(srcMgr, funcDecl->getBody()->getStart())
-                                              : lineOf(srcMgr, funcDecl->getEnd()));
-      return;
-    }
-    if (auto* traitDecl = llvm::dyn_cast_if_present<TraitDecl>(statement); traitDecl != nullptr) {
-      std::vector<Statement*> requirements;
-      for (FuncDecl* requirement : traitDecl->getRequirements()) {
-        requirements.push_back(requirement);
+      if (funcDecl->getBody() != nullptr) {
+        attachBlock(funcDecl->getBody());
       }
-      attachStatementList(requirements, traitDecl, lineOf(srcMgr, traitDecl->getStart()));
-      return;
+      break;
     }
-    if (auto* classDecl = llvm::dyn_cast_if_present<Class>(statement); classDecl != nullptr) {
-      std::vector<Statement*> members;
-      for (VarDecl* field : classDecl->getFields()) {
-        members.push_back(field);
-      }
-      for (FuncDecl* method : classDecl->getMethods()) {
-        members.push_back(method);
-      }
-      std::sort(members.begin(), members.end(), [](const Statement* lhs, const Statement* rhs) {
-        return lhs->getStart().getPointer() < rhs->getStart().getPointer();
-      });
-      attachStatementList(members, classDecl, lineOf(srcMgr, classDecl->getStart()));
-      return;
+    case ASTKind::TraitDecl: {
+      auto* traitDecl = llvm::cast<TraitDecl>(statement);
+      attachStatementList(traitDecl->getRequirements(), traitDecl, startLine(traitDecl));
+      break;
     }
-    if (auto* enumDecl = llvm::dyn_cast_if_present<Enum>(statement); enumDecl != nullptr) {
-      attachEnum(enumDecl, lineOf(srcMgr, enumDecl->getStart()));
-      return;
+    case ASTKind::Class: {
+      auto* classDecl = llvm::cast<Class>(statement);
+      std::vector<Statement*> members(classDecl->getFields().begin(), classDecl->getFields().end());
+      members.insert(members.end(), classDecl->getMethods().begin(), classDecl->getMethods().end());
+      sortBySourceOrder(members);
+      attachStatementList(members, classDecl, startLine(classDecl));
+      break;
     }
-    if (auto* varDecl = llvm::dyn_cast_if_present<VarDecl>(statement); varDecl != nullptr) {
-      attachExpression(varDecl->getValue());
-      return;
-    }
-    if (auto* assignment = llvm::dyn_cast_if_present<Assignment>(statement);
-        assignment != nullptr) {
-      attachExpression(assignment->getLeftHandSide());
-      attachExpression(assignment->getRightHandSide());
-      return;
-    }
-    if (auto* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(statement);
-        exprStmt != nullptr) {
-      attachExpression(exprStmt->getExpression());
-      return;
-    }
-    if (auto* returnStmt = llvm::dyn_cast_if_present<Return>(statement); returnStmt != nullptr) {
-      attachExpression(returnStmt->getValue());
-      return;
-    }
-    if (auto* deferStmt = llvm::dyn_cast_if_present<Defer>(statement); deferStmt != nullptr) {
-      attachNested(deferStmt->getStatement());
+    case ASTKind::Enum:
+      attachEnum(llvm::cast<Enum>(statement));
+      break;
+    case ASTKind::VarDecl:
+      attachExpression(llvm::cast<VarDecl>(statement)->getValue());
+      break;
+    case ASTKind::Assignment:
+      attachExpression(llvm::cast<Assignment>(statement)->getLeftHandSide());
+      attachExpression(llvm::cast<Assignment>(statement)->getRightHandSide());
+      break;
+    case ASTKind::ExpressionStatement:
+      attachExpression(llvm::cast<ExpressionStatement>(statement)->getExpression());
+      break;
+    case ASTKind::Return:
+      attachExpression(llvm::cast<Return>(statement)->getValue());
+      break;
+    case ASTKind::Defer:
+      attachNested(llvm::cast<Defer>(statement)->getStatement());
+      break;
+    default:
+      break;
     }
   }
 };
@@ -1136,61 +1056,10 @@ auto Parser::parseMatchExpr() -> std::unique_ptr<Expression> {
 }
 
 auto Parser::parseBlockExpr() -> std::unique_ptr<Expression> {
-  skipNewlines();
-  auto* openBrace = consume(TokenType::LEFT_BRACE);
-  std::vector<std::unique_ptr<Statement>> statements;
   std::unique_ptr<Expression> tailExpr;
-
-  auto startsStatement = [this]() -> bool {
-    return checkAny<TokenType::FUNC, TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
-                    TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT, TokenType::LET,
-                    TokenType::VAR, TokenType::IF, TokenType::WHILE, TokenType::FOR,
-                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER>();
-  };
-
-  auto onlyBlockEndAfterExpression = [this]() -> bool {
-    unsigned long offset = 0;
-    while (check(TokenType::NEWLINE, offset)) {
-      ++offset;
-    }
-    return check(TokenType::RIGHT_BRACE, offset);
-  };
-
-  while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
-    skipNewlines();
-    if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
-      break;
-    }
-    try {
-      if (startsStatement() || lineHasAssignmentOperatorAt(0)) {
-        std::unique_ptr<Statement> stmt = parseStatement(false);
-        if (stmt != nullptr) {
-          statements.push_back(std::move(stmt));
-        }
-        continue;
-      }
-
-      std::unique_ptr<Expression> expr = parseExpression();
-      if (expr == nullptr) {
-        error(peek(), "Expected expression in block expression");
-      }
-      if (onlyBlockEndAfterExpression()) {
-        skipNewlines();
-        tailExpr = std::move(expr);
-        break;
-      }
-      consumeNewlineOrBlockEnd();
-      statements.push_back(std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr)));
-    } catch (const ParserError& err) {
-      recoverFromParserError(err);
-    }
-  }
-
-  auto* closeBrace = consume(TokenType::RIGHT_BRACE);
-  auto body = std::make_unique<Compound>(llvm::SMRange{openBrace->getStart(), closeBrace->getEnd()},
-                                         std::move(statements));
-  return std::make_unique<BlockExpr>(llvm::SMRange{openBrace->getStart(), closeBrace->getEnd()},
-                                     std::move(body), std::move(tailExpr));
+  auto body = parseBlock(&tailExpr);
+  llvm::SMRange const span = body->getSpan();
+  return std::make_unique<BlockExpr>(span, std::move(body), std::move(tailExpr));
 }
 
 auto Parser::parseTerm() -> std::unique_ptr<Expression> {
@@ -1767,14 +1636,10 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
     return parseAssignment();
   }
 
-  // Check if it's just an expression statement
+  // Anything else is an expression statement.
   auto expr = parseExpression();
-  if (expr) {
-    consumeNewlineOrBlockEnd();
-    return std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr));
-  }
-
-  error(peek(), "Unknown statement");
+  consumeNewlineOrBlockEnd();
+  return std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr));
 }
 
 auto Parser::skipBlock() -> Token* {
@@ -1793,21 +1658,39 @@ auto Parser::skipBlock() -> Token* {
   error(peek(), "Expected '}' at the end of the function body");
 }
 
-auto Parser::parseBlock() -> std::unique_ptr<Compound> {
+auto Parser::parseBlock(std::unique_ptr<Expression>* tailExpr) -> std::unique_ptr<Compound> {
   skipNewlines();
   auto* openBrace = consume(TokenType::LEFT_BRACE);
   std::vector<std::unique_ptr<Statement>> statements;
 
-  while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
+  auto startsStatement = [this]() -> bool {
+    return checkAny<TokenType::FUNC, TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
+                    TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT, TokenType::LET,
+                    TokenType::VAR, TokenType::IF, TokenType::WHILE, TokenType::FOR,
+                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER>();
+  };
+
+  while (true) {
     skipNewlines();
     if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
       break;
     }
     try {
-      std::unique_ptr<Statement> stmt = parseStatement(false);
-      if (stmt != nullptr) {
-        statements.push_back(std::move(stmt));
+      if (tailExpr == nullptr || startsStatement() || lineHasAssignmentOperatorAt(0)) {
+        statements.push_back(parseStatement(false));
+        continue;
       }
+      // In a block expression, an expression followed only by the closing brace is its value.
+      std::unique_ptr<Expression> expr = parseExpression();
+      unsigned long offset = 0;
+      skipNewlinesAt(offset);
+      if (check(TokenType::RIGHT_BRACE, offset)) {
+        skipNewlines();
+        *tailExpr = std::move(expr);
+        break;
+      }
+      consumeNewlineOrBlockEnd();
+      statements.push_back(std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr)));
     } catch (const ParserError& err) {
       recoverFromParserError(err);
     }
@@ -2345,10 +2228,7 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
       break;
     }
     try {
-      std::unique_ptr<Statement> stmt = parseStatement(true);
-      if (stmt != nullptr) {
-        statements.push_back(std::move(stmt));
-      }
+      statements.push_back(parseStatement(true));
     } catch (const ParserError& err) {
       recoverFromParserError(err);
       if (peek()->type == TokenType::RIGHT_BRACE) {
@@ -2363,17 +2243,11 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
                                     std::move(statements));
 }
 
-auto Parser::attachTrivia() -> void {
-  if (diagnosticSpanSrcMgr == nullptr || tree == nullptr) {
-    return;
-  }
-  TriviaAttacher attacher(diagnosticSpanSrcMgr.get(), tokens);
-  attacher.attach(tree.get());
-}
-
 auto Parser::parse() -> void { tree = parseCompound(); }
 
 auto Parser::parseWithTrivia() -> void {
   parse();
-  attachTrivia();
+  if (diagnosticSpanSrcMgr != nullptr) {
+    TriviaAttacher(diagnosticSpanSrcMgr.get(), comments).attach(tree.get());
+  }
 }
