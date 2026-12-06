@@ -6,14 +6,15 @@
 #include <filesystem>
 #include <limits>
 #include <optional>
-#include <sstream>
 #include <string_view>
 #include <unordered_set>
 
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include "LspAnalysisGraph.h"
+#include "LspAstWalk.h"
 #include "LspSourceHelpers.h"
 #include "LspTypeFormat.h"
 #include <lsp/types.h>
@@ -30,9 +31,7 @@ namespace {
 /** Inserted after `.` so `holder.` re-parses as member access (see completionItems). */
 constexpr std::string_view MEMBER_COMPLETION_PLACEHOLDER = "__cursor__";
 
-using namespace lesma;
-using lesma::lsp_srv::formatBufferArrayTypeName;
-using lesma::lsp_srv::formatTypeName;
+using Kind = ::lsp::CompletionItemKind;
 
 struct CompletionContext {
   bool isMember = false;
@@ -42,304 +41,125 @@ struct CompletionContext {
   unsigned memberChainStart = 0U;
 };
 
-struct CompletionCandidate {
-  std::string label;
-  ::lsp::CompletionItemKind kind = ::lsp::CompletionItemKind::Text;
-  std::string detail;
-  std::string documentation;
-};
+/** Completion candidates by label: the first one offered for a label wins. */
+class Candidates {
+  struct Candidate {
+    std::string label;
+    Kind kind;
+    std::string detail;
+    std::string documentation;
+  };
+  std::vector<Candidate> candidates;
+  std::unordered_set<std::string> seen;
 
-using InnermostFunc = InnermostFuncAtOffset<lesma::FuncDecl, lesma::Class>;
-
-auto positionToOffset(llvm::StringRef ref, unsigned line, unsigned character) -> unsigned {
-  return static_cast<unsigned>(bufferByteOffsetFromLspUtf8Position(ref, line, character));
-}
-
-[[nodiscard]] auto findInnermostFuncContaining(lesma::Compound* ast, unsigned targetOffset,
-                                               llvm::SourceMgr* srcMgr, unsigned bufferId)
-    -> InnermostFunc {
-  return findInnermostFuncContainingAst<lesma::FuncDecl, lesma::Class>(ast, targetOffset, srcMgr,
-                                                                       bufferId);
-}
-
-void scanCompoundForInnermostTrait(Compound* compound, unsigned targetOffset,
-                                   llvm::SourceMgr* srcMgr, unsigned bufferId, TraitDecl*& best,
-                                   unsigned& bestLen);
-
-void scanStatementForInnermostTrait(Statement* stmt, unsigned targetOffset, llvm::SourceMgr* srcMgr,
-                                    unsigned bufferId, TraitDecl*& best, unsigned& bestLen) {
-  if (stmt == nullptr) {
-    return;
+public:
+  void add(std::string label, Kind kind, std::string detail = {}, std::string documentation = {}) {
+    if (!label.empty() && seen.insert(label).second) {
+      candidates.push_back(Candidate{.label = std::move(label),
+                                     .kind = kind,
+                                     .detail = std::move(detail),
+                                     .documentation = std::move(documentation)});
+    }
   }
-  if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
-    llvm::SMRange const span = tr->getSpan();
-    if (span.isValid()) {
-      unsigned const start = getOffsetFromSMLoc(srcMgr, bufferId, span.Start);
-      unsigned const end = getOffsetFromSMLoc(srcMgr, bufferId, span.End);
-      if (targetOffset >= start && targetOffset < end) {
-        unsigned const len = end - start;
-        if (best == nullptr || len < bestLen) {
-          best = tr;
-          bestLen = len;
-        }
+
+  /** The candidates whose label starts with \p prefix, sorted by label. */
+  [[nodiscard]] auto toItems(llvm::StringRef prefix) const -> std::vector<::lsp::CompletionItem> {
+    std::vector<::lsp::CompletionItem> items;
+    for (const Candidate& candidate : candidates) {
+      if (!llvm::StringRef(candidate.label).starts_with(prefix)) {
+        continue;
       }
+      ::lsp::CompletionItem item;
+      item.label = candidate.label;
+      item.kind = ::lsp::Opt<::lsp::CompletionItemKindEnum>(candidate.kind);
+      if (!candidate.detail.empty()) {
+        item.detail = candidate.detail;
+      }
+      if (!candidate.documentation.empty()) {
+        item.documentation =
+            ::lsp::MarkupContent{.kind = ::lsp::MarkupKindEnum(::lsp::MarkupKind::Markdown),
+                                 .value = candidate.documentation};
+      }
+      items.push_back(std::move(item));
     }
-    return;
+    std::ranges::sort(items, {}, &::lsp::CompletionItem::label);
+    return items;
   }
-  if (auto* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
-    scanCompoundForInnermostTrait(compound, targetOffset, srcMgr, bufferId, best, bestLen);
-    return;
-  }
-  if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-    for (FuncDecl* method : klass->getMethods()) {
-      scanCompoundForInnermostTrait(method->getBody(), targetOffset, srcMgr, bufferId, best,
-                                    bestLen);
-    }
-    return;
-  }
-  if (auto* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
-    scanCompoundForInnermostTrait(func->getBody(), targetOffset, srcMgr, bufferId, best, bestLen);
-    return;
-  }
-  if (auto* ifStmt = llvm::dyn_cast_if_present<If>(stmt)) {
-    for (Compound* block : ifStmt->getBlocks()) {
-      scanCompoundForInnermostTrait(block, targetOffset, srcMgr, bufferId, best, bestLen);
-    }
-    return;
-  }
-  if (auto* whileStmt = llvm::dyn_cast_if_present<While>(stmt)) {
-    scanCompoundForInnermostTrait(whileStmt->getBlock(), targetOffset, srcMgr, bufferId, best,
-                                  bestLen);
-    return;
-  }
-  if (auto* forIn = llvm::dyn_cast_if_present<ForIn>(stmt)) {
-    scanCompoundForInnermostTrait(forIn->getBlock(), targetOffset, srcMgr, bufferId, best, bestLen);
-  }
-}
-
-void scanCompoundForInnermostTrait(Compound* compound, unsigned targetOffset,
-                                   llvm::SourceMgr* srcMgr, unsigned bufferId, TraitDecl*& best,
-                                   unsigned& bestLen) {
-  if (compound == nullptr) {
-    return;
-  }
-  for (Statement* stmt : compound->getChildren()) {
-    scanStatementForInnermostTrait(stmt, targetOffset, srcMgr, bufferId, best, bestLen);
-  }
-}
-
-/** Innermost `trait` declaration whose source span contains \p targetOffset (for private req
- * filtering). */
-[[nodiscard]] auto findInnermostTraitDeclContaining(Compound* ast, unsigned targetOffset,
-                                                    llvm::SourceMgr* srcMgr, unsigned bufferId)
-    -> TraitDecl* {
-  TraitDecl* best = nullptr;
-  unsigned bestLen = std::numeric_limits<unsigned>::max();
-  scanCompoundForInnermostTrait(ast, targetOffset, srcMgr, bufferId, best, bestLen);
-  return best;
-}
+};
 
 auto isIdentChar(char c) -> bool {
   return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
 }
 
-auto startsWith(const std::string& text, const std::string& prefix) -> bool {
-  return prefix.empty() || text.rfind(prefix, 0) == 0;
+/** True if \p text (trimmed on the right) ends with \p word as a whole word. */
+auto endsWithWholeWord(llvm::StringRef text, llvm::StringRef word) -> bool {
+  text = text.rtrim(" \t\r");
+  return text.ends_with(word) &&
+         (text.size() == word.size() || !isIdentChar(text[text.size() - word.size() - 1U]));
 }
 
-auto isWordCharForImportContext(char c) -> bool {
-  return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
-}
-
-/** True if \p before (trimmed on the right) ends with \p keyword as a whole word. */
-auto endsWithImportKeyword(llvm::StringRef before, llvm::StringRef keyword) -> bool {
-  before = before.rtrim(" \t\r");
-  if (before.size() < keyword.size()) {
-    return false;
-  }
-  if (!before.ends_with(keyword)) {
-    return false;
-  }
-  if (before.size() == keyword.size()) {
-    return true;
-  }
-  return !isWordCharForImportContext(before[before.size() - keyword.size() - 1U]);
-}
-
-/** True if \p offset is inside a double-quoted string (handles \\ and \"). */
-auto isInsideDoubleQuotedString(llvm::StringRef text, unsigned offset) -> bool {
-  bool inString = false;
+/** Walks text[from, to) tracking double-quoted strings (with `\` escapes) and returns the offset
+ * of the `"` that opens the string \p to is inside, if any. \p outside sees every other character
+ * that is not in a string and stops the walk by returning true. */
+template <typename Fn>
+auto scanStrings(llvm::StringRef text, unsigned from, unsigned to, Fn outside)
+    -> std::optional<unsigned> {
+  std::optional<unsigned> open;
   bool escape = false;
-  for (unsigned i = 0; i < offset && i < text.size(); ++i) {
+  for (unsigned i = from; i < to && i < text.size(); ++i) {
     char const c = text[i];
     if (escape) {
       escape = false;
-      continue;
-    }
-    if (inString) {
+    } else if (open) {
       if (c == '\\') {
         escape = true;
-        continue;
+      } else if (c == '"') {
+        open.reset();
       }
-      if (c == '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (c == '"') {
-      inString = true;
+    } else if (c == '"') {
+      open = i;
+    } else if (outside(i)) {
+      break;
     }
   }
-  return inString;
-}
-
-/** If \p offset is inside a string, index of the opening `"` (byte offset). */
-auto openingDoubleQuoteBefore(llvm::StringRef text, unsigned offset) -> std::optional<unsigned> {
-  if (offset == 0U || !isInsideDoubleQuotedString(text, offset)) {
-    return std::nullopt;
-  }
-  bool inString = false;
-  bool escape = false;
-  std::optional<unsigned> currentOpen;
-  for (unsigned i = 0; i < offset && i < text.size(); ++i) {
-    char const c = text[i];
-    if (escape) {
-      escape = false;
-      continue;
-    }
-    if (inString) {
-      if (c == '\\') {
-        escape = true;
-        continue;
-      }
-      if (c == '"') {
-        inString = false;
-        currentOpen = std::nullopt;
-      }
-      continue;
-    }
-    if (c == '"') {
-      inString = true;
-      currentOpen = i;
-    }
-  }
-  return currentOpen;
+  return open;
 }
 
 auto lineStartOffsetAt(llvm::StringRef text, unsigned pos) -> unsigned {
-  unsigned start = 0U;
-  for (unsigned i = 0; i < pos && i < text.size(); ++i) {
-    if (text[i] == '\n') {
-      start = i + 1U;
-    }
-  }
-  return start;
+  return static_cast<unsigned>(text.take_front(pos).rfind('\n') + 1U); // npos + 1 == 0
 }
 
-auto endsWithWholeWord(llvm::StringRef text, llvm::StringRef word) -> bool {
-  text = text.rtrim(" \t\r");
-  if (text.size() < word.size() || !text.ends_with(word)) {
-    return false;
+/** If \p offset is inside the string of an import path (`from "…"` or `import "…"`, not in a `//`
+ * comment), the offset of that string's opening quote. */
+auto importPathStringStart(llvm::StringRef text, unsigned offset) -> std::optional<unsigned> {
+  std::optional<unsigned> const openQuote =
+      scanStrings(text, 0U, offset, [](unsigned) -> bool { return false; });
+  if (!openQuote || *openQuote == 0U) {
+    return std::nullopt;
   }
-  if (text.size() == word.size()) {
-    return true;
-  }
-  return !isIdentChar(text[text.size() - word.size() - 1U]);
-}
-
-auto cursorInReturnEnumContext(llvm::StringRef text, const CompletionContext& ctx) -> bool {
-  unsigned const lineStart = lineStartOffsetAt(text, ctx.prefixStart);
-  llvm::StringRef const beforePrefix = text.slice(lineStart, ctx.prefixStart);
-  return endsWithWholeWord(beforePrefix, "return");
-}
-
-/** True if a `//` line comment begins before \p openQuoteIdx on the same line (outside strings). */
-auto lineCommentBeforeOnSameLine(llvm::StringRef text, unsigned lineStart, unsigned openQuoteIdx)
-    -> bool {
-  bool inString = false;
-  bool escape = false;
-  for (unsigned i = lineStart; i < openQuoteIdx && i < text.size(); ++i) {
-    char const c = text[i];
-    if (escape) {
-      escape = false;
-      continue;
-    }
-    if (inString) {
-      if (c == '\\') {
-        escape = true;
-        continue;
-      }
-      if (c == '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (c == '"') {
-      inString = true;
-      continue;
-    }
-    if (c == '/' && i + 1U < text.size() && text[i + 1U] == '/') {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** True if the string starting at \p openQuoteIdx is an import path (`from "…"` or `import "…"`).
- */
-auto isImportPathStringContext(llvm::StringRef text, unsigned openQuoteIdx) -> bool {
-  if (openQuoteIdx == 0U) {
-    return false;
-  }
-  unsigned const lineStart = lineStartOffsetAt(text, openQuoteIdx);
-  if (lineCommentBeforeOnSameLine(text, lineStart, openQuoteIdx)) {
-    return false;
-  }
-  llvm::StringRef const before = text.slice(0, openQuoteIdx);
-  return endsWithImportKeyword(before, "from") || endsWithImportKeyword(before, "import");
-}
-
-auto lspPositionAtBufferOffset(llvm::StringRef utf8Text, unsigned offset) -> ::lsp::Position {
-  offset = std::min(offset, static_cast<unsigned>(utf8Text.size()));
-  unsigned line = 0U;
-  std::size_t lineStart = 0U;
-  for (unsigned i = 0; i < offset; ++i) {
-    if (utf8Text[i] == '\n') {
-      ++line;
-      lineStart = static_cast<std::size_t>(i) + 1U;
-    }
-  }
-  return ::lsp::Position{
-      .line = line,
-      .character = static_cast<unsigned>(static_cast<std::size_t>(offset) - lineStart),
-  };
+  bool inLineComment = false;
+  (void) scanStrings(text, lineStartOffsetAt(text, *openQuote), *openQuote,
+                     [&](unsigned i) -> bool {
+                       inLineComment = text.substr(i).starts_with("//");
+                       return inLineComment;
+                     });
+  llvm::StringRef const before = text.take_front(*openQuote);
+  bool const afterKeyword =
+      endsWithWholeWord(before, "from") || endsWithWholeWord(before, "import");
+  return !inLineComment && afterKeyword ? openQuote : std::nullopt;
 }
 
 auto resolveImportPathScanDirectory(const std::string& mainFilePath, llvm::StringRef dirSuffix)
     -> std::optional<std::filesystem::path> {
-  if (mainFilePath.empty()) {
-    return std::nullopt;
-  }
   std::filesystem::path scanDir = std::filesystem::path(mainFilePath).parent_path();
-  llvm::StringRef rest = dirSuffix;
-  while (!rest.empty()) {
-    llvm::StringRef part;
-    std::size_t const slash = rest.find('/');
-    if (slash == llvm::StringRef::npos) {
-      part = rest;
-      rest = {};
-    } else {
-      part = rest.take_front(slash);
-      rest = rest.drop_front(slash + 1U);
-    }
-    if (part.empty() || part == ".") {
-      continue;
-    }
+  llvm::SmallVector<llvm::StringRef, 4> parts;
+  dirSuffix.split(parts, '/', -1, false);
+  for (llvm::StringRef part : parts) {
     if (part == "..") {
       scanDir = scanDir.parent_path();
-      continue;
+    } else if (part != ".") {
+      scanDir /= std::string(part);
     }
-    scanDir /= std::string(part);
   }
   std::error_code ec;
   if (!std::filesystem::is_directory(scanDir, ec)) {
@@ -348,99 +168,61 @@ auto resolveImportPathScanDirectory(const std::string& mainFilePath, llvm::Strin
   return scanDir;
 }
 
-auto importPathCompletionItems(llvm::StringRef text, unsigned offset,
+/** Directories and `.les` files for the import path being typed in the string that opens at
+ * \p openQuote. */
+auto importPathCompletionItems(llvm::StringRef text, unsigned openQuote, unsigned offset,
                                const std::string& mainFilePath)
     -> std::vector<::lsp::CompletionItem> {
   std::vector<::lsp::CompletionItem> items;
   if (mainFilePath.empty()) {
     return items;
   }
-  std::optional<unsigned> const openQ = openingDoubleQuoteBefore(text, offset);
-  if (!openQ.has_value()) {
-    return items;
-  }
-  if (!isImportPathStringContext(text, *openQ)) {
-    return items;
-  }
-  unsigned const pathStart = *openQ + 1U;
-  if (pathStart > offset) {
-    return items;
-  }
+  unsigned const pathStart = openQuote + 1U;
   llvm::StringRef const partial = text.slice(pathStart, offset);
-  llvm::StringRef dirSuffix;
-  llvm::StringRef namePrefix;
   std::size_t const lastSlash = partial.rfind('/');
-  if (lastSlash == llvm::StringRef::npos) {
-    dirSuffix = {};
-    namePrefix = partial;
-  } else {
-    dirSuffix = partial.take_front(lastSlash);
-    namePrefix = partial.drop_front(lastSlash + 1U);
-  }
+  bool const hasDir = lastSlash != llvm::StringRef::npos;
+  llvm::StringRef const dirSuffix = hasDir ? partial.take_front(lastSlash) : llvm::StringRef();
+  llvm::StringRef const namePrefix = hasDir ? partial.drop_front(lastSlash + 1U) : partial;
   std::optional<std::filesystem::path> const scanDir =
       resolveImportPathScanDirectory(mainFilePath, dirSuffix);
   if (!scanDir.has_value()) {
     return items;
   }
 
-  std::vector<std::pair<std::string, bool>> matches;
+  // (is a file, label): sorted, directories come first.
+  std::vector<std::pair<bool, std::string>> matches;
   try {
     for (std::filesystem::directory_entry const& ent :
          std::filesystem::directory_iterator(*scanDir)) {
-      std::filesystem::path const& p = ent.path();
-      std::string const name = p.filename().string();
-      if (!name.empty() && name[0] == '.') {
+      std::string label = ent.path().filename().string();
+      bool const isDir = ent.is_directory();
+      if (label.starts_with('.') || (!isDir && ent.path().extension() != ".les")) {
         continue;
       }
-      bool isDir = false;
-      std::string label;
-      if (ent.is_directory()) {
-        isDir = true;
-        label = name + "/";
-      } else if (p.extension() == ".les") {
-        label = name;
-      } else {
-        continue;
+      if (isDir) {
+        label += "/";
       }
-      if (!namePrefix.empty() && !startsWith(label, std::string(namePrefix))) {
-        continue;
+      if (llvm::StringRef(label).starts_with(namePrefix)) {
+        matches.emplace_back(!isDir, std::move(label));
       }
-      matches.push_back({std::move(label), isDir});
     }
   } catch (const std::filesystem::filesystem_error&) {
     return items;
   }
-  std::sort(
-      matches.begin(), matches.end(),
-      [](const std::pair<std::string, bool>& a, const std::pair<std::string, bool>& b) -> bool {
-        if (a.second != b.second) {
-          return a.second;
-        }
-        return a.first < b.first;
-      });
+  std::ranges::sort(matches);
 
-  ::lsp::Position const rangeStart = lspPositionAtBufferOffset(text, pathStart);
-  ::lsp::Position const rangeEnd = lspPositionAtBufferOffset(text, offset);
-  ::lsp::Range const replaceRange{.start = rangeStart, .end = rangeEnd};
-
-  for (auto const& [label, isDir] : matches) {
-    std::string newPath;
-    if (dirSuffix.empty()) {
-      newPath = label;
-    } else {
-      newPath = std::string(dirSuffix);
-      newPath.push_back('/');
-      newPath += label;
-    }
+  ::lsp::Range const replaceRange{.start = lspPositionAtBufferOffset(text, pathStart),
+                                  .end = lspPositionAtBufferOffset(text, offset)};
+  for (auto const& [isFile, label] : matches) {
+    std::string newPath = hasDir ? std::string(dirSuffix) + "/" + label : label;
     ::lsp::CompletionItem item;
     item.label = label;
     // Clients filter against filterText using the text between the replace range start and the
     // cursor (often the full partial path). Using only `label` (e.g. `class.les`) makes
     // `nested/clas` match nothing after a backspace; full path keeps prefix filtering correct.
-    item.filterText = ::lsp::Opt<::lsp::String>(std::string(newPath));
-    item.kind = ::lsp::Opt<::lsp::CompletionItemKindEnum>(isDir ? ::lsp::CompletionItemKind::Folder
-                                                                : ::lsp::CompletionItemKind::File);
-    item.sortText = ::lsp::Opt<::lsp::String>(std::string(isDir ? "0" : "1") + label);
+    item.filterText = newPath;
+    item.kind = ::lsp::Opt<::lsp::CompletionItemKindEnum>(isFile ? Kind::File : Kind::Folder);
+    item.sortText = (isFile ? "1" : "0") + label;
     item.textEdit = ::lsp::Opt<::lsp::OneOf<::lsp::TextEdit, ::lsp::InsertReplaceEdit>>(
         ::lsp::TextEdit{.range = replaceRange, .newText = std::move(newPath)});
     items.push_back(std::move(item));
@@ -449,85 +231,51 @@ auto importPathCompletionItems(llvm::StringRef text, unsigned offset,
 }
 
 auto splitChain(const std::string& chain) -> std::vector<std::string> {
-  std::vector<std::string> parts;
-  std::string current;
-  for (char ch : chain) {
-    if (ch == '.') {
-      if (!current.empty()) {
-        parts.push_back(current);
-        current.clear();
-      }
-    } else {
-      current.push_back(ch);
-    }
+  llvm::SmallVector<llvm::StringRef, 4> parts;
+  llvm::StringRef(chain).split(parts, '.', -1, false);
+  std::vector<std::string> out;
+  for (llvm::StringRef part : parts) {
+    out.push_back(part.str());
   }
-  if (!current.empty()) {
-    parts.push_back(current);
-  }
-  return parts;
+  return out;
 }
 
+/** `name(param: T, ...) -> R` for a function, else the type. */
 auto symbolDetail(Value* value, SymbolTable* root) -> std::string {
   if (value == nullptr || value->getType() == nullptr) {
     return {};
   }
   Type* type = value->getType();
-  if (type->is(BaseType::TY_FUNCTION)) {
-    std::ostringstream oss;
-    oss << value->getName() << "(";
-    auto fields = type->getFields();
-    for (size_t i = 0; i < fields.size(); ++i) {
-      if (i > 0U) {
-        oss << ", ";
-      }
-      oss << fields[i]->name << ": " << formatTypeName(fields[i]->type, root);
-    }
-    oss << ")";
-    if (type->getReturnType() != nullptr && !type->getReturnType()->is(BaseType::TY_VOID)) {
-      oss << " -> " << formatTypeName(type->getReturnType(), root);
-    }
-    return oss.str();
+  if (!type->is(BaseType::TY_FUNCTION)) {
+    return formatTypeName(type, root);
   }
-  return formatTypeName(type, root);
+  std::string detail = value->getName() + "(";
+  for (const auto& [i, field] : llvm::enumerate(type->getFields())) {
+    detail += (i > 0U ? ", " : "") + field->name + ": " + formatTypeName(field->type, root);
+  }
+  detail += ")";
+  if (type->getReturnType() != nullptr && !type->getReturnType()->is(BaseType::TY_VOID)) {
+    detail += " -> " + formatTypeName(type->getReturnType(), root);
+  }
+  return detail;
 }
 
-auto candidateKindForValue(Value* value) -> ::lsp::CompletionItemKind {
+auto candidateKindForValue(Value* value) -> Kind {
   if (value == nullptr || value->getType() == nullptr) {
-    return ::lsp::CompletionItemKind::Text;
+    return Kind::Text;
   }
   switch (value->getCategory()) {
   case ValueCategory::CALLABLE_SYMBOL:
-    return ::lsp::CompletionItemKind::Function;
+    return Kind::Function;
   case ValueCategory::TYPE_SYMBOL:
-    return value->getType()->is(BaseType::TY_ENUM) ? ::lsp::CompletionItemKind::Enum
-                                                   : ::lsp::CompletionItemKind::Class;
+    return value->getType()->is(BaseType::TY_ENUM) ? Kind::Enum : Kind::Class;
   case ValueCategory::MODULE_SYMBOL:
-    return ::lsp::CompletionItemKind::Module;
+    return Kind::Module;
   case ValueCategory::ADDRESSABLE_STORAGE:
   case ValueCategory::DIRECT_VALUE:
-    return ::lsp::CompletionItemKind::Variable;
+    return Kind::Variable;
   }
-  return ::lsp::CompletionItemKind::Text;
-}
-
-auto activeScopeForOffset(const AnalysisResult& result, unsigned offset) -> SymbolTable* {
-  if (result.rootScope == nullptr || result.parser == nullptr || result.sourceMgr == nullptr) {
-    return nullptr;
-  }
-  lesma::Compound* ast = result.parser->getAst();
-  if (ast == nullptr) {
-    return result.rootScope.get();
-  }
-  InnermostFunc inner =
-      findInnermostFuncContaining(ast, offset, result.sourceMgr.get(), result.mainBufferId);
-  if (inner.func != nullptr) {
-    if (Value* funcSym = inner.func->getResolvedSymbol()) {
-      if (funcSym->getBodyScope() != nullptr) {
-        return funcSym->getBodyScope();
-      }
-    }
-  }
-  return result.rootScope.get();
+  return Kind::Text;
 }
 
 auto extractCompletionContext(llvm::StringRef text, unsigned offset) -> CompletionContext {
@@ -569,81 +317,53 @@ auto reanalyzeWithCompletionPlaceholder(const AnalysisResult& result, llvm::Stri
   return analyze(std::move(options));
 }
 
-auto lookupName(SymbolTable* scope, SymbolTable* root, const std::string& name) -> Value* {
-  if (scope != nullptr) {
-    if (Value* value = scope->lookup(name)) {
-      return value;
-    }
-  }
-  return root != nullptr ? root->lookup(name) : nullptr;
+auto returnTypeOf(const Value* function) -> Type* {
+  return function != nullptr && function->getType() != nullptr
+             ? function->getType()->getReturnType()
+             : nullptr;
 }
 
-void addCandidate(std::vector<CompletionCandidate>& out, std::unordered_set<std::string>& seen,
-                  CompletionCandidate candidate);
-auto resolveMemberFieldType(Type* baseType, const std::string& name) -> Type*;
-
-auto indexedOccurrenceTypeAtStartOffset(const AnalysisResult& result, const std::string& name,
-                                        unsigned startOffset) -> Type* {
-  Type* bestType = nullptr;
-  unsigned bestLen = 0U;
-  for (const IndexedSymbolOccurrence& occurrence : result.index.symbolOccurrences) {
-    if (occurrence.name != name || !occurrence.span.isValid()) {
-      continue;
-    }
-    unsigned const occStart = static_cast<unsigned>(
-        occurrence.span.Start.getPointer() -
-        result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-    if (occStart != startOffset) {
-      continue;
-    }
-    unsigned const occEnd = static_cast<unsigned>(
-        occurrence.span.End.getPointer() -
-        result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-    unsigned const occLen = occEnd > occStart ? occEnd - occStart : 0U;
-    Type* candidateType = occurrence.flowSensitiveType != nullptr ? occurrence.flowSensitiveType
-                                                                  : occurrence.resolvedType;
-    if (candidateType != nullptr && (bestType == nullptr || occLen < bestLen)) {
-      bestType = candidateType;
-      bestLen = occLen;
+auto resolveMemberFieldType(Type* baseType, const std::string& name) -> Type* {
+  baseType = pointee(baseType);
+  if (baseType == nullptr ||
+      (!baseType->is(BaseType::TY_CLASS) && !baseType->is(BaseType::TY_ENUM))) {
+    return nullptr;
+  }
+  if (Type* fieldType = TypeUtils::findTypeInFields(baseType, name)) {
+    return fieldType;
+  }
+  if (baseType->is(BaseType::TY_CLASS)) {
+    for (Type* current = baseType; current != nullptr; current = current->getClassSuperclass()) {
+      if (Field* staticField = TypeUtils::findStaticFieldInClass(current, name)) {
+        return staticField->type;
+      }
     }
   }
-  return bestType;
+  return nullptr;
 }
 
 auto resolvedTypeForCompletionExpr(const Expression* expr) -> Type* {
-  if (expr == nullptr) {
-    return nullptr;
-  }
   if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     Value* resolved = lit->getResolvedSymbol();
-    if (resolved != nullptr && resolved->getType() != nullptr) {
-      return lit->getLspFlowSensitiveType() != nullptr ? lit->getLspFlowSensitiveType()
-                                                       : resolved->getType();
-    }
-    return nullptr;
-  }
-  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
-    Value* resolved = call->getResolvedSymbol();
-    return resolved != nullptr && resolved->getType() != nullptr
-               ? resolved->getType()->getReturnType()
-               : nullptr;
-  }
-  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
-    Type* baseType = resolvedTypeForCompletionExpr(dot->getLeft());
-    if (baseType == nullptr) {
+    if (resolved == nullptr || resolved->getType() == nullptr) {
       return nullptr;
     }
-    if (baseType->is(BaseType::TY_PTR) && baseType->getElementType() != nullptr) {
-      baseType = baseType->getElementType();
+    return lit->getLspFlowSensitiveType() != nullptr ? lit->getLspFlowSensitiveType()
+                                                     : resolved->getType();
+  }
+  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
+    return returnTypeOf(call->getResolvedSymbol());
+  }
+  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
+    Type* baseType = pointee(resolvedTypeForCompletionExpr(dot->getLeft()));
+    if (baseType == nullptr) {
+      return nullptr;
     }
     if (auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight())) {
       return resolveMemberFieldType(baseType, rightLit->getValue());
     }
     if (auto const* rightCall = llvm::dyn_cast_if_present<FuncCall>(dot->getRight())) {
-      Value* resolved = rightCall->getResolvedSymbol();
-      return resolved != nullptr && resolved->getType() != nullptr
-                 ? resolved->getType()->getReturnType()
-                 : nullptr;
+      return returnTypeOf(rightCall->getResolvedSymbol());
     }
   }
   if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
@@ -655,450 +375,54 @@ auto resolvedTypeForCompletionExpr(const Expression* expr) -> Type* {
   return nullptr;
 }
 
-void appendMatchWalkStmt(const AnalysisResult& result, unsigned offset,
-                         std::vector<CompletionCandidate>& out,
-                         std::unordered_set<std::string>& seen, const Statement* stmt);
-
-void appendMatchWalkExpr(const AnalysisResult& result, unsigned offset,
-                         std::vector<CompletionCandidate>& out,
-                         std::unordered_set<std::string>& seen, const Expression* expr) {
-  if (expr == nullptr || !expr->getSpan().isValid()) {
-    return;
-  }
-  unsigned const start = static_cast<unsigned>(
-      expr->getSpan().Start.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  unsigned const end = static_cast<unsigned>(
-      expr->getSpan().End.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  if (offset < start || offset > end) {
-    return;
-  }
-  if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, match->getScrutinee());
-    Type* matchType = resolvedTypeForCompletionExpr(match->getScrutinee());
-    for (const MatchArm& arm : match->getArms()) {
-      if (arm.body == nullptr || !arm.body->getSpan().isValid()) {
-        continue;
-      }
-      unsigned const patternStart = static_cast<unsigned>(
-          arm.pattern.span.Start.getPointer() -
-          result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-      unsigned const armStart = static_cast<unsigned>(
-          arm.body->getSpan().Start.getPointer() -
-          result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-      unsigned const armEnd = static_cast<unsigned>(
-          arm.body->getSpan().End.getPointer() -
-          result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-      if (matchType != nullptr && matchType->is(BaseType::TY_ENUM) && offset >= patternStart &&
-          offset <= armStart) {
-        for (EnumVariant* variant : matchType->getEnumVariants()) {
-          if (variant == nullptr) {
-            continue;
-          }
-          addCandidate(out, seen,
-                       CompletionCandidate{.label = variant->name,
-                                           .kind = ::lsp::CompletionItemKind::EnumMember,
-                                           .detail = matchType->getDisplayName(),
-                                           .documentation = {}});
-        }
-      }
-      if (offset < armStart || offset > armEnd) {
-        continue;
-      }
-      Type* enumType = arm.pattern.resolvedEnumType;
-      if (enumType != nullptr) {
-        const auto& variants = enumType->getEnumVariants();
-        if (arm.pattern.resolvedVariantIndex < variants.size() &&
-            variants[arm.pattern.resolvedVariantIndex] != nullptr) {
-          const auto& payloadTypes = variants[arm.pattern.resolvedVariantIndex]->payloadTypes;
-          for (size_t i = 0; i < arm.pattern.bindings.size() && i < payloadTypes.size(); ++i) {
-            if (arm.pattern.bindings[i] == "_") {
-              continue;
-            }
-            addCandidate(out, seen,
-                         CompletionCandidate{
-                             .label = arm.pattern.bindings[i],
-                             .kind = ::lsp::CompletionItemKind::Variable,
-                             .detail = formatTypeName(payloadTypes[i], result.rootScope.get()),
-                             .documentation = {}});
-          }
-        }
-      }
-      appendMatchWalkExpr(result, offset, out, seen, arm.body.get());
-      if (arm.pattern.kind == MatchPatternKind::VALUE && arm.pattern.valueExpr != nullptr) {
-        appendMatchWalkExpr(result, offset, out, seen, arm.pattern.valueExpr.get());
-      }
-    }
-    return;
-  }
-  if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
-    appendMatchWalkStmt(result, offset, out, seen, blockExpr->getBody());
-    appendMatchWalkExpr(result, offset, out, seen, blockExpr->getTailExpr());
-    return;
-  }
-  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
-    for (Expression* arg : call->getArguments()) {
-      appendMatchWalkExpr(result, offset, out, seen, arg);
-    }
-    return;
-  }
-  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, dot->getLeft());
-    appendMatchWalkExpr(result, offset, out, seen, dot->getRight());
-    return;
-  }
-  if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, binary->getLeft());
-    appendMatchWalkExpr(result, offset, out, seen, binary->getRight());
-    return;
-  }
-  if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, unary->getExpression());
-    return;
-  }
-  if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, castOp->getExpression());
-    return;
-  }
-  if (auto const* isOp = llvm::dyn_cast_if_present<IsOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, isOp->getLeft());
-    return;
-  }
-  if (auto const* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, subscript->getLeft());
-    appendMatchWalkExpr(result, offset, out, seen, subscript->getIndex());
-    return;
-  }
-  if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, callExpr->getCallee());
-    for (Expression* arg : callExpr->getArguments()) {
-      appendMatchWalkExpr(result, offset, out, seen, arg);
-    }
-    return;
-  }
-  if (auto const* list = llvm::dyn_cast_if_present<ListLiteral>(expr)) {
-    for (Expression* el : list->getElements()) {
-      appendMatchWalkExpr(result, offset, out, seen, el);
-    }
-    return;
-  }
-  if (auto const* dict = llvm::dyn_cast_if_present<DictLiteral>(expr)) {
-    for (Expression* key : dict->getKeys()) {
-      appendMatchWalkExpr(result, offset, out, seen, key);
-    }
-    for (Expression* val : dict->getValues()) {
-      appendMatchWalkExpr(result, offset, out, seen, val);
-    }
-    return;
-  }
-  if (auto const* tup = llvm::dyn_cast_if_present<TupleLiteral>(expr)) {
-    for (Expression* el : tup->getElements()) {
-      appendMatchWalkExpr(result, offset, out, seen, el);
-    }
-    return;
-  }
-  if (auto const* interp = llvm::dyn_cast_if_present<StringInterpolation>(expr)) {
-    for (Expression* el : interp->getExprs()) {
-      appendMatchWalkExpr(result, offset, out, seen, el);
-    }
-  }
-}
-
-void appendMatchWalkStmt(const AnalysisResult& result, unsigned offset,
-                         std::vector<CompletionCandidate>& out,
-                         std::unordered_set<std::string>& seen, const Statement* stmt) {
-  if (stmt == nullptr || !stmt->getSpan().isValid()) {
-    return;
-  }
-  unsigned const start = static_cast<unsigned>(
-      stmt->getSpan().Start.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  unsigned const end = static_cast<unsigned>(
-      stmt->getSpan().End.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  if (offset < start || offset > end) {
-    return;
-  }
-  if (auto const* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, exprStmt->getExpression());
-  } else if (auto const* varDecl = llvm::dyn_cast_if_present<VarDecl>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, varDecl->getValue());
-  } else if (auto const* assign = llvm::dyn_cast_if_present<Assignment>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, assign->getLeftHandSide());
-    appendMatchWalkExpr(result, offset, out, seen, assign->getRightHandSide());
-  } else if (auto const* ifNode = llvm::dyn_cast_if_present<If>(stmt)) {
-    for (Expression* cond : ifNode->getConds()) {
-      appendMatchWalkExpr(result, offset, out, seen, cond);
-    }
-    for (Compound* block : ifNode->getBlocks()) {
-      appendMatchWalkStmt(result, offset, out, seen, block);
-    }
-  } else if (auto const* whileNode = llvm::dyn_cast_if_present<While>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, whileNode->getCond());
-    appendMatchWalkStmt(result, offset, out, seen, whileNode->getBlock());
-  } else if (auto const* forIn = llvm::dyn_cast_if_present<ForIn>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, forIn->getIterable());
-    appendMatchWalkStmt(result, offset, out, seen, forIn->getBlock());
-  } else if (auto const* ret = llvm::dyn_cast_if_present<Return>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, ret->getValue());
-  } else if (auto const* defer = llvm::dyn_cast_if_present<Defer>(stmt)) {
-    appendMatchWalkStmt(result, offset, out, seen, defer->getStatement());
-  } else if (auto const* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
-    for (Statement* child : compound->getChildren()) {
-      appendMatchWalkStmt(result, offset, out, seen, child);
-    }
-  } else if (auto const* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
-    appendMatchWalkStmt(result, offset, out, seen, func->getBody());
-  } else if (auto const* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-    for (VarDecl* field : klass->getFields()) {
-      appendMatchWalkStmt(result, offset, out, seen, field);
-    }
-    for (FuncDecl* method : klass->getMethods()) {
-      appendMatchWalkStmt(result, offset, out, seen, method);
-    }
-  } else if (auto const* en = llvm::dyn_cast_if_present<Enum>(stmt)) {
-    for (FuncDecl* method : en->getMethods()) {
-      appendMatchWalkStmt(result, offset, out, seen, method);
-    }
-  }
-}
-
-void appendMatchArmBindingCandidatesAtOffset(const AnalysisResult& result, unsigned offset,
-                                             std::vector<CompletionCandidate>& out,
-                                             std::unordered_set<std::string>& seen) {
-  if (result.parser == nullptr || result.sourceMgr == nullptr) {
-    return;
-  }
-  Compound* ast = result.parser->getAst();
-  if (ast == nullptr) {
-    return;
-  }
-  for (Statement* stmt : ast->getChildren()) {
-    appendMatchWalkStmt(result, offset, out, seen, stmt);
-  }
-}
-
-auto lookupImportedModuleSymbol(const AnalysisResult& result, const std::string& alias,
-                                const std::string& symbolName) -> Value* {
+/** The analysis of the module imported as \p alias, if it was typechecked. */
+auto importedModuleForAlias(const AnalysisResult& result, const std::string& alias)
+    -> ImportedModuleAnalysis* {
   auto pathIt = result.importAliasToPath.find(alias);
   if (pathIt == result.importAliasToPath.end()) {
     return nullptr;
   }
   auto moduleIt = result.importedModules.find(pathIt->second);
-  if (moduleIt == result.importedModules.end() || moduleIt->second == nullptr ||
-      moduleIt->second->rootScope == nullptr) {
-    return nullptr;
-  }
-  Value* value = moduleIt->second->rootScope->lookup(symbolName);
-  if (value == nullptr || !value->isExported()) {
-    return nullptr;
-  }
-  return value;
+  return moduleIt != result.importedModules.end() && moduleIt->second != nullptr &&
+                 moduleIt->second->rootScope != nullptr
+             ? moduleIt->second.get()
+             : nullptr;
 }
 
-auto resolveMemberFieldType(Type* baseType, const std::string& name) -> Type* {
-  if (baseType == nullptr) {
-    return nullptr;
-  }
-  if (baseType->is(BaseType::TY_PTR) && baseType->getElementType() != nullptr) {
-    baseType = baseType->getElementType();
-  }
-  if (!baseType->is(BaseType::TY_CLASS) && !baseType->is(BaseType::TY_ENUM)) {
-    return nullptr;
-  }
-  Type* t = TypeUtils::findTypeInFields(baseType, name);
-  if (t != nullptr) {
-    return t;
-  }
-  if (baseType->is(BaseType::TY_CLASS)) {
-    for (Type* currentType = baseType; currentType != nullptr;
-         currentType = currentType->getClassSuperclass()) {
-      if (Field* sf = TypeUtils::findStaticFieldInClass(currentType, name); sf != nullptr) {
-        return sf->type;
-      }
-    }
-  }
-  return nullptr;
+auto lookupImportedModuleSymbol(const AnalysisResult& result, const std::string& alias,
+                                const std::string& symbolName) -> Value* {
+  ImportedModuleAnalysis* module = importedModuleForAlias(result, alias);
+  Value* value = module != nullptr ? module->rootScope->lookup(symbolName) : nullptr;
+  return value != nullptr && value->isExported() ? value : nullptr;
 }
 
-/** Resolves the type denoted by `chain` before a member-completion dot: local/root `lookupName`,
- *  qualified imports (`alias.ExportedName` via \p result), nested type fields, and repeated
- *  `TY_IMPORT` steps when an import alias is bound in scope. */
-[[nodiscard]] auto resolveCompletionMemberChainType(const AnalysisResult& result,
-                                                    const std::string& chain, unsigned chainStart,
-                                                    SymbolTable* scope, SymbolTable* root)
-    -> Type* {
-  std::vector<std::string> const parts = splitChain(chain);
-  if (parts.empty()) {
-    return nullptr;
-  }
-  Type* ty = indexedOccurrenceTypeAtStartOffset(result, parts[0], chainStart);
-  Value* v = nullptr;
-  if (ty == nullptr) {
-    v = lookupName(scope, root, parts[0]);
-  }
-  size_t idx = 1U;
-  if (v == nullptr && ty == nullptr && parts.size() >= 2U) {
-    v = lookupImportedModuleSymbol(result, parts[0], parts[1]);
-    if (v != nullptr) {
-      idx = 2U;
-    }
-  }
-  if (v == nullptr && ty == nullptr) {
-    return nullptr;
-  }
-  if (ty == nullptr) {
-    ty = v->getType();
-  }
-  if (ty != nullptr && ty->is(BaseType::TY_IMPORT) && v == nullptr) {
-    v = lookupName(scope, root, parts[0]);
-    if (v == nullptr) {
-      return nullptr;
-    }
-  }
-  while (idx < parts.size()) {
-    if (ty != nullptr && ty->is(BaseType::TY_IMPORT)) {
-      v = lookupImportedModuleSymbol(result, v->getName(), parts[idx]);
-      if (v == nullptr) {
-        return nullptr;
-      }
-      ty = v->getType();
-      ++idx;
-      continue;
-    }
-    ty = resolveMemberFieldType(ty, parts[idx]);
-    if (ty == nullptr) {
-      return nullptr;
-    }
-    ++idx;
-  }
-  return ty;
-}
-
-/** True when completing after `ClassName.` / `mod.Class.` where the receiver denotes a class type
- *  (static members and `new`), not other type symbols (e.g. enums) or instance chains. */
-[[nodiscard]] auto memberCompletionUsesTypeNameContext(const AnalysisResult& result,
-                                                       SymbolTable* scope, SymbolTable* root,
-                                                       const std::string& memberChain,
-                                                       unsigned memberChainStart) -> bool {
-  Type* const ty =
-      resolveCompletionMemberChainType(result, memberChain, memberChainStart, scope, root);
-  return ty != nullptr && ty->is(BaseType::TY_CLASS);
-}
-
-auto resolveChainType(const AnalysisResult& result, const std::string& chain, unsigned chainStart,
-                      SymbolTable* scope, SymbolTable* root) -> Type* {
-  return resolveCompletionMemberChainType(result, chain, chainStart, scope, root);
-}
-
-/** When the receiver is `self`, resolve the innermost enclosing nominal instance type. */
-auto resolveSelfReceiverType(Compound* ast, unsigned offset, llvm::SourceMgr* srcMgr,
-                             unsigned bufferId, SymbolTable* root) -> Type* {
-  if (ast == nullptr || root == nullptr) {
-    return nullptr;
-  }
-  InnermostFunc inner = findInnermostFuncContaining(ast, offset, srcMgr, bufferId);
-  if (inner.enclosingClass != nullptr) {
-    return root->lookupType(inner.enclosingClass->getIdentifier());
-  }
-  if (inner.enclosingEnum != nullptr) {
-    return root->lookupType(inner.enclosingEnum->getIdentifier());
-  }
-  return nullptr;
-}
-
-void addCandidate(std::vector<CompletionCandidate>& out, std::unordered_set<std::string>& seen,
-                  CompletionCandidate candidate);
-
-auto findTraitDeclNamed(AnalysisResult& result, Compound* mainAst, const std::string& name)
-    -> TraitDecl* {
-  auto scanCompound = [&name](Compound* compound) -> TraitDecl* {
-    if (compound == nullptr) {
-      return nullptr;
-    }
-    for (Statement* stmt : compound->getChildren()) {
-      if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
-        if (tr->getIdentifier() == name) {
+auto findTraitDeclNamed(AnalysisResult& result, const Compound* mainAst, const std::string& name)
+    -> const TraitDecl* {
+  auto scanCompound = [&name](const Compound* compound) -> const TraitDecl* {
+    if (compound != nullptr) {
+      for (Statement* stmt : compound->getChildren()) {
+        if (auto const* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt);
+            tr != nullptr && tr->getIdentifier() == name) {
           return tr;
         }
       }
     }
     return nullptr;
   };
-  if (TraitDecl* tr = scanCompound(mainAst); tr != nullptr) {
+  if (const TraitDecl* tr = scanCompound(mainAst)) {
     return tr;
   }
-  for (const auto& entry : result.importedModules) {
-    if (entry.second == nullptr || entry.second->parser == nullptr) {
-      continue;
-    }
-    Compound* modAst = entry.second->parser->getAst();
-    if (TraitDecl* tr = scanCompound(modAst); tr != nullptr) {
-      return tr;
-    }
-  }
-  return nullptr;
-}
-
-auto findClassDeclarationInCompound(Compound* compound, llvm::SMRange declarationSpan,
-                                    llvm::SourceMgr* srcMgr, unsigned bufferId) -> Class*;
-
-auto findClassDeclarationInStatement(Statement* stmt, llvm::SMRange declarationSpan,
-                                     llvm::SourceMgr* srcMgr, unsigned bufferId) -> Class* {
-  if (stmt == nullptr) {
-    return nullptr;
-  }
-  if (auto* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
-    return findClassDeclarationInCompound(compound, declarationSpan, srcMgr, bufferId);
-  }
-  if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-    if (smRangesEqual(srcMgr, bufferId, klass->getNameSpan(), declarationSpan)) {
-      return klass;
-    }
-    for (FuncDecl* method : klass->getMethods()) {
-      if (Class* nested = findClassDeclarationInCompound(method->getBody(), declarationSpan, srcMgr,
-                                                         bufferId)) {
-        return nested;
+  for (const auto& [path, module] : result.importedModules) {
+    if (module != nullptr && module->parser != nullptr) {
+      if (const TraitDecl* tr = scanCompound(module->parser->getAst())) {
+        return tr;
       }
     }
-    return nullptr;
-  }
-  if (auto* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
-    return findClassDeclarationInCompound(func->getBody(), declarationSpan, srcMgr, bufferId);
-  }
-  if (auto* ifNode = llvm::dyn_cast_if_present<If>(stmt)) {
-    for (Compound* block : ifNode->getBlocks()) {
-      if (Class* nested =
-              findClassDeclarationInCompound(block, declarationSpan, srcMgr, bufferId)) {
-        return nested;
-      }
-    }
-    return nullptr;
-  }
-  if (auto* whileNode = llvm::dyn_cast_if_present<While>(stmt)) {
-    return findClassDeclarationInCompound(whileNode->getBlock(), declarationSpan, srcMgr, bufferId);
-  }
-  if (auto* defer = llvm::dyn_cast_if_present<Defer>(stmt)) {
-    return findClassDeclarationInStatement(defer->getStatement(), declarationSpan, srcMgr,
-                                           bufferId);
   }
   return nullptr;
 }
 
-auto findClassDeclarationInCompound(Compound* compound, llvm::SMRange declarationSpan,
-                                    llvm::SourceMgr* srcMgr, unsigned bufferId) -> Class* {
-  if (compound == nullptr) {
-    return nullptr;
-  }
-  for (Statement* child : compound->getChildren()) {
-    if (Class* klass = findClassDeclarationInStatement(child, declarationSpan, srcMgr, bufferId)) {
-      return klass;
-    }
-  }
-  return nullptr;
-}
-
+/** Where \p classType is declared: recorded on the type, else on its symbol in \p root. */
 auto declarationIdentityForType(Type* classType, SymbolTable* root)
     -> std::optional<IndexedDeclarationIdentity> {
   if (classType == nullptr) {
@@ -1114,15 +438,14 @@ auto declarationIdentityForType(Type* classType, SymbolTable* root)
     return std::nullopt;
   }
   for (Value* symbol : root->getSymbols()) {
-    if (symbol == nullptr || symbol->getCategory() != ValueCategory::TYPE_SYMBOL ||
-        symbol->getType() == nullptr || !symbol->getType()->isEqual(classType) ||
-        !symbol->getDeclarationSpan().isValid() || symbol->getDeclarationFilePath().empty()) {
-      continue;
+    if (symbol != nullptr && symbol->getCategory() == ValueCategory::TYPE_SYMBOL &&
+        symbol->getType() != nullptr && symbol->getType()->isEqual(classType) &&
+        symbol->getDeclarationSpan().isValid() && !symbol->getDeclarationFilePath().empty()) {
+      return IndexedDeclarationIdentity{
+          .filePath = symbol->getDeclarationFilePath(),
+          .span = symbol->getDeclarationSpan(),
+      };
     }
-    return IndexedDeclarationIdentity{
-        .filePath = symbol->getDeclarationFilePath(),
-        .span = symbol->getDeclarationSpan(),
-    };
   }
   return std::nullopt;
 }
@@ -1132,414 +455,412 @@ auto genericSpecializationBaseName(Type* classType) -> std::optional<std::string
   if (classType == nullptr || !classType->is(BaseType::TY_CLASS)) {
     return std::nullopt;
   }
-  std::string const& dn = classType->getDisplayName();
-  if (dn.empty()) {
-    return std::nullopt;
-  }
-  size_t const angle = dn.find('<');
+  std::string const& displayName = classType->getDisplayName();
+  size_t const angle = displayName.find('<');
   if (angle == std::string::npos) {
     return std::nullopt;
   }
-  return std::string(dn.substr(0U, angle));
+  return displayName.substr(0U, angle);
 }
 
-auto findTopLevelClassByName(Compound* compound, std::string_view name) -> Class* {
-  if (compound == nullptr) {
-    return nullptr;
-  }
-  for (Statement* stmt : compound->getChildren()) {
-    if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-      if (klass->getIdentifier() == name) {
-        return klass;
+/** Everything one completion request works with; the `append*` members add the candidates of one
+ * source each. */
+class CompletionBuilder {
+  AnalysisResult& result;
+  AnalysisView view;
+  unsigned offset;
+  SymbolTable* root;
+  /** The function the cursor is in, and its class or enum. */
+  InnermostFunc cursorContext;
+  Candidates candidates;
+
+  /** Type an indexed occurrence of \p name starting at \p startOffset has (flow-narrowed if
+   * known); the shortest occurrence when several start there. */
+  [[nodiscard]] auto indexedOccurrenceTypeAt(const std::string& name, unsigned startOffset) const
+      -> Type* {
+    Type* bestType = nullptr;
+    unsigned bestLen = 0U;
+    for (const IndexedSymbolOccurrence& occurrence : view.index->symbolOccurrences) {
+      if (occurrence.name != name || !occurrence.span.isValid() ||
+          view.offsetOf(occurrence.span.Start) != startOffset) {
+        continue;
+      }
+      unsigned const end = view.offsetOf(occurrence.span.End);
+      unsigned const len = end > startOffset ? end - startOffset : 0U;
+      Type* type = occurrence.flowSensitiveType != nullptr ? occurrence.flowSensitiveType
+                                                           : occurrence.resolvedType;
+      if (type != nullptr && (bestType == nullptr || len < bestLen)) {
+        bestType = type;
+        bestLen = len;
       }
     }
+    return bestType;
   }
-  return nullptr;
-}
 
-auto findClassDeclarationForType(AnalysisResult& result, Type* classType, Compound* fallbackAst,
-                                 SymbolTable* root) -> Class* {
-  if (std::optional<IndexedDeclarationIdentity> declaration =
-          declarationIdentityForType(classType, root)) {
-    if (std::optional<AnalysisView> analysis =
-            findAnalysisViewForPath(result, declaration->filePath)) {
-      if (Class* klass = findClassDeclarationInCompound(analysis->ast, declaration->span,
-                                                        analysis->sourceMgr, analysis->bufferId)) {
-        return klass;
-      }
-      if (std::optional<std::string> baseName = genericSpecializationBaseName(classType)) {
-        if (Class* klass = findTopLevelClassByName(analysis->ast, *baseName)) {
-          return klass;
+  [[nodiscard]] auto lookupName(SymbolTable* scope, const std::string& name) const -> Value* {
+    Value* value = scope->lookup(name);
+    return value != nullptr ? value : root->lookup(name);
+  }
+
+  auto findClassDeclarationForType(Type* classType) -> const Class* {
+    if (std::optional<IndexedDeclarationIdentity> declaration =
+            declarationIdentityForType(classType, root)) {
+      if (std::optional<AnalysisView> analysis =
+              findAnalysisViewForPath(result, declaration->filePath)) {
+        const Class* found = nullptr;
+        auto visit = [&](const AST* node) -> bool {
+          if (auto const* klass = llvm::dyn_cast<Class>(node);
+              found == nullptr && klass != nullptr &&
+              smRangesEqual(analysis->sourceMgr, analysis->bufferId, klass->getNameSpan(),
+                            declaration->span)) {
+            found = klass;
+          }
+          return found == nullptr;
+        };
+        walkAst(analysis->ast, visit);
+        if (found != nullptr) {
+          return found;
+        }
+        if (std::optional<std::string> baseName = genericSpecializationBaseName(classType)) {
+          if (const Class* klass = findTopLevelClass(analysis->ast, *baseName)) {
+            return klass;
+          }
         }
       }
     }
-  }
-  if (fallbackAst == nullptr || root == nullptr) {
-    return nullptr;
-  }
-  for (Statement* stmt : fallbackAst->getChildren()) {
-    auto* klass = llvm::dyn_cast_if_present<Class>(stmt);
-    if (klass == nullptr) {
-      continue;
-    }
-    Type* fallbackType = root->lookupType(klass->getIdentifier());
-    if (fallbackType != nullptr && fallbackType->isEqual(classType)) {
-      return klass;
-    }
-    if (fallbackType != nullptr && fallbackType->is(BaseType::TY_CLASS) &&
-        !klass->getGenericParams().empty()) {
-      if (std::optional<std::string> baseName = genericSpecializationBaseName(classType);
-          baseName.has_value() && *baseName == klass->getIdentifier()) {
+    // No recorded declaration: a top-level class of this file with that type, or (for a
+    // specialization) the generic class with its base name.
+    for (Statement* stmt : view.ast->getChildren()) {
+      auto const* klass = llvm::dyn_cast_if_present<Class>(stmt);
+      Type* type = klass != nullptr ? root->lookupType(klass->getIdentifier()) : nullptr;
+      if (type == nullptr) {
+        continue;
+      }
+      if (type->isEqual(classType) ||
+          (type->is(BaseType::TY_CLASS) && !klass->getGenericParams().empty() &&
+           genericSpecializationBaseName(classType) == klass->getIdentifier())) {
         return klass;
       }
     }
+    return nullptr;
   }
-  return nullptr;
-}
 
-void appendMethodsForClass(AnalysisResult& result, Class* klass, SymbolTable* root,
-                           Class* completionEnclosingClass, bool completingOnTypeName,
-                           std::vector<CompletionCandidate>& out,
-                           std::unordered_set<std::string>& seen) {
-  if (klass == nullptr) {
-    return;
-  }
-  AnalysisView const mainView = makeAnalysisView(result);
-  for (FuncDecl* method : klass->getMethods()) {
-    if (method == nullptr) {
-      continue;
-    }
-    if (method->getName() == "new") {
-      if (!completingOnTypeName) {
+  /** A method is offered after `TypeName.` when it is static or `new`, after a value otherwise;
+   * private ones only inside their own class. */
+  void appendMethodsForClass(const Class* klass, bool completingOnTypeName) {
+    for (FuncDecl* method : klass->getMethods()) {
+      if (method == nullptr ||
+          (method->getName() == "new" || method->getIsStatic()) != completingOnTypeName ||
+          (method->getIsPrivate() && klass != cursorContext.enclosingClass)) {
         continue;
       }
-    } else if (method->getIsStatic()) {
-      if (!completingOnTypeName) {
-        continue;
-      }
-    } else if (completingOnTypeName) {
-      continue;
+      Value* methodValue = method->getResolvedSymbol();
+      candidates.add(method->getName(), Kind::Method, symbolDetail(methodValue, root),
+                     documentationCommentAboveDeclaration(result, methodValue, view));
     }
-    if (method->getIsPrivate() && klass != completionEnclosingClass) {
-      continue;
-    }
-    Value* methodValue = method->getResolvedSymbol();
-    addCandidate(
-        out, seen,
-        CompletionCandidate{
-            .label = method->getName(),
-            .kind = ::lsp::CompletionItemKind::Method,
-            .detail = symbolDetail(methodValue, root),
-            .documentation = documentationCommentAboveDeclaration(result, methodValue, mainView),
-        });
-  }
-}
-
-void appendModuleMembersForAlias(AnalysisResult& result, const std::string& alias,
-                                 std::vector<CompletionCandidate>& out,
-                                 std::unordered_set<std::string>& seen) {
-  auto pathIt = result.importAliasToPath.find(alias);
-  if (pathIt == result.importAliasToPath.end()) {
-    return;
-  }
-  auto moduleIt = result.importedModules.find(pathIt->second);
-  if (moduleIt == result.importedModules.end() || moduleIt->second == nullptr ||
-      moduleIt->second->rootScope == nullptr) {
-    return;
-  }
-  SymbolTable* moduleScope = moduleIt->second->rootScope.get();
-  AnalysisView const moduleView = makeAnalysisView(*moduleIt->second);
-  for (Value* value : moduleScope->getSymbols()) {
-    if (value == nullptr || !value->isExported()) {
-      continue;
-    }
-    addCandidate(
-        out, seen,
-        CompletionCandidate{
-            .label = value->getName(),
-            .kind = candidateKindForValue(value),
-            .detail = symbolDetail(value, moduleScope),
-            .documentation = documentationCommentAboveDeclaration(result, value, moduleView),
-        });
-  }
-}
-
-void addCandidate(std::vector<CompletionCandidate>& out, std::unordered_set<std::string>& seen,
-                  CompletionCandidate candidate) {
-  if (candidate.label.empty() || !seen.insert(candidate.label).second) {
-    return;
-  }
-  out.push_back(std::move(candidate));
-}
-
-void appendTraitRequirementMethods(AnalysisResult& result, Type* classType, Compound* mainAst,
-                                   SymbolTable* root, TraitDecl* completionEnclosingTrait,
-                                   bool completingOnTypeName, std::vector<CompletionCandidate>& out,
-                                   std::unordered_set<std::string>& seen) {
-  if (classType == nullptr || root == nullptr) {
-    return;
-  }
-  if (completingOnTypeName) {
-    return;
-  }
-  AnalysisView const mainView = makeAnalysisView(result);
-  // Match appendMembersForType: receivers like `self` are ptr-to-class; impl lists live on the
-  // class.
-  if (classType->is(BaseType::TY_PTR) && classType->getElementType() != nullptr) {
-    classType = classType->getElementType();
-  }
-  if (!classType->is(BaseType::TY_CLASS)) {
-    return;
-  }
-  for (const std::string& traitName : classType->getImplTraitNames()) {
-    TraitDecl* tr = findTraitDeclNamed(result, mainAst, traitName);
-    if (tr == nullptr) {
-      continue;
-    }
-    for (FuncDecl* req : tr->getRequirements()) {
-      if (req == nullptr || req->getName() == "new") {
-        continue;
-      }
-      if (req->getIsPrivate() && tr != completionEnclosingTrait) {
-        continue;
-      }
-      Value* methodValue = req->getResolvedSymbol();
-      addCandidate(
-          out, seen,
-          CompletionCandidate{
-              .label = req->getName(),
-              .kind = ::lsp::CompletionItemKind::Method,
-              .detail = symbolDetail(methodValue, root),
-              .documentation = documentationCommentAboveDeclaration(result, methodValue, mainView),
-          });
-    }
-  }
-}
-
-/** `__buffer<T>` (TY_ARRAY): same dot-call surface as `list<T>` in codegen
- * (`callListMethodByName`). */
-void appendBuiltinBufferListMethodCandidates(Type* bufferType, SymbolTable* root,
-                                             std::vector<CompletionCandidate>& out,
-                                             std::unordered_set<std::string>& seen) {
-  Type* elementType = bufferType != nullptr ? bufferType->getElementType() : nullptr;
-  std::string const elemStr =
-      elementType != nullptr ? formatTypeName(elementType, root) : std::string{"?"};
-
-  auto detailForName = [&](std::string_view name) -> std::string {
-    if (name == "len") {
-      return "len() -> int";
-    }
-    if (name == "clear") {
-      return "clear() -> void";
-    }
-    if (name == "push") {
-      return "push(value: " + elemStr + ") -> void";
-    }
-    if (name == "pop") {
-      return "pop() -> " + elemStr;
-    }
-    if (name == "copy") {
-      return "copy() -> " + formatBufferArrayTypeName(bufferType, root);
-    }
-    return std::string{name};
-  };
-
-  for (std::string_view name : OperatorUtils::BUILTIN_LIST_METHOD_NAMES) {
-    addCandidate(out, seen,
-                 CompletionCandidate{.label = std::string{name},
-                                     .kind = ::lsp::CompletionItemKind::Method,
-                                     .detail = detailForName(name),
-                                     .documentation = {}});
-  }
-}
-
-void appendMembersForType(AnalysisResult& result, Type* baseType, Compound* ast, SymbolTable* root,
-                          Class* completionEnclosingClass, bool completingOnTypeName,
-                          std::vector<CompletionCandidate>& out,
-                          std::unordered_set<std::string>& seen) {
-  if (baseType == nullptr) {
-    return;
-  }
-  if (baseType->is(BaseType::TY_PTR) && baseType->getElementType() != nullptr) {
-    baseType = baseType->getElementType();
-  }
-  if (baseType->is(BaseType::TY_ARRAY)) {
-    appendBuiltinBufferListMethodCandidates(baseType, root, out, seen);
-    return;
-  }
-  if (!baseType->is(BaseType::TY_CLASS) && !baseType->is(BaseType::TY_ENUM)) {
-    return;
   }
 
-  if (!completingOnTypeName) {
-    for (Field* field : baseType->getFields()) {
+  /** `__buffer<T>` (TY_ARRAY): same dot-call surface as `list<T>` in codegen
+   * (`callListMethodByName`). */
+  void appendBuiltinBufferListMethods(Type* bufferType) {
+    std::string const elem = bufferType->getElementType() != nullptr
+                                 ? formatTypeName(bufferType->getElementType(), root)
+                                 : std::string{"?"};
+    std::array<std::pair<std::string_view, std::string>, 5> const details{{
+        {"len", "len() -> int"},
+        {"clear", "clear() -> void"},
+        {"push", "push(value: " + elem + ") -> void"},
+        {"pop", "pop() -> " + elem},
+        {"copy", "copy() -> " + formatBufferArrayTypeName(bufferType, root)},
+    }};
+    for (std::string_view name : OperatorUtils::BUILTIN_LIST_METHOD_NAMES) {
+      auto const* detail =
+          llvm::find_if(details, [&](const auto& entry) -> bool { return entry.first == name; });
+      candidates.add(std::string{name}, Kind::Method,
+                     detail != details.end() ? detail->second : std::string{name});
+    }
+  }
+
+  void appendFields(const std::vector<Field*>& fields, Kind kind) {
+    for (Field* field : fields) {
       if (field == nullptr) {
         continue;
       }
       if (Value* decl = field->getDeclarationSymbol(); decl != nullptr && decl->isPrivateMember()) {
         continue;
       }
-      addCandidate(out, seen,
-                   CompletionCandidate{.label = field->name,
-                                       .kind = baseType->is(BaseType::TY_ENUM)
-                                                   ? ::lsp::CompletionItemKind::EnumMember
-                                                   : ::lsp::CompletionItemKind::Field,
-                                       .detail = formatTypeName(field->type, root),
-                                       .documentation = {}});
+      candidates.add(field->name, kind, formatTypeName(field->type, root));
     }
   }
 
-  if (!baseType->is(BaseType::TY_CLASS) || root == nullptr) {
-    return;
+public:
+  CompletionBuilder(AnalysisResult& result, const AnalysisView& view, unsigned offset)
+      : result(result), view(view), offset(offset), root(view.rootScope),
+        cursorContext(findInnermostFuncContaining(view, offset)) {}
+
+  [[nodiscard]] auto items(llvm::StringRef prefix) const -> std::vector<::lsp::CompletionItem> {
+    return candidates.toItems(prefix);
   }
-  if (completingOnTypeName) {
-    for (Type* ty = baseType; ty != nullptr; ty = ty->getClassSuperclass()) {
-      for (Field* sf : ty->getStaticFields()) {
-        if (sf == nullptr) {
-          continue;
-        }
-        if (Value* decl = sf->getDeclarationSymbol(); decl != nullptr && decl->isPrivateMember()) {
-          continue;
-        }
-        addCandidate(out, seen,
-                     CompletionCandidate{.label = sf->name,
-                                         .kind = ::lsp::CompletionItemKind::Field,
-                                         .detail = formatTypeName(sf->type, root),
-                                         .documentation = {}});
+
+  /** Resolves the type denoted by the chain \p parts before a member-completion dot: an indexed
+   *  occurrence at \p chainStart, a local/root name, qualified imports (`alias.ExportedName`),
+   *  nested type fields, and repeated `TY_IMPORT` steps when an import alias is bound in scope. */
+  [[nodiscard]] auto resolveMemberChainType(const std::vector<std::string>& parts,
+                                            unsigned chainStart) const -> Type* {
+    if (parts.empty()) {
+      return nullptr;
+    }
+    SymbolTable* const scope = scopeAt(view, offset);
+    Type* ty = indexedOccurrenceTypeAt(parts[0], chainStart);
+    Value* v = ty == nullptr ? lookupName(scope, parts[0]) : nullptr;
+    size_t idx = 1U;
+    if (v == nullptr && ty == nullptr && parts.size() >= 2U) {
+      v = lookupImportedModuleSymbol(result, parts[0], parts[1]);
+      idx = 2U;
+    }
+    if (v == nullptr && ty == nullptr) {
+      return nullptr;
+    }
+    if (ty == nullptr) {
+      ty = v->getType();
+    }
+    if (ty != nullptr && ty->is(BaseType::TY_IMPORT) && v == nullptr) {
+      v = lookupName(scope, parts[0]);
+      if (v == nullptr) {
+        return nullptr;
       }
     }
-  }
-  // Walk inheritance chain so subclass completion includes superclass methods (deduped by `seen`).
-  for (Type* ty = baseType; ty != nullptr; ty = ty->getClassSuperclass()) {
-    if (Class* klass = findClassDeclarationForType(result, ty, ast, root)) {
-      appendMethodsForClass(result, klass, root, completionEnclosingClass, completingOnTypeName,
-                            out, seen);
-    }
-  }
-}
-
-void appendScopeSymbols(AnalysisResult& result, SymbolTable* scope, SymbolTable* root,
-                        std::vector<CompletionCandidate>& out,
-                        std::unordered_set<std::string>& seen) {
-  AnalysisView const mainView = makeAnalysisView(result);
-  for (SymbolTable* current = scope; current != nullptr; current = current->getParent()) {
-    for (Value* value : current->getSymbols()) {
-      if (value == nullptr) {
+    for (; idx < parts.size() && ty != nullptr; ++idx) {
+      if (!ty->is(BaseType::TY_IMPORT)) {
+        ty = resolveMemberFieldType(ty, parts[idx]);
         continue;
       }
-      addCandidate(
-          out, seen,
-          CompletionCandidate{
-              .label = value->getName(),
-              .kind = candidateKindForValue(value),
-              .detail = symbolDetail(value, root),
-              .documentation = documentationCommentAboveDeclaration(result, value, mainView),
-          });
+      v = lookupImportedModuleSymbol(result, v->getName(), parts[idx]);
+      if (v == nullptr) {
+        return nullptr;
+      }
+      ty = v->getType();
+    }
+    return ty;
+  }
+
+  /** `self.` resolves to the enclosing class or enum. */
+  [[nodiscard]] auto selfType() const -> Type* {
+    if (cursorContext.enclosingClass != nullptr) {
+      return root->lookupType(cursorContext.enclosingClass->getIdentifier());
+    }
+    return cursorContext.enclosingEnum != nullptr
+               ? root->lookupType(cursorContext.enclosingEnum->getIdentifier())
+               : nullptr;
+  }
+
+  /** Candidates a `match` around the cursor offers: the scrutinee's enum variants while a pattern
+   * is being written, and the bindings of the arm the cursor is in. */
+  void appendMatchArmBindings() {
+    auto visit = [&](const AST* node) -> bool {
+      llvm::SMRange const span = node->getSpan();
+      if (!span.isValid() || offset < view.offsetOf(span.Start) ||
+          offset > view.offsetOf(span.End)) {
+        return false;
+      }
+      auto const* match = llvm::dyn_cast<MatchExpr>(node);
+      if (match == nullptr) {
+        return true;
+      }
+      Type* matchType = resolvedTypeForCompletionExpr(match->getScrutinee());
+      for (const MatchArm& arm : match->getArms()) {
+        if (arm.body == nullptr || !arm.body->getSpan().isValid()) {
+          continue;
+        }
+        unsigned const armStart = view.offsetOf(arm.body->getSpan().Start);
+        if (matchType != nullptr && matchType->is(BaseType::TY_ENUM) &&
+            offset >= view.offsetOf(arm.pattern.span.Start) && offset <= armStart) {
+          for (EnumVariant* variant : matchType->getEnumVariants()) {
+            if (variant != nullptr) {
+              candidates.add(variant->name, Kind::EnumMember, matchType->getDisplayName());
+            }
+          }
+        }
+        Type* enumType = arm.pattern.resolvedEnumType;
+        if (offset < armStart || offset > view.offsetOf(arm.body->getSpan().End) ||
+            enumType == nullptr) {
+          continue;
+        }
+        const auto& variants = enumType->getEnumVariants();
+        if (arm.pattern.resolvedVariantIndex >= variants.size() ||
+            variants[arm.pattern.resolvedVariantIndex] == nullptr) {
+          continue;
+        }
+        const auto& payloadTypes = variants[arm.pattern.resolvedVariantIndex]->payloadTypes;
+        for (size_t i = 0; i < arm.pattern.bindings.size() && i < payloadTypes.size(); ++i) {
+          if (arm.pattern.bindings[i] != "_") {
+            candidates.add(arm.pattern.bindings[i], Kind::Variable,
+                           formatTypeName(payloadTypes[i], root));
+          }
+        }
+      }
+      return true;
+    };
+    // Top-level statements, not the root: only nodes whose span contains the cursor are entered.
+    for (Statement* stmt : view.ast->getChildren()) {
+      walkAst(stmt, visit);
     }
   }
-}
 
-void appendReturnEnumVariants(const InnermostFunc& cursorContext, SymbolTable* root,
-                              std::vector<CompletionCandidate>& out,
-                              std::unordered_set<std::string>& seen) {
-  if (cursorContext.func == nullptr) {
-    return;
-  }
-  Value* funcSymbol = cursorContext.func->getResolvedSymbol();
-  if (funcSymbol == nullptr || funcSymbol->getType() == nullptr ||
-      !funcSymbol->getType()->is(BaseType::TY_FUNCTION)) {
-    return;
-  }
-  Type* returnType = funcSymbol->getType()->getReturnType();
-  if (returnType == nullptr) {
-    return;
-  }
-  if (returnType->is(BaseType::TY_PTR) && returnType->getElementType() != nullptr) {
-    returnType = returnType->getElementType();
-  }
-  if (!returnType->is(BaseType::TY_ENUM)) {
-    return;
-  }
-  std::string const detail = !returnType->getDisplayName().empty()
-                                 ? returnType->getDisplayName()
-                                 : formatTypeName(returnType, root);
-  for (EnumVariant* variant : returnType->getEnumVariants()) {
-    if (variant == nullptr) {
-      continue;
+  /** Exported symbols of the module imported as \p alias. */
+  void appendModuleMembers(const std::string& alias) {
+    ImportedModuleAnalysis* module = importedModuleForAlias(result, alias);
+    if (module == nullptr) {
+      return;
     }
-    addCandidate(out, seen,
-                 CompletionCandidate{.label = variant->name,
-                                     .kind = ::lsp::CompletionItemKind::EnumMember,
-                                     .detail = detail,
-                                     .documentation = {}});
+    AnalysisView const moduleView = makeAnalysisView(*module);
+    for (Value* value : module->rootScope->getSymbols()) {
+      if (value != nullptr && value->isExported()) {
+        candidates.add(value->getName(), candidateKindForValue(value),
+                       symbolDetail(value, moduleView.rootScope),
+                       documentationCommentAboveDeclaration(result, value, moduleView));
+      }
+    }
   }
-}
 
-void appendKeywords(std::vector<CompletionCandidate>& out, std::unordered_set<std::string>& seen) {
-  static constexpr std::array<std::string_view, 31> keywords = {
-      "and",   "as",     "async", "await",  "break",  "class",  "continue", "defer",
-      "else",  "enum",   "export", "extern", "for",    "func",   "from",     "if",
-      "import", "in",    "is",    "let",    "match",  "not",    "or",       "overload",
-      "private", "return", "static", "super", "this",  "var",    "while",
+  /** Fields and methods of \p baseType: instance members after a value, static ones and `new`
+   * when completing after the class's name. */
+  void appendMembersForType(Type* baseType, bool completingOnTypeName) {
+    baseType = pointee(baseType);
+    if (baseType == nullptr) {
+      return;
+    }
+    if (baseType->is(BaseType::TY_ARRAY)) {
+      appendBuiltinBufferListMethods(baseType);
+      return;
+    }
+    bool const isClass = baseType->is(BaseType::TY_CLASS);
+    if (!isClass && !baseType->is(BaseType::TY_ENUM)) {
+      return;
+    }
+    if (!completingOnTypeName) {
+      appendFields(baseType->getFields(), isClass ? Kind::Field : Kind::EnumMember);
+    }
+    if (!isClass) {
+      return;
+    }
+    // Walk the inheritance chain so a subclass also offers its superclasses' members (the first
+    // candidate for a name wins).
+    if (completingOnTypeName) {
+      for (Type* ty = baseType; ty != nullptr; ty = ty->getClassSuperclass()) {
+        appendFields(ty->getStaticFields(), Kind::Field);
+      }
+    }
+    for (Type* ty = baseType; ty != nullptr; ty = ty->getClassSuperclass()) {
+      if (const Class* klass = findClassDeclarationForType(ty)) {
+        appendMethodsForClass(klass, completingOnTypeName);
+      }
+    }
+  }
+
+  /** Requirements of the traits \p classType implements; private ones only inside the trait
+   * \p enclosingTrait itself. */
+  void appendTraitRequirementMethods(Type* classType, const TraitDecl* enclosingTrait) {
+    // Match appendMembersForType: receivers like `self` are ptr-to-class; impl lists live on the
+    // class.
+    classType = pointee(classType);
+    if (classType == nullptr || !classType->is(BaseType::TY_CLASS)) {
+      return;
+    }
+    for (const std::string& traitName : classType->getImplTraitNames()) {
+      const TraitDecl* tr = findTraitDeclNamed(result, view.ast, traitName);
+      if (tr == nullptr) {
+        continue;
+      }
+      for (FuncDecl* req : tr->getRequirements()) {
+        if (req == nullptr || req->getName() == "new" ||
+            (req->getIsPrivate() && tr != enclosingTrait)) {
+          continue;
+        }
+        Value* methodValue = req->getResolvedSymbol();
+        candidates.add(req->getName(), Kind::Method, symbolDetail(methodValue, root),
+                       documentationCommentAboveDeclaration(result, methodValue, view));
+      }
+    }
+  }
+
+  /** Every symbol visible at the cursor. */
+  void appendScopeSymbols() {
+    for (SymbolTable* scope = scopeAt(view, offset); scope != nullptr; scope = scope->getParent()) {
+      for (Value* value : scope->getSymbols()) {
+        if (value != nullptr) {
+          candidates.add(value->getName(), candidateKindForValue(value), symbolDetail(value, root),
+                         documentationCommentAboveDeclaration(result, value, view));
+        }
+      }
+    }
+  }
+
+  /** After `return` in a function that returns an enum: the enum's variants. */
+  void appendReturnEnumVariants() {
+    Value* funcSymbol =
+        cursorContext.func != nullptr ? cursorContext.func->getResolvedSymbol() : nullptr;
+    if (funcSymbol == nullptr || funcSymbol->getType() == nullptr ||
+        !funcSymbol->getType()->is(BaseType::TY_FUNCTION)) {
+      return;
+    }
+    Type* const returnType = pointee(funcSymbol->getType()->getReturnType());
+    if (returnType == nullptr || !returnType->is(BaseType::TY_ENUM)) {
+      return;
+    }
+    std::string const detail = !returnType->getDisplayName().empty()
+                                   ? returnType->getDisplayName()
+                                   : formatTypeName(returnType, root);
+    for (EnumVariant* variant : returnType->getEnumVariants()) {
+      if (variant != nullptr) {
+        candidates.add(variant->name, Kind::EnumMember, detail);
+      }
+    }
+  }
+
+  void appendKeywords() {
+    static constexpr std::array<std::string_view, 31> KEYWORDS = {
+        "async",   "await",  "and",    "as",     "break", "class", "continue", "defer",
+        "else",    "enum",   "export", "extern", "for",   "func",  "from",     "if",
+        "import",  "in",     "is",     "let",    "match", "not",   "or",       "overload",
+        "private", "return", "static", "super",  "this",  "var",   "while",
+    };
+    static constexpr std::array<std::string_view, 3> LITERALS = {"false", "null", "true"};
+    static constexpr std::array<std::string_view, 11> BUILTIN_TYPES = {
+        "bool",  "float", "float32", "float64", "int",  "int8",
+        "int16", "int32", "int64",   "str",     "void",
+    };
+    for (std::string_view keyword : KEYWORDS) {
+      candidates.add(std::string(keyword), Kind::Keyword);
+    }
+    for (std::string_view literal : LITERALS) {
+      candidates.add(std::string(literal), Kind::Value);
+    }
+    for (std::string_view builtinType : BUILTIN_TYPES) {
+      candidates.add(std::string(builtinType), Kind::Class, "built-in type");
+    }
+  }
+};
+
+/** Innermost `trait` declaration whose source span contains \p offset (for private req
+ * filtering). */
+[[nodiscard]] auto findInnermostTraitDeclContaining(const AnalysisView& view, unsigned offset)
+    -> const TraitDecl* {
+  const TraitDecl* best = nullptr;
+  unsigned bestLen = std::numeric_limits<unsigned>::max();
+  auto visit = [&](const AST* node) -> bool {
+    if (auto const* tr = llvm::dyn_cast<TraitDecl>(node);
+        tr != nullptr && view.contains(tr->getSpan(), offset)) {
+      unsigned const len = view.offsetOf(tr->getSpan().End) - view.offsetOf(tr->getSpan().Start);
+      if (len < bestLen) {
+        best = tr;
+        bestLen = len;
+      }
+    }
+    return true;
   };
-  static constexpr std::array<std::string_view, 3> literals = {"false", "null", "true"};
-  static constexpr std::array<std::string_view, 11> builtinTypes = {
-      "bool",  "float", "float32", "float64", "int",  "int8",
-      "int16", "int32", "int64",   "str",     "void",
-  };
-  for (std::string_view keyword : keywords) {
-    addCandidate(out, seen,
-                 CompletionCandidate{.label = std::string(keyword),
-                                     .kind = ::lsp::CompletionItemKind::Keyword,
-                                     .detail = {},
-                                     .documentation = {}});
-  }
-  for (std::string_view literal : literals) {
-    addCandidate(out, seen,
-                 CompletionCandidate{.label = std::string(literal),
-                                     .kind = ::lsp::CompletionItemKind::Value,
-                                     .detail = {},
-                                     .documentation = {}});
-  }
-  for (std::string_view builtinType : builtinTypes) {
-    addCandidate(out, seen,
-                 CompletionCandidate{.label = std::string(builtinType),
-                                     .kind = ::lsp::CompletionItemKind::Class,
-                                     .detail = "built-in type",
-                                     .documentation = {}});
-  }
-}
-
-auto toCompletionItems(const std::vector<CompletionCandidate>& candidates,
-                       const std::string& prefix) -> std::vector<::lsp::CompletionItem> {
-  std::vector<::lsp::CompletionItem> items;
-  for (const CompletionCandidate& candidate : candidates) {
-    if (!startsWith(candidate.label, prefix)) {
-      continue;
-    }
-    ::lsp::CompletionItem item;
-    item.label = candidate.label;
-    item.kind = ::lsp::Opt<::lsp::CompletionItemKindEnum>(candidate.kind);
-    if (!candidate.detail.empty()) {
-      item.detail = ::lsp::Opt<::lsp::String>(candidate.detail);
-    }
-    if (!candidate.documentation.empty()) {
-      item.documentation = ::lsp::Opt<::lsp::OneOf<::lsp::String, ::lsp::MarkupContent>>(
-          ::lsp::MarkupContent{.kind = ::lsp::MarkupKindEnum(::lsp::MarkupKind::Markdown),
-                               .value = candidate.documentation});
-    }
-    items.push_back(std::move(item));
-  }
-  std::sort(items.begin(), items.end(),
-            [](const ::lsp::CompletionItem& lhs, const ::lsp::CompletionItem& rhs) -> bool {
-              return lhs.label < rhs.label;
-            });
-  return items;
-}
-
-[[nodiscard]] auto cursorInImportPathString(llvm::StringRef text, unsigned offset) -> bool {
-  std::optional<unsigned> const openQ = openingDoubleQuoteBefore(text, offset);
-  return openQ.has_value() && isImportPathStringContext(text, *openQ);
+  walkAst(view.ast, visit);
+  return best;
 }
 
 } // namespace
@@ -1549,20 +870,15 @@ auto completionItems(AnalysisResult& result, unsigned line, unsigned character)
   if (result.sourceMgr == nullptr) {
     return CompletionOutcome{};
   }
-  llvm::SourceMgr* srcMgr = result.sourceMgr.get();
-  unsigned const bufferId = result.mainBufferId;
-  auto const* buf = srcMgr->getMemoryBuffer(bufferId);
-  if (buf == nullptr) {
-    return CompletionOutcome{};
+  llvm::StringRef const text = result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBuffer();
+  auto const offset =
+      static_cast<unsigned>(bufferByteOffsetFromLspUtf8Position(text, line, character));
+  if (std::optional<unsigned> openQuote = importPathStringStart(text, offset)) {
+    return CompletionOutcome{
+        .items = importPathCompletionItems(text, *openQuote, offset, result.mainFilePath),
+        .isIncomplete = true};
   }
-
-  llvm::StringRef text = buf->getBuffer();
-  unsigned const offset = positionToOffset(text, line, character);
-  if (cursorInImportPathString(text, offset)) {
-    return CompletionOutcome{.items = importPathCompletionItems(text, offset, result.mainFilePath),
-                             .isIncomplete = true};
-  }
-  CompletionContext ctx = extractCompletionContext(text, offset);
+  CompletionContext const ctx = extractCompletionContext(text, offset);
 
   AnalysisResult patchedResult;
   AnalysisResult* activeResult = &result;
@@ -1572,60 +888,38 @@ auto completionItems(AnalysisResult& result, unsigned line, unsigned character)
     patchedResult = reanalyzeWithCompletionPlaceholder(result, text, offset);
     activeResult = &patchedResult;
   }
-
-  if (activeResult->parser == nullptr || activeResult->rootScope == nullptr) {
-    return CompletionOutcome{};
-  }
-  llvm::SourceMgr* activeSrcMgr = activeResult->sourceMgr.get();
-  unsigned const activeBufferId = activeResult->mainBufferId;
-  if (activeSrcMgr == nullptr) {
-    return CompletionOutcome{};
-  }
-  Compound* ast = activeResult->parser->getAst();
-  if (ast == nullptr) {
+  AnalysisView const view = makeAnalysisView(*activeResult);
+  if (!isUsableAnalysis(view)) {
     return CompletionOutcome{};
   }
 
-  SymbolTable* activeScope = activeScopeForOffset(*activeResult, offset);
-  SymbolTable* root = activeResult->rootScope.get();
-
-  InnermostFunc const cursorContext =
-      findInnermostFuncContaining(ast, offset, activeSrcMgr, activeBufferId);
-  Class* const completionEnclosingClass = cursorContext.enclosingClass;
-  TraitDecl* const completionEnclosingTrait =
-      findInnermostTraitDeclContaining(ast, offset, activeSrcMgr, activeBufferId);
-
-  std::vector<CompletionCandidate> candidates;
-  std::unordered_set<std::string> seen;
-
+  CompletionBuilder builder(*activeResult, view, offset);
   if (ctx.isMember) {
-    std::vector<std::string> parts = splitChain(ctx.memberChain);
-    Type* baseType =
-        resolveChainType(*activeResult, ctx.memberChain, ctx.memberChainStart, activeScope, root);
-    if (baseType == nullptr && parts.size() == 1U && parts.front() == "self") {
-      baseType = resolveSelfReceiverType(ast, offset, activeSrcMgr, activeBufferId, root);
+    std::vector<std::string> const parts = splitChain(ctx.memberChain);
+    Type* const chainType = builder.resolveMemberChainType(parts, ctx.memberChainStart);
+    // After `ClassName.` / `mod.Class.` the receiver denotes a class type: static members and
+    // `new`, not instance members.
+    bool const completingOnTypeName = chainType != nullptr && chainType->is(BaseType::TY_CLASS);
+    bool const isSelf = parts.size() == 1U && parts.front() == "self";
+    Type* const baseType = chainType == nullptr && isSelf ? builder.selfType() : chainType;
+    if (parts.size() == 1U) {
+      builder.appendModuleMembers(parts.front());
     }
-    if (parts.size() == 1U && activeResult->importAliasToPath.contains(parts.front())) {
-      appendModuleMembersForAlias(*activeResult, parts.front(), candidates, seen);
+    builder.appendMembersForType(baseType, completingOnTypeName);
+    if (!completingOnTypeName) {
+      builder.appendTraitRequirementMethods(baseType,
+                                            findInnermostTraitDeclContaining(view, offset));
     }
-    bool const completingOnTypeName = memberCompletionUsesTypeNameContext(
-        *activeResult, activeScope, root, ctx.memberChain, ctx.memberChainStart);
-    appendMembersForType(*activeResult, baseType, ast, root, completionEnclosingClass,
-                         completingOnTypeName, candidates, seen);
-    appendTraitRequirementMethods(*activeResult, baseType, ast, root, completionEnclosingTrait,
-                                  completingOnTypeName, candidates, seen);
   } else {
-    appendMatchArmBindingCandidatesAtOffset(*activeResult, offset, candidates, seen);
-    appendScopeSymbols(*activeResult, activeScope != nullptr ? activeScope : root, root, candidates,
-                       seen);
-    if (cursorInReturnEnumContext(text, ctx)) {
-      appendReturnEnumVariants(cursorContext, root, candidates, seen);
+    builder.appendMatchArmBindings();
+    builder.appendScopeSymbols();
+    if (endsWithWholeWord(text.slice(lineStartOffsetAt(text, ctx.prefixStart), ctx.prefixStart),
+                          "return")) {
+      builder.appendReturnEnumVariants();
     }
-    appendKeywords(candidates, seen);
+    builder.appendKeywords();
   }
-
-  return CompletionOutcome{.items = toCompletionItems(candidates, ctx.prefix),
-                           .isIncomplete = false};
+  return CompletionOutcome{.items = builder.items(ctx.prefix), .isIncomplete = false};
 }
 
 } // namespace lesma::lsp_srv

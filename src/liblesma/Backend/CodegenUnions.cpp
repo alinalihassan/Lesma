@@ -1,84 +1,39 @@
 // Codegen: unions, optionals, `any`, `is`/`as` and value conversions (cast).
 #include <algorithm>
-#include <array>
 #include <cctype>
-#include <cstddef>
 #include <exception>
-#include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
-#include <ranges>
 #include <set>
 #include <string>
-#include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include <llvm/ADT/APFloat.h>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/ScopeExit.h>
-#include <llvm/ADT/SmallPtrSet.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/Config/llvm-config.h>
-#include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
-#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
-#include <llvm/ExecutionEngine/Orc/LLJIT.h>
-#include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
 #include <llvm/IR/BasicBlock.h>
-#include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
-#include <llvm/IR/DIBuilder.h>
-#include <llvm/IR/DebugLoc.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
-#include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/GlobalVariable.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
-#include <llvm/IR/Intrinsics.h>
-#include <llvm/IR/LLVMContext.h>
-#include <llvm/IR/Module.h>
-#include <llvm/IR/Value.h>
-#include <llvm/IR/Verifier.h>
-#include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/Casting.h>
-#include <llvm/Support/CodeGen.h>
-#include <llvm/Support/FileSystem.h>
-#include <llvm/Support/MemoryBuffer.h>
-#include <llvm/Support/SourceMgr.h>
-#include <llvm/Support/TargetSelect.h>
-#include <llvm/Target/TargetMachine.h>
-#include <llvm/Target/TargetOptions.h>
-#include <llvm/TargetParser/Host.h>
-#include <llvm/Transforms/Utils/ModuleUtils.h>
-#include <llvm/Transforms/Utils/ValueMapper.h>
 
 #include "Codegen.h"
-#include <nameof.hpp>
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Backend/CodegenError.h"
-#include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Backend/CodegenTypeUtils.h"
 #include "liblesma/Backend/MangleUtils.h"
-#include "liblesma/Common/IntegerLiteralParse.h"
-#include "liblesma/Common/OperatorUtils.h"
-#include "liblesma/Common/Utils.h"
-#include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/Type.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
 #include "liblesma/Token/TokenType.h"
-#include "liblesma/Typecheck/Typechecker.h"
 
 using namespace lesma;
 
 auto Codegen::cgUnionTryGetIsOpVarSymbol(const IsOp* is, SymbolTable* scope) -> lesma::Value* {
-  if (is == nullptr) {
-    return nullptr;
-  }
   const auto* lit = llvm::dyn_cast_if_present<Literal>(is->getLeft());
   if (lit == nullptr || lit->getType() != TokenType::IDENTIFIER) {
     return nullptr;
@@ -114,9 +69,8 @@ auto Codegen::lookupUnionNarrowVariant(lesma::Value* sym) const -> std::optional
   if (!key.declarationSpan.isValid() && key.fallbackAnchor == nullptr) {
     return std::nullopt;
   }
-  for (auto it = unionNarrowVariantStack.rbegin(); it != unionNarrowVariantStack.rend(); ++it) {
-    auto j = it->find(key);
-    if (j != it->end()) {
+  for (const auto& frame : llvm::reverse(unionNarrowVariantStack)) {
+    if (auto j = frame.find(key); j != frame.end()) {
       return j->second;
     }
   }
@@ -137,131 +91,134 @@ auto Codegen::unionVariantIndexOf(lesma::Type* unionTy, lesma::Type* memberTy) c
   return std::nullopt;
 }
 
+auto Codegen::unionNullMemberIndex(lesma::Type* unionTy) -> std::optional<unsigned> {
+  const auto& mem = unionTy->getUnionMembers();
+  auto it = llvm::find_if(
+      mem, [](lesma::Type* m) -> bool { return m != nullptr && m->is(BaseType::TY_NULL); });
+  return it != mem.end() ? std::optional<unsigned>(it - mem.begin()) : std::nullopt;
+}
+
 auto Codegen::fillCodegenUnionNarrowVariantMap(
     const If* node, unsigned blockIndex,
     std::unordered_map<UnionNarrowingStableKey, unsigned, UnionNarrowingStableKeyHash,
                        UnionNarrowingStableKeyEq>& out) -> void {
-  if (blockIndex >= node->getBlocks().size()) {
-    return;
-  }
-  Expression* cond = node->getConds()[blockIndex];
-  if (llvm::dyn_cast_if_present<Else>(cond) != nullptr) {
-    if (blockIndex == 0U) {
-      return;
-    }
-    const std::vector<Expression*> conds = node->getConds();
-    lesma::Value* sym = nullptr;
-    std::set<unsigned> possible;
-    for (unsigned j = 0; j < blockIndex; ++j) {
-      const auto* isJ = llvm::dyn_cast_if_present<IsOp>(conds[j]);
-      if (isJ == nullptr) {
-        continue;
-      }
-      lesma::Value* symJ = cgUnionTryGetIsOpVarSymbol(isJ, scope);
-      if (symJ == nullptr || symJ->getType() == nullptr ||
-          !symJ->getType()->is(BaseType::TY_UNION)) {
-        continue;
-      }
-      if (sym == nullptr) {
-        sym = symJ;
-        const auto& mem = sym->getType()->getUnionMembers();
-        for (unsigned vi = 0; vi < mem.size(); ++vi) {
-          possible.insert(vi);
-        }
-      } else if (symJ != sym) {
-        continue;
-      }
-      lesma::Type* unionTy = sym->getType();
-      lesma::Type* rhsTy = isJ->getResolvedRhsType();
-      if (rhsTy == nullptr) {
-        continue;
-      }
-      if (isJ->getOperator() == TokenType::IS) {
-        if (auto idx = unionVariantIndexOf(unionTy, rhsTy)) {
-          possible.erase(*idx);
-        }
-      } else if (isJ->getOperator() == TokenType::IS_NOT) {
-        if (auto idx = unionVariantIndexOf(unionTy, rhsTy)) {
-          if (possible.contains(*idx)) {
-            possible = {*idx};
-          } else {
-            possible.clear();
-          }
-        }
-      }
-    }
-    if (sym == nullptr || possible.size() != 1U) {
-      return;
-    }
+  const std::vector<Expression*> conds = node->getConds();
+  // The union-typed variable `x` that an `x is T` / `x is not T` condition tests.
+  auto testedUnionVariable = [this](const IsOp* is) -> lesma::Value* {
+    lesma::Value* sym = is != nullptr ? cgUnionTryGetIsOpVarSymbol(is, scope) : nullptr;
+    return sym != nullptr && sym->getType() != nullptr && sym->getType()->is(BaseType::TY_UNION)
+               ? sym
+               : nullptr;
+  };
+  auto narrow = [&out](lesma::Value* sym, unsigned variant) -> void {
     const UnionNarrowingStableKey key = unionNarrowingStableKeyForSymbol(sym);
     if (key.declarationSpan.isValid() || key.fallbackAnchor != nullptr) {
-      out[key] = *possible.begin();
+      out[key] = variant;
+    }
+  };
+  if (!llvm::isa_and_present<Else>(conds[blockIndex])) {
+    const auto* is = llvm::dyn_cast_if_present<IsOp>(conds[blockIndex]);
+    lesma::Value* sym = testedUnionVariable(is);
+    if (sym == nullptr) {
+      return;
+    }
+    auto idx = is->getOperator() == TokenType::IS
+                   ? unionVariantIndexOf(sym->getType(), is->getResolvedRhsType())
+                   : cgUnionComplementMemberIndex(sym->getType(), is->getResolvedRhsType());
+    if (idx.has_value()) {
+      narrow(sym, *idx);
     }
     return;
   }
-  const auto* is = llvm::dyn_cast_if_present<IsOp>(cond);
-  if (is == nullptr) {
-    return;
-  }
-  lesma::Value* sym = cgUnionTryGetIsOpVarSymbol(is, scope);
-  if (sym == nullptr || sym->getType() == nullptr || !sym->getType()->is(BaseType::TY_UNION)) {
-    return;
-  }
-  lesma::Type* rhsTy = is->getResolvedRhsType();
-  if (rhsTy == nullptr) {
-    return;
-  }
-  if (is->getOperator() == TokenType::IS) {
-    if (auto idx = unionVariantIndexOf(sym->getType(), rhsTy)) {
-      const UnionNarrowingStableKey key = unionNarrowingStableKeyForSymbol(sym);
-      if (key.declarationSpan.isValid() || key.fallbackAnchor != nullptr) {
-        out[key] = *idx;
+  // `else`: narrowed when the earlier `is` tests of one variable leave a single member.
+  lesma::Value* sym = nullptr;
+  std::set<unsigned> possible;
+  for (unsigned j = 0; j < blockIndex; ++j) {
+    const auto* isJ = llvm::dyn_cast_if_present<IsOp>(conds[j]);
+    lesma::Value* symJ = testedUnionVariable(isJ);
+    if (symJ == nullptr) {
+      continue;
+    }
+    if (sym == nullptr) {
+      sym = symJ;
+      for (unsigned vi = 0; vi < sym->getType()->getUnionMembers().size(); ++vi) {
+        possible.insert(vi);
       }
+    } else if (symJ != sym) {
+      continue;
     }
-  } else if (is->getOperator() == TokenType::IS_NOT) {
-    if (auto idx = cgUnionComplementMemberIndex(sym->getType(), rhsTy)) {
-      const UnionNarrowingStableKey key = unionNarrowingStableKeyForSymbol(sym);
-      if (key.declarationSpan.isValid() || key.fallbackAnchor != nullptr) {
-        out[key] = *idx;
-      }
+    auto idx = unionVariantIndexOf(sym->getType(), isJ->getResolvedRhsType());
+    if (!idx.has_value()) {
+      continue;
+    }
+    if (isJ->getOperator() == TokenType::IS) {
+      possible.erase(*idx);
+    } else if (possible.contains(*idx)) {
+      possible = {*idx};
+    } else {
+      possible.clear();
     }
   }
+  if (sym != nullptr && possible.size() == 1U) {
+    narrow(sym, *possible.begin());
+  }
+}
+
+auto Codegen::spillToSlot(llvm::Value* value, llvm::Type* type, const std::string& name)
+    -> llvm::Value* {
+  if (value->getType()->isPointerTy()) {
+    return value;
+  }
+  llvm::AllocaInst* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(), type, name);
+  builder->CreateStore(value, slot);
+  return slot;
+}
+
+auto Codegen::emitTagLoad(lesma::Type* taggedTy, llvm::Value* slot, const llvm::Twine& name)
+    -> llvm::Value* {
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(taggedTy));
+  return builder->CreateLoad(st->getElementType(0U),
+                             builder->CreateStructGEP(st, slot, 0U, name + ".ptr"), name);
+}
+
+auto Codegen::coerceToStorageType(llvm::Value* value, llvm::Type* storedTy, bool isSigned,
+                                  const llvm::Twine& name) -> llvm::Value* {
+  llvm::Type* valueTy = value->getType();
+  if (valueTy == storedTy) {
+    return value;
+  }
+  if (valueTy->isIntegerTy() && storedTy->isIntegerTy()) {
+    return builder->CreateIntCast(value, storedTy, isSigned, name + ".ic");
+  }
+  if (valueTy->isFloatingPointTy() && storedTy->isFloatingPointTy()) {
+    return builder->CreateFPCast(value, storedTy, name + ".fc");
+  }
+  const llvm::DataLayout& dl = theModule->getDataLayout();
+  if (dl.getTypeSizeInBits(valueTy) == dl.getTypeSizeInBits(storedTy)) {
+    return builder->CreateBitCast(value, storedTy, name + ".cast");
+  }
+  return nullptr;
 }
 
 auto Codegen::emitUnionPayloadLoadFromSlot(llvm::Value* unionAllocaPtr, lesma::Type* unionTy,
                                            lesma::Type* memberTy) -> llvm::Value* {
-  getOrCreateLlvmType(unionTy);
-  getOrCreateLlvmType(memberTy);
-  auto* st = llvm::cast<llvm::StructType>(unionTy->getLlvmType());
-  llvm::Value* payloadPtr = builder->CreateStructGEP(st, unionAllocaPtr, 1U, "union.payload.ptr");
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(unionTy));
   llvm::Type* memLt = getStoredAggregateFieldLlvmType(memberTy);
-  llvm::Value* typedPtr =
-      builder->CreateBitCast(payloadPtr, llvm::PointerType::get(theModule->getContext(), 0U));
-  return builder->CreateLoad(memLt, typedPtr, "union.payload");
+  llvm::Value* payloadPtr = builder->CreateStructGEP(st, unionAllocaPtr, 1U, "union.payload.ptr");
+  return builder->CreateLoad(memLt, payloadPtr, "union.payload");
 }
 
 auto Codegen::emitEnumPayloadLoadFromSlot(llvm::Value* enumAllocaPtr, lesma::Type* enumTy,
                                           unsigned variantIndex) -> llvm::Value* {
-  if (enumTy == nullptr || !enumTy->is(BaseType::TY_ENUM)) {
-    throw CodegenError({}, "Internal error: emitEnumPayloadLoadFromSlot expects an enum type");
-  }
-  auto variants = enumTy->getEnumVariants();
-  if (variantIndex >= variants.size() || variants[variantIndex] == nullptr) {
-    throw CodegenError(enumTy->getDeclarationSpan(), "Invalid enum variant index");
-  }
-  EnumVariant* variant = variants[variantIndex];
-  if (variant->payloadTypes.empty()) {
+  // Rejects a non-enum type and an invalid variant index.
+  Type* payloadType = getEnumVariantAggregatePayloadType(enumTy, variantIndex);
+  if (payloadType == nullptr) {
     return llvm::UndefValue::get(builder->getInt8Ty());
   }
-  Type* payloadType = getEnumVariantAggregatePayloadType(enumTy, variantIndex);
-  getOrCreateLlvmType(enumTy);
-  getOrCreateLlvmType(payloadType);
-  auto* st = llvm::cast<llvm::StructType>(enumTy->getLlvmType());
-  llvm::Value* payloadPtr = builder->CreateStructGEP(st, enumAllocaPtr, 1U, "enum.payload.ptr");
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(enumTy));
   llvm::Type* payloadLt = getStoredAggregateFieldLlvmType(payloadType);
-  llvm::Value* typedPtr =
-      builder->CreateBitCast(payloadPtr, llvm::PointerType::get(theModule->getContext(), 0U));
-  return builder->CreateLoad(payloadLt, typedPtr, "enum.payload");
+  llvm::Value* payloadPtr = builder->CreateStructGEP(st, enumAllocaPtr, 1U, "enum.payload.ptr");
+  return builder->CreateLoad(payloadLt, payloadPtr, "enum.payload");
 }
 
 auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
@@ -279,8 +236,7 @@ auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm
   if (payloadValues.size() != variant->payloadTypes.size()) {
     throw CodegenError(span, "Enum constructor payload arity mismatch");
   }
-  getOrCreateLlvmType(enumTy);
-  auto* st = llvm::cast<llvm::StructType>(enumTy->getLlvmType());
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(enumTy));
   llvm::Function* parent = builder->GetInsertBlock()->getParent();
   llvm::AllocaInst* slot = createAllocaInEntry(parent, st, "enum.wrap.slot");
   llvm::Value* tagPtr = builder->CreateStructGEP(st, slot, 0U, "enum.tag.ptr");
@@ -290,31 +246,26 @@ auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm
   if (!variant->payloadTypes.empty()) {
     llvm::Value* payPtr = builder->CreateStructGEP(st, slot, 1U, "enum.pay.ptr");
     Type* aggregatePayloadType = getEnumVariantAggregatePayloadType(enumTy, variantIndex);
-    llvm::Value* payloadValue = nullptr;
-    if (variant->payloadTypes.size() == 1U) {
-      auto casted = cast(result, span, payloadValues.front(), aggregatePayloadType);
-      payloadValue = casted->getLlvmValue();
-      if (TypeUtils::containsArcManagedValue(aggregatePayloadType) && !casted->getArcOwnedValue()) {
-        emitRetainLoadedValue(aggregatePayloadType, payloadValue, casted->getStoresFuncValuePair());
+    // A payload converted to its declared type; the enum holds a reference of its own to it.
+    auto ownedPayload = [&](lesma::Value* value, Type* payloadTy) -> llvm::Value* {
+      auto casted = cast(result, span, value, payloadTy);
+      if (TypeUtils::containsArcManagedValue(payloadTy) && !casted->getArcOwnedValue()) {
+        emitRetainLoadedValue(payloadTy, casted->getLlvmValue(), casted->getStoresFuncValuePair());
         ownsPayload = true;
       } else {
-        ownsPayload = casted->getArcOwnedValue();
+        ownsPayload = ownsPayload || casted->getArcOwnedValue();
       }
+      return casted->getLlvmValue();
+    };
+    llvm::Value* payloadValue = nullptr;
+    if (variant->payloadTypes.size() == 1U) {
+      payloadValue = ownedPayload(payloadValues.front(), aggregatePayloadType);
     } else {
-      getOrCreateLlvmType(aggregatePayloadType);
-      payloadValue = llvm::UndefValue::get(aggregatePayloadType->getLlvmType());
+      payloadValue = llvm::UndefValue::get(getOrCreateLlvmType(aggregatePayloadType));
       for (size_t i = 0; i < payloadValues.size(); ++i) {
-        auto casted = cast(result, span, payloadValues[i], variant->payloadTypes[i]);
-        if (TypeUtils::containsArcManagedValue(variant->payloadTypes[i]) &&
-            !casted->getArcOwnedValue()) {
-          emitRetainLoadedValue(variant->payloadTypes[i], casted->getLlvmValue(),
-                                casted->getStoresFuncValuePair());
-          ownsPayload = true;
-        } else {
-          ownsPayload = ownsPayload || casted->getArcOwnedValue();
-        }
-        payloadValue = builder->CreateInsertValue(payloadValue, casted->getLlvmValue(),
-                                                  {static_cast<unsigned>(i)}, "enum.tuple.ins");
+        llvm::Value* element = ownedPayload(payloadValues[i], variant->payloadTypes[i]);
+        payloadValue = builder->CreateInsertValue(payloadValue, element, {static_cast<unsigned>(i)},
+                                                  "enum.tuple.ins");
       }
     }
     llvm::Type* payloadStoredTy = getStoredAggregateFieldLlvmType(aggregatePayloadType);
@@ -323,19 +274,15 @@ auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm
       payloadValue = emitClosurePairValue(payloadValue); // a function payload is its pair
     }
     if (payloadValue->getType() != payloadStoredTy) {
-      if (theModule->getDataLayout().getTypeSizeInBits(payloadValue->getType()) ==
+      if (theModule->getDataLayout().getTypeSizeInBits(payloadValue->getType()) !=
           theModule->getDataLayout().getTypeSizeInBits(payloadStoredTy)) {
-        payloadValue = builder->CreateBitCast(payloadValue, payloadStoredTy, "enum.pay.cast");
-      } else {
         throw CodegenError(span, "Internal error: enum payload store type mismatch");
       }
+      payloadValue = builder->CreateBitCast(payloadValue, payloadStoredTy, "enum.pay.cast");
     }
-    llvm::Value* typedPayPtr =
-        builder->CreateBitCast(payPtr, llvm::PointerType::get(theModule->getContext(), 0U));
-    builder->CreateStore(payloadValue, typedPayPtr);
+    builder->CreateStore(payloadValue, payPtr);
   }
-  llvm::Value* enumValue = builder->CreateLoad(st, slot, "enum.val");
-  auto out = std::make_unique<lesma::Value>("", enumTy, enumValue);
+  auto out = std::make_unique<lesma::Value>("", enumTy, builder->CreateLoad(st, slot, "enum.val"));
   out->setArcOwnedValue(ownsPayload);
   return out;
 }
@@ -345,43 +292,26 @@ auto Codegen::getOptionalPayloadType(lesma::Type* type) const -> lesma::Type* {
   if (!payloadMembers.has_value()) {
     return nullptr;
   }
-  auto& canonical = payloadMembers->members;
-  auto& displayName = payloadMembers->displayName;
-  if (canonical.size() == 1U) {
-    return canonical.front();
+  if (payloadMembers->members.size() == 1U) {
+    return payloadMembers->members.front();
   }
   auto payload = std::make_unique<Type>(BaseType::TY_UNION);
-  payload->setDisplayName(displayName);
-  payload->setUnionMembers(std::move(canonical));
+  payload->setDisplayName(payloadMembers->displayName);
+  payload->setUnionMembers(std::move(payloadMembers->members));
   return const_cast<Codegen*>(this)->cacheType(std::move(payload));
 }
 
 auto Codegen::emitOptionalIsNull(lesma::Value* optional) -> llvm::Value* {
   lesma::Type* optionalType = optional->getType();
-  std::optional<unsigned> nullIndex;
-  for (unsigned i = 0; i < optionalType->getUnionMembers().size(); ++i) {
-    lesma::Type* member = optionalType->getUnionMembers()[i];
-    if (member != nullptr && member->is(BaseType::TY_NULL)) {
-      nullIndex = i;
-      break;
-    }
-  }
+  std::optional<unsigned> const nullIndex = unionNullMemberIndex(optionalType);
   if (!nullIndex.has_value()) {
     return builder->getFalse();
   }
-  auto* unionStructTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(optionalType));
-  llvm::Value* storage = optional->getLlvmValue();
-  if (!storage->getType()->isPointerTy()) {
-    llvm::AllocaInst* slot =
-        createAllocaInEntry(builder->GetInsertBlock()->getParent(), unionStructTy, "opt.cmp.slot");
-    builder->CreateStore(storage, slot);
-    storage = slot;
-  }
-  llvm::Type* tagTy = getOrCreateUnionTagLlvmType(optionalType);
-  llvm::Value* tag = builder->CreateLoad(
-      tagTy, builder->CreateStructGEP(unionStructTy, storage, 0U, "opt.cmp.tag.ptr"),
-      "opt.cmp.tag");
-  return builder->CreateICmpEQ(tag, llvm::ConstantInt::get(tagTy, *nullIndex), "opt.cmp.isnull");
+  llvm::Value* storage =
+      spillToSlot(optional->getLlvmValue(), getOrCreateLlvmType(optionalType), "opt.cmp.slot");
+  llvm::Value* tag = emitTagLoad(optionalType, storage, "opt.cmp.tag");
+  return builder->CreateICmpEQ(tag, llvm::ConstantInt::get(tag->getType(), *nullIndex),
+                               "opt.cmp.isnull");
 }
 
 auto Codegen::emitOptionalEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
@@ -414,9 +344,9 @@ auto Codegen::emitOptionalEquality(const BinaryOp* node, lesma::Value* left, les
   llvm::Value* anyNull = builder->CreateOr(leftNull, rightNull, "opt.cmp.anynull");
 
   llvm::Function* parent = builder->GetInsertBlock()->getParent();
-  auto* payloadBlock = llvm::BasicBlock::Create(theModule->getContext(), "opt.cmp.payload", parent);
-  auto* nullBlock = llvm::BasicBlock::Create(theModule->getContext(), "opt.cmp.null", parent);
-  auto* mergeBlock = llvm::BasicBlock::Create(theModule->getContext(), "opt.cmp.merge", parent);
+  auto* payloadBlock = createBlock("opt.cmp.payload", parent);
+  auto* nullBlock = createBlock("opt.cmp.null", parent);
+  auto* mergeBlock = createBlock("opt.cmp.merge", parent);
   builder->CreateCondBr(anyNull, nullBlock, payloadBlock);
 
   // Both present: the payloads' own comparison (operator overloads included).
@@ -444,45 +374,32 @@ auto Codegen::emitOptionalEquality(const BinaryOp* node, lesma::Value* left, les
   builder->SetInsertPoint(nullBlock);
   llvm::Value* nullResult = isEqual ? builder->CreateICmpEQ(leftNull, rightNull, "opt.cmp.nulleq")
                                     : builder->CreateICmpNE(leftNull, rightNull, "opt.cmp.nullne");
-  llvm::BasicBlock* nullIncoming = builder->GetInsertBlock();
   builder->CreateBr(mergeBlock);
 
   builder->SetInsertPoint(mergeBlock);
   llvm::PHINode* phi = builder->CreatePHI(builder->getInt1Ty(), 2U, "opt.cmp.result");
   phi->addIncoming(payloadResult, payloadIncoming);
-  phi->addIncoming(nullResult, nullIncoming);
+  phi->addIncoming(nullResult, nullBlock);
   releaseOwnedTemporary(left);
   releaseOwnedTemporary(right);
   return makeBoolCompareResult(phi);
 }
 
 auto Codegen::classDeclaresOperator(lesma::Type* classTy, const std::string& operatorName) -> bool {
-  lesma::Type* templateTy = classTy;
-  if (auto it = specializedClassTemplateOf.find(classTy); it != specializedClassTemplateOf.end()) {
-    templateTy = it->second;
-  }
+  lesma::Type* templateTy = templateOfSpecialization(classTy);
   auto declaredIn = [&](SymbolTable* table) -> bool {
     if (table == nullptr) {
       return false;
     }
-    for (Value* fn : table->functionsNamedInChain(operatorName)) {
+    return llvm::any_of(table->functionsNamedInChain(operatorName), [&](Value* fn) -> bool {
       Type* owner = fn->getMemberDeclaredInClass();
-      if (owner != nullptr && (owner->isEqual(classTy) || owner->isEqual(templateTy) ||
-                               owner->getDisplayName() == templateTy->getDisplayName())) {
-        return true;
-      }
-    }
-    return false;
+      return owner != nullptr && (owner->isEqual(classTy) || owner->isEqual(templateTy) ||
+                                  owner->getDisplayName() == templateTy->getDisplayName());
+    });
   };
-  if (declaredIn(scope)) {
-    return true;
-  }
-  for (const auto& imported : *importedScopes) {
-    if (declaredIn(imported.get())) {
-      return true;
-    }
-  }
-  return false;
+  return declaredIn(scope) || llvm::any_of(*importedScopes, [&](const auto& imported) -> bool {
+           return declaredIn(imported.get());
+         });
 }
 
 auto Codegen::emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
@@ -499,34 +416,19 @@ auto Codegen::emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma:
   }
   // Equal when both hold the same member type and those values are equal (`1 == 1`, `"a" ==
   // "a"`, null and null); classes without `==` compare by identity.
-  getOrCreateLlvmType(unionTy);
+  llvm::Type* structTy = getOrCreateLlvmType(unionTy);
   llvm::Function* parent = builder->GetInsertBlock()->getParent();
-  auto* structTy = llvm::cast<llvm::StructType>(unionTy->getLlvmType());
-  auto slotOf = [&](lesma::Value* value, const char* name) -> llvm::Value* {
-    llvm::Value* storage = value->getLlvmValue();
-    if (!storage->getType()->isPointerTy()) {
-      llvm::AllocaInst* slot = createAllocaInEntry(parent, structTy, name);
-      builder->CreateStore(storage, slot);
-      return slot;
-    }
-    return storage;
-  };
-  llvm::Value* leftSlot = slotOf(left, "union.cmp.left");
-  llvm::Value* rightSlot = slotOf(right, "union.cmp.right");
-  llvm::Type* tagTy = getOrCreateUnionTagLlvmType(unionTy);
-  llvm::Value* leftTag = builder->CreateLoad(
-      tagTy, builder->CreateStructGEP(structTy, leftSlot, 0U, "union.cmp.ltag.ptr"),
-      "union.cmp.ltag");
-  llvm::Value* rightTag = builder->CreateLoad(
-      tagTy, builder->CreateStructGEP(structTy, rightSlot, 0U, "union.cmp.rtag.ptr"),
-      "union.cmp.rtag");
+  llvm::Value* leftSlot = spillToSlot(left->getLlvmValue(), structTy, "union.cmp.left");
+  llvm::Value* rightSlot = spillToSlot(right->getLlvmValue(), structTy, "union.cmp.right");
+  llvm::Value* leftTag = emitTagLoad(unionTy, leftSlot, "union.cmp.ltag");
+  llvm::Value* rightTag = emitTagLoad(unionTy, rightSlot, "union.cmp.rtag");
+  llvm::Type* tagTy = leftTag->getType();
   bool const isEqual = node->getOperator() == TokenType::EQUAL_EQUAL;
 
-  auto* sameBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.same", parent);
-  auto* differBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.differ", parent);
-  auto* invalidBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.invalid", parent);
-  auto* mergeBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.merge", parent);
+  auto* sameBlock = createBlock("union.cmp.same", parent);
+  auto* differBlock = createBlock("union.cmp.differ", parent);
+  auto* invalidBlock = createBlock("union.cmp.invalid", parent);
+  auto* mergeBlock = createBlock("union.cmp.merge", parent);
   builder->CreateCondBr(builder->CreateICmpEQ(leftTag, rightTag, "union.cmp.sametag"), sameBlock,
                         differBlock);
   std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
@@ -544,7 +446,7 @@ auto Codegen::emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma:
     if (!index.has_value()) {
       continue;
     }
-    auto* caseBlock = llvm::BasicBlock::Create(theModule->getContext(), "union.cmp.case", parent);
+    auto* caseBlock = createBlock("union.cmp.case", parent);
     switchInst->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagTy, *index)),
                         caseBlock);
     builder->SetInsertPoint(caseBlock);
@@ -596,121 +498,89 @@ auto Codegen::materializeNarrowedUnionValue(lesma::Value* value, lesma::Type* na
       !value->getType()->is(BaseType::TY_UNION) || value->getType()->isEqual(narrowedType)) {
     return value != nullptr ? std::make_unique<Value>(*value) : nullptr;
   }
-  getOrCreateLlvmType(value->getType());
+  lesma::Type* unionTy = value->getType();
+  llvm::Type* unionLlvmTy = getOrCreateLlvmType(unionTy);
   getOrCreateLlvmType(narrowedType);
-  llvm::Value* storage = value->getLlvmValue();
-  if (storage == nullptr) {
+  if (value->getLlvmValue() == nullptr) {
     throw CodegenError({}, "Cannot narrow union value without lowered storage");
   }
-  if (!llvm::isa<llvm::PointerType>(storage->getType())) {
-    auto* parentFn = builder->GetInsertBlock()->getParent();
-    auto* tempAlloca = createAllocaInEntry(parentFn, value->getType()->getLlvmType(), tempName);
-    builder->CreateStore(storage, tempAlloca);
-    storage = tempAlloca;
-  }
-  if (narrowedType->is(BaseType::TY_UNION)) {
-    auto* parentFn = builder->GetInsertBlock()->getParent();
-    auto* narrowedStructTy = llvm::cast<llvm::StructType>(narrowedType->getLlvmType());
-    auto* narrowedSlot = createAllocaInEntry(parentFn, narrowedStructTy, tempName + ".slot");
-    auto* sourceStructTy = llvm::cast<llvm::StructType>(value->getType()->getLlvmType());
-    llvm::Value* tagPtr =
-        builder->CreateStructGEP(sourceStructTy, storage, 0U, tempName + ".tag.ptr");
-    llvm::Type* tagTy = getOrCreateUnionTagLlvmType(value->getType());
-    llvm::Value* tagVal = builder->CreateLoad(tagTy, tagPtr, tempName + ".tag");
-    auto* invalidBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), tempName + ".invalid", parentFn);
-    auto* mergeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), tempName + ".merge", parentFn);
-    auto* switchInst =
-        builder->CreateSwitch(tagVal, invalidBlock, narrowedType->getUnionMembers().size());
-    for (Type* memberTy : narrowedType->getUnionMembers()) {
-      if (memberTy == nullptr) {
-        continue;
-      }
-      auto sourceIndex = unionVariantIndexOf(value->getType(), memberTy);
-      auto narrowedIndex = unionVariantIndexOf(narrowedType, memberTy);
-      if (!sourceIndex.has_value() || !narrowedIndex.has_value()) {
-        continue;
-      }
-      auto* caseBlock =
-          llvm::BasicBlock::Create(theModule->getContext(), tempName + ".case", parentFn);
-      switchInst->addCase(
-          llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagTy, *sourceIndex)), caseBlock);
-      builder->SetInsertPoint(caseBlock);
-      llvm::Value* payload = emitUnionPayloadLoadFromSlot(storage, value->getType(), memberTy);
-      auto memberValue = std::make_unique<Value>("", memberTy, payload);
-      if (memberTy->is(BaseType::TY_FUNCTION)) {
-        memberValue->setStoresFuncValuePair(true);
-        memberValue->setCategory(ValueCategory::DIRECT_VALUE);
-        memberValue->setClosureCalleeUsesEnvParameter(value->getClosureCalleeUsesEnvParameter());
-      }
-      emitUnionWrapValueToSlot({}, memberValue.get(), narrowedType, *narrowedIndex, narrowedSlot);
-      builder->CreateBr(mergeBlock);
+  llvm::Value* storage = spillToSlot(value->getLlvmValue(), unionLlvmTy, tempName);
+  // A member read out of the union; a function member is a closure pair, as \p value's is.
+  auto memberValue = [&](lesma::Type* memberTy) -> std::unique_ptr<Value> {
+    auto member = std::make_unique<Value>("", memberTy,
+                                          emitUnionPayloadLoadFromSlot(storage, unionTy, memberTy));
+    if (memberTy->is(BaseType::TY_FUNCTION)) {
+      member->setStoresFuncValuePair(true);
+      member->setCategory(ValueCategory::DIRECT_VALUE);
+      member->setClosureCalleeUsesEnvParameter(value->getClosureCalleeUsesEnvParameter());
     }
-    builder->SetInsertPoint(invalidBlock);
-    builder->CreateUnreachable();
-    builder->SetInsertPoint(mergeBlock);
-    llvm::Value* narrowedValue = builder->CreateLoad(narrowedStructTy, narrowedSlot, tempName);
-    return std::make_unique<Value>("", narrowedType, narrowedValue);
+    return member;
+  };
+  if (!narrowedType->is(BaseType::TY_UNION)) {
+    return memberValue(narrowedType);
   }
-  llvm::Value* narrowedValue =
-      emitUnionPayloadLoadFromSlot(storage, value->getType(), narrowedType);
-  auto narrowed = std::make_unique<Value>("", narrowedType, narrowedValue);
-  if (narrowedType->is(BaseType::TY_FUNCTION)) {
-    narrowed->setStoresFuncValuePair(true);
-    narrowed->setCategory(ValueCategory::DIRECT_VALUE);
-    narrowed->setClosureCalleeUsesEnvParameter(value->getClosureCalleeUsesEnvParameter());
+  auto* parentFn = builder->GetInsertBlock()->getParent();
+  auto* narrowedStructTy = llvm::cast<llvm::StructType>(narrowedType->getLlvmType());
+  auto* narrowedSlot = createAllocaInEntry(parentFn, narrowedStructTy, tempName + ".slot");
+  llvm::Value* tagVal = emitTagLoad(unionTy, storage, tempName + ".tag");
+  auto* invalidBlock = createBlock(tempName + ".invalid", parentFn);
+  auto* mergeBlock = createBlock(tempName + ".merge", parentFn);
+  auto* switchInst =
+      builder->CreateSwitch(tagVal, invalidBlock, narrowedType->getUnionMembers().size());
+  for (Type* memberTy : narrowedType->getUnionMembers()) {
+    auto sourceIndex = unionVariantIndexOf(unionTy, memberTy);
+    auto narrowedIndex = unionVariantIndexOf(narrowedType, memberTy);
+    if (!sourceIndex.has_value() || !narrowedIndex.has_value()) {
+      continue;
+    }
+    auto* caseBlock = createBlock(tempName + ".case", parentFn);
+    switchInst->addCase(
+        llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagVal->getType(), *sourceIndex)),
+        caseBlock);
+    builder->SetInsertPoint(caseBlock);
+    emitUnionWrapValueToSlot({}, memberValue(memberTy).get(), narrowedType, *narrowedIndex,
+                             narrowedSlot);
+    builder->CreateBr(mergeBlock);
   }
-  return narrowed;
+  builder->SetInsertPoint(invalidBlock);
+  builder->CreateUnreachable();
+  builder->SetInsertPoint(mergeBlock);
+  return std::make_unique<Value>("", narrowedType,
+                                 builder->CreateLoad(narrowedStructTy, narrowedSlot, tempName));
 }
 
 auto Codegen::emitUnionWrapValueToSlot(llvm::SMRange /*span*/, lesma::Value* val,
                                        lesma::Type* unionTy, unsigned variantIndex,
                                        llvm::Value* destSlot, bool retainBorrowedPayload)
     -> std::unique_ptr<lesma::Value> {
-  getOrCreateLlvmType(unionTy);
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(unionTy));
   getOrCreateLlvmType(val->getType());
-  auto* st = llvm::cast<llvm::StructType>(unionTy->getLlvmType());
   llvm::Value* tagPtr = builder->CreateStructGEP(st, destSlot, 0U, "union.tag.ptr");
-  llvm::Type* tagTy = getOrCreateUnionTagLlvmType(unionTy);
-  builder->CreateStore(llvm::ConstantInt::get(tagTy, variantIndex), tagPtr);
+  builder->CreateStore(llvm::ConstantInt::get(st->getElementType(0U), variantIndex), tagPtr);
   llvm::Value* payPtr = builder->CreateStructGEP(st, destSlot, 1U, "union.pay.ptr");
-  llvm::Type* payStoredTy = getStoredAggregateFieldLlvmType(val->getType());
-  llvm::Value* v = val->getLlvmValue();
-  if (v->getType() != payStoredTy) {
-    if (v->getType()->isIntegerTy() && payStoredTy->isIntegerTy()) {
-      v = builder->CreateIntCast(v, payStoredTy, /*isSigned=*/true, "union.pay.ic");
-    } else if (v->getType()->isFloatingPointTy() && payStoredTy->isFloatingPointTy()) {
-      v = builder->CreateFPCast(v, payStoredTy, "union.pay.fc");
-    } else if (theModule->getDataLayout().getTypeSizeInBits(v->getType()) ==
-               theModule->getDataLayout().getTypeSizeInBits(payStoredTy)) {
-      v = builder->CreateBitCast(v, payStoredTy, "union.pay.cast");
-    } else {
-      throw CodegenError({}, "Internal error: union payload store type mismatch");
-    }
+  llvm::Value* v =
+      coerceToStorageType(val->getLlvmValue(), getStoredAggregateFieldLlvmType(val->getType()),
+                          /*isSigned=*/true, "union.pay");
+  if (v == nullptr) {
+    throw CodegenError({}, "Internal error: union payload store type mismatch");
   }
-  llvm::Value* typedPayPtr = builder->CreateBitCast(
-      payPtr, llvm::PointerType::get(theModule->getContext(), 0U), "union.pay.tptr");
-  builder->CreateStore(v, typedPayPtr);
-  bool ownsWrappedPayload = val != nullptr && val->getArcOwnedValue();
-  if (retainBorrowedPayload && !ownsWrappedPayload && val->getType() != nullptr &&
+  builder->CreateStore(v, payPtr);
+  bool ownsWrappedPayload = val->getArcOwnedValue();
+  if (retainBorrowedPayload && !ownsWrappedPayload &&
       TypeUtils::containsArcManagedValue(val->getType())) {
     emitRetainLoadedValue(val->getType(), v, false);
     ownsWrappedPayload = true;
   }
-  llvm::Value* agg = builder->CreateLoad(st, destSlot, "union.val");
-  auto out = std::make_unique<lesma::Value>("", unionTy, agg);
+  auto out =
+      std::make_unique<lesma::Value>("", unionTy, builder->CreateLoad(st, destSlot, "union.val"));
   out->setArcOwnedValue(ownsWrappedPayload);
   return out;
 }
 
 auto Codegen::emitUnionWrapValue(llvm::SMRange span, lesma::Value* val, lesma::Type* unionTy,
                                  unsigned variantIndex) -> std::unique_ptr<lesma::Value> {
-  getOrCreateLlvmType(unionTy);
-  getOrCreateLlvmType(val->getType());
-  auto* st = llvm::cast<llvm::StructType>(unionTy->getLlvmType());
-  llvm::Function* f = builder->GetInsertBlock()->getParent();
-  llvm::AllocaInst* slot = createAllocaInEntry(f, st, "union.wrap.slot");
+  llvm::AllocaInst* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(),
+                                               getOrCreateLlvmType(unionTy), "union.wrap.slot");
   return emitUnionWrapValueToSlot(span, val, unionTy, variantIndex, slot);
 }
 
@@ -727,56 +597,53 @@ auto Codegen::getOrCreateAnyTypeInfoGlobal(lesma::Type* type) -> llvm::GlobalVar
   for (char ch : typeName) {
     globalName.push_back((std::isalnum(static_cast<unsigned char>(ch)) != 0) ? ch : '_');
   }
-  if (llvm::GlobalVariable* existing = theModule->getGlobalVariable(globalName, true);
-      existing != nullptr) {
-    anyTypeInfoGlobals[typeName] = existing;
-    return existing;
+  llvm::GlobalVariable* gv = theModule->getGlobalVariable(globalName, true);
+  if (gv == nullptr) {
+    auto* typeInfoTy =
+        llvm::StructType::getTypeByName(theModule->getContext(), "lesma.any.typeinfo");
+    if (typeInfoTy == nullptr) {
+      typeInfoTy = llvm::StructType::create(theModule->getContext(),
+                                            {builder->getPtrTy(), builder->getPtrTy()},
+                                            "lesma.any.typeinfo");
+    }
+    llvm::Constant* retainFn = getOrCreateArcStorageRetainFunction(type);
+    llvm::Constant* releaseFn = getOrCreateArcStorageReleaseFunction(type);
+    auto* init = llvm::ConstantStruct::get(typeInfoTy, {retainFn, releaseFn});
+    gv = new llvm::GlobalVariable(*theModule, typeInfoTy, true,
+                                  llvm::GlobalValue::LinkOnceODRLinkage, init, globalName);
+    gv->setAlignment(theModule->getDataLayout().getABITypeAlign(typeInfoTy));
   }
-  auto* typeInfoTy = llvm::StructType::getTypeByName(theModule->getContext(), "lesma.any.typeinfo");
-  if (typeInfoTy == nullptr) {
-    typeInfoTy = llvm::StructType::create(
-        theModule->getContext(), {builder->getPtrTy(), builder->getPtrTy()}, "lesma.any.typeinfo");
-  }
-  llvm::Constant* retainFn = llvm::ConstantExpr::getBitCast(
-      getOrCreateArcStorageRetainFunction(type), builder->getPtrTy());
-  llvm::Constant* releaseFn = llvm::ConstantExpr::getBitCast(
-      getOrCreateArcStorageReleaseFunction(type), builder->getPtrTy());
-  auto* init = llvm::ConstantStruct::get(typeInfoTy, {retainFn, releaseFn});
-  auto* gv = new llvm::GlobalVariable(*theModule, typeInfoTy, true,
-                                      llvm::GlobalValue::LinkOnceODRLinkage, init, globalName);
-  gv->setAlignment(theModule->getDataLayout().getABITypeAlign(typeInfoTy));
   anyTypeInfoGlobals[typeName] = gv;
   return gv;
+}
+
+auto Codegen::resolveBuiltinStrClass() -> lesma::Type* {
+  auto loweredStrIn = [](SymbolTable* table) -> lesma::Type* {
+    Value* sym = table != nullptr ? table->lookupStruct("str") : nullptr;
+    return sym != nullptr && sym->getType() != nullptr && sym->getType()->isBuiltinStringClass() &&
+                   sym->getType()->getLlvmType() != nullptr
+               ? sym->getType()
+               : nullptr;
+  };
+  if (lesma::Type* resolved = loweredStrIn(scope); resolved != nullptr) {
+    return resolved;
+  }
+  for (const auto& importedScope : *importedScopes) {
+    if (lesma::Type* resolved = loweredStrIn(importedScope.get()); resolved != nullptr) {
+      return resolved;
+    }
+  }
+  return nullptr;
 }
 
 auto Codegen::emitAnyTypeInfoPtr(lesma::Type* type) -> llvm::Value* {
   lesma::Type* canonicalType = isLesmaPtrToClass(type) ? type->getElementType() : type;
   if (canonicalType != nullptr && canonicalType->isBuiltinStringClass()) {
-    auto resolveBuiltinStr = [](SymbolTable* table) -> lesma::Type* {
-      if (table == nullptr) {
-        return nullptr;
-      }
-      Value* strSymbol = table->lookupStruct("str");
-      if (strSymbol == nullptr || strSymbol->getType() == nullptr ||
-          !strSymbol->getType()->isBuiltinStringClass() ||
-          strSymbol->getType()->getLlvmType() == nullptr) {
-        return nullptr;
-      }
-      return strSymbol->getType();
-    };
-    if (lesma::Type* resolved = resolveBuiltinStr(scope); resolved != nullptr) {
+    if (lesma::Type* resolved = resolveBuiltinStrClass(); resolved != nullptr) {
       canonicalType = resolved;
-    } else {
-      for (const auto& importedScope : *importedScopes) {
-        if (lesma::Type* resolved = resolveBuiltinStr(importedScope.get()); resolved != nullptr) {
-          canonicalType = resolved;
-          break;
-        }
-      }
     }
   }
-  return builder->CreateBitCast(getOrCreateAnyTypeInfoGlobal(canonicalType), builder->getPtrTy(),
-                                "any.typeinfo");
+  return getOrCreateAnyTypeInfoGlobal(canonicalType);
 }
 
 auto Codegen::emitAnyTypeInfoMatches(llvm::Value* typeInfo, lesma::Type* candidate,
@@ -796,55 +663,44 @@ auto Codegen::emitAnyTypeInfoMatches(llvm::Value* typeInfo, lesma::Type* candida
     return match;
   }
   llvm::Value* match = builder->CreateICmpEQ(typeInfo, emitAnyTypeInfoPtr(candidate), name);
-  lesma::Type* canonicalCandidate = candidate;
-  if (canonicalCandidate->is(BaseType::TY_PTR) && canonicalCandidate->getElementType() != nullptr &&
-      canonicalCandidate->getElementType()->is(BaseType::TY_CLASS)) {
-    canonicalCandidate = canonicalCandidate->getElementType();
-  }
-  if (canonicalCandidate->isBuiltinStringClass()) {
-    auto* cstrType = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
+  // A `str` matches both its boxed class and `cstr`, whichever module's `str` made the box.
+  auto orMatches = [&](lesma::Type* other, const char* cmpSuffix, const char* orSuffix) -> void {
     match = builder->CreateOr(
-        match,
-        builder->CreateICmpEQ(typeInfo, emitAnyTypeInfoPtr(cstrType), name + ".string.compat"),
-        name + ".string.box");
-    auto addBuiltinStringCompat = [this, &match, typeInfo, &name](Value* strSymbol) {
-      if (strSymbol == nullptr || strSymbol->getType() == nullptr ||
-          !strSymbol->getType()->isBuiltinStringClass()) {
-        return;
-      }
-      match = builder->CreateOr(match,
-                                builder->CreateICmpEQ(typeInfo,
-                                                      emitAnyTypeInfoPtr(strSymbol->getType()),
-                                                      name + ".string.import.compat"),
-                                name + ".string.import");
-    };
-    addBuiltinStringCompat(scope->lookupStruct("str"));
+        match, builder->CreateICmpEQ(typeInfo, emitAnyTypeInfoPtr(other), name + cmpSuffix),
+        name + orSuffix);
+  };
+  auto isStrClassSymbol = [](Value* strSymbol) -> bool {
+    return strSymbol != nullptr && strSymbol->getType() != nullptr &&
+           strSymbol->getType()->isBuiltinStringClass();
+  };
+  lesma::Type* canonicalCandidate =
+      isLesmaPtrToClass(candidate) ? candidate->getElementType() : candidate;
+  if (canonicalCandidate->isBuiltinStringClass()) {
+    orMatches(types.primitive(BaseType::TY_STRING, builder->getPtrTy()), ".string.compat",
+              ".string.box");
+    if (Value* strSymbol = scope->lookupStruct("str"); isStrClassSymbol(strSymbol)) {
+      orMatches(strSymbol->getType(), ".string.import.compat", ".string.import");
+    }
     for (const auto& importedScope : *importedScopes) {
       if (importedScope == nullptr) {
         continue;
       }
-      addBuiltinStringCompat(importedScope->lookupStruct("str"));
+      if (Value* strSymbol = importedScope->lookupStruct("str"); isStrClassSymbol(strSymbol)) {
+        orMatches(strSymbol->getType(), ".string.import.compat", ".string.import");
+      }
     }
   } else if (canonicalCandidate->is(BaseType::TY_STRING)) {
     Value* strSymbol = scope->lookupStruct("str");
-    if (strSymbol == nullptr) {
-      for (const auto& importedScope : *importedScopes) {
-        if (importedScope == nullptr) {
-          continue;
-        }
+    for (const auto& importedScope : *importedScopes) {
+      if (strSymbol != nullptr) {
+        break;
+      }
+      if (importedScope != nullptr) {
         strSymbol = importedScope->lookupStruct("str");
-        if (strSymbol != nullptr) {
-          break;
-        }
       }
     }
-    if (strSymbol != nullptr && strSymbol->getType() != nullptr &&
-        strSymbol->getType()->isBuiltinStringClass()) {
-      match = builder->CreateOr(match,
-                                builder->CreateICmpEQ(typeInfo,
-                                                      emitAnyTypeInfoPtr(strSymbol->getType()),
-                                                      name + ".string.class.compat"),
-                                name + ".string.class");
+    if (isStrClassSymbol(strSymbol)) {
+      orMatches(strSymbol->getType(), ".string.class.compat", ".string.class");
     }
   }
   return match;
@@ -855,7 +711,8 @@ auto Codegen::emitBoxToAny(llvm::SMRange span, lesma::Value* value, lesma::Type*
   if (value == nullptr || value->getType() == nullptr || anyType == nullptr) {
     throw CodegenError(span, "Cannot box invalid value as any");
   }
-  if (value->getType()->is(BaseType::TY_ANY)) {
+  lesma::Type* valueType = value->getType();
+  if (valueType->is(BaseType::TY_ANY)) {
     return std::make_unique<Value>(*value);
   }
 
@@ -863,7 +720,7 @@ auto Codegen::emitBoxToAny(llvm::SMRange span, lesma::Value* value, lesma::Type*
 
   llvm::Type* storageTy = nullptr;
   llvm::Value* storageValue = value->getLlvmValue();
-  if (value->getType()->is(BaseType::TY_FUNCTION)) {
+  if (valueType->is(BaseType::TY_FUNCTION)) {
     auto* pairTy = getFuncValuePairLlvmType();
     storageTy = pairTy;
     if (value->getStoresFuncValuePair()) {
@@ -871,59 +728,49 @@ auto Codegen::emitBoxToAny(llvm::SMRange span, lesma::Value* value, lesma::Type*
         storageValue = builder->CreateLoad(pairTy, storageValue, "any.fnpair.load");
       }
     } else {
-      llvm::Value* codePtr = storageValue != nullptr
-                                 ? builder->CreateBitCast(storageValue, builder->getPtrTy())
-                                 : llvm::ConstantPointerNull::get(builder->getPtrTy());
+      llvm::Constant* nullPtr = llvm::ConstantPointerNull::get(builder->getPtrTy());
       llvm::Value* pair = llvm::UndefValue::get(pairTy);
-      pair = builder->CreateInsertValue(pair, codePtr, {0U}, "any.fnpair.code");
-      pair = builder->CreateInsertValue(pair, llvm::ConstantPointerNull::get(builder->getPtrTy()),
-                                        {1U}, "any.fnpair.env");
-      pair = builder->CreateInsertValue(pair, llvm::ConstantInt::getFalse(theModule->getContext()),
-                                        {2U}, "any.fnpair.uses_env");
-      storageValue = pair;
+      pair = builder->CreateInsertValue(pair, storageValue != nullptr ? storageValue : nullPtr,
+                                        {0U}, "any.fnpair.code");
+      pair = builder->CreateInsertValue(pair, nullPtr, {1U}, "any.fnpair.env");
+      storageValue =
+          builder->CreateInsertValue(pair, builder->getFalse(), {2U}, "any.fnpair.uses_env");
     }
   } else {
-    storageTy = getStoredAggregateFieldLlvmType(value->getType());
+    storageTy = getStoredAggregateFieldLlvmType(valueType);
   }
-
+  if (storageTy != nullptr && storageValue != nullptr) {
+    storageValue = coerceToStorageType(storageValue, storageTy, valueType->isSigned(), "any.box");
+  }
   if (storageTy == nullptr || storageValue == nullptr) {
-    throw CodegenError(span, "Cannot box value of type {} as any", value->getType()->toString());
-  }
-
-  if (storageValue->getType() != storageTy) {
-    if (storageValue->getType()->isIntegerTy() && storageTy->isIntegerTy()) {
-      storageValue = builder->CreateIntCast(storageValue, storageTy, value->getType()->isSigned(),
-                                            "any.box.ic");
-    } else if (storageValue->getType()->isFloatingPointTy() && storageTy->isFloatingPointTy()) {
-      storageValue = builder->CreateFPCast(storageValue, storageTy, "any.box.fc");
-    } else if (theModule->getDataLayout().getTypeSizeInBits(storageValue->getType()) ==
-               theModule->getDataLayout().getTypeSizeInBits(storageTy)) {
-      storageValue = builder->CreateBitCast(storageValue, storageTy, "any.box.cast");
-    } else {
-      throw CodegenError(span, "Cannot box value of type {} as any", value->getType()->toString());
-    }
+    throw CodegenError(span, "Cannot box value of type {} as any", valueType->toString());
   }
 
   auto* allocSize =
       builder->getInt64(theModule->getDataLayout().getTypeAllocSize(storageTy).getFixedValue());
-  llvm::Value* payloadPtr = emitArcAlloc(
-      allocSize, getOrCreateArcPayloadDestroyFunction(value->getType()), "any.payload");
-  llvm::Value* typedPayloadPtr = builder->CreateBitCast(
-      payloadPtr, llvm::PointerType::get(theModule->getContext(), 0U), "any.payload.typed");
-  builder->CreateStore(storageValue, typedPayloadPtr);
-  if (!value->getArcOwnedValue() && TypeUtils::containsArcManagedValue(value->getType())) {
-    auto* retainFn = getOrCreateArcStorageRetainFunction(value->getType());
+  llvm::Value* payloadPtr =
+      emitArcAlloc(allocSize, getOrCreateArcPayloadDestroyFunction(valueType), "any.payload");
+  builder->CreateStore(storageValue, payloadPtr);
+  if (!value->getArcOwnedValue() && TypeUtils::containsArcManagedValue(valueType)) {
+    auto* retainFn = getOrCreateArcStorageRetainFunction(valueType);
     auto* retainTy = llvm::FunctionType::get(builder->getVoidTy(), {builder->getPtrTy()}, false);
     builder->CreateCall(retainTy, retainFn, {payloadPtr});
   }
 
   llvm::Value* anyAgg = llvm::UndefValue::get(anyType->getLlvmType());
-  anyAgg = builder->CreateInsertValue(anyAgg, emitAnyTypeInfoPtr(value->getType()), {0U},
-                                      "any.box.typeinfo");
+  anyAgg =
+      builder->CreateInsertValue(anyAgg, emitAnyTypeInfoPtr(valueType), {0U}, "any.box.typeinfo");
   anyAgg = builder->CreateInsertValue(anyAgg, payloadPtr, {1U}, "any.box.payload");
   auto out = std::make_unique<Value>("", anyType, anyAgg);
   out->setArcOwnedValue(true);
   return out;
+}
+
+auto Codegen::emitAnyCastFailure(llvm::BasicBlock* failBlock) -> void {
+  builder->SetInsertPoint(failBlock);
+  emitRuntimeStderrMessage("Runtime cast from any failed\n");
+  emitExit(1);
+  builder->CreateUnreachable();
 }
 
 auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::Type* targetType)
@@ -946,36 +793,25 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
 
   llvm::Value* typeInfo = builder->CreateExtractValue(anyValue, {0U}, "any.unbox.typeinfo");
   llvm::Value* payloadPtr = builder->CreateExtractValue(anyValue, {1U}, "any.unbox.payload");
-  Type* canonicalTargetType = targetType;
-  if (canonicalTargetType->is(BaseType::TY_PTR) &&
-      canonicalTargetType->getElementType() != nullptr &&
-      canonicalTargetType->getElementType()->is(BaseType::TY_CLASS)) {
-    canonicalTargetType = canonicalTargetType->getElementType();
-  }
-  if (canonicalTargetType->isBuiltinStringClass()) {
-    Value* strSymbol = scope->lookupStruct("str");
-    if (strSymbol == nullptr || strSymbol->getType() == nullptr ||
-        !strSymbol->getType()->isBuiltinStringClass() ||
-        strSymbol->getType()->getLlvmType() == nullptr) {
-      strSymbol = nullptr;
-      for (const auto& importedScope : *importedScopes) {
-        if (importedScope == nullptr) {
-          continue;
-        }
-        Value* importedStr = importedScope->lookupStruct("str");
-        if (importedStr != nullptr && importedStr->getType() != nullptr &&
-            importedStr->getType()->isBuiltinStringClass() &&
-            importedStr->getType()->getLlvmType() != nullptr) {
-          strSymbol = importedStr;
-          break;
-        }
-      }
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  // The payload read as a \p type (a function is stored as its closure pair).
+  auto payloadAs = [&](lesma::Type* type) -> std::unique_ptr<Value> {
+    auto out = std::make_unique<Value>(
+        "", type,
+        builder->CreateLoad(getStoredAggregateFieldLlvmType(type), payloadPtr, "any.unbox.value"));
+    if (type->is(BaseType::TY_FUNCTION)) {
+      out->setStoresFuncValuePair(true);
+      out->setCategory(ValueCategory::DIRECT_VALUE);
     }
-    if (strSymbol != nullptr) {
-      canonicalTargetType = strSymbol->getType();
-    }
-  }
+    return out;
+  };
+  Type* canonicalTargetType =
+      isLesmaPtrToClass(targetType) ? targetType->getElementType() : targetType;
   if (canonicalTargetType->isBuiltinStringClass()) {
+    if (lesma::Type* resolved = resolveBuiltinStrClass(); resolved != nullptr) {
+      canonicalTargetType = resolved;
+    }
+    // A `str` box holds the object; a boxed `cstr` is wrapped into a new `str`.
     auto* cstrType = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
     llvm::Value* stringCompatMatch =
         emitAnyTypeInfoMatches(typeInfo, canonicalTargetType, "any.str.compat");
@@ -983,55 +819,41 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
         builder->CreateICmpEQ(typeInfo, emitAnyTypeInfoPtr(cstrType), "any.str.cstr");
     llvm::Value* exactStringMatch =
         builder->CreateAnd(stringCompatMatch, builder->CreateNot(cstrMatch), "any.str.exact");
-    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-    auto* exactBlock = llvm::BasicBlock::Create(theModule->getContext(), "any.str.exact", parentFn);
-    auto* cstrBlock = llvm::BasicBlock::Create(theModule->getContext(), "any.str.cstr", parentFn);
-    auto* failBlock = llvm::BasicBlock::Create(theModule->getContext(), "any.str.fail", parentFn);
-    auto* mergeBlock = llvm::BasicBlock::Create(theModule->getContext(), "any.str.merge", parentFn);
+    auto* exactBlock = createBlock("any.str.exact", parentFn);
+    auto* cstrBlock = createBlock("any.str.cstr", parentFn);
+    auto* failBlock = createBlock("any.str.fail", parentFn);
+    auto* mergeBlock = createBlock("any.str.merge", parentFn);
     builder->CreateCondBr(exactStringMatch, exactBlock, cstrBlock);
 
     builder->SetInsertPoint(exactBlock);
-    llvm::Value* exactPayloadPtr = builder->CreateBitCast(
-        payloadPtr, llvm::PointerType::get(theModule->getContext(), 0U), "any.str.exact.typed");
     llvm::Value* exactLoaded =
-        builder->CreateLoad(builder->getPtrTy(), exactPayloadPtr, "any.str.exact.value");
+        builder->CreateLoad(builder->getPtrTy(), payloadPtr, "any.str.exact.value");
     builder->CreateBr(mergeBlock);
-    llvm::BasicBlock* exactDone = builder->GetInsertBlock();
 
     builder->SetInsertPoint(cstrBlock);
-    auto* cstrOkBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "any.str.cstr.ok", parentFn);
+    auto* cstrOkBlock = createBlock("any.str.cstr.ok", parentFn);
     builder->CreateCondBr(cstrMatch, cstrOkBlock, failBlock);
 
     builder->SetInsertPoint(cstrOkBlock);
-    llvm::Value* cstrPayloadPtr = builder->CreateBitCast(
-        payloadPtr, llvm::PointerType::get(theModule->getContext(), 0U), "any.str.cstr.typed");
     llvm::Value* loadedCstr =
-        builder->CreateLoad(builder->getPtrTy(), cstrPayloadPtr, "any.str.cstr.value");
+        builder->CreateLoad(builder->getPtrTy(), payloadPtr, "any.str.cstr.value");
     auto boxedString = emitBoxedStrWithCstrField(span, loadedCstr, canonicalTargetType);
     builder->CreateBr(mergeBlock);
     llvm::BasicBlock* cstrDone = builder->GetInsertBlock();
 
-    builder->SetInsertPoint(failBlock);
-    emitRuntimeStderrMessage("Runtime cast from any failed\n");
-    emitExit(1);
-    builder->CreateUnreachable();
+    emitAnyCastFailure(failBlock);
 
     builder->SetInsertPoint(mergeBlock);
     llvm::PHINode* phi = builder->CreatePHI(builder->getPtrTy(), 2U, "any.str.value");
-    phi->addIncoming(exactLoaded, exactDone);
+    phi->addIncoming(exactLoaded, exactBlock);
     phi->addIncoming(boxedString->getLlvmValue(), cstrDone);
     return std::make_unique<Value>("", canonicalTargetType, phi);
   }
   if (targetType->is(BaseType::TY_UNION)) {
-    getOrCreateLlvmType(targetType);
-    llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-    auto* unionStructTy = llvm::cast<llvm::StructType>(targetType->getLlvmType());
+    auto* unionStructTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(targetType));
     auto* unionSlot = createAllocaInEntry(parentFn, unionStructTy, "any.union.slot");
-    llvm::BasicBlock* failBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "any.unbox.fail", parentFn);
-    llvm::BasicBlock* mergeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "any.unbox.merge", parentFn);
+    llvm::BasicBlock* failBlock = createBlock("any.unbox.fail", parentFn);
+    llvm::BasicBlock* mergeBlock = createBlock("any.unbox.merge", parentFn);
 
     llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
     const auto& members = targetType->getUnionMembers();
@@ -1040,38 +862,21 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
       if (member == nullptr) {
         continue;
       }
-      llvm::BasicBlock* matchBlock =
-          llvm::BasicBlock::Create(theModule->getContext(), "any.unbox.match", parentFn);
-      llvm::BasicBlock* nextBlock =
-          llvm::BasicBlock::Create(theModule->getContext(), "any.unbox.next", parentFn);
+      llvm::BasicBlock* matchBlock = createBlock("any.unbox.match", parentFn);
+      llvm::BasicBlock* nextBlock = createBlock("any.unbox.next", parentFn);
       builder->SetInsertPoint(currentBlock);
       llvm::Value* memberMatch = emitAnyTypeInfoMatches(typeInfo, member, "any.union.match");
       builder->CreateCondBr(memberMatch, matchBlock, nextBlock);
 
       builder->SetInsertPoint(matchBlock);
-      llvm::Type* storageTy = member->is(BaseType::TY_FUNCTION)
-                                  ? static_cast<llvm::Type*>(getFuncValuePairLlvmType())
-                                  : getStoredAggregateFieldLlvmType(member);
-      llvm::Value* typedPayloadPtr = builder->CreateBitCast(
-          payloadPtr, llvm::PointerType::get(theModule->getContext(), 0U), "any.unbox.typed");
-      llvm::Value* loaded = builder->CreateLoad(storageTy, typedPayloadPtr, "any.unbox.value");
-      auto memberValue = std::make_unique<Value>("", member, loaded);
-      if (member->is(BaseType::TY_FUNCTION)) {
-        memberValue->setStoresFuncValuePair(true);
-        memberValue->setCategory(ValueCategory::DIRECT_VALUE);
-      }
-      emitUnionWrapValueToSlot(span, memberValue.get(), targetType, idx, unionSlot);
+      emitUnionWrapValueToSlot(span, payloadAs(member).get(), targetType, idx, unionSlot);
       builder->CreateBr(mergeBlock);
       currentBlock = nextBlock;
     }
 
     builder->SetInsertPoint(currentBlock);
     builder->CreateBr(failBlock);
-
-    builder->SetInsertPoint(failBlock);
-    emitRuntimeStderrMessage("Runtime cast from any failed\n");
-    emitExit(1);
-    builder->CreateUnreachable();
+    emitAnyCastFailure(failBlock);
 
     builder->SetInsertPoint(mergeBlock);
     llvm::Value* unionValue = builder->CreateLoad(unionStructTy, unionSlot, "any.union.value");
@@ -1079,30 +884,16 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
   }
 
   llvm::Value* typeMatch = emitAnyTypeInfoMatches(typeInfo, targetType, "any.is");
-
-  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
-  auto* okBlock = llvm::BasicBlock::Create(theModule->getContext(), "any.unbox.ok", parentFn);
-  auto* failBlock = llvm::BasicBlock::Create(theModule->getContext(), "any.unbox.fail", parentFn);
+  auto* okBlock = createBlock("any.unbox.ok", parentFn);
+  auto* failBlock = createBlock("any.unbox.fail", parentFn);
   builder->CreateCondBr(typeMatch, okBlock, failBlock);
-
-  builder->SetInsertPoint(failBlock);
-  emitRuntimeStderrMessage("Runtime cast from any failed\n");
-  emitExit(1);
-  builder->CreateUnreachable();
+  emitAnyCastFailure(failBlock);
 
   builder->SetInsertPoint(okBlock);
-  llvm::Type* storageTy = targetType->is(BaseType::TY_FUNCTION)
-                              ? static_cast<llvm::Type*>(getFuncValuePairLlvmType())
-                              : getStoredAggregateFieldLlvmType(targetType);
-  llvm::Value* typedPayloadPtr = builder->CreateBitCast(
-      payloadPtr, llvm::PointerType::get(theModule->getContext(), 0U), "any.unbox.typed");
-  llvm::Value* loaded = builder->CreateLoad(storageTy, typedPayloadPtr, "any.unbox.value");
-  auto out = std::make_unique<Value>("", targetType, loaded);
+  auto out = payloadAs(targetType);
   if (targetType->is(BaseType::TY_FUNCTION)) {
-    out->setStoresFuncValuePair(true);
-    out->setCategory(ValueCategory::DIRECT_VALUE);
     if (auto* flag = llvm::dyn_cast<llvm::ConstantInt>(
-            builder->CreateExtractValue(loaded, {2U}, "any.unbox.fn.uses_env"));
+            builder->CreateExtractValue(out->getLlvmValue(), {2U}, "any.unbox.fn.uses_env"));
         flag != nullptr) {
       out->setClosureCalleeUsesEnvParameter(flag->isOne());
     }
@@ -1116,24 +907,19 @@ auto Codegen::emitAnyIsCheck(llvm::SMRange span, lesma::Value* value, lesma::Typ
       testType == nullptr) {
     throw CodegenError(span, "Cannot evaluate `is` on invalid any value");
   }
-  llvm::Value* cmp = nullptr;
   if (testType->is(BaseType::TY_ANY)) {
-    cmp = negate ? builder->getFalse() : builder->getTrue();
-  } else {
-    llvm::Value* anyValue = value->getLlvmValue();
-    if (anyValue == nullptr) {
-      throw CodegenError(span, "Cannot evaluate `is` on any without lowered value");
-    }
-    if (anyValue->getType()->isPointerTy()) {
-      anyValue = builder->CreateLoad(value->getType()->getLlvmType(), anyValue, "any.is.load");
-    }
-    llvm::Value* typeInfo = builder->CreateExtractValue(anyValue, {0U}, "any.is.typeinfo");
-    cmp = emitAnyTypeInfoMatches(typeInfo, testType, "any.is.cmp");
-    if (negate) {
-      cmp = builder->CreateNot(cmp);
-    }
+    return makeBoolCompareResult(builder->getInt1(!negate));
   }
-  return makeBoolCompareResult(cmp);
+  llvm::Value* anyValue = value->getLlvmValue();
+  if (anyValue == nullptr) {
+    throw CodegenError(span, "Cannot evaluate `is` on any without lowered value");
+  }
+  if (anyValue->getType()->isPointerTy()) {
+    anyValue = builder->CreateLoad(value->getType()->getLlvmType(), anyValue, "any.is.load");
+  }
+  llvm::Value* typeInfo = builder->CreateExtractValue(anyValue, {0U}, "any.is.typeinfo");
+  llvm::Value* cmp = emitAnyTypeInfoMatches(typeInfo, testType, "any.is.cmp");
+  return makeBoolCompareResult(negate ? builder->CreateNot(cmp) : cmp);
 }
 
 auto Codegen::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
@@ -1142,12 +928,10 @@ auto Codegen::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
   auto expr = node->getExpression()->accept(*this);
   auto* castType = (result = node->getType()->accept(*this))->getType();
   setDebugLoc(node->getSpan());
-  result = cast(result, node->getSpan(), expr.get(), castType);
-  return result;
+  return cast(result, node->getSpan(), expr.get(), castType);
 }
 
 auto Codegen::visit(const IsOp* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   auto leftOwner = node->getLeft()->accept(*this);
   // `make() is str` only reads the temporary's tag: release it once the check is emitted.
@@ -1161,368 +945,254 @@ auto Codegen::visit(const IsOp* node) -> std::unique_ptr<lesma::Value> {
   if (rightType == nullptr) {
     throw CodegenError(node->getSpan(), "Internal: `is` expression missing resolved RHS type");
   }
+  bool const negate = node->getOperator() == TokenType::IS_NOT;
 
   if (leftType != nullptr && leftType->is(BaseType::TY_ANY)) {
-    result = emitAnyIsCheck(node->getSpan(), leftOwner.get(), rightType,
-                            node->getOperator() == TokenType::IS_NOT);
-    return result;
+    return emitAnyIsCheck(node->getSpan(), leftOwner.get(), rightType, negate);
   }
 
   if (leftType != nullptr && leftType->is(BaseType::TY_UNION)) {
     auto idxOpt = unionVariantIndexOf(leftType, rightType);
     const auto& members = leftType->getUnionMembers();
-    std::optional<unsigned> anyIdxOpt = std::nullopt;
-    for (unsigned i = 0; i < members.size(); ++i) {
-      if (members[i] != nullptr &&
-          (members[i]->is(BaseType::TY_ANY) || members[i]->toString() == "any")) {
-        anyIdxOpt = i;
-        break;
-      }
-    }
-    if (!idxOpt.has_value() && !anyIdxOpt.has_value()) {
+    auto anyIt = llvm::find_if(members, [](Type* member) -> bool {
+      return member != nullptr && (member->is(BaseType::TY_ANY) || member->toString() == "any");
+    });
+    if (!idxOpt.has_value() && anyIt == members.end()) {
       throw CodegenError(node->getSpan(), "`is` type is not a member of the union value type");
     }
-    getOrCreateLlvmType(leftType);
     llvm::Function* parent = builder->GetInsertBlock()->getParent();
-    auto* unionStructTy = llvm::cast<llvm::StructType>(leftType->getLlvmType());
-    llvm::Value* unionStorage = leftOwner->getLlvmValue();
-    llvm::Value* unionPtr = unionStorage;
-    if (!unionStorage->getType()->isPointerTy()) {
-      llvm::AllocaInst* tmpSlot = createAllocaInEntry(parent, unionStructTy, "union.is.slot");
-      builder->CreateStore(unionStorage, tmpSlot);
-      unionPtr = tmpSlot;
-    }
-    llvm::Value* tagPtr = builder->CreateStructGEP(unionStructTy, unionPtr, 0U, "union.is.tag.ptr");
-    llvm::Type* tagTy = getOrCreateUnionTagLlvmType(leftType);
-    llvm::Value* tagVal = builder->CreateLoad(tagTy, tagPtr, "union.is.tag");
-    llvm::Value* cmp =
-        idxOpt.has_value()
-            ? builder->CreateICmpEQ(tagVal,
-                                    llvm::ConstantInt::get(tagTy, static_cast<uint64_t>(*idxOpt)))
-            : builder->getFalse();
-    if (anyIdxOpt.has_value()) {
-      llvm::Value* anyTagCmp = builder->CreateICmpEQ(
-          tagVal, llvm::ConstantInt::get(tagTy, static_cast<uint64_t>(*anyIdxOpt)));
-      llvm::Value* anyCmp = nullptr;
-      if (rightType->is(BaseType::TY_ANY)) {
-        anyCmp = anyTagCmp;
-      } else {
-        llvm::BasicBlock* activeBlock =
-            llvm::BasicBlock::Create(theModule->getContext(), "union.is.any.active", parent);
-        llvm::BasicBlock* inactiveBlock =
-            llvm::BasicBlock::Create(theModule->getContext(), "union.is.any.inactive", parent);
-        llvm::BasicBlock* mergeBlock =
-            llvm::BasicBlock::Create(theModule->getContext(), "union.is.any.merge", parent);
-        builder->CreateCondBr(anyTagCmp, activeBlock, inactiveBlock);
+    llvm::Value* unionPtr =
+        spillToSlot(leftOwner->getLlvmValue(), getOrCreateLlvmType(leftType), "union.is.slot");
+    llvm::Value* tagVal = emitTagLoad(leftType, unionPtr, "union.is.tag");
+    auto tagIs = [&](std::size_t index) -> llvm::Value* {
+      return builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagVal->getType(), index));
+    };
+    llvm::Value* cmp = idxOpt.has_value() ? tagIs(*idxOpt) : builder->getFalse();
+    if (anyIt != members.end()) {
+      // An `any` member may hold the tested type too.
+      llvm::Value* anyCmp = tagIs(anyIt - members.begin());
+      if (!rightType->is(BaseType::TY_ANY)) {
+        llvm::BasicBlock* activeBlock = createBlock("union.is.any.active", parent);
+        llvm::BasicBlock* inactiveBlock = createBlock("union.is.any.inactive", parent);
+        llvm::BasicBlock* mergeBlock = createBlock("union.is.any.merge", parent);
+        builder->CreateCondBr(anyCmp, activeBlock, inactiveBlock);
 
         builder->SetInsertPoint(activeBlock);
-        llvm::Value* anyPayload =
-            emitUnionPayloadLoadFromSlot(unionPtr, leftType, members[*anyIdxOpt]);
-        auto anyValue = std::make_unique<lesma::Value>("", members[*anyIdxOpt], anyPayload);
+        auto anyValue = std::make_unique<lesma::Value>(
+            "", *anyIt, emitUnionPayloadLoadFromSlot(unionPtr, leftType, *anyIt));
         auto anyCheck = emitAnyIsCheck(node->getSpan(), anyValue.get(), rightType, false);
         llvm::BasicBlock* activeIncoming = builder->GetInsertBlock();
         builder->CreateBr(mergeBlock);
 
         builder->SetInsertPoint(inactiveBlock);
-        llvm::BasicBlock* inactiveIncoming = builder->GetInsertBlock();
         builder->CreateBr(mergeBlock);
 
         builder->SetInsertPoint(mergeBlock);
         auto* phi = builder->CreatePHI(builder->getInt1Ty(), 2U, "union.is.any.phi");
         phi->addIncoming(anyCheck->getLlvmValue(), activeIncoming);
-        phi->addIncoming(builder->getFalse(), inactiveIncoming);
+        phi->addIncoming(builder->getFalse(), inactiveBlock);
         anyCmp = phi;
       }
       cmp = idxOpt.has_value() ? builder->CreateOr(cmp, anyCmp, "union.is.any.or") : anyCmp;
     }
-    llvm::Value* val = nullptr;
-    if (node->getOperator() == TokenType::IS) {
-      val = cmp;
-    } else {
-      val = builder->CreateNot(cmp);
-    }
-    result =
-        std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()), val);
-    return result;
+    return makeBoolCompareResult(negate ? builder->CreateNot(cmp) : cmp);
   }
 
-  if (leftType != nullptr && leftType->is(BaseType::TY_PTR) &&
-      leftType->getElementType() != nullptr && leftType->getElementType()->is(BaseType::TY_CLASS)) {
+  if (isLesmaPtrToClass(leftType)) {
     leftType = leftType->getElementType();
   }
-  if (rightType != nullptr && rightType->is(BaseType::TY_PTR) &&
-      rightType->getElementType() != nullptr &&
-      rightType->getElementType()->is(BaseType::TY_CLASS)) {
+  if (isLesmaPtrToClass(rightType)) {
     rightType = rightType->getElementType();
   }
-
   setDebugLoc(node->getSpan());
-  llvm::Value* val = nullptr;
   bool typesEqual = leftType != nullptr && leftType->isEqual(rightType);
-  if (!typesEqual && leftType != nullptr && rightType != nullptr &&
-      leftType->getBaseType() == rightType->getBaseType() &&
+  if (!typesEqual && leftType != nullptr && leftType->getBaseType() == rightType->getBaseType() &&
       TypeUtils::isNominalTypeForIdentity(leftType)) {
     typesEqual = leftType->toString() == rightType->toString();
   }
-
-  if (node->getOperator() == TokenType::IS) {
-    val = typesEqual ? builder->getTrue() : builder->getFalse();
-  } else {
-    val = typesEqual ? builder->getFalse() : builder->getTrue();
-  }
-
-  result =
-      std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()), val);
-  return result;
+  return makeBoolCompareResult(builder->getInt1(typesEqual != negate));
 }
 
 auto Codegen::cast(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, lesma::Value* val,
                    lesma::Type* type) -> std::unique_ptr<lesma::Value> {
+  if (type == nullptr || val == nullptr || val->getType() == nullptr) {
+    return CodegenTypeUtils::cast(span, val, type, builder.get());
+  }
+  lesma::Type* fromType = val->getType();
   // Every function value is the same closure pair at run time, so converting between function
   // types the typechecker accepted (e.g. `func() -> *str` for `func() -> T`, T = str) is free.
-  if (type != nullptr && type->is(BaseType::TY_FUNCTION) && val != nullptr &&
-      val->getType() != nullptr && val->getType()->is(BaseType::TY_FUNCTION) &&
-      val->getType() != type) {
+  if (type->is(BaseType::TY_FUNCTION) && fromType->is(BaseType::TY_FUNCTION) && fromType != type) {
     auto out = std::make_unique<lesma::Value>(*val);
     out->setType(type);
     return out;
   }
-  if (type != nullptr && type->is(BaseType::TY_ANY) && val != nullptr &&
-      val->getType() != nullptr) {
+  if (type->is(BaseType::TY_ANY)) {
     return emitBoxToAny(span, val, type);
   }
-  if (type != nullptr && type->is(BaseType::TY_TRAIT_EXISTENTIAL) && val != nullptr &&
-      val->getType() != nullptr) {
-    lesma::Type* actualType = val->getType();
-    llvm::Value* actualValue = val->getLlvmValue();
-    if (actualType->is(BaseType::TY_CLASS)) {
-      actualType = types.pointerTo(actualType, builder->getPtrTy());
-    }
-    if (actualType->is(BaseType::TY_PTR) && actualType->getElementType() != nullptr &&
-        actualType->getElementType()->is(BaseType::TY_CLASS)) {
+  if (type->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+    if (lesma::Type* actualType = classAsPointerType(fromType); isLesmaPtrToClass(actualType)) {
       auto out = std::make_unique<lesma::Value>(
-          "", type, emitBoxClassToExistential(type, actualType, actualValue));
+          "", type, emitBoxClassToExistential(type, actualType, val->getLlvmValue()));
       out->setArcOwnedValue(val->getArcOwnedValue());
       return out;
     }
   }
-  if (type != nullptr && type->is(BaseType::TY_UNION) && val != nullptr &&
-      val->getType() != nullptr) {
-    auto nominalTemplateName = [this](lesma::Type* nominal) -> std::string {
-      if (nominal == nullptr) {
-        return {};
-      }
-      if (auto it = specializedClassTemplateOf.find(nominal);
-          it != specializedClassTemplateOf.end()) {
-        nominal = it->second;
-      }
-      std::string displayName = nominal->getDisplayName();
-      if (displayName.empty()) {
-        return {};
-      }
-      if (size_t genericStart = displayName.find('<'); genericStart != std::string::npos) {
-        displayName.resize(genericStart);
-      }
-      return displayName;
-    };
-    auto unionArmAccepts = [this, &nominalTemplateName, &result](auto&& self, lesma::Type* from,
-                                                                 lesma::Type* to) -> bool {
-      if (from == nullptr || to == nullptr) {
-        return false;
-      }
-      if (from->is(BaseType::TY_PTR) && from->getElementType() != nullptr &&
-          from->getElementType()->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-        if (to->is(BaseType::TY_PTR) && to->getElementType() != nullptr) {
-          return self(self, from->getElementType(), to->getElementType());
-        }
-        return self(self, from->getElementType(), to);
-      }
-      if (to->is(BaseType::TY_PTR) && to->getElementType() != nullptr &&
-          to->getElementType()->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-        if (from->is(BaseType::TY_PTR) && from->getElementType() != nullptr) {
-          return self(self, from->getElementType(), to->getElementType());
-        }
-        return self(self, from, to->getElementType());
-      }
-      if (from->isEqual(to)) {
-        return true;
-      }
-      if (to->is(BaseType::TY_UNION)) {
-        return std::ranges::any_of(to->getUnionMembers(), [&self, &from](Type* member) -> bool {
-          return self(self, from, member);
-        });
-      }
-      if (from->is(BaseType::TY_UNION)) {
-        return std::ranges::all_of(from->getUnionMembers(), [&self, &to](Type* member) -> bool {
-          return self(self, member, to);
-        });
-      }
-      if (from->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
-          to->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-        Type* fromTemplate = from;
-        if (auto it = specializedClassTemplateOf.find(from);
-            it != specializedClassTemplateOf.end()) {
-          fromTemplate = it->second;
-        }
-        Type* toTemplate = to;
-        if (auto it = specializedClassTemplateOf.find(to); it != specializedClassTemplateOf.end()) {
-          toTemplate = it->second;
-        }
-        if (!fromTemplate->isEqual(toTemplate)) {
-          std::string fromTemplateName = nominalTemplateName(fromTemplate);
-          std::string toTemplateName = nominalTemplateName(toTemplate);
-          if (fromTemplateName.empty() || toTemplateName.empty() ||
-              fromTemplateName != toTemplateName) {
-            return false;
-          }
-        }
-        const auto& genericNames = fromTemplate->getGenericParams();
-        if (genericNames.empty()) {
-          return true;
-        }
-        const auto* fromEnv = specializedNominalEnvFor(result, from);
-        const auto* toEnv = specializedNominalEnvFor(result, to);
-        if (fromEnv == nullptr || toEnv == nullptr) {
-          return true;
-        }
-        for (const auto& genericName : genericNames) {
-          auto fromArgIt = fromEnv->find(genericName);
-          auto toArgIt = toEnv->find(genericName);
-          if (fromArgIt == fromEnv->end() || toArgIt == toEnv->end()) {
-            return false;
-          }
-          if (!self(self, fromArgIt->second, toArgIt->second)) {
-            return false;
-          }
-        }
-        return true;
-      }
-      return false;
-    };
-    const auto& mem = type->getUnionMembers();
-    if (val->getType()->is(BaseType::TY_UNION)) {
-      lesma::Type* fromU = val->getType();
-      const auto& fromMembers = fromU->getUnionMembers();
-      std::vector<unsigned> destIdxPerFrom;
-      destIdxPerFrom.reserve(fromMembers.size());
-      bool canWidenWithMatchingArms = !fromMembers.empty();
-      for (Type* fm : fromMembers) {
-        std::optional<unsigned> dest;
-        for (unsigned j = 0; j < mem.size(); ++j) {
-          if (mem[j] != nullptr && mem[j]->isEqual(fm)) {
-            dest = j;
-            break;
-          }
-        }
-        if (!dest.has_value()) {
-          canWidenWithMatchingArms = false;
-          break;
-        }
-        destIdxPerFrom.push_back(*dest);
-      }
-      if (canWidenWithMatchingArms) {
-        getOrCreateLlvmType(fromU);
-        getOrCreateLlvmType(type);
-        llvm::Value* agg = val->getLlvmValue();
-        llvm::Function* func = builder->GetInsertBlock()->getParent();
-        auto* fromSt = llvm::cast<llvm::StructType>(fromU->getLlvmType());
-        llvm::AllocaInst* srcSlot = createAllocaInEntry(func, fromSt, "union.widen.src");
-        builder->CreateStore(agg, srcSlot);
-        auto* destSt = llvm::cast<llvm::StructType>(type->getLlvmType());
-        llvm::AllocaInst* wrapSlot = createAllocaInEntry(func, destSt, "union.widen.wrap");
-
-        llvm::BasicBlock* mergeBB =
-            llvm::BasicBlock::Create(theModule->getContext(), "union.widen.merge", func);
-        llvm::BasicBlock* defaultBB =
-            llvm::BasicBlock::Create(theModule->getContext(), "union.widen.badtag", func);
-
-        llvm::Value* tagVal = builder->CreateExtractValue(agg, {0U}, "union.widen.tag");
-        llvm::Type* fromTagTy = getOrCreateUnionTagLlvmType(fromU);
-        auto* sw =
-            builder->CreateSwitch(tagVal, defaultBB, static_cast<unsigned>(fromMembers.size()));
-        std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> phiIncomings;
-        phiIncomings.reserve(fromMembers.size());
-        bool allSameWrappedArc = true;
-        bool anyWrappedArc = false;
-        bool firstWrappedArc = false;
-        bool sawWrappedArc = false;
-
-        for (unsigned i = 0; i < fromMembers.size(); ++i) {
-          llvm::BasicBlock* caseBB = llvm::BasicBlock::Create(
-              theModule->getContext(), "union.widen.case." + std::to_string(i), func);
-          sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(fromTagTy, i)), caseBB);
-          builder->SetInsertPoint(caseBB);
-          Type* memTy = fromMembers[i];
-          llvm::Value* loaded = emitUnionPayloadLoadFromSlot(srcSlot, fromU, memTy);
-          auto tmp = std::make_unique<lesma::Value>("", memTy, loaded);
-          std::unique_ptr<lesma::Value> wrapped =
-              emitUnionWrapValueToSlot(span, tmp.get(), type, destIdxPerFrom[i], wrapSlot, false);
-          if (!sawWrappedArc) {
-            firstWrappedArc = wrapped->getArcOwnedValue();
-            sawWrappedArc = true;
-          } else if (wrapped->getArcOwnedValue() != firstWrappedArc) {
-            allSameWrappedArc = false;
-          }
-          if (wrapped->getArcOwnedValue()) {
-            anyWrappedArc = true;
-          }
-          llvm::Value* outAgg = wrapped->getLlvmValue();
-          builder->CreateBr(mergeBB);
-          phiIncomings.emplace_back(outAgg, caseBB);
-        }
-
-        builder->SetInsertPoint(defaultBB);
-        builder->CreateUnreachable();
-
-        builder->SetInsertPoint(mergeBB);
-        llvm::PHINode* phi = builder->CreatePHI(
-            type->getLlvmType(), static_cast<unsigned>(phiIncomings.size()), "union.widen.out");
-        for (auto const& pr : phiIncomings) {
-          if (phi->getType() != pr.first->getType()) {
-            throw CodegenError(span, "Internal error: union widen PHI type mismatch in function {}",
-                               currentFunction != nullptr ? std::string(currentFunction->getName())
-                                                          : "<none>");
-          }
-          phi->addIncoming(pr.first, pr.second);
-        }
-        auto out = std::make_unique<lesma::Value>("", type, phi);
-        // The arms move the source's payload references into the widened union without retaining
-        // them, so it owns them exactly when the source did (e.g. a call's +1 result). Dropping
-        // that made the store retain once more and leak.
-        bool const wrappedOwns =
-            sawWrappedArc && (allSameWrappedArc ? firstWrappedArc : anyWrappedArc);
-        out->setArcOwnedValue(wrappedOwns || (!anyWrappedArc && val->getArcOwnedValue()));
-        return out;
-      }
-    }
-    for (unsigned i = 0; i < mem.size(); ++i) {
-      Type* memI = mem[i];
-      if (memI == nullptr) {
-        continue;
-      }
-      if (val->getType()->isEqual(memI)) {
-        return emitUnionWrapValue(span, val, type, i);
-      }
-      if (unionArmAccepts(unionArmAccepts, val->getType(), memI)) {
-        // Nominal values use pointer ABI; reuse the existing handle and retag it with the
-        // destination union arm type that type-checking already proved assignable.
-        getOrCreateLlvmType(memI);
-        auto tmp = std::make_unique<lesma::Value>("", memI, val->getLlvmValue());
-        // Same handle, same ownership: dropping it made `return a + b` (a `str | int` return)
-        // retain the concatenation again and leak it.
-        tmp->setArcOwnedValue(val->getArcOwnedValue());
-        return emitUnionWrapValue(span, tmp.get(), type, i);
-      }
-      if (memI->is(BaseType::TY_ANY) && val->getType() != nullptr &&
-          !val->getType()->is(BaseType::TY_NULL)) {
-        auto boxed = emitBoxToAny(span, val, memI);
-        return emitUnionWrapValue(span, boxed.get(), type, i);
-      }
+  if (type->is(BaseType::TY_UNION)) {
+    if (auto wrapped = castToUnion(result, span, val, type); wrapped != nullptr) {
+      return wrapped;
     }
   }
-  if (val != nullptr && val->getType() != nullptr && val->getType()->is(BaseType::TY_ANY) &&
-      type != nullptr && !type->is(BaseType::TY_ANY)) {
+  if (fromType->is(BaseType::TY_ANY) && !type->is(BaseType::TY_ANY)) {
     return emitUnboxFromAny(span, val, type);
   }
   return CodegenTypeUtils::cast(span, val, type, builder.get());
+}
+
+auto Codegen::unionArmAccepts(std::unique_ptr<lesma::Value>& result, lesma::Type* from,
+                              lesma::Type* to) -> bool {
+  if (from == nullptr || to == nullptr) {
+    return false;
+  }
+  auto isNominalPtr = [](lesma::Type* t) -> bool {
+    return t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+           t->getElementType()->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM});
+  };
+  if (isNominalPtr(from) || isNominalPtr(to)) {
+    auto pointee = [](lesma::Type* t) -> lesma::Type* {
+      return t->is(BaseType::TY_PTR) && t->getElementType() != nullptr ? t->getElementType() : t;
+    };
+    return unionArmAccepts(result, pointee(from), pointee(to));
+  }
+  if (from->isEqual(to)) {
+    return true;
+  }
+  if (to->is(BaseType::TY_UNION)) {
+    return llvm::any_of(to->getUnionMembers(), [&](Type* member) -> bool {
+      return unionArmAccepts(result, from, member);
+    });
+  }
+  if (from->is(BaseType::TY_UNION)) {
+    return llvm::all_of(from->getUnionMembers(),
+                        [&](Type* member) -> bool { return unionArmAccepts(result, member, to); });
+  }
+  if (!from->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) ||
+      !to->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+    return false;
+  }
+  // Two specializations of one generic template whose type arguments are accepted in turn.
+  Type* fromTemplate = templateOfSpecialization(from);
+  Type* toTemplate = templateOfSpecialization(to);
+  if (!fromTemplate->isEqual(toTemplate)) {
+    auto baseName = [](lesma::Type* nominal) -> std::string {
+      const std::string& displayName = nominal->getDisplayName();
+      return displayName.substr(0U, displayName.find('<'));
+    };
+    std::string const fromName = baseName(fromTemplate);
+    if (fromName.empty() || fromName != baseName(toTemplate)) {
+      return false;
+    }
+  }
+  const auto& genericNames = fromTemplate->getGenericParams();
+  if (genericNames.empty()) {
+    return true;
+  }
+  const auto* fromEnv = specializedNominalEnvFor(result, from);
+  const auto* toEnv = specializedNominalEnvFor(result, to);
+  if (fromEnv == nullptr || toEnv == nullptr) {
+    return true;
+  }
+  return llvm::all_of(genericNames, [&](const std::string& genericName) -> bool {
+    auto fromArgIt = fromEnv->find(genericName);
+    auto toArgIt = toEnv->find(genericName);
+    return fromArgIt != fromEnv->end() && toArgIt != toEnv->end() &&
+           unionArmAccepts(result, fromArgIt->second, toArgIt->second);
+  });
+}
+
+auto Codegen::castToUnion(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                          lesma::Value* val, lesma::Type* type) -> std::unique_ptr<lesma::Value> {
+  lesma::Type* fromType = val->getType();
+  const auto& mem = type->getUnionMembers();
+  if (fromType->is(BaseType::TY_UNION)) {
+    // Widening: every member of the source is a member of the destination.
+    const auto& fromMembers = fromType->getUnionMembers();
+    std::vector<unsigned> destIdxPerFrom;
+    destIdxPerFrom.reserve(fromMembers.size());
+    for (Type* fm : fromMembers) {
+      auto dest = unionVariantIndexOf(type, fm);
+      if (!dest.has_value()) {
+        break;
+      }
+      destIdxPerFrom.push_back(*dest);
+    }
+    if (!fromMembers.empty() && destIdxPerFrom.size() == fromMembers.size()) {
+      auto* fromSt = llvm::cast<llvm::StructType>(getOrCreateLlvmType(fromType));
+      auto* destSt = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
+      llvm::Value* agg = val->getLlvmValue();
+      llvm::Function* func = builder->GetInsertBlock()->getParent();
+      llvm::AllocaInst* srcSlot = createAllocaInEntry(func, fromSt, "union.widen.src");
+      builder->CreateStore(agg, srcSlot);
+      llvm::AllocaInst* wrapSlot = createAllocaInEntry(func, destSt, "union.widen.wrap");
+      llvm::BasicBlock* mergeBB = createBlock("union.widen.merge", func);
+      llvm::BasicBlock* defaultBB = createBlock("union.widen.badtag", func);
+
+      llvm::Value* tagVal = builder->CreateExtractValue(agg, {0U}, "union.widen.tag");
+      auto* sw =
+          builder->CreateSwitch(tagVal, defaultBB, static_cast<unsigned>(fromMembers.size()));
+      std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> phiIncomings;
+      phiIncomings.reserve(fromMembers.size());
+      for (unsigned i = 0; i < fromMembers.size(); ++i) {
+        llvm::BasicBlock* caseBB = createBlock("union.widen.case." + std::to_string(i), func);
+        sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagVal->getType(), i)),
+                    caseBB);
+        builder->SetInsertPoint(caseBB);
+        auto tmp = std::make_unique<lesma::Value>(
+            "", fromMembers[i], emitUnionPayloadLoadFromSlot(srcSlot, fromType, fromMembers[i]));
+        auto wrapped =
+            emitUnionWrapValueToSlot(span, tmp.get(), type, destIdxPerFrom[i], wrapSlot, false);
+        builder->CreateBr(mergeBB);
+        phiIncomings.emplace_back(wrapped->getLlvmValue(), caseBB);
+      }
+
+      builder->SetInsertPoint(defaultBB);
+      builder->CreateUnreachable();
+
+      builder->SetInsertPoint(mergeBB);
+      llvm::PHINode* phi =
+          builder->CreatePHI(destSt, static_cast<unsigned>(phiIncomings.size()), "union.widen.out");
+      for (auto const& [value, block] : phiIncomings) {
+        phi->addIncoming(value, block);
+      }
+      auto out = std::make_unique<lesma::Value>("", type, phi);
+      // The arms move the source's payload references into the widened union without retaining
+      // them, so it owns them exactly when the source did (e.g. a call's +1 result). Dropping
+      // that made the store retain once more and leak.
+      out->setArcOwnedValue(val->getArcOwnedValue());
+      return out;
+    }
+  }
+  for (unsigned i = 0; i < mem.size(); ++i) {
+    Type* memI = mem[i];
+    if (memI == nullptr) {
+      continue;
+    }
+    if (fromType->isEqual(memI)) {
+      return emitUnionWrapValue(span, val, type, i);
+    }
+    if (unionArmAccepts(result, fromType, memI)) {
+      // Nominal values use pointer ABI; reuse the existing handle and retag it with the
+      // destination union arm type that type-checking already proved assignable.
+      getOrCreateLlvmType(memI);
+      auto tmp = std::make_unique<lesma::Value>("", memI, val->getLlvmValue());
+      // Same handle, same ownership: dropping it made `return a + b` (a `str | int` return)
+      // retain the concatenation again and leak it.
+      tmp->setArcOwnedValue(val->getArcOwnedValue());
+      return emitUnionWrapValue(span, tmp.get(), type, i);
+    }
+    if (memI->is(BaseType::TY_ANY) && !fromType->is(BaseType::TY_NULL)) {
+      auto boxed = emitBoxToAny(span, val, memI);
+      return emitUnionWrapValue(span, boxed.get(), type, i);
+    }
+  }
+  return nullptr;
 }

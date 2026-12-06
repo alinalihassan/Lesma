@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include <llvm/ADT/STLExtras.h>
+
 #include "CLI/CLI.hpp"
 
 #include "liblesma/Common/LesmaVersion.h"
@@ -26,6 +28,15 @@ auto defaultExecutableName(const std::string& sourceFile) -> std::string {
     return "a.out";
   }
   return source.has_extension() ? stem : stem + ".out";
+}
+
+// Leave without running static destructors: on Linux they double-free after LLVM's own teardown
+// (`lesma --version` aborted with "double free detected"), and the Driver has already called
+// llvm::llvm_shutdown().
+[[noreturn]] auto exitNow(int exitCode) -> void {
+  std::fflush(stdout);
+  std::fflush(stderr);
+  std::_Exit(exitCode);
 }
 
 auto parseDebugFlags(const std::vector<std::string>& debugOptions) -> Debug {
@@ -68,8 +79,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   }
   std::vector<std::string> debug;
   std::vector<std::filesystem::path> fmtPaths;
-  bool runTimer = false;
-  bool compileTimer = false;
+  bool timer = false;
   std::string output; // default: see defaultExecutableName()
   std::string file;
   int formatWidth = 100;
@@ -97,11 +107,6 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   stdlibObjects->add_option("dir", stdlibObjectDir, "Output directory")->required();
   app.require_subcommand();
 
-  auto addDebugOption = [&](CLI::App* sub) -> CLI::Option* {
-    return sub->add_option("-d,--debug", debug, "Debug options: lexer, ast, ir, all (default: all)")
-        ->expected(0, -1)
-        ->check(CLI::IsMember({"lexer", "ast", "ir", "all"}));
-  };
   // Without a source file, `run` and `compile` build the project of the current directory (the
   // nearest les.json, as `cargo run` and `npm start`); see ProjectManifest::forInput.
   constexpr const char* INPUT_HELP =
@@ -116,28 +121,22 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                       "Output executable (default: the source file name without its extension, in "
                       "the current directory; for a project, build/<name> beside its les.json)");
   fmt->add_option("-w,--width", formatWidth, "Doc layout ribbon width")->check(CLI::PositiveNumber);
+  // add_flag(bool&) uses lexical_cast on flag values; it fails with "--timer = true" on CLI11 2.6.
+  auto addFlag = [](CLI::App* sub, const std::string& name, bool& target,
+                    const std::string& description) -> void {
+    sub->add_flag_callback(name, [&target]() -> void { target = true; }, description);
+  };
+  std::vector<CLI::Option*> debugOptions;
   for (CLI::App* sub : {run, compile}) {
-    sub->add_flag_callback(
-        "--release", [&release]() -> void { release = true; },
-        "Optimized build (default: debug, unoptimized and fastest to compile)");
-  }
-  auto addDebugInfoFlag = [&](CLI::App* sub) -> void {
-    sub->add_flag_callback(
-        "-g,--debug-info", [&emitDebugInfo]() -> void { emitDebugInfo = true; },
-        "Emit LLVM debug metadata (use with -d ir to print; compile also emits DWARF, best "
-        "without --release)");
-  };
-  addDebugInfoFlag(compile);
-  addDebugInfoFlag(run);
-  auto addNoWarningsFlag = [&](CLI::App* sub) -> void {
-    sub->add_flag_callback(
-        "--no-warnings", [&suppressWarnings]() -> void { suppressWarnings = true; },
-        "Do not print compiler warnings to stderr");
-  };
-  auto addArcDebugFlags = [&](CLI::App* sub) -> void {
-    sub->add_flag_callback(
-        "--arc-debug", [&arcDebug]() -> void { arcDebug = true; },
-        "Emit debug-only ARC live-object diagnostics in generated code");
+    addFlag(sub, "--release", release,
+            "Optimized build (default: debug, unoptimized and fastest to compile)");
+    addFlag(sub, "-g,--debug-info", emitDebugInfo,
+            "Emit LLVM debug metadata (use with -d ir to print; compile also emits DWARF, best "
+            "without --release)");
+    addFlag(sub, "--no-warnings", suppressWarnings, "Do not print compiler warnings to stderr");
+#ifndef NDEBUG
+    addFlag(sub, "--arc-debug", arcDebug,
+            "Emit debug-only ARC live-object diagnostics in generated code");
     sub->add_flag_callback(
         "--arc-trace",
         [&arcTrace, &arcDebug]() -> void {
@@ -145,51 +144,33 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
           arcDebug = true;
         },
         "Emit verbose ARC retain/release/alloc/free trace lines in generated code");
-  };
-  addNoWarningsFlag(run);
-  addNoWarningsFlag(compile);
-#ifndef NDEBUG
-  addArcDebugFlags(run);
-  addArcDebugFlags(compile);
 #endif
-  auto addProfilingFlags = [&](CLI::App* sub) -> void {
-    sub->add_flag_callback(
-        "--time-passes", [&timePasses]() -> void { timePasses = true; },
-        "Print how long each LLVM pass took (stderr)");
+    addFlag(sub, "--time-passes", timePasses, "Print how long each LLVM pass took (stderr)");
     sub->add_option("--time-trace", timeTraceFile,
                     "Write a Chrome trace of the compile (phases and LLVM passes, every thread) "
                     "to this file; open it in ui.perfetto.dev");
-  };
-  addProfilingFlags(run);
-  addProfilingFlags(compile);
-  CLI::Option* const runDebugOpt = addDebugOption(run);
-  // add_flag(bool&) uses lexical_cast on flag values; it fails with "--timer = true" on CLI11 2.6.
-  run->add_flag_callback(
-      "-t,--timer", [&runTimer]() -> void { runTimer = true; }, "Enable compiler timer");
-  CLI::Option* const compileDebugOpt = addDebugOption(compile);
-  compile->add_flag_callback(
-      "-t,--timer", [&compileTimer]() -> void { compileTimer = true; }, "Enable compiler timer");
+    debugOptions.push_back(
+        sub->add_option("-d,--debug", debug, "Debug options: lexer, ast, ir, all (default: all)")
+            ->expected(0, -1)
+            ->check(CLI::IsMember({"lexer", "ast", "ir", "all"})));
+    addFlag(sub, "-t,--timer", timer, "Enable compiler timer");
+  }
 
   try {
     app.parse(argc, argv);
   } catch (const CLI::ParseError& e) {
     // Bare `lesma`: show the help instead of a parse error.
     // Help text contains `{...}` (e.g. option choices), so it must not be used as a format string.
-    // Leave without running static destructors, as main() does: on Linux they double-free after
-    // LLVM's own teardown (`lesma --version` aborted with "double free detected").
-    int exitCode = 0;
     if (app.get_subcommands().empty() && argc == 1) {
       lesma::print("{}", app.help());
-    } else {
-      exitCode = app.exit(e);
+      exitNow(0);
     }
-    std::fflush(stdout);
-    std::fflush(stderr);
-    std::_Exit(exitCode);
+    exitNow(app.exit(e));
   }
 
   // Default to "all" when -d is specified without arguments
-  if ((runDebugOpt->count() > 0 || compileDebugOpt->count() > 0) && debug.empty()) {
+  if (llvm::any_of(debugOptions, [](CLI::Option* opt) { return opt->count() > 0; }) &&
+      debug.empty()) {
     debug.emplace_back("all");
   }
 
@@ -230,13 +211,10 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                      "--help.\n",
                      run->parsed() ? "run" : "compile");
       }
-      std::fflush(stdout);
-      std::fflush(stderr);
-      std::_Exit(1);
+      exitNow(1);
     }
   }
 
-  bool const timer = runTimer || compileTimer;
   return std::make_unique<CLIOptions>(CLIOptions{
       .command = fmt->parsed()             ? CliCommand::Fmt
                  : stdlibObjects->parsed() ? CliCommand::BuildStdlibObjects
@@ -268,16 +246,10 @@ auto main(int argc, char** argv) -> int {
   // CLI Parsing
   auto options = parseCli(argc, argv);
   if (options->command == CliCommand::Fmt) {
-    int const exitCode = Driver::formatPaths(options->fmtPaths, options->formatWidth);
-    std::fflush(stdout);
-    std::fflush(stderr);
-    std::_Exit(exitCode);
+    exitNow(Driver::formatPaths(options->fmtPaths, options->formatWidth));
   }
   if (options->command == CliCommand::BuildStdlibObjects) {
-    int const exitCode = Driver::buildStdlibObjects(options->output);
-    std::fflush(stdout);
-    std::fflush(stderr);
-    std::_Exit(exitCode);
+    exitNow(Driver::buildStdlibObjects(options->output));
   }
 
   auto debugFlags = parseDebugFlags(options->debug);
@@ -297,11 +269,6 @@ auto main(int argc, char** argv) -> int {
       .timeTraceFile = options->timeTraceFile,
       .programArgs = options->programArgs,
   });
-  int const exitCode = options->jit ? Driver::run(std::move(driverOptions))
-                                    : Driver::compile(std::move(driverOptions));
-  // Driver calls llvm::llvm_shutdown() before returning. A normal return from main would still
-  // run libc/loader finalization for libLLVM.so; on Linux that can double-free after llvm_shutdown.
-  std::fflush(stdout);
-  std::fflush(stderr);
-  std::_Exit(exitCode);
+  exitNow(options->jit ? Driver::run(std::move(driverOptions))
+                       : Driver::compile(std::move(driverOptions)));
 }

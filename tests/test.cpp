@@ -32,38 +32,76 @@
 using namespace lesma;
 
 namespace {
+// The class most ARC tests allocate, without and with a getter.
+std::string const BOX_CLASS = R"(class Box {
+  var value: int
+
+  func new(value: int) {
+    self.value = value
+  }
+}
+
+)";
+std::string const BOX_WITH_GET = R"(class Box {
+  var value: int
+
+  func new(value: int) {
+    self.value = value
+  }
+
+  func get() -> int {
+    return self.value
+  }
+}
+
+)";
+
 auto initializeSrcMgr(const std::string& src) -> std::shared_ptr<SourceMgr> {
-  // Configure Source Manager
   auto sourceMgr = std::make_shared<SourceMgr>(SourceMgr());
-
-  auto buffer = MemoryBuffer::getMemBufferCopy(src);
-  sourceMgr->AddNewSourceBuffer(std::move(buffer), llvm::SMLoc());
-
+  sourceMgr->AddNewSourceBuffer(MemoryBuffer::getMemBufferCopy(src), llvm::SMLoc());
   return sourceMgr;
 }
 
-auto initializeLexer(const std::shared_ptr<SourceMgr>& sourceMgr) -> std::unique_ptr<Lexer> {
-  auto curLexer = std::make_unique<Lexer>(sourceMgr);
-  curLexer->scanAll();
-
-  return curLexer;
+auto lex(const std::string& src) -> std::unique_ptr<Lexer> {
+  auto lexer = std::make_unique<Lexer>(initializeSrcMgr(src));
+  lexer->scanAll();
+  return lexer;
 }
 
-auto initializeParser(std::unique_ptr<Lexer> lexer,
-                      const std::shared_ptr<SourceMgr>& srcMgr = nullptr)
-    -> std::unique_ptr<Parser> {
-  auto curParser = srcMgr != nullptr ? std::make_unique<Parser>(lexer->getTokens(), nullptr, srcMgr,
-                                                                srcMgr->getNumBuffers(), "test.les")
-                                     : std::make_unique<Parser>(lexer->getTokens());
-  curParser->parseWithTrivia();
+struct ParsedSource {
+  std::shared_ptr<SourceMgr> srcMgr;
+  std::unique_ptr<Parser> parser;
 
-  return curParser;
+  [[nodiscard]] auto statements() const -> std::vector<Statement*> {
+    return parser->getAst()->getChildren();
+  }
+  [[nodiscard]] auto statementText(size_t index) const -> std::string {
+    return statements().at(index)->toString(srcMgr.get(), "", true);
+  }
+};
+
+/** Lexes and parses \p src; \p withFileInfo gives the parser the buffer and a file name. */
+auto parseSource(const std::string& src, bool withFileInfo = false) -> ParsedSource {
+  auto srcMgr = initializeSrcMgr(src);
+  Lexer lexer(srcMgr);
+  lexer.scanAll();
+  auto parser = withFileInfo ? std::make_unique<Parser>(lexer.getTokens(), nullptr, srcMgr,
+                                                        srcMgr->getNumBuffers(), "test.les")
+                             : std::make_unique<Parser>(lexer.getTokens());
+  parser->parseWithTrivia();
+  return {.srcMgr = std::move(srcMgr), .parser = std::move(parser)};
 }
 
-auto initializeCodegen(std::unique_ptr<Parser> parser, const std::shared_ptr<SourceMgr>& srcMgr,
-                       bool arcDebug = false, bool arcTrace = false) -> std::unique_ptr<Codegen> {
+/** The printed AST of a source that is a single statement. */
+auto onlyStatementText(const std::string& src) -> std::string {
+  ParsedSource const parsed = parseSource(src);
+  EXPECT_EQ(parsed.statements().size(), 1U);
+  return parsed.statementText(0);
+}
+
+auto initializeCodegen(ParsedSource parsed, bool arcDebug = false) -> std::unique_ptr<Codegen> {
   Typechecker typechecker;
-  typechecker.run(parser->getAst());
+  typechecker.run(parsed.parser->getAst());
   auto takenTypeCache = typechecker.takeTypeCache();
   auto takenRootScope = typechecker.takeRootScope();
   auto takenSpecializedTypeEnv = typechecker.takeSpecializedTypeEnv();
@@ -71,71 +109,107 @@ auto initializeCodegen(std::unique_ptr<Parser> parser, const std::shared_ptr<Sou
   auto takenSpecializedClassTypes = typechecker.takeSpecializedClassTypes();
   auto takenImportedModules = typechecker.takeImportedModules();
   auto codegen = std::make_unique<Codegen>(
-      std::move(parser), srcMgr, __FILE__, std::vector<std::string>{}, true, true, "", nullptr,
-      std::move(takenRootScope), std::move(takenTypeCache), std::move(takenSpecializedTypeEnv),
-      std::move(takenSpecializedTypeToTemplate), std::move(takenSpecializedClassTypes),
-      std::move(takenImportedModules), nullptr, false, arcDebug, arcTrace);
+      std::move(parsed.parser), parsed.srcMgr, __FILE__, std::vector<std::string>{}, true, true, "",
+      nullptr, std::move(takenRootScope), std::move(takenTypeCache),
+      std::move(takenSpecializedTypeEnv), std::move(takenSpecializedTypeToTemplate),
+      std::move(takenSpecializedClassTypes), std::move(takenImportedModules), nullptr, false,
+      arcDebug, false);
   codegen->keepValueNames(); // the IR tests match value names, as `-d ir` prints them
   codegen->run();
 
   return codegen;
 }
 
-auto buildModuleText(const std::string& src, bool arcDebug = false, bool arcTrace = false)
-    -> std::string {
-  auto srcMgr = initializeSrcMgr(src);
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer), srcMgr);
-  auto codegen = initializeCodegen(std::move(parser), srcMgr, arcDebug, arcTrace);
-  return codegen->moduleToString();
+auto buildModuleText(const std::string& src, bool arcDebug = false) -> std::string {
+  return initializeCodegen(parseSource(src, true), arcDebug)->moduleToString();
 }
 
-auto analyzeSource(const std::string& src) -> AnalysisResult {
+/** Compiles \p src and runs it in the JIT; returns its exit code. */
+auto runSource(const std::string& src, BuildProfile profile = BuildProfile::Debug) -> int {
+  auto codegen = initializeCodegen(parseSource(src));
+  codegen->prepareJit(codegen->buildObjects(profile, false));
+  return codegen->executeJit();
+}
+
+auto analyzeWith(SourceType sourceType, const std::string& source, bool suppressWarnings)
+    -> AnalysisResult {
   auto options = std::make_unique<Options>();
-  options->sourceType = SourceType::STRING;
-  options->source = src;
-  options->implicitFilePath = "analysis_index_test.les";
-  options->suppressWarnings = true;
+  options->sourceType = sourceType;
+  options->source = source;
+  if (sourceType == SourceType::STRING) {
+    options->implicitFilePath = "analysis_index_test.les";
+  }
+  options->suppressWarnings = suppressWarnings;
   return analyze(std::move(options));
 }
 
-auto analyzeFile(const std::filesystem::path& path) -> AnalysisResult;
-
-auto initializeCodegenFromAnalysis(AnalysisResult result, bool arcDebug = false,
-                                   bool arcTrace = false) -> std::unique_ptr<Codegen> {
-  auto codegen = std::make_unique<Codegen>(
-      std::move(result.parser), result.sourceMgr,
-      result.mainFilePath.empty() ? "" : result.mainFilePath, std::vector<std::string>{}, true,
-      true, "", nullptr, std::move(result.rootScope), std::move(result.typeCache),
-      std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
-      std::move(result.specializedClassTypes), std::move(result.importedModules), nullptr, false,
-      arcDebug, arcTrace);
-  codegen->keepValueNames();
-  codegen->run();
-  return codegen;
+auto analyzeSource(const std::string& src, bool suppressWarnings = true) -> AnalysisResult {
+  return analyzeWith(SourceType::STRING, src, suppressWarnings);
 }
 
-auto buildFileModuleText(const std::filesystem::path& path, bool arcDebug = false,
-                         bool arcTrace = false) -> std::string {
-  AnalysisResult result = analyzeFile(path);
-  auto codegen = initializeCodegenFromAnalysis(std::move(result), arcDebug, arcTrace);
-  return codegen->moduleToString();
+auto analyzeFile(const std::filesystem::path& path) -> AnalysisResult {
+  return analyzeWith(SourceType::FILE, path.string(), true);
 }
 
-auto runFileWithArcDebug(const std::filesystem::path& path, bool arcTrace = false)
-    -> std::pair<int, std::string> {
-  AnalysisResult result = analyzeFile(path);
-  auto codegen = initializeCodegenFromAnalysis(std::move(result), true, arcTrace);
-  testing::internal::CaptureStdout();
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int const exitCode = codegen->executeJit();
-  return {exitCode, testing::internal::GetCapturedStdout()};
+auto firstDiagnostic(const AnalysisResult& result) -> std::string {
+  return result.diagnostics.empty() ? "unknown analysis error" : result.diagnostics.front().message;
+}
+
+auto expectAnalyzes(const std::string& src) -> void {
+  AnalysisResult const result = analyzeSource(src);
+  EXPECT_FALSE(result.hasErrors()) << firstDiagnostic(result);
+}
+
+/** The messages of \p result's diagnostics of one severity. */
+auto messages(const AnalysisResult& result, AnalysisDiagnosticSeverity severity)
+    -> std::vector<std::string> {
+  std::vector<std::string> out;
+  for (const AnalysisDiagnostic& d : result.diagnostics) {
+    if (d.severity == severity) {
+      out.push_back(d.message);
+    }
+  }
+  return out;
+}
+
+auto countContaining(const std::vector<std::string>& texts, const std::string& needle) -> size_t {
+  return static_cast<size_t>(std::ranges::count_if(
+      texts, [&needle](const std::string& text) { return text.contains(needle); }));
+}
+
+auto expectContains(const std::string& text, std::initializer_list<const char*> needles) -> void {
+  for (const char* needle : needles) {
+    EXPECT_TRUE(text.contains(needle)) << "missing \"" << needle << "\" in:\n" << text;
+  }
+}
+
+/** Formats \p source, failing the test (and returning "") when it does not parse. */
+auto format(const std::string& source, int width = 100) -> std::string {
+  auto formatted = formatSource(source, "format_test.les", width);
+  EXPECT_TRUE(formatted.has_value()) << (formatted.has_value() ? "" : formatted.error().message);
+  return formatted.value_or("");
+}
+
+/** Formats already formatted text again: the result must parse, and callers expect it unchanged. */
+auto reformat(const std::string& formatted, int width = 100) -> std::string {
+  auto reparsed = parseSourceForFormatting(formatted, "format_test.les");
+  EXPECT_TRUE(reparsed.has_value()) << (reparsed.has_value() ? "" : reparsed.error().message);
+  return reparsed.has_value() ? formatParsedFile(*reparsed, width) : "";
+}
+
+auto expectReparses(const std::string& formatted) -> void {
+  auto reparsed = parseSourceForFormatting(formatted, "format_test.les");
+  EXPECT_TRUE(reparsed.has_value()) << (reparsed.has_value() ? "" : reparsed.error().message);
+}
+
+auto readFile(const std::filesystem::path& path) -> std::string {
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
 auto writeScratchFile(const std::filesystem::path& path, const std::string& contents) -> void {
   std::filesystem::create_directories(path.parent_path());
-  std::ofstream out(path);
-  out << contents;
+  std::ofstream(path) << contents;
 }
 
 auto recreateScratchDir(const std::string& name) -> std::filesystem::path {
@@ -145,139 +219,89 @@ auto recreateScratchDir(const std::string& name) -> std::filesystem::path {
   return dir;
 }
 
-auto analyzeFile(const std::filesystem::path& path) -> AnalysisResult {
-  auto options = std::make_unique<Options>();
-  options->sourceType = SourceType::FILE;
-  options->source = path.string();
-  options->suppressWarnings = true;
-  return analyze(std::move(options));
+/** A program of tests/lesma/success. */
+auto successTest(const std::string& name) -> std::filesystem::path {
+  return std::filesystem::path(__FILE__).parent_path() / "lesma" / "success" / name;
 }
 
-auto getRange(const char* bufferStart, int x, int y) -> llvm::SMRange {
-  // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-  return {llvm::SMLoc::getFromPointer(bufferStart + x),
-          llvm::SMLoc::getFromPointer(bufferStart + y)};
-  // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+auto initializeCodegenFromAnalysis(AnalysisResult result, bool arcDebug, bool arcTrace = false)
+    -> std::unique_ptr<Codegen> {
+  auto codegen = std::make_unique<Codegen>(
+      std::move(result.parser), result.sourceMgr, result.mainFilePath, std::vector<std::string>{},
+      true, true, "", nullptr, std::move(result.rootScope), std::move(result.typeCache),
+      std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
+      std::move(result.specializedClassTypes), std::move(result.importedModules), nullptr, false,
+      arcDebug, arcTrace);
+  codegen->keepValueNames();
+  codegen->run();
+  return codegen;
 }
 
-class BaseTest : public ::testing::Test {
-public:
-  std::shared_ptr<SourceMgr> srcMgr;
-  std::string source = "var y: int = 100\n"
-                       "y = 101\n";
+auto runFileWithArcDebug(const std::filesystem::path& path, bool arcTrace = false)
+    -> std::pair<int, std::string> {
+  auto codegen = initializeCodegenFromAnalysis(analyzeFile(path), true, arcTrace);
+  testing::internal::CaptureStdout();
+  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
+  int const exitCode = codegen->executeJit();
+  return {exitCode, testing::internal::GetCapturedStdout()};
+}
 
-  auto SetUp() -> void override { srcMgr = initializeSrcMgr(source); }
-  auto TearDown() -> void override {
-    // Place any cleanup code here, if needed
-  }
-};
+/** Writes \p source to a scratch file and runs it with `--arc-debug`: it must exit 0 and leave no
+ *  live object. */
+auto runArcPatternReportsZero(const std::string& name, const std::string& source) -> void {
+  std::filesystem::path const mainPath =
+      recreateScratchDir("lesma_arc_pattern_" + name) / "main.les";
+  writeScratchFile(mainPath, source);
+  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
+  EXPECT_EQ(exitCode, 0) << name;
+  EXPECT_TRUE(output.contains("[arc] live objects: 0")) << name << "\n" << output;
+}
 
-class LexerTest : public BaseTest {
-public:
-  std::unique_ptr<Lexer> lexer;
-
-  auto SetUp() -> void override {
-    BaseTest::SetUp();
-
-    lexer = initializeLexer(BaseTest::srcMgr);
-  }
-  auto TearDown() -> void override { BaseTest::TearDown(); }
-};
-
-class ParserTest : public LexerTest {
-public:
-  std::unique_ptr<Parser> parser;
-
-  auto SetUp() -> void override {
-    LexerTest::SetUp();
-
-    parser = initializeParser(std::move(LexerTest::lexer));
-  }
-
-  auto TearDown() -> void override { LexerTest::TearDown(); }
-};
-
-class CodegenTest : public ParserTest {
-public:
-  std::unique_ptr<Codegen> codegen;
-
-  auto SetUp() -> void override {
-    ParserTest::SetUp();
-
-    codegen = initializeCodegen(std::move(ParserTest::parser), LexerTest::srcMgr);
-  }
-
-  auto TearDown() -> void override { ParserTest::TearDown(); }
-};
-
-TEST_F(LexerTest, Tokens) {
-  EXPECT_TRUE(lexer->getTokens().size() > 1);
-
-  // Get the buffer start pointer from the SourceMgr (not the local source
-  // string)
-  const char* bufStart = srcMgr->getMemoryBuffer(srcMgr->getNumBuffers())->getBufferStart();
-
-  std::vector<std::unique_ptr<Token>> expectedTokens;
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::VAR, "var", getRange(bufStart, 0, 3)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::IDENTIFIER, "y", getRange(bufStart, 4, 5)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::COLON, ":", getRange(bufStart, 5, 6)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::INT_TYPE, "int", getRange(bufStart, 7, 10)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::EQUAL, "=", getRange(bufStart, 11, 12)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::INTEGER, "100", getRange(bufStart, 13, 16)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::NEWLINE, "NEWLINE", getRange(bufStart, 16, 17)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::IDENTIFIER, "y", getRange(bufStart, 17, 18)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::EQUAL, "=", getRange(bufStart, 19, 20)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::INTEGER, "101", getRange(bufStart, 21, 24)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::NEWLINE, "NEWLINE", getRange(bufStart, 24, 25)));
-  expectedTokens.push_back(
-      std::make_unique<Token>(TokenType::EOF_TOKEN, "EOF", getRange(bufStart, 24, 25)));
-
+TEST(LexerTest, Tokens) {
+  auto lexer = lex("var y: int = 100\ny = 101\n");
   auto actualTokens = lexer->getTokens();
-  ASSERT_EQ(expectedTokens.size(), actualTokens.size());
+  const char* bufStart = actualTokens.front()->getStart().getPointer();
 
+  struct ExpectedToken {
+    TokenType type;
+    const char* lexeme;
+    int start;
+    int end;
+  };
+  std::vector<ExpectedToken> const expectedTokens = {
+      {TokenType::VAR, "var", 0, 3},           {TokenType::IDENTIFIER, "y", 4, 5},
+      {TokenType::COLON, ":", 5, 6},           {TokenType::INT_TYPE, "int", 7, 10},
+      {TokenType::EQUAL, "=", 11, 12},         {TokenType::INTEGER, "100", 13, 16},
+      {TokenType::NEWLINE, "NEWLINE", 16, 17}, {TokenType::IDENTIFIER, "y", 17, 18},
+      {TokenType::EQUAL, "=", 19, 20},         {TokenType::INTEGER, "101", 21, 24},
+      {TokenType::NEWLINE, "NEWLINE", 24, 25}, {TokenType::EOF_TOKEN, "EOF", 24, 25},
+  };
+  ASSERT_EQ(expectedTokens.size(), actualTokens.size());
   for (size_t i = 0; i < expectedTokens.size(); i++) {
-    EXPECT_EQ(*expectedTokens[i], *actualTokens[i]);
+    const ExpectedToken& expected = expectedTokens[i];
+    // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    llvm::SMRange const span = {llvm::SMLoc::getFromPointer(bufStart + expected.start),
+                                llvm::SMLoc::getFromPointer(bufStart + expected.end)};
+    // NOLINTEND(cppcoreguidelines-pro-bounds-pointer-arithmetic)
+    EXPECT_EQ(Token(expected.type, expected.lexeme, span), *actualTokens[i]);
   }
 }
 
-TEST_F(ParserTest, AST) {
-  EXPECT_EQ(parser->getAst()->getChildren().size(), 2);
-  EXPECT_EQ(parser->getAst()->getChildren().at(0)->toString(srcMgr.get(), "", true),
-            "└──VarDecl[Line(1-1):Col(1-17)]: y: int = 100\n");
-  EXPECT_EQ(parser->getAst()->getChildren().at(1)->toString(srcMgr.get(), "", true),
-            "└──Assignment[Line(2-2):Col(1-8)]: y EQUAL 101\n");
+TEST(ParserTest, AST) {
+  ParsedSource const parsed = parseSource("var y: int = 100\ny = 101\n");
+  EXPECT_EQ(parsed.statements().size(), 2);
+  EXPECT_EQ(parsed.statementText(0), "└──VarDecl[Line(1-1):Col(1-17)]: y: int = 100\n");
+  EXPECT_EQ(parsed.statementText(1), "└──Assignment[Line(2-2):Col(1-8)]: y EQUAL 101\n");
 }
 
 // We cannot return from top-level, and the exit function just exits the whole
 // process including the test
-TEST_F(CodegenTest, Run) {
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Release, false));
-  int exitCode = codegen->executeJit();
-
-  EXPECT_TRUE(exitCode == 0);
+TEST(CodegenTest, Run) {
+  EXPECT_EQ(runSource("var y: int = 100\ny = 101\n", BuildProfile::Release), 0);
 }
 
 TEST(CodegenIRTests, BorrowedArcReturnEmitsRetain) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-func echo(box: Box) -> Box {
+  std::string const moduleText = buildModuleText(BOX_CLASS + R"(func echo(box: Box) -> Box {
   return box
 }
 
@@ -285,20 +309,11 @@ let out = echo(Box(1))
 exit(out.value)
 )");
 
-  EXPECT_NE(moduleText.find("arc.retain.count"), std::string::npos);
-  EXPECT_NE(moduleText.find("ret ptr"), std::string::npos);
+  expectContains(moduleText, {"arc.retain.count", "ret ptr"});
 }
 
 TEST(CodegenIRTests, ForInIteratorCleanupReleasesIteratorSlot) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-class OnceIter impl Iterator<Box> {
+  std::string const moduleText = buildModuleText(BOX_CLASS + R"(class OnceIter impl Iterator<Box> {
   var current: Box?
 
   func new(value: Box?) {
@@ -329,21 +344,11 @@ for item in Once(Box(3)) {
 }
 )");
 
-  EXPECT_NE(moduleText.find("for.iter.slot"), std::string::npos);
-  EXPECT_NE(moduleText.find("for.iter"), std::string::npos);
-  EXPECT_NE(moduleText.find("arc.release.next"), std::string::npos);
+  expectContains(moduleText, {"for.iter.slot", "for.iter", "arc.release.next"});
 }
 
 TEST(CodegenIRTests, ListOverwriteAndPopEmitStableOwnershipBlocks) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-var items: list<Box> = []
+  std::string const moduleText = buildModuleText(BOX_CLASS + R"(var items: list<Box> = []
 items.push(Box(1))
 items[0] = Box(2)
 let tail = items.pop()
@@ -352,21 +357,12 @@ if tail is not null {
 }
 )");
 
-  EXPECT_NE(moduleText.find("list.pop.result"), std::string::npos);
-  EXPECT_NE(moduleText.find("list.pop.ptr"), std::string::npos);
-  EXPECT_NE(moduleText.find("arc.release.next"), std::string::npos);
+  expectContains(moduleText, {"list.pop.result", "list.pop.ptr", "arc.release.next"});
 }
 
 TEST(CodegenIRTests, ClosureCaptureMaterializationBuildsArcEnvironment) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-func make_reader(box: Box) -> func() -> int {
+  std::string const moduleText =
+      buildModuleText(BOX_CLASS + R"(func make_reader(box: Box) -> func() -> int {
   return func() -> int {
     return box.value
   }
@@ -376,26 +372,12 @@ let reader = make_reader(Box(7))
 exit(reader())
 )");
 
-  EXPECT_NE(moduleText.find(".env.arc.payload"), std::string::npos);
-  EXPECT_NE(moduleText.find("__lesma_arc_destroy_env___lambda_0"), std::string::npos);
-  EXPECT_NE(moduleText.find("cap.slot"), std::string::npos);
-  EXPECT_NE(moduleText.find("arc.env.slot"), std::string::npos);
+  expectContains(moduleText, {".env.arc.payload", "__lesma_arc_destroy_env___lambda_0", "cap.slot",
+                              "arc.env.slot"});
 }
 
 TEST(CodegenIRTests, OptionalReplacementEmitsReleaseOfPreviousValue) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-
-  func get() -> int {
-    return self.value
-  }
-}
-
-var current: Box? = Box(1)
+  std::string const moduleText = buildModuleText(BOX_WITH_GET + R"(var current: Box? = Box(1)
 current = Box(2)
 if current is null {
   exit(1)
@@ -404,20 +386,11 @@ if current is null {
 }
 )");
 
-  EXPECT_NE(moduleText.find("arc.release.next"), std::string::npos);
-  EXPECT_NE(moduleText.find("arc.release.destroyfn"), std::string::npos);
+  expectContains(moduleText, {"arc.release.next", "arc.release.destroyfn"});
 }
 
 TEST(CodegenIRTests, AnyBoxedEnumPayloadBuildsEnumArcHelpers) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-enum MaybeBox {
+  std::string const moduleText = buildModuleText(BOX_CLASS + R"(enum MaybeBox {
   None
   Some(Box)
 }
@@ -426,25 +399,13 @@ var payload: any = MaybeBox.Some(Box(1))
 payload = 7
 )");
 
-  EXPECT_NE(moduleText.find("__lesma_arc_destroy_payload_"), std::string::npos);
-  EXPECT_NE(moduleText.find("__lesma_arc_release_storage_"), std::string::npos);
-  EXPECT_NE(moduleText.find("arc.enum.release"), std::string::npos);
+  expectContains(moduleText, {"__lesma_arc_destroy_payload_", "__lesma_arc_release_storage_",
+                              "arc.enum.release"});
 }
 
 TEST(CodegenIRTests, NullCoalesceManagedPayloadBuildsMergePhi) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-
-  func get() -> int {
-    return self.value
-  }
-}
-
-func choose(left: Box?, fallback: Box) -> Box {
+  std::string const moduleText =
+      buildModuleText(BOX_WITH_GET + R"(func choose(left: Box?, fallback: Box) -> Box {
   return left ?? fallback
 }
 
@@ -452,24 +413,11 @@ let chosen = choose(Box(1), Box(2))
 exit(chosen.get())
 )");
 
-  EXPECT_NE(moduleText.find("coalesce.result"), std::string::npos);
-  EXPECT_NE(moduleText.find("coalesce.left.payload.tmp"), std::string::npos);
+  expectContains(moduleText, {"coalesce.result", "coalesce.left.payload.tmp"});
 }
 
 TEST(CodegenIRTests, UnionMethodDispatchManagedReturnBuildsPhi) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-
-  func get() -> int {
-    return self.value
-  }
-}
-
-class BoxA {
+  std::string const moduleText = buildModuleText(BOX_WITH_GET + R"(class BoxA {
   var value: int
 
   func new(value: int) {
@@ -501,24 +449,11 @@ func read(value: BoxA | BoxB) -> int {
 exit(read(BoxA(4)))
 )");
 
-  EXPECT_NE(moduleText.find("union.m.phi"), std::string::npos);
-  EXPECT_NE(moduleText.find("union.m.case"), std::string::npos);
+  expectContains(moduleText, {"union.m.phi", "union.m.case"});
 }
 
 TEST(CodegenIRTests, MainModuleCleanupRunsBeforeArcReport) {
-  std::string const moduleText = buildModuleText(R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-
-  func get() -> int {
-    return self.value
-  }
-}
-
-export var current: Box? = Box(4)
+  std::string const moduleText = buildModuleText(BOX_WITH_GET + R"(export var current: Box? = Box(4)
 
 let first = current
 if first is null {
@@ -571,7 +506,8 @@ if first is null {
 }
 )");
 
-  std::string const moduleText = buildFileModuleText(mainPath, true);
+  std::string const moduleText =
+      initializeCodegenFromAnalysis(analyzeFile(mainPath), true)->moduleToString();
   size_t const importedFiniCallPos = moduleText.find("call void @__lesma_mod_fini_");
   size_t const mainFiniCallPos =
       moduleText.find("call void @__lesma_mod_fini_", importedFiniCallPos + 1U);
@@ -584,21 +520,7 @@ if first is null {
 }
 
 TEST(ArcDebugRuntimeTests, LocalTopLevelArcChurnReportsZero) {
-  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_local_zero");
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-
-  func get() -> int {
-    return self.value
-  }
-}
-
-var current: Box? = Box(1)
+  runArcPatternReportsZero("local_zero", BOX_WITH_GET + R"(var current: Box? = Box(1)
 current = Box(2)
 if current is null {
   exit(1)
@@ -608,23 +530,10 @@ if current is null {
   }
 }
 )");
-
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
-// Each program exercises one owned-temporary pattern that used to leak once per execution; the
-// loops make a leak show up as several live objects.
-auto runArcPatternReportsZero(const std::string& name, const std::string& source) -> void {
-  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_pattern_" + name);
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, source);
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0) << name;
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << name << "\n" << output;
-}
-
+// Each program below exercises one owned-temporary pattern that used to leak once per execution;
+// the loops make a leak show up as several live objects.
 TEST(ArcDebugRuntimeTests, ClosuresInContainersAndPopReportZero) {
   // Closures in lists and dicts are their pairs (code and environment): pushed, replaced, popped
   // and iterated without leaking an environment; `pop` moves a str or object out of the list.
@@ -842,9 +751,7 @@ while i < 5 {
 }
 
 TEST(ArcDebugRuntimeTests, ClosureTemporariesPassedAsArgumentsReportZero) {
-  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_closure_args");
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, R"(func makeAdder(n: int) -> func(int) -> int {
+  runArcPatternReportsZero("closure_args", R"(func makeAdder(n: int) -> func(int) -> int {
   return func(x: int) => x + n
 }
 
@@ -877,28 +784,10 @@ while i < 10 {
   i = i + 1
 }
 )");
-
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
 TEST(ArcDebugRuntimeTests, MixedTupleBorrowedAndOwnedArcElementsReportZero) {
-  std::filesystem::path const scratchDir = recreateScratchDir("lesma_arc_runtime_tuple_mixed_zero");
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-
-  func get() -> int {
-    return self.value
-  }
-}
-
-let a = Box(1)
+  runArcPatternReportsZero("tuple_mixed_zero", BOX_WITH_GET + R"(let a = Box(1)
 let pair: (Box, Box) = (a, Box(2))
 if pair[0].get() != 1 {
   exit(1)
@@ -907,29 +796,10 @@ if pair[1].get() != 2 {
   exit(2)
 }
 )");
-
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos);
 }
 
 TEST(ArcDebugRuntimeTests, EnumPayloadOverwriteReleasesManagedPayloads) {
-  std::filesystem::path const scratchDir =
-      recreateScratchDir("lesma_arc_runtime_enum_payload_zero");
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-
-  func get() -> int {
-    return self.value
-  }
-}
-
-enum MaybeBox {
+  runArcPatternReportsZero("enum_payload_zero", BOX_WITH_GET + R"(enum MaybeBox {
   None
   Some(Box)
 }
@@ -943,25 +813,10 @@ if match current {
   exit(1)
 }
 )");
-
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
 TEST(ArcDebugRuntimeTests, EnumMultiPayloadOverwriteReleasesManagedPayloads) {
-  std::filesystem::path const scratchDir =
-      recreateScratchDir("lesma_arc_runtime_enum_multi_payload_zero");
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-enum MaybePair {
+  runArcPatternReportsZero("enum_multi_payload_zero", BOX_CLASS + R"(enum MaybePair {
   Empty
   Pair(Box, Box)
 }
@@ -975,25 +830,10 @@ if match current {
   exit(1)
 }
 )");
-
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
 TEST(ArcDebugRuntimeTests, AnyBoxedEnumPayloadReportsZero) {
-  std::filesystem::path const scratchDir =
-      recreateScratchDir("lesma_arc_runtime_any_boxed_enum_payload_zero");
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-enum MaybeBox {
+  runArcPatternReportsZero("any_boxed_enum_payload_zero", BOX_CLASS + R"(enum MaybeBox {
   None
   Some(Box)
 }
@@ -1004,25 +844,11 @@ if payload is not int or payload as int != 7 {
   exit(1)
 }
 )");
-
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
 TEST(ArcDebugRuntimeTests, GenericEnumPayloadOverwriteReportsZero) {
-  std::filesystem::path const scratchDir =
-      recreateScratchDir("lesma_arc_runtime_generic_enum_payload_zero");
-  std::filesystem::path const mainPath = scratchDir / "main.les";
-  writeScratchFile(mainPath, R"(class Box {
-  var value: int
-
-  func new(value: int) {
-    self.value = value
-  }
-}
-
-var current: Result<Box, int> = Result.Ok(Box(1))
+  runArcPatternReportsZero("generic_enum_payload_zero",
+                           BOX_CLASS + R"(var current: Result<Box, int> = Result.Ok(Box(1))
 current = Result.Err(2)
 if match current {
   Result.Err(value) => value == 2
@@ -1031,39 +857,24 @@ if match current {
   exit(1)
 }
 )");
-
-  auto const [exitCode, output] = runFileWithArcDebug(mainPath);
-  EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos) << output;
 }
 
 TEST(ArcDebugRuntimeTests, ImportedModuleGlobalsReportZeroAfterCleanup) {
-  std::filesystem::path const repoRoot =
-      std::filesystem::path(__FILE__).parent_path().parent_path();
-  auto const [exitCode, output] =
-      runFileWithArcDebug(repoRoot / "tests/lesma/success/arc_export_global_heap.les");
+  auto const [exitCode, output] = runFileWithArcDebug(successTest("arc_export_global_heap.les"));
   EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos);
-  EXPECT_NE(output.find("roots tracked:"), std::string::npos);
-  EXPECT_NE(output.find("roots remaining: 0"), std::string::npos);
+  expectContains(output, {"[arc] live objects: 0", "roots tracked:", "roots remaining: 0"});
 }
 
 TEST(ArcDebugRuntimeTests, StaticArcRootsReportZeroAfterCleanup) {
-  std::filesystem::path const repoRoot =
-      std::filesystem::path(__FILE__).parent_path().parent_path();
   auto const [exitCode, output] =
-      runFileWithArcDebug(repoRoot / "tests/lesma/success/static_field_callable_closure.les");
+      runFileWithArcDebug(successTest("static_field_callable_closure.les"));
   EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] live objects: 0"), std::string::npos);
-  EXPECT_NE(output.find("roots tracked:"), std::string::npos);
-  EXPECT_NE(output.find("roots remaining: 0"), std::string::npos);
+  expectContains(output, {"[arc] live objects: 0", "roots tracked:", "roots remaining: 0"});
 }
 
 TEST(ArcDebugRuntimeTests, ArcTracePrintsModuleRootNamesDuringCleanup) {
-  std::filesystem::path const repoRoot =
-      std::filesystem::path(__FILE__).parent_path().parent_path();
   auto const [exitCode, output] =
-      runFileWithArcDebug(repoRoot / "tests/lesma/success/static_field_callable_closure.les", true);
+      runFileWithArcDebug(successTest("static_field_callable_closure.les"), true);
   EXPECT_EQ(exitCode, 0);
   EXPECT_NE(output.find("[arc] cleanup root lesma.sfs."), std::string::npos);
 }
@@ -1073,8 +884,7 @@ TEST(ArcDebugRuntimeTests, ArcTracePrintsModuleRootNamesDuringCleanup) {
 // ============================================================================
 
 TEST(LexerTests, LexFloat) {
-  auto srcMgr = initializeSrcMgr("var x = 3.14\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = 3.14\n");
   auto tokens = lexer->getTokens();
 
   ASSERT_GE(tokens.size(), 5);
@@ -1087,8 +897,7 @@ TEST(LexerTests, LexFloat) {
 
 TEST(LexerTests, LexFloatExponent) {
   for (std::string const lit : {"1e-9", "2.5E+3", "6.02e23", "1e5"}) {
-    auto srcMgr = initializeSrcMgr("var x = " + lit + "\n");
-    auto lexer = initializeLexer(srcMgr);
+    auto lexer = lex("var x = " + lit + "\n");
     auto tokens = lexer->getTokens();
 
     ASSERT_GE(tokens.size(), 5) << lit;
@@ -1099,8 +908,7 @@ TEST(LexerTests, LexFloatExponent) {
 }
 
 TEST(LexerTests, LexHexDigitEIsNotExponent) {
-  auto srcMgr = initializeSrcMgr("var x = 0x1e5\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = 0x1e5\n");
   auto tokens = lexer->getTokens();
 
   ASSERT_GE(tokens.size(), 5);
@@ -1109,8 +917,7 @@ TEST(LexerTests, LexHexDigitEIsNotExponent) {
 }
 
 TEST(LexerTests, LexString) {
-  auto srcMgr = initializeSrcMgr("var s = \"hello\"\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var s = \"hello\"\n");
   auto tokens = lexer->getTokens();
 
   ASSERT_GE(tokens.size(), 5);
@@ -1119,8 +926,7 @@ TEST(LexerTests, LexString) {
 }
 
 TEST(LexerTests, LexInteger) {
-  auto srcMgr = initializeSrcMgr("var x = 42\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = 42\n");
   auto tokens = lexer->getTokens();
 
   ASSERT_GE(tokens.size(), 5);
@@ -1129,8 +935,7 @@ TEST(LexerTests, LexInteger) {
 }
 
 TEST(LexerTests, LexBoolean) {
-  auto srcMgr = initializeSrcMgr("var x = true\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = true\n");
   auto tokens = lexer->getTokens();
 
   ASSERT_GE(tokens.size(), 5);
@@ -1140,8 +945,7 @@ TEST(LexerTests, LexBoolean) {
 }
 
 TEST(LexerTests, LexLineComments) {
-  auto srcMgr = initializeSrcMgr("var x = 1 // trailing\n// leading\nvar y = 2\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = 1 // trailing\n// leading\nvar y = 2\n");
   auto tokens = lexer->getTokens();
 
   ASSERT_GE(tokens.size(), 11);
@@ -1153,8 +957,7 @@ TEST(LexerTests, LexLineComments) {
 }
 
 TEST(LexerTests, LexBlockComments) {
-  auto srcMgr = initializeSrcMgr("var x = 1 /* block\n * comment\n */\nvar y = 2\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = 1 /* block\n * comment\n */\nvar y = 2\n");
   auto tokens = lexer->getTokens();
 
   ASSERT_GE(tokens.size(), 10);
@@ -1163,16 +966,14 @@ TEST(LexerTests, LexBlockComments) {
 }
 
 TEST(LexerTests, LexArithmeticOperators) {
-  auto srcMgr = initializeSrcMgr("var x = 1 + 2\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = 1 + 2\n");
   auto tokens = lexer->getTokens();
 
   EXPECT_EQ(tokens[4]->type, TokenType::PLUS);
 }
 
 TEST(LexerTests, LexComparisonOperators) {
-  auto srcMgr = initializeSrcMgr("var x = 1 == 2\n");
-  auto lexer = initializeLexer(srcMgr);
+  auto lexer = lex("var x = 1 == 2\n");
   auto tokens = lexer->getTokens();
 
   EXPECT_EQ(tokens[4]->type, TokenType::EQUAL_EQUAL);
@@ -1183,45 +984,21 @@ TEST(LexerTests, LexComparisonOperators) {
 // ============================================================================
 
 TEST(ParserTests, ParseBinaryOp) {
-  auto srcMgr = initializeSrcMgr("var x = 1 + 2\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-
-  ASSERT_EQ(parser->getAst()->getChildren().size(), 1);
-  auto astStr = parser->getAst()->getChildren().at(0)->toString(srcMgr.get(), "", true);
   // BinaryOp toString returns "left OP right", so check for the operator
-  EXPECT_TRUE(astStr.find("PLUS") != std::string::npos);
+  EXPECT_NE(onlyStatementText("var x = 1 + 2\n").find("PLUS"), std::string::npos);
 }
 
 TEST(ParserTests, ParseUnaryMinus) {
-  auto srcMgr = initializeSrcMgr("var x = -5\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-
-  ASSERT_EQ(parser->getAst()->getChildren().size(), 1);
-  auto astStr = parser->getAst()->getChildren().at(0)->toString(srcMgr.get(), "", true);
   // UnaryOp toString returns "OP expr", so check for MINUS
-  EXPECT_TRUE(astStr.find("MINUS") != std::string::npos);
+  EXPECT_NE(onlyStatementText("var x = -5\n").find("MINUS"), std::string::npos);
 }
 
 TEST(ParserTests, ParseVarDecl) {
-  auto srcMgr = initializeSrcMgr("var x: int = 10\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-
-  ASSERT_EQ(parser->getAst()->getChildren().size(), 1);
-  auto astStr = parser->getAst()->getChildren().at(0)->toString(srcMgr.get(), "", true);
-  EXPECT_TRUE(astStr.find("VarDecl") != std::string::npos);
+  EXPECT_NE(onlyStatementText("var x: int = 10\n").find("VarDecl"), std::string::npos);
 }
 
 TEST(ParserTests, ParseLetDecl) {
-  auto srcMgr = initializeSrcMgr("let x = 10\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-
-  ASSERT_EQ(parser->getAst()->getChildren().size(), 1);
-  auto astStr = parser->getAst()->getChildren().at(0)->toString(srcMgr.get(), "", true);
-  EXPECT_TRUE(astStr.find("VarDecl") != std::string::npos);
+  EXPECT_NE(onlyStatementText("let x = 10\n").find("VarDecl"), std::string::npos);
 }
 
 TEST(ParserTests, ParsesNewlineBeforeClosersWithoutTrailingComma) {
@@ -1247,11 +1024,8 @@ TEST(ParserTests, ParsesNewlineBeforeClosersWithoutTrailingComma) {
 
 TEST(ParserTests, LineStartingWithStarAssignmentIsAPointerStore) {
   // `*p = 7` on its own line stores through `p`; it does not continue `&x` as `&x * p`.
-  auto srcMgr = initializeSrcMgr("let p = &x\n*p = 7\n**pp = 8\nlet y = a\n  * b\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-
-  auto children = parser->getAst()->getChildren();
+  ParsedSource const parsed = parseSource("let p = &x\n*p = 7\n**pp = 8\nlet y = a\n  * b\n");
+  auto children = parsed.statements();
   ASSERT_EQ(children.size(), 4);
   auto const* store = llvm::dyn_cast<Assignment>(children[1]);
   ASSERT_NE(store, nullptr);
@@ -1303,9 +1077,7 @@ TEST(FormatterTests, DriverFormatsDirectoriesRecursively) {
 
   EXPECT_EQ(Driver::formatPaths({root}, 100), 0);
 
-  std::ifstream ifs(lesFile);
-  std::string formatted((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-  EXPECT_EQ(formatted, "let y = 2\n");
+  EXPECT_EQ(readFile(lesFile), "let y = 2\n");
   EXPECT_TRUE(std::filesystem::exists(ignoredFile));
 
   std::filesystem::remove_all(root);
@@ -1323,19 +1095,15 @@ TEST(FormatterTests, DriverFormatsDirectoriesBestEffortWhenSomeFilesDoNotParse) 
 
   EXPECT_EQ(Driver::formatPaths({root}, 100), 0);
 
-  std::ifstream ifs(validFile);
-  std::string formatted((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-  EXPECT_EQ(formatted, "let y = 2\n");
+  EXPECT_EQ(readFile(validFile), "let y = 2\n");
 
   std::filesystem::remove_all(root);
 }
 
 TEST(FormatterTests, ParserAttachesStatementTriviaAndNormalizedBlankLines) {
-  auto srcMgr = initializeSrcMgr("// file comment\nlet x = 1 // trailing\n\n// step\nlet y = 2\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer), srcMgr);
-
-  std::vector<Statement*> const children = parser->getAst()->getChildren();
+  ParsedSource const parsed =
+      parseSource("// file comment\nlet x = 1 // trailing\n\n// step\nlet y = 2\n", true);
+  std::vector<Statement*> const children = parsed.statements();
   ASSERT_EQ(children.size(), 2U);
 
   EXPECT_EQ(children[0]->getLeadingComments().size(), 1U);
@@ -1349,30 +1117,25 @@ TEST(FormatterTests, ParserAttachesStatementTriviaAndNormalizedBlankLines) {
 }
 
 TEST(FormatterTests, FormatSourceNormalizesOptionalBlankLines) {
-  auto formatted =
-      formatSource("func work() -> void {\nlet a = 1\n\n\nlet b = 2\n\n// step\nlet c = 3\n}\n",
-                   "blank_lines_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "func work() {\n"
-                        "  let a = 1\n"
-                        "\n"
-                        "  let b = 2\n"
-                        "\n"
-                        "  // step\n"
-                        "  let c = 3\n"
-                        "}\n");
+  EXPECT_EQ(format("func work() -> void {\nlet a = 1\n\n\nlet b = 2\n\n// step\nlet c = 3\n}\n"),
+            "func work() {\n"
+            "  let a = 1\n"
+            "\n"
+            "  let b = 2\n"
+            "\n"
+            "  // step\n"
+            "  let c = 3\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsParenthesesOnRightOperands) {
   // `a - (b - c)` is not `a - b - c`: only the left spine of an operator chain is flattened.
-  auto formatted = formatSource("let a = 10 - (3 + 2 - 1)\nlet b = 8 / (4 / 2)\nlet c = 1 + 2 - 3\n"
-                                "let d = \"x\" + (\"y\" + \"z\")\n",
-                                "right_operand_parens_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "let a = 10 - (3 + 2 - 1)\n"
-                        "let b = 8 / (4 / 2)\n"
-                        "let c = 1 + 2 - 3\n"
-                        "let d = \"x\" + (\"y\" + \"z\")\n");
+  EXPECT_EQ(format("let a = 10 - (3 + 2 - 1)\nlet b = 8 / (4 / 2)\nlet c = 1 + 2 - 3\n"
+                   "let d = \"x\" + (\"y\" + \"z\")\n"),
+            "let a = 10 - (3 + 2 - 1)\n"
+            "let b = 8 / (4 / 2)\n"
+            "let c = 1 + 2 - 3\n"
+            "let d = \"x\" + (\"y\" + \"z\")\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsParenthesesThatChangeMeaningOrReadAsChains) {
@@ -1387,9 +1150,7 @@ TEST(FormatterTests, FormatSourceKeepsParenthesesThatChangeMeaningOrReadAsChains
                              "print(not not flag)\n"
                              "print((f ** 2.0) as int)\n"
                              "print(2.0 ** (3.0 ** 2.0))\n";
-  auto formatted = formatSource(source, "needed_parens_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, source);
+  EXPECT_EQ(format(source), source);
 }
 
 TEST(FormatterTests, FormatSourceKeepsAssignmentTargetOnOneLine) {
@@ -1405,47 +1166,35 @@ TEST(FormatterTests, FormatSourceKeepsAssignmentTargetOnOneLine) {
       "}\n"
       "\n"
       "let k: list<uint32> = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f]\n";
-  auto formatted = formatSource(source, "assignment_target_test.les", 60);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_NE(formatted->find("    self.h = [\n      0x6a09e667,\n"), std::string::npos)
-      << *formatted;
-  EXPECT_NE(formatted->find("let k: list<uint32> = [\n  0x6a09e667,\n"), std::string::npos)
-      << *formatted;
+  std::string const formatted = format(source, 60);
+  EXPECT_NE(formatted.find("    self.h = [\n      0x6a09e667,\n"), std::string::npos) << formatted;
+  EXPECT_NE(formatted.find("let k: list<uint32> = [\n  0x6a09e667,\n"), std::string::npos)
+      << formatted;
 
-  auto reparsed = parseSourceForFormatting(*formatted, "assignment_target_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
-  EXPECT_EQ(formatParsedFile(*reparsed, 60), *formatted);
+  EXPECT_EQ(reformat(formatted, 60), formatted);
 }
 
 TEST(FormatterTests, FormatSourceKeepsDestructuringOnOneLine) {
-  auto formatted =
-      formatSource("let x, y = pair()\nfunc f() {\nvar first, second, third = triple()\n}\n",
-                   "destructuring_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "let x, y = pair()\n"
-                        "\n"
-                        "func f() {\n"
-                        "  var first, second, third = triple()\n"
-                        "}\n");
+  EXPECT_EQ(format("let x, y = pair()\nfunc f() {\nvar first, second, third = triple()\n}\n"),
+            "let x, y = pair()\n"
+            "\n"
+            "func f() {\n"
+            "  var first, second, third = triple()\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsBlankLineAfterHeaderComment) {
   std::string const source = "// Header comment.\n// Second line.\n\nimport os\n\nlet x = 1\n";
-  auto formatted = formatSource(source, "header_comment_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, source);
+  EXPECT_EQ(format(source), source);
 
   // A comment directly above its statement stays attached.
-  auto attached = formatSource("// about x\nlet x = 1\n", "header_comment_test.les", 100);
-  ASSERT_TRUE(attached.has_value()) << attached.error().message;
-  EXPECT_EQ(*attached, "// about x\nlet x = 1\n");
+  std::string const attached = format("// about x\nlet x = 1\n");
+  EXPECT_EQ(attached, "// about x\nlet x = 1\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsCommentAfterImports) {
-  auto formatted = formatSource("import os\nfrom time import sleep\n\n// keep me\nlet x = 1\n",
-                                "comment_after_imports_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "import os\nfrom time import sleep\n\n// keep me\nlet x = 1\n");
+  EXPECT_EQ(format("import os\nfrom time import sleep\n\n// keep me\nlet x = 1\n"),
+            "import os\nfrom time import sleep\n\n// keep me\nlet x = 1\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsCallsOfExpressions) {
@@ -1453,341 +1202,271 @@ TEST(FormatterTests, FormatSourceKeepsCallsOfExpressions) {
   std::string const source = "let v = (func() -> int => 41)()\n"
                              "let w = makeAdder(1)(2)\n"
                              "let h = handlers[1](5, 6)\n";
-  auto formatted = formatSource(source, "call_expressions_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, source);
+  EXPECT_EQ(format(source), source);
 }
 
 TEST(FormatterTests, FormatSourcePreservesEnumValueComments) {
-  auto formatted = formatSource("enum Status {\nREADY\n\n// transitional\nWAITING // trailing\n}\n",
-                                "enum_comments_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "enum Status {\n"
-                        "  READY\n"
-                        "\n"
-                        "  // transitional\n"
-                        "  WAITING // trailing\n"
-                        "}\n");
+  EXPECT_EQ(format("enum Status {\nREADY\n\n// transitional\nWAITING // trailing\n}\n"),
+            "enum Status {\n"
+            "  READY\n"
+            "\n"
+            "  // transitional\n"
+            "  WAITING // trailing\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourcePreservesBlockComments) {
-  auto formatted = formatSource("func work() -> void {\n/* setup\n * step\n */\nlet x = 1\n}\n",
-                                "block_comment_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "func work() {\n"
-                        "  /* setup\n"
-                        "   * step\n"
-                        "   */\n"
-                        "  let x = 1\n"
-                        "}\n");
+  EXPECT_EQ(format("func work() -> void {\n/* setup\n * step\n */\nlet x = 1\n}\n"),
+            "func work() {\n"
+            "  /* setup\n"
+            "   * step\n"
+            "   */\n"
+            "  let x = 1\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceNormalizesDocComments) {
-  auto formatted = formatSource("/**\n* summary\n*details\n*/\nfunc work() -> int { return 1 }\n",
-                                "doc_comment_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "/**\n"
-                        " * summary\n"
-                        " * details\n"
-                        " */\n"
-                        "func work() -> int {\n"
-                        "  return 1\n"
-                        "}\n");
+  EXPECT_EQ(format("/**\n* summary\n*details\n*/\nfunc work() -> int { return 1 }\n"),
+            "/**\n"
+            " * summary\n"
+            " * details\n"
+            " */\n"
+            "func work() -> int {\n"
+            "  return 1\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsTextBeforeDocCommentEnd) {
-  auto formatted =
-      formatSource("/** First line\n *  second line. */\nfunc work() -> int { return 1 }\n",
-                   "doc_comment_last_line_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "/** First line\n"
-                        " *  second line.\n"
-                        " */\n"
-                        "func work() -> int {\n"
-                        "  return 1\n"
-                        "}\n");
+  EXPECT_EQ(format("/** First line\n *  second line. */\nfunc work() -> int { return 1 }\n"),
+            "/** First line\n"
+            " *  second line.\n"
+            " */\n"
+            "func work() -> int {\n"
+            "  return 1\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceIsParseStable) {
-  auto formatted = formatSource(
-      "// heading\nfunc add(a:int,b:int)->int{\nreturn a+b\n}\n\nlet result=add(1,2)\n",
-      "roundtrip_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-
-  auto reparsed = parseSourceForFormatting(*formatted, "roundtrip_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
-
-  std::string const formattedAgain = formatParsedFile(*reparsed, 100);
-  EXPECT_EQ(formattedAgain, *formatted);
+  std::string const formatted =
+      format("// heading\nfunc add(a:int,b:int)->int{\nreturn a+b\n}\n\nlet result=add(1,2)\n");
+  EXPECT_EQ(reformat(formatted), formatted);
 }
 
 TEST(FormatterTests, FormatSourceCanonicalizesOptionalTypeSyntax) {
-  auto formatted = formatSource("let value: int | null = null\n", "optional_type_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "let value: int? = null\n");
+  EXPECT_EQ(format("let value: int | null = null\n"), "let value: int? = null\n");
 }
 
 TEST(FormatterTests, FormatSourcePreservesNilCoalescingPrecedence) {
-  auto formatted = formatSource("let ok = maybe ?? 0 == 1\n", "coalesce_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "let ok = maybe ?? 0 == 1\n");
+  EXPECT_EQ(format("let ok = maybe ?? 0 == 1\n"), "let ok = maybe ?? 0 == 1\n");
 }
 
 TEST(FormatterTests, FormatSourcePreservesNullCoalescingAssignment) {
-  auto formatted = formatSource("var maybe: int? = null\nmaybe ?"
-                                "?= 1\n",
-                                "coalesce_assign_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "var maybe: int? = null\nmaybe ?"
-                        "?= 1\n");
+  EXPECT_EQ(format("var maybe: int? = null\nmaybe ?"
+                   "?= 1\n"),
+            "var maybe: int? = null\nmaybe ?"
+            "?= 1\n");
 }
 
 TEST(FormatterTests, FormatSourcePreservesAddressOfUnaryOperator) {
-  auto formatted = formatSource("var x = 1\nlet p: *int = &x\n", "address_of_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_NE(formatted->find("&x"), std::string::npos);
-  EXPECT_EQ(formatted->find("?x"), std::string::npos);
+  std::string const formatted = format("var x = 1\nlet p: *int = &x\n");
+  EXPECT_NE(formatted.find("&x"), std::string::npos);
+  EXPECT_EQ(formatted.find("?x"), std::string::npos);
 }
 
 TEST(FormatterTests, FormatSourcePreservesBitwisePipeOperator) {
-  auto formatted = formatSource("func combine(lhs: int, rhs: int) -> int {\nreturn lhs | rhs\n}\n",
-                                "bitwise_pipe_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_NE(formatted->find("lhs | rhs"), std::string::npos);
-  EXPECT_EQ(formatted->find("lhs ? rhs"), std::string::npos);
+  std::string const formatted =
+      format("func combine(lhs: int, rhs: int) -> int {\nreturn lhs | rhs\n}\n");
+  EXPECT_NE(formatted.find("lhs | rhs"), std::string::npos);
+  EXPECT_EQ(formatted.find("lhs ? rhs"), std::string::npos);
 }
 
 TEST(FormatterTests, FormatSourcePreservesParensForCastBeforeDotAccess) {
-  auto formatted = formatSource("func readValue(boxed: any) -> int {\n"
-                                "return (boxed as Box).value\n"
-                                "}\n",
-                                "cast_dot_precedence_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_NE(formatted->find("(boxed as Box).value"), std::string::npos);
+  std::string const formatted = format("func readValue(boxed: any) -> int {\n"
+                                       "return (boxed as Box).value\n"
+                                       "}\n");
+  EXPECT_NE(formatted.find("(boxed as Box).value"), std::string::npos);
 }
 
 TEST(FormatterTests, FormatSourcePreservesInferredExpressionLambdaReturnType) {
-  auto formatted = formatSource("let inc = func(x: int) => x + 1\n", "lambda_infer_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_NE(formatted->find("func(x: int) => x + 1"), std::string::npos);
-  EXPECT_EQ(formatted->find("-> void"), std::string::npos);
+  std::string const formatted = format("let inc = func(x: int) => x + 1\n");
+  EXPECT_NE(formatted.find("func(x: int) => x + 1"), std::string::npos);
+  EXPECT_EQ(formatted.find("-> void"), std::string::npos);
 }
 
 TEST(FormatterTests, FormatSourceOmitsExplicitVoidReturnTypesEverywhere) {
-  auto formatted = formatSource("func work() -> void {\n"
-                                "  pass\n"
-                                "}\n"
-                                "func takes(callback: func(int) -> void) -> void {\n"
-                                "  callback(1)\n"
-                                "}\n"
-                                "let handler: func(int) -> void = func(value: int) -> void {\n"
-                                "  pass\n"
-                                "}\n",
-                                "void_return_style_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(formatted->find("-> void"), std::string::npos);
+  std::string const formatted =
+      format("func work() -> void {\n"
+             "  pass\n"
+             "}\n"
+             "func takes(callback: func(int) -> void) -> void {\n"
+             "  callback(1)\n"
+             "}\n"
+             "let handler: func(int) -> void = func(value: int) -> void {\n"
+             "  pass\n"
+             "}\n");
+  EXPECT_EQ(formatted.find("-> void"), std::string::npos);
 }
 
 TEST(FormatterTests, NarrowWidthBreaksLongCalls) {
-  auto formatted = formatSource("combine(alpha, beta, gamma, delta)\n", "width_test.les", 20);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "combine(\n"
-                        "  alpha,\n"
-                        "  beta,\n"
-                        "  gamma,\n"
-                        "  delta,\n"
-                        ")\n");
+  EXPECT_EQ(format("combine(alpha, beta, gamma, delta)\n", 20), "combine(\n"
+                                                                "  alpha,\n"
+                                                                "  beta,\n"
+                                                                "  gamma,\n"
+                                                                "  delta,\n"
+                                                                ")\n");
 }
 
 TEST(FormatterTests, NarrowWidthBreaksChainedCallsOneSegmentPerLine) {
-  auto formatted = formatSource("let total = xs.map(func(x: int) => x + 1).filter(func(x: int) => "
-                                "x > 5).reduce(func(acc: int, x: int) => acc + x, 0)\n",
-                                "chain_width_test.les", 32);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "let total = xs\n"
-                        "  .map(func(x: int) => x + 1)\n"
-                        "  .filter(func(x: int) => x > 5)\n"
-                        "  .reduce(\n"
-                        "    func(\n"
-                        "      acc: int,\n"
-                        "      x: int,\n"
-                        "    ) => acc + x,\n"
-                        "    0,\n"
-                        "  )\n");
-
-  auto reparsed = parseSourceForFormatting(*formatted, "chain_width_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+  std::string const formatted =
+      format("let total = xs.map(func(x: int) => x + 1).filter(func(x: int) => "
+             "x > 5).reduce(func(acc: int, x: int) => acc + x, 0)\n",
+             32);
+  EXPECT_EQ(formatted, "let total = xs\n"
+                       "  .map(func(x: int) => x + 1)\n"
+                       "  .filter(func(x: int) => x > 5)\n"
+                       "  .reduce(\n"
+                       "    func(\n"
+                       "      acc: int,\n"
+                       "      x: int,\n"
+                       "    ) => acc + x,\n"
+                       "    0,\n"
+                       "  )\n");
+  expectReparses(formatted);
 }
 
 TEST(FormatterTests, TopLevelMajorDeclarationsCapAtOneBlankLine) {
-  auto formatted = formatSource("func a() -> void {}\n\n\nfunc b() -> void {}\n",
-                                "top_level_spacing_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "func a() {}\n"
-                        "\n"
-                        "func b() {}\n");
+  EXPECT_EQ(format("func a() -> void {}\n\n\nfunc b() -> void {}\n"), "func a() {}\n"
+                                                                      "\n"
+                                                                      "func b() {}\n");
 }
 
 TEST(FormatterTests, NarrowWidthBreaksLongReturnExpressionAndReparses) {
-  auto formatted = formatSource(
-      "func check(b: uint8) -> bool {\nreturn b == 9 as uint8 or b == 32 as uint8\n}\n",
-      "return_expr_width_test.les", 20);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_TRUE(formatted->find("return\n") == std::string::npos);
-  EXPECT_TRUE(formatted->find("return b == 9 as uint8 or b == 32 as uint8") == std::string::npos);
-
-  auto reparsed = parseSourceForFormatting(*formatted, "return_expr_width_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+  std::string const formatted =
+      format("func check(b: uint8) -> bool {\nreturn b == 9 as uint8 or b == 32 as uint8\n}\n", 20);
+  EXPECT_TRUE(formatted.find("return\n") == std::string::npos);
+  EXPECT_TRUE(formatted.find("return b == 9 as uint8 or b == 32 as uint8") == std::string::npos);
+  expectReparses(formatted);
 }
 
 TEST(FormatterTests, NarrowWidthWrapsRepeatedBinaryOperatorsConsistently) {
-  auto formatted = formatSource("func calc() -> int {\nreturn alpha + beta + gamma + delta\n}\n",
-                                "operator_chain_width_test.les", 22);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "func calc() -> int {\n"
-                        "  return alpha\n"
-                        "    + beta\n"
-                        "    + gamma\n"
-                        "    + delta\n"
-                        "}\n");
+  EXPECT_EQ(format("func calc() -> int {\nreturn alpha + beta + gamma + delta\n}\n", 22),
+            "func calc() -> int {\n"
+            "  return alpha\n"
+            "    + beta\n"
+            "    + gamma\n"
+            "    + delta\n"
+            "}\n");
 }
 
 TEST(FormatterTests, NarrowWidthBreaksLongIfConditionAndReparses) {
-  auto formatted = formatSource("func check(flag: bool, other: bool, extra: bool) -> bool {\nif "
-                                "flag and other or extra { return true }\nreturn false\n}\n",
-                                "if_condition_width_test.les", 24);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_TRUE(formatted->find("flag and other or extra") == std::string::npos);
-
-  auto reparsed = parseSourceForFormatting(*formatted, "if_condition_width_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+  std::string const formatted =
+      format("func check(flag: bool, other: bool, extra: bool) -> bool {\nif "
+             "flag and other or extra { return true }\nreturn false\n}\n",
+             24);
+  EXPECT_TRUE(formatted.find("flag and other or extra") == std::string::npos);
+  expectReparses(formatted);
 }
 
 TEST(FormatterTests, NarrowWidthBreaksLongAssignmentAndReparses) {
-  auto formatted = formatSource("func work() -> void {\nvalue = alpha + beta + gamma + delta\n}\n",
-                                "assignment_width_test.les", 20);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_TRUE(formatted->find("value = alpha + beta + gamma + delta") == std::string::npos);
-
-  auto reparsed = parseSourceForFormatting(*formatted, "assignment_width_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+  std::string const formatted =
+      format("func work() -> void {\nvalue = alpha + beta + gamma + delta\n}\n", 20);
+  EXPECT_TRUE(formatted.find("value = alpha + beta + gamma + delta") == std::string::npos);
+  expectReparses(formatted);
 }
 
 TEST(FormatterTests, NarrowWidthBreaksLongWhileConditionAndReparses) {
-  auto formatted =
-      formatSource("func work() -> void {\nwhile alpha and beta or gamma { break }\n}\n",
-                   "while_condition_width_test.les", 20);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_TRUE(formatted->find("while alpha and beta or gamma") == std::string::npos);
-
-  auto reparsed = parseSourceForFormatting(*formatted, "while_condition_width_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+  std::string const formatted =
+      format("func work() -> void {\nwhile alpha and beta or gamma { break }\n}\n", 20);
+  EXPECT_TRUE(formatted.find("while alpha and beta or gamma") == std::string::npos);
+  expectReparses(formatted);
 }
 
 TEST(FormatterTests, NarrowWidthBreaksLongLambdaExpressionBodyAndReparses) {
-  auto formatted = formatSource(
+  std::string const formatted = format(
       "func work() -> void {\nlet f = func(x: int) -> int => alpha + beta + gamma + delta\n}\n",
-      "lambda_width_test.les", 24);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_TRUE(formatted->find("=> alpha + beta + gamma + delta") == std::string::npos);
-
-  auto reparsed = parseSourceForFormatting(*formatted, "lambda_width_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+      24);
+  EXPECT_TRUE(formatted.find("=> alpha + beta + gamma + delta") == std::string::npos);
+  expectReparses(formatted);
 }
 
 TEST(FormatterTests, FormatSourceParsesIndentedContinuationInput) {
-  auto formatted = formatSource("func check(b: uint8) -> bool {\n"
-                                "  return\n"
-                                "    b == 9 as uint8 or b == 10 as uint8 or b == 11 as uint8 or b "
-                                "== 12 as uint8 or b == 13 as uint8\n"
-                                "      or b == 32 as uint8\n"
-                                "}\n",
-                                "wrapped_return_input_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-
-  auto reparsed = parseSourceForFormatting(*formatted, "wrapped_return_input_test.les");
-  ASSERT_TRUE(reparsed.has_value()) << reparsed.error().message;
+  std::string const formatted =
+      format("func check(b: uint8) -> bool {\n"
+             "  return\n"
+             "    b == 9 as uint8 or b == 10 as uint8 or b == 11 as uint8 or b "
+             "== 12 as uint8 or b == 13 as uint8\n"
+             "      or b == 32 as uint8\n"
+             "}\n");
+  expectReparses(formatted);
 }
 
 TEST(FormatterTests, FormatSourcePreservesLogicalSectionsInsideBlocks) {
-  auto formatted = formatSource("func work() -> void {\n"
-                                "let a = 1\n"
-                                "\n"
-                                "// phase two\n"
-                                "let b = 2\n"
-                                "\n"
-                                "let c = 3\n"
-                                "}\n",
-                                "block_grouping_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "func work() {\n"
-                        "  let a = 1\n"
-                        "\n"
-                        "  // phase two\n"
-                        "  let b = 2\n"
-                        "\n"
-                        "  let c = 3\n"
-                        "}\n");
+  EXPECT_EQ(format("func work() -> void {\n"
+                   "let a = 1\n"
+                   "\n"
+                   "// phase two\n"
+                   "let b = 2\n"
+                   "\n"
+                   "let c = 3\n"
+                   "}\n"),
+            "func work() {\n"
+            "  let a = 1\n"
+            "\n"
+            "  // phase two\n"
+            "  let b = 2\n"
+            "\n"
+            "  let c = 3\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceWrapsClassHeadsAndSeparatesFieldsFromMethods) {
-  auto formatted = formatSource("class Widget : Base impl FirstTrait, SecondTrait, ThirdTrait {\n"
-                                "var value: int\n"
-                                "func read() -> int { return self.value }\n"
-                                "}\n",
-                                "class_layout_test.les", 36);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "class Widget : Base\n"
-                        "  impl FirstTrait,\n"
-                        "  SecondTrait,\n"
-                        "  ThirdTrait {\n"
-                        "  var value: int\n"
-                        "\n"
-                        "  func read() -> int {\n"
-                        "    return self.value\n"
-                        "  }\n"
-                        "}\n");
+  EXPECT_EQ(format("class Widget : Base impl FirstTrait, SecondTrait, ThirdTrait {\n"
+                   "var value: int\n"
+                   "func read() -> int { return self.value }\n"
+                   "}\n",
+                   36),
+            "class Widget : Base\n"
+            "  impl FirstTrait,\n"
+            "  SecondTrait,\n"
+            "  ThirdTrait {\n"
+            "  var value: int\n"
+            "\n"
+            "  func read() -> int {\n"
+            "    return self.value\n"
+            "  }\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsNamedImportsOnOneLine) {
-  auto formatted =
-      formatSource("from json import Json, JsonErr, Serializable\n", "named_imports_test.les", 20);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "from json import Json, JsonErr, Serializable\n");
+  EXPECT_EQ(format("from json import Json, JsonErr, Serializable\n", 20),
+            "from json import Json, JsonErr, Serializable\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsBlankLineAfterImports) {
-  auto formatted = formatSource("from json import Json, JsonErr, Serializable\n"
-                                "class User {\n"
-                                "var name: str\n"
-                                "}\n",
-                                "import_spacing_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "from json import Json, JsonErr, Serializable\n"
-                        "\n"
-                        "class User {\n"
-                        "  var name: str\n"
-                        "}\n");
+  EXPECT_EQ(format("from json import Json, JsonErr, Serializable\n"
+                   "class User {\n"
+                   "var name: str\n"
+                   "}\n"),
+            "from json import Json, JsonErr, Serializable\n"
+            "\n"
+            "class User {\n"
+            "  var name: str\n"
+            "}\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsBlankLineAfterImportsBeforeLet) {
-  auto formatted = formatSource("from \"type_alias_export_mod.les\" import MaybeNum, Word\n"
-                                "let maybe: MaybeNum = null\n",
-                                "import_spacing_let_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "from \"type_alias_export_mod.les\" import MaybeNum, Word\n"
-                        "\n"
-                        "let maybe: MaybeNum = null\n");
+  EXPECT_EQ(format("from \"type_alias_export_mod.les\" import MaybeNum, Word\n"
+                   "let maybe: MaybeNum = null\n"),
+            "from \"type_alias_export_mod.les\" import MaybeNum, Word\n"
+            "\n"
+            "let maybe: MaybeNum = null\n");
 }
 
 TEST(FormatterTests, FormatSourceSupportsValuePositionTypeReceivers) {
-  auto formatted =
-      formatSource("func wrap() -> Result<int, int> {\nreturn Result<int, int>.Ok(1)\n}\n",
-                   "value_type_receiver_test.les", 100);
-  ASSERT_TRUE(formatted.has_value()) << formatted.error().message;
-  EXPECT_EQ(*formatted, "func wrap() -> Result<int, int> {\n"
-                        "  return Result<int, int>.Ok(1)\n"
-                        "}\n");
+  EXPECT_EQ(format("func wrap() -> Result<int, int> {\nreturn Result<int, int>.Ok(1)\n}\n"),
+            "func wrap() -> Result<int, int> {\n"
+            "  return Result<int, int>.Ok(1)\n"
+            "}\n");
 }
 
 TEST(TypecheckTests, TopLevelCodeUsesLaterFunctionsAndClasses) {
@@ -1800,240 +1479,135 @@ TEST(TypecheckTests, TopLevelCodeUsesLaterFunctionsAndClasses) {
                                           "func make() -> int {\n  return 4\n}\n"
                                           "class Box {\n  let v: int\n"
                                           "  func new(v: int) {\n    self.v = v\n  }\n}\n");
-  EXPECT_FALSE(ok.hasErrors()) << (ok.diagnostics.empty() ? std::string("unknown analysis error")
-                                                          : ok.diagnostics.front().message);
+  EXPECT_FALSE(ok.hasErrors()) << firstDiagnostic(ok);
 
   AnalysisResult const bad = analyzeSource("let t = nowhere()\nfunc make() -> int {\n"
                                            "  return 4\n}\n");
   ASSERT_TRUE(bad.hasErrors());
-  size_t errors = 0;
-  for (const AnalysisDiagnostic& d : bad.diagnostics) {
-    if (d.severity == AnalysisDiagnosticSeverity::Error) {
-      ++errors;
-      EXPECT_NE(d.message.find("nowhere"), std::string::npos) << d.message;
-    }
-  }
-  EXPECT_EQ(errors, 1U);
+  std::vector<std::string> const errors = messages(bad, AnalysisDiagnosticSeverity::Error);
+  EXPECT_EQ(errors.size(), 1U);
+  EXPECT_EQ(countContaining(errors, "nowhere"), errors.size()) << firstDiagnostic(bad);
 }
 
 TEST(ParserTests, ReturnExpressionAllowsIndentedContinuation) {
-  AnalysisResult const result = analyzeSource("func check(b: uint8) -> bool {\n"
-                                              "  return\n"
-                                              "    b == 9 as uint8 or b == 10 as uint8 or b == 11 "
-                                              "as uint8 or b == 12 as uint8 or b == 13 as uint8\n"
-                                              "      or b == 32 as uint8\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func check(b: uint8) -> bool {\n"
+                 "  return\n"
+                 "    b == 9 as uint8 or b == 10 as uint8 or b == 11 "
+                 "as uint8 or b == 12 as uint8 or b == 13 as uint8\n"
+                 "      or b == 32 as uint8\n"
+                 "}\n");
 }
 
 TEST(ParserTests, LogicalExpressionAllowsIndentedContinuationInInitializer) {
-  AnalysisResult const result = analyzeSource("func check() -> bool {\n"
-                                              "  let result = true and\n"
-                                              "    false or\n"
-                                              "    true\n"
-                                              "  return result\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func check() -> bool {\n"
+                 "  let result = true and\n"
+                 "    false or\n"
+                 "    true\n"
+                 "  return result\n"
+                 "}\n");
 }
 
 TEST(ParserTests, ArithmeticExpressionAllowsIndentedContinuation) {
-  AnalysisResult const result = analyzeSource("func calc() -> int {\n"
-                                              "  return 1 +\n"
-                                              "    2 * 3 -\n"
-                                              "    4\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func calc() -> int {\n"
+                 "  return 1 +\n"
+                 "    2 * 3 -\n"
+                 "    4\n"
+                 "}\n");
 }
 
 TEST(ParserTests, ComparisonOperatorsAllowIndentedContinuationBeforeOperator) {
-  AnalysisResult const result = analyzeSource("func check(b: uint8) -> bool {\n"
-                                              "  return b\n"
-                                              "    == 9 as uint8\n"
-                                              "    or b\n"
-                                              "      == 32 as uint8\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func check(b: uint8) -> bool {\n"
+                 "  return b\n"
+                 "    == 9 as uint8\n"
+                 "    or b\n"
+                 "      == 32 as uint8\n"
+                 "}\n");
 }
 
 TEST(ParserTests, ContinuationExpressionDoesNotConsumeFollowingStatement) {
-  AnalysisResult const result = analyzeSource("func calc() -> int {\n"
-                                              "  let total = 1 +\n"
-                                              "    2\n"
-                                              "  let extra = 3\n"
-                                              "  return total + extra\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func calc() -> int {\n"
+                 "  let total = 1 +\n"
+                 "    2\n"
+                 "  let extra = 3\n"
+                 "  return total + extra\n"
+                 "}\n");
 }
 
 TEST(ParserTests, InitializerAllowsIndentedContinuationAfterEquals) {
-  AnalysisResult const result = analyzeSource("func calc() -> int {\n"
-                                              "  let total =\n"
-                                              "    1 + 2\n"
-                                              "  return total\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func calc() -> int {\n"
+                 "  let total =\n"
+                 "    1 + 2\n"
+                 "  return total\n"
+                 "}\n");
 }
 
 TEST(ParserTests, UnaryOperatorAllowsIndentedContinuationAfterOperator) {
-  AnalysisResult const result = analyzeSource("func check(flag: bool) -> bool {\n"
-                                              "  return not\n"
-                                              "    flag\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func check(flag: bool) -> bool {\n"
+                 "  return not\n"
+                 "    flag\n"
+                 "}\n");
 }
 
 TEST(ParserTests, IfConditionAllowsIndentedContinuationAfterKeyword) {
-  AnalysisResult const result = analyzeSource("func check(a: bool, b: bool) -> bool {\n"
-                                              "  if\n"
-                                              "    a or b {\n"
-                                              "    return true\n"
-                                              "  }\n"
-                                              "  return false\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func check(a: bool, b: bool) -> bool {\n"
+                 "  if\n"
+                 "    a or b {\n"
+                 "    return true\n"
+                 "  }\n"
+                 "  return false\n"
+                 "}\n");
 }
 
 TEST(ParserTests, WhileConditionAllowsIndentedContinuationAfterKeyword) {
-  AnalysisResult const result = analyzeSource("func spin(a: bool, b: bool) -> void {\n"
-                                              "  while\n"
-                                              "    a and b {\n"
-                                              "    break\n"
-                                              "  }\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func spin(a: bool, b: bool) -> void {\n"
+                 "  while\n"
+                 "    a and b {\n"
+                 "    break\n"
+                 "  }\n"
+                 "}\n");
 }
 
 TEST(ParserTests, ForIterableAllowsIndentedContinuationAfterIn) {
-  AnalysisResult const result = analyzeSource("func walk() -> void {\n"
-                                              "  for item in\n"
-                                              "    range(3) {\n"
-                                              "    print(item)\n"
-                                              "  }\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func walk() -> void {\n"
+                 "  for item in\n"
+                 "    range(3) {\n"
+                 "    print(item)\n"
+                 "  }\n"
+                 "}\n");
 }
 
 TEST(ParserTests, ParameterDefaultAllowsIndentedContinuationAfterEquals) {
-  AnalysisResult const result = analyzeSource("func check(flag: bool =\n"
-                                              "  true or false) -> bool {\n"
-                                              "  return flag\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func check(flag: bool =\n"
+                 "  true or false) -> bool {\n"
+                 "  return flag\n"
+                 "}\n");
 }
 
 TEST(ParserTests, LambdaExpressionBodyAllowsIndentedContinuationAfterFatArrow) {
-  AnalysisResult const result = analyzeSource("func check() -> int {\n"
-                                              "  let f = func(x: int) -> int =>\n"
-                                              "    x + 1\n"
-                                              "  return f(1)\n"
-                                              "}\n");
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  expectAnalyzes("func check() -> int {\n"
+                 "  let f = func(x: int) -> int =>\n"
+                 "    x + 1\n"
+                 "  return f(1)\n"
+                 "}\n");
 }
 
 // ============================================================================
 // Additional Codegen Tests
 // ============================================================================
 
-TEST(CodegenTests, Arithmetic) {
-  auto srcMgr = initializeSrcMgr("var x = 2 + 3 * 4\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-  auto codegen = initializeCodegen(std::move(parser), srcMgr);
+TEST(CodegenTests, Arithmetic) { EXPECT_EQ(runSource("var x = 2 + 3 * 4\n"), 0); }
 
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int exitCode = codegen->executeJit();
-  EXPECT_EQ(exitCode, 0);
-}
+TEST(CodegenTests, FloatLiteral) { EXPECT_EQ(runSource("var x: float = 3.14\n"), 0); }
 
-TEST(CodegenTests, FloatLiteral) {
-  auto srcMgr = initializeSrcMgr("var x: float = 3.14\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-  auto codegen = initializeCodegen(std::move(parser), srcMgr);
+TEST(CodegenTests, StringLiteral) { EXPECT_EQ(runSource("var s = \"hello\"\n"), 0); }
 
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int exitCode = codegen->executeJit();
-  EXPECT_EQ(exitCode, 0);
-}
+TEST(CodegenTests, BooleanLiteral) { EXPECT_EQ(runSource("var b = true\n"), 0); }
 
-TEST(CodegenTests, StringLiteral) {
-  auto srcMgr = initializeSrcMgr("var s = \"hello\"\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-  auto codegen = initializeCodegen(std::move(parser), srcMgr);
+TEST(CodegenTests, UnaryMinus) { EXPECT_EQ(runSource("var x = -42\n"), 0); }
 
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int exitCode = codegen->executeJit();
-  EXPECT_EQ(exitCode, 0);
-}
+TEST(CodegenTests, UnaryNot) { EXPECT_EQ(runSource("var x = not true\n"), 0); }
 
-TEST(CodegenTests, BooleanLiteral) {
-  auto srcMgr = initializeSrcMgr("var b = true\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-  auto codegen = initializeCodegen(std::move(parser), srcMgr);
-
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int exitCode = codegen->executeJit();
-  EXPECT_EQ(exitCode, 0);
-}
-
-TEST(CodegenTests, UnaryMinus) {
-  auto srcMgr = initializeSrcMgr("var x = -42\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-  auto codegen = initializeCodegen(std::move(parser), srcMgr);
-
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int exitCode = codegen->executeJit();
-  EXPECT_EQ(exitCode, 0);
-}
-
-TEST(CodegenTests, UnaryNot) {
-  auto srcMgr = initializeSrcMgr("var x = not true\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-  auto codegen = initializeCodegen(std::move(parser), srcMgr);
-
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int exitCode = codegen->executeJit();
-  EXPECT_EQ(exitCode, 0);
-}
-
-TEST(CodegenTests, Comparison) {
-  auto srcMgr = initializeSrcMgr("var x = 5 > 3\n");
-  auto lexer = initializeLexer(srcMgr);
-  auto parser = initializeParser(std::move(lexer));
-  auto codegen = initializeCodegen(std::move(parser), srcMgr);
-
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int exitCode = codegen->executeJit();
-  EXPECT_EQ(exitCode, 0);
-}
+TEST(CodegenTests, Comparison) { EXPECT_EQ(runSource("var x = 5 > 3\n"), 0); }
 
 TEST(WarningDiagnostics, EmitsUnreachableCodeWarning) {
   constexpr auto source = R"(
@@ -2042,21 +1616,10 @@ func f() -> void {
     var x: int = 1
 }
 )";
-  auto options = std::make_unique<Options>();
-  options->sourceType = SourceType::STRING;
-  options->source = source;
-  options->implicitFilePath = "unreachable_warn_test.les";
-  options->suppressWarnings = false;
-  AnalysisResult const result = analyze(std::move(options));
+  AnalysisResult const result = analyzeSource(source, false);
   ASSERT_FALSE(result.hasErrors());
-  bool found = false;
-  for (const auto& d : result.diagnostics) {
-    if (d.severity == AnalysisDiagnosticSeverity::Warning && d.message == "Unreachable code") {
-      found = true;
-      break;
-    }
-  }
-  EXPECT_TRUE(found);
+  EXPECT_TRUE(llvm::is_contained(messages(result, AnalysisDiagnosticSeverity::Warning),
+                                 "Unreachable code"));
 }
 
 TEST(WarningDiagnostics, DoesNotFlagCastAfterFlowNarrowingAsRedundant) {
@@ -2075,22 +1638,10 @@ func readValue(boxed: any) -> int {
     return (boxed as Box).value
 }
 )";
-  auto options = std::make_unique<Options>();
-  options->sourceType = SourceType::STRING;
-  options->source = source;
-  options->implicitFilePath = "cast_flow_narrowing_warn_test.les";
-  options->suppressWarnings = false;
-  AnalysisResult const result = analyze(std::move(options));
+  AnalysisResult const result = analyzeSource(source, false);
   ASSERT_FALSE(result.hasErrors());
-  bool found = false;
-  for (const auto& d : result.diagnostics) {
-    if (d.severity == AnalysisDiagnosticSeverity::Warning &&
-        d.message == "Redundant cast: expression already has type Box") {
-      found = true;
-      break;
-    }
-  }
-  EXPECT_FALSE(found);
+  EXPECT_FALSE(llvm::is_contained(messages(result, AnalysisDiagnosticSeverity::Warning),
+                                  "Redundant cast: expression already has type Box"));
 }
 
 TEST(AnalysisParseRecoveryTests, CollectsMultipleParserDiagnostics) {
@@ -2100,15 +1651,8 @@ let y = 2
 *
 let z = 3
 )";
-  AnalysisResult const result = analyzeSource(source);
-  unsigned unknownLiteralErrors = 0;
-  for (const auto& d : result.diagnostics) {
-    if (d.severity == AnalysisDiagnosticSeverity::Error &&
-        d.message.find("Unknown literal") != std::string::npos) {
-      ++unknownLiteralErrors;
-    }
-  }
-  EXPECT_GE(unknownLiteralErrors, 2U);
+  auto const errors = messages(analyzeSource(source), AnalysisDiagnosticSeverity::Error);
+  EXPECT_GE(countContaining(errors, "Unknown literal"), 2U);
 }
 
 TEST(AnalysisParseRecoveryTests, CollectsMultipleLexerDiagnostics) {
@@ -2118,15 +1662,8 @@ let y = 2
 `
 let z = 3
 )";
-  AnalysisResult const result = analyzeSource(source);
-  unsigned unexpectedCharErrors = 0;
-  for (const auto& d : result.diagnostics) {
-    if (d.severity == AnalysisDiagnosticSeverity::Error &&
-        d.message.find("Unexpected character") != std::string::npos) {
-      ++unexpectedCharErrors;
-    }
-  }
-  EXPECT_GE(unexpectedCharErrors, 2U);
+  auto const errors = messages(analyzeSource(source), AnalysisDiagnosticSeverity::Error);
+  EXPECT_GE(countContaining(errors, "Unexpected character"), 2U);
 }
 
 TEST(AnalysisTypecheckRecoveryTests, SignatureErrorDoesNotCascadeToCallSites) {
@@ -2151,23 +1688,13 @@ print(h.withDefault([1]))
 print(h.unknownParam([1]))
 print(top([1]))
 )";
-  AnalysisResult const result = analyzeSource(source);
-  std::vector<std::string> errors;
-  for (const auto& d : result.diagnostics) {
-    if (d.severity == AnalysisDiagnosticSeverity::Error) {
-      errors.push_back(d.message);
-    }
-  }
-  auto countContaining = [&errors](const std::string& needle) {
-    return std::ranges::count_if(
-        errors, [&needle](const std::string& m) { return m.find(needle) != std::string::npos; });
-  };
-  EXPECT_EQ(countContaining("Default value type str"), 1);
-  EXPECT_EQ(countContaining("Type 'Nope' not found"), 1);
-  EXPECT_EQ(countContaining("Type 'Missing' not found"), 1);
-  EXPECT_EQ(countContaining("not found:"), 0);
-  EXPECT_EQ(countContaining("Constructor not found"), 0);
-  EXPECT_EQ(countContaining("Unknown name"), 0);
+  auto const errors = messages(analyzeSource(source), AnalysisDiagnosticSeverity::Error);
+  EXPECT_EQ(countContaining(errors, "Default value type str"), 1U);
+  EXPECT_EQ(countContaining(errors, "Type 'Nope' not found"), 1U);
+  EXPECT_EQ(countContaining(errors, "Type 'Missing' not found"), 1U);
+  EXPECT_EQ(countContaining(errors, "not found:"), 0U);
+  EXPECT_EQ(countContaining(errors, "Constructor not found"), 0U);
+  EXPECT_EQ(countContaining(errors, "Unknown name"), 0U);
   EXPECT_EQ(errors.size(), 3U);
 }
 
@@ -2198,31 +1725,20 @@ if foo < bar {
 
 let x: bool = 4
 )";
-  AnalysisResult const result = analyzeSource(source);
-  unsigned errors = 0;
-  unsigned comparisonErrors = 0;
-  unsigned assignabilityErrors = 0;
-  for (const auto& d : result.diagnostics) {
-    if (d.severity != AnalysisDiagnosticSeverity::Error) {
-      continue;
-    }
-    ++errors;
-    if (d.message.find("Comparison requires operands of the same enum or class type") !=
-        std::string::npos) {
-      ++comparisonErrors;
-    }
-    if (d.message.find("Variable initializer type") != std::string::npos &&
-        d.message.find("assignable") != std::string::npos) {
-      ++assignabilityErrors;
-    }
-  }
-  EXPECT_GE(errors, 3U);
-  EXPECT_EQ(comparisonErrors, 2U);
-  EXPECT_EQ(assignabilityErrors, 1U);
+  auto const errors = messages(analyzeSource(source), AnalysisDiagnosticSeverity::Error);
+  EXPECT_GE(errors.size(), 3U);
+  EXPECT_EQ(countContaining(errors, "Comparison requires operands of the same enum or class type"),
+            2U);
+  EXPECT_EQ(std::ranges::count_if(errors,
+                                  [](const std::string& message) {
+                                    return message.contains("Variable initializer type") &&
+                                           message.contains("assignable");
+                                  }),
+            1);
 }
 
-TEST(AnalysisIndexTests, IndexesOnlyResolvedEnumMemberAccesses) {
-  constexpr auto source = R"(enum Status {
+// A property and an enum member that differ only in case.
+constexpr auto HOLDER_AND_STATUS_SOURCE = R"(enum Status {
     READY
 }
 
@@ -2239,10 +1755,9 @@ var propertyValue = holder.ready
 var status: Status = Status.READY
 )";
 
-  AnalysisResult const result = analyzeSource(source);
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+TEST(AnalysisIndexTests, IndexesOnlyResolvedEnumMemberAccesses) {
+  AnalysisResult const result = analyzeSource(HOLDER_AND_STATUS_SOURCE);
+  ASSERT_FALSE(result.hasErrors()) << firstDiagnostic(result);
 
   bool sawHolderPropertyAccess = false;
   bool sawSelfPropertyAccess = false;
@@ -2276,24 +1791,7 @@ var status: Status = Status.READY
 }
 
 TEST(AnalysisIndexTests, MemberAccessesCarryDeclarationIdentity) {
-  constexpr auto source = R"(enum Status {
-    READY
-}
-
-class Holder {
-    var ready: int
-
-    func new(value: int) {
-        self.ready = value
-    }
-}
-
-var holder = Holder(1)
-var propertyValue = holder.ready
-var status: Status = Status.READY
-)";
-
-  AnalysisResult const result = analyzeSource(source);
+  AnalysisResult const result = analyzeSource(HOLDER_AND_STATUS_SOURCE);
   ASSERT_FALSE(result.hasErrors());
 
   bool sawReadyDeclaration = false;
@@ -2338,9 +1836,7 @@ TEST(AnalysisIndexTests, ValuePositionGenericEnumConstructorIsIndexed) {
 )";
 
   AnalysisResult const result = analyzeSource(source);
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  ASSERT_FALSE(result.hasErrors()) << firstDiagnostic(result);
 
   int resultTypeOccurrenceCount = 0;
   bool sawOkConstructorUsage = false;
@@ -2382,9 +1878,7 @@ var nestedValue = holder.payload.value
 )";
 
   AnalysisResult const result = analyzeSource(source);
-  ASSERT_FALSE(result.hasErrors())
-      << (result.diagnostics.empty() ? std::string("unknown analysis error")
-                                     : result.diagnostics.front().message);
+  ASSERT_FALSE(result.hasErrors()) << firstDiagnostic(result);
 
   bool sawNestedValueAccess = false;
   for (const IndexedSymbolOccurrence& occurrence : result.index.symbolOccurrences) {
@@ -2401,17 +1895,11 @@ var nestedValue = holder.payload.value
 }
 
 TEST(AnalysisIndexTests, ImportedModulesAreIndexedDuringTypecheck) {
-  std::filesystem::path const importClassMethodPath =
-      std::filesystem::path(__FILE__).parent_path() / "lesma" / "success" /
-      "import_class_method.les";
-
-  AnalysisResult const result = analyzeFile(importClassMethodPath);
+  AnalysisResult const result = analyzeFile(successTest("import_class_method.les"));
   ASSERT_FALSE(result.hasErrors());
 
-  std::filesystem::path const importedModulePath =
-      std::filesystem::path(__FILE__).parent_path() / "lesma" / "success" / "class.les";
-  auto importedIt =
-      result.importedModules.find(std::filesystem::weakly_canonical(importedModulePath).string());
+  auto importedIt = result.importedModules.find(
+      std::filesystem::weakly_canonical(successTest("class.les")).string());
   ASSERT_NE(importedIt, result.importedModules.end());
   ASSERT_NE(importedIt->second, nullptr);
   EXPECT_FALSE(importedIt->second->index.symbolOccurrences.empty());
@@ -2469,9 +1957,7 @@ TEST(StdlibTests, EmbeddedCopyMatchesTheStdlibOnDisk) {
   std::set<std::string> embedded;
   for (const auto& file : lesma::Stdlib::embeddedFiles()) {
     embedded.insert(std::string(file.name));
-    std::ifstream in(lesma::Stdlib::root() + std::string(file.name), std::ios::binary);
-    std::string const disk((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    EXPECT_EQ(disk, file.contents) << file.name;
+    EXPECT_EQ(readFile(lesma::Stdlib::root() + std::string(file.name)), file.contents) << file.name;
     auto buffer =
         lesma::Stdlib::openFile(std::string(lesma::Stdlib::EMBEDDED_ROOT) + std::string(file.name));
     ASSERT_TRUE(buffer) << file.name;

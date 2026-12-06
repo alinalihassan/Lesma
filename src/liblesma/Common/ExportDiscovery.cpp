@@ -47,36 +47,28 @@ auto discoverExportedTopLevelNames(const std::string& filepath, bool isStd,
     }
 
     std::vector<std::string> out;
+    // Statement kinds are disjoint: a statement that is not exported matches no later case.
     for (Statement* stmt : ast->getChildren()) {
-      if (auto* f = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
-        if (f->isExported()) {
-          out.push_back(f->getName());
-        }
-      } else if (auto* c = llvm::dyn_cast_if_present<Class>(stmt)) {
-        if (c->isExported()) {
-          out.push_back(c->getIdentifier());
-        }
-      } else if (auto* e = llvm::dyn_cast_if_present<Enum>(stmt)) {
-        if (e->isExported()) {
-          out.push_back(e->getIdentifier());
-        }
-      } else if (auto* ef = llvm::dyn_cast_if_present<ExternFuncDecl>(stmt)) {
-        if (ef->isExported()) {
-          out.push_back(ef->getName());
-        }
-      } else if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
-        if (tr->isExported()) {
-          out.push_back(tr->getIdentifier());
-        }
-      } else if (auto* ta = llvm::dyn_cast_if_present<TypeAlias>(stmt)) {
-        if (ta->isExported()) {
-          out.push_back(ta->getIdentifier());
-        }
-      } else if (auto* vd = llvm::dyn_cast_if_present<VarDecl>(stmt)) {
-        if (vd->isExported()) {
-          for (Literal* lit : vd->getVarLiterals()) {
-            out.push_back(lit->getValue());
-          }
+      if (auto* f = llvm::dyn_cast_if_present<FuncDecl>(stmt); f != nullptr && f->isExported()) {
+        out.push_back(f->getName());
+      } else if (auto* c = llvm::dyn_cast_if_present<Class>(stmt);
+                 c != nullptr && c->isExported()) {
+        out.push_back(c->getIdentifier());
+      } else if (auto* e = llvm::dyn_cast_if_present<Enum>(stmt); e != nullptr && e->isExported()) {
+        out.push_back(e->getIdentifier());
+      } else if (auto* ef = llvm::dyn_cast_if_present<ExternFuncDecl>(stmt);
+                 ef != nullptr && ef->isExported()) {
+        out.push_back(ef->getName());
+      } else if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt);
+                 tr != nullptr && tr->isExported()) {
+        out.push_back(tr->getIdentifier());
+      } else if (auto* ta = llvm::dyn_cast_if_present<TypeAlias>(stmt);
+                 ta != nullptr && ta->isExported()) {
+        out.push_back(ta->getIdentifier());
+      } else if (auto* vd = llvm::dyn_cast_if_present<VarDecl>(stmt);
+                 vd != nullptr && vd->isExported()) {
+        for (Literal* lit : vd->getVarLiterals()) {
+          out.push_back(lit->getValue());
         }
       }
     }
@@ -89,12 +81,6 @@ auto discoverExportedTopLevelNames(const std::string& filepath, bool isStd,
             fmt::format("Could not parse file {}: {}", absolutePath, std::string(err.what())),
     };
   }
-}
-
-auto getExportedTopLevelNamesFromFile(const std::string& filepath, bool isStd,
-                                      const std::string& mainFilePath) -> std::vector<std::string> {
-  ExportDiscoveryResult const r = discoverExportedTopLevelNames(filepath, isStd, mainFilePath);
-  return r.names;
 }
 
 } // namespace lesma

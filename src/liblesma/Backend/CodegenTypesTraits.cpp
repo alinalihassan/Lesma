@@ -1,8 +1,13 @@
 #include <algorithm>
 #include <cstddef>
+#include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <llvm/ADT/STLExtras.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalValue.h>
@@ -53,52 +58,51 @@ auto Codegen::roundUnionTagToSupportedBitWidth(unsigned minBits) -> unsigned {
   return 0;
 }
 
+auto Codegen::builtinTypeSpec(TokenType token) -> std::optional<BuiltinTypeSpec> {
+  switch (token) {
+  case TokenType::INT_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 64U, .isSigned = true};
+  case TokenType::INT8_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 8U, .isSigned = true};
+  case TokenType::INT16_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 16U, .isSigned = true};
+  case TokenType::INT32_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 32U, .isSigned = true};
+  case TokenType::UINT_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 64U, .isSigned = false};
+  case TokenType::UINT8_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 8U, .isSigned = false};
+  case TokenType::UINT16_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 16U, .isSigned = false};
+  case TokenType::UINT32_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_INT, .intWidth = 32U, .isSigned = false};
+  case TokenType::FLOAT_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_FLOAT};
+  case TokenType::FLOAT32_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_FLOAT32};
+  case TokenType::BOOL_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_BOOL};
+  case TokenType::STRING_TYPE:
+    return BuiltinTypeSpec{.base = BaseType::TY_STRING};
+  default:
+    return std::nullopt;
+  }
+}
+
 auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
-  // For primitive types, cache them so they survive beyond result's lifetime
-  // This is needed because setReturnType and similar store raw Type* pointers
-  if (node->getType() == TokenType::INT_TYPE) {
-    auto* type = types.integer(64, true, builder->getInt64Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::INT8_TYPE) {
-    auto* type = types.integer(8, true, builder->getInt8Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::INT16_TYPE) {
-    auto* type = types.integer(16, true, builder->getInt16Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::INT32_TYPE) {
-    auto* type = types.integer(32, true, builder->getInt32Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::UINT_TYPE) {
-    auto* type = types.integer(64, false, builder->getInt64Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::UINT8_TYPE) {
-    auto* type = types.integer(8, false, builder->getInt8Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::UINT16_TYPE) {
-    auto* type = types.integer(16, false, builder->getInt16Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::UINT32_TYPE) {
-    auto* type = types.integer(32, false, builder->getInt32Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::FLOAT_TYPE) {
-    auto* type = types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::FLOAT32_TYPE) {
-    auto* type = types.primitive(BaseType::TY_FLOAT32, builder->getFloatTy());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::BOOL_TYPE) {
-    auto* type = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
-    result = std::make_unique<Value>(type);
-  } else if (node->getType() == TokenType::STRING_TYPE) {
-    auto* type = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
+  // Primitive types are interned, so they outlive `result`: setReturnType and similar store raw
+  // Type* pointers.
+  if (auto builtin = builtinTypeSpec(node->getType()); builtin.has_value()) {
+    Type* type = builtin->base == BaseType::TY_INT
+                     ? types.integer(builtin->intWidth, builtin->isSigned)
+                     : types.primitive(builtin->base);
+    getOrCreateLlvmType(type);
     result = std::make_unique<Value>(type);
   } else if (node->getType() == TokenType::VOID_TYPE) {
-    auto* type = types.primitive(BaseType::TY_VOID, builder->getVoidTy());
-    result = std::make_unique<Value>(type);
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID, builder->getVoidTy()));
   } else if (node->getType() == TokenType::NIL) {
-    auto* type = types.primitive(BaseType::TY_NULL, builder->getPtrTy());
-    result = std::make_unique<Value>(type);
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_NULL, builder->getPtrTy()));
   } else if (node->getType() == TokenType::PTR_TYPE) {
     result = node->getElementType()->accept(*this);
     // Function type is already a pointer at LLVM level; `*func(...)` is optional
@@ -153,19 +157,16 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
       members.push_back(result->getType());
     }
     auto [unique, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
-    if (unique.size() == 1U) {
-      Type* cached = unique[0];
-      getOrCreateLlvmType(cached);
-      result = std::make_unique<Value>(cached);
-    } else {
+    Type* cached = unique.front();
+    if (unique.size() != 1U) {
       auto u = std::make_unique<Type>(BaseType::TY_UNION);
       u->setUnionMembers(std::move(unique));
       u->setDisplayName(displayName);
       u->setDeclarationSpan(node->getSpan());
-      Type* cached = cacheType(std::move(u));
-      getOrCreateLlvmType(cached);
-      result = std::make_unique<Value>(cached);
+      cached = cacheType(std::move(u));
     }
+    getOrCreateLlvmType(cached);
+    result = std::make_unique<Value>(cached);
   } else if (node->getType() == TokenType::ANY_TYPE) {
     auto* type = types.primitive(BaseType::TY_ANY);
     getOrCreateLlvmType(type);
@@ -284,58 +285,13 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
         }
         const std::string registryKey =
             TypeUtils::makeSpecializedClassKey(templateType, genericParamNames, env);
-        auto specIt = specializedClassTypesByKey.find(registryKey);
-        if (specIt == specializedClassTypesByKey.end()) {
-          auto specialized = std::make_unique<Type>(BaseType::TY_ENUM, nullptr,
-                                                    std::vector<std::unique_ptr<Field>>{});
-          specialized->setDisplayName(node->getName());
-          specialized->setGenericParams(genericParamNames);
-          specialized->setDeclarationSpan(templateType->getDeclarationSpan());
-          specialized->setDeclarationFilePath(templateType->getDeclarationFilePath());
-          typ = cacheType(std::move(specialized));
-          specializedClassTypeEnvs[typ] = env;
-          specializedClassTemplateOf[typ] = templateType;
-          specializedClassTypesByKey[registryKey] = typ;
-          TypeUtils::recordSpecialization(typ, templateType, genericParamNames, env);
-
-          std::vector<std::unique_ptr<Field>> newFields;
-          for (Field* field : templateType->getFields()) {
-            Type* subst = substituteTypeForSpecializationEnv(field->type, env);
-            auto newField = std::make_unique<Field>(field->name, subst);
-            newField->setDeclarationSpan(field->getDeclarationSpan());
-            newField->setDeclarationFilePath(field->getDeclarationFilePath());
-            if (Value* ds = field->getDeclarationSymbol()) {
-              auto symCopy = std::make_unique<Value>(*ds);
-              symCopy->setType(subst);
-              newField->setDeclarationSymbol(std::move(symCopy));
-            }
-            newFields.push_back(std::move(newField));
-          }
-          typ->replaceFields(std::move(newFields));
-
-          std::vector<std::unique_ptr<EnumVariant>> newVariants;
-          for (EnumVariant* variant : templateType->getEnumVariants()) {
-            if (variant == nullptr) {
-              continue;
-            }
-            std::vector<Type*> payloadTypes;
-            payloadTypes.reserve(variant->payloadTypes.size());
-            for (Type* payload : variant->payloadTypes) {
-              payloadTypes.push_back(substituteTypeForSpecializationEnv(payload, env));
-            }
-            auto newVariant = std::make_unique<EnumVariant>(variant->name, std::move(payloadTypes));
-            newVariant->setDeclarationSpan(variant->getDeclarationSpan());
-            newVariant->setDeclarationFilePath(variant->getDeclarationFilePath());
-            newVariants.push_back(std::move(newVariant));
-          }
-          typ->replaceEnumVariants(std::move(newVariants));
-          specIt = specializedClassTypesByKey.find(registryKey);
+        if (auto specIt = specializedClassTypesByKey.find(registryKey);
+            specIt != specializedClassTypesByKey.end()) {
+          typ = specIt->second;
+        } else {
+          std::set<Type const*> active;
+          typ = instantiateGenericEnumType(templateType, env, registryKey, node->getName(), active);
         }
-        if (specIt == specializedClassTypesByKey.end()) {
-          throw CodegenError(node->getSpan(), "Missing specialized enum type for {}",
-                             node->getName());
-        }
-        typ = specIt->second;
         if (isTypeFullyConcrete(typ)) {
           emitEnumMonomorph(typ, templateEnum);
         }
@@ -438,42 +394,49 @@ auto Codegen::getOrCreateDeclaredStruct(lesma::Type* type, bool& reused) -> llvm
   return created;
 }
 
+auto Codegen::taggedUnionLayout(std::size_t memberCount, llvm::ArrayRef<llvm::Type*> payloadTypes)
+    -> std::pair<llvm::Type*, llvm::Type*> {
+  const llvm::DataLayout& dl = theModule->getDataLayout();
+  unsigned maxAlloc = 0U;
+  unsigned maxAbiAlign = 1U;
+  for (llvm::Type* lt : payloadTypes) {
+    maxAlloc = std::max(maxAlloc, static_cast<unsigned>(dl.getTypeAllocSize(lt).getFixedValue()));
+    maxAbiAlign = std::max(maxAbiAlign, static_cast<unsigned>(dl.getABITypeAlign(lt).value()));
+  }
+  unsigned const payloadBytes = llvm::alignTo(maxAlloc, maxAbiAlign);
+  unsigned const numI64 = std::max(1U, (payloadBytes + 7U) / 8U);
+  // A member count always fits a 64-bit tag.
+  unsigned const tagBits = roundUnionTagToSupportedBitWidth(unionDiscriminantMinBits(memberCount));
+  return {builder->getIntNTy(tagBits), llvm::ArrayType::get(builder->getInt64Ty(), numI64)};
+}
+
+auto Codegen::setEnumStructBody(lesma::Type* enumTy, llvm::StructType* st) -> void {
+  auto variants = enumTy->getEnumVariants();
+  if (variants.empty()) {
+    st->setBody({builder->getInt8Ty()});
+    return;
+  }
+  llvm::SmallVector<llvm::Type*, 16> payloadTypes;
+  for (unsigned idx = 0; idx < variants.size(); ++idx) {
+    if (variants[idx] == nullptr) {
+      continue;
+    }
+    if (llvm::Type* lt =
+            getStoredAggregateFieldLlvmType(getEnumVariantAggregatePayloadType(enumTy, idx));
+        lt != nullptr) {
+      payloadTypes.push_back(lt);
+    }
+  }
+  auto [tagTy, payloadTy] = taggedUnionLayout(variants.size(), payloadTypes);
+  st->setBody({tagTy, payloadTy});
+}
+
 auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
   if (type->getLlvmType() != nullptr) {
-    if (type->is(BaseType::TY_ENUM)) {
-      if (auto* existingStruct = llvm::dyn_cast<llvm::StructType>(type->getLlvmType());
-          existingStruct != nullptr && existingStruct->isOpaque()) {
-        auto variants = type->getEnumVariants();
-        if (variants.empty()) {
-          existingStruct->setBody({builder->getInt8Ty()});
-        } else {
-          const llvm::DataLayout& dl = theModule->getDataLayout();
-          unsigned maxAlloc = 0U;
-          unsigned maxAbiAlign = 1U;
-          for (unsigned idx = 0; idx < variants.size(); ++idx) {
-            EnumVariant* variant = variants[idx];
-            if (variant == nullptr) {
-              continue;
-            }
-            Type* aggregatePayloadType = getEnumVariantAggregatePayloadType(type, idx);
-            if (aggregatePayloadType == nullptr) {
-              continue;
-            }
-            llvm::Type* const lt = getStoredAggregateFieldLlvmType(aggregatePayloadType);
-            maxAlloc =
-                std::max(maxAlloc, static_cast<unsigned>(dl.getTypeAllocSize(lt).getFixedValue()));
-            maxAbiAlign =
-                std::max(maxAbiAlign, static_cast<unsigned>(dl.getABITypeAlign(lt).value()));
-          }
-          unsigned const payloadBytes = llvm::alignTo(maxAlloc, maxAbiAlign);
-          unsigned const numI64 = std::max(1U, (payloadBytes + 7U) / 8U);
-          llvm::Type* payloadTy = llvm::ArrayType::get(builder->getInt64Ty(), numI64);
-          unsigned const minTagBits = unionDiscriminantMinBits(variants.size());
-          unsigned const tagBitWidth = roundUnionTagToSupportedBitWidth(minTagBits);
-          llvm::Type* tagTy = builder->getIntNTy(tagBitWidth);
-          existingStruct->setBody({tagTy, payloadTy});
-        }
-      }
+    // An enum whose struct another view of the declaration created without a body.
+    if (auto* existingStruct = llvm::dyn_cast<llvm::StructType>(type->getLlvmType());
+        existingStruct != nullptr && existingStruct->isOpaque() && type->is(BaseType::TY_ENUM)) {
+      setEnumStructBody(type, existingStruct);
     }
     return type->getLlvmType();
   }
@@ -490,15 +453,7 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
   }
   case BaseType::TY_INT: {
     const unsigned w = type->getIntWidth();
-    llvm::Type* mapped = builder->getInt64Ty();
-    if (w == 8) {
-      mapped = builder->getInt8Ty();
-    } else if (w == 16) {
-      mapped = builder->getInt16Ty();
-    } else if (w == 32) {
-      mapped = builder->getInt32Ty();
-    }
-    type->setLlvmType(mapped);
+    type->setLlvmType(builder->getIntNTy(w == 8 || w == 16 || w == 32 ? w : 64));
     break;
   }
   case BaseType::TY_FLOAT:
@@ -511,6 +466,7 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
     type->setLlvmType(builder->getInt1Ty());
     break;
   case BaseType::TY_STRING:
+  case BaseType::TY_NULL:
     type->setLlvmType(builder->getPtrTy());
     break;
   case BaseType::TY_ANY: {
@@ -524,9 +480,6 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
   }
   case BaseType::TY_VOID:
     type->setLlvmType(builder->getVoidTy());
-    break;
-  case BaseType::TY_NULL:
-    type->setLlvmType(builder->getPtrTy());
     break;
   case BaseType::TY_PTR:
     if (type->getElementType() != nullptr) {
@@ -557,10 +510,8 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
   }
   case BaseType::TY_TUPLE: {
     std::string const& name = type->getDisplayName();
-    llvm::StructType* st = nullptr;
-    if (!name.empty()) {
-      st = llvm::StructType::getTypeByName(theModule->getContext(), name);
-    }
+    llvm::StructType* st =
+        name.empty() ? nullptr : llvm::StructType::getTypeByName(theModule->getContext(), name);
     std::vector<llvm::Type*> elementTypes;
     for (auto* f : type->getFields()) {
       elementTypes.push_back(getStoredAggregateFieldLlvmType(f->type));
@@ -569,45 +520,23 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
       elementTypes.push_back(builder->getInt8Ty());
     }
     if (st == nullptr) {
-      if (!name.empty()) {
-        st = llvm::StructType::create(theModule->getContext(), elementTypes, name);
-      } else {
-        st = llvm::StructType::create(theModule->getContext(), elementTypes);
-      }
+      st = name.empty() ? llvm::StructType::create(theModule->getContext(), elementTypes)
+                        : llvm::StructType::create(theModule->getContext(), elementTypes, name);
     }
     type->setLlvmType(st);
     break;
   }
   case BaseType::TY_UNION: {
-    llvm::SMRange const unionDeclSpan = type->getDeclarationSpan();
     const std::vector<Type*>& mem = type->getUnionMembers();
     if (mem.empty()) {
-      throw CodegenError(unionDeclSpan, "Internal error: union type has no members");
+      throw CodegenError(type->getDeclarationSpan(), "Internal error: union type has no members");
     }
+    llvm::SmallVector<llvm::Type*, 16> payloadTypes;
     for (Type* m : mem) {
-      getOrCreateLlvmType(m);
+      payloadTypes.push_back(getStoredAggregateFieldLlvmType(m));
     }
-    const llvm::DataLayout& dl = theModule->getDataLayout();
-    unsigned maxAlloc = 0;
-    unsigned maxAbiAlign = 1;
-    for (Type* m : mem) {
-      llvm::Type* const lt = getStoredAggregateFieldLlvmType(m);
-      maxAlloc = std::max(maxAlloc, static_cast<unsigned>(dl.getTypeAllocSize(lt).getFixedValue()));
-      maxAbiAlign = std::max(maxAbiAlign, static_cast<unsigned>(dl.getABITypeAlign(lt).value()));
-    }
-    unsigned const payloadBytes = llvm::alignTo(maxAlloc, maxAbiAlign);
-    unsigned const numI64 = std::max(1U, (payloadBytes + 7U) / 8U);
-    llvm::Type* const payloadTy = llvm::ArrayType::get(builder->getInt64Ty(), numI64);
-    unsigned const minTagBits = unionDiscriminantMinBits(mem.size());
-    unsigned const tagBitWidth = roundUnionTagToSupportedBitWidth(minTagBits);
-    if (tagBitWidth == 0) {
-      throw CodegenError(
-          unionDeclSpan,
-          "Union has too many members for the discriminant (tag width would exceed 64 bits)");
-    }
-    llvm::Type* const tagTy = builder->getIntNTy(tagBitWidth);
-    llvm::StructType* const st = llvm::StructType::get(theModule->getContext(), {tagTy, payloadTy});
-    type->setLlvmType(st);
+    auto [tagTy, payloadTy] = taggedUnionLayout(mem.size(), payloadTypes);
+    type->setLlvmType(llvm::StructType::get(theModule->getContext(), {tagTy, payloadTy}));
     break;
   }
   case BaseType::TY_CLASS: {
@@ -633,42 +562,10 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
     bool reused = false;
     llvm::StructType* st = getOrCreateDeclaredStruct(type, reused);
     type->setLlvmType(st);
-    if (reused) {
-      // Another view of this declaration lowered (or is lowering) the body.
-      break;
+    // When reused, another view of this declaration lowered (or is lowering) the body.
+    if (!reused) {
+      setEnumStructBody(type, st);
     }
-    auto variants = type->getEnumVariants();
-    if (variants.empty()) {
-      st->setBody({builder->getInt8Ty()});
-      break;
-    }
-    const llvm::DataLayout& dl = theModule->getDataLayout();
-    unsigned maxAlloc = 0U;
-    unsigned maxAbiAlign = 1U;
-    for (unsigned idx = 0; idx < variants.size(); ++idx) {
-      EnumVariant* variant = variants[idx];
-      if (variant == nullptr) {
-        continue;
-      }
-      Type* aggregatePayloadType = getEnumVariantAggregatePayloadType(type, idx);
-      if (aggregatePayloadType == nullptr) {
-        continue;
-      }
-      llvm::Type* const lt = getStoredAggregateFieldLlvmType(aggregatePayloadType);
-      maxAlloc = std::max(maxAlloc, static_cast<unsigned>(dl.getTypeAllocSize(lt).getFixedValue()));
-      maxAbiAlign = std::max(maxAbiAlign, static_cast<unsigned>(dl.getABITypeAlign(lt).value()));
-    }
-    unsigned const payloadBytes = llvm::alignTo(maxAlloc, maxAbiAlign);
-    unsigned const numI64 = std::max(1U, (payloadBytes + 7U) / 8U);
-    llvm::Type* const payloadTy = llvm::ArrayType::get(builder->getInt64Ty(), numI64);
-    unsigned const minTagBits = unionDiscriminantMinBits(variants.size());
-    unsigned const tagBitWidth = roundUnionTagToSupportedBitWidth(minTagBits);
-    if (tagBitWidth == 0U) {
-      throw CodegenError(type->getDeclarationSpan(),
-                         "Enum has too many variants for the discriminant");
-    }
-    llvm::Type* const tagTy = builder->getIntNTy(tagBitWidth);
-    st->setBody({tagTy, payloadTy});
     break;
   }
   default:
@@ -683,9 +580,7 @@ auto Codegen::getOrCreateUnionTagLlvmType(lesma::Type* unionTy) -> llvm::Type* {
     llvm::SMRange const span = unionTy != nullptr ? unionTy->getDeclarationSpan() : llvm::SMRange{};
     throw CodegenError(span, "Internal error: getOrCreateUnionTagLlvmType expects a union type");
   }
-  getOrCreateLlvmType(unionTy);
-  auto* st = llvm::cast<llvm::StructType>(unionTy->getLlvmType());
-  return st->getElementType(0U);
+  return llvm::cast<llvm::StructType>(getOrCreateLlvmType(unionTy))->getElementType(0U);
 }
 
 auto Codegen::getOrCreateEnumTagLlvmType(lesma::Type* enumTy) -> llvm::Type* {
@@ -693,24 +588,8 @@ auto Codegen::getOrCreateEnumTagLlvmType(lesma::Type* enumTy) -> llvm::Type* {
     llvm::SMRange const span = enumTy != nullptr ? enumTy->getDeclarationSpan() : llvm::SMRange{};
     throw CodegenError(span, "Internal error: getOrCreateEnumTagLlvmType expects an enum type");
   }
-  getOrCreateLlvmType(enumTy);
-  auto* st = llvm::cast<llvm::StructType>(enumTy->getLlvmType());
-  return st->getElementType(0U);
+  return llvm::cast<llvm::StructType>(getOrCreateLlvmType(enumTy))->getElementType(0U);
 }
-
-auto Codegen::getEnumPayloadLlvmType(lesma::Type* enumTy) -> llvm::Type* {
-  if (enumTy == nullptr || !enumTy->is(BaseType::TY_ENUM)) {
-    llvm::SMRange const span = enumTy != nullptr ? enumTy->getDeclarationSpan() : llvm::SMRange{};
-    throw CodegenError(span, "Internal error: getEnumPayloadLlvmType expects an enum type");
-  }
-  getOrCreateLlvmType(enumTy);
-  auto* st = llvm::cast<llvm::StructType>(enumTy->getLlvmType());
-  if (st->getNumElements() <= 1U) {
-    return nullptr;
-  }
-  return st->getElementType(1U);
-}
-
 auto Codegen::getEnumVariantAggregatePayloadType(lesma::Type* enumTy, unsigned variantIndex)
     -> lesma::Type* {
   if (enumTy == nullptr || !enumTy->is(BaseType::TY_ENUM)) {
@@ -831,10 +710,6 @@ auto Codegen::collectTraitMetadataFromAst() -> void {
   }
 }
 
-auto Codegen::mergeImportedTraitMetadata(Codegen const& imported) -> void {
-  mergeImportedTraitMetadata(imported.captureImportedSpecializationState());
-}
-
 auto Codegen::mergeImportedTraitMetadata(ImportedSpecializationState const& imported) -> void {
   for (const auto& entry : imported.traitDeclByName) {
     if (traitDeclByName.contains(entry.first)) {
@@ -867,12 +742,16 @@ auto Codegen::captureImportedSpecializationState() const -> ImportedSpecializati
 
 auto Codegen::mergeImportedSpecializationState(ImportedSpecializationState const& imported)
     -> void {
-  for (const auto& entry : imported.genericClasses) {
-    genericClasses.insert(entry);
-  }
-  for (const auto& entry : imported.genericEnums) {
-    genericEnums.insert(entry);
-  }
+  auto merge = [](auto& into, const auto& from) -> void { into.insert(from.begin(), from.end()); };
+  merge(genericClasses, imported.genericClasses);
+  merge(genericEnums, imported.genericEnums);
+  merge(specializedClassTypesByKey, imported.specializedClassTypesByKey);
+  merge(specializedClassTypeEnvs, imported.specializedClassTypeEnvs);
+  merge(specializedClassTemplateOf, imported.specializedClassTemplateOf);
+  merge(specializationEnvs, imported.specializationEnvs);
+  merge(codegenClassAstByDisplayName, imported.codegenClassAstByDisplayName);
+  merge(codegenEnumAstByDisplayName, imported.codegenEnumAstByDisplayName);
+  merge(genericFunctions, imported.genericFunctions);
   // Also for a module some other module imported first: this one instantiates its templates too.
   for (const auto& [key, fn] : imported.genericFunctions) {
     if (!key.empty() && fn != nullptr) {
@@ -887,36 +766,10 @@ auto Codegen::mergeImportedSpecializationState(ImportedSpecializationState const
       }
     }
   }
-  for (const auto& entry : imported.specializedClassTypesByKey) {
-    specializedClassTypesByKey.insert(entry);
-  }
-  for (const auto& entry : imported.specializedClassTypeEnvs) {
-    specializedClassTypeEnvs.insert(entry);
-  }
-  for (const auto& entry : imported.specializedClassTemplateOf) {
-    specializedClassTemplateOf.insert(entry);
-  }
-  for (const auto& entry : imported.specializationEnvs) {
-    specializationEnvs.insert(entry);
-  }
-  for (const auto& entry : imported.codegenClassAstByDisplayName) {
-    codegenClassAstByDisplayName.insert(entry);
-  }
-  for (const auto& entry : imported.codegenEnumAstByDisplayName) {
-    codegenEnumAstByDisplayName.insert(entry);
-  }
-  for (const auto& entry : imported.genericFunctions) {
-    genericFunctions.insert(entry);
-  }
   for (const auto& [owner, methods] : imported.genericMethods) {
-    genericMethods[owner].insert(methods.begin(), methods.end());
+    merge(genericMethods[owner], methods);
   }
 }
-
-auto Codegen::mergeImportedSpecializationState(Codegen const& imported) -> void {
-  mergeImportedSpecializationState(imported.captureImportedSpecializationState());
-}
-
 auto Codegen::findTraitRequirement(const TraitDecl* trait, const std::string& methodName) const
     -> const FuncDecl* {
   if (trait == nullptr) {
@@ -941,11 +794,7 @@ auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::s
   std::vector<lesma::Type*> lookupArgs = {selfPtr};
   for (Parameter* p : req->getParameters()) {
     if (p->type != nullptr) {
-      lesma::Type* pt = p->type->accept(*this)->getType();
-      if (pt->is(BaseType::TY_CLASS)) {
-        pt = types.pointerTo(pt, builder->getPtrTy());
-      }
-      lookupArgs.push_back(pt);
+      lookupArgs.push_back(classAsPointerType(p->type->accept(*this)->getType()));
     }
   }
   Value* methodSym = scope->lookupFunction(req->getName(), lookupArgs);
@@ -983,21 +832,16 @@ auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::s
   llvm::Function* thunk = theModule->getFunction(thunkName);
   if (thunk == nullptr) {
     thunk = llvm::Function::Create(tft, llvm::Function::InternalLinkage, thunkName, *theModule);
-    llvm::BasicBlock* bb = llvm::BasicBlock::Create(theModule->getContext(), "entry", thunk);
-    llvm::IRBuilder<> tmpBuilder(bb);
-    llvm::Argument* rawArg = thunk->getArg(0);
-    llvm::Value* castSelf = tmpBuilder.CreateBitCast(rawArg, rft->getParamType(0));
+    llvm::IRBuilder<> tmpBuilder(llvm::BasicBlock::Create(theModule->getContext(), "entry", thunk));
     llvm::SmallVector<llvm::Value*, 8> callArgs;
-    callArgs.push_back(castSelf);
-    for (unsigned i = 1; i < rft->getNumParams(); ++i) {
-      callArgs.push_back(thunk->getArg(i));
+    for (llvm::Argument& arg : thunk->args()) {
+      callArgs.push_back(&arg);
     }
+    llvm::CallInst* call = tmpBuilder.CreateCall(rft, realFn, callArgs);
     if (rft->getReturnType()->isVoidTy()) {
-      tmpBuilder.CreateCall(rft, realFn, callArgs);
       tmpBuilder.CreateRetVoid();
     } else {
-      llvm::Value* r = tmpBuilder.CreateCall(rft, realFn, callArgs);
-      tmpBuilder.CreateRet(r);
+      tmpBuilder.CreateRet(call);
     }
   }
   traitThunkCache[cacheKey] = thunk;
@@ -1026,8 +870,7 @@ auto Codegen::getOrEmitWitnessTable(lesma::Type* classType, const std::string& t
     if (req == nullptr) {
       throw CodegenError({}, "Codegen: trait {} missing requirement {}", traitName, mn);
     }
-    llvm::Function* thunk = emitErasedThunkForTraitMethod(classType, traitName, req);
-    constants.push_back(llvm::ConstantExpr::getBitCast(thunk, builder->getPtrTy()));
+    constants.push_back(emitErasedThunkForTraitMethod(classType, traitName, req));
   }
   llvm::ArrayType* at = llvm::ArrayType::get(builder->getPtrTy(), constants.size());
   llvm::Constant* init = llvm::ConstantArray::get(at, constants);
@@ -1046,28 +889,21 @@ auto Codegen::getOrEmitWitnessTable(lesma::Type* classType, const std::string& t
 auto Codegen::emitBoxClassToExistential(lesma::Type* existentialType,
                                         lesma::Type* classPtrLesmaType, llvm::Value* classPtrVal)
     -> llvm::Value* {
-  if (!classPtrLesmaType->is(BaseType::TY_PTR) || classPtrLesmaType->getElementType() == nullptr ||
-      !classPtrLesmaType->getElementType()->is(BaseType::TY_CLASS)) {
+  if (!isLesmaPtrToClass(classPtrLesmaType)) {
     throw CodegenError({}, "Box to existential requires class pointer");
   }
-  lesma::Type* cls = classPtrLesmaType->getElementType();
-  const std::string traitName = existentialType->getDisplayName();
-  llvm::GlobalVariable* wit = getOrEmitWitnessTable(cls, traitName);
-  getOrCreateLlvmType(existentialType);
-  llvm::StructType* st = llvm::cast<llvm::StructType>(existentialType->getLlvmType());
-  llvm::Value* payload = builder->CreateBitCast(classPtrVal, builder->getPtrTy());
-  llvm::Value* wptr = builder->CreateBitCast(wit, builder->getPtrTy());
-  llvm::Value* u = llvm::UndefValue::get(st);
-  llvm::Value* s0 = builder->CreateInsertValue(u, payload, 0U);
-  return builder->CreateInsertValue(s0, wptr, 1U);
+  llvm::GlobalVariable* wit =
+      getOrEmitWitnessTable(classPtrLesmaType->getElementType(), existentialType->getDisplayName());
+  llvm::Value* boxed = llvm::UndefValue::get(getOrCreateLlvmType(existentialType));
+  boxed = builder->CreateInsertValue(boxed, classPtrVal, 0U);
+  return builder->CreateInsertValue(boxed, wit, 1U);
 }
 
 auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
                                     const std::string& methodName,
                                     const std::vector<lesma::Value*>& args,
-                                    const std::vector<lesma::Type*>& explicitTypeArgs)
+                                    const std::vector<lesma::Type*>& /*explicitTypeArgs*/)
     -> std::unique_ptr<lesma::Value> {
-  (void) explicitTypeArgs;
   lesma::Type* receiverType = receiver->getType();
   llvm::Value* fatVal = receiver->getLlvmValue();
   if (receiverType->is(BaseType::TY_PTR) && receiverType->getElementType() != nullptr &&
@@ -1078,25 +914,18 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
   if (!receiverType->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     throw CodegenError(span, "Expected trait existential receiver for dynamic dispatch");
   }
-  const std::string receiverDisplay = receiverType->getDisplayName();
+  const std::string& receiverDisplay = receiverType->getDisplayName();
   const std::string baseTraitName = this->traitExistentialBaseName(receiverDisplay);
   auto ordIt = traitRequirementMethodOrder.find(baseTraitName);
   if (ordIt == traitRequirementMethodOrder.end()) {
     throw CodegenError(span, "Trait {} has no codegen metadata", receiverDisplay);
   }
   const auto& order = ordIt->second;
-  size_t idx = static_cast<size_t>(-1);
-  for (size_t i = 0; i < order.size(); ++i) {
-    if (order[i] == methodName) {
-      idx = i;
-      break;
-    }
-  }
-  if (idx == static_cast<size_t>(-1)) {
+  auto slotIt = llvm::find(order, methodName);
+  if (slotIt == order.end()) {
     throw CodegenError(span, "Method {} not in trait {}", methodName, receiverDisplay);
   }
-  const TraitDecl* tr = traitDeclByName[baseTraitName];
-  const FuncDecl* req = findTraitRequirement(tr, methodName);
+  const FuncDecl* req = findTraitRequirement(traitDeclByName[baseTraitName], methodName);
   if (req == nullptr) {
     throw CodegenError(span, "Trait {} missing requirement {}", receiverDisplay, methodName);
   }
@@ -1106,31 +935,27 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
   llvm::Type* ptrTy = builder->getPtrTy();
   llvm::ArrayType* arrTy = llvm::ArrayType::get(ptrTy, order.size());
   llvm::Value* slot = builder->CreateInBoundsGEP(
-      arrTy, tablePtr, {builder->getInt32(0), builder->getInt32(static_cast<unsigned>(idx))});
+      arrTy, tablePtr,
+      {builder->getInt32(0), builder->getInt32(static_cast<unsigned>(slotIt - order.begin()))});
   llvm::Value* fnPtr = builder->CreateLoad(ptrTy, slot);
 
   llvm::SmallVector<llvm::Type*, 8> tparams;
   tparams.push_back(ptrTy);
-  auto savedGenerics = currentGenericTypes;
-  if (const auto* envPtr = specializedTraitExistentialEnvFor(receiverType); envPtr != nullptr) {
-    currentGenericTypes = *envPtr;
-  }
   lesma::Type* retLesma = nullptr;
-  try {
+  {
+    // The requirement's types are written in terms of the trait's type parameters.
+    const auto* envPtr = specializedTraitExistentialEnvFor(receiverType);
+    SpecializationScope const traitGenerics{*this,
+                                            envPtr != nullptr ? *envPtr : currentGenericTypes};
     for (Parameter* p : req->getParameters()) {
       if (p->type != nullptr) {
-        lesma::Type* pt = p->type->accept(*this)->getType();
         // As the implementing method declares it: class values travel as their handle.
-        tparams.push_back(getStoredAggregateFieldLlvmType(pt));
+        tparams.push_back(getStoredAggregateFieldLlvmType(p->type->accept(*this)->getType()));
       }
     }
     retLesma = req->getReturnType()->accept(*this)->getType();
     getOrCreateLlvmType(retLesma);
-  } catch (...) {
-    currentGenericTypes = std::move(savedGenerics);
-    throw;
   }
-  currentGenericTypes = std::move(savedGenerics);
   llvm::Type* llvmRet = retLesma->is(BaseType::TY_VOID) ? retLesma->getLlvmType()
                                                         : getStoredAggregateFieldLlvmType(retLesma);
   llvm::FunctionType* callTy = llvm::FunctionType::get(llvmRet, tparams, false);
@@ -1139,16 +964,12 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
   for (lesma::Value* a : args) {
     callArgs.push_back(a->getLlvmValue());
   }
-  if (llvmRet->isVoidTy()) {
-    builder->CreateCall(callTy, fnPtr, callArgs);
-    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
-  }
   llvm::Value* ret = builder->CreateCall(callTy, fnPtr, callArgs);
+  if (llvmRet->isVoidTy()) {
+    return makeVoidValue();
+  }
   auto out = std::make_unique<Value>("", retLesma, ret);
   // Calls return +1, as direct method calls do.
-  if (TypeUtils::containsArcManagedValue(retLesma)) {
-    out->setArcOwnedValue(true);
-  }
+  out->setArcOwnedValue(TypeUtils::containsArcManagedValue(retLesma));
   return out;
 }

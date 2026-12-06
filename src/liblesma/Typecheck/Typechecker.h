@@ -5,10 +5,14 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -54,6 +58,14 @@ struct ResolvedMethodCallInfo {
  * file.
  */
 class Typechecker final : public ASTVisitor {
+  /** A symbol declared at \p span of the unit being checked. */
+  [[nodiscard]] auto makeSymbol(std::string name, Type* type, ValueCategory category,
+                                ValueDeclarationKind kind, llvm::SMRange span) const
+      -> std::unique_ptr<Value>;
+  /** Enter a child scope of the current one that declares \p genericParams (added to
+   *  \c currentGenericTypes too) and return it. */
+  auto enterGenericScope(const std::string& blockName,
+                         const std::vector<GenericParamDecl>& genericParams) -> SymbolTable*;
   static auto makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames)
       -> std::string;
 
@@ -164,12 +176,9 @@ class Typechecker final : public ASTVisitor {
   /** Imported types materialized into this typechecker's cache so they outlive imported scopes. */
   std::unordered_map<Type*, Type*> importedTypeCopies;
   /** Guards recursive imported nominal materialization while trying canonical reuse. */
-  std::unordered_set<Type*> importedTypeMaterializationInProgress;
   std::vector<Type*> expectedTypes;
   /** Per `if` branch: stable storage identity → narrowed type for `is` / `is not` on unions. */
-  std::vector<std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                                 UnionNarrowingStableKeyEq>>
-      unionNarrowingStack;
+  std::vector<UnionNarrowingMap> unionNarrowingStack;
 
   /** Registered traits (name → AST) for impl checks and existential method lookup. */
   std::unordered_map<std::string, const TraitDecl*> traitRegistry;
@@ -316,11 +325,44 @@ class Typechecker final : public ASTVisitor {
       -> Type*;
   /** Substitute env into type (for fields); returns cached type. */
   auto substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env) -> Type*;
+  using ActiveTypes = llvm::SmallPtrSet<Type const*, 8>;
+  using ActiveTypePairs = llvm::SmallVector<std::pair<Type*, Type*>, 8>;
   auto substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env,
-                        std::set<Type const*>& active) -> Type*;
+                        ActiveTypes& active) -> Type*;
   auto tryReuseActiveSpecializedNominalType(Type* t,
                                             const std::unordered_map<std::string, Type*>& env,
-                                            std::set<Type const*>& active) -> Type*;
+                                            ActiveTypes& active) -> Type*;
+  /** The type arguments of nominal type \p t under \p env, by generic parameter name: its own
+   *  arguments substituted, or the env's binding when \p t is the template itself. Empty when a
+   *  parameter stays unbound. */
+  auto substitutedSpecializationEnv(Type* t, const std::vector<std::string>& genericParamNames,
+                                    const std::unordered_map<std::string, Type*>& env,
+                                    ActiveTypes& active)
+      -> std::optional<std::unordered_map<std::string, Type*>>;
+  /** The template \p type specializes, or \p type itself. */
+  [[nodiscard]] auto templateOf(Type* type) const -> Type*;
+  /** Whether \p holds for every pair of type arguments of the specializations \p a and \p b
+   *  (false when either is not a registered specialization or lacks an argument). */
+  auto allSpecializationArgs(Type* a, Type* b, const std::vector<std::string>& genericNames,
+                             llvm::function_ref<bool(const std::string&, Type*, Type*)> holds) const
+      -> bool;
+  /** The union of \p arms in canonical form, or the single arm left after deduplication. Takes
+   *  \p like's display name (if any) and declaration site. */
+  auto makeUnionType(std::vector<Type*> arms, const Type* like = nullptr) -> Type*;
+  /** A copy of \p field with type \p type; its declaration symbol forwards uses to the original. */
+  [[nodiscard]] static auto cloneFieldAs(Field* field, Type* type) -> std::unique_ptr<Field>;
+  [[nodiscard]] static auto cloneEnumVariants(const Type* source,
+                                              llvm::function_ref<Type*(Type*)> mapType)
+      -> std::vector<std::unique_ptr<EnumVariant>>;
+  /** Replace \p dest's fields, static fields and enum variants with \p source's, their types
+   *  passed through \p mapType. */
+  static auto copyMembersInto(Type* dest, const Type* source,
+                              llvm::function_ref<Type*(Type*)> mapType) -> void;
+  /** Record \p actual as the type inferred for \p genericName, widening an earlier binding when
+   *  one converts losslessly to the other. */
+  auto bindInferredGeneric(std::unordered_map<std::string, Type*>& bindings,
+                           const std::string& genericName, Type* actual, llvm::SMRange span)
+      -> void;
   /** True if \p t mentions any name in \p classParamNames (enclosing class type parameters). */
   [[nodiscard]] auto
   typeUsesClassTypeParameter(Type* t, const std::unordered_set<std::string>& classParamNames) const
@@ -336,10 +378,13 @@ class Typechecker final : public ASTVisitor {
       -> void;
   auto inferGenericBindings(Type* pattern, Type* actual,
                             std::unordered_map<std::string, Type*>& bindings, llvm::SMRange span,
-                            std::set<std::pair<Type*, Type*>>& activePairs) -> void;
+                            ActiveTypePairs& activePairs) -> void;
 
   auto cacheType(std::unique_ptr<Type> type) -> Type*;
   auto materializeImportedType(Type* type) -> Type*;
+  auto materializeImportedNominalType(Type* type) -> Type*;
+  auto materializeImportedEnv(const std::unordered_map<std::string, Type*>& env)
+      -> std::unordered_map<std::string, Type*>;
   /** Deep-copy a field graph for \c materializeImportedType (declaration symbols included). */
   [[nodiscard]] auto cloneImportedField(Field* field) -> std::unique_ptr<Field>;
   /** Primitive, pointer, function, tuple, and union type expressions; nullptr only for
@@ -375,6 +420,7 @@ class Typechecker final : public ASTVisitor {
   /** True when \p from can flow to \p to without precision loss. */
   auto isLosslesslyAssignableTo(Type* from, Type* to) -> bool;
   [[nodiscard]] static auto isSupportedUnionMemberType(Type* t) -> bool;
+  [[nodiscard]] auto lookupUnionNarrowedType(const UnionNarrowingStableKey& key) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(Value* sym) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(const Expression* expr) const -> Type*;
   [[nodiscard]] auto resolvedTypeIgnoringFlowNarrowing(std::unique_ptr<lesma::Value>& result,
@@ -385,33 +431,34 @@ class Typechecker final : public ASTVisitor {
       -> std::optional<UnionNarrowingStableKey>;
   [[nodiscard]] auto tryGetIsOpUnionNarrowingKey(const IsOp* is) const
       -> std::optional<UnionNarrowingStableKey>;
-  auto fillUnionNarrowingForIfBlock(
-      std::unique_ptr<lesma::Value>& result, const If* node, unsigned blockIndex,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> void;
-  auto fillUnionNarrowingForFollowingStatements(
-      std::unique_ptr<lesma::Value>& result, const If* node,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> void;
-  auto collectUnionNarrowingForConditionAssumption(
-      std::unique_ptr<lesma::Value>& result, const Expression* cond, bool assumeTrue,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> bool;
+  /** The subject of an `is` / `is not` test: its narrowing key and its (union) type. */
+  struct IsTestOnUnion {
+    UnionNarrowingStableKey key;
+    Type* unionType;
+  };
+  /** Checks \p is's subject; empty unless it is narrowable storage of union type. An error in
+   *  the subject is swallowed with \p recoverFromSubjectError. */
+  auto resolveIsTestOnUnion(std::unique_ptr<lesma::Value>& result, const IsOp* is,
+                            bool recoverFromSubjectError) -> std::optional<IsTestOnUnion>;
+  auto fillUnionNarrowingForIfBlock(std::unique_ptr<lesma::Value>& result, const If* node,
+                                    unsigned blockIndex, UnionNarrowingMap& out) -> void;
+  auto fillUnionNarrowingForFollowingStatements(std::unique_ptr<lesma::Value>& result,
+                                                const If* node, UnionNarrowingMap& out) -> void;
+  auto collectUnionNarrowingForConditionAssumption(std::unique_ptr<lesma::Value>& result,
+                                                   const Expression* cond, bool assumeTrue,
+                                                   UnionNarrowingMap& out) -> bool;
   /** For `x == null` / `x != null` (either operand order): `x`, and whether the condition means
    *  "not null". Null for any other condition. */
   /** True when control never reaches the end of \p statements (return, exit, break, continue). */
   [[nodiscard]] auto statementsAlwaysExit(const std::vector<Statement*>& statements) -> bool;
   /** Drop from \p narrowing every entry rooted at storage that \p statements assign to. */
-  auto eraseNarrowingAssignedIn(
-      const std::vector<Statement*>& statements,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& narrowing) -> void;
+  auto eraseNarrowingAssignedIn(const std::vector<Statement*>& statements,
+                                UnionNarrowingMap& narrowing) -> void;
   [[nodiscard]] static auto nullComparisonSubject(const Expression* cond, bool& subjectIsNotNull)
       -> const Expression*;
-  auto collectUnionNarrowingForNullComparison(
-      std::unique_ptr<lesma::Value>& result, const Expression* subject, bool assumeNotNull,
-      std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                         UnionNarrowingStableKeyEq>& out) -> bool;
+  auto collectUnionNarrowingForNullComparison(std::unique_ptr<lesma::Value>& result,
+                                              const Expression* subject, bool assumeNotNull,
+                                              UnionNarrowingMap& out) -> bool;
   [[nodiscard]] static auto rhsTypeIsUnionMember(Type* unionTy, Type* rhs) -> bool;
   [[nodiscard]] static auto unionCanSatisfyIsCheck(Type* unionTy, Type* rhs) -> bool;
   void appendExcludedTypesFromPriorIsArms(std::unique_ptr<lesma::Value>& result, const If* node,
@@ -424,8 +471,7 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;
   /** `*p = v` / `*p += v`: \p deref is the target; checks the pointer, pointee and value. */
   auto typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& result, const Assignment* node,
-                                    const UnaryOp* deref, std::optional<TokenType> binaryOp)
-      -> void;
+                                    const UnaryOp* deref) -> void;
   /** Declared/storage type for a dot-assignment target, not the flow-narrowed read type. */
   [[nodiscard]] auto assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& result,
                                                     const DotOp* lhs, Type* fallbackType) -> Type*;
@@ -446,7 +492,7 @@ class Typechecker final : public ASTVisitor {
                                                llvm::SMRange span) -> ResolvedMethodCallInfo;
   auto resolveMethodReturnType(Type* baseType, const std::string& methodName,
                                const std::vector<Type*>& argTypes, llvm::SMRange span) -> Type*;
-  auto isMutableListReceiver(std::unique_ptr<lesma::Value>& result, const Expression* expr) -> bool;
+  auto isMutableListReceiver(const Expression* expr) -> bool;
   [[nodiscard]] auto isMutatingListFunction(const std::string& functionName) const -> bool;
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
@@ -465,10 +511,52 @@ class Typechecker final : public ASTVisitor {
   auto compoundToBinaryOp(TokenType op) -> std::optional<TokenType>;
 
   [[nodiscard]] auto typeAsPtrIfClassForOverload(Type* t) -> Type*;
-  /** When no overload took a call's list/dict literal arguments as typed on their own, retype
-   *  them with the parameter types of the first same-arity non-generic \p candidates entry that
-   *  accepts them (`f([1, 2])` for `f(xs: list<uint32>)`), with a receiver's type arguments
-   *  \p env substituted. Updates \p argTypes on success. */
+  /** \p t's pointee for a pointer, else \p t. */
+  [[nodiscard]] static auto pointeeOrSelf(Type* t) -> Type*;
+  /** \p t's pointee for a pointer to a class (as nominal types are passed), else \p t. */
+  [[nodiscard]] static auto classPointeeOrSelf(Type* t) -> Type*;
+  /** The generic template \p t specializes, else \p t. */
+  [[nodiscard]] auto templateOrSelf(Type* t) const -> Type*;
+  /** The type arguments of the specialization \p t (null if it is none). */
+  [[nodiscard]] auto specializationEnvOf(Type* t) const
+      -> const std::unordered_map<std::string, Type*>*;
+  /** The expected type, seen through a pointer. */
+  [[nodiscard]] auto expectedShape() const -> Type*;
+  /** The expected type when it is a specialization of the enum \p enumType's template. */
+  [[nodiscard]] auto expectedEnumSpecialization(Type* enumType) const -> Type*;
+  /** Overload signatures of \p methodName in trait \p traitName (null if none). */
+  [[nodiscard]] auto traitMethodOverloads(const std::string& traitName,
+                                          const std::string& methodName) const
+      -> const std::vector<Type*>*;
+  /** First non-null \p lookup result over the root scopes of the imported modules. */
+  template <typename Lookup>
+  auto lookupInImportedModules(Lookup&& lookup) -> Value*;
+  /** Functions named \p name declared in \p declaredInClass, here and in imported modules. */
+  [[nodiscard]] auto methodsNamed(const std::string& name, Type* declaredInClass)
+      -> std::vector<Value*>;
+  [[nodiscard]] static auto explicitGenericArity(const FuncCall* call) -> std::optional<size_t>;
+  /** Binds \p generic's type parameters to \p call's explicit type arguments in \p env; false
+   *  when the call has none. */
+  auto bindExplicitTypeArgs(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
+                            Type* generic, llvm::SMRange span,
+                            std::unordered_map<std::string, Type*>& env,
+                            bool genericIsClass = false) -> bool;
+  /** Checks \p argTypes against \p params (from \p firstParam) with \p env substituted. */
+  void checkArgsMatchExplicitParams(const std::vector<Field*>& params, size_t firstParam,
+                                    const std::vector<Type*>& argTypes,
+                                    const std::unordered_map<std::string, Type*>& env,
+                                    llvm::SMRange span);
+  void inferGenericBindingsFromArgs(const std::vector<Field*>& params, size_t firstParam,
+                                    const std::vector<Type*>& argTypes,
+                                    std::unordered_map<std::string, Type*>& bindings,
+                                    llvm::SMRange span);
+  /** Checks \p call as a call of a function variable \p name of \p functionType, bound in a
+   *  child scope (a narrowed variable, a field holding a function, a called expression). */
+  auto visitCallOfFunctionValue(const std::string& name, Type* functionType, const char* blockName,
+                                const FuncCall* call) -> std::unique_ptr<lesma::Value>;
+  /** `new` lookup types for building \p classType from \p argTypes: the receiver, then them. */
+  [[nodiscard]] auto constructorLookupTypes(Type* classType, const std::vector<Type*>& argTypes)
+      -> std::vector<Type*>;
   /** Functions whose signature had an error (already reported): their calls are not checked
    *  further, and neither are their bodies. */
   std::unordered_set<const Value*> functionsWithSignatureErrors;
@@ -491,8 +579,6 @@ class Typechecker final : public ASTVisitor {
       -> bool;
   [[nodiscard]] auto overloadArgTypesFromCall(std::unique_ptr<lesma::Value>& result,
                                               const FuncCall* fc) -> std::vector<Type*>;
-  void collectExplicitTypesFromCallByVisit(std::unique_ptr<lesma::Value>& result,
-                                           const FuncCall* call, std::vector<Type*>& out);
   [[nodiscard]] auto lookupFunctionInScopeThenImportedModuleCaches(
       const std::string& name, const std::vector<Type*>& methodArgTypes,
       Type* requiredDeclaredInClass = nullptr,
@@ -516,16 +602,17 @@ class Typechecker final : public ASTVisitor {
       SymbolTable* insertScope, Type* superTy, const std::string& methodName,
       const std::vector<Type*>& argTypes, const std::unordered_map<std::string, Type*>* superSeed)
       -> Value*;
-  void finalizeResolvedMethodCallTyping(
-      std::unique_ptr<lesma::Value>& result, FuncCall* fc, Value* method,
-      std::unordered_map<std::string, Type*>& methodTypeEnv,
-      const std::vector<Type*>& methodArgTypes, llvm::SMRange span,
-      const std::function<void(std::unordered_map<std::string, Type*>&)>& afterExplicitBindings =
-          {});
+  void finalizeResolvedMethodCallTyping(std::unique_ptr<lesma::Value>& result, FuncCall* fc,
+                                        Value* method,
+                                        std::unordered_map<std::string, Type*>& methodTypeEnv,
+                                        const std::vector<Type*>& methodArgTypes,
+                                        llvm::SMRange span, Type* staticReceiverTemplate = nullptr);
   void handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result, const DotOp* node);
   /** `x.deinit()` / `super.deinit()`: only the runtime calls it. */
   static void rejectExplicitDeinitCall(const DotOp* node);
   void typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  void typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                FuncCall* fc, Type* base, bool dotLeftDenotesTypeName);
   void typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::Value>& result,
                                              const DotOp* node, Type* base,
                                              bool dotLeftDenotesTypeName);
@@ -557,21 +644,15 @@ class Typechecker final : public ASTVisitor {
   void completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                                       Value* callee, SymbolTable* importedScope,
                                       std::vector<Type*> argTypes);
-  void finishGenericClassCallWithExplicitTypeArgs(
-      std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
-      const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
-      bool markConstructorSymbolRead, const std::function<void()>& afterSpecialize = {});
+  void finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<lesma::Value>& result,
+                                                  const FuncCall* callSite, Type* classType,
+                                                  const std::vector<Type*>& argTypes,
+                                                  SymbolTable* ctorLookupScope,
+                                                  bool markConstructorSymbolRead);
   [[nodiscard]] auto tryFinishGenericClassCallWithInferredTypeArgs(
       std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
       const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
-      bool markConstructorSymbolRead, const std::function<void()>& afterSuccess) -> bool;
-  void typecheckExplicitResolvedMethodTypeArgsIfPresent(
-      std::unique_ptr<lesma::Value>& result, const FuncCall* fc, Type* methodType,
-      std::unordered_map<std::string, Type*>& methodTypeEnv,
-      const std::vector<Type*>& methodArgTypes, llvm::SMRange span);
-  void mergeMethodGenericParamsFromArgumentsWhenNoExplicitTypeArgs(
-      const FuncCall* fc, Type* methodType, const std::vector<Type*>& methodArgTypes,
-      std::unordered_map<std::string, Type*>& traitBoundSubs, llvm::SMRange span);
+      bool markConstructorSymbolRead) -> bool;
   void mergeInferredGenericBindings(std::unordered_map<std::string, Type*>& targetBindings,
                                     const std::unordered_map<std::string, Type*>& inferredBindings,
                                     llvm::SMRange span,
@@ -587,9 +668,69 @@ class Typechecker final : public ASTVisitor {
   /** Whether \p sym's binding forbids changing what it refers to (`xs[0] = v`, `xs.push(v)`):
    *  true for `let`, false for `var` and for parameters, which only forbid rebinding. */
   [[nodiscard]] static auto bindingForbidsContentMutation(const Value* sym) -> bool;
+  /** Whether evaluating \p expr may continue past it (not an `exit()` or always-returning block).
+   */
+  auto expressionFallsThrough(const Expression* expr) -> bool;
+  /** Checks an `if`/`while` condition is a Bool, recording the error if it is not. */
+  void checkCondition(const Expression* cond);
+  void visitBranchBody(std::unique_ptr<lesma::Value>& result, const Compound* block,
+                       const char* context);
+  /** Enters a child scope declaring \p genericParams (also in \c currentGenericTypes). */
+  auto enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams,
+                              const char* blockName) -> SymbolTable*;
+  static auto setGenericSignature(Type* functionType,
+                                  const std::vector<GenericParamDecl>& genericParams) -> void;
+  /** A variable or parameter of this unit named \p name, declared at \p span. */
+  auto newStorageSymbol(const std::string& name, Type* type, ValueDeclarationKind kind,
+                        llvm::SMRange span) -> std::unique_ptr<Value>;
+  /** Declares \p params in the current scope, typed by \p paramTypes from \p firstType. */
+  auto declareParameterSymbols(const std::vector<Parameter*>& params,
+                               const std::vector<Type*>& paramTypes, size_t firstType,
+                               bool storesFunctionValues, bool warnShadowing) -> void;
+  [[nodiscard]] static auto parameterField(const Parameter* param, Type* paramType)
+      -> std::unique_ptr<Field>;
+  void validateNullCoalesceAssignment(const Assignment* node, Type* targetType, Type* rhsType,
+                                      std::string_view targetKind);
+  /** How the diagnostics of an assignment name its target. */
+  struct AssignmentTarget {
+    std::string_view kind;
+    std::string_view description;
+    std::string_view compoundDescription;
+    std::string_view notOptionalMessage;
+    /** For a variable: its name, which the missing-optional error names. */
+    std::string_view variableName;
+  };
+  /** `target = v`, `target op= v` or `target ??= v` for storage of type \p targetType. */
+  void checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result, const Assignment* node,
+                                Type* targetType, const AssignmentTarget& target);
+  /** The value of an integer literal tuple or list index (null if \p index is no literal). */
+  [[nodiscard]] static auto nonNegativeIndexLiteral(const Expression* index, bool tuple)
+      -> std::optional<size_t>;
+  void declareMatchPatternBindings(const MatchPattern& pattern, const EnumVariant* variant,
+                                   bool warnShadowing);
+  auto checkMatchValuePattern(std::unique_ptr<lesma::Value>& result, const MatchPattern& pattern,
+                              Type* scrutineeType) -> Type*;
+  /** The prelude's \p className (`list`, `dict`) specialized with \p env. */
+  auto specializePreludeCollection(const char* className,
+                                   std::unordered_map<std::string, Type*> env, llvm::SMRange span)
+      -> Type*;
+  /** The collection type a literal builds for \p expected (its one collection arm for a union). */
+  [[nodiscard]] static auto expectedCollectionShape(Type* expected,
+                                                    llvm::function_ref<bool(Type*)> isCollection)
+      -> Type*;
+  /** Type argument \p param (`K`, `V`) of a `dict` specialization. */
+  [[nodiscard]] auto stdDictTypeArg(Type* type, const char* param) const -> Type*;
+  /** A string literal's type: `cstr` where one is expected, else `str`. */
+  auto stringLiteralType(llvm::SMRange span) -> Type*;
+  auto visitIdentifier(const Literal* node) -> std::unique_ptr<lesma::Value>;
 
   auto buildMethodFunctionType(std::unique_ptr<lesma::Value>& result, FuncDecl* decl,
                                Type* classType) -> Type*;
+  /** Calls \p visitTrait for each trait \p classNode implements, with the impl clause's type
+   *  arguments bound in \c currentGenericTypes. Unknown traits are an error or skipped. */
+  auto forEachImplementedTrait(std::unique_ptr<lesma::Value>& result, const Class* classNode,
+                               bool requireKnownTraits,
+                               llvm::function_ref<void(const TraitDecl*)> visitTrait) -> void;
   auto registerTraitDefaultMethodSymbol(std::unique_ptr<lesma::Value>& result,
                                         SymbolTable* insertScope, Type* classType, FuncDecl* req)
       -> void;

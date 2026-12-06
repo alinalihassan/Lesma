@@ -61,13 +61,15 @@ auto showInline(llvm::SourceMgr* srcMgr, unsigned int bufferId, llvm::SMRange sp
 
   auto startLoc = srcMgr->getLineAndColumn(span.Start, bufferId);
   auto endLoc = srcMgr->getLineAndColumn(span.End, bufferId);
-  fmt::print(accent, "{}--> ", std::string(int(log10(startLoc.first) + 1), ' '));
+  // Blank as wide as the line number, for the gutter of the lines without one.
+  std::string const gutter(int(log10(startLoc.first) + 1), ' ');
+  fmt::print(accent, "{}--> ", gutter);
   fmt::print("{}:{}:{}\n", displayFile, startLoc.first, startLoc.second);
 
   for (std::string line; std::getline(ifs, line);) {
     if (lineNum == startLoc.first) {
       // First line
-      fmt::print(accent, "{} |\n", std::string(int(log10(startLoc.first) + 1), ' '));
+      fmt::print(accent, "{} |\n", gutter);
 
       // Second line
       fmt::print(accent, "{} | ", lineNum);
@@ -79,7 +81,7 @@ auto showInline(llvm::SourceMgr* srcMgr, unsigned int bufferId, llvm::SMRange sp
       if (startLoc.first == endLoc.first && endLoc.second > startLoc.second) {
         caretWidth = endLoc.second - startLoc.second;
       }
-      fmt::print(accent, "{} |", std::string(int(log10(startLoc.first) + 1), ' '));
+      fmt::print(accent, "{} |", gutter);
       fmt::print(color | fmt::emphasis::bold, "{}{}\n", std::string(startLoc.second, ' '),
                  std::string(caretWidth, '^'));
 

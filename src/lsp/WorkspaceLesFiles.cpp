@@ -1,9 +1,9 @@
 #include "WorkspaceLesFiles.h"
 
-#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 
 #include <git2.h>
@@ -24,32 +24,19 @@ auto normalizeAbsolutePathString(std::filesystem::path const& p) -> std::string 
 }
 
 auto isLesRelativePath(char const* path) -> bool {
-  if (path == nullptr) {
-    return false;
-  }
-  auto const len = std::strlen(path);
-  return len >= 4 && std::memcmp(path + len - 4, ".les", 4) == 0;
+  return path != nullptr && std::string_view(path).ends_with(".les");
 }
 
-auto nonEmpty(char const* p) -> char const* { return (p != nullptr && p[0] != '\0') ? p : nullptr; }
-
+/** The path of a new or renamed file in a status entry: the work tree's, else the index's. */
 auto pathFromStatusEntry(git_status_entry const* entry) -> char const* {
-  if (entry->index_to_workdir != nullptr) {
-    git_diff_delta const* const d = entry->index_to_workdir;
-    if (char const* p = nonEmpty(d->new_file.path)) {
-      return p;
+  for (git_diff_delta const* delta : {entry->index_to_workdir, entry->head_to_index}) {
+    if (delta == nullptr) {
+      continue;
     }
-    if (char const* p = nonEmpty(d->old_file.path)) {
-      return p;
-    }
-  }
-  if (entry->head_to_index != nullptr) {
-    git_diff_delta const* const d = entry->head_to_index;
-    if (char const* p = nonEmpty(d->new_file.path)) {
-      return p;
-    }
-    if (char const* p = nonEmpty(d->old_file.path)) {
-      return p;
+    for (char const* path : {delta->new_file.path, delta->old_file.path}) {
+      if (path != nullptr && path[0] != '\0') {
+        return path;
+      }
     }
   }
   return nullptr;
@@ -102,13 +89,9 @@ auto tryListLesFilesViaGitRepository(std::string const& workspaceRoot)
   size_t const indexCount = git_index_entrycount(idx.get());
   for (size_t i = 0; i < indexCount; ++i) {
     git_index_entry const* e = git_index_get_byindex(idx.get(), i);
-    if (e == nullptr || e->path == nullptr) {
-      continue;
+    if (e != nullptr && e->mode != GIT_FILEMODE_COMMIT) { // not a submodule
+      addRel(e->path);
     }
-    if (e->mode == GIT_FILEMODE_COMMIT) {
-      continue;
-    }
-    addRel(e->path);
   }
 
   git_status_list* stRaw = nullptr;

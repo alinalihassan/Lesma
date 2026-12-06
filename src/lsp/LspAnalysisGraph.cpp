@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "LspAstWalk.h"
 #include "LspSourceHelpers.h"
 #include "WorkspaceLesFiles.h"
 
@@ -36,110 +37,65 @@ auto lazyImportedAnalysisCacheState() -> LazyImportedAnalysisCacheState& {
 auto eraseDependencyNodeIfUnused(LazyImportedAnalysisCacheState& state, const std::string& path)
     -> void {
   auto node = state.graph.find(path);
-  if (node == state.graph.end()) {
-    return;
+  if (node != state.graph.end() && !state.cache.contains(path) && node->second.imports.empty() &&
+      node->second.importedBy.empty()) {
+    state.graph.erase(node);
   }
-  if (state.cache.contains(path) || !node->second.imports.empty() ||
-      !node->second.importedBy.empty()) {
-    return;
-  }
-  state.graph.erase(node);
 }
 
-auto addDependencyEdge(LazyImportedAnalysisCacheState& state, const std::string& importer,
-                       const std::string& dependency) -> void {
-  if (importer.empty() || dependency.empty() || importer == dependency) {
-    return;
+/** Removes \p path from the `side` (imports or importedBy) of every node in \p others, dropping
+ * nodes that end up unused. */
+auto unlinkFrom(LazyImportedAnalysisCacheState& state, const std::string& path,
+                const DependencySet& others, DependencySet DependencyNode::* side) -> void {
+  for (std::string const& other : std::vector<std::string>(others.begin(), others.end())) {
+    if (auto node = state.graph.find(other); node != state.graph.end()) {
+      (node->second.*side).erase(path);
+      eraseDependencyNodeIfUnused(state, other);
+    }
   }
-  state.graph[importer].imports.insert(dependency);
-  state.graph[dependency].importedBy.insert(importer);
 }
 
-auto removeImportsForNode(LazyImportedAnalysisCacheState& state, const std::string& importer)
-    -> void {
-  auto node = state.graph.find(importer);
-  if (node == state.graph.end()) {
-    return;
-  }
-  std::vector<std::string> dependencies(node->second.imports.begin(), node->second.imports.end());
-  for (std::string const& dependency : dependencies) {
-    auto dependencyNode = state.graph.find(dependency);
-    if (dependencyNode == state.graph.end()) {
-      continue;
-    }
-    dependencyNode->second.importedBy.erase(importer);
-    eraseDependencyNodeIfUnused(state, dependency);
-  }
-  node->second.imports.clear();
-  eraseDependencyNodeIfUnused(state, importer);
-}
-
-auto collectDirectDependencyPaths(const lesma::ImportedModuleAnalysis& imported) -> DependencySet {
-  DependencySet dependencies;
-  for (auto const& [path, module] : imported.importedModules) {
-    std::string normalized =
-        normalizePath(path.empty() && module != nullptr ? module->mainFilePath : path);
-    if (!normalized.empty()) {
-      dependencies.insert(std::move(normalized));
-    }
-  }
-  for (auto const& [alias, path] : imported.importAliasToPath) {
-    (void) alias;
-    std::string normalized = normalizePath(path);
-    if (!normalized.empty()) {
-      dependencies.insert(std::move(normalized));
-    }
-  }
-  for (auto const& [localName, source] : imported.importedNameToSource) {
-    (void) localName;
-    std::string normalized = normalizePath(source.first);
-    if (!normalized.empty()) {
-      dependencies.insert(std::move(normalized));
-    }
-  }
-  return dependencies;
-}
-
+/** Replaces the edges from \p importer with those to the modules \p imported depends on. */
 auto recordDependencyEdgesForImporter(LazyImportedAnalysisCacheState& state,
                                       const std::string& importer,
                                       const lesma::ImportedModuleAnalysis& imported) -> void {
-  removeImportsForNode(state, importer);
-  for (std::string const& dependency : collectDirectDependencyPaths(imported)) {
-    addDependencyEdge(state, importer, dependency);
-  }
-}
-
-auto removeDependencyNode(LazyImportedAnalysisCacheState& state, const std::string& path) -> void {
-  auto node = state.graph.find(path);
-  if (node == state.graph.end()) {
-    return;
-  }
-  std::vector<std::string> dependencies(node->second.imports.begin(), node->second.imports.end());
-  std::vector<std::string> importers(node->second.importedBy.begin(),
-                                     node->second.importedBy.end());
-  for (std::string const& dependency : dependencies) {
-    auto dependencyNode = state.graph.find(dependency);
-    if (dependencyNode == state.graph.end()) {
-      continue;
-    }
-    dependencyNode->second.importedBy.erase(path);
-    eraseDependencyNodeIfUnused(state, dependency);
-  }
-  for (std::string const& importer : importers) {
-    auto importerNode = state.graph.find(importer);
-    if (importerNode == state.graph.end()) {
-      continue;
-    }
-    importerNode->second.imports.erase(path);
+  if (auto node = state.graph.find(importer); node != state.graph.end()) {
+    unlinkFrom(state, importer, node->second.imports, &DependencyNode::importedBy);
+    node->second.imports.clear();
     eraseDependencyNodeIfUnused(state, importer);
   }
-  state.graph.erase(node);
+  DependencySet dependencies;
+  auto add = [&](const std::string& path) -> void {
+    if (std::string normalized = normalizePath(path);
+        !normalized.empty() && normalized != importer) {
+      dependencies.insert(std::move(normalized));
+    }
+  };
+  for (auto const& [path, module] : imported.importedModules) {
+    add(path.empty() && module != nullptr ? module->mainFilePath : path);
+  }
+  for (auto const& [alias, path] : imported.importAliasToPath) {
+    add(path);
+  }
+  for (auto const& [localName, source] : imported.importedNameToSource) {
+    add(source.first);
+  }
+  for (std::string const& dependency : dependencies) {
+    state.graph[importer].imports.insert(dependency);
+    state.graph[dependency].importedBy.insert(importer);
+  }
 }
 
 auto eraseCachedAnalysisEntry(LazyImportedAnalysisCacheState& state, const std::string& path)
     -> void {
   state.cache.erase(path);
-  removeDependencyNode(state, path);
+  auto node = state.graph.find(path);
+  if (node == state.graph.end()) {
+    return;
+  }
+  unlinkFrom(state, path, node->second.imports, &DependencyNode::importedBy);
+  unlinkFrom(state, path, node->second.importedBy, &DependencyNode::imports);
+  state.graph.erase(path);
 }
 
 auto resolveImportAbsolutePath(const AnalysisView& analysis, const lesma::Import* importNode)
@@ -300,7 +256,9 @@ auto getLazyImportedAnalysis(const std::string& path)
 
 } // namespace
 
-auto makeAnalysisView(AnalysisResult& result) -> AnalysisView {
+/** AnalysisResult and ImportedModuleAnalysis hold the same members. */
+template <typename Analysis>
+auto analysisViewOf(Analysis& result) -> AnalysisView {
   return AnalysisView{
       .sourceMgr = result.sourceMgr.get(),
       .bufferId = result.mainBufferId,
@@ -314,23 +272,92 @@ auto makeAnalysisView(AnalysisResult& result) -> AnalysisView {
   };
 }
 
+auto makeAnalysisView(AnalysisResult& result) -> AnalysisView { return analysisViewOf(result); }
+
 auto makeAnalysisView(lesma::ImportedModuleAnalysis& result) -> AnalysisView {
-  return AnalysisView{
-      .sourceMgr = result.sourceMgr.get(),
-      .bufferId = result.mainBufferId,
-      .mainFilePath = &result.mainFilePath,
-      .ast = result.parser ? result.parser->getAst() : nullptr,
-      .index = &result.index,
-      .rootScope = result.rootScope.get(),
-      .importAliasToPath = &result.importAliasToPath,
-      .importedNameToSource = &result.importedNameToSource,
-      .importedModules = &result.importedModules,
-  };
+  return analysisViewOf(result);
 }
 
 auto isUsableAnalysis(const AnalysisView& analysis) -> bool {
   return analysis.sourceMgr != nullptr && analysis.rootScope != nullptr &&
          analysis.ast != nullptr && analysis.mainFilePath != nullptr;
+}
+
+auto AnalysisView::text() const -> llvm::StringRef {
+  return sourceMgr->getMemoryBuffer(bufferId)->getBuffer();
+}
+
+auto AnalysisView::offsetOf(llvm::SMLoc loc) const -> unsigned {
+  return getOffsetFromSMLoc(sourceMgr, bufferId, loc);
+}
+
+auto AnalysisView::offsetAt(const ::lsp::Position& position) const -> unsigned {
+  return static_cast<unsigned>(
+      bufferByteOffsetFromLspUtf8Position(text(), position.line, position.character));
+}
+
+auto AnalysisView::range(llvm::SMRange span) const -> ::lsp::Range {
+  return smRangeToLspRange(sourceMgr, bufferId, span);
+}
+
+auto AnalysisView::contains(llvm::SMRange span, unsigned offset) const -> bool {
+  return span.isValid() && offset >= offsetOf(span.Start) && offset < offsetOf(span.End);
+}
+
+auto findInnermostFuncContaining(const AnalysisView& analysis, unsigned offset) -> InnermostFunc {
+  InnermostFunc best;
+  unsigned bestLen = 0U;
+  auto scan = [&](auto& self, const AST* node, const Class* cls, const Enum* enumNode) -> void {
+    if (auto const* klass = llvm::dyn_cast<Class>(node)) {
+      cls = klass;
+      enumNode = nullptr;
+    } else if (auto const* enumDecl = llvm::dyn_cast<Enum>(node)) {
+      cls = nullptr;
+      enumNode = enumDecl;
+    } else if (auto const* func = llvm::dyn_cast<FuncDecl>(node);
+               func != nullptr && func->getBody() != nullptr &&
+               func->getBody()->getSpan().isValid()) {
+      llvm::SMRange const span = func->getBody()->getSpan();
+      unsigned const len = analysis.offsetOf(span.End) - analysis.offsetOf(span.Start);
+      if (analysis.contains(span, offset) && (best.func == nullptr || len < bestLen)) {
+        best = InnermostFunc{.func = func, .enclosingClass = cls, .enclosingEnum = enumNode};
+        bestLen = len;
+      }
+    }
+    forEachAstChild(node, [&](const AST* child) -> void { self(self, child, cls, enumNode); });
+  };
+  if (analysis.ast != nullptr) {
+    scan(scan, analysis.ast, nullptr, nullptr);
+  }
+  return best;
+}
+
+auto scopeAt(const AnalysisView& analysis, unsigned offset) -> lesma::SymbolTable* {
+  if (isUsableAnalysis(analysis)) {
+    if (auto const* func = findInnermostFuncContaining(analysis, offset).func;
+        func != nullptr && func->getResolvedSymbol() != nullptr &&
+        func->getResolvedSymbol()->getBodyScope() != nullptr) {
+      return func->getResolvedSymbol()->getBodyScope();
+    }
+  }
+  return analysis.rootScope;
+}
+
+auto findTopLevelClass(const lesma::Compound* ast, std::string_view name) -> const lesma::Class* {
+  if (ast != nullptr) {
+    for (lesma::Statement* stmt : ast->getChildren()) {
+      if (auto const* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt);
+          klass != nullptr && klass->getIdentifier() == name) {
+        return klass;
+      }
+    }
+  }
+  return nullptr;
+}
+
+auto declarationPath(const lesma::Value* value, const AnalysisView& fallbackOwner) -> std::string {
+  std::string path = value->getDeclarationFilePath();
+  return path.empty() && fallbackOwner.mainFilePath != nullptr ? *fallbackOwner.mainFilePath : path;
 }
 
 auto normalizePath(const std::string& path) -> std::string {
@@ -350,16 +377,6 @@ auto normalizePath(const std::string& path) -> std::string {
   }
   normalized = fsPath.lexically_normal();
   return normalized.make_preferred().string();
-}
-
-auto invalidateLazyImportedAnalysis(const std::string& path) -> void {
-  std::string normalized = normalizePath(path);
-  if (normalized.empty()) {
-    return;
-  }
-  auto& cacheState = lazyImportedAnalysisCacheState();
-  std::lock_guard<std::mutex> lock(cacheState.cacheMutex);
-  eraseCachedAnalysisEntry(cacheState, normalized);
 }
 
 auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void {
@@ -386,13 +403,6 @@ auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void {
   for (std::string const& affectedPath : affected) {
     eraseCachedAnalysisEntry(cacheState, affectedPath);
   }
-}
-
-auto invalidateAllLazyImportedAnalyses() -> void {
-  auto& cacheState = lazyImportedAnalysisCacheState();
-  std::lock_guard<std::mutex> lock(cacheState.cacheMutex);
-  cacheState.cache.clear();
-  cacheState.graph.clear();
 }
 
 auto uriFromPath(const std::string& path) -> ::lsp::DocumentUri {
@@ -454,7 +464,7 @@ auto findModuleImportPathByAlias(const AnalysisView& analysis, const std::string
 
 auto findLocalImportBindingLocation(const AnalysisView& analysis, const std::string& name,
                                     bool preferModuleAlias) -> std::optional<::lsp::Location> {
-  if (!isUsableAnalysis(analysis) || analysis.mainFilePath == nullptr) {
+  if (!isUsableAnalysis(analysis)) {
     return std::nullopt;
   }
   std::optional<::lsp::Location> fallbackLocation;
@@ -471,17 +481,13 @@ auto findLocalImportBindingLocation(const AnalysisView& analysis, const std::str
       if (binding.name != name || !binding.span.isValid()) {
         continue;
       }
+      ::lsp::Location location{.uri = uriFromPath(*analysis.mainFilePath),
+                               .range = analysis.range(binding.span)};
       if (preferModuleAlias == isModuleAlias) {
-        return ::lsp::Location{
-            .uri = uriFromPath(*analysis.mainFilePath),
-            .range = smRangeToLspRange(analysis.sourceMgr, analysis.bufferId, binding.span),
-        };
+        return location;
       }
       if (!fallbackLocation.has_value()) {
-        fallbackLocation = ::lsp::Location{
-            .uri = uriFromPath(*analysis.mainFilePath),
-            .range = smRangeToLspRange(analysis.sourceMgr, analysis.bufferId, binding.span),
-        };
+        fallbackLocation = std::move(location);
       }
     }
   }
@@ -548,67 +554,36 @@ auto findAnalysisViewForPath(AnalysisResult& result, const std::string& path)
   return std::nullopt;
 }
 
-namespace {
-
-[[nodiscard]] auto wantsLeadingCommentDocumentation(lesma::ValueDeclarationKind k) -> bool {
-  switch (k) {
-  case lesma::ValueDeclarationKind::CLASS:
-  case lesma::ValueDeclarationKind::ENUM:
-  case lesma::ValueDeclarationKind::FUNCTION:
-  case lesma::ValueDeclarationKind::METHOD:
-  case lesma::ValueDeclarationKind::TRAIT:
-    return true;
-  default:
-    return false;
-  }
+auto findUsableAnalysisViewForPath(AnalysisResult& result, const std::string& path)
+    -> std::optional<AnalysisView> {
+  std::optional<AnalysisView> view = findAnalysisViewForPath(result, path);
+  return view && isUsableAnalysis(*view) ? view : std::nullopt;
 }
-
-} // namespace
 
 auto documentationCommentAboveDeclaration(AnalysisResult& result, lesma::Value* value,
                                           const AnalysisView& fallbackOwner) -> std::string {
-  if (value == nullptr || !wantsLeadingCommentDocumentation(value->getDeclarationKind())) {
+  using Kind = lesma::ValueDeclarationKind;
+  if (value == nullptr ||
+      !llvm::is_contained({Kind::CLASS, Kind::ENUM, Kind::FUNCTION, Kind::METHOD, Kind::TRAIT},
+                          value->getDeclarationKind())) {
     return {};
   }
   llvm::SMRange const declSpan = value->getDeclarationSpan();
-  if (!declSpan.isValid() || !declSpan.Start.isValid()) {
+  if (!declSpan.isValid()) {
     return {};
   }
-  std::string declPath = value->getDeclarationFilePath();
-  if (declPath.empty() && fallbackOwner.mainFilePath != nullptr) {
-    declPath = *fallbackOwner.mainFilePath;
-  }
-  llvm::SourceMgr* srcMgr = nullptr;
-  unsigned bufferId = 0;
-  if (!declPath.empty()) {
-    std::optional<AnalysisView> declView = findAnalysisViewForPath(result, declPath);
-    if (!declView || !isUsableAnalysis(*declView)) {
-      return {};
-    }
-    if (declView->sourceMgr->FindBufferContainingLoc(declSpan.Start) != declView->bufferId) {
-      return {};
-    }
-    srcMgr = declView->sourceMgr;
-    bufferId = declView->bufferId;
-  } else {
-    if (fallbackOwner.sourceMgr == nullptr || fallbackOwner.sourceMgr->FindBufferContainingLoc(
-                                                  declSpan.Start) != fallbackOwner.bufferId) {
-      return {};
-    }
-    srcMgr = fallbackOwner.sourceMgr;
-    bufferId = fallbackOwner.bufferId;
-  }
-  auto const* memBuf = srcMgr->getMemoryBuffer(bufferId);
-  if (memBuf == nullptr) {
+  // The span lies in the file that declares the value (the owner's when none is recorded).
+  std::string const declPath = declarationPath(value, fallbackOwner);
+  std::optional<AnalysisView> declView = declPath.empty()
+                                             ? std::optional(fallbackOwner)
+                                             : findUsableAnalysisViewForPath(result, declPath);
+  if (!declView || declView->sourceMgr == nullptr ||
+      declView->sourceMgr->FindBufferContainingLoc(declSpan.Start) != declView->bufferId) {
     return {};
   }
-  unsigned const offset = getOffsetFromSMLoc(srcMgr, bufferId, declSpan.Start);
-  llvm::StringRef const buf = memBuf->getBuffer();
-  std::string doc = extractBlockCommentDocumentationAboveDecl(buf, offset);
-  if (doc.empty()) {
-    doc = extractLineCommentDocumentationAboveDecl(buf, offset);
-  }
-  return doc;
+  unsigned const offset = declView->offsetOf(declSpan.Start);
+  std::string doc = extractBlockCommentDocumentationAboveDecl(declView->text(), offset);
+  return doc.empty() ? extractLineCommentDocumentationAboveDecl(declView->text(), offset) : doc;
 }
 
 } // namespace lesma::lsp_srv

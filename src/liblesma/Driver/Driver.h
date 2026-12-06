@@ -81,9 +81,7 @@ private:
   /** Analyze, generate and run or link one program (baseCompile without the LLVM shutdown). */
   static auto compileProgram(std::unique_ptr<lesma::Options> options, bool jit, Timer& timer)
       -> int;
-  /** Run \p fn, timed under \p label when \p timerPtr is set (defined in Driver.cpp). */
-  template <typename F>
-  static void maybeTimed(Timer* timerPtr, const std::string& label, F&& fn);
+  /** Run \p fn, timed as \p phase of \p fileLabel when \p timerPtr is set (Driver.cpp). */
   template <typename F>
   static void maybeTimedFile(Timer* timerPtr, const std::string& phase,
                              const std::string& fileLabel, F&& fn);

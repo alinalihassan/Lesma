@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -136,12 +137,9 @@ struct AnalysisResult {
   std::unique_ptr<ProgramImportRegistry> programImports;
 
   [[nodiscard]] auto hasErrors() const -> bool {
-    for (const auto& d : diagnostics) {
-      if (d.severity == AnalysisDiagnosticSeverity::Error) {
-        return true;
-      }
-    }
-    return false;
+    return std::ranges::any_of(diagnostics, [](const AnalysisDiagnostic& d) {
+      return d.severity == AnalysisDiagnosticSeverity::Error;
+    });
   }
 };
 

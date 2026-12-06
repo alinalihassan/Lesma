@@ -41,101 +41,58 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 [[nodiscard]] auto clampWidth(int width) -> int { return std::max(width, DEFAULT_MIN_WIDTH); }
 
 [[nodiscard]] auto isMajorDeclaration(const Statement* node) -> bool {
-  return llvm::dyn_cast_if_present<FuncDecl>(node) != nullptr ||
-         llvm::dyn_cast_if_present<ExternFuncDecl>(node) != nullptr ||
-         llvm::dyn_cast_if_present<Class>(node) != nullptr ||
-         llvm::dyn_cast_if_present<TraitDecl>(node) != nullptr ||
-         llvm::dyn_cast_if_present<Enum>(node) != nullptr;
+  return llvm::isa<FuncDecl, ExternFuncDecl, Class, TraitDecl, Enum>(node);
 }
 
 [[nodiscard]] auto operatorSpelling(TokenType type) -> std::string_view {
-  switch (type) {
-  case TokenType::PLUS:
-    return "+";
-  case TokenType::MINUS:
-    return "-";
-  case TokenType::STAR:
-    return "*";
-  case TokenType::SLASH:
-    return "/";
-  case TokenType::MOD:
-    return "%";
-  case TokenType::POWER:
-    return "**";
-  case TokenType::XOR:
-    return "^";
-  case TokenType::AMPERSAND:
-    return "&";
-  case TokenType::PIPE:
-    return "|";
-  case TokenType::TILDE:
-    return "~";
-  case TokenType::SHIFT_LEFT:
-    return "<<";
-  case TokenType::SHIFT_RIGHT:
-    return ">>";
-  case TokenType::EQUAL_EQUAL:
-    return "==";
-  case TokenType::BANG_EQUAL:
-    return "!=";
-  case TokenType::LESS:
-    return "<";
-  case TokenType::LESS_EQUAL:
-    return "<=";
-  case TokenType::GREATER:
-    return ">";
-  case TokenType::GREATER_EQUAL:
-    return ">=";
-  case TokenType::AND:
-    return "and";
-  case TokenType::OR:
-    return "or";
-  case TokenType::AWAIT:
-    return "await";
-  case TokenType::NOT:
-    return "not";
-  case TokenType::BANG:
-    return "!";
-  case TokenType::IS:
-    return "is";
-  case TokenType::IS_NOT:
-    return "is not";
-  case TokenType::NULL_COALESCE:
-    return "??";
-  case TokenType::EQUAL:
-    return "=";
-  case TokenType::PLUS_EQUAL:
-    return "+=";
-  case TokenType::MINUS_EQUAL:
-    return "-=";
-  case TokenType::STAR_EQUAL:
-    return "*=";
-  case TokenType::SLASH_EQUAL:
-    return "/=";
-  case TokenType::MOD_EQUAL:
-    return "%=";
-  case TokenType::POWER_EQUAL:
-    return "**=";
-  case TokenType::AMPERSAND_EQUAL:
-    return "&=";
-  case TokenType::PIPE_EQUAL:
-    return "|=";
-  case TokenType::XOR_EQUAL:
-    return "^=";
-  case TokenType::SHIFT_LEFT_EQUAL:
-    return "<<=";
-  case TokenType::SHIFT_RIGHT_EQUAL:
-    return ">>=";
-  case TokenType::NULL_COALESCE_EQUAL:
-    return "?"
-           "?=";
-  default:
-    return "?";
+  static constexpr std::pair<TokenType, std::string_view> SPELLINGS[] = {
+      {TokenType::PLUS, "+"},
+      {TokenType::MINUS, "-"},
+      {TokenType::STAR, "*"},
+      {TokenType::SLASH, "/"},
+      {TokenType::MOD, "%"},
+      {TokenType::POWER, "**"},
+      {TokenType::XOR, "^"},
+      {TokenType::AMPERSAND, "&"},
+      {TokenType::PIPE, "|"},
+      {TokenType::TILDE, "~"},
+      {TokenType::SHIFT_LEFT, "<<"},
+      {TokenType::SHIFT_RIGHT, ">>"},
+      {TokenType::EQUAL_EQUAL, "=="},
+      {TokenType::BANG_EQUAL, "!="},
+      {TokenType::LESS, "<"},
+      {TokenType::LESS_EQUAL, "<="},
+      {TokenType::GREATER, ">"},
+      {TokenType::GREATER_EQUAL, ">="},
+      {TokenType::AND, "and"},
+      {TokenType::OR, "or"},
+      {TokenType::AWAIT, "await"},
+      {TokenType::NOT, "not"},
+      {TokenType::BANG, "!"},
+      {TokenType::IS, "is"},
+      {TokenType::IS_NOT, "is not"},
+      {TokenType::NULL_COALESCE, "??"},
+      {TokenType::EQUAL, "="},
+      {TokenType::PLUS_EQUAL, "+="},
+      {TokenType::MINUS_EQUAL, "-="},
+      {TokenType::STAR_EQUAL, "*="},
+      {TokenType::SLASH_EQUAL, "/="},
+      {TokenType::MOD_EQUAL, "%="},
+      {TokenType::POWER_EQUAL, "**="},
+      {TokenType::AMPERSAND_EQUAL, "&="},
+      {TokenType::PIPE_EQUAL, "|="},
+      {TokenType::XOR_EQUAL, "^="},
+      {TokenType::SHIFT_LEFT_EQUAL, "<<="},
+      {TokenType::SHIFT_RIGHT_EQUAL, ">>="},
+      {TokenType::NULL_COALESCE_EQUAL, "?"
+                                       "?="}, // split: `??=` is a trigraph
+  };
+  for (const auto& [token, spelling] : SPELLINGS) {
+    if (token == type) {
+      return spelling;
+    }
   }
-}
-
-[[nodiscard]] auto unaryNeedsSpace(TokenType type) -> bool {
-  return type == TokenType::NOT || type == TokenType::AWAIT;
+  return "?";
 }
 
 [[nodiscard]] auto isVoidType(const TypeExpr* type) -> bool {
@@ -143,107 +100,81 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 }
 
 [[nodiscard]] auto precedence(const Expression* expr) -> int {
-  if (llvm::dyn_cast_if_present<DotOp>(expr) != nullptr ||
-      llvm::dyn_cast_if_present<SubscriptOp>(expr) != nullptr ||
-      llvm::dyn_cast_if_present<FuncCall>(expr) != nullptr ||
-      llvm::dyn_cast_if_present<CallExpr>(expr) != nullptr) {
+  switch (expr->getKind()) {
+  case ASTKind::DotOp:
+  case ASTKind::SubscriptOp:
+  case ASTKind::FuncCall:
+  case ASTKind::CallExpr:
     return 90;
-  }
-  if (llvm::dyn_cast_if_present<LambdaExpr>(expr) != nullptr) {
+  case ASTKind::LambdaExpr:
     // Its body extends as far right as it can: a called or operated-on lambda needs parentheses.
     return 1;
-  }
-  if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr); unary != nullptr) {
+  case ASTKind::UnaryOp:
     // `not` binds looser than comparisons (`not a == b` is `not (a == b)`), so `(not a) == b`
     // keeps its parentheses; its operand is still formatted at unary precedence.
-    return unary->getOperator() == TokenType::NOT ? 25 : UNARY_OPERAND_PRECEDENCE;
-  }
-  if (llvm::dyn_cast_if_present<MatchExpr>(expr) != nullptr) {
+    return llvm::cast<UnaryOp>(expr)->getOperator() == TokenType::NOT ? 25
+                                                                      : UNARY_OPERAND_PRECEDENCE;
+  case ASTKind::MatchExpr:
     return 5;
-  }
-  if (llvm::dyn_cast_if_present<CastOp>(expr) != nullptr) {
+  case ASTKind::CastOp:
     // Tighter than `**` (`a ** b as T` is `a ** (b as T)`), looser than prefix operators.
     return 75;
-  }
-  if (llvm::dyn_cast_if_present<BinaryOp>(expr) != nullptr ||
-      llvm::dyn_cast_if_present<IsOp>(expr) != nullptr) {
-    if (auto const* bin = llvm::dyn_cast_if_present<BinaryOp>(expr); bin != nullptr) {
-      switch (bin->getOperator()) {
-      case TokenType::OR:
-        return 10;
-      case TokenType::AND:
-        return 20;
-      case TokenType::EQUAL_EQUAL:
-      case TokenType::BANG_EQUAL:
-      case TokenType::LESS:
-      case TokenType::LESS_EQUAL:
-      case TokenType::GREATER:
-      case TokenType::GREATER_EQUAL:
-        return 30;
-      case TokenType::NULL_COALESCE:
-        return 35;
-      case TokenType::PIPE:
-        return 36;
-      case TokenType::XOR:
-        return 37;
-      case TokenType::AMPERSAND:
-        return 38;
-      case TokenType::SHIFT_LEFT:
-      case TokenType::SHIFT_RIGHT:
-        return 45;
-      case TokenType::PLUS:
-      case TokenType::MINUS:
-        return 50;
-      case TokenType::STAR:
-      case TokenType::SLASH:
-      case TokenType::MOD:
-        return 60;
-      case TokenType::POWER:
-        return 70;
-      default:
-        return 0;
-      }
-    }
+  case ASTKind::IsOp:
     return 30;
+  case ASTKind::BinaryOp:
+    break;
+  default:
+    return 100;
   }
-  return 100;
+  switch (llvm::cast<BinaryOp>(expr)->getOperator()) {
+  case TokenType::OR:
+    return 10;
+  case TokenType::AND:
+    return 20;
+  case TokenType::EQUAL_EQUAL:
+  case TokenType::BANG_EQUAL:
+  case TokenType::LESS:
+  case TokenType::LESS_EQUAL:
+  case TokenType::GREATER:
+  case TokenType::GREATER_EQUAL:
+    return 30;
+  case TokenType::NULL_COALESCE:
+    return 35;
+  case TokenType::PIPE:
+    return 36;
+  case TokenType::XOR:
+    return 37;
+  case TokenType::AMPERSAND:
+    return 38;
+  case TokenType::SHIFT_LEFT:
+  case TokenType::SHIFT_RIGHT:
+    return 45;
+  case TokenType::PLUS:
+  case TokenType::MINUS:
+    return 50;
+  case TokenType::STAR:
+  case TokenType::SLASH:
+  case TokenType::MOD:
+    return 60;
+  case TokenType::POWER:
+    return 70;
+  default:
+    return 0;
+  }
 }
 
 [[nodiscard]] auto escapeString(std::string_view value) -> std::string {
   std::string escaped;
   escaped.reserve(value.size());
   for (char ch : value) {
-    switch (ch) {
-    case '\n':
-      escaped += "\\n";
-      break;
-    case '\r':
-      escaped += "\\r";
-      break;
-    case '\t':
-      escaped += "\\t";
-      break;
-    case '\b':
-      escaped += "\\b";
-      break;
-    case '\0':
-      escaped += "\\0";
-      break;
-    case '"':
-      escaped += "\\\"";
-      break;
-    case '\\':
-      escaped += "\\\\";
-      break;
-    case '$':
-      escaped += "\\$";
-      break;
-    case static_cast<char>(0x1B):
-      escaped += "\\e";
-      break;
-    default:
+    const auto* escape =
+        std::ranges::find(Lexer::STRING_ESCAPES, ch, &std::pair<char, char>::second);
+    // `'` can be written escaped, but needs no escape.
+    if (escape != std::end(Lexer::STRING_ESCAPES) && ch != '\'') {
+      escaped += '\\';
+      escaped += escape->first;
+    } else {
       escaped.push_back(ch);
-      break;
     }
   }
   return escaped;
@@ -359,6 +290,14 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
   return lines;
 }
 
+/** \p line without the ` * ` that starts a line inside a block comment. */
+[[nodiscard]] auto stripCommentStar(std::string_view line) -> std::string_view {
+  if (line.starts_with('*')) {
+    line.remove_prefix(line.starts_with("* ") ? 2U : 1U);
+  }
+  return line;
+}
+
 [[nodiscard]] auto formatMultilineBlockComment(std::string_view text) -> Doc {
   std::vector<std::string> lines = splitLines(text);
   if (lines.size() <= 1U) {
@@ -371,12 +310,7 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 
   for (size_t i = 1; i + 1U < lines.size(); ++i) {
     std::string_view content = trimLeft(lines[i]);
-    if (!content.empty() && content.front() == '*') {
-      content.remove_prefix(1U);
-      if (!content.empty() && content.front() == ' ') {
-        content.remove_prefix(1U);
-      }
-    }
+    content = stripCommentStar(content);
     out.push_back(hardLine());
     out.push_back(docText(content.empty() ? " *" : " * " + std::string(content)));
   }
@@ -387,12 +321,7 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
     last.remove_suffix(2U);
   }
   last = trimRight(last);
-  if (!last.empty() && last.front() == '*') {
-    last.remove_prefix(1U);
-    if (!last.empty() && last.front() == ' ') {
-      last.remove_prefix(1U);
-    }
-  }
+  last = stripCommentStar(last);
   if (!last.empty()) {
     out.push_back(hardLine());
     out.push_back(docText(" * " + std::string(last)));
@@ -404,20 +333,15 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 
 [[nodiscard]] auto formatCommentDocs(const std::vector<CommentTrivia>& comments) -> Doc {
   std::vector<Doc> out;
-  bool first = true;
   for (const CommentTrivia& comment : comments) {
-    if (!first) {
-      out.push_back(hardLine());
-      if (comment.blankLinesBefore > 0U) {
-        out.push_back(repeatHardLines(comment.blankLinesBefore));
-      }
+    if (!out.empty()) {
+      out.push_back(repeatHardLines(1U + comment.blankLinesBefore));
     }
     if (comment.text.starts_with("/*") && comment.text.find('\n') != std::string::npos) {
       out.push_back(formatMultilineBlockComment(comment.text));
     } else {
       out.push_back(docText(comment.text));
     }
-    first = false;
   }
   return docs(std::move(out));
 }
@@ -429,8 +353,7 @@ public:
 
   [[nodiscard]] auto format(int width) -> std::string {
     Compound* root = parsed.parser->getAst();
-    Doc body = formatStatements(root != nullptr ? root->getChildren() : std::vector<Statement*>{},
-                                root, true);
+    Doc body = formatStatements(root->getChildren(), root, true);
     std::string output = lesma::pretty::layout(body, clampWidth(width));
     if (output.empty() || output.back() != '\n') {
       output.push_back('\n');
@@ -461,6 +384,49 @@ private:
     default:
       return false;
     }
+  }
+
+  /** One Doc per element of \p items. */
+  template <typename Items, typename Format>
+  [[nodiscard]] static auto mapDocs(const Items& items, Format format) -> std::vector<Doc> {
+    std::vector<Doc> out;
+    out.reserve(items.size());
+    for (const auto& item : items) {
+      out.push_back(format(item));
+    }
+    return out;
+  }
+
+  template <typename Types>
+  [[nodiscard]] auto formatTypes(const Types& types) -> std::vector<Doc> {
+    return mapDocs(types, [this](const auto& type) { return formatType(&*type); });
+  }
+
+  template <typename Exprs>
+  [[nodiscard]] auto formatExpressions(const Exprs& exprs) -> std::vector<Doc> {
+    return mapDocs(exprs, [this](const Expression* expr) { return formatExpression(expr); });
+  }
+
+  /** `{}` for an empty body, else the body indented between braces on lines of their own. */
+  [[nodiscard]] static auto braced(const Doc& body) -> Doc {
+    if (isNilDoc(body)) {
+      return docText("{}");
+    }
+    return docs({
+        docText("{"),
+        docNest(INDENT_WIDTH, docs({hardLine(), body})),
+        hardLine(),
+        docText("}"),
+    });
+  }
+
+  /** `[export ]keyword Name<T>`, the start of an enum, trait or class. */
+  [[nodiscard]] auto declarationHead(bool exported, std::string_view keyword,
+                                     const std::string& name,
+                                     const std::vector<GenericParamDecl>& genericParams)
+      -> std::vector<Doc> {
+    return {docText(std::string(exported ? "export " : "") + std::string(keyword) + " " + name),
+            formatGenericParams(genericParams)};
   }
 
   /** \p doc laid out on one line (its soft lines flat), as text. */
@@ -519,25 +485,17 @@ private:
         }
         patternParts.push_back(docText(arm.pattern.variantName));
         if (!arm.pattern.bindings.empty()) {
-          std::vector<Doc> bindingDocs;
-          bindingDocs.reserve(arm.pattern.bindings.size());
-          for (std::string const& binding : arm.pattern.bindings) {
-            bindingDocs.push_back(docText(binding));
-          }
-          patternParts.push_back(wrapDelimited("(", bindingDocs, ")"));
+          patternParts.push_back(wrapDelimited("(", mapDocs(arm.pattern.bindings, docText), ")"));
         }
         patternDoc = docs(std::move(patternParts));
       }
       std::vector<Doc> armParts;
       Doc leading = formatCommentDocs(node->getArmLeadingComments(i));
-      bool const hasLeading = !isNilDoc(leading);
-      if (hasLeading) {
+      if (!isNilDoc(leading)) {
         armParts.push_back(leading);
         armParts.push_back(hardLine());
       }
-      if (node->getArmExtraBlankLinesBefore(i) > 0U) {
-        armParts.push_back(repeatHardLines(node->getArmExtraBlankLinesBefore(i)));
-      }
+      armParts.push_back(repeatHardLines(node->getArmExtraBlankLinesBefore(i)));
       armParts.push_back(
           docs({std::move(patternDoc), docText(" => "), formatExpression(arm.body.get())}));
       armDocs.push_back(docs(std::move(armParts)));
@@ -546,16 +504,7 @@ private:
     bodyInner.reserve(4U);
     bodyInner.push_back(hardLine());
     bodyInner.push_back(docJoin(hardLine(), armDocs));
-    Doc trailingDetached = lesma::pretty::nil();
-    if (!node->getTrailingDetachedComments().empty()) {
-      std::vector<Doc> trailingParts;
-      if (node->getExtraBlankLinesBeforeTrailingDetachedComments() > 0U) {
-        trailingParts.push_back(
-            repeatHardLines(node->getExtraBlankLinesBeforeTrailingDetachedComments()));
-      }
-      trailingParts.push_back(formatCommentDocs(node->getTrailingDetachedComments()));
-      trailingDetached = docs(std::move(trailingParts));
-    }
+    Doc trailingDetached = formatTrailingDetachedComments(node);
     if (!isNilDoc(trailingDetached)) {
       bodyInner.push_back(hardLine());
       bodyInner.push_back(trailingDetached);
@@ -587,60 +536,35 @@ private:
     return true;
   }
 
-  [[nodiscard]] auto formatRepeatedBinaryChain(const BinaryOp* binary, int currentPrecedence)
-      -> Doc {
-    std::vector<const Expression*> operands;
-    collectRepeatedBinaryOperands(binary, binary->getOperator(), operands);
-
+  [[nodiscard]] auto formatRepeatedBinaryChain(TokenType op,
+                                               const std::vector<const Expression*>& operands,
+                                               int currentPrecedence) -> Doc {
     std::vector<Doc> parts;
     parts.reserve(operands.size() * 2U);
     parts.push_back(formatExpression(operands.front(), currentPrecedence));
     for (size_t i = 1; i < operands.size(); ++i) {
       parts.push_back(
-          docNest(INDENT_WIDTH,
-                  docs({softLine(), docText(std::string(operatorSpelling(binary->getOperator()))),
-                        docText(" "), formatExpression(operands[i], currentPrecedence + 1)})));
+          docNest(INDENT_WIDTH, docs({softLine(), docText(std::string(operatorSpelling(op)) + " "),
+                                      formatExpression(operands[i], currentPrecedence + 1)})));
     }
     return docGroup(docs(std::move(parts)));
   }
 
-  [[nodiscard]] auto formatCommaSeparated(const std::vector<Doc>& items) -> Doc {
-    if (items.empty()) {
-      return lesma::pretty::nil();
-    }
-    return docGroup(docJoin(docs({docText(","), softLine()}), items));
-  }
-
-  [[nodiscard]] auto formatClassOrTraitHead(std::vector<Doc> head,
-                                            std::optional<Doc> wrappedSuffix = std::nullopt)
-      -> Doc {
-    if (wrappedSuffix.has_value()) {
-      head.push_back(docNest(INDENT_WIDTH, docs({softLine(), *wrappedSuffix})));
-    }
-    return docGroup(docs(std::move(head)));
-  }
-
-  [[nodiscard]] auto formatLeadingComments(const Statement* node) -> Doc {
-    return node == nullptr ? lesma::pretty::nil() : formatCommentDocs(node->getLeadingComments());
-  }
-
   [[nodiscard]] auto formatTrailingComment(const Statement* node) -> Doc {
-    if (node == nullptr || !node->getTrailingComment().has_value()) {
+    if (!node->getTrailingComment().has_value()) {
       return lesma::pretty::nil();
     }
     return docText(" " + node->getTrailingComment()->text);
   }
 
-  [[nodiscard]] auto formatTrailingDetachedComments(const Statement* node) -> Doc {
+  /** The comments before the closing brace of \p node (a Statement or a MatchExpr), if any. */
+  template <typename Node>
+  [[nodiscard]] auto formatTrailingDetachedComments(const Node* node) -> Doc {
     if (node == nullptr || node->getTrailingDetachedComments().empty()) {
       return lesma::pretty::nil();
     }
-    std::vector<Doc> out;
-    if (node->getExtraBlankLinesBeforeTrailingDetachedComments() > 0U) {
-      out.push_back(repeatHardLines(node->getExtraBlankLinesBeforeTrailingDetachedComments()));
-    }
-    out.push_back(formatCommentDocs(node->getTrailingDetachedComments()));
-    return docs(std::move(out));
+    return docs({repeatHardLines(node->getExtraBlankLinesBeforeTrailingDetachedComments()),
+                 formatCommentDocs(node->getTrailingDetachedComments())});
   }
 
   // Canonical statement spacing:
@@ -648,31 +572,24 @@ private:
   // - top-level import blocks and major declarations keep at least one separating blank line
   // - user-authored blank lines may request one extra blank line, but spacing is capped
   // - comments stay attached to the following statement or trailing container position
-  [[nodiscard]] auto formatStatements(const std::vector<Statement*>& statements,
-                                      const Statement* container, bool topLevel) -> Doc {
+  template <typename Statements>
+  [[nodiscard]] auto formatStatements(const Statements& statements, const Statement* container,
+                                      bool topLevel) -> Doc {
     std::vector<Doc> out;
     Statement const* previous = nullptr;
-    for (Statement* statement : statements) {
-      if (statement == nullptr) {
-        continue;
-      }
+    for (const Statement* statement : statements) {
       if (previous != nullptr) {
         unsigned structuralExtraBlankLines =
             topLevel && isMajorDeclaration(previous) && isMajorDeclaration(statement) ? 1U : 0U;
-        bool const prevIsImport = llvm::dyn_cast_if_present<Import>(previous) != nullptr;
-        bool const stmtIsImport = llvm::dyn_cast_if_present<Import>(statement) != nullptr;
-        if (topLevel && (prevIsImport || stmtIsImport) && prevIsImport != stmtIsImport) {
-          structuralExtraBlankLines = std::max(structuralExtraBlankLines, 1U);
-        }
-        if (llvm::dyn_cast_if_present<VarDecl>(previous) != nullptr &&
-            llvm::dyn_cast_if_present<FuncDecl>(statement) != nullptr) {
-          structuralExtraBlankLines = std::max(structuralExtraBlankLines, 1U);
+        if ((topLevel && llvm::isa<Import>(previous) != llvm::isa<Import>(statement)) ||
+            (llvm::isa<VarDecl>(previous) && llvm::isa<FuncDecl>(statement))) {
+          structuralExtraBlankLines = 1U;
         }
         unsigned const totalHardLines =
             1U + std::max(structuralExtraBlankLines, statement->getExtraBlankLinesBefore());
         out.push_back(repeatHardLines(totalHardLines));
       }
-      Doc leadingComments = formatLeadingComments(statement);
+      Doc leadingComments = formatCommentDocs(statement->getLeadingComments());
       if (!isNilDoc(leadingComments)) {
         out.push_back(leadingComments);
         out.push_back(repeatHardLines(1U + statement->getExtraBlankLinesAfterLeadingComments()));
@@ -691,121 +608,82 @@ private:
   }
 
   [[nodiscard]] auto formatStatement(const Statement* node) -> Doc {
-    if (auto const* import = llvm::dyn_cast_if_present<Import>(node); import != nullptr) {
-      return formatImport(import);
+    switch (node->getKind()) {
+    case ASTKind::Import:
+      return formatImport(llvm::cast<Import>(node));
+    case ASTKind::TypeAlias: {
+      auto const* typeAlias = llvm::cast<TypeAlias>(node);
+      return docs({docText(typeAlias->isExported() ? "export type " : "type "),
+                   docText(typeAlias->getIdentifier()), docText(" = "),
+                   formatType(typeAlias->getAliasedType())});
     }
-    if (auto const* typeAlias = llvm::dyn_cast_if_present<TypeAlias>(node); typeAlias != nullptr) {
-      std::vector<Doc> parts;
-      if (typeAlias->isExported()) {
-        parts.push_back(docText("export "));
-      }
-      parts.push_back(docText("type "));
-      parts.push_back(docText(typeAlias->getIdentifier()));
-      parts.push_back(docText(" = "));
-      parts.push_back(formatType(typeAlias->getAliasedType()));
-      return docs(std::move(parts));
+    case ASTKind::Enum:
+      return formatEnum(llvm::cast<Enum>(node));
+    case ASTKind::Class:
+      return formatClass(llvm::cast<Class>(node));
+    case ASTKind::TraitDecl:
+      return formatTrait(llvm::cast<TraitDecl>(node));
+    case ASTKind::VarDecl:
+      return formatVarDecl(llvm::cast<VarDecl>(node));
+    case ASTKind::If:
+      return formatIf(llvm::cast<If>(node));
+    case ASTKind::While: {
+      auto const* whileStmt = llvm::cast<While>(node);
+      return docs({docText("while "), formatExpression(whileStmt->getCond()), docText(" "),
+                   formatBlock(whileStmt->getBlock())});
     }
-    if (auto const* enumDecl = llvm::dyn_cast_if_present<Enum>(node); enumDecl != nullptr) {
-      return formatEnum(enumDecl);
+    case ASTKind::ForIn: {
+      auto const* forStmt = llvm::cast<ForIn>(node);
+      return docs({docText("for "), docText(forStmt->getIdentifier()->getValue()), docText(" in "),
+                   formatExpression(forStmt->getIterable()), docText(" "),
+                   formatBlock(forStmt->getBlock())});
     }
-    if (auto const* classDecl = llvm::dyn_cast_if_present<Class>(node); classDecl != nullptr) {
-      return formatClass(classDecl);
-    }
-    if (auto const* traitDecl = llvm::dyn_cast_if_present<TraitDecl>(node); traitDecl != nullptr) {
-      return formatTrait(traitDecl);
-    }
-    if (auto const* varDecl = llvm::dyn_cast_if_present<VarDecl>(node); varDecl != nullptr) {
-      return formatVarDecl(varDecl);
-    }
-    if (auto const* ifStmt = llvm::dyn_cast_if_present<If>(node); ifStmt != nullptr) {
-      return formatIf(ifStmt);
-    }
-    if (auto const* whileStmt = llvm::dyn_cast_if_present<While>(node); whileStmt != nullptr) {
-      return formatWhile(whileStmt);
-    }
-    if (auto const* forStmt = llvm::dyn_cast_if_present<ForIn>(node); forStmt != nullptr) {
-      return formatForIn(forStmt);
-    }
-    if (auto const* funcDecl = llvm::dyn_cast_if_present<FuncDecl>(node); funcDecl != nullptr) {
-      return formatFuncDecl(funcDecl);
-    }
-    if (auto const* externDecl = llvm::dyn_cast_if_present<ExternFuncDecl>(node);
-        externDecl != nullptr) {
-      return formatExternFuncDecl(externDecl);
-    }
-    if (auto const* assignment = llvm::dyn_cast_if_present<Assignment>(node);
-        assignment != nullptr) {
+    case ASTKind::FuncDecl:
+      return formatFuncDecl(llvm::cast<FuncDecl>(node));
+    case ASTKind::ExternFuncDecl:
+      return formatExternFuncDecl(llvm::cast<ExternFuncDecl>(node));
+    case ASTKind::Assignment: {
+      auto const* assignment = llvm::cast<Assignment>(node);
       // The parser finds an assignment by its `=` on the statement's first line, so the target
       // never breaks (`self\n.h = ...` would not parse).
       return docs({flatDoc(formatExpression(assignment->getLeftHandSide())), docText(" "),
                    docText(std::string(operatorSpelling(assignment->getOperator()))), docText(" "),
                    formatExpression(assignment->getRightHandSide())});
     }
-    if (auto const* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(node);
-        exprStmt != nullptr) {
-      return formatExpression(exprStmt->getExpression());
-    }
-    if (llvm::dyn_cast_if_present<Break>(node) != nullptr) {
+    case ASTKind::ExpressionStatement:
+      return formatExpression(llvm::cast<ExpressionStatement>(node)->getExpression());
+    case ASTKind::Break:
       return docText("break");
-    }
-    if (llvm::dyn_cast_if_present<Continue>(node) != nullptr) {
+    case ASTKind::Continue:
       return docText("continue");
+    case ASTKind::Return: {
+      auto const* value = llvm::cast<Return>(node)->getValue();
+      return value == nullptr ? docText("return")
+                              : docs({docText("return "), formatExpression(value)});
     }
-    if (auto const* returnStmt = llvm::dyn_cast_if_present<Return>(node); returnStmt != nullptr) {
-      if (returnStmt->getValue() == nullptr) {
-        return docText("return");
-      }
-      return docs({docText("return "), formatExpression(returnStmt->getValue())});
+    case ASTKind::Defer:
+      return docs({docText("defer "), formatStatement(llvm::cast<Defer>(node)->getStatement())});
+    case ASTKind::UnimplementedStatement:
+      return docText(llvm::cast<UnimplementedStatement>(node)->getMessage());
+    default:
+      llvm::report_fatal_error("SourceFormatter: unhandled Statement subclass");
     }
-    if (auto const* deferStmt = llvm::dyn_cast_if_present<Defer>(node); deferStmt != nullptr) {
-      return docs({docText("defer "), formatStatement(deferStmt->getStatement())});
-    }
-    if (auto const* unimplemented = llvm::dyn_cast_if_present<UnimplementedStatement>(node);
-        unimplemented != nullptr) {
-      return docText(unimplemented->getMessage());
-    }
-    llvm::report_fatal_error("SourceFormatter: unhandled Statement subclass");
   }
 
   [[nodiscard]] auto formatBlock(const Compound* block) -> Doc {
-    std::vector<Statement*> children =
-        block != nullptr ? block->getChildren() : std::vector<Statement*>{};
-    Doc body = formatStatements(children, block, false);
-    if (isNilDoc(body)) {
-      return docText("{}");
-    }
-    return docs({
-        docText("{"),
-        docNest(INDENT_WIDTH, docs({hardLine(), body})),
-        hardLine(),
-        docText("}"),
-    });
+    return braced(formatStatements(block->getChildren(), block, false));
   }
 
   [[nodiscard]] auto formatBlockExpr(const BlockExpr* block) -> Doc {
-    std::vector<Statement*> children = block != nullptr && block->getBody() != nullptr
-                                           ? block->getBody()->getChildren()
-                                           : std::vector<Statement*>{};
-    std::vector<Doc> lines;
-    Doc body = formatStatements(children, block != nullptr ? block->getBody() : nullptr, false);
-    if (!isNilDoc(body)) {
-      lines.push_back(body);
-    }
-    if (block != nullptr && block->getTailExpr() != nullptr) {
-      if (!lines.empty()) {
+    std::vector<Doc> lines{
+        formatStatements(block->getBody()->getChildren(), block->getBody(), false)};
+    if (block->getTailExpr() != nullptr) {
+      if (!isNilDoc(lines.front())) {
         lines.push_back(hardLine());
       }
       lines.push_back(formatExpression(block->getTailExpr()));
     }
-    if (lines.empty()) {
-      return docText("{}");
-    }
-    return docs({
-        docText("{"),
-        docNest(INDENT_WIDTH, docs({hardLine(), docs(std::move(lines))})),
-        hardLine(),
-        docText("}"),
-    });
+    return braced(docs(std::move(lines)));
   }
 
   [[nodiscard]] auto formatImport(const Import* node) -> Doc {
@@ -822,63 +700,40 @@ private:
     if (node->getImportAll() && node->getImportScope()) {
       return docs({docText("from "), docText(target), docText(" import *")});
     }
-    std::vector<Doc> names;
-    for (const ImportedNameBinding& binding : node->getImportedNames()) {
-      if (binding.alias.empty() || binding.alias == binding.name) {
-        names.push_back(docText(binding.name));
-      } else {
-        names.push_back(docs({docText(binding.name), docText(" as "), docText(binding.alias)}));
-      }
-    }
+    std::vector<Doc> names =
+        mapDocs(node->getImportedNames(), [](const ImportedNameBinding& binding) {
+          bool const renamed = !binding.alias.empty() && binding.alias != binding.name;
+          return docText(renamed ? binding.name + " as " + binding.alias : binding.name);
+        });
     return docs(
         {docText("from "), docText(target), docText(" import "), docJoin(docText(", "), names)});
   }
 
   [[nodiscard]] auto formatEnum(const Enum* node) -> Doc {
-    std::vector<Doc> head;
-    if (node->isExported()) {
-      head.push_back(docText("export "));
-    }
-    head.push_back(docText("enum "));
-    head.push_back(docText(node->getIdentifier()));
-    head.push_back(formatGenericParams(node->getGenericParamDecls()));
-
+    std::vector<Doc> head = declarationHead(node->isExported(), "enum", node->getIdentifier(),
+                                            node->getGenericParamDecls());
     std::vector<Doc> bodyDocs;
     std::vector<EnumValueDecl> const& values = node->getValueDecls();
     for (size_t i = 0; i < values.size(); ++i) {
       if (i > 0U) {
-        bodyDocs.push_back(hardLine());
-        if (values[i].extraBlankLinesBefore > 0U) {
-          bodyDocs.push_back(repeatHardLines(values[i].extraBlankLinesBefore));
-        }
+        bodyDocs.push_back(repeatHardLines(1U + values[i].extraBlankLinesBefore));
       }
       Doc leading = formatCommentDocs(values[i].leadingComments);
       if (!isNilDoc(leading)) {
         bodyDocs.push_back(leading);
         bodyDocs.push_back(hardLine());
       }
-      std::vector<Doc> valueParts{docText(values[i].name)};
-      std::vector<TypeExpr*> payloadTypes = values[i].getPayloadTypes();
-      if (!payloadTypes.empty()) {
-        std::vector<Doc> payloadDocs;
-        payloadDocs.reserve(payloadTypes.size());
-        for (TypeExpr* payloadType : payloadTypes) {
-          payloadDocs.push_back(formatType(payloadType));
-        }
-        valueParts.push_back(wrapDelimited("(", payloadDocs, ")"));
+      bodyDocs.push_back(docText(values[i].name));
+      if (!values[i].payloadTypes.empty()) {
+        bodyDocs.push_back(wrapDelimited("(", formatTypes(values[i].payloadTypes), ")"));
       }
-      bodyDocs.push_back(docs(std::move(valueParts)));
       if (values[i].trailingComment.has_value()) {
         bodyDocs.push_back(docText(" " + values[i].trailingComment->text));
       }
     }
     {
       ScopedNominalMemberContext memberContext(nominalMemberDepth);
-      std::vector<Statement*> methodStatements;
-      for (FuncDecl* method : node->getMethods()) {
-        methodStatements.push_back(method);
-      }
-      Doc methodsDoc = formatStatements(methodStatements, node, false);
+      Doc methodsDoc = formatStatements(node->getMethods(), node, false);
       if (!isNilDoc(methodsDoc)) {
         if (!bodyDocs.empty()) {
           bodyDocs.push_back(hardLine());
@@ -894,77 +749,40 @@ private:
       }
       bodyDocs.push_back(detached);
     }
-    Doc body = docs(std::move(bodyDocs));
-    if (isNilDoc(body)) {
-      return docs({docs(std::move(head)), docText(" {}")});
-    }
-    return docs({
-        docs(std::move(head)),
-        docText(" {"),
-        docNest(INDENT_WIDTH, docs({hardLine(), body})),
-        hardLine(),
-        docText("}"),
-    });
+    return docs({docs(std::move(head)), docText(" "), braced(docs(std::move(bodyDocs)))});
   }
 
   [[nodiscard]] auto formatTrait(const TraitDecl* node) -> Doc {
-    std::vector<Doc> head;
-    if (node->isExported()) {
-      head.push_back(docText("export "));
-    }
-    head.push_back(docText("trait "));
-    head.push_back(docText(node->getIdentifier()));
-    head.push_back(formatGenericParams(node->getGenericParamDecls()));
-    Doc headDoc = formatClassOrTraitHead(std::move(head));
-    std::vector<Statement*> requirements;
-    for (FuncDecl* requirement : node->getRequirements()) {
-      requirements.push_back(requirement);
-    }
+    Doc headDoc = docGroup(docs(declarationHead(node->isExported(), "trait", node->getIdentifier(),
+                                                node->getGenericParamDecls())));
     ScopedNominalMemberContext memberContext(nominalMemberDepth);
-    Doc body = formatStatements(requirements, node, false);
-    if (isNilDoc(body)) {
-      return docs({headDoc, docText(" {}")});
-    }
-    return docs({
-        headDoc,
-        docText(" {"),
-        docNest(INDENT_WIDTH, docs({hardLine(), body})),
-        hardLine(),
-        docText("}"),
-    });
+    return docs(
+        {headDoc, docText(" "), braced(formatStatements(node->getRequirements(), node, false))});
   }
 
   [[nodiscard]] auto formatClass(const Class* node) -> Doc {
-    std::vector<Doc> head;
-    if (node->isExported()) {
-      head.push_back(docText("export "));
-    }
-    head.push_back(docText("class "));
-    head.push_back(docText(node->getIdentifier()));
-    head.push_back(formatGenericParams(node->getGenericParamDecls()));
+    std::vector<Doc> head = declarationHead(node->isExported(), "class", node->getIdentifier(),
+                                            node->getGenericParamDecls());
     if (node->getBaseType() != nullptr) {
       head.push_back(docText(" : "));
       head.push_back(formatType(node->getBaseType()));
     }
-    std::optional<Doc> implSuffix;
     if (!node->getImplTraitNames().empty()) {
       std::vector<Doc> implDocs;
       auto const& traitNames = node->getImplTraitNames();
       auto const& traitTypeArgs = node->getImplTraitTypeArgs();
       for (size_t i = 0; i < traitNames.size(); ++i) {
-        std::vector<Doc> traitDoc{docText(traitNames[i])};
-        if (i < traitTypeArgs.size() && !traitTypeArgs[i].empty()) {
-          std::vector<Doc> args;
-          for (const auto& typeArg : traitTypeArgs[i]) {
-            args.push_back(formatType(typeArg.get()));
-          }
-          traitDoc.push_back(wrapDelimited("<", args, ">"));
+        implDocs.push_back(docText(traitNames[i]));
+        if (!traitTypeArgs[i].empty()) {
+          implDocs.back() =
+              implDocs.back() + wrapDelimited("<", formatTypes(traitTypeArgs[i]), ">");
         }
-        implDocs.push_back(docs(std::move(traitDoc)));
       }
-      implSuffix = docs({docText("impl "), formatCommaSeparated(implDocs)});
+      // The `impl` list moves to a line of its own when the head is too long.
+      Doc implList = docGroup(docJoin(docs({docText(","), softLine()}), implDocs));
+      head.push_back(docNest(INDENT_WIDTH, docs({softLine(), docText("impl "), implList})));
     }
-    Doc headDoc = formatClassOrTraitHead(std::move(head), std::move(implSuffix));
+    Doc headDoc = docGroup(docs(std::move(head)));
 
     std::vector<Statement*> members;
     for (VarDecl* field : node->getFields()) {
@@ -977,17 +795,7 @@ private:
       return lhs->getStart().getPointer() < rhs->getStart().getPointer();
     });
     ScopedNominalMemberContext memberContext(nominalMemberDepth);
-    Doc body = formatStatements(members, node, false);
-    if (isNilDoc(body)) {
-      return docs({headDoc, docText(" {}")});
-    }
-    return docs({
-        headDoc,
-        docText(" {"),
-        docNest(INDENT_WIDTH, docs({hardLine(), body})),
-        hardLine(),
-        docText("}"),
-    });
+    return docs({headDoc, docText(" "), braced(formatStatements(members, node, false))});
   }
 
   [[nodiscard]] auto formatVarDecl(const VarDecl* node) -> Doc {
@@ -1002,13 +810,11 @@ private:
       parts.push_back(docText("static "));
     }
     parts.push_back(docText(node->getMutability() ? "var " : "let "));
-    std::vector<Doc> vars;
-    for (Literal* literal : node->getVarLiterals()) {
-      vars.push_back(docText(literal->getValue()));
-    }
     // `let a, b = f()` stays on one line: a break between the names would not parse back as one
     // declaration.
-    parts.push_back(docJoin(docText(", "), vars));
+    parts.push_back(docJoin(docText(", "), mapDocs(node->getVarLiterals(), [](const Literal* var) {
+                              return docText(var->getValue());
+                            })));
     if (node->getType() != nullptr) {
       parts.push_back(docText(": "));
       parts.push_back(formatType(node->getType()));
@@ -1021,54 +827,40 @@ private:
   }
 
   [[nodiscard]] auto formatIf(const If* node) -> Doc {
-    std::vector<Expression*> conds = node->getConds();
-    std::vector<Compound*> blocks = node->getBlocks();
-    if (conds.empty() || blocks.empty()) {
-      return docText("if true {}");
-    }
+    auto conds = node->getConds();
+    auto blocks = node->getBlocks();
     std::vector<Doc> parts{
         docText("if "),
         formatExpression(conds[0]),
         docText(" "),
         formatBlock(blocks[0]),
     };
-    for (size_t i = 1; i < conds.size() && i < blocks.size(); ++i) {
+    for (size_t i = 1; i < conds.size(); ++i) {
       Doc leading = formatCommentDocs(node->getBranchLeadingComments(i));
-      bool const breakBeforeElse =
-          !isNilDoc(leading) || node->getBranchExtraBlankLinesBefore(i) > 0U;
-      if (!isNilDoc(leading)) {
-        parts.push_back(hardLine());
-        if (node->getBranchExtraBlankLinesBefore(i) > 0U) {
-          parts.push_back(repeatHardLines(node->getBranchExtraBlankLinesBefore(i)));
+      unsigned const blankLines = node->getBranchExtraBlankLinesBefore(i);
+      bool const breakBeforeElse = !isNilDoc(leading) || blankLines > 0U;
+      if (breakBeforeElse) {
+        parts.push_back(repeatHardLines(1U + blankLines));
+        if (!isNilDoc(leading)) {
+          parts.push_back(leading);
+          parts.push_back(hardLine());
         }
-        parts.push_back(leading);
-        parts.push_back(hardLine());
-      } else if (node->getBranchExtraBlankLinesBefore(i) > 0U) {
-        parts.push_back(hardLine());
-        parts.push_back(repeatHardLines(node->getBranchExtraBlankLinesBefore(i)));
       }
       parts.push_back(docText(breakBeforeElse ? "else " : " else "));
-      if (llvm::dyn_cast_if_present<Else>(conds[i]) != nullptr) {
-        parts.push_back(formatBlock(blocks[i]));
-      } else {
+      if (!llvm::isa<Else>(conds[i])) {
         parts.push_back(docText("if "));
         parts.push_back(formatExpression(conds[i]));
         parts.push_back(docText(" "));
-        parts.push_back(formatBlock(blocks[i]));
       }
+      parts.push_back(formatBlock(blocks[i]));
     }
     return docs(std::move(parts));
   }
 
-  [[nodiscard]] auto formatWhile(const While* node) -> Doc {
-    return docs({docText("while "), formatExpression(node->getCond()), docText(" "),
-                 formatBlock(node->getBlock())});
-  }
-
-  [[nodiscard]] auto formatForIn(const ForIn* node) -> Doc {
-    return docs({docText("for "), docText(node->getIdentifier()->getValue()), docText(" in "),
-                 formatExpression(node->getIterable()), docText(" "),
-                 formatBlock(node->getBlock())});
+  /** ` -> T`; nothing for `void`, which is not written. */
+  [[nodiscard]] auto formatReturnType(const TypeExpr* type) -> Doc {
+    return isVoidType(type) || type == nullptr ? lesma::pretty::nil()
+                                               : docs({docText(" -> "), formatType(type)});
   }
 
   [[nodiscard]] auto formatFuncDecl(const FuncDecl* node) -> Doc {
@@ -1092,10 +884,7 @@ private:
     parts.push_back(formatFunctionName(node->getName(), node->getOverloadGlyphSpan().isValid()));
     parts.push_back(formatGenericParams(node->getGenericParamDecls()));
     parts.push_back(formatParameters(node->getParameters(), node->getVarArgs()));
-    if (!isVoidType(node->getReturnType())) {
-      parts.push_back(docText(" -> "));
-      parts.push_back(formatType(node->getReturnType()));
-    }
+    parts.push_back(formatReturnType(node->getReturnType()));
     if (node->getBody() != nullptr) {
       parts.push_back(docText(" "));
       parts.push_back(formatBlock(node->getBody()));
@@ -1115,10 +904,7 @@ private:
     parts.push_back(docText(node->getName()));
     parts.push_back(formatGenericParams(node->getGenericParamDecls()));
     parts.push_back(formatParameters(node->getParameters(), node->getVarArgs()));
-    if (!isVoidType(node->getReturnType())) {
-      parts.push_back(docText(" -> "));
-      parts.push_back(formatType(node->getReturnType()));
-    }
+    parts.push_back(formatReturnType(node->getReturnType()));
     return docs(std::move(parts));
   }
 
@@ -1139,23 +925,16 @@ private:
     }
     std::vector<Doc> docsOut;
     for (const GenericParamDecl& param : genericParams) {
-      std::vector<Doc> paramDocs{docText(param.name)};
+      docsOut.push_back(docText(param.name));
       if (!param.traitBounds.empty()) {
-        std::vector<Doc> bounds;
-        bounds.reserve(param.traitBounds.size());
-        for (const std::string& bound : param.traitBounds) {
-          bounds.push_back(docText(bound));
-        }
-        paramDocs.push_back(docText(": "));
-        paramDocs.push_back(docJoin(docText(" & "), bounds));
+        docsOut.back() = docs({docsOut.back(), docText(": "),
+                               docJoin(docText(" & "), mapDocs(param.traitBounds, docText))});
       }
-      docsOut.push_back(docs(std::move(paramDocs)));
     }
     return wrapDelimited("<", docsOut, ">");
   }
 
-  [[nodiscard]] auto formatParameters(const std::vector<Parameter*>& parameters, bool varargs)
-      -> Doc {
+  [[nodiscard]] auto formatParameters(NodeList<Parameter> parameters, bool varargs) -> Doc {
     std::vector<Doc> docsOut;
     for (const Parameter* parameter : parameters) {
       std::vector<Doc> parts{docText(parameter->name)};
@@ -1183,183 +962,148 @@ private:
     case TokenType::PTR_TYPE:
       return docs({docText("*"), formatType(type->getElementType())});
     case TokenType::CUSTOM_TYPE: {
-      std::vector<TypeExpr*> typeArgs = type->getTypeArgs();
-      if (typeArgs.empty()) {
+      if (type->getTypeArgs().empty()) {
         return docText(type->getName());
-      }
-      std::vector<Doc> argDocs;
-      argDocs.reserve(typeArgs.size());
-      for (TypeExpr* typeArg : typeArgs) {
-        argDocs.push_back(formatType(typeArg));
       }
       // Type arguments stay on one line: breaking `list<str>` to fit a long declaration (which
       // then wraps its value anyway) only made it unreadable.
-      return docs(
-          {docText(type->getLookupName() + "<"), docJoin(docText(", "), argDocs), docText(">")});
+      return docs({docText(type->getLookupName() + "<"),
+                   docJoin(docText(", "), formatTypes(type->getTypeArgs())), docText(">")});
     }
     case TokenType::FUNC_TYPE: {
-      std::vector<Doc> params;
-      for (TypeExpr* param : type->getParams()) {
-        params.push_back(formatType(param));
-      }
-      std::vector<Doc> parts{docText("func"), wrapDelimited("(", params, ")")};
-      if (!isVoidType(type->getReturnType())) {
-        parts.push_back(docText(" -> "));
-        parts.push_back(formatType(type->getReturnType()));
-      }
-      return docs(std::move(parts));
+      return docs({docText("func"), wrapDelimited("(", formatTypes(type->getParams()), ")"),
+                   formatReturnType(type->getReturnType())});
     }
-    case TokenType::TUPLE_TYPE: {
-      std::vector<Doc> elements;
-      for (TypeExpr* element : type->getParams()) {
-        elements.push_back(formatType(element));
-      }
-      if (elements.size() == 1U) {
-        return docs({docText("("), elements.front(), docText(",)")});
-      }
-      return wrapDelimited("(", elements, ")");
-    }
+    case TokenType::TUPLE_TYPE:
+      return formatTuple(formatTypes(type->getParams()));
     case TokenType::UNION_TYPE: {
-      std::vector<TypeExpr*> unionArms = type->getParams();
-      if (unionArms.size() == 2U) {
-        TypeExpr* nonNullArm = nullptr;
-        for (TypeExpr* arm : unionArms) {
-          if (arm != nullptr && arm->getType() == TokenType::NIL) {
-            continue;
-          }
-          nonNullArm = arm;
-        }
-        if (nonNullArm != nullptr && std::ranges::any_of(unionArms, [](TypeExpr* arm) {
-              return arm->getType() == TokenType::NIL;
-            })) {
-          return docs({formatType(nonNullArm), docText("?")});
+      auto arms = type->getParams();
+      // `T | null` (in either order) is written `T?`.
+      if (arms.size() == 2U) {
+        bool const firstIsNull = arms[0]->getType() == TokenType::NIL;
+        if (firstIsNull != (arms[1]->getType() == TokenType::NIL)) {
+          return docs({formatType(arms[firstIsNull ? 1 : 0]), docText("?")});
         }
       }
-      std::vector<Doc> arms;
-      for (TypeExpr* arm : unionArms) {
-        arms.push_back(formatType(arm));
-      }
-      return docJoin(docText(" | "), arms);
+      return docJoin(docText(" | "), formatTypes(arms));
     }
     default:
       return docText(type->getName());
     }
   }
 
+  /** `(a, b)`; a single element keeps its comma: `(a,)`. */
+  [[nodiscard]] static auto formatTuple(const std::vector<Doc>& elements) -> Doc {
+    if (elements.size() == 1U) {
+      return docs({docText("("), elements.front(), docText(",)")});
+    }
+    return wrapDelimited("(", elements, ")");
+  }
+
   [[nodiscard]] auto formatExpression(const Expression* expr, int parentPrecedence = 0) -> Doc {
     if (expr == nullptr) {
       return docText("nil");
     }
-    Doc result;
-    if (auto const* literal = llvm::dyn_cast_if_present<Literal>(expr); literal != nullptr) {
-      result = formatLiteral(literal);
-    } else if (auto const* stringInterpolation =
-                   llvm::dyn_cast_if_present<StringInterpolation>(expr);
-               stringInterpolation != nullptr) {
-      result = formatStringInterpolation(stringInterpolation);
-    } else if (auto const* typeExpr = llvm::dyn_cast_if_present<TypeExpr>(expr);
-               typeExpr != nullptr) {
-      result = formatType(typeExpr);
-    } else if (auto const* lambda = llvm::dyn_cast_if_present<LambdaExpr>(expr);
-               lambda != nullptr) {
-      result = formatLambda(lambda);
-    } else if (auto const* funcCall = llvm::dyn_cast_if_present<FuncCall>(expr);
-               funcCall != nullptr) {
-      result = formatFuncCall(funcCall);
-    } else if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr);
-               callExpr != nullptr) {
-      std::vector<Doc> argDocs;
-      for (Expression* arg : callExpr->getArguments()) {
-        argDocs.push_back(formatExpression(arg));
-      }
-      result = docs({formatExpression(callExpr->getCallee(), precedence(expr)),
-                     wrapDelimited("(", argDocs, ")")});
-    } else if (llvm::dyn_cast_if_present<SuperExpr>(expr) != nullptr) {
-      result = docText("super");
-    } else if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr); binary != nullptr) {
-      int const currentPrecedence = precedence(expr);
-      std::vector<const Expression*> operands;
-      bool const repeatedChain =
-          collectRepeatedBinaryOperands(binary, binary->getOperator(), operands);
-      // A comparison whose operand is a comparison keeps the parentheses: `(a < b) == c` parses
-      // without them, but reads as a chained comparison.
-      int const leftPrecedence =
-          isComparisonOperator(binary->getOperator()) ? currentPrecedence + 1 : currentPrecedence;
-      if (repeatedChain && operands.size() > 2U) {
-        result = formatRepeatedBinaryChain(binary, currentPrecedence);
-      } else {
-        result = formatGroupedInfix(formatExpression(binary->getLeft(), leftPrecedence),
-                                    std::string(operatorSpelling(binary->getOperator())),
-                                    formatExpression(binary->getRight(), currentPrecedence + 1));
-      }
-    } else if (auto const* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expr);
-               subscript != nullptr) {
-      result = docs({formatExpression(subscript->getLeft(), precedence(expr)), docText("["),
-                     formatExpression(subscript->getIndex()), docText("]")});
-    } else if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr); dot != nullptr) {
-      result = formatDotChain(dot);
-    } else if (auto const* cast = llvm::dyn_cast_if_present<CastOp>(expr); cast != nullptr) {
-      int const currentPrecedence = precedence(expr);
-      result = formatGroupedInfix(formatExpression(cast->getExpression(), currentPrecedence), "as",
-                                  formatType(cast->getType()));
-    } else if (auto const* isOp = llvm::dyn_cast_if_present<IsOp>(expr); isOp != nullptr) {
-      int const currentPrecedence = precedence(expr);
-      result = formatGroupedInfix(formatExpression(isOp->getLeft(), currentPrecedence),
-                                  std::string(operatorSpelling(isOp->getOperator())),
-                                  formatType(isOp->getRight()));
-    } else if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr); unary != nullptr) {
-      // Operands of every prefix operator, `not` included, are parenthesized unless they are
-      // postfix or primary expressions (`not (a == b)` keeps its parentheses).
-      int currentPrecedence = UNARY_OPERAND_PRECEDENCE;
-      if (auto const* inner = llvm::dyn_cast_if_present<UnaryOp>(unary->getExpression());
-          inner != nullptr && unary->getOperator() == TokenType::NOT &&
-          inner->getOperator() == TokenType::NOT) {
-        currentPrecedence = precedence(inner); // `not not x`
-      }
-      std::string const op = std::string(operatorSpelling(unary->getOperator()));
-      result = docs({docText(op),
-                     unaryNeedsSpace(unary->getOperator()) ? docText(" ") : lesma::pretty::nil(),
-                     formatExpression(unary->getExpression(), currentPrecedence)});
-    } else if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr); match != nullptr) {
-      result = formatMatchExpr(match);
-    } else if (auto const* block = llvm::dyn_cast_if_present<BlockExpr>(expr); block != nullptr) {
-      result = formatBlockExpr(block);
-    } else if (auto const* list = llvm::dyn_cast_if_present<ListLiteral>(expr); list != nullptr) {
-      std::vector<Doc> elements;
-      for (Expression* element : list->getElements()) {
-        elements.push_back(formatExpression(element));
-      }
-      result = wrapDelimited("[", elements, "]");
-    } else if (auto const* dict = llvm::dyn_cast_if_present<DictLiteral>(expr); dict != nullptr) {
-      std::vector<Doc> entries;
-      std::vector<Expression*> keys = dict->getKeys();
-      std::vector<Expression*> values = dict->getValues();
-      for (size_t i = 0; i < keys.size() && i < values.size(); ++i) {
-        entries.push_back(
-            docs({formatExpression(keys[i]), docText(": "), formatExpression(values[i])}));
-      }
-      result = wrapDelimited("{", entries, "}");
-    } else if (auto const* tuple = llvm::dyn_cast_if_present<TupleLiteral>(expr);
-               tuple != nullptr) {
-      std::vector<Doc> elements;
-      for (Expression* element : tuple->getElements()) {
-        elements.push_back(formatExpression(element));
-      }
-      if (elements.size() == 1U) {
-        result = docs({docText("("), elements.front(), docText(",)")});
-      } else {
-        result = wrapDelimited("(", elements, ")");
-      }
-    } else if (llvm::dyn_cast_if_present<Else>(expr) != nullptr) {
-      result = docText("else");
-    } else {
-      llvm::report_fatal_error("SourceFormatter: unhandled Expression subclass");
-    }
-
+    Doc result = formatUnparenthesized(expr);
     if (precedence(expr) < parentPrecedence) {
       return docs({docText("("), result, docText(")")});
     }
     return result;
+  }
+
+  [[nodiscard]] auto formatUnparenthesized(const Expression* expr) -> Doc {
+    int const currentPrecedence = precedence(expr);
+    switch (expr->getKind()) {
+    case ASTKind::Literal:
+      return formatLiteral(llvm::cast<Literal>(expr));
+    case ASTKind::StringInterpolation:
+      return formatStringInterpolation(llvm::cast<StringInterpolation>(expr));
+    case ASTKind::TypeExpr:
+      return formatType(llvm::cast<TypeExpr>(expr));
+    case ASTKind::LambdaExpr:
+      return formatLambda(llvm::cast<LambdaExpr>(expr));
+    case ASTKind::FuncCall:
+      return formatFuncCall(llvm::cast<FuncCall>(expr));
+    case ASTKind::CallExpr: {
+      auto const* callExpr = llvm::cast<CallExpr>(expr);
+      return docs({formatExpression(callExpr->getCallee(), currentPrecedence),
+                   wrapDelimited("(", formatExpressions(callExpr->getArguments()), ")")});
+    }
+    case ASTKind::SuperExpr:
+      return docText("super");
+    case ASTKind::BinaryOp: {
+      auto const* binary = llvm::cast<BinaryOp>(expr);
+      std::vector<const Expression*> operands;
+      if (collectRepeatedBinaryOperands(binary, binary->getOperator(), operands) &&
+          operands.size() > 2U) {
+        return formatRepeatedBinaryChain(binary->getOperator(), operands, currentPrecedence);
+      }
+      // A comparison whose operand is a comparison keeps the parentheses: `(a < b) == c` parses
+      // without them, but reads as a chained comparison.
+      int const leftPrecedence =
+          isComparisonOperator(binary->getOperator()) ? currentPrecedence + 1 : currentPrecedence;
+      return formatGroupedInfix(formatExpression(binary->getLeft(), leftPrecedence),
+                                std::string(operatorSpelling(binary->getOperator())),
+                                formatExpression(binary->getRight(), currentPrecedence + 1));
+    }
+    case ASTKind::SubscriptOp: {
+      auto const* subscript = llvm::cast<SubscriptOp>(expr);
+      return docs({formatExpression(subscript->getLeft(), currentPrecedence), docText("["),
+                   formatExpression(subscript->getIndex()), docText("]")});
+    }
+    case ASTKind::DotOp:
+      return formatDotChain(expr);
+    case ASTKind::CastOp: {
+      auto const* cast = llvm::cast<CastOp>(expr);
+      return formatGroupedInfix(formatExpression(cast->getExpression(), currentPrecedence), "as",
+                                formatType(cast->getType()));
+    }
+    case ASTKind::IsOp: {
+      auto const* isOp = llvm::cast<IsOp>(expr);
+      return formatGroupedInfix(formatExpression(isOp->getLeft(), currentPrecedence),
+                                std::string(operatorSpelling(isOp->getOperator())),
+                                formatType(isOp->getRight()));
+    }
+    case ASTKind::UnaryOp: {
+      auto const* unary = llvm::cast<UnaryOp>(expr);
+      // Operands of every prefix operator, `not` included, are parenthesized unless they are
+      // postfix or primary expressions (`not (a == b)` keeps its parentheses).
+      int operandPrecedence = UNARY_OPERAND_PRECEDENCE;
+      if (auto const* inner = llvm::dyn_cast<UnaryOp>(unary->getExpression());
+          inner != nullptr && unary->getOperator() == TokenType::NOT &&
+          inner->getOperator() == TokenType::NOT) {
+        operandPrecedence = precedence(inner); // `not not x`
+      }
+      std::string op{operatorSpelling(unary->getOperator())};
+      return docs({docText(unary->getOperator() == TokenType::NOT ||
+                                   unary->getOperator() == TokenType::AWAIT
+                               ? op + " "
+                               : op),
+                   formatExpression(unary->getExpression(), operandPrecedence)});
+    }
+    case ASTKind::MatchExpr:
+      return formatMatchExpr(llvm::cast<MatchExpr>(expr));
+    case ASTKind::BlockExpr:
+      return formatBlockExpr(llvm::cast<BlockExpr>(expr));
+    case ASTKind::ListLiteral:
+      return wrapDelimited("[", formatExpressions(llvm::cast<ListLiteral>(expr)->getElements()),
+                           "]");
+    case ASTKind::DictLiteral: {
+      auto const* dict = llvm::cast<DictLiteral>(expr);
+      std::vector<Doc> entries;
+      for (size_t i = 0; i < dict->getKeys().size(); ++i) {
+        entries.push_back(docs({formatExpression(dict->getKeys()[i]), docText(": "),
+                                formatExpression(dict->getValues()[i])}));
+      }
+      return wrapDelimited("{", entries, "}");
+    }
+    case ASTKind::TupleLiteral:
+      return formatTuple(formatExpressions(llvm::cast<TupleLiteral>(expr)->getElements()));
+    case ASTKind::Else:
+      return docText("else");
+    default:
+      llvm::report_fatal_error("SourceFormatter: unhandled Expression subclass");
+    }
   }
 
   [[nodiscard]] auto formatLiteral(const Literal* literal) -> Doc {
@@ -1372,7 +1116,7 @@ private:
   [[nodiscard]] auto formatStringInterpolation(const StringInterpolation* interpolation) -> Doc {
     std::string rendered = "\"";
     std::vector<std::string> const& chunks = interpolation->getChunks();
-    std::vector<Expression*> exprs = interpolation->getExprs();
+    auto exprs = interpolation->getExprs();
     for (size_t i = 0; i < exprs.size(); ++i) {
       rendered += escapeString(chunks[i]);
       rendered += "${";
@@ -1391,10 +1135,7 @@ private:
   [[nodiscard]] auto formatLambda(const LambdaExpr* node) -> Doc {
     std::vector<Doc> parts{docText("func"), formatGenericParams(node->getGenericParamDecls()),
                            formatParameters(node->getParameters(), false)};
-    if (node->getReturnType() != nullptr && !isVoidType(node->getReturnType())) {
-      parts.push_back(docText(" -> "));
-      parts.push_back(formatType(node->getReturnType()));
-    }
+    parts.push_back(formatReturnType(node->getReturnType()));
     if (node->isExpressionBody()) {
       parts.push_back(docText(" => "));
       parts.push_back(formatExpression(node->getExpressionBody()));
@@ -1407,54 +1148,20 @@ private:
 
   [[nodiscard]] auto formatFuncCall(const FuncCall* node) -> Doc {
     std::vector<Doc> parts{docText(node->getName())};
-    std::vector<TypeExpr*> explicitTypeArgs = node->getExplicitTypeArgs();
-    if (!explicitTypeArgs.empty()) {
-      std::vector<Doc> typeDocs;
-      typeDocs.reserve(explicitTypeArgs.size());
-      for (TypeExpr* typeArg : explicitTypeArgs) {
-        typeDocs.push_back(formatType(typeArg));
-      }
-      parts.push_back(wrapDelimited("<", typeDocs, ">"));
+    if (!node->getExplicitTypeArgs().empty()) {
+      parts.push_back(wrapDelimited("<", formatTypes(node->getExplicitTypeArgs()), ">"));
     }
-    std::vector<Doc> argDocs;
-    for (Expression* arg : node->getArguments()) {
-      argDocs.push_back(formatExpression(arg));
-    }
-    parts.push_back(wrapDelimited("(", argDocs, ")"));
+    parts.push_back(wrapDelimited("(", formatExpressions(node->getArguments()), ")"));
     return docs(std::move(parts));
   }
 };
 
 } // namespace
 
-auto lesma::parseFileForFormatting(const std::filesystem::path& path)
+// Lexes and parses (with comment trivia) the buffer \p mainBufferId of \p sourceMgr.
+static auto parseBufferForFormatting(std::shared_ptr<llvm::SourceMgr> sourceMgr,
+                                     unsigned mainBufferId, std::string filePath)
     -> std::expected<FormattingParseResult, FormattingError> {
-  auto sourceMgr = std::make_shared<llvm::SourceMgr>();
-  unsigned mainBufferId = 0;
-  std::string filePath = std::filesystem::absolute(path).string();
-
-  try {
-    auto buffer = llvm::MemoryBuffer::getFileAsStream(filePath);
-    if (!buffer) {
-      return std::unexpected(FormattingError{
-          .message = "Could not read file: " + filePath,
-          .span = llvm::SMRange(),
-          .sourceMgr = nullptr,
-          .bufferId = 0,
-          .filePath = filePath,
-      });
-    }
-    mainBufferId = sourceMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
-  } catch (const LesmaError& err) {
-    return std::unexpected(FormattingError{
-        .message = err.what(),
-        .span = err.getSpan(),
-        .sourceMgr = sourceMgr,
-        .bufferId = mainBufferId,
-        .filePath = filePath,
-    });
-  }
-
   try {
     auto lexer = std::make_unique<Lexer>(sourceMgr, nullptr, filePath);
     lexer->scanAll();
@@ -1480,47 +1187,30 @@ auto lesma::parseFileForFormatting(const std::filesystem::path& path)
   }
 }
 
+auto lesma::parseFileForFormatting(const std::filesystem::path& path)
+    -> std::expected<FormattingParseResult, FormattingError> {
+  auto sourceMgr = std::make_shared<llvm::SourceMgr>();
+  std::string filePath = std::filesystem::absolute(path).string();
+  auto buffer = llvm::MemoryBuffer::getFileAsStream(filePath);
+  if (!buffer) {
+    return std::unexpected(FormattingError{
+        .message = "Could not read file: " + filePath,
+        .span = llvm::SMRange(),
+        .sourceMgr = nullptr,
+        .bufferId = 0,
+        .filePath = filePath,
+    });
+  }
+  unsigned const mainBufferId = sourceMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
+  return parseBufferForFormatting(std::move(sourceMgr), mainBufferId, std::move(filePath));
+}
+
 auto lesma::parseSourceForFormatting(std::string source, std::string logicalPath)
     -> std::expected<FormattingParseResult, FormattingError> {
   auto sourceMgr = std::make_shared<llvm::SourceMgr>();
-  unsigned mainBufferId = 0;
-
-  try {
-    auto buffer = llvm::MemoryBuffer::getMemBufferCopy(source, logicalPath);
-    mainBufferId = sourceMgr->AddNewSourceBuffer(std::move(buffer), llvm::SMLoc());
-  } catch (const LesmaError& err) {
-    return std::unexpected(FormattingError{
-        .message = err.what(),
-        .span = err.getSpan(),
-        .sourceMgr = sourceMgr,
-        .bufferId = mainBufferId,
-        .filePath = std::move(logicalPath),
-    });
-  }
-
-  try {
-    auto lexer = std::make_unique<Lexer>(sourceMgr, nullptr, logicalPath);
-    lexer->scanAll();
-
-    auto parser =
-        std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceMgr, mainBufferId, logicalPath);
-    parser->parseWithTrivia();
-    return FormattingParseResult{
-        .sourceMgr = std::move(sourceMgr),
-        .mainBufferId = mainBufferId,
-        .filePath = std::move(logicalPath),
-        .lexer = std::move(lexer),
-        .parser = std::move(parser),
-    };
-  } catch (const LesmaError& err) {
-    return std::unexpected(FormattingError{
-        .message = err.what(),
-        .span = err.getSpan(),
-        .sourceMgr = sourceMgr,
-        .bufferId = mainBufferId,
-        .filePath = std::move(logicalPath),
-    });
-  }
+  unsigned const mainBufferId = sourceMgr->AddNewSourceBuffer(
+      llvm::MemoryBuffer::getMemBufferCopy(source, logicalPath), llvm::SMLoc());
+  return parseBufferForFormatting(std::move(sourceMgr), mainBufferId, std::move(logicalPath));
 }
 
 auto lesma::formatParsedFile(const FormattingParseResult& parsed, int width) -> std::string {

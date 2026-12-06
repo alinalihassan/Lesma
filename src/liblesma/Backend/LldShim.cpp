@@ -11,8 +11,6 @@
 
 #ifdef __APPLE__
 LLD_HAS_DRIVER(macho)
-#elif defined(_WIN32)
-LLD_HAS_DRIVER(coff)
 #else
 LLD_HAS_DRIVER(elf)
 #endif
@@ -24,9 +22,6 @@ extern "C"
 #ifdef __APPLE__
   lld::Result const result =
       lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Darwin, .d = &lld::macho::link}});
-#elif defined(_WIN32)
-  lld::Result const result =
-      lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::WinLink, .d = &lld::coff::link}});
 #else
   lld::Result const result =
       lld::lldMain(args, llvm::outs(), llvm::errs(), {{.f = lld::Gnu, .d = &lld::elf::link}});

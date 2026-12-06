@@ -1,6 +1,5 @@
 #include "LspTypeFormat.h"
 
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -9,10 +8,11 @@
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma::lsp_srv {
-using namespace lesma;
 
-namespace {
-auto formatFunctionTypeAsLesma(Type* type, SymbolTable* rootScope) -> std::string;
+auto pointee(Type* type) -> Type* {
+  return type != nullptr && type->is(BaseType::TY_PTR) && type->getElementType() != nullptr
+             ? type->getElementType()
+             : type;
 }
 
 auto getTypeName(Type* type, SymbolTable* rootScope) -> std::string {
@@ -20,31 +20,18 @@ auto getTypeName(Type* type, SymbolTable* rootScope) -> std::string {
     return "";
   }
   if (type->is(BaseType::TY_CLASS) || type->is(BaseType::TY_ENUM)) {
-    std::function<Value*(SymbolTable*)> findTypeSymbol = [&](SymbolTable* scope) -> Value* {
-      if (scope == nullptr) {
-        return nullptr;
-      }
+    for (SymbolTable* scope = rootScope; scope != nullptr; scope = scope->getParent()) {
       for (Value* sym : scope->getSymbols()) {
         if (sym->getCategory() == ValueCategory::TYPE_SYMBOL && sym->getType() == type) {
-          return sym;
+          return sym->getName();
         }
       }
-      return findTypeSymbol(scope->getParent());
-    };
-    Value* typeSymbol = findTypeSymbol(rootScope);
-    if (typeSymbol != nullptr) {
-      return typeSymbol->getName();
     }
   }
-  if (type->is(BaseType::TY_PTR) && type->getElementType() != nullptr) {
-    Type* elementType = type->getElementType();
-    // Values are often *T at the type level; source syntax uses T for class/enum (no leading *).
-    if (elementType->is(BaseType::TY_CLASS) || elementType->is(BaseType::TY_ENUM)) {
-      std::string elementName = getTypeName(elementType, rootScope);
-      if (!elementName.empty()) {
-        return elementName;
-      }
-    }
+  // Values are often *T at the type level; source syntax uses T for class/enum (no leading *).
+  Type* const element = pointee(type);
+  if (element != type && (element->is(BaseType::TY_CLASS) || element->is(BaseType::TY_ENUM))) {
+    return getTypeName(element, rootScope);
   }
   return "";
 }
@@ -54,84 +41,53 @@ auto formatTypeName(Type* type, SymbolTable* rootScope) -> std::string {
     return "?";
   }
   if (type->is(BaseType::TY_FUNCTION)) {
-    return formatFunctionTypeAsLesma(type, rootScope);
+    // `func(T, ...) -> R`, without the `self` of a method.
+    std::string out = "func(";
+    std::vector<Field*> const fields = type->getFields();
+    bool const takesSelf = !fields.empty() && fields[0] != nullptr && fields[0]->name == "self";
+    bool first = true;
+    for (size_t i = takesSelf ? 1U : 0U; i < fields.size(); ++i) {
+      if (fields[i] != nullptr && fields[i]->type != nullptr) {
+        out += (first ? "" : ", ") + formatTypeName(fields[i]->type, rootScope);
+        first = false;
+      }
+    }
+    if (type->isVarArgs()) {
+      out += first ? "..." : ", ...";
+    }
+    out += ")";
+    Type* const ret = type->getReturnType();
+    if (ret != nullptr && !ret->is(BaseType::TY_VOID)) {
+      out += " -> " + formatTypeName(ret, rootScope);
+    }
+    return out;
   }
-  std::string namedType = getTypeName(type, rootScope);
-  if (!namedType.empty()) {
+  if (std::string namedType = getTypeName(type, rootScope); !namedType.empty()) {
     return namedType;
   }
-  if (type->is(BaseType::TY_PTR) && type->getElementType() != nullptr) {
-    Type* elem = type->getElementType();
-    if (elem->is(BaseType::TY_CLASS) || elem->is(BaseType::TY_ENUM)) {
-      return formatTypeName(elem, rootScope);
-    }
-    return "*" + formatTypeName(elem, rootScope);
+  if (Type* elem = pointee(type); elem != type) {
+    bool const nominal = elem->is(BaseType::TY_CLASS) || elem->is(BaseType::TY_ENUM);
+    return (nominal ? "" : "*") + formatTypeName(elem, rootScope);
   }
   if (type->is(BaseType::TY_ARRAY) && type->getElementType() != nullptr) {
     return "list<" + formatTypeName(type->getElementType(), rootScope) + ">";
   }
   if (type->is(BaseType::TY_INT)) {
-    const unsigned w = type->getIntWidth();
-    if (w == 64U) {
-      return type->isSigned() ? "int" : "uint";
+    std::string const name = type->isSigned() ? "int" : "uint";
+    return type->getIntWidth() == 64U ? name : name + std::to_string(type->getIntWidth());
+  }
+  static constexpr std::pair<BaseType, const char*> NAMES[] = {
+      {BaseType::TY_FLOAT, "float"}, {BaseType::TY_FLOAT32, "float32"},
+      {BaseType::TY_STRING, "cstr"}, {BaseType::TY_BOOL, "bool"},
+      {BaseType::TY_VOID, "void"},
+  };
+  for (auto const& [base, name] : NAMES) {
+    if (type->is(base)) {
+      return name;
     }
-    return (type->isSigned() ? "int" : "uint") + std::to_string(w);
-  }
-  if (type->is(BaseType::TY_FLOAT)) {
-    return "float";
-  }
-  if (type->is(BaseType::TY_FLOAT32)) {
-    return "float32";
-  }
-  if (type->is(BaseType::TY_STRING)) {
-    return "cstr";
-  }
-  if (type->is(BaseType::TY_BOOL)) {
-    return "bool";
-  }
-  if (type->is(BaseType::TY_VOID)) {
-    return "void";
   }
   return type->toString();
 }
-
-namespace {
-
-auto formatFunctionTypeAsLesma(Type* type, SymbolTable* rootScope) -> std::string {
-  if (type == nullptr || !type->is(BaseType::TY_FUNCTION)) {
-    return {};
-  }
-  std::string out = "func(";
-  std::vector<Field*> const fields = type->getFields();
-  size_t const paramOffset =
-      (!fields.empty() && fields[0] != nullptr && fields[0]->name == "self") ? 1U : 0U;
-  bool first = true;
-  for (size_t i = paramOffset; i < fields.size(); ++i) {
-    Field* field = fields[i];
-    if (field == nullptr || field->type == nullptr) {
-      continue;
-    }
-    if (!first) {
-      out += ", ";
-    }
-    first = false;
-    out += formatTypeName(field->type, rootScope);
-  }
-  if (type->isVarArgs()) {
-    if (!first) {
-      out += ", ";
-    }
-    out += "...";
-  }
-  out += ")";
-  Type* const ret = type->getReturnType();
-  if (ret != nullptr && !ret->is(BaseType::TY_VOID)) {
-    out += " -> " + formatTypeName(ret, rootScope);
-  }
-  return out;
-}
-
-} // namespace
 
 auto formatBufferArrayTypeName(Type* arrayType, SymbolTable* rootScope) -> std::string {
   if (arrayType == nullptr || !arrayType->is(BaseType::TY_ARRAY) ||

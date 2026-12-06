@@ -137,7 +137,7 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
   }
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
   llvm::TargetOptions opt;
-#if !defined(__APPLE__) && !defined(_WIN32)
+#ifndef __APPLE__
   // Lets the ELF linker's --gc-sections drop unused functions (Mach-O already splits per symbol).
   opt.FunctionSections = true;
   opt.DataSections = true;
@@ -231,42 +231,37 @@ auto Codegen::compilerBuildIdentity() -> const std::string& {
   return identity;
 }
 
-auto Codegen::prebuiltStdlibObjectDir() -> const std::string& {
-  static const std::string dir = []() -> std::string {
-    std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
-    if (exe.empty()) {
-      return {};
-    }
-    std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
-    std::error_code ec;
-    for (const auto& candidate :
-         {exeDir / STDLIB_OBJECT_DIR, exeDir / ".." / "lib" / "lesma" / STDLIB_OBJECT_DIR}) {
-      if (std::filesystem::is_directory(candidate, ec)) {
-        return candidate.lexically_normal().string();
-      }
-    }
+auto Codegen::directoryBesideCompiler(const std::filesystem::path& besideExecutable,
+                                      const std::filesystem::path& installed) -> std::string {
+  std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+  if (exe.empty()) {
     return {};
-  }();
+  }
+  std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
+  std::error_code ec;
+  for (const auto& candidate : {exeDir / besideExecutable, exeDir / ".." / "lib" / installed}) {
+    if (std::filesystem::is_directory(candidate, ec)) {
+      return candidate.lexically_normal().string();
+    }
+  }
+  return {};
+}
+
+auto Codegen::prebuiltStdlibObjectDir() -> const std::string& {
+  static const std::string dir = directoryBesideCompiler(
+      STDLIB_OBJECT_DIR, std::filesystem::path("lesma") / STDLIB_OBJECT_DIR);
   return dir;
 }
 
 auto Codegen::runtimeLibraryDir() -> const std::string& {
-  static const std::string dir = []() -> std::string {
-    std::string const exe = llvm::sys::fs::getMainExecutable(nullptr, nullptr);
-    if (exe.empty()) {
-      return {};
-    }
-    std::filesystem::path const exeDir = std::filesystem::path(exe).parent_path();
-    std::error_code ec;
-    for (const auto& candidate :
-         {exeDir / "lesma-runtime", exeDir / ".." / "lib" / "lesma" / "runtime"}) {
-      if (std::filesystem::is_directory(candidate, ec)) {
-        return candidate.lexically_normal().string();
-      }
-    }
-    return {};
-  }();
+  static const std::string dir =
+      directoryBesideCompiler("lesma-runtime", std::filesystem::path("lesma") / "runtime");
   return dir;
+}
+
+auto Codegen::hash128Hex(llvm::StringRef data) -> std::string {
+  llvm::XXH128_hash_t const hash = llvm::xxh3_128bits(llvm::arrayRefFromStringRef(data));
+  return fmt::format("{:016x}{:016x}", hash.high64, hash.low64);
 }
 
 auto Codegen::usesStdlibObjects(bool emitDebug, bool emitArcDebug) -> bool {
@@ -280,12 +275,7 @@ auto Codegen::objectCacheKey(llvm::ArrayRef<char> bitcode, BuildProfile profile)
       fmt::format("lesma-objects-v2|{}|{}|{}|{}|{}|arc{}{}", compilerBuildIdentity(),
                   targetMachine->getTargetTriple().str(), cpu, features, buildProfileName(profile),
                   emitArcDebug ? 1 : 0, emitArcTrace ? 1 : 0);
-  llvm::XXH128_hash_t const configHash =
-      llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
-  llvm::XXH128_hash_t const irHash =
-      llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(bitcode.data()), bitcode.size());
-  return fmt::format("{:016x}{:016x}{:016x}{:016x}", configHash.high64, configHash.low64,
-                     irHash.high64, irHash.low64);
+  return hash128Hex(config) + hash128Hex(llvm::StringRef(bitcode.data(), bitcode.size()));
 }
 
 auto Codegen::stdlibObjectPath(
@@ -330,10 +320,7 @@ auto Codegen::stdlibObjectPath(
                   sourceIdentity, Stdlib::portablePath(canonicalPath), alias, triple.getArchName(),
                   triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
                   triple.getEnvironmentName(), buildProfileName(programState->programProfile));
-  llvm::XXH128_hash_t const hash =
-      llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(config.data()), config.size());
-  return fmt::format("{}/{:016x}{:016x}.objs", programState->stdlibObjectDir, hash.high64,
-                     hash.low64);
+  return fmt::format("{}/{}.objs", programState->stdlibObjectDir, hash128Hex(config));
 }
 
 auto Codegen::stdlibIrPath(const std::string& objectPath) -> std::string {
@@ -593,30 +580,37 @@ auto Codegen::readCodegenPartition(llvm::ArrayRef<char> bitcode, llvm::LLVMConte
   return mod;
 }
 
+auto Codegen::runInParallel(size_t count, const char* threadName,
+                            llvm::function_ref<void(size_t)> task) -> std::vector<std::string> {
+  std::vector<std::string> errors(count);
+  llvm::DefaultThreadPool pool(llvm::hardware_concurrency(count));
+  bool const trace = llvm::timeTraceProfilerEnabled();
+  for (size_t i = 0; i < count; ++i) {
+    pool.async([&, i]() -> void {
+      ThreadTimeTrace const threadTrace(trace, threadName);
+      try {
+        task(i);
+      } catch (const LesmaError& err) {
+        errors[i] = err.what();
+      }
+    });
+  }
+  pool.wait();
+  return errors;
+}
+
 auto Codegen::codegenPartitions(llvm::ArrayRef<char> bitcode, const CodegenPartitionPlan& plan,
                                 llvm::CodeGenOptLevel level)
     -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
   std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects(plan.count);
-  std::vector<std::string> errors(plan.count);
-  {
-    llvm::DefaultThreadPool pool(llvm::hardware_concurrency(plan.count));
-    bool const trace = llvm::timeTraceProfilerEnabled();
-    for (unsigned i = 0; i < plan.count; ++i) {
-      pool.async([&, i, trace]() -> void {
-        ThreadTimeTrace const threadTrace(trace, "lesma-codegen");
-        try {
-          // LLVMContext is not thread-safe: every worker reads the module into its own.
-          llvm::LLVMContext ctx;
-          auto part = readCodegenPartition(bitcode, ctx, plan, i);
-          auto tm = createHostTargetMachine(level);
-          objects[i] = emitObjectBuffer(*part, *tm);
-        } catch (const LesmaError& err) {
-          errors[i] = err.what();
-        }
+  std::vector<std::string> const errors =
+      runInParallel(plan.count, "lesma-codegen", [&](size_t i) -> void {
+        // LLVMContext is not thread-safe: every worker reads the module into its own.
+        llvm::LLVMContext ctx;
+        auto part = readCodegenPartition(bitcode, ctx, plan, static_cast<unsigned>(i));
+        auto tm = createHostTargetMachine(level);
+        objects[i] = emitObjectBuffer(*part, *tm);
       });
-    }
-    pool.wait();
-  }
   for (const std::string& err : errors) {
     if (!err.empty()) {
       throw CodegenError({}, std::string("Parallel code generation failed: ") + err);
@@ -639,14 +633,14 @@ auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool
       return codegenPartitions(bitcode, plan, level);
     }
   }
-  std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+  std::unique_ptr<llvm::TargetMachine> ownTm;
   if (reuseTm != nullptr) {
     reuseTm->setOptLevel(level);
-    objects.push_back(emitObjectBuffer(mod, *reuseTm));
   } else {
-    auto tm = createHostTargetMachine(level);
-    objects.push_back(emitObjectBuffer(mod, *tm));
+    ownTm = createHostTargetMachine(level);
   }
+  std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+  objects.push_back(emitObjectBuffer(mod, reuseTm != nullptr ? *reuseTm : *ownTm));
   return objects;
 }
 
@@ -696,7 +690,6 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
     /** Code-generate on several threads. Not the stdlib's shipped objects: they are built once,
      *  and every object a program links costs the JIT a link of its own. */
     bool split = true;
-    std::string error;
   };
   std::deque<ModuleJob> jobs; // never relocates (ModuleJob is not cheaply movable)
   jobs.push_back(ModuleJob{.mod = theModule.get(), .label = "program"});
@@ -817,30 +810,20 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
         parallel.push_back(job);
       }
     }
-    if (!parallel.empty()) {
-      llvm::DefaultThreadPool pool(llvm::hardware_concurrency(parallel.size()));
-      bool const trace = llvm::timeTraceProfilerEnabled();
-      for (ModuleJob* job : parallel) {
-        pool.async([job, profile, level, trace]() -> void {
-          ThreadTimeTrace const threadTrace(trace, "lesma-module");
+    std::vector<std::string> const errors =
+        runInParallel(parallel.size(), "lesma-module", [&](size_t i) -> void {
+          ModuleJob* job = parallel[i];
           llvm::TimeTraceScope const scope("Module", job->label);
-          try {
-            job->objects =
-                job->plan.count > 1U
-                    ? codegenPartitions(job->bitcode, job->plan, level)
-                    : optimizeAndCodegenBitcode(job->bitcode, profile, level, job->label,
-                                                job->split && profile != BuildProfile::Debug);
-          } catch (const LesmaError& err) {
-            job->error = err.what();
-          }
+          job->objects =
+              job->plan.count > 1U
+                  ? codegenPartitions(job->bitcode, job->plan, level)
+                  : optimizeAndCodegenBitcode(job->bitcode, profile, level, job->label,
+                                              job->split && profile != BuildProfile::Debug);
         });
-      }
-      pool.wait();
-    }
-    for (ModuleJob* job : parallel) {
-      if (!job->error.empty()) {
-        throw CodegenError({}, std::string("Code generation failed for ") + job->label + ": " +
-                                   job->error);
+    for (size_t i = 0; i < parallel.size(); ++i) {
+      if (!errors[i].empty()) {
+        throw CodegenError({}, std::string("Code generation failed for ") + parallel[i]->label +
+                                   ": " + errors[i]);
       }
     }
   });

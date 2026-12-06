@@ -69,7 +69,7 @@ auto Codegen::emitThreadSpawn(llvm::Value* closure) -> llvm::Value* {
   llvm::StructType* pairTy = getFuncValuePairLlvmType();
   llvm::Value* pair = emitClosurePairValue(closure);
   // The new thread owns a reference to the environment; the trampoline drops it when done.
-  emitArcRetain(builder->CreateExtractValue(pair, {1U}, "thread.env"));
+  emitArcRefcount(builder->CreateExtractValue(pair, {1U}, "thread.env"), /*release=*/false);
   auto* box = emitMalloc(
       builder->getInt64(theModule->getDataLayout().getTypeAllocSize(pairTy).getFixedValue()),
       "thread.box");
@@ -183,8 +183,7 @@ auto Codegen::emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) ->
     if (deinit == nullptr) {
       continue;
     }
-    llvm::Constant* fn = materializeVtableFunctionPointer(
-        theModule.get(), llvm::cast<llvm::PointerType>(builder->getPtrTy()), deinit);
+    llvm::Constant* fn = materializeVtableFunctionPointer(theModule.get(), deinit);
     if (fn == nullptr) {
       throw CodegenError({}, "Internal error: no code for {}.deinit", cls->getDisplayName());
     }
@@ -272,8 +271,8 @@ auto Codegen::ownCoroutineParameter(llvm::Function* fn, lesma::Value* symbol) ->
     return;
   }
   llvm::Type* storageTy = llvm::cast<llvm::AllocaInst>(symbol->getLlvmValue())->getAllocatedType();
-  emitRetainLoadedValue(
-      type, builder->CreateLoad(storageTy, symbol->getLlvmValue(), "coro.param"), false);
+  emitRetainLoadedValue(type, builder->CreateLoad(storageTy, symbol->getLlvmValue(), "coro.param"),
+                        false);
   registerArcOwnedSlot(symbol->getLlvmValue(), type, false);
 }
 
@@ -288,8 +287,8 @@ auto Codegen::emitCoroutineBegin(llvm::SMRange span, lesma::Value* task, llvm::V
   auto* nullPtr = llvm::ConstantPointerNull::get(builder->getPtrTy());
   coroutine->id = builder->CreateIntrinsic(llvm::Intrinsic::coro_id, {},
                                            {builder->getInt32(0), nullPtr, nullPtr, nullPtr});
-  llvm::Value* size = builder->CreateIntrinsic(llvm::Intrinsic::coro_size, {builder->getInt64Ty()},
-                                               {});
+  llvm::Value* size =
+      builder->CreateIntrinsic(llvm::Intrinsic::coro_size, {builder->getInt64Ty()}, {});
   llvm::Value* frame = emitMalloc(size, "coro.frame");
   coroutine->handle =
       builder->CreateIntrinsic(llvm::Intrinsic::coro_begin, {}, {coroutine->id, frame});
@@ -297,7 +296,7 @@ auto Codegen::emitCoroutineBegin(llvm::SMRange span, lesma::Value* task, llvm::V
   coroutine->retBlock = llvm::BasicBlock::Create(ctx, "coro.ret");
   coroutine->cleanupBlock = llvm::BasicBlock::Create(ctx, "coro.cleanup");
   // The caller's reference to the task; the `__task` variable holds the coroutine's.
-  emitArcRetain(taskPtr);
+  emitArcRefcount(taskPtr, /*release=*/false);
   // Saved before the task gets the handle: a worker may resume the coroutine before this
   // thread reaches the suspend.
   llvm::Value* save = builder->CreateIntrinsic(llvm::Intrinsic::coro_save, {}, {coroutine->handle});
@@ -309,8 +308,8 @@ auto Codegen::emitCoroutineBegin(llvm::SMRange span, lesma::Value* task, llvm::V
 
 auto Codegen::emitCoroutineSuspend(llvm::Value* save) -> void {
   llvm::Function* fn = builder->GetInsertBlock()->getParent();
-  llvm::Value* state = builder->CreateIntrinsic(llvm::Intrinsic::coro_suspend, {},
-                                                {save, builder->getFalse()});
+  llvm::Value* state =
+      builder->CreateIntrinsic(llvm::Intrinsic::coro_suspend, {}, {save, builder->getFalse()});
   auto* resumed = llvm::BasicBlock::Create(theModule->getContext(), "coro.resumed", fn);
   // Suspended: return to whoever called or resumed. 0: resumed. 1: destroyed while suspended.
   llvm::SwitchInst* dispatch = builder->CreateSwitch(state, coroutine->retBlock, 2U);
@@ -353,7 +352,7 @@ auto Codegen::emitCoroutineReturn(llvm::SMRange span, lesma::Value* task, llvm::
   // once this function's last reference to it (the one a `return` takes for its caller, who got
   // the task long ago) is gone.
   auto lock = callMethodByName(scratch, span, &receiver, "__wake");
-  emitArcRelease(taskPtr);
+  emitArcRefcount(taskPtr, /*release=*/true);
   auto unlock = theModule->getOrInsertFunction(
       "pthread_mutex_unlock",
       llvm::FunctionType::get(builder->getInt32Ty(), {builder->getPtrTy()}, false));
@@ -372,16 +371,15 @@ auto Codegen::finishCoroutine() -> void {
   auto savedIp = builder->saveIP();
   coroutine->cleanupBlock->insertInto(fn);
   builder->SetInsertPoint(coroutine->cleanupBlock);
-  llvm::Value* frame = builder->CreateIntrinsic(llvm::Intrinsic::coro_free, {},
-                                                {coroutine->id, coroutine->handle});
+  llvm::Value* frame =
+      builder->CreateIntrinsic(llvm::Intrinsic::coro_free, {}, {coroutine->id, coroutine->handle});
   emitFree(frame);
   builder->CreateBr(coroutine->retBlock);
   coroutine->retBlock->insertInto(fn);
   builder->SetInsertPoint(coroutine->retBlock);
-  builder->CreateIntrinsic(
-      llvm::Intrinsic::coro_end, {},
-      {coroutine->handle, builder->getFalse(),
-       llvm::ConstantTokenNone::get(theModule->getContext())});
+  builder->CreateIntrinsic(llvm::Intrinsic::coro_end, {},
+                           {coroutine->handle, builder->getFalse(),
+                            llvm::ConstantTokenNone::get(theModule->getContext())});
   builder->CreateRet(coroutine->task);
   builder->restoreIP(savedIp);
 }

@@ -37,56 +37,27 @@ using namespace lesma;
 using namespace llvm;
 using namespace llvm::orc;
 
-auto Codegen::getExportsFromFile(const std::string& filepath, bool isStd,
-                                 const std::string& mainFilePath) -> ExportDiscoveryResult {
-  return discoverExportedTopLevelNames(filepath, isStd, mainFilePath);
-}
-
-auto Codegen::typecheckModule(const Compound* ast, const std::string& modulePath)
-    -> std::tuple<std::unique_ptr<SymbolTable>, std::vector<std::unique_ptr<lesma::Type>>,
-                  std::unordered_map<lesma::Type*, std::unordered_map<std::string, lesma::Type*>>,
-                  std::unordered_map<lesma::Type*, lesma::Type*>,
-                  std::unordered_map<std::string, lesma::Type*>,
-                  std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>>> {
-  Typechecker typechecker(
-      modulePath,
-      [this](const std::string& path, bool isStd, const std::string& mainFilePath) {
-        return getExportsFromFile(path, isStd, mainFilePath);
-      },
-      nullptr, nullptr, 0, performanceTimer);
-  typechecker.run(ast);
-  auto takenTypeCache = typechecker.takeTypeCache();
-  auto takenRoot = typechecker.takeRootScope();
-  auto takenImportedModules = typechecker.takeImportedModules();
-  return {std::move(takenRoot),
-          std::move(takenTypeCache),
-          typechecker.takeSpecializedTypeEnv(),
-          typechecker.takeSpecializedTypeToTemplate(),
-          typechecker.takeSpecializedClassTypes(),
-          std::move(takenImportedModules)};
-}
-
-auto Codegen::isImported(const std::vector<ImportedNameBinding>& importedNames,
-                         const std::string& importName) const -> bool {
-  return std::ranges::any_of(importedNames, [&importName](const ImportedNameBinding& binding) {
-    return binding.name == importName;
-  });
-}
-
-auto Codegen::getImportedLocalName(const std::vector<ImportedNameBinding>& importedNames,
-                                   const std::string& importName) const -> std::string {
-  for (const ImportedNameBinding& binding : importedNames) {
-    if (binding.name == importName) {
-      return binding.alias.empty() ? importName : binding.alias;
-    }
+template <typename F>
+auto Codegen::timedFile(const char* phase, const std::string& file, F&& fn) -> decltype(auto) {
+  if (performanceTimer != nullptr) {
+    return performanceTimer->measureFile(phase, file, std::forward<F>(fn));
   }
-  return "";
+  return std::forward<F>(fn)();
+}
+
+auto Codegen::findImportedName(const std::vector<ImportedNameBinding>& importedNames,
+                               const std::string& importName) -> const ImportedNameBinding* {
+  auto it = std::ranges::find(importedNames, importName, &ImportedNameBinding::name);
+  return it != importedNames.end() ? &*it : nullptr;
 }
 
 auto Codegen::insertImportAlias(const std::string& moduleAlias, bool importToScope,
                                 const std::string& importedModuleAbsolutePath) -> void {
   if (importToScope) {
     return;
+  }
+  if (!moduleAlias.empty()) {
+    importAliasToModulePath[moduleAlias] = importedModuleAbsolutePath;
   }
 
   auto importTyp = std::make_unique<Type>(BaseType::TY_IMPORT);
@@ -102,8 +73,10 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
                                     bool importAll, bool importToScope,
                                     const std::vector<ImportedNameBinding>& importedNames) -> void {
   for (auto* sym : importedScope->getSymbols()) {
-    const bool importedByName = isImported(importedNames, sym->getName());
-    const std::string importedLocalName = getImportedLocalName(importedNames, sym->getName());
+    const ImportedNameBinding* binding = findImportedName(importedNames, sym->getName());
+    const bool importedByName = binding != nullptr;
+    const std::string localName =
+        binding != nullptr && !binding->alias.empty() ? binding->alias : sym->getName();
     const bool exposeClassForModuleImport =
         !importToScope && sym->getType()->is(BaseType::TY_CLASS);
     // Class/enum types from the module are always merged for lookup: exported APIs
@@ -112,7 +85,6 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
         (importAll || importedByName || exposeClassForModuleImport)) {
       llvm::StructType* structType =
           StructType::getTypeByName(theModule->getContext(), sym->getName());
-      const std::string localName = importedLocalName.empty() ? sym->getName() : importedLocalName;
       auto structSymbol = std::make_unique<Value>(localName, sym->getType());
       structSymbol->setCategory(ValueCategory::TYPE_SYMBOL);
       structSymbol->setDeclarationKind(sym->getDeclarationKind());
@@ -133,13 +105,9 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
       }
       lesma::Type* memTy = sym->getType();
       getOrCreateLlvmType(memTy);
-      llvm::Type* storageTy = memTy->getLlvmType();
-      if (memTy->is(BaseType::TY_CLASS)) {
-        storageTy = builder->getPtrTy();
-      } else if (memTy->is(BaseType::TY_PTR) && memTy->getElementType() != nullptr &&
-                 memTy->getElementType()->is(BaseType::TY_CLASS)) {
-        storageTy = builder->getPtrTy();
-      }
+      llvm::Type* storageTy = memTy->is(BaseType::TY_CLASS) || isLesmaPtrToClass(memTy)
+                                  ? builder->getPtrTy()
+                                  : memTy->getLlvmType();
       std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
           normalizeResolvedFilesystemPath(sym->getDeclarationFilePath()), sym->getName());
       llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
@@ -147,7 +115,6 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
         gv = new llvm::GlobalVariable(*theModule, storageTy, false,
                                       llvm::GlobalValue::ExternalLinkage, nullptr, mangled);
       }
-      const std::string localName = importedLocalName.empty() ? sym->getName() : importedLocalName;
       auto vs = std::make_unique<Value>(localName, memTy);
       vs->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       vs->setDeclarationKind(ValueDeclarationKind::VARIABLE);
@@ -193,7 +160,7 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
         if (arrow != std::string::npos) {
           classPart = classPart.substr(arrow + 2);
         }
-        methodClassImported = isImported(importedNames, classPart);
+        methodClassImported = findImportedName(importedNames, classPart) != nullptr;
       }
     }
     if (funcSymbol == nullptr || !funcSymbol->isExported() ||
@@ -202,7 +169,6 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
       continue;
     }
 
-    const std::string localName = importedLocalName.empty() ? name : importedLocalName;
     Value* localSymbol =
         scope->lookupFunction(localName, paramTypes, FunctionLookupKind::VALUE, nullptr, nullptr,
                               sym->getType()->getGenericParams().size());
@@ -215,19 +181,13 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
         reuseExistingLocal ? nullptr : std::make_unique<Value>(localName, funcSymbol->getType());
     Value* targetSymbol = reuseExistingLocal ? localSymbol : symbol.get();
     targetSymbol->setCategory(ValueCategory::CALLABLE_SYMBOL);
-    if (isJit) {
-      auto* f = llvm::cast<Function>(
-          theModule->getOrInsertFunction(sym->getMangledName(), fTy).getCallee());
-      targetSymbol->setType(funcSymbol->getType());
-      targetSymbol->getType()->setLlvmType(fTy);
-      targetSymbol->setLlvmValue(f);
-    } else {
-      auto* newFunc =
-          Function::Create(fTy, Function::ExternalLinkage, sym->getMangledName(), *theModule);
-      targetSymbol->setType(funcSymbol->getType());
-      targetSymbol->getType()->setLlvmType(newFunc->getFunctionType());
-      targetSymbol->setLlvmValue(newFunc);
-    }
+    auto* fn =
+        isJit ? llvm::cast<Function>(
+                    theModule->getOrInsertFunction(sym->getMangledName(), fTy).getCallee())
+              : Function::Create(fTy, Function::ExternalLinkage, sym->getMangledName(), *theModule);
+    targetSymbol->setType(funcSymbol->getType());
+    targetSymbol->getType()->setLlvmType(fTy);
+    targetSymbol->setLlvmValue(fn);
     targetSymbol->setExported(false);
     targetSymbol->setMangledName(sym->getMangledName());
     targetSymbol->setDeclarationKind(funcSymbol->getDeclarationKind());
@@ -258,15 +218,11 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
   // If this codegen already compiled this module, only merge its symbols (no
   // recompilation). Only skip when we have the scope (same codegen compiled
   // it); otherwise a child may see the path in the list but not have the scope.
-  auto it = std::find(importedModules->begin(), importedModules->end(), canonicalPath);
-  if (it != importedModules->end()) {
+  if (auto it = std::ranges::find(*importedModules, canonicalPath); it != importedModules->end()) {
     auto existingIdx = static_cast<size_t>(it - importedModules->begin());
     if (existingIdx >= importedScopes->size() || !importedScopes->at(existingIdx)) {
       throw CodegenError(span, "Circular import detected: {}", filepath);
     }
-  }
-  if (it != importedModules->end()) {
-    auto existingIdx = static_cast<size_t>(it - importedModules->begin());
     SymbolTable* existingScope = importedScopes->at(existingIdx).get();
     if (existingIdx >= importedSpecializationStates->size()) {
       throw CodegenError(span, "Missing specialization metadata for import {}", filepath);
@@ -276,9 +232,6 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     mergeImportedSpecializationState(importedState);
     mergeImportedTraitMetadata(importedState);
     insertImportAlias(moduleAlias, importToScope, canonicalPath);
-    if (!importToScope && !moduleAlias.empty()) {
-      importAliasToModulePath[moduleAlias] = canonicalPath;
-    }
     exposeImportedSymbols(span, existingScope, importAll, importToScope, importedNames);
     return;
   }
@@ -325,13 +278,10 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       moduleSourceMgr = sourceManager;
     }
   } else {
-    auto buffer = performanceTimer != nullptr
-                      ? performanceTimer->measureFile(
-                            "Reading", canonicalPath,
+    auto buffer = timedFile("Reading", canonicalPath,
                             [&]() -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> {
                               return Stdlib::openFile(canonicalPath);
-                            })
-                      : Stdlib::openFile(canonicalPath);
+                            });
     if (std::error_code ec = buffer.getError()) {
       compiling.erase(canonicalPath);
       throw LesmaError(llvm::SMRange(), "Could not read file: {}", canonicalPath);
@@ -371,39 +321,23 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
         preImportedModuleAnalyses.try_emplace(path, nested);
       }
     } else {
-      // Lexer
       auto lexer = std::make_unique<Lexer>(sourceManager);
-      if (performanceTimer != nullptr) {
-        performanceTimer->measureFile("Lexing", canonicalPath, [&]() -> void { lexer->scanAll(); });
-      } else {
-        lexer->scanAll();
-      }
-
-      // Parser
+      timedFile("Lexing", canonicalPath, [&]() -> void { lexer->scanAll(); });
       parser = std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceManager, fileId,
                                         canonicalPath);
-      if (performanceTimer != nullptr) {
-        performanceTimer->measureFile("Parsing", canonicalPath, [&]() -> void { parser->parse(); });
-      } else {
-        parser->parse();
-      }
+      timedFile("Parsing", canonicalPath, [&]() -> void { parser->parse(); });
       if (parser->getAst() == nullptr) {
         throw CodegenError(span, "Unable to parse imported module {}", filepath);
       }
-      auto typechecked =
-          performanceTimer != nullptr
-              ? performanceTimer->measureFile(
-                    "Typecheck", canonicalPath,
-                    [&]() -> decltype(typecheckModule(parser->getAst(), canonicalPath)) {
-                      return typecheckModule(parser->getAst(), canonicalPath);
-                    })
-              : typecheckModule(parser->getAst(), canonicalPath);
-      preScope = std::move(std::get<0>(typechecked));
-      preTypeCache = std::move(std::get<1>(typechecked));
-      preSpecEnv = std::move(std::get<2>(typechecked));
-      preTemplateOf = std::move(std::get<3>(typechecked));
-      preSpecializedClassTypes = std::move(std::get<4>(typechecked));
-      preImportedModuleAnalyses = std::move(std::get<5>(typechecked));
+      Typechecker typechecker(canonicalPath, discoverExportedTopLevelNames, nullptr, nullptr, 0,
+                              performanceTimer);
+      timedFile("Typecheck", canonicalPath, [&]() -> void { typechecker.run(parser->getAst()); });
+      preTypeCache = typechecker.takeTypeCache();
+      preScope = typechecker.takeRootScope();
+      preImportedModuleAnalyses = typechecker.takeImportedModules();
+      preSpecEnv = typechecker.takeSpecializedTypeEnv();
+      preTemplateOf = typechecker.takeSpecializedTypeToTemplate();
+      preSpecializedClassTypes = typechecker.takeSpecializedClassTypes();
       ownImports = preImportedModuleAnalyses;
     }
     if (parser == nullptr || parser->getAst() == nullptr) {
@@ -440,11 +374,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
         std::move(preImportedModuleAnalyses), performanceTimer, emitDebugInfo, emitArcDebug,
         emitArcTrace, BuildProfile::Debug);
     codegen->declarationsOnly = cachedStdlibObjects.has_value();
-    if (performanceTimer != nullptr) {
-      performanceTimer->measureFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
-    } else {
-      codegen->run();
-    }
+    timedFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
     // Read after the module's declarations: the IR's named struct types load into the shared
     // context, and taken first they would push the module's own types to renamed `X.0` structs,
     // whose names reach mangled symbols the shipped object does not define.
@@ -464,9 +394,6 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     codegen->theModule->setModuleIdentifier(filepath);
 
     insertImportAlias(moduleAlias, importToScope, canonicalPath);
-    if (!importToScope && !moduleAlias.empty()) {
-      importAliasToModulePath[moduleAlias] = canonicalPath;
-    }
     exposeImportedSymbols(span, codegen->rootScope.get(), importAll, importToScope, importedNames);
 
     importedScopes->at(importIdx) = std::move(codegen->rootScope);
@@ -550,11 +477,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       }
     };
 
-    if (performanceTimer != nullptr) {
-      performanceTimer->measureFile("Compiling", canonicalPath, addImportToBackend);
-    } else {
-      addImportToBackend();
-    }
+    timedFile("Compiling", canonicalPath, addImportToBackend);
     // Keep the imported codegen alive so Class* stored in copied symbols stay
     // valid
     importedCodegens.push_back(std::move(codegen));
