@@ -741,6 +741,8 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
 
   auto leftValue = node->getLeft()->accept(*this);
   const auto* left = llvm::dyn_cast_if_present<Literal>(node->getLeft());
+  // A name that is both an import and a class or enum of this scope (`from m import Kind`) is
+  // the type: its members are handled below as for any other type name.
   if (leftValue != nullptr && leftValue->getType() != nullptr &&
       leftValue->getType()->is(BaseType::TY_IMPORT) && left != nullptr &&
       left->getType() == TokenType::IDENTIFIER) {
@@ -875,30 +877,6 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
                            left->getValue());
       }
     } else {
-      if (typeSym->is(BaseType::TY_IMPORT)) {
-        if (Value* nominalSym = scope->lookupStruct(left->getValue());
-            nominalSym != nullptr && nominalSym->getType() != nullptr &&
-            nominalSym->getType()->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-          lesma::Type* nominalType = nominalSym->getType();
-          bool const isEnum = nominalType->is(BaseType::TY_ENUM);
-          auto [field, method] = dotMember(node, !isEnum);
-          if (field != nullptr && isEnum) {
-            return emitPayloadlessEnumVariant(result, node->getSpan(), nominalType,
-                                              field->getValue());
-          }
-          if (field != nullptr) {
-            return emitClassStaticFieldValue(nominalType, field->getValue(),
-                                             node->getRight()->getSpan(), node->getSpan());
-          }
-          if (method != nullptr && isEnum) {
-            return callEnumMethod(nominalSym, method);
-          }
-          if (method != nullptr) {
-            emitClassStaticMethodCall(result, node, nominalType, method);
-            return result;
-          }
-        }
-      }
       // Assuming it's an enum or statically accessed class
       if (!typeSym->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS, BaseType::TY_IMPORT})) {
         throw CodegenError(node->getLeft()->getSpan(), "Cannot apply dot accessor on {}",

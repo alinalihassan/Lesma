@@ -213,7 +213,7 @@ auto Codegen::emitClassMonomorph(std::unique_ptr<lesma::Value>& result, Type* sp
   elementLLVMTypes.push_back(builder->getPtrTy());
   for (Field* field : specialized->getFields()) {
     // Function fields hold (code, env) pairs, as in non-generic classes.
-    elementLLVMTypes.push_back(getClassFieldStorageLlvmType(field->type));
+    elementLLVMTypes.push_back(getStoredAggregateFieldLlvmType(field->type));
   }
   if (elementLLVMTypes.size() == 1U) {
     elementLLVMTypes.push_back(builder->getInt8Ty());
@@ -1111,7 +1111,7 @@ auto Codegen::specializeClass(std::unique_ptr<lesma::Value>& result, const Class
       result = field->getType() != nullptr ? field->getType()->accept(*this)
                                            : field->getValue()->accept(*this);
       Type* fieldType = result->getType();
-      elementLLVMTypes.push_back(getClassFieldStorageLlvmType(fieldType));
+      elementLLVMTypes.push_back(getStoredAggregateFieldLlvmType(fieldType));
       // The default itself is emitted from the AST where a constructor runs; the field only
       // records that it has one (see Field::defaultValue).
       auto hasDefault = field->getValue() != nullptr ? std::make_unique<Value>(fieldType) : nullptr;

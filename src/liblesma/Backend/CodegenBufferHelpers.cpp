@@ -726,7 +726,7 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
                 classTy, object, TypeUtils::classDataFieldStructIndex(type, i), "arc.field.ptr");
             if (TypeUtils::containsArcManagedValue(fieldTy)) {
               emitReleaseLoadedValue(fieldTy,
-                                     builder->CreateLoad(getClassFieldStorageLlvmType(fieldTy),
+                                     builder->CreateLoad(getStoredAggregateFieldLlvmType(fieldTy),
                                                          slot, "arc.field.load"));
             } else if (type->isBuiltinStringClass() && fieldTy != nullptr &&
                        fieldTy->is(BaseType::TY_STRING)) {
@@ -751,9 +751,9 @@ auto Codegen::getOrCreateArcClosureDestroyFunction(const std::string& key,
             continue;
           }
           auto* slot = builder->CreateStructGEP(envStructTy, env, i, "arc.env.slot");
-          emitReleaseLoadedValue(captureTypes[i],
-                                 builder->CreateLoad(getClassFieldStorageLlvmType(captureTypes[i]),
-                                                     slot, "arc.env.load"));
+          emitReleaseLoadedValue(
+              captureTypes[i], builder->CreateLoad(getStoredAggregateFieldLlvmType(captureTypes[i]),
+                                                   slot, "arc.env.load"));
         }
         emitArcFreePayload(env);
       });

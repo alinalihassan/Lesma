@@ -548,7 +548,7 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
     std::vector<llvm::Type*> elementTypes;
     elementTypes.push_back(builder->getPtrTy());
     for (auto* f : type->getFields()) {
-      elementTypes.push_back(getClassFieldStorageLlvmType(f->type));
+      elementTypes.push_back(getStoredAggregateFieldLlvmType(f->type));
     }
     if (elementTypes.size() == 1U) {
       elementTypes.push_back(builder->getInt8Ty());
@@ -626,22 +626,15 @@ auto Codegen::getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::T
     return fieldType->getLlvmType();
   }
   if (fieldType->is(BaseType::TY_FUNCTION)) {
-    // The closure pair itself: a pointer to it would point into the frame that made it.
+    // The closure pair itself: a pointer to it would point into the frame that made it. Field
+    // reads, assignments and ARC release all treat function fields as pairs; a pointer-sized
+    // slot let `self.f = g` write 24 bytes into 8 (heap overflow).
     return getFuncValuePairLlvmType();
   }
   if (TypeUtils::passesByPointerInAbi(fieldType)) {
     return builder->getPtrTy();
   }
   return fieldType->getLlvmType();
-}
-
-auto Codegen::getClassFieldStorageLlvmType(lesma::Type* fieldType) -> llvm::Type* {
-  // Field reads, assignments and ARC release all treat function fields as closure pairs; a
-  // pointer-sized slot here let `self.f = g` write 24 bytes into 8 (heap overflow).
-  if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
-    return getFuncValuePairLlvmType();
-  }
-  return getStoredAggregateFieldLlvmType(fieldType);
 }
 
 auto Codegen::emitClosurePairValue(llvm::Value* closure) -> llvm::Value* {
