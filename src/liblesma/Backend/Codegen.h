@@ -86,6 +86,10 @@ struct ImportedSpecializationState {
   std::unordered_map<std::string, const Enum*> codegenEnumAstByDisplayName;
   std::unordered_map<std::string, std::vector<std::string>> traitRequirementMethodOrder;
   std::unordered_map<std::string, const TraitDecl*> traitDeclByName;
+  /** The module's generic functions and methods, which every importer instantiates itself (also
+   *  importers after the first, which reuse this state instead of compiling the module again). */
+  std::unordered_map<std::string, const FuncDecl*> genericFunctions;
+  std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>> genericMethods;
 };
 
 enum class SyntheticEnumMethodKind : std::uint8_t { CONSTRUCTOR };
@@ -194,6 +198,12 @@ private:
       -> std::string;
 
   [[nodiscard]] static auto makeResolvedCallableKey(const lesma::Value* symbol) -> std::string;
+  /** In a specialization, the non-generic overload of \p functionName that takes exactly
+   *  \p argTypes, if any: it is called instead of the generic one the template's call was
+   *  checked against. */
+  [[nodiscard]] auto findExactNonGenericOverload(const std::string& functionName,
+                                                 const std::vector<lesma::Type*>& argTypes)
+      -> Value*;
 
   /** Vtable initializers must reference Function* in the emitting module; imported codegen may
    * still hold pointers into a module that was already moved to the JIT. */
@@ -300,6 +310,9 @@ private:
   std::vector<std::pair<lesma::Value*, const Class*>> syntheticConstructorBodies;
   std::vector<SyntheticEnumMethodBody> syntheticEnumMethodBodies;
   std::unordered_map<std::string, const FuncDecl*> genericFunctions;
+  /** Whether a specialization of generic \p node takes `self`: a method being compiled in a
+   *  method, not a free generic function called from one (`twice(self.v)` in `Box<T>.pair`). */
+  [[nodiscard]] auto specializationTakesSelf(const FuncDecl* node) const -> bool;
   std::unordered_map<std::string, const LambdaExpr*> genericLambdas;
   std::vector<std::pair<lesma::Value*, const LambdaExpr*>> lambdaPrototypes;
   llvm::StructType* funcValuePairLlvmType = nullptr;
@@ -1084,6 +1097,8 @@ protected:
   auto emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* value, lesma::Type* valueTy)
       -> llvm::Value*;
   /** `value.str()` for a value whose type implements Display. */
+  /** \p exprTy of an interpolated expression, with the current specialization's bindings. */
+  auto specializeInterpolatedType(lesma::Type* exprTy) -> lesma::Type*;
   auto emitDisplayStrCall(llvm::SMRange span, lesma::Value* value) -> std::unique_ptr<lesma::Value>;
   auto emitRealloc(llvm::Value* ptr, llvm::Value* size, const llvm::Twine& name = "realloc.tmp")
       -> llvm::Value*;

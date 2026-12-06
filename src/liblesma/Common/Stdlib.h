@@ -59,6 +59,8 @@ public:
    */
   [[nodiscard]] static auto openFile(const std::string& path)
       -> llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>>;
+  /** True if \p path names a source file `openFile` can read (the built-in copy included). */
+  [[nodiscard]] static auto fileExists(const std::string& path) -> bool;
   /** Make the stdlib a real directory, for tools that hand paths to other programs (the LSP's
    *  go-to-definition): when the built-in copy is in use, write it once to
    *  `~/.lesma/cache/stdlib-<hash>/` and use that from now on. Call before anything resolves a

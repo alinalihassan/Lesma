@@ -1,0 +1,6 @@
+// A list of values that have no text cannot be printed.
+class Opaque {
+  var x: int = 1
+}
+
+print([Opaque()])

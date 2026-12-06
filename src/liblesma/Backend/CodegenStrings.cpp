@@ -239,10 +239,19 @@ auto Codegen::emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerm
 auto Codegen::emitInterpolationExprToCstr(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                           const Expression* expr, lesma::Type* exprTy)
     -> llvm::Value* {
+  exprTy = specializeInterpolatedType(exprTy);
   result = expr->accept(*this);
   std::unique_ptr<lesma::Value> v = std::move(result);
   setDebugLoc(span);
   return emitInterpolationValueToCstr(span, v.get(), exprTy);
+}
+
+auto Codegen::specializeInterpolatedType(lesma::Type* exprTy) -> lesma::Type* {
+  // `"${value}"` in generic code (`value: T`): the type this specialization binds.
+  if (exprTy != nullptr && !currentGenericTypes.empty() && typeContainsUnboundGeneric(exprTy)) {
+    return substituteTypeForSpecializationEnv(exprTy, currentGenericTypes);
+  }
+  return exprTy;
 }
 
 auto Codegen::emitDisplayStrCall(llvm::SMRange span, lesma::Value* value)
@@ -294,7 +303,7 @@ auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, 
     return phi;
   }
   if (exprTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
-                       BaseType::TY_TRAIT_EXISTENTIAL})) {
+                       BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY})) {
     // Display: the C string of `value.str()`, which has to outlive it, so the box is kept.
     auto text = emitDisplayStrCall(span, v);
     std::unique_ptr<lesma::Value> result;
@@ -346,7 +355,7 @@ auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
     return out;
   }
   if (valueTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
-                        BaseType::TY_TRAIT_EXISTENTIAL})) {
+                        BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY})) {
     auto text = owned(emitDisplayStrCall(span, value.get()));
     releaseOwnedTemporary(value.get());
     return text;
@@ -359,6 +368,7 @@ auto Codegen::emitInterpolationExprToBoxedStr(std::unique_ptr<lesma::Value>& res
                                               llvm::SMRange span, const Expression* expr,
                                               lesma::Type* exprTy, lesma::Type* strClass)
     -> std::unique_ptr<lesma::Value> {
+  exprTy = specializeInterpolatedType(exprTy);
   if (isStrBoxLesmaType(exprTy)) {
     result = expr->accept(*this);
     setDebugLoc(span);

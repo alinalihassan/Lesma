@@ -879,7 +879,7 @@ auto Codegen::computeGenericFunctionBindingEnv(std::unique_ptr<lesma::Value>& re
   }
   std::unordered_set<std::string> genericNameSet(genericNames.begin(), genericNames.end());
   auto templateParams = node->getParameters();
-  size_t offset = (selfSymbol != nullptr && !node->getIsStatic()) ? 1U : 0U;
+  size_t offset = (specializationTakesSelf(node)) ? 1U : 0U;
   for (size_t i = 0; i < templateParams.size() && (i + offset) < paramTypes.size(); ++i) {
     TypeExpr* declType = templateParams[i]->type.get();
     if (declType != nullptr) {
@@ -901,6 +901,18 @@ auto Codegen::appendGenericBindingSuffix(llvm::SMRange span, std::string& base,
     getOrCreateLlvmType(it->second);
     base += "|" + MangleUtils::getTypeMangledName(span, it->second);
   }
+}
+
+auto Codegen::specializationTakesSelf(const FuncDecl* node) const -> bool {
+  if (selfSymbol == nullptr || node->getIsStatic()) {
+    return false;
+  }
+  std::string key = makeResolvedCallableKey(node->getResolvedSymbol());
+  if (key.empty()) {
+    key = node->getName();
+  }
+  auto it = genericFunctions.find(key);
+  return it == genericFunctions.end() || it->second != node;
 }
 
 auto Codegen::specializeFunction(
@@ -926,8 +938,8 @@ auto Codegen::specializeFunction(
       getOrCreateLlvmType(explicitTypeArg);
     }
   }
-  std::string key = getMangledName(node->getSpan(), node->getName(), paramTypes,
-                                   selfSymbol != nullptr && !node->getIsStatic());
+  std::string key =
+      getMangledName(node->getSpan(), node->getName(), paramTypes, specializationTakesSelf(node));
   appendGenericBindingSuffix(node->getSpan(), key, genericNames, env);
   if (auto it = specializedFunctions.find(key); it != specializedFunctions.end()) {
     currentGenericTypes = std::move(saved);
@@ -936,7 +948,7 @@ auto Codegen::specializeFunction(
 
   std::vector<std::unique_ptr<Field>> fields;
   std::vector<lesma::Type*> concreteParamTypes;
-  if (selfSymbol != nullptr && !node->getIsStatic()) {
+  if (specializationTakesSelf(node)) {
     Type* recvType = selfSymbol->getType();
     if (recvType != nullptr && recvType->is(BaseType::TY_CLASS)) {
       recvType = types.pointerTo(recvType, builder->getPtrTy());
@@ -965,7 +977,7 @@ auto Codegen::specializeFunction(
   funcType->setVarArgs(node->getVarArgs());
   auto* typePtr = cacheType(std::move(funcType));
   auto mangledName = getMangledName(node->getSpan(), node->getName(), concreteParamTypes,
-                                    selfSymbol != nullptr && !node->getIsStatic());
+                                    specializationTakesSelf(node));
   appendGenericBindingSuffix(node->getSpan(), mangledName, genericNames, env);
   const bool specializationKeysMatch = (mangledName == key);
   auto func = std::make_unique<Value>(node->getName(), typePtr);

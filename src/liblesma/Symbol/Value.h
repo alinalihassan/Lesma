@@ -83,11 +83,11 @@ public:
       : name(other.name), mangledName(other.mangledName), type(other.getType()), state(other.state),
         llvmValue(other.llvmValue), category(other.category), used(other.used),
         usageOrigin(other.usageOrigin), mutableVar(other.mutableVar), signedVar(other.signedVar),
-        exported(other.exported), constructor(other.constructor),
-        genericClassTemplate(other.genericClassTemplate), bodyScope(other.bodyScope),
-        declarationKind(other.declarationKind), declarationSpan(other.declarationSpan),
-        declarationFilePath(other.declarationFilePath), privateMember(other.privateMember),
-        memberDeclaredInClass(other.memberDeclaredInClass),
+        exported(other.exported), calledFromGenericCode(other.calledFromGenericCode),
+        constructor(other.constructor), genericClassTemplate(other.genericClassTemplate),
+        bodyScope(other.bodyScope), declarationKind(other.declarationKind),
+        declarationSpan(other.declarationSpan), declarationFilePath(other.declarationFilePath),
+        privateMember(other.privateMember), memberDeclaredInClass(other.memberDeclaredInClass),
         closureCaptureOuters(other.closureCaptureOuters), closureSlotOuter(other.closureSlotOuter),
         storesFuncValuePair(other.storesFuncValuePair), originLambdaExpr(other.originLambdaExpr),
         arcOwnedValue(other.arcOwnedValue),
@@ -109,6 +109,7 @@ public:
       mutableVar = other.mutableVar;
       signedVar = other.signedVar;
       exported = other.exported;
+      calledFromGenericCode = other.calledFromGenericCode;
       constructor = other.constructor;
       genericClassTemplate = other.genericClassTemplate;
       bodyScope = other.bodyScope;
@@ -147,6 +148,9 @@ public:
    */
   [[nodiscard]] auto getGenericClassTemplate() const -> const void* { return genericClassTemplate; }
   [[nodiscard]] auto isExported() const -> bool { return exported; }
+  /** A function generic code of its module calls: every module that instantiates that code calls
+   *  it, so it is linkable from them although it is not exported (not a name importers see). */
+  [[nodiscard]] auto isCalledFromGenericCode() const -> bool { return calledFromGenericCode; }
   /** Module-level variable read or written inside a function: it needs module storage (a global),
    *  not a slot in the module's top-level code. */
   [[nodiscard]] auto isReferencedFromFunction() const -> bool { return referencedFromFunction; }
@@ -181,6 +185,7 @@ public:
   auto setMutable(bool value) -> void { mutableVar = value; }
   auto setCategory(ValueCategory value) -> void { category = value; }
   auto setExported(bool value) -> void { exported = value; }
+  auto setCalledFromGenericCode(bool value) -> void { calledFromGenericCode = value; }
   auto setConstructor(lesma::Value* value) -> void { constructor = value; }
   auto setGenericClassTemplate(const void* ptr) -> void { genericClassTemplate = ptr; }
   auto setBodyScope(SymbolTable* value) -> void { bodyScope = value; }
@@ -269,6 +274,7 @@ private:
   bool signedVar = true;
   // For functions
   bool exported = false;
+  bool calledFromGenericCode = false;
   // For classes
   lesma::Value* constructor = nullptr;
   const void* genericClassTemplate = nullptr;

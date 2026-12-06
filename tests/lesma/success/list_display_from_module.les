@@ -1,0 +1,12 @@
+// An imported module compiles list<uint8> first; its str() still reaches the prelude's generic
+// helper, which every module importing the prelude must be able to instantiate.
+import "list_display_from_module_mod.les" as m
+
+let bytes = m.someBytes()
+if "${bytes}" != "[1, 2, 255]" or bytes.str() != "[1, 2, 255]" {
+  exit(1)
+}
+let mine: list<uint8> = [7]
+if "${mine}" != "[7]" {
+  exit(2)
+}

@@ -153,27 +153,22 @@ if bad_condition {
 
 Deferred statements run in **LIFO** order (the **last** `defer` registered runs **first**). They run **after** the **`return`** value is computed (as in Go, Swift and Zig), so `defer r.close()` followed by `return r.read()` reads before closing, and a deferred statement cannot change the returned value. A `defer` inside a loop body runs at the end of every iteration.
 
-A common pattern with C APIs is to acquire a handle, **`defer`** the matching release, then **`return`** early on errors without leaking. The standard library treats `FILE *` from `fopen` as an opaque **`\*int8`** handle—the same representation used in **`base.les`** for file I/O:
+A common pattern is to acquire something, **`defer`** its release right away, and then **`return`**
+early wherever needed without forgetting it:
 
 ```les
-func extern fopen(path: cstr, mode: cstr) -> *int8
-func extern fclose(stream: *int8) -> int
-func extern fgetc(stream: *int8) -> int
-
-func first_byte(path: cstr) -> int {
-    var fp: *int8 = fopen(path, "rb")
-    if fp == 0 {
+func scratchLength(path: str) -> int {
+    file.write(path, "draft")
+    defer file(path).delete()
+    let text = file(path).text()
+    if text is null {
         return -1
     }
-    defer fclose(fp)
-    let b: int = fgetc(fp)
-    return b
+    return (text as str).len()
 }
 ```
 
-Only register **`defer fclose(fp)`** after **`fopen`** succeeds (`fp != 0`); closing a null pointer is undefined behavior in C.
-
-See [Foreign Function Interface](/docs/language/ffi) for **`func extern`** details, and the [language reference](/docs/language/reference) keyword list for a short summary of **`defer`** semantics.
+See the [language reference](/docs/language/reference) keyword list for a short summary of **`defer`** semantics.
 
 ## Next steps
 

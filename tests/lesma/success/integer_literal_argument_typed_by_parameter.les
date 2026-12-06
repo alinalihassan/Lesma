@@ -1,0 +1,33 @@
+// An integer literal passed to a narrower integer parameter takes the parameter's type, as in
+// `let b: uint8 = 5`: functions, negated literals, methods, module-qualified calls.
+import "list_literal_argument_qualified_call_mod.les" as m
+
+func byte(b: uint8) -> int {
+  return b as int
+}
+
+func pair(x: int8, y: uint16) -> int {
+  return x as int + y as int
+}
+
+class Register {
+  var value: uint32 = 0
+
+  func set(value: uint32) -> Register {
+    self.value = value
+    return self
+  }
+}
+
+if byte(5) != 5 or byte(255) != 255 or byte(0x7f) != 127 {
+  exit(1)
+}
+if pair(-3, 1000) != 997 or pair(-128, 65535) != 65407 {
+  exit(2)
+}
+if Register().set(7).value != 7 {
+  exit(3)
+}
+if m.byteValue(200) != 200 {
+  exit(4)
+}

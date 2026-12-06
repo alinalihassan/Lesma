@@ -1,0 +1,32 @@
+// A free generic function called from a generic class's method is not a method of that class:
+// `twice(self.value)` inside `Box<T>` takes only its own argument.
+func twice<T>(value: T) -> list<T> {
+  return [value, value]
+}
+
+func describe<T>(value: T) -> str {
+  return "<${value}>"
+}
+
+class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func pair() -> list<T> {
+    return twice(self.value)
+  }
+
+  func text() -> str {
+    return describe(self.value)
+  }
+}
+
+if Box<int>(3).pair().len() != 2 or Box<str>("a").pair()[1] != "a" {
+  exit(1)
+}
+if Box<int>(3).text() != "<3>" or Box<bool>(true).text() != "<true>" {
+  exit(2)
+}

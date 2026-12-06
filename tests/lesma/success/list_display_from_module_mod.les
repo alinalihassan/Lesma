@@ -1,0 +1,4 @@
+// Makes list<uint8> in this module first, so its methods (str() among them) are compiled here.
+export func someBytes() -> list<uint8> {
+  return [1, 2, 255]
+}

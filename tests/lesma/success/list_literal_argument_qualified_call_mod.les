@@ -1,0 +1,15 @@
+export func count(xs: list<uint8>) -> int {
+  return xs.len()
+}
+
+export func total(xs: list<uint8>) -> int {
+  var sum = 0
+  for x in xs {
+    sum += x as int
+  }
+  return sum
+}
+
+export func byteValue(b: uint8) -> int {
+  return b as int
+}
