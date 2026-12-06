@@ -1439,13 +1439,6 @@ private:
                               llvm::BasicBlock* bInc,
                               const std::function<void()>& loadElementIntoLoopVar);
 
-  [[nodiscard]] auto classStaticFieldGlobalName(lesma::Type* classTy, const std::string& fieldName,
-                                                llvm::SMRange reportSpan) const -> std::string;
-  [[nodiscard]] auto llvmStorageTypeForClassStaticField(lesma::Type* fieldTy, Value* fieldSym)
-      -> llvm::Type*;
-  [[nodiscard]] auto materializeClassStaticFieldGlobalInCurrentModule(lesma::Type* templateClassTy,
-                                                                      Field* tf)
-      -> llvm::GlobalVariable*;
   [[nodiscard]] auto traitExistentialBaseName(const std::string& displayName) const -> std::string;
 
   /** Minimum tag bits: ceil(log2(memberCount)), at least 1 (memberCount must be > 0). */

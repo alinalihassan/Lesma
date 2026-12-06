@@ -157,19 +157,16 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
       members.push_back(result->getType());
     }
     auto [unique, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
-    if (unique.size() == 1U) {
-      Type* cached = unique[0];
-      getOrCreateLlvmType(cached);
-      result = std::make_unique<Value>(cached);
-    } else {
+    Type* cached = unique.front();
+    if (unique.size() != 1U) {
       auto u = std::make_unique<Type>(BaseType::TY_UNION);
       u->setUnionMembers(std::move(unique));
       u->setDisplayName(displayName);
       u->setDeclarationSpan(node->getSpan());
-      Type* cached = cacheType(std::move(u));
-      getOrCreateLlvmType(cached);
-      result = std::make_unique<Value>(cached);
+      cached = cacheType(std::move(u));
     }
+    getOrCreateLlvmType(cached);
+    result = std::make_unique<Value>(cached);
   } else if (node->getType() == TokenType::ANY_TYPE) {
     auto* type = types.primitive(BaseType::TY_ANY);
     getOrCreateLlvmType(type);
