@@ -1069,6 +1069,50 @@ protected:
    */
   [[nodiscard]] auto llvmGlobalForClassStaticField(lesma::Type* classTy,
                                                    const std::string& fieldName) -> llvm::Value*;
+  /** The first symbol of the current scope named \p name (not an import's when \p skipImports). */
+  auto findScopeSymbol(const std::string& name, bool skipImports) -> Value*;
+  /** Start emitting \p f, the body of \p value: defer and ARC frames, an entry block. */
+  auto beginFunctionBody(lesma::Value* value, llvm::Function* f) -> void;
+  /** Close the frames of \p beginFunctionBody and resume emitting in \p resumeBlock. */
+  auto endFunctionBody(llvm::BasicBlock* resumeBlock) -> void;
+  /** Name, spill and bind \p f's arguments; \p params name those from \p firstParamArg on.
+   *  \p retypeExisting gives a typecheck symbol the lowered parameter type. */
+  auto bindFunctionParameters(llvm::Function* f, lesma::Value* value, llvm::SMRange declSpan,
+                              const std::vector<Parameter*>& params, unsigned firstParamArg,
+                              bool retypeExisting) -> void;
+  /** A lambda's expression or block body, returning; \p noValueMessage when it yields nothing. */
+  auto emitLambdaBody(std::unique_ptr<lesma::Value>& result, const LambdaExpr* node,
+                      lesma::Type* retType, const char* noValueMessage) -> void;
+  /** How parameter fields accept argument types: exactly, or only through an `any` parameter
+   *  (when \p allowAny). A class value and a pointer to it match alike. */
+  enum class SignatureMatch : std::uint8_t { NONE, EXACT, VIA_ANY };
+  [[nodiscard]] static auto matchSignature(const std::vector<Field*>& formals,
+                                           const std::vector<lesma::Type*>& actuals,
+                                           bool allowAny) -> SignatureMatch;
+  struct LoweredSignature {
+    std::vector<std::unique_ptr<Field>> fields;
+    std::vector<lesma::Type*> paramTypes;
+    std::vector<llvm::Type*> paramLlvmTypes;
+  };
+  auto lowerParameters(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                       const std::vector<Parameter*>& params, LoweredSignature& signature) -> void;
+  auto cacheLoweredFunctionType(llvm::FunctionType* llvmType,
+                                std::vector<std::unique_ptr<Field>> fields,
+                                lesma::Type* returnType,
+                                const std::vector<GenericParamDecl>& genericParams, bool varArgs)
+      -> lesma::Type*;
+  /** How a function returns \p returnType: a closure pair, a pointer, or the type itself. */
+  auto llvmReturnTypeFor(lesma::Type* returnType) -> llvm::Type*;
+  /** Whether the optional \p value (or the optional at that address) holds `null`. */
+  auto emitOptionalIsNullTag(llvm::SMRange span, lesma::Type* optionalType, llvm::Value* value,
+                             const char* loadName, const char* tagName,
+                             const char* noNullArmMessage) -> llvm::Value*;
+  /** `lhs = value` for an ARC-managed \p storeType: retain the new value unless owned, release the
+   *  old one (loaded as \p oldName). */
+  auto emitReplaceStoredValue(lesma::Value* lhs, lesma::Type* storeType, lesma::Value* value,
+                              const char* oldName) -> void;
+  auto emitStoreFuncValuePair(llvm::Value* pairSlot, llvm::Value* code, llvm::Value* env,
+                              bool usesEnv) -> void;
   auto defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value* value,
                       const FuncDecl* node) -> void;
   auto declareSynthesizedClassConstructor(const Class* astNode, lesma::Type* classType,
@@ -1443,6 +1487,13 @@ private:
   /** Stack/global slot LLVM type for a local or exported variable (class-as-ptr ABI, func pair). */
   [[nodiscard]] auto llvmStorageTypeForVarSlot(lesma::Type* storedType, lesma::Value* existing)
       -> llvm::Type*;
+  /** \p value converted for a slot of \p storedType (a class pointer as is); \p ownsValue tells
+   *  whether the result already carries its own reference. */
+  auto castForStore(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, lesma::Value* value,
+                    lesma::Type* storedType, bool& ownsValue) -> llvm::Value*;
+  /** Store, then retain through the type's storage-retain helper; null when it has none. */
+  auto emitStoreRetainedByStorage(llvm::Value* storedValue, llvm::Value* destPtr,
+                                  lesma::Type* storedType) -> llvm::Instruction*;
   /** Ptr-to-class direct store vs cast-then-store (shared by globals and simple locals). */
   auto emitSimpleClassPtrOrCastStore(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                      llvm::Value* destPtr,
