@@ -1291,8 +1291,9 @@ void Typechecker::checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result
     throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
                          NAMEOF_ENUM(assignOp));
   } else if (!isLosslesslyAssignableTo(rhsType, targetType)) {
-    throw TypeCheckError(node->getSpan(), "Cannot assign type {} to {} {}", rhsType->toString(),
-                         target.description, targetType->toString());
+    throw TypeCheckError(node->getSpan(), "Cannot assign type {} {} {}",
+                         rhsType != nullptr ? rhsType->toString() : "void", target.description,
+                         targetType->toString());
   }
 }
 
@@ -1319,7 +1320,7 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
     }
     checkAssignmentToStorage(result, node, sym->getType(),
                              {.kind = "variable",
-                              .description = "variable of type",
+                              .description = "to variable of type",
                               .compoundDescription = "variable of type",
                               .variableName = lit->getValue()});
     invalidateUnionNarrowingForSymbol(sym);
@@ -1347,7 +1348,7 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
     Type* targetType = assignmentStorageTypeForDotLhs(result, dotLhs, lhsType);
     checkAssignmentToStorage(result, node, targetType,
                              {.kind = "field",
-                              .description = "field of type",
+                              .description = "to field of type",
                               .compoundDescription = "field of type",
                               .notOptionalMessage = "Null-coalescing assignment requires field "
                                                     "target to have an optional type"});
@@ -1369,7 +1370,7 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
       result = lhs->accept(*this);
       checkAssignmentToStorage(result, node, baseType->getElementType(),
                                {.kind = "list element",
-                                .description = "list element of type",
+                                .description = "to list element of type",
                                 .compoundDescription = "list element type",
                                 .notOptionalMessage = "Null-coalescing assignment requires list "
                                                       "element type to be optional"});
@@ -1430,15 +1431,15 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
   }
   if (auto* deref = llvm::dyn_cast_if_present<UnaryOp>(lhs);
       deref != nullptr && deref->getOperator() == TokenType::STAR) {
-    typecheckStoreThroughPointer(result, node, deref, binaryOp);
+    typecheckStoreThroughPointer(result, node, deref);
     return result;
   }
   throw TypeCheckError(node->getSpan(), "Invalid assignment target");
 }
 
 auto Typechecker::typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& result,
-                                               const Assignment* node, const UnaryOp* deref,
-                                               std::optional<TokenType> binaryOp) -> void {
+                                               const Assignment* node, const UnaryOp* deref)
+    -> void {
   Type* pointerType = (result = deref->getExpression()->accept(*this))->getType();
   if (pointerType == nullptr || !pointerType->is(BaseType::TY_PTR) ||
       !pointerType->isRawPointer()) {
@@ -1457,29 +1458,14 @@ auto Typechecker::typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& re
                          "raw pointer values can be stored through `*`",
                          targetType->toString());
   }
-  TokenType const assignOp = node->getOperator();
-  if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
+  if (node->getOperator() == TokenType::NULL_COALESCE_EQUAL) {
     throw TypeCheckError(node->getSpan(),
                          "Null-coalescing assignment requires an optional target, got {}",
                          targetType->toString());
   }
-  visitExprWithExpectedType(result, node->getRightHandSide(), targetType);
-  Type* rhsType = result->getType();
-  if (binaryOp.has_value()) {
-    Type* resultType = typecheckBinaryOpResult(*binaryOp, targetType, rhsType, node->getSpan());
-    if (!isLosslesslyAssignableTo(resultType, targetType)) {
-      throw TypeCheckError(node->getSpan(),
-                           "Compound assignment result type {} is not assignable to pointee "
-                           "type {}",
-                           resultType->toString(), targetType->toString());
-    }
-  } else if (assignOp != TokenType::EQUAL) {
-    throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
-                         NAMEOF_ENUM(assignOp));
-  } else if (!isLosslesslyAssignableTo(rhsType, targetType)) {
-    throw TypeCheckError(node->getSpan(), "Cannot assign type {} through a pointer to {}",
-                         rhsType != nullptr ? rhsType->toString() : "void", targetType->toString());
-  }
+  checkAssignmentToStorage(
+      result, node, targetType,
+      {.description = "through a pointer to", .compoundDescription = "pointee type"});
 }
 
 // Break targets are not tracked here; codegen enforces them.
@@ -1626,25 +1612,23 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
 }
 
 auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
+  TokenType const op = node->getOperator();
   std::unique_ptr<lesma::Value> result;
-  result = node->getLeft()->accept(*this);
-  std::unique_ptr<Value> left = std::move(result);
+  std::unique_ptr<Value> left = node->getLeft()->accept(*this);
   bool pushedConditionNarrowing = false;
-  if (node->getOperator() == TokenType::AND || node->getOperator() == TokenType::OR) {
+  if (op == TokenType::AND || op == TokenType::OR) {
     std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
                        UnionNarrowingStableKeyEq>
         conditionNarrowing;
-    bool const assumeLeftTrue = node->getOperator() == TokenType::AND;
-    collectUnionNarrowingForConditionAssumption(result, node->getLeft(), assumeLeftTrue,
+    collectUnionNarrowingForConditionAssumption(result, node->getLeft(), op == TokenType::AND,
                                                 conditionNarrowing);
     if (!conditionNarrowing.empty()) {
       unionNarrowingStack.push_back(std::move(conditionNarrowing));
       pushedConditionNarrowing = true;
     }
   }
-  if (Type* payload = node->getOperator() == TokenType::NULL_COALESCE
-                          ? getOptionalPayloadType(left->getType())
-                          : nullptr;
+  if (Type* payload =
+          op == TokenType::NULL_COALESCE ? getOptionalPayloadType(left->getType()) : nullptr;
       payload != nullptr) {
     // `find(k) ?? []`: the default is typed by the optional's payload, as an initializer is by a
     // declared type.
@@ -1656,8 +1640,15 @@ auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     unionNarrowingStack.pop_back();
   }
   std::unique_ptr<Value> right = std::move(result);
-  auto getNullableStorageTypeForComparison = [this, &result](const Expression* expr,
-                                                             Type* currentType) -> Type* {
+  Type* leftTypeForCheck = left->getType();
+  Type* rightTypeForCheck = right->getType();
+  // `x == null` where flow narrowing proved `x` not null: checked against `x`'s nullable storage
+  // type, with a warning that the result is known.
+  auto isNil = [](const Expression* expr) {
+    auto const* lit = llvm::dyn_cast_if_present<Literal>(expr);
+    return lit != nullptr && lit->getType() == TokenType::NIL;
+  };
+  auto nullableStorageType = [this, &result](const Expression* expr, Type* currentType) -> Type* {
     if (expr == nullptr || currentType == nullptr || isNullableType(currentType)) {
       return nullptr;
     }
@@ -1665,101 +1656,59 @@ auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
         root != nullptr && root->getType() != nullptr && isNullableType(root->getType())) {
       return root->getType();
     }
-    if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
-      Type* storageType =
-          assignmentStorageTypeForDotLhs(result, const_cast<DotOp*>(dot), currentType);
-      if (storageType != nullptr && isNullableType(storageType)) {
-        return storageType;
-      }
-    }
-    return nullptr;
+    auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr);
+    Type* storageType =
+        dot != nullptr ? assignmentStorageTypeForDotLhs(result, dot, currentType) : nullptr;
+    return storageType != nullptr && isNullableType(storageType) ? storageType : nullptr;
   };
-  auto const* leftNullLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
-  auto const* rightNullLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
-  bool const leftIsNull = leftNullLit != nullptr && leftNullLit->getType() == TokenType::NIL;
-  bool const rightIsNull = rightNullLit != nullptr && rightNullLit->getType() == TokenType::NIL;
-  Type* leftTypeForCheck = left->getType();
-  Type* rightTypeForCheck = right->getType();
-  bool emitAlwaysFalseWarning = false;
-  bool emitAlwaysTrueWarning = false;
-  if (node->getOperator() == TokenType::EQUAL_EQUAL ||
-      node->getOperator() == TokenType::BANG_EQUAL) {
-    if (rightIsNull) {
-      if (Type* nullableStorage =
-              getNullableStorageTypeForComparison(node->getLeft(), left->getType())) {
-        leftTypeForCheck = nullableStorage;
-        emitAlwaysFalseWarning = node->getOperator() == TokenType::EQUAL_EQUAL;
-        emitAlwaysTrueWarning = node->getOperator() == TokenType::BANG_EQUAL;
-      }
-    } else if (leftIsNull) {
-      if (Type* nullableStorage =
-              getNullableStorageTypeForComparison(node->getRight(), right->getType())) {
-        rightTypeForCheck = nullableStorage;
-        emitAlwaysFalseWarning = node->getOperator() == TokenType::EQUAL_EQUAL;
-        emitAlwaysTrueWarning = node->getOperator() == TokenType::BANG_EQUAL;
-      }
+  Type* knownNullComparison = nullptr;
+  if (op == TokenType::EQUAL_EQUAL || op == TokenType::BANG_EQUAL) {
+    if (isNil(node->getRight())) {
+      knownNullComparison = nullableStorageType(node->getLeft(), left->getType());
+      leftTypeForCheck = knownNullComparison != nullptr ? knownNullComparison : leftTypeForCheck;
+    } else if (isNil(node->getLeft())) {
+      knownNullComparison = nullableStorageType(node->getRight(), right->getType());
+      rightTypeForCheck = knownNullComparison != nullptr ? knownNullComparison : rightTypeForCheck;
     }
   }
-  Type* resultType = typecheckBinaryOpResult(node->getOperator(), leftTypeForCheck,
-                                             rightTypeForCheck, node->getSpan());
-  if (emitAlwaysFalseWarning) {
-    emitWarning(node->getSpan(), "Comparison is always false after flow narrowing");
-  } else if (emitAlwaysTrueWarning) {
-    emitWarning(node->getSpan(), "Comparison is always true after flow narrowing");
+  Type* resultType =
+      typecheckBinaryOpResult(op, leftTypeForCheck, rightTypeForCheck, node->getSpan());
+  if (knownNullComparison != nullptr) {
+    emitWarning(node->getSpan(), op == TokenType::EQUAL_EQUAL
+                                     ? "Comparison is always false after flow narrowing"
+                                     : "Comparison is always true after flow narrowing");
   }
-  auto extractConstantShiftCount = [](const Expression* expr) -> std::optional<long long> {
-    if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
-      if (lit->getType() == TokenType::INTEGER) {
-        if (auto v = parseLesmaIntegerLiteral(lit->getValue())) {
-          return *v;
-        }
-        throw TypeCheckError(expr->getSpan(), "Invalid shift count literal");
-      }
-      return std::nullopt;
-    }
-    if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr)) {
-      if (unary->getOperator() != TokenType::MINUS) {
-        return std::nullopt;
-      }
-      auto const* lit = llvm::dyn_cast_if_present<Literal>(unary->getExpression());
-      if (lit == nullptr || lit->getType() != TokenType::INTEGER) {
-        return std::nullopt;
-      }
-      if (auto v = parseLesmaIntegerLiteral(lit->getValue())) {
-        return -*v;
-      }
-      throw TypeCheckError(expr->getSpan(), "Invalid shift count literal");
-    }
-    return std::nullopt;
-  };
-  if ((node->getOperator() == TokenType::SLASH || node->getOperator() == TokenType::MOD) &&
-      left->getType() != nullptr && right->getType() != nullptr &&
-      !left->getType()->is(BaseType::TY_GENERIC) && !right->getType()->is(BaseType::TY_GENERIC)) {
+  bool const concreteOperands = left->getType() != nullptr && right->getType() != nullptr &&
+                                !left->getType()->is(BaseType::TY_GENERIC) &&
+                                !right->getType()->is(BaseType::TY_GENERIC);
+  if ((op == TokenType::SLASH || op == TokenType::MOD) && concreteOperands) {
     auto* zeroLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
     if (zeroLit != nullptr && zeroLit->getType() == TokenType::INTEGER) {
       auto const z = parseLesmaIntegerLiteral(zeroLit->getValue());
-      if (z.has_value() && *z == 0) {
-        Type* unified = getExtendedType(left->getType(), right->getType());
-        if (unified != nullptr && unified->is(BaseType::TY_INT)) {
-          throw TypeCheckError(node->getSpan(), "Division or remainder by zero");
-        }
+      Type* unified = z == 0 ? getExtendedType(left->getType(), right->getType()) : nullptr;
+      if (unified != nullptr && unified->is(BaseType::TY_INT)) {
+        throw TypeCheckError(node->getSpan(), "Division or remainder by zero");
       }
     }
   }
-  if ((node->getOperator() == TokenType::SHIFT_LEFT ||
-       node->getOperator() == TokenType::SHIFT_RIGHT) &&
-      resultType != nullptr && resultType->is(BaseType::TY_INT) && left->getType() != nullptr &&
-      right->getType() != nullptr && !left->getType()->is(BaseType::TY_GENERIC) &&
-      !right->getType()->is(BaseType::TY_GENERIC)) {
-    if (auto count = extractConstantShiftCount(node->getRight()); count.has_value()) {
-      if (*count < 0 || static_cast<unsigned long long>(*count) >= resultType->getIntWidth()) {
-        throw TypeCheckError(node->getSpan(), "Shift count {} is out of range for {}-bit integer",
-                             *count, resultType->getIntWidth());
-      }
+  if ((op == TokenType::SHIFT_LEFT || op == TokenType::SHIFT_RIGHT) && concreteOperands &&
+      resultType != nullptr && resultType->is(BaseType::TY_INT) &&
+      isIntegerLiteral(node->getRight())) {
+    // A constant count (`x << 3`, `x >> -1`) must be within the integer's width.
+    const Expression* count = node->getRight();
+    auto const* unary = llvm::dyn_cast<UnaryOp>(count);
+    auto const* lit = llvm::cast<Literal>(unary != nullptr ? unary->getExpression() : count);
+    std::optional<long long> value = parseLesmaIntegerLiteral(lit->getValue());
+    if (!value.has_value()) {
+      throw TypeCheckError(count->getSpan(), "Invalid shift count literal");
+    }
+    long long const shift = unary != nullptr ? -*value : *value;
+    if (shift < 0 || static_cast<unsigned long long>(shift) >= resultType->getIntWidth()) {
+      throw TypeCheckError(node->getSpan(), "Shift count {} is out of range for {}-bit integer",
+                           shift, resultType->getIntWidth());
     }
   }
-  result = std::make_unique<Value>(resultType);
-  return result;
+  return std::make_unique<Value>(resultType);
 }
 
 auto Typechecker::nonNegativeIndexLiteral(const Expression* index, bool tuple)
@@ -2316,64 +2265,47 @@ auto Typechecker::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value
 auto Typechecker::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   Type* expectedType = currentExpectedType();
+  std::vector<Field*> const expectedFields =
+      expectedType != nullptr && expectedType->is(BaseType::TY_TUPLE) ? expectedType->getFields()
+                                                                      : std::vector<Field*>{};
   std::vector<Expression*> const els = node->getElements();
-  std::vector<Type*> elemTypes;
-  elemTypes.reserve(els.size());
+  std::vector<std::unique_ptr<Field>> fields;
+  std::string displayName = "tuple<";
   for (size_t i = 0; i < els.size(); ++i) {
-    Type* expectedElem = nullptr;
-    if (expectedType != nullptr && expectedType->is(BaseType::TY_TUPLE)) {
-      std::vector<Field*> const fs = expectedType->getFields();
-      if (i < fs.size()) {
-        expectedElem = fs[i]->type;
-      }
-    }
-    visitExprWithExpectedType(result, els[i], expectedElem);
+    visitExprWithExpectedType(result, els[i],
+                              i < expectedFields.size() ? expectedFields[i]->type : nullptr);
     Type* t = result->getType();
     if (t == nullptr) {
       throw TypeCheckError(els[i]->getSpan(), "Tuple element has unknown type");
     }
-    elemTypes.push_back(t);
-  }
-  std::vector<std::unique_ptr<Field>> fields;
-  std::string displayName = "tuple<";
-  for (size_t i = 0; i < elemTypes.size(); ++i) {
-    if (i > 0) {
-      displayName += ", ";
-    }
-    displayName += elemTypes[i]->toString();
-    fields.push_back(std::make_unique<Field>("_" + std::to_string(i), elemTypes[i]));
+    displayName += (i > 0 ? ", " : "") + t->toString();
+    fields.push_back(std::make_unique<Field>("_" + std::to_string(i), t));
   }
   displayName += ">";
   auto tup = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
   tup->setDisplayName(displayName);
   Type* cached = cacheType(std::move(tup));
-  if (expectedType != nullptr) {
-    if (expectedType->is(BaseType::TY_TUPLE)) {
-      std::vector<Field*> const expFields = expectedType->getFields();
-      if (expFields.size() != elemTypes.size()) {
-        throw TypeCheckError(node->getSpan(),
-                             "Tuple literal type {} is not compatible with expected {}",
-                             cached->toString(), expectedType->toString());
-      }
-      for (size_t i = 0; i < elemTypes.size(); ++i) {
-        Type* toElem = expFields[i]->type;
-        if (toElem == nullptr) {
-          continue;
-        }
-        if (!isAssignableTo(elemTypes[i], toElem)) {
-          throw TypeCheckError(els[i]->getSpan(), "Tuple element type {} is not assignable to {}",
-                               elemTypes[i]->toString(), toElem->toString());
-        }
-      }
-    } else if (!isLosslesslyAssignableTo(cached, expectedType)) {
+  if (expectedType != nullptr && expectedType->is(BaseType::TY_TUPLE)) {
+    if (expectedFields.size() != els.size()) {
       throw TypeCheckError(node->getSpan(),
                            "Tuple literal type {} is not compatible with expected {}",
                            cached->toString(), expectedType->toString());
     }
+    std::vector<Field*> const elemFields = cached->getFields();
+    for (size_t i = 0; i < elemFields.size(); ++i) {
+      Type* toElem = expectedFields[i]->type;
+      if (toElem != nullptr && !isAssignableTo(elemFields[i]->type, toElem)) {
+        throw TypeCheckError(els[i]->getSpan(), "Tuple element type {} is not assignable to {}",
+                             elemFields[i]->type->toString(), toElem->toString());
+      }
+    }
+  } else if (expectedType != nullptr && !isLosslesslyAssignableTo(cached, expectedType)) {
+    throw TypeCheckError(node->getSpan(),
+                         "Tuple literal type {} is not compatible with expected {}",
+                         cached->toString(), expectedType->toString());
   }
   node->setResolvedType(cached);
-  result = std::make_unique<Value>(cached);
-  return result;
+  return std::make_unique<Value>(cached);
 }
 
 auto Typechecker::stringLiteralType(llvm::SMRange span) -> Type* {

@@ -426,8 +426,7 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;
   /** `*p = v` / `*p += v`: \p deref is the target; checks the pointer, pointee and value. */
   auto typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& result, const Assignment* node,
-                                    const UnaryOp* deref, std::optional<TokenType> binaryOp)
-      -> void;
+                                    const UnaryOp* deref) -> void;
   /** Declared/storage type for a dot-assignment target, not the flow-narrowed read type. */
   [[nodiscard]] auto assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& result,
                                                     const DotOp* lhs, Type* fallbackType) -> Type*;
