@@ -35,16 +35,6 @@
 using namespace lesma;
 
 template <typename F>
-void lesma::Driver::maybeTimed(Timer* timerPtr, const std::string& label, F&& fn) {
-  if (timerPtr != nullptr) {
-    timerPtr->measure(label, std::forward<F>(fn));
-  } else {
-    llvm::TimeTraceScope const traceScope(label);
-    std::forward<F>(fn)();
-  }
-}
-
-template <typename F>
 void lesma::Driver::maybeTimedFile(Timer* timerPtr, const std::string& phase,
                                    const std::string& fileLabel, F&& fn) {
   if (timerPtr != nullptr) {
@@ -71,41 +61,17 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
   AnalysisResult result;
   result.suppressWarnings = options->suppressWarnings;
   bool const buildIndex = options->buildIndex;
-  if (options->sourceType == SourceType::FILE) {
-    result.mainFilePath = options->source;
-  } else {
-    result.mainFilePath = options->implicitFilePath;
-  }
+  result.mainFilePath =
+      options->sourceType == SourceType::FILE ? options->source : options->implicitFilePath;
 
   auto srcMgr = std::make_shared<llvm::SourceMgr>();
   unsigned mainBufferId = 0;
-
-  try {
-    bool readFailed = false;
-    Driver::maybeTimedFile(phaseTimer, "Reading", result.mainFilePath, [&]() -> void {
-      if (options->sourceType == SourceType::FILE) {
-        auto buffer = llvm::MemoryBuffer::getFileAsStream(options->source);
-        if (!buffer) {
-          result.diagnostics.push_back(AnalysisDiagnostic{
-              .message = "Could not read file: " + options->source,
-              .span = llvm::SMRange(),
-              .severity = AnalysisDiagnosticSeverity::Error,
-          });
-          readFailed = true;
-          return;
-        }
-        mainBufferId = srcMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
-      } else {
-        auto buffer = llvm::MemoryBuffer::getMemBufferCopy(options->source);
-        mainBufferId = srcMgr->AddNewSourceBuffer(std::move(buffer), llvm::SMLoc());
-      }
-    });
-    if (readFailed) {
-      result.sourceMgr = std::move(srcMgr);
-      result.mainBufferId = mainBufferId;
-      return result;
-    }
-  } catch (const LesmaError& err) {
+  // Whichever stage stops the analysis, the result keeps the sources read so far.
+  auto keepSources = [&]() -> void {
+    result.sourceMgr = std::move(srcMgr);
+    result.mainBufferId = mainBufferId;
+  };
+  auto addError = [&](const LesmaError& err) -> void {
     result.diagnostics.push_back(AnalysisDiagnostic{
         .message = err.what(),
         .span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange(),
@@ -114,13 +80,35 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
         .spanBufferId = mainBufferId,
         .spanDisplayPath = result.mainFilePath,
     });
-    result.sourceMgr = std::move(srcMgr);
-    result.mainBufferId = mainBufferId;
-    return result;
-  }
+  };
 
   std::unique_ptr<Lexer> lexer;
+  std::unique_ptr<Parser> parser;
   try {
+    bool readFailed = false;
+    Driver::maybeTimedFile(phaseTimer, "Reading", result.mainFilePath, [&]() -> void {
+      std::unique_ptr<llvm::MemoryBuffer> buffer;
+      if (options->sourceType == SourceType::FILE) {
+        auto file = llvm::MemoryBuffer::getFileAsStream(options->source);
+        if (!file) {
+          result.diagnostics.push_back(AnalysisDiagnostic{
+              .message = "Could not read file: " + options->source,
+              .span = llvm::SMRange(),
+              .severity = AnalysisDiagnosticSeverity::Error,
+          });
+          readFailed = true;
+          return;
+        }
+        buffer = std::move(*file);
+      } else {
+        buffer = llvm::MemoryBuffer::getMemBufferCopy(options->source);
+      }
+      mainBufferId = srcMgr->AddNewSourceBuffer(std::move(buffer), llvm::SMLoc());
+    });
+    if (readFailed) {
+      keepSources();
+      return result;
+    }
     Driver::maybeTimedFile(phaseTimer, "Lexing", result.mainFilePath, [&]() -> void {
       lexer = std::make_unique<Lexer>(srcMgr, &result.diagnostics, result.mainFilePath);
       lexer->scanAll();
@@ -135,22 +123,6 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
         std::fflush(stdout);
       }
     });
-  } catch (const LesmaError& err) {
-    result.diagnostics.push_back(AnalysisDiagnostic{
-        .message = err.what(),
-        .span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange(),
-        .severity = AnalysisDiagnosticSeverity::Error,
-        .spanSourceMgr = srcMgr,
-        .spanBufferId = mainBufferId,
-        .spanDisplayPath = result.mainFilePath,
-    });
-    result.sourceMgr = std::move(srcMgr);
-    result.mainBufferId = mainBufferId;
-    return result;
-  }
-
-  std::unique_ptr<Parser> parser;
-  try {
     Driver::maybeTimedFile(phaseTimer, "Parsing", result.mainFilePath, [&]() -> void {
       parser = std::make_unique<Parser>(lexer->getTokens(), &result.diagnostics, srcMgr,
                                         mainBufferId, result.mainFilePath);
@@ -164,16 +136,8 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
       }
     });
   } catch (const LesmaError& err) {
-    result.diagnostics.push_back(AnalysisDiagnostic{
-        .message = err.what(),
-        .span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange(),
-        .severity = AnalysisDiagnosticSeverity::Error,
-        .spanSourceMgr = srcMgr,
-        .spanBufferId = mainBufferId,
-        .spanDisplayPath = result.mainFilePath,
-    });
-    result.sourceMgr = std::move(srcMgr);
-    result.mainBufferId = mainBufferId;
+    addError(err);
+    keepSources();
     return result;
   }
 
@@ -188,53 +152,26 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
   try {
     Driver::maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
                            [&]() -> void { typechecker.run(parser->getAst()); });
-    result.sourceMgr = std::move(srcMgr);
-    result.mainBufferId = mainBufferId;
-    result.parser = std::move(parser);
-    result.typeCache = typechecker.takeTypeCache();
-    result.rootScope = typechecker.takeRootScope();
-    result.specializedTypeEnv = typechecker.takeSpecializedTypeEnv();
-    result.specializedTypeToTemplate = typechecker.takeSpecializedTypeToTemplate();
-    result.specializedClassTypes = typechecker.takeSpecializedClassTypes();
-    result.importAliasToPath = typechecker.takeImportAliasToPath();
-    result.importedNameToSource = typechecker.takeImportedNameToSource();
-    result.importedModules = typechecker.takeImportedModules();
-    result.programImports = typechecker.takeProgramImports();
-    if (buildIndex) {
-      result.index =
-          buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
-                             result.sourceMgr.get(), result.mainBufferId, result.mainFilePath);
-    }
-    return result;
   } catch (const LesmaError& err) {
-    result.diagnostics.push_back(AnalysisDiagnostic{
-        .message = err.what(),
-        .span = err.getSpan().isValid() ? err.getSpan() : llvm::SMRange(),
-        .severity = AnalysisDiagnosticSeverity::Error,
-        .spanSourceMgr = srcMgr,
-        .spanBufferId = mainBufferId,
-        .spanDisplayPath = result.mainFilePath,
-    });
-    result.sourceMgr = std::move(srcMgr);
-    result.mainBufferId = mainBufferId;
-    result.parser = std::move(parser);
-    // Capture partial rootScope even if typecheck failed partway through
-    result.typeCache = typechecker.takeTypeCache();
-    result.rootScope = typechecker.takeRootScope();
-    result.specializedTypeEnv = typechecker.takeSpecializedTypeEnv();
-    result.specializedTypeToTemplate = typechecker.takeSpecializedTypeToTemplate();
-    result.specializedClassTypes = typechecker.takeSpecializedClassTypes();
-    result.importAliasToPath = typechecker.takeImportAliasToPath();
-    result.importedNameToSource = typechecker.takeImportedNameToSource();
-    result.importedModules = typechecker.takeImportedModules();
-    result.programImports = typechecker.takeProgramImports();
-    if (buildIndex) {
-      result.index =
-          buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
-                             result.sourceMgr.get(), result.mainBufferId, result.mainFilePath);
-    }
-    return result;
+    addError(err); // what was checked before the error is still taken below
   }
+  keepSources();
+  result.parser = std::move(parser);
+  result.typeCache = typechecker.takeTypeCache();
+  result.rootScope = typechecker.takeRootScope();
+  result.specializedTypeEnv = typechecker.takeSpecializedTypeEnv();
+  result.specializedTypeToTemplate = typechecker.takeSpecializedTypeToTemplate();
+  result.specializedClassTypes = typechecker.takeSpecializedClassTypes();
+  result.importAliasToPath = typechecker.takeImportAliasToPath();
+  result.importedNameToSource = typechecker.takeImportedNameToSource();
+  result.importedModules = typechecker.takeImportedModules();
+  result.programImports = typechecker.takeProgramImports();
+  if (buildIndex) {
+    result.index =
+        buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
+                           result.sourceMgr.get(), result.mainBufferId, result.mainFilePath);
+  }
+  return result;
 }
 
 auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> int {
