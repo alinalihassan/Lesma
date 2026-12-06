@@ -557,6 +557,15 @@ protected:
   /** Runtime libraries shipped with the compiler (Linux: compiler-rt's builtins): `lesma-runtime/`
    *  beside the executable or `../lib/lesma/runtime/`; empty if there are none. */
   [[nodiscard]] static auto runtimeLibraryDir() -> const std::string&;
+  /** \p besideExecutable in the compiler's directory, else `../lib/`\p installed (an install). */
+  [[nodiscard]] static auto directoryBesideCompiler(const std::filesystem::path& besideExecutable,
+                                                    const std::filesystem::path& installed)
+      -> std::string;
+  /** XXH3-128 of \p data as 32 hex digits. */
+  [[nodiscard]] static auto hash128Hex(llvm::StringRef data) -> std::string;
+  /** Run \p task(0 .. count-1) on a thread pool; the message of each task's LesmaError, if any. */
+  static auto runInParallel(size_t count, const char* threadName,
+                            llvm::function_ref<void(size_t)> task) -> std::vector<std::string>;
 
 public:
   /** Whether a program built with these settings uses the stdlib's shipped objects (without
