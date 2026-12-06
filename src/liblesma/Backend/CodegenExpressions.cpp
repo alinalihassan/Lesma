@@ -292,15 +292,7 @@ auto Codegen::comparesByReference(lesma::Type* finalType, lesma::Value* left, le
   if (l == nullptr || r == nullptr) {
     return false;
   }
-  auto derivesFrom = [](lesma::Type* sub, lesma::Type* base) -> bool {
-    for (lesma::Type* t = sub; t != nullptr; t = t->getClassSuperclass()) {
-      if (t->isEqual(base)) {
-        return true;
-      }
-    }
-    return false;
-  };
-  return derivesFrom(l, r) || derivesFrom(r, l);
+  return classDerivesFrom(l, r) || classDerivesFrom(r, l);
 }
 auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;

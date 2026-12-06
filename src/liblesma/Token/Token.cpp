@@ -31,6 +31,8 @@ static const std::unordered_map<std::string_view, TokenType> KEYWORDS = {
     {"false", TokenType::FALSE_},
     {"for", TokenType::FOR},
     {"defer", TokenType::DEFER},
+    {"async", TokenType::ASYNC},
+    {"await", TokenType::AWAIT},
     {"func", TokenType::FUNC},
     {"if", TokenType::IF},
     {"not", TokenType::NOT},

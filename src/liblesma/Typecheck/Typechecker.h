@@ -497,6 +497,11 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
+  /** Whether `await` accepts a value of \p type. */
+  [[nodiscard]] static auto isAwaitableType(Type* type) -> bool;
+  /** The `thread` module's intrinsics: `__thread_*`, `__atomic_*`, `__cpu_count`. */
+  auto visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
+                                     const std::vector<Type*>& argTypes) -> bool;
   auto visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                               const std::vector<Type*>& argTypes) -> bool;
   auto visitListMethodCall(std::unique_ptr<lesma::Value>& result, Type* listType, const DotOp* node,
@@ -603,6 +608,8 @@ class Typechecker final : public ASTVisitor {
                                         const std::vector<Type*>& methodArgTypes,
                                         llvm::SMRange span, Type* staticReceiverTemplate = nullptr);
   void handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  /** `x.deinit()` / `super.deinit()`: only the runtime calls it. */
+  static void rejectExplicitDeinitCall(const DotOp* node);
   void typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result, const DotOp* node);
   void typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
                                 FuncCall* fc, Type* base, bool dotLeftDenotesTypeName);
@@ -772,6 +779,8 @@ class Typechecker final : public ASTVisitor {
   /** When a class has no `func new`, register a constructor taking each field without a default. */
   void registerSynthesizedClassConstructor(const Class* node, Type* classTypePtr,
                                            SymbolTable* outerScope);
+  /** A class's `func deinit()`: no parameters, result, type parameters or `overload`. */
+  static void checkDeinitDeclaration(const FuncDecl* method);
   /** Merge superclass vtable slots with methods declared on \p classTy (see \c Class). */
   void mergeClassVtableOrder(const Class* node, Type* classTy, SymbolTable* methodLookupScope);
   /** Resolve an inherited method symbol for the same logical overload as \p derivedSym (walks

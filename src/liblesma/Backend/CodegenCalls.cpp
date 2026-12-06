@@ -524,6 +524,20 @@ auto Codegen::callNamedFunction(
     return git != genericFunctions.end() ? git->second : nullptr;
   };
   const FuncDecl* genericFuncTemplateForLookup = findTemplate(false);
+  // A method body calls generic free functions too (`spawn(...)` inside a method): such a call
+  // is resolved and specialized as outside any class.
+  Value* const enclosingSelfSymbol = selfSymbol;
+  llvm::scope_exit restoreEnclosingSelf(
+      [this, enclosingSelfSymbol] { selfSymbol = enclosingSelfSymbol; });
+  if (selfSymbol != nullptr && genericFuncTemplateForLookup == nullptr &&
+      typecheckCalleeFallback != nullptr &&
+      typecheckCalleeFallback->getDeclarationKind() != ValueDeclarationKind::METHOD &&
+      typecheckCalleeFallback->getType() != nullptr &&
+      typecheckCalleeFallback->getType()->is(BaseType::TY_FUNCTION) &&
+      !typecheckCalleeFallback->getType()->getGenericParams().empty()) {
+    selfSymbol = nullptr;
+    genericFuncTemplateForLookup = findTemplate(false);
+  }
   auto appendGenericBindingsForTemplate = [&](std::string& out) -> void {
     if (genericFuncTemplateForLookup == nullptr) {
       return;
@@ -600,11 +614,12 @@ auto Codegen::callNamedFunction(
       auto envIt = allocatedClassMonomorph != nullptr
                        ? specializedClassTypeEnvs.find(allocatedClassMonomorph)
                        : specializedClassTypeEnvs.end();
-      bool const monomorphIsConcrete =
-          envIt != specializedClassTypeEnvs.end() &&
-          llvm::all_of(envIt->second, [](const auto& entry) {
-            return entry.second == nullptr || !entry.second->is(BaseType::TY_GENERIC);
-          });
+      bool const monomorphIsConcrete = envIt != specializedClassTypeEnvs.end() &&
+                                       llvm::all_of(envIt->second, [](const auto& entry) {
+                                         // `Box<list<U>>` inside a generic function is not concrete
+                                         // either: specialize it for this instantiation.
+                                         return !SymbolTable::typeContainsGeneric(entry.second);
+                                       });
       classSym = monomorphIsConcrete
                      ? emitClassMonomorph(result, allocatedClassMonomorph, templateClass)
                      : specializeClass(result, templateClass, localParamTypes, explicitTypeArgs);
@@ -1604,6 +1619,15 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
   }
 
   setDebugLoc(node->getSpan());
+  if (node->isFromAsyncSyntax() && args.values.size() == 1U && paramsLLVM.size() == 1U) {
+    if (node->getName() == "__coro_begin") {
+      emitCoroutineBegin(node->getSpan(), args.values.front(), paramsLLVM.front());
+      return makeVoidValue();
+    }
+    if (node->getName() == "__coro_await") {
+      return emitCoroutineAwait(node->getSpan(), args.values.front(), paramsLLVM.front());
+    }
+  }
   if (isListIntrinsicName(node->getName())) {
     return genListIntrinsicCall(result, node, paramTypes, paramsLLVM);
   }

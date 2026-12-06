@@ -66,6 +66,7 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
       {TokenType::GREATER_EQUAL, ">="},
       {TokenType::AND, "and"},
       {TokenType::OR, "or"},
+      {TokenType::AWAIT, "await"},
       {TokenType::NOT, "not"},
       {TokenType::BANG, "!"},
       {TokenType::IS, "is"},
@@ -876,6 +877,9 @@ private:
     if (node->getIsStatic()) {
       parts.push_back(docText("static "));
     }
+    if (node->isAsync()) {
+      parts.push_back(docText("async "));
+    }
     parts.push_back(docText("func "));
     parts.push_back(formatFunctionName(node->getName(), node->getOverloadGlyphSpan().isValid()));
     parts.push_back(formatGenericParams(node->getGenericParamDecls()));
@@ -1071,7 +1075,10 @@ private:
         operandPrecedence = precedence(inner); // `not not x`
       }
       std::string op{operatorSpelling(unary->getOperator())};
-      return docs({docText(unary->getOperator() == TokenType::NOT ? op + " " : op),
+      return docs({docText(unary->getOperator() == TokenType::NOT ||
+                                   unary->getOperator() == TokenType::AWAIT
+                               ? op + " "
+                               : op),
                    formatExpression(unary->getExpression(), operandPrecedence)});
     }
     case ASTKind::MatchExpr:

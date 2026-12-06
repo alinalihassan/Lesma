@@ -222,6 +222,12 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
         typ = qualifiedSym->getType();
       }
     }
+    if (typ == nullptr && sym == nullptr && node->getResolvedSymbol() != nullptr) {
+      // A generic class instantiated here names a class of its own module that this module did
+      // not import (`Task<T>.__job() -> VoidTask` after `from thread import Task`).
+      sym = lookupClassStructSymbol(result, node->getResolvedSymbol()->getType());
+      typ = sym != nullptr ? sym->getType() : nullptr;
+    }
     if (typ == nullptr && sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
     }
@@ -237,6 +243,17 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     }
     if (sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
+    }
+    // `Task<void>` is the `thread` module's `VoidTask` class (as in the typechecker).
+    if (explicitTypeArgs.size() == 1U && explicitTypeArgs.front() != nullptr &&
+        explicitTypeArgs.front()->is(BaseType::TY_VOID) && sym->getType() != nullptr &&
+        sym->getType()->getDisplayName() == "Task<T>") {
+      if (Value* voidTask = threadModuleVoidTask(); voidTask != nullptr) {
+        getOrCreateLlvmType(voidTask->getType());
+        result = std::make_unique<Value>(*voidTask);
+        result->setType(voidTask->getType());
+        return result;
+      }
     }
     if (!explicitTypeArgs.empty()) {
       const Class* templateClass = nullptr;
@@ -735,6 +752,20 @@ auto Codegen::mergeImportedSpecializationState(ImportedSpecializationState const
   merge(codegenClassAstByDisplayName, imported.codegenClassAstByDisplayName);
   merge(codegenEnumAstByDisplayName, imported.codegenEnumAstByDisplayName);
   merge(genericFunctions, imported.genericFunctions);
+  // Also for a module some other module imported first: this one instantiates its templates too.
+  for (const auto& [key, fn] : imported.genericFunctions) {
+    if (!key.empty() && fn != nullptr) {
+      genericFunctions[key] = fn;
+    }
+  }
+  for (const auto& [owner, methods] : imported.genericMethods) {
+    auto& dest = genericMethods[owner];
+    for (const auto& [methodKey, methodAst] : methods) {
+      if (!methodKey.empty() && methodAst != nullptr) {
+        dest[methodKey] = methodAst;
+      }
+    }
+  }
   for (const auto& [owner, methods] : imported.genericMethods) {
     merge(genericMethods[owner], methods);
   }

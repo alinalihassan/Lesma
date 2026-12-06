@@ -1,0 +1,10 @@
+// `spawn` of a function with a result, imported by name: the `Task<int>` it instantiates here
+// names the module's `VoidTask`, which this file does not import.
+from thread import spawn
+
+let task = spawn(func() -> int {
+    return 21
+  })
+if task.join() * 2 != 42 {
+  exit(1)
+}

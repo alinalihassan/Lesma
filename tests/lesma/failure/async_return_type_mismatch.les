@@ -1,0 +1,6 @@
+// An async function's `return` is checked against its declared type.
+async func compute() -> int {
+  return "text"
+}
+
+print(await compute())

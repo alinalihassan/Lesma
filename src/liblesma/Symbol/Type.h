@@ -500,6 +500,10 @@ private:
     case BaseType::TY_GENERIC:
       return genericName;
     case BaseType::TY_CLASS:
+      // The `thread` module's task without a result is written `Task<void>`.
+      if (displayName == "VoidTask" && declarationFilePath.ends_with("thread.les")) {
+        return "Task<void>";
+      }
       return namedOr("Class");
     case BaseType::TY_ENUM:
       return namedOr("Enum");

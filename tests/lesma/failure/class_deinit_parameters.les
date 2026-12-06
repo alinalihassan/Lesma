@@ -1,0 +1,14 @@
+// `deinit` takes no parameters.
+class Handle {
+  var id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+
+  func deinit(reason: str) {
+    print(reason)
+  }
+}
+
+let h = Handle(1)

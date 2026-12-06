@@ -123,6 +123,8 @@ enum class TokenType : std::uint8_t {
   BREAK,
   CONTINUE,
   DEFER,
+  ASYNC,
+  AWAIT,
   AS,
   IS,
   IS_NOT,

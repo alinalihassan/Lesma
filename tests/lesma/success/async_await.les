@@ -1,0 +1,103 @@
+// `async func` runs as a task when called; `await` waits for its result.
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+async func slowFib(n: int) -> int {
+  return fib(n)
+}
+
+async func describe(name: str, n: int) -> str {
+  let value = await slowFib(n)
+  return "${name}=${value}"
+}
+
+class Account {
+  var balance: int
+
+  func new(balance: int) {
+    self.balance = balance
+  }
+
+  // No result: awaiting it only waits.
+  async func deposit(amount: int) {
+    self.balance += amount
+  }
+
+  async func projected(rate: int) -> int {
+    return self.balance * rate
+  }
+}
+
+async func pair<T>(item: T) -> list<T> {
+  return [item, item]
+}
+
+// Both run at the same time; `await` binds tighter than `+`.
+let a = slowFib(20)
+let b = slowFib(21)
+if await a + await b != 17711 {
+  exit(1)
+}
+// Awaiting again gives the same result.
+if await a != 6765 {
+  exit(2)
+}
+if await describe("fib", 10) != "fib=55" {
+  exit(3)
+}
+
+let account = Account(100)
+await account.deposit(50)
+if account.balance != 150 or await account.projected(2) != 300 {
+  exit(4)
+}
+if (await pair("x")).len() != 2 {
+  exit(5)
+}
+
+// A list of tasks, started together and collected in order.
+var tasks = [slowFib(5), slowFib(6), slowFib(7)]
+var total = 0
+for task in tasks {
+  total += await task
+}
+if total != 26 {
+  exit(6)
+}
+
+// Far more tasks than threads: each call suspends in `await` while its children run.
+async func countLeaves(depth: int) -> int {
+  if depth == 0 {
+    return 1
+  }
+  let left = countLeaves(depth - 1)
+  let right = countLeaves(depth - 1)
+  return await left + await right
+}
+
+if await countLeaves(11) != 2048 {
+  exit(7)
+}
+
+// Arguments stay alive for as long as the function runs, and defers run before it is done.
+async func joinWords(separator: str, words: list<str>) -> str {
+  defer words.clear()
+  let lengths = await pair(words.len())
+  return separator.join(words) + "${lengths[0]}"
+}
+
+var words = ["a", "b", "c"]
+if await joinWords("-", words) != "a-b-c3" or words.len() != 0 {
+  exit(8)
+}
+
+// A task nobody has awaited yet can be checked.
+let pending = slowFib(22)
+let value = await pending
+if not pending.isDone() or value != 17711 {
+  exit(9)
+}

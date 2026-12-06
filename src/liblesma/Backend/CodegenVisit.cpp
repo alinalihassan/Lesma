@@ -188,6 +188,9 @@ auto Codegen::bindFunctionParameters(llvm::Function* f, lesma::Value* value, llv
       existingParam->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       emitParameterDebugDeclare(f, param, paramName, argNo, declFile, declLine, param->getType(),
                                 nullptr);
+      if (coroutine.has_value()) {
+        ownCoroutineParameter(f, existingParam);
+      }
       continue;
     }
 
@@ -195,6 +198,7 @@ auto Codegen::bindFunctionParameters(llvm::Function* f, lesma::Value* value, llv
     llvm::Instruction* storeParam = builder->CreateStore(param, ptr);
     emitParameterDebugDeclare(f, ptr, paramName, argNo, declFile, declLine, param->getType(),
                               storeParam);
+    Value* paramSymbol = existingParam;
     if (existingParam != nullptr && existingParam->getLlvmValue() == nullptr) {
       if (retypeExisting) {
         existingParam->setType(field->type);
@@ -204,7 +208,11 @@ auto Codegen::bindFunctionParameters(llvm::Function* f, lesma::Value* value, llv
     } else {
       auto symbol = std::make_unique<Value>(field->name, field->type, ptr);
       symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      paramSymbol = symbol.get();
       scope->insertSymbol(std::move(symbol));
+    }
+    if (coroutine.has_value()) {
+      ownCoroutineParameter(f, paramSymbol);
     }
   }
 }
@@ -281,6 +289,13 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
   if (scope == nullptr) {
     scope = savedScope->createChildBlock(node->getName());
   }
+  std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
+  coroutine.reset();
+  if (node->isCoroutine()) {
+    coroutine.emplace();
+  }
+  llvm::scope_exit restoreCoroutine(
+      [this, &enclosingCoroutine] { coroutine = std::move(enclosingCoroutine); });
   if (value->getLlvmValue() == nullptr) {
     throw CodegenError(node->getSpan(), "Function {} is declared but has no LLVM body",
                        node->getName());
@@ -317,6 +332,8 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
       builder->CreateUnreachable();
     }
   }
+
+  finishCoroutine();
 
   // Terminate every block: dead code after every path returned or broke out is unreachable, a
   // void function returns implicitly.
@@ -359,6 +376,11 @@ auto Codegen::defineLambdaFunction(std::unique_ptr<lesma::Value>& result, lesma:
   if (scope == nullptr) {
     scope = savedScope->createChildBlock("lambda_spec");
   }
+  // A lambda inside an async function is an ordinary function.
+  std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
+  coroutine.reset();
+  llvm::scope_exit restoreCoroutine(
+      [this, &enclosingCoroutine] { coroutine = std::move(enclosingCoroutine); });
   if (value->getLlvmValue() == nullptr) {
     throw CodegenError(node->getSpan(), "Lambda specialization has no LLVM function");
   }
@@ -481,6 +503,15 @@ auto Codegen::typeContainsUnboundGenericImpl(lesma::Type* type,
   if (type->is(BaseType::TY_UNION)) {
     return llvm::any_of(type->getUnionMembers(),
                         [&](lesma::Type* m) { return typeContainsUnboundGenericImpl(m, active); });
+  }
+  return false;
+}
+
+auto Codegen::classDerivesFrom(lesma::Type* sub, lesma::Type* base) -> bool {
+  for (lesma::Type* t = sub; t != nullptr; t = t->getClassSuperclass()) {
+    if (t->isEqual(base)) {
+      return true;
+    }
   }
   return false;
 }
@@ -685,13 +716,17 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
     std::unique_ptr<lesma::Value> valueResult;
     if (node->getValue() != nullptr) {
       valueResult = node->getValue()->accept(*this);
-      lesma::Type* valueType = valueResult->getType();
-      if (type->is(BaseType::TY_CLASS) && valueType != nullptr) {
-        if (valueType->is(BaseType::TY_CLASS)) {
-          type = valueType;
-        } else if (isLesmaPtrToClass(valueType)) {
-          type = valueType->getElementType();
-        }
+      // The value's class refines the symbol's (`Box<int>` for typecheck's `Box<T>`), except
+      // that a variable declared as a base class (`var x: Base = Derived()`) stays one, so a
+      // `Base` can be stored in it later.
+      lesma::Type* valueClass = valueResult->getType();
+      if (valueClass != nullptr && valueClass->is(BaseType::TY_PTR)) {
+        valueClass = valueClass->getElementType();
+      }
+      if (type->is(BaseType::TY_CLASS) && valueClass != nullptr &&
+          valueClass->is(BaseType::TY_CLASS) &&
+          (valueClass->isEqual(type) || !classDerivesFrom(valueClass, type))) {
+        type = valueClass;
       }
     }
     if (valueResult != nullptr && valueResult->getType() != nullptr &&
@@ -1432,7 +1467,8 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   capTypes.reserve(caps.size());
   for (Value* cap : caps) {
     Value* site = cap;
-    if (specializing) {
+    // `self` too: the typechecker's symbol for it is not the one the method body binds.
+    if (specializing || cap->getLlvmValue() == nullptr) {
       if (Value* found = scope->lookup(cap->getName()); found != nullptr) {
         site = found;
       }
@@ -1487,6 +1523,11 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   llvm::BasicBlock* resumeBlock = builder->GetInsertBlock();
   SymbolTable* savedScope = scope;
   Value* savedCurrentFunction = currentFunction;
+  // A lambda inside an async function is an ordinary function.
+  std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
+  coroutine.reset();
+  llvm::scope_exit restoreCoroutine(
+      [this, &enclosingCoroutine] { coroutine = std::move(enclosingCoroutine); });
   SymbolTable* body = remapCodegenTemplateBodyScope(resolved->getBodyScope());
   scope = body != nullptr ? body : savedScope;
   beginFunctionBody(resolved, f);

@@ -1,7 +1,7 @@
 ---
 title: Classes & OOP
 description: |
-  Classes, constructors, synthesized and private constructors, fields, methods, static members, inheritance, and object construction.
+  Classes, constructors, synthesized and private constructors, fields, methods, static members, inheritance, object construction, and deinitializers.
 category: Language
 ---
 
@@ -230,6 +230,49 @@ class Loud: Base {
 Default arguments come from the type a call is made through, as in C++ or Swift: if `Base` declared `func describe(suffix: str = ".")` and `Child` overloads it with `suffix: str = "?"`, then `child.describe()` passes `"?"`, while the same object reached as a `Base` value passes `"."` (and still runs `Child`'s body).
 
 Deeper inheritance works the same way: each subclass that redefines `bump` uses **`overload func bump()`**. Method lookup picks the **most specific** receiver type that matches the call.
+
+## Deinitializers
+
+Objects are reference counted. When the last reference to an object goes away (a local goes out of
+scope, a variable or list slot is overwritten, the object holding it is destroyed), Lesma frees it.
+A class can run code at that moment with **`func deinit()`**, for example to close a file or a
+native handle it owns:
+
+```les
+class TempFile {
+    let path: str
+
+    func new(path: str) {
+        self.path = path
+        file.write(path, "")
+    }
+
+    func deinit() {
+        file(self.path).delete()
+    }
+}
+
+func work() {
+    let scratch = TempFile("scratch.txt")
+    // ... use scratch ...
+}   // scratch.txt is deleted here
+
+work()
+```
+
+- `deinit` takes no parameters and returns nothing. It runs **exactly once**, and only the runtime
+  calls it: `obj.deinit()` and `super.deinit()` are compile errors.
+- The object's fields are still there while it runs; they are released afterwards.
+- In a class hierarchy, every class's `deinit` runs, the subclass's first and then each base's, so
+  a subclass does not override (or `overload`) its base's `deinit`.
+- Generic classes may declare one; it runs for every specialization.
+- It runs on whichever thread drops the last reference, which may be a worker thread when objects
+  are shared with [`spawn`](/docs/guides/threads) or `async` functions. Guard shared state it touches
+  with a `Mutex` or an `AtomicInt`.
+- `self` may be used freely inside `deinit` (call methods, pass it to functions), but must not be
+  kept: storing it in a list, a global or another object would leave a reference to freed memory, so
+  the program stops with a runtime error instead.
+- Only classes have deinitializers; enum values do not.
 
 ## Next steps
 

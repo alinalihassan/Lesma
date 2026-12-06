@@ -312,7 +312,8 @@ auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDec
   // Operators run from generic code too (`list<T>.sort` uses `<`), overrides through the
   // base class, and trait methods through the trait (`str()` of Display in `"${x}"`): none of
   // those calls mark the method itself.
-  if (method->getName().starts_with("__operator_") || method->getDeclaresOverload()) {
+  if (method->getName().starts_with("__operator_") || method->getDeclaresOverload() ||
+      method->getName() == "deinit") {
     return true;
   }
   for (const std::string& traitName : classNode->getImplTraitNames()) {
@@ -404,6 +405,11 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
   currentEnumType = enumTypePtr;
   currentClassExported = node->isExported();
   for (FuncDecl* func : node->getMethods()) {
+    if (func->getName() == "deinit") {
+      throw TypeCheckError(func->getNameSpan(),
+                           "Only classes can declare `deinit`; enum values are not destroyed one "
+                           "by one");
+    }
     scope = scope->createChildBlock("enum_method");
     if (!func->getIsStatic()) {
       scope->insertSymbol(makeSymbol("self", enumTypePtr, ValueCategory::ADDRESSABLE_STORAGE,
@@ -465,6 +471,23 @@ void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* c
   }
 }
 
+void Typechecker::checkDeinitDeclaration(const FuncDecl* method) {
+  if (method->getIsStatic()) {
+    throw TypeCheckError(method->getNameSpan(), "`deinit` cannot be static: it runs on an object");
+  }
+  const TypeExpr* ret = method->getReturnType();
+  if (!method->getParameters().empty() || !method->getGenericParams().empty() ||
+      (ret != nullptr && ret->getType() != TokenType::VOID_TYPE)) {
+    throw TypeCheckError(method->getNameSpan(),
+                         "`deinit` takes no parameters and returns nothing: `func deinit()`");
+  }
+  if (method->getDeclaresOverload()) {
+    throw TypeCheckError(method->getNameSpan(),
+                         "`deinit` does not override: every class in a hierarchy runs its own, "
+                         "the subclass's first; remove `overload`");
+  }
+}
+
 void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
                                         SymbolTable* methodLookupScope) {
   std::vector<std::string> order;
@@ -476,6 +499,13 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
     }
   }
   for (FuncDecl* m : node->getMethods()) {
+    if (m->getName() == "deinit") {
+      // The class's destroy function calls it when the last reference goes away (see
+      // Codegen::emitClassDeinitCalls). Every class in a chain runs its own, so it is not
+      // virtual and never overrides the base's.
+      checkDeinitDeclaration(m);
+      continue;
+    }
     if (m->getName() == "new" || m->getIsStatic()) {
       continue;
     }
@@ -685,6 +715,8 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
     if (!func->getIsStatic()) {
       auto selfSym = std::make_unique<Value>("self", selfPtrType);
       selfSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      // A parameter like the others: a lambda in the method captures it.
+      selfSym->setDeclarationKind(ValueDeclarationKind::PARAMETER);
       scope->insertSymbol(std::move(selfSym));
     }
     result = func->accept(*this);

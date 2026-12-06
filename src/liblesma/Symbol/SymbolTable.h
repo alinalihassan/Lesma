@@ -125,6 +125,9 @@ public:
                                                    const std::vector<Type*>& argTypes,
                                                    size_t firstFormal) -> Type*;
 
+  /** Whether \p type is or mentions (in arguments, elements, fields) a generic parameter. */
+  [[nodiscard]] static auto typeContainsGeneric(Type* type) -> bool;
+
 private:
   using ActivePairs = llvm::SmallVector<std::pair<Type*, Type*>, 8>;
 
@@ -150,7 +153,6 @@ private:
   [[nodiscard]] static auto superCallSelfPointerMatches(Type* formalTy, Type* argTy,
                                                         Type* staticSuperType) -> bool;
   [[nodiscard]] static auto receiverClassTypeForMethodFn(Type* fnTy) -> Type*;
-  [[nodiscard]] static auto typeContainsGeneric(Type* type) -> bool;
   [[nodiscard]] static auto rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> int;
 
   static auto matchGenericParameter(Type* formalTy, Type* argTy,

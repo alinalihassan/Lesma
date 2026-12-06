@@ -1,0 +1,8 @@
+// `deinit` returns nothing.
+class Handle {
+  func deinit() -> bool {
+    return true
+  }
+}
+
+let h = Handle()

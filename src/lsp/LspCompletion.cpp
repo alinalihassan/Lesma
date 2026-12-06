@@ -819,11 +819,11 @@ public:
   }
 
   void appendKeywords() {
-    static constexpr std::array<std::string_view, 29> KEYWORDS = {
-        "and",    "as",     "break", "class", "continue", "defer",    "else",    "enum",
-        "export", "extern", "for",   "func",  "from",     "if",       "import",  "in",
-        "is",     "let",    "match", "not",   "or",       "overload", "private", "return",
-        "static", "super",  "this",  "var",   "while",
+    static constexpr std::array<std::string_view, 31> KEYWORDS = {
+        "async",   "await",  "and",    "as",     "break", "class", "continue", "defer",
+        "else",    "enum",   "export", "extern", "for",   "func",  "from",     "if",
+        "import",  "in",     "is",     "let",    "match", "not",   "or",       "overload",
+        "private", "return", "static", "super",  "this",  "var",   "while",
     };
     static constexpr std::array<std::string_view, 3> LITERALS = {"false", "null", "true"};
     static constexpr std::array<std::string_view, 11> BUILTIN_TYPES = {

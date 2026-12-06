@@ -1,0 +1,31 @@
+// Deinits of classes from another module run for objects made in either module, for
+// specializations made here, and for a subclass declared here.
+import "class_deinit_module_mod.les" as res
+from "class_deinit_module_mod.les" import Handle, Holder
+
+class Logged : Handle {
+  func new(name: str) {
+    super.new(self, name)
+  }
+
+  func deinit() {
+    res.closed.push("logged ${self.name}")
+  }
+}
+
+func work() {
+  let a = Handle("a")
+  let b = res.open("b")
+  let c = Logged("c")
+  let h = Holder<int>(1)
+}
+work()
+let want = ["holder 1", "logged c", "c", "b", "a"]
+if res.closed.len() != want.len() {
+  exit(1)
+}
+for i in range(0, want.len()) {
+  if res.closed[i] != want[i] {
+    exit(2)
+  }
+}

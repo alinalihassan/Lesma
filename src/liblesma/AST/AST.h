@@ -360,6 +360,10 @@ public:
       : Node(loc), children(std::move(children)) {}
 
   [[nodiscard]] auto getChildren() const -> NodeList<Statement> { return children; }
+  auto addChild(std::unique_ptr<Statement> ast) -> void { children.push_back(std::move(ast)); }
+  auto insertChild(size_t at, std::unique_ptr<Statement> ast) -> void {
+    children.insert(children.begin() + static_cast<std::ptrdiff_t>(at), std::move(ast));
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -812,6 +816,11 @@ class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl> {
   /** Class body: must be true to override an inherited instance method (same name + parameters). */
   bool declaresOverload = false;
   bool bodySkipped = false;
+  /** Declared `async func`, as the formatter's parse keeps it. */
+  bool asyncFunc = false;
+  /** An `async func` after Parser::lowerAsyncBody: a function returning its task, emitted as a
+   *  coroutine (Codegen::emitCoroutineBegin). */
+  bool coroutine = false;
   /** Class body: no implicit `self` (`static func`). */
   bool isStatic = false;
   /** Set by typechecker: the symbol for this overload (used by LSP for hover/definition). */
@@ -852,6 +861,10 @@ public:
    *  generate it. */
   [[nodiscard]] auto isBodySkipped() const -> bool { return bodySkipped; }
   auto markBodySkipped() -> void { bodySkipped = true; }
+  [[nodiscard]] auto isAsync() const -> bool { return asyncFunc; }
+  auto markAsync() -> void { asyncFunc = true; }
+  [[nodiscard]] auto isCoroutine() const -> bool { return coroutine; }
+  auto markCoroutine() -> void { coroutine = true; }
   [[nodiscard]] auto getVarArgs() const -> bool { return varargs; }
   [[nodiscard]] auto isExported() const -> bool { return exported; }
   /** Symbol for this declaration (set by typechecker; used by LSP for overload resolution). */
@@ -1029,6 +1042,10 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
   mutable Value* resolvedSymbol = nullptr;
   /** When true, codegen calls the base implementation (from `super.method(...)`). */
   mutable bool superDispatch = false;
+  /** A call the parser made for `async` / `await` (see Parser::parseUnary, lowerAsyncBody):
+   *  the `join()` of a top-level `await`, or a coroutine intrinsic, which such a call may name
+   *  outside the standard library. */
+  bool fromAsyncSyntax = false;
   /** `obj.f(x)` where `f` is a field holding a function (not a method): call its value. */
   mutable bool callsFieldValue = false;
   /** `f(x)` where `f` is an optional function narrowed to its function type (`if f is null
@@ -1047,6 +1064,8 @@ public:
            std::vector<std::unique_ptr<Expression>> arguments)
       : Node(loc), name(std::move(name)), explicitTypeArgs(std::move(explicitTypeArgs)),
         arguments(std::move(arguments)) {}
+  [[nodiscard]] auto isFromAsyncSyntax() const -> bool { return fromAsyncSyntax; }
+  auto markFromAsyncSyntax() -> void { fromAsyncSyntax = true; }
 
   [[nodiscard]] auto getName() const -> std::string { return name; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }

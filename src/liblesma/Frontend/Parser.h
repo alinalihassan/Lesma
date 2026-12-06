@@ -71,6 +71,10 @@ public:
    *  enums (FuncDecl::isBodySkipped): for stdlib modules whose shipped objects supply that code
    *  (Typechecker::skipStdlibFunctionBodies). */
   auto setSkipFunctionBodies(bool skip) -> void { skipFunctionBodies = skip; }
+  /** The alias the `thread` module has in a unit that uses `async` or `await`. */
+  static constexpr std::string_view ASYNC_MODULE_ALIAS = "__async";
+  /** The variable holding an async function's task. */
+  static constexpr std::string_view ASYNC_TASK_NAME = "__task";
 
 private:
   auto peek() -> Token* { return tokens[index]; }
@@ -143,6 +147,17 @@ private:
   bool inClass = false;
   bool inEnum = false;
   bool skipFunctionBodies = false;
+  /** Keep `async func` and `await` as written (FuncDecl::isAsync, a UnaryOp) instead of lowering
+   *  them to the `thread` module's calls: the formatter prints the source's syntax. */
+  bool keepAsyncSyntax = false;
+  /** Function bodies (declarations and lambdas) the parser is inside. */
+  unsigned functionDepth = 0;
+  /** Directly inside the body of an `async func` (not a lambda in it): `await` suspends. */
+  bool inAsyncBody = false;
+  bool asyncBodyReturnsValue = false;
+  /** The unit has an `async func` or an `await`: it imports the `thread` module (see
+   *  parseCompound). */
+  bool usesAsync = false;
   /** Calls of expressions so far (CallExpr): each one's FuncCall gets a unique name. */
   unsigned callExpressionCount = 0;
   /** Parsing the members of a generic class or enum (their bodies are never skipped). */
@@ -164,6 +179,18 @@ private:
   auto recoverFromParserError(const ParserError& err) -> void;
 
   auto parseCompound() -> std::unique_ptr<Compound>;
+  /** `func` or `async func` starting a declaration. */
+  auto atFunctionDeclaration() -> bool;
+  /** `async func f(a: A) -> R { body }` is the coroutine
+   *  `func f(a: A) -> Task<R> { let __task = Task<R>(); __coro_begin(__task); body }` on the
+   *  `thread` module (`VoidTask` for a null \p resultType, when it returns nothing), in which
+   *  `return x` is `return __task.__set(x)`. The type the function's callers see: */
+  auto asyncTaskType(std::unique_ptr<TypeExpr> resultType, llvm::SMRange span)
+      -> std::unique_ptr<TypeExpr>;
+  /** the statements added to its body: */
+  auto lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType) -> void;
+  /** and a use of its task. */
+  auto asyncTaskReference(llvm::SMRange span) -> std::unique_ptr<Expression>;
   /** `{ statements }`. With \p tailExpr (a block expression), a final expression directly before
    *  the `}` is stored there instead of becoming a statement. */
   auto parseBlock(std::unique_ptr<Expression>* tailExpr = nullptr) -> std::unique_ptr<Compound>;

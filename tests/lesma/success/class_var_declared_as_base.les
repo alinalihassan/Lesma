@@ -1,0 +1,100 @@
+// A variable declared as a base class holds any subclass and can be reassigned to the base or
+// another subclass; calls still dispatch on the object's class.
+var dropped: list<str> = []
+
+class Shape {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+
+  func sides() -> int {
+    return 0
+  }
+
+  func deinit() {
+    dropped.push(self.name)
+  }
+}
+
+class Square : Shape {
+  func new() {
+    super.new(self, "square")
+  }
+
+  overload func sides() -> int {
+    return 4
+  }
+}
+
+class Triangle : Shape {
+  func new() {
+    super.new(self, "triangle")
+  }
+
+  overload func sides() -> int {
+    return 3
+  }
+}
+
+class Cell<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func get() -> T {
+    return self.value
+  }
+}
+
+class Doubled<T> : Cell<T> {
+  func new(value: T) {
+    super.new(self, value)
+  }
+}
+
+func local() -> int {
+  var s: Shape = Square()
+  var total = s.sides()
+  s = Shape("plain")
+  total += s.sides()
+  s = Triangle()
+  total += s.sides()
+  return total
+}
+if local() != 7 {
+  exit(1)
+}
+if dropped.len() != 3
+  or dropped[0] != "square"
+  or dropped[1] != "plain"
+  or dropped[2] != "triangle" {
+  exit(2)
+}
+
+// Top-level, and used from a function: stored in a module global.
+var current: Shape = Triangle()
+
+func currentSides() -> int {
+  return current.sides()
+}
+if currentSides() != 3 {
+  exit(3)
+}
+current = Shape("base")
+if currentSides() != 0 or current.name != "base" {
+  exit(4)
+}
+current = Square()
+if currentSides() != 4 {
+  exit(5)
+}
+
+var cell: Cell<int> = Doubled<int>(5)
+cell = Cell<int>(6)
+if cell.get() != 6 {
+  exit(6)
+}

@@ -168,12 +168,13 @@ auto Typechecker::getOrCreateLambdaCaptureShadow(Value* outerSym, const std::str
 
 auto Typechecker::lambdaCaptureShadowFor(Value* sym, const std::string& name, llvm::SMRange span)
     -> Value* {
-  // A variable or parameter of an enclosing function (not a module global) used inside a lambda
-  // is captured: the lambda reads it through a shadow slot filled from its environment.
+  // A variable, loop variable or parameter of an enclosing function (not a module global) used
+  // inside a lambda is captured: the lambda reads it through a shadow slot filled from its
+  // environment.
   if (sym == nullptr || currentFunction == nullptr ||
       !currentFunction->getName().starts_with("__lambda_") ||
       (sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
-       sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER)) {
+       sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER && !sym->isLoopVariable())) {
     return nullptr;
   }
   SymbolTable* foundScope = scope;
@@ -853,6 +854,7 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   auto symbol = std::make_unique<Value>(node->getIdentifier()->getValue(), loopVarType,
                                         SymbolState::INITIALIZED);
   symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+  symbol->setLoopVariable(true);
   symbol->setMutable(false);
   symbol->setDeclarationSpan(node->getIdentifier()->getSpan());
   symbol->setDeclarationFilePath(mainFilePath);

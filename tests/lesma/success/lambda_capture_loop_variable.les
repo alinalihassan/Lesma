@@ -1,0 +1,33 @@
+// A lambda in a loop body captures the loop variable's current value.
+var adders: list<func(int) -> int> = []
+for n in range(0, 3) {
+  let scaled = n * 10
+  adders.push(func(x: int) -> int => x + n + scaled)
+}
+if adders[0](1) != 1 or adders[2](1) != 23 {
+  exit(1)
+}
+
+func namesWithIndex(names: list<str>) -> list<func() -> str> {
+  var out: list<func() -> str> = []
+  for name in names {
+    out.push(func() -> str => name + "!")
+  }
+  return out
+}
+
+let shouts = namesWithIndex(["a", "b"])
+if shouts[0]() != "a!" or shouts[1]() != "b!" {
+  exit(2)
+}
+
+// A loop entered again releases the item its previous run ended on (run with --arc-debug).
+var total = 0
+for group in [["x${total}", "yy"], ["zzz"]] {
+  for word in group {
+    total += word.len()
+  }
+}
+if total != 7 {
+  exit(3)
+}

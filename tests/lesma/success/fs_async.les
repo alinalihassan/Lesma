@@ -1,0 +1,55 @@
+// The fs module reads and writes files as tasks.
+import fs
+import thread
+
+let path = "lesma_fs_async_test.txt"
+if not await fs.write(path, "hello") {
+  exit(1)
+}
+if not await fs.exists(path) {
+  exit(2)
+}
+if not await fs.append(path, " world") {
+  exit(3)
+}
+let text = await fs.read(path)
+if text is null {
+  exit(4)
+} else {
+  if text != "hello world" {
+    exit(5)
+  }
+}
+
+// Several files at once, from an async function.
+async func roundTrip(name: str, copies: int) -> int {
+  var pending: list<thread.Task<bool>> = []
+  for i in range(0, copies) {
+    pending.push(fs.write("${name}.${i}", "copy ${i}"))
+  }
+  var written = 0
+  for task in pending {
+    if await task {
+      written += 1
+    }
+  }
+  var bytes = 0
+  for i in range(0, copies) {
+    let content = await fs.read("${name}.${i}")
+    if content is not null {
+      bytes += content.len()
+    }
+    await fs.delete("${name}.${i}")
+  }
+  return written * 1000 + bytes
+}
+
+if await roundTrip(path, 4) != 4024 {
+  exit(6)
+}
+if not await fs.delete(path) or await fs.exists(path) {
+  exit(7)
+}
+if await fs.read(path) is not null {
+  exit(8)
+}

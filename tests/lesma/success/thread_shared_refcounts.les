@@ -1,0 +1,41 @@
+// Objects shared between threads are retained and released concurrently; atomic refcounting keeps
+// the counts exact (run with --arc-debug to see zero live objects at exit).
+from thread import AtomicInt, Task, spawn
+
+class Node {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+
+var shared: list<Node> = []
+for i in range(0, 8) {
+  shared.push(Node("node${i}"))
+}
+let total = AtomicInt(0)
+var workers: list<Task<void>> = []
+for t in range(0, 4) {
+  workers.push(spawn(func() {
+          var k = 0
+          var local: list<Node> = []
+          while k < 20000 {
+            let n = shared[k % 8]
+            local.push(n)
+            if local.len() > 16 {
+              local.clear()
+            }
+            // Strings are refcounted too: `name` is retained and released on every pass.
+            let name = n.name
+            total.add(name.len())
+            k += 1
+          }
+        }))
+}
+for w in workers {
+  w.join()
+}
+if total.load() != 400000 {
+  exit(1)
+}

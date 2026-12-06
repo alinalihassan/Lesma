@@ -257,6 +257,10 @@ auto Codegen::emitSpecializedClassMembers(std::unique_ptr<lesma::Value>& result,
           buildClassMethodParamTypesForLookup(result, method);
       structSymbol->setConstructor(
           scope->lookupFunction("new", constructorParams, FunctionLookupKind::OVERLOAD_IDENTITY));
+    } else if (method->getName() == "deinit" && !method->getIsStatic()) {
+      specializedClassDeinits[classType] =
+          scope->lookupFunction("deinit", buildClassMethodParamTypesForLookup(result, method),
+                                FunctionLookupKind::OVERLOAD_IDENTITY);
     }
   }
   if (!hasConstructor) {

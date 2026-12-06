@@ -1,0 +1,10 @@
+// `await` suspends the function it is in, so that function must be async.
+async func compute() -> int {
+  return 1
+}
+
+func plain() -> int {
+  return await compute()
+}
+
+print(plain())

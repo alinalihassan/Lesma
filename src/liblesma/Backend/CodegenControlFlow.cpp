@@ -196,7 +196,9 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     llvm::AllocaInst* elemPtr = createAllocaInEntry(parentFct, allocaTy, loopVar->getName());
     loopVar->setLlvmValue(elemPtr);
     loopVar->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-    builder->CreateStore(llvm::Constant::getNullValue(allocaTy), elemPtr);
+    // Null once, at function entry: a loop entered again (nested in another loop) still holds
+    // the last item of its previous run, which its first iteration releases.
+    emitEntryNullInit(elemPtr, allocaTy);
     registerArcOwnedSlot(elemPtr, storedType, loopVar->getStoresFuncValuePair());
   }
   scope = savedScope;
@@ -437,6 +439,13 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
         createAllocaInEntry(builder->GetInsertBlock()->getParent(), actualReturnType, "ret.coerce");
     builder->CreateStore(retValue, retSlot);
     retValue = builder->CreateLoad(expectedReturnType, retSlot, "ret.coerced");
+  }
+  if (sameLlvmType && coroutine.has_value() && coroutine->handle != nullptr) {
+    emitReturnExitCleanups();
+    if (!builder->GetInsertBlock()->hasTerminator()) {
+      emitCoroutineReturn(node->getSpan(), result.get(), retValue);
+    }
+    return result;
   }
   emitRet(retValue);
   return result;

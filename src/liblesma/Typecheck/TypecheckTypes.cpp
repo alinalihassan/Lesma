@@ -563,6 +563,19 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     throw TypeCheckError(node->getSpan(), "Generic type {} expects {} type arguments, got {}",
                          node->getName(), genericParamNames.size(), explicitTypeArgs.size());
   }
+  // `Task<void>`, the task of an async function without a result, is the `thread` module's
+  // `VoidTask` class: a type parameter cannot be bound to `void`.
+  if (explicitTypeArgs.size() == 1U && explicitTypeArgs.front() != nullptr &&
+      explicitTypeArgs.front()->is(BaseType::TY_VOID) &&
+      classTemplate->getDisplayName() == "Task<T>" &&
+      Stdlib::contains(classTemplate->getDeclarationFilePath()) &&
+      classTemplate->getDeclarationFilePath() != mainFilePath) {
+    if (SymbolTable* threadScope = getOrTypecheckImport(Stdlib::modulePath("thread.les"))) {
+      if (Type* voidTask = threadScope->lookupType("VoidTask")) {
+        return materializeImportedType(voidTask);
+      }
+    }
+  }
   std::unordered_map<std::string, Type*> env;
   for (size_t i = 0; i < genericParamNames.size(); ++i) {
     env[genericParamNames[i]] = explicitTypeArgs[i];
