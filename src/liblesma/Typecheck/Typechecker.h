@@ -9,6 +9,9 @@
 #include <unordered_set>
 #include <vector>
 
+#include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
@@ -164,7 +167,6 @@ class Typechecker final : public ASTVisitor {
   /** Imported types materialized into this typechecker's cache so they outlive imported scopes. */
   std::unordered_map<Type*, Type*> importedTypeCopies;
   /** Guards recursive imported nominal materialization while trying canonical reuse. */
-  std::unordered_set<Type*> importedTypeMaterializationInProgress;
   std::vector<Type*> expectedTypes;
   /** Per `if` branch: stable storage identity → narrowed type for `is` / `is not` on unions. */
   std::vector<std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
@@ -316,11 +318,44 @@ class Typechecker final : public ASTVisitor {
       -> Type*;
   /** Substitute env into type (for fields); returns cached type. */
   auto substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env) -> Type*;
+  using ActiveTypes = llvm::SmallPtrSet<Type const*, 8>;
+  using ActiveTypePairs = llvm::SmallVector<std::pair<Type*, Type*>, 8>;
   auto substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env,
-                        std::set<Type const*>& active) -> Type*;
+                        ActiveTypes& active) -> Type*;
   auto tryReuseActiveSpecializedNominalType(Type* t,
                                             const std::unordered_map<std::string, Type*>& env,
-                                            std::set<Type const*>& active) -> Type*;
+                                            ActiveTypes& active) -> Type*;
+  /** The type arguments of nominal type \p t under \p env, by generic parameter name: its own
+   *  arguments substituted, or the env's binding when \p t is the template itself. Empty when a
+   *  parameter stays unbound. */
+  auto substitutedSpecializationEnv(Type* t, const std::vector<std::string>& genericParamNames,
+                                    const std::unordered_map<std::string, Type*>& env,
+                                    ActiveTypes& active)
+      -> std::optional<std::unordered_map<std::string, Type*>>;
+  /** The template \p type specializes, or \p type itself. */
+  [[nodiscard]] auto templateOf(Type* type) const -> Type*;
+  /** Whether \p holds for every pair of type arguments of the specializations \p a and \p b
+   *  (false when either is not a registered specialization or lacks an argument). */
+  auto allSpecializationArgs(Type* a, Type* b, const std::vector<std::string>& genericNames,
+                             llvm::function_ref<bool(const std::string&, Type*, Type*)> holds) const
+      -> bool;
+  /** The union of \p arms in canonical form, or the single arm left after deduplication. Takes
+   *  \p like's display name (if any) and declaration site. */
+  auto makeUnionType(std::vector<Type*> arms, const Type* like = nullptr) -> Type*;
+  /** A copy of \p field with type \p type; its declaration symbol forwards uses to the original. */
+  [[nodiscard]] static auto cloneFieldAs(Field* field, Type* type) -> std::unique_ptr<Field>;
+  [[nodiscard]] static auto cloneEnumVariants(const Type* source,
+                                              llvm::function_ref<Type*(Type*)> mapType)
+      -> std::vector<std::unique_ptr<EnumVariant>>;
+  /** Replace \p dest's fields, static fields and enum variants with \p source's, their types
+   *  passed through \p mapType. */
+  static auto copyMembersInto(Type* dest, const Type* source,
+                              llvm::function_ref<Type*(Type*)> mapType) -> void;
+  /** Record \p actual as the type inferred for \p genericName, widening an earlier binding when
+   *  one converts losslessly to the other. */
+  auto bindInferredGeneric(std::unordered_map<std::string, Type*>& bindings,
+                           const std::string& genericName, Type* actual, llvm::SMRange span)
+      -> void;
   /** True if \p t mentions any name in \p classParamNames (enclosing class type parameters). */
   [[nodiscard]] auto
   typeUsesClassTypeParameter(Type* t, const std::unordered_set<std::string>& classParamNames) const
@@ -336,10 +371,13 @@ class Typechecker final : public ASTVisitor {
       -> void;
   auto inferGenericBindings(Type* pattern, Type* actual,
                             std::unordered_map<std::string, Type*>& bindings, llvm::SMRange span,
-                            std::set<std::pair<Type*, Type*>>& activePairs) -> void;
+                            ActiveTypePairs& activePairs) -> void;
 
   auto cacheType(std::unique_ptr<Type> type) -> Type*;
   auto materializeImportedType(Type* type) -> Type*;
+  auto materializeImportedNominalType(Type* type) -> Type*;
+  auto materializeImportedEnv(const std::unordered_map<std::string, Type*>& env)
+      -> std::unordered_map<std::string, Type*>;
   /** Deep-copy a field graph for \c materializeImportedType (declaration symbols included). */
   [[nodiscard]] auto cloneImportedField(Field* field) -> std::unique_ptr<Field>;
   /** Primitive, pointer, function, tuple, and union type expressions; nullptr only for
