@@ -1,7 +1,7 @@
 ---
 title: CLI Reference
 description: |
-  lesma run, lesma compile, flags, optimization, and debugging options.
+  lesma run, lesma compile, les.json projects, flags, optimization, and debugging options.
 category: Tooling
 ---
 
@@ -26,13 +26,14 @@ lesma -s run --help
 
 ## `lesma run`
 
-JIT-compile and run a `.les` file (typical development flow).
+JIT-compile and run a `.les` file or a [project](#projects-lesjson) (typical development flow).
 
-**Usage:** `lesma run [options] <file>`
+**Usage:** `lesma run [options] [file | project] [-- program arguments]`
 
 | Option | Description |
 | --- | --- |
-| `<file>` | Lesma source file (required). |
+| `<file>` | Lesma source file. Everything after it is passed to the program: `lesma run app.les a b`. A `--` right after the file is an optional separator and is not passed: `lesma run app.les -- a b`. |
+| `<project>` | A directory with a `les.json`, or the `les.json` itself. Default: the project of the current directory. The program's arguments follow `--`: `lesma run -- a b`. |
 | `--release` | Optimized build. Without it, a **debug** build: unoptimized, fastest to compile. |
 | `-g`, `--debug-info` | Emit LLVM debug metadata (use with `-d ir` to print IR with debug; best without **`--release`**). |
 | `--no-warnings` | Do not print compiler warnings to **stderr**. |
@@ -42,18 +43,21 @@ JIT-compile and run a `.les` file (typical development flow).
 ```bash
 lesma run path/to/file.les             # debug build
 lesma run --release path/to/file.les   # optimized
+lesma run                              # the project of the current directory
+lesma run path/to/project -- a b       # a project, with program arguments
 ```
 
 ## `lesma compile`
 
-Compile a `.les` file and its imports ahead of time and link them (with the bundled LLD) into a native executable.
+Compile a `.les` file (or a [project](#projects-lesjson)'s entry file) and its imports ahead of time and link them (with the bundled LLD) into a native executable.
 
-**Usage:** `lesma compile [options] <file>`
+**Usage:** `lesma compile [options] [file | project]`
 
 | Option | Description |
 | --- | --- |
-| `<file>` | Lesma source file (required). |
-| `-o`, `--output <path>` | Output executable (default: the source file name without its extension, in the current directory, e.g. **`hello`** for `hello.les`). The intermediate `<path>.o` is removed after linking unless `-g` is given. |
+| `<file>` | Lesma source file. |
+| `<project>` | A directory with a `les.json`, or the `les.json` itself. Default: the project of the current directory. |
+| `-o`, `--output <path>` | Output executable (default: the source file name without its extension, in the current directory, e.g. **`hello`** for `hello.les`; for a project, **`build/<name>`** beside its `les.json`; the `build` directory is created if needed). The intermediate `<path>.o` is removed after linking unless `-g` is given. |
 | `--release` | Optimized executable. Without it, a **debug** build: unoptimized, fastest to compile. |
 | `-g`, `--debug-info` | Emit **DWARF** debug info in the object file (and LLVM debug metadata; best without **`--release`** for sensible debugging). |
 | `--no-warnings` | Do not print compiler warnings to **stderr**. |
@@ -64,7 +68,32 @@ Compile a `.les` file and its imports ahead of time and link them (with the bund
 lesma compile path/to/app.les                    # writes ./app (debug build)
 lesma compile --release path/to/app.les -o bin/app
 ./bin/app
+lesma compile                                    # the current project: writes build/<name>
 ```
+
+## Projects (`les.json`)
+
+A project is a directory with a **`les.json`**, Lesma's counterpart of `package.json`. It is JSON in which `//` and `/* */` comments and trailing commas are allowed:
+
+```jsonc
+{
+  "name": "hello",         // required: letters, digits, - and _
+  "version": "0.1.0",      // required: MAJOR.MINOR.PATCH, optionally -prerelease and +build
+  "description": "Says hello",
+  "entry": "src/main.les", // optional; default: main.les
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `name` | Required. The project's name, and the name of the executable: `lesma compile` writes it to **`build/<name>`** in the project. |
+| `version` | Required. A [semantic version](https://semver.org). |
+| `description` | Optional. |
+| `entry` | Optional. The program's main source file, relative to the `les.json` (default **`main.les`**). |
+
+Other fields are ignored, with a warning.
+
+With no file argument, **`lesma run`** and **`lesma compile`** use the `les.json` of the current directory, or of the nearest parent directory that has one, so they work anywhere inside a project. A directory or a `les.json` can also be named: `lesma run path/to/project`. Naming a source file ignores any `les.json` around it.
 
 ## Environment variables
 

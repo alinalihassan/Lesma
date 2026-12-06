@@ -1,0 +1,8 @@
+// A Lesma project: `lesma run` and `lesma compile` in this directory (or any directory below
+// it) build the entry file. Comments and trailing commas are allowed.
+{
+  "name": "hello-project",
+  "version": "0.1.0",
+  "description": "Fixture for scripts/test_project.sh",
+  "entry": "src/main.les", /* default: main.les */
+}
