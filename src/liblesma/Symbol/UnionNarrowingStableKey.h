@@ -44,17 +44,16 @@ struct UnionNarrowingStableKey {
 
 struct UnionNarrowingStableKeyHash {
   [[nodiscard]] auto operator()(const UnionNarrowingStableKey& k) const noexcept -> std::size_t {
+    std::size_t h = 0;
+    auto mix = [&h](std::size_t part) -> void { h ^= part + 0x9e3779b9U + (h << 6U) + (h >> 2U); };
     if (k.declarationSpan.isValid()) {
-      std::size_t h = std::hash<std::string_view>{}(k.declarationFilePath);
-      h ^= std::hash<const void*>{}(k.declarationSpan.Start.getPointer()) + 0x9e3779b9U +
-           (h << 6U) + (h >> 2U);
-      h ^= std::hash<const void*>{}(k.declarationSpan.End.getPointer()) + 0x9e3779b9U + (h << 6U) +
-           (h >> 2U);
-      h ^= std::hash<std::string>{}(k.accessPath) + 0x9e3779b9U + (h << 6U) + (h >> 2U);
-      return h;
+      h = std::hash<std::string_view>{}(k.declarationFilePath);
+      mix(std::hash<const void*>{}(k.declarationSpan.Start.getPointer()));
+      mix(std::hash<const void*>{}(k.declarationSpan.End.getPointer()));
+    } else {
+      h = std::hash<const void*>{}(k.fallbackAnchor);
     }
-    std::size_t h = std::hash<const void*>{}(k.fallbackAnchor);
-    h ^= std::hash<std::string>{}(k.accessPath) + 0x9e3779b9U + (h << 6U) + (h >> 2U);
+    mix(std::hash<std::string>{}(k.accessPath));
     return h;
   }
 };
@@ -92,12 +91,6 @@ using UnionNarrowingMap =
   UnionNarrowingStableKey key = unionNarrowingStableRootKeyForSymbol(sym);
   key.accessPath = std::move(accessPath);
   return key;
-}
-
-[[nodiscard]] inline auto unionNarrowingSameRoot(const UnionNarrowingStableKey& a,
-                                                 const UnionNarrowingStableKey& b) noexcept
-    -> bool {
-  return UnionNarrowingStableKey::rootsEqual(a, b);
 }
 
 } // namespace lesma

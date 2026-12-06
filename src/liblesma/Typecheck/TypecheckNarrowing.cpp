@@ -110,7 +110,7 @@ void Typechecker::invalidateUnionNarrowingForSymbol(Value* sym) {
   const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(sym);
   for (auto& frame : unionNarrowingStack) {
     std::erase_if(frame, [&rootKey](const auto& entry) -> bool {
-      return unionNarrowingSameRoot(entry.first, rootKey);
+      return UnionNarrowingStableKey::rootsEqual(entry.first, rootKey);
     });
   }
 }
@@ -503,7 +503,7 @@ auto Typechecker::eraseNarrowingAssignedIn(const std::vector<Statement*>& statem
       }
       const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(root);
       std::erase_if(narrowing, [&rootKey](const auto& entry) {
-        return unionNarrowingSameRoot(entry.first, rootKey);
+        return UnionNarrowingStableKey::rootsEqual(entry.first, rootKey);
       });
     } else if (auto* comp = llvm::dyn_cast_if_present<Compound>(stmt)) {
       eraseNarrowingAssignedIn(comp->getChildren(), narrowing);

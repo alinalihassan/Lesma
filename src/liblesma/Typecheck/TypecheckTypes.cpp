@@ -1053,12 +1053,10 @@ auto Typechecker::getOrCreateSpecializedTraitExistentialType(
   if (traitTemplate == nullptr || genericParamNames.size() != explicitTypeArgs.size()) {
     return traitTemplate;
   }
-  std::ostringstream key;
-  key << lookupName;
+  std::string keyStr = lookupName;
   for (Type* t : explicitTypeArgs) {
-    key << "|" << (t != nullptr ? t->toString() : "?");
+    keyStr += "|" + (t != nullptr ? t->toString() : "?");
   }
-  const std::string keyStr = key.str();
   if (auto it = specializedTraitExistentialTypes.find(keyStr);
       it != specializedTraitExistentialTypes.end()) {
     return it->second;
