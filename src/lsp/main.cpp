@@ -1514,7 +1514,8 @@ auto collectReferences(AnalysisResult& result, const ::lsp::Position& position,
 
   std::unordered_set<std::string> seen;
   bool const includeWorkspace = targetResolved && targetResolved->value->isExported();
-  for (const AnalysisView& analysis : collectReferenceAnalysisViews(result, includeWorkspace)) {
+  for (const AnalysisView& analysis :
+       collectReferenceAnalysisViews(result, includeWorkspace, targetIdentity->name)) {
     if (analysis.index == nullptr) {
       continue;
     }

@@ -72,8 +72,8 @@ auto findLocalImportBindingLocation(const AnalysisView& analysis, const std::str
                                     bool preferModuleAlias) -> std::optional<::lsp::Location>;
 
 auto collectAnalysisViews(AnalysisResult& result) -> std::vector<AnalysisView>;
-auto collectReferenceAnalysisViews(AnalysisResult& result, bool includeWorkspace)
-    -> std::vector<AnalysisView>;
+auto collectReferenceAnalysisViews(AnalysisResult& result, bool includeWorkspace,
+                                   llvm::StringRef name) -> std::vector<AnalysisView>;
 auto findAnalysisViewForPath(AnalysisResult& result, const std::string& path)
     -> std::optional<AnalysisView>;
 /** findAnalysisViewForPath, but only an analysis that parsed and typechecked. */

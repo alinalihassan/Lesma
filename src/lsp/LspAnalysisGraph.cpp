@@ -5,6 +5,9 @@
 #include <unordered_set>
 #include <utility>
 
+#include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/MemoryBuffer.h>
+
 #include "LspAstWalk.h"
 #include "LspSourceHelpers.h"
 #include "WorkspaceLesFiles.h"
@@ -510,8 +513,21 @@ auto collectAnalysisViews(AnalysisResult& result) -> std::vector<AnalysisView> {
   return out;
 }
 
-auto collectReferenceAnalysisViews(AnalysisResult& result, bool includeWorkspace)
-    -> std::vector<AnalysisView> {
+/** Whether \p text contains \p name as a whole identifier. */
+auto mentionsIdentifier(llvm::StringRef text, llvm::StringRef name) -> bool {
+  auto isIdentifierChar = [](char c) -> bool { return llvm::isAlnum(c) || c == '_'; };
+  for (size_t at = text.find(name); at != llvm::StringRef::npos; at = text.find(name, at + 1U)) {
+    size_t const end = at + name.size();
+    if ((at == 0U || !isIdentifierChar(text[at - 1U])) &&
+        (end == text.size() || !isIdentifierChar(text[end]))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto collectReferenceAnalysisViews(AnalysisResult& result, bool includeWorkspace,
+                                   llvm::StringRef name) -> std::vector<AnalysisView> {
   std::vector<AnalysisView> out = collectAnalysisViews(result);
   if (!includeWorkspace) {
     return out;
@@ -528,6 +544,12 @@ auto collectReferenceAnalysisViews(AnalysisResult& result, bool includeWorkspace
   }
   for (std::string const& normalized : collectLesFilePathsInWorkspace(workspaceRoot)) {
     if (!normalized.empty() && visited.insert(normalized).second) {
+      // Analyzing a file is a parse and a typecheck: only files whose text mentions the name can
+      // refer to it (an alias is introduced by an import that spells the name).
+      auto text = llvm::MemoryBuffer::getFile(normalized);
+      if (!text || !mentionsIdentifier((*text)->getBuffer(), name)) {
+        continue;
+      }
       if (std::shared_ptr<lesma::ImportedModuleAnalysis> imported =
               getLazyImportedAnalysis(normalized)) {
         AnalysisView analysis = makeAnalysisView(*imported);
