@@ -230,12 +230,12 @@ auto getLazyImportedAnalysis(const std::string& path)
   }
 
   auto options = std::make_unique<Options>(Options{
-      SourceType::FILE,
-      normalized,
-      Debug::NONE,
-      "output",
-      false,
-      "",
+      .sourceType = SourceType::FILE,
+      .source = normalized,
+      .debug = Debug::NONE,
+      .outputFilename = "output",
+      .timer = false,
+      .implicitFilePath = "",
   });
   AnalysisResult analyzed = lesma::analyze(std::move(options));
   AnalysisView view = makeAnalysisView(analyzed);

@@ -16,16 +16,14 @@
 #include <fmt/base.h>
 #include <fmt/color.h>
 #include <fmt/format.h>
+#include <pwd.h>
+#include <unistd.h>
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Symbol/Value.h"
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <pwd.h>
-#include <unistd.h>
-#endif
 
 namespace lesma {
 auto getBasename(const std::string& filePath) -> std::string {
@@ -93,23 +91,12 @@ auto showInline(llvm::SourceMgr* srcMgr, unsigned int bufferId, llvm::SMRange sp
 }
 
 auto getHomeDir() -> std::string {
-#if defined(_WIN32) || defined(_WIN64)
-  if (const char* env = getenv("USERPROFILE"); env != nullptr) {
-    return env;
-  }
-  const char* drive = getenv("HOMEDRIVE");
-  const char* path = getenv("HOMEPATH");
-  if (drive != nullptr && path != nullptr) {
-    return std::string(drive) + path;
-  }
-#else
   if (const char* home = getenv("HOME"); home != nullptr) {
     return home;
   }
   if (struct passwd* pw = getpwuid(getuid()); pw != nullptr && pw->pw_dir != nullptr) {
     return pw->pw_dir;
   }
-#endif
   fmt::print(fg(fmt::color::yellow),
              "Warning: Could not determine home directory, using current directory\n");
   return ".";

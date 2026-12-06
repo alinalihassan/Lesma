@@ -1028,6 +1028,12 @@ auto Codegen::emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHand
                        builder->CreateStructGEP(structType, listHandle, 2, "list.cap.slot"));
 }
 
+auto Codegen::emitListClear(lesma::Type* listType, llvm::Value* listHandle) -> void {
+  emitReleaseListElements(listType, listHandle, "list.clear", ".release.done", "");
+  emitFreeUnlessNull(emitListDataPtr(listType, listHandle), "list.clear.free", "list.clear.done");
+  emitResetList(listType, listHandle);
+}
+
 auto Codegen::emitResetList(lesma::Type* listType, llvm::Value* listHandle) -> void {
   emitStoreListDataPtr(listType, listHandle, llvm::ConstantPointerNull::get(builder->getPtrTy()));
   emitStoreListLength(listType, listHandle, builder->getInt64(0));

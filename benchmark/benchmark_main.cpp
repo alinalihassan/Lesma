@@ -1,7 +1,7 @@
-#include <benchmark/benchmark.h>
 #include <string_view>
 
 #include "SuiteWallClock.h"
+#include <benchmark/benchmark.h>
 
 auto main(int argc, char** argv) -> int {
   // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)

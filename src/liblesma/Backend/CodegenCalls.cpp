@@ -1034,43 +1034,7 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
     return std::make_unique<Value>("", type, emitListLength(bufferType, bufferHandle));
   }
   if (methodName == "clear") {
-    llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    if (elementType != nullptr && arcElements) {
-      auto* loopCond = createBlock("list.clear.cond", parentFunction);
-      auto* loopBody = createBlock("list.clear.body", parentFunction);
-      auto* loopInc = createBlock("list.clear.inc", parentFunction);
-      auto* releaseDone = createBlock("list.clear.release.done", parentFunction);
-      auto* indexPtr = createAllocaInEntry(parentFunction, builder->getInt64Ty(), "list.clear.idx");
-      builder->CreateStore(builder->getInt64(0), indexPtr);
-      builder->CreateBr(loopCond);
-      builder->SetInsertPoint(loopCond);
-      auto* index = builder->CreateLoad(builder->getInt64Ty(), indexPtr);
-      auto* length = emitListLength(bufferType, bufferHandle);
-      builder->CreateCondBr(builder->CreateICmpSLT(index, length), loopBody, releaseDone);
-      builder->SetInsertPoint(loopBody);
-      auto* elementPtr = emitListElementPointer(span, bufferType, bufferHandle, index);
-      auto* elementVal = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
-      emitReleaseLoadedValue(elementType, elementVal, false);
-      builder->CreateBr(loopInc);
-      builder->SetInsertPoint(loopInc);
-      builder->CreateStore(builder->CreateAdd(builder->CreateLoad(builder->getInt64Ty(), indexPtr),
-                                              builder->getInt64(1)),
-                           indexPtr);
-      builder->CreateBr(loopCond);
-      builder->SetInsertPoint(releaseDone);
-    }
-    auto* currentData = emitListDataPtr(bufferType, bufferHandle);
-    auto* freeBlock = createBlock("list.clear.free", parentFunction);
-    auto* doneBlock = createBlock("list.clear.done", parentFunction);
-    llvm::Value* const nullData = llvm::ConstantPointerNull::get(builder->getPtrTy());
-    builder->CreateCondBr(builder->CreateICmpNE(currentData, nullData), freeBlock, doneBlock);
-    builder->SetInsertPoint(freeBlock);
-    emitFree(currentData);
-    builder->CreateBr(doneBlock);
-    builder->SetInsertPoint(doneBlock);
-    emitStoreListDataPtr(bufferType, bufferHandle, nullData);
-    emitStoreListLength(bufferType, bufferHandle, builder->getInt64(0));
-    emitStoreListCapacity(bufferType, bufferHandle, builder->getInt64(0));
+    emitListClear(bufferType, bufferHandle);
     return makeVoidValue();
   }
   if (methodName == "push") {
@@ -1545,13 +1509,9 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
   spillFuncValuePairArgs(ft, finalParams);
   llvm::Value* callResult = builder->CreateCall(llvm::FunctionCallee(ft, callee), finalParams);
   generics.reset();
-  auto methodResult = std::make_unique<Value>("", returnTy, callResult);
-  // Calls return +1 (a borrowed return is retained in the callee), as genFuncCall marks for
-  // functions: without this, binding a method result retained it again and a discarded one
-  // was never released.
-  if (returnTy != nullptr && TypeUtils::containsArcManagedValue(returnTy)) {
-    methodResult->setArcOwnedValue(true);
-  }
+  // As for a function call: +1, and a function-typed result is a closure pair (without the
+  // +1, binding a method result retained it again and a discarded one was never released).
+  auto methodResult = makeCallResult(returnTy, callResult);
   // The callee only borrows `self` and its arguments: release owned temporaries passed in
   // (`a.f().g()`, `s + t + u` and string interpolation leaked one object per call). A result
   // that may point into the receiver's raw storage (`(a + b).cstr()`, `"ab".iter()`) keeps

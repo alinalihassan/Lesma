@@ -19,9 +19,8 @@ struct LayoutFrame {
 };
 
 auto makeNode(DocKind kind) -> Doc {
-  return Doc{
-      .node = std::make_shared<DocNode>(
-          DocNode{.kind = kind, .text = "", .altText = "", .indent = 0, .children = {}})};
+  return Doc{.node = std::make_shared<DocNode>(
+                 DocNode{.kind = kind, .text = "", .altText = "", .indent = 0, .children = {}})};
 }
 
 auto flattenConcat(std::vector<Doc>& out, const Doc& doc) -> void {
@@ -249,11 +248,12 @@ auto layout(const Doc& doc, int width) -> std::string {
         break;
       }
       std::vector<LayoutFrame> probeStack = stack;
-      probeStack.push_back(
-          LayoutFrame{.mode = LayoutMode::Flat, .indent = frame.indent, .doc = node.children.front()});
-      LayoutMode const mode = fits(width - column, std::move(probeStack)) ? LayoutMode::Flat
-                                                                          : LayoutMode::Break;
-      stack.push_back(LayoutFrame{.mode = mode, .indent = frame.indent, .doc = node.children.front()});
+      probeStack.push_back(LayoutFrame{
+          .mode = LayoutMode::Flat, .indent = frame.indent, .doc = node.children.front()});
+      LayoutMode const mode =
+          fits(width - column, std::move(probeStack)) ? LayoutMode::Flat : LayoutMode::Break;
+      stack.push_back(
+          LayoutFrame{.mode = mode, .indent = frame.indent, .doc = node.children.front()});
       break;
     }
     }
