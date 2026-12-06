@@ -51,13 +51,10 @@ auto lesma::Codegen::findExactNonGenericOverload(const std::string& functionName
     -> Value* {
   // Only a specialization has concrete types where its template had type parameters: there
   // `bracket(value)` with `value: str` calls `bracket(text: str)`, as in a generic class's method.
-  if (currentGenericTypes.empty()) {
+  if (currentGenericTypes.empty() || llvm::any_of(argTypes, [](lesma::Type* argType) {
+        return argType == nullptr || typeContainsUnboundGeneric(argType);
+      })) {
     return nullptr;
-  }
-  for (lesma::Type* argType : argTypes) {
-    if (argType == nullptr || typeContainsUnboundGeneric(argType)) {
-      return nullptr;
-    }
   }
   auto nonGeneric = [](Value* fn) -> Value* {
     bool const isNonGeneric = fn != nullptr && fn->getType() != nullptr &&
@@ -83,15 +80,14 @@ auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std:
   if (callableType == nullptr || !callableType->is(lesma::BaseType::TY_FUNCTION)) {
     return symbol->getName();
   }
-  auto fields = callableType->getFields();
-  std::vector<lesma::Type*> lookupArgs;
-  size_t start = fields.empty() ? 0U : 1U;
-  lookupArgs.reserve(fields.size() - start);
-  for (size_t i = start; i < fields.size(); ++i) {
-    lesma::Field* field = fields[i];
-    lookupArgs.push_back(field != nullptr ? field->type : nullptr);
+  // As makeCallableSignatureKey of the parameters after the first.
+  std::string key = symbol->getName();
+  std::vector<lesma::Field*> const fields = callableType->getFields();
+  for (size_t i = 1; i < fields.size(); ++i) {
+    lesma::Type* type = fields[i] != nullptr ? fields[i]->type : nullptr;
+    key += "|" + (type != nullptr ? type->toString() : "?");
   }
-  return makeCallableSignatureKey(symbol->getName(), lookupArgs);
+  return key;
 }
 
 auto Codegen::releaseDiscardedCallResult(std::unique_ptr<lesma::Value>& result,

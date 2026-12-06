@@ -1068,40 +1068,30 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
 
 auto Codegen::lowerParameterField(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                   const Parameter* param) -> std::unique_ptr<Field> {
-  std::unique_ptr<lesma::Value> typeResult;
+  lesma::Type* paramType = nullptr;
   if (param->type) {
     result = param->type->accept(*this);
-    typeResult = std::move(result);
+    paramType = result->getType();
   }
   // Evaluating an allocating default here would emit it once, into whatever block this
   // declaration is lowered in; it is evaluated at each call site instead. So is any default that
   // is not a constant: a call (`n: int = defaultScale()`) may name a function declared later.
-  bool const deferDefault = param->defaultVal != nullptr && typeResult != nullptr &&
-                            (TypeUtils::containsArcManagedValue(typeResult->getType()) ||
+  bool const deferDefault = param->defaultVal != nullptr && paramType != nullptr &&
+                            (TypeUtils::containsArcManagedValue(paramType) ||
                              !isConstantDefaultValue(param->defaultVal.get()));
   std::unique_ptr<lesma::Value> defaultValResult;
   if (param->defaultVal != nullptr && !deferDefault) {
-    result = param->defaultVal->accept(*this);
-    defaultValResult = std::move(result);
-    if (!typeResult) {
-      // Default value determines type - make a copy
-      typeResult = std::make_unique<Value>(*defaultValResult);
+    defaultValResult = param->defaultVal->accept(*this);
+    if (paramType == nullptr) {
+      paramType = defaultValResult->getType(); // the default value determines the type
     }
   }
-
-  // If it's a class type, we mean to pass a pointer to a class
-  if (typeResult->getType()->is(BaseType::TY_CLASS)) {
-    // Cache the pointer type to prevent dangling pointers
-    auto* ptrType = types.pointerTo(typeResult->getType(), builder->getPtrTy());
-    typeResult = std::make_unique<Value>("", ptrType);
-  }
-
-  if (defaultValResult && !typeResult->getType()->isEqual(defaultValResult->getType())) {
+  // A class parameter takes a pointer to the object.
+  paramType = classAsPointerType(paramType);
+  if (defaultValResult && !paramType->isEqual(defaultValResult->getType())) {
     throw CodegenError(span, "Declared parameter type and default value do not match for {}",
                        param->name);
   }
-
-  lesma::Type* paramType = typeResult->getType();
   getOrCreateLlvmType(paramType);
   if (deferDefault) {
     auto field =
