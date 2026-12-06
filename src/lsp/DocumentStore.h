@@ -11,12 +11,9 @@ namespace lesma::lsp_srv {
 /** Tracks open documents: URI -> path, version, full text.
  *  (Named lsp_srv to avoid clashing with the global ::lsp namespace from lsp-framework.) */
 class DocumentStore {
+  /** Decoded, canonical filesystem path of a file: URI; nullopt for other URIs (e.g. untitled). */
   [[nodiscard]] static auto canonicalFilePath(const ::lsp::DocumentUri& uri)
       -> std::optional<std::string>;
-
-  [[nodiscard]] static auto stableFileUriKey(const ::lsp::DocumentUri& uri) -> std::string;
-
-  [[nodiscard]] static auto documentPathForUri(const ::lsp::DocumentUri& uri) -> std::string;
 
 public:
   struct Document {
@@ -35,9 +32,10 @@ public:
    *  file URI (e.g. untitled). */
   [[nodiscard]] auto getAnalyzeMainFilePath(const ::lsp::DocumentUri& uri) const
       -> std::optional<std::string>;
-  [[nodiscard]] auto getContent(const ::lsp::DocumentUri& uri) const -> std::optional<std::string>;
   [[nodiscard]] auto getDocument(const ::lsp::DocumentUri& uri) const -> std::optional<Document>;
 
+  /** Clients may send file: URIs that differ by casing or encoding from didOpen; map to a
+   * canonical path so hover/definition/completion find the same document as diagnostics. */
   [[nodiscard]] auto uriToKey(const ::lsp::DocumentUri& uri) const -> std::string;
 
 private:
