@@ -260,22 +260,19 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
   case TokenType::GREATER:
   case TokenType::GREATER_EQUAL:
   case TokenType::LESS:
-  case TokenType::LESS_EQUAL:
-    if (!equality || (!leftTy->is(BaseType::TY_NULL) && !rightTy->is(BaseType::TY_NULL))) {
+  case TokenType::LESS_EQUAL: {
+    bool const leftNull = leftTy->is(BaseType::TY_NULL);
+    bool const rightNull = rightTy->is(BaseType::TY_NULL);
+    if (!equality || (!leftNull && !rightNull)) {
       if (Type* overloadedType = tryOverload(); overloadedType != nullptr) {
         return overloadedType;
       }
     }
-    if (equality && leftTy->is(BaseType::TY_NULL) && rightTy->is(BaseType::TY_NULL)) {
-      return types.primitive(BaseType::TY_BOOL);
-    }
-    if (equality && ((leftTy->is(BaseType::TY_NULL) && isNullableType(rightTy)) ||
-                     (rightTy->is(BaseType::TY_NULL) && isNullableType(leftTy)))) {
-      return types.primitive(BaseType::TY_BOOL);
-    }
-    if (equality && leftTy != nullptr && rightTy != nullptr &&
-        ((leftTy->is(BaseType::TY_PTR) && rightTy->is(BaseType::TY_INT)) ||
-         (leftTy->is(BaseType::TY_INT) && rightTy->is(BaseType::TY_PTR)))) {
+    // `null == null`, `x == null` for a nullable `x`, and a raw pointer against an address.
+    if (equality && ((leftNull && (rightNull || isNullableType(rightTy))) ||
+                     (rightNull && isNullableType(leftTy)) ||
+                     (leftTy->is(BaseType::TY_PTR) && rightTy->is(BaseType::TY_INT)) ||
+                     (leftTy->is(BaseType::TY_INT) && rightTy->is(BaseType::TY_PTR)))) {
       return types.primitive(BaseType::TY_BOOL);
     }
     if (equality) {
@@ -322,6 +319,7 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
                            leftTy->toString(), rightTy->toString());
     }
     return types.primitive(BaseType::TY_BOOL);
+  }
   case TokenType::AND:
   case TokenType::OR:
     if (!hasGeneric && (leftTy == nullptr || !leftTy->is(BaseType::TY_BOOL) || rightTy == nullptr ||
@@ -415,17 +413,9 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
   // Non-exported classes/enums may appear in exported members' signatures; resolve them
   // via the same module path as for exported types (not added as top-level module names).
   for (auto* sym : baseScope->getSymbols()) {
-    if (sym->isExported()) {
-      continue;
+    if (!sym->isExported() && sym->getType()->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {
+      importedNameToSource.try_emplace(sym->getName(), basePath, sym->getName());
     }
-    if (!sym->getType()->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {
-      continue;
-    }
-    const std::string& name = sym->getName();
-    if (importedNameToSource.contains(name)) {
-      continue;
-    }
-    importedNameToSource[name] = std::make_pair(basePath, name);
   }
 }
 
@@ -542,7 +532,7 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
     }
     // A run of class declarations may refer to each other; anything else (top-level code calling
     // a trait default method, say) needs the classes' impls checked first.
-    if (topLevelDeclarations && llvm::dyn_cast_if_present<Class>(elem) == nullptr) {
+    if (topLevelDeclarations && !llvm::isa_and_present<Class>(elem)) {
       runPendingTraitImplChecks(result);
     }
     if (topLevelDeclarations && isDeferrableTopLevelStatement(elem)) {
@@ -1826,8 +1816,9 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
     throw TypeCheckError(node->getSpan(), "match requires at least one arm");
   }
 
-  std::vector<bool> seenVariants(enumScrutinee ? scrutineeType->getEnumVariants().size() : 0U,
-                                 false);
+  std::vector<EnumVariant*> const variants =
+      enumScrutinee ? scrutineeType->getEnumVariants() : std::vector<EnumVariant*>{};
+  std::vector<bool> seenVariants(variants.size(), false);
   bool catchAllSeen = false;
   bool usesEnumDispatch = enumScrutinee;
   Type* expectedType = currentExpectedType();
@@ -1851,14 +1842,10 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
         if (pattern.valueExpr != nullptr) {
           throw TypeCheckError(pattern.span, "Catch-all match arm cannot have a value pattern");
         }
-        if (catchAllSeen) {
-          throw TypeCheckError(pattern.span, "Duplicate catch-all match arm");
-        }
         if (armIndex + 1U != arms.size()) {
           throw TypeCheckError(pattern.span, "Catch-all match arm must be the final arm");
         }
         catchAllSeen = true;
-        usesEnumDispatch = usesEnumDispatch && enumScrutinee;
       } else if (pattern.kind == MatchPatternKind::VARIANT) {
         if (!enumScrutinee) {
           throw TypeCheckError(pattern.span, "Enum variant patterns require an enum scrutinee");
@@ -1877,7 +1864,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
                                pattern.variantName);
         }
         seenVariants[static_cast<size_t>(variantIndex)] = true;
-        EnumVariant* variant = scrutineeType->getEnumVariants()[static_cast<size_t>(variantIndex)];
+        EnumVariant* variant = variants[static_cast<size_t>(variantIndex)];
         if (variant == nullptr) {
           throw TypeCheckError(pattern.span, "Invalid enum variant {}", pattern.variantName);
         }
@@ -1941,8 +1928,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
       if (arm.pattern.kind != MatchPatternKind::VARIANT) {
         continue;
       }
-      EnumVariant* v =
-          scrutineeType->getEnumVariants()[static_cast<size_t>(arm.pattern.resolvedVariantIndex)];
+      EnumVariant* v = variants[arm.pattern.resolvedVariantIndex];
       if (v == nullptr || v->payloadTypes.size() != 1U) {
         continue;
       }
@@ -1958,7 +1944,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
   if (enumScrutinee && usesEnumDispatch && !catchAllSeen) {
     for (size_t i = 0; i < seenVariants.size(); ++i) {
       if (!seenVariants[i]) {
-        EnumVariant* variant = scrutineeType->getEnumVariants()[i];
+        EnumVariant* variant = variants[i];
         throw TypeCheckError(node->getSpan(), "Non-exhaustive match; missing variant {}",
                              variant != nullptr ? variant->name : "<unknown>");
       }
@@ -1978,8 +1964,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
       llvm::SaveAndRestore<SymbolTable*> const armScope(scope, arm.bodyScope);
       const MatchPattern& pattern = arm.pattern;
       if (pattern.kind == MatchPatternKind::VARIANT) {
-        EnumVariant* variant =
-            scrutineeType->getEnumVariants()[static_cast<size_t>(pattern.resolvedVariantIndex)];
+        EnumVariant* variant = variants[pattern.resolvedVariantIndex];
         if (variant == nullptr) {
           throw TypeCheckError(pattern.span, "Invalid enum variant {}", pattern.variantName);
         }
