@@ -1030,10 +1030,7 @@ auto Codegen::cast(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, le
     return emitBoxToAny(span, val, type);
   }
   if (type->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    lesma::Type* actualType = fromType->is(BaseType::TY_CLASS)
-                                  ? types.pointerTo(fromType, builder->getPtrTy())
-                                  : fromType;
-    if (isLesmaPtrToClass(actualType)) {
+    if (lesma::Type* actualType = classAsPointerType(fromType); isLesmaPtrToClass(actualType)) {
       auto out = std::make_unique<lesma::Value>(
           "", type, emitBoxClassToExistential(type, actualType, val->getLlvmValue()));
       out->setArcOwnedValue(val->getArcOwnedValue());

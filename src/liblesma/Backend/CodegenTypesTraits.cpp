@@ -938,8 +938,7 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
   }
   llvm::Value* ret = builder->CreateCall(callTy, fnPtr, callArgs);
   if (llvmRet->isVoidTy()) {
-    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
+    return makeVoidValue();
   }
   auto out = std::make_unique<Value>("", retLesma, ret);
   // Calls return +1, as direct method calls do.

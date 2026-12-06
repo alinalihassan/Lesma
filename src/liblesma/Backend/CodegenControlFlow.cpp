@@ -1,77 +1,27 @@
 // Codegen: if/while/for-in, match, blocks, break/continue/return and defer.
-#include <algorithm>
-#include <array>
-#include <cctype>
-#include <cstddef>
-#include <exception>
 #include <functional>
-#include <limits>
 #include <memory>
-#include <optional>
-#include <ranges>
-#include <set>
+#include <stack>
 #include <string>
-#include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include <llvm/ADT/APFloat.h>
-#include <llvm/ADT/ScopeExit.h>
-#include <llvm/ADT/SmallPtrSet.h>
-#include <llvm/ADT/SmallVector.h>
-#include <llvm/Config/llvm-config.h>
-#include <llvm/ExecutionEngine/Orc/ExecutionUtils.h>
-#include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
-#include <llvm/ExecutionEngine/Orc/LLJIT.h>
-#include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/IR/BasicBlock.h>
-#include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
-#include <llvm/IR/DIBuilder.h>
-#include <llvm/IR/DebugLoc.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
-#include <llvm/IR/GlobalValue.h>
-#include <llvm/IR/GlobalVariable.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Instructions.h>
-#include <llvm/IR/Intrinsics.h>
-#include <llvm/IR/LLVMContext.h>
-#include <llvm/IR/Module.h>
-#include <llvm/IR/Value.h>
-#include <llvm/IR/Verifier.h>
-#include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/Casting.h>
-#include <llvm/Support/CodeGen.h>
-#include <llvm/Support/FileSystem.h>
-#include <llvm/Support/MemoryBuffer.h>
-#include <llvm/Support/SourceMgr.h>
-#include <llvm/Support/TargetSelect.h>
-#include <llvm/Target/TargetMachine.h>
-#include <llvm/Target/TargetOptions.h>
-#include <llvm/TargetParser/Host.h>
-#include <llvm/Transforms/Utils/ModuleUtils.h>
-#include <llvm/Transforms/Utils/ValueMapper.h>
 
 #include "Codegen.h"
-#include <nameof.hpp>
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Backend/CodegenError.h"
-#include "liblesma/Backend/CodegenRuntimeNames.h"
-#include "liblesma/Backend/CodegenTypeUtils.h"
-#include "liblesma/Backend/MangleUtils.h"
-#include "liblesma/Common/IntegerLiteralParse.h"
-#include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Common/Utils.h"
-#include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/Type.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
-#include "liblesma/Token/TokenType.h"
-#include "liblesma/Typecheck/Typechecker.h"
 
 using namespace lesma;
 
@@ -90,6 +40,11 @@ auto Codegen::createBlock(const llvm::Twine& name, llvm::Function* parent) -> ll
   return llvm::BasicBlock::Create(theModule->getContext(), name, parent);
 }
 
+auto Codegen::makeVoidValue() -> std::unique_ptr<lesma::Value> {
+  return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                 nullptr);
+}
+
 void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* node,
                                      SymbolTable* outerScope, SymbolTable* loopBodyScope,
                                      llvm::BasicBlock* bLoop, llvm::BasicBlock* bInc,
@@ -101,10 +56,17 @@ void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* nod
   deferStack.emplace_back();
   node->getBlock()->accept(*this);
   scope = outerScope;
+  finishLoopBody(bInc);
+  bInc->insertInto(parentFct);
+  builder->SetInsertPoint(bInc);
+}
 
+auto Codegen::finishLoopBody(llvm::BasicBlock* next) -> void {
+  // Fall-through paths (e.g. an if's false branch followed by i++) still need the per-iteration
+  // defer flush and the jump to \p next; break/continue already terminated their block.
   if (builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator()) {
     finishLoopDeferFrameIfAny();
-    builder->CreateBr(bInc);
+    builder->CreateBr(next);
   }
   isBreak = false;
 }
@@ -113,32 +75,25 @@ auto Codegen::visit(const If* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   auto* parentFct = builder->GetInsertBlock()->getParent();
-  auto* bStart = llvm::BasicBlock::Create(theModule->getContext(), "if.start");
-  auto* bEnd = llvm::BasicBlock::Create(theModule->getContext(), "if.end");
-
+  auto* bEnd = createBlock("if.end");
+  auto* bStart = createBlock("if.start", parentFct);
   builder->CreateBr(bStart);
-  bStart->insertInto(parentFct);
   builder->SetInsertPoint(bStart);
 
-  for (unsigned long i = 0; i < node->getConds().size(); i++) {
-    auto* bIfTrue = llvm::BasicBlock::Create(theModule->getContext(), "if.true");
-    bIfTrue->insertInto(parentFct);
-    auto* bIfFalse = bEnd;
-    if (i + 1 < node->getConds().size()) {
-      bIfFalse = llvm::BasicBlock::Create(theModule->getContext(), "if.false");
-      bIfFalse->insertInto(parentFct);
-    }
+  auto const conds = node->getConds();
+  auto const blocks = node->getBlocks();
+  for (unsigned i = 0; i < conds.size(); i++) {
+    auto* bIfTrue = createBlock("if.true", parentFct);
+    auto* bIfFalse = i + 1 < conds.size() ? createBlock("if.false", parentFct) : bEnd;
 
-    result = node->getConds().at(i)->accept(*this);
+    result = conds[i]->accept(*this);
     builder->CreateCondBr(result->getLlvmValue(), bIfTrue, bIfFalse);
     builder->SetInsertPoint(bIfTrue);
 
-    std::unordered_map<UnionNarrowingStableKey, unsigned, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>
-        narrowMap;
-    fillCodegenUnionNarrowVariantMap(node, static_cast<unsigned>(i), narrowMap);
+    UnionNarrowingScope::MapTy narrowMap;
+    fillCodegenUnionNarrowVariantMap(node, i, narrowMap);
     UnionNarrowingScope const unionNarrowScope{unionNarrowVariantStack, std::move(narrowMap)};
-    result = node->getBlocks().at(i)->accept(*this);
+    result = blocks.at(i)->accept(*this);
 
     // Each branch decides for itself: one ending in `break`/`return` must not stop the others
     // from reaching the end of the `if`.
@@ -160,65 +115,44 @@ auto Codegen::visit(const While* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
-
-  // Create blocks
-  llvm::BasicBlock* bCond = llvm::BasicBlock::Create(theModule->getContext(), "while.cond");
-  llvm::BasicBlock* bLoop = llvm::BasicBlock::Create(theModule->getContext(), "while");
-  llvm::BasicBlock* bEnd = llvm::BasicBlock::Create(theModule->getContext(), "while.end");
-
+  llvm::BasicBlock* bCond = createBlock("while.cond", parentFct);
+  llvm::BasicBlock* bLoop = createBlock("while");
+  llvm::BasicBlock* bEnd = createBlock("while.end");
   breakBlocks.push(bEnd);
   continueBlocks.push(bCond);
 
-  // Jump into condition block
   builder->CreateBr(bCond);
-
-  // Fill condition block
-  bCond->insertInto(parentFct);
   builder->SetInsertPoint(bCond);
   result = node->getCond()->accept(*this);
   builder->CreateCondBr(result->getLlvmValue(), bLoop, bEnd);
 
-  // Fill while body block
   bLoop->insertInto(parentFct);
   builder->SetInsertPoint(bLoop);
   size_t const deferDepthBeforeLoop = deferStack.size();
   deferStack.emplace_back();
   result = node->getBlock()->accept(*this);
+  finishLoopBody(bCond);
 
-  // Fall-through paths (e.g. an if's false branch followed by i++) still need the per-iteration
-  // defer flush and the back-edge; break/continue already terminated their block.
-  if (builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator()) {
-    finishLoopDeferFrameIfAny();
-    builder->CreateBr(bCond);
-  }
-  isBreak = false;
-
-  // Fill loop end block
   bEnd->insertInto(parentFct);
   builder->SetInsertPoint(bEnd);
-
   breakBlocks.pop();
   continueBlocks.pop();
-
-  while (deferStack.size() > deferDepthBeforeLoop) {
-    deferStack.pop_back();
-  }
+  deferStack.resize(deferDepthBeforeLoop);
   return result;
 }
 
 auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  result = node->getIterable()->accept(*this);
-  std::unique_ptr<lesma::Value> iterable = std::move(result);
+  std::unique_ptr<lesma::Value> iterable = node->getIterable()->accept(*this);
   lesma::Type* listType = iterable->getType();
   llvm::Value* listHandle = iterable->getLlvmValue();
-  if (listType != nullptr && listType->is(BaseType::TY_PTR) &&
-      listType->getElementType() != nullptr && listType->getElementType()->is(BaseType::TY_CLASS)) {
+  if (isLesmaPtrToClass(listType)) {
     listType = listType->getElementType();
   }
   if (listType != nullptr && listType->is(BaseType::TY_CLASS) &&
       classTypeDeclaresIterable(listType) && classHasSingleBufferStorageField(listType)) {
+    // A list-like class: iterate its buffer by index.
     auto fields = listType->getFields();
     if (!fields.empty() && fields.front()->type != nullptr &&
         fields.front()->type->is(BaseType::TY_ARRAY)) {
@@ -256,11 +190,8 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   bool const useArrayIndex = listType != nullptr && listType->is(BaseType::TY_ARRAY) &&
                              listType->getElementType() != nullptr;
   if (loopVar->getLlvmValue() == nullptr) {
-    if (loopVarType->is(BaseType::TY_CLASS)) {
-      lesma::Type* ptrType = types.pointerTo(loopVarType, builder->getPtrTy());
-      loopVar->setType(ptrType);
-    }
-    lesma::Type* storedType = loopVar->getType();
+    lesma::Type* storedType = classAsPointerType(loopVarType);
+    loopVar->setType(storedType);
     llvm::Type* allocaTy = llvmStorageTypeForVarSlot(storedType, loopVar);
     llvm::AllocaInst* elemPtr = createAllocaInEntry(parentFct, allocaTy, loopVar->getName());
     loopVar->setLlvmValue(elemPtr);
@@ -270,20 +201,32 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   }
   scope = savedScope;
 
-  llvm::BasicBlock* bCond = llvm::BasicBlock::Create(theModule->getContext(), "for.cond");
-  llvm::BasicBlock* bLoop = llvm::BasicBlock::Create(theModule->getContext(), "for");
-  llvm::BasicBlock* bInc = llvm::BasicBlock::Create(theModule->getContext(), "for.inc");
-  llvm::BasicBlock* bEnd = llvm::BasicBlock::Create(theModule->getContext(), "for.end");
+  llvm::BasicBlock* bCond = createBlock("for.cond");
+  llvm::BasicBlock* bLoop = createBlock("for");
+  llvm::BasicBlock* bInc = createBlock("for.inc");
+  llvm::BasicBlock* bEnd = createBlock("for.end");
+  // An ARC reference the loop keeps alive in a tracked slot, so a `return` inside the loop
+  // releases it too; released (and the slot cleared) after the loop.
+  auto holdInTrackedSlot = [&](lesma::Value* value, const std::string& name) -> llvm::AllocaInst* {
+    llvm::AllocaInst* slot = createAllocaInEntry(parentFct, builder->getPtrTy(), name);
+    emitEntryNullInit(slot, builder->getPtrTy());
+    builder->CreateStore(value->getLlvmValue(), slot);
+    registerArcOwnedSlot(slot, value->getType(), false);
+    return slot;
+  };
+  auto releaseTrackedSlot = [&](llvm::AllocaInst* slot, const char* name) -> void {
+    if (slot != nullptr) {
+      emitArcReleaseNullable(builder->CreateLoad(builder->getPtrTy(), slot, name));
+      builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), slot);
+    }
+  };
   std::unique_ptr<lesma::Value> iteratorValue;
   llvm::AllocaInst* iteratorSlot = nullptr;
   llvm::AllocaInst* indexPtr = nullptr;
   if (!useArrayIndex) {
     iteratorValue = callMethodByName(result, node->getSpan(), iterable.get(), "iter");
     if (iteratorValue != nullptr && TypeUtils::isArcReferenceType(iteratorValue->getType())) {
-      iteratorSlot = createAllocaInEntry(parentFct, builder->getPtrTy(), "for.iter.slot");
-      emitEntryNullInit(iteratorSlot, builder->getPtrTy());
-      builder->CreateStore(iteratorValue->getLlvmValue(), iteratorSlot);
-      registerArcOwnedSlot(iteratorSlot, iteratorValue->getType(), false);
+      iteratorSlot = holdInTrackedSlot(iteratorValue.get(), "for.iter.slot");
     }
     // `next()` is called on this value every iteration: it must not count as an owned
     // temporary (the slot owns the iterator and releases it after the loop).
@@ -297,28 +240,23 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   }
 
   // A temporary iterable (`for x in [1, 2]`, `for c in "ab"`) stays alive for the whole loop: the
-  // indexed path reads the list directly and a str iterator borrows the string's bytes. It is
-  // held in a tracked slot, so a `return` inside the loop releases it too.
+  // indexed path reads the list directly and a str iterator borrows the string's bytes.
   llvm::AllocaInst* iterableSlot = nullptr;
   if (iterable->getArcOwnedValue() && iterable->getLlvmValue() != nullptr &&
       iterable->getLlvmValue()->getType()->isPointerTy() &&
       TypeUtils::isArcReferenceType(iterable->getType())) {
-    iterableSlot = createAllocaInEntry(parentFct, builder->getPtrTy(), "for.iterable.slot");
-    emitEntryNullInit(iterableSlot, builder->getPtrTy());
-    builder->CreateStore(iterable->getLlvmValue(), iterableSlot);
-    registerArcOwnedSlot(iterableSlot, iterable->getType(), false);
+    iterableSlot = holdInTrackedSlot(iterable.get(), "for.iterable.slot");
     iterable->setArcOwnedValue(false);
   }
 
   breakBlocks.push(bEnd);
   continueBlocks.push(bInc);
   builder->CreateBr(bCond);
-
   size_t const deferDepthBeforeLoop = deferStack.size();
+  bCond->insertInto(parentFct);
+  builder->SetInsertPoint(bCond);
 
   if (useArrayIndex) {
-    bCond->insertInto(parentFct);
-    builder->SetInsertPoint(bCond);
     auto* idxVal = builder->CreateLoad(builder->getInt64Ty(), indexPtr);
     auto* lenVal = emitListLength(listType, listHandle);
     builder->CreateCondBr(builder->CreateICmpSLT(idxVal, lenVal), bLoop, bEnd);
@@ -339,15 +277,10 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
       builder->CreateStore(elemVal, loopVar->getLlvmValue());
     });
 
-    bInc->insertInto(parentFct);
-    builder->SetInsertPoint(bInc);
     auto* nextIdx = builder->CreateAdd(builder->CreateLoad(builder->getInt64Ty(), indexPtr),
                                        builder->getInt64(1));
     builder->CreateStore(nextIdx, indexPtr);
-    builder->CreateBr(bCond);
   } else {
-    bCond->insertInto(parentFct);
-    builder->SetInsertPoint(bCond);
     auto nextValue = callMethodByName(result, node->getSpan(), iteratorValue.get(), "next");
     if (nextValue == nullptr || nextValue->getType() == nullptr) {
       throw CodegenError(node->getSpan(), "For-in iterator next() produced no value");
@@ -357,15 +290,8 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     if (payloadType == nullptr) {
       throw CodegenError(node->getSpan(), "For-in iterator next() must return an optional item");
     }
-    lesma::Type* nullType = nullptr;
-    for (lesma::Type* member : nextType->getUnionMembers()) {
-      if (member != nullptr && member->is(BaseType::TY_NULL)) {
-        nullType = member;
-        break;
-      }
-    }
-    auto nullIndex = unionVariantIndexOf(nextType, nullType);
-    if (nullIndex == std::nullopt) {
+    auto nullIndex = unionNullMemberIndex(nextType);
+    if (!nullIndex.has_value()) {
       throw CodegenError(node->getSpan(), "For-in iterator next() missing null union arm");
     }
     llvm::Value* nextAgg = nextValue->getLlvmValue();
@@ -373,8 +299,7 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
       throw CodegenError(node->getSpan(), "For-in iterator next() has no lowered LLVM value");
     }
     if (llvm::isa<llvm::PointerType>(nextAgg->getType())) {
-      getOrCreateLlvmType(nextType);
-      nextAgg = builder->CreateLoad(nextType->getLlvmType(), nextAgg, "for.next.load");
+      nextAgg = builder->CreateLoad(getOrCreateLlvmType(nextType), nextAgg, "for.next.load");
     }
     llvm::Value* tagVal = builder->CreateExtractValue(nextAgg, {0U}, "for.next.tag");
     llvm::Value* hasValue =
@@ -393,174 +318,138 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
       emitSimpleClassPtrOrCastStore(result, node->getSpan(), loopVar->getLlvmValue(), unwrapped,
                                     loopVar->getType(), true, loopVar->getStoresFuncValuePair());
     });
-
-    bInc->insertInto(parentFct);
-    builder->SetInsertPoint(bInc);
-    builder->CreateBr(bCond);
   }
+  builder->CreateBr(bCond);
 
   bEnd->insertInto(parentFct);
   builder->SetInsertPoint(bEnd);
-  if (iteratorSlot != nullptr) {
-    emitArcReleaseNullable(builder->CreateLoad(builder->getPtrTy(), iteratorSlot, "for.iter"));
-    builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), iteratorSlot);
-  }
-  if (iterableSlot != nullptr) {
-    emitArcReleaseNullable(builder->CreateLoad(builder->getPtrTy(), iterableSlot, "for.iterable"));
-    builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), iterableSlot);
-  }
+  releaseTrackedSlot(iteratorSlot, "for.iter");
+  releaseTrackedSlot(iterableSlot, "for.iterable");
   // Any other owned temporary iterable (no-op when `iter()` already released it).
   releaseOwnedTemporary(iterable.get());
   breakBlocks.pop();
   continueBlocks.pop();
-
-  while (deferStack.size() > deferDepthBeforeLoop) {
-    deferStack.pop_back();
-  }
+  deferStack.resize(deferDepthBeforeLoop);
   return result;
+}
+
+auto Codegen::emitLoopJump(llvm::SMRange span, const std::stack<llvm::BasicBlock*>& targets,
+                           const char* outsideLoopMessage) -> void {
+  setDebugLoc(span);
+  if (targets.empty()) {
+    throw CodegenError(span, outsideLoopMessage);
+  }
+  isBreak = true;
+  finishLoopDeferFrameIfAny();
+  builder->CreateBr(targets.top());
 }
 
 auto Codegen::visit(const Break* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  setDebugLoc(node->getSpan());
-  if (breakBlocks.empty()) {
-    throw CodegenError(node->getSpan(), "Cannot break without being in a loop");
-  }
-
-  auto* block = breakBlocks.top();
-  isBreak = true;
-
-  finishLoopDeferFrameIfAny();
-  builder->CreateBr(block);
-  return result;
+  emitLoopJump(node->getSpan(), breakBlocks, "Cannot break without being in a loop");
+  return nullptr;
 }
 
 auto Codegen::visit(const Continue* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  setDebugLoc(node->getSpan());
-  if (continueBlocks.empty()) {
-    throw CodegenError(node->getSpan(), "Cannot continue without being in a loop");
-  }
-
-  auto* block = continueBlocks.top();
-  isBreak = true;
-
-  finishLoopDeferFrameIfAny();
-  builder->CreateBr(block);
-  return result;
+  emitLoopJump(node->getSpan(), continueBlocks, "Cannot continue without being in a loop");
+  return nullptr;
 }
 
 auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  // Check if it's top-level
   if (builder->GetInsertBlock()->getParent() == topLevelFunc) {
     throw CodegenError(node->getSpan(), "Return statements are not allowed at top-level");
   }
-
   isReturn = true;
-
-  if (node->getValue() == nullptr) {
-    if (currentFunction->getType()->getReturnType()->is(BaseType::TY_VOID)) {
-      emitReturnExitCleanups();
-      if (!builder->GetInsertBlock()->hasTerminator()) {
-        builder->CreateRetVoid();
-      }
+  // Runs the exit cleanups, then returns \p value (nothing when null).
+  auto emitRet = [this](llvm::Value* value) -> void {
+    emitReturnExitCleanups();
+    if (builder->GetInsertBlock()->hasTerminator()) {
+      return;
+    }
+    if (value != nullptr) {
+      builder->CreateRet(value);
     } else {
+      builder->CreateRetVoid();
+    }
+  };
+  lesma::Type* declaredReturnType = currentFunction->getType()->getReturnType();
+  if (node->getValue() == nullptr) {
+    if (!declaredReturnType->is(BaseType::TY_VOID)) {
       throw CodegenError(node->getSpan(),
                          "Return type does not match the function return type, expected {}, "
                          "actual void",
-                         currentFunction->getType()->getReturnType()->toString());
+                         declaredReturnType->toString());
     }
-  } else {
-    result = node->getValue()->accept(*this);
-    getOrCreateLlvmType(result->getType());
-    lesma::Type* actualType = result->getType();
-    lesma::Type* declaredReturnType = currentFunction->getType()->getReturnType();
-    if (declaredReturnType != nullptr && declaredReturnType->is(BaseType::TY_UNION) &&
-        actualType != nullptr && !actualType->isEqual(declaredReturnType)) {
-      result = cast(result, node->getSpan(), result.get(), declaredReturnType);
-      actualType = result != nullptr ? result->getType() : actualType;
-    }
-    if (result != nullptr && result->getStoresFuncValuePair() &&
-        result->getLlvmValue() != nullptr) {
-      llvm::StructType* pt = getFuncValuePairLlvmType();
-      llvm::Value* toRet = result->getLlvmValue();
-      if (result->getCategory() == ValueCategory::ADDRESSABLE_STORAGE) {
-        toRet = builder->CreateLoad(pt, toRet, "ret.fnval");
-      }
-      if (!result->getArcOwnedValue()) {
-        emitRetainLoadedValue(actualType, toRet, true);
-      }
-      emitReturnExitCleanups();
-      if (!builder->GetInsertBlock()->hasTerminator()) {
-        builder->CreateRet(toRet);
-      }
-      return result;
-    }
-    if (actualType != nullptr && actualType->is(BaseType::TY_PTR) &&
-        actualType->getElementType() != nullptr &&
-        actualType->getElementType()->is(BaseType::TY_CLASS)) {
-      actualType = actualType->getElementType();
-    }
-    llvm::Type* actualReturnType = actualType != nullptr && actualType->is(BaseType::TY_CLASS)
-                                       ? builder->getPtrTy()
-                                       : result->getType()->getLlvmType();
-    lesma::Type* declaredClass = nullptr;
-    if (declaredReturnType != nullptr && declaredReturnType->is(BaseType::TY_PTR) &&
-        declaredReturnType->getElementType() != nullptr &&
-        declaredReturnType->getElementType()->is(BaseType::TY_CLASS)) {
-      declaredClass = declaredReturnType->getElementType();
-    } else if (declaredReturnType != nullptr && declaredReturnType->is(BaseType::TY_CLASS)) {
-      declaredClass = declaredReturnType;
-    }
-    llvm::Type* expectedReturnType =
-        declaredClass != nullptr ? builder->getPtrTy() : builder->getCurrentFunctionReturnType();
-    if (actualReturnType == expectedReturnType) {
-      if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(actualType)) {
-        emitRetainLoadedValue(actualType, result->getLlvmValue(), false);
-      }
-      llvm::Value* const retValue = result->getLlvmValue();
-      emitReturnExitCleanups();
-      if (!builder->GetInsertBlock()->hasTerminator()) {
-        builder->CreateRet(retValue);
-      }
-    } else if (declaredReturnType != nullptr && actualType != nullptr &&
-               actualType->isEqual(declaredReturnType) && !actualReturnType->isPointerTy() &&
-               !expectedReturnType->isPointerTy() &&
-               theModule->getDataLayout().getTypeAllocSize(actualReturnType) ==
-                   theModule->getDataLayout().getTypeAllocSize(expectedReturnType)) {
-      if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(actualType)) {
-        emitRetainLoadedValue(actualType, result->getLlvmValue(), false);
-      }
-      llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
-      llvm::AllocaInst* retSlot = createAllocaInEntry(parentFct, actualReturnType, "ret.coerce");
-      builder->CreateStore(result->getLlvmValue(), retSlot);
-      llvm::Value* coerced = builder->CreateLoad(expectedReturnType, retSlot, "ret.coerced");
-      emitReturnExitCleanups();
-      if (!builder->GetInsertBlock()->hasTerminator()) {
-        builder->CreateRet(coerced);
-      }
-    } else {
-      throw CodegenError(node->getSpan(),
-                         "Return type does not match the function return type, expected {}, "
-                         "actual {}",
-                         currentFunction->getType()->getReturnType()->toString(),
-                         result->getType()->toString());
-    }
+    emitRet(nullptr);
+    return result;
   }
+  result = node->getValue()->accept(*this);
+  getOrCreateLlvmType(result->getType());
+  lesma::Type* actualType = result->getType();
+  if (declaredReturnType != nullptr && declaredReturnType->is(BaseType::TY_UNION) &&
+      actualType != nullptr && !actualType->isEqual(declaredReturnType)) {
+    result = cast(result, node->getSpan(), result.get(), declaredReturnType);
+    actualType = result != nullptr ? result->getType() : actualType;
+  }
+  if (result != nullptr && result->getStoresFuncValuePair() && result->getLlvmValue() != nullptr) {
+    llvm::Value* toRet = result->getLlvmValue();
+    if (result->getCategory() == ValueCategory::ADDRESSABLE_STORAGE) {
+      toRet = builder->CreateLoad(getFuncValuePairLlvmType(), toRet, "ret.fnval");
+    }
+    if (!result->getArcOwnedValue()) {
+      emitRetainLoadedValue(actualType, toRet, true);
+    }
+    emitRet(toRet);
+    return result;
+  }
+  if (isLesmaPtrToClass(actualType)) {
+    actualType = actualType->getElementType();
+  }
+  llvm::Type* actualReturnType = actualType != nullptr && actualType->is(BaseType::TY_CLASS)
+                                     ? builder->getPtrTy()
+                                     : result->getType()->getLlvmType();
+  bool const returnsClass =
+      declaredReturnType != nullptr &&
+      (declaredReturnType->is(BaseType::TY_CLASS) || isLesmaPtrToClass(declaredReturnType));
+  llvm::Type* expectedReturnType =
+      returnsClass ? builder->getPtrTy() : builder->getCurrentFunctionReturnType();
+  // The value has the function's LLVM return type, or (equal Lesma types lowered differently)
+  // one of the same size, which is reinterpreted through memory.
+  bool const sameLlvmType = actualReturnType == expectedReturnType;
+  bool const coercible = !sameLlvmType && declaredReturnType != nullptr && actualType != nullptr &&
+                         actualType->isEqual(declaredReturnType) &&
+                         !actualReturnType->isPointerTy() && !expectedReturnType->isPointerTy() &&
+                         theModule->getDataLayout().getTypeAllocSize(actualReturnType) ==
+                             theModule->getDataLayout().getTypeAllocSize(expectedReturnType);
+  if (!sameLlvmType && !coercible) {
+    throw CodegenError(node->getSpan(),
+                       "Return type does not match the function return type, expected {}, "
+                       "actual {}",
+                       declaredReturnType->toString(), result->getType()->toString());
+  }
+  if (!result->getArcOwnedValue() && TypeUtils::containsArcManagedValue(actualType)) {
+    emitRetainLoadedValue(actualType, result->getLlvmValue(), false);
+  }
+  llvm::Value* retValue = result->getLlvmValue();
+  if (coercible) {
+    llvm::AllocaInst* retSlot =
+        createAllocaInEntry(builder->GetInsertBlock()->getParent(), actualReturnType, "ret.coerce");
+    builder->CreateStore(retValue, retSlot);
+    retValue = builder->CreateLoad(expectedReturnType, retSlot, "ret.coerced");
+  }
+  emitRet(retValue);
   return result;
 }
 
 auto Codegen::visit(const Defer* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
   deferStack.back().push_back(node->getStatement());
-  return result;
+  return nullptr;
 }
 
 auto Codegen::runDeferredStatements(std::vector<Statement*> const& stmts) -> void {
-  for (auto it = stmts.rbegin(); it != stmts.rend(); ++it) {
-    (*it)->accept(*this);
+  for (Statement* stmt : llvm::reverse(stmts)) {
+    stmt->accept(*this);
   }
 }
 
@@ -590,11 +479,7 @@ auto Codegen::runDeferredFramesDownTo(size_t lowestFrame) -> void {
 }
 
 auto Codegen::finishLoopDeferFrameIfAny() -> void {
-  if (deferBaselineStack.empty()) {
-    return;
-  }
-  size_t const baseline = deferBaselineStack.top();
-  if (deferStack.size() > baseline) {
+  if (!deferBaselineStack.empty() && deferStack.size() > deferBaselineStack.top()) {
     // Loop defer vectors are registered once during codegen but must run after every dynamic
     // iteration; the frame is popped when leaving visit(While)/visit(ForIn).
     std::vector<Statement*> const frame = deferStack.back();
@@ -604,78 +489,35 @@ auto Codegen::finishLoopDeferFrameIfAny() -> void {
 
 auto Codegen::mergeMatchPhiArmMetadataIntoResult(std::vector<std::unique_ptr<Value>> sources,
                                                  Value* out) -> void {
-  if (out == nullptr || sources.empty()) {
+  if (out == nullptr || sources.empty() || sources.front() == nullptr) {
     return;
   }
+  // A flag any arm sets is set on the result; an origin or closure slot only when all agree.
   Value* const first = sources.front().get();
-  if (first == nullptr) {
-    return;
-  }
-  bool const firstStores = first->getStoresFuncValuePair();
-  bool const firstArc = first->getArcOwnedValue();
-  bool const firstClosureEnv = first->getClosureCalleeUsesEnvParameter();
-  const LambdaExpr* const firstOrigin = first->getOriginLambdaExpr();
-  Value* const firstSlot = first->getClosureSlotOuter();
-  bool allSameStores = true;
-  bool allSameArc = true;
-  bool allSameClosureEnv = true;
+  bool anyStores = false;
+  bool anyArc = false;
+  bool anyClosureEnv = false;
   bool allSameOrigin = true;
   bool allSameSlot = true;
-  bool anyStores = firstStores;
-  bool anyArc = firstArc;
-  bool anyClosureEnv = firstClosureEnv;
-  for (size_t i = 1; i < sources.size(); ++i) {
-    Value* s = sources[i].get();
-    if (s == nullptr) {
-      continue;
-    }
-    if (s->getStoresFuncValuePair() != firstStores) {
-      allSameStores = false;
-    }
-    if (s->getArcOwnedValue() != firstArc) {
-      allSameArc = false;
-    }
-    if (s->getClosureCalleeUsesEnvParameter() != firstClosureEnv) {
-      allSameClosureEnv = false;
-    }
-    if (s->getOriginLambdaExpr() != firstOrigin) {
-      allSameOrigin = false;
-    }
-    if (s->getClosureSlotOuter() != firstSlot) {
-      allSameSlot = false;
-    }
-    if (s->getStoresFuncValuePair()) {
-      anyStores = true;
-    }
-    if (s->getArcOwnedValue()) {
-      anyArc = true;
-    }
-    if (s->getClosureCalleeUsesEnvParameter()) {
-      anyClosureEnv = true;
-    }
-  }
-  out->setStoresFuncValuePair(allSameStores ? firstStores : anyStores);
-  out->setArcOwnedValue(allSameArc ? firstArc : anyArc);
-  out->setClosureCalleeUsesEnvParameter(allSameClosureEnv ? firstClosureEnv : anyClosureEnv);
-  if (allSameOrigin) {
-    out->setOriginLambdaExpr(firstOrigin);
-  } else {
-    out->setOriginLambdaExpr(nullptr);
-  }
-  if (allSameSlot) {
-    out->setClosureSlotOuter(firstSlot);
-  } else {
-    out->setClosureSlotOuter(nullptr);
-  }
   out->clearClosureCaptureOuters();
-  for (const std::unique_ptr<Value>& u : sources) {
-    if (u == nullptr) {
+  for (const std::unique_ptr<Value>& source : sources) {
+    if (source == nullptr) {
       continue;
     }
-    for (Value* outer : u->getClosureCaptureOuters()) {
+    anyStores = anyStores || source->getStoresFuncValuePair();
+    anyArc = anyArc || source->getArcOwnedValue();
+    anyClosureEnv = anyClosureEnv || source->getClosureCalleeUsesEnvParameter();
+    allSameOrigin = allSameOrigin && source->getOriginLambdaExpr() == first->getOriginLambdaExpr();
+    allSameSlot = allSameSlot && source->getClosureSlotOuter() == first->getClosureSlotOuter();
+    for (Value* outer : source->getClosureCaptureOuters()) {
       out->pushClosureCaptureOuterIfNew(outer);
     }
   }
+  out->setStoresFuncValuePair(anyStores);
+  out->setArcOwnedValue(anyArc);
+  out->setClosureCalleeUsesEnvParameter(anyClosureEnv);
+  out->setOriginLambdaExpr(allSameOrigin ? first->getOriginLambdaExpr() : nullptr);
+  out->setClosureSlotOuter(allSameSlot ? first->getClosureSlotOuter() : nullptr);
 }
 
 auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
@@ -705,10 +547,14 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
   if (matchType != nullptr) {
     getOrCreateLlvmType(matchType);
   }
-  llvm::BasicBlock* mergeBlock =
-      llvm::BasicBlock::Create(theModule->getContext(), "match.merge", parentFn);
+  bool const yieldsValue = matchType != nullptr && !matchType->is(BaseType::TY_VOID);
+  llvm::BasicBlock* mergeBlock = createBlock("match.merge", parentFn);
   std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incomings;
   std::vector<std::unique_ptr<Value>> matchIncomingValues;
+  auto isCatchAll = [](const MatchArm& arm) -> bool {
+    return arm.pattern.kind == MatchPatternKind::WILDCARD ||
+           arm.pattern.kind == MatchPatternKind::ELSE_;
+  };
 
   auto emitArmBody = [&](const MatchArm& arm, llvm::BasicBlock* armBlock,
                          llvm::Value* enumSlot) -> void {
@@ -718,19 +564,14 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
     // scope chain included) resolve to its symbols, so bindings and locals must be filled in there.
     scope = arm.bodyScope != nullptr ? remapCodegenTemplateBodyScope(arm.bodyScope)
                                      : scope->createChildBlock("match_arm_codegen");
-    auto bindPayload = [this](const std::string& name, Type* bindingType, llvm::Value* llvmValue) {
-      if (bindingType != nullptr && bindingType->is(BaseType::TY_CLASS)) {
-        // A class payload is a reference: typed like a class local, so a lambda capturing it
-        // stores the pointer rather than copying the object.
-        bindingType = types.pointerTo(bindingType, builder->getPtrTy());
-      }
-      Value* binding = nullptr;
-      for (auto* symbol : scope->getSymbols()) {
-        if (symbol->getName() == name) {
-          binding = symbol;
-          break;
-        }
-      }
+    auto bindPayload = [this](const std::string& name, Type* payloadType, llvm::Value* llvmValue) {
+      // A class payload is a reference: typed like a class local, so a lambda capturing it
+      // stores the pointer rather than copying the object.
+      Type* bindingType = classAsPointerType(payloadType);
+      auto symbols = scope->getSymbols();
+      auto existing = llvm::find_if(
+          symbols, [&name](Value* symbol) -> bool { return symbol->getName() == name; });
+      Value* binding = existing != symbols.end() ? *existing : nullptr;
       if (binding == nullptr) {
         auto owned = std::make_unique<Value>(name, bindingType, llvmValue);
         binding = owned.get();
@@ -743,26 +584,24 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
                                       bindingType->is(BaseType::TY_FUNCTION));
     };
     if (arm.pattern.kind == MatchPatternKind::VARIANT && enumSlot != nullptr) {
-      Type* enumType = scrutineeType;
-      EnumVariant* variant = enumType->getEnumVariants()[arm.pattern.resolvedVariantIndex];
+      const auto& bindings = arm.pattern.bindings;
+      EnumVariant* variant = scrutineeType->getEnumVariants()[arm.pattern.resolvedVariantIndex];
       if (variant != nullptr && !variant->payloadTypes.empty()) {
         llvm::Value* payload =
-            emitEnumPayloadLoadFromSlot(enumSlot, enumType, arm.pattern.resolvedVariantIndex);
+            emitEnumPayloadLoadFromSlot(enumSlot, scrutineeType, arm.pattern.resolvedVariantIndex);
         if (variant->payloadTypes.size() == 1U) {
-          if (!arm.pattern.bindings.empty() && arm.pattern.bindings.front() != "_") {
-            bindPayload(arm.pattern.bindings.front(),
-                        specializeMatchType(variant->payloadTypes.front()), payload);
+          if (!bindings.empty() && bindings.front() != "_") {
+            bindPayload(bindings.front(), specializeMatchType(variant->payloadTypes.front()),
+                        payload);
           }
         } else {
-          for (size_t i = 0; i < arm.pattern.bindings.size() && i < variant->payloadTypes.size();
-               ++i) {
-            if (arm.pattern.bindings[i] == "_") {
+          for (size_t i = 0; i < bindings.size() && i < variant->payloadTypes.size(); ++i) {
+            if (bindings[i] == "_") {
               continue;
             }
             llvm::Value* elem =
                 builder->CreateExtractValue(payload, {static_cast<unsigned>(i)}, "match.bind");
-            bindPayload(arm.pattern.bindings[i], specializeMatchType(variant->payloadTypes[i]),
-                        elem);
+            bindPayload(bindings[i], specializeMatchType(variant->payloadTypes[i]), elem);
           }
         }
       }
@@ -773,14 +612,12 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
         currentBlock != nullptr && currentBlock->hasTerminator()) {
       return;
     }
-    if (expressionCallsStdlibBaseLesExit(arm.body.get()) && currentFunction == nullptr) {
-      // Top-level code: `exit` does not return, so the arm yields no value.
-      builder->CreateUnreachable();
-      return;
-    }
-    if (expressionCallsStdlibBaseLesExit(arm.body.get()) && currentFunction != nullptr) {
-      lesma::Type* declaredReturnType = currentFunction->getType()->getReturnType();
-      if (declaredReturnType == nullptr || declaredReturnType->is(BaseType::TY_VOID)) {
+    if (expressionCallsStdlibBaseLesExit(arm.body.get())) {
+      // `exit` does not return, so the arm yields no value.
+      if (currentFunction == nullptr) {
+        builder->CreateUnreachable(); // top-level code
+      } else if (lesma::Type* declaredReturnType = currentFunction->getType()->getReturnType();
+                 declaredReturnType == nullptr || declaredReturnType->is(BaseType::TY_VOID)) {
         builder->CreateRetVoid();
       } else {
         // The function's own return type: a function-typed result is a closure pair.
@@ -788,7 +625,7 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
       }
       return;
     }
-    if (matchType != nullptr && !matchType->is(BaseType::TY_VOID)) {
+    if (yieldsValue) {
       auto casted = cast(result, node->getSpan(), armValue.get(), matchType);
       // Every arm yields an owned value, so the result is owned whichever arm ran (a binding
       // borrowed from the scrutinee's payload outlives the scrutinee, released below).
@@ -797,48 +634,30 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
         emitRetainLoadedValue(matchType, casted->getLlvmValue(), false);
         casted->setArcOwnedValue(true);
       }
-      llvm::BasicBlock* incomingBlock = builder->GetInsertBlock();
-      builder->CreateBr(mergeBlock);
-      incomings.emplace_back(casted->getLlvmValue(), incomingBlock);
+      incomings.emplace_back(casted->getLlvmValue(), builder->GetInsertBlock());
       matchIncomingValues.push_back(std::move(casted));
-    } else {
-      builder->CreateBr(mergeBlock);
     }
+    builder->CreateBr(mergeBlock);
   };
 
   if (node->getUsesEnumDispatch()) {
-    Type* enumType = scrutineeType;
-    getOrCreateLlvmType(enumType);
-    auto* enumStructTy = llvm::cast<llvm::StructType>(enumType->getLlvmType());
-    llvm::AllocaInst* enumSlot = createAllocaInEntry(parentFn, enumStructTy, "match.enum.slot");
+    llvm::AllocaInst* enumSlot =
+        createAllocaInEntry(parentFn, getOrCreateLlvmType(scrutineeType), "match.enum.slot");
     builder->CreateStore(scrutinee->getLlvmValue(), enumSlot);
-    llvm::Value* tagPtr = builder->CreateStructGEP(enumStructTy, enumSlot, 0U, "match.tag.ptr");
-    llvm::Type* tagTy = getOrCreateEnumTagLlvmType(enumType);
-    llvm::Value* tagVal = builder->CreateLoad(tagTy, tagPtr, "match.tag");
+    llvm::Value* tagVal = emitTagLoad(scrutineeType, enumSlot, "match.tag");
 
-    bool hasCatchAll = false;
-    for (const MatchArm& arm : node->getArms()) {
-      if (arm.pattern.kind == MatchPatternKind::WILDCARD ||
-          arm.pattern.kind == MatchPatternKind::ELSE_) {
-        hasCatchAll = true;
-        break;
-      }
-    }
-    llvm::BasicBlock* defaultBlock = llvm::BasicBlock::Create(
-        theModule->getContext(), hasCatchAll ? "match.default" : "match.unreachable", parentFn);
+    bool const hasCatchAll = llvm::any_of(node->getArms(), isCatchAll);
+    llvm::BasicBlock* defaultBlock =
+        createBlock(hasCatchAll ? "match.default" : "match.unreachable", parentFn);
     auto* sw =
         builder->CreateSwitch(tagVal, defaultBlock, static_cast<unsigned>(node->getArms().size()));
 
     for (const MatchArm& arm : node->getArms()) {
-      llvm::BasicBlock* armBlock = nullptr;
-      if (arm.pattern.kind == MatchPatternKind::WILDCARD ||
-          arm.pattern.kind == MatchPatternKind::ELSE_) {
-        armBlock = defaultBlock;
-      } else {
-        armBlock = llvm::BasicBlock::Create(theModule->getContext(),
-                                            "match.case." + arm.pattern.variantName, parentFn);
-        sw->addCase(llvm::cast<llvm::ConstantInt>(
-                        llvm::ConstantInt::get(tagTy, arm.pattern.resolvedVariantIndex)),
+      llvm::BasicBlock* armBlock = defaultBlock;
+      if (!isCatchAll(arm)) {
+        armBlock = createBlock("match.case." + arm.pattern.variantName, parentFn);
+        sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(
+                        tagVal->getType(), arm.pattern.resolvedVariantIndex)),
                     armBlock);
       }
       emitArmBody(arm, armBlock, enumSlot);
@@ -849,125 +668,96 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
       builder->CreateUnreachable();
     }
   } else {
-    auto emitValueMatchEquals = [&](Value* leftValue, Value* rightValue,
-                                    Type* rightType) -> llvm::Value* {
-      if (leftValue == nullptr || rightValue == nullptr || leftValue->getType() == nullptr ||
-          rightType == nullptr) {
+    // Whether the scrutinee equals a pattern's value.
+    auto emitValueMatchEquals = [&](Value* patternValue) -> llvm::Value* {
+      if (patternValue == nullptr || patternValue->getType() == nullptr) {
         throw CodegenError(node->getSpan(), "Invalid value match comparison");
       }
-      Type* compareType = leftValue->getType();
-      auto rightCasted = cast(result, node->getSpan(), rightValue, compareType);
-      if (compareType->is(BaseType::TY_ENUM)) {
-        llvm::Value* leftTag = builder->CreateExtractValue(leftValue->getLlvmValue(), {0U});
-        llvm::Value* rightTag = builder->CreateExtractValue(rightCasted->getLlvmValue(), {0U});
+      llvm::Value* left = scrutinee->getLlvmValue();
+      llvm::Value* right =
+          cast(result, node->getSpan(), patternValue, scrutineeType)->getLlvmValue();
+      if (scrutineeType->is(BaseType::TY_ENUM)) {
+        llvm::Value* leftTag = builder->CreateExtractValue(left, {0U});
+        llvm::Value* rightTag = builder->CreateExtractValue(right, {0U});
         return builder->CreateICmpEQ(leftTag, rightTag, "match.eq.enum");
       }
-      if (compareType->is(BaseType::TY_PTR) || compareType->is(BaseType::TY_CLASS) ||
-          compareType->is(BaseType::TY_STRING)) {
-        return builder->CreateICmpEQ(leftValue->getLlvmValue(), rightCasted->getLlvmValue(),
-                                     "match.eq.ptr");
+      if (scrutineeType->isOneOf({BaseType::TY_PTR, BaseType::TY_CLASS, BaseType::TY_STRING})) {
+        return builder->CreateICmpEQ(left, right, "match.eq.ptr");
       }
-      if (compareType->isFloatingPoint()) {
-        return builder->CreateFCmpOEQ(leftValue->getLlvmValue(), rightCasted->getLlvmValue(),
-                                      "match.eq.float");
+      if (scrutineeType->isFloatingPoint()) {
+        return builder->CreateFCmpOEQ(left, right, "match.eq.float");
       }
-      if (compareType->is(BaseType::TY_INT) || compareType->is(BaseType::TY_BOOL)) {
-        return builder->CreateICmpEQ(leftValue->getLlvmValue(), rightCasted->getLlvmValue(),
-                                     "match.eq.int");
+      if (scrutineeType->is(BaseType::TY_INT) || scrutineeType->is(BaseType::TY_BOOL)) {
+        return builder->CreateICmpEQ(left, right, "match.eq.int");
       }
       throw CodegenError(node->getSpan(), "Value match is not yet supported for type {}",
-                         compareType->toString());
+                         scrutineeType->toString());
     };
 
     llvm::BasicBlock* currentTestBlock = builder->GetInsertBlock();
     for (const MatchArm& arm : node->getArms()) {
-      llvm::BasicBlock* armBlock =
-          llvm::BasicBlock::Create(theModule->getContext(), "match.case", parentFn);
-      bool const isCatchAll = arm.pattern.kind == MatchPatternKind::WILDCARD ||
-                              arm.pattern.kind == MatchPatternKind::ELSE_;
-      if (isCatchAll) {
+      llvm::BasicBlock* armBlock = createBlock("match.case", parentFn);
+      if (isCatchAll(arm)) {
         builder->SetInsertPoint(currentTestBlock);
         builder->CreateBr(armBlock);
       } else {
-        llvm::BasicBlock* nextBlock =
-            llvm::BasicBlock::Create(theModule->getContext(), "match.next", parentFn);
+        llvm::BasicBlock* nextBlock = createBlock("match.next", parentFn);
         builder->SetInsertPoint(currentTestBlock);
         auto patternValue = arm.pattern.valueExpr->accept(*this);
-        llvm::Value* cmp =
-            emitValueMatchEquals(scrutinee.get(), patternValue.get(), patternValue->getType());
-        builder->CreateCondBr(cmp, armBlock, nextBlock);
+        builder->CreateCondBr(emitValueMatchEquals(patternValue.get()), armBlock, nextBlock);
         currentTestBlock = nextBlock;
       }
       emitArmBody(arm, armBlock, nullptr);
     }
 
     if (builder->GetInsertBlock() == currentTestBlock && !currentTestBlock->hasTerminator()) {
-      builder->SetInsertPoint(currentTestBlock);
       builder->CreateUnreachable();
     }
   }
 
   builder->SetInsertPoint(mergeBlock);
-  if (matchType != nullptr && !matchType->is(BaseType::TY_VOID)) {
-    llvm::Type* phiType = nullptr;
-    if (!incomings.empty()) {
-      phiType = incomings.front().first->getType();
-    } else {
-      phiType = getStoredAggregateFieldLlvmType(matchType);
-    }
+  if (!yieldsValue) {
+    result = makeVoidValue();
+  } else {
+    llvm::Type* phiType = incomings.empty() ? getStoredAggregateFieldLlvmType(matchType)
+                                            : incomings.front().first->getType();
     llvm::PHINode* phi =
         builder->CreatePHI(phiType, static_cast<unsigned>(incomings.size()), "match.result");
-    for (const auto& incoming : incomings) {
-      if (phi->getType() != incoming.first->getType()) {
+    for (const auto& [value, block] : incomings) {
+      if (phiType != value->getType()) {
         throw CodegenError(
             node->getSpan(), "Internal error: match PHI type mismatch in function {}",
             currentFunction != nullptr ? std::string(currentFunction->getName()) : "<none>");
       }
-      phi->addIncoming(incoming.first, incoming.second);
+      phi->addIncoming(value, block);
     }
     result = std::make_unique<Value>("", matchType, phi);
     if (!matchIncomingValues.empty()) {
       Codegen::mergeMatchPhiArmMetadataIntoResult(std::move(matchIncomingValues), result.get());
-    } else if (matchType != nullptr && TypeUtils::containsArcManagedValue(matchType)) {
+    } else if (TypeUtils::containsArcManagedValue(matchType)) {
       result->setArcOwnedValue(true);
     }
-    // `match make() { ... }`: the temporary scrutinee is done once an arm has run.
-    releaseOwnedTemporary(scrutinee.get());
-    return result;
   }
-
+  // `match make() { ... }`: the temporary scrutinee is done once an arm has run.
   releaseOwnedTemporary(scrutinee.get());
-  result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
   return result;
 }
 
 auto Codegen::visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   // A block expression is a match arm's body: its locals live in the arm's scope (the
   // typechecker declares them there), so it opens no scope of its own.
   if (node->getBody() != nullptr) {
-    result = node->getBody()->accept(*this);
+    node->getBody()->accept(*this);
   }
   if (llvm::BasicBlock* currentBlock = builder->GetInsertBlock();
-      currentBlock != nullptr && currentBlock->hasTerminator()) {
-    result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                     nullptr);
-    return result;
+      (currentBlock != nullptr && currentBlock->hasTerminator()) ||
+      node->getTailExpr() == nullptr) {
+    return makeVoidValue();
   }
-  if (node->getTailExpr() != nullptr) {
-    result = node->getTailExpr()->accept(*this);
-    return result;
-  }
-  result = std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
-  return result;
+  return node->getTailExpr()->accept(*this);
 }
 
 auto Codegen::visit(const Else* /*node*/) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  auto* type = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
-  result = std::make_unique<Value>("", type, llvm::ConstantInt::getTrue(theModule->getContext()));
-  return result;
+  return makeBoolCompareResult(builder->getTrue());
 }

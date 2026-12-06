@@ -922,6 +922,13 @@ protected:
   auto emitReturnExitCleanups() -> void;
   /** End of loop iteration / \c break / \c continue: run the innermost loop defer frame if any. */
   auto finishLoopDeferFrameIfAny() -> void;
+  /** End of a loop body: unless it already left, run its defers and jump to \p next. */
+  auto finishLoopBody(llvm::BasicBlock* next) -> void;
+  /** `break` / `continue`: run the loop's defers and jump to the innermost of \p targets. */
+  auto emitLoopJump(llvm::SMRange span, const std::stack<llvm::BasicBlock*>& targets,
+                    const char* outsideLoopMessage) -> void;
+  /** The value of an expression of type `void`. */
+  auto makeVoidValue() -> std::unique_ptr<lesma::Value>;
   auto visit(const UnimplementedStatement* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> override;
 
