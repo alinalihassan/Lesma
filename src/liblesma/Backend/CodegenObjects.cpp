@@ -28,10 +28,11 @@
 #include <link.h>
 #endif
 
+#include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallString.h>
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringExtras.h>
-#include <llvm/ADT/StringSet.h>
+#include <llvm/ADT/StringMap.h>
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 #include <llvm/Config/llvm-config.h>
@@ -56,7 +57,6 @@
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/SubtargetFeature.h>
 #include <llvm/TargetParser/Triple.h>
-#include <llvm/Transforms/Utils/SplitModule.h>
 
 #include "Codegen.h"
 
@@ -473,84 +473,143 @@ auto Codegen::emitObjectBuffer(llvm::Module& mod, llvm::TargetMachine& tm)
                                                          /*RequiresNullTerminator=*/false);
 }
 
-auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool allowSplit,
-                            const std::string& moduleTag, llvm::TargetMachine* reuseTm)
-    -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
+auto Codegen::planCodegenPartitions(llvm::Module& mod, const std::string& moduleTag)
+    -> CodegenPartitionPlan {
+  CodegenPartitionPlan plan;
+  std::vector<std::pair<size_t, llvm::Function*>> functions;
   size_t instructionCount = 0;
-  for (const llvm::Function& fn : mod) {
-    instructionCount += fn.getInstructionCount();
+  for (llvm::Function& fn : mod) {
+    if (!fn.isDeclaration() && !fn.hasAvailableExternallyLinkage()) {
+      functions.emplace_back(fn.getInstructionCount(), &fn);
+      instructionCount += functions.back().first;
+    }
   }
-  // Below a few thousand instructions, splitting and the bitcode round trip into per-thread
-  // contexts cost more than they save.
+  // Below this, a thread's setup (its own context, target machine and read of the module) costs
+  // more than the code it compiles: measured flat from 800 to 1600, slower on either side.
   constexpr size_t INSTRUCTIONS_PER_PARTITION = 800;
   unsigned const threads = llvm::hardware_concurrency().compute_thread_count();
   unsigned const partitions = static_cast<unsigned>(
       std::clamp<size_t>(instructionCount / INSTRUCTIONS_PER_PARTITION, 1U, threads));
-
-  std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
-  if (partitions <= 1U || !allowSplit) {
-    if (reuseTm != nullptr) {
-      reuseTm->setOptLevel(level);
-      objects.push_back(emitObjectBuffer(mod, *reuseTm));
-    } else {
-      auto tm = createHostTargetMachine(level);
-      objects.push_back(emitObjectBuffer(mod, *tm));
-    }
-    return objects;
+  // Members of a comdat must stay together and an alias needs its aliasee beside it: Lesma emits
+  // neither, so a module that has them is simply not split.
+  if (partitions <= 1U || !mod.alias_empty() || !mod.ifunc_empty() ||
+      !mod.getComdatSymbolTable().empty()) {
+    return plan;
   }
-
-  // SplitModule makes local symbols external (hidden) so partitions can reference each other.
-  // Every module of the program is split on its own, so rename those symbols in each partition
-  // with a module-unique prefix, or two modules' objects would define the same names
-  // (`__llvmsplit_unnamed.N`, or a helper both have privately). Same rule in every partition,
-  // so references between them still match. (\p moduleTag, not the module's identifier: modules
-  // read back from bitcode all have the same one.)
+  // Partitions reference each other's local symbols, so those become hidden externals. Every
+  // module of the program is split on its own: the names get a module-unique prefix, or two
+  // modules' objects would define the same ones (a helper both have privately). (\p moduleTag,
+  // not the module's identifier: modules read back from bitcode all have the same one.)
   llvm::XXH128_hash_t const tagHash =
       llvm::xxh3_128bits(reinterpret_cast<const uint8_t*>(moduleTag.data()), moduleTag.size());
   std::string const prefix = fmt::format("__lesma_m{:016x}.", tagHash.low64);
-  llvm::StringSet<> localNames;
-  for (const llvm::GlobalValue& gv : mod.global_values()) {
-    if (gv.hasLocalLinkage() && gv.hasName()) {
-      localNames.insert(gv.getName());
+  for (llvm::GlobalObject& gv : mod.global_objects()) {
+    if (!gv.hasLocalLinkage() || isSharedCodegenConstant(gv)) {
+      continue;
     }
+    gv.setName(prefix + (gv.hasName() ? gv.getName().str() : "unnamed"));
+    gv.setLinkage(llvm::GlobalValue::ExternalLinkage);
+    gv.setVisibility(llvm::GlobalValue::HiddenVisibility);
   }
 
-  // LLVMContext is not thread-safe: hand each partition to its worker as bitcode.
-  std::vector<llvm::SmallVector<char, 0>> partBitcode;
-  llvm::SplitModule(
-      mod, partitions,
-      [&partBitcode, &localNames, &prefix](std::unique_ptr<llvm::Module> part) -> void {
-        for (llvm::GlobalValue& gv : part->global_values()) {
-          if (gv.hasName() && (localNames.contains(gv.getName()) ||
-                               gv.getName().starts_with("__llvmsplit_unnamed"))) {
-            gv.setName(prefix + gv.getName().str());
-          }
-        }
-        llvm::SmallVector<char, 0>& buffer = partBitcode.emplace_back();
-        llvm::raw_svector_ostream out(buffer);
-        llvm::WriteBitcodeToFile(*part, out);
-      },
-      /*PreserveLocals=*/false);
+  // Largest function first, each to the partition with the least code so far: a few huge
+  // functions (a program's top level is one) do not end up sharing a thread.
+  std::ranges::stable_sort(functions,
+                           [](const auto& a, const auto& b) -> bool { return a.first > b.first; });
+  std::vector<size_t> load(partitions, 0);
+  for (const auto& [size, fn] : functions) {
+    auto lightest = static_cast<unsigned>(std::ranges::min_element(load) - load.begin());
+    load[lightest] += size;
+    plan.owners[fn->getName()] = lightest;
+  }
+  plan.count = partitions;
+  return plan;
+}
 
-  objects.resize(partBitcode.size());
-  std::vector<std::string> errors(partBitcode.size());
+auto Codegen::isSharedCodegenConstant(const llvm::GlobalObject& gv) -> bool {
+  // String literals and the like: nothing depends on their address, so every partition that
+  // uses one keeps a private copy instead of reaching another object's through a symbol.
+  const auto* var = llvm::dyn_cast<llvm::GlobalVariable>(&gv);
+  return var != nullptr && var->hasLocalLinkage() && var->isConstant() &&
+         var->hasGlobalUnnamedAddr() && var->hasInitializer();
+}
+
+auto Codegen::readCodegenPartition(llvm::ArrayRef<char> bitcode, llvm::LLVMContext& ctx,
+                                   const CodegenPartitionPlan& plan, unsigned partition)
+    -> std::unique_ptr<llvm::Module> {
+  llvm::TimeTraceScope const scope("Read Partition");
+  llvm::MemoryBufferRef const ref(llvm::StringRef(bitcode.data(), bitcode.size()),
+                                  "lesma-partition");
+  auto modOrErr = llvm::getLazyBitcodeModule(ref, ctx);
+  if (!modOrErr) {
+    throw CodegenError({}, std::string("Could not read module bitcode: ") +
+                               llvm::toString(modOrErr.takeError()));
+  }
+  std::unique_ptr<llvm::Module> mod = std::move(*modOrErr);
+  // Functions of other partitions (and available_externally ones, which were only there to be
+  // inlined) become declarations before their bodies are read.
+  for (llvm::Function& fn : *mod) {
+    if (fn.isDeclaration()) {
+      continue;
+    }
+    if (auto owner = plan.owners.find(fn.getName());
+        owner == plan.owners.end() || owner->second != partition) {
+      fn.deleteBody();
+    }
+  }
+  if (llvm::Error err = mod->materializeAll()) {
+    throw CodegenError({}, std::string("Could not read module bitcode: ") +
+                               llvm::toString(std::move(err)));
+  }
+  // Variables live in the first partition; shared constants wherever they are used.
+  for (llvm::GlobalVariable& var : llvm::make_early_inc_range(mod->globals())) {
+    if (var.isDeclaration()) {
+      continue;
+    }
+    if (isSharedCodegenConstant(var)) {
+      var.removeDeadConstantUsers();
+      continue;
+    }
+    if (partition == 0U) {
+      continue;
+    }
+    if (var.hasAppendingLinkage()) {
+      var.eraseFromParent(); // llvm.used and friends cannot be declarations
+      continue;
+    }
+    var.setInitializer(nullptr);
+    var.setLinkage(llvm::GlobalValue::ExternalLinkage);
+  }
+  // A shared constant may only be used by another one: drop the unused until none is left.
+  for (bool erased = true; erased;) {
+    erased = false;
+    for (llvm::GlobalVariable& var : llvm::make_early_inc_range(mod->globals())) {
+      if (isSharedCodegenConstant(var) && var.use_empty()) {
+        var.eraseFromParent();
+        erased = true;
+      }
+    }
+  }
+  return mod;
+}
+
+auto Codegen::codegenPartitions(llvm::ArrayRef<char> bitcode, const CodegenPartitionPlan& plan,
+                                llvm::CodeGenOptLevel level)
+    -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
+  std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects(plan.count);
+  std::vector<std::string> errors(plan.count);
   {
-    llvm::DefaultThreadPool pool(llvm::hardware_concurrency(partitions));
+    llvm::DefaultThreadPool pool(llvm::hardware_concurrency(plan.count));
     bool const trace = llvm::timeTraceProfilerEnabled();
-    for (size_t i = 0; i < partBitcode.size(); ++i) {
+    for (unsigned i = 0; i < plan.count; ++i) {
       pool.async([&, i, trace]() -> void {
         ThreadTimeTrace const threadTrace(trace, "lesma-codegen");
         try {
+          // LLVMContext is not thread-safe: every worker reads the module into its own.
           llvm::LLVMContext ctx;
-          llvm::MemoryBufferRef const ref(
-              llvm::StringRef(partBitcode[i].data(), partBitcode[i].size()), "lesma-partition");
-          auto modOrErr = llvm::parseBitcodeFile(ref, ctx);
-          if (!modOrErr) {
-            errors[i] = llvm::toString(modOrErr.takeError());
-            return;
-          }
+          auto part = readCodegenPartition(bitcode, ctx, plan, i);
           auto tm = createHostTargetMachine(level);
-          objects[i] = emitObjectBuffer(**modOrErr, *tm);
+          objects[i] = emitObjectBuffer(*part, *tm);
         } catch (const LesmaError& err) {
           errors[i] = err.what();
         }
@@ -562,6 +621,31 @@ auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool
     if (!err.empty()) {
       throw CodegenError({}, std::string("Parallel code generation failed: ") + err);
     }
+  }
+  return objects;
+}
+
+auto Codegen::codegenModule(llvm::Module& mod, llvm::CodeGenOptLevel level, bool allowSplit,
+                            const std::string& moduleTag, llvm::TargetMachine* reuseTm)
+    -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
+  if (allowSplit) {
+    if (CodegenPartitionPlan const plan = planCodegenPartitions(mod, moduleTag); plan.count > 1U) {
+      llvm::SmallVector<char, 0> bitcode;
+      {
+        llvm::TimeTraceScope const scope("Write Bitcode");
+        llvm::raw_svector_ostream out(bitcode);
+        llvm::WriteBitcodeToFile(mod, out);
+      }
+      return codegenPartitions(bitcode, plan, level);
+    }
+  }
+  std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+  if (reuseTm != nullptr) {
+    reuseTm->setOptLevel(level);
+    objects.push_back(emitObjectBuffer(mod, *reuseTm));
+  } else {
+    auto tm = createHostTargetMachine(level);
+    objects.push_back(emitObjectBuffer(mod, *tm));
   }
   return objects;
 }
@@ -606,6 +690,9 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
     std::string optimizedIrPath;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
     bool fromCache = false;
+    /// Debug builds: how \c bitcode is code-generated as several objects (nothing changes the
+    /// module after it is hashed, so the bitcode written for the cache key is the workers' too).
+    CodegenPartitionPlan plan;
     /** Code-generate on several threads. Not the stdlib's shipped objects: they are built once,
      *  and every object a program links costs the JIT a link of its own. */
     bool split = true;
@@ -668,6 +755,9 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
         }
         continue;
       }
+      if (profile == BuildProfile::Debug && job.validIr) {
+        job.plan = planCodegenPartitions(*job.mod, job.label);
+      }
       if (cacheDir.has_value()) {
         writeBitcode(job);
         job.cachePath = *cacheDir + "/llvmcache-" + objectCacheKey(job.bitcode, profile);
@@ -707,7 +797,13 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
       }
       job.objects =
           timed("Code Generation", [&]() -> std::vector<std::unique_ptr<llvm::MemoryBuffer>> {
-            return codegenModule(*job.mod, level, /*allowSplit=*/job.validIr && job.split,
+            if (job.plan.count > 1U) {
+              writeBitcode(job);
+              return codegenPartitions(job.bitcode, job.plan, level);
+            }
+            return codegenModule(*job.mod, level,
+                                 /*allowSplit=*/job.validIr && job.split &&
+                                     profile != BuildProfile::Debug,
                                  job.label, targetMachine.get());
           });
     };
@@ -729,7 +825,10 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
           llvm::TimeTraceScope const scope("Module", job->label);
           try {
             job->objects =
-                optimizeAndCodegenBitcode(job->bitcode, profile, level, job->label, job->split);
+                job->plan.count > 1U
+                    ? codegenPartitions(job->bitcode, job->plan, level)
+                    : optimizeAndCodegenBitcode(job->bitcode, profile, level, job->label,
+                                                job->split && profile != BuildProfile::Debug);
           } catch (const LesmaError& err) {
             job->error = err.what();
           }
