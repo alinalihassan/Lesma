@@ -1068,6 +1068,20 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   return false;
 }
 
+auto Typechecker::markPrivateFunctionsCalledFromGenericCode(const std::string& name) -> void {
+  if (currentGenericTypes.empty()) {
+    return;
+  }
+  // Every overload: a specialization picks its own (`__display_element(text: str)` for
+  // `list<str>`, though the template's call resolved to the generic one).
+  for (Value* fn : scope->functionsNamedInChain(name)) {
+    if (fn != nullptr && !fn->isExported() && fn->getMemberDeclaredInClass() == nullptr &&
+        fn->getDeclarationFilePath() == mainFilePath) {
+      fn->setCalledFromGenericCode(true);
+    }
+  }
+}
+
 auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {
   if (const auto* unary = llvm::dyn_cast_if_present<UnaryOp>(node);
       unary != nullptr && unary->getOperator() == TokenType::MINUS) {
@@ -1764,6 +1778,7 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
     callee = shadow;
   }
   node->setResolvedSymbol(callee);
+  markPrivateFunctionsCalledFromGenericCode(node->getName());
   if (Type* expected = currentExpectedType(); expected != nullptr) {
     Type* expectedShape = expected;
     if (expectedShape->is(BaseType::TY_PTR) && expectedShape->getElementType() != nullptr) {

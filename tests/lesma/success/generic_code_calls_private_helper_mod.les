@@ -1,0 +1,25 @@
+// Generic code that calls functions this module does not export: the importer instantiates the
+// generic code, so it must still reach them.
+func bracket(text: str) -> str {
+  return "[" + text + "]"
+}
+
+func bracket<T>(value: T) -> str {
+  return "#${value}"
+}
+
+export func wrap<T>(value: T) -> str {
+  return bracket(value)
+}
+
+export class Shelf<T> {
+  var item: T
+
+  func new(item: T) {
+    self.item = item
+  }
+
+  func label() -> str {
+    return bracket(self.item)
+  }
+}

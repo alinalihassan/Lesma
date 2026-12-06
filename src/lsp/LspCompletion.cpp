@@ -1517,10 +1517,6 @@ auto toCompletionItems(const std::vector<CompletionCandidate>& candidates,
     if (!startsWith(candidate.label, prefix)) {
       continue;
     }
-    // `__` names (the stdlib's internal helpers) are offered only to someone typing `__`.
-    if (startsWith(candidate.label, "__") && !startsWith(prefix, "__")) {
-      continue;
-    }
     ::lsp::CompletionItem item;
     item.label = candidate.label;
     item.kind = ::lsp::Opt<::lsp::CompletionItemKindEnum>(candidate.kind);
