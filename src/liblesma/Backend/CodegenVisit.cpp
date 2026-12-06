@@ -490,6 +490,12 @@ auto Codegen::typeContainsUnboundGeneric(lesma::Type* type) -> bool {
   return typeContainsUnboundGenericImpl(type, active);
 }
 
+auto Codegen::pointeeOrSelf(lesma::Type* t) -> lesma::Type* {
+  return t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr
+             ? t->getElementType()
+             : t;
+}
+
 auto Codegen::isLesmaPtrToClass(lesma::Type* t) -> bool {
   return t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
          t->getElementType()->is(BaseType::TY_CLASS);
@@ -918,9 +924,7 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   Type* declaringClass = nullptr;
   if (selfSymbol != nullptr && selfSymbol->getType() != nullptr) {
     declaringClass = selfSymbol->getType();
-    if (declaringClass->is(BaseType::TY_PTR) && declaringClass->getElementType() != nullptr) {
-      declaringClass = declaringClass->getElementType();
-    }
+    declaringClass = pointeeOrSelf(declaringClass);
   }
   LoweredSignature signature;
   std::vector<lesma::Type*>& paramTypes = signature.paramTypes;
@@ -1329,9 +1333,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
     // Field lvalues are typed as pointer-to-function; ARC needs the function type itself,
     // otherwise the retain/release below are silently skipped (double free at teardown).
     lesma::Type* fnTy = lhs->getType();
-    if (fnTy != nullptr && fnTy->is(BaseType::TY_PTR) && fnTy->getElementType() != nullptr) {
-      fnTy = fnTy->getElementType();
-    }
+    fnTy = pointeeOrSelf(fnTy);
     if (!result->getArcOwnedValue()) {
       emitRetainLoadedValue(fnTy, rhsAgg, true);
     }

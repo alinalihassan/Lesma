@@ -793,8 +793,7 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
 
   if (leftType != nullptr) {
     lesma::Type* receiverType = leftType;
-    bool const isPointer = leftType->is(BaseType::TY_PTR) && leftType->getElementType() != nullptr;
-    if ((isPointer ? leftType->getElementType() : leftType)->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+    if (pointeeOrSelf(leftType)->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
       auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       if (call == nullptr) {
         throw CodegenError(node->getSpan(), "Expected method call after dot on trait value");
@@ -809,9 +808,7 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
       auto it = currentGenericTypes.find(receiverType->getGenericName());
       if (it != currentGenericTypes.end()) {
         receiverType = it->second;
-        if (receiverType->is(BaseType::TY_PTR) && receiverType->getElementType() != nullptr) {
-          receiverType = receiverType->getElementType();
-        }
+        receiverType = pointeeOrSelf(receiverType);
         if (auto* method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
             method != nullptr && receiverType->is(BaseType::TY_CLASS)) {
           emitClassStaticMethodCall(result, node, receiverType, method);
@@ -1336,10 +1333,7 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     if (Value* rs = node->getResolvedSymbol();
         rs != nullptr && rs->getDeclarationKind() == ValueDeclarationKind::ENUM_MEMBER) {
       Type* enumTy = rs->getType();
-      if (enumTy != nullptr && enumTy->is(BaseType::TY_PTR) &&
-          enumTy->getElementType() != nullptr) {
-        enumTy = enumTy->getElementType();
-      }
+      enumTy = pointeeOrSelf(enumTy);
       if (enumTy != nullptr && enumTy->is(BaseType::TY_ENUM)) {
         int const vidx = TypeUtils::findIndexInEnumVariants(enumTy, rs->getName());
         if (vidx >= 0) {
@@ -1480,10 +1474,7 @@ auto Codegen::emitCompoundSubscriptNewValue(std::unique_ptr<lesma::Value>& resul
 auto Codegen::emitCompoundAssign(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                  TokenType op, lesma::Value* lhs, lesma::Value* value) -> void {
   lesma::Type* targetType = lhs->getType();
-  if (targetType != nullptr && targetType->is(BaseType::TY_PTR) &&
-      targetType->getElementType() != nullptr) {
-    targetType = targetType->getElementType();
-  }
+  targetType = pointeeOrSelf(targetType);
   if (targetType == nullptr) {
     throw CodegenError(span, "Invalid operator: {}", NAMEOF_ENUM(op));
   }

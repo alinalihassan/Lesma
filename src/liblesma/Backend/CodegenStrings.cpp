@@ -32,9 +32,7 @@
 using namespace lesma;
 
 auto Codegen::isStrBoxLesmaType(lesma::Type* t) -> bool {
-  if (t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
-    t = t->getElementType();
-  }
+  t = pointeeOrSelf(t);
   return t != nullptr && t->isBuiltinStringClass();
 }
 

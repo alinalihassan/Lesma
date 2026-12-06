@@ -1494,6 +1494,8 @@ private:
    */
   [[nodiscard]] static auto isLesmaTypeReadyForArcTypeMangling(lesma::Type* type) -> bool;
   [[nodiscard]] static auto isLesmaPtrToClass(lesma::Type* t) -> bool;
+  /** What pointer type \p t points to; any other type as is. */
+  [[nodiscard]] static auto pointeeOrSelf(lesma::Type* t) -> lesma::Type*;
   [[nodiscard]] auto genericMethodMapForSelf(
       std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>>&
           genericMethods,

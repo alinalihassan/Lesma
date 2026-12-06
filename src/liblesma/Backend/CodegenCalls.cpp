@@ -544,9 +544,7 @@ auto Codegen::callNamedFunction(
     std::unordered_map<std::string, lesma::Type*> env;
     if (selfSymbol != nullptr && selfSymbol->getType() != nullptr) {
       lesma::Type* selfTy = selfSymbol->getType();
-      if (selfTy->is(BaseType::TY_PTR) && selfTy->getElementType() != nullptr) {
-        selfTy = selfTy->getElementType();
-      }
+      selfTy = pointeeOrSelf(selfTy);
       if (const auto* classEnv = specializedClassEnvFor(result, selfTy); classEnv != nullptr) {
         env = *classEnv;
       }
@@ -996,9 +994,7 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
   if (receiverType->is(BaseType::TY_ARRAY)) {
     bufferType = receiverType;
   } else {
-    if (receiverType->is(BaseType::TY_PTR) && receiverType->getElementType() != nullptr) {
-      receiverType = receiverType->getElementType();
-    }
+    receiverType = pointeeOrSelf(receiverType);
     if (receiverType->is(BaseType::TY_CLASS)) {
       if (!classHasSingleBufferStorageField(receiverType)) {
         throw CodegenError(span, "Function {} not in current scope.", methodName);
@@ -1267,9 +1263,7 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
   }
 
   lesma::Type* receiverType = receiver->getType();
-  if (receiverType->is(BaseType::TY_PTR) && receiverType->getElementType() != nullptr) {
-    receiverType = receiverType->getElementType();
-  }
+  receiverType = pointeeOrSelf(receiverType);
   if (receiverType->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return callExistentialMethod(span, receiver, methodName, args, explicitTypeArgs);
   }
@@ -1576,22 +1570,17 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
 
   if (Type* enumType = node->getContextualEnumMonomorph(); enumType != nullptr) {
     // The function's declared return type when it is the same enum template (its bindings).
-    auto withoutPointer = [](Type* type) -> Type* {
-      return type->is(BaseType::TY_PTR) && type->getElementType() != nullptr
-                 ? type->getElementType()
-                 : type;
-    };
     if (currentFunction != nullptr && currentFunction->getType() != nullptr &&
         currentFunction->getType()->getReturnType() != nullptr) {
-      Type* declaredShape = withoutPointer(currentFunction->getType()->getReturnType());
-      Type* contextualShape = withoutPointer(enumType);
+      Type* declaredShape = pointeeOrSelf(currentFunction->getType()->getReturnType());
+      Type* contextualShape = pointeeOrSelf(enumType);
       if (declaredShape->is(BaseType::TY_ENUM) && contextualShape->is(BaseType::TY_ENUM) &&
           templateOfSpecialization(declaredShape)
               ->isEqual(templateOfSpecialization(contextualShape))) {
         enumType = declaredShape;
       }
     }
-    enumType = withoutPointer(enumType);
+    enumType = pointeeOrSelf(enumType);
     if (enumType->is(BaseType::TY_ENUM)) {
       Type* enumTemplate = templateOfSpecialization(enumType);
       if (const Enum* enumAst = findEnumTemplateAst(enumTemplate);
