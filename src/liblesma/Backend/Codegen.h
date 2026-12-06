@@ -1265,6 +1265,8 @@ protected:
       -> void;
   auto emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHandle, llvm::Value* capacity)
       -> void;
+  /** Empty \p listHandle: no data, length and capacity 0. */
+  auto emitResetList(lesma::Type* listType, llvm::Value* listHandle) -> void;
   auto emitListElementPointer(llvm::SMRange span, lesma::Type* listType, llvm::Value* listHandle,
                               llvm::Value* index) -> llvm::Value*;
   auto emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,

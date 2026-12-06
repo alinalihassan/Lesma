@@ -972,6 +972,12 @@ auto Codegen::emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHand
                        builder->CreateStructGEP(structType, listHandle, 2, "list.cap.slot"));
 }
 
+auto Codegen::emitResetList(lesma::Type* listType, llvm::Value* listHandle) -> void {
+  emitStoreListDataPtr(listType, listHandle, llvm::ConstantPointerNull::get(builder->getPtrTy()));
+  emitStoreListLength(listType, listHandle, builder->getInt64(0));
+  emitStoreListCapacity(listType, listHandle, builder->getInt64(0));
+}
+
 auto Codegen::emitListElementPointer(llvm::SMRange /*span*/, lesma::Type* listType,
                                      llvm::Value* listHandle, llvm::Value* index) -> llvm::Value* {
   // Bounds check: 0 <= index < length, else a runtime error.

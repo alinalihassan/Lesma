@@ -69,10 +69,20 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                                    const std::vector<llvm::Value*>& paramsLLVM)
     -> std::unique_ptr<lesma::Value> {
   auto const kindOpt = classifyBuiltinIntrinsic(node->getName());
+  llvm::Type* i8 = builder->getInt8Ty();
   if (!kindOpt.has_value()) {
     throw CodegenError(node->getSpan(), "Unknown compiler intrinsic {}", node->getName());
   }
   BuiltinIntrinsicKind const kind = *kindOpt;
+  auto expectArgs = [&](size_t count, const char* message) -> void {
+    if (paramTypes.size() != count || paramsLLVM.size() != count) {
+      throw CodegenError(node->getSpan(), "{}", message);
+    }
+  };
+  auto cstrValue = [this](llvm::Value* value) -> std::unique_ptr<Value> {
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_STRING, builder->getPtrTy()),
+                                   value);
+  };
 
   switch (kind) {
   case BuiltinIntrinsicKind::Hashable: {
@@ -84,17 +94,12 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
         "", boolTy, builder->getInt1(hashKeyKind(paramTypes[0]) != HashKeyKind::None));
   }
   case BuiltinIntrinsicKind::Hash: {
-    if (paramTypes.size() != 1U || paramsLLVM.size() != 1U) {
-      throw CodegenError(node->getSpan(), "__hash expects one argument");
-    }
+    expectArgs(1U, "__hash expects one argument");
     auto* intTy = types.integer(64, true, builder->getInt64Ty());
     return std::make_unique<Value>("", intTy, emitHashValue(paramTypes[0], paramsLLVM[0]));
   }
   case BuiltinIntrinsicKind::CstrByteAt: {
-    if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
-      throw CodegenError(node->getSpan(), "__cstr_byte_at expects cstr and index");
-    }
-    llvm::Type* i8 = llvm::Type::getInt8Ty(theModule->getContext());
+    expectArgs(2U, "__cstr_byte_at expects cstr and index");
     auto* gep = builder->CreateInBoundsGEP(i8, paramsLLVM[0], paramsLLVM[1], "cstr.byte.ptr");
     auto* byteVal = builder->CreateLoad(i8, gep);
     auto* int8Ty = cacheType(std::make_unique<Type>(BaseType::TY_INT, i8));
@@ -103,32 +108,20 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     return std::make_unique<Value>("", int8Ty, byteVal);
   }
   case BuiltinIntrinsicKind::CstrByteSet: {
-    if (paramTypes.size() != 3U || paramsLLVM.size() != 3U) {
-      throw CodegenError(node->getSpan(), "__cstr_byte_set expects cstr, index, and int8");
-    }
-    llvm::Type* i8 = llvm::Type::getInt8Ty(theModule->getContext());
+    expectArgs(3U, "__cstr_byte_set expects cstr, index, and int8");
     auto* gep = builder->CreateInBoundsGEP(i8, paramsLLVM[0], paramsLLVM[1], "cstr.set.ptr");
     llvm::Value* v = paramsLLVM[2];
     if (!v->getType()->isIntegerTy(8)) {
       v = builder->CreateTrunc(v, i8);
     }
     builder->CreateStore(v, gep);
-    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
+    return makeVoidValue();
   }
   case BuiltinIntrinsicKind::StrConcat: {
-    if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
-      throw CodegenError(node->getSpan(), "__str_concat expects two cstr arguments");
-    }
-    llvm::Type* i8 = llvm::Type::getInt8Ty(theModule->getContext());
-    auto strlenFn = theModule->getOrInsertFunction(
-        std::string{codegen::runtime::STRLEN},
-        llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy()}, false));
-    auto memcpyFn = theModule->getOrInsertFunction(
-        std::string{codegen::runtime::MEMCPY},
-        llvm::FunctionType::get(builder->getPtrTy(),
-                                {builder->getPtrTy(), builder->getPtrTy(), builder->getInt64Ty()},
-                                false));
+    expectArgs(2U, "__str_concat expects two cstr arguments");
+    auto strlenFn =
+        runtimeFunction(codegen::runtime::STRLEN, builder->getInt64Ty(), {builder->getPtrTy()});
+    auto memcpyFn = memcpyFunction();
     llvm::Value* la = paramsLLVM[0];
     llvm::Value* lb = paramsLLVM[1];
     auto* lenA = builder->CreateCall(strlenFn, {la}, "strcat.lenA");
@@ -142,29 +135,17 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* endPtr = builder->CreateInBoundsGEP(
         i8, buf, builder->CreateSub(total, builder->getInt64(1)), "strcat.nul");
     builder->CreateStore(llvm::ConstantInt::get(i8, 0), endPtr);
-    auto* cstrTy = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
-    return std::make_unique<Value>("", cstrTy, buf);
+    return cstrValue(buf);
   }
   case BuiltinIntrinsicKind::StrSlice: {
-    if (paramTypes.size() != 3U || paramsLLVM.size() != 3U) {
-      throw CodegenError(node->getSpan(), "__str_slice expects cstr, start, and length");
-    }
-    llvm::Type* i8 = llvm::Type::getInt8Ty(theModule->getContext());
-    auto memcpyFn = theModule->getOrInsertFunction(
-        std::string{codegen::runtime::MEMCPY},
-        llvm::FunctionType::get(builder->getPtrTy(),
-                                {builder->getPtrTy(), builder->getPtrTy(), builder->getInt64Ty()},
-                                false));
+    expectArgs(3U, "__str_slice expects cstr, start, and length");
     llvm::Value* s = paramsLLVM[0];
     llvm::Value* start = paramsLLVM[1];
     llvm::Value* len = paramsLLVM[2];
     llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    auto* emptyBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "slice.empty", parentFunction);
-    auto* copyBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "slice.copy", parentFunction);
-    auto* mergeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "slice.merge", parentFunction);
+    auto* emptyBlock = createBlock("slice.empty", parentFunction);
+    auto* copyBlock = createBlock("slice.copy", parentFunction);
+    auto* mergeBlock = createBlock("slice.merge", parentFunction);
     auto* lenPos = builder->CreateICmpSGT(len, builder->getInt64(0));
     builder->CreateCondBr(lenPos, copyBlock, emptyBlock);
 
@@ -177,7 +158,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* total = builder->CreateAdd(len, builder->getInt64(1), "slice.total");
     llvm::Value* buf = emitMalloc(total, "slice.buf");
     auto* src = builder->CreateInBoundsGEP(i8, s, start, "slice.src");
-    builder->CreateCall(memcpyFn, {buf, src, len});
+    builder->CreateCall(memcpyFunction(), {buf, src, len});
     auto* nulPtr = builder->CreateInBoundsGEP(i8, buf, len, "slice.nul");
     builder->CreateStore(llvm::ConstantInt::get(i8, 0), nulPtr);
     builder->CreateBr(mergeBlock);
@@ -186,25 +167,19 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* phi = builder->CreatePHI(builder->getPtrTy(), 2, "slice.result");
     phi->addIncoming(emptyBuf, emptyBlock);
     phi->addIncoming(buf, copyBlock);
-    auto* cstrTy = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
-    return std::make_unique<Value>("", cstrTy, phi);
+    return cstrValue(phi);
   }
   case BuiltinIntrinsicKind::CstrIndexOf: {
-    if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
-      throw CodegenError(node->getSpan(), "__cstr_index_of expects haystack and needle");
-    }
-    auto strstrFn = theModule->getOrInsertFunction(
-        std::string{codegen::runtime::STRSTR},
-        llvm::FunctionType::get(builder->getPtrTy(), {builder->getPtrTy(), builder->getPtrTy()},
-                                false));
+    expectArgs(2U, "__cstr_index_of expects haystack and needle");
+    auto strstrFn = runtimeFunction(codegen::runtime::STRSTR, builder->getPtrTy(),
+                                    {builder->getPtrTy(), builder->getPtrTy()});
     llvm::Value* hay = paramsLLVM[0];
     llvm::Value* needle = paramsLLVM[1];
     llvm::Value* found = builder->CreateCall(strstrFn, {hay, needle}, "idx.found");
     llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    auto* okBlock = llvm::BasicBlock::Create(theModule->getContext(), "idx.ok", parentFunction);
-    auto* failBlock = llvm::BasicBlock::Create(theModule->getContext(), "idx.fail", parentFunction);
-    auto* mergeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "idx.merge", parentFunction);
+    auto* okBlock = createBlock("idx.ok", parentFunction);
+    auto* failBlock = createBlock("idx.fail", parentFunction);
+    auto* mergeBlock = createBlock("idx.merge", parentFunction);
     builder->CreateCondBr(
         builder->CreateICmpEQ(found, llvm::ConstantPointerNull::get(builder->getPtrTy())),
         failBlock, okBlock);
@@ -226,13 +201,9 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     return std::make_unique<Value>("", intTy, phi);
   }
   case BuiltinIntrinsicKind::CstrOffset: {
-    if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
-      throw CodegenError(node->getSpan(), "__cstr_offset expects cstr and offset");
-    }
-    llvm::Type* i8 = llvm::Type::getInt8Ty(theModule->getContext());
+    expectArgs(2U, "__cstr_offset expects cstr and offset");
     auto* out = builder->CreateInBoundsGEP(i8, paramsLLVM[0], paramsLLVM[1], "cstr.off");
-    auto* cstrTy = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
-    return std::make_unique<Value>("", cstrTy, out);
+    return cstrValue(out);
   }
   case BuiltinIntrinsicKind::BufferNew: {
     auto explicitTypeArgs = node->getExplicitTypeArgs();
@@ -249,9 +220,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
         theModule->getDataLayout().getTypeAllocSize(listStructTy).getFixedValue());
     auto* listHandle =
         emitArcAlloc(headerSize, getOrCreateArcDestroyFunction(listType), "buffer.header");
-    emitStoreListDataPtr(listType, listHandle, llvm::ConstantPointerNull::get(builder->getPtrTy()));
-    emitStoreListLength(listType, listHandle, builder->getInt64(0));
-    emitStoreListCapacity(listType, listHandle, builder->getInt64(0));
+    emitResetList(listType, listHandle);
     auto out = std::make_unique<Value>("", listType, listHandle);
     out->setArcOwnedValue(true);
     return out;
@@ -290,43 +259,11 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     return out;
   }
   case BuiltinIntrinsicKind::BufferClear: {
-    if (listType->getElementType() != nullptr &&
-        TypeUtils::containsArcManagedValue(listType->getElementType())) {
-      llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-      auto* loopCond =
-          llvm::BasicBlock::Create(theModule->getContext(), "list.clear.cond", parentFunction);
-      auto* loopBody =
-          llvm::BasicBlock::Create(theModule->getContext(), "list.clear.body", parentFunction);
-      auto* loopInc =
-          llvm::BasicBlock::Create(theModule->getContext(), "list.clear.inc", parentFunction);
-      auto* releaseDone = llvm::BasicBlock::Create(theModule->getContext(),
-                                                   "list.clear.release.done", parentFunction);
-      auto* indexPtr = createAllocaInEntry(parentFunction, builder->getInt64Ty(), "list.clear.idx");
-      builder->CreateStore(builder->getInt64(0), indexPtr);
-      builder->CreateBr(loopCond);
-      builder->SetInsertPoint(loopCond);
-      auto* index = builder->CreateLoad(builder->getInt64Ty(), indexPtr);
-      auto* curLen = emitListLength(listType, listHandle);
-      builder->CreateCondBr(builder->CreateICmpSLT(index, curLen), loopBody, releaseDone);
-      builder->SetInsertPoint(loopBody);
-      auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, index);
-      auto* elementVal = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
-      emitReleaseLoadedValue(listType->getElementType(), elementVal,
-                             TypeUtils::isFunctionType(listType->getElementType()));
-      builder->CreateBr(loopInc);
-      builder->SetInsertPoint(loopInc);
-      builder->CreateStore(builder->CreateAdd(builder->CreateLoad(builder->getInt64Ty(), indexPtr),
-                                              builder->getInt64(1)),
-                           indexPtr);
-      builder->CreateBr(loopCond);
-      builder->SetInsertPoint(releaseDone);
-    }
+    emitReleaseListElements(listType, listHandle, "list.clear", ".release.done", "");
     auto* currentData = emitListDataPtr(listType, listHandle);
     llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    auto* freeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.clear.free", parentFunction);
-    auto* doneBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.clear.done", parentFunction);
+    auto* freeBlock = createBlock("list.clear.free", parentFunction);
+    auto* doneBlock = createBlock("list.clear.done", parentFunction);
     builder->CreateCondBr(
         builder->CreateICmpNE(currentData, llvm::ConstantPointerNull::get(builder->getPtrTy())),
         freeBlock, doneBlock);
@@ -334,16 +271,11 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     emitFree(currentData);
     builder->CreateBr(doneBlock);
     builder->SetInsertPoint(doneBlock);
-    emitStoreListDataPtr(listType, listHandle, llvm::ConstantPointerNull::get(builder->getPtrTy()));
-    emitStoreListLength(listType, listHandle, builder->getInt64(0));
-    emitStoreListCapacity(listType, listHandle, builder->getInt64(0));
-    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
+    emitResetList(listType, listHandle);
+    return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferPush: {
-    if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
-      throw CodegenError(node->getSpan(), "__buffer_push expects buffer and value");
-    }
+    expectArgs(2U, "__buffer_push expects buffer and value");
     auto* length = emitListLength(listType, listHandle);
     auto* nextLength = builder->CreateAdd(length, builder->getInt64(1));
     emitListEnsureCapacity(listType, listHandle, nextLength);
@@ -360,13 +292,10 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     }
     builder->CreateStore(storedElement, elementPtr);
     emitStoreListLength(listType, listHandle, nextLength);
-    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
+    return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferGet: {
-    if (paramTypes.size() != 2U || paramsLLVM.size() != 2U) {
-      throw CodegenError(node->getSpan(), "__buffer_get expects buffer and index");
-    }
+    expectArgs(2U, "__buffer_get expects buffer and index");
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
     auto element = std::make_unique<Value>(
         "", listType->getElementType(),
@@ -378,9 +307,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     return element;
   }
   case BuiltinIntrinsicKind::BufferSet: {
-    if (paramTypes.size() != 3U || paramsLLVM.size() != 3U) {
-      throw CodegenError(node->getSpan(), "__buffer_set expects buffer, index, and value");
-    }
+    expectArgs(3U, "__buffer_set expects buffer, index, and value");
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
     Value setArg("", paramTypes[2], paramsLLVM[2]);
     bool elementOwned = false;
@@ -396,8 +323,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                              TypeUtils::isFunctionType(listType->getElementType()));
     }
     builder->CreateStore(storedElement, elementPtr);
-    return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
-                                   nullptr);
+    return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferPop: {
     auto* length = emitListLength(listType, listHandle);
@@ -416,12 +342,9 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     getOrCreateLlvmType(popType);
 
     llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    auto* emptyBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.pop.empty", parentFunction);
-    auto* valueBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.pop.value", parentFunction);
-    auto* mergeBlock =
-        llvm::BasicBlock::Create(theModule->getContext(), "list.pop.merge", parentFunction);
+    auto* emptyBlock = createBlock("list.pop.empty", parentFunction);
+    auto* valueBlock = createBlock("list.pop.value", parentFunction);
+    auto* mergeBlock = createBlock("list.pop.merge", parentFunction);
     builder->CreateCondBr(builder->CreateICmpEQ(length, builder->getInt64(0)), emptyBlock,
                           valueBlock);
 
@@ -500,39 +423,34 @@ auto Codegen::getOrCreateCstrHashFunction() -> llvm::Function* {
     return existing;
   }
   // FNV-1a over the NUL-terminated bytes.
-  auto* fnTy = llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy()}, false);
-  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::LinkOnceODRLinkage, NAME, *theModule);
+  auto* fn = llvm::Function::Create(
+      llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy()}, false),
+      llvm::GlobalValue::LinkOnceODRLinkage, NAME, *theModule);
   fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
-  auto savedIp = builder->saveIP();
-  auto savedLoc = builder->getCurrentDebugLocation();
-  builder->SetCurrentDebugLocation(llvm::DebugLoc());
-  auto& ctx = theModule->getContext();
-  auto* entry = llvm::BasicBlock::Create(ctx, "entry", fn);
-  auto* loop = llvm::BasicBlock::Create(ctx, "loop", fn);
-  auto* body = llvm::BasicBlock::Create(ctx, "body", fn);
-  auto* done = llvm::BasicBlock::Create(ctx, "done", fn);
-  builder->SetInsertPoint(entry);
-  builder->CreateBr(loop);
-  builder->SetInsertPoint(loop);
-  auto* hash = builder->CreatePHI(builder->getInt64Ty(), 2, "hash");
-  auto* ptr = builder->CreatePHI(builder->getPtrTy(), 2, "ptr");
-  hash->addIncoming(builder->getInt64(0xcbf29ce484222325ULL), entry);
-  ptr->addIncoming(fn->getArg(0), entry);
-  auto* byte = builder->CreateLoad(builder->getInt8Ty(), ptr, "byte");
-  builder->CreateCondBr(builder->CreateICmpEQ(byte, builder->getInt8(0)), done, body);
-  builder->SetInsertPoint(body);
-  auto* mixed =
-      builder->CreateMul(builder->CreateXor(hash, builder->CreateZExt(byte, builder->getInt64Ty())),
-                         builder->getInt64(0x100000001b3ULL), "hash.next");
-  auto* nextPtr = builder->CreateInBoundsGEP(builder->getInt8Ty(), ptr, builder->getInt64(1));
-  hash->addIncoming(mixed, body);
-  ptr->addIncoming(nextPtr, body);
-  builder->CreateBr(loop);
-  builder->SetInsertPoint(done);
-  builder->CreateRet(hash);
-  builder->restoreIP(savedIp);
-  builder->SetCurrentDebugLocation(savedLoc);
-  return fn;
+  return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
+    llvm::BasicBlock* entry = builder->GetInsertBlock();
+    auto* loop = createBlock("loop", fn);
+    auto* body = createBlock("body", fn);
+    auto* done = createBlock("done", fn);
+    builder->CreateBr(loop);
+    builder->SetInsertPoint(loop);
+    auto* hash = builder->CreatePHI(builder->getInt64Ty(), 2, "hash");
+    auto* ptr = builder->CreatePHI(builder->getPtrTy(), 2, "ptr");
+    hash->addIncoming(builder->getInt64(0xcbf29ce484222325ULL), entry);
+    ptr->addIncoming(fn->getArg(0), entry);
+    auto* byte = builder->CreateLoad(builder->getInt8Ty(), ptr, "byte");
+    builder->CreateCondBr(builder->CreateICmpEQ(byte, builder->getInt8(0)), done, body);
+    builder->SetInsertPoint(body);
+    auto* mixed = builder->CreateMul(
+        builder->CreateXor(hash, builder->CreateZExt(byte, builder->getInt64Ty())),
+        builder->getInt64(0x100000001b3ULL), "hash.next");
+    auto* nextPtr = builder->CreateInBoundsGEP(builder->getInt8Ty(), ptr, builder->getInt64(1));
+    hash->addIncoming(mixed, body);
+    ptr->addIncoming(nextPtr, body);
+    builder->CreateBr(loop);
+    builder->SetInsertPoint(done);
+    builder->CreateRet(hash);
+  });
 }
 
 auto Codegen::emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Value* {
