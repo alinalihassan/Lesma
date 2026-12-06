@@ -1124,8 +1124,8 @@ protected:
    *  (when \p allowAny). A class value and a pointer to it match alike. */
   enum class SignatureMatch : std::uint8_t { NONE, EXACT, VIA_ANY };
   [[nodiscard]] static auto matchSignature(const std::vector<Field*>& formals,
-                                           const std::vector<lesma::Type*>& actuals,
-                                           bool allowAny) -> SignatureMatch;
+                                           const std::vector<lesma::Type*>& actuals, bool allowAny)
+      -> SignatureMatch;
   struct LoweredSignature {
     std::vector<std::unique_ptr<Field>> fields;
     std::vector<lesma::Type*> paramTypes;
@@ -1134,8 +1134,7 @@ protected:
   auto lowerParameters(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                        const std::vector<Parameter*>& params, LoweredSignature& signature) -> void;
   auto cacheLoweredFunctionType(llvm::FunctionType* llvmType,
-                                std::vector<std::unique_ptr<Field>> fields,
-                                lesma::Type* returnType,
+                                std::vector<std::unique_ptr<Field>> fields, lesma::Type* returnType,
                                 const std::vector<GenericParamDecl>& genericParams, bool varArgs)
       -> lesma::Type*;
   /** How a function returns \p returnType: a closure pair, a pointer, or the type itself. */
