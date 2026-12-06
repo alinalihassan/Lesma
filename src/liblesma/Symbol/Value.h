@@ -155,6 +155,9 @@ public:
    *  not a slot in the module's top-level code. */
   [[nodiscard]] auto isReferencedFromFunction() const -> bool { return referencedFromFunction; }
   auto setReferencedFromFunction(bool value) -> void { referencedFromFunction = value; }
+  /** The variable of a `for ... in` loop: a lambda in the body captures its current value. */
+  [[nodiscard]] auto isLoopVariable() const -> bool { return loopVariable; }
+  auto setLoopVariable(bool value) -> void { loopVariable = value; }
   [[nodiscard]] auto isUsed() const -> bool { return used; }
   /** Declaration location for LSP go-to-definition. */
   [[nodiscard]] auto getDeclarationSpan() const -> llvm::SMRange { return declarationSpan; }
@@ -294,5 +297,6 @@ private:
   bool staticMethod = false;
   /** Top-level variable read or written inside a function (needs module storage). */
   bool referencedFromFunction = false;
+  bool loopVariable = false;
 };
 } // namespace lesma

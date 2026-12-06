@@ -596,7 +596,21 @@ auto Codegen::callNamedFunction(
         genericFuncTemplateForLookup = mit->second;
       }
     }
-  } else {
+  }
+  // A method body calls generic free functions too (`spawn(...)` inside a method): such a call
+  // is resolved and specialized as outside any class.
+  Value* const enclosingSelfSymbol = selfSymbol;
+  llvm::scope_exit restoreEnclosingSelf(
+      [this, enclosingSelfSymbol] { selfSymbol = enclosingSelfSymbol; });
+  if (selfSymbol != nullptr && genericFuncTemplateForLookup == nullptr &&
+      typecheckCalleeFallback != nullptr &&
+      typecheckCalleeFallback->getDeclarationKind() != ValueDeclarationKind::METHOD &&
+      typecheckCalleeFallback->getType() != nullptr &&
+      typecheckCalleeFallback->getType()->is(BaseType::TY_FUNCTION) &&
+      !typecheckCalleeFallback->getType()->getGenericParams().empty()) {
+    selfSymbol = nullptr;
+  }
+  if (selfSymbol == nullptr) {
     if (!resolvedCallableKey.empty()) {
       if (auto git = genericFunctions.find(resolvedCallableKey); git != genericFunctions.end()) {
         genericFuncTemplateForLookup = git->second;
@@ -699,8 +713,9 @@ auto Codegen::callNamedFunction(
         }
         return std::ranges::all_of(it->second,
                                    [](const std::pair<const std::string, lesma::Type*>& e) {
-                                     lesma::Type* ty = e.second;
-                                     return ty == nullptr || !ty->is(BaseType::TY_GENERIC);
+                                     // `Box<list<U>>` inside a generic function is not
+                                     // concrete either: specialize it for this instantiation.
+                                     return !SymbolTable::typeContainsGeneric(e.second);
                                    });
       };
       if (allocatedClassMonomorph != nullptr && monomorphEnvIsConcrete(allocatedClassMonomorph)) {
@@ -2057,6 +2072,16 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
   }
 
   setDebugLoc(node->getSpan());
+  if (node->isFromAsyncSyntax() && posArgs.size() == 1U && paramsLLVM.size() == 1U) {
+    if (node->getName() == "__coro_begin") {
+      emitCoroutineBegin(node->getSpan(), posArgs.front(), paramsLLVM.front());
+      return std::make_unique<Value>("", types.primitive(BaseType::TY_VOID, builder->getVoidTy()),
+                                     nullptr);
+    }
+    if (node->getName() == "__coro_await") {
+      return emitCoroutineAwait(node->getSpan(), posArgs.front(), paramsLLVM.front());
+    }
+  }
   if (isListIntrinsicName(node->getName())) {
     return genListIntrinsicCall(result, node, paramTypes, paramsLLVM);
   }

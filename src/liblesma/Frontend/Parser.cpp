@@ -1601,6 +1601,14 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
 
 auto Parser::parseLambda() -> std::unique_ptr<Expression> {
   auto* start = consume(TokenType::FUNC);
+  // A lambda is an ordinary function, also inside an async one: no `await` in it.
+  bool const enclosingAsyncBody = inAsyncBody;
+  inAsyncBody = false;
+  ++functionDepth;
+  llvm::scope_exit restoreAsyncContext([this, enclosingAsyncBody] {
+    inAsyncBody = enclosingAsyncBody;
+    --functionDepth;
+  });
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
   consume(TokenType::LEFT_PAREN);
   auto paramList = parseParameterList(false);
@@ -1743,6 +1751,42 @@ auto Parser::parseUnary() -> std::unique_ptr<Expression> {
     auto expr = parseUnary(); // Recursive call for chained unary operators
     return std::make_unique<UnaryOp>(llvm::SMRange{op->getStart(), expr->getEnd()}, op->type,
                                      std::move(expr));
+  }
+  // `await task`: the task's result, once it is done.
+  if (advanceIfMatchAny<TokenType::AWAIT>()) {
+    auto* op = previous();
+    consumeOperandContinuationNewlines();
+    auto expr = parseUnary();
+    if (expr == nullptr) {
+      error(op, "Expected a task after `await`");
+      return nullptr;
+    }
+    llvm::SMRange const span{op->getStart(), expr->getEnd()};
+    if (keepAsyncSyntax) {
+      return std::make_unique<UnaryOp>(span, TokenType::AWAIT, std::move(expr));
+    }
+    if (!inAsyncBody && functionDepth > 0U) {
+      error(op, "`await` is only allowed in an `async func` or at the top level of a program");
+      return nullptr;
+    }
+    // The task's class comes from the `thread` module, also when another module made the task.
+    usesAsync = true;
+    if (inAsyncBody) {
+      // Suspends the function until the task is done; its value is the task's result.
+      std::vector<std::unique_ptr<Expression>> args;
+      args.push_back(std::move(expr));
+      auto suspend =
+          std::make_unique<FuncCall>(span, "__coro_await",
+                                     std::vector<std::unique_ptr<TypeExpr>>{}, std::move(args));
+      suspend->markFromAsyncSyntax();
+      return suspend;
+    }
+    // Top-level code is not a coroutine: it waits for the task.
+    auto join = std::make_unique<FuncCall>(op->span, "join",
+                                           std::vector<std::unique_ptr<TypeExpr>>{},
+                                           std::vector<std::unique_ptr<Expression>>{});
+    join->markFromAsyncSyntax();
+    return std::make_unique<DotOp>(span, std::move(expr), TokenType::DOT, std::move(join));
   }
   // `**pp` lexes as the power operator; in prefix position it is two dereferences.
   if (advanceIfMatchAny<TokenType::POWER>()) {
@@ -2197,11 +2241,27 @@ auto Parser::parseReturn() -> std::unique_ptr<Statement> {
   if (check(TokenType::NEWLINE) || peek()->type == TokenType::EOF_TOKEN ||
       check(TokenType::RIGHT_BRACE)) {
     consumeNewlineOrBlockEnd();
+    if (inAsyncBody && !keepAsyncSyntax) {
+      if (asyncBodyReturnsValue) {
+        error(loc, "This async function must return a value");
+      }
+      return std::make_unique<Return>(loc, asyncTaskReference(loc));
+    }
     return std::make_unique<Return>(loc, nullptr);
   }
   auto val = parseExpression();
   consumeNewlineOrBlockEnd();
-  return std::make_unique<Return>(llvm::SMRange{loc.Start, val->getEnd()}, std::move(val));
+  llvm::SMRange const span{loc.Start, val->getEnd()};
+  if (inAsyncBody && !keepAsyncSyntax) {
+    // The value goes into the function's task (`__set` returns the task).
+    std::vector<std::unique_ptr<Expression>> args;
+    args.push_back(std::move(val));
+    auto set = std::make_unique<FuncCall>(span, "__set", std::vector<std::unique_ptr<TypeExpr>>{},
+                                          std::move(args));
+    set->markFromAsyncSyntax();
+    val = std::make_unique<DotOp>(span, asyncTaskReference(span), TokenType::DOT, std::move(set));
+  }
+  return std::make_unique<Return>(span, std::move(val));
 }
 
 auto Parser::parseDefer() -> std::unique_ptr<Statement> {
@@ -2218,8 +2278,9 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
     advance();
   }
 
-  if (checkAny<TokenType::FUNC, TokenType::IMPORT, TokenType::CLASS, TokenType::ENUM,
-               TokenType::TYPE, TokenType::TRAIT, TokenType::EXPORT>() &&
+  if ((checkAny<TokenType::FUNC, TokenType::IMPORT, TokenType::CLASS, TokenType::ENUM,
+                TokenType::TYPE, TokenType::TRAIT, TokenType::EXPORT>() ||
+       atFunctionDeclaration()) &&
       !isTopLevel) {
     error(peek(), "Statement not allowed inside a block");
   }
@@ -2230,7 +2291,7 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   if (check(TokenType::STATIC)) {
     error(peek(), "`static` is only valid on class fields and methods");
   }
-  if (check(TokenType::FUNC)) {
+  if (atFunctionDeclaration()) {
     return parseFunctionDeclaration();
   }
   if (check(TokenType::TRAIT)) {
@@ -2402,6 +2463,7 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     error(peek(), "`static func` is only allowed inside class or enum bodies");
     return nullptr;
   }
+  bool const asyncFunc = advanceIfMatchAny<TokenType::ASYNC>();
   consume(TokenType::FUNC);
   // `export class` / `export func` leave isExported set; locals inside the body must not inherit
   // it.
@@ -2422,6 +2484,10 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     }
   }
 
+  if (externFunc && asyncFunc) {
+    error(previous(), "An extern function cannot be `async`");
+    return nullptr;
+  }
   if (externFunc && (inClass || inEnum)) {
     error(previous(), "Extern functions are not allowed in class or enum definitions.");
     return nullptr;
@@ -2431,6 +2497,10 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   llvm::SMRange functionNameSpan;
   llvm::SMRange overloadGlyphSpan{};
   std::optional<TokenType> pendingOverloadOperatorToken;
+  if (asyncFunc && check(TokenType::OPERATOR)) {
+    error(peek(), "An operator cannot be `async`");
+    return nullptr;
+  }
   if (advanceIfMatchAny<TokenType::OPERATOR>()) {
     if (methodIsStatic) {
       error(previous(), "`static` cannot be used with `operator` declarations");
@@ -2509,11 +2579,34 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     }
   }
 
+  if (asyncFunc && (inClass || inEnum) && (functionName == "new" || functionName == "deinit")) {
+    error(previous(), fmt::format("`{}` cannot be `async`", functionName));
+    return nullptr;
+  }
   std::unique_ptr<TypeExpr> returnType;
+  size_t const returnTypeIndex = index;
   if (advanceIfMatchAny<TokenType::ARROW>()) {
     returnType = parseType();
   } else {
     returnType = std::make_unique<TypeExpr>(previous()->span, "void", TokenType::VOID_TYPE);
+  }
+  // An async function's callers get a task for its result. The declared type is parsed a
+  // second time, for the task the body creates.
+  bool const lowerAsync = asyncFunc && !keepAsyncSyntax && returnType != nullptr;
+  bool asyncReturnsValue = false;
+  std::unique_ptr<TypeExpr> asyncTaskResult;
+  if (lowerAsync) {
+    usesAsync = true;
+    llvm::SMRange const span = returnType->getSpan();
+    asyncReturnsValue = returnType->getType() != TokenType::VOID_TYPE;
+    if (asyncReturnsValue) {
+      size_t const resume = index;
+      index = returnTypeIndex;
+      consume(TokenType::ARROW);
+      asyncTaskResult = parseType();
+      index = resume;
+    }
+    returnType = asyncTaskType(asyncReturnsValue ? std::move(returnType) : nullptr, span);
   }
 
   if (externFunc) {
@@ -2547,14 +2640,90 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     inClass = savedInClass;
     inEnum = savedInEnum;
   });
+  bool const enclosingAsyncBody = inAsyncBody;
+  bool const enclosingAsyncReturnsValue = asyncBodyReturnsValue;
+  inAsyncBody = asyncFunc;
+  asyncBodyReturnsValue = asyncReturnsValue;
+  ++functionDepth;
   auto body = parseBlock();
+  --functionDepth;
+  inAsyncBody = enclosingAsyncBody;
+  asyncBodyReturnsValue = enclosingAsyncReturnsValue;
   isExported = savedExported;
   auto funcEnd = body ? body->getEnd() : returnType->getEnd();
+  if (lowerAsync && body != nullptr) {
+    lowerAsyncBody(*body, std::move(asyncTaskResult));
+  }
 
-  return std::make_unique<FuncDecl>(
+  auto decl = std::make_unique<FuncDecl>(
       llvm::SMRange{loc.Start, funcEnd}, functionName, functionNameSpan, overloadGlyphSpan,
       std::move(genericParams), std::move(returnType), std::move(parameters), std::move(body),
       false, funcExported, methodIsPrivate, declaresInheritanceOverload, methodIsStatic);
+  if (asyncFunc && keepAsyncSyntax) {
+    decl->markAsync();
+  }
+  if (lowerAsync) {
+    decl->markCoroutine();
+  }
+  return decl;
+}
+
+auto Parser::atFunctionDeclaration() -> bool {
+  return check(TokenType::FUNC) || (check(TokenType::ASYNC) && check(TokenType::FUNC, 1));
+}
+
+auto Parser::asyncTaskType(std::unique_ptr<TypeExpr> resultType, llvm::SMRange span)
+    -> std::unique_ptr<TypeExpr> {
+  std::string const module{ASYNC_MODULE_ALIAS};
+  if (resultType == nullptr) {
+    resultType = std::make_unique<TypeExpr>(span, "void", TokenType::VOID_TYPE);
+  }
+  std::string name = module + ".Task<" + resultType->getName() + ">";
+  std::vector<std::unique_ptr<TypeExpr>> typeArgs;
+  typeArgs.push_back(std::move(resultType));
+  return std::make_unique<TypeExpr>(span, std::move(name), TokenType::CUSTOM_TYPE,
+                                    std::move(typeArgs));
+}
+
+auto Parser::asyncTaskReference(llvm::SMRange span) -> std::unique_ptr<Expression> {
+  return std::make_unique<Literal>(span, std::string{ASYNC_TASK_NAME}, TokenType::IDENTIFIER);
+}
+
+auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType) -> void {
+  llvm::SMRange const span = body.getSpan();
+  llvm::SMRange const start{span.Start, span.Start};
+  llvm::SMRange const end{span.End, span.End};
+  bool const returnsValue = resultType != nullptr;
+  // let __task = __async.Task<R>()   (or __async.VoidTask())
+  std::vector<std::unique_ptr<TypeExpr>> typeArgs;
+  if (returnsValue) {
+    typeArgs.push_back(std::move(resultType));
+  }
+  auto construct =
+      std::make_unique<FuncCall>(start, returnsValue ? "Task" : "VoidTask", std::move(typeArgs),
+                                 std::vector<std::unique_ptr<Expression>>{});
+  auto task = std::make_unique<DotOp>(
+      start,
+      std::make_unique<Literal>(start, std::string{ASYNC_MODULE_ALIAS}, TokenType::IDENTIFIER),
+      TokenType::DOT, std::move(construct));
+  std::vector<std::unique_ptr<Literal>> names;
+  names.push_back(
+      std::make_unique<Literal>(start, std::string{ASYNC_TASK_NAME}, TokenType::IDENTIFIER));
+  body.insertChild(
+      0U, std::make_unique<VarDecl>(start, std::move(names), nullptr, std::move(task), false));
+  // __coro_begin(__task): the call returns the task here; the rest runs on a worker thread.
+  std::vector<std::unique_ptr<Expression>> args;
+  args.push_back(asyncTaskReference(start));
+  auto begin = std::make_unique<FuncCall>(start, "__coro_begin",
+                                          std::vector<std::unique_ptr<TypeExpr>>{},
+                                          std::move(args));
+  begin->markFromAsyncSyntax();
+  body.insertChild(1U, std::make_unique<ExpressionStatement>(start, std::move(begin)));
+  // Every `return` is `return __task` (see parseReturn); so is the end of a body without a
+  // result.
+  if (!returnsValue) {
+    body.addChildren(std::make_unique<Return>(end, asyncTaskReference(end)));
+  }
 }
 
 auto Parser::parseExport() -> std::unique_ptr<Statement> {
@@ -2569,13 +2738,14 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
   }
 
   if (!checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::TRAIT,
-                TokenType::TYPE, TokenType::LET, TokenType::VAR>()) {
+                TokenType::TYPE, TokenType::LET, TokenType::VAR>() &&
+      !atFunctionDeclaration()) {
     error(peek(), "Can only export functions, classes, enums, traits, type aliases, and variables");
   }
 
   isExported = true;
   std::unique_ptr<Statement> statement;
-  if (check(TokenType::FUNC)) {
+  if (atFunctionDeclaration()) {
     statement = parseFunctionDeclaration();
   } else if (check(TokenType::LET) || check(TokenType::VAR)) {
     statement = parseVarDecl();
@@ -2762,7 +2932,7 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
   while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
     try {
       if (checkAny<TokenType::PRIVATE, TokenType::OVERLOAD, TokenType::STATIC, TokenType::LET,
-                   TokenType::VAR, TokenType::FUNC>()) {
+                   TokenType::VAR, TokenType::FUNC, TokenType::ASYNC>()) {
         bool memberPrivate = false;
         bool inheritanceOverload = false;
         bool memberStatic = false;
@@ -2802,7 +2972,7 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
             endLoc = varDecl->getEnd();
             fields.push_back(std::move(varDecl));
           }
-        } else if (checkAny<TokenType::FUNC>()) {
+        } else if (atFunctionDeclaration()) {
           // Class methods reuse parseFunctionDeclaration; do not inherit `export` from `export
           // class …`.
           bool const savedExported = isExported;
@@ -3042,6 +3212,15 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
       }
     }
   }
+  if (usesAsync) {
+    // Async functions start threads through the `thread` module, under a name of its own.
+    llvm::SMRange const at{statements.front()->getStart(), statements.front()->getStart()};
+    statements.insert(statements.begin(),
+                      std::make_unique<Import>(at, Stdlib::modulePath("thread.les"),
+                                               std::string{ASYNC_MODULE_ALIAS}, llvm::SMRange(),
+                                               true, true, false,
+                                               std::vector<ImportedNameBinding>{}));
+  }
   if (statements.empty()) {
     return std::make_unique<Compound>(peek()->span, std::move(statements));
   }
@@ -3060,6 +3239,7 @@ auto Parser::attachTrivia() -> void {
 auto Parser::parse() -> void { tree = parseCompound(); }
 
 auto Parser::parseWithTrivia() -> void {
+  keepAsyncSyntax = true;
   parse();
   attachTrivia();
 }

@@ -363,7 +363,8 @@ auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDec
   // Operators run from generic code too (`list<T>.sort` uses `<`), overrides through the
   // base class, and trait methods through the trait (`str()` of Display in `"${x}"`): none of
   // those calls mark the method itself.
-  if (method->getName().starts_with("__operator_") || method->getDeclaresOverload()) {
+  if (method->getName().starts_with("__operator_") || method->getDeclaresOverload() ||
+      method->getName() == "deinit") {
     return true;
   }
   for (const std::string& traitName : classNode->getImplTraitNames()) {
@@ -561,6 +562,22 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
     }
   }
   for (FuncDecl* m : node->getMethods()) {
+    if (m->getName() == "deinit") {
+      // The class's destroy function calls it when the last reference goes away (see
+      // Codegen::emitClassDeinitCalls). Every class in a chain runs its own, so it is not
+      // virtual. Only the stdlib may declare one for now: it releases OS handles (threads,
+      // locks) with it.
+      if (!mainFileIsStdlib()) {
+        throw TypeCheckError(m->getNameSpan(),
+                             "`deinit` is reserved for the standard library; name the method "
+                             "something else");
+      }
+      if (m->getIsStatic() || !m->getParameters().empty() || !node->getGenericParams().empty()) {
+        throw TypeCheckError(m->getNameSpan(),
+                             "`deinit` must be `func deinit()` on a non-generic class");
+      }
+      continue;
+    }
     if (m->getName() == "new" || m->getIsStatic()) {
       continue;
     }
@@ -796,6 +813,8 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
     if (!func->getIsStatic()) {
       auto selfSym = std::make_unique<Value>("self", selfPtrType);
       selfSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+      // A parameter like the others: a lambda in the method captures it.
+      selfSym->setDeclarationKind(ValueDeclarationKind::PARAMETER);
       scope->insertSymbol(std::move(selfSym));
     }
     result = func->accept(*this);

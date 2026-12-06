@@ -198,7 +198,97 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
          functionName == "__str_concat" || functionName == "__str_slice" ||
          functionName == "__cstr_index_of" || functionName == "__cstr_offset" ||
-         functionName == "__hash" || functionName == "__hashable";
+         functionName == "__hash" || functionName == "__hashable" ||
+         functionName == "__thread_spawn" || functionName == "__thread_join" ||
+         functionName == "__thread_detach" || functionName == "__cpu_count" ||
+         functionName == "__coro_resume" || functionName == "__coro_begin" ||
+         functionName == "__coro_await" ||
+         functionName == "__atomic_load" || functionName == "__atomic_store" ||
+         functionName == "__atomic_add" || functionName == "__atomic_cas";
+}
+
+auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result,
+                                                const FuncCall* node,
+                                                const std::vector<Type*>& argTypes) -> bool {
+  std::string const& name = node->getName();
+  auto requireArgs = [&](size_t count) -> void {
+    if (argTypes.size() != count ||
+        std::ranges::any_of(argTypes, [](Type* t) -> bool { return t == nullptr; })) {
+      throw TypeCheckError(node->getSpan(), "{} expects {} argument(s)", name, count);
+    }
+  };
+  auto requireInt = [&](size_t index) -> void {
+    if (!argTypes[index]->is(BaseType::TY_INT)) {
+      throw TypeCheckError(node->getSpan(), "{} argument {} must be int", name, index + 1U);
+    }
+  };
+  if (name == "__cpu_count") {
+    // __cpu_count() -> int: processors online.
+    requireArgs(0U);
+    result = std::make_unique<Value>(types.integer(64, true));
+    return true;
+  }
+  if (name == "__thread_spawn") {
+    // __thread_spawn(body: func()) -> int: the new thread's handle.
+    requireArgs(1U);
+    Type* fn = argTypes[0];
+    if (!fn->is(BaseType::TY_FUNCTION) || !fn->getFields().empty() ||
+        (fn->getReturnType() != nullptr && !fn->getReturnType()->is(BaseType::TY_VOID))) {
+      throw TypeCheckError(node->getSpan(), "__thread_spawn expects a func() closure");
+    }
+    result = std::make_unique<Value>(types.integer(64, true));
+    return true;
+  }
+  if (name == "__coro_begin" || name == "__coro_await") {
+    // The parser's lowering of `async func` and of `await` inside one.
+    requireArgs(1U);
+    Type* task = argTypes[0];
+    if (task->is(BaseType::TY_PTR) && task->getElementType() != nullptr) {
+      task = task->getElementType();
+    }
+    if (!node->isFromAsyncSyntax()) {
+      throw TypeCheckError(node->getSpan(), "{} is reserved for `async` and `await`", name);
+    }
+    if (!isAwaitableType(task)) {
+      throw TypeCheckError(node->getSpan(),
+                           "`await` needs a task (what calling an `async func` returns), got {}",
+                           task->toString());
+    }
+    if (name == "__coro_begin") {
+      result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
+      return true;
+    }
+    Type* awaited = resolveMethodReturnType(argTypes[0], "__result", {}, node->getSpan());
+    result = std::make_unique<Value>(awaited != nullptr ? awaited
+                                                        : types.primitive(BaseType::TY_VOID));
+    return true;
+  }
+  if (name == "__thread_join" || name == "__thread_detach" || name == "__coro_resume") {
+    requireArgs(1U);
+    requireInt(0U);
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
+    return true;
+  }
+  if (!name.starts_with("__atomic_")) {
+    return false;
+  }
+  // __atomic_*(cell: *T, ...) on an 8-byte, 8-aligned cell (e.g. from calloc).
+  size_t const arity = name == "__atomic_load" ? 1U : name == "__atomic_cas" ? 3U : 2U;
+  requireArgs(arity);
+  if (!argTypes[0]->is(BaseType::TY_PTR)) {
+    throw TypeCheckError(node->getSpan(), "{} expects a pointer to an 8-byte cell first", name);
+  }
+  for (size_t i = 1; i < arity; ++i) {
+    requireInt(i);
+  }
+  if (name == "__atomic_store") {
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
+  } else if (name == "__atomic_cas") {
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
+  } else {
+    result = std::make_unique<Value>(types.integer(64, true));
+  }
+  return true;
 }
 
 auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
@@ -207,10 +297,13 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
   if (!isListIntrinsicName(node->getName())) {
     return false;
   }
-  if (!mainFileIsStdlib()) {
+  if (!mainFileIsStdlib() && !node->isFromAsyncSyntax()) {
     throw TypeCheckError(node->getSpan(),
                          "Compiler intrinsic `{}` is only available in the standard library",
                          node->getName());
+  }
+  if (visitConcurrencyIntrinsicCall(result, node, argTypes)) {
+    return true;
   }
   if (node->getName() == "__cstr_byte_at") {
     if (argTypes.size() != 2U) {
@@ -2273,6 +2366,19 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::V
   result = std::make_unique<Value>(field->type);
 }
 
+auto Typechecker::isAwaitableType(Type* type) -> bool {
+  // The `thread` module's `Task<T>` and `VoidTask`.
+  if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
+    return false;
+  }
+  std::string const name = type->getDisplayName();
+  if (name != "VoidTask" && !name.starts_with("Task<")) {
+    return false;
+  }
+  std::string const& declaredIn = type->getDeclarationFilePath();
+  return declaredIn.empty() || Stdlib::contains(declaredIn);
+}
+
 auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   node->setLspFlowSensitiveType(nullptr);
@@ -2386,6 +2492,32 @@ auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
                              fc->getName(), gname);
       }
     }
+  }
+  if (auto const* stored = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+      stored != nullptr && stored->isFromAsyncSyntax() && stored->getName() == "__set" &&
+      base->getSpecializationArgs().size() == 1U && stored->getArguments().size() == 1U) {
+    // `return x` in an async function stores x in the function's `Task<R>`.
+    // The declared type is what the value is checked against, and what a literal in it takes
+    // its type from (not the function's own return type, the task).
+    Type* declared = base->getSpecializationArgs().front();
+    std::unique_ptr<lesma::Value> returned;
+    visitExprWithExpectedType(returned, stored->getArguments().front(), declared);
+    Type* actual = returned != nullptr ? returned->getType() : nullptr;
+    if (declared != nullptr && actual != nullptr && !isAssignableTo(actual, declared)) {
+      throw TypeCheckError(stored->getSpan(), "Return type does not match: expected {}, got {}",
+                           declared->toString(), actual->toString());
+    }
+    expectedTypes.push_back(declared);
+    llvm::scope_exit restoreExpected([this] { expectedTypes.pop_back(); });
+    typecheckDotOpClassOrEnumMemberAccess(result, node, base, dotLeftDenotesTypeName);
+    applyFlowNarrowing();
+    return result;
+  }
+  if (auto const* awaited = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+      awaited != nullptr && awaited->isFromAsyncSyntax() && !isAwaitableType(base)) {
+    throw TypeCheckError(node->getSpan(),
+                         "`await` needs a task (what calling an `async func` returns), got {}",
+                         base->toString());
   }
   if (!base->is(BaseType::TY_CLASS) && !base->is(BaseType::TY_ENUM)) {
     throw TypeCheckError(node->getSpan(), "Dot operator requires class or enum type, got {}",

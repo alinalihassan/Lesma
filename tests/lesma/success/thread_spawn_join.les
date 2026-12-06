@@ -1,0 +1,69 @@
+// `spawn` runs a function as a task; `join()` waits (holding the thread) and returns its result.
+import thread
+
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+// Captured locals are copied into the closure.
+let base = 40
+let answer = thread.spawn(func() -> int => base + 2)
+let greeting = thread.spawn(func() -> str {
+      return "computed"
+    })
+let squares = thread.spawn(func() -> list<int> {
+      var out: list<int> = []
+      for i in range(0, 10) {
+        out.push(i * i)
+      }
+      return out
+    })
+if answer.join() != 42 {
+  exit(1)
+}
+if greeting.join() != "computed" {
+  exit(2)
+}
+let sq = squares.join()
+if sq.len() != 10 or sq[9] != 81 {
+  exit(3)
+}
+// The result stays available.
+if answer.join() != 42 {
+  exit(4)
+}
+
+// Several at once.
+var tasks: list<thread.Task<int>> = []
+for n in range(10, 20) {
+  tasks.push(thread.spawn(func() -> int => fib(n)))
+}
+var total = 0
+for task in tasks {
+  total += task.join()
+}
+if total != 10857 {
+  exit(5)
+}
+
+// A function without a result gives a Task<void>; joining twice is a no-op.
+let done = thread.AtomicInt(0)
+let worker = thread.spawn(func() {
+      done.store(1)
+    })
+worker.join()
+worker.join()
+if done.load() != 1 {
+  exit(6)
+}
+
+// A named function works too, and a task nobody waits for cleans up after itself.
+func idle() {}
+
+thread.spawn(idle)
+if thread.cpuCount() < 1 {
+  exit(7)
+}

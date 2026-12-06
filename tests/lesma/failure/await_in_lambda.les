@@ -1,0 +1,11 @@
+// A lambda is an ordinary function, also inside an async one.
+async func compute() -> int {
+  return 1
+}
+
+async func outer() -> int {
+  let inner = func() -> int => await compute()
+  return inner()
+}
+
+print(await outer())

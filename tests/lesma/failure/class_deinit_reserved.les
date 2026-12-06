@@ -1,0 +1,15 @@
+// `deinit` is reserved for the standard library.
+class Handle {
+  var id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+
+  func deinit() {
+    print(self.id)
+  }
+}
+
+let h = Handle(1)
+print(h.id)

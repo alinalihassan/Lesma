@@ -451,6 +451,11 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
+  /** Whether `await` accepts a value of \p type. */
+  [[nodiscard]] static auto isAwaitableType(Type* type) -> bool;
+  /** The `thread` module's intrinsics: `__thread_*`, `__atomic_*`, `__cpu_count`. */
+  auto visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
+                                     const std::vector<Type*>& argTypes) -> bool;
   auto visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                               const std::vector<Type*>& argTypes) -> bool;
   auto visitListMethodCall(std::unique_ptr<lesma::Value>& result, Type* listType, const DotOp* node,

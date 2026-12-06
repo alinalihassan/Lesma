@@ -25,7 +25,7 @@
 - [x] Automatic Reference Counting (no cycles detection yet)
 - [x] Add optional types
 - [x] Enums v2 (in type unions, enums with methods, traits and associated values)
-- [ ] Multithreading with LLVM coroutines (async await)
+- [x] Multithreading: `async` / `await` (LLVM coroutines on a pool of worker threads)
 - [ ] Try catch and Errors
 - [x] Formatter
 

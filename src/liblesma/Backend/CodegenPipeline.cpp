@@ -612,7 +612,10 @@ auto Codegen::defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_
   if (auto* cls = std::get<2>(prototypes[index]); cls != nullptr) {
     selfSymbol = cls;
   }
-  if (mergeClassTy != nullptr && specializedClassTypeEnvs.contains(mergeClassTy)) {
+  // A specialization of a generic free function may fail to compile for some type arguments too
+  // (`__display_element<func()>`, reached from `list<func()>.str`): it is a stub the same way.
+  if ((mergeClassTy != nullptr && specializedClassTypeEnvs.contains(mergeClassTy)) ||
+      specializationEnvs.contains(fn)) {
     defineSpecializedMethodOrStub(result, fn, std::get<1>(prototypes[index]));
   } else {
     defineFunction(result, fn, std::get<1>(prototypes[index]));
@@ -809,9 +812,19 @@ auto Codegen::optimize(BuildProfile buildProfile) -> void {
   runOptimizationPipeline(*theModule, *targetMachine, buildProfile);
 }
 
+auto Codegen::moduleHasCoroutines(const llvm::Module& mod) -> bool {
+  return llvm::any_of(mod, [](const llvm::Function& fn) -> bool {
+    return fn.isPresplitCoroutine() || fn.getName().starts_with("llvm.coro.");
+  });
+}
+
 auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm,
                                       BuildProfile profile) -> void {
-  if (profile == BuildProfile::Debug) {
+  // Debug builds run no passes, except to lower `async` functions and the scheduler's resume of
+  // one: LLVM turns a coroutine into its ramp and resume functions in the pipeline (the release
+  // one includes those passes).
+  bool const debugCoroutines = profile == BuildProfile::Debug && moduleHasCoroutines(mod);
+  if (profile == BuildProfile::Debug && !debugCoroutines) {
     return;
   }
   llvm::LoopAnalysisManager lam;
@@ -840,7 +853,9 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
   pb.crossRegisterProxies(lam, fam, cgam, mam);
   // LLVM's standard pipeline: function simplification and CGSCC inlining (including the stdlib
   // functions imported available_externally), then loop and vectorization passes.
-  llvm::ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
+  llvm::ModulePassManager mpm =
+      debugCoroutines ? pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0)
+                      : pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
   mpm.run(mod, mam);
 }
 
@@ -1686,12 +1701,14 @@ auto Codegen::prepareProgramModules() -> void {
   } else {
     dropDefinitionsImportsProvide();
   }
+  defineArcThreadsActiveFlag();
   // `main` is the program's only entry point (it runs the module initializers too), so the rest
-  // of the program module may be inlined or dropped.
+  // of the program module may be inlined or dropped. The stdlib's objects read the threads flag.
   llvm::internalizeModule(*theModule, [](const llvm::GlobalValue& gv) -> bool {
     llvm::StringRef const name = gv.getName();
     return name == "main" || name == llvm::StringRef(codegen::runtime::PROGRAM_ARGC) ||
-           name == llvm::StringRef(codegen::runtime::PROGRAM_ARGV);
+           name == llvm::StringRef(codegen::runtime::PROGRAM_ARGV) ||
+           name == llvm::StringRef(codegen::runtime::ARC_THREADS_ACTIVE);
   });
   bool const shippedStdlibIr =
       llvm::any_of(programState->stdlibObjects,

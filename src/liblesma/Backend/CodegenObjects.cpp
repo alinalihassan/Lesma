@@ -755,7 +755,8 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
         }
         continue;
       }
-      if (profile == BuildProfile::Debug && job.validIr) {
+      // The debug pipeline adds functions to a module with coroutines after it is planned.
+      if (profile == BuildProfile::Debug && job.validIr && !moduleHasCoroutines(*job.mod)) {
         job.plan = planCodegenPartitions(*job.mod, job.label);
       }
       if (cacheDir.has_value()) {

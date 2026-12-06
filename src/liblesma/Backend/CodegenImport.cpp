@@ -458,19 +458,6 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
     ImportedSpecializationState importedState = codegen->captureImportedSpecializationState();
     importedSpecializationStates->at(importIdx) = importedState;
     mergeImportedTraitMetadata(importedState);
-    for (const auto& [key, fn] : codegen->genericFunctions) {
-      if (!key.empty() && fn != nullptr) {
-        genericFunctions[key] = fn;
-      }
-    }
-    for (const auto& [owner, methods] : codegen->genericMethods) {
-      auto& dest = genericMethods[owner];
-      for (const auto& [methodKey, methodAst] : methods) {
-        if (!methodKey.empty() && methodAst != nullptr) {
-          dest[methodKey] = methodAst;
-        }
-      }
-    }
 
     // Imports are optimized and code-generated as their own modules once the program is
     // generated (see Codegen::buildObjects).

@@ -1476,11 +1476,11 @@ void appendReturnEnumVariants(const InnermostFunc& cursorContext, SymbolTable* r
 }
 
 void appendKeywords(std::vector<CompletionCandidate>& out, std::unordered_set<std::string>& seen) {
-  static constexpr std::array<std::string_view, 29> keywords = {
-      "and",    "as",     "break", "class", "continue", "defer",    "else",    "enum",
-      "export", "extern", "for",   "func",  "from",     "if",       "import",  "in",
-      "is",     "let",    "match", "not",   "or",       "overload", "private", "return",
-      "static", "super",  "this",  "var",   "while",
+  static constexpr std::array<std::string_view, 31> keywords = {
+      "and",   "as",     "async", "await",  "break",  "class",  "continue", "defer",
+      "else",  "enum",   "export", "extern", "for",    "func",   "from",     "if",
+      "import", "in",    "is",    "let",    "match",  "not",    "or",       "overload",
+      "private", "return", "static", "super", "this",  "var",    "while",
   };
   static constexpr std::array<std::string_view, 3> literals = {"false", "null", "true"};
   static constexpr std::array<std::string_view, 11> builtinTypes = {

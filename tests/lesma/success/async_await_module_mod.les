@@ -1,0 +1,16 @@
+// Imported by async_await_module.les.
+export async func double(n: int) -> int {
+  return n * 2
+}
+
+export class Greeter {
+  var greeting: str
+
+  func new(greeting: str) {
+    self.greeting = greeting
+  }
+
+  async func greet(name: str) -> str {
+    return "${self.greeting}, ${name}"
+  }
+}
