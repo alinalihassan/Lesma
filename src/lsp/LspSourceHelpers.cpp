@@ -148,6 +148,15 @@ auto smRangesEqual(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMRange lhs
              getOffsetFromSMLoc(srcMgr, bufferId, rhs.End);
 }
 
+auto lspPositionAtBufferOffset(llvm::StringRef utf8Text, std::size_t offset) -> ::lsp::Position {
+  llvm::StringRef const before = utf8Text.take_front(offset);
+  std::size_t const lineStart = before.rfind('\n') + 1U; // npos + 1 == 0: the first line
+  return ::lsp::Position{
+      .line = static_cast<unsigned>(before.count('\n')),
+      .character = static_cast<unsigned>(before.size() - lineStart),
+  };
+}
+
 auto extractBlockCommentDocumentationAboveDecl(llvm::StringRef buffer,
                                                std::size_t declarationByteOffset) -> std::string {
   if (buffer.empty() || declarationByteOffset > buffer.size()) {

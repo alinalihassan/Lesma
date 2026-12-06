@@ -3,6 +3,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -29,7 +30,31 @@ struct AnalysisView {
   const lesma::ImportedNameSourceMap* importedNameToSource = nullptr;
   const std::unordered_map<std::string, std::shared_ptr<lesma::ImportedModuleAnalysis>>*
       importedModules = nullptr;
+
+  [[nodiscard]] auto text() const -> llvm::StringRef;
+  /** Byte offset of \p loc in this file (0 when it is invalid or in another buffer). */
+  [[nodiscard]] auto offsetOf(llvm::SMLoc loc) const -> unsigned;
+  [[nodiscard]] auto offsetAt(const ::lsp::Position& position) const -> unsigned;
+  [[nodiscard]] auto range(llvm::SMRange span) const -> ::lsp::Range;
+  /** True if \p offset is inside \p span (end exclusive). */
+  [[nodiscard]] auto contains(llvm::SMRange span, unsigned offset) const -> bool;
 };
+
+/** A function and the class or enum it is a method of (both null for a free function). */
+struct InnermostFunc {
+  const lesma::FuncDecl* func = nullptr;
+  const lesma::Class* enclosingClass = nullptr;
+  const lesma::Enum* enclosingEnum = nullptr;
+};
+
+/** The innermost function whose body contains \p offset. */
+[[nodiscard]] auto findInnermostFuncContaining(const AnalysisView& analysis, unsigned offset)
+    -> InnermostFunc;
+/** The scope names at \p offset resolve in: the innermost function's body, else the root. */
+[[nodiscard]] auto scopeAt(const AnalysisView& analysis, unsigned offset) -> lesma::SymbolTable*;
+/** The top-level class \p name of a file. */
+[[nodiscard]] auto findTopLevelClass(const lesma::Compound* ast, std::string_view name)
+    -> const lesma::Class*;
 
 auto makeAnalysisView(AnalysisResult& result) -> AnalysisView;
 auto makeAnalysisView(lesma::ImportedModuleAnalysis& result) -> AnalysisView;
@@ -53,11 +78,16 @@ auto collectReferenceAnalysisViews(AnalysisResult& result, bool includeWorkspace
     -> std::vector<AnalysisView>;
 auto findAnalysisViewForPath(AnalysisResult& result, const std::string& path)
     -> std::optional<AnalysisView>;
+/** findAnalysisViewForPath, but only an analysis that parsed and typechecked. */
+auto findUsableAnalysisViewForPath(AnalysisResult& result, const std::string& path)
+    -> std::optional<AnalysisView>;
+/** Where \p value is declared: its own file, else the file of \p fallbackOwner. */
+auto declarationPath(const lesma::Value* value, const AnalysisView& fallbackOwner) -> std::string;
 
 /** Leading slash-star-star doc block, or if absent contiguous slash-slash line comments, above a
  * class or function-like declaration (see LspSourceHelpers). */
 [[nodiscard]] auto documentationCommentAboveDeclaration(AnalysisResult& result, lesma::Value* value,
-                                                          const AnalysisView& fallbackOwner)
+                                                        const AnalysisView& fallbackOwner)
     -> std::string;
 
 } // namespace lesma::lsp_srv

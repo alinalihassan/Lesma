@@ -14,6 +14,7 @@
 #include "llvm/Support/SourceMgr.h"
 
 #include "LspAnalysisGraph.h"
+#include "LspAstWalk.h"
 #include "LspSourceHelpers.h"
 #include "LspTypeFormat.h"
 #include <lsp/types.h>
@@ -49,93 +50,28 @@ struct CompletionCandidate {
   std::string documentation;
 };
 
-using InnermostFunc = InnermostFuncAtOffset<lesma::FuncDecl, lesma::Class>;
-
 auto positionToOffset(llvm::StringRef ref, unsigned line, unsigned character) -> unsigned {
   return static_cast<unsigned>(bufferByteOffsetFromLspUtf8Position(ref, line, character));
 }
 
-[[nodiscard]] auto findInnermostFuncContaining(lesma::Compound* ast, unsigned targetOffset,
-                                               llvm::SourceMgr* srcMgr, unsigned bufferId)
-    -> InnermostFunc {
-  return findInnermostFuncContainingAst<lesma::FuncDecl, lesma::Class>(ast, targetOffset, srcMgr,
-                                                                       bufferId);
-}
-
-void scanCompoundForInnermostTrait(Compound* compound, unsigned targetOffset,
-                                   llvm::SourceMgr* srcMgr, unsigned bufferId, TraitDecl*& best,
-                                   unsigned& bestLen);
-
-void scanStatementForInnermostTrait(Statement* stmt, unsigned targetOffset, llvm::SourceMgr* srcMgr,
-                                    unsigned bufferId, TraitDecl*& best, unsigned& bestLen) {
-  if (stmt == nullptr) {
-    return;
-  }
-  if (auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
-    llvm::SMRange const span = tr->getSpan();
-    if (span.isValid()) {
-      unsigned const start = getOffsetFromSMLoc(srcMgr, bufferId, span.Start);
-      unsigned const end = getOffsetFromSMLoc(srcMgr, bufferId, span.End);
-      if (targetOffset >= start && targetOffset < end) {
-        unsigned const len = end - start;
-        if (best == nullptr || len < bestLen) {
-          best = tr;
-          bestLen = len;
-        }
-      }
-    }
-    return;
-  }
-  if (auto* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
-    scanCompoundForInnermostTrait(compound, targetOffset, srcMgr, bufferId, best, bestLen);
-    return;
-  }
-  if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-    for (FuncDecl* method : klass->getMethods()) {
-      scanCompoundForInnermostTrait(method->getBody(), targetOffset, srcMgr, bufferId, best,
-                                    bestLen);
-    }
-    return;
-  }
-  if (auto* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
-    scanCompoundForInnermostTrait(func->getBody(), targetOffset, srcMgr, bufferId, best, bestLen);
-    return;
-  }
-  if (auto* ifStmt = llvm::dyn_cast_if_present<If>(stmt)) {
-    for (Compound* block : ifStmt->getBlocks()) {
-      scanCompoundForInnermostTrait(block, targetOffset, srcMgr, bufferId, best, bestLen);
-    }
-    return;
-  }
-  if (auto* whileStmt = llvm::dyn_cast_if_present<While>(stmt)) {
-    scanCompoundForInnermostTrait(whileStmt->getBlock(), targetOffset, srcMgr, bufferId, best,
-                                  bestLen);
-    return;
-  }
-  if (auto* forIn = llvm::dyn_cast_if_present<ForIn>(stmt)) {
-    scanCompoundForInnermostTrait(forIn->getBlock(), targetOffset, srcMgr, bufferId, best, bestLen);
-  }
-}
-
-void scanCompoundForInnermostTrait(Compound* compound, unsigned targetOffset,
-                                   llvm::SourceMgr* srcMgr, unsigned bufferId, TraitDecl*& best,
-                                   unsigned& bestLen) {
-  if (compound == nullptr) {
-    return;
-  }
-  for (Statement* stmt : compound->getChildren()) {
-    scanStatementForInnermostTrait(stmt, targetOffset, srcMgr, bufferId, best, bestLen);
-  }
-}
-
 /** Innermost `trait` declaration whose source span contains \p targetOffset (for private req
  * filtering). */
-[[nodiscard]] auto findInnermostTraitDeclContaining(Compound* ast, unsigned targetOffset,
-                                                    llvm::SourceMgr* srcMgr, unsigned bufferId)
-    -> TraitDecl* {
-  TraitDecl* best = nullptr;
+[[nodiscard]] auto findInnermostTraitDeclContaining(const AnalysisView& view, unsigned offset)
+    -> const TraitDecl* {
+  const TraitDecl* best = nullptr;
   unsigned bestLen = std::numeric_limits<unsigned>::max();
-  scanCompoundForInnermostTrait(ast, targetOffset, srcMgr, bufferId, best, bestLen);
+  auto visit = [&](const AST* node) -> bool {
+    if (auto const* tr = llvm::dyn_cast<TraitDecl>(node);
+        tr != nullptr && view.contains(tr->getSpan(), offset)) {
+      unsigned const len = view.offsetOf(tr->getSpan().End) - view.offsetOf(tr->getSpan().Start);
+      if (len < bestLen) {
+        best = tr;
+        bestLen = len;
+      }
+    }
+    return true;
+  };
+  walkAst(view.ast, visit);
   return best;
 }
 
@@ -297,22 +233,6 @@ auto isImportPathStringContext(llvm::StringRef text, unsigned openQuoteIdx) -> b
   }
   llvm::StringRef const before = text.slice(0, openQuoteIdx);
   return endsWithImportKeyword(before, "from") || endsWithImportKeyword(before, "import");
-}
-
-auto lspPositionAtBufferOffset(llvm::StringRef utf8Text, unsigned offset) -> ::lsp::Position {
-  offset = std::min(offset, static_cast<unsigned>(utf8Text.size()));
-  unsigned line = 0U;
-  std::size_t lineStart = 0U;
-  for (unsigned i = 0; i < offset; ++i) {
-    if (utf8Text[i] == '\n') {
-      ++line;
-      lineStart = static_cast<std::size_t>(i) + 1U;
-    }
-  }
-  return ::lsp::Position{
-      .line = line,
-      .character = static_cast<unsigned>(static_cast<std::size_t>(offset) - lineStart),
-  };
 }
 
 auto resolveImportPathScanDirectory(const std::string& mainFilePath, llvm::StringRef dirSuffix)
@@ -510,26 +430,6 @@ auto candidateKindForValue(Value* value) -> ::lsp::CompletionItemKind {
   return ::lsp::CompletionItemKind::Text;
 }
 
-auto activeScopeForOffset(const AnalysisResult& result, unsigned offset) -> SymbolTable* {
-  if (result.rootScope == nullptr || result.parser == nullptr || result.sourceMgr == nullptr) {
-    return nullptr;
-  }
-  lesma::Compound* ast = result.parser->getAst();
-  if (ast == nullptr) {
-    return result.rootScope.get();
-  }
-  InnermostFunc inner =
-      findInnermostFuncContaining(ast, offset, result.sourceMgr.get(), result.mainBufferId);
-  if (inner.func != nullptr) {
-    if (Value* funcSym = inner.func->getResolvedSymbol()) {
-      if (funcSym->getBodyScope() != nullptr) {
-        return funcSym->getBodyScope();
-      }
-    }
-  }
-  return result.rootScope.get();
-}
-
 auto extractCompletionContext(llvm::StringRef text, unsigned offset) -> CompletionContext {
   CompletionContext ctx;
   size_t cursor = static_cast<size_t>(offset);
@@ -655,43 +555,36 @@ auto resolvedTypeForCompletionExpr(const Expression* expr) -> Type* {
   return nullptr;
 }
 
-void appendMatchWalkStmt(const AnalysisResult& result, unsigned offset,
-                         std::vector<CompletionCandidate>& out,
-                         std::unordered_set<std::string>& seen, const Statement* stmt);
-
-void appendMatchWalkExpr(const AnalysisResult& result, unsigned offset,
-                         std::vector<CompletionCandidate>& out,
-                         std::unordered_set<std::string>& seen, const Expression* expr) {
-  if (expr == nullptr || !expr->getSpan().isValid()) {
+/** Candidates a `match` around the cursor offers: the scrutinee's enum variants while a pattern is
+ * being written, and the bindings of the arm the cursor is in. */
+void appendMatchArmBindingCandidatesAtOffset(const AnalysisResult& result, unsigned offset,
+                                             std::vector<CompletionCandidate>& out,
+                                             std::unordered_set<std::string>& seen) {
+  if (result.parser == nullptr || result.sourceMgr == nullptr) {
     return;
   }
-  unsigned const start = static_cast<unsigned>(
-      expr->getSpan().Start.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  unsigned const end = static_cast<unsigned>(
-      expr->getSpan().End.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  if (offset < start || offset > end) {
-    return;
-  }
-  if (auto const* match = llvm::dyn_cast_if_present<MatchExpr>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, match->getScrutinee());
+  auto offsetOf = [&](llvm::SMLoc loc) -> unsigned {
+    return static_cast<unsigned>(
+        loc.getPointer() -
+        result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
+  };
+  auto visit = [&](const AST* node) -> bool {
+    llvm::SMRange const span = node->getSpan();
+    if (!span.isValid() || offset < offsetOf(span.Start) || offset > offsetOf(span.End)) {
+      return false;
+    }
+    auto const* match = llvm::dyn_cast<MatchExpr>(node);
+    if (match == nullptr) {
+      return true;
+    }
     Type* matchType = resolvedTypeForCompletionExpr(match->getScrutinee());
     for (const MatchArm& arm : match->getArms()) {
       if (arm.body == nullptr || !arm.body->getSpan().isValid()) {
         continue;
       }
-      unsigned const patternStart = static_cast<unsigned>(
-          arm.pattern.span.Start.getPointer() -
-          result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-      unsigned const armStart = static_cast<unsigned>(
-          arm.body->getSpan().Start.getPointer() -
-          result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-      unsigned const armEnd = static_cast<unsigned>(
-          arm.body->getSpan().End.getPointer() -
-          result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-      if (matchType != nullptr && matchType->is(BaseType::TY_ENUM) && offset >= patternStart &&
-          offset <= armStart) {
+      unsigned const armStart = offsetOf(arm.body->getSpan().Start);
+      if (matchType != nullptr && matchType->is(BaseType::TY_ENUM) &&
+          offset >= offsetOf(arm.pattern.span.Start) && offset <= armStart) {
         for (EnumVariant* variant : matchType->getEnumVariants()) {
           if (variant == nullptr) {
             continue;
@@ -703,179 +596,35 @@ void appendMatchWalkExpr(const AnalysisResult& result, unsigned offset,
                                            .documentation = {}});
         }
       }
-      if (offset < armStart || offset > armEnd) {
+      Type* enumType = arm.pattern.resolvedEnumType;
+      if (offset < armStart || offset > offsetOf(arm.body->getSpan().End) || enumType == nullptr) {
         continue;
       }
-      Type* enumType = arm.pattern.resolvedEnumType;
-      if (enumType != nullptr) {
-        const auto& variants = enumType->getEnumVariants();
-        if (arm.pattern.resolvedVariantIndex < variants.size() &&
-            variants[arm.pattern.resolvedVariantIndex] != nullptr) {
-          const auto& payloadTypes = variants[arm.pattern.resolvedVariantIndex]->payloadTypes;
-          for (size_t i = 0; i < arm.pattern.bindings.size() && i < payloadTypes.size(); ++i) {
-            if (arm.pattern.bindings[i] == "_") {
-              continue;
-            }
-            addCandidate(out, seen,
-                         CompletionCandidate{
-                             .label = arm.pattern.bindings[i],
-                             .kind = ::lsp::CompletionItemKind::Variable,
-                             .detail = formatTypeName(payloadTypes[i], result.rootScope.get()),
-                             .documentation = {}});
-          }
+      const auto& variants = enumType->getEnumVariants();
+      if (arm.pattern.resolvedVariantIndex >= variants.size() ||
+          variants[arm.pattern.resolvedVariantIndex] == nullptr) {
+        continue;
+      }
+      const auto& payloadTypes = variants[arm.pattern.resolvedVariantIndex]->payloadTypes;
+      for (size_t i = 0; i < arm.pattern.bindings.size() && i < payloadTypes.size(); ++i) {
+        if (arm.pattern.bindings[i] == "_") {
+          continue;
         }
+        addCandidate(
+            out, seen,
+            CompletionCandidate{.label = arm.pattern.bindings[i],
+                                .kind = ::lsp::CompletionItemKind::Variable,
+                                .detail = formatTypeName(payloadTypes[i], result.rootScope.get()),
+                                .documentation = {}});
       }
-      appendMatchWalkExpr(result, offset, out, seen, arm.body.get());
-      if (arm.pattern.kind == MatchPatternKind::VALUE && arm.pattern.valueExpr != nullptr) {
-        appendMatchWalkExpr(result, offset, out, seen, arm.pattern.valueExpr.get());
-      }
     }
-    return;
-  }
-  if (auto const* blockExpr = llvm::dyn_cast_if_present<BlockExpr>(expr)) {
-    appendMatchWalkStmt(result, offset, out, seen, blockExpr->getBody());
-    appendMatchWalkExpr(result, offset, out, seen, blockExpr->getTailExpr());
-    return;
-  }
-  if (auto const* call = llvm::dyn_cast_if_present<FuncCall>(expr)) {
-    for (Expression* arg : call->getArguments()) {
-      appendMatchWalkExpr(result, offset, out, seen, arg);
+    return true;
+  };
+  // Top-level statements, not the root: only nodes whose span contains the cursor are entered.
+  if (Compound* ast = result.parser->getAst()) {
+    for (Statement* stmt : ast->getChildren()) {
+      walkAst(stmt, visit);
     }
-    return;
-  }
-  if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, dot->getLeft());
-    appendMatchWalkExpr(result, offset, out, seen, dot->getRight());
-    return;
-  }
-  if (auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, binary->getLeft());
-    appendMatchWalkExpr(result, offset, out, seen, binary->getRight());
-    return;
-  }
-  if (auto const* unary = llvm::dyn_cast_if_present<UnaryOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, unary->getExpression());
-    return;
-  }
-  if (auto const* castOp = llvm::dyn_cast_if_present<CastOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, castOp->getExpression());
-    return;
-  }
-  if (auto const* isOp = llvm::dyn_cast_if_present<IsOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, isOp->getLeft());
-    return;
-  }
-  if (auto const* subscript = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, subscript->getLeft());
-    appendMatchWalkExpr(result, offset, out, seen, subscript->getIndex());
-    return;
-  }
-  if (auto const* callExpr = llvm::dyn_cast_if_present<CallExpr>(expr)) {
-    appendMatchWalkExpr(result, offset, out, seen, callExpr->getCallee());
-    for (Expression* arg : callExpr->getArguments()) {
-      appendMatchWalkExpr(result, offset, out, seen, arg);
-    }
-    return;
-  }
-  if (auto const* list = llvm::dyn_cast_if_present<ListLiteral>(expr)) {
-    for (Expression* el : list->getElements()) {
-      appendMatchWalkExpr(result, offset, out, seen, el);
-    }
-    return;
-  }
-  if (auto const* dict = llvm::dyn_cast_if_present<DictLiteral>(expr)) {
-    for (Expression* key : dict->getKeys()) {
-      appendMatchWalkExpr(result, offset, out, seen, key);
-    }
-    for (Expression* val : dict->getValues()) {
-      appendMatchWalkExpr(result, offset, out, seen, val);
-    }
-    return;
-  }
-  if (auto const* tup = llvm::dyn_cast_if_present<TupleLiteral>(expr)) {
-    for (Expression* el : tup->getElements()) {
-      appendMatchWalkExpr(result, offset, out, seen, el);
-    }
-    return;
-  }
-  if (auto const* interp = llvm::dyn_cast_if_present<StringInterpolation>(expr)) {
-    for (Expression* el : interp->getExprs()) {
-      appendMatchWalkExpr(result, offset, out, seen, el);
-    }
-  }
-}
-
-void appendMatchWalkStmt(const AnalysisResult& result, unsigned offset,
-                         std::vector<CompletionCandidate>& out,
-                         std::unordered_set<std::string>& seen, const Statement* stmt) {
-  if (stmt == nullptr || !stmt->getSpan().isValid()) {
-    return;
-  }
-  unsigned const start = static_cast<unsigned>(
-      stmt->getSpan().Start.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  unsigned const end = static_cast<unsigned>(
-      stmt->getSpan().End.getPointer() -
-      result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBufferStart());
-  if (offset < start || offset > end) {
-    return;
-  }
-  if (auto const* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, exprStmt->getExpression());
-  } else if (auto const* varDecl = llvm::dyn_cast_if_present<VarDecl>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, varDecl->getValue());
-  } else if (auto const* assign = llvm::dyn_cast_if_present<Assignment>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, assign->getLeftHandSide());
-    appendMatchWalkExpr(result, offset, out, seen, assign->getRightHandSide());
-  } else if (auto const* ifNode = llvm::dyn_cast_if_present<If>(stmt)) {
-    for (Expression* cond : ifNode->getConds()) {
-      appendMatchWalkExpr(result, offset, out, seen, cond);
-    }
-    for (Compound* block : ifNode->getBlocks()) {
-      appendMatchWalkStmt(result, offset, out, seen, block);
-    }
-  } else if (auto const* whileNode = llvm::dyn_cast_if_present<While>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, whileNode->getCond());
-    appendMatchWalkStmt(result, offset, out, seen, whileNode->getBlock());
-  } else if (auto const* forIn = llvm::dyn_cast_if_present<ForIn>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, forIn->getIterable());
-    appendMatchWalkStmt(result, offset, out, seen, forIn->getBlock());
-  } else if (auto const* ret = llvm::dyn_cast_if_present<Return>(stmt)) {
-    appendMatchWalkExpr(result, offset, out, seen, ret->getValue());
-  } else if (auto const* defer = llvm::dyn_cast_if_present<Defer>(stmt)) {
-    appendMatchWalkStmt(result, offset, out, seen, defer->getStatement());
-  } else if (auto const* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
-    for (Statement* child : compound->getChildren()) {
-      appendMatchWalkStmt(result, offset, out, seen, child);
-    }
-  } else if (auto const* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
-    appendMatchWalkStmt(result, offset, out, seen, func->getBody());
-  } else if (auto const* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-    for (VarDecl* field : klass->getFields()) {
-      appendMatchWalkStmt(result, offset, out, seen, field);
-    }
-    for (FuncDecl* method : klass->getMethods()) {
-      appendMatchWalkStmt(result, offset, out, seen, method);
-    }
-  } else if (auto const* en = llvm::dyn_cast_if_present<Enum>(stmt)) {
-    for (FuncDecl* method : en->getMethods()) {
-      appendMatchWalkStmt(result, offset, out, seen, method);
-    }
-  }
-}
-
-void appendMatchArmBindingCandidatesAtOffset(const AnalysisResult& result, unsigned offset,
-                                             std::vector<CompletionCandidate>& out,
-                                             std::unordered_set<std::string>& seen) {
-  if (result.parser == nullptr || result.sourceMgr == nullptr) {
-    return;
-  }
-  Compound* ast = result.parser->getAst();
-  if (ast == nullptr) {
-    return;
-  }
-  for (Statement* stmt : ast->getChildren()) {
-    appendMatchWalkStmt(result, offset, out, seen, stmt);
   }
 }
 
@@ -992,28 +741,12 @@ auto resolveChainType(const AnalysisResult& result, const std::string& chain, un
   return resolveCompletionMemberChainType(result, chain, chainStart, scope, root);
 }
 
-/** When the receiver is `self`, resolve the innermost enclosing nominal instance type. */
-auto resolveSelfReceiverType(Compound* ast, unsigned offset, llvm::SourceMgr* srcMgr,
-                             unsigned bufferId, SymbolTable* root) -> Type* {
-  if (ast == nullptr || root == nullptr) {
-    return nullptr;
-  }
-  InnermostFunc inner = findInnermostFuncContaining(ast, offset, srcMgr, bufferId);
-  if (inner.enclosingClass != nullptr) {
-    return root->lookupType(inner.enclosingClass->getIdentifier());
-  }
-  if (inner.enclosingEnum != nullptr) {
-    return root->lookupType(inner.enclosingEnum->getIdentifier());
-  }
-  return nullptr;
-}
-
 void addCandidate(std::vector<CompletionCandidate>& out, std::unordered_set<std::string>& seen,
                   CompletionCandidate candidate);
 
 auto findTraitDeclNamed(AnalysisResult& result, Compound* mainAst, const std::string& name)
-    -> TraitDecl* {
-  auto scanCompound = [&name](Compound* compound) -> TraitDecl* {
+    -> const TraitDecl* {
+  auto scanCompound = [&name](Compound* compound) -> const TraitDecl* {
     if (compound == nullptr) {
       return nullptr;
     }
@@ -1026,7 +759,7 @@ auto findTraitDeclNamed(AnalysisResult& result, Compound* mainAst, const std::st
     }
     return nullptr;
   };
-  if (TraitDecl* tr = scanCompound(mainAst); tr != nullptr) {
+  if (const TraitDecl* tr = scanCompound(mainAst); tr != nullptr) {
     return tr;
   }
   for (const auto& entry : result.importedModules) {
@@ -1034,69 +767,26 @@ auto findTraitDeclNamed(AnalysisResult& result, Compound* mainAst, const std::st
       continue;
     }
     Compound* modAst = entry.second->parser->getAst();
-    if (TraitDecl* tr = scanCompound(modAst); tr != nullptr) {
+    if (const TraitDecl* tr = scanCompound(modAst); tr != nullptr) {
       return tr;
     }
   }
   return nullptr;
 }
 
-auto findClassDeclarationInCompound(Compound* compound, llvm::SMRange declarationSpan,
-                                    llvm::SourceMgr* srcMgr, unsigned bufferId) -> Class*;
-
-auto findClassDeclarationInStatement(Statement* stmt, llvm::SMRange declarationSpan,
-                                     llvm::SourceMgr* srcMgr, unsigned bufferId) -> Class* {
-  if (stmt == nullptr) {
-    return nullptr;
-  }
-  if (auto* compound = llvm::dyn_cast_if_present<Compound>(stmt)) {
-    return findClassDeclarationInCompound(compound, declarationSpan, srcMgr, bufferId);
-  }
-  if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-    if (smRangesEqual(srcMgr, bufferId, klass->getNameSpan(), declarationSpan)) {
-      return klass;
+auto findClassDeclarationInCompound(const Compound* compound, llvm::SMRange declarationSpan,
+                                    llvm::SourceMgr* srcMgr, unsigned bufferId) -> const Class* {
+  const Class* found = nullptr;
+  auto visit = [&](const AST* node) -> bool {
+    if (auto const* klass = llvm::dyn_cast<Class>(node);
+        found == nullptr && klass != nullptr &&
+        smRangesEqual(srcMgr, bufferId, klass->getNameSpan(), declarationSpan)) {
+      found = klass;
     }
-    for (FuncDecl* method : klass->getMethods()) {
-      if (Class* nested = findClassDeclarationInCompound(method->getBody(), declarationSpan, srcMgr,
-                                                         bufferId)) {
-        return nested;
-      }
-    }
-    return nullptr;
-  }
-  if (auto* func = llvm::dyn_cast_if_present<FuncDecl>(stmt)) {
-    return findClassDeclarationInCompound(func->getBody(), declarationSpan, srcMgr, bufferId);
-  }
-  if (auto* ifNode = llvm::dyn_cast_if_present<If>(stmt)) {
-    for (Compound* block : ifNode->getBlocks()) {
-      if (Class* nested =
-              findClassDeclarationInCompound(block, declarationSpan, srcMgr, bufferId)) {
-        return nested;
-      }
-    }
-    return nullptr;
-  }
-  if (auto* whileNode = llvm::dyn_cast_if_present<While>(stmt)) {
-    return findClassDeclarationInCompound(whileNode->getBlock(), declarationSpan, srcMgr, bufferId);
-  }
-  if (auto* defer = llvm::dyn_cast_if_present<Defer>(stmt)) {
-    return findClassDeclarationInStatement(defer->getStatement(), declarationSpan, srcMgr,
-                                           bufferId);
-  }
-  return nullptr;
-}
-
-auto findClassDeclarationInCompound(Compound* compound, llvm::SMRange declarationSpan,
-                                    llvm::SourceMgr* srcMgr, unsigned bufferId) -> Class* {
-  if (compound == nullptr) {
-    return nullptr;
-  }
-  for (Statement* child : compound->getChildren()) {
-    if (Class* klass = findClassDeclarationInStatement(child, declarationSpan, srcMgr, bufferId)) {
-      return klass;
-    }
-  }
-  return nullptr;
+    return found == nullptr;
+  };
+  walkAst(compound, visit);
+  return found;
 }
 
 auto declarationIdentityForType(Type* classType, SymbolTable* root)
@@ -1143,32 +833,18 @@ auto genericSpecializationBaseName(Type* classType) -> std::optional<std::string
   return std::string(dn.substr(0U, angle));
 }
 
-auto findTopLevelClassByName(Compound* compound, std::string_view name) -> Class* {
-  if (compound == nullptr) {
-    return nullptr;
-  }
-  for (Statement* stmt : compound->getChildren()) {
-    if (auto* klass = llvm::dyn_cast_if_present<Class>(stmt)) {
-      if (klass->getIdentifier() == name) {
-        return klass;
-      }
-    }
-  }
-  return nullptr;
-}
-
 auto findClassDeclarationForType(AnalysisResult& result, Type* classType, Compound* fallbackAst,
-                                 SymbolTable* root) -> Class* {
+                                 SymbolTable* root) -> const Class* {
   if (std::optional<IndexedDeclarationIdentity> declaration =
           declarationIdentityForType(classType, root)) {
     if (std::optional<AnalysisView> analysis =
             findAnalysisViewForPath(result, declaration->filePath)) {
-      if (Class* klass = findClassDeclarationInCompound(analysis->ast, declaration->span,
-                                                        analysis->sourceMgr, analysis->bufferId)) {
+      if (const Class* klass = findClassDeclarationInCompound(
+              analysis->ast, declaration->span, analysis->sourceMgr, analysis->bufferId)) {
         return klass;
       }
       if (std::optional<std::string> baseName = genericSpecializationBaseName(classType)) {
-        if (Class* klass = findTopLevelClassByName(analysis->ast, *baseName)) {
+        if (const Class* klass = findTopLevelClass(analysis->ast, *baseName)) {
           return klass;
         }
       }
@@ -1197,8 +873,8 @@ auto findClassDeclarationForType(AnalysisResult& result, Type* classType, Compou
   return nullptr;
 }
 
-void appendMethodsForClass(AnalysisResult& result, Class* klass, SymbolTable* root,
-                           Class* completionEnclosingClass, bool completingOnTypeName,
+void appendMethodsForClass(AnalysisResult& result, const Class* klass, SymbolTable* root,
+                           const Class* completionEnclosingClass, bool completingOnTypeName,
                            std::vector<CompletionCandidate>& out,
                            std::unordered_set<std::string>& seen) {
   if (klass == nullptr) {
@@ -1273,7 +949,7 @@ void addCandidate(std::vector<CompletionCandidate>& out, std::unordered_set<std:
 }
 
 void appendTraitRequirementMethods(AnalysisResult& result, Type* classType, Compound* mainAst,
-                                   SymbolTable* root, TraitDecl* completionEnclosingTrait,
+                                   SymbolTable* root, const TraitDecl* completionEnclosingTrait,
                                    bool completingOnTypeName, std::vector<CompletionCandidate>& out,
                                    std::unordered_set<std::string>& seen) {
   if (classType == nullptr || root == nullptr) {
@@ -1292,7 +968,7 @@ void appendTraitRequirementMethods(AnalysisResult& result, Type* classType, Comp
     return;
   }
   for (const std::string& traitName : classType->getImplTraitNames()) {
-    TraitDecl* tr = findTraitDeclNamed(result, mainAst, traitName);
+    const TraitDecl* tr = findTraitDeclNamed(result, mainAst, traitName);
     if (tr == nullptr) {
       continue;
     }
@@ -1354,7 +1030,7 @@ void appendBuiltinBufferListMethodCandidates(Type* bufferType, SymbolTable* root
 }
 
 void appendMembersForType(AnalysisResult& result, Type* baseType, Compound* ast, SymbolTable* root,
-                          Class* completionEnclosingClass, bool completingOnTypeName,
+                          const Class* completionEnclosingClass, bool completingOnTypeName,
                           std::vector<CompletionCandidate>& out,
                           std::unordered_set<std::string>& seen) {
   if (baseType == nullptr) {
@@ -1411,7 +1087,7 @@ void appendMembersForType(AnalysisResult& result, Type* baseType, Compound* ast,
   }
   // Walk inheritance chain so subclass completion includes superclass methods (deduped by `seen`).
   for (Type* ty = baseType; ty != nullptr; ty = ty->getClassSuperclass()) {
-    if (Class* klass = findClassDeclarationForType(result, ty, ast, root)) {
+    if (const Class* klass = findClassDeclarationForType(result, ty, ast, root)) {
       appendMethodsForClass(result, klass, root, completionEnclosingClass, completingOnTypeName,
                             out, seen);
     }
@@ -1576,24 +1252,17 @@ auto completionItems(AnalysisResult& result, unsigned line, unsigned character)
   if (activeResult->parser == nullptr || activeResult->rootScope == nullptr) {
     return CompletionOutcome{};
   }
-  llvm::SourceMgr* activeSrcMgr = activeResult->sourceMgr.get();
-  unsigned const activeBufferId = activeResult->mainBufferId;
-  if (activeSrcMgr == nullptr) {
+  AnalysisView const view = makeAnalysisView(*activeResult);
+  if (!isUsableAnalysis(view)) {
     return CompletionOutcome{};
   }
-  Compound* ast = activeResult->parser->getAst();
-  if (ast == nullptr) {
-    return CompletionOutcome{};
-  }
+  Compound* ast = view.ast;
+  SymbolTable* activeScope = scopeAt(view, offset);
+  SymbolTable* root = view.rootScope;
 
-  SymbolTable* activeScope = activeScopeForOffset(*activeResult, offset);
-  SymbolTable* root = activeResult->rootScope.get();
-
-  InnermostFunc const cursorContext =
-      findInnermostFuncContaining(ast, offset, activeSrcMgr, activeBufferId);
-  Class* const completionEnclosingClass = cursorContext.enclosingClass;
-  TraitDecl* const completionEnclosingTrait =
-      findInnermostTraitDeclContaining(ast, offset, activeSrcMgr, activeBufferId);
+  InnermostFunc const cursorContext = findInnermostFuncContaining(view, offset);
+  const Class* const completionEnclosingClass = cursorContext.enclosingClass;
+  const TraitDecl* const completionEnclosingTrait = findInnermostTraitDeclContaining(view, offset);
 
   std::vector<CompletionCandidate> candidates;
   std::unordered_set<std::string> seen;
@@ -1602,8 +1271,13 @@ auto completionItems(AnalysisResult& result, unsigned line, unsigned character)
     std::vector<std::string> parts = splitChain(ctx.memberChain);
     Type* baseType =
         resolveChainType(*activeResult, ctx.memberChain, ctx.memberChainStart, activeScope, root);
+    // `self.` resolves to the enclosing class or enum.
     if (baseType == nullptr && parts.size() == 1U && parts.front() == "self") {
-      baseType = resolveSelfReceiverType(ast, offset, activeSrcMgr, activeBufferId, root);
+      if (cursorContext.enclosingClass != nullptr) {
+        baseType = root->lookupType(cursorContext.enclosingClass->getIdentifier());
+      } else if (cursorContext.enclosingEnum != nullptr) {
+        baseType = root->lookupType(cursorContext.enclosingEnum->getIdentifier());
+      }
     }
     if (parts.size() == 1U && activeResult->importAliasToPath.contains(parts.front())) {
       appendModuleMembersForAlias(*activeResult, parts.front(), candidates, seen);
@@ -1616,8 +1290,7 @@ auto completionItems(AnalysisResult& result, unsigned line, unsigned character)
                                   completingOnTypeName, candidates, seen);
   } else {
     appendMatchArmBindingCandidatesAtOffset(*activeResult, offset, candidates, seen);
-    appendScopeSymbols(*activeResult, activeScope != nullptr ? activeScope : root, root, candidates,
-                       seen);
+    appendScopeSymbols(*activeResult, activeScope, root, candidates, seen);
     if (cursorInReturnEnumContext(text, ctx)) {
       appendReturnEnumVariants(cursorContext, root, candidates, seen);
     }

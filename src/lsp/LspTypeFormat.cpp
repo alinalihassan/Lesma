@@ -15,6 +15,12 @@ namespace {
 auto formatFunctionTypeAsLesma(Type* type, SymbolTable* rootScope) -> std::string;
 }
 
+auto pointee(Type* type) -> Type* {
+  return type != nullptr && type->is(BaseType::TY_PTR) && type->getElementType() != nullptr
+             ? type->getElementType()
+             : type;
+}
+
 auto getTypeName(Type* type, SymbolTable* rootScope) -> std::string {
   if (type == nullptr || rootScope == nullptr) {
     return "";

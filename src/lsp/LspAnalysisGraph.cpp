@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "LspAstWalk.h"
 #include "LspSourceHelpers.h"
 #include "WorkspaceLesFiles.h"
 
@@ -333,6 +334,83 @@ auto isUsableAnalysis(const AnalysisView& analysis) -> bool {
          analysis.ast != nullptr && analysis.mainFilePath != nullptr;
 }
 
+auto AnalysisView::text() const -> llvm::StringRef {
+  return sourceMgr->getMemoryBuffer(bufferId)->getBuffer();
+}
+
+auto AnalysisView::offsetOf(llvm::SMLoc loc) const -> unsigned {
+  return getOffsetFromSMLoc(sourceMgr, bufferId, loc);
+}
+
+auto AnalysisView::offsetAt(const ::lsp::Position& position) const -> unsigned {
+  return static_cast<unsigned>(
+      bufferByteOffsetFromLspUtf8Position(text(), position.line, position.character));
+}
+
+auto AnalysisView::range(llvm::SMRange span) const -> ::lsp::Range {
+  return smRangeToLspRange(sourceMgr, bufferId, span);
+}
+
+auto AnalysisView::contains(llvm::SMRange span, unsigned offset) const -> bool {
+  return span.isValid() && offset >= offsetOf(span.Start) && offset < offsetOf(span.End);
+}
+
+auto findInnermostFuncContaining(const AnalysisView& analysis, unsigned offset) -> InnermostFunc {
+  InnermostFunc best;
+  unsigned bestLen = 0U;
+  auto scan = [&](auto& self, const AST* node, const Class* cls, const Enum* enumNode) -> void {
+    if (auto const* klass = llvm::dyn_cast<Class>(node)) {
+      cls = klass;
+      enumNode = nullptr;
+    } else if (auto const* enumDecl = llvm::dyn_cast<Enum>(node)) {
+      cls = nullptr;
+      enumNode = enumDecl;
+    } else if (auto const* func = llvm::dyn_cast<FuncDecl>(node);
+               func != nullptr && func->getBody() != nullptr &&
+               func->getBody()->getSpan().isValid()) {
+      llvm::SMRange const span = func->getBody()->getSpan();
+      unsigned const len = analysis.offsetOf(span.End) - analysis.offsetOf(span.Start);
+      if (analysis.contains(span, offset) && (best.func == nullptr || len < bestLen)) {
+        best = InnermostFunc{.func = func, .enclosingClass = cls, .enclosingEnum = enumNode};
+        bestLen = len;
+      }
+    }
+    forEachAstChild(node, [&](const AST* child) -> void { self(self, child, cls, enumNode); });
+  };
+  if (analysis.ast != nullptr) {
+    scan(scan, analysis.ast, nullptr, nullptr);
+  }
+  return best;
+}
+
+auto scopeAt(const AnalysisView& analysis, unsigned offset) -> lesma::SymbolTable* {
+  if (isUsableAnalysis(analysis)) {
+    if (auto const* func = findInnermostFuncContaining(analysis, offset).func;
+        func != nullptr && func->getResolvedSymbol() != nullptr &&
+        func->getResolvedSymbol()->getBodyScope() != nullptr) {
+      return func->getResolvedSymbol()->getBodyScope();
+    }
+  }
+  return analysis.rootScope;
+}
+
+auto findTopLevelClass(const lesma::Compound* ast, std::string_view name) -> const lesma::Class* {
+  if (ast != nullptr) {
+    for (lesma::Statement* stmt : ast->getChildren()) {
+      if (auto const* klass = llvm::dyn_cast_if_present<lesma::Class>(stmt);
+          klass != nullptr && klass->getIdentifier() == name) {
+        return klass;
+      }
+    }
+  }
+  return nullptr;
+}
+
+auto declarationPath(const lesma::Value* value, const AnalysisView& fallbackOwner) -> std::string {
+  std::string path = value->getDeclarationFilePath();
+  return path.empty() && fallbackOwner.mainFilePath != nullptr ? *fallbackOwner.mainFilePath : path;
+}
+
 auto normalizePath(const std::string& path) -> std::string {
   if (path.empty()) {
     return {};
@@ -546,6 +624,12 @@ auto findAnalysisViewForPath(AnalysisResult& result, const std::string& path)
     return makeAnalysisView(*imported);
   }
   return std::nullopt;
+}
+
+auto findUsableAnalysisViewForPath(AnalysisResult& result, const std::string& path)
+    -> std::optional<AnalysisView> {
+  std::optional<AnalysisView> view = findAnalysisViewForPath(result, path);
+  return view && isUsableAnalysis(*view) ? view : std::nullopt;
 }
 
 namespace {
