@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
@@ -30,20 +32,21 @@
 
 namespace lesma {
 
+auto Typechecker::makeSymbol(std::string name, Type* type, ValueCategory category,
+                             ValueDeclarationKind kind, llvm::SMRange span) const
+    -> std::unique_ptr<Value> {
+  auto symbol = std::make_unique<Value>(std::move(name), type);
+  symbol->setCategory(category);
+  symbol->setDeclarationKind(kind);
+  symbol->setDeclarationSpan(span);
+  symbol->setDeclarationFilePath(mainFilePath);
+  return symbol;
+}
+
 auto Typechecker::makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames)
     -> std::string {
-  if (genericParamNames.empty()) {
-    return {};
-  }
-  std::string suffix = "<";
-  for (size_t i = 0; i < genericParamNames.size(); ++i) {
-    if (i > 0U) {
-      suffix += ", ";
-    }
-    suffix += genericParamNames[i];
-  }
-  suffix += ">";
-  return suffix;
+  return genericParamNames.empty() ? std::string()
+                                   : "<" + llvm::join(genericParamNames, ", ") + ">";
 }
 
 auto Typechecker::makeSpecializedDisplayName(Type* classTemplate,
@@ -64,56 +67,31 @@ auto Typechecker::makeSpecializedDisplayName(Type* classTemplate,
   if (genericParamNames.empty()) {
     return baseName;
   }
-  std::string result = baseName + "<";
-  for (size_t i = 0; i < genericParamNames.size(); ++i) {
-    if (i > 0U) {
-      result += ", ";
-    }
-    auto it = env.find(genericParamNames[i]);
-    result +=
-        it != env.end() && it->second != nullptr ? it->second->toString() : genericParamNames[i];
-  }
-  result += ">";
-  return result;
+  auto argNames = llvm::map_range(genericParamNames, [&](const std::string& name) -> std::string {
+    auto it = env.find(name);
+    return it != env.end() && it->second != nullptr ? it->second->toString() : name;
+  });
+  return baseName + "<" + llvm::join(argNames, ", ") + ">";
 }
 
 auto Typechecker::virtualOverrideSignaturesMatch(Type* derivedFn, Type* baseFn) -> bool {
-  if (derivedFn == nullptr || baseFn == nullptr) {
+  if (derivedFn == nullptr || !derivedFn->functionGenericSignatureEqual(baseFn)) {
     return false;
   }
-  if (!derivedFn->is(BaseType::TY_FUNCTION) || !baseFn->is(BaseType::TY_FUNCTION)) {
-    return false;
-  }
-  if (!derivedFn->functionGenericSignatureEqual(baseFn)) {
-    return false;
-  }
+  auto sameType = [](Type* derived, Type* base) -> bool {
+    return derived == nullptr || base == nullptr ? derived == base : derived->isEqual(base);
+  };
   auto df = derivedFn->getFields();
   auto bf = baseFn->getFields();
   if (df.size() != bf.size()) {
     return false;
   }
   for (size_t i = 1; i < df.size(); ++i) {
-    Type* dt = df[i]->type;
-    Type* bt = bf[i]->type;
-    if (dt == nullptr || bt == nullptr) {
-      if (dt != bt) {
-        return false;
-      }
-      continue;
-    }
-    if (!dt->isEqual(bt)) {
+    if (!sameType(df[i]->type, bf[i]->type)) {
       return false;
     }
   }
-  Type* dr = derivedFn->getReturnType();
-  Type* br = baseFn->getReturnType();
-  if (dr == nullptr && br == nullptr) {
-    return true;
-  }
-  if (dr == nullptr || br == nullptr) {
-    return false;
-  }
-  return dr->isEqual(br);
+  return sameType(derivedFn->getReturnType(), baseFn->getReturnType());
 }
 
 auto Typechecker::traitExistentialBaseName(const std::string& displayName) -> std::string {
@@ -146,10 +124,8 @@ auto Typechecker::vtableMethodKey(const Value* methodSymbol) -> std::string {
     return key;
   }
   auto fields = methodType->getFields();
-  size_t start = fields.empty() ? 0U : 1U;
-  for (size_t i = start; i < fields.size(); ++i) {
-    Field* field = fields[i];
-    key += "|" + (field != nullptr && field->type != nullptr ? field->type->toString() : "?");
+  for (size_t i = 1; i < fields.size(); ++i) {
+    key += "|" + (fields[i]->type != nullptr ? fields[i]->type->toString() : "?");
   }
   return key;
 }
@@ -164,22 +140,17 @@ auto Typechecker::findInheritedVirtualMethodSymbol(SymbolTable* moduleScope, Typ
   if (derivedFnTy == nullptr || !derivedFnTy->is(BaseType::TY_FUNCTION)) {
     return nullptr;
   }
-  std::vector<Field*> const fields = derivedFnTy->getFields();
-  if (fields.empty()) {
-    return nullptr;
+  // The derived method's parameter types, with each superclass in turn as the receiver.
+  std::vector<Type*> lookupTypes;
+  for (Field* field : derivedFnTy->getFields()) {
+    lookupTypes.push_back(field->type);
   }
-  std::vector<Type*> tailParams;
-  tailParams.reserve(fields.size() > 1U ? fields.size() - 1U : 0U);
-  for (size_t i = 1; i < fields.size(); ++i) {
-    tailParams.push_back(fields[i]->type);
+  if (lookupTypes.empty()) {
+    return nullptr;
   }
   for (Type* walk = subclassTy->getClassSuperclass(); walk != nullptr;
        walk = walk->getClassSuperclass()) {
-    Type* selfPtr = types.pointerTo(walk);
-    std::vector<Type*> lookupTypes;
-    lookupTypes.reserve(1U + tailParams.size());
-    lookupTypes.push_back(selfPtr);
-    lookupTypes.insert(lookupTypes.end(), tailParams.begin(), tailParams.end());
+    lookupTypes[0] = types.pointerTo(walk);
     if (Value* hit =
             moduleScope->lookupFunction(name, lookupTypes, FunctionLookupKind::OVERLOAD_IDENTITY)) {
       return hit;
@@ -192,19 +163,8 @@ auto Typechecker::classLexicalScopeMatchesForPrivate(Type* contextClass, Type* d
   if (contextClass == nullptr || declaredIn == nullptr) {
     return false;
   }
-  if (contextClass->isEqual(declaredIn)) {
-    return true;
-  }
-  Type* ctxTpl = contextClass;
-  if (auto it = specializedTypeToTemplate.find(contextClass);
-      it != specializedTypeToTemplate.end()) {
-    ctxTpl = it->second;
-  }
-  Type* declTpl = declaredIn;
-  if (auto it = specializedTypeToTemplate.find(declaredIn); it != specializedTypeToTemplate.end()) {
-    declTpl = it->second;
-  }
-  return ctxTpl->isEqual(declTpl);
+  return contextClass->isEqual(declaredIn) ||
+         templateOf(contextClass)->isEqual(templateOf(declaredIn));
 }
 
 auto Typechecker::enforcePrivateMemberReadable(llvm::SMRange span, Value* member) -> void {
@@ -212,10 +172,7 @@ auto Typechecker::enforcePrivateMemberReadable(llvm::SMRange span, Value* member
     return;
   }
   Type* declaredIn = member->getMemberDeclaredInClass();
-  if (declaredIn == nullptr) {
-    return;
-  }
-  if (!classLexicalScopeMatchesForPrivate(currentClassType, declaredIn)) {
+  if (declaredIn != nullptr && !classLexicalScopeMatchesForPrivate(currentClassType, declaredIn)) {
     throw TypeCheckError(span, "Cannot access private member '{}' from this context",
                          member->getName());
   }
@@ -227,10 +184,6 @@ void Typechecker::registerEnumSyntheticMembers(const Enum* node, Type* enumTypeP
     return;
   }
   for (EnumVariant* variant : enumTypePtr->getEnumVariants()) {
-    if (variant == nullptr) {
-      continue;
-    }
-
     std::vector<std::unique_ptr<Field>> ctorFields;
     std::vector<Type*> ctorParamTypes;
     for (size_t i = 0; i < variant->payloadTypes.size(); ++i) {
@@ -242,19 +195,15 @@ void Typechecker::registerEnumSyntheticMembers(const Enum* node, Type* enumTypeP
     auto ctorType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(ctorFields));
     ctorType->setReturnType(enumTypePtr);
     Type* ctorTypePtr = cacheType(std::move(ctorType));
-    Value* existingCtor = outerScope->lookupFunction(variant->name, ctorParamTypes,
-                                                     FunctionLookupKind::OVERLOAD_IDENTITY);
-    if (existingCtor != nullptr) {
+    if (outerScope->lookupFunction(variant->name, ctorParamTypes,
+                                   FunctionLookupKind::OVERLOAD_IDENTITY) != nullptr) {
       throw TypeCheckError(variant->getDeclarationSpan(),
                            "Enum variant constructor '{}' conflicts with an existing symbol",
                            variant->name);
     }
-    auto ctorSym = std::make_unique<Value>(variant->name, ctorTypePtr);
-    ctorSym->setCategory(ValueCategory::CALLABLE_SYMBOL);
-    ctorSym->setDeclarationKind(ValueDeclarationKind::METHOD);
+    auto ctorSym = makeSymbol(variant->name, ctorTypePtr, ValueCategory::CALLABLE_SYMBOL,
+                              ValueDeclarationKind::METHOD, variant->getDeclarationSpan());
     ctorSym->setExported(node->isExported());
-    ctorSym->setDeclarationSpan(variant->getDeclarationSpan());
-    ctorSym->setDeclarationFilePath(mainFilePath);
     ctorSym->setStaticMethod(true);
     ctorSym->setMemberDeclaredInClass(enumTypePtr);
     outerScope->insertSymbol(std::move(ctorSym));
@@ -375,19 +324,22 @@ auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDec
   return false;
 }
 
+auto Typechecker::enterGenericScope(const std::string& blockName,
+                                    const std::vector<GenericParamDecl>& genericParams)
+    -> SymbolTable* {
+  scope = scope->createChildBlock(blockName);
+  for (const auto& param : genericParams) {
+    currentGenericTypes[param.name] = cacheType(std::make_unique<Type>(param.name));
+  }
+  insertGenericParamSymbols(scope, genericParams, currentGenericTypes, mainFilePath);
+  return scope;
+}
+
 auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
   SymbolTable* outerScope = scope;
-  SymbolTable* enumGenericScope = outerScope->createChildBlock("enum_generics");
-  scope = enumGenericScope;
-  node->setGenericScope(enumGenericScope);
-  for (const auto& param : node->getGenericParamDecls()) {
-    auto* genericType = cacheType(std::make_unique<Type>(param.name));
-    currentGenericTypes[param.name] = genericType;
-  }
-  insertGenericParamSymbols(enumGenericScope, node->getGenericParamDecls(), currentGenericTypes,
-                            mainFilePath);
+  node->setGenericScope(enterGenericScope("enum_generics", node->getGenericParamDecls()));
 
   Type* enumTypePtr = outerScope->lookupType(node->getIdentifier());
   if (declarationPass) {
@@ -405,12 +357,9 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
     enumTypePtr = stub.get();
     outerScope->insertType(node->getIdentifier(), std::move(stub));
 
-    auto enumSymbol = std::make_unique<Value>(node->getIdentifier(), enumTypePtr);
-    enumSymbol->setCategory(ValueCategory::TYPE_SYMBOL);
-    enumSymbol->setDeclarationKind(ValueDeclarationKind::ENUM);
+    auto enumSymbol = makeSymbol(node->getIdentifier(), enumTypePtr, ValueCategory::TYPE_SYMBOL,
+                                 ValueDeclarationKind::ENUM, node->getNameSpan());
     enumSymbol->setExported(node->isExported());
-    enumSymbol->setDeclarationSpan(node->getNameSpan());
-    enumSymbol->setDeclarationFilePath(mainFilePath);
     outerScope->insertSymbol(std::move(enumSymbol));
     node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
 
@@ -425,18 +374,13 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
       std::vector<Type*> payloadTypes;
       payloadTypes.reserve(value.payloadTypes.size());
       for (TypeExpr* payloadTypeExpr : value.getPayloadTypes()) {
-        Type* payloadType = resolveType(result, payloadTypeExpr);
-        payloadTypes.push_back(payloadType);
+        payloadTypes.push_back(resolveType(result, payloadTypeExpr));
       }
       auto field = std::make_unique<Field>(value.name, enumTypePtr);
       field->setDeclarationSpan(value.span);
       field->setDeclarationFilePath(mainFilePath);
-      auto memberSymbol = std::make_unique<Value>(value.name, enumTypePtr);
-      memberSymbol->setCategory(ValueCategory::DIRECT_VALUE);
-      memberSymbol->setDeclarationKind(ValueDeclarationKind::ENUM_MEMBER);
-      memberSymbol->setDeclarationSpan(value.span);
-      memberSymbol->setDeclarationFilePath(mainFilePath);
-      field->setDeclarationSymbol(std::move(memberSymbol));
+      field->setDeclarationSymbol(makeSymbol(value.name, enumTypePtr, ValueCategory::DIRECT_VALUE,
+                                             ValueDeclarationKind::ENUM_MEMBER, value.span));
       enumTypePtr->addField(std::move(field));
 
       auto variant = std::make_unique<EnumVariant>(value.name, std::move(payloadTypes));
@@ -460,15 +404,10 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
   currentEnumType = enumTypePtr;
   currentClassExported = node->isExported();
   for (FuncDecl* func : node->getMethods()) {
-    SymbolTable* methodScope = scope->createChildBlock("enum_method");
-    scope = methodScope;
+    scope = scope->createChildBlock("enum_method");
     if (!func->getIsStatic()) {
-      auto selfSym = std::make_unique<Value>("self", enumTypePtr);
-      selfSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-      selfSym->setDeclarationKind(ValueDeclarationKind::PARAMETER);
-      selfSym->setDeclarationSpan(func->getNameSpan());
-      selfSym->setDeclarationFilePath(mainFilePath);
-      scope->insertSymbol(std::move(selfSym));
+      scope->insertSymbol(makeSymbol("self", enumTypePtr, ValueCategory::ADDRESSABLE_STORAGE,
+                                     ValueDeclarationKind::PARAMETER, func->getNameSpan()));
     }
     result = func->accept(*this);
     scope = scope->getParent();
@@ -495,8 +434,7 @@ void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* c
         vd != nullptr && vd->getValue() != nullptr) {
       continue;
     }
-    Type* storageTy = tf->type;
-    Type* paramType = typeAsPtrIfClassForOverload(storageTy);
+    Type* paramType = typeAsPtrIfClassForOverload(tf->type);
     if (paramType == nullptr) {
       throw TypeCheckError(node->getNameSpan(),
                            "Synthesized constructor cannot infer type for field '{}'", tf->name);
@@ -504,9 +442,8 @@ void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* c
     lookupTypes.push_back(paramType);
     paramFields.push_back(std::make_unique<Field>(tf->name, paramType));
   }
-  Type* voidRet = types.primitive(BaseType::TY_VOID);
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
-  funcType->setReturnType(voidRet);
+  funcType->setReturnType(types.primitive(BaseType::TY_VOID));
   Type* funcTypePtr = cacheType(std::move(funcType));
 
   if (outerScope->lookupFunction("new", lookupTypes, FunctionLookupKind::OVERLOAD_IDENTITY) !=
@@ -514,35 +451,17 @@ void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* c
     throw TypeCheckError(node->getNameSpan(), "Constructor 'new' already registered for class {}",
                          node->getIdentifier());
   }
-  auto ctorSym = std::make_unique<Value>("new", funcTypePtr);
-  ctorSym->setCategory(ValueCategory::CALLABLE_SYMBOL);
-  ctorSym->setDeclarationKind(ValueDeclarationKind::METHOD);
+  auto ctorSym = makeSymbol("new", funcTypePtr, ValueCategory::CALLABLE_SYMBOL,
+                            ValueDeclarationKind::METHOD, node->getNameSpan());
   ctorSym->setExported(node->isExported());
   ctorSym->setMemberDeclaredInClass(classTypePtr);
-  ctorSym->setDeclarationSpan(node->getNameSpan());
-  ctorSym->setDeclarationFilePath(mainFilePath);
-  outerScope->insertSymbol(std::move(ctorSym));
-  Value* ctorFunc =
-      outerScope->lookupFunction("new", lookupTypes, FunctionLookupKind::OVERLOAD_IDENTITY);
-  if (ctorFunc == nullptr) {
-    throw TypeCheckError(node->getNameSpan(), "Internal error registering synthesized constructor");
-  }
   SymbolTable* body = outerScope->createChildBlock("function");
-  ctorFunc->setBodyScope(body);
-  auto selfParam = std::make_unique<Value>("self", selfPtrType);
-  selfParam->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-  selfParam->setDeclarationKind(ValueDeclarationKind::PARAMETER);
-  selfParam->setDeclarationSpan(node->getNameSpan());
-  selfParam->setDeclarationFilePath(mainFilePath);
-  body->insertSymbol(std::move(selfParam));
-  for (size_t i = 1; i < lookupTypes.size(); ++i) {
-    std::string const pname = funcTypePtr->getFields()[i]->name;
-    auto ps = std::make_unique<Value>(pname, lookupTypes[i]);
-    ps->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-    ps->setDeclarationKind(ValueDeclarationKind::PARAMETER);
-    ps->setDeclarationSpan(node->getNameSpan());
-    ps->setDeclarationFilePath(mainFilePath);
-    body->insertSymbol(std::move(ps));
+  ctorSym->setBodyScope(body);
+  outerScope->insertSymbol(std::move(ctorSym));
+  // `self`, then one parameter per field.
+  for (Field* param : funcTypePtr->getFields()) {
+    body->insertSymbol(makeSymbol(param->name, param->type, ValueCategory::ADDRESSABLE_STORAGE,
+                                  ValueDeclarationKind::PARAMETER, node->getNameSpan()));
   }
 }
 
@@ -551,11 +470,7 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
   std::vector<std::string> order;
   std::unordered_map<std::string, size_t> slotIndex;
   if (Type* sup = classTy->getClassSuperclass()) {
-    Type* supForVtable = sup;
-    if (auto it = specializedTypeToTemplate.find(sup); it != specializedTypeToTemplate.end()) {
-      supForVtable = it->second;
-    }
-    order = supForVtable->getClassVtableMethodOrder();
+    order = templateOf(sup)->getClassVtableMethodOrder();
     for (size_t i = 0; i < order.size(); ++i) {
       slotIndex[order[i]] = i;
     }
@@ -614,12 +529,9 @@ auto Typechecker::declareClassStub(const Class* node, SymbolTable* outerScope) -
   Type* classTypePtr = stub.get();
   outerScope->insertType(node->getIdentifier(), std::move(stub));
   classAstByType[classTypePtr] = node;
-  auto classSymbol = std::make_unique<Value>(node->getIdentifier(), classTypePtr);
-  classSymbol->setCategory(ValueCategory::TYPE_SYMBOL);
-  classSymbol->setDeclarationKind(ValueDeclarationKind::CLASS);
+  auto classSymbol = makeSymbol(node->getIdentifier(), classTypePtr, ValueCategory::TYPE_SYMBOL,
+                                ValueDeclarationKind::CLASS, node->getNameSpan());
   classSymbol->setExported(node->isExported());
-  classSymbol->setDeclarationSpan(node->getNameSpan());
-  classSymbol->setDeclarationFilePath(mainFilePath);
   outerScope->insertSymbol(std::move(classSymbol));
   node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
   return classTypePtr;
@@ -647,15 +559,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
   SymbolTable* outerScope = scope;
-  SymbolTable* classGenericScope = outerScope->createChildBlock("class_generics");
-  scope = classGenericScope;
-  node->setGenericScope(classGenericScope);
-  for (const auto& param : node->getGenericParamDecls()) {
-    auto* genericType = cacheType(std::make_unique<Type>(param.name));
-    currentGenericTypes[param.name] = genericType;
-  }
-  insertGenericParamSymbols(classGenericScope, node->getGenericParamDecls(), currentGenericTypes,
-                            mainFilePath);
+  node->setGenericScope(enterGenericScope("class_generics", node->getGenericParamDecls()));
 
   Type* classTypePtr = outerScope->lookupType(node->getIdentifier());
   if (declarationPass) {
@@ -689,26 +593,19 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
     }
 
     classTemplateBeingDeclared = classTypePtr;
-    classFieldCountExpected = classTypePtr->getFields().size();
-    for (VarDecl* f : node->getFields()) {
-      if (!f->getIsStatic()) {
-        classFieldCountExpected++;
-      }
-    }
+    classFieldCountExpected =
+        classTypePtr->getFields().size() +
+        llvm::count_if(node->getFields(), [](VarDecl* f) -> bool { return !f->getIsStatic(); });
 
     for (VarDecl* field : node->getFields()) {
-      std::string const fname = field->getIdentifier()->getValue();
-      for (Field* existing : classTypePtr->getFields()) {
-        if (existing->name == fname) {
-          throw TypeCheckError(
-              field->getSpan(),
-              "Field '{}' conflicts with a superclass field or duplicate declaration", fname);
-        }
+      const std::string& fname = field->getIdentifier()->getValue();
+      if (TypeUtils::findFieldInFields(classTypePtr, fname) != nullptr) {
+        throw TypeCheckError(
+            field->getSpan(),
+            "Field '{}' conflicts with a superclass field or duplicate declaration", fname);
       }
-      for (Field* existing : classTypePtr->getStaticFields()) {
-        if (existing->name == fname) {
-          throw TypeCheckError(field->getSpan(), "Duplicate static field '{}'", fname);
-        }
+      if (TypeUtils::findStaticFieldInClass(classTypePtr, fname) != nullptr) {
+        throw TypeCheckError(field->getSpan(), "Duplicate static field '{}'", fname);
       }
       Type* fieldType = nullptr;
       Type* initType = nullptr;
@@ -749,21 +646,16 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
               "Static field initializer type cannot use the class's generic parameters");
         }
       }
-      auto fieldEntry = std::make_unique<Field>(field->getIdentifier()->getValue(), fieldType);
+      auto fieldEntry = std::make_unique<Field>(fname, fieldType);
       fieldEntry->setDeclarationSpan(field->getIdentifier()->getSpan());
       fieldEntry->setDeclarationFilePath(mainFilePath);
-      auto fieldSymbol = std::make_unique<Value>(field->getIdentifier()->getValue(), fieldType,
-                                                 SymbolState::INITIALIZED);
-      fieldSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-      fieldSymbol->setDeclarationKind(ValueDeclarationKind::PROPERTY);
+      auto fieldSymbol =
+          makeSymbol(fname, fieldType, ValueCategory::ADDRESSABLE_STORAGE,
+                     ValueDeclarationKind::PROPERTY, field->getIdentifier()->getSpan());
       fieldSymbol->setMutable(field->getMutability());
       fieldSymbol->setPrivateMember(field->getIsPrivate());
       fieldSymbol->setMemberDeclaredInClass(classTypePtr);
-      fieldSymbol->setDeclarationSpan(field->getIdentifier()->getSpan());
-      fieldSymbol->setDeclarationFilePath(mainFilePath);
-      if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
-        fieldSymbol->setStoresFuncValuePair(true);
-      }
+      fieldSymbol->setStoresFuncValuePair(fieldType->is(BaseType::TY_FUNCTION));
       field->setResolvedSymbol(fieldSymbol.get());
       fieldEntry->setDeclarationSymbol(std::move(fieldSymbol));
       if (field->getIsStatic()) {
@@ -776,10 +668,8 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
     finalizeSpecializedTypesForTemplate(classTypePtr);
     classTemplateBeingDeclared = nullptr;
     classFieldCountExpected = 0;
-  } else {
-    if (classTypePtr == nullptr) {
-      throw TypeCheckError(node->getNameSpan(), "Class not found: {}", node->getIdentifier());
-    }
+  } else if (classTypePtr == nullptr) {
+    throw TypeCheckError(node->getNameSpan(), "Class not found: {}", node->getIdentifier());
   }
 
   classTypePtr->setGenericParams(node->getGenericParams());
@@ -791,8 +681,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
   for (FuncDecl* func : node->getMethods()) {
     currentClassType = classTypePtr;
     currentMethodInsertScope = outerScope;
-    SymbolTable* methodScope = scope->createChildBlock("method");
-    scope = methodScope;
+    scope = scope->createChildBlock("method");
     if (!func->getIsStatic()) {
       auto selfSym = std::make_unique<Value>("self", selfPtrType);
       selfSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
@@ -807,13 +696,8 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
 
   if (declarationPass) {
     mergeClassVtableOrder(node, classTypePtr, outerScope);
-    bool hasExplicitNew = false;
-    for (FuncDecl* m : node->getMethods()) {
-      if (m->getName() == "new") {
-        hasExplicitNew = true;
-        break;
-      }
-    }
+    const bool hasExplicitNew =
+        llvm::any_of(node->getMethods(), [](FuncDecl* m) -> bool { return m->getName() == "new"; });
     if (classTypePtr->getClassSuperclass() != nullptr && !hasExplicitNew) {
       throw TypeCheckError(node->getNameSpan(),
                            "Class with a superclass must define `func new` (call super.new to "
@@ -822,13 +706,6 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
     if (!hasExplicitNew) {
       registerSynthesizedClassConstructor(node, classTypePtr, outerScope);
     }
-  }
-
-  if (!declarationPass) {
-    classesPendingUnusedMemberDiagnosis.push_back(node);
-  }
-
-  if (declarationPass) {
     // Impl check runs in the declaration pass so default trait methods are registered before user
     // code in the second pass. Trait requirement *signatures* may reference classes declared later
     // in the file (resolved when checking each class after that class's type exists).
@@ -841,6 +718,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
       checkTraitImplementation(result, node, classTypePtr, outerScope);
     }
   } else {
+    classesPendingUnusedMemberDiagnosis.push_back(node);
     typecheckTraitDefaultBodies(result, node, classTypePtr, outerScope);
   }
 
@@ -853,30 +731,22 @@ auto Typechecker::visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> 
   std::unique_ptr<lesma::Value> result;
   if (declarationPass) {
     const std::string& traitName = node->getIdentifier();
-    if (traitRegistry.contains(traitName)) {
-      // registerTraitsFromImportedModule may have pre-registered stdlib traits from a cached parse;
-      // compiling that module as main uses a fresh parse — same name, not a user duplicate.
-      if (scope->lookupType(traitName) != nullptr) {
-        throw TypeCheckError(node->getNameSpan(), "Duplicate trait '{}'", traitName);
-      }
+    const bool typeExists = scope->lookupType(traitName) != nullptr;
+    // registerTraitsFromImportedModule may have pre-registered stdlib traits from a cached parse;
+    // compiling that module as main uses a fresh parse — same name, not a user duplicate.
+    if (typeExists && traitRegistry.contains(traitName)) {
+      throw TypeCheckError(node->getNameSpan(), "Duplicate trait '{}'", traitName);
     }
     traitRegistry[traitName] = node;
-
-    if (scope->lookupType(traitName) != nullptr) {
+    if (typeExists) {
       return result;
     }
-    {
-      auto traitType = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
-      traitType->setDisplayName(traitName);
-      scope->insertType(traitName, std::move(traitType));
-    }
-    Type* traitTypePtr = scope->lookupType(traitName);
-    auto traitSym = std::make_unique<Value>(traitName, traitTypePtr);
-    traitSym->setCategory(ValueCategory::TYPE_SYMBOL);
-    traitSym->setDeclarationKind(ValueDeclarationKind::TRAIT);
+    auto traitType = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
+    traitType->setDisplayName(traitName);
+    auto traitSym = makeSymbol(traitName, traitType.get(), ValueCategory::TYPE_SYMBOL,
+                               ValueDeclarationKind::TRAIT, node->getNameSpan());
     traitSym->setExported(node->isExported());
-    traitSym->setDeclarationSpan(node->getNameSpan());
-    traitSym->setDeclarationFilePath(mainFilePath);
+    scope->insertType(traitName, std::move(traitType));
     scope->insertSymbol(std::move(traitSym));
     return result;
   }
@@ -906,22 +776,19 @@ auto Typechecker::buildMethodFunctionType(std::unique_ptr<lesma::Value>& result,
                                           Type* classType) -> Type* {
   std::vector<std::unique_ptr<Field>> paramFields;
   if (!decl->getIsStatic()) {
-    Type* selfPtr = types.pointerTo(classType);
-    paramFields.push_back(std::make_unique<Field>("self", selfPtr));
+    paramFields.push_back(std::make_unique<Field>("self", types.pointerTo(classType)));
   }
   for (Parameter* param : decl->getParameters()) {
-    if (param->type != nullptr) {
-      result = param->type->accept(*this);
-    } else {
+    if (param->type == nullptr) {
       throw TypeCheckError(decl->getSpan(), "Parameter {} has no type", param->name);
     }
-    Type* paramType = typeAsPtrIfClassForOverload(result->getType());
-    paramFields.push_back(std::make_unique<Field>(param->name, paramType));
+    result = param->type->accept(*this);
+    paramFields.push_back(
+        std::make_unique<Field>(param->name, typeAsPtrIfClassForOverload(result->getType())));
   }
   result = decl->getReturnType()->accept(*this);
-  Type* returnType = wrapReturnTypeIfNominal(result->getType());
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
-  funcType->setReturnType(returnType);
+  funcType->setReturnType(wrapReturnTypeIfNominal(result->getType()));
   return cacheType(std::move(funcType));
 }
 
@@ -934,42 +801,28 @@ auto Typechecker::registerTraitDefaultMethodSymbol(std::unique_ptr<lesma::Value>
                                   FunctionLookupKind::OVERLOAD_IDENTITY) != nullptr) {
     return;
   }
-  Type* funcTypePtr = buildMethodFunctionType(result, req, classType);
-  auto declaredFunc = std::make_unique<Value>(req->getName(), funcTypePtr);
-  declaredFunc->setCategory(ValueCategory::CALLABLE_SYMBOL);
-  declaredFunc->setDeclarationKind(ValueDeclarationKind::METHOD);
-  declaredFunc->setExported(false);
-  declaredFunc->setDeclarationSpan(req->getNameSpan());
-  declaredFunc->setDeclarationFilePath(mainFilePath);
-  insertScope->insertSymbol(std::move(declaredFunc));
-  Value* funcSymbol = insertScope->lookupFunction(req->getName(), lookupArgs,
-                                                  FunctionLookupKind::OVERLOAD_IDENTITY);
-  if (funcSymbol == nullptr) {
-    return;
-  }
-  req->setResolvedSymbol(funcSymbol);
+  auto declaredFunc =
+      makeSymbol(req->getName(), buildMethodFunctionType(result, req, classType),
+                 ValueCategory::CALLABLE_SYMBOL, ValueDeclarationKind::METHOD, req->getNameSpan());
   SymbolTable* child = insertScope->createChildBlock("trait_default");
-  funcSymbol->setBodyScope(child);
-  SymbolTable* savedScope = scope;
-  scope = child;
+  declaredFunc->setBodyScope(child);
+  req->setResolvedSymbol(declaredFunc.get());
+  insertScope->insertSymbol(std::move(declaredFunc));
   size_t paramOffset = 0U;
   if (!req->getIsStatic()) {
     auto selfSymbol = std::make_unique<Value>("self", selfPtr);
     selfSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-    scope->insertSymbol(std::move(selfSymbol));
+    child->insertSymbol(std::move(selfSymbol));
     paramOffset = 1U;
   }
   for (size_t i = 0; i < req->getParameters().size(); ++i) {
     Parameter* param = req->getParameters()[i];
-    auto paramSymbol = std::make_unique<Value>(param->name, lookupArgs[paramOffset + i]);
-    paramSymbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-    paramSymbol->setDeclarationKind(ValueDeclarationKind::PARAMETER);
-    paramSymbol->setDeclarationSpan(param->nameSpan);
-    paramSymbol->setDeclarationFilePath(mainFilePath);
+    auto paramSymbol =
+        makeSymbol(param->name, lookupArgs[paramOffset + i], ValueCategory::ADDRESSABLE_STORAGE,
+                   ValueDeclarationKind::PARAMETER, param->nameSpan);
     param->setResolvedSymbol(paramSymbol.get());
-    scope->insertSymbol(std::move(paramSymbol));
+    child->insertSymbol(std::move(paramSymbol));
   }
-  scope = savedScope;
 }
 
 auto Typechecker::mergeTraitImplTypeArgsIntoCurrentGenericEnv(std::unique_ptr<lesma::Value>& result,
@@ -1003,6 +856,33 @@ auto Typechecker::mergeTraitImplTypeArgsIntoCurrentGenericEnv(std::unique_ptr<le
   currentGenericTypes = std::move(merged);
 }
 
+auto Typechecker::forEachImplementedTrait(std::unique_ptr<lesma::Value>& result,
+                                          const Class* classNode, bool requireKnownTraits,
+                                          llvm::function_ref<void(const TraitDecl*)> visitTrait)
+    -> void {
+  const auto& implNames = classNode->getImplTraitNames();
+  if (implNames.size() != classNode->getImplTraitTypeArgs().size()) {
+    throw TypeCheckError(classNode->getNameSpan(), "Internal: impl trait metadata mismatch");
+  }
+  for (size_t ti = 0; ti < implNames.size(); ++ti) {
+    const std::string& traitName = implNames[ti];
+    if (Value* importStub = scope->lookupImportModuleSymbol(traitName); importStub != nullptr) {
+      markValueRead(importStub);
+    }
+    auto trIt = traitRegistry.find(traitName);
+    if (trIt == traitRegistry.end()) {
+      if (requireKnownTraits) {
+        throw TypeCheckError(classNode->getNameSpan(), "Unknown trait '{}'", traitName);
+      }
+      continue;
+    }
+    auto savedTraitGenerics = currentGenericTypes;
+    mergeTraitImplTypeArgsIntoCurrentGenericEnv(result, classNode, ti, trIt->second);
+    visitTrait(trIt->second);
+    currentGenericTypes = std::move(savedTraitGenerics);
+  }
+}
+
 auto Typechecker::typecheckTraitDefaultBodies(std::unique_ptr<lesma::Value>& result,
                                               const Class* classNode, Type* classType,
                                               SymbolTable* methodInsertScope) -> void {
@@ -1021,28 +901,13 @@ auto Typechecker::typecheckTraitDefaultBodies(std::unique_ptr<lesma::Value>& res
   SymbolTable* savedListScope = scope;
   Type* savedClass = currentClassType;
   currentClassType = classType;
-  const auto& implNames = classNode->getImplTraitNames();
-  if (implNames.size() != classNode->getImplTraitTypeArgs().size()) {
-    throw TypeCheckError(classNode->getNameSpan(), "Internal: impl trait metadata mismatch");
-  }
-  for (size_t ti = 0; ti < implNames.size(); ++ti) {
-    const std::string& traitName = implNames[ti];
-    if (Value* importStub = scope->lookupImportModuleSymbol(traitName); importStub != nullptr) {
-      markValueRead(importStub);
-    }
-    auto trIt = traitRegistry.find(traitName);
-    if (trIt == traitRegistry.end()) {
-      continue;
-    }
-    const TraitDecl* trait = trIt->second;
-    auto savedTraitGenerics = currentGenericTypes;
-    mergeTraitImplTypeArgsIntoCurrentGenericEnv(result, classNode, ti, trait);
+  forEachImplementedTrait(result, classNode, false, [&](const TraitDecl* trait) -> void {
     for (FuncDecl* req : trait->getRequirements()) {
       if (req->getBody() == nullptr) {
         continue;
       }
-      Type* selfPtr = typeAsPtrIfClassForOverload(classType);
-      std::vector<Type*> lookupArgs = traitRequirementParamLookupTypes(result, selfPtr, req);
+      std::vector<Type*> lookupArgs =
+          traitRequirementParamLookupTypes(result, typeAsPtrIfClassForOverload(classType), req);
       if (explicitSignatureKeys.contains(methodLookupSignatureKey(req->getName(), lookupArgs))) {
         continue;
       }
@@ -1070,30 +935,15 @@ auto Typechecker::typecheckTraitDefaultBodies(std::unique_ptr<lesma::Value>& res
       functionScopeStack.pop_back();
       inTopLevel = true;
     }
-    currentGenericTypes = std::move(savedTraitGenerics);
-  }
+  });
   currentClassType = savedClass;
 }
 
 auto Typechecker::checkTraitImplementation(std::unique_ptr<lesma::Value>& result,
                                            const Class* classNode, Type* classType,
                                            SymbolTable* methodInsertScope) -> void {
-  const auto& implNames = classNode->getImplTraitNames();
-  if (implNames.size() != classNode->getImplTraitTypeArgs().size()) {
-    throw TypeCheckError(classNode->getNameSpan(), "Internal: impl trait metadata mismatch");
-  }
-  for (size_t ti = 0; ti < implNames.size(); ++ti) {
-    const std::string& traitName = implNames[ti];
-    if (Value* importStub = scope->lookupImportModuleSymbol(traitName); importStub != nullptr) {
-      markValueRead(importStub);
-    }
-    auto trIt = traitRegistry.find(traitName);
-    if (trIt == traitRegistry.end()) {
-      throw TypeCheckError(classNode->getNameSpan(), "Unknown trait '{}'", traitName);
-    }
-    const TraitDecl* trait = trIt->second;
-    auto savedTraitGenerics = currentGenericTypes;
-    mergeTraitImplTypeArgsIntoCurrentGenericEnv(result, classNode, ti, trait);
+  forEachImplementedTrait(result, classNode, true, [&](const TraitDecl* trait) -> void {
+    const std::string& traitName = trait->getIdentifier();
     for (FuncDecl* req : trait->getRequirements()) {
       Type* expected = buildMethodFunctionType(result, req, classType);
       Type* selfPtr = typeAsPtrIfClassForOverload(classType);
@@ -1155,8 +1005,7 @@ auto Typechecker::checkTraitImplementation(std::unique_ptr<lesma::Value>& result
             traitName, expected->toString(), methodSym->getType()->toString());
       }
     }
-    currentGenericTypes = std::move(savedTraitGenerics);
-  }
+  });
 }
 
 auto Typechecker::verifyGenericTraitBounds(Value* callee,
@@ -1208,11 +1057,7 @@ auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName
     // Array is CustomStringConvertible.
     return isAllowedStringInterpolationExprType(getStdListElementType(classTy));
   }
-  if (auto sp = specializedTypeToTemplate.find(classTy); sp != specializedTypeToTemplate.end()) {
-    classTy = sp->second;
-  }
-  return std::ranges::any_of(classTy->getImplTraitNames(),
-                             [traitName](const std::string& n) -> bool { return n == traitName; });
+  return llvm::is_contained(templateOf(classTy)->getImplTraitNames(), traitName);
 }
 
 } // namespace lesma

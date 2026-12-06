@@ -57,6 +57,14 @@ struct ResolvedMethodCallInfo {
  * file.
  */
 class Typechecker final : public ASTVisitor {
+  /** A symbol declared at \p span of the unit being checked. */
+  [[nodiscard]] auto makeSymbol(std::string name, Type* type, ValueCategory category,
+                                ValueDeclarationKind kind, llvm::SMRange span) const
+      -> std::unique_ptr<Value>;
+  /** Enter a child scope of the current one that declares \p genericParams (added to
+   *  \c currentGenericTypes too) and return it. */
+  auto enterGenericScope(const std::string& blockName,
+                         const std::vector<GenericParamDecl>& genericParams) -> SymbolTable*;
   static auto makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames)
       -> std::string;
 
@@ -621,6 +629,11 @@ class Typechecker final : public ASTVisitor {
 
   auto buildMethodFunctionType(std::unique_ptr<lesma::Value>& result, FuncDecl* decl,
                                Type* classType) -> Type*;
+  /** Calls \p visitTrait for each trait \p classNode implements, with the impl clause's type
+   *  arguments bound in \c currentGenericTypes. Unknown traits are an error or skipped. */
+  auto forEachImplementedTrait(std::unique_ptr<lesma::Value>& result, const Class* classNode,
+                               bool requireKnownTraits,
+                               llvm::function_ref<void(const TraitDecl*)> visitTrait) -> void;
   auto registerTraitDefaultMethodSymbol(std::unique_ptr<lesma::Value>& result,
                                         SymbolTable* insertScope, Type* classType, FuncDecl* req)
       -> void;
