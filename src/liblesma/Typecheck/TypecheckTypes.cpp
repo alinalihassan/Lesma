@@ -434,6 +434,12 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
 auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
     -> Type* {
   const std::string lookupName = node->getLookupName();
+  auto notFound = [&]() -> TypeCheckError {
+    return TypeCheckError(node->getSpan(),
+                          "Type '{}' not found. If you meant a generic type parameter, add it "
+                          "to the generic parameter list (e.g. func foo<T>(x: T) -> T).",
+                          node->getName());
+  };
   auto genericIt = currentGenericTypes.find(lookupName);
   if (genericIt != currentGenericTypes.end()) {
     if (Value* genericSymbol = scope->lookup(lookupName)) {
@@ -493,10 +499,7 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     }
   }
   if (typ == nullptr && sym == nullptr) {
-    throw TypeCheckError(node->getSpan(),
-                         "Type '{}' not found. If you meant a generic type parameter, add it "
-                         "to the generic parameter list (e.g. func foo<T>(x: T) -> T).",
-                         node->getName());
+    throw notFound();
   }
   if (resolvedFromImport) {
     if (Value* localImportSym =
@@ -511,41 +514,27 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
   if (sym != nullptr && !isTypeSymbolForCustomTypeName(sym)) {
     sym = nullptr;
   }
-  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE &&
-      !explicitTypeArgs.empty()) {
-    throw TypeCheckError(node->getSpan(), "Type alias {} is not generic", lookupName);
-  }
-  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE &&
-      sym->getType() != nullptr && !sym->getType()->is(BaseType::TY_INVALID) &&
-      explicitTypeArgs.empty()) {
-    node->setResolvedSymbol(sym);
+  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE) {
+    if (!explicitTypeArgs.empty()) {
+      throw TypeCheckError(node->getSpan(), "Type alias {} is not generic", lookupName);
+    }
+    // An alias that is already resolved, or one declared further down.
     Type* aliasType = sym->getType();
-    if (resolvedFromImport) {
+    if (aliasType == nullptr || aliasType->is(BaseType::TY_INVALID)) {
+      aliasType = resolveTypeAlias(result, lookupName, node->getSpan());
+    } else if (resolvedFromImport) {
       aliasType = materializeImportedType(aliasType);
     }
-    return aliasType;
-  }
-  if (sym != nullptr && sym->getDeclarationKind() == ValueDeclarationKind::TYPE &&
-      explicitTypeArgs.empty()) {
-    if (Type* aliasType = resolveTypeAlias(result, lookupName, node->getSpan());
-        aliasType != nullptr) {
+    if (aliasType != nullptr) {
       node->setResolvedSymbol(sym);
       return aliasType;
     }
   }
   if (typ == nullptr && sym == nullptr) {
-    throw TypeCheckError(node->getSpan(),
-                         "Type '{}' not found. If you meant a generic type parameter, add it "
-                         "to the generic parameter list (e.g. func foo<T>(x: T) -> T).",
-                         node->getName());
+    throw notFound();
   }
   node->setResolvedSymbol(sym);
-  Type* resolvedType = nullptr;
-  if (typ != nullptr) {
-    resolvedType = typ;
-  } else if (sym != nullptr) {
-    resolvedType = sym->getType();
-  }
+  Type* resolvedType = typ != nullptr ? typ : sym->getType();
   if (resolvedFromImport) {
     resolvedType = materializeImportedType(resolvedType);
   }
@@ -562,22 +551,13 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
       throw TypeCheckError(node->getSpan(), "Trait {} expects {} type argument(s), got {}",
                            lookupName, traitGen.size(), explicitTypeArgs.size());
     }
-    std::vector<std::string> genericParamNames;
-    genericParamNames.reserve(traitGen.size());
-    for (const auto& p : traitGen) {
-      genericParamNames.push_back(p.name);
-    }
-    return getOrCreateSpecializedTraitExistentialType(resolvedType, lookupName, genericParamNames,
-                                                      explicitTypeArgs);
+    return getOrCreateSpecializedTraitExistentialType(
+        resolvedType, lookupName, trIt->second->getGenericParams(), explicitTypeArgs);
   }
-  if (resolvedType == nullptr || !resolvedType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+  if (resolvedType == nullptr || !resolvedType->isNominal()) {
     throw TypeCheckError(node->getSpan(), "Type {} is not a generic nominal type", node->getName());
   }
-  Type* classTemplate = resolvedType;
-  auto templateIt = specializedTypeToTemplate.find(classTemplate);
-  if (templateIt != specializedTypeToTemplate.end()) {
-    classTemplate = templateIt->second;
-  }
+  Type* classTemplate = templateOf(resolvedType);
   const auto& genericParamNames = classTemplate->getGenericParams();
   if (genericParamNames.size() != explicitTypeArgs.size()) {
     throw TypeCheckError(node->getSpan(), "Generic type {} expects {} type arguments, got {}",
