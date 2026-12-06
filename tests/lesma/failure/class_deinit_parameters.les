@@ -1,4 +1,4 @@
-// `deinit` is reserved for the standard library.
+// `deinit` takes no parameters.
 class Handle {
   var id: int
 
@@ -6,10 +6,9 @@ class Handle {
     self.id = id
   }
 
-  func deinit() {
-    print(self.id)
+  func deinit(reason: str) {
+    print(reason)
   }
 }
 
 let h = Handle(1)
-print(h.id)

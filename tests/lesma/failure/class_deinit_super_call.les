@@ -1,0 +1,18 @@
+// Every class's deinit runs on its own (the subclass's first): `super.deinit()` is not allowed.
+class Base {
+  func deinit() {
+    print("base")
+  }
+}
+
+class Derived : Base {
+  func new() {
+    super.new(self)
+  }
+
+  func deinit() {
+    super.deinit()
+  }
+}
+
+let d = Derived()

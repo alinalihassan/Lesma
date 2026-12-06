@@ -221,6 +221,12 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
         typ = qualifiedSym->getType();
       }
     }
+    if (typ == nullptr && sym == nullptr && node->getResolvedSymbol() != nullptr) {
+      // A generic class instantiated here names a class of its own module that this module did
+      // not import (`Task<T>.__job() -> VoidTask` after `from thread import Task`).
+      sym = lookupClassStructSymbol(result, node->getResolvedSymbol()->getType());
+      typ = sym != nullptr ? sym->getType() : nullptr;
+    }
     if (typ == nullptr && sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
     }

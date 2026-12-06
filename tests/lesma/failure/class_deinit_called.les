@@ -1,0 +1,15 @@
+// `deinit` runs by itself; calling it by hand would run it twice.
+class Handle {
+  var id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+
+  func deinit() {
+    print(self.id)
+  }
+}
+
+let h = Handle(1)
+h.deinit()

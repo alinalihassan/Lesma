@@ -305,6 +305,10 @@ auto Codegen::emitClassMonomorph(std::unique_ptr<lesma::Value>& result, Type* sp
       auto* constructor =
           scope->lookupFunction("new", constructorParams, FunctionLookupKind::OVERLOAD_IDENTITY);
       structSymbolPtr->setConstructor(constructor);
+    } else if (method->getName() == "deinit" && !method->getIsStatic()) {
+      specializedClassDeinits[specialized] =
+          scope->lookupFunction("deinit", buildClassMethodParamTypesForLookup(result, method),
+                                FunctionLookupKind::OVERLOAD_IDENTITY);
     }
   }
   selfSymbol = nullptr;

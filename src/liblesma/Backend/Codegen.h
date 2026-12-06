@@ -235,6 +235,8 @@ private:
       -> bool;
 
   [[nodiscard]] static auto typeContainsUnboundGeneric(lesma::Type* type) -> bool;
+  /** \p sub is \p base or one of its subclasses. */
+  [[nodiscard]] static auto classDerivesFrom(lesma::Type* sub, lesma::Type* base) -> bool;
 
   [[nodiscard]] static auto isStrBoxLesmaType(lesma::Type* t) -> bool;
 
@@ -339,6 +341,8 @@ private:
   std::unordered_map<std::string, lesma::Value*> specializedFunctions;
   std::unordered_map<std::string, lesma::Value*> specializedClasses;
   std::unordered_map<lesma::Type*, lesma::Value*> specializedClassSymbolsByType;
+  /** A specialized class's own `deinit()` (the template's FuncDecl resolves to the template). */
+  std::unordered_map<lesma::Type*, lesma::Value*> specializedClassDeinits;
   std::unordered_map<lesma::Value*, std::unordered_map<std::string, lesma::Type*>>
       specializationEnvs;
   /** While emitting a specialized generic function, maps template \c SymbolTable* from typecheck to
@@ -1176,6 +1180,10 @@ protected:
   auto emitCpuCount() -> llvm::Value*;
   /** Call the `deinit()` methods of \p classTy and its bases on \p object (in its destroy fn). */
   auto emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) -> void;
+  /** The `deinit()` \p cls itself declares (its specialization's for a generic class), or null. */
+  auto classDeinitSymbol(lesma::Type* cls) -> lesma::Value*;
+  /** After the deinits ran: stop with an error if one stored `self` somewhere. */
+  auto emitDeinitEscapeCheck(lesma::Type* classTy, llvm::Value* object) -> void;
   /** Process-wide flag set once a second thread may exist; switches refcounting to atomics. */
   auto getOrCreateArcThreadsActiveFlag() -> llvm::GlobalVariable*;
   /** The program's main module defines the flag (constant 0 when no thread can start). */

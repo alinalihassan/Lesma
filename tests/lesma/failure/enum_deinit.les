@@ -1,0 +1,11 @@
+// Only classes declare `deinit`.
+enum Light {
+  Red
+  Green
+
+  func deinit() {
+    print("off")
+  }
+}
+
+let l = Light.Red

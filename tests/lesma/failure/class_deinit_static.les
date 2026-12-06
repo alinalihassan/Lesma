@@ -1,0 +1,8 @@
+// `deinit` belongs to an instance.
+class Handle {
+  static func deinit() {
+    print("never")
+  }
+}
+
+let h = Handle()

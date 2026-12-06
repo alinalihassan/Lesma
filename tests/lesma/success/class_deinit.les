@@ -1,0 +1,149 @@
+// `func deinit()` runs once, when the last reference to an object goes away: subclass first, then
+// each base, before the fields are released. It may use `self` (and hand it to methods) as long
+// as nothing keeps it.
+var events: list<str> = []
+
+class Base {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+
+  func describe() -> str {
+    return "base ${self.name}"
+  }
+
+  func deinit() {
+    events.push(self.describe())
+  }
+}
+
+class Derived : Base {
+  var extra: int
+
+  func new(name: str, extra: int) {
+    super.new(self, name)
+    self.extra = extra
+  }
+
+  func deinit() {
+    let me = self
+    events.push("derived ${me.name} ${self.extra}")
+  }
+}
+
+// A subclass without a deinit still runs its base's.
+class Quiet : Base {
+  func new(name: str) {
+    super.new(self, name)
+  }
+}
+
+class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func rewrap() -> Box<T> {
+    return Box<T>(self.value)
+  }
+
+  func deinit() {
+    events.push("box ${self.value}")
+  }
+}
+
+class Labeled<T> : Box<T> {
+  var label: str
+
+  func new(value: T, label: str) {
+    super.new(self, value)
+    self.label = label
+  }
+
+  func deinit() {
+    events.push("labeled ${self.label}")
+  }
+}
+
+// Fields are released after the owner's deinit, so it can still read them.
+class Owner {
+  var child: Base
+
+  func new(child: Base) {
+    self.child = child
+  }
+
+  func deinit() {
+    events.push("owner of ${self.child.name}")
+  }
+}
+
+func expect(want: list<str>) {
+  if events.len() != want.len() {
+    print("expected ${want}, got ${events}")
+    exit(1)
+  }
+  for i in range(0, want.len()) {
+    if events[i] != want[i] {
+      print("expected ${want}, got ${events}")
+      exit(1)
+    }
+  }
+  events.clear()
+}
+
+func locals() {
+  let a = Base("a")
+  let d = Derived("d", 7)
+  let q = Quiet("q")
+  events.push("end")
+}
+locals()
+// Locals go in reverse order of declaration.
+expect(["end", "base q", "derived d 7", "base d", "base a"])
+
+func takesBase(b: Base) -> str {
+  return b.name
+}
+takesBase(Derived("arg", 1))
+expect(["derived arg 1", "base arg"])
+
+var slot = Base("first")
+slot = Base("second")
+expect(["base first"])
+
+func generics() {
+  let i = Box<int>(5)
+  let s = Box<str>("hi").rewrap()
+  let l = Labeled<int>(3, "three")
+}
+generics()
+expect(["box hi", "labeled three", "box 3", "box hi", "box 5"])
+
+var items = [Base("x"), Base("y")]
+items.removeAt(0)
+expect(["base x"])
+items.clear()
+expect(["base y"])
+
+func owned() {
+  let o = Owner(Base("kid"))
+}
+owned()
+expect(["owner of kid", "base kid"])
+
+// Kept alive by another reference: no deinit until that one goes too.
+var keep: list<Base> = []
+
+func escapes() {
+  let b = Base("kept")
+  keep.push(b)
+}
+escapes()
+expect([])
+keep.clear()
+expect(["base kept"])
