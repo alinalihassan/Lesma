@@ -6,6 +6,7 @@
 // itself, so they are exactly what it would build.
 //
 //   node build-sysroot.mjs <dist directory with lesma.js and lesma.wasm> <wasm runtime directory>
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -50,6 +51,14 @@ const index = files.map(({ path: file, bytes }) => {
   offset += bytes.length;
   return entry;
 });
-fs.writeFileSync(path.join(dist, 'lesma-sysroot.bin'), Buffer.concat(files.map(({ bytes }) => bytes)));
-fs.writeFileSync(path.join(dist, 'lesma-sysroot.json'), JSON.stringify({ files: index }));
+const data = Buffer.concat(files.map(({ bytes }) => bytes));
+// Names this build (compiler.mjs fetches the other files under it, so caches never mix builds).
+const build = crypto
+  .createHash('sha256')
+  .update(fs.readFileSync(path.join(dist, 'lesma.wasm')))
+  .update(data)
+  .digest('hex')
+  .slice(0, 16);
+fs.writeFileSync(path.join(dist, 'lesma-sysroot.bin'), data);
+fs.writeFileSync(path.join(dist, 'lesma-sysroot.json'), JSON.stringify({ build, files: index }));
 console.log(`lesma-sysroot: ${files.length} files, ${(offset / 1048576).toFixed(1)} MB`);

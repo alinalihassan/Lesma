@@ -9,8 +9,12 @@
 //
 // A program runs to completion on this thread; whoever owns the worker ends a program that does
 // not finish by terminating the worker.
-import { loadCompiler } from './compiler.mjs';
-import { runProgram, MemoryFiles } from './runtime.mjs';
+// Loaded with this script's own `?v=...` (the page names the build it wants), so the two
+// modules are never an older copy from the browser's cache than the worker itself.
+// Not awaited here: a message that arrives before a module worker has finished evaluating its
+// script is lost, so the handler below must be in place at once.
+const version = new URL(import.meta.url).search;
+const modules = Promise.all([import(`./compiler.mjs${version}`), import(`./runtime.mjs${version}`)]);
 
 let compiler;
 
@@ -53,7 +57,11 @@ class OutputBatcher {
 }
 
 async function run({ id, files, debug = [], timer = false }) {
+  let runProgram;
+  let MemoryFiles;
   try {
+    const [{ loadCompiler }, runtime] = await modules;
+    ({ runProgram, MemoryFiles } = runtime);
     compiler ??= await loadCompiler();
   } catch (error) {
     self.postMessage({ id, type: 'unavailable', reason: String(error?.message ?? error) });

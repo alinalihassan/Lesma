@@ -93,7 +93,8 @@ export class LocalClient implements IAPIClient {
   }
 
   private start(): Worker {
-    this.worker = new Worker(`${COMPILER_DIR}playground-worker.mjs`, { type: 'module' })
+    // The worker script is small and may change with any build of the site: never from cache.
+    this.worker = new Worker(`${COMPILER_DIR}playground-worker.mjs?v=${Date.now()}`, { type: 'module' })
     return this.worker
   }
 

@@ -21,22 +21,27 @@ const WORK_DIR = '/work';
  */
 export async function loadCompiler(options = {}) {
   const baseUrl = new URL(options.baseUrl ?? './', import.meta.url);
-  const read =
-    options.read ??
-    (async (name) => {
-      const response = await fetch(new URL(name, baseUrl));
-      if (!response.ok) {
-        throw new Error(`Could not load ${name}: ${response.status}`);
-      }
-      return new Uint8Array(await response.arrayBuffer());
-    });
-  const [{ default: createLesma }, binary, index, data] = await Promise.all([
-    import(/* @vite-ignore */ new URL('lesma.js', baseUrl).href),
-    read('lesma.wasm'),
-    read('lesma-sysroot.json'),
-    read('lesma-sysroot.bin'),
+  // The four files are one build and must not be mixed with another's: a browser that kept
+  // yesterday's lesma.wasm beside today's sysroot fails every compile. The (small) index is
+  // always asked for again and names the build; the rest is fetched under that name, so a
+  // cached copy is used exactly as long as it belongs to the same build.
+  const fetchFile = async (name, init) => {
+    const response = await fetch(new URL(name, baseUrl), init);
+    if (!response.ok) {
+      throw new Error(`Could not load ${name}: ${response.status}`);
+    }
+    return new Uint8Array(await response.arrayBuffer());
+  };
+  const read = options.read ?? ((name) => fetchFile(name, { cache: 'no-cache' }));
+  const manifest = JSON.parse(new TextDecoder().decode(await read('lesma-sysroot.json')));
+  const version = manifest.build ? `?v=${manifest.build}` : '';
+  const readBuild = options.read ?? ((name) => fetchFile(`${name}${version}`));
+  const [{ default: createLesma }, binary, data] = await Promise.all([
+    import(/* @vite-ignore */ new URL(`lesma.js${version}`, baseUrl).href),
+    readBuild('lesma.wasm'),
+    readBuild('lesma-sysroot.bin'),
   ]);
-  const sysroot = JSON.parse(new TextDecoder().decode(index)).files.map(({ path, offset, size }) => ({
+  const sysroot = manifest.files.map(({ path, offset, size }) => ({
     path,
     bytes: data.subarray(offset, offset + size),
   }));
