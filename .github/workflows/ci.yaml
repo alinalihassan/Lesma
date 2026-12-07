@@ -24,10 +24,10 @@ permissions:
   contents: read
   pull-requests: read
 
-# Jobs run on Avrea's runners (https://docs.avrea.com/runners/): GitHub's images, sized per job
-# (macOS 8 vCPU / 24 GB, the smallest; Linux 2 / 8 GB, enough with a warm ccache; 1 / 4 GB for the
-# small jobs), with the cache served beside them. Their labels are
-# avrea-<os>-<version>[-arm]-<n>-vcpu; actions/cache and artifacts work unchanged.
+# The macOS jobs run on GitHub's standard runner (macos-26, arm64). The Linux jobs run on Avrea's
+# runners (https://docs.avrea.com/runners/): GitHub's images, sized per job (2 vCPU / 8 GB, enough
+# with a warm ccache; 1 / 4 GB for the small jobs), with the cache served beside them. Their labels
+# are avrea-<os>-<version>[-arm]-<n>-vcpu; actions/cache and artifacts work unchanged.
 
 env:
   BUILD_TYPE: Release
@@ -77,7 +77,7 @@ jobs:
   macos:
     name: macOS (arm64)
     needs: version
-    runs-on: avrea-macos-26-8-vcpu
+    runs-on: macos-26
     env: &macos-env
       HOMEBREW_NO_ENV_HINTS: 1
       HOMEBREW_NO_ANALYTICS: 1
@@ -357,7 +357,7 @@ jobs:
   # once.
   asan:
     name: AddressSanitizer (macOS)
-    runs-on: avrea-macos-26-8-vcpu
+    runs-on: macos-26
     env: *macos-env
 
     steps:
