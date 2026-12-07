@@ -57,8 +57,8 @@ print(base64.decodeUrlSafe("Zm8_Pg") ?? "")
 
 ## Binary data
 
-A Lesma `str` ends at its first 0 byte, so `decode` and `decodeUrlSafe` **truncate** their result
-at a decoded 0 byte. For binary data, use the `...Bytes` variants, which work on
+A `str` can hold any bytes, so `decode` and `decodeUrlSafe` return all of the decoded data, 0 bytes
+included. When you want the bytes as a list, use the `...Bytes` variants, which work on
 `list<uint8>`:
 
 | Text in / out | Bytes in / out |

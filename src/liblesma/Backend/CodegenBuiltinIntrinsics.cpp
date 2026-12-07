@@ -22,9 +22,7 @@ namespace lesma {
 enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   CstrByteAt,
   CstrByteSet,
-  StrConcat,
   StrSlice,
-  CstrIndexOf,
   CstrOffset,
   BufferNew,
   BufferLen,
@@ -51,9 +49,7 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
   static const std::unordered_map<std::string_view, BuiltinIntrinsicKind> kTable = {
       {"__cstr_byte_at", BuiltinIntrinsicKind::CstrByteAt},
       {"__cstr_byte_set", BuiltinIntrinsicKind::CstrByteSet},
-      {"__str_concat", BuiltinIntrinsicKind::StrConcat},
       {"__str_slice", BuiltinIntrinsicKind::StrSlice},
-      {"__cstr_index_of", BuiltinIntrinsicKind::CstrIndexOf},
       {"__cstr_offset", BuiltinIntrinsicKind::CstrOffset},
       {"__buffer_new", BuiltinIntrinsicKind::BufferNew},
       {"__buffer_len", BuiltinIntrinsicKind::BufferLen},
@@ -208,26 +204,6 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     builder->CreateStore(v, gep);
     return makeVoidValue();
   }
-  case BuiltinIntrinsicKind::StrConcat: {
-    expectArgs(2U, "__str_concat expects two cstr arguments");
-    auto strlenFn =
-        runtimeFunction(codegen::runtime::STRLEN, builder->getInt64Ty(), {builder->getPtrTy()});
-    auto memcpyFn = memcpyFunction();
-    llvm::Value* la = paramsLLVM[0];
-    llvm::Value* lb = paramsLLVM[1];
-    auto* lenA = builder->CreateCall(strlenFn, {la}, "strcat.lenA");
-    auto* lenB = builder->CreateCall(strlenFn, {lb}, "strcat.lenB");
-    auto* total =
-        builder->CreateAdd(builder->CreateAdd(lenA, lenB), builder->getInt64(1), "strcat.total");
-    llvm::Value* buf = emitMalloc(total, "strcat.buf");
-    builder->CreateCall(memcpyFn, {buf, la, lenA});
-    auto* tail = builder->CreateInBoundsGEP(i8, buf, lenA, "strcat.tail");
-    builder->CreateCall(memcpyFn, {tail, lb, lenB});
-    auto* endPtr = builder->CreateInBoundsGEP(
-        i8, buf, builder->CreateSub(total, builder->getInt64(1)), "strcat.nul");
-    builder->CreateStore(llvm::ConstantInt::get(i8, 0), endPtr);
-    return cstrValue(buf);
-  }
   case BuiltinIntrinsicKind::StrSlice: {
     expectArgs(3U, "__str_slice expects cstr, start, and length");
     llvm::Value* s = paramsLLVM[0];
@@ -259,37 +235,6 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     phi->addIncoming(emptyBuf, emptyBlock);
     phi->addIncoming(buf, copyBlock);
     return cstrValue(phi);
-  }
-  case BuiltinIntrinsicKind::CstrIndexOf: {
-    expectArgs(2U, "__cstr_index_of expects haystack and needle");
-    auto strstrFn = runtimeFunction(codegen::runtime::STRSTR, builder->getPtrTy(),
-                                    {builder->getPtrTy(), builder->getPtrTy()});
-    llvm::Value* hay = paramsLLVM[0];
-    llvm::Value* needle = paramsLLVM[1];
-    llvm::Value* found = builder->CreateCall(strstrFn, {hay, needle}, "idx.found");
-    llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-    auto* okBlock = createBlock("idx.ok", parentFunction);
-    auto* failBlock = createBlock("idx.fail", parentFunction);
-    auto* mergeBlock = createBlock("idx.merge", parentFunction);
-    builder->CreateCondBr(
-        builder->CreateICmpEQ(found, llvm::ConstantPointerNull::get(builder->getPtrTy())),
-        failBlock, okBlock);
-
-    builder->SetInsertPoint(failBlock);
-    builder->CreateBr(mergeBlock);
-
-    builder->SetInsertPoint(okBlock);
-    auto* diff =
-        builder->CreateSub(builder->CreatePtrToInt(found, builder->getInt64Ty()),
-                           builder->CreatePtrToInt(hay, builder->getInt64Ty()), "idx.diff");
-    builder->CreateBr(mergeBlock);
-
-    builder->SetInsertPoint(mergeBlock);
-    auto* phi = builder->CreatePHI(builder->getInt64Ty(), 2, "idx.result");
-    phi->addIncoming(builder->getInt64(-1), failBlock);
-    phi->addIncoming(diff, okBlock);
-    auto* intTy = types.integer(64, true, builder->getInt64Ty());
-    return std::make_unique<Value>("", intTy, phi);
   }
   case BuiltinIntrinsicKind::CstrOffset: {
     expectArgs(2U, "__cstr_offset expects cstr and offset");
@@ -498,14 +443,15 @@ auto Codegen::hashKeyKind(lesma::Type* type) -> HashKeyKind {
   return HashKeyKind::None;
 }
 
-auto Codegen::getOrCreateCstrHashFunction() -> llvm::Function* {
-  static constexpr llvm::StringLiteral NAME("__lesma_hash_cstr");
+auto Codegen::getOrCreateStrHashFunction() -> llvm::Function* {
+  static constexpr llvm::StringLiteral NAME("__lesma_hash_bytes");
   if (llvm::Function* existing = theModule->getFunction(NAME)) {
     return existing;
   }
-  // FNV-1a over the NUL-terminated bytes.
+  // FNV-1a over a string's bytes: (pointer, length), since a string may hold 0 bytes.
   auto* fn = llvm::Function::Create(
-      llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy()}, false),
+      llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy(), builder->getInt64Ty()},
+                              false),
       llvm::GlobalValue::LinkOnceODRLinkage, NAME, *theModule);
   fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
   return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
@@ -516,18 +462,19 @@ auto Codegen::getOrCreateCstrHashFunction() -> llvm::Function* {
     builder->CreateBr(loop);
     builder->SetInsertPoint(loop);
     auto* hash = builder->CreatePHI(builder->getInt64Ty(), 2, "hash");
-    auto* ptr = builder->CreatePHI(builder->getPtrTy(), 2, "ptr");
+    auto* index = builder->CreatePHI(builder->getInt64Ty(), 2, "index");
     hash->addIncoming(builder->getInt64(0xcbf29ce484222325ULL), entry);
-    ptr->addIncoming(fn->getArg(0), entry);
-    auto* byte = builder->CreateLoad(builder->getInt8Ty(), ptr, "byte");
-    builder->CreateCondBr(builder->CreateICmpEQ(byte, builder->getInt8(0)), done, body);
+    index->addIncoming(builder->getInt64(0), entry);
+    builder->CreateCondBr(builder->CreateICmpULT(index, fn->getArg(1)), body, done);
     builder->SetInsertPoint(body);
+    auto* byte = builder->CreateLoad(
+        builder->getInt8Ty(), builder->CreateInBoundsGEP(builder->getInt8Ty(), fn->getArg(0), index),
+        "byte");
     auto* mixed = builder->CreateMul(
         builder->CreateXor(hash, builder->CreateZExt(byte, builder->getInt64Ty())),
         builder->getInt64(0x100000001b3ULL), "hash.next");
-    auto* nextPtr = builder->CreateInBoundsGEP(builder->getInt8Ty(), ptr, builder->getInt64(1));
     hash->addIncoming(mixed, body);
-    ptr->addIncoming(nextPtr, body);
+    index->addIncoming(builder->CreateAdd(index, builder->getInt64(1)), body);
     builder->CreateBr(loop);
     builder->SetInsertPoint(done);
     builder->CreateRet(hash);
@@ -556,11 +503,17 @@ auto Codegen::emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Valu
   case HashKeyKind::String: {
     lesma::Type* classType = type->is(BaseType::TY_PTR) ? type->getElementType() : type;
     auto* structTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classType));
-    unsigned const storageIdx = TypeUtils::classDataFieldStructIndex(classType, 0U);
-    auto* storage = builder->CreateLoad(builder->getPtrTy(),
-                                        builder->CreateStructGEP(structTy, value, storageIdx),
-                                        "hash.str.storage");
-    bits = builder->CreateCall(getOrCreateCstrHashFunction(), {storage}, "hash.str");
+    auto* storage = builder->CreateLoad(
+        builder->getPtrTy(),
+        builder->CreateStructGEP(structTy, value,
+                                 TypeUtils::classDataFieldStructIndex(classType, 0U)),
+        "hash.str.storage");
+    auto* length = builder->CreateLoad(
+        builder->getInt64Ty(),
+        builder->CreateStructGEP(structTy, value,
+                                 TypeUtils::classDataFieldStructIndex(classType, 1U)),
+        "hash.str.length");
+    bits = builder->CreateCall(getOrCreateStrHashFunction(), {storage, length}, "hash.str");
     break;
   }
   case HashKeyKind::None:

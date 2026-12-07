@@ -142,7 +142,7 @@ café
 tab	stop
 ```
 
-A surrogate without its other half becomes `�` (U+FFFD), since it has no UTF-8 form. `\u0000` is an error: a `str` cannot hold a zero byte.
+A surrogate without its other half becomes `�` (U+FFFD), since it has no UTF-8 form. `\u0000` reads as a 0 byte, and writing a string turns a 0 byte back into `\u0000`.
 
 ## Parse errors
 

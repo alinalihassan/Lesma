@@ -325,9 +325,11 @@ if badUrl.error is null {
   exit(25)
 }
 
-// Binary bodies: zero bytes survive in `content`, `download` and `body(bytes)`.
+// Binary bodies: zero bytes survive in `content`, `text`, `download` and `body(bytes)`.
 let binary = requests.get(base + "/binary")
-if not binary.ok() or not sameBytes(binary.content, BINARY) or binary.text != "" {
+if not binary.ok()
+  or not sameBytes(binary.content, BINARY)
+  or binary.text != "\0${chr(1)}${chr(2)}${chr(255)}\0A" {
   exit(27)
 }
 let saved = fs.join(os.tempDir(), "lesma_requests_download_${os.pid()}.bin")

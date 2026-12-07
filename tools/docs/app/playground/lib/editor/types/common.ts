@@ -38,6 +38,8 @@ export interface Range {
  */
 export interface EditorRemote {
   formatDocument: (path: string) => Promise<void>
+  /** The document's text as the editor has it (the store gets it after a debounce); null if it is not open. */
+  getDocumentText: (path: string) => string | null
   invalidateDocument: (path: string) => void
   forgetDocument: (path: string) => void
   focus: () => void

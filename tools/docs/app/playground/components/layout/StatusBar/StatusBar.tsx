@@ -8,6 +8,7 @@ import { dispatchPanelLayoutChange, newUIStateChangeAction, type DispatchFn, typ
 import { EllipsisText } from '@/playground/components/utils/EllipsisText'
 import { StatusBarItem, StatusBarItemCounter } from '@/playground/components/layout/StatusBar/StatusBarItem'
 import { VimStatusBarItem } from './VimStatusBarItem'
+import { EditorZoomControls } from './EditorZoomControls'
 
 import styles from './StatusBar.module.css'
 
@@ -146,6 +147,7 @@ export const StatusBar: React.FC = () => {
           })}
         </div>
         <div className={styles['StatusBar__side-right']}>
+          <EditorZoomControls />
           <StatusBarItem>
             Ln {line}, Col {column}
           </StatusBarItem>

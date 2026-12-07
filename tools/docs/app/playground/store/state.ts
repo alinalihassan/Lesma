@@ -24,8 +24,8 @@ export interface UIState {
   inspectorTab?: InspectorOutputTab
   /** After switching file, editor scrolls to this location */
   pendingEditorReveal?: PendingEditorReveal | null
-  /** The toolbar asked the editor to format the open document (`lesma fmt`). */
-  pendingFormat?: boolean
+  /** The link Share made, while its popup is open. */
+  shareUrl?: string | null
 }
 
 export interface Position {
@@ -46,6 +46,7 @@ export interface StatusState {
 export interface SettingsState {
   darkMode: boolean
   autoSave: boolean
+  /** Format the open document (`lesma fmt`) before each run. */
   autoFormat: boolean
   enableVimMode: boolean
   /** Pass `-d lexer` to `lesma run` when running from the playground. */
@@ -56,6 +57,8 @@ export interface SettingsState {
   compilerDebugIr: boolean
   /** Pass `-t` / `--timer` to `lesma run`. */
   compilerTimer: boolean
+  /** Build with `--release` (optimized) instead of the debug profile. */
+  release: boolean
 }
 
 export interface PanelState {

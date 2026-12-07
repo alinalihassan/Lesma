@@ -6,13 +6,14 @@ import { type MonacoSettings, defaultMonacoSettings } from './monaco'
 const DARK_THEME_KEY = 'ui.darkTheme.enabled'
 const AUTOSAVE_ENABLED = 'ui.autosave.enabled'
 const ENABLE_VIM_MODE_KEY = 'ms.monaco.vimModeEnabled'
-const AUTOFORMAT_KEY = 'go.build.autoFormat'
+const AUTOFORMAT_KEY = 'lesma.run.autoFormat'
 const MONACO_SETTINGS = 'ms.monaco.settings'
 const PANEL_SETTINGS = 'ui.layout.panel'
 const COMPILER_DEBUG_LEXER_KEY = 'lesma.compiler.debugLexer'
 const COMPILER_DEBUG_AST_KEY = 'lesma.compiler.debugAst'
 const COMPILER_DEBUG_IR_KEY = 'lesma.compiler.debugIr'
 const COMPILER_TIMER_KEY = 'lesma.compiler.timer'
+const RELEASE_KEY = 'lesma.compiler.release'
 
 // TODO: move key operations to store.
 
@@ -103,6 +104,14 @@ const Config = {
 
   set compilerTimer(v: boolean) {
     this.setBoolean(COMPILER_TIMER_KEY, v)
+  },
+
+  get release(): boolean {
+    return this.getBoolean(RELEASE_KEY, false)
+  },
+
+  set release(v: boolean) {
+    this.setBoolean(RELEASE_KEY, v)
   },
 
   getString<T = string>(key: string, defaultVal: T) {

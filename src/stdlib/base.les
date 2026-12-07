@@ -34,11 +34,9 @@ func extern srand(seed: int)
 // C `time(NULL)`; pass 0.
 func extern time(timer: int) -> int
 
-func extern strcmp(a: cstr, b: cstr) -> int32
+func extern memcmp(a: cstr, b: cstr, n: int) -> int32
 
-func extern strncmp(a: cstr, b: cstr, n: int) -> int32
-
-func extern strdup(s: cstr) -> cstr
+func extern memmem(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> *int8
 
 func extern memcpy(dest: cstr, src: cstr, n: int) -> cstr
 
@@ -841,75 +839,129 @@ export class dict<K, V> impl Iterable<K> {
   }
 }
 
+// A malloc'd copy of the n bytes at p, followed by a 0 byte.
+func __str_copy_bytes(p: cstr, n: int) -> cstr {
+  var buf: cstr = malloc(n + 1) as cstr
+  memcpy(buf, p, n)
+  __cstr_byte_set(buf, n, 0 as uint8)
+  return buf
+}
+
+// The offset of the first occurrence of the needleLen bytes at needle in the hayLen bytes at hay
+// (0 for an empty needle), or -1. Byte counts, not C strings: either may hold 0 bytes.
+func __str_find(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int {
+  let at = memmem(hay, hayLen, needle, needleLen)
+  if at == 0 {
+    return -1
+  }
+  return at as int - hay as int
+}
+
 /**
- * Owned UTF-8 string with common slicing, searching, and formatting helpers.
+ * Owned string of bytes (UTF-8 by convention) with common slicing, searching, and formatting
+ * helpers. A string may hold any bytes, 0 bytes included: its length is stored, never found by
+ * looking for a 0.
  */
 export class str impl Iterable<uint8> {
+  // len() bytes followed by a 0 byte, so the buffer is also a C string for `func extern` calls
+  // (C sees it up to its first 0 byte). Codegen's literals and interpolation fill both fields.
   var storage: cstr
+  private var length: int
 
-  // Own a writable NUL-terminated copy; never retain arbitrary cstr (literals, borrowed buffers).
+  /**
+   * A copy of a C string: its bytes up to the first 0 byte.
+   */
   func new(s: cstr) {
-    self.storage = strdup(s)
+    let n = strlen(s)
+    self.storage = __str_copy_bytes(s, n)
+    self.length = n
   }
-  // Adopt `s`, a NUL-terminated buffer this class just allocated (__str_concat, __str_slice,
-  // malloc): no copy, and the str frees it when destroyed. Copying here leaked the buffer.
-  private func new(s: cstr, owned: bool) {
+  /**
+   * A copy of the first `length` bytes at `s`, 0 bytes included (for a C function that returns a
+   * buffer and its length). A negative length gives "".
+   */
+  func new(s: cstr, length: int) {
+    var n: int = length
+    if n < 0 {
+      n = 0
+    }
+    self.storage = __str_copy_bytes(s, n)
+    self.length = n
+  }
+  // Adopt `s`, a buffer this class just allocated holding `length` bytes and a 0 after them
+  // (__str_slice, malloc): no copy, and the str frees it when destroyed.
+  private func new(s: cstr, length: int, owned: bool) {
     self.storage = s
+    self.length = length
   }
   func cstr() -> cstr {
     return self.storage
   }
   /**
-   * The one-byte string for a byte value, like `chr` (`str.fromByte(65)` is "A").
+   * The one-byte string for a byte value, like `chr` (`str.fromByte(65)` is "A"; 0 gives a string
+   * holding one 0 byte).
    */
   static func fromByte(byte: int) -> str {
-    return chr(byte)
+    var buf: cstr = malloc(2) as cstr
+    __cstr_byte_set(buf, 0, byte as uint8)
+    __cstr_byte_set(buf, 1, 0 as uint8)
+    return str(buf, 1, true)
+  }
+  // An empty string of its own (the str frees its buffer).
+  private static func empty() -> str {
+    var buf: cstr = malloc(1) as cstr
+    __cstr_byte_set(buf, 0, 0 as uint8)
+    return str(buf, 0, true)
   }
   func len() -> int {
-    return strlen(self.storage)
+    return self.length
   }
   func isEmpty() -> bool {
-    return self.len() == 0
+    return self.length == 0
   }
   func operator [](index: int) -> str {
-    if index < 0 or index >= self.len() {
+    if index < 0 or index >= self.length {
       runtimeError("Index out of range")
     }
-    return str(__str_slice(self.storage, index, 1), true)
+    return str(__str_slice(self.storage, index, 1), 1, true)
   }
   func operator []=(index: int, value: str) {
-    if index < 0 or index >= self.len() {
+    if index < 0 or index >= self.length {
       runtimeError("Index out of range")
     }
-    if value.len() == 0 {
+    if value.length == 0 {
       return
     }
     __cstr_byte_set(self.storage, index, __cstr_byte_at(value.storage, 0))
   }
   func operator +(rhs: str) -> str {
-    return str(__str_concat(self.storage, rhs.storage), true)
+    let n = self.length + rhs.length
+    var buf: cstr = malloc(n + 1) as cstr
+    memcpy(buf, self.storage, self.length)
+    memcpy(__cstr_offset(buf, self.length), rhs.storage, rhs.length)
+    __cstr_byte_set(buf, n, 0 as uint8)
+    return str(buf, n, true)
   }
   func startsWith(prefix: str) -> bool {
-    let n = self.len()
-    let m = prefix.len()
-    if m > n {
+    let m = prefix.length
+    if m > self.length {
       return false
     }
-    return strncmp(self.storage, prefix.storage, m) == 0 as int32
+    return memcmp(self.storage, prefix.storage, m) == 0 as int32
   }
   func endsWith(suffix: str) -> bool {
-    let n = self.len()
-    let m = suffix.len()
+    let n = self.length
+    let m = suffix.length
     if m > n {
       return false
     }
-    return strcmp(__cstr_offset(self.storage, n - m), suffix.storage) == 0 as int32
+    return memcmp(__cstr_offset(self.storage, n - m), suffix.storage, m) == 0 as int32
   }
   func contains(sub: str) -> bool {
-    return self.indexOf(sub) is not null
+    return __str_find(self.storage, self.length, sub.storage, sub.length) >= 0
   }
   func indexOf(needle: str) -> int? {
-    let idx = __cstr_index_of(self.storage, needle.storage)
+    let idx = __str_find(self.storage, self.length, needle.storage, needle.length)
     if idx < 0 {
       return null
     }
@@ -917,84 +969,76 @@ export class str impl Iterable<uint8> {
   }
   func trimStart() -> str {
     var i: int = 0
-    let n: int = self.len()
+    let n: int = self.length
     while i < n {
       if not __str_byte_is_ascii_whitespace(__cstr_byte_at(self.storage, i)) {
         break
       }
       i += 1
     }
-    return str(__str_slice(self.storage, i, n - i), true)
+    return str(__str_slice(self.storage, i, n - i), n - i, true)
   }
   func trimEnd() -> str {
-    let n: int = self.len()
-    if n == 0 {
-      return str(__str_slice(self.storage, 0, 0), true)
-    }
-    var j: int = n - 1
+    var j: int = self.length - 1
     while j >= 0 {
       if not __str_byte_is_ascii_whitespace(__cstr_byte_at(self.storage, j)) {
         break
       }
       j -= 1
     }
-    return str(__str_slice(self.storage, 0, j + 1), true)
+    return str(__str_slice(self.storage, 0, j + 1), j + 1, true)
   }
   func trim() -> str {
     return self.trimStart().trimEnd()
   }
   // One code unit at index (same as self[index]; slice form matches operator []).
   func charAt(index: int) -> str? {
-    if index < 0 or index >= self.len() {
+    if index < 0 or index >= self.length {
       return null
     }
-    return str(__str_slice(self.storage, index, 1), true)
+    return str(__str_slice(self.storage, index, 1), 1, true)
   }
   func get(index: int) -> str? {
     return self.charAt(index)
   }
   // start is clamped (negative -> 0); len <= 0 yields "". If start >= len(), yields "".
   func substring(start: int, len: int) -> str {
-    let n: int = self.len()
+    let n: int = self.length
     var s: int = start
     if s < 0 {
       s = 0
     }
-    if s >= n {
-      return str(__str_slice(self.storage, 0, 0), true)
-    }
-    if len <= 0 {
-      return str(__str_slice(self.storage, 0, 0), true)
+    if s >= n or len <= 0 {
+      return str.empty()
     }
     var take: int = len
     if s + take > n {
       take = n - s
     }
-    return str(__str_slice(self.storage, s, take), true)
+    return str(__str_slice(self.storage, s, take), take, true)
   }
   // Empty separator: one str per code unit. Otherwise splits on each non-overlapping occurrence.
   func split(sep: str) -> list<str> {
     var parts: list<str> = list<str>()
-    let n: int = self.len()
-    let m: int = sep.len()
+    let n: int = self.length
+    let m: int = sep.length
     if m == 0 {
       var k: int = 0
       while k < n {
-        parts.push(str(__str_slice(self.storage, k, 1), true))
+        parts.push(str(__str_slice(self.storage, k, 1), 1, true))
         k += 1
       }
       return parts
     }
     var start: int = 0
     while start <= n {
-      let rel: int = __cstr_index_of(__cstr_offset(self.storage, start), sep.storage)
+      let rel: int = __str_find(__cstr_offset(self.storage, start), n - start, sep.storage, m)
       if rel < 0 {
-        parts.push(str(__str_slice(self.storage, start, n - start), true))
+        parts.push(str(__str_slice(self.storage, start, n - start), n - start, true))
         break
       }
-      let hit: int = start + rel
-      parts.push(str(__str_slice(self.storage, start, hit - start), true))
-      start = hit + m
+      parts.push(str(__str_slice(self.storage, start, rel), rel, true))
+      start = start + rel + m
     }
     return parts
   }
@@ -1003,13 +1047,13 @@ export class str impl Iterable<uint8> {
   func join(parts: list<str>) -> str {
     let pl: int = parts.len()
     if pl == 0 {
-      return str(__str_slice(self.storage, 0, 0), true)
+      return str.empty()
     }
-    let sepLen: int = self.len()
+    let sepLen: int = self.length
     var total: int = sepLen * (pl - 1)
     var j: int = 0
     while j < pl {
-      total += parts[j].len()
+      total += parts[j].length
       j += 1
     }
     var buf: cstr = malloc(total + 1) as cstr
@@ -1021,20 +1065,20 @@ export class str impl Iterable<uint8> {
         at += sepLen
       }
       let piece: str = parts[j]
-      let pieceLen: int = piece.len()
+      let pieceLen: int = piece.length
       memcpy(__cstr_offset(buf, at), piece.storage, pieceLen)
       at += pieceLen
       j += 1
     }
     __cstr_byte_set(buf, at, 0 as uint8)
-    return str(buf, true)
+    return str(buf, total, true)
   }
   // n <= 0 -> "". Concatenates n copies of self (one allocation).
   func repeat(n: int) -> str {
     if n <= 0 {
-      return str(__str_slice(self.storage, 0, 0), true)
+      return str.empty()
     }
-    let unitLen: int = self.len()
+    let unitLen: int = self.length
     var buf: cstr = malloc(unitLen * n + 1) as cstr
     var i: int = 0
     while i < n {
@@ -1042,7 +1086,7 @@ export class str impl Iterable<uint8> {
       i += 1
     }
     __cstr_byte_set(buf, unitLen * n, 0 as uint8)
-    return str(buf, true)
+    return str(buf, unitLen * n, true)
   }
   /** The string as a list, tuple or enum writes it: quoted, with `"` and `\` escaped. */
   func __quoted() -> str {
@@ -1051,7 +1095,7 @@ export class str impl Iterable<uint8> {
   // Empty needle: unchanged self. Otherwise replaces every non-overlapping occurrence (split then
   // join: linear, where appending piece by piece was quadratic).
   func replace(needle: str, replacement: str) -> str {
-    if needle.len() == 0 {
+    if needle.length == 0 {
       return self
     }
     return replacement.join(self.split(needle))
@@ -1059,11 +1103,8 @@ export class str impl Iterable<uint8> {
 
   // ASCII A–Z / a–z only; other bytes unchanged (not full Unicode case mapping).
   func toLower() -> str {
-    let n: int = self.len()
-    if n == 0 {
-      return str(__str_slice(self.storage, 0, 0), true)
-    }
-    var buf: cstr = calloc(n + 1, 1) as cstr
+    let n: int = self.length
+    var buf: cstr = malloc(n + 1) as cstr
     var i: int = 0
     while i < n {
       var b: uint8 = __cstr_byte_at(self.storage, i)
@@ -1073,14 +1114,12 @@ export class str impl Iterable<uint8> {
       __cstr_byte_set(buf, i, b)
       i += 1
     }
-    return str(buf, true)
+    __cstr_byte_set(buf, n, 0 as uint8)
+    return str(buf, n, true)
   }
   func toUpper() -> str {
-    let n: int = self.len()
-    if n == 0 {
-      return str(__str_slice(self.storage, 0, 0), true)
-    }
-    var buf: cstr = calloc(n + 1, 1) as cstr
+    let n: int = self.length
+    var buf: cstr = malloc(n + 1) as cstr
     var i: int = 0
     while i < n {
       var b: uint8 = __cstr_byte_at(self.storage, i)
@@ -1090,51 +1129,63 @@ export class str impl Iterable<uint8> {
       __cstr_byte_set(buf, i, b)
       i += 1
     }
-    return str(buf, true)
+    __cstr_byte_set(buf, n, 0 as uint8)
+    return str(buf, n, true)
   }
   // pad must be non-empty; uses its first code unit repeated. width is target byte length.
   func padStart(width: int, pad: str) -> str {
-    if pad.len() == 0 {
+    if pad.length == 0 {
       return self
     }
-    let n: int = self.len()
+    let n: int = self.length
     if width <= n {
       return self
     }
-    let unit: str = str(__str_slice(pad.storage, 0, 1), true)
-    let need: int = width - n
-    return unit.repeat(need) + self
+    let unit: str = str(__str_slice(pad.storage, 0, 1), 1, true)
+    return unit.repeat(width - n) + self
   }
   func padEnd(width: int, pad: str) -> str {
-    if pad.len() == 0 {
+    if pad.length == 0 {
       return self
     }
-    let n: int = self.len()
+    let n: int = self.length
     if width <= n {
       return self
     }
-    let unit: str = str(__str_slice(pad.storage, 0, 1), true)
-    let need: int = width - n
-    return self + unit.repeat(need)
+    let unit: str = str(__str_slice(pad.storage, 0, 1), 1, true)
+    return self + unit.repeat(width - n)
   }
   func operator ==(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) == 0 as int32
+    return self.length == rhs.length
+      and memcmp(self.storage, rhs.storage, self.length) == 0 as int32
   }
   func operator !=(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) != 0 as int32
+    return not (self == rhs)
   }
-  // Byte-wise (UTF-8 code unit) ordering, as sorting needs.
+  // Byte-wise (UTF-8 code unit) ordering, as sorting needs: memcmp compares bytes as unsigned,
+  // and a string sorts before the longer ones it starts.
+  private func order(rhs: str) -> int {
+    var n: int = self.length
+    if rhs.length < n {
+      n = rhs.length
+    }
+    let c = memcmp(self.storage, rhs.storage, n) as int
+    if c != 0 {
+      return c
+    }
+    return self.length - rhs.length
+  }
   func operator <(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) < 0 as int32
+    return self.order(rhs) < 0
   }
   func operator <=(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) <= 0 as int32
+    return self.order(rhs) <= 0
   }
   func operator >(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) > 0 as int32
+    return self.order(rhs) > 0
   }
   func operator >=(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) >= 0 as int32
+    return self.order(rhs) >= 0
   }
   func toInt() -> int {
     return atoll(self.storage)
@@ -1146,7 +1197,7 @@ export class str impl Iterable<uint8> {
   // number gives null (toInt / toFloat return 0 instead).
   func parseInt() -> int? {
     let t = self.trim()
-    let n = t.len()
+    let n = t.length
     var i: int = 0
     if n > 0
       and (__cstr_byte_at(t.storage, 0) == 45 as uint8
@@ -1167,25 +1218,25 @@ export class str impl Iterable<uint8> {
   }
   func parseFloat() -> float? {
     let t = self.trim()
-    if t.len() == 0 {
+    if t.length == 0 {
       return null
     }
     var end: int = 0
     let value = strtod(t.storage, &end)
-    if end != t.storage as int + t.len() {
+    if end != t.storage as int + t.length {
       return null
     }
     return value
   }
   func lastIndexOf(needle: str) -> int? {
-    let n = self.len()
-    let m = needle.len()
+    let n = self.length
+    let m = needle.length
     if m > n {
       return null
     }
     var i: int = n - m
     while i >= 0 {
-      if strncmp(__cstr_offset(self.storage, i), needle.storage, m) == 0 as int32 {
+      if memcmp(__cstr_offset(self.storage, i), needle.storage, m) == 0 as int32 {
         return i
       }
       i -= 1
@@ -1194,15 +1245,15 @@ export class str impl Iterable<uint8> {
   }
   // Non-overlapping occurrences of sub (0 for an empty sub).
   func count(sub: str) -> int {
-    let m = sub.len()
+    let m = sub.length
     if m == 0 {
       return 0
     }
     var total: int = 0
     var start: int = 0
-    let n = self.len()
+    let n = self.length
     while start <= n - m {
-      let rel = __cstr_index_of(__cstr_offset(self.storage, start), sub.storage)
+      let rel = __str_find(__cstr_offset(self.storage, start), n - start, sub.storage, m)
       if rel < 0 {
         break
       }
@@ -1214,7 +1265,7 @@ export class str impl Iterable<uint8> {
   // Lines without their "\n" / "\r\n" endings; a final line ending adds no empty line.
   func lines() -> list<str> {
     var out: list<str> = []
-    let n = self.len()
+    let n = self.length
     var start: int = 0
     var i: int = 0
     while i < n {
@@ -1223,7 +1274,7 @@ export class str impl Iterable<uint8> {
         if end > start and __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
           end -= 1
         }
-        out.push(str(__str_slice(self.storage, start, end - start), true))
+        out.push(str(__str_slice(self.storage, start, end - start), end - start, true))
         start = i + 1
       }
       i += 1
@@ -1233,14 +1284,14 @@ export class str impl Iterable<uint8> {
       if __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
         end -= 1
       }
-      out.push(str(__str_slice(self.storage, start, end - start), true))
+      out.push(str(__str_slice(self.storage, start, end - start), end - start, true))
     }
     return out
   }
   // Bytes [start, end) like Python's s[start:end]: negative indices count from the end and
   // out-of-range bounds are clamped.
   func slice(start: int, end: int) -> str {
-    let n = self.len()
+    let n = self.length
     var lo: int = start
     var hi: int = end
     if lo < 0 {
@@ -1256,35 +1307,35 @@ export class str impl Iterable<uint8> {
       hi = n
     }
     if lo >= hi {
-      return str(__str_slice(self.storage, 0, 0), true)
+      return str.empty()
     }
-    return str(__str_slice(self.storage, lo, hi - lo), true)
+    return str(__str_slice(self.storage, lo, hi - lo), hi - lo, true)
   }
   func slice(start: int) -> str {
-    return self.slice(start, self.len())
+    return self.slice(start, self.length)
   }
   func removePrefix(prefix: str) -> str {
     if self.startsWith(prefix) {
-      return self.slice(prefix.len())
+      return self.slice(prefix.length)
     }
     return self
   }
   func removeSuffix(suffix: str) -> str {
-    if suffix.len() > 0 and self.endsWith(suffix) {
-      return self.slice(0, self.len() - suffix.len())
+    if suffix.length > 0 and self.endsWith(suffix) {
+      return self.slice(0, self.length - suffix.length)
     }
     return self
   }
   // The byte at index as 0-255, or -1 when out of range.
   func byteAt(index: int) -> int {
-    if index < 0 or index >= self.len() {
+    if index < 0 or index >= self.length {
       return -1
     }
     return __cstr_byte_at(self.storage, index) as int
   }
   // ASCII classification: true when the string is non-empty and every byte matches.
   func isDigit() -> bool {
-    let n = self.len()
+    let n = self.length
     var i: int = 0
     while i < n {
       let b = __cstr_byte_at(self.storage, i)
@@ -1296,7 +1347,7 @@ export class str impl Iterable<uint8> {
     return n > 0
   }
   func isAlpha() -> bool {
-    let n = self.len()
+    let n = self.length
     var i: int = 0
     while i < n {
       let b = __cstr_byte_at(self.storage, i)
@@ -1308,7 +1359,7 @@ export class str impl Iterable<uint8> {
     return n > 0
   }
   func isAlnum() -> bool {
-    let n = self.len()
+    let n = self.length
     var i: int = 0
     while i < n {
       let b = __cstr_byte_at(self.storage, i)
@@ -1322,7 +1373,7 @@ export class str impl Iterable<uint8> {
     return n > 0
   }
   func isSpace() -> bool {
-    let n = self.len()
+    let n = self.length
     var i: int = 0
     while i < n {
       if not __str_byte_is_ascii_whitespace(__cstr_byte_at(self.storage, i)) {
@@ -1348,7 +1399,7 @@ export class str_iter impl Iterator<uint8> {
 
   func new(s: str) {
     self.source = s
-    self.byte_len = strlen(s.storage)
+    self.byte_len = s.len()
   }
   func next() -> uint8? {
     if self.scan >= self.byte_len {
@@ -1361,14 +1412,10 @@ export class str_iter impl Iterator<uint8> {
 }
 
 /**
- * The one-byte string for a byte value (`chr(65)` is "A"; 0 gives "").
+ * The one-byte string for a byte value (`chr(65)` is "A"; `chr(0)` holds one 0 byte).
  */
 export func chr(byte: int) -> str {
-  var buf: cstr = calloc(2, 1) as cstr
-  __cstr_byte_set(buf, 0, byte as uint8)
-  let out = str(buf)
-  free(buf)
-  return out
+  return str.fromByte(byte)
 }
 
 /**
@@ -1453,7 +1500,7 @@ export class file {
       free(buf)
       return null
     }
-    let result: str = str(buf)
+    let result: str = str(buf, n)
     free(buf)
     return result
   }
@@ -1529,8 +1576,8 @@ export func input() -> str {
  * @returns The entered text without the trailing newline.
  */
 export func input(prompt: str) -> str {
-  if strlen(prompt.cstr()) > 0 {
-    printf("%s", prompt.cstr())
+  if prompt.len() > 0 {
+    putBytes(prompt.cstr(), prompt.len(), false)
   }
   var line: cstr = calloc(4096, 1) as cstr
   var ignored: cstr = calloc(2, 1) as cstr
@@ -1573,7 +1620,14 @@ export func args() -> list<str> {
  * @param text The line to write.
  */
 export func eprint(text: str) {
-  dprintf(2, "%s\n", text.cstr())
+  let p = text.cstr()
+  let n = text.len()
+  if strlen(p) == n {
+    dprintf(2, "%s\n", p)
+    return
+  }
+  putBytes(p, n, true)
+  dprintf(2, "\n")
 }
 
 // Inclusive integer in either order (min/max need not match argument order).
@@ -1595,9 +1649,9 @@ export func random(bound1: int, bound2: int) -> int {
     return bound1
   }
   if bound1 < bound2 {
-    return bound1 + (rand() as int) % (bound2 - bound1 + 1)
+    return bound1 + rand() as int % (bound2 - bound1 + 1)
   }
-  return bound2 + (rand() as int) % (bound1 - bound2 + 1)
+  return bound2 + rand() as int % (bound1 - bound2 + 1)
 }
 
 /**
@@ -1606,7 +1660,39 @@ export func random(bound1: int, bound2: int) -> int {
  * @param text String value to print.
  */
 export func print(text: str) {
-  printf("%s\n", text.cstr())
+  let p = text.cstr()
+  let n = text.len()
+  if strlen(p) == n {
+    printf("%s\n", p)
+    return
+  }
+  putBytes(p, n, false)
+  printf("\n")
+}
+
+// Writes the n bytes at p to standard output (standard error with toStderr), 0 bytes included:
+// `%s` stops at a 0 byte, so the text goes out one C string at a time, with each 0 written by
+// `%c`. Standard output stays on stdio's buffer, so it keeps its order with other prints.
+func putBytes(p: cstr, n: int, toStderr: bool) {
+  var at: int = 0
+  while true {
+    let piece = __cstr_offset(p, at)
+    if toStderr {
+      dprintf(2, "%s", piece)
+    } else {
+      printf("%s", piece)
+    }
+    at += strlen(piece)
+    if at >= n {
+      return
+    }
+    if toStderr {
+      dprintf(2, "%c", 0 as int32)
+    } else {
+      printf("%c", 0 as int32)
+    }
+    at += 1
+  }
 }
 
 export func print<T: Display>(value: T) {

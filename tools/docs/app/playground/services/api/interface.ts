@@ -5,6 +5,8 @@ export type RunRequestOptions = {
   debug?: string[]
   /** Lesma `-t` / `--timer` (compiler timing output on stderr). */
   timer?: boolean
+  /** `--release`: optimize (slower to compile, faster to run). */
+  release?: boolean
 }
 
 /** Called with each piece of output as the program produces it (the response lists them all). */

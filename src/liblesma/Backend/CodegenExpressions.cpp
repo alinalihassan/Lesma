@@ -1456,8 +1456,7 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
   } else if (node->getType() == TokenType::STRING) {
     lesma::Type* strClass = node->getResolvedStrClassType();
     if (strClass != nullptr && strClass->is(BaseType::TY_CLASS)) {
-      result = emitBoxedStrWithCstrField(node->getSpan(),
-                                         builder->CreateGlobalString(node->getValue()), strClass);
+      result = emitBoxedStrLiteralText(node->getSpan(), node->getValue(), strClass);
     } else {
       auto* type = types.primitive(BaseType::TY_STRING, builder->getPtrTy());
       result = std::make_unique<Value>("", type, builder->CreateGlobalString(node->getValue()));

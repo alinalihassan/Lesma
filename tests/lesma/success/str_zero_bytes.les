@@ -1,0 +1,115 @@
+// A `str` holds any bytes, 0 bytes included: its length is stored, not found by looking for a 0.
+import base64
+import url
+from json import Json, JsonValue
+
+func check(ok: bool, code: int) {
+  if not ok {
+    print("check ${code} failed")
+    exit(code)
+  }
+}
+
+// Literals and their length.
+let ab = "a\0b"
+check(ab.len() == 3, 1)
+check(ab.byteAt(0) == 97 and ab.byteAt(1) == 0 and ab.byteAt(2) == 98, 2)
+check("\0".len() == 1 and "\0\0\0".len() == 3, 3)
+check(ab != "a", 4)
+check(ab == "a\0b", 5)
+check(ab != "a\0c", 6)
+
+// Bytes made at run time.
+check(chr(0).len() == 1 and chr(0).byteAt(0) == 0, 7)
+check(str.fromByte(0) == "\0", 8)
+check("a" + chr(0) + "b" == ab, 9)
+
+// Interpolation and concatenation keep every byte.
+let n = 7
+let mixed = "${ab}-${n}-${ab}"
+check(mixed.len() == 9 and mixed == "a\0b-7-a\0b", 10)
+let maybe: str? = ab
+check("${maybe}" == ab, 11)
+let sb = StringBuilder()
+sb.append(ab).append("\0")
+check(sb.str() == "a\0b\0" and sb.len() == 4, 12)
+check(ab.repeat(2) == "a\0ba\0b", 13)
+
+// Slicing, searching and splitting.
+check(ab.slice(1) == "\0b" and ab.slice(0, 2) == "a\0", 14)
+check(ab[1] == "\0" and ab.substring(1, 5) == "\0b", 15)
+check(ab.indexOf("b") == 2 and ab.indexOf("\0") == 1, 16)
+check(ab.contains("\0b") and not ab.contains("\0c"), 17)
+check(ab.startsWith("a\0") and not ab.startsWith("a\0c"), 18)
+check(ab.endsWith("\0b") and not ab.endsWith("a\0"), 19)
+check("x\0x\0x".count("\0") == 2 and "x\0x\0x".lastIndexOf("\0") == 3, 20)
+let parts = "one\0two\0three".split("\0")
+check(parts.len() == 3 and parts[0] == "one" and parts[2] == "three", 21)
+check("\0".join(parts) == "one\0two\0three", 22)
+check(ab.replace("\0", "-") == "a-b" and "a-b".replace("-", "\0") == ab, 23)
+check(" \0 ".trim() == "\0" and "A\0b".toUpper() == "A\0B" and "A\0B".toLower() == ab, 24)
+check(ab.padStart(5, ".") == "..a\0b", 25)
+var bytes: list<uint8> = []
+for b in ab {
+  bytes.push(b)
+}
+check(bytes.len() == 3 and bytes[1] == 0, 26)
+
+// Ordering: byte-wise, and a string sorts before the longer ones it starts.
+check("a" < "a\0" and "a\0" < "a\0b" and "a\0b" < "ab", 27)
+check("a\0b" > "a\0" and "a\0" >= "a\0" and "a\0" <= "a\0b", 28)
+let sorted = ["ab", "a\0b", "a", "a\0"].sorted()
+check(sorted[0] == "a" and sorted[1] == "a\0" and sorted[2] == "a\0b" and sorted[3] == "ab", 29)
+
+// Dict keys that differ only after a 0 byte; enough of them that lookups use the hash index.
+var counts: dict<str, int> = {}
+for i in range(20) {
+  counts["k\0${i}"] = i
+}
+counts["k"] = -1
+check(counts.len() == 21 and counts["k\0" + "7"] == 7 and counts["k"] == -1, 30)
+check(not counts.has("k\0"), 31)
+
+// match on a literal arm with a 0 byte.
+let label = match ab {
+  "a" => "short"
+  "a\0b" => "full"
+  _ => "other"
+}
+check(label == "full", 32)
+
+// any round trip.
+let boxed: any = ab
+check(boxed is str and boxed as str == ab, 33)
+
+// Files: written and read back whole.
+let path = "tests/lesma/success/str_zero_bytes_${random(0, 2000000000)}.bin"
+defer file(path).delete()
+file.write(path, "x\0y\0")
+let back = file(path).text() ?? ""
+check(back.len() == 4 and back == "x\0y\0", 34)
+
+// JSON writes a 0 byte as \u0000 and reads it back.
+let values: list<JsonValue> = [ab]
+let written = match Json.stringify(values) {
+  Result.Ok(text) => text
+  Result.Err(_) => ""
+}
+check(written == "[\"a\\u0000b\"]", 35)
+let reparsed: list<JsonValue> = match Json.parseArray(written) {
+  Result.Ok(items) => items
+  Result.Err(_) => []
+}
+check(reparsed.len() == 1, 36)
+let first = reparsed[0]
+check(first is str and first == ab, 37)
+
+// Base64 and URL decoding return every byte.
+check(base64.encode(ab) == "YQBi" and base64.decode("YQBi") == ab, 39)
+check(base64.decodeUrlSafe("AGEA") == "\0a\0", 41)
+check(url.decode("a%00b") == ab, 42)
+
+// Printing writes every byte (the bytes reach the terminal; the run checks that it does not stop).
+print(ab)
+eprint(ab)
+print("done")

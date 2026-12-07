@@ -31,7 +31,7 @@ Every call returns a **`Response`**; nothing throws. Check it the way you would 
 | --- | --- |
 | `status` | HTTP status code; **0** when no response arrived |
 | `ok()` | a response arrived with a 2xx status |
-| `text` | the body as text (up to its first zero byte) |
+| `text` | the body as text |
 | `content` | the body's bytes, `list<uint8>`: images, archives, any binary data |
 | `headers` | `dict<str, str>` with lowercase names (repeated headers joined with `", "`) |
 | `header(name)` | one header, case-insensitive, or `null` |

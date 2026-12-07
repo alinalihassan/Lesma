@@ -193,7 +193,7 @@ export class NetError impl Display {
   }
 }
 
-// Text of bytes (up to the first zero byte, where a str ends).
+// Text of bytes, 0 bytes included.
 func textOfBytes(bytes: list<uint8>) -> str {
   let n = bytes.len()
   let buffer = calloc(n + 1, 1)
@@ -203,7 +203,7 @@ func textOfBytes(bytes: list<uint8>) -> str {
     *((base + i) as *uint8) = bytes[i]
     i += 1
   }
-  let text = str(buffer as cstr)
+  let text = str(buffer as cstr, n)
   free(buffer)
   return text
 }
@@ -248,7 +248,7 @@ export class TcpStream impl Display {
   }
 
   /**
-   * Sends bytes: binary data, zero bytes included, which `write` (text) stops at.
+   * Sends bytes (the `list<uint8>` form of `write`).
    *
    * @returns False if the connection is closed or the peer went away.
    */
@@ -339,8 +339,8 @@ export class TcpStream impl Display {
   }
 
   /**
-   * Reads what is available as bytes, up to maxBytes, waiting for at least one: for binary
-   * data, which text stops at the first zero byte of.
+   * Reads what is available as bytes, up to maxBytes, waiting for at least one (the
+   * `list<uint8>` form of `read`).
    *
    * @returns The bytes; empty when the peer closed the connection; null on error or timeout.
    */

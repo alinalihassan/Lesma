@@ -1,5 +1,5 @@
 // Standard Base64 (RFC 4648 section 10 vectors), decoding rules (optional padding, skipped
-// whitespace, rejected malformed input) and NUL truncation of the str decoder.
+// whitespace, rejected malformed input) and 0 bytes in the str decoder's result.
 import base64
 
 func check(got: str, want: str, code: int) {
@@ -106,5 +106,5 @@ checkNull(base64.decode("Zm9v-_"), 55)
 checkNull(base64.decode("Zm8=Zm8="), 56)
 checkNull(base64.decode("Zm 8 = x"), 57)
 checkNull(base64.decode("éééé"), 58)
-check(base64.decode("YQBi") ?? "<null>", "a", 59)
-check(base64.decode("AGI=") ?? "<null>", "", 60)
+check(base64.decode("YQBi") ?? "<null>", "a\0b", 59)
+check(base64.decode("AGI=") ?? "<null>", "\0b", 60)

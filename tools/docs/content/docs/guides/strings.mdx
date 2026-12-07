@@ -25,6 +25,21 @@ true
 
 Indexes and lengths throughout this page are byte positions. For ASCII text, a byte is a character, so this only matters when your text contains accented letters, emoji or other non-ASCII characters.
 
+A string can hold any bytes, including zero bytes (`"\0"`, `chr(0)`): they are counted, compared, printed and written to files like any other byte, as in Python, Swift or Go.
+
+```les
+let s = "a\0b"
+print(s.len())
+print(s.byteAt(1))
+print(s == "a")
+```
+
+```text
+3
+0
+false
+```
+
 ## Indexing and slicing
 
 `s[i]` is the one-byte string at position `i`, counting from 0; an index outside the string stops the program with `Index out of range`, as it does for a list. `get(i)` (or its alias `charAt(i)`) does the same but returns `null` when `i` is out of range:
