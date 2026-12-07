@@ -13,6 +13,8 @@ func extern waitpid(pid: int32, status: *int, options: int32) -> int32
 
 func extern usleep(usec: int) -> int32
 
+func extern getppid() -> int32
+
 func respond(conn: TcpStream, status: str, headers: list<str>, body: str) {
   let out = StringBuilder()
   out.append("HTTP/1.1 ").append(status).append("\r\n")
@@ -160,15 +162,20 @@ func startServer() -> (int, int32) {
     }
   }
   let port = listener.port()
+  let parent = os.pid()
   let pid = fork()
   if pid == 0 as int32 {
+    // Waits are bounded, and the server stops once the test process is gone (killed, or ended
+    // early on a failed check), so it never outlives the test.
+    listener.setTimeout(0.2)
     while true {
       let conn = listener.accept()
       if conn is not null {
+        conn.setTimeout(5.0)
         if not handle(conn) {
           break
         }
-      } else {
+      } else if not listener.isOpen() or getppid() as int != parent {
         break
       }
     }

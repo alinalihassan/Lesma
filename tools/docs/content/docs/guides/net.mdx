@@ -61,6 +61,10 @@ match net.listen("127.0.0.1", 8080) {   // port 0 picks a free port
 
 Servers handle one connection at a time (there are no threads yet).
 
+`listener.setTimeout(seconds)` bounds how long `accept()` waits: it returns `null` when no
+connection came in time (and `isOpen()` is still true), so a server can stop waiting to check
+something else. `0`, the default, waits forever.
+
 ## Names
 
 `net.resolve("example.com")` returns the numeric addresses (`list<str>`, IPv4 and IPv6), or an
