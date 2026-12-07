@@ -65,9 +65,8 @@ LESMA_TEST_WASM_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/wasm-skip.tx
 # LESMA_TEST_ARC=1 runs each success test with `--arc-debug` and fails it unless every reference-
 # counted object was freed by exit ("[arc] live objects: 0"). A program that ends with exit(...)
 # prints no count and is not checked, nor one that ends while a task still runs ("not counted").
-# Tests named in tests/lesma/arc-leak-skip.txt (known leaks) run as usual, without the check.
+# There is no list of exceptions: a leak is a failure.
 [ "${LESMA_TEST_ARC:-0}" = 1 ] || LESMA_TEST_ARC=0
-LESMA_TEST_ARC_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/arc-leak-skip.txt" 2>/dev/null | tr '\n' ' ') "
 
 # Watchdog timeout must not reuse a process exit code. The old LESMA_TEST_TIMEOUT_EXIT=124 matched
 # GNU timeout but collided with forwarded codes: Driver returns LesmaError::getExitCode() (uint8_t,
@@ -217,8 +216,7 @@ run_single_test() {
     write_result "${result}" "${result_file}"
     return
   fi
-  if [ "${LESMA_TEST_ARC}" -eq 1 ] && [ "${expected_to_fail}" -eq 0 ] &&
-    [ "${LESMA_TEST_ARC_SKIP#* "${name}" }" = "${LESMA_TEST_ARC_SKIP}" ]; then
+  if [ "${LESMA_TEST_ARC}" -eq 1 ] && [ "${expected_to_fail}" -eq 0 ]; then
     # The live-object count is the last line the program prints (stdout).
     arc_out="${AOT_DIR}/${name}.arc.out"
     LESMA_TEST_TIMEOUT="${LESMA_TEST_ARC_TIMEOUT}" test_compiler "${file}" "run" \
@@ -311,7 +309,7 @@ process_result_line() {
     ;;
   fail-leak)
     detail="Run succeeded but $3 objects were still alive at exit (--arc-debug)"
-    summary="leaked $3 objects (LESMA_TEST_ARC; tests/lesma/arc-leak-skip.txt lists known leaks)"
+    summary="leaked $3 objects (LESMA_TEST_ARC)"
     ;;
   fail-timeout)
     detail="Timed out after ${LESMA_TEST_TIMEOUT}s (LESMA_TEST_TIMEOUT)"

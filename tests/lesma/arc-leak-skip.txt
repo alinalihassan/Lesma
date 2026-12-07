@@ -1,3 +1,0 @@
-# Success tests that scripts/run_tests.sh runs without --arc-debug when LESMA_TEST_ARC=1, so they
-# are not held to zero live objects at exit: one name per line (the file name without .les), with
-# the reason as a comment. Each is a known problem to fix, not an exception to keep.
