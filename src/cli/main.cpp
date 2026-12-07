@@ -164,10 +164,10 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   app.require_subcommand();
 
   // Without a source file, `run` and `compile` build the project of the current directory (the
-  // nearest les.json, as `cargo run` and `npm start`); see ProjectManifest::forInput.
+  // nearest les.jsonc, as `cargo run` and `npm start`); see ProjectManifest::forInput.
   constexpr const char* INPUT_HELP =
-      "Lesma source file, or a project: a directory with a les.json, or the les.json itself "
-      "(default: the les.json of the current directory or the nearest parent that has one)";
+      "Lesma source file, or a project: a directory with a les.jsonc, or the les.jsonc itself "
+      "(default: the les.jsonc of the current directory or the nearest parent that has one)";
   run->add_option("file", file, INPUT_HELP);
   run->footer("Program arguments follow -- (lesma run -- a b, lesma run app.les -- a b); after a "
               "source file the -- is optional (lesma run app.les a b).");
@@ -175,7 +175,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   fmt->add_option("paths", fmtPaths, "Files or directories to format")->expected(0, -1);
   compile->add_option("-o,--output", output,
                       "Output executable (default: the source file name without its extension, in "
-                      "the current directory; for a project, build/<name> beside its les.json)");
+                      "the current directory; for a project, build/<name> beside its les.jsonc)");
   compile->add_option("--target", target,
                       "Build for another platform: wasm (a WebAssembly module with a 64-bit "
                       "memory that needs only WASI; run it with tools/wasm/run.mjs)");
@@ -238,7 +238,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
     path = std::filesystem::absolute(path);
   }
 
-  // `run`/`compile` on a project: its les.json names the entry file and the executable.
+  // `run`/`compile` on a project: its les.jsonc names the entry file and the executable.
   if (run->parsed() || compile->parsed()) {
     try {
       if (auto manifest = ProjectManifest::forInput(file, std::filesystem::current_path())) {
@@ -267,7 +267,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
     } catch (const ProjectManifestError& e) {
       lesma::print(LogType::ERROR, "{}\n", e.what());
       if (file.empty() && !ProjectManifest::find(std::filesystem::current_path())) {
-        lesma::print("Pass a source file (lesma {0} app.les) or create a les.json; see lesma {0} "
+        lesma::print("Pass a source file (lesma {0} app.les) or create a les.jsonc; see lesma {0} "
                      "--help.\n",
                      run->parsed() ? "run" : "compile");
       }

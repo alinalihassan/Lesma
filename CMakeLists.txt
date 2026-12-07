@@ -502,7 +502,7 @@ if (LESMA_BUILD_TESTS)
                              ENVIRONMENT "LESMA_TEST_WASM=1")
       endif ()
     endif ()
-    # `lesma run` / `lesma compile` on a project (les.json).
+    # `lesma run` / `lesma compile` on a project (les.jsonc).
     add_test(test_lesma_project ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_project.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     if (LESMA_BUILD_LSP)
       # `lesma lsp` starts and answers `initialize`.

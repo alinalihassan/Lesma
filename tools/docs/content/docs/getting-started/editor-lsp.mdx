@@ -95,7 +95,7 @@ vim.filetype.add({ extension = { les = 'lesma' } })
 vim.lsp.config('lesma', {
   cmd = { 'lesma', 'lsp' },
   filetypes = { 'lesma' },
-  root_markers = { 'les.json', '.git' },
+  root_markers = { 'les.jsonc', '.git' },
 })
 vim.lsp.enable('lesma')
 ```
