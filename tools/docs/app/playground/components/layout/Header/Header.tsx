@@ -6,10 +6,12 @@ import type { Snippet } from '@/playground/services/examples/client'
 import { ConnectedSettingsModal, type SettingsChanges } from '@/playground/components/features/settings/SettingsModal'
 import { ExamplesModal } from '@/playground/components/features/examples/ExamplesModal/ExamplesModal'
 import { dispatchTerminalSettingsChange } from '@/playground/store/terminal/dispatchers'
-import { dispatchLoadSnippetFromSource } from '@/playground/store/workspace/dispatchers/snippet'
+import { SharePopup } from '@/playground/components/utils/SharePopup'
+import { dispatchLoadSnippetFromSource, dispatchShareWorkspace } from '@/playground/store/workspace/dispatchers/snippet'
 import {
   newMonacoParamsChangeDispatcher,
   newSettingsChangeDispatcher,
+  newUIStateChangeAction,
   formatFileDispatcher,
   runFileDispatcher,
   type Dispatcher,
@@ -24,6 +26,9 @@ import './Header.css'
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
 const RUN_SHORTCUT = isMac ? '⌘Enter' : 'Ctrl+Enter'
 const FORMAT_SHORTCUT = isMac ? '⇧⌥F' : 'Shift+Alt+F'
+const SHARE_SHORTCUT = isMac ? '⌘S' : 'Ctrl+S'
+/** The Share button's class, which its popup points at. */
+const SHARE_BUTTON_CLASS = 'header__share'
 
 export const Header: React.FC = () => {
   const dispatch = useDispatch()
@@ -34,6 +39,7 @@ export const Header: React.FC = () => {
   const isDisabled = useSelector(({ status }: State) => Boolean(status?.loading || status?.running))
   const workspaceGeneration = useSelector((s: State) => s.workspace.generation)
   const release = useSelector((s: State) => s.settings.release)
+  const sharedUrl = useSelector((s: State) => s.ui?.shareUrl)
   const canFormat = useSelector((s: State) => Boolean(s.workspace.selectedFile?.endsWith('.les')))
   const commandBarStateKey = isDisabled ? 'disabled' : 'enabled'
 
@@ -99,6 +105,19 @@ export const Header: React.FC = () => {
           await formatFileDispatcher(...args)
           getActiveEditor()?.focus()
         })
+      },
+    },
+    {
+      key: 'share',
+      cacheKey: `share-${commandBarStateKey}`,
+      text: 'Share',
+      className: SHARE_BUTTON_CLASS,
+      ariaLabel: `Share a link to this code (${SHARE_SHORTCUT})`,
+      title: `Share a link to this code (${SHARE_SHORTCUT})`,
+      iconProps: { iconName: 'Share' },
+      disabled: isDisabled,
+      onClick: () => {
+        dispatch(dispatchShareWorkspace())
       },
     },
     {
@@ -179,6 +198,11 @@ export const Header: React.FC = () => {
         items={menuItems}
         farItems={farItems}
         ariaLabel="CodeEditor menu"
+      />
+      <SharePopup
+        url={sharedUrl}
+        target={`.${SHARE_BUTTON_CLASS}`}
+        onDismiss={() => dispatch(newUIStateChangeAction({ shareUrl: null }))}
       />
       <ConnectedSettingsModal
         onApplyChanges={applySettingsChanges}

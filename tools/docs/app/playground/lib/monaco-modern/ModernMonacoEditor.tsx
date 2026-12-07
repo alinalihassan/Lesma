@@ -185,26 +185,33 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
         lspRef.current?.onActiveModelChanged()
       })
 
-      // Ctrl/Cmd+Enter runs the workspace, as the toolbar's Run button does. (Format Document,
-      // Shift+Alt+F, is Monaco's own once the language server provides formatting.)
+      // The toolbar's commands, from the keyboard: Ctrl/Cmd+Enter runs, Ctrl/Cmd+S shares (instead
+      // of saving the page). Format Document, Shift+Alt+F, is Monaco's own once the language
+      // server provides formatting.
+      const sendCommand = (type: CommandType.Run | CommandType.Share) => {
+        const model = ed.getModel()
+        const path = openPathRef.current
+        const remote = remoteRef.current
+        if (model && path && remote) {
+          propsRef.current.onCommand?.(
+            { type, doc: { path, language: syntaxForPath(path), text: model.getValue() } },
+            remote,
+          )
+        }
+      }
       ed.addAction({
         id: 'lesma.run',
         label: 'Run Program',
         keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
         contextMenuGroupId: 'navigation',
         contextMenuOrder: 0,
-        run: () => {
-          const model = ed.getModel()
-          const path = openPathRef.current
-          const remote = remoteRef.current
-          if (!model || !path || !remote) {
-            return
-          }
-          propsRef.current.onCommand?.(
-            { type: CommandType.Run, doc: { path, language: syntaxForPath(path), text: model.getValue() } },
-            remote,
-          )
-        },
+        run: () => sendCommand(CommandType.Run),
+      })
+      ed.addAction({
+        id: 'lesma.share',
+        label: 'Share a Link to This Code',
+        keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+        run: () => sendCommand(CommandType.Share),
       })
     })
 

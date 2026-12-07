@@ -21,6 +21,7 @@ import type { State } from '@/playground/store/state'
 import { VimMode, VimSubMode } from '@/playground/store/vim/state'
 import { newVimDisposeAction, newVimModeChangeAction } from '@/playground/store/vim/actions'
 import { dispatchUpdateFile } from '@/playground/store/workspace/dispatchers/files'
+import { dispatchShareWorkspace } from '@/playground/store/workspace/dispatchers/snippet'
 import { getDefaultFontFamily, getFontFamily } from '@/playground/services/fonts'
 import {
   type Dispatcher,
@@ -73,6 +74,8 @@ const mapCommandToAction = (e: EditorCommand, _rem: EditorRemote): AnyAction | D
       })
     case CommandType.Run:
       return runFileDispatcher
+    case CommandType.Share:
+      return dispatchShareWorkspace()
     default:
   }
 }

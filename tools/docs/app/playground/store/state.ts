@@ -24,6 +24,8 @@ export interface UIState {
   inspectorTab?: InspectorOutputTab
   /** After switching file, editor scrolls to this location */
   pendingEditorReveal?: PendingEditorReveal | null
+  /** The link Share made, while its popup is open. */
+  shareUrl?: string | null
 }
 
 export interface Position {

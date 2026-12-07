@@ -1,7 +1,8 @@
-import { Loader2, Play, RotateCcw } from 'lucide-react';
-import { type ReactNode, useCallback, useRef, useState } from 'react';
+import { ExternalLink, Loader2, Play, RotateCcw } from 'lucide-react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import client from '@/playground/services/api/singleton';
 import { EvalEventKind } from '@/playground/services/api/models/run';
+import { shareUrl } from '@/playground/services/share';
 import { cn } from '@/lib/cn';
 
 type Chunk = { error: boolean; text: string };
@@ -18,6 +19,18 @@ const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '');
 export function RunnableExample({ code, children }: { code: string; children: ReactNode }) {
   const [run, setRun] = useState<Run>({ status: 'idle', output: [] });
   const current = useRef(0);
+  // The link holds the code itself (services/share.ts), so it is made in the browser.
+  const [playgroundLink, setPlaygroundLink] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    shareUrl({ 'main.les': code }).then(
+      (url) => live && setPlaygroundLink(url),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [code]);
 
   const start = useCallback(async () => {
     const id = ++current.current;
@@ -78,6 +91,17 @@ export function RunnableExample({ code, children }: { code: string; children: Re
               ? `Finished in ${Math.max(1, Math.round(run.milliseconds))} ms`
               : 'Runs in your browser'}
         </span>
+        {playgroundLink ? (
+          <a
+            href={playgroundLink}
+            target="_blank"
+            rel="noopener"
+            className="text-fd-muted-foreground hover:text-fd-foreground ml-auto inline-flex items-center gap-1 text-xs transition-colors"
+          >
+            Open in Playground
+            <ExternalLink className="size-3.5" aria-hidden />
+          </a>
+        ) : null}
       </div>
       {run.status !== 'idle' && (run.output.length > 0 || empty) ? (
         <pre
