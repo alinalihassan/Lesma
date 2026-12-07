@@ -118,6 +118,8 @@ Read source files through `Stdlib::openFile` (it serves the built-in copy), buil
 
 Nothing is copied into `~/.lesma` at build time; the object cache lives in `~/.lesma/cache`, and the stdlib's objects beside the compiler (pipeline step 6).
 
+**Diagnostics and colors:** `lesma::print` sends `ERROR`/`WARNING` (and `showInline`) to stderr, as C, Rust and Swift compilers do, and the rest (`-d`, the `-t` report, help) to stdout (`streamFor`). `TerminalColor` (`Common/Utils.h`) decides per stream whether to color: `--color=auto|always|never` (parsed by hand in `src/cli/main.cpp` before CLI11, any subcommand), then `NO_COLOR` (non-empty: off), then `CLICOLOR_FORCE`/`FORCE_COLOR` (non-empty, not `0`: on), then `isatty`. Wrap every style in `TerminalColor::style(stream, ...)`. The web build colors under `auto` (the playground merges stdout and stderr and renders the escapes; `runnable-example.tsx` strips them). `scripts/test_cli.sh` checks pipes, files, a terminal (`script`) and the overrides.
+
 When reporting errors, the Driver and Codegen use `showInline()` in `Common/Utils.cpp` with a **buffer ID**: the main file’s ID is the value returned by `AddNewSourceBuffer()` (stored in Driver as `mainBufferId`). For imported modules, Codegen uses the `fileId` returned when that module’s buffer was added. Using the wrong ID (e.g. 0 when IDs are 1-based) triggers LLVM’s `isValidBufferID` assertion in `getMemoryBuffer()`. `showInline()` re-derives the buffer (and the displayed path) from the span when the span lies in another buffer of the same `SourceMgr`, so errors inside imported files point at that file.
 
 Parsing does not attach comments/blank-line trivia (only the formatter needs it): use `Parser::parseWithTrivia()` for formatting.

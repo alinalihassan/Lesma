@@ -1,7 +1,8 @@
 #!/bin/bash
 # The compiler's command-line behaviour around a program rather than in it: which warnings it
-# shows for a project with dependencies (the CLI and the language server). Uses the realworld
-# packages (tests/lesma/projects/realworld). Usage: test_cli.sh [lesma]
+# shows for a project with dependencies (the CLI and the language server), and when it colors
+# its messages. Uses the realworld packages (tests/lesma/projects/realworld).
+# Usage: test_cli.sh [lesma]
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)
 REPO_ROOT=$(cd -- "${SCRIPT_DIR}/.." &>/dev/null && pwd)
@@ -145,6 +146,50 @@ out=$(lsp_open "${RW}/cli/src/lib.les")
 ok=0
 [[ "${out}" == *"${DEP_WARNING}"* ]] && ok=1
 report "lsp: a dependency's file shows its own warnings when edited" "${ok}" "${out}"
+
+# --- Colors and streams --------------------------------------------------------------------------
+# Diagnostics go to stderr, colored only when it is a terminal (or forced).
+ESC=$'\033['
+printf 'let unused = 1\nprint("program output")\n' >"${WORK}/color.les"
+# colors NAME WANT(yes|no) CMD...: whether CMD's stdout and stderr, through a pipe, hold escapes.
+colors() {
+  local name="$1" want="$2"
+  shift 2
+  local out ok=0
+  out=$(cd "${WORK}" && "$@" 2>&1)
+  if [ "${want}" = yes ] && [[ "${out}" == *"${ESC}"* ]]; then
+    ok=1
+  elif [ "${want}" = no ] && [[ "${out}" != *"${ESC}"* && "${out}" == *"Unused variable"* ]]; then
+    ok=1
+  fi
+  report "colors: ${name}" "${ok}" "${out}"
+}
+colors "none through a pipe" no "${LESMA}" run color.les
+colors "NO_COLOR" no env NO_COLOR=1 CLICOLOR_FORCE=1 "${LESMA}" run color.les
+colors "CLICOLOR_FORCE=1" yes env CLICOLOR_FORCE=1 "${LESMA}" run color.les
+colors "FORCE_COLOR=1" yes env FORCE_COLOR=1 "${LESMA}" run color.les
+colors "FORCE_COLOR=0 forces nothing" no env FORCE_COLOR=0 "${LESMA}" run color.les
+colors "--color=always" yes env NO_COLOR=1 "${LESMA}" run --color=always color.les
+colors "--color always (before the subcommand)" yes "${LESMA}" --color always run color.les
+colors "--color=never" no env CLICOLOR_FORCE=1 "${LESMA}" run --color=never color.les
+colors "--color after the source file is the program's" no "${LESMA}" run color.les --color=always
+expect "--color with a bad value" 1 "--color: sometimes is not one of auto, always, never" \
+  "${WORK}" "${LESMA}" run --color=sometimes color.les
+out=$(cd "${WORK}" && "${LESMA}" run color.les 2>"${WORK}/stderr.txt")
+ok=0
+[[ "${out}" == "program output" ]] && grep -q "Unused variable" "${WORK}/stderr.txt" &&
+  ! grep -qF "${ESC}" "${WORK}/stderr.txt" && ok=1
+report "diagnostics go to stderr, uncolored in a file; stdout is the program's" "${ok}" \
+  "stdout: ${out}"$'\n'"stderr: $(cat "${WORK}/stderr.txt")"
+# On a terminal (script(1) gives the command one): colored.
+if [ "$(uname)" = Darwin ]; then
+  out=$(cd "${WORK}" && script -q /dev/null "${LESMA}" run color.les </dev/null 2>&1)
+else
+  out=$(cd "${WORK}" && script -qec "'${LESMA}' run color.les" /dev/null </dev/null 2>&1)
+fi
+ok=0
+[[ "${out}" == *"${ESC}"* ]] && ok=1
+report "colors: on a terminal" "${ok}" "${out}"
 
 if [ "${fail_count}" -ne 0 ]; then
   echo "${fail_count} CLI test(s) failed"

@@ -99,8 +99,12 @@ lesma compile --target wasm app.les      # writes ./app.wasm
 | `--arc-debug` | At exit, report how many reference-counted objects are still alive. For finding leaks. |
 | `--arc-trace` | Print a line for every allocation, retain, release and free of a reference-counted object. |
 
-All diagnostic output goes to standard error. `-d` only takes the values above, so the file name
-can follow it directly:
+Errors and warnings go to standard error, so a program's standard output under `lesma run` is
+its own. They are colored when standard error is a terminal; `--color=never` (or setting
+`NO_COLOR`) turns colors off and `--color=always` (or `CLICOLOR_FORCE=1` / `FORCE_COLOR=1`) keeps
+them when the output goes to a pipe or a file. `--color` works with every command.
+
+`-d` only takes the values above, so the file name can follow it directly:
 
 ```bash
 lesma run -d ir app.les              # LLVM IR, then the program's output

@@ -1,11 +1,16 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -90,27 +95,70 @@ public:
   }
 };
 
+/** `--color`: whether the compiler's output (diagnostics, log prefixes) is colored. */
+enum class ColorChoice : std::uint8_t { Auto, Always, Never };
+
+/**
+ * Whether the compiler colors what it prints to a stream (stdout or stderr). `Auto` (the default)
+ * colors only when that stream is a terminal, unless `NO_COLOR` is set (any non-empty value: no
+ * color) or `CLICOLOR_FORCE` / `FORCE_COLOR` are (non-empty and not `0`: color). `--color`
+ * overrides all of them. The compiler built for the web (`__EMSCRIPTEN__`) has no terminal, and
+ * the playground turns its escapes into colors, so there `Auto` colors unless `NO_COLOR` is set.
+ */
+class TerminalColor {
+public:
+  /** Set by `--color` before anything is printed. */
+  static auto choose(ColorChoice choice) -> void;
+  /** `auto`, `always` or `never`; nullopt for anything else. */
+  [[nodiscard]] static auto parseChoice(std::string_view text) -> std::optional<ColorChoice>;
+  /** Whether what goes to \p stream (stdout or stderr) is colored. */
+  [[nodiscard]] static auto enabled(std::FILE* stream) -> bool;
+  /** \p style when \p stream is colored, else the empty style (which prints no escape codes). */
+  [[nodiscard]] static auto style(std::FILE* stream, fmt::text_style style) -> fmt::text_style {
+    return enabled(stream) ? style : fmt::text_style{};
+  }
+
+private:
+  /** Per stream (stdout, stderr): -1 until decided, then 0 or 1. */
+  static inline std::array<std::atomic<int>, 2> decisions{-1, -1};
+  static inline std::atomic<ColorChoice> choice{ColorChoice::Auto};
+  [[nodiscard]] static auto decide(int fd) -> bool;
+  /** An environment variable that is set to something other than empty or `0`. */
+  [[nodiscard]] static auto envFlagSet(const char* name) -> bool;
+};
+
+/** Where a message of kind \p typ goes: errors and warnings (diagnostics) to stderr, as C, Rust
+ *  and Swift compilers do, so a `lesma run` program's stdout is its own; the rest (`-d`, `-t`,
+ *  help) to stdout. */
+[[nodiscard]] inline auto streamFor(LogType typ) -> std::FILE* {
+  return typ == LogType::ERROR || typ == LogType::WARNING ? stderr : stdout;
+}
+
 // Format strings are checked at compile time; pass dynamic text as an argument ("{}", text).
 template <typename... Args>
 void print(LogType typ, fmt::format_string<const Args&...> formatStr, const Args&... args) {
+  std::FILE* out = streamFor(typ);
+  auto bold = [out](fmt::color color) -> fmt::text_style {
+    return TerminalColor::style(out, fg(color) | fmt::emphasis::bold);
+  };
   switch (typ) {
   case LogType::ERROR:
-    fmt::print(fg(fmt::color::red) | fmt::emphasis::bold, "[-] Error: ");
+    fmt::print(out, bold(fmt::color::red), "[-] Error: ");
     break;
   case LogType::WARNING:
-    fmt::print(fg(fmt::color::yellow) | fmt::emphasis::bold, "[!] Warning: ");
+    fmt::print(out, bold(fmt::color::yellow), "[!] Warning: ");
     break;
   case LogType::DEBUG:
-    fmt::print(fg(fmt::color::medium_purple) | fmt::emphasis::bold, "[?] Debug: ");
+    fmt::print(out, bold(fmt::color::medium_purple), "[?] Debug: ");
     break;
   case LogType::SUCCESS:
-    fmt::print(fg(fmt::color::forest_green) | fmt::emphasis::bold, "[+] Success: ");
+    fmt::print(out, bold(fmt::color::forest_green), "[+] Success: ");
     break;
   case LogType::CLEAR:
     /* no prefix */
     break;
   }
-  fmt::print(formatStr, args...);
+  fmt::print(out, formatStr, args...);
 }
 
 template <typename... Args>
