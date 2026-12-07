@@ -707,10 +707,7 @@ auto Typechecker::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
     emitWarning(node->getSpan(),
                 fmt::format("Redundant cast: expression already has type {}", to->toString()));
   }
-  // Between float types `as` rounds (`float` to `float32`), which assignment does not do.
-  bool const floatConversion =
-      from != nullptr && to != nullptr && from->isFloatingPoint() && to->isFloatingPoint();
-  if (!isAssignableTo(from, to) && !floatConversion &&
+  if (!isAssignableTo(from, to) &&
       !(from != nullptr && from->is(BaseType::TY_ANY) && to != nullptr &&
         !to->is(BaseType::TY_VOID)) &&
       !isRawPointerCast(from, to)) {
