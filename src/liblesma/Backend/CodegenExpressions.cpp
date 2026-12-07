@@ -1395,31 +1395,26 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   // Cache Types to prevent dangling pointers when result is reassigned
-  if (Type* floatType = node->getFloatLiteralType();
-      floatType != nullptr &&
-      (node->getType() == TokenType::INTEGER || node->getType() == TokenType::DOUBLE)) {
-    // A number literal used as a `float` / `float32` (`area(2)`): a constant of that type.
-    bool const single = floatType->is(BaseType::TY_FLOAT32);
-    llvm::Type* llvmType = single ? builder->getFloatTy() : builder->getDoubleTy();
-    auto* type = types.primitive(single ? BaseType::TY_FLOAT32 : BaseType::TY_FLOAT, llvmType);
-    double value = 0.0;
+  Type* floatType = node->getFloatLiteralType();
+  if (node->getType() == TokenType::DOUBLE ||
+      (node->getType() == TokenType::INTEGER && floatType != nullptr)) {
+    // A float literal, or a number literal used as a `float` / `float32` (`area(2)`): a constant
+    // of that type, rounded once from the literal to the nearest value (subnormals and overflow to
+    // infinity included: std::stod threw on both, which ended the compiler).
+    bool const single = floatType != nullptr && floatType->is(BaseType::TY_FLOAT32);
+    auto* type = single ? types.primitive(BaseType::TY_FLOAT32, builder->getFloatTy())
+                        : types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
+    APFloat value(single ? APFloat::IEEEsingle() : APFloat::IEEEdouble());
     if (node->getType() == TokenType::DOUBLE) {
-      value = std::stod(node->getValue());
+      if (!value.convertFromString(node->getValue(), APFloat::rmNearestTiesToEven)) {
+        throw CodegenError(node->getSpan(), "Invalid float literal {}", node->getValue());
+      }
     } else if (auto bits = parseLesmaIntegerLiteralBits(node->getValue())) {
-      value = integerLiteralNeedsUnsigned64(node->getValue())
-                  ? static_cast<double>(*bits)
-                  : static_cast<double>(static_cast<long long>(*bits));
+      value.convertFromAPInt(llvm::APInt(64U, *bits),
+                             !integerLiteralNeedsUnsigned64(node->getValue()),
+                             APFloat::rmNearestTiesToEven);
     } else {
       throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
-    }
-    result = std::make_unique<Value>("", type, ConstantFP::get(llvmType, value));
-  } else if (node->getType() == TokenType::DOUBLE) {
-    auto* type = types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
-    // The nearest double, subnormals (`5e-324`) and overflow to infinity included: std::stod
-    // threw on both, which ended the compiler.
-    APFloat value(APFloat::IEEEdouble());
-    if (!value.convertFromString(node->getValue(), APFloat::rmNearestTiesToEven)) {
-      throw CodegenError(node->getSpan(), "Invalid float literal {}", node->getValue());
     }
     result = std::make_unique<Value>("", type, ConstantFP::get(theModule->getContext(), value));
   } else if (node->getType() == TokenType::INTEGER) {

@@ -1,0 +1,100 @@
+// A float literal takes the type `float32` wherever one is expected: declarations, arguments,
+// fields, list and dict elements, returns, and arithmetic or comparisons with a `float32`. It is
+// rounded once, from its text, to the nearest `float32`. `as` converts between the float types.
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+func half(x: float32) -> float32 {
+  return x * 0.5
+}
+
+func fallback() -> float32 {
+  return 2.5
+}
+
+func mixed(a: float32, b: float) -> float {
+  return a as float + b
+}
+
+class Particle {
+  var mass: float32 = 1.5
+  var speed: float32
+
+  func new(speed: float32) {
+    self.speed = speed
+  }
+
+  func scaled(factor: float32) -> float32 {
+    return self.speed * factor
+  }
+}
+
+class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+}
+
+var z: float32 = 0.1
+check("${z}", "0.1", 1)
+z += 0.5
+check("${z}", "0.6", 2)
+z = -2.25
+check("${z}", "-2.25", 3)
+check("${half(3.0)}", "1.5", 4)
+check("${fallback()}", "2.5", 5)
+check("${mixed(0.1, 0.1)}", "0.20000000149011612", 6)
+
+let p = Particle(4.0)
+check("${p.mass} ${p.speed} ${p.scaled(0.25)}", "1.5 4 1", 7)
+let boxed = Box<float32>(0.75)
+check("${boxed.value}", "0.75", 8)
+
+let xs: list<float32> = [1.0, 2.5, -0.125]
+check("${xs}", "[1, 2.5, -0.125]", 9)
+let weights: dict<str, float32> = {"a": 0.25}
+check("${weights["a"]}", "0.25", 10)
+let maybe: float32? = 1.5
+check("${maybe}", "1.5", 11)
+
+// Next to a `float32`, a literal is one too, so the result stays a `float32`.
+let w = z * 2.0
+let wide: float32 = w
+check("${wide}", "-4.5", 12)
+check("${0.5 * z}", "-1.125", 13)
+let small: float32 = 0.1
+check("${small == 0.1} ${small < 0.2}", "true true", 14)
+
+// Rounding: the nearest float32, overflow to infinity and underflow to zero included.
+let rounded: float32 = 16777217.0
+check("${rounded}", "16777216", 15)
+let third: float32 = 1.0 / 3.0
+check("${third}", "0.33333334", 16)
+let huge: float32 = 1e40
+check("${huge}", "inf", 17)
+let tiny: float32 = 1e-46
+check("${tiny}", "0", 18)
+
+// Conversions between the float types.
+let d: float = 0.1
+check("${d as float32}", "0.1", 19)
+check("${d as float32 as float}", "0.10000000149011612", 20)
+check("${0.0 / 0.0 as float32}", "nan", 21)
+check("${3.4e38 as float32}", "3.4e+38", 22)
+let back: float = small
+check("${back}", "0.10000000149011612", 23)
+print(small)
+
+// A literal typed by where it is used is converted straight from its text, extremes included.
+let subnormal: float = 5e-324
+check("${subnormal}", "5e-324", 24)
+let overflow: float = 1e400
+check("${overflow}", "inf", 25)
+let fromInt: float32 = 16777217
+check("${fromInt}", "16777216", 26)

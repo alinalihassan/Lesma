@@ -705,7 +705,10 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(std::unique_ptr<le
 
 auto Typechecker::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
-  Type* from = (result = node->getExpression()->accept(*this))->getType();
+  // The operand has no expected type of its own: in `let h: float32 = 0.1 as float32` the literal
+  // is a `float` that the cast converts.
+  visitExprWithExpectedType(result, node->getExpression(), nullptr);
+  Type* from = result->getType();
   Type* to = (result = node->getType()->accept(*this))->getType();
   Type* warningFrom = from;
   if (node->getExpression()->getLspFlowSensitiveType() != nullptr) {

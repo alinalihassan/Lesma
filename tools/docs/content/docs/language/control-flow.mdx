@@ -222,6 +222,43 @@ checking an even day
 even
 ```
 
+An arm can also leave instead of producing a value: an `exit(...)` call, or a block whose every path ends in `return`, `break` or `continue`. Such an arm has no value, so only the other arms decide the match's type:
+
+```les
+func describe(code: int) -> str {
+  return match code {
+    0 => "ok"
+    404 => {
+      print("not found, giving up")
+      return "missing"
+    }
+    else => "error ${code}"
+  }
+}
+
+print(describe(0))
+print(describe(404))
+
+for n in range(5) {
+  let label = match n % 2 {
+    0 => "even ${n}"
+    else => {
+      continue
+    }
+  }
+  print(label)
+}
+```
+
+```text
+ok
+not found, giving up
+missing
+even 0
+even 2
+even 4
+```
+
 Patterns can be values or enum variants. A value arm matches when the subject `==` the value: integer, float, `bool` and string literals (a negative number such as `-1` works too), tuples, list and dict literals (compared by value, so `[1, 2]` matches a list holding 1 then 2), and on a union or an optional, `null` or a value of one of its member types. A string arm matches when the text is equal. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
 
 ```les

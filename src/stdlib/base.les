@@ -1707,6 +1707,11 @@ export func print(num: float) {
   print("${num}")
 }
 
+/** Prints a 32-bit floating-point number followed by a newline (`0.1 as float32` prints 0.1). */
+export func print(num: float32) {
+  print("${num}")
+}
+
 /**
  * Prints the boolean value as "true" or "false".
  *

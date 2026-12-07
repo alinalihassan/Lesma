@@ -1,0 +1,4 @@
+// Only a literal takes the type float32: a `float` value needs `as`, since it may lose precision.
+let precise: float = 0.1
+let narrow: float32 = precise
+print(narrow)

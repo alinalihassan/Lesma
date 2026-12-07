@@ -1,0 +1,34 @@
+// A float32's text is the shortest that reads back as the same float32 (not as the double it
+// widens to), laid out as a float's is.
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+check("${0.1 as float32}", "0.1", 1)
+check("${3.14159265 as float32}", "3.1415927", 2)
+check("${100.0 as float32}", "100", 3)
+check("${-0.0 as float32}", "-0", 4)
+check("${1.0 / 0.0 as float32}", "inf", 5)
+check("${3.4028234663852886e38 as float32}", "3.4028235e+38", 6)
+check("${1.1754943508222875e-38 as float32}", "1.1754944e-38", 7)
+check("${1.401298464324817e-45 as float32}", "1e-45", 8)
+check("${16777216.0 as float32}", "16777216", 9)
+check("${0.00001234 as float32}", "1.234e-05", 10)
+
+// Every text reads back as the same float32, in at most 9 significant digits.
+var x: float32 = 1.0e-30
+var checked = 0
+while x < 1.0e30 {
+  let text = "${x}"
+  let back = text.parseFloat() ?? -1.0
+  if back as float32 != x {
+    print("round trip failed for ${text}")
+    exit(11)
+  }
+  x = x * 1.37
+  checked += 1
+}
+check("${checked > 100}", "true", 12)

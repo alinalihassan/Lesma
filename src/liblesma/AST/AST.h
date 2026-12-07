@@ -1356,6 +1356,9 @@ struct MatchArm {
   /// The typechecker's scope for this arm (its bindings and locals). Codegen fills in the same
   /// symbols, so code that resolves names through typechecker scopes (a `for` body) sees them.
   mutable SymbolTable* bodyScope = nullptr;
+  /// Whether the arm can finish with a value (the typechecker's answer). An arm that always
+  /// leaves (`return`, `break`, `continue`, `exit(...)`) yields nothing.
+  mutable bool fallsThrough = true;
 };
 
 class MatchExpr : public Node<MatchExpr, Expression, ASTKind::MatchExpr> {

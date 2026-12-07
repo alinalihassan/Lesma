@@ -1,0 +1,12 @@
+// An arm that returns does not constrain the match's type, but the arms that yield a value must
+// still fit it.
+func label(n: int) -> str {
+  return match n {
+    1 => {
+      return "one"
+    }
+    else => n
+  }
+}
+
+print(label(2))
