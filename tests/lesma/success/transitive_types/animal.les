@@ -1,0 +1,17 @@
+// A superclass two imports away from the test programs.
+export class Animal {
+  var name: str
+  var age: int = 3
+
+  func new(name: str) {
+    self.name = name
+  }
+
+  func speak() -> str {
+    return "${self.name} makes a sound"
+  }
+
+  func older(years: int) -> int {
+    return self.age + years
+  }
+}

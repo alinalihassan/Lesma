@@ -245,6 +245,25 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   return scopePtr;
 }
 
+auto Typechecker::adoptDeclaringModule(const std::string& declarationFilePath) -> bool {
+  if (declarationFilePath.empty() || declarationFilePath == mainFilePath) {
+    return false;
+  }
+  const std::string normPath = normalizeResolvedFilesystemPath(declarationFilePath);
+  if (importedModuleCache.contains(normPath)) {
+    return true;
+  }
+  // Only a finished analysis: the module may be the one being checked (an import cycle).
+  auto shared = programImports->find(normPath);
+  if (shared == programImports->end() || shared->second == nullptr ||
+      shared->second->rootScope == nullptr) {
+    return false;
+  }
+  mergeImportedSpecializations(*shared->second);
+  importedModuleCache[normPath] = shared->second;
+  return true;
+}
+
 auto Typechecker::mergeImportedSpecializations(const ImportedModuleAnalysis& imported) -> void {
   for (const auto& [ty, env] : imported.specializedTypeEnv) {
     if (ty->is(BaseType::TY_TRAIT_EXISTENTIAL)) {

@@ -1018,6 +1018,11 @@ auto Codegen::emitClassInstanceDataField(Value* classStructSym, llvm::Value* obj
                                          bool baseMayBeNonPointer)
     -> std::unique_ptr<lesma::Value> {
   lesma::Type* structTy = classStructSym->getType();
+  // A class of a module imported under an alias (`let h = m.C()`): its type may not have been
+  // lowered in this module yet.
+  if (structTy->getLlvmType() == nullptr) {
+    getOrCreateLlvmType(structTy);
+  }
   auto const fields = structTy->getFields();
   auto fieldIt = llvm::find_if(fields, [&field](Field* f) -> bool { return f->name == field; });
   if (fieldIt == fields.end()) {

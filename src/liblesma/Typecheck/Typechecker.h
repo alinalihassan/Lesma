@@ -301,6 +301,11 @@ class Typechecker final : public ASTVisitor {
   /** Typecheck an imported file and return its root scope (cached). Returns nullptr if path unknown
    * or typecheck fails. */
   auto getOrTypecheckImport(const std::string& absolutePath) -> SymbolTable*;
+  /** Makes the module declaring a type that reached this unit through another import one whose
+   *  scope this unit's lookups search (its methods are symbols of that scope), when the program
+   *  has already analyzed it. Its names do not become visible to the unit's code. Answers
+   *  whether the unit now has the module's analysis. */
+  auto adoptDeclaringModule(const std::string& declarationFilePath) -> bool;
 
   void loadImplicitStdModule(const std::string& moduleFilename);
   /** If \p exportedName is an exported variable in the module at \p resolvedPath, insert a
