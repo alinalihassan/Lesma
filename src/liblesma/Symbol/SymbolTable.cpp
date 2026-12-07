@@ -211,9 +211,6 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
       return argTy->isEqual(bindingIt->second) ||
              classOf(argTy)->isEqual(classOf(bindingIt->second));
     }
-    if (argTy->is(BaseType::TY_GENERIC) && genericName != argTy->getGenericName()) {
-      return false;
-    }
     genericBindings[genericName] = argTy;
     return true;
   }

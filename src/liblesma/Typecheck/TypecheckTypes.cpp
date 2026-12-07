@@ -856,6 +856,27 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
   inferGenericBindings(pattern, actual, bindings, span, activePairs);
 }
 
+auto Typechecker::inferGenericBindingsFromExpected(Type* pattern, Type* expected,
+                                                   std::unordered_map<std::string, Type*>& bindings,
+                                                   llvm::SMRange span) -> void {
+  if (pattern == nullptr || expected == nullptr) {
+    return;
+  }
+  std::unordered_map<std::string, Type*> hinted;
+  try {
+    inferGenericBindings(pattern, expected, hinted, span);
+  } catch (const TypeCheckError&) {
+    return;
+  }
+  for (const auto& [name, hint] : hinted) {
+    auto [it, inserted] = bindings.try_emplace(name, hint);
+    if (!inserted && hint != nullptr && it->second != nullptr && !it->second->isEqual(hint) &&
+        isLosslesslyAssignableTo(it->second, hint)) {
+      it->second = hint;
+    }
+  }
+}
+
 auto Typechecker::bindInferredGeneric(std::unordered_map<std::string, Type*>& bindings,
                                       const std::string& genericName, Type* actual,
                                       llvm::SMRange span) -> void {

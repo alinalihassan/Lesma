@@ -1,0 +1,6 @@
+// The expected result type does not override what the arguments bind: the mismatch is reported.
+func total(words: list<str>) -> str {
+  return words.map(func(s: str) -> int => s.len()).reduce(func(a: int, b: int) -> int => a + b, 0)
+}
+
+print(total(["a"]))

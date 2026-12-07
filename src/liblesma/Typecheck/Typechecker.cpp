@@ -308,7 +308,8 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
     }
     if (leftTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) ||
         rightTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {
-      if (leftTy != rightTy) {
+      // A call's class result is `*C`, a variable's `C`: the same class (`xs == f()`).
+      if (classPointeeOrSelf(leftTy) != classPointeeOrSelf(rightTy)) {
         // `for c in "abc"` yields bytes: `c == "a"` compares a uint8 with a str.
         bool const byteAndStr = (leftTy->is(BaseType::TY_INT) && isStdStrClassType(rightTy)) ||
                                 (rightTy->is(BaseType::TY_INT) && isStdStrClassType(leftTy));
@@ -2449,7 +2450,9 @@ auto Typechecker::visit(const StringInterpolation* node) -> std::unique_ptr<lesm
   }
   node->clearInterpolatedExprTypes();
   for (Expression* e : exprs) {
-    std::unique_ptr<lesma::Value> const value = e->accept(*this);
+    // Any value is written as text: what the string is expected to be says nothing about it.
+    std::unique_ptr<lesma::Value> value;
+    visitExprWithExpectedType(value, e, nullptr);
     Type* t = value != nullptr ? value->getType() : nullptr;
     if (!isAllowedStringInterpolationExprType(t)) {
       throw TypeCheckError(e->getSpan(), "Unsupported type in string interpolation: {}",
