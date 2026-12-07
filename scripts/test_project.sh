@@ -23,6 +23,8 @@ LESMA=$(cd "$(dirname -- "${LESMA}")" && pwd)/$(basename -- "${LESMA}")
 PROJECT="${REPO_ROOT}/tests/lesma/projects/hello"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/lesma-project-test.XXXXXX") || exit 1
 trap 'rm -rf "${WORK}"' EXIT
+# Nothing here may download or touch the real package store.
+export LESMA_PACKAGES_DIR="${WORK}/store" LESMA_PACKAGE_HOST="file://${WORK}/no-mirror"
 mkdir -p "${WORK}/empty" "${WORK}/broken"
 echo '{ "name": "broken" }' >"${WORK}/broken/les.jsonc"
 
@@ -93,7 +95,8 @@ expect "packages: a missing path" 1 'dependency "gone": directory not found' "${
 expect "packages: an unknown export" 1 'Package `shapes` has no export `nothing`: it exports `geometry`' "${ERRORS}/unknown-export" "${LESMA}" run
 expect "packages: dotted import of no dependency" 1 '`math` is not a dependency of package `not-a-dependency`' "${ERRORS}/not-a-dependency" "${LESMA}" run
 expect "packages: a package without lib" 1 'Package `dep` cannot be imported: its les.jsonc has no "lib"' "${ERRORS}/no-lib" "${LESMA}" run
-expect "packages: a GitHub dependency is not installed" 1 'Dependency `http` (alin/http@1.4.0) is not installed' "${ERRORS}/not-installed" "${LESMA}" compile -o "${WORK}/never"
+# GitHub dependencies are scripts/test_packages.sh's; here only that --offline never downloads.
+expect "packages: --offline with an empty store" 1 'were considered; run `lesma install` online' "${ERRORS}/not-installed" "${LESMA}" compile --offline -o "${WORK}/never"
 expect "packages: versions are minimums" 1 'ranges and operators such as' "${ERRORS}/range" "${LESMA}" run
 
 if [ "${fail_count}" -ne 0 ]; then
