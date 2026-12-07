@@ -17,8 +17,8 @@ let x = random.randFloat() // [0, 1)
 print("rolled ${roll}, x = ${x}")
 ```
 
-The module-level functions share one generator, seeded from the operating system
-(`/dev/urandom`, or the time and process id where that is missing) the first time you use it.
+The module-level functions share one generator, seeded from the operating system's random source
+(or from the time and process id, where that fails) the first time you use it.
 
 ## Reproducible sequences
 

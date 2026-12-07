@@ -17,6 +17,7 @@ fs.writeText(config, "mode=debug\n")
 fs.appendText(config, "verbose=true\n")
 
 let text = fs.readText(config) ?? ""
+print("${text.len()} bytes")
 let lines = fs.readLines(config)
 if lines is not null {
     for line in lines {
@@ -68,6 +69,7 @@ if names is not null {
     }
 }
 let everything = fs.walk("src")           // every file below src, recursively
+print("${everything.len()} files under src")
 ```
 
 ## Paths

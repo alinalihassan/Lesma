@@ -3,11 +3,9 @@
 // Integer results and randFloat() are computed in uint64 arithmetic only, so a given seed yields
 // the same sequence on every platform. gauss() goes through libm (log, sqrt, cos), whose last bit
 // may differ between C libraries.
-func extern fopen(path: cstr, mode: cstr) -> *int8
-
-func extern fclose(stream: *int8) -> int
-
-func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+// Fills a buffer of at most 256 bytes from the operating system's random source (macOS, glibc
+// 2.25+, and WASI's random_get under WebAssembly).
+func extern getentropy(buffer: *int8, length: int) -> int32
 
 func extern time(timer: int) -> int
 
@@ -49,7 +47,7 @@ export class Random {
   }
 
   /**
-   * Creates a generator seeded from the operating system (/dev/urandom), or from the time and
+   * Creates a generator seeded from the operating system's random source, or from the time and
    * process id where that is unavailable.
    */
   func new() {
@@ -217,16 +215,11 @@ export class Random {
   }
 }
 
-// Reads a seed from /dev/urandom; falls back to the time and process id where it is missing.
+// Reads a seed from the operating system; falls back to the time and process id where it fails.
 func entropySeed() -> int {
   var seed: int = 0
-  let fp = fopen("/dev/urandom", "rb")
-  if fp as int != 0 {
-    let read = fread(&seed as cstr, 8, 1, fp)
-    fclose(fp)
-    if read == 1 {
-      return seed
-    }
+  if getentropy(&seed as *int8, 8) == 0 as int32 {
+    return seed
   }
   return time(0) * 1000003 + getpid() as int
 }

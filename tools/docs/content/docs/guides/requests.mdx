@@ -12,7 +12,7 @@ install it with `curl` (the runtime package is enough).
 
 ## One-line requests
 
-```les
+```les nocheck
 import requests
 
 let r = requests.get("https://api.github.com/repos/alinalihassan/Lesma")
@@ -46,7 +46,7 @@ The other verbs work the same way: `requests.post(url, body)`, `requests.put`, `
 
 ## JSON and forms
 
-```les
+```les nocheck
 import requests
 from requests import Request
 from json import JsonValue
@@ -74,7 +74,7 @@ let login = Request("POST", "https://httpbin.org/post")
 
 `Request(method, url)` collects options and `send()` performs it:
 
-```les
+```les nocheck
 from requests import Request
 
 let r = Request("GET", "https://httpbin.org/get")
@@ -97,7 +97,7 @@ only).
 writes the body to a file as it arrives, so a large or binary file never has to fit in memory. The
 response's `text` and `content` are then empty; check `ok()`, since an error page is saved too:
 
-```les
+```les nocheck
 import requests
 
 let r = requests.download("https://www.python.org/static/img/python-logo.png", "logo.png")
@@ -111,7 +111,7 @@ if not r.ok() {
 A **`Session`** keeps a base URL, default headers and the cookies servers set, and reuses its
 connections:
 
-```les
+```les nocheck
 from requests import Session
 
 let api = Session("https://httpbin.org").header("X-Api-Key", "secret").timeout(10.0)

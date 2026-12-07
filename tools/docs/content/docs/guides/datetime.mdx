@@ -23,6 +23,7 @@ print("slept ${time.monotonic() - t0} s")
 let n0 = time.monotonicNanos()    // the same clock, in whole nanoseconds
 time.sleep(0.01)
 print("slept ${(time.monotonicNanos() - n0) / 1000000} ms")
+print("${started} s, ${ms} ms since 1970")
 ```
 
 The wall clock (`now`, `nowMillis`, `nowNanos`) can jump when the system clock is adjusted. The
@@ -43,6 +44,11 @@ let utc = DateTime.utcNow()
 let fromUnix = DateTime.fromUnix(1709289000)             // 2024-03-01T10:30:00Z
 let atOffset = DateTime.fromUnix(1709289000, 0, 3600)     // same instant, shown at +01:00
 let fromFloat = DateTime.fromTimestamp(time.now())        // fractional seconds, as time.now()
+print(launch.str())
+print(paris.str())
+print(atOffset.str())
+print(fromUnix.str())
+print(now.year() == utc.year() or fromFloat.year() > 2000)
 ```
 
 The constructor takes year, month, day, then optional hour, minute, second, nanosecond, and
@@ -68,6 +74,7 @@ from datetime import DateTime, Duration
 
 let meeting = DateTime(2024, 2, 28, 23, 30)
 let later = meeting + Duration.hours(1)            // 2024-02-29T00:30:00Z (leap day)
+print(later.str())
 let gap = DateTime(2025, 1, 1) - DateTime(2024, 12, 25)
 print(gap.str())                                   // 7d
 print("${gap.totalDays() as int} days, ${gap.totalHours()} hours")

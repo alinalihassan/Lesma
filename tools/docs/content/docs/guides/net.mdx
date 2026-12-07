@@ -10,7 +10,7 @@ HTTP use [requests](/docs/guides/requests) instead.
 
 ## A client
 
-```les
+```les nocheck
 import net
 
 match net.connect("example.com", 80, 5.0) {      // 5 s timeout for connect, reads and writes
@@ -36,7 +36,7 @@ keeps every byte.
 
 ## A server
 
-```les
+```les nocheck
 import net
 
 from net import TcpListener

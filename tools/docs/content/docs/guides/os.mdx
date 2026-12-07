@@ -5,7 +5,7 @@ description: |
   run other programs with the os module.
 ---
 
-```les
+```les nocheck
 import os
 ```
 
@@ -14,7 +14,7 @@ import os
 `os.args()` is the list of arguments after the program, the same whether you run the source or a
 compiled executable:
 
-```les
+```les nocheck
 import os
 
 // lesma run greet.les Ada   or   ./greet Ada
@@ -37,6 +37,7 @@ let home = os.env("HOME")                  // str?: null when it is not set
 let level = os.env("LOG_LEVEL") ?? "info"  // with a fallback
 os.setEnv("APP_MODE", "test")              // also seen by commands run below
 os.unsetEnv("APP_MODE")
+print("home: ${home ?? "unset"}, log level: ${level}")
 ```
 
 ## Running commands
@@ -56,6 +57,7 @@ if result.ok() {
 
 // A list of arguments is quoted for you, so spaces and quotes are safe:
 let listing = os.run(["ls", "-l", "My Documents"])
+print(listing.ok())
 ```
 
 Quote untrusted text yourself with `os.quote(arg)` when you build a command string. `os.shell(cmd)`
