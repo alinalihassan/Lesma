@@ -1,0 +1,85 @@
+// A generic function passes its own type parameters to other generic functions: a lambda
+// returning `U` matches `func() -> T`, so the generic overload is chosen over `func()`.
+import thread
+
+class Cell<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+}
+
+class Done {
+  func new() {}
+}
+
+func go(body: func()) -> Done {
+  body()
+  return Done()
+}
+
+func go<T>(body: func() -> T) -> Cell<T> {
+  return Cell<T>(body())
+}
+
+func local<U>(make: func() -> U) -> U {
+  let cell = go(func() -> U {
+      return make()
+    })
+  return cell.value
+}
+
+func wrap<U>(value: U) -> Cell<U> {
+  return Cell(value)
+}
+
+func swapped<A, B>(a: A, b: B) -> (B, A) {
+  return (b, a)
+}
+
+func pair<X, Y>(x: X, y: Y) -> (Y, X) {
+  return swapped(x, y)
+}
+
+func later<U>(make: func() -> U) -> U {
+  let task = thread.spawn(func() -> U {
+        return make()
+      })
+  return task.join()
+}
+
+func laterExplicit<U>(make: func() -> U) -> U {
+  let task = thread.spawn<U>(func() -> U {
+        return make()
+      })
+  return task.join()
+}
+
+var ran = Cell<int>(0)
+go(func() {
+    ran.value = 1
+  })
+if ran.value != 1 {
+  exit(1)
+}
+if local(func() -> int => 42) != 42 or local(func() -> str => "hi") != "hi" {
+  exit(2)
+}
+if wrap("w").value != "w" {
+  exit(3)
+}
+let p = pair(1, "one")
+if p[0] != "one" or p[1] != 1 {
+  exit(4)
+}
+if later(func() -> int => 7) != 7 or later(func() -> str => "s") != "s" {
+  exit(5)
+}
+if laterExplicit(func() -> int => 8) != 8 {
+  exit(6)
+}
+let squares = thread.parallelMap([1, 2, 3], func(x: int) -> int => x * x)
+if squares.str() != "[1, 4, 9]" {
+  exit(7)
+}

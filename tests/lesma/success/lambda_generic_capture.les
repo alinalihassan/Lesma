@@ -1,0 +1,31 @@
+// Generic lambdas capture like any other, with one environment for all their specializations.
+func check(ok: bool, code: int) {
+  if !ok {
+    exit(code)
+  }
+}
+
+func tagged(prefix: str) -> list<str> {
+  var count = 0
+  let label = func<T>(value: T) -> str {
+    count += 1
+    return "${prefix}${count}:${value}"
+  }
+  return [label(1), label("two"), label(3.5)]
+}
+
+func describe<U>(base: U) -> str {
+  let pairUp = func<T>(value: T) -> str => "${base}/${value}"
+  return pairUp(1) + " " + pairUp("x")
+}
+
+func twoTypes() -> int {
+  let id = func<T>(v: T, n: int) -> int => n
+  return id(1, 1) + id("a", 2)
+}
+
+let labels = tagged("#")
+check(labels[0] == "#1:1" and labels[1] == "#2:two" and labels[2] == "#3:3.5", 1)
+check(describe<int>(7) == "7/1 7/x", 2)
+check(describe<str>("s") == "s/1 s/x", 3)
+check(twoTypes() == 3, 4)

@@ -1,0 +1,5 @@
+// `m.f(...)` with arguments that no function `f` of the module takes is a type error, as for an
+// unqualified call. It used to be found only when code was generated, so an editor showed nothing.
+import math
+
+print(math.gcd(12, "eighteen"))

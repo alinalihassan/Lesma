@@ -33,7 +33,7 @@ class Pipe {
 
 class LoudPipe : Pipe {
   func new(stage: func(int) -> int) {
-    super.new(self, stage)
+    super.new(stage)
   }
 }
 

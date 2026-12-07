@@ -1,0 +1,2 @@
+// Tuples are compared with == and != only; they have no ordering.
+print((1, 2) < (1, 3))

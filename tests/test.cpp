@@ -706,7 +706,7 @@ class Named {
 }
 class Sub : Named {
   func new(name: str) {
-    super.new(self, name + "!")
+    super.new(name + "!")
   }
 }
 let a = P(1)
@@ -916,6 +916,43 @@ TEST(LexerTests, LexHexDigitEIsNotExponent) {
   EXPECT_EQ(tokens[3]->lexeme, "0x1e5");
 }
 
+TEST(LexerTests, LexDigitSeparators) {
+  for (auto const& [lit, type, value] :
+       std::initializer_list<std::tuple<std::string, TokenType, std::string>>{
+           {"1_000_000", TokenType::INTEGER, "1000000"},
+           {"0xFF_FF", TokenType::INTEGER, "0xFFFF"},
+           {"0b1010_1010", TokenType::INTEGER, "0b10101010"},
+           {"0o7_7", TokenType::INTEGER, "0o77"},
+           {"1_000.5", TokenType::DOUBLE, "1000.5"},
+           {"1_0.2_5e-1_0", TokenType::DOUBLE, "10.25e-10"}}) {
+    auto lexer = lex("var x = " + lit + "\n");
+    auto tokens = lexer->getTokens();
+
+    ASSERT_GE(tokens.size(), 5) << lit;
+    EXPECT_EQ(tokens[3]->type, type) << lit;
+    EXPECT_EQ(tokens[3]->lexeme, value) << lit;
+    EXPECT_EQ(tokens[4]->type, TokenType::NEWLINE) << lit;
+  }
+}
+
+TEST(LexerTests, LexMisplacedDigitSeparatorIsAnError) {
+  for (std::string const lit : {"1__000", "1000_", "0x_FF", "1_.5", "1._5", "1_e5", "1.5_"}) {
+    EXPECT_THROW((void) lex("var x = " + lit + "\n"), LexerError) << lit;
+  }
+}
+
+TEST(FormatterTests, FormatKeepsDeclarationsAsWritten) {
+  std::string const src =
+      "var a, b: int\n\nclass P {\n  var x, y: float\n  var m, n = (1, 2)\n}\n\n"
+      "let f = func(x: int, y: int = 2) => x + y\n";
+  EXPECT_EQ(format(src), src);
+}
+
+TEST(FormatterTests, FormatKeepsDigitSeparators) {
+  EXPECT_EQ(format("let x = 1_000_000 + 0xFF_FF\nlet y = 1_000.5\n"),
+            "let x = 1_000_000 + 0xFF_FF\nlet y = 1_000.5\n");
+}
+
 TEST(LexerTests, LexString) {
   auto lexer = lex("var s = \"hello\"\n");
   auto tokens = lexer->getTokens();
@@ -999,6 +1036,30 @@ TEST(ParserTests, ParseVarDecl) {
 
 TEST(ParserTests, ParseLetDecl) {
   EXPECT_NE(onlyStatementText("let x = 10\n").find("VarDecl"), std::string::npos);
+}
+
+TEST(ParserTests, SplitsMultiNameDeclarationsWithoutValues) {
+  // `var a, b: int` is one declaration per name, as are class fields declared together; a local
+  // with a value stays one destructuring declaration.
+  auto srcMgr = initializeSrcMgr("var a, b: int\nlet c, d = (1, 2)\nclass P {\n  var x, y: "
+                                 "float\n  var m, n: (int, str) = (1, \"s\")\n}\n");
+  Lexer lexer(srcMgr);
+  lexer.scanAll();
+  Parser parser(lexer.getTokens());
+  parser.parse();
+  std::vector<Statement*> const statements = parser.getAst()->getChildren();
+  ASSERT_EQ(statements.size(), 4U);
+  EXPECT_EQ(llvm::cast<VarDecl>(statements[1])->getIdentifier()->getValue(), "b");
+  EXPECT_EQ(llvm::cast<VarDecl>(statements[1])->getType()->getName(), "int");
+  EXPECT_EQ(llvm::cast<VarDecl>(statements[2])->getVarLiterals().size(), 2U);
+  auto const* cls = llvm::dyn_cast<Class>(statements[3]);
+  ASSERT_NE(cls, nullptr);
+  std::vector<VarDecl*> const fields = cls->getFields();
+  ASSERT_EQ(fields.size(), 4U);
+  EXPECT_EQ(fields[1]->getIdentifier()->getValue(), "y");
+  EXPECT_EQ(fields[1]->getType()->getName(), "float");
+  EXPECT_EQ(fields[3]->getType()->getName(), "str");
+  EXPECT_NE(fields[3]->getValue(), nullptr);
 }
 
 TEST(ParserTests, ParsesNewlineBeforeClosersWithoutTrailingComma) {
@@ -1469,6 +1530,15 @@ TEST(FormatterTests, FormatSourceSupportsValuePositionTypeReceivers) {
             "}\n");
 }
 
+TEST(TypecheckTests, SubstitutedUnionsAreNamedByTheirTypeArguments) {
+  // `dict<K, V>.get` returns `V?`: on a `dict<str, int>` that is an `int | null`, in messages too.
+  AnalysisResult const result = analyzeSource("let d = {\"a\": 1}\nlet g: str = d.get(\"a\")\n");
+  ASSERT_TRUE(result.hasErrors());
+  std::string const message = firstDiagnostic(result);
+  EXPECT_NE(message.find("int | null"), std::string::npos) << message;
+  EXPECT_EQ(message.find("V | null"), std::string::npos) << message;
+}
+
 TEST(TypecheckTests, TopLevelCodeUsesLaterFunctionsAndClasses) {
   // Analysis records errors and continues: a statement retried after the declarations must not
   // leave a stale error from its first attempt.
@@ -1892,6 +1962,57 @@ var nestedValue = holder.payload.value
   }
 
   EXPECT_TRUE(sawNestedValueAccess);
+}
+
+TEST(AnalysisIndexTests, UsesOfGenericCodeCarryTheirTypeArguments) {
+  constexpr auto source = R"(class Box<T> {
+    var val: T
+
+    func new(v: T) {
+        self.val = v
+    }
+    func getVal() -> T {
+        return self.val
+    }
+}
+
+func identity<U>(x: U) -> U {
+    return x
+}
+
+var intBox = Box(42)
+let a = intBox.getVal()
+let b = intBox.val
+let c = identity("hi")
+)";
+
+  AnalysisResult const result = analyzeSource(source);
+  ASSERT_FALSE(result.hasErrors()) << firstDiagnostic(result);
+
+  // What hover shows for each use outside the class: `func() -> int`, `int` and
+  // `func(str) -> str` (inside it, `self.val` is a `T`).
+  auto useOf = [&](const std::string& name) -> lesma::Type* {
+    for (const IndexedSymbolOccurrence& occurrence : result.index.symbolOccurrences) {
+      if (occurrence.name == name && occurrence.dotBase != std::optional<std::string>("self") &&
+          (occurrence.modifiers & analysis_index_modifier::DECLARATION) == 0U &&
+          occurrence.flowSensitiveType != nullptr) {
+        return occurrence.flowSensitiveType;
+      }
+    }
+    return nullptr;
+  };
+  lesma::Type* getVal = useOf("getVal");
+  ASSERT_NE(getVal, nullptr);
+  ASSERT_TRUE(getVal->is(BaseType::TY_FUNCTION));
+  EXPECT_TRUE(getVal->getReturnType()->is(BaseType::TY_INT));
+  lesma::Type* val = useOf("val");
+  ASSERT_NE(val, nullptr);
+  EXPECT_TRUE(val->is(BaseType::TY_INT));
+  lesma::Type* identity = useOf("identity");
+  ASSERT_NE(identity, nullptr);
+  ASSERT_TRUE(identity->is(BaseType::TY_FUNCTION));
+  EXPECT_FALSE(identity->getReturnType()->is(BaseType::TY_GENERIC));
+  EXPECT_FALSE(identity->getFields().front()->type->is(BaseType::TY_GENERIC));
 }
 
 TEST(AnalysisIndexTests, ImportedModulesAreIndexedDuringTypecheck) {

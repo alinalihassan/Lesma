@@ -258,7 +258,7 @@ print(counter.count)
 2
 ```
 
-A subclass names its parent after `:`. Its `new` calls the parent's with `super.new(self, ...)`, and
+A subclass names its parent after `:`. Its `new` calls the parent's with `super.new(...)`, and
 a method that replaces an inherited one is marked `overload`.
 
 ```les
@@ -279,7 +279,7 @@ class Rect : Shape {
   let height: float
 
   func new(width: float, height: float) {
-    super.new(self, "rect")
+    super.new("rect")
     self.width = width
     self.height = height
   }

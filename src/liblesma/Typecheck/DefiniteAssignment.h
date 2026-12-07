@@ -84,6 +84,8 @@ private:
 
   auto block(const Compound* body) -> void;
   auto statement(const Statement* node) -> void;
+  /** `lhs op rhs` (a null \p rhs was evaluated already): reads, then what the target assigns. */
+  auto assignTarget(const Expression* lhs, TokenType op, const Expression* rhs) -> void;
   auto expression(const Expression* node) -> void;
   auto expressions(NodeList<Expression> nodes) -> void;
   auto call(const FuncCall* node) -> void;

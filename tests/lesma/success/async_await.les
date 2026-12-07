@@ -84,14 +84,14 @@ if await countLeaves(11) != 2048 {
 }
 
 // Arguments stay alive for as long as the function runs, and defers run before it is done.
-async func joinWords(separator: str, words: list<str>) -> str {
+async func joinWords(words: list<str>, separator: str) -> str {
   defer words.clear()
   let lengths = await pair(words.len())
   return separator.join(words) + "${lengths[0]}"
 }
 
 var words = ["a", "b", "c"]
-if await joinWords("-", words) != "a-b-c3" or words.len() != 0 {
+if await joinWords(words, "-") != "a-b-c3" or words.len() != 0 {
   exit(8)
 }
 

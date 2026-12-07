@@ -97,15 +97,101 @@ print("min ${smallest}, max ${largest}")
 min 1, max 9
 ```
 
-`dict.items()` returns its entries as a list of `(key, value)` tuples:
+A `for` loop takes each item apart the same way when you give it several names, one per element:
 
 ```les
-let scores = {"ana": 3, "bo": 5}
-for item in scores.items() {
-  let name, score = item
+let scores = [("ana", 3), ("bo", 5)]
+for name, score in scores {
   print("${name}: ${score}")
 }
 ```
+
+```text
+ana: 3
+bo: 5
+```
+
+Looping over a dict with two names visits its entries as `(key, value)` pairs, in insertion order,
+and `dict.items()` returns the same pairs as a list:
+
+```les
+let ages = {"ana": 31, "bo": 25}
+for name, age in ages {
+  print("${name} is ${age}")
+}
+```
+
+```text
+ana is 31
+bo is 25
+```
+
+## Assigning several values at once
+
+`a, b = x, y` assigns each target its value. Every value on the right is evaluated before any
+target changes, so swapping two variables needs no temporary. The targets can be variables, fields
+or list elements, and the right-hand side can also be a single tuple:
+
+```les
+var a = 1
+var b = 2
+a, b = b, a
+print("${a} ${b}")
+
+var xs = [10, 20, 30]
+xs[0], xs[2] = xs[2], xs[0]
+print(xs)
+
+var prev = 0
+var cur = 1
+for _ in [1, 2, 3, 4, 5] {
+  prev, cur = cur, prev + cur
+}
+print(cur)
+```
+
+```text
+2 1
+[30, 20, 10]
+8
+```
+
+The number of values must match the number of targets, and only `=` can assign several targets.
+
+## Printing and comparing
+
+A tuple prints as its elements in parentheses, with strings quoted, both with `print` and inside
+string interpolation. It can be printed when all its elements can:
+
+```les
+let entry = ("ana", 31, true)
+print(entry)
+print("entry: ${entry}")
+print([(1, 2), (3, 4)])
+```
+
+```text
+("ana", 31, true)
+entry: ("ana", 31, true)
+[(1, 2), (3, 4)]
+```
+
+`==` and `!=` compare two tuples of the same size element by element, each pair as `==` would
+compare it (strings by content, class objects through their `==` operator or by identity):
+
+```les
+let a = (1, "x")
+print(a == (1, "x"))
+print(a != (2, "x"))
+```
+
+```text
+true
+true
+```
+
+Comparing tuples of different sizes, or elements that cannot be compared, is a compile error.
+Tuples have no ordering: `<` and `>` on tuples are errors.
 
 ## Tuples are values
 
@@ -115,18 +201,12 @@ a new tuple and assign it to a `var`:
 ```les
 var position = (0, 0)
 position = (position[0] + 1, position[1] + 2)
-print(position[0])
-print(position[1])
+print(position)
 ```
 
-Some things you might expect from other languages are not available:
-
-| You might write | Instead |
-|-----------------|---------|
-| `print(t)` or `"${t}"` | Print the elements: `"${t[0]}, ${t[1]}"` |
-| `t1 == t2` | Compare the elements one by one |
-| `a, b = b, a` (swap) | `let tmp = a`, then `a = b` and `b = tmp` |
-| `for k, v in pairs` | `for item in pairs { let k, v = item ... }` |
+```text
+(1, 2)
+```
 
 When the elements have meanings worth naming, or you need methods, a [class](/docs/language/classes)
 is usually clearer than a tuple.

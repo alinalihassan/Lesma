@@ -1,0 +1,86 @@
+// A free function whose first parameter is a specialized generic class is a plain function: the
+// class's type arguments do not leak into the generic code it calls.
+class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+}
+
+func first<T>(items: list<T>) -> T {
+  return items[0]
+}
+
+func total(words: list<str>) -> int {
+  return words.map(func(s: str) -> int => s.len()).reduce(func(a: int, b: int) -> int => a + b, 0)
+}
+
+func lengths(words: list<str>) -> list<int> {
+  return words.map(func(s: str) -> int => s.len())
+}
+
+func firstNumber(words: list<str>, numbers: list<int>) -> int {
+  return first(numbers) + first(words).len()
+}
+
+func unbox(box: Box<str>, n: int) -> int {
+  let numbers = [n, n * 2]
+  return numbers
+    .map(func(x: int) -> int => x + box.value.len())
+    .reduce(func(a: int, b: int) -> int => a + b, 0)
+}
+
+// What the context expects of an expression is not what its parts are: neither a receiver nor an
+// interpolated value is a `str` because the result is.
+func describe(words: list<str>) -> str {
+  return "${first(words)}: ${words.map(func(s: str) -> int => s.len()).reduce(func(a: int, b: int) -> int => a + b, 0)}"
+}
+
+func longest(words: list<str>) -> bool {
+  return words.map(func(s: str) -> int => s.len()).reduce(func(a: int, b: int) -> int => a + b, 0)
+    > 2
+}
+
+func firstLength(words: list<str>) -> int {
+  return words.map(func(s: str) -> int => s.len())[0]
+}
+
+if total(["a", "bb"]) != 3 {
+  exit(1)
+}
+if lengths(["a", "bbb"]).str() != "[1, 3]" {
+  exit(2)
+}
+if firstNumber(["abc"], [4]) != 7 {
+  exit(3)
+}
+if unbox(Box<str>("abc"), 1) != 9 {
+  exit(4)
+}
+if describe(["x", "yy"]) != "x: 3" {
+  exit(5)
+}
+if not longest(["ab", "c"]) {
+  exit(6)
+}
+if firstLength(["abcd"]) != 4 {
+  exit(7)
+}
+let small: bool = [1, 2]
+  .map(func(x: int) -> int => x * 2)
+  .reduce(func(a: int, b: int) -> int => a + b, 0)
+  < 10
+if not small {
+  exit(8)
+}
+
+// A call's class result compares with a variable of the class (by identity, for a list).
+let shared = ["s"]
+
+func same() -> list<str> {
+  return shared
+}
+if shared != same() or same() != shared {
+  exit(9)
+}

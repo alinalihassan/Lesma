@@ -1,0 +1,6 @@
+// Fields declared together take one type, or a tuple literal with a value for each.
+class C {
+  var a, b: int = 5
+}
+
+print(C(1, 2).a)

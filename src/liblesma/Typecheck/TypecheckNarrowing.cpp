@@ -137,6 +137,18 @@ auto Typechecker::rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value* {
   return nullptr;
 }
 
+auto Typechecker::markStorageRootReassigned(Expression* lhs) -> void {
+  // `t.x = v` changes a value held in the variable itself: an assignment to it, for the lambdas
+  // that share it. Through a reference (an object, a list) the variable is unchanged.
+  Value* root = rootStorageSymbolForAssignmentLhs(lhs);
+  if (root == nullptr || !root->getMutability() || root->getType() == nullptr ||
+      (!llvm::isa<Literal>(lhs) &&
+       (TypeUtils::isArcReferenceType(root->getType()) || root->getType()->is(BaseType::TY_PTR)))) {
+    return;
+  }
+  root->getCaptureOrigin()->setReassigned(true);
+}
+
 auto Typechecker::assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& result,
                                                  const DotOp* lhs, Type* fallbackType) -> Type* {
   if (lhs == nullptr) {
@@ -496,15 +508,17 @@ auto Typechecker::eraseNarrowingAssignedIn(const std::vector<Statement*>& statem
       return;
     }
     if (auto* assign = llvm::dyn_cast_if_present<Assignment>(stmt)) {
-      Value* root = rootStorageSymbolForAssignmentLhs(assign->getLeftHandSide());
-      if (root == nullptr) {
-        narrowing.clear(); // unknown storage: keep nothing
-        return;
+      for (Expression* target : assign->getTargets()) {
+        Value* root = rootStorageSymbolForAssignmentLhs(target);
+        if (root == nullptr) {
+          narrowing.clear(); // unknown storage: keep nothing
+          return;
+        }
+        const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(root);
+        std::erase_if(narrowing, [&rootKey](const auto& entry) {
+          return UnionNarrowingStableKey::rootsEqual(entry.first, rootKey);
+        });
       }
-      const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(root);
-      std::erase_if(narrowing, [&rootKey](const auto& entry) {
-        return UnionNarrowingStableKey::rootsEqual(entry.first, rootKey);
-      });
     } else if (auto* comp = llvm::dyn_cast_if_present<Compound>(stmt)) {
       eraseNarrowingAssignedIn(comp->getChildren(), narrowing);
     } else if (auto* ifStmt = llvm::dyn_cast_if_present<If>(stmt)) {

@@ -1,0 +1,13 @@
+class A {
+  let id: int
+}
+
+class B {
+  var id: int = 2
+}
+
+func reset(v: A | B) {
+  v.id = 0
+}
+
+reset(B())

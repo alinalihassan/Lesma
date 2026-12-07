@@ -1,0 +1,4 @@
+// Each value must be assignable to its target.
+var a = 1
+var b = "s"
+a, b = b, a

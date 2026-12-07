@@ -453,7 +453,128 @@ auto Codegen::specializeInterpolatedType(lesma::Type* exprTy) -> lesma::Type* {
 auto Codegen::emitDisplayStrCall(llvm::SMRange span, lesma::Value* value)
     -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
+  if (hasStructuralText(value->getType())) {
+    return emitStructuralText(span, value, pointeeOrSelf(value->getType()));
+  }
   return callMethodByName(result, span, value, "str", {});
+}
+
+auto Codegen::hasStructuralText(lesma::Type* type) -> bool {
+  type = pointeeOrSelf(type);
+  if (type == nullptr) {
+    return false;
+  }
+  // An enum with a `str()` of its own is written with it.
+  return type->is(BaseType::TY_TUPLE) ||
+         (type->is(BaseType::TY_ENUM) && !classDeclaresOperator(type, "str"));
+}
+
+auto Codegen::emitTextConcat(llvm::SMRange span, std::unique_ptr<lesma::Value> text,
+                             std::unique_ptr<lesma::Value> tail) -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  std::string const opPlus = std::string{*OperatorUtils::getBinaryOperatorName(TokenType::PLUS)};
+  return callMethodByName(result, span, text.get(), opPlus, {tail.get()});
+}
+
+auto Codegen::emitParenthesizedText(llvm::SMRange span, const std::string& name,
+                                    const std::vector<lesma::Type*>& partTypes,
+                                    const std::vector<llvm::Value*>& parts, lesma::Type* strClass)
+    -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> text = emitBoxedStrLiteralText(span, name + "(", strClass);
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (i > 0) {
+      text = emitTextConcat(span, std::move(text), emitBoxedStrLiteralText(span, ", ", strClass));
+    }
+    lesma::Type* partType = partTypes[i];
+    getOrCreateLlvmType(partType);
+    // Borrowed from the value being written.
+    auto part = std::make_unique<Value>("", classAsPointerType(partType), parts[i]);
+    text = emitTextConcat(span, std::move(text),
+                          emitInterpolationValueToBoxedStr(span, std::move(part), partType,
+                                                           strClass, /*quoteStrings=*/true));
+  }
+  // `(1,)` is how a one-element tuple is written; an enum's single payload is `Some(1)`.
+  std::string const close = name.empty() && parts.size() == 1U ? ",)" : ")";
+  return emitTextConcat(span, std::move(text), emitBoxedStrLiteralText(span, close, strClass));
+}
+
+auto Codegen::emitStructuralText(llvm::SMRange span, lesma::Value* value, lesma::Type* type)
+    -> std::unique_ptr<lesma::Value> {
+  std::unique_ptr<lesma::Value> result;
+  lesma::Type* strClass = resolveBuiltinStrClass();
+  if (strClass == nullptr) {
+    throw CodegenError(span, "No str class to write {} with", type->toString());
+  }
+  llvm::Type* llvmType = getOrCreateLlvmType(type);
+  llvm::Value* aggregate = value->getLlvmValue();
+  if (aggregate->getType()->isPointerTy()) {
+    aggregate = builder->CreateLoad(llvmType, aggregate, "text.value");
+  }
+  if (type->is(BaseType::TY_TUPLE)) {
+    std::vector<lesma::Type*> partTypes;
+    std::vector<llvm::Value*> parts;
+    std::vector<Field*> const fields = type->getFields();
+    for (unsigned i = 0; i < fields.size(); ++i) {
+      partTypes.push_back(substituteCurrentGenerics(fields[i]->type));
+      parts.push_back(builder->CreateExtractValue(aggregate, {i}, "text.part"));
+    }
+    return emitParenthesizedText(span, "", partTypes, parts, strClass);
+  }
+
+  // An enum: the variant's name (`Red`), with its payloads in parentheses (`Circle(1.5)`), as
+  // Rust's `{:?}` and Swift write them.
+  auto substitute = [this, type, &result](lesma::Type* payloadType) -> lesma::Type* {
+    if (!currentGenericTypes.empty()) {
+      return substituteTypeForSpecializationEnv(payloadType, currentGenericTypes);
+    }
+    if (const auto* env = specializedNominalEnvFor(result, type); env != nullptr) {
+      return substituteTypeForSpecializationEnv(payloadType, *env);
+    }
+    return payloadType;
+  };
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  llvm::AllocaInst* slot = createAllocaInEntry(parentFn, llvmType, "text.enum");
+  builder->CreateStore(aggregate, slot);
+  llvm::Value* tag = emitTagLoad(type, slot, "text.tag");
+  auto variants = type->getEnumVariants();
+  llvm::BasicBlock* invalidBlock = createBlock("text.enum.invalid", parentFn);
+  llvm::BasicBlock* mergeBlock = createBlock("text.enum.done", parentFn);
+  auto* dispatch = builder->CreateSwitch(tag, invalidBlock, static_cast<unsigned>(variants.size()));
+  std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incomings;
+  for (unsigned index = 0; index < variants.size(); ++index) {
+    const EnumVariant* variant = variants[index];
+    llvm::BasicBlock* variantBlock = createBlock("text.enum." + variant->name, parentFn);
+    dispatch->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tag->getType(), index)),
+                      variantBlock);
+    builder->SetInsertPoint(variantBlock);
+    std::unique_ptr<lesma::Value> text;
+    if (variant->payloadTypes.empty()) {
+      text = emitBoxedStrLiteralText(span, variant->name, strClass);
+    } else {
+      llvm::Value* payload = emitEnumPayloadLoadFromSlot(slot, type, index);
+      std::vector<lesma::Type*> partTypes;
+      std::vector<llvm::Value*> parts;
+      bool const single = variant->payloadTypes.size() == 1U;
+      for (unsigned i = 0; i < variant->payloadTypes.size(); ++i) {
+        partTypes.push_back(substitute(variant->payloadTypes[i]));
+        parts.push_back(single ? payload : builder->CreateExtractValue(payload, {i}));
+      }
+      text = emitParenthesizedText(span, variant->name, partTypes, parts, strClass);
+    }
+    incomings.emplace_back(text->getLlvmValue(), builder->GetInsertBlock());
+    builder->CreateBr(mergeBlock);
+  }
+  builder->SetInsertPoint(invalidBlock);
+  builder->CreateUnreachable();
+  builder->SetInsertPoint(mergeBlock);
+  llvm::PHINode* phi =
+      builder->CreatePHI(builder->getPtrTy(), static_cast<unsigned>(incomings.size()), "text.enum");
+  for (const auto& [text, block] : incomings) {
+    phi->addIncoming(text, block);
+  }
+  auto out = std::make_unique<Value>("", strClass, phi);
+  out->setArcOwnedValue(true);
+  return out;
 }
 
 auto Codegen::emitOptionalText(lesma::Value* optional, lesma::Type* payloadTy,
@@ -517,7 +638,7 @@ auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, 
         [&] { return builder->CreateGlobalString("null"); });
   }
   if (exprTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
-                       BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY})) {
+                       BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY, BaseType::TY_TUPLE})) {
     // Display: the C string of `value.str()`, which has to outlive it, so the box is kept.
     auto text = emitDisplayStrCall(span, v);
     return callMethodByName(result, span, text.get(), "cstr", {})->getLlvmValue();
@@ -527,8 +648,8 @@ auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, 
 
 auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
                                                std::unique_ptr<lesma::Value> value,
-                                               lesma::Type* valueTy, lesma::Type* strClass)
-    -> std::unique_ptr<lesma::Value> {
+                                               lesma::Type* valueTy, lesma::Type* strClass,
+                                               bool quoteStrings) -> std::unique_ptr<lesma::Value> {
   // Every path hands back a +1 box, so the optional's two arms can meet in one phi.
   auto owned = [this](std::unique_ptr<lesma::Value> box) -> std::unique_ptr<lesma::Value> {
     if (!box->getArcOwnedValue()) {
@@ -538,6 +659,12 @@ auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
     return box;
   };
   if (isStrBoxLesmaType(valueTy)) {
+    if (quoteStrings) {
+      std::unique_ptr<lesma::Value> result;
+      auto quoted = owned(callMethodByName(result, span, value.get(), "__quoted", {}));
+      releaseOwnedTemporary(value.get());
+      return quoted;
+    }
     return owned(std::move(value));
   }
   if (lesma::Type* payloadTy = getOptionalPayloadType(valueTy); payloadTy != nullptr) {
@@ -546,8 +673,8 @@ auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
         value.get(), payloadTy,
         [&](std::unique_ptr<lesma::Value> payload) {
           payload->setArcOwnedValue(false); // borrowed from the optional
-          auto text =
-              emitInterpolationValueToBoxedStr(span, std::move(payload), payloadTy, strClass);
+          auto text = emitInterpolationValueToBoxedStr(span, std::move(payload), payloadTy,
+                                                       strClass, quoteStrings);
           textType = text->getType();
           return text->getLlvmValue();
         },
@@ -558,7 +685,7 @@ auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
     return out;
   }
   if (valueTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
-                        BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY})) {
+                        BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY, BaseType::TY_TUPLE})) {
     auto text = owned(emitDisplayStrCall(span, value.get()));
     releaseOwnedTemporary(value.get());
     return text;

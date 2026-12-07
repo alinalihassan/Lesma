@@ -242,7 +242,8 @@ auto Codegen::emitParameterDebugDeclare(llvm::Function* fn, llvm::Value* storage
 }
 
 auto Codegen::emitAutoVarDebugDeclare(llvm::AllocaInst* allocaInst, llvm::StringRef name,
-                                      SMRange span, llvm::Instruction* insertBefore) -> void {
+                                      SMRange span, llvm::Instruction* insertBefore,
+                                      llvm::Type* boxedValueType) -> void {
   if (!emitDebugInfo || diBuilder == nullptr) {
     return;
   }
@@ -251,11 +252,16 @@ auto Codegen::emitAutoVarDebugDeclare(llvm::AllocaInst* allocaInst, llvm::String
     return;
   }
   auto const [file, line] = debugFileAndLine(span);
-  DIType* ty = getDiTypeForLlvmType(allocaInst->getAllocatedType());
+  DIType* ty = getDiTypeForLlvmType(boxedValueType != nullptr ? boxedValueType
+                                                              : allocaInst->getAllocatedType());
   DILocalVariable* v = diBuilder->createAutoVariable(sp, name, file, line, ty);
   DILocation* dl = DILocation::get(allocaInst->getContext(), line, 0, sp);
+  llvm::SmallVector<uint64_t, 1> ops;
+  if (boxedValueType != nullptr) {
+    ops.push_back(llvm::dwarf::DW_OP_deref);
+  }
   // Before \p insertBefore, else right after the alloca.
-  diBuilder->insertDeclare(allocaInst, v, diBuilder->createExpression(), dl,
+  diBuilder->insertDeclare(allocaInst, v, diBuilder->createExpression(ops), dl,
                            InsertPosition(insertBefore != nullptr
                                               ? insertBefore->getIterator()
                                               : std::next(allocaInst->getIterator())));
@@ -540,8 +546,10 @@ auto Codegen::defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_
   auto* savedSelfForFnBody = selfSymbol;
   // The formal receiver's class (`self`, or `cls` for static methods): its type parameters (`T` on
   // `Cell<T>`) apply to the body too; `specializationEnvs` may only hold the method's own.
+  // A free function whose first parameter is a class (`total(words: list<str>)`) has no receiver:
+  // only a method's first parameter is `self`.
   Type* classTy = cls != nullptr ? receiverClassType(cls->getType()) : nullptr;
-  if (classTy == nullptr) {
+  if (classTy == nullptr && fn->getDeclarationKind() == ValueDeclarationKind::METHOD) {
     classTy = firstParameterClassType(fn);
   }
   auto clsEnv =
@@ -617,8 +625,8 @@ auto Codegen::defineSpecializedMethodOrStub(std::unique_ptr<lesma::Value>& resul
     auto* fn = llvm::cast<Function>(value->getLlvmValue());
     std::string method = node->getName();
     if (auto fields = value->getType()->getFields();
-        !fields.empty() && fields.front()->type != nullptr &&
-        fields.front()->type->getElementType() != nullptr) {
+        value->getDeclarationKind() == ValueDeclarationKind::METHOD && !fields.empty() &&
+        fields.front()->type != nullptr && fields.front()->type->getElementType() != nullptr) {
       method = fields.front()->type->getElementType()->getDisplayName() + "." + method;
     }
     replaceBodyWithRuntimeError(fn, fmt::format("`{}` is not available: {}", method, err.what()));

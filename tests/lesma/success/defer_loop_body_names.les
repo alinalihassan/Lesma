@@ -1,0 +1,62 @@
+// A `defer` in a loop body uses the loop variable and the body's names of its own pass.
+func find(items: list<str>, wanted: str) -> int {
+  for i in range(items.len()) {
+    let item = items[i]
+    defer print("checked ${item}")
+    if item == wanted {
+      return i
+    }
+  }
+  return -1
+}
+
+func grid() {
+  for row in range(2) {
+    defer print("row ${row} done")
+    for col in range(2) {
+      let cell = row * 10 + col
+      defer print("cell ${cell}")
+    }
+  }
+}
+
+func passes() {
+  for i in range(3) {
+    let label = "item ${i}"
+    defer print("done ${label}")
+    if i == 1 {
+      continue
+    }
+    print("work ${label}")
+  }
+  var n = 0
+  while n < 3 {
+    let square = n * n
+    defer print("while ${square}")
+    n += 1
+    if n == 2 {
+      break
+    }
+  }
+}
+
+func shadowing() {
+  var total = -1
+  for k in range(2) {
+    var total = k * 100
+    defer print("total ${total}")
+    total += 1
+  }
+  print("outer ${total}")
+}
+
+if find(["a", "b", "c"], "b") != 1 {
+  exit(1)
+}
+grid()
+passes()
+shadowing()
+for name in ["x", "y"] {
+  defer print("top ${name}")
+  print(name)
+}

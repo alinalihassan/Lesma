@@ -138,6 +138,12 @@ public:
   /** Whether \p type is or mentions (in arguments, elements, fields) a generic parameter. */
   [[nodiscard]] static auto typeContainsGeneric(Type* type) -> bool;
 
+  /** Whether an argument of type \p argTy fits a parameter of type \p formalTy (as overload
+   *  lookup decides), binding the generic parameters it mentions in \p genericBindings. */
+  static auto matchGenericParameter(Type* formalTy, Type* argTy,
+                                    std::unordered_map<std::string, Type*>& genericBindings,
+                                    FunctionLookupKind lookupKind) -> bool;
+
 private:
   using ActivePairs = llvm::SmallVector<std::pair<Type*, Type*>, 8>;
 
@@ -170,9 +176,6 @@ private:
   [[nodiscard]] static auto receiverClassTypeForMethodFn(Type* fnTy) -> Type*;
   [[nodiscard]] static auto rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> int;
 
-  static auto matchGenericParameter(Type* formalTy, Type* argTy,
-                                    std::unordered_map<std::string, Type*>& genericBindings,
-                                    FunctionLookupKind lookupKind) -> bool;
   static auto matchGenericParameter(Type* formalTy, Type* argTy,
                                     std::unordered_map<std::string, Type*>& genericBindings,
                                     FunctionLookupKind lookupKind, ActivePairs& activePairs)

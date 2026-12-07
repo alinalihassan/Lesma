@@ -175,6 +175,31 @@ public:
   /** Lambda body shadow slot; non-null ⇒ load this binding from the closure env. */
   [[nodiscard]] auto getClosureSlotOuter() const -> Value* { return closureSlotOuter; }
   auto setClosureSlotOuter(Value* outer) -> void { closureSlotOuter = outer; }
+  /** The variable a (possibly nested) lambda's shadow stands for: itself when not a shadow. */
+  [[nodiscard]] auto getCaptureOrigin() -> Value* {
+    Value* origin = this;
+    while (origin->closureSlotOuter != nullptr) {
+      origin = origin->closureSlotOuter;
+    }
+    return origin;
+  }
+  /** A local variable a lambda captures (set on the declared variable, not on the lambda's shadow
+   *  of it). */
+  [[nodiscard]] auto isCapturedByLambda() const -> bool { return capturedByLambda; }
+  auto setCapturedByLambda(bool v) -> void { capturedByLambda = v; }
+  /** A variable assigned after its declaration (or whose address is taken). */
+  [[nodiscard]] auto isReassigned() const -> bool { return reassigned; }
+  auto setReassigned(bool v) -> void { reassigned = v; }
+  /** Captured and reassigned: the enclosing function and every lambda that captures it share one
+   *  heap box, so they all see each other's assignments. */
+  [[nodiscard]] auto needsSharedBox() const -> bool { return capturedByLambda && reassigned; }
+  /** Codegen: the LLVM value is the payload of an ARC box (the box's own pointer) rather than a
+   *  stack slot; a lambda capturing this symbol captures the box. */
+  [[nodiscard]] auto isStoredInBox() const -> bool { return storedInBox; }
+  auto setStoredInBox(bool v) -> void { storedInBox = v; }
+  /** The name a lambda has inside its own body (LambdaExpr::getSelfName): the lambda itself. */
+  [[nodiscard]] auto isLambdaSelfReference() const -> bool { return lambdaSelfReference; }
+  auto setLambdaSelfReference(bool v) -> void { lambdaSelfReference = v; }
   /** Function values stored as `{ code*, env* }` (env null when no captures). */
   [[nodiscard]] auto getStoresFuncValuePair() const -> bool { return storesFuncValuePair; }
   auto setStoresFuncValuePair(bool v) -> void { storesFuncValuePair = v; }
@@ -222,6 +247,10 @@ private:
   Type* memberDeclaredInClass = nullptr;
   std::vector<Value*> closureCaptureOuters;
   Value* closureSlotOuter = nullptr;
+  bool capturedByLambda = false;
+  bool reassigned = false;
+  bool storedInBox = false;
+  bool lambdaSelfReference = false;
   bool storesFuncValuePair = false;
   const LambdaExpr* originLambdaExpr = nullptr;
   bool arcOwnedValue = false;

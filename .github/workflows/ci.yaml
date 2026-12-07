@@ -1,13 +1,12 @@
 name: CI
 
-# Changes that cannot change what ships (the docs site and its workflow, the playground, the
-# top-level Markdown files) skip this workflow; docs.yaml checks the docs examples instead.
+# Changes that cannot change what ships (the docs site and its workflow, the top-level
+# Markdown files) skip this workflow; docs.yaml checks the docs examples instead.
 on:
   push:
     branches: [ main, dev ]
     paths-ignore: &docs-only
       - tools/docs/**
-      - tools/playground/**
       - '*.md'
       - .github/workflows/docs.yaml
   pull_request:
@@ -26,8 +25,8 @@ permissions:
   pull-requests: read
 
 # Jobs run on Avrea's runners (https://docs.avrea.com/runners/): GitHub's images, sized per job
-# (macOS 8 vCPU / 24 GB, the smallest; Linux 4 / 8 GB; 2 / 8 GB for
-# the small jobs), with the cache served beside them. Their labels are
+# (macOS 8 vCPU / 24 GB, the smallest; Linux 2 / 8 GB, enough with a warm ccache; 1 / 4 GB for the
+# small jobs), with the cache served beside them. Their labels are
 # avrea-<os>-<version>[-arm]-<n>-vcpu; actions/cache and artifacts work unchanged.
 
 env:
@@ -36,13 +35,14 @@ env:
   CXX: clang++
 
 jobs:
-  # Every push to dev that changes what ships is released (scripts/release.py): the version comes
-  # from the pull requests merged since the latest tag, the builds below are made with it, and the
-  # release job tags and publishes them once everything passed. On a pull request it previews the
-  # release merging it would make.
+  # Pull requests collect on dev; every push to main (dev merged into it) that changes what ships
+  # is released (scripts/release.py): the version comes from the pull requests merged since the
+  # latest tag, the builds below are made with it, and the release job tags and publishes them once
+  # everything passed. On a pull request it previews the release (for one into dev, the release
+  # the next merge of dev into main would make).
   version:
     name: Release plan
-    runs-on: avrea-ubuntu-24.04-2-vcpu
+    runs-on: avrea-ubuntu-24.04-1-vcpu
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
@@ -63,7 +63,7 @@ jobs:
         run: |
           ./scripts/release.py --notes notes.md --github-output plan.txt ${PR:+--pr "$PR"}
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/dev ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             cat plan.txt >> "$GITHUB_OUTPUT"
           fi
 
@@ -236,9 +236,9 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: avrea-ubuntu-24.04-4-vcpu-8gb
+            runner: avrea-ubuntu-24.04-2-vcpu
           - arch: aarch64
-            runner: avrea-ubuntu-24.04-arm-4-vcpu-8gb
+            runner: avrea-ubuntu-24.04-arm-2-vcpu
     runs-on: ${{ matrix.runner }}
 
     steps:
@@ -418,7 +418,7 @@ jobs:
     name: Release
     needs: [ version, macos, linux, asan ]
     if: needs.version.outputs.release == 'true'
-    runs-on: avrea-ubuntu-24.04-2-vcpu
+    runs-on: avrea-ubuntu-24.04-1-vcpu
     permissions:
       contents: write
     env:
@@ -463,14 +463,3 @@ jobs:
           mv dist/notes.md notes.md
           gh release create "v$VERSION" dist/Lesma-*.tar.gz dist/SHA256SUMS --verify-tag \
             --title "Lesma $VERSION" --notes-file notes.md
-
-      # `main` is the latest release: the install command in the README and the docs fetches
-      # get-lesma.sh from it.
-      - name: Move main to the release
-        run: |
-          git fetch origin main
-          if git merge-base --is-ancestor FETCH_HEAD "$GITHUB_SHA"; then
-            git push origin "$GITHUB_SHA:refs/heads/main"
-          else
-            echo "::warning::main is not an ancestor of v$VERSION; left as it is"
-          fi

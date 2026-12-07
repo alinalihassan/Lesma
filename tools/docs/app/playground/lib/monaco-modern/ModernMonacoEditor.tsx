@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 
 import { initVimMode } from 'monaco-vim'
 
-import environment from '@/playground/environment'
 import { type DocumentState, type EditorPreferences, type MonacoEditorProps } from '@/playground/lib/editor/props'
 import { EventType } from '@/playground/lib/editor/types/events'
 import { Syntax } from '@/playground/lib/editor/types/common'
@@ -77,6 +76,10 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
     }
 
     let cancelled = false
+    // Monaco styles its widgets through the `monaco-editor` class (the theme's colors too).
+    const overflowLayer = document.createElement('div')
+    overflowLayer.className = `monaco-editor ${classes.gpgMonacoOverflowLayer}`
+    document.body.appendChild(overflowLayer)
 
     void ensureMonaco().then((monaco) => {
       if (cancelled) {
@@ -94,6 +97,11 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
         scrollBeyondLastLine: false,
         wordWrap: 'on',
         inlayHints: { enabled: 'on' },
+        // Hovers, completion and signature help are laid out against the window and live in a
+        // layer of their own above the page (`overflowLayer`): on the first lines they open over
+        // the tab bar and the toolbar instead of being cut off by them.
+        fixedOverflowWidgets: true,
+        overflowWidgetsDomNode: overflowLayer,
         'semanticHighlighting.enabled': true,
       })
       editorRef.current = ed
@@ -161,6 +169,7 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
       propsRef.current.onUnmount?.()
       editorRef.current?.dispose()
       editorRef.current = null
+      overflowLayer.remove()
       monacoRef.current = null
       remoteRef.current = null
       openPathRef.current = null
@@ -296,8 +305,8 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
     if (path.endsWith('.les')) {
       const bridge = new LesmaMonacoLspBridge(
         monaco,
-        environment.lspWebSocketUrl,
         () => ed.getModel(),
+        () => propsRef.current.files ?? {},
         (workspacePath, diagnostics) => {
           propsRef.current.onDiagnostics?.(workspacePath, diagnostics)
         },

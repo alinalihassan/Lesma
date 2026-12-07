@@ -81,7 +81,9 @@ private:
   /** The rest of a `0b` / `0o` / `0x` literal (the `0` is consumed); \p name is "binary", ... */
   auto scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixDigit)(char))
       -> std::unique_ptr<Token>;
-  auto skipDigits() -> void;
+  /** Consumes digits of the radix and the `_` separators between them (reporting misplaced ones);
+   * true if it consumed a digit (or \p afterDigit: the one before was a digit). */
+  auto skipDigits(bool (*isRadixDigit)(char), bool afterDigit = false) -> bool;
   /** Consumes `.digits` if it follows; true if it did. */
   auto consumeFraction() -> bool;
   /** Consumes a float exponent (`e`/`E`, optional sign, digits) if one follows; true if it did. */
@@ -89,6 +91,8 @@ private:
 
   auto makeToken(TokenType type) -> std::unique_ptr<Token>;
   auto makeToken(TokenType type, const std::string& value) -> std::unique_ptr<Token>;
+  /** A numeric literal token: its value is the text without `_` separators. */
+  auto makeNumberToken(TokenType type) -> std::unique_ptr<Token>;
 
   [[nodiscard]] auto currentSpan() const -> llvm::SMRange { return llvm::SMRange{beginLoc, loc}; }
 

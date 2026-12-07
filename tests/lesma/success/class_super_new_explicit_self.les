@@ -1,0 +1,24 @@
+// The older spelling `super.new(self, ...)` still works (with a warning): `super.new(...)`
+// passes `self` itself.
+class Shape {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+
+class Square : Shape {
+  var side: int
+
+  func new(side: int) {
+    super.new(self, "square")
+    self.side = side
+  }
+}
+
+let s = Square(2)
+if s.name != "square" or s.side != 2 {
+  exit(1)
+}
+print(s.name)

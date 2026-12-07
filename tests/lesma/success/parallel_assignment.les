@@ -1,0 +1,68 @@
+// `a, b = b, a` evaluates every value before assigning any target; targets may be variables,
+// fields or subscripts, and the values may be one tuple.
+class Node {
+  var name: str
+  var left: int = 0
+  var right: int = 0
+}
+
+var a = 1
+var b = 2
+a, b = b, a
+if a != 2 or b != 1 {
+  exit(1)
+}
+var s = "x"
+var t = "y"
+s, t = t, s
+if s + t != "yx" {
+  exit(2)
+}
+var xs = [1, 2, 3]
+xs[0], xs[2] = xs[2], xs[0]
+if "${xs}" != "[3, 2, 1]" {
+  exit(3)
+}
+let n = Node("n")
+n.left, n.right = 5, 6
+n.left, n.right = n.right, n.left
+if n.left != 6 or n.right != 5 {
+  exit(4)
+}
+var p = Node("p")
+var q = Node("q")
+p, q = q, p
+if p.name + q.name != "qp" {
+  exit(5)
+}
+func pair() -> (int, str) {
+  return (7, "z")
+}
+var i = 0
+var z = ""
+i, z = pair()
+if i != 7 or z != "z" {
+  exit(6)
+}
+var fa = 0
+var fb = 1
+var k = 0
+while k < 10 {
+  fa, fb = fb, fa + fb
+  k += 1
+}
+if fa != 55 {
+  exit(7)
+}
+var c: int
+var d: int
+c, d = 1, 2
+if c + d != 3 {
+  exit(8)
+}
+var i0 = 0
+var ys = [10, 20]
+i0, ys[i0] = 1, 5
+if "${ys}" != "[10, 5]" {
+  exit(9)
+}
