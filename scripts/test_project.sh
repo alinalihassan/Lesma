@@ -1,5 +1,5 @@
 #!/bin/bash
-# `lesma run` / `lesma compile` on a project (a directory with a les.json): the CLI behavior that
+# `lesma run` / `lesma compile` on a project (a directory with a les.jsonc): the CLI behavior that
 # run_tests.sh, which always passes a source file, does not reach. Usage: test_project.sh [lesma]
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)
@@ -24,7 +24,7 @@ PROJECT="${REPO_ROOT}/tests/lesma/projects/hello"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/lesma-project-test.XXXXXX") || exit 1
 trap 'rm -rf "${WORK}"' EXIT
 mkdir -p "${WORK}/empty" "${WORK}/broken"
-echo '{ "name": "broken" }' >"${WORK}/broken/les.json"
+echo '{ "name": "broken" }' >"${WORK}/broken/les.jsonc"
 
 fail_count=0
 # expect NAME EXPECTED_EXIT EXPECTED_OUTPUT_SUBSTRING DIR CMD...: run CMD in DIR.
@@ -48,7 +48,7 @@ GREETING="hello from a project"
 expect "run in the project directory" 0 "${GREETING}"$'\n1' "${PROJECT}" "${LESMA}" run
 expect "run in a subdirectory" 0 "${GREETING}" "${PROJECT}/src" "${LESMA}" run --release
 expect "run a project directory" 0 "${GREETING}" "${WORK}" "${LESMA}" run "${PROJECT}"
-expect "run a les.json" 0 "${GREETING}" "${WORK}" "${LESMA}" run "${PROJECT}/les.json"
+expect "run a les.jsonc" 0 "${GREETING}" "${WORK}" "${LESMA}" run "${PROJECT}/les.jsonc"
 expect "program arguments after --" 0 $'\n3' "${PROJECT}" "${LESMA}" run -- --release b
 expect "program arguments after a directory" 0 $'\n2' "${WORK}" "${LESMA}" run "${PROJECT}" -- a
 expect "a source file still runs" 0 $'\n3' "${PROJECT}" "${LESMA}" run src/main.les a b
@@ -62,10 +62,10 @@ expect "nothing is written beside the sources" 1 "" "${WORK}/hello" test -e src/
 expect "compile again into the existing build directory" 0 "" "${WORK}" "${LESMA}" compile hello --release
 expect "compile -o" 0 "" "${WORK}/hello" "${LESMA}" compile -o "${WORK}/custom"
 expect "the -o executable runs" 0 "${GREETING}" "${WORK}" ./custom
-expect "no project" 1 "no source file given, and no les.json" "${WORK}/empty" "${LESMA}" run
-expect "no project (compile)" 1 "no source file given, and no les.json" "${WORK}/empty" "${LESMA}" compile
-expect "directory without a les.json" 1 "no les.json in" "${WORK}" "${LESMA}" run empty
-expect "invalid les.json" 1 'missing required field "version"' "${WORK}/broken" "${LESMA}" run
+expect "no project" 1 "no source file given, and no les.jsonc" "${WORK}/empty" "${LESMA}" run
+expect "no project (compile)" 1 "no source file given, and no les.jsonc" "${WORK}/empty" "${LESMA}" compile
+expect "directory without a les.jsonc" 1 "no les.jsonc in" "${WORK}" "${LESMA}" run empty
+expect "invalid les.jsonc" 1 'missing required field "version"' "${WORK}/broken" "${LESMA}" run
 
 if [ "${fail_count}" -ne 0 ]; then
   echo "${fail_count} project test(s) failed"

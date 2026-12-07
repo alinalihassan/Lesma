@@ -2243,7 +2243,7 @@ public:
   /** The message ProjectManifest::parse rejects \p text with ("" if it is accepted). */
   static auto parseError(const std::string& text) -> std::string {
     try {
-      (void) ProjectManifest::parse(text, "/p/les.json");
+      (void) ProjectManifest::parse(text, "/p/les.jsonc");
     } catch (const ProjectManifestError& e) {
       return e.what();
     }
@@ -2261,7 +2261,7 @@ TEST_F(ProjectManifestTest, ParsesJsonWithCommentsAndTrailingCommas) {
   "scripts": ["a", "b",],
 }
 )",
-                                         "/p/les.json");
+                                         "/p/les.jsonc");
   EXPECT_EQ(manifest.name, "hello-app");
   EXPECT_EQ(manifest.version, "1.2.3-beta.1+build.5");
   EXPECT_EQ(manifest.description, "not a // comment, nor a /* comment */");
@@ -2270,7 +2270,7 @@ TEST_F(ProjectManifestTest, ParsesJsonWithCommentsAndTrailingCommas) {
 }
 
 TEST_F(ProjectManifestTest, EntryDefaultsToMainLes) {
-  auto manifest = ProjectManifest::parse(R"({"name": "a", "version": "0.1.0"})", "/p/les.json");
+  auto manifest = ProjectManifest::parse(R"({"name": "a", "version": "0.1.0"})", "/p/les.jsonc");
   EXPECT_EQ(manifest.entry, std::filesystem::path("/p/main.les"));
   EXPECT_TRUE(manifest.unknownFields.empty());
 }
@@ -2283,16 +2283,16 @@ TEST_F(ProjectManifestTest, PlainJsonKeepsPositions) {
 }
 
 TEST_F(ProjectManifestTest, RejectsInvalidManifests) {
-  EXPECT_EQ(parseError(R"({"version": "0.1.0"})"), "/p/les.json: missing required field \"name\"");
-  EXPECT_EQ(parseError(R"({"name": "a"})"), "/p/les.json: missing required field \"version\"");
+  EXPECT_EQ(parseError(R"({"version": "0.1.0"})"), "/p/les.jsonc: missing required field \"name\"");
+  EXPECT_EQ(parseError(R"({"name": "a"})"), "/p/les.jsonc: missing required field \"version\"");
   EXPECT_EQ(parseError(R"({"name": 1, "version": "0.1.0"})"),
-            "/p/les.json: \"name\" must be a string");
+            "/p/les.jsonc: \"name\" must be a string");
   EXPECT_EQ(parseError(R"(["name"])"),
-            "/p/les.json: expected an object: { \"name\": ..., \"version\": ... }");
+            "/p/les.jsonc: expected an object: { \"name\": ..., \"version\": ... }");
   EXPECT_EQ(parseError("{\n  \"name\": \"a\"\n  \"version\": \"0.1.0\"}"),
-            "/p/les.json:3:3: Expected , or } after object property");
+            "/p/les.jsonc:3:3: Expected , or } after object property");
   EXPECT_EQ(parseError(R"({"name": "a", /* "version": "0.1.0"})"),
-            "/p/les.json: unterminated /* comment");
+            "/p/les.jsonc: unterminated /* comment");
   EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "entry": "/abs/main.les"})"), "");
   EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "entry": ""})"), "");
   for (const char* name : {"", "a b", "../a", "a/b", "-a", "a.b"}) {
@@ -2314,24 +2314,24 @@ TEST_F(ProjectManifestTest, FindsTheNearestManifestAndResolvesInputs) {
   EXPECT_FALSE(ProjectManifest::forInput("src/main.les", root).has_value());
   EXPECT_THROW((void) ProjectManifest::forInput("src", root), ProjectManifestError);
 
-  write(root / "les.json", R"({"name": "app", "version": "0.1.0", "entry": "src/main.les"})");
+  write(root / "les.jsonc", R"({"name": "app", "version": "0.1.0", "entry": "src/main.les"})");
   // The entry file must exist.
   EXPECT_THROW((void) ProjectManifest::forInput("", root), ProjectManifestError);
   write(root / "src" / "main.les", "print(1)\n");
 
-  EXPECT_EQ(ProjectManifest::find(root / "src" / "deep"), root / "les.json");
+  EXPECT_EQ(ProjectManifest::find(root / "src" / "deep"), root / "les.jsonc");
   for (const auto& [input, cwd] : std::vector<std::pair<std::string, std::filesystem::path>>{
            {"", root},
            {"", root / "src" / "deep"},
            {".", root},
            {"..", root / "src"},
-           {"les.json", root},
-           {(root / "les.json").string(), root / "src"},
+           {"les.jsonc", root},
+           {(root / "les.jsonc").string(), root / "src"},
            {root.string(), root / "src"}}) {
     auto manifest = ProjectManifest::forInput(input, cwd);
     ASSERT_TRUE(manifest.has_value()) << input;
     EXPECT_EQ(manifest->name, "app");
-    EXPECT_EQ(manifest->path, root / "les.json");
+    EXPECT_EQ(manifest->path, root / "les.jsonc");
     EXPECT_EQ(manifest->entry, root / "src" / "main.les");
     EXPECT_EQ(manifest->defaultExecutablePath(), root / "build" / "app");
   }
