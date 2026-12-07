@@ -640,17 +640,10 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
         currentBlock != nullptr && currentBlock->hasTerminator()) {
       return;
     }
-    if (expressionCallsStdlibBaseLesExit(arm.body.get())) {
-      // `exit` does not return, so the arm yields no value.
-      if (currentFunction == nullptr) {
-        builder->CreateUnreachable(); // top-level code
-      } else if (lesma::Type* declaredReturnType = currentFunction->getType()->getReturnType();
-                 declaredReturnType == nullptr || declaredReturnType->is(BaseType::TY_VOID)) {
-        builder->CreateRetVoid();
-      } else {
-        // The function's own return type: a function-typed result is a closure pair.
-        builder->CreateRet(llvm::UndefValue::get(builder->getCurrentFunctionReturnType()));
-      }
+    if (!arm.fallsThrough) {
+      // The arm always leaves (`exit(...)`, or a block whose every path returns or breaks): it
+      // yields no value, and the code after it cannot run.
+      builder->CreateUnreachable();
       return;
     }
     if (yieldsValue) {

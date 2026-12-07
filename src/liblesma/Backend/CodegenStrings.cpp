@@ -100,14 +100,18 @@ auto Codegen::emitSnprintfToCstr(const char* format, llvm::Value* value, const l
 }
 
 auto Codegen::emitFloatTextToCstr(llvm::Value* value, const llvm::Twine& bufName) -> llvm::Value* {
+  bool const single = value->getType()->isFloatTy();
+  if (single) {
+    value = builder->CreateFPExt(value, builder->getDoubleTy(), "flt.wide"); // exact
+  }
   llvm::Value* buf = emitMalloc(builder->getInt64(FLOAT_TEXT_BUFFER_SIZE), bufName);
-  builder->CreateCall(getOrCreateFloatTextFunction(), {buf, value});
+  builder->CreateCall(getOrCreateFloatTextFunction(single), {buf, value});
   return buf;
 }
 
-auto Codegen::getOrCreateFloatTextFunction() -> llvm::Function* {
-  static constexpr llvm::StringLiteral NAME("__lesma_float_text");
-  if (llvm::Function* existing = theModule->getFunction(NAME)) {
+auto Codegen::getOrCreateFloatTextFunction(bool single) -> llvm::Function* {
+  llvm::StringRef const name = single ? "__lesma_float32_text" : "__lesma_float_text";
+  if (llvm::Function* existing = theModule->getFunction(name)) {
     return existing;
   }
   llvm::Type* i8 = builder->getInt8Ty();
@@ -117,26 +121,33 @@ auto Codegen::getOrCreateFloatTextFunction() -> llvm::Function* {
   llvm::Type* dbl = builder->getDoubleTy();
   auto* fn =
       llvm::Function::Create(llvm::FunctionType::get(builder->getVoidTy(), {ptr, dbl}, false),
-                             llvm::GlobalValue::LinkOnceODRLinkage, NAME, *theModule);
+                             llvm::GlobalValue::LinkOnceODRLinkage, name, *theModule);
   fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
   // The digits are found with the C library, whose printf rounds correctly and whose strtod reads
   // back the nearest double: the shortest digit count whose rounding reads back as x is the
   // shortest round-trip text. Below 15 digits the rounding is the only candidate that can; at 16 a
   // power of two (whose neighbour below is closer) may read back only through the other
-  // neighbour; 17 digits always do. Subnormals, being less precise, can need fewer than 15.
+  // neighbour; 17 digits always do. Subnormals, being less precise, can need fewer than 15. A
+  // `float32` is the same search with its own counts (6, 8 and 9) and read back with strtof.
+  unsigned const exactDigits = single ? 6U : 15U;
+  unsigned const nudgeDigits = single ? 8U : 16U;
+  double const smallestNormal =
+      single ? std::numeric_limits<float>::min() : std::numeric_limits<double>::min();
   return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
     llvm::Value* out = fn->getArg(0);
     llvm::Value* x = fn->getArg(1);
     auto* snprintfTy = llvm::FunctionType::get(i32, {ptr, i64, ptr}, true);
     llvm::FunctionCallee snprintfFn = theModule->getOrInsertFunction("snprintf", snprintfTy);
-    llvm::FunctionCallee strtodFn =
-        theModule->getOrInsertFunction("strtod", llvm::FunctionType::get(dbl, {ptr, ptr}, false));
+    llvm::Type* readType = single ? builder->getFloatTy() : dbl;
+    llvm::FunctionCallee strtodFn = theModule->getOrInsertFunction(
+        single ? "strtof" : "strtod", llvm::FunctionType::get(readType, {ptr, ptr}, false));
     auto* nullPtr = llvm::ConstantPointerNull::get(builder->getPtrTy());
     auto byteAt = [&](llvm::Value* base, llvm::Value* index) -> llvm::Value* {
       return builder->CreateInBoundsGEP(i8, base, index);
     };
     auto readBack = [&](llvm::Value* text) -> llvm::Value* {
-      return builder->CreateCall(strtodFn, {text, nullPtr}, "flt.back");
+      llvm::Value* back = builder->CreateCall(strtodFn, {text, nullPtr}, "flt.back");
+      return single ? builder->CreateFPExt(back, dbl, "flt.back.wide") : back;
     };
     auto* special = createBlock("special", fn);
     auto* search = createBlock("search", fn);
@@ -168,10 +179,10 @@ auto Codegen::getOrCreateFloatTextFunction() -> llvm::Function* {
     llvm::AllocaInst* digits =
         createAllocaInEntry(fn, llvm::ArrayType::get(i8, FLOAT_TEXT_BUFFER_SIZE), "digits");
     llvm::AllocaInst* cursor = createAllocaInEntry(fn, i64, "cursor");
-    llvm::Value* subnormal = builder->CreateFCmpOLT(
-        magnitude, llvm::ConstantFP::get(dbl, std::numeric_limits<double>::min()), "subnormal");
-    llvm::Value* firstCount =
-        builder->CreateSelect(subnormal, builder->getInt32(1), builder->getInt32(15), "p.first");
+    llvm::Value* subnormal =
+        builder->CreateFCmpOLT(magnitude, llvm::ConstantFP::get(dbl, smallestNormal), "subnormal");
+    llvm::Value* firstCount = builder->CreateSelect(subnormal, builder->getInt32(1),
+                                                    builder->getInt32(exactDigits), "p.first");
     builder->CreateBr(attempt);
 
     builder->SetInsertPoint(attempt);
@@ -188,7 +199,8 @@ auto Codegen::getOrCreateFloatTextFunction() -> llvm::Function* {
         builder->CreateICmpEQ(builder->CreateLoad(i8, digits), builder->getInt8('-'), "negative");
     llvm::Value* signWidth = builder->CreateZExt(negative, i64, "sign.width");
     llvm::Value* countWide = builder->CreateZExt(count, i64, "p.wide");
-    builder->CreateCondBr(builder->CreateICmpEQ(count, builder->getInt32(16)), nudge, nextDigits);
+    builder->CreateCondBr(builder->CreateICmpEQ(count, builder->getInt32(nudgeDigits)), nudge,
+                          nextDigits);
 
     // The other neighbour: the last digit one step away from the rounding, towards x.
     builder->SetInsertPoint(nudge);
@@ -480,11 +492,7 @@ auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, 
     return emitSnprintfToCstr(isSigned ? "%lld" : "%llu", i64v, "ip.int.buf");
   }
   if (exprTy->isOneOf({BaseType::TY_FLOAT, BaseType::TY_FLOAT32})) {
-    llvm::Value* dbl = v->getLlvmValue();
-    if (exprTy->is(BaseType::TY_FLOAT32)) {
-      dbl = builder->CreateFPExt(dbl, builder->getDoubleTy(), "ip.dbl");
-    }
-    return emitFloatTextToCstr(dbl, "ip.flt.buf");
+    return emitFloatTextToCstr(v->getLlvmValue(), "ip.flt.buf");
   }
   if (exprTy->is(BaseType::TY_BOOL)) {
     llvm::Value* trueStr = builder->CreateGlobalString("true");

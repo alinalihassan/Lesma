@@ -282,6 +282,9 @@ class Literal : public Node<Literal, Expression, ASTKind::Literal> {
   mutable Value* resolvedSymbol = nullptr;
   /** If non-null for STRING literals, codegen emits a boxed stdlib str instance. */
   mutable Type* resolvedStrClassType = nullptr;
+  /** For DOUBLE literals: the typechecker gave this one the type `float32` (it is where a
+   *  `float32` is expected), so codegen emits a single-precision constant. */
+  mutable bool resolvedFloat32 = false;
 
 public:
   Literal(llvm::SMRange loc, std::string value, TokenType type)
@@ -293,6 +296,8 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getResolvedStrClassType() const -> Type* { return resolvedStrClassType; }
   auto setResolvedStrClassType(Type* t) const -> void { resolvedStrClassType = t; }
+  [[nodiscard]] auto isResolvedFloat32() const -> bool { return resolvedFloat32; }
+  auto setResolvedFloat32(bool f) const -> void { resolvedFloat32 = f; }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
@@ -1283,6 +1288,9 @@ struct MatchArm {
   /// The typechecker's scope for this arm (its bindings and locals). Codegen fills in the same
   /// symbols, so code that resolves names through typechecker scopes (a `for` body) sees them.
   mutable SymbolTable* bodyScope = nullptr;
+  /// Whether the arm can finish with a value (the typechecker's answer). An arm that always
+  /// leaves (`return`, `break`, `continue`, `exit(...)`) yields nothing.
+  mutable bool fallsThrough = true;
 };
 
 class MatchExpr : public Node<MatchExpr, Expression, ASTKind::MatchExpr> {

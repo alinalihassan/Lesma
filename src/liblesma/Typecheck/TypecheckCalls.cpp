@@ -993,7 +993,8 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   const std::vector<Expression*> args = call->getArguments();
   std::vector<size_t> literalArgs;
   for (size_t i = 0; i < args.size(); ++i) {
-    if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i]) || isIntegerLiteral(args[i])) {
+    if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i]) || isIntegerLiteral(args[i]) ||
+        isFloatLiteral(args[i])) {
       literalArgs.push_back(i);
     }
   }
@@ -1047,6 +1048,16 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
         retyped[argTypesOffset + i] = formal;
         continue;
       }
+      if (isFloatLiteral(args[i])) {
+        // `f(1.5)` with `f(x: float32)`: the literal takes the parameter's float type.
+        if (!formal->isFloatingPoint()) {
+          fits = false;
+          break;
+        }
+        visitExprWithExpectedType(result, args[i], formal);
+        retyped[argTypesOffset + i] = formal;
+        continue;
+      }
       try {
         visitExprWithExpectedType(result, args[i], formal);
       } catch (const TypeCheckError&) {
@@ -1087,13 +1098,21 @@ auto Typechecker::markPrivateFunctionsCalledFromGenericCode(const std::string& n
   }
 }
 
-auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {
+auto Typechecker::isNumericLiteral(const Expression* node, TokenType literalType) -> bool {
   if (const auto* unary = llvm::dyn_cast_if_present<UnaryOp>(node);
       unary != nullptr && unary->getOperator() == TokenType::MINUS) {
     node = unary->getExpression();
   }
   const auto* literal = llvm::dyn_cast_if_present<Literal>(node);
-  return literal != nullptr && literal->getType() == TokenType::INTEGER;
+  return literal != nullptr && literal->getType() == literalType;
+}
+
+auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {
+  return isNumericLiteral(node, TokenType::INTEGER);
+}
+
+auto Typechecker::isFloatLiteral(const Expression* node) -> bool {
+  return isNumericLiteral(node, TokenType::DOUBLE);
 }
 
 auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<lesma::Value>& result,
@@ -1270,7 +1289,18 @@ void Typechecker::finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<les
                            callSite->getName());
     }
     enforcePrivateMemberReadable(span, constructor);
-    checkArgsMatchExplicitParams(constructor->getType()->getFields(), 1, argTypes, env, span);
+    // `Box<float32>(1.5)`: a float literal takes its parameter's type, as in any other call.
+    std::vector<Type*> checkedArgTypes = argTypes;
+    const std::vector<Expression*> args = callSite->getArguments();
+    const std::vector<Field*> params = constructor->getType()->getFields();
+    for (size_t i = 0; i < args.size() && i < checkedArgTypes.size() && i + 1U < params.size();
+         ++i) {
+      if (isFloatLiteral(args[i])) {
+        visitExprWithExpectedType(result, args[i], substituteInType(params[i + 1U]->type, env));
+        checkedArgTypes[i] = result->getType();
+      }
+    }
+    checkArgsMatchExplicitParams(params, 1, checkedArgTypes, env, span);
   } else if (auto astIt = classAstByType.find(templateOrSelf(classType));
              astIt != classAstByType.end()) {
     Type* templateClass = astIt->first;
@@ -1485,6 +1515,18 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
                                    result, node, classType, argTypes, ctorScope, true)) {
         markValueRead(importStub);
         return true;
+      }
+      // `Particle(4.0)` with `new(speed: float32)`: literal arguments take the parameters' types.
+      if (std::vector<Type*> ctorArgTypes = constructorLookupTypes(classType, argTypes);
+          callee == nullptr &&
+          retypeLiteralArgsForCandidates(
+              result, node, methodsNamed("new", templateOrSelf(classType)), ctorArgTypes)) {
+        std::vector<Type*> const retyped(std::next(ctorArgTypes.begin()), ctorArgTypes.end());
+        if (tryFinishGenericClassCallWithInferredTypeArgs(result, node, classType, retyped,
+                                                          ctorScope, true)) {
+          markValueRead(importStub);
+          return true;
+        }
       }
     } else if (symType->is(BaseType::TY_ENUM)) {
       markValueRead(importStub);

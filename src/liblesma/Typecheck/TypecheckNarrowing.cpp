@@ -691,7 +691,10 @@ auto Typechecker::collectUnionNarrowingForConditionAssumption(std::unique_ptr<le
 
 auto Typechecker::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
-  Type* from = (result = node->getExpression()->accept(*this))->getType();
+  // The operand has no expected type of its own: in `let h: float32 = 0.1 as float32` the literal
+  // is a `float` that the cast converts.
+  visitExprWithExpectedType(result, node->getExpression(), nullptr);
+  Type* from = result->getType();
   Type* to = (result = node->getType()->accept(*this))->getType();
   Type* warningFrom = from;
   if (node->getExpression()->getLspFlowSensitiveType() != nullptr) {
@@ -704,7 +707,10 @@ auto Typechecker::visit(const CastOp* node) -> std::unique_ptr<lesma::Value> {
     emitWarning(node->getSpan(),
                 fmt::format("Redundant cast: expression already has type {}", to->toString()));
   }
-  if (!isAssignableTo(from, to) &&
+  // Between float types `as` rounds (`float` to `float32`), which assignment does not do.
+  bool const floatConversion =
+      from != nullptr && to != nullptr && from->isFloatingPoint() && to->isFloatingPoint();
+  if (!isAssignableTo(from, to) && !floatConversion &&
       !(from != nullptr && from->is(BaseType::TY_ANY) && to != nullptr &&
         !to->is(BaseType::TY_VOID)) &&
       !isRawPointerCast(from, to)) {

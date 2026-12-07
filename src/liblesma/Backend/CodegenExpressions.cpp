@@ -1358,10 +1358,13 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
   setDebugLoc(node->getSpan());
   // Cache Types to prevent dangling pointers when result is reassigned
   if (node->getType() == TokenType::DOUBLE) {
-    auto* type = types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
-    // The nearest double, subnormals (`5e-324`) and overflow to infinity included: std::stod
+    // A `float32` literal is rounded once, from its text to the nearest single-precision value.
+    bool const single = node->isResolvedFloat32();
+    auto* type = single ? types.primitive(BaseType::TY_FLOAT32, builder->getFloatTy())
+                        : types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
+    // The nearest value, subnormals (`5e-324`) and overflow to infinity included: std::stod
     // threw on both, which ended the compiler.
-    APFloat value(APFloat::IEEEdouble());
+    APFloat value(single ? APFloat::IEEEsingle() : APFloat::IEEEdouble());
     if (!value.convertFromString(node->getValue(), APFloat::rmNearestTiesToEven)) {
       throw CodegenError(node->getSpan(), "Invalid float literal {}", node->getValue());
     }

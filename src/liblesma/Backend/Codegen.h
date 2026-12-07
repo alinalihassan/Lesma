@@ -1441,11 +1441,13 @@ protected:
   auto emitSnprintfToCstr(const char* format, llvm::Value* value, const llvm::Twine& bufName)
       -> llvm::Value*;
   /** `__lesma_float_text(out, x)`: writes into the 32-byte buffer `out` the shortest decimal
-   *  text that reads back as the double `x` (as JavaScript, Python and Swift print floats). */
-  auto getOrCreateFloatTextFunction() -> llvm::Function*;
+   *  text that reads back as the double `x` (as JavaScript, Python and Swift print floats).
+   *  With \p single, `__lesma_float32_text`: the shortest text that reads back as the `float32`
+   *  that `x` (widened exactly) holds, so `0.1 as float32` prints as 0.1. */
+  auto getOrCreateFloatTextFunction(bool single) -> llvm::Function*;
   /** Bytes `__lesma_float_text` may write ("-1.2345678901234567e-308" and its NUL fit). */
   static constexpr uint64_t FLOAT_TEXT_BUFFER_SIZE = 32U;
-  /** The text of the double \p value (`__lesma_float_text`) in a malloc'd buffer. */
+  /** The text of the `float` or `float32` \p value (`__lesma_float_text`) in a malloc'd buffer. */
   auto emitFloatTextToCstr(llvm::Value* value, const llvm::Twine& bufName) -> llvm::Value*;
   /** Text for an optional: \p some of its payload, or \p none when it is null, met in a phi. */
   auto emitOptionalText(lesma::Value* optional, lesma::Type* payloadTy,

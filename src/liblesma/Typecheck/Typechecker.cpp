@@ -56,8 +56,10 @@ auto Typechecker::pathLeadsToEndWithoutReturn(const std::vector<Statement*>& sta
     return true; // fell off the end
   }
   Statement* s = statements[index];
-  if (llvm::isa_and_present<Return>(s)) {
-    return false; // this path returns
+  if (isControlFlowTerminator(s)) {
+    // This path returns, or leaves the enclosing loop body (a match arm's `break`). Loops are not
+    // walked into, so a `break` here never belongs to a loop inside these statements.
+    return false;
   }
   if (auto* exprStmt = llvm::dyn_cast_if_present<ExpressionStatement>(s);
       exprStmt != nullptr && !expressionFallsThrough(exprStmt->getExpression())) {
@@ -1688,6 +1690,16 @@ auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     unionNarrowingStack.pop_back();
   }
   std::unique_ptr<Value> right = std::move(result);
+  // `x * 0.5` with `x: float32`: the literal is a `float32` too, so the result stays one.
+  Type* const float32Type = types.primitive(BaseType::TY_FLOAT32);
+  auto isFloat32 = [](const std::unique_ptr<Value>& v) {
+    return v != nullptr && v->getType() != nullptr && v->getType()->is(BaseType::TY_FLOAT32);
+  };
+  if (isFloatLiteral(node->getRight()) && isFloat32(left)) {
+    visitExprWithExpectedType(right, node->getRight(), float32Type);
+  } else if (isFloatLiteral(node->getLeft()) && isFloat32(right)) {
+    visitExprWithExpectedType(left, node->getLeft(), float32Type);
+  }
   Type* leftTypeForCheck = left->getType();
   Type* rightTypeForCheck = right->getType();
   // `x == null` where flow narrowing proved `x` not null: checked against `x`'s nullable storage
@@ -1952,12 +1964,17 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
       visitExprWithExpectedType(result, arm.body.get(), expectedType);
       armType = result->getType();
     }
-    bool armFallsThrough = expressionFallsThrough(arm.body.get());
-
-    if (armType == nullptr && armFallsThrough) {
+    bool const armFallsThrough = expressionFallsThrough(arm.body.get());
+    arm.fallsThrough = armFallsThrough;
+    // An arm that always leaves (returns, breaks, exits) yields no value, so it does not
+    // constrain the match's type.
+    if (!armFallsThrough) {
+      continue;
+    }
+    if (armType == nullptr) {
       throw TypeCheckError(arm.body->getSpan(), "Match arm has unknown result type");
     }
-    if (armType != nullptr && expectedType == nullptr) {
+    if (expectedType == nullptr) {
       if (matchResultType == nullptr) {
         matchResultType = armType;
       } else if (Type* unified = getExtendedType(matchResultType, armType); unified != nullptr) {
@@ -1971,11 +1988,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
                              "Match arms must have a common type, got {} and {}",
                              matchResultType->toString(), armType->toString());
       }
-    }
-    if (!armFallsThrough) {
-      continue;
-    }
-    if (expectedType != nullptr) {
+    } else {
       if (!isAssignableTo(armType, expectedType)) {
         throw TypeCheckError(arm.body->getSpan(),
                              "Match arm type {} is not assignable to expected type {}",
@@ -2016,7 +2029,9 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
   }
 
   if (matchResultType == nullptr) {
-    matchResultType = types.primitive(BaseType::TY_VOID);
+    // No arm yields a value (each returns, breaks or exits): the match is never used, so it has
+    // whatever type its context expects (`return match x { ... }`).
+    matchResultType = expectedType != nullptr ? expectedType : types.primitive(BaseType::TY_VOID);
   }
 
   if (!matchResultType->is(BaseType::TY_VOID)) {
@@ -2380,8 +2395,18 @@ auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     bool const isSigned = !integerLiteralNeedsUnsigned64(node->getValue());
     return std::make_unique<Value>(types.integer(64, isSigned));
   }
-  case TokenType::DOUBLE:
-    return std::make_unique<Value>(types.primitive(BaseType::TY_FLOAT));
+  case TokenType::DOUBLE: {
+    // A float literal takes the expected type when that is `float32` (`let z: float32 = 0.5`,
+    // `f(1.5)`, `[1.0, 2.0]` for a `list<float32>`), rounding to the nearest `float32` as in C.
+    Type* expected = currentExpectedType();
+    if (Type* payload = expected != nullptr ? getOptionalPayloadType(expected) : nullptr) {
+      expected = payload;
+    }
+    bool const asFloat32 = expected != nullptr && expected->is(BaseType::TY_FLOAT32);
+    node->setResolvedFloat32(asFloat32);
+    return std::make_unique<Value>(
+        types.primitive(asFloat32 ? BaseType::TY_FLOAT32 : BaseType::TY_FLOAT));
+  }
   case TokenType::STRING: {
     // A `cstr` where one is expected, else a `str` (the expected specialization of it, if any).
     Type* type = stringLiteralType(node->getSpan());

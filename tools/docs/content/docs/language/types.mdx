@@ -13,7 +13,7 @@ Lesma is statically typed: every value has a type the compiler knows before the 
 | `int8` `int16` `int32` `int64` | signed integers of that many bits (`int64` is `int`) | `let b: int8 = -3` |
 | `uint` `uint8` `uint16` `uint32` `uint64` | unsigned integers (`uint` is `uint64`) | `let b: uint8 = 255` |
 | `float` | 64-bit floating point (`float64` is the same type) | `3.14`, `1e-9` |
-| `float32` | 32-bit floating point, mainly for C libraries | `x as float32` |
+| `float32` | 32-bit floating point, mainly for C libraries | `let s: float32 = 0.5` |
 | `bool` | `true` and `false` | `n > 0` |
 | `str` | text, as UTF-8 bytes | `"hello"` |
 | `list<T>` | a growable sequence of `T` | `[1, 2, 3]` |
@@ -50,6 +50,7 @@ A few rules worth knowing:
 - Combining an integer and a float in arithmetic gives a float (`7 / 2.0` is `3.5`). Combining two integer types gives the wider one, and an integer literal counts as an `int`.
 - Integers wrap around on overflow, like C's fixed-size integers: an `int8` holding `127` plus `int8` `1` is `-128`.
 - An integer literal must fit its type: `let b: uint8 = 256` is rejected with "Integer literal 256 does not fit in uint8".
+- A float literal is a `float32` where one is expected (`let s: float32 = 0.1`, an argument, a list element) and next to a `float32` in arithmetic or a comparison (`s * 2.0`), rounded to the nearest `float32`. A `float` value needs `as float32`.
 - `print` writes a float as the shortest text that reads back as the same number: `1.0 / 3.0` prints as `0.3333333333333333`, `100.0` as `100`.
 
 ```les
@@ -429,6 +430,7 @@ print(level as int + 100)
 | Conversion | What happens |
 | --- | --- |
 | integer to `float` / `float32` | the nearest floating-point value |
+| `float` to `float32` | the nearest `float32` (out-of-range values become infinity) |
 | float to an integer type | the fractional part is dropped (toward zero) |
 | `float` to `float32` | rounded to the nearest `float32` |
 | `float32` to `float` | the value is kept exactly |

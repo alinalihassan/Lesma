@@ -1,0 +1,149 @@
+// A match arm that always leaves (`return`, `break`, `continue`, `exit(...)`, or a block whose
+// every path does) yields no value: it does not constrain the match's type, and a match whose
+// arms all leave can still be returned or assigned.
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+func everyArmReturns(n: int) -> str {
+  return match n {
+    1 => {
+      return "one"
+    }
+    else => {
+      return "other"
+    }
+  }
+}
+
+func someArmsReturn(n: int) -> str {
+  return match n {
+    1 => {
+      print("returning early")
+      return "early"
+    }
+    else => "value"
+  }
+}
+
+func branchesReturn(n: int) -> str {
+  return match n % 2 {
+    0 => {
+      if n > 0 {
+        return "positive even"
+      } else {
+        return "other even"
+      }
+    }
+    else => "odd"
+  }
+}
+
+func blockValue(n: int) -> int {
+  let v = match n {
+    0 => {
+      return -1
+    }
+    1 => 10
+    else => {
+      let t = n * 100
+      t + 1
+    }
+  }
+  return v + 1
+}
+
+func firstFive(start: int) -> str {
+  for k in range(3) {
+    match start + k {
+      5 => {
+        return "five"
+      }
+      else => {
+        continue
+      }
+    }
+  }
+  return "none"
+}
+
+enum Shape {
+  Circle(float)
+  Square(float)
+}
+
+func area(s: Shape) -> float {
+  return match s {
+    Circle(r) => {
+      if r < 0.0 {
+        return 0.0
+      }
+      r * r * 3.0
+    }
+    Square(w) => {
+      return w * w
+    }
+  }
+}
+
+check(everyArmReturns(1), "one", 1)
+check(everyArmReturns(2), "other", 2)
+check(someArmsReturn(1), "early", 3)
+check(someArmsReturn(2), "value", 4)
+check(branchesReturn(4), "positive even", 5)
+check(branchesReturn(-2), "other even", 6)
+check(branchesReturn(3), "odd", 7)
+check("${blockValue(0)} ${blockValue(1)} ${blockValue(2)}", "-1 11 202", 8)
+check("${firstFive(3)} ${firstFive(9)}", "five none", 9)
+check(
+  "${area(Shape.Circle(1.0))} ${area(Shape.Circle(-1.0))} ${area(Shape.Square(2.0))}",
+  "3 0 4",
+  10,
+)
+
+// `break` and `continue` in the arms of a match whose value is used.
+var digits = ""
+for i in range(6) {
+  let s = match i {
+    1 => {
+      continue
+    }
+    4 => {
+      break
+    }
+    else => "${i}"
+  }
+  digits = digits + s
+}
+check(digits, "023", 11)
+
+var labels: list<str> = []
+var j = 0
+while j < 100 {
+  j += 1
+  let label: str = match j % 3 {
+    0 => {
+      if j > 5 {
+        break
+      } else {
+        continue
+      }
+    }
+    else => "x${j}"
+  }
+  labels.push(label)
+}
+check(" ".join(labels), "x1 x2 x4 x5", 12)
+
+// An arm that exits.
+let picked = match labels.len() {
+  4 => "four"
+  else => {
+    print("unexpected")
+    exit(13)
+  }
+}
+check(picked, "four", 14)

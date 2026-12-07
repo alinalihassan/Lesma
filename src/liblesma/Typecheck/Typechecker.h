@@ -584,8 +584,12 @@ class Typechecker final : public ASTVisitor {
    *  it, so the modules that instantiate the code can link to them
    * (`Value::isCalledFromGenericCode`). */
   void markPrivateFunctionsCalledFromGenericCode(const std::string& name);
+  /** Whether \p node is a literal of \p literalType or its negation (`5`, `-5`, `-0.5`). */
+  [[nodiscard]] static auto isNumericLiteral(const Expression* node, TokenType literalType) -> bool;
   /** Whether \p node is an integer literal or its negation (`5`, `-5`). */
   [[nodiscard]] static auto isIntegerLiteral(const Expression* node) -> bool;
+  /** Whether \p node is a float literal or its negation (`0.5`, `-1e3`). */
+  [[nodiscard]] static auto isFloatLiteral(const Expression* node) -> bool;
   /** Retypes the list, dict and integer literal arguments of \p call by the parameters of the
    *  first candidate they fit; returns whether one did (\p argTypes then holds the new types). */
   auto retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
