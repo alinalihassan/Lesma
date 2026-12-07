@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1088,6 +1089,9 @@ TEST_F(PackageStoreTest, DownloadsExtractsAndReuses) {
   EXPECT_EQ(Support::readFile(first.directory / "src" / "json.les"), "export func parse() {}\n");
   EXPECT_EQ(fs::status(first.directory / "les.jsonc").permissions() & fs::perms::all,
             fs::perms::owner_read | fs::perms::group_read | fs::perms::others_read);
+  EXPECT_EQ(fs::status(first.directory).permissions() & fs::perms::all,
+            fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec |
+                fs::perms::others_read | fs::perms::others_exec);
   EXPECT_TRUE(fs::is_empty(storeDir.path() / ".tmp"));
   std::string const info = Support::readFile(storeDir.path() / "acme" / "json@1.2.0.info");
   EXPECT_NE(info.find("hash " + first.contentHash + "\n"), std::string::npos) << info;
@@ -1226,6 +1230,30 @@ TEST_F(PackageStoreTest, AHostileArchiveIsNotInstalled) {
   EXPECT_FALSE(fs::exists(storeDir.path() / "acme" / "evil@1.0.0"));
   EXPECT_TRUE(fs::is_empty(storeDir.path() / ".tmp"));
   EXPECT_FALSE(fs::exists(storeDir.path().parent_path() / "escape"));
+}
+
+TEST_F(PackageStoreTest, ReportsSkippedLinksAndRemovesStaleExtractions) {
+  std::string const commit =
+      mirror.publish("acme", "links", {.tag = "v1.0.0", .files = {{"a", "a"}}, .annotated = false});
+  Support::writeFile(mirror.root() / "acme" / "links" / "tar.gz" / commit,
+                     Support::gzip(Support::TarBuilder()
+                                       .file("top/a.les", "a")
+                                       .entry("top/link.les", '2', {}, 0777, "a.les")
+                                       .finish()));
+  // Left by a process that died while extracting, two days ago.
+  fs::path const stale = storeDir.path() / ".tmp" / "acme-links@0.1.0-abcdef";
+  Support::writeFile(stale / "partial", "x");
+  fs::last_write_time(stale, fs::file_time_type::clock::now() - std::chrono::hours(48));
+  fs::path const recent = storeDir.path() / ".tmp" / "acme-links@0.2.0-abcdef";
+  fs::create_directories(recent);
+  GitHubSource source(mirror.source(), "");
+  PackageStore store(storeDir.path(), &source);
+  StoredPackage const stored =
+      store.fetch({.package = PackageId::parseOrThrow("acme/links"), .version = SemVer(1, 0, 0)});
+  EXPECT_EQ(stored.skipped, std::vector<std::string>{"link.les"});
+  EXPECT_FALSE(fs::exists(stored.directory / "link.les"));
+  EXPECT_FALSE(fs::exists(stale));
+  EXPECT_TRUE(fs::exists(recent)) << "possibly still in progress";
 }
 
 TEST_F(PackageStoreTest, ConcurrentFetchesOfOnePackageAgree) {

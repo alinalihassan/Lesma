@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -134,7 +135,8 @@ auto PackageStore::find(const PackageId& package, const SemVer& version) const
                        .contentHash = info->hash,
                        .commit = info->commit,
                        .tag = info->tag,
-                       .downloaded = false};
+                       .downloaded = false,
+                       .skipped = {}};
 }
 
 auto PackageStore::checkExpectedHash(const FetchRequest& request, const std::string& actual,
@@ -216,6 +218,7 @@ auto PackageStore::download(const FetchRequest& request, const std::string& comm
     throw PackageError(PackageErrorKind::Io, "cannot create the package store in " +
                                                  storeRoot.string() + ": " + ec.message());
   }
+  removeStaleTemporaries(temporaryRoot);
   llvm::SmallString<256> created;
   std::string const prefix =
       (temporaryRoot / (package.owner() + "-" + package.repo() + "@" + request.version.str()))
@@ -226,6 +229,7 @@ auto PackageStore::download(const FetchRequest& request, const std::string& comm
   }
   fs::path const extracted(created.str().str());
   std::string hash;
+  ExtractionResult extraction;
   try {
     TarExtractor tar(extracted, /*stripTopDirectory=*/true, limits);
     GzipDecoder gzip([&tar](std::string_view piece) -> void { tar.write(piece); },
@@ -235,8 +239,12 @@ auto PackageStore::download(const FetchRequest& request, const std::string& comm
       return true;
     });
     gzip.finish();
-    (void) tar.finish();
+    extraction = tar.finish();
     hash = ContentHash::ofDirectory(extracted);
+    // Created private (0700) by createUniqueDirectory; the package's own directories are 0755.
+    fs::permissions(extracted, fs::perms::owner_all | fs::perms::group_read |
+                                   fs::perms::group_exec | fs::perms::others_read |
+                                   fs::perms::others_exec);
   } catch (...) {
     fs::remove_all(extracted, ec);
     throw;
@@ -278,7 +286,21 @@ auto PackageStore::download(const FetchRequest& request, const std::string& comm
                        .contentHash = hash,
                        .commit = commit,
                        .tag = tag,
-                       .downloaded = true};
+                       .downloaded = true,
+                       .skipped = std::move(extraction.skipped)};
+}
+
+auto PackageStore::removeStaleTemporaries(const fs::path& temporaryRoot) -> void {
+  // What a process that crashed or was killed while extracting left behind; a day is far longer
+  // than any extraction takes, so nothing in progress is removed.
+  auto const cutoff = fs::file_time_type::clock::now() - std::chrono::hours(24);
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(temporaryRoot, ec)) {
+    std::error_code entryError;
+    if (entry.last_write_time(entryError) < cutoff && !entryError) {
+      fs::remove_all(entry.path(), entryError);
+    }
+  }
 }
 
 auto PackageStore::installedVersions(const PackageId& package) const -> std::vector<SemVer> {

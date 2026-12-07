@@ -28,6 +28,9 @@ struct StoredPackage {
   std::string tag;
   /** Whether this call downloaded it. */
   bool downloaded = false;
+  /** When downloaded: archive entries that were not extracted (symbolic and hard links, devices),
+   *  for a warning; the package's files never include them. */
+  std::vector<std::string> skipped;
 };
 
 /** The global package store: every package version any project uses, downloaded once, shared,
@@ -108,6 +111,7 @@ private:
                               const std::string& tag) -> StoredPackage;
   static auto checkExpectedHash(const FetchRequest& request, const std::string& actual,
                                 const std::filesystem::path& where, bool stored) -> void;
+  static auto removeStaleTemporaries(const std::filesystem::path& temporaryRoot) -> void;
   [[nodiscard]] static auto label(const PackageId& package, const SemVer& version) -> std::string;
   [[nodiscard]] static auto isCommitId(std::string_view text) -> bool;
 
