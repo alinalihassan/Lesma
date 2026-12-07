@@ -1,0 +1,4 @@
+// A package inside this project's directory is still another package.
+import "vendor/inner/inner.les"
+
+print(inner.secret())

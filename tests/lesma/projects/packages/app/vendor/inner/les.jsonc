@@ -1,0 +1,6 @@
+// A package inside the app's directory: its files are its own, not the app's.
+{
+  "name": "inner",
+  "version": "0.0.1",
+  "lib": "inner.les",
+}

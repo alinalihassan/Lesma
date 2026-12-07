@@ -12,8 +12,8 @@ struct ExportDiscoveryResult {
   std::string failureMessage;
 };
 
-/** Parse a file and return exported top-level names, or a failure message. */
-auto discoverExportedTopLevelNames(const std::string& filepath, bool isStd,
-                                   const std::string& mainFilePath) -> ExportDiscoveryResult;
+/** Parse the module \p absolutePath and return its exported top-level names, or a failure
+ *  message. */
+auto discoverExportedTopLevelNames(const std::string& absolutePath) -> ExportDiscoveryResult;
 
 } // namespace lesma

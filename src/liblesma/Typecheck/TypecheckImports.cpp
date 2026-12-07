@@ -19,6 +19,7 @@
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
 
@@ -83,12 +84,91 @@ void Typechecker::insertImportedVariableAlias(const std::string& resolvedPath,
   scope->insertSymbol(std::move(clone));
 }
 
-auto Typechecker::resolveImportPath(const std::string& filepath, bool isStd) const -> std::string {
-  if (isStd || mainFilePath.empty()) {
-    return filepath;
+auto Typechecker::resolveStdlibImport(const Import* node) -> std::optional<std::string> {
+  std::string const& name = node->getTarget();
+  std::string path = Stdlib::modulePath(name + ".les");
+  if (Stdlib::fileExists(path)) {
+    return path;
   }
-  return fmt::format("{}/{}", std::filesystem::absolute(mainFilePath).parent_path().string(),
-                     filepath);
+  const Package* own =
+      packageGraph != nullptr ? packageGraph->packageContaining(mainFilePath) : nullptr;
+  if (own != nullptr) {
+    recoverFromTypeError(TypeCheckError(
+        node->getSpan(),
+        "No module named `{}`: it is neither a dependency of package `{}` (declare it in "
+        "\"dependencies\" in {}) nor a standard library module",
+        name, own->describe(), own->manifest.path.string()));
+  } else {
+    recoverFromTypeError(TypeCheckError(node->getSpan(),
+                                        "No module named `{}` in the standard library (a file of "
+                                        "your own is imported by path: `import \"{}.les\"`)",
+                                        name, name));
+  }
+  return std::nullopt;
+}
+
+auto Typechecker::resolveImport(const Import* node) -> std::optional<std::string> {
+  std::string path;
+  if (node->isModuleName()) {
+    PackageGraph::NamedImport named;
+    if (packageGraph != nullptr) {
+      named = packageGraph->resolveNamedImport(mainFilePath, node->getPackageName(),
+                                               node->getExportName());
+    }
+    switch (named.kind) {
+    case PackageGraph::NamedImport::Kind::Error:
+      recoverFromTypeError(TypeCheckError(node->getSpan(), "{}", named.error));
+      return std::nullopt;
+    case PackageGraph::NamedImport::Kind::Module:
+      path = std::move(named.path);
+      break;
+    case PackageGraph::NamedImport::Kind::NotADependency: {
+      if (!node->isDotted()) {
+        std::optional<std::string> stdlibPath = resolveStdlibImport(node);
+        if (stdlibPath) {
+          node->setResolvedPath(*stdlibPath);
+        }
+        return stdlibPath;
+      }
+      const Package* own =
+          packageGraph != nullptr ? packageGraph->packageContaining(mainFilePath) : nullptr;
+      if (own != nullptr) {
+        recoverFromTypeError(TypeCheckError(
+            node->getSpan(),
+            "`{}` is not a dependency of package `{}`: `import {}` names an export of a "
+            "dependency (the standard library has no submodules)",
+            node->getPackageName(), own->describe(), node->getTarget()));
+      } else {
+        recoverFromTypeError(TypeCheckError(
+            node->getSpan(),
+            "`import {}` names an export of a dependency, but this file is not part of a project "
+            "(a les.jsonc with \"dependencies\")",
+            node->getTarget()));
+      }
+      return std::nullopt;
+    }
+    }
+  } else {
+    std::filesystem::path const base = mainFilePath.empty()
+                                           ? std::filesystem::current_path()
+                                           : std::filesystem::absolute(mainFilePath).parent_path();
+    path = (base / node->getTarget()).lexically_normal().string();
+    if (!Stdlib::fileExists(path)) {
+      recoverFromTypeError(
+          TypeCheckError(node->getSpan(), "Cannot find `{}` to import", node->getTarget()));
+      return std::nullopt;
+    }
+    if (packageGraph != nullptr) {
+      std::string const error =
+          packageGraph->checkPathImport(mainFilePath, path, node->getTarget());
+      if (!error.empty()) {
+        recoverFromTypeError(TypeCheckError(node->getSpan(), "{}", error));
+        return std::nullopt;
+      }
+    }
+  }
+  node->setResolvedPath(path);
+  return path;
 }
 
 auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> SymbolTable* {
@@ -137,6 +217,7 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   sub.programSourceMgr = programSourceMgr;
   sub.buildImportIndexes = buildImportIndexes;
   sub.skipStdlibFunctionBodies = skipStdlibFunctionBodies;
+  sub.packageGraph = packageGraph;
   measured("Typecheck", [&]() { sub.run(ast); });
   auto imported = std::make_shared<ImportedModuleAnalysis>();
   imported->sourceMgr = std::move(srcMgr);
@@ -236,28 +317,16 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
   if (!declarationPass) {
     return result;
   }
-  auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
-  const std::string resolvedPath = resolveImportPath(node->getFilePath(), node->isStd());
-  if (node->isStd()) {
-    // The parser already resolved `import math` to its stdlib path.
-    importType->setDeclarationFilePath(normalizeResolvedFilesystemPath(node->getFilePath()));
-  } else {
-    importType->setDeclarationFilePath(
-        std::filesystem::absolute(std::filesystem::path(resolvedPath)).lexically_normal().string());
-  }
-  // A module that does not exist is an error here, at its import, not "void" at every use.
-  if (!Stdlib::fileExists(importType->getDeclarationFilePath())) {
-    std::string const name = getBasename(node->getFilePath());
-    TypeCheckError const error =
-        node->isStd()
-            ? TypeCheckError(node->getSpan(),
-                             "No module named `{}` in the standard library (a file of your own "
-                             "is imported by path: `import \"{}.les\"`)",
-                             name, name)
-            : TypeCheckError(node->getSpan(), "Cannot find `{}` to import", node->getFilePath());
-    recoverFromTypeError(error);
+  // A module that does not exist (or may not be imported from here) is an error at its import,
+  // not "void" at every use.
+  std::optional<std::string> const resolved = resolveImport(node);
+  if (!resolved) {
     return result;
   }
+  const std::string& resolvedPath = *resolved;
+  auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
+  importType->setDeclarationFilePath(
+      node->isModuleName() ? normalizeResolvedFilesystemPath(resolvedPath) : resolvedPath);
   registerTraitsFromImportedModule(result, importType->getDeclarationFilePath());
   auto addImportSymbol = [this, &importType](const std::string& name, llvm::SMRange declSpan) {
     if (!name.empty()) {
@@ -271,15 +340,17 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
   };
   // `import m` / `import m as alias`: the module's own name.
   auto addModuleAlias = [&]() {
-    std::string aliasName =
-        node->getAlias().empty() ? getBasename(node->getFilePath()) : node->getAlias();
+    std::string aliasName = node->getAlias();
+    if (aliasName.empty()) {
+      aliasName = node->isModuleName() ? node->getTarget().substr(node->getTarget().rfind('.') + 1)
+                                       : getBasename(node->getTarget());
+    }
     addImportSymbol(aliasName,
                     node->getAliasSpan().isValid() ? node->getAliasSpan() : node->getSpan());
     importAliasToPath[aliasName] = resolvedPath;
   };
   if (node->getImportAll() && node->getImportScope() && getExports) {
-    ExportDiscoveryResult const discovery =
-        getExports(node->getFilePath(), node->isStd(), mainFilePath);
+    ExportDiscoveryResult const discovery = getExports(resolvedPath);
     if (!discovery.failureMessage.empty()) {
       recoverFromTypeError(
           TypeCheckError(node->getSpan(), "Import * failed: {}", discovery.failureMessage));
@@ -325,9 +396,10 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
         }
       }
       if (declared && !exported) {
-        recoverFromTypeError(
-            TypeCheckError(binding.nameSpan.isValid() ? binding.nameSpan : node->getSpan(),
-                           "`{}` is not exported by `{}`", name, getBasename(node->getFilePath())));
+        recoverFromTypeError(TypeCheckError(
+            binding.nameSpan.isValid() ? binding.nameSpan : node->getSpan(),
+            "`{}` is not exported by `{}`", name,
+            node->isModuleName() ? node->getTarget() : getBasename(node->getTarget())));
         continue;
       }
     }

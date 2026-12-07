@@ -33,6 +33,8 @@ inline auto operator&(Debug a, Debug b) -> Debug {
 
 inline auto operator|=(Debug& a, Debug b) -> Debug& { return a = a | b; }
 
+class PackageGraph;
+
 struct Options {
   SourceType sourceType;
   std::string source;
@@ -71,6 +73,8 @@ struct Options {
    *  when those objects are used, and clears allowSkippingStdlibBodies if it has to start over. */
   bool skipStdlibFunctionBodies = false;
   bool allowSkippingStdlibBodies = true;
+  /** The program's packages, when it is part of a project (see PackageGraph); null otherwise. */
+  std::shared_ptr<const PackageGraph> packages{};
 };
 
 class Timer;

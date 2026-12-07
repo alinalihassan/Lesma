@@ -1,6 +1,5 @@
 #include "liblesma/Common/ExportDiscovery.h"
 
-#include <filesystem>
 #include <memory>
 #include <utility>
 
@@ -16,12 +15,7 @@
 
 namespace lesma {
 
-auto discoverExportedTopLevelNames(const std::string& filepath, bool isStd,
-                                   const std::string& mainFilePath) -> ExportDiscoveryResult {
-  std::string const absolutePath =
-      isStd ? filepath
-            : fmt::format("{}/{}", std::filesystem::absolute(mainFilePath).parent_path().string(),
-                          filepath);
+auto discoverExportedTopLevelNames(const std::string& absolutePath) -> ExportDiscoveryResult {
   auto buffer = Stdlib::openFile(absolutePath);
   if (!buffer) {
     return ExportDiscoveryResult{

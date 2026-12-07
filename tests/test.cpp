@@ -2,8 +2,10 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <set>
 #include <string>
@@ -18,9 +20,11 @@
 #include <gtest/gtest.h>
 
 #include "liblesma/Backend/Codegen.h"
+#include "liblesma/Backend/MangleUtils.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Driver/Driver.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Driver/ProjectManifest.h"
 #include "liblesma/Formatter/SourceFormatter.h"
 #include "liblesma/Frontend/Lexer.h"
@@ -2338,4 +2342,318 @@ TEST_F(ProjectManifestTest, FindsTheNearestManifestAndResolvesInputs) {
   // A source file is not a project, even inside one; a directory is only its own project.
   EXPECT_FALSE(ProjectManifest::forInput("src/main.les", root).has_value());
   EXPECT_THROW((void) ProjectManifest::forInput("src", root), ProjectManifestError);
+}
+
+TEST_F(ProjectManifestTest, ParsesLibExportsAndDependencies) {
+  auto manifest = ProjectManifest::parse(R"({
+  "name": "webapp",
+  "version": "0.3.0",
+  "lib": "src/lib.les",
+  "exports": { "router": "src/router.les", "json_io": "./io/json.les" },
+  "dependencies": {
+    "http": "alin/http@1.4.0",
+    "utils": { "path": "../utils/" },
+    "abs": { "path": "/opt/abs" },
+  },
+  "devDependencies": { "check": "some-org/check.les_x@0.2.0-rc.1" },
+})",
+                                         "/p/les.jsonc");
+  ASSERT_TRUE(manifest.lib.has_value());
+  EXPECT_EQ(*manifest.lib, std::filesystem::path("/p/src/lib.les"));
+  EXPECT_EQ(manifest.exports.size(), 2U);
+  EXPECT_EQ(manifest.exports.at("router"), std::filesystem::path("/p/src/router.les"));
+  EXPECT_EQ(manifest.exports.at("json_io"), std::filesystem::path("/p/io/json.les"));
+  // Sorted by name, devDependencies last.
+  ASSERT_EQ(manifest.dependencies.size(), 4U);
+  EXPECT_EQ(manifest.dependencies[0].name, "abs");
+  EXPECT_EQ(manifest.dependencies[1].name, "http");
+  EXPECT_EQ(manifest.dependencies[2].name, "utils");
+  EXPECT_EQ(manifest.dependencies[3].name, "check");
+  EXPECT_TRUE(manifest.dependencies[3].dev);
+  EXPECT_FALSE(manifest.dependencies[1].dev);
+
+  const DependencySpec* http = manifest.findDependency("http", false);
+  ASSERT_NE(http, nullptr);
+  ASSERT_FALSE(http->isPath());
+  EXPECT_EQ(http->github().owner, "alin");
+  EXPECT_EQ(http->github().repo, "http");
+  EXPECT_EQ(http->github().minimum, *SemanticVersion::parse("1.4.0"));
+  EXPECT_EQ(http->describe(), "alin/http@1.4.0");
+
+  const DependencySpec* utils = manifest.findDependency("utils", false);
+  ASSERT_NE(utils, nullptr);
+  ASSERT_TRUE(utils->isPath());
+  EXPECT_EQ(utils->path().directory, std::filesystem::path("/utils"));
+  EXPECT_EQ(manifest.findDependency("abs", false)->path().directory,
+            std::filesystem::path("/opt/abs"));
+
+  EXPECT_EQ(manifest.findDependency("check", false), nullptr);
+  const DependencySpec* check = manifest.findDependency("check", true);
+  ASSERT_NE(check, nullptr);
+  EXPECT_EQ(check->github().repository(), "some-org/check.les_x");
+  EXPECT_EQ(check->github().minimum.prerelease, "rc.1");
+  EXPECT_TRUE(manifest.unknownFields.empty());
+}
+
+TEST_F(ProjectManifestTest, RejectsInvalidDependencies) {
+  auto withDependency = [](const std::string& key, const std::string& spec) -> std::string {
+    return parseError(R"({"name": "a", "version": "0.1.0", "dependencies": {")" + key +
+                      "\": " + spec + "}}");
+  };
+  EXPECT_EQ(withDependency("http", R"("alin/http@1.4.0")"), "");
+  // The key is the name files import, so it must be an identifier and not a stdlib module.
+  for (const char* key : {"my-lib", "1lib", "a.b", "", "if", "import"}) {
+    EXPECT_NE(withDependency(key, R"("alin/http@1.4.0")"), "") << key;
+  }
+  EXPECT_EQ(withDependency("math", R"({"path": "../math"})"),
+            "/p/les.jsonc: dependency \"math\": `math` is a standard library module; give the "
+            "dependency another name (the key is the name it is imported by)");
+  EXPECT_NE(withDependency("base", R"({"path": "../base"})"), "");
+  // A minimum version: no ranges or operators.
+  for (const char* spec :
+       {R"("alin/http@^1.4.0")", R"("alin/http@~1.4.0")", R"("alin/http@>=1.4.0")",
+        R"("alin/http@1.x")", R"("alin/http@*")", R"("alin/http@1.4.0 || 2.0.0")",
+        R"("alin/http@v1.4.0")", R"("alin/http@")"}) {
+    std::string const error = withDependency("http", spec);
+    EXPECT_NE(error.find("a version is a minimum"), std::string::npos) << spec << ": " << error;
+  }
+  for (const char* spec :
+       {R"("alin/http")", R"("http@1.0.0")", R"("/http@1.0.0")", R"("alin/@1.0.0")",
+        R"("-alin/http@1.0.0")", R"("al in/http@1.0.0")", R"("alin/http@1.0")", R"(1)",
+        R"({"path": 1})", R"({"path": ""})", R"({"path": "x", "other": 1})", R"({"git": "x"})"}) {
+    EXPECT_NE(withDependency("http", spec), "") << spec;
+  }
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "dependencies": {"x": "a/b@1.0.0"},
+                          "devDependencies": {"x": "a/b@1.0.0"}})"),
+            "");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "dependencies": []})"), "");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "lib": "lib.txt"})"), "");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "lib": "/abs/lib.les"})"), "");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "exports": {"a-b": "x.les"}})"), "");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "exports": {"x": 1}})"), "");
+  EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "exports": ["x.les"]})"), "");
+}
+
+TEST_F(ProjectManifestTest, ComparesVersionsBySemverPrecedence) {
+  auto v = [](const char* text) -> SemanticVersion {
+    std::optional<SemanticVersion> version = SemanticVersion::parse(text);
+    EXPECT_TRUE(version.has_value()) << text;
+    return version.value_or(SemanticVersion{});
+  };
+  // SemVer 2.0's example order.
+  std::vector<const char*> const ordered = {"1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta",
+                                            "1.0.0-beta",  "1.0.0-beta.2",  "1.0.0-beta.11",
+                                            "1.0.0-rc.1",  "1.0.0",         "1.0.1",
+                                            "1.2.0",       "1.10.0",        "2.0.0",
+                                            "10.0.0"};
+  for (size_t i = 0; i + 1 < ordered.size(); ++i) {
+    EXPECT_LT(v(ordered[i]), v(ordered[i + 1])) << ordered[i] << " < " << ordered[i + 1];
+  }
+  EXPECT_EQ(v("1.0.0+build.1"), v("1.0.0+build.2"));
+  EXPECT_EQ(v("1.2.3-rc.1+b5").toString(), "1.2.3-rc.1+b5");
+  EXPECT_FALSE(SemanticVersion::parse("99999999999999999999.0.0").has_value());
+
+  GitHubDependency const http = GitHubDependency::parse("alin/http@1.4.0");
+  EXPECT_TRUE(http.accepts(v("1.4.0")));
+  EXPECT_TRUE(http.accepts(v("1.9.2")));
+  EXPECT_FALSE(http.accepts(v("1.3.9")));
+  EXPECT_FALSE(http.accepts(v("2.0.0")));
+  EXPECT_FALSE(http.accepts(v("1.4.0-rc.1")));
+}
+
+TEST_F(ProjectManifestTest, LibraryPackagesNeedNoEntryButTheirModules) {
+  write(root / "les.jsonc", R"({"name": "lib", "version": "0.1.0", "lib": "src/lib.les"})");
+  // `lib` must exist; the entry need not, unless the project is run.
+  EXPECT_THROW((void) ProjectManifest::load(root / "les.jsonc"), ProjectManifestError);
+  write(root / "src" / "lib.les", "export func f() -> int {\n  return 1\n}\n");
+  ProjectManifest const manifest = ProjectManifest::load(root / "les.jsonc");
+  EXPECT_FALSE(manifest.entryExists());
+  try {
+    (void) ProjectManifest::forInput("", root);
+    ADD_FAILURE() << "a library without an entry file was run";
+  } catch (const ProjectManifestError& e) {
+    EXPECT_NE(std::string(e.what()).find("a package with only \"lib\""), std::string::npos)
+        << e.what();
+  }
+  write(root / "les.jsonc", R"({"name": "lib", "version": "0.1.0", "exports": {"x": "x.les"}})");
+  EXPECT_THROW((void) ProjectManifest::load(root / "les.jsonc"), ProjectManifestError);
+}
+
+class PackageGraphTest : public ProjectManifestTest {
+public:
+  /** Writes a package at root/\p dir with \p manifestBody (inside the object, after the name and
+   *  version) and its lib `lib.les`. */
+  auto package(const std::string& dir, const std::string& manifestBody) -> std::filesystem::path {
+    std::filesystem::create_directories(root / dir);
+    write(root / dir / "les.jsonc", R"({"name": ")" +
+                                        std::filesystem::path(dir).filename().string() +
+                                        R"(", "version": "1.0.0", "lib": "lib.les")" +
+                                        (manifestBody.empty() ? "" : ", " + manifestBody) + "}");
+    write(root / dir / "lib.les", "export func f() -> int {\n  return 1\n}\n");
+    return root / dir;
+  }
+  static auto failure(const std::function<void()>& load) -> std::string {
+    try {
+      load();
+    } catch (const ProjectManifestError& e) {
+      return e.what();
+    }
+    return "";
+  }
+};
+
+TEST_F(PackageGraphTest, FollowsPathDependenciesOnce) {
+  // app -> {left, right}, left -> base, right -> base, base -> app (a cycle between packages).
+  package("app", R"("dependencies": {"left": {"path": "../left"}, "right": {"path": "../right"}},
+                    "devDependencies": {"tool": {"path": "../tool"}})");
+  package("left", R"("dependencies": {"shared": {"path": "../base"}})");
+  package("right", R"("dependencies": {"core": {"path": "../base/"}},
+                      "devDependencies": {"missing": {"path": "../nowhere"}})");
+  package("base", R"("dependencies": {"app": {"path": "../app"}})");
+  package("tool", "");
+  auto graph = PackageGraph::load(root / "app" / "les.jsonc");
+  ASSERT_NE(graph, nullptr);
+  EXPECT_EQ(graph->allPackages().size(), 5U);
+  const Package& app = graph->root();
+  EXPECT_EQ(app.manifest.name, "app");
+  EXPECT_EQ(app.root, root / "app");
+  ASSERT_NE(app.findDependency("tool"), nullptr); // the root's devDependencies count
+  const Package* left = app.findDependency("left")->package;
+  const Package* right = app.findDependency("right")->package;
+  ASSERT_NE(left, nullptr);
+  ASSERT_NE(right, nullptr);
+  // One package, whatever it is called and however its path is written.
+  EXPECT_EQ(left->findDependency("shared")->package, right->findDependency("core")->package);
+  EXPECT_EQ(right->findDependency("missing"), nullptr); // a dependency's devDependencies do not
+  EXPECT_EQ(left->findDependency("shared")->package->findDependency("app")->package, &app);
+  EXPECT_EQ(graph->packageAt(root / "left"), left);
+
+  // Files belong to the innermost package; the stdlib to none.
+  std::filesystem::create_directories(root / "app" / "src");
+  EXPECT_EQ(graph->packageContaining((root / "app" / "src" / "x.les").string()), &app);
+  EXPECT_EQ(graph->packageContaining((root / "left" / "lib.les").string()), left);
+  EXPECT_EQ(graph->packageContaining((root / "elsewhere.les").string()), nullptr);
+  EXPECT_EQ(graph->packageContaining(Stdlib::modulePath("math.les")), nullptr);
+}
+
+TEST_F(PackageGraphTest, ResolvesImportsThroughTheImportersManifest) {
+  package("app", R"("dependencies": {"web": {"path": "../web"}, "http": "alin/http@1.4.0"})");
+  package("web",
+          R"("exports": {"router": "router.les"}, "dependencies": {"util": {"path": "../util"}})");
+  write(root / "web" / "router.les", "");
+  package("util", "");
+  write(root / "app" / "main.les", "");
+  auto graph = PackageGraph::load(root / "app" / "les.jsonc");
+  std::string const main = (root / "app" / "main.les").string();
+  using Kind = PackageGraph::NamedImport::Kind;
+
+  auto web = graph->resolveNamedImport(main, "web", "");
+  EXPECT_EQ(web.kind, Kind::Module);
+  EXPECT_EQ(web.path, (root / "web" / "lib.les").string());
+  auto router = graph->resolveNamedImport(main, "web", "router");
+  EXPECT_EQ(router.kind, Kind::Module);
+  EXPECT_EQ(router.path, (root / "web" / "router.les").string());
+  EXPECT_EQ(graph->resolveNamedImport(main, "web", "nope").kind, Kind::Error);
+  // Only the importer's own dependencies: `util` is web's.
+  EXPECT_EQ(graph->resolveNamedImport(main, "util", "").kind, Kind::NotADependency);
+  EXPECT_EQ(graph->resolveNamedImport((root / "web" / "lib.les").string(), "util", "").kind,
+            Kind::Module);
+  EXPECT_EQ(graph->resolveNamedImport(main, "math", "").kind, Kind::NotADependency);
+  auto http = graph->resolveNamedImport(main, "http", "");
+  EXPECT_EQ(http.kind, Kind::Error);
+  EXPECT_EQ(http.error, "Dependency `http` (alin/http@1.4.0) is not installed");
+
+  // Path imports stay inside their package.
+  EXPECT_EQ(graph->checkPathImport(main, (root / "app" / "src" / "x.les").string(), "src/x.les"),
+            "");
+  EXPECT_NE(graph->checkPathImport(main, (root / "web" / "router.les").string(), "x")
+                .find("leaves package `app`"),
+            std::string::npos);
+  EXPECT_NE(graph
+                ->checkPathImport((root / "web" / "lib.les").string(),
+                                  (root / "app" / "main.les").string(), "x")
+                .find("leaves package `web`"),
+            std::string::npos);
+}
+
+TEST_F(PackageGraphTest, ReportsDependenciesThatCannotBeLoaded) {
+  package("app", R"("dependencies": {"gone": {"path": "../gone"}})");
+  EXPECT_EQ(failure([&]() { (void) PackageGraph::load(root / "app" / "les.jsonc"); }),
+            (root / "app" / "les.jsonc").string() +
+                ": dependency \"gone\": directory not found: " + (root / "gone").string());
+  std::filesystem::create_directories(root / "gone");
+  EXPECT_EQ(failure([&]() { (void) PackageGraph::load(root / "app" / "les.jsonc"); }),
+            (root / "app" / "les.jsonc").string() + ": dependency \"gone\": no les.jsonc in " +
+                (root / "gone").string());
+  write(root / "gone" / "les.jsonc", R"({"name": "gone"})");
+  EXPECT_EQ(failure([&]() { (void) PackageGraph::load(root / "app" / "les.jsonc"); }),
+            (root / "gone" / "les.jsonc").string() + ": missing required field \"version\"");
+}
+
+TEST_F(PackageGraphTest, GitHubDependenciesComeFromTheResolver) {
+  package("app", R"("dependencies": {"http": "alin/http@1.4.0"})");
+  package("store/alin/http", R"("dependencies": {"util": {"path": "../../../util"}})");
+  package("util", "");
+  std::vector<std::string> asked;
+  auto graph = PackageGraph::load(
+      root / "app" / "les.jsonc",
+      [&](const GitHubDependency& dependency,
+          const Package& dependent) -> std::optional<PackageGraph::InstalledPackage> {
+        asked.push_back(dependent.manifest.name + " -> " + dependency.toString());
+        return PackageGraph::InstalledPackage{
+            .root = root / "store" / "alin" / "http",
+            .identity = RegistryIdentity{
+                .owner = "alin", .repo = "http", .version = *SemanticVersion::parse("1.5.0")}};
+      });
+  EXPECT_EQ(asked, std::vector<std::string>{"app -> alin/http@1.4.0"});
+  const Package* http = graph->root().findDependency("http")->package;
+  ASSERT_NE(http, nullptr);
+  ASSERT_TRUE(http->registry.has_value());
+  EXPECT_EQ(http->describe(), "http 1.5.0 (alin/http)");
+  EXPECT_NE(http->findDependency("util")->package, nullptr);
+}
+
+TEST_F(PackageGraphTest, RegistryPackagesGetMachineIndependentSymbols) {
+  // The same package version installed in two places (two machines' stores), and another major.
+  auto identity = [](const char* version) -> RegistryIdentity {
+    return RegistryIdentity{
+        .owner = "alin", .repo = "http.les", .version = *SemanticVersion::parse(version)};
+  };
+  for (const char* dir : {"a/http", "b/http", "c/http", "local/http"}) {
+    std::filesystem::create_directories(root / dir / "src");
+  }
+  PackageGraph graph;
+  ProjectManifest manifest = ProjectManifest::parse(R"({"name": "http", "version": "1.4.2"})",
+                                                    root / "a" / "http" / "les.jsonc");
+  graph.addPackage(root / "local", manifest); // the root project: not from a registry
+  graph.addPackage(root / "a" / "http", manifest, identity("1.4.2"));
+  graph.addPackage(root / "b" / "http", manifest, identity("1.9.0"));
+  graph.addPackage(root / "c" / "http", manifest, identity("2.0.0"));
+  auto file = [&](const char* dir) -> std::string {
+    return (root / dir / "src" / "router.les").string();
+  };
+  EXPECT_EQ(graph.registryModulePath(file("a/http")), "<alin/http.les@1>/src/router.les");
+  EXPECT_EQ(graph.registryModulePath(file("local/http")), std::nullopt);
+
+  using namespace lesma::MangleUtils;
+  std::string const prefix = getModuleSymbolPrefix(file("a/http"), &graph);
+  EXPECT_EQ(prefix, getModuleSymbolPrefix(file("b/http"), &graph));
+  EXPECT_NE(prefix, getModuleSymbolPrefix(file("c/http"), &graph));
+  EXPECT_NE(prefix, getModuleSymbolPrefix(file("local/http"), &graph));
+  EXPECT_TRUE(std::regex_match(prefix, std::regex("router#[0-9a-f]{8}"))) << prefix;
+  EXPECT_EQ(getGlobalVariableSymbolName(file("a/http"), "count", &graph),
+            getGlobalVariableSymbolName(file("b/http"), "count", &graph));
+  EXPECT_NE(getGlobalVariableSymbolName(file("a/http"), "count", &graph),
+            getGlobalVariableSymbolName(file("c/http"), "count", &graph));
+  EXPECT_EQ(getImportedModuleInitSymbolName(file("a/http"), &graph),
+            getImportedModuleInitSymbolName(file("b/http"), &graph));
+  EXPECT_EQ(getImportedModuleFiniSymbolName(file("a/http"), &graph),
+            getImportedModuleFiniSymbolName(file("b/http"), &graph));
+  EXPECT_NE(getImportedModuleInitSymbolName(file("a/http"), &graph),
+            getImportedModuleInitSymbolName(file("c/http"), &graph));
+  // Path dependencies and loose files keep their path-based names.
+  EXPECT_EQ(getModuleSymbolPrefix(file("local/http"), &graph),
+            getModuleSymbolPrefix(file("local/http"), nullptr));
+  EXPECT_NE(getModuleSymbolPrefix(file("a/http"), nullptr),
+            getModuleSymbolPrefix(file("b/http"), nullptr));
 }

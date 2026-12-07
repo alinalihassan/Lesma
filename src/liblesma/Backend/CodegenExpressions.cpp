@@ -1102,7 +1102,8 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
             }
             bool const isClassReference = memTy->is(BaseType::TY_CLASS) || isLesmaPtrToClass(memTy);
             llvm::Type* storageTy = isClassReference ? builder->getPtrTy() : memTy->getLlvmType();
-            std::string const mangled = MangleUtils::getGlobalVariableSymbolName(modulePath, name);
+            std::string const mangled =
+                MangleUtils::getGlobalVariableSymbolName(modulePath, name, packageGraph());
             llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
             if (gv == nullptr) {
               gv = new llvm::GlobalVariable(*theModule, storageTy, false,

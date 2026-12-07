@@ -1398,8 +1398,8 @@ auto Codegen::run() -> void {
   // The prelude does not import itself.
   if (!Stdlib::isPrelude(filename)) {
     for (const auto& moduleName : implicitStdlibModules) {
-      compileModule(llvm::SMRange(), Stdlib::modulePath(moduleName), true, std::string(moduleName),
-                    true, true, {});
+      compileModule(llvm::SMRange(), Stdlib::modulePath(moduleName), std::string(moduleName), true,
+                    true, {});
     }
   }
 

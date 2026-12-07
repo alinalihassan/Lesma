@@ -13,6 +13,7 @@
 #include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/Driver.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Driver/ProjectManifest.h"
 #ifdef LESMA_HAS_LSP
 #include "lsp/LspServer.h"
@@ -238,16 +239,14 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
     path = std::filesystem::absolute(path);
   }
 
-  // `run`/`compile` on a project: its les.jsonc names the entry file and the executable.
+  // `run`/`compile` on a project: its les.jsonc names the entry file and the executable, and its
+  // dependencies are what `import <name>` finds. A source file inside a project resolves its
+  // imports through that project too.
+  std::shared_ptr<const PackageGraph> packages;
   if (run->parsed() || compile->parsed()) {
     try {
       if (auto manifest = ProjectManifest::forInput(file, std::filesystem::current_path())) {
-        if (!suppressWarnings) {
-          for (const std::string& field : manifest->unknownFields) {
-            lesma::print(LogType::WARNING, "{}: unknown field \"{}\" is ignored\n",
-                         manifest->path.string(), field);
-          }
-        }
+        packages = PackageGraph::load(manifest->path);
         file = manifest->entry.string();
         // A project's executable goes to its build directory, wherever the compiler is run.
         if (output.empty() && compile->parsed()) {
@@ -262,6 +261,16 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                 "cannot create {}: {}", executable.parent_path().string(), ec.message()));
           }
           output = executable.string();
+        }
+      } else {
+        packages = PackageGraph::forSourceFile(std::filesystem::absolute(file));
+      }
+      if (packages != nullptr && !suppressWarnings) {
+        for (const auto& package : packages->allPackages()) {
+          for (const std::string& field : package->manifest.unknownFields) {
+            lesma::print(LogType::WARNING, "{}: unknown field \"{}\" is ignored\n",
+                         package->manifest.path.string(), field);
+          }
         }
       }
     } catch (const ProjectManifestError& e) {
@@ -299,6 +308,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .timeTraceFile = timeTraceFile,
       .programArgs = std::move(programArgs),
       .target = target,
+      .packages = std::move(packages),
   });
 }
 
@@ -343,6 +353,7 @@ auto main(int argc, char** argv) -> int {
       .timeTraceFile = options->timeTraceFile,
       .programArgs = options->programArgs,
       .target = options->target,
+      .packages = options->packages,
   });
   exitNow(options->jit ? Driver::run(std::move(driverOptions))
                        : Driver::compile(std::move(driverOptions)));

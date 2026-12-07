@@ -14,8 +14,9 @@
 #include "liblesma/Driver/AnalysisResult.h"
 
 namespace lesma {
+class PackageGraph;
 class Value;
-}
+} // namespace lesma
 
 namespace lesma::lsp_srv {
 
@@ -61,6 +62,10 @@ auto makeAnalysisView(lesma::ImportedModuleAnalysis& result) -> AnalysisView;
 auto isUsableAnalysis(const AnalysisView& analysis) -> bool;
 
 auto normalizePath(const std::string& path) -> std::string;
+/** The packages of the project \p sourceFile belongs to (the nearest les.jsonc), so imports
+ *  resolve as the compiler resolves them; null without a project or with an invalid les.jsonc. */
+auto packageGraphForFile(const std::string& sourceFile)
+    -> std::shared_ptr<const lesma::PackageGraph>;
 auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void;
 auto uriFromPath(const std::string& path) -> ::lsp::DocumentUri;
 auto smRangeToLspRange(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMRange span)

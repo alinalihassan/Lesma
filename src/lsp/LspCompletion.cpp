@@ -314,6 +314,7 @@ auto reanalyzeWithCompletionPlaceholder(const AnalysisResult& result, llvm::Stri
       .timer = false,
       .implicitFilePath = result.mainFilePath,
   });
+  options->packages = packageGraphForFile(result.mainFilePath);
   return analyze(std::move(options));
 }
 

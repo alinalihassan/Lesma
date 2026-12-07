@@ -1,0 +1,1 @@
+{ "name": "missing-path", "version": "0.1.0", "dependencies": { "gone": { "path": "../nowhere" } } }

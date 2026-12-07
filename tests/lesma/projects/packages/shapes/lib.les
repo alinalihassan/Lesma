@@ -1,0 +1,21 @@
+import utils
+
+export class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func get() -> T {
+    return self.value
+  }
+}
+
+export func twice<T>(value: T) -> T {
+  return value + value
+}
+
+export func describe(box: Box<int>) -> str {
+  return "box of ${box.get()}, bump ${utils.bump()}"
+}

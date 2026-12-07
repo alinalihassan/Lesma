@@ -143,12 +143,11 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
 
   Typechecker typechecker(
       result.mainFilePath,
-      [&](const std::string& path, bool isStd, const std::string& main) {
-        return discoverExportedTopLevelNames(path, isStd, main);
-      },
+      [&](const std::string& path) { return discoverExportedTopLevelNames(path); },
       &result.diagnostics, srcMgr, mainBufferId, phaseTimer);
   typechecker.setBuildImportIndexes(buildIndex);
   typechecker.setSkipStdlibFunctionBodies(options->skipStdlibFunctionBodies);
+  typechecker.setPackageGraph(options->packages);
   try {
     Driver::maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
                            [&]() -> void { typechecker.run(parser->getAst()); });
@@ -238,6 +237,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   bool const emitArcTrace = options->arcTrace;
   bool const timerEnabled = options->timer;
   std::string const stdlibObjectDir = options->writeStdlibObjectsTo;
+  std::shared_ptr<const PackageGraph> const packages = options->packages;
   options->buildIndex = false;
   // The stdlib's shipped objects supply its code: the bodies of its non-generic functions are
   // not checked. If a module has to be compiled from source after all (`import m as other`, or
@@ -282,6 +282,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
               result.programImports != nullptr ? std::move(*result.programImports)
                                                : ProgramImportRegistry{},
               &timer, emitDebugInfo, emitArcDebug, emitArcTrace, buildProfile);
+          cg->setPackageGraph(packages);
           if ((debugFlags & Debug::IR) != Debug::NONE) {
             cg->disableStdlibObjectReuse(); // print every module's IR, stdlib included
             cg->keepValueNames();

@@ -148,14 +148,17 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 }
 
 [[nodiscard]] auto formatImportTarget(const Import* node) -> std::string {
-  if (node->isStd()) {
-    return getBasename(node->getFilePath());
+  if (node->isModuleName()) {
+    return node->getTarget();
   }
-  return quoteString(node->getFilePath());
+  return quoteString(node->getTarget());
 }
 
 [[nodiscard]] auto defaultImportAlias(const Import* node) -> std::string {
-  return getBasename(node->getFilePath());
+  if (node->isModuleName()) {
+    return node->getTarget().substr(node->getTarget().rfind('.') + 1);
+  }
+  return getBasename(node->getTarget());
 }
 
 [[nodiscard]] auto docText(std::string value) -> Doc {
