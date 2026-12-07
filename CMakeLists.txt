@@ -68,12 +68,6 @@ endif ()
 
 # vcpkg's macOS triplets, built for the same deployment target (cmake/triplets).
 set(VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/triplets" CACHE STRING "")
-# Ports newer than the pinned vcpkg has (cmake/ports/<port>/portfile.cmake says why). Added to
-# what is already cached: vcpkg's toolchain caches an empty list in existing build directories.
-if (NOT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ports" IN_LIST VCPKG_OVERLAY_PORTS)
-  list(PREPEND VCPKG_OVERLAY_PORTS "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ports")
-  set(VCPKG_OVERLAY_PORTS "${VCPKG_OVERLAY_PORTS}" CACHE STRING "Directories of vcpkg overlay ports" FORCE)
-endif ()
 
 # Project
 project(Lesma VERSION ${VERSION} DESCRIPTION "Lesma Compiler")
