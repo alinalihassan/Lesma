@@ -339,10 +339,6 @@ class Vec impl Display {
     return self.x == other.x and self.y == other.y
   }
 
-  func operator !=(other: Vec) -> bool {
-    return not (self == other)
-  }
-
   func str() -> str {
     return "(${self.x}, ${self.y})"
   }
@@ -353,6 +349,7 @@ print(v + Vec(3, 4))
 print(v * 3)
 print(-v)
 print(v == Vec(1, 2))
+print(v != Vec(1, 2))
 v += Vec(10, 10)
 print(v)
 ```
@@ -362,6 +359,7 @@ print(v)
 (3, 6)
 (-1, -2)
 true
+false
 (11, 12)
 ```
 
@@ -373,8 +371,9 @@ true
 | Unary | `-` `~` |
 | Indexing | `[]` (read, `func operator [](index: int) -> T`) and `[]=` (write, `func operator []=(index: int, value: T)`) |
 
-Each operator is defined on its own: defining `==` does not give you `!=`, and without its own `!=`
-the class falls back to comparing identity (see below). The `impl Display` and `str()` method are
+Each operator is defined on its own, with one exception: a class that defines `==` but not `!=`
+gets `a != b` as `not (a == b)`. Define `!=` yourself only when it should mean something else. The
+`impl Display` and `str()` method are
 what let `print` and `${...}` show a `Vec`; see
 [Traits and Generics](/docs/language/traits-generics#display).
 

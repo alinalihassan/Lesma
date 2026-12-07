@@ -145,10 +145,22 @@ auto Codegen::callClassComparisonOverload(std::unique_ptr<lesma::Value>& result,
   std::vector<llvm::Value*> paramsLLVM;
   appendCallableArgument(left, paramTypes, paramsLLVM);
   appendCallableArgument(right, paramTypes, paramsLLVM);
-  if (scope->lookupFunction(std::string{*operatorName}, paramTypes) == nullptr) {
+  if (scope->lookupFunction(std::string{*operatorName}, paramTypes) != nullptr) {
+    return callMethodByName(result, node->getSpan(), left, std::string{*operatorName}, {right});
+  }
+  // A class with `==` but no `!=` of its own: `a != b` is `not (a == b)`, as the typechecker
+  // decided (typecheckBinaryOpResult).
+  auto const equalName = OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL);
+  if (node->getOperator() != TokenType::BANG_EQUAL || !equalName.has_value() ||
+      scope->lookupFunction(std::string{*equalName}, paramTypes) == nullptr) {
     return nullptr;
   }
-  return callMethodByName(result, node->getSpan(), left, std::string{*operatorName}, {right});
+  auto equal = callMethodByName(result, node->getSpan(), left, std::string{*equalName}, {right});
+  if (equal == nullptr || equal->getLlvmValue() == nullptr ||
+      !equal->getLlvmValue()->getType()->isIntegerTy(1)) {
+    return nullptr;
+  }
+  return makeBoolCompareResult(builder->CreateNot(equal->getLlvmValue(), "ne.from.eq"));
 }
 
 auto Codegen::passFunctionPointersToC(lesma::Value* callee, std::vector<llvm::Value*>& args)
