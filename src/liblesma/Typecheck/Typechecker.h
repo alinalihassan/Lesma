@@ -145,8 +145,12 @@ class Typechecker final : public ASTVisitor {
   /** While a top-level statement is tried early in the declaration pass: type errors propagate
    *  (recoverFromTypeError rethrows) so the statement can be retried after every declaration. */
   bool deferringTopLevelStatement = false;
-  /** Top-level classes whose stub hoistClassDeclarations already declared. */
-  std::unordered_set<const Class*> hoistedClassDecls;
+  /** The module's top-level block (run()'s AST): only its statements are declarations or
+   *  top-level code checked out of order. */
+  const Compound* moduleBody = nullptr;
+  /** Top-level classes, traits, enums and type aliases whose names hoistTypeDeclarations
+   *  already declared. */
+  std::unordered_set<const Statement*> hoistedTypeDecls;
   struct PendingTraitImplCheck {
     const Class* classNode;
     Type* classType;
@@ -825,6 +829,9 @@ class Typechecker final : public ASTVisitor {
   auto verifyGenericTraitBounds(Value* callee, const std::unordered_map<std::string, Type*>& subs,
                                 llvm::SMRange span) -> void;
   auto classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool;
+  /** Whether \p classTy implements the trait type \p traitDisplayName (`HasArea`,
+   *  `Store<int>`): a class converts to such a trait value. */
+  auto classImplementsTraitType(Type* classTy, const std::string& traitDisplayName) -> bool;
   /** An enum's text: its own `str()` when it declares one, else the variant's name and payloads
    *  (`Circle(1.5)`), which needs every payload to have text. */
   auto enumHasText(Type* enumTy) -> bool;
@@ -933,7 +940,13 @@ public:
   auto visit(const Enum* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Class* node) -> std::unique_ptr<lesma::Value> override;
   auto declareClassStub(const Class* node, SymbolTable* outerScope) -> Type*;
-  auto hoistClassDeclarations(const Compound* node) -> void;
+  auto hoistTypeDeclarations(const Compound* node) -> void;
+  /** Declares the trait's name as a type (its requirements are resolved later). */
+  auto declareTraitType(const TraitDecl* node) -> void;
+  /** Declares the enum's name as a type (its variants are added by its declaration pass). */
+  auto declareEnumStub(const Enum* node, SymbolTable* outerScope) -> Type*;
+  /** Declares the alias's name (resolved when first used or at its declaration). */
+  auto declareTypeAliasStub(const TypeAlias* node) -> void;
   auto runPendingTraitImplChecks(std::unique_ptr<lesma::Value>& result) -> void;
   auto visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> override;
   /** Fills \c traitMethodSignatures for \p node (once per trait). */

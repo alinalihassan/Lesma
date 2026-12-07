@@ -1,0 +1,13 @@
+// A variable of type `Store<int>` takes only classes that implement `Store<int>`.
+trait Store<T> {
+  func get() -> T
+}
+
+class TextStore impl Store<str> {
+  func get() -> str {
+    return "text"
+  }
+}
+
+let store: Store<int> = TextStore()
+print(store.get())

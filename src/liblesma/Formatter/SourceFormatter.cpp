@@ -18,6 +18,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/LesmaError.h"
+#include "liblesma/Common/OperatorPrecedence.h"
 #include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Formatter/PrettyDoc.h"
@@ -32,8 +33,6 @@ using lesma::pretty::Doc;
 
 constexpr int INDENT_WIDTH = 2;
 constexpr int DEFAULT_MIN_WIDTH = 20;
-// Prefix operators (`-x`, `*p`, `not x`): their operands are formatted at this precedence.
-constexpr int UNARY_OPERAND_PRECEDENCE = 80;
 // Layout width for expressions inside string interpolation (${...}): intentionally large so the
 // pretty-printer keeps each fragment on one line (no breaks inside ${...}).
 constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
@@ -99,67 +98,29 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
   return type != nullptr && type->getType() == TokenType::VOID_TYPE;
 }
 
-[[nodiscard]] auto precedence(const Expression* expr) -> int {
+/** The parser's level for \p expr (`Parser::parseInfix`): an operand that binds looser than its
+ *  position needs is written in parentheses. */
+[[nodiscard]] auto precedence(const Expression* expr) -> Precedence {
   switch (expr->getKind()) {
   case ASTKind::DotOp:
   case ASTKind::SubscriptOp:
   case ASTKind::FuncCall:
   case ASTKind::CallExpr:
-    return 90;
-  case ASTKind::LambdaExpr:
-    // Its body extends as far right as it can: a called or operated-on lambda needs parentheses.
-    return 1;
-  case ASTKind::UnaryOp:
-    // `not` binds looser than comparisons (`not a == b` is `not (a == b)`), so `(not a) == b`
-    // keeps its parentheses; its operand is still formatted at unary precedence.
-    return llvm::cast<UnaryOp>(expr)->getOperator() == TokenType::NOT ? 25
-                                                                      : UNARY_OPERAND_PRECEDENCE;
+    return Precedence::Postfix;
+  case ASTKind::LambdaExpr: // its body extends as far right as it can
   case ASTKind::MatchExpr:
-    return 5;
+    return Precedence::Lowest;
+  case ASTKind::UnaryOp:
+    return llvm::cast<UnaryOp>(expr)->getOperator() == TokenType::NOT ? Precedence::Not
+                                                                      : Precedence::Prefix;
   case ASTKind::CastOp:
-    // Tighter than `**` (`a ** b as T` is `a ** (b as T)`), looser than prefix operators.
-    return 75;
+    return Precedence::Cast;
   case ASTKind::IsOp:
-    return 30;
+    return Precedence::Comparison;
   case ASTKind::BinaryOp:
-    break;
+    return infixPrecedence(llvm::cast<BinaryOp>(expr)->getOperator()).value_or(Precedence::Lowest);
   default:
-    return 100;
-  }
-  switch (llvm::cast<BinaryOp>(expr)->getOperator()) {
-  case TokenType::OR:
-    return 10;
-  case TokenType::AND:
-    return 20;
-  case TokenType::EQUAL_EQUAL:
-  case TokenType::BANG_EQUAL:
-  case TokenType::LESS:
-  case TokenType::LESS_EQUAL:
-  case TokenType::GREATER:
-  case TokenType::GREATER_EQUAL:
-    return 30;
-  case TokenType::NULL_COALESCE:
-    return 35;
-  case TokenType::PIPE:
-    return 36;
-  case TokenType::XOR:
-    return 37;
-  case TokenType::AMPERSAND:
-    return 38;
-  case TokenType::SHIFT_LEFT:
-  case TokenType::SHIFT_RIGHT:
-    return 45;
-  case TokenType::PLUS:
-  case TokenType::MINUS:
-    return 50;
-  case TokenType::STAR:
-  case TokenType::SLASH:
-  case TokenType::MOD:
-    return 60;
-  case TokenType::POWER:
-    return 70;
-  default:
-    return 0;
+    return Precedence::Primary;
   }
 }
 
@@ -374,20 +335,6 @@ private:
   llvm::SourceMgr* srcMgr = nullptr;
   int nominalMemberDepth = 0;
 
-  [[nodiscard]] static auto isComparisonOperator(TokenType op) -> bool {
-    switch (op) {
-    case TokenType::EQUAL_EQUAL:
-    case TokenType::BANG_EQUAL:
-    case TokenType::LESS:
-    case TokenType::LESS_EQUAL:
-    case TokenType::GREATER:
-    case TokenType::GREATER_EQUAL:
-      return true;
-    default:
-      return false;
-    }
-  }
-
   /** One Doc per element of \p items. */
   template <typename Items, typename Format>
   [[nodiscard]] static auto mapDocs(const Items& items, Format format) -> std::vector<Doc> {
@@ -457,11 +404,11 @@ private:
     tailDocs.reserve(segments.size() * 2U);
     for (const Expression* segment : segments) {
       tailDocs.push_back(emptySoftLine());
-      tailDocs.push_back(docs({docText("."), formatExpression(segment, precedence(expr))}));
+      tailDocs.push_back(docs({docText("."), formatExpression(segment, Precedence::Postfix)}));
     }
 
     return docGroup(docs({
-        formatExpression(base, precedence(expr)),
+        formatExpression(base, Precedence::Postfix),
         docNest(INDENT_WIDTH, docs(std::move(tailDocs))),
     }));
   }
@@ -513,7 +460,7 @@ private:
     }
     return docGroup(docs({
         docText("match "),
-        formatExpression(node->getScrutinee(), precedence(node)),
+        formatExpression(node->getScrutinee(), Precedence::Or),
         docText(" {"),
         docNest(INDENT_WIDTH, docs(std::move(bodyInner))),
         hardLine(),
@@ -521,11 +468,27 @@ private:
     }));
   }
 
+  /** What an operator's left operand needs. A right-associative operator's left operand needs
+   *  parentheses: `(a ?? b) ?? c` is not `a ?? b ?? c`. Some keep parentheses the parser does not
+   *  need, because the code reads otherwise without them: `(a < b) == c` (a chained comparison),
+   *  `(a ** b) ** c` and `(-a) ** b` (`**` binds tighter than `-` in other languages). */
+  [[nodiscard]] static auto leftOperandPrecedence(Precedence level) -> Precedence {
+    if (level == Precedence::Power) {
+      return Precedence::Postfix;
+    }
+    return isRightAssociative(level) || level == Precedence::Comparison ? tighterPrecedence(level)
+                                                                        : level;
+  }
+
+  [[nodiscard]] static auto rightOperandPrecedence(Precedence level) -> Precedence {
+    return isRightAssociative(level) ? level : tighterPrecedence(level);
+  }
+
   auto collectRepeatedBinaryOperands(const Expression* expr, TokenType op,
                                      std::vector<const Expression*>& operands) const -> bool {
     auto const* binary = llvm::dyn_cast_if_present<BinaryOp>(expr);
-    if (binary == nullptr || binary->getOperator() != op || op == TokenType::POWER ||
-        isComparisonOperator(op)) {
+    if (binary == nullptr || binary->getOperator() != op ||
+        leftOperandPrecedence(precedence(binary)) != precedence(binary)) {
       operands.push_back(expr);
       return false;
     }
@@ -538,16 +501,28 @@ private:
     return true;
   }
 
+  /** An operand of an infix operator. A cast keeps its parentheses, which the parser does not need
+   *  (`(n as int) % 3`): languages disagree on how tightly `as` binds. */
+  [[nodiscard]] auto formatInfixOperand(const Expression* operand, Precedence level,
+                                        bool typeFollows) -> Doc {
+    return formatExpression(operand, llvm::isa<CastOp>(operand) ? Precedence::Primary : level,
+                            typeFollows);
+  }
+
+  /** \p operands joined by \p op; \p typeFollows as for `formatExpression`. */
   [[nodiscard]] auto formatRepeatedBinaryChain(TokenType op,
                                                const std::vector<const Expression*>& operands,
-                                               int currentPrecedence) -> Doc {
+                                               Precedence level, bool typeFollows) -> Doc {
     std::vector<Doc> parts;
     parts.reserve(operands.size() * 2U);
-    parts.push_back(formatExpression(operands.front(), currentPrecedence));
+    bool const opContinuesType = continuesType(op);
+    parts.push_back(formatInfixOperand(operands.front(), level, opContinuesType));
     for (size_t i = 1; i < operands.size(); ++i) {
+      bool const last = i + 1 == operands.size();
       parts.push_back(
           docNest(INDENT_WIDTH, docs({softLine(), docText(std::string(operatorSpelling(op)) + " "),
-                                      formatExpression(operands[i], currentPrecedence + 1)})));
+                                      formatInfixOperand(operands[i], tighterPrecedence(level),
+                                                         last ? typeFollows : opContinuesType)})));
     }
     return docGroup(docs(std::move(parts)));
   }
@@ -1024,19 +999,26 @@ private:
     return wrapDelimited("(", elements, ")");
   }
 
-  [[nodiscard]] auto formatExpression(const Expression* expr, int parentPrecedence = 0) -> Doc {
+  /** \p expr where its parent needs at least \p parentPrecedence. \p typeFollows: the token
+   *  written after it would continue a type (`(x as T) | y`, `(a + x as T) < b`), so an
+   *  expression that ends with a type (`as T`, `is T`) needs parentheses. */
+  [[nodiscard]] auto formatExpression(const Expression* expr,
+                                      Precedence parentPrecedence = Precedence::Lowest,
+                                      bool typeFollows = false) -> Doc {
     if (expr == nullptr) {
       return docText("nil");
     }
-    Doc result = formatUnparenthesized(expr);
-    if (precedence(expr) < parentPrecedence) {
+    bool const parenthesize =
+        precedence(expr) < parentPrecedence || (typeFollows && llvm::isa<CastOp, IsOp>(expr));
+    Doc result = formatUnparenthesized(expr, typeFollows && !parenthesize);
+    if (parenthesize) {
       return docs({docText("("), result, docText(")")});
     }
     return result;
   }
 
-  [[nodiscard]] auto formatUnparenthesized(const Expression* expr) -> Doc {
-    int const currentPrecedence = precedence(expr);
+  [[nodiscard]] auto formatUnparenthesized(const Expression* expr, bool typeFollows) -> Doc {
+    Precedence const level = precedence(expr);
     switch (expr->getKind()) {
     case ASTKind::Literal:
       return formatLiteral(llvm::cast<Literal>(expr));
@@ -1050,7 +1032,7 @@ private:
       return formatFuncCall(llvm::cast<FuncCall>(expr));
     case ASTKind::CallExpr: {
       auto const* callExpr = llvm::cast<CallExpr>(expr);
-      return docs({formatExpression(callExpr->getCallee(), currentPrecedence),
+      return docs({formatExpression(callExpr->getCallee(), level),
                    wrapDelimited("(", formatExpressions(callExpr->getArguments()), ")")});
     }
     case ASTKind::SuperExpr:
@@ -1060,50 +1042,49 @@ private:
       std::vector<const Expression*> operands;
       if (collectRepeatedBinaryOperands(binary, binary->getOperator(), operands) &&
           operands.size() > 2U) {
-        return formatRepeatedBinaryChain(binary->getOperator(), operands, currentPrecedence);
+        return formatRepeatedBinaryChain(binary->getOperator(), operands, level, typeFollows);
       }
-      // A comparison whose operand is a comparison keeps the parentheses: `(a < b) == c` parses
-      // without them, but reads as a chained comparison.
-      int const leftPrecedence =
-          isComparisonOperator(binary->getOperator()) ? currentPrecedence + 1 : currentPrecedence;
-      return formatGroupedInfix(formatExpression(binary->getLeft(), leftPrecedence),
-                                std::string(operatorSpelling(binary->getOperator())),
-                                formatExpression(binary->getRight(), currentPrecedence + 1));
+      return formatGroupedInfix(
+          formatInfixOperand(binary->getLeft(), leftOperandPrecedence(level),
+                             continuesType(binary->getOperator())),
+          std::string(operatorSpelling(binary->getOperator())),
+          formatInfixOperand(binary->getRight(), rightOperandPrecedence(level), typeFollows));
     }
     case ASTKind::SubscriptOp: {
       auto const* subscript = llvm::cast<SubscriptOp>(expr);
-      return docs({formatExpression(subscript->getLeft(), currentPrecedence), docText("["),
+      return docs({formatExpression(subscript->getLeft(), level), docText("["),
                    formatExpression(subscript->getIndex()), docText("]")});
     }
     case ASTKind::DotOp:
       return formatDotChain(expr);
     case ASTKind::CastOp: {
       auto const* cast = llvm::cast<CastOp>(expr);
-      return formatGroupedInfix(formatExpression(cast->getExpression(), currentPrecedence), "as",
+      return formatGroupedInfix(formatExpression(cast->getExpression(), level), "as",
                                 formatType(cast->getType()));
     }
     case ASTKind::IsOp: {
       auto const* isOp = llvm::cast<IsOp>(expr);
-      return formatGroupedInfix(formatExpression(isOp->getLeft(), currentPrecedence),
+      return formatGroupedInfix(formatExpression(isOp->getLeft(), leftOperandPrecedence(level)),
                                 std::string(operatorSpelling(isOp->getOperator())),
                                 formatType(isOp->getRight()));
     }
     case ASTKind::UnaryOp: {
       auto const* unary = llvm::cast<UnaryOp>(expr);
       // Operands of every prefix operator, `not` included, are parenthesized unless they are
-      // postfix or primary expressions (`not (a == b)` keeps its parentheses).
-      int operandPrecedence = UNARY_OPERAND_PRECEDENCE;
+      // postfix or primary expressions (`not (a == b)` keeps its parentheses, which the parser
+      // does not need).
+      Precedence operandPrecedence = Precedence::Prefix;
       if (auto const* inner = llvm::dyn_cast<UnaryOp>(unary->getExpression());
           inner != nullptr && unary->getOperator() == TokenType::NOT &&
           inner->getOperator() == TokenType::NOT) {
-        operandPrecedence = precedence(inner); // `not not x`
+        operandPrecedence = Precedence::Not; // `not not x`
       }
       std::string op{operatorSpelling(unary->getOperator())};
       return docs({docText(unary->getOperator() == TokenType::NOT ||
                                    unary->getOperator() == TokenType::AWAIT
                                ? op + " "
                                : op),
-                   formatExpression(unary->getExpression(), operandPrecedence)});
+                   formatExpression(unary->getExpression(), operandPrecedence, typeFollows)});
     }
     case ASTKind::MatchExpr:
       return formatMatchExpr(llvm::cast<MatchExpr>(expr));

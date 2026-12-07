@@ -583,6 +583,7 @@ auto Typechecker::run(const Compound* ast) -> void {
     registerTraitsFromImportedModule(result, Stdlib::preludePath());
   }
   classesPendingUnusedMemberDiagnosis.clear();
+  moduleBody = ast;
   declarationPass = true;
   result = ast->accept(*this);
   declarationPass = false;
@@ -668,9 +669,10 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
   bool precededByTerminator = false;
   unionNarrowingStack.emplace_back();
   size_t const followingStatementNarrowingIndex = unionNarrowingStack.size() - 1U;
-  bool const topLevelDeclarations = declarationPass && scope == rootScope.get();
+  // The module's own statements (an `if` body at the top level shares its scope, not its order).
+  bool const topLevelDeclarations = declarationPass && node == moduleBody;
   if (topLevelDeclarations) {
-    hoistClassDeclarations(node);
+    hoistTypeDeclarations(node);
     deferTraitImplChecks = true;
   }
   // Top-level statements that failed before the functions and classes below them were declared.
@@ -687,6 +689,9 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
     if (topLevelDeclarations && isDeferrableTopLevelStatement(elem)) {
       if (!tryTopLevelStatementBeforeDeclarations(result, elem)) {
         retryAfterDeclarations.push_back(elem);
+      } else if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
+        fillUnionNarrowingForFollowingStatements(
+            result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
       }
       precededByTerminator = isControlFlowTerminator(elem);
       continue;
@@ -712,6 +717,10 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
       } catch (const TypeCheckError& err) {
         recoverFromTypeError(err);
       }
+      if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
+        fillUnionNarrowingForFollowingStatements(
+            result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
+      }
     }
   }
   unionNarrowingStack.pop_back();
@@ -719,7 +728,8 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
 }
 
 auto Typechecker::isDeferrableTopLevelStatement(const Statement* stmt) -> bool {
-  return llvm::isa_and_present<VarDecl, ExpressionStatement>(stmt);
+  // Top-level code, which may use a variable whose declaration was itself retried.
+  return llvm::isa_and_present<VarDecl, ExpressionStatement, Assignment, If, While, ForIn>(stmt);
 }
 
 auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::Value>& result,
@@ -734,13 +744,13 @@ auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::
   size_t const savedLambdas = lambdaStack.size();
   size_t const savedExpectedTypes = expectedTypes.size();
   size_t const savedNarrowing = unionNarrowingStack.size();
-  deferringTopLevelStatement = true;
+  size_t const savedHiddenBlockSymbols = hiddenBlockSymbols.size();
+  size_t const savedWarnings = warningDiagnostics != nullptr ? warningDiagnostics->size() : 0U;
+  llvm::SaveAndRestore<bool> const deferring(deferringTopLevelStatement, true);
   try {
     result = stmt->accept(*this);
-    deferringTopLevelStatement = false;
     return true;
   } catch (const TypeCheckError&) {
-    deferringTopLevelStatement = false;
     scope = savedScope;
     currentFunction = savedFunction;
     inTopLevel = savedInTopLevel;
@@ -749,6 +759,13 @@ auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::
     lambdaStack.resize(savedLambdas);
     expectedTypes.resize(savedExpectedTypes);
     unionNarrowingStack.resize(savedNarrowing);
+    // Names a body declared before the error stay hidden: the retry declares them again.
+    hiddenBlockSymbols.resize(savedHiddenBlockSymbols);
+    if (warningDiagnostics != nullptr) {
+      warningDiagnostics->erase(warningDiagnostics->begin() +
+                                    static_cast<std::ptrdiff_t>(savedWarnings),
+                                warningDiagnostics->end());
+    }
     return false;
   }
 }

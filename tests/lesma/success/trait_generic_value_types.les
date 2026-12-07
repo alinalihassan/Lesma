@@ -1,0 +1,87 @@
+// A generic trait (`Store<int>`) is a type like any other: of parameters, results, fields and
+// variables, and a class instance converts to it when its `impl` has those type arguments.
+func total(store: Store<int>) -> int {
+  return store.get() + 1
+}
+
+func makeStore(start: int) -> Store<int> {
+  return IntStore(start)
+}
+
+func label(store: Store<str>) -> str {
+  return store.get()
+}
+
+trait Store<T> {
+  func get() -> T
+  func put(value: T)
+}
+
+class IntStore impl Store<int> {
+  var v: int
+
+  func get() -> int {
+    return self.v
+  }
+
+  func put(value: int) {
+    self.v = value
+  }
+}
+
+class TextStore impl Store<str> {
+  var text: str
+
+  func get() -> str {
+    return self.text
+  }
+
+  func put(value: str) {
+    self.text = value
+  }
+}
+
+class Cell<T> impl Store<T> {
+  var value: T
+
+  func get() -> T {
+    return self.value
+  }
+
+  func put(value: T) {
+    self.value = value
+  }
+}
+
+class Pair {
+  var left: Store<int>
+  var right: Store<str>
+
+  func new(left: Store<int>, right: Store<str>) {
+    self.left = left
+    self.right = right
+  }
+}
+
+print(total(IntStore(41)))
+let made = makeStore(9)
+made.put(10)
+print(made.get())
+print(label(TextStore("text")))
+print(total(Cell<int>(1)))
+print(label(Cell<str>("cell")))
+
+var store: Store<int> = IntStore(1)
+store = Cell<int>(2)
+print(store.get())
+
+let pair = Pair(IntStore(3), Cell<str>("right"))
+print(pair.left.get())
+print(pair.right.get())
+
+let stores: list<Store<int>> = [IntStore(4), Cell<int>(5)]
+var sum = 0
+for s in stores {
+  sum += s.get()
+}
+print(sum)
