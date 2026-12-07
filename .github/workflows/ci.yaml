@@ -144,8 +144,8 @@ jobs:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-macos-release-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'tools/llvm/toolchain.env') }}
 
-      # The compiler's own objects (ccache). Only pushes to dev save it, so pull requests start from
-      # dev's and do not crowd the cache.
+      # The compiler's own objects (ccache), saved by pushes to dev and by pull requests: a pull
+      # request starts from its own previous run, else from dev's.
       - name: Restore the compiler cache
         uses: actions/cache/restore@v4
         with:
@@ -192,7 +192,7 @@ jobs:
           ccache --show-stats
 
       - name: Save the compiler cache
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -332,7 +332,7 @@ jobs:
         run: $IN_IMAGE tools/linux/ci.sh build
 
       - name: Save the compiler cache
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
@@ -385,7 +385,7 @@ jobs:
           ccache --show-stats
 
       - name: Save the compiler cache
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
