@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/alinalihassan/Lesma/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/alinalihassan/Lesma?color=teal"></a>
   <a href="https://github.com/alinalihassan/Lesma/actions/workflows/ci.yaml?query=branch%3Adev"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alinalihassan/Lesma/ci.yaml?branch=dev&label=CI"></a>
-  <a href="https://marketplace.visualstudio.com/items?itemName=hassanalinali.lesma"><img alt="VS Code extension" src="https://img.shields.io/visual-studio-marketplace/v/hassanalinali.lesma?label=VS%20Code"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=hassanalinali.lesma"><img alt="VS Code extension" src="https://img.shields.io/badge/VS%20Code-Marketplace-007ACC"></a>
   <a href="LICENSE.txt"><img alt="License: MIT" src="https://img.shields.io/github/license/alinalihassan/Lesma?color=yellow"></a>
 </p>
 
