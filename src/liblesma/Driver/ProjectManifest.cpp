@@ -198,9 +198,6 @@ auto ProjectManifest::parse(std::string_view text, const fs::path& manifestPath)
 
 auto ProjectManifest::load(const fs::path& manifestPath) -> ProjectManifest {
   fs::path const absolutePath = fs::absolute(manifestPath).lexically_normal();
-  if (absolutePath.filename() == LEGACY_FILE_NAME) {
-    throw legacyFileError(absolutePath);
-  }
   std::ifstream file(absolutePath, std::ios::binary);
   if (!file) {
     throw ProjectManifestError(fmt::format("{}: cannot read the file", absolutePath.string()));
@@ -222,9 +219,6 @@ auto ProjectManifest::find(const fs::path& startDir) -> std::optional<fs::path> 
     fs::path candidate = dir / FILE_NAME;
     if (fs::is_regular_file(candidate, ec)) {
       return candidate;
-    }
-    if (fs::is_regular_file(dir / LEGACY_FILE_NAME, ec)) {
-      return dir / LEGACY_FILE_NAME;
     }
     fs::path parent = dir.parent_path();
     if (parent.empty() || parent == dir) {
@@ -250,21 +244,13 @@ auto ProjectManifest::forInput(const std::string& input, const fs::path& cwd)
   if (fs::is_directory(path, ec)) {
     fs::path const manifestPath = path / FILE_NAME;
     if (!fs::is_regular_file(manifestPath, ec)) {
-      if (fs::is_regular_file(path / LEGACY_FILE_NAME, ec)) {
-        return load(path / LEGACY_FILE_NAME);
-      }
       throw ProjectManifestError(
           fmt::format("no {} in {}", FILE_NAME, path.lexically_normal().string()));
     }
     return load(manifestPath);
   }
-  if (path.filename() == FILE_NAME || path.filename() == LEGACY_FILE_NAME) {
+  if (path.filename() == FILE_NAME) {
     return load(path);
   }
   return std::nullopt;
-}
-
-auto ProjectManifest::legacyFileError(const fs::path& legacyPath) -> ProjectManifestError {
-  return ProjectManifestError(fmt::format("{}: the project file is now named {}; rename it",
-                                          legacyPath.lexically_normal().string(), FILE_NAME));
 }

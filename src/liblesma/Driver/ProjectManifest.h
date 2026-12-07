@@ -28,9 +28,6 @@ public:
 class ProjectManifest {
 public:
   static constexpr std::string_view FILE_NAME = "les.jsonc";
-  /** The manifest's name before it had the `.jsonc` extension: one found is an error saying
-   *  to rename it, rather than a project that is silently not there. */
-  static constexpr std::string_view LEGACY_FILE_NAME = "les.json";
   static constexpr std::string_view DEFAULT_ENTRY = "main.les";
   static constexpr std::string_view BUILD_DIR = "build";
 
@@ -49,14 +46,12 @@ public:
   /** Fields this compiler does not know; they are ignored. */
   std::vector<std::string> unknownFields;
 
-  /** Read and validate \p manifestPath; the entry file must exist. Throws ProjectManifestError
-   *  (also for a `les.json`, saying to rename it). */
+  /** Read and validate \p manifestPath; the entry file must exist. Throws ProjectManifestError. */
   [[nodiscard]] static auto load(const std::filesystem::path& manifestPath) -> ProjectManifest;
   /** Validate \p text as the contents of \p manifestPath, without looking at the entry file. */
   [[nodiscard]] static auto parse(std::string_view text, const std::filesystem::path& manifestPath)
       -> ProjectManifest;
-  /** The `les.jsonc` of \p startDir or of its nearest parent directory that has one (or a
-   *  `les.json` there, which load() then reports). */
+  /** The `les.jsonc` of \p startDir or of its nearest parent directory that has one. */
   [[nodiscard]] static auto find(const std::filesystem::path& startDir)
       -> std::optional<std::filesystem::path>;
   /** What `lesma run|compile [input]` names: no input is the project around \p cwd, a directory
@@ -69,9 +64,6 @@ public:
   [[nodiscard]] static auto toPlainJson(std::string_view text) -> std::string;
 
 private:
-  /** The error for a manifest still named `les.json`. */
-  [[nodiscard]] static auto legacyFileError(const std::filesystem::path& legacyPath)
-      -> ProjectManifestError;
   [[nodiscard]] static auto isValidName(std::string_view name) -> bool;
   [[nodiscard]] static auto isValidVersion(std::string_view version) -> bool;
   /** A dot-separated list of non-empty identifiers (letters, digits, `-`), as semver's

@@ -23,9 +23,8 @@ LESMA=$(cd "$(dirname -- "${LESMA}")" && pwd)/$(basename -- "${LESMA}")
 PROJECT="${REPO_ROOT}/tests/lesma/projects/hello"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/lesma-project-test.XXXXXX") || exit 1
 trap 'rm -rf "${WORK}"' EXIT
-mkdir -p "${WORK}/empty" "${WORK}/broken" "${WORK}/legacy"
+mkdir -p "${WORK}/empty" "${WORK}/broken"
 echo '{ "name": "broken" }' >"${WORK}/broken/les.jsonc"
-echo '{ "name": "legacy", "version": "0.1.0" }' >"${WORK}/legacy/les.json"
 
 fail_count=0
 # expect NAME EXPECTED_EXIT EXPECTED_OUTPUT_SUBSTRING DIR CMD...: run CMD in DIR.
@@ -67,9 +66,6 @@ expect "no project" 1 "no source file given, and no les.jsonc" "${WORK}/empty" "
 expect "no project (compile)" 1 "no source file given, and no les.jsonc" "${WORK}/empty" "${LESMA}" compile
 expect "directory without a les.jsonc" 1 "no les.jsonc in" "${WORK}" "${LESMA}" run empty
 expect "invalid les.jsonc" 1 'missing required field "version"' "${WORK}/broken" "${LESMA}" run
-expect "a les.json says to rename it" 1 "now named les.jsonc" "${WORK}/legacy" "${LESMA}" run
-expect "a les.json directory says to rename it" 1 "now named les.jsonc" "${WORK}" "${LESMA}" run legacy
-expect "a les.json file says to rename it" 1 "now named les.jsonc" "${WORK}" "${LESMA}" run legacy/les.json
 
 if [ "${fail_count}" -ne 0 ]; then
   echo "${fail_count} project test(s) failed"
