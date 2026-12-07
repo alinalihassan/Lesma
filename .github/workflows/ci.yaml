@@ -1,10 +1,18 @@
-name: Build
+name: CI
 
+# Changes that cannot change what ships (the docs site and its workflow, the playground, the
+# top-level Markdown files) skip this workflow; docs.yaml checks the docs examples instead.
 on:
   push:
     branches: [ main, dev ]
+    paths-ignore: &docs-only
+      - tools/docs/**
+      - tools/playground/**
+      - '*.md'
+      - .github/workflows/docs.yaml
   pull_request:
     branches: [ main, dev ]
+    paths-ignore: *docs-only
 
 # A new push to a pull request cancels its previous run. Pushes to a branch run one at a time and
 # always finish (a newer push waiting replaces an older one waiting), so each release run sees the
@@ -16,6 +24,11 @@ concurrency:
 permissions:
   contents: read
   pull-requests: read
+
+# Jobs run on Avrea's runners (https://docs.avrea.com/runners/): GitHub's images, sized per job
+# (macOS 8 vCPU / 24 GB, the smallest; Linux 4 / 8 GB; 2 / 8 GB for
+# the small jobs), with the cache served beside them. Their labels are
+# avrea-<os>-<version>[-arm]-<n>-vcpu; actions/cache and artifacts work unchanged.
 
 env:
   BUILD_TYPE: Release
@@ -29,14 +42,14 @@ jobs:
   # release merging it would make.
   version:
     name: Release plan
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     outputs:
       release: ${{ steps.plan.outputs.release }}
       version: ${{ steps.plan.outputs.version }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -60,73 +73,97 @@ jobs:
           path: notes.md
           if-no-files-found: ignore
 
-  toolchain:
-    name: LLVM toolchain
-    runs-on: macos-latest
+  # The macOS archive (arm64): the release build and its tests.
+  macos:
+    name: macOS (arm64)
+    needs: version
+    runs-on: avrea-macos-26-8-vcpu
+    env: &macos-env
+      HOMEBREW_NO_ENV_HINTS: 1
+      HOMEBREW_NO_ANALYTICS: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      # No CCACHE_BASEDIR: it makes __FILE__ relative, and the unit tests find their .les files
+      # through it. The runners' paths do not change, so absolute paths still hit.
+      CCACHE_MAXSIZE: 500M
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - &checkout
+        name: Checkout
+        uses: actions/checkout@v7
 
-      - name: Locate the LLVM toolchain
-        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
+      # A treeless clone of the pinned commit: seconds instead of the full history's ~45.
+      - &checkout-vcpkg
+        name: Check out vcpkg
+        run: ./scripts/checkout-vcpkg.sh
 
-      - name: Cache the LLVM toolchain
-        id: cache
-        uses: actions/cache@v4
+      - &macos-tools
+        name: Install build tools
+        run: |
+          missing=()
+          for tool in cmake ninja ccache; do
+            command -v "$tool" > /dev/null || missing+=("$tool")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            brew install "${missing[@]}"
+          fi
+          # Caches live beside the checkout; actions/cache refuses paths with `..` in them.
+          caches=$(dirname "$GITHUB_WORKSPACE")
+          mkdir -p "$caches/vcpkg-binary-cache" "$caches/ccache"
+          {
+            echo "VCPKG_DEFAULT_BINARY_CACHE=$caches/vcpkg-binary-cache"
+            echo "CCACHE_DIR=$caches/ccache"
+            echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)"
+            echo "VCPKG_COMMIT=$(git rev-parse HEAD:vcpkg)"
+          } >> "$GITHUB_ENV"
+
+      # The pinned, static LLVM and LLD: slow to build (only when tools/llvm/toolchain.env or the
+      # script changes), so saved as soon as it is built.
+      - &restore-llvm
+        name: Restore the LLVM toolchain
+        id: llvm
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
 
-      - name: Install build tools
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: brew install cmake ninja
-
-      # Slow only the first time (or when tools/llvm/toolchain.env or the script changes).
-      - name: Build LLVM and LLD
-        if: steps.cache.outputs.cache-hit != 'true'
+      - &build-llvm
+        name: Build LLVM and LLD
+        if: steps.llvm.outputs.cache-hit != 'true'
         run: ./scripts/build-llvm.sh
 
-  build:
-    name: Build
-    needs: [ version, toolchain ]
-    runs-on: macos-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - name: Unshallow vcpkg submodule
-        run: git -C vcpkg fetch --unshallow
-
-      - name: Install build tools
-        env:
-          HOMEBREW_NO_ENV_HINTS: 1
-          HOMEBREW_NO_ANALYTICS: 1
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-        run: brew install cmake ninja
-
-      # The pinned, static LLVM and LLD (built once by the toolchain job).
-      - name: Locate the LLVM toolchain
-        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
-
-      - name: Restore the LLVM toolchain
-        uses: actions/cache/restore@v4
+      - &save-llvm
+        name: Save the LLVM toolchain
+        if: steps.llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
-          key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
-          fail-on-cache-miss: true
+          key: ${{ steps.llvm.outputs.cache-primary-key }}
+
+      # vcpkg's packages, built once per manifest and vcpkg commit instead of on every configure.
+      - name: Restore vcpkg packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-macos-release-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'tools/llvm/toolchain.env') }}
+
+      # The compiler's own objects (ccache), saved by pushes to dev and by pull requests: a pull
+      # request starts from its own previous run, else from dev's.
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-release-${{ github.sha }}
+          restore-keys: ccache-macos-release-
 
       # The C runtime of WebAssembly programs (`lesma compile --target wasm`), shipped with the
       # compiler; building it installs the Emscripten SDK, so it is cached. Node runs those tests.
       - name: Locate the WebAssembly runtime
-        run: echo "LESMA_WASM_RUNTIME_PREFIX=$(./scripts/build-wasm-runtime.sh --prefix)" >> $GITHUB_ENV
+        run: echo "LESMA_WASM_RUNTIME_PREFIX=$(./scripts/build-wasm-runtime.sh --prefix)" >> "$GITHUB_ENV"
 
       - name: Cache the WebAssembly runtime
         id: wasm-runtime
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
           key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
@@ -136,20 +173,33 @@ jobs:
         run: ./scripts/build-wasm-runtime.sh
 
       - name: Setup Node.JS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
-      - name: Bootstrap vcpkg
-        run: ./vcpkg/bootstrap-vcpkg.sh
+      - &bootstrap-vcpkg
+        name: Bootstrap vcpkg
+        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
 
       - name: Configure
         env:
           LESMA_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: cmake --preset Release_Dist_CI
 
       - name: Build
-        run: cmake --build --preset Release_Dist_CI
+        run: |
+          ccache --zero-stats
+          cmake --build --preset Release_Dist_CI
+          ccache --show-stats
+
+      - name: Save the compiler cache
+        if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-release-${{ github.sha }}
 
       - name: Check the release version
         if: needs.version.outputs.release == 'true'
@@ -186,40 +236,39 @@ jobs:
       matrix:
         include:
           - arch: x86_64
-            runner: ubuntu-24.04
+            runner: avrea-ubuntu-24.04-4-vcpu-8gb
           - arch: aarch64
-            runner: ubuntu-24.04-arm
+            runner: avrea-ubuntu-24.04-arm-4-vcpu-8gb
     runs-on: ${{ matrix.runner }}
-    env:
-      TOOLCHAIN_DIR: ${{ github.workspace }}/../toolchain
-      VCPKG_CACHE_DIR: ${{ github.workspace }}/../vcpkg-binary-cache
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
+      - *checkout
+      - *checkout-vcpkg
 
-      - name: Unshallow vcpkg submodule
-        run: git -C vcpkg fetch --unshallow
-
+      # The build runs in the image; CCACHE_REMOTE_STORAGE passes on the ccache backend Avrea's
+      # runners set up (https://docs.avrea.com/cache/build-cache/ccache/), when there is one.
       - name: Locate the toolchains
         run: |
-          mkdir -p "$TOOLCHAIN_DIR" "$VCPKG_CACHE_DIR"
+          # Caches live beside the checkout; actions/cache refuses paths with `..` in them.
+          caches=$(dirname "$GITHUB_WORKSPACE")
+          TOOLCHAIN_DIR=$caches/toolchain VCPKG_CACHE_DIR=$caches/vcpkg-binary-cache CCACHE_DIR=$caches/ccache
+          mkdir -p "$TOOLCHAIN_DIR" "$VCPKG_CACHE_DIR" "$CCACHE_DIR"
           {
+            echo "VCPKG_CACHE_DIR=$VCPKG_CACHE_DIR"
+            echo "CCACHE_DIR=$CCACHE_DIR"
             echo "LESMA_LLVM_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-llvm.sh --prefix)"
             echo "LESMA_WASM_RUNTIME_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-wasm-runtime.sh --prefix)"
             echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
-            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=4 -e CMAKE_BUILD_PARALLEL_LEVEL=4 -e LESMA_RELEASE_VERSION -w /src lesma-linux"
+            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -v $CCACHE_DIR:/ccache -e CCACHE_DIR=/ccache -e CCACHE_REMOTE_STORAGE -e CCACHE_MAXSIZE=500M -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=$(nproc) -e CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) -e LESMA_RELEASE_VERSION -w /src lesma-linux"
           } >> "$GITHUB_ENV"
           # The image copies extra CA certificates from the host for scripts/linux.sh; none here.
           touch tools/linux/host-ca.pem
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build the toolchain image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         env:
           # No build record artifact (*.dockerbuild) per build: nothing reads them.
           DOCKER_BUILD_RECORD_UPLOAD: false
@@ -229,13 +278,15 @@ jobs:
           file: tools/linux/Containerfile
           tags: lesma-linux
           load: true
-          cache-from: type=gha,scope=lesma-linux-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=lesma-linux-${{ matrix.arch }}
+          # Avrea's cache (https://docs.avrea.com/cache/build-cache/docker/): without url_v2 an x86_64
+          # build falls back to GitHub's slower cache and an ARM one fails.
+          cache-from: type=gha,url_v2=https://cache.avrea.com/,scope=lesma-linux-${{ matrix.arch }}
+          cache-to: type=gha,url_v2=https://cache.avrea.com/,mode=max,scope=lesma-linux-${{ matrix.arch }}
 
       # The pinned LLVM/LLD: about an hour to build, so saved as soon as it is built.
       - name: Restore the LLVM toolchain
         id: llvm
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: llvm-Linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
@@ -246,14 +297,14 @@ jobs:
 
       - name: Save the LLVM toolchain
         if: steps.llvm.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: ${{ steps.llvm.outputs.cache-primary-key }}
 
       - name: Restore the WebAssembly runtime
         id: wasm-runtime
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
           key: wasm-runtime-linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
@@ -264,68 +315,92 @@ jobs:
 
       - name: Save the WebAssembly runtime
         if: steps.wasm-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
           key: ${{ steps.wasm-runtime.outputs.cache-primary-key }}
 
       - name: Restore vcpkg packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_CACHE_DIR }}
-          key: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**') }}
           restore-keys: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: ccache-linux-${{ matrix.arch }}-
 
       - name: Build, test and package
         env:
           LESMA_RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: $IN_IMAGE tools/linux/ci.sh build
 
+      - name: Save the compiler cache
+        if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-${{ matrix.arch }}-${{ github.sha }}
+
       - uses: actions/upload-artifact@v7
         with:
           name: lesma-linux-${{ matrix.arch }}
           path: ${{ github.workspace }}/build/Release/Lesma*.tar.gz
 
-  memory:
-    name: Memory
-    needs: toolchain
-    runs-on: macos-latest
+  # The compiler built with AddressSanitizer and LeakSanitizer (Debug_Asan), and the suite under it:
+  # memory errors in the compiler, and leaks or use-after-free in the programs' reference counting
+  # (the ARC gtests check every object is freed at exit). Needs no release version, so it starts at
+  # once.
+  asan:
+    name: AddressSanitizer (macOS)
+    runs-on: avrea-macos-26-8-vcpu
+    env: *macos-env
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - *checkout
+      - *checkout-vcpkg
+      - *macos-tools
+      - *restore-llvm
+      - *build-llvm
+      - *save-llvm
+
+      - name: Restore vcpkg packages
+        uses: actions/cache@v6
         with:
-          submodules: recursive
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-macos-asan-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'tools/llvm/toolchain.env') }}
 
-      - name: Unshallow vcpkg submodule
-        run: git -C vcpkg fetch --unshallow
-
-      - name: Install build tools
-        env:
-          HOMEBREW_NO_ENV_HINTS: 1
-          HOMEBREW_NO_ANALYTICS: 1
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-        run: brew install cmake ninja
-
-      # The pinned, static LLVM and LLD (built once by the toolchain job).
-      - name: Locate the LLVM toolchain
-        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
-
-      - name: Restore the LLVM toolchain
-        uses: actions/cache/restore@v4
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v6
         with:
-          path: ${{ env.LESMA_LLVM_PREFIX }}
-          key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
-          fail-on-cache-miss: true
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-asan-${{ github.sha }}
+          restore-keys: ccache-macos-asan-
 
-      - name: Bootstrap vcpkg
-        run: ./vcpkg/bootstrap-vcpkg.sh
+      - *bootstrap-vcpkg
 
       - name: Configure Debug_Asan
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: cmake --preset Debug_Asan
 
       - name: Build Debug_Asan
-        run: cmake --build --preset Debug_Asan
+        run: |
+          ccache --zero-stats
+          cmake --build --preset Debug_Asan
+          ccache --show-stats
+
+      - name: Save the compiler cache
+        if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-asan-${{ github.sha }}
 
       - name: Run ARC zero-at-exit checks
         env:
@@ -341,9 +416,9 @@ jobs:
 
   release:
     name: Release
-    needs: [ version, build, linux, memory ]
+    needs: [ version, macos, linux, asan ]
     if: needs.version.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     permissions:
       contents: write
     env:
@@ -352,21 +427,21 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       # Only the archives and the notes: the run has other artifacts (docker's build records) that
       # are not ours to publish, and which download-artifact could not fetch.
       - name: Download the archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: lesma-*
           path: dist
           merge-multiple: true
 
       - name: Download the notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: dist

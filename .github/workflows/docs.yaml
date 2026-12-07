@@ -1,4 +1,5 @@
-# Builds the docs site with the playground's compiler (scripts/build-web.sh) and deploys it to
+# Builds the docs site with the playground's compiler (scripts/build-web.sh, cached by the hash of
+# what it is built from), checks every runnable example with it, and deploys the site to
 # Cloudflare (tools/docs/wrangler.jsonc): every push to dev goes live, and a pull request that
 # touches the site uploads a preview version. Deploying needs the repository secrets
 # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; without them the site is only built.
@@ -30,107 +31,162 @@ concurrency:
 jobs:
   site:
     name: Build and deploy
-    runs-on: ubuntu-latest
+    # Avrea's runners, as ci.yaml's.
+    runs-on: avrea-ubuntu-24.04-4-vcpu-8gb
     env:
       HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-binary-cache
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
-          submodules: recursive
+          fetch-depth: 0
 
-      - name: Unshallow vcpkg submodule
-        run: git -C vcpkg fetch --unshallow
+      # The compiler for the web depends only on these files (and the vcpkg commit): a change to the
+      # docs alone reuses the one an earlier run built, and skips the four minutes it takes.
+      - name: Key the compiler for the web
+        run: |
+          # Beside the checkout; actions/cache refuses paths with `..` in them.
+          VCPKG_DEFAULT_BINARY_CACHE=$(dirname "$GITHUB_WORKSPACE")/vcpkg-binary-cache
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          {
+            echo "VCPKG_COMMIT=$(git rev-parse HEAD:vcpkg)"
+            echo "VCPKG_DEFAULT_BINARY_CACHE=$VCPKG_DEFAULT_BINARY_CACHE"
+          } >> "$GITHUB_ENV"
 
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Restore the compiler for the web
+        id: web
+        uses: actions/cache/restore@v6
+        with:
+          path: build/Web/dist
+          key: web-compiler-${{ env.VCPKG_COMMIT }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'tools/llvm/toolchain.env', 'tools/wasm/**', 'scripts/build-web.sh', 'scripts/build-wasm-runtime.sh') }}
 
       - name: Setup Node.JS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
+      # Only when the compiler changed: everything from here to "Save the compiler for the web".
+      - name: Check out vcpkg
+        if: steps.web.outputs.cache-hit != 'true'
+        run: ./scripts/checkout-vcpkg.sh
+
+      - name: Install build tools
+        if: steps.web.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
       - name: Locate the toolchains
+        if: steps.web.outputs.cache-hit != 'true'
         run: |
           {
             echo "WEB_LLVM_PREFIX=$(./scripts/build-web.sh --prefix)"
             echo "EMSDK_DIR=$(./scripts/build-wasm-runtime.sh --emsdk)"
             echo "WASM_RUNTIME_PREFIX=$(./scripts/build-wasm-runtime.sh --prefix)"
-            echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
           } >> "$GITHUB_ENV"
-          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
 
       # LLVM and LLD built for Emscripten: slow (about an hour) the first time and whenever the
       # toolchain changes, so the cache is saved as soon as it is built.
       - name: Restore LLVM for Emscripten
+        if: steps.web.outputs.cache-hit != 'true'
         id: web-llvm
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.WEB_LLVM_PREFIX }}
           key: llvm-emscripten-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-web.sh') }}
 
       - name: Restore the Emscripten SDK
+        if: steps.web.outputs.cache-hit != 'true'
         id: emsdk
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.EMSDK_DIR }}
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env') }}
 
       - name: Restore the WebAssembly runtime
+        if: steps.web.outputs.cache-hit != 'true'
         id: wasm-runtime
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.WASM_RUNTIME_PREFIX }}
           key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
 
       - name: Build the WebAssembly runtime
-        if: steps.wasm-runtime.outputs.cache-hit != 'true' || steps.emsdk.outputs.cache-hit != 'true'
+        if: steps.web.outputs.cache-hit != 'true' && (steps.wasm-runtime.outputs.cache-hit != 'true' || steps.emsdk.outputs.cache-hit != 'true')
         run: ./scripts/build-wasm-runtime.sh
 
       - name: Save the Emscripten SDK
-        if: steps.emsdk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        if: steps.web.outputs.cache-hit != 'true' && steps.emsdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.EMSDK_DIR }}
           key: ${{ steps.emsdk.outputs.cache-primary-key }}
 
       - name: Save the WebAssembly runtime
-        if: steps.wasm-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        if: steps.web.outputs.cache-hit != 'true' && steps.wasm-runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.WASM_RUNTIME_PREFIX }}
           key: ${{ steps.wasm-runtime.outputs.cache-primary-key }}
 
       - name: Build LLVM for Emscripten
-        if: steps.web-llvm.outputs.cache-hit != 'true'
-        env:
-          LESMA_LLVM_JOBS: 4
+        if: steps.web.outputs.cache-hit != 'true' && steps.web-llvm.outputs.cache-hit != 'true'
         run: ./scripts/build-web.sh llvm
 
       - name: Save LLVM for Emscripten
-        if: steps.web-llvm.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        if: steps.web.outputs.cache-hit != 'true' && steps.web-llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.WEB_LLVM_PREFIX }}
           key: ${{ steps.web-llvm.outputs.cache-primary-key }}
 
       - name: Restore vcpkg packages
-        uses: actions/cache@v4
+        if: steps.web.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
-          key: vcpkg-emscripten-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
-          restore-keys: vcpkg-emscripten-${{ env.VCPKG_COMMIT }}-
-
-      - name: Bootstrap vcpkg
-        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          key: vcpkg-emscripten-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**') }}
 
       - name: Build the compiler for the web
-        run: ./scripts/build-web.sh --install
+        if: steps.web.outputs.cache-hit != 'true'
+        run: |
+          ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+          ./scripts/build-web.sh
+
+      - name: Save the compiler for the web
+        if: steps.web.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: build/Web/dist
+          key: ${{ steps.web.outputs.cache-primary-key }}
+
+      # The playground's copy, as `scripts/build-web.sh --install` makes it (the page loads the
+      # gzipped compiler).
+      - name: Install the compiler in the site
+        run: |
+          mkdir -p tools/docs/public/lesma
+          cp build/Web/dist/* tools/docs/public/lesma/
+          rm tools/docs/public/lesma/lesma.wasm
+
+      # The runnable examples, compiled by the compiler the Run buttons use and run in Node: every
+      # page when the compiler changed, else the pages this push or pull request changed.
+      - name: Check the docs examples
+        env:
+          LESMA: tools/wasm/lesma-web.mjs
+          COMPILER_CHANGED: ${{ steps.web.outputs.cache-hit != 'true' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          pages=()
+          if [ "$COMPILER_CHANGED" != true ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            mapfile -t pages < <(git diff --name-only --diff-filter=d "$BASE" HEAD -- 'tools/docs/content/*.mdx')
+            if [ ${#pages[@]} -eq 0 ]; then
+              echo "No docs page changed and the compiler is the cached one: nothing to check."
+              exit 0
+            fi
+          fi
+          python3 tools/docs/scripts/check-examples.py "${pages[@]}"
 
       - name: Build the site
         working-directory: tools/docs
