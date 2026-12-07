@@ -425,7 +425,7 @@ auto packageGraphForFile(const std::string& sourceFile)
     // logged once (stderr is the editor's log of the server).
     std::lock_guard<std::mutex> lock(problems.mutex);
     std::string const message = e.what();
-    auto [it, inserted] = problems.byFile.insert_or_assign(sourceFile, message);
+    problems.byFile.insert_or_assign(sourceFile, message);
     if (problems.logged.insert(message).second) {
       std::fprintf(stderr, "lesma lsp: %s\n", message.c_str());
     }
