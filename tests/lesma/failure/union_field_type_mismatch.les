@@ -1,0 +1,13 @@
+class A {
+  var kind: int = 1
+}
+
+class B {
+  var kind: str = "b"
+}
+
+func show(v: A | B) {
+  print(v.kind)
+}
+
+show(B())

@@ -843,7 +843,22 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   if (leftType != nullptr && leftType->is(BaseType::TY_UNION)) {
     auto* method = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
     if (method == nullptr) {
-      throw CodegenError(node->getSpan(), "Dot on a union requires a method call");
+      const Literal* field = dotMember(node, true).first;
+      if (field == nullptr) {
+        throw CodegenError(node->getSpan(), "Expected field name or method call after dot");
+      }
+      result = emitUnionClassFieldAccess(result, node->getSpan(), leftValue.get(),
+                                         field->getValue(), node->getRight()->getSpan());
+      if (!isAssignment && leftValue->getArcOwnedValue() && !result->getStoresFuncValuePair()) {
+        // `pick().name`: keep the field's value, then release the temporary object.
+        if (TypeUtils::containsArcManagedValue(result->getType())) {
+          emitRetainLoadedValue(result->getType(), result->getLlvmValue(), false);
+          result->setArcOwnedValue(true);
+        }
+        releaseOwnedTemporary(leftValue.get());
+      }
+      applyFlowNarrowing(result, node->getLspFlowSensitiveType(), "dot.union.narrow.tmp");
+      return result;
     }
     auto args = evaluateCallArgs(result, method);
     setDebugLoc(node->getSpan());

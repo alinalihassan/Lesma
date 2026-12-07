@@ -1,0 +1,49 @@
+// A field every class of a union has, with one type, is read and assigned through the union.
+class Circle {
+  var name: str
+  let sides: int = 0
+  var tags: list<str> = []
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+
+class Square {
+  var name: str
+  var sides: int = 4
+  var tags: list<str> = ["box"]
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+
+func label(shape: Circle | Square) -> str {
+  return "${shape.name}:${shape.sides}:${shape.tags.len()}"
+}
+
+func rename(shape: Circle | Square, name: str) {
+  shape.name = name
+  shape.name += "!"
+}
+
+func make(round: bool) -> Circle | Square {
+  if round {
+    return Circle("c")
+  }
+  return Square("s")
+}
+
+let circle = Circle("ring")
+let square = Square("tile")
+if label(circle) != "ring:0:0" or label(square) != "tile:4:1" {
+  exit(1)
+}
+rename(square, "block")
+if square.name != "block!" {
+  exit(1)
+}
+if make(true).name != "c" or make(false).sides != 4 {
+  exit(1)
+}

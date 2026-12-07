@@ -56,12 +56,17 @@ ana: 25 EUR
 ```
 
 Use `let` for a field that is set once, when the object is built, and `var` for one that changes over
-the object's lifetime.
+the object's lifetime. A `let` field gets its value from its default or from a constructor of its
+class, through `self`; assigning it anywhere else, including from the class's other methods, does not
+compile:
 
-<Callout type="warn">
-The compiler does not yet reject assigning to a `let` field after construction, so treat `let` on a
-field as documentation of intent for now.
-</Callout>
+```les nocheck
+acct.owner = "bo"
+```
+
+```text
+Error: Cannot assign to immutable field owner: a `let` field can only be set by its class's constructor, through `self`
+```
 
 An empty list or dict default needs a type annotation, as everywhere else:
 `var tags: list<str> = []`.
