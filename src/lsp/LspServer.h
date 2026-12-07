@@ -23,6 +23,10 @@ public:
   /// Reads one message from the stream and answers it. False once the client has sent `exit`.
   auto processMessage() -> bool;
 
+  /// What `lesma lsp` exits with once the client has sent `exit`: 0 if it asked to `shutdown`
+  /// first, else 1, as the protocol says.
+  [[nodiscard]] auto exitCode() const -> int;
+
 private:
   struct State;
   std::unique_ptr<State> state;

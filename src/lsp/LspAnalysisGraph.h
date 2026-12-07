@@ -73,6 +73,8 @@ auto packageGraphForFile(const std::string& sourceFile)
 auto projectManifestProblem(const std::string& sourceFile) -> std::optional<std::string>;
 auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void;
 auto uriFromPath(const std::string& path) -> ::lsp::DocumentUri;
+auto smLocToLspPosition(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMLoc loc)
+    -> ::lsp::Position;
 auto smRangeToLspRange(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMRange span)
     -> ::lsp::Range;
 
