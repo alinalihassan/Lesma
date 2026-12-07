@@ -63,6 +63,10 @@ auto recordSpecialization(Type* specialized, Type* classTemplate,
  *  Used everywhere \c setUnionMembers runs so mangling and specialization caches stay stable. */
 [[nodiscard]] auto canonicalizeUnionMembers(std::vector<Type*> arms)
     -> std::pair<std::vector<Type*>, std::string>;
+/** A union named by a type alias (`JsonValue`), rather than spelled from its arms (`int | null`,
+ *  which canonicalizeUnionMembers produces). A union substituted from a named one keeps its name;
+ *  any other is spelled from its new arms, so it never reads `V | null` for `int | null`. */
+[[nodiscard]] auto isNamedUnion(Type const* type) -> bool;
 /** If \p type is an optional union (`T | null` or wider), return its canonical non-null payload
  *  members and display name; otherwise return \c std::nullopt. */
 [[nodiscard]] auto computeOptionalPayloadMembers(Type* type)

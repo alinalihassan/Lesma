@@ -5,6 +5,7 @@
 
 #include "liblesma/Symbol/SymbolTable.h"
 #include "liblesma/Symbol/Type.h"
+#include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma::lsp_srv {
@@ -68,6 +69,16 @@ auto formatTypeName(Type* type, SymbolTable* rootScope) -> std::string {
   if (Type* elem = pointee(type); elem != type) {
     bool const nominal = elem->is(BaseType::TY_CLASS) || elem->is(BaseType::TY_ENUM);
     return (nominal ? "" : "*") + formatTypeName(elem, rootScope);
+  }
+  if (type->is(BaseType::TY_UNION) && !type->getUnionMembers().empty() &&
+      !TypeUtils::isNamedUnion(type)) {
+    // An unnamed union (`T?` too) is spelled from its members, each formatted for the editor
+    // (`Box<int> | null`, not `*Box<int> | null`). An alias (`JsonValue`) keeps its name.
+    std::string out;
+    for (Type* member : type->getUnionMembers()) {
+      out += (out.empty() ? "" : " | ") + formatTypeName(member, rootScope);
+    }
+    return out;
   }
   if (type->is(BaseType::TY_ARRAY) && type->getElementType() != nullptr) {
     return "list<" + formatTypeName(type->getElementType(), rootScope) + ">";

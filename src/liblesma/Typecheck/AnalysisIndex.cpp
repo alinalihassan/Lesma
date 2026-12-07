@@ -212,7 +212,9 @@ auto AnalysisIndexBuilder::resolvedTypeOf(const Expression* expr) -> Type* {
     return symbol != nullptr ? symbol->getType() : nullptr;
   };
   auto returnTypeOf = [&](const FuncCall* call) -> Type* {
-    Type* const calleeType = typeOf(call->getResolvedSymbol());
+    Type* const calleeType = call->getInstantiatedCalleeType() != nullptr
+                                 ? call->getInstantiatedCalleeType()
+                                 : typeOf(call->getResolvedSymbol());
     return calleeType != nullptr ? calleeType->getReturnType() : nullptr;
   };
   if (auto const* lit = llvm::dyn_cast<Literal>(expr)) {
@@ -407,7 +409,8 @@ auto AnalysisIndexBuilder::expression(const Expression* expr) -> void {
     typeExpr(type);
   } else if (auto const* call = llvm::dyn_cast<FuncCall>(expr)) {
     add(call->getName(), std::nullopt, makeNameSpan(call->getSpan().Start, call->getName()), false,
-        false, 0U, IndexedTokenKind::Function, call->getResolvedSymbol());
+        false, 0U, IndexedTokenKind::Function, call->getResolvedSymbol(), nullptr, std::nullopt,
+        std::nullopt, call->getInstantiatedCalleeType());
     callOperands(call);
   } else if (auto const* lambda = llvm::dyn_cast<LambdaExpr>(expr)) {
     for (Parameter* param : lambda->getParameters()) {
@@ -427,16 +430,20 @@ auto AnalysisIndexBuilder::expression(const Expression* expr) -> void {
     bool const isEnumMemberAccess = memberBaseName(dot->getLeft()).has_value();
     auto const* rightLit = llvm::dyn_cast_if_present<Literal>(dot->getRight());
     if (rightLit != nullptr && rightLit->getType() == TokenType::IDENTIFIER) {
+      // A field of a specialization (`intBox.val` on a `Box<int>`) has the receiver's type
+      // arguments, not the template's `T`.
       add(rightLit->getValue(), dotBase, rightLit->getSpan(), false, true, 0U,
           isEnumMemberAccess ? IndexedTokenKind::EnumMember : IndexedTokenKind::Property,
           rightLit->getResolvedSymbol(), nullptr,
-          fieldDeclaration(dot->getLeft(), rightLit->getValue()));
+          fieldDeclaration(dot->getLeft(), rightLit->getValue()), std::nullopt,
+          isEnumMemberAccess ? nullptr : resolvedTypeOf(dot));
     } else if (auto const* rightCall = llvm::dyn_cast_if_present<FuncCall>(dot->getRight())) {
       add(rightCall->getName(), dotBase,
           makeNameSpan(rightCall->getSpan().Start, rightCall->getName()), false, true, 0U,
           IndexedTokenKind::Method, rightCall->getResolvedSymbol(), nullptr,
           isEnumMemberAccess ? fieldDeclaration(dot->getLeft(), rightCall->getName())
-                             : std::nullopt);
+                             : std::nullopt,
+          std::nullopt, rightCall->getInstantiatedCalleeType());
       callOperands(rightCall);
     } else {
       expression(dot->getRight());

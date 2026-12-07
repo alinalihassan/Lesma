@@ -627,6 +627,7 @@ auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Typ
   } else {
     inferGenericBindingsFromArgs(funcType->getFields(), 0, argTypes, bindings, call->getSpan());
   }
+  recordInstantiatedCalleeType(call, funcType, bindings);
   Type* retType = substituteInType(funcType->getReturnType(), bindings);
   return yield(materializeImportedType(retType != nullptr ? retType : voidType));
 }
@@ -779,6 +780,16 @@ auto Typechecker::lookupSuperDispatchMethodInScopeThenImports(
   return method != nullptr ? method : lookupInImportedModules(find);
 }
 
+void Typechecker::recordInstantiatedCalleeType(
+    const FuncCall* call, Type* calleeType,
+    const std::unordered_map<std::string, Type*>& bindings) {
+  call->setInstantiatedCalleeType(buildImportIndexes && !bindings.empty() &&
+                                          calleeType != nullptr &&
+                                          calleeType->is(BaseType::TY_FUNCTION)
+                                      ? substituteInType(calleeType, bindings)
+                                      : nullptr);
+}
+
 void Typechecker::finalizeResolvedMethodCallTyping(
     std::unique_ptr<lesma::Value>& result, FuncCall* fc, Value* method,
     std::unordered_map<std::string, Type*>& methodTypeEnv, const std::vector<Type*>& methodArgTypes,
@@ -811,6 +822,7 @@ void Typechecker::finalizeResolvedMethodCallTyping(
   if (!methodTypeEnv.empty()) {
     fc->setGenericBindingEnv(methodTypeEnv);
   }
+  recordInstantiatedCalleeType(fc, methodType, methodTypeEnv);
   result = std::make_unique<Value>(retType);
 }
 
@@ -1628,6 +1640,7 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   const std::string& name = node->getName();
   node->clearGenericBindingEnv();
+  node->setInstantiatedCalleeType(nullptr);
   node->setContextualEnumMonomorph(nullptr);
   node->setNarrowedCalleeType(nullptr);
   // `f(x)` with `f: func(int) -> int?` narrowed to the function: checked as a call of a function
@@ -1761,6 +1774,7 @@ void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& 
   if (!isConstructor && !funcType->getGenericParams().empty()) {
     node->setGenericBindingEnv(bindings);
   }
+  recordInstantiatedCalleeType(node, isConstructor ? nullptr : funcType, bindings);
   verifyGenericTraitBounds(callee, bindings, span);
 }
 

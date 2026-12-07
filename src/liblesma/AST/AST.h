@@ -1103,6 +1103,10 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
   mutable Type* contextualEnumMonomorph = nullptr;
   /** Generic binding environment chosen by typecheck for top-level generic function calls. */
   mutable std::vector<std::pair<std::string, Type*>> genericBindingEnv;
+  /** The callee's signature with the call's type arguments applied (`func() -> int` for
+   *  `getVal` on a `Box<int>`), for the LSP; null when the callee is not generic or no index is
+   *  built. */
+  mutable Type* instantiatedCalleeType = nullptr;
 
 public:
   FuncCall(llvm::SMRange loc, std::string name,
@@ -1146,6 +1150,8 @@ public:
       -> const std::vector<std::pair<std::string, Type*>>& {
     return genericBindingEnv;
   }
+  [[nodiscard]] auto getInstantiatedCalleeType() const -> Type* { return instantiatedCalleeType; }
+  auto setInstantiatedCalleeType(Type* type) const -> void { instantiatedCalleeType = type; }
   [[nodiscard]] auto getExplicitTypeArgs() const -> NodeList<TypeExpr> { return explicitTypeArgs; }
   [[nodiscard]] auto getArguments() const -> NodeList<Expression> { return arguments; }
 
