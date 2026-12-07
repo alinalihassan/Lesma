@@ -1850,6 +1850,26 @@ func readValue(boxed: any) -> int {
                                   "Redundant cast: expression already has type Box"));
 }
 
+TEST(AnalysisWarningTests, CallingAFunctionFieldUsesTheField) {
+  // A field holding a function that is only ever called, plain or optional, is used.
+  constexpr auto source = R"(class Action {
+    let call: func(int) -> int
+    var hook: (func(int) -> int)? = null
+}
+
+let action = Action(func(x: int) -> int => x + 1)
+print(action.call(1))
+if action.hook != null {
+    print(action.hook(2))
+}
+)";
+  AnalysisResult const result = analyzeSource(source, false);
+  ASSERT_FALSE(result.hasErrors()) << firstDiagnostic(result);
+  std::vector<std::string> const warnings = messages(result, AnalysisDiagnosticSeverity::Warning);
+  EXPECT_FALSE(llvm::is_contained(warnings, "Unused non-exported class field 'call'"));
+  EXPECT_FALSE(llvm::is_contained(warnings, "Unused non-exported class field 'hook'"));
+}
+
 TEST(AnalysisParseRecoveryTests, CollectsMultipleParserDiagnostics) {
   constexpr auto source = R"(let x = 1
 +

@@ -1,0 +1,11 @@
+// A class field holding a function, plain or optional, that is only ever called.
+class Action {
+  let call: func(int) -> int
+  var hook: (func(int) -> int)? = null
+}
+
+let a = Action(func(x: int) -> int => x + 1)
+print(a.call(1))
+if a.hook != null {
+  print(a.hook(2))
+}

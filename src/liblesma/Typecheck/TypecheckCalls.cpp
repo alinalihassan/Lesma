@@ -1943,9 +1943,14 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
   if (method == nullptr && !typeNameReceiver && receiverForLookup->is(BaseType::TY_CLASS)) {
     // `obj.f(x)` with a field `f` holding a function: a call of the field's value, checked as
     // a call of a function variable named `f` (codegen binds the loaded field the same way).
-    Type* fieldType = TypeUtils::findTypeInFields(base, name);
-    if (fieldType == nullptr) {
-      fieldType = TypeUtils::findTypeInFields(receiverForLookup, name);
+    Field* field = TypeUtils::findFieldInFields(base, name);
+    if (field == nullptr) {
+      field = TypeUtils::findFieldInFields(receiverForLookup, name);
+    }
+    Type* fieldType = field != nullptr ? field->type : nullptr;
+    // Calling the field's function reads the field.
+    if (fieldType != nullptr && fieldType->isOneOf({BaseType::TY_FUNCTION, BaseType::TY_UNION})) {
+      markValueRead(field->getDeclarationSymbol());
     }
     if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
       result = visitCallOfFunctionValue(name, fieldType, fc);
