@@ -1,0 +1,14 @@
+class Box {
+  var w: int
+
+  func new(w: int) {
+    self.w = w
+  }
+
+  func width() -> int {
+    return self.w
+  }
+}
+
+let b = Box(4)
+print(width(b))

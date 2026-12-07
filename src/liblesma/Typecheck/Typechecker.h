@@ -186,9 +186,13 @@ class Typechecker final : public ASTVisitor {
   std::unordered_set<std::string> typeAliasesResolving;
   std::unordered_set<std::string> recursiveTypeAliases;
   /** traitName -> methodName -> overload signatures (TY_FUNCTION: self + params, return type;
-   *  multiple entries per name preserve overloads; resolved during visit(TraitDecl)). */
+   *  multiple entries per name preserve overloads; see declareTraitMethodSignatures). */
   std::unordered_map<std::string, std::unordered_map<std::string, std::vector<Type*>>>
       traitMethodSignatures;
+  /** Traits of this unit whose requirement signatures are built: by the trait's definition pass,
+   *  or by the first call through a value of the trait before it (`let s: HasArea = ...` then
+   *  `s.area()` at the top level, which is checked in the declaration pass). */
+  std::unordered_set<const TraitDecl*> traitsWithMethodSignatures;
   /** While typechecking a generic function body: generic param name -> trait bound names. */
   std::unordered_map<std::string, std::vector<std::string>> currentGenericParamTraitBounds;
 
@@ -530,7 +534,7 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto expectedEnumSpecialization(Type* enumType) const -> Type*;
   /** Overload signatures of \p methodName in trait \p traitName (null if none). */
   [[nodiscard]] auto traitMethodOverloads(const std::string& traitName,
-                                          const std::string& methodName) const
+                                          const std::string& methodName)
       -> const std::vector<Type*>*;
   /** First non-null \p lookup result over the root scopes of the imported modules. */
   template <typename Lookup>
@@ -856,6 +860,13 @@ public:
   auto hoistClassDeclarations(const Compound* node) -> void;
   auto runPendingTraitImplChecks(std::unique_ptr<lesma::Value>& result) -> void;
   auto visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> override;
+  /** Fills \c traitMethodSignatures for \p node (once per trait). */
+  auto declareTraitMethodSignatures(std::unique_ptr<lesma::Value>& result, const TraitDecl* node)
+      -> void;
+  /** \c declareTraitMethodSignatures before the trait's definition pass, for code checked earlier
+   *  (top-level statements are checked in the declaration pass). False if a signature does not
+   *  resolve yet; the definition pass reports why. */
+  auto declareTraitMethodSignaturesEarly(const TraitDecl* node) -> bool;
   auto visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Assignment* node) -> std::unique_ptr<lesma::Value> override;

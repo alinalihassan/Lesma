@@ -431,16 +431,44 @@ auto SymbolTable::functionsNamedInChain(const std::string& name) -> std::vector<
   return out;
 }
 
+auto SymbolTable::isReachableByBareName(const Value* symbol) -> bool {
+  return symbol->getDeclarationKind() != ValueDeclarationKind::METHOD ||
+         symbol->isEnumVariantConstructor();
+}
+
+auto SymbolTable::freeFunctionsNamedInChain(const std::string& name) -> std::vector<Value*> {
+  std::vector<Value*> out = functionsNamedInChain(name);
+  std::erase_if(out, [](const Value* sym) { return !SymbolTable::isReachableByBareName(sym); });
+  return out;
+}
+
 auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Type*> paramTypes,
                                  FunctionLookupKind lookupKind, Type* excludeFormalReceiverClass,
                                  Type* requiredDeclaredInClass,
                                  std::optional<size_t> requiredGenericArity) -> Value* {
+  return lookupFunctionMatching(name, std::move(paramTypes), lookupKind, excludeFormalReceiverClass,
+                                requiredDeclaredInClass, requiredGenericArity, false);
+}
+
+auto SymbolTable::lookupFreeFunction(const std::string& name, std::vector<lesma::Type*> paramTypes,
+                                     std::optional<size_t> requiredGenericArity) -> Value* {
+  return lookupFunctionMatching(name, std::move(paramTypes), FunctionLookupKind::VALUE, nullptr,
+                                nullptr, requiredGenericArity, true);
+}
+
+auto SymbolTable::lookupFunctionMatching(
+    const std::string& name, std::vector<lesma::Type*> paramTypes, FunctionLookupKind lookupKind,
+    Type* excludeFormalReceiverClass, Type* requiredDeclaredInClass,
+    std::optional<size_t> requiredGenericArity, bool bareNameOnly) -> Value* {
   Value* bestCandidate = nullptr;
   std::vector<int> bestRanks;
 
   for (Value* const sym : symbolsNamed(name)) {
     Type* funcTy = sym->getType();
     if (!funcTy->is(BaseType::TY_FUNCTION)) {
+      continue;
+    }
+    if (bareNameOnly && !SymbolTable::isReachableByBareName(sym)) {
       continue;
     }
     if (excludeFormalReceiverClass != nullptr) {
@@ -492,8 +520,9 @@ auto SymbolTable::lookupFunction(const std::string& name, std::vector<lesma::Typ
   if (bestCandidate != nullptr || parent == nullptr) {
     return bestCandidate;
   }
-  return parent->lookupFunction(name, std::move(paramTypes), lookupKind, excludeFormalReceiverClass,
-                                requiredDeclaredInClass, requiredGenericArity);
+  return parent->lookupFunctionMatching(name, std::move(paramTypes), lookupKind,
+                                        excludeFormalReceiverClass, requiredDeclaredInClass,
+                                        requiredGenericArity, bareNameOnly);
 }
 
 auto SymbolTable::traitBoundsCanHold(Type* functionType,
@@ -579,9 +608,13 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
   Value* fallback = nullptr;
   Value* loweredMethod = nullptr;
   for (Value* const v : symbolsNamed(name)) {
+    // A method is reached through its type or a value of it, never by its bare name: `area` is
+    // not `Shape.area`, and a lowered `StringBuilder.str` must not hide the type `str`.
+    if (!SymbolTable::isReachableByBareName(v)) {
+      continue;
+    }
     if (v->getLlvmValue() != nullptr) {
-      // A method is not reachable by its bare name: a lowered `StringBuilder.str` must not hide
-      // the type `str` (`str.fromByte(65)`).
+      // An enum variant's constructor does not hide a variable or function of the same name.
       if (v->getDeclarationKind() != ValueDeclarationKind::METHOD) {
         return v; // Prefer symbol that has LLVM value (from codegen)
       }

@@ -1,0 +1,9 @@
+enum Shape {
+  Circle(float)
+
+  func area() -> float {
+    return 1.0
+  }
+}
+
+let f = area

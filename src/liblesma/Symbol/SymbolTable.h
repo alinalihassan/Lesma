@@ -57,6 +57,14 @@ public:
                               Type* staticSuperclassType,
                               const std::unordered_map<std::string, Type*>* seedGenericBindings)
       -> Value*;
+  /** Like \c lookupFunction, for a call by bare name (`f(x)`, `m.f(x)`, `from m import f`): only
+   *  functions, not methods, except an enum variant's constructor (`Ok(1)`). */
+  auto lookupFreeFunction(const std::string& symbolName, std::vector<lesma::Type*> paramTypes,
+                          std::optional<size_t> requiredGenericArity = std::nullopt) -> Value*;
+  /** Whether a bare name (not `T.name` or `value.name`) can denote \p symbol: anything but a
+   *  method, except an enum variant's constructor. */
+  [[nodiscard]] static auto isReachableByBareName(const Value* symbol) -> bool;
+  /** The symbol \p name denotes here (a method only through its type, never by bare name). */
   auto lookup(const std::string& name) -> Value*;
   /** Like \c lookup, but returns the \c MODULE_SYMBOL with \c TY_IMPORT if present for \p name,
    *  even when \c lookup would prefer another binding (e.g. an imported variable alias). */
@@ -65,6 +73,8 @@ public:
   auto lookupShallow(const std::string& name) -> Value*;
   /** Every function symbol named \p name in this scope and its parents (innermost first). */
   [[nodiscard]] auto functionsNamedInChain(const std::string& name) -> std::vector<Value*>;
+  /** \c functionsNamedInChain without methods, as a call by bare name sees them. */
+  [[nodiscard]] auto freeFunctionsNamedInChain(const std::string& name) -> std::vector<Value*>;
   /** Whether \p bindings leave every trait-bounded generic parameter of \p functionType a type a
    *  trait can hold (a class, enum or trait value), so the candidate may be chosen. */
   [[nodiscard]] static auto
@@ -137,6 +147,11 @@ private:
   static constexpr int RANK_DEFAULTED = 1;
   static constexpr int RANK_VARARG = 0;
 
+  auto lookupFunctionMatching(const std::string& symbolName, std::vector<lesma::Type*> paramTypes,
+                              FunctionLookupKind kind, Type* excludeFormalReceiverClass,
+                              Type* requiredDeclaredInClass,
+                              std::optional<size_t> requiredGenericArity, bool bareNameOnly)
+      -> Value*;
   [[nodiscard]] static auto rankVectorBetter(const std::vector<int>& ranksA,
                                              const std::vector<int>& ranksB) -> bool;
   /** \p cls is \p base or one of its subclasses. */

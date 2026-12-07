@@ -128,9 +128,11 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
 auto Codegen::findScopeSymbol(const std::string& name, bool skipImports) -> Value* {
   for (Value* symbol : scope->getSymbols()) {
     // A module scope also names what its imports export (the prelude's `list.len` makes a
-    // `len` import symbol): `let len = 3` declares a variable, not that.
-    if (symbol->getName() == name && (!skipImports || symbol->getType() == nullptr ||
-                                      !symbol->getType()->is(BaseType::TY_IMPORT))) {
+    // `len` import symbol): `let len = 3` declares a variable, not that. Nor is a method
+    // (`Shape.area`) what a bare name declares.
+    if (symbol->getName() == name && SymbolTable::isReachableByBareName(symbol) &&
+        (!skipImports || symbol->getType() == nullptr ||
+         !symbol->getType()->is(BaseType::TY_IMPORT))) {
       return symbol;
     }
   }
