@@ -1,6 +1,6 @@
 # Lesma documentation site
 
-Vite + React Router + **Fumadocs** for [lesma-lang.com](https://lesma-lang.com/).
+Vite + React Router + **Fumadocs** for [lesma.dev](https://lesma.dev/).
 
 The playground UI lives in this app at [`/playground`](./app/routes/playground.tsx) (same SPA as the docs, lazy-loaded). The **site header** (logo, Documentation, Playground, search, theme) is shared with the rest of the site via Fumadocs `HomeLayout` + [`HomeSiteHeader`](./app/components/site-header.tsx); the playground only adds its own **toolbar** (Run, Examples, Settings) and status bar.
 
@@ -21,13 +21,13 @@ From `tools/docs`:
 
 ## Cloudflare
 
-[`wrangler.jsonc`](./wrangler.jsonc) deploys `build/client` as a Worker with only static assets (free plan; each file at most 25 MiB). [`.github/workflows/docs.yaml`](../../.github/workflows/docs.yaml) builds the compiler for the web and the site, deploys on every push to `dev`, and uploads a preview version (`pr-<number>-lesma-docs.<subdomain>.workers.dev`) for pull requests that touch the site. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (permission *Workers Scripts: Edit*) and `CLOUDFLARE_ACCOUNT_ID`; without them it only builds. A custom domain is a `routes` entry in `wrangler.jsonc`.
+[`wrangler.jsonc`](./wrangler.jsonc) deploys `build/client` as a Worker with only static assets (free plan; each file at most 25 MiB). [`.github/workflows/docs.yaml`](../../.github/workflows/docs.yaml) builds the compiler for the web and the site, deploys on every push to `dev`, and uploads a preview version (`pr-<number>-lesma-docs.<subdomain>.workers.dev`) for pull requests that touch the site. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (permission *Workers Scripts: Edit*) and `CLOUDFLARE_ACCOUNT_ID`; without them it only builds. It serves lesma.dev and www.lesma.dev (`routes` in `wrangler.jsonc`).
 
 ## Structure
 
 - `app/` — React Router routes, layouts, search dialog.
 - `content/docs/` — MDX documentation and `meta.json` sidebars.
-- `public/` — static assets (`CNAME`, favicon, logo).
+- `public/` — static assets (favicon, logo).
 
 ## Editing on GitHub
 

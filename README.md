@@ -33,7 +33,7 @@ expressiveness, elegance, and simplicity without sacrificing performance.
 
 ## 📖 Documentation
 
-- [Official Documentation](https://lesma-lang.com/)
+- [Official Documentation](https://lesma.dev/)
 - [Examples](https://github.com/alinalihassan/Lesma/blob/main/tests/lesma)
 - In-repo docs source: `tools/docs/content/docs/` (e.g. [language/types.mdx](tools/docs/content/docs/language/types.mdx))
 
@@ -53,7 +53,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main
 
 In order to build Lesma, you need a C++23 compiler, LLVM 23 or newer (see **AGENTS.md**), `lld`, and Ninja installed. We recommend using Clang as the host C++ compiler. It's currently only supported on Linux and macOS.
 For a more comprehensive guide, and more information on how to install the prerequisites,
-read the documentation on [Getting Started](https://lesma-lang.com/docs/getting-started/install/)
+read the documentation on [Getting Started](https://lesma.dev/docs/getting-started/install/)
 
 ### Prerequisites
 

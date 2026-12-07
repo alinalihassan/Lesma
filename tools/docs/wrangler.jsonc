@@ -13,7 +13,11 @@
   },
   // Pull requests upload a version with a preview URL (<alias>-lesma-docs.<subdomain>.workers.dev).
   "workers_dev": true,
-  "preview_urls": true
-  // To serve the site from your own domain (its zone must be in the same Cloudflare account):
-  // "routes": [{ "pattern": "lesma-lang.com", "custom_domain": true }]
+  "preview_urls": true,
+  // The lesma.dev zone is in the same Cloudflare account. Deploying takes these hostnames over
+  // from any other Worker that has them (the old lesma-playground container Worker did).
+  "routes": [
+    { "pattern": "lesma.dev", "custom_domain": true },
+    { "pattern": "www.lesma.dev", "custom_domain": true }
+  ]
 }
