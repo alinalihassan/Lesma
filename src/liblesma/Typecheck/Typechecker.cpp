@@ -94,6 +94,10 @@ auto Typechecker::blockAlwaysReturns(const Compound* body) -> bool {
 
 auto Typechecker::visitExprWithExpectedType(std::unique_ptr<lesma::Value>& result,
                                             const Expression* node, Type* expected) -> void {
+  // `let r: float = 2`: a number literal takes the floating-point type it is used as.
+  if (const Literal* number = numericLiteralOf(node)) {
+    number->setFloatLiteralType(floatTypeForNumericLiteral(expected));
+  }
   expectedTypes.push_back(expected);
   result = node->accept(*this);
   expectedTypes.pop_back();
@@ -627,9 +631,6 @@ auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::
 auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   std::vector<Literal*> const names = node->getVarLiterals();
-  if (node->isExported() && names.size() > 1U) {
-    throw TypeCheckError(node->getSpan(), "Cannot export destructuring declarations");
-  }
   if (names.size() > 1U) {
     Type* declTupleType = nullptr;
     if (node->getType() != nullptr) {
@@ -1535,18 +1536,37 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
 
   std::vector<std::unique_ptr<Field>> paramFields;
   std::vector<Type*> paramTypes;
+  validateParameterDefaultOrdering(node->getSpan(), node->getParameters());
   for (Parameter* param : node->getParameters()) {
-    if (param->defaultVal != nullptr) {
-      throw TypeCheckError(param->nameSpan, "Lambda parameters cannot have default values");
-    }
-    if (param->type == nullptr) {
+    if (param->type == nullptr && param->defaultVal == nullptr) {
       throw TypeCheckError(param->nameSpan, "Lambda parameter {} requires an explicit type",
                            param->name);
     }
-    result = param->type->accept(*this);
-    Type* paramType = typeAsPtrIfClassForOverload(result->getType());
+    Type* paramType = nullptr;
+    if (param->type != nullptr) {
+      result = param->type->accept(*this);
+      paramType = typeAsPtrIfClassForOverload(result->getType());
+    }
+    if (param->defaultVal == nullptr) {
+      paramTypes.push_back(paramType);
+      paramFields.push_back(std::make_unique<Field>(param->name, paramType));
+      continue;
+    }
+    // A default is checked where the lambda is written and evaluated at each call that leaves
+    // the argument out, as a named function's is.
+    visitExprWithExpectedType(result, param->defaultVal.get(), paramType);
+    if (paramType == nullptr) {
+      paramType = typeAsPtrIfClassForOverload(result->getType());
+    } else if (!isLosslesslyAssignableTo(result->getType(), paramType)) {
+      throw TypeCheckError(param->defaultVal->getSpan(),
+                           "Default value type {} is not assignable to parameter type {}",
+                           result->getType()->toString(), paramType->toString());
+    }
     paramTypes.push_back(paramType);
-    paramFields.push_back(std::make_unique<Field>(param->name, paramType));
+    auto field =
+        std::make_unique<Field>(param->name, paramType, std::make_unique<Value>(paramType));
+    field->defaultExpression = param->defaultVal.get();
+    paramFields.push_back(std::move(field));
   }
 
   Type* returnType = nullptr;
@@ -2336,6 +2356,9 @@ auto Typechecker::stringLiteralType(llvm::SMRange span) -> Type* {
 auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
   switch (node->getType()) {
   case TokenType::INTEGER: {
+    if (Type* floatType = node->getFloatLiteralType()) {
+      return std::make_unique<Value>(floatType);
+    }
     // A literal is an `int` unless its value only fits in 64 unsigned bits (`0xcbf29ce484222325`):
     // then it is a `uint64` with exactly those bits.
     if (!parseLesmaIntegerLiteralBits(node->getValue()).has_value()) {
@@ -2348,6 +2371,9 @@ auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     return std::make_unique<Value>(types.integer(64, isSigned));
   }
   case TokenType::DOUBLE:
+    if (Type* floatType = node->getFloatLiteralType()) {
+      return std::make_unique<Value>(floatType);
+    }
     return std::make_unique<Value>(types.primitive(BaseType::TY_FLOAT));
   case TokenType::STRING: {
     // A `cstr` where one is expected, else a `str` (the expected specialization of it, if any).

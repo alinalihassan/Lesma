@@ -154,6 +154,23 @@ Ada is 36
 
 This works with any expression that produces a tuple, such as a function returning `(int, str)`. See [Tuples](/docs/language/tuples).
 
+Without a value, several names share the type written after them: `var low, high: int` declares
+two `int` variables, each to be given its value later, as above.
+
+```les
+var low, high: int
+low = 1
+high = 10
+print("${low}..${high}")
+```
+
+```text
+1..10
+```
+
+Class fields can be declared together the same way, by type or from a tuple
+([Classes](/docs/language/classes#fields)).
+
 ## Scope and shadowing
 
 A name declared inside a block (the body of an `if`, a loop or a function) is visible until the end of that block. Code after the block cannot see it:

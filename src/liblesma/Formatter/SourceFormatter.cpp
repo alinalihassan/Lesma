@@ -1112,6 +1112,18 @@ private:
     if (literal->getType() == TokenType::STRING) {
       return docText(quoteString(literal->getValue()));
     }
+    if (literal->getType() == TokenType::INTEGER || literal->getType() == TokenType::DOUBLE) {
+      // A number keeps its digit separators as written (`1_000`); its value has none.
+      llvm::SMRange const span = literal->getSpan();
+      if (span.isValid()) {
+        std::string written(span.Start.getPointer(), span.End.getPointer());
+        std::string withoutSeparators = written;
+        std::erase(withoutSeparators, '_');
+        if (withoutSeparators == literal->getValue()) {
+          return docText(written);
+        }
+      }
+    }
     return docText(literal->getValue());
   }
 

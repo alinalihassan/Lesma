@@ -578,6 +578,24 @@ class Typechecker final : public ASTVisitor {
   std::unordered_set<const Value*> functionsWithSignatureErrors;
   /** The \p candidates entry with a reported signature error, declared in \p declaredInClass
    *  (null for a free function). */
+  /** The error for a call of \p name that no candidate accepts: each candidate and why it does
+   *  not fit \p argTypes (the call's arguments, without a receiver; \p calledOnObject: the call
+   *  has one), or "Function not found" when there is none. */
+  [[nodiscard]] auto noMatchingCallError(const FuncCall* call, bool calledOnObject,
+                                         llvm::SMRange span, const std::string& name,
+                                         const std::vector<Value*>& candidates,
+                                         const std::vector<Type*>& argTypes) -> TypeCheckError;
+  /** Why \p candidate does not accept \p argTypes, shown as \p displayedArgTypes. */
+  [[nodiscard]] auto describeCallMismatch(const Value* candidate, bool calledOnObject,
+                                          const std::vector<Type*>& argTypes,
+                                          const std::vector<std::string>& displayedArgTypes)
+      -> std::string;
+  /** \p type as a call diagnostic shows it: a class without its pointer, a function type as
+   *  `func(int) -> str`. */
+  [[nodiscard]] static auto callDiagnosticTypeName(Type* type) -> std::string;
+  /** `name(a: int, b: str = ...)`, for diagnostics. */
+  [[nodiscard]] static auto describeCallSignature(const std::string& name, Type* fnType)
+      -> std::string;
   [[nodiscard]] auto functionWithSignatureErrorsNamed(const std::vector<Value*>& candidates,
                                                       Type* declaredInClass) const -> Value*;
   /** In generic code, marks this module's non-exported functions named \p name as called from
@@ -586,6 +604,11 @@ class Typechecker final : public ASTVisitor {
   void markPrivateFunctionsCalledFromGenericCode(const std::string& name);
   /** Whether \p node is an integer literal or its negation (`5`, `-5`). */
   [[nodiscard]] static auto isIntegerLiteral(const Expression* node) -> bool;
+  /** The integer or float literal \p node is, or negates (`2`, `-2.5`); else null. */
+  [[nodiscard]] static auto numericLiteralOf(const Expression* node) -> const Literal*;
+  /** The floating-point type a numeric literal takes where \p expected is wanted (`float`,
+   *  `float32`, or one of those made nullable); null when it keeps its own type. */
+  [[nodiscard]] auto floatTypeForNumericLiteral(Type* expected) -> Type*;
   /** Retypes the list, dict and integer literal arguments of \p call by the parameters of the
    *  first candidate they fit; returns whether one did (\p argTypes then holds the new types). */
   auto retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result, const FuncCall* call,

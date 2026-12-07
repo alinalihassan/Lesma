@@ -20,7 +20,7 @@ class Shape {
 
 class Square : Shape {
   func new() {
-    super.new(self, "square")
+    super.new("square")
   }
 
   overload func sides() -> int {
@@ -30,7 +30,7 @@ class Square : Shape {
 
 class Triangle : Shape {
   func new() {
-    super.new(self, "triangle")
+    super.new("triangle")
   }
 
   overload func sides() -> int {
@@ -52,7 +52,7 @@ class Cell<T> {
 
 class Doubled<T> : Cell<T> {
   func new(value: T) {
-    super.new(self, value)
+    super.new(value)
   }
 }
 

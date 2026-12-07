@@ -307,7 +307,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
                          usesImplicitSelfParam ? 1U : 0U, true);
 
   // Vtable pointer is set at the allocation site (`ClassName(...)` / malloc) for the concrete
-  // class. Do not re-emit here: a base `super.new(self)` would otherwise overwrite a derived
+  // class. Do not re-emit here: a base `super.new()` would otherwise overwrite a derived
   // object's vtable and break dynamic dispatch (traits / overrides).
 
   if (usesImplicitSelfParam && node->getName() == "new") {
@@ -647,6 +647,34 @@ auto Codegen::emitExistingVarSlotInitializerStore(
   return builder->CreateStore(storedValue, destPtr);
 }
 
+auto Codegen::needsModuleStorage(const Value* variable) const -> bool {
+  // Top-level variables functions use live in module globals: a slot in the top-level code is
+  // not reachable from other functions.
+  return variable->isReferencedFromFunction() && builder->GetInsertBlock() != nullptr &&
+         builder->GetInsertBlock()->getParent() == topLevelFunc;
+}
+
+auto Codegen::bindModuleVariableStorage(Value* variable, const VarDecl* node,
+                                        const std::string& name, llvm::Type* storageLlvmTy)
+    -> llvm::GlobalVariable* {
+  std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
+      filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name);
+  llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
+  if (gv == nullptr) {
+    gv = new llvm::GlobalVariable(*theModule, storageLlvmTy, false,
+                                  node->isExported() ? llvm::GlobalValue::ExternalLinkage
+                                                     : llvm::GlobalValue::InternalLinkage,
+                                  llvm::Constant::getNullValue(storageLlvmTy), mangled);
+  }
+  variable->setLlvmValue(gv);
+  variable->setMangledName(mangled);
+  variable->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+  variable->setMutable(node->getMutability());
+  registerModuleArcRoot(gv, variable->getType(), filename + "::" + name,
+                        variable->getStoresFuncValuePair());
+  return gv;
+}
+
 auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
@@ -685,6 +713,20 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
       }
       bool const storesPair = existing->getStoresFuncValuePair();
       llvm::Type* allocaTy = llvmStorageTypeForVarSlot(elemTy, existing);
+      if (node->isExported() || needsModuleStorage(existing)) {
+        // As for a single name: a module global, which importers and functions can reach.
+        lesma::Type* storedType = classAsPointerType(elemTy);
+        if (storedType != elemTy) {
+          existing->setType(storedType);
+        }
+        llvm::GlobalVariable* gv = bindModuleVariableStorage(existing, node, elemName, allocaTy);
+        auto unpacked = std::make_unique<Value>("", storedType, ev);
+        unpacked->setArcOwnedValue(valueResult->getArcOwnedValue() &&
+                                   TypeUtils::containsArcManagedValue(elemTy));
+        emitSimpleClassPtrOrCastStore(result, node->getSpan(), gv, unpacked, storedType, false,
+                                      storesPair);
+        continue;
+      }
       llvm::AllocaInst* ptr = createAllocaInEntry(parentFct, allocaTy, elemName);
       emitEntryNullInit(ptr, allocaTy);
       lesma::Type* storedType = classAsPointerType(elemTy);
@@ -754,24 +796,8 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
 
     // Exported variables, and top-level ones functions use, live in module globals: a slot in
     // the top-level code is not reachable from other functions.
-    bool const needsModuleStorage = existing->isReferencedFromFunction() &&
-                                    builder->GetInsertBlock() != nullptr &&
-                                    builder->GetInsertBlock()->getParent() == topLevelFunc;
-    if (node->isExported() || needsModuleStorage) {
-      std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
-          filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name);
-      llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
-      if (gv == nullptr) {
-        gv = new llvm::GlobalVariable(*theModule, storageLlvmTy, false,
-                                      node->isExported() ? llvm::GlobalValue::ExternalLinkage
-                                                         : llvm::GlobalValue::InternalLinkage,
-                                      llvm::Constant::getNullValue(storageLlvmTy), mangled);
-      }
-      existing->setLlvmValue(gv);
-      existing->setMangledName(mangled);
-      existing->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-      existing->setMutable(node->getMutability());
-      registerModuleArcRoot(gv, storedType, filename + "::" + name, storesPair);
+    if (node->isExported() || needsModuleStorage(existing)) {
+      llvm::GlobalVariable* gv = bindModuleVariableStorage(existing, node, name, storageLlvmTy);
       if (llvm::Constant* platformValue = targetPlatformValue(filename, name, storedType)) {
         // The `platform` module's values are the target's, whatever their initializer says.
         gv->setInitializer(platformValue);

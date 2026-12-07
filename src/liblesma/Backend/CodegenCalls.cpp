@@ -310,7 +310,7 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
   std::unique_ptr<lesma::Value> implicitSelfValue;
-  bool const chainingCtorWithExplicitReceiver = method->getName() == "new" && !args.empty();
+  bool const chainingCtorWithExplicitReceiver = method->passesSelfToSuperConstructor();
   if (!chainingCtorWithExplicitReceiver) {
     Value* selfSym = scope->lookup("self");
     if (selfSym == nullptr) {
@@ -384,7 +384,7 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
   // The base class may live in another module (subclassing an imported class).
   auto* calleeFn = llvm::cast<llvm::Function>(localizeFunctionValue(resolved->getLlvmValue()));
   llvm::Value* callResult = builder->CreateCall(calleeFn, finalParams);
-  // The callee only borrows its arguments: release owned temporaries (`super.new(self, a + b)`).
+  // The callee only borrows its arguments: release owned temporaries (`super.new(a + b)`).
   emitReleaseOwnedCallArgs(args, resolved, /*conversionsBorrow=*/true);
   for (auto& temp : defaultTemps) {
     releaseOwnedTemporary(temp.get());

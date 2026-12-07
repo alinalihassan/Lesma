@@ -1,0 +1,78 @@
+// A number literal takes the floating-point type it is used as: an argument, a field,
+// a variable, a list element, a return value, a default value.
+import math
+
+func area(r: float) -> float {
+  return r * r * 3.0
+}
+
+func half(r: float32) -> float32 {
+  return r / 2
+}
+
+func withDefault(scale: float = 2) -> float {
+  return scale
+}
+
+func one() -> float {
+  return 1
+}
+
+class Point {
+  var x: float
+  var y: float = 0
+
+  func new(x: float) {
+    self.x = x
+  }
+
+  func scaled(by: float) -> float {
+    return self.x * by
+  }
+}
+
+class Pair {
+  var a: float
+  var b: float32
+}
+
+let r: float = 2
+let single: float32 = 2.5
+let fromNegative: float = -3
+let maybe: float? = 4
+let xs: list<float> = [1, 2.5, -3]
+var total: float = 0
+total += 1
+total = 7
+
+if area(2) != 12.0 or area(-2) != 12.0 or r != 2.0 or fromNegative != -3.0 {
+  exit(1)
+}
+if (half(3) as float) != 1.5 or (single as float) != 2.5 or withDefault() != 2.0 {
+  exit(1)
+}
+if one() != 1.0 or total != 7.0 or (maybe ?? 0.0) != 4.0 {
+  exit(1)
+}
+let p = Point(4)
+if p.x != 4.0 or p.y != 0.0 or p.scaled(2) != 8.0 {
+  exit(1)
+}
+let pair = Pair(1, 2)
+if pair.a != 1.0 or (pair.b as float) != 2.0 {
+  exit(1)
+}
+if xs[0] != 1.0 or xs[2] != -3.0 or math.sqrt(16) != 4.0 or math.ceil(3) != 3.0 {
+  exit(1)
+}
+// An `int` overload still wins over a `float` one for an integer literal.
+func pick(x: int) -> str {
+  return "int"
+}
+func pick(x: float) -> str {
+  return "float"
+}
+if pick(1) != "int" or pick(1.0) != "float" {
+  exit(1)
+}
+print(area(2))

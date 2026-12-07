@@ -282,6 +282,9 @@ class Literal : public Node<Literal, Expression, ASTKind::Literal> {
   mutable Value* resolvedSymbol = nullptr;
   /** If non-null for STRING literals, codegen emits a boxed stdlib str instance. */
   mutable Type* resolvedStrClassType = nullptr;
+  /** If non-null for INTEGER/DOUBLE literals: the floating-point type (`float`, `float32`) the
+   * literal takes from where it is used (`area(2)` for `area(r: float)`). */
+  mutable Type* floatLiteralType = nullptr;
 
 public:
   Literal(llvm::SMRange loc, std::string value, TokenType type)
@@ -293,6 +296,8 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getResolvedStrClassType() const -> Type* { return resolvedStrClassType; }
   auto setResolvedStrClassType(Type* t) const -> void { resolvedStrClassType = t; }
+  [[nodiscard]] auto getFloatLiteralType() const -> Type* { return floatLiteralType; }
+  auto setFloatLiteralType(Type* t) const -> void { floatLiteralType = t; }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
@@ -418,6 +423,8 @@ public:
   [[nodiscard]] auto getName() const -> std::string { return name; }
   /** Hands over the type arguments (`int` of `Pair<int>`), for a parser that rebuilds the type. */
   auto takeTypeArgs() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(typeArgs); }
+  /** Hands over the parameters (a tuple type's elements), for a parser that splits the type. */
+  auto takeParams() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(params); }
   /// Base identifier for symbol lookup (e.g. `Pair` for `Pair<int>`). Plain `getName()` keeps the
   /// full generic spelling for display and diagnostics.
   [[nodiscard]] auto getLookupName() const -> std::string {
@@ -631,6 +638,10 @@ public:
     return vars.front().get();
   }
   [[nodiscard]] auto getVarLiterals() const -> NodeList<Literal> { return vars; }
+  /** Moves the names, type and value out (the parser splitting a multi-name field). */
+  auto takeVarLiterals() -> std::vector<std::unique_ptr<Literal>> { return std::move(vars); }
+  auto takeType() -> std::unique_ptr<TypeExpr> { return std::move(type); }
+  auto takeValue() -> std::unique_ptr<Expression> { return std::move(expr); }
   [[nodiscard]] auto getType() const -> TypeExpr* { return type.get(); }
   [[nodiscard]] auto getValue() const -> Expression* { return expr.get(); }
   [[nodiscard]] auto getMutability() const -> bool { return isMutable; }
@@ -1072,6 +1083,16 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getSuperDispatch() const -> bool { return superDispatch; }
   auto setSuperDispatch(bool value) const -> void { superDispatch = value; }
+  /** `super.new(self, ...)`: the older spelling of `super.new(...)`, which passes `self` itself
+   *  (as every `super.method(...)` does). Still accepted, with a warning. */
+  [[nodiscard]] auto passesSelfToSuperConstructor() const -> bool {
+    if (name != "new" || arguments.empty()) {
+      return false;
+    }
+    const auto* first = llvm::dyn_cast_if_present<Literal>(arguments.front().get());
+    return first != nullptr && first->getType() == TokenType::IDENTIFIER &&
+           first->getValue() == "self";
+  }
   [[nodiscard]] auto getAllocatedClassMonomorph() const -> Type* { return allocatedClassMonomorph; }
   [[nodiscard]] auto getCallsFieldValue() const -> bool { return callsFieldValue; }
   auto setCallsFieldValue(bool value) const -> void { callsFieldValue = value; }
@@ -1424,6 +1445,8 @@ public:
       : Node(loc), elements(std::move(elements)) {}
 
   [[nodiscard]] auto getElements() const -> NodeList<Expression> { return elements; }
+  /** Moves the elements out (the parser splitting `var x, y = (a, b)` fields). */
+  auto takeElements() -> std::vector<std::unique_ptr<Expression>> { return std::move(elements); }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
 
@@ -1470,6 +1493,8 @@ public:
       : Node(loc), elements(std::move(elements)) {}
 
   [[nodiscard]] auto getElements() const -> NodeList<Expression> { return elements; }
+  /** Moves the elements out (the parser splitting `var x, y = (a, b)` fields). */
+  auto takeElements() -> std::vector<std::unique_ptr<Expression>> { return std::move(elements); }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
 

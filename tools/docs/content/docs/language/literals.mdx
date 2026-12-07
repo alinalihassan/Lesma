@@ -22,7 +22,7 @@ print(decimal == binary and binary == octal and octal == hex)
 true
 ```
 
-An integer literal is an `int` (64-bit signed). A literal too large for `int` but within 64 bits is a `uint64` with exactly the bits written, so hash constants and masks can be written directly. Digit separators such as `1_000` are not supported.
+An integer literal is an `int` (64-bit signed). A literal too large for `int` but within 64 bits is a `uint64` with exactly the bits written, so hash constants and masks can be written directly.
 
 ```les
 let fnvOffset = 0xcbf29ce484222325
@@ -49,6 +49,44 @@ print(half + thousand + tiny)
 
 ```text
 1000.50025
+```
+
+Underscores can separate the digits of any number, in any base, to make long ones readable. Each `_` must sit between two digits: `1__000`, `1000_`, `0x_FF` and `1_.5` are errors.
+
+```les
+let budget = 1_250_000
+let mask = 0xFF_FF
+let flags = 0b1010_0101
+let price = 1_000.25
+
+print(budget)
+print(mask)
+print(flags)
+print(price)
+```
+
+```text
+1250000
+65535
+165
+1000.25
+```
+
+A number literal takes the floating-point type it is used as: an integer literal passed to a `float` parameter, assigned to a `float` variable or field, or returned as a `float` is that `float`, so `2` and `2.0` mean the same there. A float literal used as a `float32` is a `float32`.
+
+```les
+func half(x: float) -> float {
+  return x / 2.0
+}
+
+let ratio: float = 3
+print(half(3))
+print(ratio / 2.0)
+```
+
+```text
+1.5
+1.5
 ```
 
 ## Booleans and null

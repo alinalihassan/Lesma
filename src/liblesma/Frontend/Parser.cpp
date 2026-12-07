@@ -1268,7 +1268,7 @@ auto Parser::parseUnary() -> std::unique_ptr<Expression> {
       return nullptr;
     }
     llvm::SMRange const span{op->getStart(), expr->getEnd()};
-    if (keepAsyncSyntax) {
+    if (keepSourceSyntax) {
       return std::make_unique<UnaryOp>(span, TokenType::AWAIT, std::move(expr));
     }
     if (!inAsyncBody && functionDepth > 0U) {
@@ -1458,12 +1458,6 @@ auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::uniqu
     auto* nextId = consume(TokenType::IDENTIFIER);
     vars.push_back(std::make_unique<Literal>(nextId->span, nextId->lexeme, nextId->type));
   }
-  if (inClass && vars.size() > 1U) {
-    throw ParserError(llvm::SMRange{vars[1]->getStart(), vars.back()->getEnd()},
-                      "Class fields must declare a single identifier per field (comma-separated "
-                      "bindings are not supported)");
-  }
-
   std::unique_ptr<TypeExpr> type;
   if (advanceIfMatchAny<TokenType::COLON>()) {
     type = parseType();
@@ -1501,6 +1495,109 @@ auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::uniqu
   return std::make_unique<VarDecl>(llvm::SMRange{startTok->getStart(), endLoc}, std::move(vars),
                                    std::move(type), std::move(expr), isMutable, isExported,
                                    fieldIsPrivate, fieldIsStatic);
+}
+
+auto Parser::parseClassFields(bool fieldIsPrivate, bool fieldIsStatic)
+    -> std::vector<std::unique_ptr<VarDecl>> {
+  size_t const declStart = index;
+  std::vector<std::unique_ptr<VarDecl>> fields;
+  fields.push_back(parseVarDecl(fieldIsPrivate, fieldIsStatic));
+  VarDecl& decl = *fields.front();
+  size_t const nameCount = decl.getVarLiterals().size();
+  if (nameCount == 1U) {
+    return fields;
+  }
+  // As anywhere else, names with a value destructure it (and a type is then the tuple's); here
+  // the value must be a tuple literal, whose elements become the fields' defaults. Without a
+  // value, every name has the type.
+  auto* tuple = llvm::dyn_cast_if_present<TupleLiteral>(decl.getValue());
+  TypeExpr* declType = decl.getType();
+  if (decl.getValue() != nullptr &&
+      (tuple == nullptr || tuple->getElements().size() != nameCount ||
+       (declType != nullptr && (declType->getType() != TokenType::TUPLE_TYPE ||
+                                declType->getParams().size() != nameCount)))) {
+    throw ParserError(decl.getSpan(),
+                      "Fields declared together take one type (`var x, y: float`) or a tuple "
+                      "literal with a value for each (`var x, y = (0.0, 1.0)`)");
+  }
+  if (keepSourceSyntax) {
+    return fields; // the formatter prints the declaration as written
+  }
+  return splitDeclaration(std::move(fields.front()), declStart);
+}
+
+auto Parser::splitDeclaration(std::unique_ptr<VarDecl> declaration, size_t declStart)
+    -> std::vector<std::unique_ptr<VarDecl>> {
+  VarDecl& decl = *declaration;
+  size_t const nameCount = decl.getVarLiterals().size();
+  auto* tuple = llvm::dyn_cast_if_present<TupleLiteral>(decl.getValue());
+  // Each name gets its own copy of the type: parse it again from its tokens.
+  size_t typeIndex = 0;
+  if (decl.getType() != nullptr && tuple == nullptr) {
+    char const* const typeStart = decl.getType()->getStart().getPointer();
+    typeIndex = declStart;
+    while (typeIndex < tokens.size() && tokens[typeIndex]->getStart().getPointer() != typeStart) {
+      ++typeIndex;
+    }
+  }
+  size_t const endIndex = index;
+  std::vector<std::unique_ptr<Literal>> names = decl.takeVarLiterals();
+  std::unique_ptr<TypeExpr> firstType = decl.takeType();
+  std::vector<std::unique_ptr<Expression>> values;
+  std::vector<std::unique_ptr<TypeExpr>> elementTypes;
+  if (tuple != nullptr) {
+    values = tuple->takeElements();
+    if (firstType != nullptr) {
+      elementTypes = firstType->takeParams();
+    }
+  }
+  std::vector<std::unique_ptr<VarDecl>> parts;
+  for (size_t i = 0; i < nameCount; ++i) {
+    std::unique_ptr<TypeExpr> type;
+    if (!elementTypes.empty()) {
+      type = std::move(elementTypes[i]);
+    } else if (i == 0U) {
+      type = std::move(firstType);
+    } else if (typeIndex != 0U) {
+      index = typeIndex;
+      type = parseType();
+    }
+    std::unique_ptr<Expression> value = values.empty() ? nullptr : std::move(values[i]);
+    llvm::SMLoc const start = i == 0U ? decl.getStart() : names[i]->getStart();
+    llvm::SMLoc const end = value != nullptr  ? value->getEnd()
+                            : type != nullptr ? type->getEnd()
+                                              : names[i]->getEnd();
+    std::vector<std::unique_ptr<Literal>> name;
+    name.push_back(std::move(names[i]));
+    parts.push_back(std::make_unique<VarDecl>(
+        llvm::SMRange{start, end}, std::move(name), std::move(type), std::move(value),
+        decl.getMutability(), decl.isExported(), decl.getIsPrivate(), decl.getIsStatic()));
+  }
+  index = endIndex;
+  return parts;
+}
+
+auto Parser::parseLocalVarDecl() -> std::unique_ptr<Statement> {
+  size_t const declStart = index;
+  auto decl = parseVarDecl();
+  // `var a, b: int` declares each name with the type (with a value, the names destructure it).
+  if (decl->getVarLiterals().size() == 1U || decl->getValue() != nullptr || keepSourceSyntax) {
+    return decl;
+  }
+  std::vector<std::unique_ptr<VarDecl>> parts = splitDeclaration(std::move(decl), declStart);
+  for (size_t i = 1; i < parts.size(); ++i) {
+    splitDeclarations.push_back(std::move(parts[i]));
+  }
+  return std::move(parts.front());
+}
+
+auto Parser::appendStatement(std::vector<std::unique_ptr<Statement>>& statements,
+                             std::unique_ptr<Statement> statement) -> void {
+  statements.push_back(std::move(statement));
+  for (auto& declaration : splitDeclarations) {
+    statements.push_back(std::move(declaration));
+  }
+  splitDeclarations.clear();
 }
 
 auto Parser::parseIf() -> std::unique_ptr<Statement> {
@@ -1607,7 +1704,7 @@ auto Parser::parseReturn() -> std::unique_ptr<Statement> {
   if (check(TokenType::NEWLINE) || peek()->type == TokenType::EOF_TOKEN ||
       check(TokenType::RIGHT_BRACE)) {
     consumeNewlineOrBlockEnd();
-    if (inAsyncBody && !keepAsyncSyntax) {
+    if (inAsyncBody && !keepSourceSyntax) {
       if (asyncBodyReturnsValue) {
         error(loc, "This async function must return a value");
       }
@@ -1618,7 +1715,7 @@ auto Parser::parseReturn() -> std::unique_ptr<Statement> {
   auto val = parseExpression();
   consumeNewlineOrBlockEnd();
   llvm::SMRange const span{loc.Start, val->getEnd()};
-  if (inAsyncBody && !keepAsyncSyntax) {
+  if (inAsyncBody && !keepSourceSyntax) {
     // The value goes into the function's task (`__set` returns the task).
     std::vector<std::unique_ptr<Expression>> args;
     args.push_back(std::move(val));
@@ -1678,7 +1775,7 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
     return parseExport();
   case TokenType::LET:
   case TokenType::VAR:
-    return parseVarDecl();
+    return parseLocalVarDecl();
   case TokenType::IF:
     return parseIf();
   case TokenType::WHILE:
@@ -1741,7 +1838,7 @@ auto Parser::parseBlock(std::unique_ptr<Expression>* tailExpr) -> std::unique_pt
     }
     try {
       if (tailExpr == nullptr || startsStatement() || lineHasAssignmentOperatorAt(0)) {
-        statements.push_back(parseStatement(false));
+        appendStatement(statements, parseStatement(false));
         continue;
       }
       // In a block expression, an expression followed only by the closing brace is its value.
@@ -1909,7 +2006,7 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   std::unique_ptr<TypeExpr> returnType = parseReturnTypeOrVoid();
   // An async function's callers get a task for its result. The declared type is parsed a
   // second time, for the task the body creates.
-  bool const lowerAsync = asyncFunc && !keepAsyncSyntax;
+  bool const lowerAsync = asyncFunc && !keepSourceSyntax;
   bool asyncReturnsValue = false;
   std::unique_ptr<TypeExpr> asyncTaskResult;
   if (lowerAsync) {
@@ -1976,7 +2073,7 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     decl->markBodySkipped();
     return decl;
   }
-  if (asyncFunc && keepAsyncSyntax) {
+  if (asyncFunc && keepSourceSyntax) {
     decl->markAsync();
   }
   if (lowerAsync) {
@@ -2059,10 +2156,6 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
 
   isExported = true;
   std::unique_ptr<Statement> statement = parseStatement(true);
-  if (auto* vd = llvm::dyn_cast<VarDecl>(statement.get());
-      vd != nullptr && vd->getVarLiterals().size() > 1U) {
-    error(vd->getSpan(), "Cannot export destructuring declarations");
-  }
   isExported = false;
   return statement;
 }
@@ -2227,7 +2320,9 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
           if (inheritanceOverload) {
             error(peek(), "`overload` is not valid on class fields");
           }
-          fields.push_back(parseVarDecl(memberPrivate, memberStatic));
+          for (auto& field : parseClassFields(memberPrivate, memberStatic)) {
+            fields.push_back(std::move(field));
+          }
         } else if (atFunctionDeclaration()) {
           // Never an extern declaration: those are rejected inside a class.
           methods.push_back(llvm::cast<FuncDecl>(
@@ -2370,7 +2465,7 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
       break;
     }
     try {
-      statements.push_back(parseStatement(true));
+      appendStatement(statements, parseStatement(true));
     } catch (const ParserError& err) {
       recoverFromParserError(err);
       if (peek()->type == TokenType::RIGHT_BRACE) {
@@ -2396,7 +2491,7 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
 auto Parser::parse() -> void { tree = parseCompound(); }
 
 auto Parser::parseWithTrivia() -> void {
-  keepAsyncSyntax = true;
+  keepSourceSyntax = true;
   parse();
   if (diagnosticSpanSrcMgr != nullptr) {
     TriviaAttacher(diagnosticSpanSrcMgr.get(), comments).attach(tree.get());
