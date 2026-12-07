@@ -780,7 +780,7 @@ auto Codegen::makeSpecializedFunctionSymbol(const std::string& name, const std::
   std::vector<llvm::Type*> paramLLVMTypes;
   paramLLVMTypes.reserve(fields.size());
   for (const auto& field : fields) {
-    paramLLVMTypes.push_back(getOrCreateLlvmType(field->type));
+    paramLLVMTypes.push_back(getValueLlvmType(field->type));
   }
   llvm::Type* llvmReturnType = getOrCreateLlvmType(returnType);
   if (returnType->is(BaseType::TY_FUNCTION)) {

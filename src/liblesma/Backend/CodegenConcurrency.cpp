@@ -388,18 +388,6 @@ auto Codegen::finishCoroutine() -> void {
   builder->restoreIP(savedIp);
 }
 
-auto Codegen::threadModuleVoidTask() -> lesma::Value* {
-  std::string const threadModule =
-      normalizeResolvedFilesystemPath(Stdlib::modulePath("thread.les"));
-  for (size_t i = 0; i < importedModules->size() && i < importedScopes->size(); ++i) {
-    if (importedScopes->at(i) != nullptr &&
-        normalizeResolvedFilesystemPath(importedModules->at(i)) == threadModule) {
-      return importedScopes->at(i)->lookupStruct("VoidTask");
-    }
-  }
-  return nullptr;
-}
-
 auto Codegen::programMayStartThreads() const -> bool {
   // Only the stdlib's `thread` module calls `__thread_spawn` (intrinsics are stdlib-only).
   std::string const threadModule = Stdlib::modulePath("thread.les");

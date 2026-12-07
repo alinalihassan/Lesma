@@ -1853,12 +1853,12 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::V
 }
 
 auto Typechecker::isAwaitableType(Type* type) -> bool {
-  // The `thread` module's `Task<T>` and `VoidTask`.
+  // The `thread` module's `Task<T>`.
   if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
     return false;
   }
   std::string const name = type->getDisplayName();
-  if (name != "VoidTask" && !name.starts_with("Task<")) {
+  if (!name.starts_with("Task<")) {
     return false;
   }
   std::string const& declaredIn = type->getDeclarationFilePath();

@@ -925,7 +925,7 @@ auto Codegen::callNamedFunction(
       callParamTypes.push_back(
           pf->type->isOneOf({BaseType::TY_CLASS, BaseType::TY_FUNCTION, BaseType::TY_PTR})
               ? builder->getPtrTy()
-              : pf->type->getLlvmType());
+              : getValueLlvmType(pf->type));
     }
     callArgs.insert(callArgs.end(), callParamsLLVM.begin(), callParamsLLVM.end());
     Type* retType = callableLesmaType->getReturnType();

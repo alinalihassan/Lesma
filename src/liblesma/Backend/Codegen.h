@@ -1346,6 +1346,8 @@ protected:
                                      lesma::Value* rhs) -> std::unique_ptr<lesma::Value>;
   auto getOrCreateListStructType(lesma::Type* listType) -> llvm::StructType*;
   auto getListStoredElementType(lesma::Type* listType) -> llvm::Type*;
+  /** Bytes a list allocates per element of LLVM type \p storedType (at least 1). */
+  auto getListElementAllocSize(llvm::Type* storedType) -> uint64_t;
   /** \p value converted to a buffer element. \p ownsResult is set when the element already
    *  carries its own reference (an owned value, or a conversion that retained a borrowed one),
    *  so the caller must not retain it again. */
@@ -1506,8 +1508,6 @@ protected:
   auto getOrCreateArcThreadsActiveFlag() -> llvm::GlobalVariable*;
   /** The program's main module defines the flag (constant 0 when no thread can start). */
   auto defineArcThreadsActiveFlag() -> void;
-  /** The `thread` module's class for `Task<void>`, when the program imports the module. */
-  auto threadModuleVoidTask() -> lesma::Value*;
   /** Whether the program imports the stdlib's `thread` module. */
   [[nodiscard]] auto programMayStartThreads() const -> bool;
   /** i1: whether refcount updates must be atomic (see getOrCreateArcThreadsActiveFlag). */
@@ -1577,6 +1577,13 @@ protected:
   /** LLVM storage type for aggregate fields/slots (class fields, list and dict elements, tuple
    *  members) after ABI lowering; function values are stored as the full closure pair. */
   [[nodiscard]] auto getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::Type*;
+  /** LLVM type of a value of \p type held in a parameter or local: `void`, a type argument like
+   *  any other (`Box<void>`, `Task<void>`), is an empty struct there, as Swift's `()` and Rust's
+   *  unit. A function without a result still returns LLVM `void`. */
+  [[nodiscard]] auto getValueLlvmType(lesma::Type* type) -> llvm::Type*;
+  /** The empty struct a `void` value is stored as, and that value. */
+  [[nodiscard]] auto getVoidValueLlvmType() -> llvm::StructType*;
+  [[nodiscard]] auto voidValueConstant() -> llvm::Constant*;
   /** Function value (pair aggregate, pointer to a pair, or null) as a pair aggregate. */
   auto emitFuncValuePairAggregate(llvm::Value* fnValue, const llvm::Twine& name) -> llvm::Value*;
   /** Function parameters take a pointer to the closure pair; spill pair aggregates (e.g. a call

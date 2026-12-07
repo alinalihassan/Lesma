@@ -73,6 +73,13 @@ auto Codegen::getOrCreateListStructType(lesma::Type* listType) -> llvm::StructTy
   return structType;
 }
 
+auto Codegen::getListElementAllocSize(llvm::Type* storedType) -> uint64_t {
+  // A zero-size element (`void`) still takes a byte: no list allocates zero bytes, which some
+  // allocators answer with a pointer another thread cannot free.
+  return std::max<uint64_t>(theModule->getDataLayout().getTypeAllocSize(storedType).getFixedValue(),
+                            1U);
+}
+
 auto Codegen::getListStoredElementType(lesma::Type* listType) -> llvm::Type* {
   auto* elementType = listType->getElementType();
   if (elementType != nullptr && elementType->is(BaseType::TY_CLASS)) {
@@ -81,7 +88,7 @@ auto Codegen::getListStoredElementType(lesma::Type* listType) -> llvm::Type* {
   if (elementType != nullptr && elementType->is(BaseType::TY_FUNCTION)) {
     return getFuncValuePairLlvmType(); // see getStoredAggregateFieldLlvmType
   }
-  return getOrCreateLlvmType(elementType);
+  return getValueLlvmType(elementType);
 }
 
 auto Codegen::getListStoredElementValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
@@ -1077,9 +1084,8 @@ auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHan
                                         builder->getInt64(1), doubledCap);
   auto* newCap = builder->CreateSelect(builder->CreateICmpSGE(baseCap, minCapacity), baseCap,
                                        minCapacity, "list.cap.new");
-  auto* elementSize = builder->getInt64(theModule->getDataLayout()
-                                            .getTypeAllocSize(getListStoredElementType(listType))
-                                            .getFixedValue());
+  auto* elementSize =
+      builder->getInt64(getListElementAllocSize(getListStoredElementType(listType)));
   auto* newBytes = builder->CreateMul(newCap, elementSize, "list.grow.bytes");
   auto* allocBlock = createBlock("list.grow.alloc", parentFunction);
   auto* reallocBlock = createBlock("list.grow.realloc", parentFunction);
@@ -1119,8 +1125,7 @@ auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Typ
   emitStoreListCapacity(listType, newHandle, capacity);
   auto* elementType = listType->getElementType();
   auto* elementLlvmType = getListStoredElementType(listType);
-  auto* elementSize =
-      builder->getInt64(dataLayout.getTypeAllocSize(elementLlvmType).getFixedValue());
+  auto* elementSize = builder->getInt64(getListElementAllocSize(elementLlvmType));
   auto* hasCapacity = builder->CreateICmpSGT(capacity, builder->getInt64(0));
   auto* dataSlot = builder->CreateAlloca(builder->getPtrTy(), nullptr, "list.copy.data.slot");
   builder->CreateStore(llvm::ConstantPointerNull::get(builder->getPtrTy()), dataSlot);

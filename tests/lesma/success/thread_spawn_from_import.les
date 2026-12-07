@@ -1,5 +1,5 @@
 // `spawn` of a function with a result, imported by name: the `Task<int>` it instantiates here
-// names the module's `VoidTask`, which this file does not import.
+// names the module's private `TaskState`, which this file cannot import.
 from thread import spawn
 
 let task = spawn(func() -> int {

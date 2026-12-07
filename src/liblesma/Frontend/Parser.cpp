@@ -1611,7 +1611,7 @@ auto Parser::parseReturn() -> std::unique_ptr<Statement> {
       if (asyncBodyReturnsValue) {
         error(loc, "This async function must return a value");
       }
-      return std::make_unique<Return>(loc, asyncTaskReference(loc));
+      return std::make_unique<Return>(loc, asyncTaskResult(loc, asyncNoResult(loc)));
     }
     return std::make_unique<Return>(loc, nullptr);
   }
@@ -1619,13 +1619,7 @@ auto Parser::parseReturn() -> std::unique_ptr<Statement> {
   consumeNewlineOrBlockEnd();
   llvm::SMRange const span{loc.Start, val->getEnd()};
   if (inAsyncBody && !keepAsyncSyntax) {
-    // The value goes into the function's task (`__set` returns the task).
-    std::vector<std::unique_ptr<Expression>> args;
-    args.push_back(std::move(val));
-    auto set = std::make_unique<FuncCall>(span, "__set", std::vector<std::unique_ptr<TypeExpr>>{},
-                                          std::move(args));
-    set->markFromAsyncSyntax();
-    val = std::make_unique<DotOp>(span, asyncTaskReference(span), TokenType::DOT, std::move(set));
+    val = asyncTaskResult(span, std::move(val));
   }
   return std::make_unique<Return>(span, std::move(val));
 }
@@ -2006,19 +2000,39 @@ auto Parser::asyncTaskReference(llvm::SMRange span) -> std::unique_ptr<Expressio
   return std::make_unique<Literal>(span, std::string{ASYNC_TASK_NAME}, TokenType::IDENTIFIER);
 }
 
+auto Parser::asyncTaskResult(llvm::SMRange span, std::unique_ptr<Expression> value)
+    -> std::unique_ptr<Expression> {
+  // The value goes into the function's task (`__set` returns the task).
+  std::vector<std::unique_ptr<Expression>> args;
+  args.push_back(std::move(value));
+  auto set = std::make_unique<FuncCall>(span, "__set", std::vector<std::unique_ptr<TypeExpr>>{},
+                                        std::move(args));
+  set->markFromAsyncSyntax();
+  return std::make_unique<DotOp>(span, asyncTaskReference(span), TokenType::DOT, std::move(set));
+}
+
+auto Parser::asyncNoResult(llvm::SMRange span) -> std::unique_ptr<Expression> {
+  auto finished =
+      std::make_unique<FuncCall>(span, "__finished", std::vector<std::unique_ptr<TypeExpr>>{},
+                                 std::vector<std::unique_ptr<Expression>>{});
+  return std::make_unique<DotOp>(
+      span, std::make_unique<Literal>(span, std::string{ASYNC_MODULE_ALIAS}, TokenType::IDENTIFIER),
+      TokenType::DOT, std::move(finished));
+}
+
 auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType) -> void {
   llvm::SMRange const span = body.getSpan();
   llvm::SMRange const start{span.Start, span.Start};
   llvm::SMRange const end{span.End, span.End};
   bool const returnsValue = resultType != nullptr;
-  // let __task = __async.Task<R>()   (or __async.VoidTask())
-  std::vector<std::unique_ptr<TypeExpr>> typeArgs;
-  if (returnsValue) {
-    typeArgs.push_back(std::move(resultType));
+  // let __task = __async.Task<R>()   (`Task<void>` without a result)
+  if (!returnsValue) {
+    resultType = std::make_unique<TypeExpr>(start, "void", TokenType::VOID_TYPE);
   }
-  auto construct =
-      std::make_unique<FuncCall>(start, returnsValue ? "Task" : "VoidTask", std::move(typeArgs),
-                                 std::vector<std::unique_ptr<Expression>>{});
+  std::vector<std::unique_ptr<TypeExpr>> typeArgs;
+  typeArgs.push_back(std::move(resultType));
+  auto construct = std::make_unique<FuncCall>(start, "Task", std::move(typeArgs),
+                                              std::vector<std::unique_ptr<Expression>>{});
   auto task = std::make_unique<DotOp>(
       start,
       std::make_unique<Literal>(start, std::string{ASYNC_MODULE_ALIAS}, TokenType::IDENTIFIER),
@@ -2035,10 +2049,11 @@ auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType
       start, "__coro_begin", std::vector<std::unique_ptr<TypeExpr>>{}, std::move(args));
   begin->markFromAsyncSyntax();
   body.insertChild(1U, std::make_unique<ExpressionStatement>(start, std::move(begin)));
-  // Every `return` is `return __task` (see parseReturn); so is the end of a body without a
-  // result.
-  if (!returnsValue) {
-    body.addChild(std::make_unique<Return>(end, asyncTaskReference(end)));
+  // Every `return x` is `return __task.__set(x)` (see parseReturn); a body without a result
+  // ends with `return __task.__set(__async.__finished())`, its void value
+  // (unless it already ends with a `return`, which the appended one would follow unreachably).
+  if (!returnsValue && !llvm::isa<Return>(body.getChildren().back())) {
+    body.addChild(std::make_unique<Return>(end, asyncTaskResult(end, asyncNoResult(end))));
   }
 }
 

@@ -58,8 +58,6 @@ class Scheduler {
   static var coroutines: list<int> = []
   static var coroutineHead: int = 0
   static var closures: list<func()> = []
-  // The task each of those closures completes.
-  static var closureJobs: list<VoidTask> = []
   static var closureHead: int = 0
   static var target: int = 1
   static var workers: int = 0
@@ -125,29 +123,25 @@ class Scheduler {
     Scheduler.dispatch()
     Scheduler.release()
   }
-  static func run(body: func(), job: VoidTask) {
+  static func run(body: func()) {
     Scheduler.start()
     Scheduler.acquire()
     Scheduler.closures.push(body)
-    Scheduler.closureJobs.push(job)
     Scheduler.dispatch()
     Scheduler.release()
   }
-  // With the lock held, and held again on return: runs the oldest closure and completes its
-  // task. The closure and what it captured are released under the lock, before anything
-  // waiting for the task continues.
+  // With the lock held, and held again on return: runs the oldest closure, which completes its
+  // task and returns holding the lock (`Task.__wake`). The closure and what it captured are
+  // released under the lock, before anything waiting for the task continues.
   static func runClosure() {
     let body = Scheduler.closures[Scheduler.closureHead]
-    let job = Scheduler.closureJobs[Scheduler.closureHead]
     Scheduler.closureHead += 1
     if Scheduler.closureHead == Scheduler.closures.len() {
       Scheduler.closures.clear()
-      Scheduler.closureJobs.clear()
       Scheduler.closureHead = 0
     }
     Scheduler.release()
     body()
-    job.__wake()
   }
   // With the lock held: this thread is about to wait, so another may take its place.
   static func enterBlocking() {
@@ -206,11 +200,9 @@ class Scheduler {
   }
 }
 
-/**
- * A running task that has no result: what calling an `async func` without a return type gives.
- * `await` it to wait until it is done.
- */
-export class VoidTask {
+// What every `Task<T>` delegates to: whether it is done and what waits for it. Not generic, so
+// the scheduler's code stays in this module (a `Task<T>` is compiled where it is used).
+class TaskState {
   private var finished: bool
   // Coroutines suspended in `await` on this task.
   private var waiters: list<int>
@@ -219,7 +211,6 @@ export class VoidTask {
     self.finished = false
     self.waiters = []
   }
-  /** Whether the task has finished. */
   func isDone() -> bool {
     Scheduler.start()
     Scheduler.acquire()
@@ -231,10 +222,6 @@ export class VoidTask {
     Scheduler.release()
     return done
   }
-  /**
-   * Waits, holding this thread, until the task is done: what `await` does at the top level of a
-   * program. Inside an async function use `await`, which lets the thread run other tasks.
-   */
   func join() {
     Scheduler.start()
     Scheduler.acquire()
@@ -253,13 +240,10 @@ export class VoidTask {
     }
     Scheduler.release()
   }
-  // The compiler's side of `async` and `await` (see Codegen::emitCoroutineBegin):
-  // queue the task's coroutine for its first run,
-  func __start(coroutine: int) {
+  func start(coroutine: int) {
     Scheduler.resume(coroutine)
   }
-  // have `coroutine` resumed when the task is done (false when it already is),
-  func __addWaiter(coroutine: int) -> bool {
+  func addWaiter(coroutine: int) -> bool {
     Scheduler.acquire()
     if self.finished {
       Scheduler.release()
@@ -269,10 +253,7 @@ export class VoidTask {
     Scheduler.release()
     return true
   }
-  // and mark the task done, resuming everything that waits for it. Returns the scheduler's
-  // lock (its address) still held: the caller drops its last references to the task and then
-  // unlocks, so nothing that waited for the task runs before those are gone.
-  func __wake() -> int {
+  func wake() -> int {
     Scheduler.start()
     Scheduler.acquire()
     self.finished = true
@@ -286,81 +267,77 @@ export class VoidTask {
     }
     return Scheduler.lockAddress
   }
-  func __result() {}
 }
 
 /**
- * A running task that produces a value: what calling an `async func` gives. `await` it for the
- * value.
+ * A running task: what calling an `async func` gives, `Task<void>` for one without a return
+ * type. `await` it for what the function returned.
  */
 export class Task<T> {
-  private var job: VoidTask
+  private var state: TaskState
   // Holds the result once the task is done.
   private var value: list<T>
 
   func new() {
-    self.job = VoidTask()
+    self.state = TaskState()
     self.value = []
   }
   /** Whether the task has finished. */
   func isDone() -> bool {
-    return self.job.isDone()
+    return self.state.isDone()
   }
   /**
    * Waits, holding this thread, for the task's result: what `await` does at the top level of a
    * program. Inside an async function use `await`, which lets the thread run other tasks.
    */
   func join() -> T {
-    self.job.join()
+    self.state.join()
     return self.value[0]
   }
+  // The compiler's side of `async` and `await` (see Codegen::emitCoroutineBegin):
+  // queue the task's coroutine for its first run,
   func __start(coroutine: int) {
-    self.job.__start(coroutine)
+    self.state.start(coroutine)
   }
+  // have `coroutine` resumed when the task is done (false when it already is),
   func __addWaiter(coroutine: int) -> bool {
-    return self.job.__addWaiter(coroutine)
+    return self.state.addWaiter(coroutine)
   }
+  // store the result (`return x` is `return __task.__set(x)`),
   func __set(value: T) -> Task<T> {
     self.value.push(value)
     return self
   }
+  // and mark the task done, resuming everything that waits for it. Returns the scheduler's
+  // lock (its address) still held: the caller drops its last references to the task and then
+  // unlocks, so nothing that waited for the task runs before those are gone.
   func __wake() -> int {
-    return self.job.__wake()
-  }
-  func __job() -> VoidTask {
-    return self.job
+    return self.state.wake()
   }
   func __result() -> T {
     return self.value[0]
   }
 }
 
+// The result of an async function without a return type (see Parser::lowerAsyncBody).
+export func __finished() {}
+
 // For `spawn` (generic code may only use exported names).
-export func __run(body: func(), job: VoidTask) {
-  Scheduler.run(body, job)
+export func __run(body: func()) {
+  Scheduler.run(body)
 }
 
 /**
  * Runs `body` as a task, like calling an async function.
  *
- * @return The task; `await` it to wait until `body` has returned.
- */
-export func spawn(body: func()) -> VoidTask {
-  let job = VoidTask()
-  Scheduler.run(body, job)
-  return job
-}
-
-/**
- * Runs `body` as a task, like calling an async function.
- *
- * @return The task; `await` it for what `body` returned.
+ * @return The task; `await` it for what `body` returned (a `Task<void>` when it returns nothing).
  */
 export func spawn<T>(body: func() -> T) -> Task<T> {
   let task = Task<T>()
   __run(func() {
       task.__set(body())
-    }, task.__job())
+      task.__wake()
+    })
   return task
 }
 

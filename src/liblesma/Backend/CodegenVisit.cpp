@@ -540,7 +540,7 @@ auto Codegen::llvmStorageTypeForVarSlot(lesma::Type* storedType, lesma::Value* e
   }
   return storedType->is(BaseType::TY_CLASS) || isLesmaPtrToClass(storedType)
              ? builder->getPtrTy()
-             : storedType->getLlvmType();
+             : getValueLlvmType(storedType);
 }
 
 auto Codegen::castForStore(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
@@ -830,8 +830,8 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
 
   getOrCreateLlvmType(type);
   llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
-  llvm::AllocaInst* ptr = createAllocaInEntry(parentFct, type->getLlvmType(), name);
-  emitEntryNullInit(ptr, type->getLlvmType());
+  llvm::AllocaInst* ptr = createAllocaInEntry(parentFct, getValueLlvmType(type), name);
+  emitEntryNullInit(ptr, getValueLlvmType(type));
   type = classAsPointerType(type);
   if (existing != nullptr && existing->getCategory() == ValueCategory::ADDRESSABLE_STORAGE &&
       !existing->getStoresFuncValuePair()) {
@@ -904,7 +904,7 @@ auto Codegen::lowerParameters(std::unique_ptr<lesma::Value>& result, llvm::SMRan
   for (auto* param : params) {
     auto field = lowerParameterField(result, span, param);
     signature.paramTypes.push_back(field->type);
-    signature.paramLlvmTypes.push_back(field->type->getLlvmType());
+    signature.paramLlvmTypes.push_back(getValueLlvmType(field->type));
     signature.fields.push_back(std::move(field));
   }
 }
@@ -1514,8 +1514,7 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   }
   std::vector<Field*> const fields = fnType->getFields();
   for (Field* field : fields) {
-    getOrCreateLlvmType(field->type);
-    paramLLVMTypes.push_back(field->type->getLlvmType());
+    paramLLVMTypes.push_back(getValueLlvmType(field->type));
   }
   Type* retType = fnType->getReturnType();
   if (retType == nullptr) {
@@ -1715,7 +1714,8 @@ auto Codegen::materializeSymbolValue(lesma::Value* symbol) -> std::unique_ptr<le
     }
   }
 
-  llvm::Type* llvmTy = lesmaTy->getLlvmType();
+  llvm::Type* llvmTy =
+      lesmaTy->is(BaseType::TY_VOID) ? getVoidValueLlvmType() : lesmaTy->getLlvmType();
   if (llvmTy == nullptr) {
     throw CodegenError({}, "No LLVM type for symbol {} after specialization", symbol->getName());
   }

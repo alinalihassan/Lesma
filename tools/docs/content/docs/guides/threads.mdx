@@ -151,6 +151,8 @@ print(await task)
 42
 ```
 
+The task's type follows the lambda's result, as for an async function: a lambda without one gives a `Task<void>`.
+
 ## Mapping over a list in parallel
 
 `thread.parallelMap(items, f)` calls `f` on every item, spread over one task per processor, and returns the results in the items' order:

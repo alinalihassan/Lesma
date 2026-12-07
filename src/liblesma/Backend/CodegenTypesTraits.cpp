@@ -120,7 +120,7 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
       result = paramType->accept(*this);
       // Class parameters are passed by pointer (Typechecker FUNC_TYPE does the same).
       lesma::Type* paramTy = wrapNominalReturnAsPointer(result->getType());
-      paramLLVMTypes.push_back(paramTy->getLlvmType());
+      paramLLVMTypes.push_back(getValueLlvmType(paramTy));
       paramTypes.push_back(paramTy);
       fields.push_back(std::make_unique<Field>(result->getName(), paramTy));
     }
@@ -224,7 +224,7 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     }
     if (typ == nullptr && sym == nullptr && node->getResolvedSymbol() != nullptr) {
       // A generic class instantiated here names a class of its own module that this module did
-      // not import (`Task<T>.__job() -> VoidTask` after `from thread import Task`).
+      // not import (`Task<T>` names `Scheduler` after `from thread import Task`).
       sym = lookupClassStructSymbol(result, node->getResolvedSymbol()->getType());
       typ = sym != nullptr ? sym->getType() : nullptr;
     }
@@ -243,17 +243,6 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     }
     if (sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
-    }
-    // `Task<void>` is the `thread` module's `VoidTask` class (as in the typechecker).
-    if (explicitTypeArgs.size() == 1U && explicitTypeArgs.front() != nullptr &&
-        explicitTypeArgs.front()->is(BaseType::TY_VOID) && sym->getType() != nullptr &&
-        sym->getType()->getDisplayName() == "Task<T>") {
-      if (Value* voidTask = threadModuleVoidTask(); voidTask != nullptr) {
-        getOrCreateLlvmType(voidTask->getType());
-        result = std::make_unique<Value>(*voidTask);
-        result->setType(voidTask->getType());
-        return result;
-      }
     }
     if (!explicitTypeArgs.empty()) {
       const Class* templateClass = nullptr;
@@ -617,9 +606,27 @@ auto Codegen::getEnumVariantAggregatePayloadType(lesma::Type* enumTy, unsigned v
   return cacheType(std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(tupleFields)));
 }
 
+auto Codegen::getVoidValueLlvmType() -> llvm::StructType* {
+  return llvm::StructType::get(theModule->getContext());
+}
+
+auto Codegen::voidValueConstant() -> llvm::Constant* {
+  return llvm::ConstantStruct::get(getVoidValueLlvmType(), {});
+}
+
+auto Codegen::getValueLlvmType(lesma::Type* type) -> llvm::Type* {
+  if (type != nullptr && type->is(BaseType::TY_VOID)) {
+    return getVoidValueLlvmType();
+  }
+  return getOrCreateLlvmType(type);
+}
+
 auto Codegen::getStoredAggregateFieldLlvmType(lesma::Type* fieldType) -> llvm::Type* {
   if (fieldType == nullptr) {
     return nullptr;
+  }
+  if (fieldType->is(BaseType::TY_VOID)) {
+    return getVoidValueLlvmType();
   }
   getOrCreateLlvmType(fieldType);
   if (fieldType->is(BaseType::TY_TRAIT_EXISTENTIAL)) {

@@ -1,0 +1,125 @@
+// `void` is a type argument like any other: a `T` of `void` holds the one `void` value.
+func nothing() {}
+
+class Box<T> {
+  var items: list<T>
+
+  func new() {
+    self.items = []
+  }
+
+  func put(value: T) {
+    self.items.push(value)
+  }
+
+  func get() -> T {
+    return self.items[0]
+  }
+}
+
+class Cell<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func get() -> T {
+    return self.value
+  }
+}
+
+enum Maybe<T> {
+  Some(T)
+  None
+}
+
+func id<T>(x: T) -> T {
+  let copy = x
+  return copy
+}
+
+func apply<T>(f: func() -> T) -> T {
+  return f()
+}
+
+var calls = 0
+
+func count() {
+  calls += 1
+}
+
+let box = Box<void>()
+box.put(nothing())
+box.put(count())
+box.get()
+if box.items.len() != 2 or calls != 1 {
+  exit(1)
+}
+
+// A list of `void` counts its elements; every `void` equals every other.
+var units: list<void> = []
+for i in range(0, 5) {
+  units.push(nothing())
+}
+units.pop()
+units.insert(0, nothing())
+var seen = 0
+for unit in units {
+  seen += 1
+}
+if units.len() != 5 or seen != 5 {
+  exit(2)
+}
+if not units.contains(nothing()) or units.indexOf(nothing()) != 0 {
+  exit(3)
+}
+if not units.remove(nothing()) or units.len() != 4 or units.copy().len() != 4 {
+  exit(4)
+}
+let ones = units.map(func(unit: void) -> int {
+      return 1
+    })
+if ones.len() != 4 or ones[3] != 1 {
+  exit(5)
+}
+if nothing() != nothing() {
+  exit(6)
+}
+
+let cell = Cell<void>(nothing())
+cell.value = id(cell.get())
+let unit = id(nothing())
+if cell.get() != unit {
+  exit(7)
+}
+
+apply(count)
+apply(func() {
+    count()
+  })
+if calls != 3 {
+  exit(8)
+}
+
+var some = 0
+for m in [Maybe<void>.Some(nothing()), Maybe<void>.None] {
+  match m {
+    Some(x) => {
+      some += 1
+    }
+    None => {
+      some += 10
+    }
+  }
+}
+if some != 11 {
+  exit(9)
+}
+
+var names: dict<str, void> = {}
+names["a"] = nothing()
+names["b"] = nothing()
+if names.len() != 2 or not names.has("a") {
+  exit(10)
+}
