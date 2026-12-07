@@ -1,0 +1,91 @@
+# Publishes the VS Code extension (tools/vscode) after every push to dev that changes it, or when
+# run by hand. The Visual Studio Marketplace takes it through trusted publishing: a policy on the
+# publisher (hassanalinali) names this repository and this file, `vscode-release.yaml`, and the
+# job proves who it is with GitHub's OIDC token, so there is no secret. Open VSX (Cursor,
+# VSCodium, Windsurf) still needs a token: the repository secret OVSX_PAT; without it that step is
+# skipped.
+#
+# The version is chosen here, never edited by hand: package.json's version if it is newer than
+# the Marketplace's latest, else the Marketplace's latest with the patch number bumped. Nothing is
+# committed.
+name: VS Code extension release
+
+on:
+  push:
+    branches: [ dev ]
+    paths:
+      - tools/vscode/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vscode-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: tools/vscode
+    env:
+      EXTENSION: hassanalinali.lesma
+      HAS_OVSX: ${{ secrets.OVSX_PAT != '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # vsce's trusted publishing (--oidc) needs Node 22 or newer.
+      - name: Setup Node.JS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            tools/vscode/package-lock.json
+            tools/vscode/client/package-lock.json
+
+      - name: Install, build and lint
+        run: |
+          npm ci
+          npm run compile
+          npm run lint
+
+      - name: Choose the version
+        run: |
+          published=$(npx --yes @vscode/vsce@4.1.1 show "$EXTENSION" --json | jq -r '.versions[0].version // "0.0.0"')
+          VERSION=$(node -e '
+            const [pub, own] = process.argv.slice(1).map((v) => v.split(".").map(Number));
+            const newer = own[0] - pub[0] || own[1] - pub[1] || own[2] - pub[2];
+            console.log(newer > 0 ? own.join(".") : [pub[0], pub[1], pub[2] + 1].join("."));
+          ' "$published" "$(jq -r .version package.json)")
+          echo "Marketplace has $published; publishing $VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          npm version "$VERSION" --no-git-tag-version --allow-same-version > /dev/null
+
+      - name: Package
+        run: npx --yes @vscode/vsce@4.1.1 package -o lesma.vsix
+
+      - name: Publish to the Visual Studio Marketplace
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath lesma.vsix
+
+      # ovsx reads the token from OVSX_PAT.
+      - name: Publish to Open VSX
+        if: env.HAS_OVSX == 'true'
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx --yes ovsx@1.4.0 publish --packagePath lesma.vsix --skip-duplicate
+
+      - name: Summary
+        run: |
+          {
+            echo "Published $EXTENSION $VERSION to the Visual Studio Marketplace."
+            if [ "$HAS_OVSX" = true ]; then echo "Published it to Open VSX."; else echo "Open VSX skipped (no OVSX_PAT secret)."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
