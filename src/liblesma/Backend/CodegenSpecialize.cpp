@@ -463,7 +463,8 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
     }
     auto u = std::make_unique<Type>(BaseType::TY_UNION);
     u->setUnionMembers(std::move(members));
-    u->setDisplayName(t->getDisplayName().empty() ? dn : t->getDisplayName());
+    // An alias keeps its name; otherwise spelled from the substituted arms (not `V | null`).
+    u->setDisplayName(TypeUtils::isNamedUnion(t) ? t->getDisplayName() : dn);
     u->setDeclarationSpan(t->getDeclarationSpan());
     u->setDeclarationFilePath(t->getDeclarationFilePath());
     return cacheType(std::move(u));
