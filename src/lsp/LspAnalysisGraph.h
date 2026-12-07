@@ -63,9 +63,14 @@ auto isUsableAnalysis(const AnalysisView& analysis) -> bool;
 
 auto normalizePath(const std::string& path) -> std::string;
 /** The packages of the project \p sourceFile belongs to (the nearest les.jsonc), so imports
- *  resolve as the compiler resolves them; null without a project or with an invalid les.jsonc. */
+ *  resolve as the compiler resolves them: GitHub dependencies from les.lock and the package store
+ *  only (never downloaded; one that is not installed is reported on its import). Null without a
+ *  project or with an invalid les.jsonc (see projectManifestProblem). */
 auto packageGraphForFile(const std::string& sourceFile)
     -> std::shared_ptr<const lesma::PackageGraph>;
+/** Why the project of \p sourceFile could not be loaded the last time packageGraphForFile tried
+ *  (an invalid les.jsonc, its own or a dependency's); nullopt when it could. */
+auto projectManifestProblem(const std::string& sourceFile) -> std::optional<std::string>;
 auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void;
 auto uriFromPath(const std::string& path) -> ::lsp::DocumentUri;
 auto smRangeToLspRange(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMRange span)

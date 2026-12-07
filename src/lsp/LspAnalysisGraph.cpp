@@ -1,7 +1,9 @@
 #include "LspAnalysisGraph.h"
 
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -17,10 +19,22 @@
 #include "liblesma/Driver/Driver.h"
 #include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Driver/ProjectManifest.h"
+#include "liblesma/Package/ProjectPackages.h"
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma::lsp_srv {
 namespace {
+
+/** What packageGraphForFile last failed with, per source file. */
+struct ManifestProblems {
+  std::mutex mutex;
+  std::unordered_map<std::string, std::string> byFile;
+  std::unordered_set<std::string> logged;
+};
+auto manifestProblems() -> ManifestProblems& {
+  static ManifestProblems problems;
+  return problems;
+}
 
 using DependencySet = std::unordered_set<std::string>;
 
@@ -399,11 +413,34 @@ auto packageGraphForFile(const std::string& sourceFile)
   if (sourceFile.empty()) {
     return nullptr;
   }
+  auto& problems = manifestProblems();
   try {
-    return lesma::PackageGraph::forSourceFile(sourceFile);
-  } catch (const lesma::ProjectManifestError&) {
-    return nullptr; // the compiler reports it; the file is still analyzed
+    std::shared_ptr<const lesma::PackageGraph> graph =
+        lesma::ProjectPackages::graphForEditor(sourceFile);
+    std::lock_guard<std::mutex> lock(problems.mutex);
+    problems.byFile.erase(sourceFile);
+    return graph;
+  } catch (const lesma::ProjectManifestError& e) {
+    // The file is still analyzed (its dependencies' imports fail); the problem is shown on it and
+    // logged once (stderr is the editor's log of the server).
+    std::lock_guard<std::mutex> lock(problems.mutex);
+    std::string const message = e.what();
+    auto [it, inserted] = problems.byFile.insert_or_assign(sourceFile, message);
+    if (problems.logged.insert(message).second) {
+      std::fprintf(stderr, "lesma lsp: %s\n", message.c_str());
+    }
+    return nullptr;
   }
+}
+
+auto projectManifestProblem(const std::string& sourceFile) -> std::optional<std::string> {
+  auto& problems = manifestProblems();
+  std::lock_guard<std::mutex> lock(problems.mutex);
+  auto it = problems.byFile.find(sourceFile);
+  if (it == problems.byFile.end()) {
+    return std::nullopt;
+  }
+  return it->second;
 }
 
 auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void {
