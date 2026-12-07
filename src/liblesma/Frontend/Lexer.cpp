@@ -368,6 +368,10 @@ auto Lexer::scanStringChunk(bool inTemplate) -> std::unique_ptr<Token> {
   while (step == StringScanStep::Continue) {
     step = scanStringContentUnit(acc);
   }
+  // A whole string, or the first chunk of an interpolated one, starts at its opening quote.
+  if (!inTemplate) {
+    beginLoc = openQuoteLoc;
+  }
   if (step == StringScanStep::StartInterpolation) {
     llvm::SMLoc const exprStartSml = loc;
     advance();
@@ -376,7 +380,6 @@ auto Lexer::scanStringChunk(bool inTemplate) -> std::unique_ptr<Token> {
                                                     llvm::SMRange{exprStartSml, loc}));
     templateInterpolationDepth++;
   } else if (!inTemplate) {
-    beginLoc = openQuoteLoc;
     return makeToken(TokenType::STRING, acc);
   }
   return makeToken(TokenType::STRING_TEMPLATE_CHUNK, acc);
