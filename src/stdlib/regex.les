@@ -25,19 +25,14 @@
 // replace / split never stop inside a multi-byte character. Classes, `\d`, `\w`, `\s`, `\b` and
 // case-insensitivity follow ASCII; other code points only match themselves or a class range
 // that contains them. Bytes that are not valid UTF-8 are matched one at a time.
-func extern free(ptr: cstr)
-
-// The byte at i (0-255). Callers check 0 <= i < length: this skips str.byteAt's strlen.
+// The byte at i (0-255). Callers check 0 <= i < length: this skips str.byteAt's bounds check.
 func rxByte(cs: cstr, i: int) -> int {
   return __cstr_byte_at(cs, i) as int
 }
 
 // Bytes [start, end) of cs as a new str.
 func rxSlice(cs: cstr, start: int, end: int) -> str {
-  let piece = __str_slice(cs, start, end - start)
-  let out = str(piece)
-  free(piece)
-  return out
+  return str(__cstr_offset(cs, start), end - start)
 }
 
 func rxIsWord(b: int) -> bool {

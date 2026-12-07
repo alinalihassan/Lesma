@@ -30,9 +30,9 @@ A **`TcpStream`** has `write(text) -> bool`, `read(maxBytes)` (`""` at end of st
 error or timeout), `readLine()` (without the line ending, `null` at the end), `readAll()`,
 `setTimeout(seconds)`, `closeWrite()`, `peerAddress()` and `close()`. There is no `writeLine`:
 text protocols such as HTTP end lines with `"\r\n"`, so write `conn.write(line + "\r\n")`.
-Text stops at a zero byte, so binary protocols use `writeBytes(bytes)`, `readBytes(maxBytes)` and
-`readAllBytes()`, with `list<uint8>` bytes; they mix freely with `readLine`, whose read-ahead
-keeps every byte.
+Text keeps every byte, 0 bytes included; to work with bytes one by one, use `writeBytes(bytes)`,
+`readBytes(maxBytes)` and `readAllBytes()`, with `list<uint8>` bytes. They mix freely with
+`readLine`, whose read-ahead keeps every byte.
 
 ## A server
 

@@ -284,8 +284,7 @@ export func run(command: str) -> ProcessResult {
     if got <= 0 {
       break
     }
-    __cstr_byte_set(buf, got, 0 as uint8)
-    out.append(str(buf))
+    out.append(str(buf, got))
   }
   free(buf as *int8)
   return ProcessResult(exitCode(pclose(stream)), out.str())

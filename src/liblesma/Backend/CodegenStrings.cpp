@@ -399,30 +399,47 @@ auto Codegen::getOrCreateFloatTextFunction() -> llvm::Function* {
 
 auto Codegen::emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text,
                                       lesma::Type* strClass) -> std::unique_ptr<lesma::Value> {
-  return emitBoxedStrWithCstrField(span, builder->CreateGlobalString(text), strClass);
+  // The literal's length is known here: it may hold 0 bytes (`"a\0b"`).
+  return emitBoxedStrWithCstrField(span, builder->CreateGlobalString(text), strClass,
+                                   builder->getInt64(text.size()));
 }
 
 auto Codegen::emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,
-                                        lesma::Type* strClass) -> std::unique_ptr<lesma::Value> {
+                                        lesma::Type* strClass, llvm::Value* knownLength)
+    -> std::unique_ptr<lesma::Value> {
   if (strClass == nullptr || !strClass->is(BaseType::TY_CLASS)) {
     throw CodegenError(span, "Invalid str class for string interpolation");
   }
+  // The prelude's `str`: its bytes (followed by a 0 byte), then their count.
   auto fields = strClass->getFields();
-  if (fields.empty() || fields.front()->type == nullptr ||
-      !fields.front()->type->is(BaseType::TY_STRING)) {
+  if (fields.size() < 2U || fields[0]->type == nullptr ||
+      !fields[0]->type->is(BaseType::TY_STRING) || fields[1]->type == nullptr ||
+      !fields[1]->type->is(BaseType::TY_INT)) {
     throw CodegenError(span, "String interpolation: invalid stdlib str class");
   }
-  llvm::Value* classHandle = emitClassObjectAlloc(strClass, "ip.str.dyn");
-  auto* storagePtr = builder->CreateStructGEP(getOrCreateLlvmType(strClass), classHandle,
-                                              TypeUtils::classDataFieldStructIndex(strClass, 0U),
-                                              "ip.str.dyn.ptr");
+  llvm::Value* length = knownLength;
+  if (length == nullptr) {
+    length = builder->CreateCall(
+        runtimeFunction(codegen::runtime::STRLEN, builder->getInt64Ty(), {builder->getPtrTy()}),
+        {nulTerminatedPtr}, "ip.str.len");
+  }
   llvm::Value* ownedCstr = nulTerminatedPtr;
   if (!isOwnedMallocCstrBuffer(nulTerminatedPtr)) {
-    auto* strdupTy = llvm::FunctionType::get(builder->getPtrTy(), {builder->getPtrTy()}, false);
-    llvm::FunctionCallee strdupFn = theModule->getOrInsertFunction("strdup", strdupTy);
-    ownedCstr = builder->CreateCall(strdupFn, {nulTerminatedPtr}, "ip.strdup");
+    // The bytes and the 0 after them.
+    llvm::Value* size = builder->CreateAdd(length, builder->getInt64(1), "ip.str.size");
+    ownedCstr = emitMalloc(size, "ip.str.copy");
+    builder->CreateCall(memcpyFunction(), {ownedCstr, nulTerminatedPtr, size});
   }
-  builder->CreateStore(ownedCstr, storagePtr);
+  llvm::Value* classHandle = emitClassObjectAlloc(strClass, "ip.str.dyn");
+  auto* classTy = getOrCreateLlvmType(strClass);
+  builder->CreateStore(ownedCstr,
+                       builder->CreateStructGEP(classTy, classHandle,
+                                                TypeUtils::classDataFieldStructIndex(strClass, 0U),
+                                                "ip.str.dyn.ptr"));
+  builder->CreateStore(length,
+                       builder->CreateStructGEP(classTy, classHandle,
+                                                TypeUtils::classDataFieldStructIndex(strClass, 1U),
+                                                "ip.str.dyn.len"));
   auto out = std::make_unique<Value>("", strClass, classHandle);
   out->setArcOwnedValue(true);
   return out;

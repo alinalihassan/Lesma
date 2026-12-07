@@ -78,10 +78,7 @@ func percentDecode(text: str, plusAsSpace: bool) -> str? {
         return null
       }
       out.append(text.slice(run, i))
-      // A %00 cannot be held by a str (they end at the first zero byte).
-      if hi * 16 + lo != 0 {
-        out.append(chr(hi * 16 + lo))
-      }
+      out.append(chr(hi * 16 + lo))
       i += 3
       run = i
     } else if plusAsSpace and b == 43 {

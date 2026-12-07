@@ -287,8 +287,7 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_clear" || functionName == "__buffer_copy" ||
          functionName == "__buffer_get" || functionName == "__buffer_set" ||
          functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
-         functionName == "__str_concat" || functionName == "__str_slice" ||
-         functionName == "__cstr_index_of" || functionName == "__cstr_offset" ||
+         functionName == "__str_slice" || functionName == "__cstr_offset" ||
          functionName == "__hash" || functionName == "__hashable" ||
          functionName == "__thread_spawn" || functionName == "__thread_join" ||
          functionName == "__thread_detach" || functionName == "__cpu_count" ||
@@ -426,24 +425,12 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
             "__cstr_byte_set value must be int8 or uint8");
     return yield(voidType);
   }
-  if (name == "__str_concat") {
-    require(argTypes.size() == 2U, "__str_concat expects two cstr arguments");
-    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_STRING),
-            "__str_concat requires cstr arguments");
-    return yield(cstrType);
-  }
   if (name == "__str_slice") {
     require(argTypes.size() == 3U, "__str_slice expects cstr, start, and length");
     require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT) &&
                 argIs(2, BaseType::TY_INT),
             "__str_slice requires (cstr, int, int)");
     return yield(cstrType);
-  }
-  if (name == "__cstr_index_of") {
-    require(argTypes.size() == 2U, "__cstr_index_of expects haystack and needle cstr");
-    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_STRING),
-            "__cstr_index_of requires cstr arguments");
-    return yield(types.integer(64, true));
   }
   if (name == "__hash" || name == "__hashable") {
     // __hash(v): int hash consistent with `==` for the key types __hashable(v) accepts (integers,

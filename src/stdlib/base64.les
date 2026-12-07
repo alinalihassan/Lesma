@@ -1,8 +1,6 @@
 // Base64 (RFC 4648 standard and URL-safe alphabets).
 //
-// Encoders take a `str` (its UTF-8 bytes) or a `list<uint8>` of bytes. A Lesma `str` ends at
-// its first 0 byte, so the `str`-returning decoders truncate output at a decoded 0 byte: use the
-// `...Bytes` decoders for binary data.
+// Encoders take a `str` (its bytes) or a `list<uint8>` of bytes; decoders return either.
 func extern malloc(size: int) -> *int8
 
 func extern free(ptr: cstr)
@@ -32,10 +30,9 @@ let standardTable: list<int> = decodeTable(standardAlphabet)
 
 let urlTable: list<int> = decodeTable(urlAlphabet)
 
-// A str copy of buf's first n bytes (which stop at a 0 byte, like every str); frees buf.
+// A str copy of buf's first n bytes, 0 bytes included; frees buf.
 func takeStr(buf: cstr, n: int) -> str {
-  __cstr_byte_set(buf, n, 0 as uint8)
-  let out: str = str(buf)
+  let out: str = str(buf, n)
   free(buf)
   return out
 }
@@ -193,9 +190,6 @@ export func encodeBytes(bytes: list<uint8>) -> str {
  * Decodes standard Base64. Padding is optional; ASCII whitespace (spaces, tabs, line breaks) is
  * skipped, so wrapped MIME/PEM bodies decode as-is.
  *
- * The result is a `str`, which ends at its first 0 byte: decoded data containing a 0 byte is
- * truncated there. Use `decodeBytes` for binary data.
- *
  * @param text Base64 text.
  * @returns The decoded text, or null when text holds a character outside the alphabet, data after
  *   `=` padding, wrong padding, or a length that no encoding produces.
@@ -247,8 +241,7 @@ export func encodeUrlSafeBytes(bytes: list<uint8>) -> str {
 }
 
 /**
- * Decodes URL-safe Base64, with or without padding (whitespace is skipped). Like `decode`, the
- * `str` result is truncated at a decoded 0 byte; use `decodeUrlSafeBytes` for binary data.
+ * Decodes URL-safe Base64, with or without padding (whitespace is skipped).
  *
  * @param text URL-safe Base64 text.
  * @returns The decoded text, or null when text is not valid URL-safe Base64 (`+` and `/` are

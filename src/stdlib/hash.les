@@ -1,7 +1,6 @@
 // Message digests (SHA-1, SHA-256, SHA-512, MD5), HMAC and CRC-32, in pure Lesma.
 //
-// A Lesma `str` is NUL-terminated, so a raw digest (which may contain a 0 byte) is never returned
-// as a `str`: digests come back as lowercase hex (`hexDigest`) or as a `list<uint8>`
+// Digests come back as lowercase hex (`hexDigest`) or as a `list<uint8>` of raw bytes
 // (`digestBytes`). The hashers buffer at most one block, so `update` can be fed a large input
 // piece by piece.
 func extern malloc(size: int) -> *int8

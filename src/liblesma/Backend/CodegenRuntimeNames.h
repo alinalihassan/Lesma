@@ -13,7 +13,6 @@ inline constexpr std::string_view REALLOC = "realloc";
 inline constexpr std::string_view FREE = "free";
 inline constexpr std::string_view MEMCPY = "memcpy";
 inline constexpr std::string_view STRLEN = "strlen";
-inline constexpr std::string_view STRSTR = "strstr";
 inline constexpr std::string_view EXIT = "exit";
 /// Defined by the program's main module: its argc and argv (see emitProgramArgumentAccessors).
 inline constexpr std::string_view PROGRAM_ARGC = "__lesma_argc";

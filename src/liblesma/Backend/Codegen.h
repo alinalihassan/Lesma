@@ -943,7 +943,7 @@ protected:
   [[nodiscard]] static auto hashKeyKind(lesma::Type* type) -> HashKeyKind;
   /** 64-bit hash of \p value consistent with `==` (see hashKeyKind). */
   auto emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Value*;
-  auto getOrCreateCstrHashFunction() -> llvm::Function*;
+  auto getOrCreateStrHashFunction() -> llvm::Function*;
   /** The LLVM struct for a class/enum declaration, shared by every Type object that views it
    *  (\p reused: an existing one was returned, its body is set or being set elsewhere). */
   auto getOrCreateDeclaredStruct(lesma::Type* type, bool& reused) -> llvm::StructType*;
@@ -1443,8 +1443,11 @@ protected:
                         llvm::function_ref<llvm::Value*()> none) -> llvm::PHINode*;
   auto emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text, lesma::Type* strClass)
       -> std::unique_ptr<lesma::Value>;
+  /** A new `str` holding the bytes at \p nulTerminatedPtr: \p knownLength of them, else up to
+   *  its first 0 byte. A buffer this code just malloc'd is adopted, anything else copied. */
   auto emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,
-                                 lesma::Type* strClass) -> std::unique_ptr<lesma::Value>;
+                                 lesma::Type* strClass, llvm::Value* knownLength = nullptr)
+      -> std::unique_ptr<lesma::Value>;
   /** The text of an interpolated value as a boxed `str` the caller owns (+1). */
   auto emitInterpolationValueToBoxedStr(llvm::SMRange span, std::unique_ptr<lesma::Value> value,
                                         lesma::Type* valueTy, lesma::Type* strClass)
