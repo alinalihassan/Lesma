@@ -1,20 +1,21 @@
 // The program ends when its top-level code does, without waiting for its tasks: idle workers
-// are stopped, and one still waiting (here forever, for a message nobody sends) keeps the module
-// variables it may use.
+// are stopped, and a task still waiting (here forever, for a message nobody sends) keeps the
+// module variables it may use. Without threads (WebAssembly) the tasks never joined are still
+// queued at the end, and the program ends just the same.
 import thread
 from thread import Channel
 
 let inbox = Channel<str>()
 let names = ["a", "b"]
-let waiting = thread.spawn(func() -> str {
-      return "${names[0]}${inbox.recv() ?? "none"}"
-    })
 let finished = thread.spawn(func() -> int {
       return names.len()
     })
 if finished.join() != 2 {
   exit(1)
 }
+let waiting = thread.spawn(func() -> str {
+      return "${names[0]}${inbox.recv() ?? "none"}"
+    })
 for i in range(0, 20) {
   thread.spawn(func() -> int {
         return i * 2
