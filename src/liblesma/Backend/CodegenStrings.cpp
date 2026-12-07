@@ -22,6 +22,7 @@
 #include "Codegen.h"
 
 #include "liblesma/AST/AST.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Common/OperatorUtils.h"
@@ -119,10 +120,17 @@ auto Codegen::getOrCreateFloatTextFunction(bool single) -> llvm::Function* {
   llvm::Type* i64 = builder->getInt64Ty();
   llvm::Type* ptr = builder->getPtrTy();
   llvm::Type* dbl = builder->getDoubleTy();
+  // Defined once, by the prelude's module, whose object ships with the compiler: a program that
+  // prints a float only calls it (optimizing and compiling its loops took longer than the rest of
+  // a small program). Never inlined: the call is cheap next to the snprintf/strtod calls it makes.
   auto* fn =
       llvm::Function::Create(llvm::FunctionType::get(builder->getVoidTy(), {ptr, dbl}, false),
-                             llvm::GlobalValue::LinkOnceODRLinkage, name, *theModule);
+                             llvm::GlobalValue::ExternalLinkage, name, *theModule);
   fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  fn->addFnAttr(llvm::Attribute::NoInline);
+  if (!Stdlib::isPrelude(filename) || declarationsOnly) {
+    return fn;
+  }
   // The digits are found with the C library, whose printf rounds correctly and whose strtod reads
   // back the nearest double: the shortest digit count whose rounding reads back as x is the
   // shortest round-trip text. Below 15 digits the rounding is the only candidate that can; at 16 a
@@ -412,8 +420,30 @@ auto Codegen::getOrCreateFloatTextFunction(bool single) -> llvm::Function* {
 auto Codegen::emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text,
                                       lesma::Type* strClass) -> std::unique_ptr<lesma::Value> {
   // The literal's length is known here: it may hold 0 bytes (`"a\0b"`).
-  return emitBoxedStrWithCstrField(span, builder->CreateGlobalString(text), strClass,
-                                   builder->getInt64(text.size()));
+  llvm::Value* boxed =
+      builder->CreateCall(getOrCreateStrLiteralFunction(span, strClass),
+                          {builder->CreateGlobalString(text), builder->getInt64(text.size())});
+  auto out = std::make_unique<Value>("", strClass, boxed);
+  out->setArcOwnedValue(true);
+  return out;
+}
+
+auto Codegen::getOrCreateStrLiteralFunction(llvm::SMRange span, lesma::Type* strClass)
+    -> llvm::Function* {
+  if (llvm::Function* existing = theModule->getFunction(codegen::runtime::STR_LITERAL)) {
+    return existing;
+  }
+  // Private to the module, as the live-object count `--arc-debug` keeps is.
+  auto* fn = llvm::Function::Create(
+      llvm::FunctionType::get(builder->getPtrTy(), {builder->getPtrTy(), builder->getInt64Ty()},
+                              false),
+      llvm::GlobalValue::InternalLinkage, codegen::runtime::STR_LITERAL, *theModule);
+  // Inlined, it would be the same ~16 instructions per literal again for an optimized build.
+  fn->addFnAttr(llvm::Attribute::NoInline);
+  return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
+    builder->CreateRet(
+        emitBoxedStrWithCstrField(span, fn->getArg(0), strClass, fn->getArg(1))->getLlvmValue());
+  });
 }
 
 auto Codegen::emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,

@@ -1033,7 +1033,7 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     }
   }
 
-  SymbolTable* child = scope->createChildBlock("for");
+  SymbolTable* child = scope->createChildBlock();
   node->setBodyScope(child);
   llvm::SaveAndRestore<SymbolTable*> const outerScope(scope, child);
   auto symbol = std::make_unique<Value>(node->getIdentifier()->getValue(), loopVarType,
@@ -1089,9 +1089,9 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   return nullptr;
 }
 
-auto Typechecker::enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams,
-                                         const char* blockName) -> SymbolTable* {
-  scope = scope->createChildBlock(blockName);
+auto Typechecker::enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams)
+    -> SymbolTable* {
+  scope = scope->createChildBlock();
   for (const GenericParamDecl& param : genericParams) {
     currentGenericTypes[param.name] = cacheType(std::make_unique<Type>(param.name));
   }
@@ -1145,7 +1145,7 @@ auto Typechecker::declareParameterSymbols(const std::vector<Parameter*>& params,
 auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
-  node->setGenericScope(enterGenericParamScope(node->getGenericParamDecls(), "generics"));
+  node->setGenericScope(enterGenericParamScope(node->getGenericParamDecls()));
   if (node->getIsStatic() && node->getName() == "new") {
     throw TypeCheckError(node->getNameSpan(), "Constructor `new` cannot be declared `static`");
   }
@@ -1263,7 +1263,7 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
       functionsWithSignatureErrors.insert(funcSymbol);
     }
     if (funcSymbol->getBodyScope() == nullptr) {
-      SymbolTable* child = scope->createChildBlock("function");
+      SymbolTable* child = scope->createChildBlock();
       funcSymbol->setBodyScope(child);
       llvm::SaveAndRestore<SymbolTable*> const inBody(scope, child);
       declareParameterSymbols(node->getParameters(), paramTypes, paramOffset, true, true);
@@ -1329,7 +1329,7 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Va
     return result;
   }
   auto savedGenerics = currentGenericTypes;
-  node->setGenericScope(enterGenericParamScope(node->getGenericParamDecls(), "generics"));
+  node->setGenericScope(enterGenericParamScope(node->getGenericParamDecls()));
   result = node->getReturnType()->accept(*this);
   Type* returnType = wrapReturnTypeIfNominal(result->getType());
   std::vector<std::unique_ptr<Field>> paramFields;
@@ -1387,7 +1387,7 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Va
           isNew ? enclosing->lookupFunction(node->getName(), paramTypes) : declared) {
     node->setResolvedSymbol(existingFunc);
     if (existingFunc->getBodyScope() == nullptr) {
-      SymbolTable* child = scope->createChildBlock("extern_function");
+      SymbolTable* child = scope->createChildBlock();
       existingFunc->setBodyScope(child);
       llvm::SaveAndRestore<SymbolTable*> const inBody(scope, child);
       declareParameterSymbols(node->getParameters(), paramTypes, 0, false, false);
@@ -1508,7 +1508,7 @@ auto Typechecker::checkParallelAssignment(const Assignment* node) -> std::unique
                          targets.size(), targets.size(), targets.size(),
                          valuesType != nullptr ? valuesType->toString() : "void");
   }
-  SymbolTable* valueScope = scope->createChildBlock("assign");
+  SymbolTable* valueScope = scope->createChildBlock();
   llvm::SaveAndRestore<SymbolTable*> const outerScope(scope, valueScope);
   std::vector<Literal*> const valueNames = node->getValueNames();
   for (size_t i = 0; i < targets.size(); ++i) {
@@ -1781,7 +1781,7 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
   SymbolTable* const enclosing = scope;
   bool const generic = !node->getGenericParamDecls().empty();
   if (generic) {
-    enterGenericParamScope(node->getGenericParamDecls(), "lambda_generics");
+    enterGenericParamScope(node->getGenericParamDecls());
   }
 
   std::vector<std::unique_ptr<Field>> paramFields;
@@ -1836,7 +1836,7 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
   lambdaSymbol->setDeclarationKind(ValueDeclarationKind::FUNCTION);
   lambdaSymbol->setDeclarationSpan(node->getSpan());
   lambdaSymbol->setDeclarationFilePath(mainFilePath);
-  SymbolTable* lambdaBodyScope = scope->createChildBlock("lambda");
+  SymbolTable* lambdaBodyScope = scope->createChildBlock();
   lambdaSymbol->setBodyScope(lambdaBodyScope);
   lambdaSymbol->clearClosureCaptureOuters();
   Value* const lambdaSymbolPtr = lambdaSymbol.get();
@@ -2181,7 +2181,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
     const MatchArm& arm = arms[armIndex];
     Type* armType = nullptr;
     {
-      arm.bodyScope = scope->createChildBlock("match_arm");
+      arm.bodyScope = scope->createChildBlock();
       llvm::SaveAndRestore<SymbolTable*> const armScope(scope, arm.bodyScope);
 
       const MatchPattern& pattern = arm.pattern;
@@ -2321,7 +2321,7 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
   if (!matchResultType->is(BaseType::TY_VOID)) {
     for (const MatchArm& arm : arms) {
       // The arm body is checked again here, so codegen must use this scope's symbols.
-      arm.bodyScope = scope->createChildBlock("match_arm_unified");
+      arm.bodyScope = scope->createChildBlock();
       llvm::SaveAndRestore<SymbolTable*> const armScope(scope, arm.bodyScope);
       const MatchPattern& pattern = arm.pattern;
       if (pattern.kind == MatchPatternKind::VARIANT) {

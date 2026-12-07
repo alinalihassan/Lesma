@@ -153,9 +153,9 @@ void Typechecker::inferGenericBindingsFromArgs(const std::vector<Field*>& params
 }
 
 auto Typechecker::visitCallOfFunctionValue(const std::string& name, Type* functionType,
-                                           const char* blockName, const FuncCall* call)
+                                           const FuncCall* call)
     -> std::unique_ptr<lesma::Value> {
-  llvm::SaveAndRestore<SymbolTable*> const outerScope(scope, scope->createChildBlock(blockName));
+  llvm::SaveAndRestore<SymbolTable*> const outerScope(scope, scope->createChildBlock());
   auto binding = std::make_unique<Value>(name, functionType);
   binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
   binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
@@ -1652,7 +1652,7 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
     if (Type* narrowed = lookupUnionNarrowedType(holder);
         narrowed != nullptr && narrowed->is(BaseType::TY_FUNCTION)) {
       markValueRead(holder);
-      result = visitCallOfFunctionValue(name, narrowed, "narrowed_call", node);
+      result = visitCallOfFunctionValue(name, narrowed, node);
       node->setNarrowedCalleeType(narrowed);
       return result;
     }
@@ -1932,7 +1932,7 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
       fieldType = TypeUtils::findTypeInFields(receiverForLookup, name);
     }
     if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
-      result = visitCallOfFunctionValue(name, fieldType, "field_call", fc);
+      result = visitCallOfFunctionValue(name, fieldType, fc);
       fc->setCallsFieldValue(true);
       return;
     }
@@ -2201,7 +2201,7 @@ auto Typechecker::visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> {
     throw TypeCheckError(node->getCallee()->getSpan(), "Cannot call a value of type {}",
                          calleeType != nullptr ? calleeType->toString() : "unknown");
   }
-  return visitCallOfFunctionValue(node->bindingName(), calleeType, "call_expr", node->getCall());
+  return visitCallOfFunctionValue(node->bindingName(), calleeType, node->getCall());
 }
 
 } // namespace lesma

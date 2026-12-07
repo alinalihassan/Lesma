@@ -205,6 +205,9 @@ public:
    *  (replaceFields, addField) while callers still walk the list they asked for. The copies are
    *  ~0.3% of a compile (see AGENTS.md, "Small vectors, arenas"). */
   [[nodiscard]] auto getFields() const -> std::vector<Field*> { return rawPointers(fields); }
+  /** The number of fields, and one of them: for a hot loop that does not change the type. */
+  [[nodiscard]] auto getFieldCount() const -> size_t { return fields.size(); }
+  [[nodiscard]] auto getField(size_t index) const -> Field* { return fields[index].get(); }
   [[nodiscard]] auto getStaticFields() const -> std::vector<Field*> {
     return rawPointers(staticFields);
   }

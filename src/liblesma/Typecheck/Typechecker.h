@@ -64,8 +64,7 @@ class Typechecker final : public ASTVisitor {
       -> std::unique_ptr<Value>;
   /** Enter a child scope of the current one that declares \p genericParams (added to
    *  \c currentGenericTypes too) and return it. */
-  auto enterGenericScope(const std::string& blockName,
-                         const std::vector<GenericParamDecl>& genericParams) -> SymbolTable*;
+  auto enterGenericScope(const std::vector<GenericParamDecl>& genericParams) -> SymbolTable*;
   static auto makeGenericDisplaySuffix(const std::vector<std::string>& genericParamNames)
       -> std::string;
 
@@ -597,7 +596,7 @@ class Typechecker final : public ASTVisitor {
                                     llvm::SMRange span);
   /** Checks \p call as a call of a function variable \p name of \p functionType, bound in a
    *  child scope (a narrowed variable, a field holding a function, a called expression). */
-  auto visitCallOfFunctionValue(const std::string& name, Type* functionType, const char* blockName,
+  auto visitCallOfFunctionValue(const std::string& name, Type* functionType,
                                 const FuncCall* call) -> std::unique_ptr<lesma::Value>;
   /** `new` lookup types for building \p classType from \p argTypes: the receiver, then them. */
   [[nodiscard]] auto constructorLookupTypes(Type* classType, const std::vector<Type*>& argTypes)
@@ -756,8 +755,7 @@ class Typechecker final : public ASTVisitor {
   void visitBranchBody(std::unique_ptr<lesma::Value>& result, const Compound* block,
                        const char* context);
   /** Enters a child scope declaring \p genericParams (also in \c currentGenericTypes). */
-  auto enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams,
-                              const char* blockName) -> SymbolTable*;
+  auto enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams) -> SymbolTable*;
   static auto setGenericSignature(Type* functionType,
                                   const std::vector<GenericParamDecl>& genericParams) -> void;
   /** A variable or parameter of this unit named \p name, declared at \p span. */

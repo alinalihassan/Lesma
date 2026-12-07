@@ -92,7 +92,7 @@ public:
   // For imported types - stores non-owning reference (caller must ensure Type
   // outlives SymbolTable)
   auto insertTypeRef(const std::string& name, Type* type) -> void;
-  auto createChildBlock(const std::string& blockName) -> SymbolTable*;
+  auto createChildBlock() -> SymbolTable*;
   auto getParent() -> SymbolTable*;
 
   // Returns raw pointers for non-owning access
@@ -118,10 +118,8 @@ public:
                          std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
       -> std::unique_ptr<SymbolTable>;
 
-  /** Take ownership of a subtree produced by \c cloneSubtreeForCodegen (naming like \c
-   * createChildBlock). */
-  auto attachClonedChild(std::string const& blockName, std::unique_ptr<SymbolTable> child)
-      -> SymbolTable*;
+  /** Take ownership of a subtree produced by \c cloneSubtreeForCodegen, as a child scope. */
+  auto attachClonedChild(std::unique_ptr<SymbolTable> child) -> SymbolTable*;
 
   /** Remap \c Value::bodyScope on this tree when it points at a template table listed in \p
    * oldToNew. */
@@ -158,8 +156,10 @@ private:
                               Type* requiredDeclaredInClass,
                               std::optional<size_t> requiredGenericArity, bool bareNameOnly)
       -> Value*;
-  [[nodiscard]] static auto rankVectorBetter(const std::vector<int>& ranksA,
-                                             const std::vector<int>& ranksB) -> bool;
+  /** One rank per parameter of an overload (inline: ranking runs for every candidate). */
+  using OverloadRanks = llvm::SmallVector<int, 8>;
+  [[nodiscard]] static auto rankVectorBetter(llvm::ArrayRef<int> ranksA, llvm::ArrayRef<int> ranksB)
+      -> bool;
   /** \p cls is \p base or one of its subclasses. */
   [[nodiscard]] static auto isSubclassOf(Type* cls, Type* base) -> bool;
   [[nodiscard]] static auto isImportModuleSymbol(const Value* symbol) -> bool;
@@ -170,7 +170,7 @@ private:
                                          const std::vector<Type*>& argTypes,
                                          std::unordered_map<std::string, Type*>& genericBindings,
                                          FunctionLookupKind lookupKind, Type* staticSuperclassType,
-                                         std::vector<int>& ranks) -> bool;
+                                         OverloadRanks& ranks) -> bool;
   [[nodiscard]] static auto superCallSelfPointerMatches(Type* formalTy, Type* argTy,
                                                         Type* staticSuperType) -> bool;
   [[nodiscard]] static auto receiverClassTypeForMethodFn(Type* fnTy) -> Type*;
@@ -209,8 +209,9 @@ private:
   }
   // Non-owning references to imported Types (must outlive this SymbolTable)
   std::unordered_map<std::string, Type*> typeRefs;
-  /** Child scopes last so they are destroyed before this table's types/symbols. */
-  std::unordered_map<std::string, std::unique_ptr<SymbolTable>> children;
+  /** Child scopes last so they are destroyed before this table's types/symbols. Nothing looks a
+   *  child up: lookups go from a child to its parent. */
+  std::vector<std::unique_ptr<SymbolTable>> children;
 };
 
 /** Pick the best-matching overload from candidate function types (same rules as

@@ -1227,7 +1227,7 @@ protected:
   auto makeCallResult(lesma::Type* returnType, llvm::Value* value) -> std::unique_ptr<lesma::Value>;
   /** Call \p call through \p binding, a function value bound under its name in a child scope. */
   auto callThroughBinding(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
-                          const char* scopeName, std::unique_ptr<lesma::Value> binding)
+                          std::unique_ptr<lesma::Value> binding)
       -> std::unique_ptr<lesma::Value>;
   /** True for methods lowered via buffer unwrapping (list-like class layout). */
   [[nodiscard]] auto isBuiltinListBuiltinMethodName(const std::string& methodName) const -> bool;
@@ -1566,7 +1566,8 @@ protected:
   /** `__lesma_float_text(out, x)`: writes into the 32-byte buffer `out` the shortest decimal
    *  text that reads back as the double `x` (as JavaScript, Python and Swift print floats).
    *  With \p single, `__lesma_float32_text`: the shortest text that reads back as the `float32`
-   *  that `x` (widened exactly) holds, so `0.1 as float32` prints as 0.1. */
+   *  that `x` (widened exactly) holds, so `0.1 as float32` prints as 0.1. Defined by the
+   *  prelude's module only; other modules declare it. */
   auto getOrCreateFloatTextFunction(bool single) -> llvm::Function*;
   /** Bytes `__lesma_float_text` may write ("-1.2345678901234567e-308" and its NUL fit). */
   static constexpr uint64_t FLOAT_TEXT_BUFFER_SIZE = 32U;
@@ -1578,6 +1579,10 @@ protected:
                         llvm::function_ref<llvm::Value*()> none) -> llvm::PHINode*;
   auto emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text, lesma::Type* strClass)
       -> std::unique_ptr<lesma::Value>;
+  /** `ptr __lesma_str_literal(ptr bytes, i64 length)`: a new `str` (+1) holding a copy of a
+   *  literal's bytes. One call per literal, instead of the allocations and stores inline: string
+   *  literals are everywhere, and each made ~16 instructions for LLVM to compile. */
+  auto getOrCreateStrLiteralFunction(llvm::SMRange span, lesma::Type* strClass) -> llvm::Function*;
   /** A new `str` holding the bytes at \p nulTerminatedPtr: \p knownLength of them, else up to
    *  its first 0 byte. A buffer this code just malloc'd is adopted, anything else copied. */
   auto emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,

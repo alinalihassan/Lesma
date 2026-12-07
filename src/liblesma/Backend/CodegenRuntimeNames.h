@@ -14,6 +14,8 @@ inline constexpr std::string_view FREE = "free";
 inline constexpr std::string_view MEMCPY = "memcpy";
 inline constexpr std::string_view STRLEN = "strlen";
 inline constexpr std::string_view EXIT = "exit";
+/// A new `str` holding a copy of a literal's bytes (see getOrCreateStrLiteralFunction).
+inline constexpr std::string_view STR_LITERAL = "__lesma_str_literal";
 /// Defined by the program's main module: its argc and argv (see emitProgramArgumentAccessors).
 inline constexpr std::string_view PROGRAM_ARGC = "__lesma_argc";
 inline constexpr std::string_view PROGRAM_ARGV = "__lesma_argv";

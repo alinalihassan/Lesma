@@ -198,7 +198,7 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   SymbolTable* savedScope = scope;
   SymbolTable* forBodyScope = node->getBodyScope() != nullptr
                                   ? remapCodegenTemplateBodyScope(node->getBodyScope())
-                                  : savedScope->createChildBlock("for");
+                                  : savedScope->createChildBlock();
   scope = forBodyScope;
   Value* loopVar = scope->lookup(node->getIdentifier()->getValue());
   if (loopVar == nullptr) {
@@ -636,7 +636,7 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
     // Use the typechecker's arm scope, as `for` bodies do: names inside the arm (a `for` body's
     // scope chain included) resolve to its symbols, so bindings and locals must be filled in there.
     scope = arm.bodyScope != nullptr ? remapCodegenTemplateBodyScope(arm.bodyScope)
-                                     : scope->createChildBlock("match_arm_codegen");
+                                     : scope->createChildBlock();
     auto bindPayload = [this](const std::string& name, Type* payloadType, llvm::Value* llvmValue) {
       // A class payload is a reference: typed like a class local, so a lambda capturing it
       // stores the pointer rather than copying the object.

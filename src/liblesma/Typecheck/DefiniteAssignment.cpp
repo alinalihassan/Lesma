@@ -51,12 +51,28 @@ auto DefiniteAssignment::callsExit(const Statement* statement) -> bool {
 }
 
 auto DefiniteAssignment::declare(const std::string& name, const VarDecl* withoutValue) -> void {
-  if (!scopes.empty() && !name.empty()) {
-    scopes.back()[name] = withoutValue;
+  // A name with a value only matters while it hides a variable without one, which is in an outer
+  // scope (one declared later in the same or an inner scope replaces or hides it anyway).
+  if (scopes.empty() || name.empty() || (withoutValue == nullptr && withoutValueCount == 0)) {
+    return;
   }
+  const VarDecl*& slot = scopes.back()[name];
+  withoutValueCount -= slot != nullptr ? 1U : 0U;
+  slot = withoutValue;
+  withoutValueCount += slot != nullptr ? 1U : 0U;
+}
+
+auto DefiniteAssignment::popScope() -> void {
+  for (const auto& [name, variable] : scopes.back()) {
+    withoutValueCount -= variable != nullptr ? 1U : 0U;
+  }
+  scopes.pop_back();
 }
 
 auto DefiniteAssignment::find(const std::string& name) const -> std::pair<const VarDecl*, bool> {
+  if (withoutValueCount == 0) {
+    return {nullptr, false};
+  }
   for (size_t depth = scopes.size(); depth > 0; --depth) {
     if (auto found = scopes[depth - 1].find(name); found != scopes[depth - 1].end()) {
       return {found->second, depth - 1 < functionBoundary};
@@ -89,7 +105,7 @@ auto DefiniteAssignment::block(const Compound* body) -> void {
   for (const Statement* child : body->getChildren()) {
     statement(child);
   }
-  scopes.pop_back();
+  popScope();
 }
 
 auto DefiniteAssignment::assignTarget(const Expression* lhs, TokenType op, const Expression* rhs)
@@ -181,7 +197,7 @@ auto DefiniteAssignment::statement(const Statement* node) -> void {
     }
     statement(loop->getDestructure()); // `for k, v in xs`: `let k, v = item`
     block(loop->getBlock());
-    scopes.pop_back();
+    popScope();
     flow = beforeBody;
   } else if (const auto* ret = llvm::dyn_cast<Return>(node)) {
     expression(ret->getValue());
@@ -282,7 +298,7 @@ auto DefiniteAssignment::constructor(const FuncDecl* node, const Class* owner) -
   }
   block(node->getBody());
   leaveConstructor(); // the end of the body, when it is reached
-  scopes.pop_back();
+  popScope();
   // Declaration order, whichever way out was found first.
   for (const VarDecl* field : owner->getFields()) {
     if (llvm::is_contained(fieldsLeftUnassigned, field)) {
@@ -321,7 +337,7 @@ auto DefiniteAssignment::function(const FuncDecl* node) -> void {
     declare(parameter->name);
   }
   block(node->getBody());
-  scopes.pop_back();
+  popScope();
   constructorFields = std::move(outerFields);
   inConstructorBody = outerInBody;
   flow = outerFlow;
@@ -345,7 +361,7 @@ auto DefiniteAssignment::lambda(const LambdaExpr* node) -> void {
   } else {
     block(node->getBlockBody());
   }
-  scopes.pop_back();
+  popScope();
   inConstructorBody = outerInBody;
   flow = before;
 }
@@ -374,7 +390,7 @@ auto DefiniteAssignment::matchExpression(const MatchExpr* node) -> void {
       declare(binding);
     }
     expression(arm.body.get());
-    scopes.pop_back();
+    popScope();
     after = merge(after, flow);
   }
   flow = node->getArms().empty() ? beforeArms : after;
@@ -444,7 +460,7 @@ auto DefiniteAssignment::expression(const Expression* node) -> void {
       }
     }
     expression(blockExpr->getTailExpr());
-    scopes.pop_back();
+    popScope();
   } else if (const auto* lambdaExpr = llvm::dyn_cast<LambdaExpr>(node)) {
     lambda(lambdaExpr);
   }

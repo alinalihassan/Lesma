@@ -88,7 +88,7 @@ private:
   [[nodiscard]] auto previous() -> Token* { return index > 0U ? tokens[index - 1U] : nullptr; }
 
   auto consume(TokenType type) -> Token*;
-  auto consume(TokenType type, const std::string& errorMessage) -> Token*;
+  auto consume(TokenType type, llvm::StringRef errorMessage) -> Token*;
   auto consumeNewline() -> Token*;
   /** Like `consumeNewline` but allows closing `}` without a newline (last stmt in `{` … `}`). */
   auto consumeNewlineOrBlockEnd() -> void;
@@ -111,7 +111,7 @@ private:
   auto check(TokenType type, unsigned long pos) -> bool { return peek(pos)->type == type; }
 
   auto isTypeArgClose() -> bool;
-  auto consumeTypeArgClose(const std::string& errorMessage = "Expected '>' after type arguments")
+  auto consumeTypeArgClose(llvm::StringRef errorMessage = "Expected '>' after type arguments")
       -> void;
   auto isTypeArgClose(unsigned long off, unsigned short pendingTypeArgClosers) -> bool;
   auto consumeTypeArgClose(unsigned long& off, unsigned short& pendingTypeArgClosers) -> bool;
