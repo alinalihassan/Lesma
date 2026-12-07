@@ -1,0 +1,44 @@
+// `self.new(...)` in a constructor: the constructor it calls stores the field defaults again,
+// and the values the delegating constructor stored first are released (they leaked).
+class Bag<T> {
+  var items: list<str> = ["a", "b"]
+  var n: int
+  var count: func() -> int = func() -> int => 3
+
+  func new() {
+    self.new(5)
+  }
+
+  func new(n: int) {
+    self.n = n
+  }
+}
+
+class Shelf {
+  var items: list<str> = ["a".repeat(3)]
+  var n: int
+
+  func new(full: bool) {
+    if full {
+      self.new(5)
+    } else {
+      self.n = 1
+    }
+  }
+
+  func new(n: int) {
+    self.n = n
+  }
+}
+
+for i in range(0, 3) {
+  let bag = Bag<int>()
+  if bag.items.len() != 2 or bag.n != 5 or bag.count() != 3 {
+    exit(1)
+  }
+  let full = Shelf(true)
+  let empty = Shelf(false)
+  if full.n != 5 or empty.n != 1 or full.items[0] != "aaa" or empty.items[0] != "aaa" {
+    exit(2)
+  }
+}

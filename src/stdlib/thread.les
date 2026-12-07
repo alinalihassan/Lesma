@@ -66,6 +66,10 @@ class Scheduler {
   static var joiners: int = 0
   // No worker threads: whoever waits runs the queued tasks itself (see runQueued).
   static var cooperative: bool = false
+  // Threads running a task (a coroutine or a closure) right now.
+  static var busy: int = 0
+  // Set when the program ends (stopForExit): workers stop taking work and exit.
+  static var stopping: bool = false
 
   // The first call comes from the program's main thread, before any worker exists.
   static func start() {
@@ -82,6 +86,7 @@ class Scheduler {
     pthread_cond_init(Scheduler.finished, 0)
     Scheduler.target = __cpu_count()
     Scheduler.cooperative = Scheduler.target == 0
+    __thread_at_exit(stopWorkersAtExit)
   }
   static func acquire() {
     pthread_mutex_lock(Scheduler.lock)
@@ -95,7 +100,7 @@ class Scheduler {
   }
   // With the lock held: hand queued work to an idle worker, or start one.
   static func dispatch() {
-    if Scheduler.cooperative {
+    if Scheduler.cooperative or Scheduler.stopping {
       return
     }
     if Scheduler.idle > 0 {
@@ -131,8 +136,10 @@ class Scheduler {
       Scheduler.closures.clear()
       Scheduler.closureHead = 0
     }
+    Scheduler.busy += 1
     Scheduler.release()
     body()
+    Scheduler.busy -= 1
   }
   // With the lock held: this thread is about to wait, so another may take its place.
   static func enterBlocking() {
@@ -151,10 +158,12 @@ class Scheduler {
         Scheduler.coroutines.clear()
         Scheduler.coroutineHead = 0
       }
+      Scheduler.busy += 1
       Scheduler.release()
       // Runs until the coroutine suspends in an `await` or returns.
       __coro_resume(coroutine)
       Scheduler.acquire()
+      Scheduler.busy -= 1
       return true
     }
     if Scheduler.closureHead < Scheduler.closures.len() {
@@ -175,7 +184,12 @@ class Scheduler {
   static func work() {
     Scheduler.acquire()
     while true {
-      if Scheduler.runQueued() {
+      if Scheduler.stopping {
+        Scheduler.workers -= 1
+        // stopForExit waits for this.
+        pthread_cond_broadcast(Scheduler.finished)
+        break
+      } else if Scheduler.runQueued() {
         // Ran a task.
       } else if Scheduler.workers - Scheduler.blocked > Scheduler.target {
         // The worker this one stood in for is running again.
@@ -189,6 +203,29 @@ class Scheduler {
     }
     Scheduler.release()
   }
+  // When the program ends, on its main thread: stops the workers that wait for work or have not
+  // started yet, and waits until they have. True when no task runs any more, so the program may
+  // release its module variables; false while one still does (the program ends without waiting
+  // for it, and leaves the variables it may use alone).
+  static func stopForExit() -> bool {
+    if not Scheduler.started or Scheduler.cooperative {
+      return true
+    }
+    Scheduler.acquire()
+    Scheduler.stopping = true
+    pthread_cond_broadcast(Scheduler.ready)
+    while Scheduler.workers > Scheduler.busy {
+      pthread_cond_wait(Scheduler.finished, Scheduler.lock)
+    }
+    let quiet = Scheduler.busy == 0
+    Scheduler.release()
+    return quiet
+  }
+}
+
+// What the program calls when it ends (see __thread_at_exit).
+func stopWorkersAtExit() -> bool {
+  return Scheduler.stopForExit()
 }
 
 // What every `Task<T>` delegates to: whether it is done and what waits for it. Not generic, so

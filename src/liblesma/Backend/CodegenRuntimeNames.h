@@ -21,6 +21,9 @@ inline constexpr std::string_view PROGRAM_ARGV = "__lesma_argv";
 inline constexpr std::string_view PROGRAM_ARG = "__lesma_arg";
 /// Nonzero once the program has started a thread: refcounts are then updated atomically.
 inline constexpr std::string_view ARC_THREADS_ACTIVE = "__lesma_threads_active";
+/// The closure the `thread` module registers (`__thread_at_exit`) for the end of the program,
+/// a `func() -> bool` pair; defined by the program's main module (see emitThreadExitHookCall).
+inline constexpr std::string_view THREAD_EXIT_HOOK = "__lesma_thread_exit_hook";
 inline constexpr std::string_view ARC_DEBUG_DELTA = "__lesma_arc_debug_delta";
 inline constexpr std::string_view ARC_DEBUG_REPORT = "__lesma_arc_debug_report";
 inline constexpr std::string_view ARC_DEBUG_LIVE_COUNT = "__lesma_arc_debug_live_count";

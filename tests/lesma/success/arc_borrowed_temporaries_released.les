@@ -1,0 +1,60 @@
+// A temporary that a call's result may point into (`"${n}".cstr()`, a method returning an object
+// with a raw pointer) lives until the end of its statement, then is released (it leaked), or as
+// long as the variable that holds such a result.
+func extern strlen(s: cstr) -> int
+
+class Handle {
+  var raw: *int8
+  var name: str
+
+  func new(name: str) {
+    self.raw = 0 as *int8
+    self.name = name
+  }
+
+  func named(name: str) -> Handle {
+    self.name = name
+    return self
+  }
+}
+
+func digits(n: int) -> int {
+  if strlen("${n}".cstr()) > 3 {
+    return 4 // the condition's temporary is released on this path too
+  }
+  return strlen("${n}".cstr())
+}
+
+func lastLength(words: list<str>) -> int {
+  var p: cstr = "".cstr()
+  for w in words {
+    p = "<${w}>".cstr() // kept while `p` may be used: released when this runs again
+  }
+  return strlen(p)
+}
+
+var total = 0
+for i in range(0, 100) {
+  total += strlen("${i}".cstr())
+  let kept = "n=${i}".cstr()
+  if strlen(kept) != 2 + digits(i) {
+    exit(1)
+  }
+  if i > 50 and strlen("${i}${i}".cstr()) != 4 {
+    exit(2)
+  }
+  let h = Handle("a").named("h${i}")
+  if h.name != "h${i}" {
+    exit(3)
+  }
+}
+if total != 190 {
+  exit(4)
+}
+var n = 0
+while strlen("${n}".cstr()) < 3 {
+  n += 7
+}
+if n != 105 or digits(12345) != 4 or lastLength(["a", "bcd"]) != 5 {
+  exit(5)
+}

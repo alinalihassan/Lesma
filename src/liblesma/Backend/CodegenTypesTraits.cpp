@@ -1036,9 +1036,7 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
   for (lesma::Value* a : args) {
     releaseOwnedTemporary(a);
   }
-  if (!TypeUtils::mayBorrowRawStorage(retLesma)) {
-    releaseOwnedTemporary(receiver);
-  }
+  releaseOrDeferOwnedTemporary(receiver, TypeUtils::mayBorrowRawStorage(retLesma));
   if (llvmRet->isVoidTy()) {
     return makeVoidValue();
   }

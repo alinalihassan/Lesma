@@ -1,0 +1,34 @@
+// A generic function's type parameters are its own, even when its caller has parameters of the
+// same names: `box(u)` inside `second<T, U>` makes a `list<U>`, not a `list<T>`.
+import thread
+
+func box<T>(value: T) -> list<T> {
+  return [value]
+}
+
+func second<T, U>(t: T, u: U) -> U {
+  if box(t).len() != 1 {
+    exit(4)
+  }
+  return box(u)[0]
+}
+
+// As thread.parallelMap does: `spawn<T>` from a function with its own `T`.
+func later<T, U>(t: T, u: U) -> list<U> {
+  if box(t).len() != 1 {
+    exit(5)
+  }
+  let task = thread.spawn(func() -> list<U> {
+        return [u, u]
+      })
+  return task.join()
+}
+
+let word = second(1, "word")
+if word != "word" or word.len() != 4 {
+  exit(1)
+}
+let pair = later(3, "x".repeat(3))
+if pair.len() != 2 or pair[1] != "xxx" {
+  exit(3)
+}

@@ -47,6 +47,9 @@ LESMA_TEST_COMPILE=$(int_setting "${LESMA_TEST_COMPILE:-}" 0)
 # first launch, which takes seconds when many start at once, so this is much larger than
 # LESMA_TEST_TIMEOUT. The AOT stage checks correctness, not speed.
 LESMA_TEST_AOT_TIMEOUT=$(int_setting "${LESMA_TEST_AOT_TIMEOUT:-}" 20)
+# --arc-debug compiles the stdlib from source instead of using its shipped objects, so a run
+# under LESMA_TEST_ARC=1 gets its own limit.
+LESMA_TEST_ARC_TIMEOUT=$(int_setting "${LESMA_TEST_ARC_TIMEOUT:-}" 10)
 LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
 # LESMA_TEST_RELEASE=1 runs (and, with LESMA_TEST_COMPILE=1, compiles) every test with --release
 # instead of the default debug build.
@@ -61,8 +64,8 @@ LESMA_TEST_WASM_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/wasm-skip.tx
 
 # LESMA_TEST_ARC=1 runs each success test with `--arc-debug` and fails it unless every reference-
 # counted object was freed by exit ("[arc] live objects: 0"). A program that ends with exit(...)
-# prints no count and is not checked. Tests named in tests/lesma/arc-leak-skip.txt (known leaks,
-# and programs that start worker threads) run as usual, without the check.
+# prints no count and is not checked, nor one that ends while a task still runs ("not counted").
+# Tests named in tests/lesma/arc-leak-skip.txt (known leaks) run as usual, without the check.
 [ "${LESMA_TEST_ARC:-0}" = 1 ] || LESMA_TEST_ARC=0
 LESMA_TEST_ARC_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/arc-leak-skip.txt" 2>/dev/null | tr '\n' ' ') "
 
@@ -202,13 +205,12 @@ run_single_test() {
     write_result "${result}" "${result_file}"
     return
   fi
-  # Programs that may start worker threads are not checked (see tests/lesma/arc-leak-skip.txt).
   if [ "${LESMA_TEST_ARC}" -eq 1 ] && [ "${expected_to_fail}" -eq 0 ] &&
-    [ "${LESMA_TEST_ARC_SKIP#* "${name}" }" = "${LESMA_TEST_ARC_SKIP}" ] &&
-    ! grep -qE '^(import|from) (thread|fs)\b|\basync func\b|\bawait\b' "${file}"; then
+    [ "${LESMA_TEST_ARC_SKIP#* "${name}" }" = "${LESMA_TEST_ARC_SKIP}" ]; then
     # The live-object count is the last line the program prints (stdout).
     arc_out="${AOT_DIR}/${name}.arc.out"
-    test_compiler "${file}" "run" "${compiler_path}" "file:${arc_out}" --arc-debug
+    LESMA_TEST_TIMEOUT="${LESMA_TEST_ARC_TIMEOUT}" test_compiler "${file}" "run" \
+      "${compiler_path}" "file:${arc_out}" --arc-debug
     ret=$?
     live=$(sed -n 's/^\[arc\] live objects: \([-0-9]*\).*/\1/p' "${arc_out}" | tail -n 1)
     [ "${LESMA_TEST_VERBOSE}" -eq 1 ] && cat "${arc_out}"
