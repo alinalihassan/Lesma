@@ -1,0 +1,51 @@
+// `d[key] op= value` reads and writes through the same key: every compound operator works on
+// dict entries and list elements, and a string key outlives the read (it was freed before the
+// write used it).
+func expect(got: int, want: int, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+var counts: dict<str, int> = {"a": 1}
+counts["a"] += 2
+counts["a"] -= 1
+counts["a"] *= 6
+counts["a"] /= 4
+counts["a"] %= 2
+counts["a"] **= 3
+counts["a"] <<= 3
+counts["a"] >>= 1
+counts["a"] |= 3
+counts["a"] &= 6
+counts["a"] ^= 1
+expect(counts["a"], 7, 1)
+let key = "a" + "b"
+counts[key] = 10
+counts[key] += 5
+expect(counts["ab"], 15, 2)
+
+var names: dict<str, str> = {"k": "v"}
+names["k"] += "w"
+if names["k"] != "vw" {
+  exit(3)
+}
+
+var lazy: dict<str, int?> = {"a": null}
+lazy["a"] ??= 5
+lazy["a"] ??= 6
+if lazy["a"] != 5 {
+  exit(4)
+}
+
+var items = [5, 6]
+items[0] %= 3
+items[1] **= 2
+expect(items[0], 2, 5)
+expect(items[1], 36, 6)
+var ratios = [1.5]
+ratios[0] %= 1.0
+if ratios[0] != 0.5 {
+  exit(7)
+}

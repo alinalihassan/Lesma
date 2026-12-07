@@ -1,5 +1,6 @@
 // Codegen: string literals, concatenation and interpolation.
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -98,6 +99,304 @@ auto Codegen::emitSnprintfToCstr(const char* format, llvm::Value* value, const l
   return buf;
 }
 
+auto Codegen::emitFloatTextToCstr(llvm::Value* value, const llvm::Twine& bufName) -> llvm::Value* {
+  llvm::Value* buf = emitMalloc(builder->getInt64(FLOAT_TEXT_BUFFER_SIZE), bufName);
+  builder->CreateCall(getOrCreateFloatTextFunction(), {buf, value});
+  return buf;
+}
+
+auto Codegen::getOrCreateFloatTextFunction() -> llvm::Function* {
+  static constexpr llvm::StringLiteral NAME("__lesma_float_text");
+  if (llvm::Function* existing = theModule->getFunction(NAME)) {
+    return existing;
+  }
+  llvm::Type* i8 = builder->getInt8Ty();
+  llvm::Type* i32 = builder->getInt32Ty();
+  llvm::Type* i64 = builder->getInt64Ty();
+  llvm::Type* ptr = builder->getPtrTy();
+  llvm::Type* dbl = builder->getDoubleTy();
+  auto* fn =
+      llvm::Function::Create(llvm::FunctionType::get(builder->getVoidTy(), {ptr, dbl}, false),
+                             llvm::GlobalValue::LinkOnceODRLinkage, NAME, *theModule);
+  fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  // The digits are found with the C library, whose printf rounds correctly and whose strtod reads
+  // back the nearest double: the shortest digit count whose rounding reads back as x is the
+  // shortest round-trip text. Below 15 digits the rounding is the only candidate that can; at 16 a
+  // power of two (whose neighbour below is closer) may read back only through the other
+  // neighbour; 17 digits always do. Subnormals, being less precise, can need fewer than 15.
+  return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
+    llvm::Value* out = fn->getArg(0);
+    llvm::Value* x = fn->getArg(1);
+    auto* snprintfTy = llvm::FunctionType::get(i32, {ptr, i64, ptr}, true);
+    llvm::FunctionCallee snprintfFn = theModule->getOrInsertFunction("snprintf", snprintfTy);
+    llvm::FunctionCallee strtodFn =
+        theModule->getOrInsertFunction("strtod", llvm::FunctionType::get(dbl, {ptr, ptr}, false));
+    auto* nullPtr = llvm::ConstantPointerNull::get(builder->getPtrTy());
+    auto byteAt = [&](llvm::Value* base, llvm::Value* index) -> llvm::Value* {
+      return builder->CreateInBoundsGEP(i8, base, index);
+    };
+    auto readBack = [&](llvm::Value* text) -> llvm::Value* {
+      return builder->CreateCall(strtodFn, {text, nullPtr}, "flt.back");
+    };
+    auto* special = createBlock("special", fn);
+    auto* search = createBlock("search", fn);
+    auto* attempt = createBlock("attempt", fn);
+    auto* neighbour = createBlock("neighbour", fn);
+    auto* nudge = createBlock("nudge", fn);
+    auto* nudgeUp = createBlock("nudge.up", fn);
+    auto* nudgeDown = createBlock("nudge.down", fn);
+    auto* nudgeNext = createBlock("nudge.next", fn);
+    auto* nudgeDone = createBlock("nudge.done", fn);
+    auto* nudgeCheck = createBlock("nudge.check", fn);
+    auto* nextDigits = createBlock("next.digits", fn);
+    auto* found = createBlock("found", fn);
+
+    // nan, inf, -inf, 0 and -0 as printf writes them.
+    llvm::Value* magnitude =
+        builder->CreateUnaryIntrinsic(llvm::Intrinsic::fabs, x, nullptr, "mag");
+    llvm::Value* finite =
+        builder->CreateFCmpOLT(magnitude, llvm::ConstantFP::getInfinity(dbl), "finite");
+    llvm::Value* zero = builder->CreateFCmpOEQ(x, llvm::ConstantFP::get(dbl, 0.0), "zero");
+    builder->CreateCondBr(builder->CreateOr(builder->CreateNot(finite), zero), special, search);
+    builder->SetInsertPoint(special);
+    builder->CreateCall(snprintfFn, {out, builder->getInt64(FLOAT_TEXT_BUFFER_SIZE),
+                                     builder->CreateGlobalString("%g"), x});
+    builder->CreateRetVoid();
+
+    // digits: "[-]d.ddd…e±XX" with `p` significant digits ('#' keeps the '.' when p is 1).
+    builder->SetInsertPoint(search);
+    llvm::AllocaInst* digits =
+        createAllocaInEntry(fn, llvm::ArrayType::get(i8, FLOAT_TEXT_BUFFER_SIZE), "digits");
+    llvm::AllocaInst* cursor = createAllocaInEntry(fn, i64, "cursor");
+    llvm::Value* subnormal = builder->CreateFCmpOLT(
+        magnitude, llvm::ConstantFP::get(dbl, std::numeric_limits<double>::min()), "subnormal");
+    llvm::Value* firstCount =
+        builder->CreateSelect(subnormal, builder->getInt32(1), builder->getInt32(15), "p.first");
+    builder->CreateBr(attempt);
+
+    builder->SetInsertPoint(attempt);
+    auto* count = builder->CreatePHI(i32, 2, "p");
+    count->addIncoming(firstCount, search);
+    builder->CreateCall(snprintfFn, {digits, builder->getInt64(FLOAT_TEXT_BUFFER_SIZE),
+                                     builder->CreateGlobalString("%#.*e"),
+                                     builder->CreateSub(count, builder->getInt32(1)), x});
+    llvm::Value* rounded = readBack(digits);
+    builder->CreateCondBr(builder->CreateFCmpOEQ(rounded, x), found, neighbour);
+
+    builder->SetInsertPoint(neighbour);
+    llvm::Value* negative =
+        builder->CreateICmpEQ(builder->CreateLoad(i8, digits), builder->getInt8('-'), "negative");
+    llvm::Value* signWidth = builder->CreateZExt(negative, i64, "sign.width");
+    llvm::Value* countWide = builder->CreateZExt(count, i64, "p.wide");
+    builder->CreateCondBr(builder->CreateICmpEQ(count, builder->getInt32(16)), nudge, nextDigits);
+
+    // The other neighbour: the last digit one step away from the rounding, towards x.
+    builder->SetInsertPoint(nudge);
+    llvm::Value* towardsLarger = builder->CreateFCmpOLT(
+        builder->CreateUnaryIntrinsic(llvm::Intrinsic::fabs, rounded), magnitude, "larger");
+    // The last digit is at sign + p (the first digit, then '.', then p - 1 digits).
+    builder->CreateStore(builder->CreateAdd(signWidth, countWide), cursor);
+    builder->CreateBr(nudgeUp);
+    builder->SetInsertPoint(nudgeUp);
+    llvm::Value* position = builder->CreateLoad(i64, cursor, "pos");
+    llvm::Value* slot = byteAt(digits, position);
+    llvm::Value* digit = builder->CreateLoad(i8, slot, "digit");
+    llvm::Value* wraps =
+        builder->CreateSelect(towardsLarger, builder->CreateICmpEQ(digit, builder->getInt8('9')),
+                              builder->CreateICmpEQ(digit, builder->getInt8('0')), "wraps");
+    builder->CreateCondBr(wraps, nudgeNext, nudgeDown);
+    // No carry: this digit takes the step.
+    builder->SetInsertPoint(nudgeDown);
+    builder->CreateStore(builder->CreateSelect(towardsLarger,
+                                               builder->CreateAdd(digit, builder->getInt8(1)),
+                                               builder->CreateSub(digit, builder->getInt8(1))),
+                         slot);
+    builder->CreateBr(nudgeDone);
+    // Carry or borrow: this digit wraps, the one before it steps (skipping the '.').
+    builder->SetInsertPoint(nudgeNext);
+    builder->CreateStore(
+        builder->CreateSelect(towardsLarger, builder->getInt8('0'), builder->getInt8('9')), slot);
+    llvm::Value* previous = builder->CreateSelect(
+        builder->CreateICmpEQ(position, builder->CreateAdd(signWidth, builder->getInt64(2))),
+        signWidth, builder->CreateSub(position, builder->getInt64(1)), "prev");
+    builder->CreateStore(previous, cursor);
+    // Past the first digit the exponent would change: a power of two is never that close to a
+    // power of ten, so 17 digits are right there.
+    builder->CreateCondBr(builder->CreateICmpEQ(position, signWidth), nextDigits, nudgeUp);
+    builder->SetInsertPoint(nudgeDone);
+    builder->CreateCondBr(builder->CreateICmpEQ(builder->CreateLoad(i8, byteAt(digits, signWidth)),
+                                                builder->getInt8('0')),
+                          nextDigits, nudgeCheck);
+    builder->SetInsertPoint(nudgeCheck);
+    builder->CreateCondBr(builder->CreateFCmpOEQ(readBack(digits), x), found, nextDigits);
+
+    builder->SetInsertPoint(nextDigits);
+    count->addIncoming(builder->CreateAdd(count, builder->getInt32(1)), nextDigits);
+    builder->CreateBr(attempt);
+
+    // Lay the digits out: [-]d.ddde±XX below 1e-4 and from 1e16 on, else fixed-point.
+    builder->SetInsertPoint(found);
+    llvm::Value* sign = builder->CreateZExt(
+        builder->CreateICmpEQ(builder->CreateLoad(i8, digits), builder->getInt8('-')), i64, "sign");
+    llvm::Value* digitCount = builder->CreateZExt(count, i64, "count");
+    auto digitAt = [&](llvm::Value* index) -> llvm::Value* {
+      llvm::Value* skipsPoint =
+          builder->CreateZExt(builder->CreateICmpNE(index, builder->getInt64(0)), i64);
+      return builder->CreateLoad(
+          i8, byteAt(digits, builder->CreateAdd(builder->CreateAdd(sign, index), skipsPoint)));
+    };
+    auto loop = [&](llvm::Value* start, llvm::Value* end, const char* name,
+                    llvm::function_ref<void(llvm::Value*)> body) -> void {
+      llvm::BasicBlock* before = builder->GetInsertBlock();
+      auto* head = createBlock(std::string(name) + ".head", fn);
+      auto* step = createBlock(std::string(name) + ".body", fn);
+      auto* done = createBlock(std::string(name) + ".done", fn);
+      builder->CreateBr(head);
+      builder->SetInsertPoint(head);
+      auto* index = builder->CreatePHI(i64, 2, name);
+      index->addIncoming(start, before);
+      builder->CreateCondBr(builder->CreateICmpSLT(index, end), step, done);
+      builder->SetInsertPoint(step);
+      body(index);
+      index->addIncoming(builder->CreateAdd(index, builder->getInt64(1)),
+                         builder->GetInsertBlock());
+      builder->CreateBr(head);
+      builder->SetInsertPoint(done);
+    };
+    // The exponent after "e": a sign, then digits up to the NUL.
+    llvm::Value* exponentSign =
+        builder->CreateAdd(sign, builder->CreateAdd(digitCount, builder->getInt64(2)), "exp.at");
+    llvm::Value* exponentNegative =
+        builder->CreateICmpEQ(builder->CreateLoad(i8, byteAt(digits, exponentSign)),
+                              builder->getInt8('-'), "exp.negative");
+    llvm::Value* firstExponentDigit = builder->CreateAdd(exponentSign, builder->getInt64(1));
+    llvm::BasicBlock* exponentEntry = builder->GetInsertBlock();
+    auto* exponentHead = createBlock("exp.head", fn);
+    auto* exponentDigit = createBlock("exp.digit", fn);
+    auto* exponentDone = createBlock("exp.done", fn);
+    builder->CreateBr(exponentHead);
+    builder->SetInsertPoint(exponentHead);
+    auto* exponentIndex = builder->CreatePHI(i64, 2, "exp.index");
+    auto* exponentValue = builder->CreatePHI(i64, 2, "exp.value");
+    exponentIndex->addIncoming(firstExponentDigit, exponentEntry);
+    exponentValue->addIncoming(builder->getInt64(0), exponentEntry);
+    llvm::Value* exponentChar = builder->CreateLoad(i8, byteAt(digits, exponentIndex));
+    builder->CreateCondBr(builder->CreateICmpEQ(exponentChar, builder->getInt8(0)), exponentDone,
+                          exponentDigit);
+    builder->SetInsertPoint(exponentDigit);
+    exponentIndex->addIncoming(builder->CreateAdd(exponentIndex, builder->getInt64(1)),
+                               exponentDigit);
+    exponentValue->addIncoming(
+        builder->CreateAdd(
+            builder->CreateMul(exponentValue, builder->getInt64(10)),
+            builder->CreateSub(builder->CreateZExt(exponentChar, i64), builder->getInt64('0'))),
+        exponentDigit);
+    builder->CreateBr(exponentHead);
+    builder->SetInsertPoint(exponentDone);
+    llvm::Value* exponent = builder->CreateSelect(
+        exponentNegative, builder->CreateNeg(exponentValue), exponentValue, "exp");
+    // Trailing zeros are not significant.
+    llvm::AllocaInst* significantSlot = createAllocaInEntry(fn, i64, "significant.slot");
+    builder->CreateStore(digitCount, significantSlot);
+    {
+      auto* head = createBlock("trim.head", fn);
+      auto* body = createBlock("trim.body", fn);
+      auto* done = createBlock("trim.done", fn);
+      builder->CreateBr(head);
+      builder->SetInsertPoint(head);
+      llvm::Value* significant = builder->CreateLoad(i64, significantSlot);
+      llvm::Value* last = builder->CreateSub(significant, builder->getInt64(1));
+      builder->CreateCondBr(builder->CreateICmpUGT(significant, builder->getInt64(1)), body, done);
+      builder->SetInsertPoint(body);
+      auto* trimmed = createBlock("trim.drop", fn);
+      builder->CreateCondBr(builder->CreateICmpEQ(digitAt(last), builder->getInt8('0')), trimmed,
+                            done);
+      builder->SetInsertPoint(trimmed);
+      builder->CreateStore(last, significantSlot);
+      builder->CreateBr(head);
+      builder->SetInsertPoint(done);
+    }
+    llvm::Value* significant = builder->CreateLoad(i64, significantSlot, "significant");
+
+    llvm::AllocaInst* written = createAllocaInEntry(fn, i64, "written");
+    builder->CreateStore(builder->getInt64(0), written);
+    auto put = [&](llvm::Value* byte) -> void {
+      llvm::Value* at = builder->CreateLoad(i64, written);
+      builder->CreateStore(byte, byteAt(out, at));
+      builder->CreateStore(builder->CreateAdd(at, builder->getInt64(1)), written);
+    };
+    auto putDigits = [&](llvm::Value* start, llvm::Value* end) -> void {
+      loop(start, end, "copy", [&](llvm::Value* index) -> void { put(digitAt(index)); });
+    };
+    auto* signed_ = createBlock("sign.put", fn);
+    auto* layout = createBlock("layout", fn);
+    builder->CreateCondBr(builder->CreateICmpNE(sign, builder->getInt64(0)), signed_, layout);
+    builder->SetInsertPoint(signed_);
+    put(builder->getInt8('-'));
+    builder->CreateBr(layout);
+
+    builder->SetInsertPoint(layout);
+    auto* scientific = createBlock("scientific", fn);
+    auto* fixed = createBlock("fixed", fn);
+    auto* small = createBlock("fixed.small", fn);
+    auto* large = createBlock("fixed.large", fn);
+    auto* terminate = createBlock("terminate", fn);
+    llvm::Value* useExponent =
+        builder->CreateOr(builder->CreateICmpSLT(exponent, builder->getInt64(-4)),
+                          builder->CreateICmpSGE(exponent, builder->getInt64(16)), "use.exp");
+    builder->CreateCondBr(useExponent, scientific, fixed);
+
+    // d[.ddd]e±XX, the exponent as printf's %e writes it.
+    builder->SetInsertPoint(scientific);
+    put(digitAt(builder->getInt64(0)));
+    auto* fraction = createBlock("scientific.fraction", fn);
+    auto* exponentPart = createBlock("scientific.exp", fn);
+    builder->CreateCondBr(builder->CreateICmpUGT(significant, builder->getInt64(1)), fraction,
+                          exponentPart);
+    builder->SetInsertPoint(fraction);
+    put(builder->getInt8('.'));
+    putDigits(builder->getInt64(1), significant);
+    builder->CreateBr(exponentPart);
+    builder->SetInsertPoint(exponentPart);
+    llvm::Value* at = builder->CreateLoad(i64, written);
+    builder->CreateCall(
+        snprintfFn,
+        {byteAt(out, at), builder->CreateSub(builder->getInt64(FLOAT_TEXT_BUFFER_SIZE), at),
+         builder->CreateGlobalString("e%+03d"), builder->CreateTrunc(exponent, i32)});
+    builder->CreateRetVoid();
+
+    builder->SetInsertPoint(fixed);
+    builder->CreateCondBr(builder->CreateICmpSLT(exponent, builder->getInt64(0)), small, large);
+    // 0.000ddd
+    builder->SetInsertPoint(small);
+    put(builder->getInt8('0'));
+    put(builder->getInt8('.'));
+    loop(builder->getInt64(0),
+         builder->CreateSub(builder->CreateNeg(exponent), builder->getInt64(1)), "zeros",
+         [&](llvm::Value*) -> void { put(builder->getInt8('0')); });
+    putDigits(builder->getInt64(0), significant);
+    builder->CreateBr(terminate);
+    // ddd[000][.ddd]
+    builder->SetInsertPoint(large);
+    llvm::Value* integerDigits = builder->CreateAdd(exponent, builder->getInt64(1), "int.digits");
+    loop(builder->getInt64(0), integerDigits, "int", [&](llvm::Value* index) -> void {
+      put(builder->CreateSelect(builder->CreateICmpSLT(index, significant), digitAt(index),
+                                builder->getInt8('0')));
+    });
+    auto* largeFraction = createBlock("fixed.fraction", fn);
+    builder->CreateCondBr(builder->CreateICmpSGT(significant, integerDigits), largeFraction,
+                          terminate);
+    builder->SetInsertPoint(largeFraction);
+    put(builder->getInt8('.'));
+    putDigits(integerDigits, significant);
+    builder->CreateBr(terminate);
+
+    builder->SetInsertPoint(terminate);
+    put(builder->getInt8(0));
+    builder->CreateRetVoid();
+  });
+}
+
 auto Codegen::emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text,
                                       lesma::Type* strClass) -> std::unique_ptr<lesma::Value> {
   return emitBoxedStrWithCstrField(span, builder->CreateGlobalString(text), strClass);
@@ -185,7 +484,7 @@ auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, 
     if (exprTy->is(BaseType::TY_FLOAT32)) {
       dbl = builder->CreateFPExt(dbl, builder->getDoubleTy(), "ip.dbl");
     }
-    return emitSnprintfToCstr("%g", dbl, "ip.flt.buf");
+    return emitFloatTextToCstr(dbl, "ip.flt.buf");
   }
   if (exprTy->is(BaseType::TY_BOOL)) {
     llvm::Value* trueStr = builder->CreateGlobalString("true");

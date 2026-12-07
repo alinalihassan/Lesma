@@ -1,0 +1,70 @@
+// A value pattern matches when `scrutinee == pattern` would be true, for every type `==` takes:
+// unions, optionals, tuples, strings and numbers.
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+func describe(value: int | str) -> str {
+  return match value {
+    3 => "three"
+    _ => "other"
+  }
+}
+
+func optional(value: int?) -> str {
+  return match value {
+    null => "none"
+    3 => "three"
+    _ => "other"
+  }
+}
+
+func pair(value: (int, str)) -> str {
+  return match value {
+    (1, "a") => "1a"
+    (2, "b") => "2b"
+    _ => "other"
+  }
+}
+
+func word(value: str) -> str {
+  return match value {
+    "hi" => "greeting"
+    "bye" => "farewell"
+    _ => "other"
+  }
+}
+
+func ratio(value: float) -> str {
+  return match value {
+    0.5 => "half"
+    _ => "other"
+  }
+}
+
+check(describe(3), "three", 1)
+check(describe(4), "other", 2)
+check(describe("x"), "other", 3)
+check(optional(null), "none", 4)
+check(optional(3), "three", 5)
+check(optional(5), "other", 6)
+let a = "a"
+check(pair((1, a)), "1a", 7)
+check(pair((2, "b")), "2b", 8)
+check(pair((1, "b")), "other", 9)
+check(word("h" + "i"), "greeting", 10)
+check(word("bye"), "farewell", 11)
+check(word("yo"), "other", 12)
+check(ratio(0.5), "half", 13)
+check(ratio(0.0 / 0.0), "other", 14)
+
+// Tuples compare element by element.
+if not ((1, a) == (1, "a")) or (1, a) != (1, "a") or not ((1, a) != (2, "a")) {
+  exit(15)
+}
+if (1, (2, "x")) != (1, (2, "x")) {
+  exit(16)
+}
