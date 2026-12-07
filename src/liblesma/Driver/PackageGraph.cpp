@@ -26,7 +26,7 @@ auto Package::findDependency(std::string_view name) const -> const Dependency* {
 
 auto Package::describe() const -> std::string {
   if (registry) {
-    return fmt::format("{} {} ({})", manifest.name, registry->version.toString(),
+    return fmt::format("{} {} ({})", manifest.name, registry->version.str(),
                        registry->repository());
   }
   return manifest.name;
@@ -110,6 +110,12 @@ auto PackageGraph::loadPackage(const fs::path& manifestPath,
       return ProjectManifestError(fmt::format("{}: dependency \"{}\": {}",
                                               package.manifest.path.string(), spec.name, message));
     };
+    if (spec.isPath() && package.registry) {
+      throw fail(fmt::format("{} is a package from GitHub, which may not have path dependencies "
+                             "(\"{}\" names a directory, which only exists on its author's "
+                             "machine)",
+                             package.describe(), spec.name));
+    }
     if (spec.isPath()) {
       fs::path const& directory = spec.path().directory;
       if (!fs::is_directory(directory, ec)) {
@@ -169,7 +175,8 @@ auto PackageGraph::resolveNamedImport(const std::string& importingFile,
     return NamedImport{.kind = NamedImport::Kind::Error, .path = {}, .error = std::move(message)};
   };
   if (dependency->package == nullptr) {
-    return error(fmt::format("Dependency `{}` ({}) is not installed", packageName,
+    return error(fmt::format("Dependency `{}` ({}) is not installed; run `lesma install`",
+                             packageName,
                              dependency->spec.describe()));
   }
   const Package& target = *dependency->package;
@@ -237,5 +244,5 @@ auto PackageGraph::registryModulePath(const std::string& filePath) const
   }
   fs::path const relative = canonical(fs::absolute(filePath)).lexically_relative(package->root);
   return fmt::format("<{}@{}>/{}", package->registry->repository(),
-                     package->registry->version.major, relative.generic_string());
+                     package->registry->version.line().str(), relative.generic_string());
 }

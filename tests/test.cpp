@@ -2375,9 +2375,9 @@ TEST_F(ProjectManifestTest, ParsesLibExportsAndDependencies) {
   const DependencySpec* http = manifest.findDependency("http", false);
   ASSERT_NE(http, nullptr);
   ASSERT_FALSE(http->isPath());
-  EXPECT_EQ(http->github().owner, "alin");
-  EXPECT_EQ(http->github().repo, "http");
-  EXPECT_EQ(http->github().minimum, *SemanticVersion::parse("1.4.0"));
+  EXPECT_EQ(http->github().package.owner(), "alin");
+  EXPECT_EQ(http->github().package.repo(), "http");
+  EXPECT_EQ(http->github().minimum, *SemVer::parse("1.4.0"));
   EXPECT_EQ(http->describe(), "alin/http@1.4.0");
 
   const DependencySpec* utils = manifest.findDependency("utils", false);
@@ -2390,8 +2390,8 @@ TEST_F(ProjectManifestTest, ParsesLibExportsAndDependencies) {
   EXPECT_EQ(manifest.findDependency("check", false), nullptr);
   const DependencySpec* check = manifest.findDependency("check", true);
   ASSERT_NE(check, nullptr);
-  EXPECT_EQ(check->github().repository(), "some-org/check.les_x");
-  EXPECT_EQ(check->github().minimum.prerelease, "rc.1");
+  EXPECT_EQ(check->github().package.str(), "some-org/check.les_x");
+  EXPECT_EQ(check->github().minimum.prerelease, (std::vector<std::string>{"rc", "1"}));
   EXPECT_TRUE(manifest.unknownFields.empty());
 }
 
@@ -2434,31 +2434,24 @@ TEST_F(ProjectManifestTest, RejectsInvalidDependencies) {
   EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "exports": ["x.les"]})"), "");
 }
 
-TEST_F(ProjectManifestTest, ComparesVersionsBySemverPrecedence) {
-  auto v = [](const char* text) -> SemanticVersion {
-    std::optional<SemanticVersion> version = SemanticVersion::parse(text);
-    EXPECT_TRUE(version.has_value()) << text;
-    return version.value_or(SemanticVersion{});
-  };
-  // SemVer 2.0's example order.
-  std::vector<const char*> const ordered = {"1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta",
-                                            "1.0.0-beta",  "1.0.0-beta.2",  "1.0.0-beta.11",
-                                            "1.0.0-rc.1",  "1.0.0",         "1.0.1",
-                                            "1.2.0",       "1.10.0",        "2.0.0",
-                                            "10.0.0"};
-  for (size_t i = 0; i + 1 < ordered.size(); ++i) {
-    EXPECT_LT(v(ordered[i]), v(ordered[i + 1])) << ordered[i] << " < " << ordered[i + 1];
-  }
-  EXPECT_EQ(v("1.0.0+build.1"), v("1.0.0+build.2"));
-  EXPECT_EQ(v("1.2.3-rc.1+b5").toString(), "1.2.3-rc.1+b5");
-  EXPECT_FALSE(SemanticVersion::parse("99999999999999999999.0.0").has_value());
-
-  GitHubDependency const http = GitHubDependency::parse("alin/http@1.4.0");
-  EXPECT_TRUE(http.accepts(v("1.4.0")));
-  EXPECT_TRUE(http.accepts(v("1.9.2")));
-  EXPECT_FALSE(http.accepts(v("1.3.9")));
-  EXPECT_FALSE(http.accepts(v("2.0.0")));
-  EXPECT_FALSE(http.accepts(v("1.4.0-rc.1")));
+TEST_F(ProjectManifestTest, RequirementsAcceptTheirCompatibilityLine) {
+  auto v = [](const char* text) -> SemVer { return *SemVer::parse(text); };
+  // The manifest's versions are SemVer's (Package/SemVer.h), compatibility lines included.
+  Requirement const http = ProjectManifest::parseRequirement("Alin/HTTP@1.4.0");
+  EXPECT_EQ(http.package.str(), "alin/http"); // GitHub names are case-insensitive
+  EXPECT_TRUE(v("1.4.0").satisfiesMinimum(http.minimum));
+  EXPECT_TRUE(v("1.9.2").satisfiesMinimum(http.minimum));
+  EXPECT_FALSE(v("1.3.9").satisfiesMinimum(http.minimum));
+  EXPECT_FALSE(v("2.0.0").satisfiesMinimum(http.minimum));
+  EXPECT_FALSE(v("1.4.1-rc.1").satisfiesMinimum(http.minimum));
+  // Below 1.0.0 the line is the minor version.
+  Requirement const toml = ProjectManifest::parseRequirement("alin/toml@0.3.1");
+  EXPECT_TRUE(v("0.3.7").satisfiesMinimum(toml.minimum));
+  EXPECT_FALSE(v("0.4.0").satisfiesMinimum(toml.minimum));
+  EXPECT_THROW((void) ProjectManifest::parseRequirement("alin/http.git@1.0.0"),
+               ProjectManifestError);
+  EXPECT_NE(parseError(R"({"name": "a", "version": "1.0"})"), "");
+  EXPECT_EQ(parseError(R"({"name": "a", "version": "1.0.0-rc.1+b5"})"), "");
 }
 
 TEST_F(ProjectManifestTest, LibraryPackagesNeedNoEntryButTheirModules) {
@@ -2561,7 +2554,8 @@ TEST_F(PackageGraphTest, ResolvesImportsThroughTheImportersManifest) {
   EXPECT_EQ(graph->resolveNamedImport(main, "math", "").kind, Kind::NotADependency);
   auto http = graph->resolveNamedImport(main, "http", "");
   EXPECT_EQ(http.kind, Kind::Error);
-  EXPECT_EQ(http.error, "Dependency `http` (alin/http@1.4.0) is not installed");
+  EXPECT_EQ(http.error,
+            "Dependency `http` (alin/http@1.4.0) is not installed; run `lesma install`");
 
   // Path imports stay inside their package.
   EXPECT_EQ(graph->checkPathImport(main, (root / "app" / "src" / "x.les").string(), "src/x.les"),
@@ -2592,34 +2586,45 @@ TEST_F(PackageGraphTest, ReportsDependenciesThatCannotBeLoaded) {
 
 TEST_F(PackageGraphTest, GitHubDependenciesComeFromTheResolver) {
   package("app", R"("dependencies": {"http": "alin/http@1.4.0"})");
-  package("store/alin/http", R"("dependencies": {"util": {"path": "../../../util"}})");
-  package("util", "");
+  package("store/alin/http", R"("dependencies": {"urls": "alin/urls@0.3.0"})");
+  package("store/alin/urls", "");
   std::vector<std::string> asked;
-  auto graph = PackageGraph::load(
-      root / "app" / "les.jsonc",
-      [&](const GitHubDependency& dependency,
-          const Package& dependent) -> std::optional<PackageGraph::InstalledPackage> {
-        asked.push_back(dependent.manifest.name + " -> " + dependency.toString());
-        return PackageGraph::InstalledPackage{
-            .root = root / "store" / "alin" / "http",
-            .identity = RegistryIdentity{
-                .owner = "alin", .repo = "http", .version = *SemanticVersion::parse("1.5.0")}};
-      });
-  EXPECT_EQ(asked, std::vector<std::string>{"app -> alin/http@1.4.0"});
+  auto resolver = [&](const Requirement& dependency,
+                      const Package& dependent) -> std::optional<PackageGraph::InstalledPackage> {
+    asked.push_back(dependent.manifest.name + " -> " + dependency.str());
+    return PackageGraph::InstalledPackage{
+        .root = root / "store" / dependency.package.owner() / dependency.package.repo(),
+        .identity = RegistryIdentity{.package = dependency.package,
+                                     .version = dependency.minimum}};
+  };
+  auto graph = PackageGraph::load(root / "app" / "les.jsonc", resolver);
+  EXPECT_EQ(asked,
+            (std::vector<std::string>{"app -> alin/http@1.4.0", "http -> alin/urls@0.3.0"}));
   const Package* http = graph->root().findDependency("http")->package;
   ASSERT_NE(http, nullptr);
   ASSERT_TRUE(http->registry.has_value());
-  EXPECT_EQ(http->describe(), "http 1.5.0 (alin/http)");
-  EXPECT_NE(http->findDependency("util")->package, nullptr);
+  EXPECT_EQ(http->describe(), "http 1.4.0 (alin/http)");
+  EXPECT_NE(http->findDependency("urls")->package, nullptr);
+
+  // A package from GitHub is self-contained: a path dependency would name a directory of its
+  // author's machine.
+  package("store/alin/http", R"("dependencies": {"util": {"path": "../../../util"}})");
+  package("util", "");
+  std::string const error =
+      failure([&]() { (void) PackageGraph::load(root / "app" / "les.jsonc", resolver); });
+  EXPECT_NE(error.find("http 1.4.0 (alin/http) is a package from GitHub, which may not have path "
+                       "dependencies"),
+            std::string::npos)
+      << error;
 }
 
 TEST_F(PackageGraphTest, RegistryPackagesGetMachineIndependentSymbols) {
   // The same package version installed in two places (two machines' stores), and another major.
   auto identity = [](const char* version) -> RegistryIdentity {
-    return RegistryIdentity{
-        .owner = "alin", .repo = "http.les", .version = *SemanticVersion::parse(version)};
+    return RegistryIdentity{.package = PackageId::make("alin", "http.les"),
+                            .version = *SemVer::parse(version)};
   };
-  for (const char* dir : {"a/http", "b/http", "c/http", "local/http"}) {
+  for (const char* dir : {"a/http", "b/http", "c/http", "d/http", "e/http", "local/http"}) {
     std::filesystem::create_directories(root / dir / "src");
   }
   PackageGraph graph;
@@ -2629,16 +2634,22 @@ TEST_F(PackageGraphTest, RegistryPackagesGetMachineIndependentSymbols) {
   graph.addPackage(root / "a" / "http", manifest, identity("1.4.2"));
   graph.addPackage(root / "b" / "http", manifest, identity("1.9.0"));
   graph.addPackage(root / "c" / "http", manifest, identity("2.0.0"));
+  graph.addPackage(root / "d" / "http", manifest, identity("0.3.1"));
+  graph.addPackage(root / "e" / "http", manifest, identity("0.4.0"));
   auto file = [&](const char* dir) -> std::string {
     return (root / dir / "src" / "router.les").string();
   };
   EXPECT_EQ(graph.registryModulePath(file("a/http")), "<alin/http.les@1>/src/router.les");
+  EXPECT_EQ(graph.registryModulePath(file("d/http")), "<alin/http.les@0.3>/src/router.les");
   EXPECT_EQ(graph.registryModulePath(file("local/http")), std::nullopt);
 
   using namespace lesma::MangleUtils;
   std::string const prefix = getModuleSymbolPrefix(file("a/http"), &graph);
   EXPECT_EQ(prefix, getModuleSymbolPrefix(file("b/http"), &graph));
   EXPECT_NE(prefix, getModuleSymbolPrefix(file("c/http"), &graph));
+  // Below 1.0.0 each minor version is a line of its own.
+  EXPECT_NE(getModuleSymbolPrefix(file("d/http"), &graph),
+            getModuleSymbolPrefix(file("e/http"), &graph));
   EXPECT_NE(prefix, getModuleSymbolPrefix(file("local/http"), &graph));
   EXPECT_TRUE(std::regex_match(prefix, std::regex("router#[0-9a-f]{8}"))) << prefix;
   EXPECT_EQ(getGlobalVariableSymbolName(file("a/http"), "count", &graph),
