@@ -5,9 +5,9 @@
 #
 # The Visual Studio Marketplace takes it through trusted publishing: a policy on the publisher
 # (hassanalinali) names this repository, this file (`vscode-release.yaml`) and the `production`
-# environment, and the job proves
-# who it is with GitHub's OIDC token, so there is no secret. Open VSX (Cursor, VSCodium,
-# Windsurf) still needs a token: the repository secret OVSX_PAT; without it that step is skipped.
+# environment, and the job proves who it is with GitHub's OIDC token, so there is no secret.
+# Open VSX (Cursor, VSCodium, Windsurf) still needs a token: the repository secret OVSX_PAT;
+# without it that step is skipped.
 name: VS Code extension release
 
 on:
