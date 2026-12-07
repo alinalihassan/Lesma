@@ -862,6 +862,11 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
     objectFiles.push_back(
         writeTemporaryFile("lesma-start", "o", "object file", elfStartObject(triple)->getBuffer()));
   }
+  // LLD reads archives from files: the embedded crypto runtime, only if the program calls it.
+  if (objectsCallCryptoRuntime(objects)) {
+    cryptoArchiveFile =
+        writeTemporaryFile("lesma-crypto", "a", "crypto runtime", cryptoRuntimeBuffer()->getBuffer());
+  }
   if (triple.isOSDarwin()) {
     // The C libraries `func extern "lib"` names get stubs of their own; their symbols are not
     // libSystem's.
@@ -875,7 +880,8 @@ auto Codegen::writeAndLinkExecutable(const std::string& output,
                                                     darwinLibraryStub(library, symbols, triple)));
     }
     systemStubFile = writeTemporaryFile("lesma-libSystem", "tbd", "file",
-                                        darwinSystemStub(objects, triple, librarySymbols));
+                                        darwinSystemStub(objects, triple, librarySymbols,
+                                                         !cryptoArchiveFile.empty()));
   }
   if (performanceTimer != nullptr) {
     performanceTimer->measure("Linking", [&]() -> void { linkObjectFileWithLld(mainObject); });
@@ -974,7 +980,8 @@ auto Codegen::darwinUnusedLibraryStubs(const std::string& executable) -> std::ve
 
 auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
                                const llvm::Triple& triple,
-                               const llvm::StringSet<>& otherLibrarySymbols) -> std::string {
+                               const llvm::StringSet<>& otherLibrarySymbols,
+                               bool withCryptoRuntime) -> std::string {
   llvm::StringSet<> defined;
   std::set<std::string> undefined; // sorted: the stub (and so the link) is deterministic
   for (const auto& object : objects) {
@@ -992,10 +999,12 @@ auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuf
     });
   }
   // The crypto runtime's members (linked from their archive) call libSystem too.
-  const ArchiveSymbols& crypto = cryptoRuntimeArchiveSymbols();
-  undefined.insert(crypto.undefined.begin(), crypto.undefined.end());
-  for (const auto& entry : crypto.defined) {
-    defined.insert(entry.getKey());
+  if (withCryptoRuntime) {
+    const ArchiveSymbols& crypto = cryptoRuntimeArchiveSymbols();
+    undefined.insert(crypto.undefined.begin(), crypto.undefined.end());
+    for (const auto& entry : crypto.defined) {
+      defined.insert(entry.getKey());
+    }
   }
   // Lazy binding (without chained fixups) goes through dyld_stub_binder.
   undefined.insert("dyld_stub_binder");
@@ -1212,8 +1221,8 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   }
   // The `crypto` module's C code: the linker takes only the members the program calls, and they
   // come before the C library they call into.
-  if (!cryptoRuntimeArchive().empty()) {
-    args.push_back(cryptoRuntimeArchive().c_str());
+  if (!cryptoArchiveFile.empty()) {
+    args.push_back(cryptoArchiveFile.c_str());
   }
   // C libraries the program's `func extern "lib"` declarations name: on macOS the stubs made for
   // them (darwinLibraryStub), elsewhere the library itself (findExternLibrary).
@@ -1270,6 +1279,10 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
     std::ignore = llvm::sys::fs::remove(stub);
   }
   libraryStubFiles.clear();
+  if (!cryptoArchiveFile.empty()) {
+    std::ignore = llvm::sys::fs::remove(cryptoArchiveFile);
+    cryptoArchiveFile.clear();
+  }
   removeIntermediateObjects(objFilename);
   if (retCode != 0) {
     throw CodegenError({}, "Linking Failed");
@@ -1347,13 +1360,13 @@ auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> object
     interfaces.push_back(std::move(*interfaceOrErr));
   }
   llvm::orc::JITDylib& mainJd = theJit->getMainJITDylib();
-  // The `crypto` module's C code, only for a program that calls into it.
-  if (!cryptoRuntimeArchive().empty() &&
-      std::ranges::any_of(referenced, [](const llvm::orc::SymbolStringPtr& name) -> bool {
+  // The `crypto` module's C code, from the compiler's own memory, only for a program that calls
+  // into it.
+  if (std::ranges::any_of(referenced, [](const llvm::orc::SymbolStringPtr& name) -> bool {
         return (*name).contains("lesma_crypto_");
       })) {
-    auto archiveGenerator = llvm::orc::StaticLibraryDefinitionGenerator::Load(
-        theJit->getObjLinkingLayer(), cryptoRuntimeArchive().c_str());
+    auto archiveGenerator = llvm::orc::StaticLibraryDefinitionGenerator::Create(
+        theJit->getObjLinkingLayer(), cryptoRuntimeBuffer());
     if (!archiveGenerator) {
       throw CodegenError({}, std::string("JIT could not load the crypto runtime: ") +
                                  llvmErrorToString(archiveGenerator.takeError()));

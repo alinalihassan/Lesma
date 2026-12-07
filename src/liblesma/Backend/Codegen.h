@@ -362,6 +362,8 @@ private:
   std::vector<std::string> objectFiles;
   /// macOS: the libSystem stub the executable links against (darwinSystemStub), removed after.
   std::string systemStubFile;
+  /// The embedded crypto runtime written out for LLD, when the program calls it; removed after.
+  std::string cryptoArchiveFile;
   /// macOS: stubs for the C libraries `func extern "lib"` names (darwinLibraryStub), removed after.
   std::vector<std::string> libraryStubFiles;
   /// IR of every imported module, dependencies first. Each becomes its own object (cached on its
@@ -620,16 +622,19 @@ protected:
    *  Emscripten's libc in `wasm/`): `lesma-runtime/` beside the executable or
    *  `../lib/lesma/runtime/`; empty if there are none. */
   [[nodiscard]] static auto runtimeLibraryDir() -> const std::string&;
-  /** `liblesma_crypto.a` in runtimeLibraryDir(): the C half of the `crypto` module (Monocypher,
-   *  ML-KEM, ML-DSA; src/runtime/crypto), which executables link and the JIT loads when a program
-   *  calls into it. Empty if it is missing. */
-  [[nodiscard]] static auto cryptoRuntimeArchive() -> const std::string&;
-  /** What cryptoRuntimeArchive()'s members define, and the C library functions they call. */
+  /** Whether some object calls into the `crypto` module's C code (a `lesma_crypto_` symbol),
+   *  which then has to be linked: EmbeddedRuntime::cryptoArchive(), from memory for the JIT and
+   *  through a temporary file for LLD. Programs that do not use it pay nothing. */
+  [[nodiscard]] static auto objectsCallCryptoRuntime(
+      const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects) -> bool;
+  /** The embedded crypto runtime as a buffer; throws when this compiler was built without it. */
+  [[nodiscard]] static auto cryptoRuntimeBuffer() -> std::unique_ptr<llvm::MemoryBuffer>;
+  /** What the crypto runtime's members define, and the C library functions they call. */
   struct ArchiveSymbols {
     llvm::StringSet<> defined;
     std::set<std::string> undefined;
   };
-  /** cryptoRuntimeArchive()'s symbols, read once: the macOS libSystem stub must export what its
+  /** The crypto runtime's symbols, read once: the macOS libSystem stub must export what its
    *  members call. */
   [[nodiscard]] static auto cryptoRuntimeArchiveSymbols() -> const ArchiveSymbols&;
   /** \p besideExecutable in the compiler's directory, else `../lib/`\p installed (an install). */
@@ -914,11 +919,11 @@ protected:
   /** A text stub (TBD) of libSystem exporting exactly the symbols \p objects leave undefined:
    *  macOS executables link only libSystem, so the linker needs no SDK. dyld binds them in
    *  libSystem.B.dylib and its re-exported libraries, and a name it lacks fails at launch, as it
-   *  does under `lesma run`. */
+   *  does under `lesma run`. \p withCryptoRuntime adds what the crypto runtime's members call. */
   [[nodiscard]] static auto
   darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects,
-                   const llvm::Triple& triple, const llvm::StringSet<>& otherLibrarySymbols)
-      -> std::string;
+                   const llvm::Triple& triple, const llvm::StringSet<>& otherLibrarySymbols,
+                   bool withCryptoRuntime) -> std::string;
   /** A text stub (.tbd) for C library \p library exporting \p symbols (C names), installed at
    *  the path its dylib is loaded from (the dyld shared cache for system libraries), so a macOS
    *  executable links it without an SDK. */

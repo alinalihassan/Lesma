@@ -1,7 +1,8 @@
 /*
  * The C side of Lesma's `crypto` module (src/stdlib/crypto.les): thin wrappers over vetted
  * libraries (third_party/: Monocypher, mlkem-native, mldsa-native), compiled into
- * liblesma_crypto.a, which ships in lesma-runtime/ beside the compiler for every target.
+ * liblesma_crypto.a, which the compiler carries inside its executable (Common/EmbeddedRuntime.h)
+ * and the WebAssembly runtime carries for wasm programs.
  *
  * Every function takes byte pointers and 64-bit lengths and returns 0 on success, so Lesma
  * declares each one with `*int8`, `int` and `-> int32`. Secret keys are seeds (32 bytes; 64 for

@@ -63,6 +63,7 @@
 #include "Codegen.h"
 
 #include "liblesma/Backend/CodegenError.h"
+#include "liblesma/Common/EmbeddedRuntime.h"
 #include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
@@ -288,30 +289,44 @@ auto Codegen::runtimeLibraryDir() -> const std::string& {
   return dir;
 }
 
-auto Codegen::cryptoRuntimeArchive() -> const std::string& {
-  static const std::string path = []() -> std::string {
-    if (runtimeLibraryDir().empty()) {
-      return {};
+auto Codegen::cryptoRuntimeBuffer() -> std::unique_ptr<llvm::MemoryBuffer> {
+  std::string_view const archive = EmbeddedRuntime::cryptoArchive();
+  if (archive.empty()) {
+    throw CodegenError({}, "This compiler was built without the crypto runtime, which programs "
+                           "that import `crypto` need");
+  }
+  return llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(archive.data(), archive.size()),
+                                          "liblesma_crypto.a", false);
+}
+
+auto Codegen::objectsCallCryptoRuntime(
+    const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects) -> bool {
+  bool calls = false;
+  for (const auto& object : objects) {
+    auto fileOrErr = llvm::object::ObjectFile::createObjectFile(object->getMemBufferRef());
+    if (!fileOrErr) {
+      llvm::consumeError(fileOrErr.takeError());
+      continue;
     }
-    std::filesystem::path const archive =
-        std::filesystem::path(runtimeLibraryDir()) / "liblesma_crypto.a";
-    std::error_code ec;
-    return std::filesystem::is_regular_file(archive, ec) ? archive.string() : std::string{};
-  }();
-  return path;
+    forEachObjectSymbol(**fileOrErr, [&calls](llvm::StringRef name, bool undefined) -> void {
+      calls = calls || (undefined && name.contains("lesma_crypto_"));
+    });
+    if (calls) {
+      return true;
+    }
+  }
+  return false;
 }
 
 auto Codegen::cryptoRuntimeArchiveSymbols() -> const ArchiveSymbols& {
   static const ArchiveSymbols symbols = []() -> ArchiveSymbols {
     ArchiveSymbols out;
-    if (cryptoRuntimeArchive().empty()) {
+    std::string_view const bytes = EmbeddedRuntime::cryptoArchive();
+    if (bytes.empty()) {
       return out;
     }
-    auto buffer = llvm::MemoryBuffer::getFile(cryptoRuntimeArchive());
-    if (!buffer) {
-      return out;
-    }
-    auto archive = llvm::object::Archive::create((*buffer)->getMemBufferRef());
+    auto archive = llvm::object::Archive::create(llvm::MemoryBufferRef(
+        llvm::StringRef(bytes.data(), bytes.size()), "liblesma_crypto.a"));
     if (!archive) {
       llvm::consumeError(archive.takeError());
       return out;

@@ -4,8 +4,8 @@
 // ML-KEM-768, ML-DSA-65 with a context, BLAKE2b, Argon2id as a KDF).
 //
 // The algorithms run in C (src/runtime/crypto over Monocypher, mlkem-native and mldsa-native,
-// linked from lesma-runtime/): constant-time code has to be, since LLVM may turn Lesma's masked
-// arithmetic back into branches. This module only moves bytes and draws randomness, from the
+// carried inside the compiler and linked only into programs that use it): constant-time code has
+// to be, since LLVM may turn Lesma's masked arithmetic back into branches. This module only moves bytes and draws randomness, from the
 // operating system's secure source (`random`). Secret keys are seeds: 32 bytes (64 for
 // ML-KEM-768), from which the C side derives the full key for each call.
 //
@@ -378,7 +378,7 @@ export func open(
   free(macBuffer as cstr)
   free(ciphertextBuffer as cstr)
   free(adBuffer as cstr)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     free(plaintext as cstr)
     return null
   }
@@ -447,7 +447,7 @@ func argon2idBuffer(
     lanes,
   )
   free(saltBuffer as cstr)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     free(out as cstr)
     return null
   }
@@ -598,7 +598,7 @@ func derive(seed: list<uint8>, size: int, publicKeySize: int, kind: int) -> list
     status = lesma_crypto_x25519_public_key(out, seedBuffer)
   }
   release(seedBuffer, size)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     fail("could not derive a public key")
   }
   return takeBytes(out, publicKeySize)
@@ -641,7 +641,7 @@ export func encapsulate(publicKey: list<uint8>) -> Encapsulation? {
   let status = lesma_crypto_xwing_encapsulate(ciphertext, shared, publicBuffer, coinsBuffer)
   free(publicBuffer as cstr)
   release(coinsBuffer, 64)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     free(ciphertext as cstr)
     release(shared, 32)
     return null
@@ -665,7 +665,7 @@ export func decapsulate(secretKey: list<uint8>, ciphertext: list<uint8>) -> list
   let status = lesma_crypto_xwing_decapsulate(shared, ciphertextBuffer, secretBuffer)
   release(secretBuffer, 32)
   free(ciphertextBuffer as cstr)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     release(shared, 32)
     return null
   }
@@ -696,7 +696,7 @@ func mldsaSign(secretKey: list<uint8>, message: *int8, size: int, context: str) 
   release(secretBuffer, 32)
   release(randomBuffer, 32)
   free(contextBuffer as cstr)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     fail("ML-DSA signing failed")
   }
   return takeBytes(signature, 3309)
@@ -727,7 +727,7 @@ func mldsaVerify(
   free(publicBuffer as cstr)
   free(signatureBuffer as cstr)
   free(contextBuffer as cstr)
-  return status == 0 as int32
+  return status == (0 as int32)
 }
 
 /**
@@ -831,7 +831,7 @@ export func mlkem768Encapsulate(publicKey: list<uint8>) -> Encapsulation? {
   let status = lesma_crypto_mlkem768_encapsulate(ciphertext, shared, publicBuffer, coinsBuffer)
   free(publicBuffer as cstr)
   release(coinsBuffer, 32)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     free(ciphertext as cstr)
     release(shared, 32)
     return null
@@ -851,7 +851,7 @@ export func mlkem768Decapsulate(secretKey: list<uint8>, ciphertext: list<uint8>)
   let status = lesma_crypto_mlkem768_decapsulate(shared, ciphertextBuffer, secretBuffer)
   release(secretBuffer, 64)
   free(ciphertextBuffer as cstr)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     release(shared, 32)
     return null
   }
@@ -892,7 +892,7 @@ func ed25519VerifyBuffer(
   let status = lesma_crypto_ed25519_verify(signatureBuffer, publicBuffer, message, size)
   free(publicBuffer as cstr)
   free(signatureBuffer as cstr)
-  return status == 0 as int32
+  return status == (0 as int32)
 }
 
 /**
@@ -961,7 +961,7 @@ export func x25519(secretKey: list<uint8>, publicKey: list<uint8>) -> list<uint8
   let status = lesma_crypto_x25519(shared, secretBuffer, publicBuffer)
   release(secretBuffer, 32)
   free(publicBuffer as cstr)
-  if status != 0 as int32 {
+  if status != (0 as int32) {
     release(shared, 32)
     return null
   }
@@ -1018,13 +1018,13 @@ export func toHex(bytes: list<uint8>) -> str {
 
 func hexDigit(c: uint8) -> int {
   if c >= 48 and c <= 57 {
-    return c as int - 48
+    return (c as int) - 48
   }
   if c >= 97 and c <= 102 {
-    return c as int - 87
+    return (c as int) - 87
   }
   if c >= 65 and c <= 70 {
-    return c as int - 55
+    return (c as int) - 55
   }
   return -1
 }
