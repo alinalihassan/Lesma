@@ -105,6 +105,20 @@ expect "a source file of the project is built as the project" 0 "${ROOT_WARNING}
 expect_not "... so its dependencies' warnings are hidden too" "${DEP_WARNING}" "${RW}" \
   "${LESMA}" run warn/main.les
 
+# A dependency's les.jsonc is its author's business too.
+python3 - "${RW}/cli/les.jsonc" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+open(path, "w").write(text.replace('"name": "cli",', '"name": "cli",\n  "bogus": 1,', 1))
+PY
+expect_not "a dependency's manifest warnings are hidden" 'unknown field "bogus"' "${RW}/warn" \
+  "${LESMA}" run
+expect "--dependency-warnings shows them" 0 'unknown field "bogus"' "${RW}/warn" \
+  "${LESMA}" run --dependency-warnings
+expect "the package's own manifest warnings are shown" 0 'unknown field "bogus"' "${RW}" \
+  "${LESMA}" run cli/src/check.les
+
 # The language server: the edited file's warnings, whichever package it is in, but no warnings
 # published for another package's files.
 lsp_message() {
