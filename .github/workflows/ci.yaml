@@ -259,6 +259,10 @@ jobs:
 
       - name: Build the toolchain image
         uses: docker/build-push-action@v6
+        env:
+          # No build record artifact (*.dockerbuild) per build: nothing reads them.
+          DOCKER_BUILD_RECORD_UPLOAD: false
+          DOCKER_BUILD_SUMMARY: false
         with:
           context: tools/linux
           file: tools/linux/Containerfile
@@ -412,11 +416,20 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download the archives and notes
+      # Only the archives and the notes: the run has other artifacts (docker's build records) that
+      # are not ours to publish, and which download-artifact could not fetch.
+      - name: Download the archives
         uses: actions/download-artifact@v4
         with:
+          pattern: lesma-*
           path: dist
           merge-multiple: true
+
+      - name: Download the notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: dist
 
       - name: Checksum the archives
         working-directory: dist
