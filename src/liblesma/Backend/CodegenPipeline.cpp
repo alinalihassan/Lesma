@@ -619,8 +619,8 @@ auto Codegen::defineSpecializedMethodOrStub(std::unique_ptr<lesma::Value>& resul
     auto* fn = llvm::cast<Function>(value->getLlvmValue());
     std::string method = node->getName();
     if (auto fields = value->getType()->getFields();
-        value->getDeclarationKind() == ValueDeclarationKind::METHOD && !fields.empty() && fields.front()->type != nullptr &&
-        fields.front()->type->getElementType() != nullptr) {
+        value->getDeclarationKind() == ValueDeclarationKind::METHOD && !fields.empty() &&
+        fields.front()->type != nullptr && fields.front()->type->getElementType() != nullptr) {
       method = fields.front()->type->getElementType()->getDisplayName() + "." + method;
     }
     replaceBodyWithRuntimeError(fn, fmt::format("`{}` is not available: {}", method, err.what()));
