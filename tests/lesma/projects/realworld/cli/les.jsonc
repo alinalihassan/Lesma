@@ -6,7 +6,6 @@
   "lib": "src/lib.les",
   "exports": {
     "style": "src/style.les",
-    "param": "src/param.les",
   },
   "dependencies": {
     "textkit": { "path": "../textkit" },

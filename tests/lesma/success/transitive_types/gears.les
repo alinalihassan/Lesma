@@ -1,0 +1,12 @@
+// The end of a chain of classes the test program never imports: kit.les -> parts.les -> here.
+export class Gear {
+  var teeth: int
+
+  func new(teeth: int) {
+    self.teeth = teeth
+  }
+
+  func turn() -> int {
+    return self.teeth * 2
+  }
+}

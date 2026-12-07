@@ -306,6 +306,11 @@ class Typechecker final : public ASTVisitor {
    *  has already analyzed it. Its names do not become visible to the unit's code. Answers
    *  whether the unit now has the module's analysis. */
   auto adoptDeclaringModule(const std::string& declarationFilePath) -> bool;
+  /** Adopts every module \p module reached (its imports and their closure), as above. */
+  auto adoptImportsOf(const ImportedModuleAnalysis& module) -> void;
+  /** Registers the requirements of the trait \p traitType (an existential) from the module that
+   *  declares it, when this unit has not: a value of it can arrive from anywhere. */
+  auto registerTraitOfType(Type* traitType) -> void;
 
   void loadImplicitStdModule(const std::string& moduleFilename);
   /** If \p exportedName is an exported variable in the module at \p resolvedPath, insert a

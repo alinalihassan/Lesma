@@ -187,9 +187,6 @@ auto Typechecker::materializeImportedNominalType(Type* type) -> Type* {
       return reused;
     }
   }
-  // A type this unit reaches without importing its module (a function of an imported module
-  // returns it): its methods are symbols of that module's scope, which lookups must then see.
-  (void) adoptDeclaringModule(type->getDeclarationFilePath());
   // Registered before its members are copied: they may refer back to the type.
   Type* copy = cacheType(
       std::make_unique<Type>(type->getBaseType(), nullptr, std::vector<std::unique_ptr<Field>>{}));
@@ -306,12 +303,7 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     copy->setDeclarationSpan(type->getDeclarationSpan());
     copy->setDeclarationFilePath(type->getDeclarationFilePath());
     importedTypeCopies[type] = copy;
-    // Calls through the trait read its requirements, registered per unit from the modules that
-    // declare traits: the one declaring this trait may never have been imported here.
-    if (adoptDeclaringModule(type->getDeclarationFilePath())) {
-      std::unique_ptr<lesma::Value> unused;
-      registerTraitsFromImportedModule(unused, type->getDeclarationFilePath());
-    }
+    registerTraitOfType(copy);
     if (auto envIt = specializedTraitExistentialEnv.find(type);
         envIt != specializedTraitExistentialEnv.end()) {
       auto envCopy = materializeImportedEnv(envIt->second);
