@@ -2151,6 +2151,30 @@ let c = identity("hi")
   EXPECT_FALSE(identity->getFields().front()->type->is(BaseType::TY_GENERIC));
 }
 
+TEST(AnalysisIndexTests, OptionalFunctionVariablesShowTheirType) {
+  constexpr auto source = R"(var handler: (func(int) -> int)? = null
+handler = func(x: int) -> int => x + 1
+print(handler == null)
+)";
+
+  AnalysisResult const result = analyzeSource(source);
+  ASSERT_FALSE(result.hasErrors()) << firstDiagnostic(result);
+
+  // Hover shows the declared type, spelled as in the source.
+  lesma::Type* declared = nullptr;
+  for (const IndexedSymbolOccurrence& occurrence : result.index.symbolOccurrences) {
+    lesma::Type* shown = occurrence.flowSensitiveType != nullptr ? occurrence.flowSensitiveType
+                                                                 : occurrence.resolvedType;
+    if (occurrence.name == "handler" && shown != nullptr) {
+      declared = shown;
+      break;
+    }
+  }
+  ASSERT_NE(declared, nullptr);
+  ASSERT_TRUE(declared->is(BaseType::TY_UNION));
+  EXPECT_EQ(declared->toString(), "(func(int) -> int) | null");
+}
+
 TEST(AnalysisIndexTests, ImportedModulesAreIndexedDuringTypecheck) {
   AnalysisResult const result = analyzeFile(successTest("import_class_method.les"));
   ASSERT_FALSE(result.hasErrors());

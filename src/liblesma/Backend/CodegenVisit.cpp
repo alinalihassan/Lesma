@@ -179,8 +179,13 @@ auto Codegen::bindFunctionParameters(llvm::Function* f, lesma::Value* value, llv
     param->setName(paramName);
 
     Value* existingParam = findScopeSymbol(paramName, false);
+    // A function argument arrives as a pointer to its closure pair: that is the parameter's
+    // storage. A specialization's `T` parameter bound to a function type too.
     if (field->type != nullptr && field->type->is(BaseType::TY_FUNCTION) &&
-        existingParam != nullptr && existingParam->getStoresFuncValuePair()) {
+        existingParam != nullptr &&
+        (existingParam->getStoresFuncValuePair() ||
+         (retypeExisting && param->getType()->isPointerTy()))) {
+      existingParam->setStoresFuncValuePair(true);
       if (retypeExisting) {
         existingParam->setType(field->type);
       }

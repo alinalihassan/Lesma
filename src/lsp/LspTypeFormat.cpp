@@ -76,7 +76,10 @@ auto formatTypeName(Type* type, SymbolTable* rootScope) -> std::string {
     // (`Box<int> | null`, not `*Box<int> | null`). An alias (`JsonValue`) keeps its name.
     std::string out;
     for (Type* member : type->getUnionMembers()) {
-      out += (out.empty() ? "" : " | ") + formatTypeName(member, rootScope);
+      std::string const name = formatTypeName(member, rootScope);
+      // `(func(int) -> int) | null`: unparenthesized, `| null` would read as the result's.
+      out += (out.empty() ? "" : " | ") +
+             (member != nullptr && member->is(BaseType::TY_FUNCTION) ? "(" + name + ")" : name);
     }
     return out;
   }

@@ -456,6 +456,13 @@ class Typechecker final : public ASTVisitor {
   /** True when \p from can flow to \p to without precision loss. */
   auto isLosslesslyAssignableTo(Type* from, Type* to) -> bool;
   [[nodiscard]] static auto isSupportedUnionMemberType(Type* t) -> bool;
+  /** For `null` given where a function returning an optional is expected (`func() -> int?`):
+   * how an optional function is written. Empty otherwise. */
+  [[nodiscard]] static auto optionalFunctionHint(Type* from, Type* to) -> std::string;
+  /** Throws for a call of a union holding a function (`f(x)` with `f: (func(int) -> int)?`) that
+   * was not narrowed to the function. */
+  static auto rejectCallOfUnnarrowedFunctionUnion(llvm::SMRange span, const std::string& name,
+                                                  Type* unionType) -> void;
   [[nodiscard]] auto lookupUnionNarrowedType(const UnionNarrowingStableKey& key) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(Value* sym) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(const Expression* expr) const -> Type*;

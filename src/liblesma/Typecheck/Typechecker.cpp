@@ -844,8 +844,9 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
       if (!isLosslesslyAssignableTo(initType, declType)) {
         throw TypeCheckError(node->getSpan(),
                              "Variable initializer type {} is not assignable "
-                             "to declared type {}",
-                             initType->toString(), declType->toString());
+                             "to declared type {}{}",
+                             initType->toString(), declType->toString(),
+                             optionalFunctionHint(initType, declType));
       }
     } else {
       declType = initType;
@@ -1210,8 +1211,9 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     if (defaultType != nullptr && !isLosslesslyAssignableTo(defaultType, paramType)) {
       reportSignatureError(
           TypeCheckError(param->defaultVal->getSpan(),
-                         "Default value type {} is not assignable to parameter type {}",
-                         defaultType->toString(), paramType->toString()));
+                         "Default value type {} is not assignable to parameter type {}{}",
+                         defaultType->toString(), paramType->toString(),
+                         optionalFunctionHint(defaultType, paramType)));
     }
     paramTypes.push_back(paramType);
     paramFields.push_back(parameterField(param, paramType));
@@ -1356,8 +1358,9 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Va
     Type* paramType = typeAsPtrIfClassForOverload(nominalParamType);
     if (param->defaultVal != nullptr && !isLosslesslyAssignableTo(result->getType(), paramType)) {
       throw TypeCheckError(param->defaultVal->getSpan(),
-                           "Default value type {} is not assignable to parameter type {}",
-                           result->getType()->toString(), paramType->toString());
+                           "Default value type {} is not assignable to parameter type {}{}",
+                           result->getType()->toString(), paramType->toString(),
+                           optionalFunctionHint(result->getType(), paramType));
     }
     paramTypes.push_back(paramType);
     paramFields.push_back(parameterField(param, paramType));
@@ -1479,9 +1482,9 @@ void Typechecker::checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result
     throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
                          NAMEOF_ENUM(assignOp));
   } else if (!isLosslesslyAssignableTo(rhsType, targetType)) {
-    throw TypeCheckError(node->getSpan(), "Cannot assign type {} {} {}",
+    throw TypeCheckError(node->getSpan(), "Cannot assign type {} {} {}{}",
                          rhsType != nullptr ? rhsType->toString() : "void", target.description,
-                         targetType->toString());
+                         targetType->toString(), optionalFunctionHint(rhsType, targetType));
   }
 }
 
@@ -1756,8 +1759,9 @@ auto Typechecker::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
   }
   visitExprWithExpectedType(result, node->getValue(), expected);
   if (!isLosslesslyAssignableTo(result->getType(), expected)) {
-    throw TypeCheckError(node->getSpan(), "Return type does not match: expected {}, got {}",
-                         expected->toString(), result->getType()->toString());
+    throw TypeCheckError(node->getSpan(), "Return type does not match: expected {}, got {}{}",
+                         expected->toString(), result->getType()->toString(),
+                         optionalFunctionHint(result->getType(), expected));
   }
   return result;
 }
@@ -1809,8 +1813,9 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
       paramType = typeAsPtrIfClassForOverload(result->getType());
     } else if (!isLosslesslyAssignableTo(result->getType(), paramType)) {
       throw TypeCheckError(param->defaultVal->getSpan(),
-                           "Default value type {} is not assignable to parameter type {}",
-                           result->getType()->toString(), paramType->toString());
+                           "Default value type {} is not assignable to parameter type {}{}",
+                           result->getType()->toString(), paramType->toString(),
+                           optionalFunctionHint(result->getType(), paramType));
     }
     paramTypes.push_back(paramType);
     auto field =

@@ -1620,6 +1620,20 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
   throw noMatchingCallError(node, false, span, name, candidates, argTypes);
 }
 
+auto Typechecker::rejectCallOfUnnarrowedFunctionUnion(llvm::SMRange span, const std::string& name,
+                                                      Type* unionType) -> void {
+  if (unionType == nullptr || !unionType->is(BaseType::TY_UNION) ||
+      std::ranges::none_of(unionType->getUnionMembers(), [](Type* member) -> bool {
+        return member != nullptr && member->is(BaseType::TY_FUNCTION);
+      })) {
+    return;
+  }
+  throw TypeCheckError(span,
+                       "`{}` is a `{}`, not a function: check what it holds before calling it "
+                       "(`if {} != null {{ ... }}` or `if {} is ...`)",
+                       name, unionType->toString(), name, name);
+}
+
 auto Typechecker::functionWithSignatureErrorsNamed(const std::vector<Value*>& candidates,
                                                    Type* declaredInClass) const -> Value* {
   for (Value* candidate : candidates) {
@@ -1648,7 +1662,8 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
       holder != nullptr && holder->getType() != nullptr &&
       holder->getType()->is(BaseType::TY_UNION) &&
       (holder->getDeclarationKind() == ValueDeclarationKind::VARIABLE ||
-       holder->getDeclarationKind() == ValueDeclarationKind::PARAMETER)) {
+       holder->getDeclarationKind() == ValueDeclarationKind::PARAMETER ||
+       holder->isLoopVariable())) {
     if (Type* narrowed = lookupUnionNarrowedType(holder);
         narrowed != nullptr && narrowed->is(BaseType::TY_FUNCTION)) {
       markValueRead(holder);
@@ -1656,6 +1671,7 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
       node->setNarrowedCalleeType(narrowed);
       return result;
     }
+    rejectCallOfUnnarrowedFunctionUnion(node->getSpan(), name, holder->getType());
   }
   std::vector<Type*> argTypes = overloadArgTypesFromCall(result, node);
   if (visitListIntrinsicCall(result, node, argTypes)) {
@@ -1935,6 +1951,19 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
       result = visitCallOfFunctionValue(name, fieldType, fc);
       fc->setCallsFieldValue(true);
       return;
+    }
+    // An optional function field narrowed to its function (`if obj.f != null { obj.f(x) }`).
+    if (fieldType != nullptr && fieldType->is(BaseType::TY_UNION)) {
+      if (auto key = tryGetUnionNarrowingKey(node->getLeft()); key.has_value()) {
+        key->accessPath += "." + name;
+        if (Type* narrowed = lookupUnionNarrowedType(*key);
+            narrowed != nullptr && narrowed->is(BaseType::TY_FUNCTION)) {
+          result = visitCallOfFunctionValue(name, narrowed, fc);
+          fc->setCallsFieldValue(true);
+          fc->setNarrowedCalleeType(narrowed);
+          return;
+        }
+      }      rejectCallOfUnnarrowedFunctionUnion(span, name, fieldType);
     }
   }
   if (method == nullptr) {

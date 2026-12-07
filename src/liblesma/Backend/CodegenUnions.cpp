@@ -716,9 +716,12 @@ auto Codegen::emitUnionWrapValueToSlot(llvm::SMRange /*span*/, lesma::Value* val
   llvm::Value* tagPtr = builder->CreateStructGEP(st, destSlot, 0U, "union.tag.ptr");
   builder->CreateStore(llvm::ConstantInt::get(st->getElementType(0U), variantIndex), tagPtr);
   llvm::Value* payPtr = builder->CreateStructGEP(st, destSlot, 1U, "union.pay.ptr");
-  llvm::Value* v =
-      coerceToStorageType(val->getLlvmValue(), getStoredAggregateFieldLlvmType(val->getType()),
-                          /*isSigned=*/true, "union.pay");
+  llvm::Type* storedTy = getStoredAggregateFieldLlvmType(val->getType());
+  llvm::Value* raw = val->getLlvmValue();
+  if (storedTy == getFuncValuePairLlvmType()) {
+    raw = emitClosurePairValue(raw); // a function member is stored as its closure pair
+  }
+  llvm::Value* v = coerceToStorageType(raw, storedTy, /*isSigned=*/true, "union.pay");
   if (v == nullptr) {
     throw CodegenError({}, "Internal error: union payload store type mismatch");
   }

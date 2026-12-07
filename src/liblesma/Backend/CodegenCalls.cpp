@@ -315,6 +315,10 @@ void Codegen::emitFunctionFieldCall(std::unique_ptr<lesma::Value>& result, const
   }
   auto field = emitClassInstanceDataField(cls, receiver->getLlvmValue(), call->getName(),
                                           call->getSpan(), true);
+  if (Type* narrowed = call->getNarrowedCalleeType(); narrowed != nullptr) {
+    // An optional function field the typechecker narrowed to its function.
+    field = materializeNarrowedUnionValue(field.get(), narrowed, call->getName() + ".narrowed");
+  }
   auto binding = std::make_unique<Value>(call->getName(), field->getType(), field->getLlvmValue());
   binding->setClosureCalleeUsesEnvParameter(field->getClosureCalleeUsesEnvParameter());
   result = callThroughBinding(result, call, std::move(binding));

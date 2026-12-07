@@ -36,10 +36,6 @@ export class Matches {
   }
 }
 
-class Action {
-  let call: func(Matches) -> int
-}
-
 // What `Command.parse` made of the arguments.
 export enum Outcome {
   // A command to run with its arguments.
@@ -57,7 +53,7 @@ export class Command {
   var version = ""
   var params: list<Param> = []
   var commands: list<Command> = []
-  var action: Action? = null
+  var action: (func(Matches) -> int)? = null
 
   func new(name: str, summary: str) {
     self.name = name
@@ -97,7 +93,7 @@ export class Command {
 
   // What the command does; the handler's result is the program's exit code.
   func run(handler: func(Matches) -> int) -> Command {
-    self.action = Action(handler)
+    self.action = handler
     return self
   }
 
@@ -352,11 +348,10 @@ export class Command {
   }
 
   func invoke(matches: Matches) -> int {
-    let action = self.action
-    if action == null {
+    if self.action == null {
       return 2
     }
-    return action.call(matches)
+    return self.action(matches)
   }
 }
 

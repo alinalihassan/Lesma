@@ -159,6 +159,14 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
       return true;
     };
     auto matchSomeMember = [&](Type* arg) -> bool {
+      // `null` is the union's own `null` member: it binds no type parameter (`T?` with `null`
+      // leaves `T` to the other arguments).
+      if (arg->is(BaseType::TY_NULL) &&
+          llvm::any_of(formalTy->getUnionMembers(), [](Type* member) -> bool {
+            return member != nullptr && member->is(BaseType::TY_NULL);
+          })) {
+        return true;
+      }
       Type* pointee = arg->is(BaseType::TY_PTR) ? arg->getElementType() : nullptr;
       return llvm::any_of(formalTy->getUnionMembers(), [&](Type* member) -> bool {
         return (member != nullptr && member->is(BaseType::TY_CLASS) && pointee != nullptr &&

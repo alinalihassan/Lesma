@@ -692,8 +692,9 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
           if (!isLosslesslyAssignableTo(initType, fieldType)) {
             throw TypeCheckError(
                 field->getSpan(),
-                "Class field initializer type {} is not assignable to declared type {}",
-                initType->toString(), fieldType->toString());
+                "Class field initializer type {} is not assignable to declared type {}{}",
+                initType->toString(), fieldType->toString(),
+                optionalFunctionHint(initType, fieldType));
           }
         } else {
           fieldType = initType;

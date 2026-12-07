@@ -983,14 +983,22 @@ private:
       return formatTuple(formatTypes(type->getParams()));
     case TokenType::UNION_TYPE: {
       auto arms = type->getParams();
+      // A function member is parenthesized: `(func() -> int)?` is an optional function,
+      // `func() -> int?` a function returning an optional.
+      auto formatArm = [this](const TypeExpr* arm) -> Doc {
+        Doc doc = formatType(arm);
+        return arm->getType() == TokenType::FUNC_TYPE ? docs({docText("("), doc, docText(")")})
+                                                      : doc;
+      };
       // `T | null` (in either order) is written `T?`.
       if (arms.size() == 2U) {
         bool const firstIsNull = arms[0]->getType() == TokenType::NIL;
         if (firstIsNull != (arms[1]->getType() == TokenType::NIL)) {
-          return docs({formatType(arms[firstIsNull ? 1 : 0]), docText("?")});
+          return docs({formatArm(arms[firstIsNull ? 1 : 0]), docText("?")});
         }
       }
-      return docJoin(docText(" | "), formatTypes(arms));
+      return docJoin(docText(" | "),
+                     mapDocs(arms, [&](const auto& arm) { return formatArm(&*arm); }));
     }
     default:
       return docText(type->getName());

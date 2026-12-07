@@ -254,6 +254,35 @@ void Typechecker::warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to
                                 from->toString(), to->toString()));
 }
 
+auto Typechecker::optionalFunctionHint(Type* from, Type* to) -> std::string {
+  if (from == nullptr || to == nullptr || !from->is(BaseType::TY_NULL) ||
+      !to->is(BaseType::TY_FUNCTION)) {
+    return "";
+  }
+  Type* ret = to->getReturnType();
+  if (ret == nullptr || !ret->is(BaseType::TY_UNION) ||
+      std::ranges::none_of(ret->getUnionMembers(), [](Type* member) -> bool {
+        return member != nullptr && member->is(BaseType::TY_NULL);
+      })) {
+    return "";
+  }
+  std::vector<std::string> params;
+  for (Field* field : to->getFields()) {
+    params.push_back(field->type != nullptr ? field->type->toString() : "?");
+  }
+  std::vector<std::string> results;
+  for (Type* member : ret->getUnionMembers()) {
+    if (member != nullptr && !member->is(BaseType::TY_NULL)) {
+      results.push_back(member->toString());
+    }
+  }
+  std::string const function =
+      fmt::format("func({}) -> {}", llvm::join(params, ", "), llvm::join(results, " | "));
+  return fmt::format(" (`{}?` is a function whose result is optional; an optional function is "
+                     "written in parentheses: `({})?`)",
+                     function, function);
+}
+
 auto Typechecker::callDiagnosticTypeName(Type* type) -> std::string {
   type = classPointeeOrSelf(type);
   if (type == nullptr) {
