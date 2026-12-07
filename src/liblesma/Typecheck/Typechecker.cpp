@@ -293,6 +293,18 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
                                 rightPayload != nullptr ? rightPayload : rightTy, span);
         return types.primitive(BaseType::TY_BOOL);
       }
+      // `u == v` where `v`'s type is one of the union's members (`json == "x"`): equal when `u`
+      // holds that member and the two compare equal as that type.
+      bool const leftUnion = leftTy->is(BaseType::TY_UNION);
+      bool const rightUnion = rightTy->is(BaseType::TY_UNION);
+      if (leftUnion != rightUnion) {
+        Type* unionSide = leftUnion ? leftTy : rightTy;
+        Type* valueSide = leftUnion ? rightTy : leftTy;
+        if (rhsTypeIsUnionMember(unionSide, valueSide)) {
+          typecheckBinaryOpResult(op, valueSide, valueSide, span);
+          return types.primitive(BaseType::TY_BOOL);
+        }
+      }
     }
     if (leftTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) ||
         rightTy->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS})) {

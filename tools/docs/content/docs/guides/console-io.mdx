@@ -100,7 +100,7 @@ Printing a class that does not implement `Display` is a compile error.
 
 ## Formatting numbers
 
-Integers print in full. Floats print with up to six significant digits, drop trailing zeros, and switch to exponent notation for very large or very small values:
+Integers print in full. A float prints as the shortest text that reads back as the same number, as in JavaScript or Python: no trailing zeros, and exponent notation below `0.0001` and from `1e16` on:
 
 ```les
 print(3.14159265)
@@ -112,15 +112,15 @@ print(10 / 4)
 ```
 
 ```text
-3.14159
+3.14159265
 2
-0.3
-1.23457e+06
+0.30000000000000004
+1234567
 2.5
 2
 ```
 
-The last line is `2` because dividing two integers gives an integer.
+`0.1 + 0.2` is not exactly `0.3`: neither number has an exact binary representation, and the printed text shows the sum that was actually computed. The last line is `2` because dividing two integers gives an integer.
 
 There are no format specifiers. To show a fixed number of decimal places, round the value yourself with `round` from the [math module](/docs/guides/math):
 

@@ -1623,12 +1623,13 @@ export func print(num: uint8) {
 }
 
 /**
- * Prints a floating-point number followed by a newline.
+ * Prints a floating-point number followed by a newline: the shortest text that reads back as the
+ * same number (`0.1 + 0.2` prints 0.30000000000000004).
  *
  * @param num Floating-point value to print.
  */
 export func print(num: float) {
-  printf("%g\n", num)
+  print("${num}")
 }
 
 /**

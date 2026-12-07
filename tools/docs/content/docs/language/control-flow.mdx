@@ -200,7 +200,7 @@ checking an even day
 even
 ```
 
-Patterns can be integer, `bool` or string literals (a negative number such as `-1` works too), or enum variants. A string arm matches when the text is equal. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
+Patterns can be values or enum variants. A value arm matches when the subject `==` the value: integer, float, `bool` and string literals (a negative number such as `-1` works too), tuples, and on a union or an optional, `null` or a value of one of its member types. A string arm matches when the text is equal. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
 
 ```les
 enum Shape {
@@ -248,6 +248,31 @@ print(greet("de"))
 ```text
 bonjour
 ?
+```
+
+On a union, an arm matches when the subject holds that type and that value:
+
+```les
+func describe(value: int | str | null) -> str {
+  return match value {
+    null => "nothing"
+    0 => "the number zero"
+    "zero" => "the word zero"
+    else => "something else"
+  }
+}
+
+print(describe(0))
+print(describe("zero"))
+print(describe(null))
+print(describe(7))
+```
+
+```text
+the number zero
+the word zero
+nothing
+something else
 ```
 
 ## `return` and `exit`

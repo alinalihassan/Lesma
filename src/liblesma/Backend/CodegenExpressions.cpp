@@ -415,10 +415,9 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
       return nullptr;
     }
     Type* memberTy = unionTy->getUnionMembers()[*memberIndex];
-    if (!memberTy->isFloatingPoint() && !memberTy->isOneOf({BaseType::TY_NULL, BaseType::TY_INT,
-                                                            BaseType::TY_BOOL, BaseType::TY_PTR})) {
-      return nullptr;
-    }
+    bool const plainMember =
+        memberTy->isFloatingPoint() || memberTy->isOneOf({BaseType::TY_NULL, BaseType::TY_INT,
+                                                          BaseType::TY_BOOL, BaseType::TY_PTR});
     llvm::Function* parent = builder->GetInsertBlock()->getParent();
     llvm::Value* unionPtr =
         spillToSlot(unionValue->getLlvmValue(), getOrCreateLlvmType(unionTy), "union.cmp.slot");
@@ -437,6 +436,30 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
 
     builder->SetInsertPoint(activeBlock);
     llvm::Value* payload = emitUnionPayloadLoadFromSlot(unionPtr, unionTy, memberTy);
+    if (!plainMember) {
+      // `u == "x"`: the member's own `==` (a class's operator, an enum's variants, a tuple's
+      // elements) on the payload, which both sides only borrow until the arms meet.
+      auto lhs = std::make_unique<Value>("", memberTy, payload);
+      auto rhs = std::make_unique<Value>(*scalarValue);
+      rhs->setArcOwnedValue(false);
+      auto cmp = emitBinaryOpOnValues(node, std::move(lhs), std::move(rhs));
+      if (cmp == nullptr || cmp->getLlvmValue() == nullptr ||
+          !cmp->getLlvmValue()->getType()->isIntegerTy(1)) {
+        throw CodegenError(node->getSpan(), "Cannot compare {} with {}", memberTy->toString(),
+                           scalarValue->getType()->toString());
+      }
+      llvm::BasicBlock* activeIncoming = builder->GetInsertBlock();
+      builder->CreateBr(mergeBlock);
+      builder->SetInsertPoint(inactiveBlock);
+      builder->CreateBr(mergeBlock);
+      builder->SetInsertPoint(mergeBlock);
+      llvm::PHINode* phi = builder->CreatePHI(builder->getInt1Ty(), 2U, "union.cmp.member");
+      phi->addIncoming(cmp->getLlvmValue(), activeIncoming);
+      phi->addIncoming(builder->getInt1(!isEqual), inactiveBlock);
+      releaseOwnedTemporary(scalarValue);
+      releaseOwnedTemporary(unionValue);
+      return makeBoolCompareResult(phi);
+    }
     auto scalarCasted = cast(result, node->getSpan(), scalarValue, memberTy);
     llvm::Value* payloadEq = memberTy->isFloatingPoint()
                                  ? builder->CreateFCmpOEQ(payload, scalarCasted->getLlvmValue())
@@ -518,6 +541,9 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
       if (auto unionCmp = emitUnionEquality(node, left.get(), right.get())) {
         return unionCmp;
       }
+      if (auto tupleCmp = emitTupleEquality(node, left.get(), right.get())) {
+        return tupleCmp;
+      }
       if (lty->is(BaseType::TY_PTR) && rty->is(BaseType::TY_INT)) {
         llvm::Value* lv = builder->CreatePtrToInt(left->getLlvmValue(), builder->getInt64Ty());
         return makeBoolCompareResult(builder->CreateICmp(identity, lv, right->getLlvmValue()));
@@ -598,6 +624,46 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
 
   throw CodegenError(node->getSpan(), "Operator {} is not supported for types {} and {}",
                      NAMEOF_ENUM(op), left->getType()->toString(), right->getType()->toString());
+}
+
+auto Codegen::emitTupleEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+    -> std::unique_ptr<lesma::Value> {
+  if (left == nullptr || right == nullptr || left->getType() == nullptr ||
+      right->getType() == nullptr || !left->getType()->is(BaseType::TY_TUPLE) ||
+      !right->getType()->is(BaseType::TY_TUPLE) || left->getLlvmValue() == nullptr ||
+      right->getLlvmValue() == nullptr) {
+    return nullptr;
+  }
+  std::vector<Field*> const leftFields = left->getType()->getFields();
+  std::vector<Field*> const rightFields = right->getType()->getFields();
+  if (leftFields.size() != rightFields.size()) {
+    throw CodegenError(node->getSpan(), "Cannot compare tuples of types {} and {}",
+                       left->getType()->toString(), right->getType()->toString());
+  }
+  // `==` holds when every element is equal, `!=` when any element differs.
+  bool const isEqual = node->getOperator() == TokenType::EQUAL_EQUAL;
+  llvm::Value* combined = builder->getInt1(isEqual);
+  for (size_t i = 0; i < leftFields.size(); ++i) {
+    auto const index = static_cast<unsigned>(i);
+    // The elements are borrowed from the tuples, which are released below.
+    auto lhs = std::make_unique<Value>(
+        "", leftFields[i]->type,
+        builder->CreateExtractValue(left->getLlvmValue(), index, "tuple.cmp.left"));
+    auto rhs = std::make_unique<Value>(
+        "", rightFields[i]->type,
+        builder->CreateExtractValue(right->getLlvmValue(), index, "tuple.cmp.right"));
+    auto element = emitBinaryOpOnValues(node, std::move(lhs), std::move(rhs));
+    if (element == nullptr || element->getLlvmValue() == nullptr ||
+        !element->getLlvmValue()->getType()->isIntegerTy(1)) {
+      throw CodegenError(node->getSpan(), "Cannot compare tuple elements of types {} and {}",
+                         leftFields[i]->type->toString(), rightFields[i]->type->toString());
+    }
+    combined = isEqual ? builder->CreateAnd(combined, element->getLlvmValue(), "tuple.cmp.eq")
+                       : builder->CreateOr(combined, element->getLlvmValue(), "tuple.cmp.ne");
+  }
+  releaseOwnedTemporary(left);
+  releaseOwnedTemporary(right);
+  return makeBoolCompareResult(combined);
 }
 
 auto Codegen::comparisonPredicate(TokenType op, lesma::Type* type) -> llvm::CmpInst::Predicate {
@@ -1278,8 +1344,13 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
   // Cache Types to prevent dangling pointers when result is reassigned
   if (node->getType() == TokenType::DOUBLE) {
     auto* type = types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
-    result = std::make_unique<Value>(
-        "", type, ConstantFP::get(theModule->getContext(), APFloat(std::stod(node->getValue()))));
+    // The nearest double, subnormals (`5e-324`) and overflow to infinity included: std::stod
+    // threw on both, which ended the compiler.
+    APFloat value(APFloat::IEEEdouble());
+    if (!value.convertFromString(node->getValue(), APFloat::rmNearestTiesToEven)) {
+      throw CodegenError(node->getSpan(), "Invalid float literal {}", node->getValue());
+    }
+    result = std::make_unique<Value>("", type, ConstantFP::get(theModule->getContext(), value));
   } else if (node->getType() == TokenType::INTEGER) {
     // Above INT64_MAX a literal is a `uint64` (see the typechecker); the bits are the same.
     bool const isSigned = !integerLiteralNeedsUnsigned64(node->getValue());
@@ -1416,7 +1487,8 @@ auto Codegen::emitCompoundSubscriptNewValue(std::unique_ptr<lesma::Value>& resul
                                             lesma::Value* currentElem, lesma::Value* rhs)
     -> std::unique_ptr<lesma::Value> {
   TokenType const binOp = compoundAssignBinaryOperator(compoundOp);
-  if (binOp == TokenType::NULL_TOKEN) {
+  auto const operatorName = OperatorUtils::getBinaryOperatorName(binOp);
+  if (binOp == TokenType::NULL_TOKEN || !operatorName.has_value()) {
     throw CodegenError(span, "Invalid compound operator: {}", NAMEOF_ENUM(compoundOp));
   }
   bool const isShift = binOp == TokenType::SHIFT_LEFT || binOp == TokenType::SHIFT_RIGHT;
@@ -1441,11 +1513,8 @@ auto Codegen::emitCompoundSubscriptNewValue(std::unique_ptr<lesma::Value>& resul
       return bitwise;
     }
   }
-  if (auto operatorName = OperatorUtils::getBinaryOperatorName(binOp); operatorName.has_value()) {
-    return callMethodByName(result, span, left.get(), std::string{*operatorName}, {right.get()});
-  }
-  throw CodegenError(span, "Operator {} is not supported for compound subscript assignment",
-                     NAMEOF_ENUM(compoundOp));
+  // Every compound operator has an overloadable operator method (`v[i] += x` on a class).
+  return callMethodByName(result, span, left.get(), std::string{*operatorName}, {right.get()});
 }
 
 auto Codegen::emitCompoundAssign(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
