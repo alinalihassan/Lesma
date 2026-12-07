@@ -1,10 +1,18 @@
 name: Build
 
+# Changes that cannot change what ships (the docs site and its workflow, the playground, the
+# top-level Markdown files) skip this workflow; docs.yaml checks the docs examples instead.
 on:
   push:
     branches: [ main, dev ]
+    paths-ignore: &docs-only
+      - tools/docs/**
+      - tools/playground/**
+      - '*.md'
+      - .github/workflows/docs.yaml
   pull_request:
     branches: [ main, dev ]
+    paths-ignore: *docs-only
 
 # A new push to a pull request cancels its previous run. Pushes to a branch run one at a time and
 # always finish (a newer push waiting replaces an older one waiting), so each release run sees the
@@ -60,69 +68,90 @@ jobs:
           path: notes.md
           if-no-files-found: ignore
 
-  toolchain:
-    name: LLVM toolchain
-    runs-on: macos-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Locate the LLVM toolchain
-        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
-
-      - name: Cache the LLVM toolchain
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.LESMA_LLVM_PREFIX }}
-          key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
-
-      - name: Install build tools
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: brew install cmake ninja
-
-      # Slow only the first time (or when tools/llvm/toolchain.env or the script changes).
-      - name: Build LLVM and LLD
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: ./scripts/build-llvm.sh
-
+  # The macOS archive (arm64): the release build and its tests.
   build:
     name: Build
-    needs: [ version, toolchain ]
+    needs: version
     runs-on: macos-latest
+    env: &macos-env
+      HOMEBREW_NO_ENV_HINTS: 1
+      HOMEBREW_NO_ANALYTICS: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-binary-cache
+      CCACHE_DIR: ${{ github.workspace }}/../ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_MAXSIZE: 500M
 
     steps:
-      - name: Checkout
+      - &checkout
+        name: Checkout
         uses: actions/checkout@v5
-        with:
-          submodules: recursive
 
-      - name: Unshallow vcpkg submodule
-        run: git -C vcpkg fetch --unshallow
+      # A treeless clone of the pinned commit: seconds instead of the full history's ~45.
+      - &checkout-vcpkg
+        name: Check out vcpkg
+        run: ./scripts/checkout-vcpkg.sh
 
-      - name: Install build tools
-        env:
-          HOMEBREW_NO_ENV_HINTS: 1
-          HOMEBREW_NO_ANALYTICS: 1
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-        run: brew install cmake ninja
+      - &macos-tools
+        name: Install build tools
+        run: |
+          missing=()
+          for tool in cmake ninja ccache; do
+            command -v "$tool" > /dev/null || missing+=("$tool")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            brew install "${missing[@]}"
+          fi
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR"
+          {
+            echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)"
+            echo "VCPKG_COMMIT=$(git rev-parse HEAD:vcpkg)"
+          } >> "$GITHUB_ENV"
 
-      # The pinned, static LLVM and LLD (built once by the toolchain job).
-      - name: Locate the LLVM toolchain
-        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
-
-      - name: Restore the LLVM toolchain
+      # The pinned, static LLVM and LLD: slow to build (only when tools/llvm/toolchain.env or the
+      # script changes), so saved as soon as it is built.
+      - &restore-llvm
+        name: Restore the LLVM toolchain
+        id: llvm
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
-          fail-on-cache-miss: true
+
+      - &build-llvm
+        name: Build LLVM and LLD
+        if: steps.llvm.outputs.cache-hit != 'true'
+        run: ./scripts/build-llvm.sh
+
+      - &save-llvm
+        name: Save the LLVM toolchain
+        if: steps.llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LESMA_LLVM_PREFIX }}
+          key: ${{ steps.llvm.outputs.cache-primary-key }}
+
+      # vcpkg's packages, built once per manifest and vcpkg commit instead of on every configure.
+      - name: Restore vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-macos-release-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'tools/llvm/toolchain.env') }}
+
+      # The compiler's own objects (ccache). Only pushes to dev save it, so pull requests start from
+      # dev's and do not crowd the cache.
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-release-${{ github.sha }}
+          restore-keys: ccache-macos-release-
 
       # The C runtime of WebAssembly programs (`lesma compile --target wasm`), shipped with the
       # compiler; building it installs the Emscripten SDK, so it is cached. Node runs those tests.
       - name: Locate the WebAssembly runtime
-        run: echo "LESMA_WASM_RUNTIME_PREFIX=$(./scripts/build-wasm-runtime.sh --prefix)" >> $GITHUB_ENV
+        run: echo "LESMA_WASM_RUNTIME_PREFIX=$(./scripts/build-wasm-runtime.sh --prefix)" >> "$GITHUB_ENV"
 
       - name: Cache the WebAssembly runtime
         id: wasm-runtime
@@ -140,16 +169,29 @@ jobs:
         with:
           node-version: 24
 
-      - name: Bootstrap vcpkg
-        run: ./vcpkg/bootstrap-vcpkg.sh
+      - &bootstrap-vcpkg
+        name: Bootstrap vcpkg
+        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
 
       - name: Configure
         env:
           LESMA_RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: cmake --preset Release_Dist_CI
 
       - name: Build
-        run: cmake --build --preset Release_Dist_CI
+        run: |
+          ccache --zero-stats
+          cmake --build --preset Release_Dist_CI
+          ccache --show-stats
+
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-release-${{ github.sha }}
 
       - name: Check the release version
         if: needs.version.outputs.release == 'true'
@@ -193,24 +235,20 @@ jobs:
     env:
       TOOLCHAIN_DIR: ${{ github.workspace }}/../toolchain
       VCPKG_CACHE_DIR: ${{ github.workspace }}/../vcpkg-binary-cache
+      CCACHE_DIR: ${{ github.workspace }}/../ccache
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - name: Unshallow vcpkg submodule
-        run: git -C vcpkg fetch --unshallow
+      - *checkout
+      - *checkout-vcpkg
 
       - name: Locate the toolchains
         run: |
-          mkdir -p "$TOOLCHAIN_DIR" "$VCPKG_CACHE_DIR"
+          mkdir -p "$TOOLCHAIN_DIR" "$VCPKG_CACHE_DIR" "$CCACHE_DIR"
           {
             echo "LESMA_LLVM_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-llvm.sh --prefix)"
             echo "LESMA_WASM_RUNTIME_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-wasm-runtime.sh --prefix)"
             echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
-            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=4 -e CMAKE_BUILD_PARALLEL_LEVEL=4 -e LESMA_RELEASE_VERSION -w /src lesma-linux"
+            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -v $CCACHE_DIR:/ccache -e CCACHE_DIR=/ccache -e CCACHE_BASEDIR=/src -e CCACHE_MAXSIZE=500M -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=4 -e CMAKE_BUILD_PARALLEL_LEVEL=4 -e LESMA_RELEASE_VERSION -w /src lesma-linux"
           } >> "$GITHUB_ENV"
           # The image copies extra CA certificates from the host for scripts/linux.sh; none here.
           touch tools/linux/host-ca.pem
@@ -269,59 +307,80 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.VCPKG_CACHE_DIR }}
-          key: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**') }}
           restore-keys: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-
+
+      - name: Restore the compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: ccache-linux-${{ matrix.arch }}-
 
       - name: Build, test and package
         env:
           LESMA_RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: $IN_IMAGE tools/linux/ci.sh build
 
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-${{ matrix.arch }}-${{ github.sha }}
+
       - uses: actions/upload-artifact@v7
         with:
           name: lesma-linux-${{ matrix.arch }}
           path: ${{ github.workspace }}/build/Release/Lesma*.tar.gz
 
+  # The ASan/LSan build and the suite under it; needs no release version, so it starts at once.
   memory:
     name: Memory
-    needs: toolchain
     runs-on: macos-latest
+    env: *macos-env
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
+      - *checkout
+      - *checkout-vcpkg
+      - *macos-tools
+      - *restore-llvm
+      - *build-llvm
+      - *save-llvm
+
+      - name: Restore vcpkg packages
+        uses: actions/cache@v4
         with:
-          submodules: recursive
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-macos-asan-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'tools/llvm/toolchain.env') }}
 
-      - name: Unshallow vcpkg submodule
-        run: git -C vcpkg fetch --unshallow
-
-      - name: Install build tools
-        env:
-          HOMEBREW_NO_ENV_HINTS: 1
-          HOMEBREW_NO_ANALYTICS: 1
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-        run: brew install cmake ninja
-
-      # The pinned, static LLVM and LLD (built once by the toolchain job).
-      - name: Locate the LLVM toolchain
-        run: echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)" >> $GITHUB_ENV
-
-      - name: Restore the LLVM toolchain
+      - name: Restore the compiler cache
         uses: actions/cache/restore@v4
         with:
-          path: ${{ env.LESMA_LLVM_PREFIX }}
-          key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
-          fail-on-cache-miss: true
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-asan-${{ github.sha }}
+          restore-keys: ccache-macos-asan-
 
-      - name: Bootstrap vcpkg
-        run: ./vcpkg/bootstrap-vcpkg.sh
+      - *bootstrap-vcpkg
 
       - name: Configure Debug_Asan
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: cmake --preset Debug_Asan
 
       - name: Build Debug_Asan
-        run: cmake --build --preset Debug_Asan
+        run: |
+          ccache --zero-stats
+          cmake --build --preset Debug_Asan
+          ccache --show-stats
+
+      - name: Save the compiler cache
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-macos-asan-${{ github.sha }}
 
       - name: Run ARC zero-at-exit checks
         env:

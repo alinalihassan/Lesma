@@ -7,7 +7,7 @@ ARG LLVM_VERSION=23
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl gnupg git cmake ninja-build pkg-config zip unzip tar python3 perl \
+      ca-certificates curl gnupg git cmake ninja-build pkg-config zip unzip tar python3 perl ccache \
       build-essential libstdc++-12-dev \
     && rm -rf /var/lib/apt/lists/*
 
