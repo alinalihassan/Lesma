@@ -394,7 +394,65 @@ auto Codegen::programMayStartThreads() const -> bool {
   return std::ranges::find(*importedModules, threadModule) != importedModules->end();
 }
 
+auto Codegen::getOrCreateThreadExitHook() -> llvm::GlobalVariable* {
+  std::string const name{codegen::runtime::THREAD_EXIT_HOOK};
+  if (llvm::GlobalVariable* existing = theModule->getGlobalVariable(name, true)) {
+    return existing;
+  }
+  auto* hook = new llvm::GlobalVariable(*theModule, getFuncValuePairLlvmType(), false,
+                                        llvm::GlobalValue::ExternalLinkage, nullptr, name);
+  hook->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  return hook;
+}
+
+auto Codegen::emitSetThreadExitHook(llvm::Value* closure) -> void {
+  // Kept for the rest of the program: its environment (if any) is never released.
+  llvm::Value* pair = emitClosurePairValue(closure);
+  emitArcRefcount(builder->CreateExtractValue(pair, {1U}, "exit.hook.env"), /*release=*/false);
+  builder->CreateStore(pair, getOrCreateThreadExitHook());
+}
+
+auto Codegen::emitThreadExitHookCall() -> llvm::Value* {
+  if (!programMayStartThreads()) {
+    return builder->getTrue();
+  }
+  // As __lesma_thread_entry calls a closure.
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  auto& ctx = theModule->getContext();
+  llvm::Type* i1 = builder->getInt1Ty();
+  llvm::Value* pair =
+      builder->CreateLoad(getFuncValuePairLlvmType(), getOrCreateThreadExitHook(), "exit.hook");
+  llvm::Value* code = builder->CreateExtractValue(pair, {0U}, "exit.hook.code");
+  llvm::Value* env = builder->CreateExtractValue(pair, {1U}, "exit.hook.env");
+  llvm::Value* usesEnv = builder->CreateExtractValue(pair, {2U}, "exit.hook.uses_env");
+  llvm::BasicBlock* entry = builder->GetInsertBlock();
+  auto* callBlock = llvm::BasicBlock::Create(ctx, "exit.hook.call", parentFn);
+  auto* withEnv = llvm::BasicBlock::Create(ctx, "exit.hook.env", parentFn);
+  auto* noEnv = llvm::BasicBlock::Create(ctx, "exit.hook.noenv", parentFn);
+  auto* done = llvm::BasicBlock::Create(ctx, "exit.hook.done", parentFn);
+  builder->CreateCondBr(builder->CreateIsNull(code), done, callBlock);
+  builder->SetInsertPoint(callBlock);
+  builder->CreateCondBr(usesEnv, withEnv, noEnv);
+  builder->SetInsertPoint(withEnv);
+  llvm::Value* withEnvResult =
+      builder->CreateCall(llvm::FunctionType::get(i1, {builder->getPtrTy()}, false), code, {env});
+  builder->CreateBr(done);
+  builder->SetInsertPoint(noEnv);
+  llvm::Value* noEnvResult = builder->CreateCall(llvm::FunctionType::get(i1, {}, false), code, {});
+  builder->CreateBr(done);
+  builder->SetInsertPoint(done);
+  auto* quiet = builder->CreatePHI(i1, 3U, "exit.quiet");
+  quiet->addIncoming(builder->getTrue(), entry);
+  quiet->addIncoming(withEnvResult, withEnv);
+  quiet->addIncoming(noEnvResult, noEnv);
+  return quiet;
+}
+
 auto Codegen::defineArcThreadsActiveFlag() -> void {
+  if (programMayStartThreads()) {
+    getOrCreateThreadExitHook()->setInitializer(
+        llvm::Constant::getNullValue(getFuncValuePairLlvmType()));
+  }
   llvm::GlobalVariable* flag = getOrCreateArcThreadsActiveFlag();
   flag->setInitializer(builder->getInt8(0));
   // A program without the `thread` module never sets the flag: its module reads it as the

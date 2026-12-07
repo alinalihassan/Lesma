@@ -246,9 +246,13 @@ void Codegen::emitMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp*
                              lesma::Value* receiver, const FuncCall* method) {
   auto args = evaluateCallArgs(result, method);
   setDebugLoc(node->getSpan());
+  auto const overwrittenDefaults = loadFieldDefaultsBeforeDelegation(node, method);
   result = callMethodByName(result, node->getSpan(), receiver, method->getName(), args.values,
                             args.explicitTypes, method->getResolvedSymbol(), method);
   emitReleaseOwnedCallArgs(args.values, method->getResolvedSymbol());
+  for (auto const& [type, value] : overwrittenDefaults) {
+    emitReleaseLoadedValue(type, value);
+  }
 }
 
 void Codegen::emitClassStaticMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
@@ -1245,10 +1249,8 @@ auto Codegen::emitUnionClassMethodDispatch(std::unique_ptr<lesma::Value>& result
     }
   }
   // Each member's call borrowed the object, so a temporary union (`pick().name()`) is released
-  // here, as a class receiver is, unless the result may point into it.
-  if (!TypeUtils::mayBorrowRawStorage(out->getType())) {
-    releaseOwnedTemporary(unionValue);
-  }
+  // here, as a class receiver is, or at the end of the statement if the result may point into it.
+  releaseOrDeferOwnedTemporary(unionValue, TypeUtils::mayBorrowRawStorage(out->getType()));
   return out;
 }
 
@@ -1547,8 +1549,9 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
                              lastCalledFunctionSymbol != nullptr ? lastCalledFunctionSymbol
                                                                  : resolvedCallee,
                              /*conversionsBorrow=*/true);
-    if (!staticCall && !TypeUtils::mayBorrowRawStorage(resultValue->getType())) {
-      releaseOwnedTemporary(receiver);
+    if (!staticCall) {
+      releaseOrDeferOwnedTemporary(receiver,
+                                   TypeUtils::mayBorrowRawStorage(resultValue->getType()));
     }
     return resultValue;
   }
@@ -1647,8 +1650,8 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
   for (lesma::Value* arg : args) {
     releaseOwnedTemporary(arg);
   }
-  if (!staticCall && receiverPassedAsIs && !TypeUtils::mayBorrowRawStorage(returnTy)) {
-    releaseOwnedTemporary(receiver);
+  if (!staticCall && receiverPassedAsIs) {
+    releaseOrDeferOwnedTemporary(receiver, TypeUtils::mayBorrowRawStorage(returnTy));
   }
   return methodResult;
 }

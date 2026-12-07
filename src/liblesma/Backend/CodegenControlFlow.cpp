@@ -429,7 +429,9 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
     emitRet(nullptr);
     return result;
   }
+  size_t const temporaries = statementTemporaryMark();
   result = node->getValue()->accept(*this);
+  finishReturnTemporaries(temporaries, declaredReturnType);
   if (result->getType() != nullptr && result->getType()->is(BaseType::TY_VOID) &&
       builder->getCurrentFunctionReturnType()->isVoidTy()) {
     // `return f()` with a `void` result (`return self.items[0]` in `Box<void>`): evaluated
@@ -511,6 +513,16 @@ auto Codegen::visit(const Defer* node) -> std::unique_ptr<lesma::Value> {
 auto Codegen::runDeferredStatements(std::vector<Statement*> const& stmts) -> void {
   for (Statement* stmt : llvm::reverse(stmts)) {
     stmt->accept(*this);
+  }
+}
+
+auto Codegen::finishReturnTemporaries(size_t mark, lesma::Type* returnType) -> void {
+  // `return "${x}".cstr()`: the result may point into a temporary of the statement, which must
+  // then outlive the function; it is given up (as before), not released at the return.
+  if (TypeUtils::mayBorrowRawStorage(returnType)) {
+    abandonStatementTemporaries(mark);
+  } else {
+    releaseStatementTemporaries(mark);
   }
 }
 

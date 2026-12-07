@@ -609,6 +609,7 @@ auto Codegen::defineSpecializedMethodOrStub(std::unique_ptr<lesma::Value>& resul
       deferBaselineStack.pop();
     }
     arcOwnedSlotFrames.resize(arcFrameDepth);
+    statementTemporaryFrames.resize(arcFrameDepth);
     arcOwnedSlotFrameExits.resize(arcFrameExitDepth);
     while (breakBlocks.size() > breakDepth) {
       breakBlocks.pop();
@@ -1519,6 +1520,15 @@ auto Codegen::run() -> void {
   emitReleaseCurrentArcOwnedSlots();
   llvm::Function* cleanupFn = getOrCreateModuleCleanupFunction();
   if (isMain) {
+    // Worker threads that wait for work are stopped first. A task that still runs may use any
+    // module variable: then they are left alone (the program ends without waiting for it, and
+    // the live-object count of --arc-debug would mean nothing).
+    llvm::Value* quiet = emitThreadExitHookCall();
+    auto* releaseBlock = createBlock("exit.release", topLevelFunc);
+    auto* busyBlock = createBlock("exit.busy", topLevelFunc);
+    auto* returnBlock = createBlock("exit.return", topLevelFunc);
+    builder->CreateCondBr(quiet, releaseBlock, busyBlock);
+    builder->SetInsertPoint(releaseBlock);
     emitCallPendingModuleFinis();
     emitCallPendingModuleInits();
     if (cleanupFn != nullptr) {
@@ -1527,6 +1537,14 @@ auto Codegen::run() -> void {
     if (emitArcDebug) {
       builder->CreateCall(getOrCreateArcDebugReportFunction());
     }
+    builder->CreateBr(returnBlock);
+    builder->SetInsertPoint(busyBlock);
+    if (emitArcDebug) {
+      emitPrintf({builder->CreateGlobalString(
+          "[arc] live objects: not counted (tasks were still running)\n", "arc.debug.busy")});
+    }
+    builder->CreateBr(returnBlock);
+    builder->SetInsertPoint(returnBlock);
   }
   builder->CreateRet(ConstantInt::getSigned(builder->getInt64Ty(), 0));
   popArcOwnedSlotFrame(false);
@@ -1613,7 +1631,8 @@ auto Codegen::prepareProgramModules() -> void {
     return name == "main" || name == llvm::StringRef(codegen::runtime::PROGRAM_ARGC) ||
            name == llvm::StringRef(codegen::runtime::PROGRAM_ARGV) ||
            name == llvm::StringRef(codegen::runtime::PROGRAM_ARG) ||
-           name == llvm::StringRef(codegen::runtime::ARC_THREADS_ACTIVE);
+           name == llvm::StringRef(codegen::runtime::ARC_THREADS_ACTIVE) ||
+           name == llvm::StringRef(codegen::runtime::THREAD_EXIT_HOOK);
   });
   bool const shippedStdlibIr =
       llvm::any_of(programState->stdlibObjects,

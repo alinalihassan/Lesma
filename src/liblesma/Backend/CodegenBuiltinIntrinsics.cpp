@@ -37,6 +37,7 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   ThreadSpawn,
   ThreadJoin,
   ThreadDetach,
+  ThreadAtExit,
   CpuCount,
   Atomic,
   CoroResume,
@@ -64,6 +65,7 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__thread_spawn", BuiltinIntrinsicKind::ThreadSpawn},
       {"__thread_join", BuiltinIntrinsicKind::ThreadJoin},
       {"__thread_detach", BuiltinIntrinsicKind::ThreadDetach},
+      {"__thread_at_exit", BuiltinIntrinsicKind::ThreadAtExit},
       {"__cpu_count", BuiltinIntrinsicKind::CpuCount},
       {"__coro_resume", BuiltinIntrinsicKind::CoroResume},
       {"__coro_begin", BuiltinIntrinsicKind::CoroBegin},
@@ -134,6 +136,12 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     }
     return std::make_unique<Value>("", types.integer(64, true, builder->getInt64Ty()),
                                    emitThreadSpawn(paramsLLVM[0]));
+  case BuiltinIntrinsicKind::ThreadAtExit:
+    if (paramsLLVM.size() != 1U || paramsLLVM[0] == nullptr) {
+      throw CodegenError(node->getSpan(), "__thread_at_exit expects one closure");
+    }
+    emitSetThreadExitHook(paramsLLVM[0]);
+    return makeVoidValue();
   case BuiltinIntrinsicKind::ThreadJoin:
   case BuiltinIntrinsicKind::ThreadDetach:
     if (paramsLLVM.size() != 1U) {

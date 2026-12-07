@@ -530,9 +530,140 @@ auto Codegen::emitReleaseTrackedSlot(const ArcTrackedSlot& tracked) -> void {
 auto Codegen::pushArcOwnedSlotFrame() -> void {
   arcOwnedSlotFrames.emplace_back();
   arcOwnedSlotFrameExits.emplace_back();
+  statementTemporaryFrames.emplace_back();
+}
+
+auto Codegen::releaseOrDeferOwnedTemporary(lesma::Value* value, bool resultMayBorrow) -> void {
+  if (resultMayBorrow) {
+    deferOwnedTemporary(value);
+  } else {
+    releaseOwnedTemporary(value);
+  }
+}
+
+auto Codegen::deferOwnedTemporary(lesma::Value* value) -> void {
+  // `"${port}".cstr()`, `Session(url).header(...)`: the result may point into the temporary's
+  // raw storage, so it cannot be released after the call; it leaked before. It lives in a slot
+  // of the function's until the end of the statement (finishStatementTemporaries). The slot is
+  // also registered with the function's ARC frame, so a `return` in the middle of the statement
+  // (or in an `if` whose condition made it) releases it as well.
+  if (value == nullptr || !value->getArcOwnedValue() || value->getLlvmValue() == nullptr ||
+      value->getType() == nullptr || !TypeUtils::containsArcManagedValue(value->getType()) ||
+      value->getStoresFuncValuePair() || statementTemporaryFrames.empty() ||
+      arcOwnedSlotFrames.empty() || builder->GetInsertBlock() == nullptr ||
+      builder->GetInsertBlock()->hasTerminator()) {
+    return;
+  }
+  StatementTemporaryFrame& frame = statementTemporaryFrames.back();
+  llvm::Function* fn = builder->GetInsertBlock()->getParent();
+  if (frame.function == nullptr) {
+    frame.function = fn;
+  } else if (frame.function != fn) {
+    return; // not a statement of the frame's function: it stays alive
+  }
+  lesma::Type* type = value->getType();
+  llvm::Type* slotTy = getStoredAggregateFieldLlvmType(type);
+  if (slotTy == nullptr || slotTy != value->getLlvmValue()->getType()) {
+    return; // not a plain stored value: it stays alive
+  }
+  auto* slot = createAllocaInEntry(fn, slotTy, "temp.slot");
+  registerArcOwnedSlot(slot, type); // null at the entry, released at every exit
+  // A statement that runs again (in a loop) and kept its temporaries (keepStatementTemporaries)
+  // releases the previous run's here.
+  emitReleaseTrackedSlot(ArcTrackedSlot{slot, type});
+  builder->CreateStore(value->getLlvmValue(), slot);
+  value->setArcOwnedValue(false);
+  frame.pending.push_back(StatementTemporary{slot, type});
+}
+
+auto Codegen::statementTemporaryMark() -> size_t {
+  if (statementTemporaryFrames.empty()) {
+    return 0U;
+  }
+  StatementTemporaryFrame& frame = statementTemporaryFrames.back();
+  if (frame.function == nullptr && builder->GetInsertBlock() != nullptr) {
+    frame.function = builder->GetInsertBlock()->getParent();
+  }
+  return frame.pending.size();
+}
+
+auto Codegen::releaseStatementTemporaries(size_t mark) -> void {
+  if (statementTemporaryFrames.empty()) {
+    return;
+  }
+  auto& pending = statementTemporaryFrames.back().pending;
+  bool const reachable =
+      builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator();
+  while (pending.size() > mark) {
+    StatementTemporary const temp = pending.back();
+    pending.pop_back();
+    if (reachable) { // else every path left the function, whose exits released it
+      emitReleaseTrackedSlot(ArcTrackedSlot{temp.slot, temp.type});
+      builder->CreateStore(llvm::Constant::getNullValue(temp.slot->getAllocatedType()), temp.slot);
+    }
+  }
+}
+
+auto Codegen::abandonStatementTemporaries(size_t mark) -> void {
+  if (statementTemporaryFrames.empty()) {
+    return;
+  }
+  auto& pending = statementTemporaryFrames.back().pending;
+  bool const reachable =
+      builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator();
+  while (pending.size() > mark) {
+    if (reachable) {
+      builder->CreateStore(llvm::Constant::getNullValue(pending.back().slot->getAllocatedType()),
+                           pending.back().slot);
+    }
+    pending.pop_back();
+  }
+}
+
+auto Codegen::finishStatementTemporaries(size_t mark, const Statement* stmt) -> void {
+  BorrowedStore stored = std::exchange(statementBorrowedStore, BorrowedStore::None);
+  if (statementTemporaryFrames.empty() || statementTemporaryFrames.back().pending.size() <= mark) {
+    return;
+  }
+  // `let p = "${x}".cstr()`: the variable may point into a temporary of the statement, which
+  // then lives as long as the variable can be used: until the statement runs again or the
+  // function returns (a module's variable, for good).
+  if (const auto* decl = llvm::dyn_cast_if_present<VarDecl>(stmt); decl != nullptr) {
+    for (const Literal* name : decl->getVarLiterals()) {
+      lesma::Value* symbol = scope->lookup(name->getValue());
+      if (symbol == nullptr || !TypeUtils::mayBorrowRawStorage(symbol->getType())) {
+        continue;
+      }
+      bool const local = llvm::isa_and_present<llvm::AllocaInst>(symbol->getLlvmValue()) ||
+                         (isMain && builder->GetInsertBlock()->getParent() == topLevelFunc);
+      stored = std::max(stored, local ? BorrowedStore::LocalVariable : BorrowedStore::Escaping);
+    }
+  }
+  switch (stored) {
+  case BorrowedStore::None:
+    releaseStatementTemporaries(mark);
+    return;
+  case BorrowedStore::LocalVariable:
+    keepStatementTemporaries(mark);
+    return;
+  case BorrowedStore::Escaping:
+    abandonStatementTemporaries(mark);
+    return;
+  }
+}
+
+auto Codegen::keepStatementTemporaries(size_t mark) -> void {
+  if (!statementTemporaryFrames.empty() && statementTemporaryFrames.back().pending.size() > mark) {
+    statementTemporaryFrames.back().pending.resize(mark);
+  }
 }
 
 auto Codegen::popArcOwnedSlotFrame(bool emitCleanup) -> void {
+  if (!statementTemporaryFrames.empty()) {
+    // Temporaries no statement end released (an expression-bodied lambda's) are in slots of the
+    // frame, which its exits release.
+    statementTemporaryFrames.pop_back();
+  }
   if (arcOwnedSlotFrames.empty()) {
     return;
   }

@@ -1,14 +1,3 @@
 # Success tests that scripts/run_tests.sh runs without --arc-debug when LESMA_TEST_ARC=1, so they
 # are not held to zero live objects at exit: one name per line (the file name without .les), with
 # the reason as a comment. Each is a known problem to fix, not an exception to keep.
-#
-# Known leaks.
-constructor_assigns_fields  # a constructor delegating with self.new(...) stores field defaults twice
-stdlib_net_tcp  # `"${port}".cstr()` keeps its temporary receiver alive (TypeUtils::mayBorrowRawStorage)
-stdlib_requests_local  # `Session(url).header(...)`: a class with a raw pointer field keeps its receiver
-thread_parallel_map  # thread.parallelMap leaks two objects per task
-generic_overload_type_parameter  # thread.spawn(...) from generic code, together with parallelMap
-#
-# Programs that start worker threads: --arc-debug releases module globals at exit, the scheduler's
-# included, while idle workers still use them, which crashes now and then. A test that imports
-# `thread` or `fs` or uses `async`/`await` is left out without being listed here.

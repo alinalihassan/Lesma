@@ -709,7 +709,17 @@ auto Codegen::bindingEnvFromParameters(std::unique_ptr<lesma::Value>& result, ll
                                        const std::vector<std::string>& genericNames,
                                        const std::vector<lesma::Type*>& explicitTypeArgs)
     -> std::unordered_map<std::string, lesma::Type*> {
+  // The callee's type parameters are its own: a caller's parameter of the same name (`T` of
+  // `parallelMap<T, U>` calling `spawn<T>`) must not bind them, or `spawn` was specialized for
+  // the caller's `T`. Only one the arguments leave unbound falls back to the caller's.
   std::unordered_map<std::string, lesma::Type*> env = currentGenericTypes;
+  std::unordered_map<std::string, lesma::Type*> shadowed;
+  for (const std::string& name : genericNames) {
+    if (auto it = env.find(name); it != env.end()) {
+      shadowed.emplace(name, it->second);
+      env.erase(it);
+    }
+  }
   if (!explicitTypeArgs.empty()) {
     if (explicitTypeArgs.size() != genericNames.size()) {
       throw CodegenError(
@@ -725,6 +735,9 @@ auto Codegen::bindingEnvFromParameters(std::unique_ptr<lesma::Value>& result, ll
     if (TypeExpr* declType = parameters[i]->type.get(); declType != nullptr) {
       bindGenericsFromTypePair(result, declType, paramTypes[i + offset], genericNameSet, env);
     }
+  }
+  for (auto& [name, type] : shadowed) {
+    env.try_emplace(name, type);
   }
   return env;
 }

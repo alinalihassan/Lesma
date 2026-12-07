@@ -290,11 +290,11 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__str_slice" || functionName == "__cstr_offset" ||
          functionName == "__hash" || functionName == "__hashable" ||
          functionName == "__thread_spawn" || functionName == "__thread_join" ||
-         functionName == "__thread_detach" || functionName == "__cpu_count" ||
-         functionName == "__coro_resume" || functionName == "__coro_begin" ||
-         functionName == "__coro_await" || functionName == "__atomic_load" ||
-         functionName == "__atomic_store" || functionName == "__atomic_add" ||
-         functionName == "__atomic_cas";
+         functionName == "__thread_detach" || functionName == "__thread_at_exit" ||
+         functionName == "__cpu_count" || functionName == "__coro_resume" ||
+         functionName == "__coro_begin" || functionName == "__coro_await" ||
+         functionName == "__atomic_load" || functionName == "__atomic_store" ||
+         functionName == "__atomic_add" || functionName == "__atomic_cas";
 }
 
 auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result,
@@ -327,6 +327,18 @@ auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& r
       throw TypeCheckError(node->getSpan(), "__thread_spawn expects a func() closure");
     }
     result = std::make_unique<Value>(types.integer(64, true));
+    return true;
+  }
+  if (name == "__thread_at_exit") {
+    // __thread_at_exit(f: func() -> bool): the program calls f when it ends, before it releases
+    // its module variables, which it does only if f returns true (no task runs any more).
+    requireArgs(1U);
+    Type* fn = argTypes[0];
+    if (!fn->is(BaseType::TY_FUNCTION) || !fn->getFields().empty() ||
+        fn->getReturnType() == nullptr || !fn->getReturnType()->is(BaseType::TY_BOOL)) {
+      throw TypeCheckError(node->getSpan(), "__thread_at_exit expects a func() -> bool");
+    }
+    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
     return true;
   }
   if (name == "__coro_begin" || name == "__coro_await") {

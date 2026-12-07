@@ -220,8 +220,10 @@ auto Codegen::bindFunctionParameters(llvm::Function* f, lesma::Value* value, llv
 auto Codegen::emitLambdaBody(std::unique_ptr<lesma::Value>& result, const LambdaExpr* node,
                              lesma::Type* retType, const char* noValueMessage) -> void {
   if (node->isExpressionBody()) {
+    size_t const temporaries = statementTemporaryMark();
     result = node->getExpressionBody()->accept(*this);
     llvm::Value* rv = result != nullptr ? result->getLlvmValue() : nullptr;
+    finishReturnTemporaries(temporaries, retType);
     flushDeferredFramesForReturn();
     if (retType != nullptr && retType->is(BaseType::TY_VOID)) {
       emitReleaseCurrentArcOwnedSlots();
@@ -478,7 +480,9 @@ auto Codegen::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
       }
       setDebugLoc(elem->getSpan());
     }
+    size_t const temporaries = statementTemporaryMark();
     result = elem->accept(*this);
+    finishStatementTemporaries(temporaries, elem);
   }
   if (loopBody && builder->GetInsertBlock() != nullptr &&
       !builder->GetInsertBlock()->hasTerminator()) {
@@ -1464,6 +1468,9 @@ auto Codegen::emitAssignment(const Assignment* node, const Expression* lhsTarget
       };
       if (assignOp == TokenType::EQUAL) {
         auto rhsValue = rhs->accept(*this);
+        if (rhsValue != nullptr && TypeUtils::mayBorrowRawStorage(rhsValue->getType())) {
+          statementBorrowedStore = BorrowedStore::Escaping; // into the container
+        }
         return setElement(rhsValue.get());
       }
       // The read only borrows the index: the write below uses it again (a `str` key released
@@ -1538,6 +1545,13 @@ auto Codegen::emitAssignment(const Assignment* node, const Expression* lhsTarget
   }
   isAssignment = false;
   lesma::Type* const storeType = isPtr ? lhs->getType()->getElementType() : lhs->getType();
+  if (TypeUtils::mayBorrowRawStorage(storeType)) {
+    bool const local =
+        !isPtr && (llvm::isa<llvm::AllocaInst>(lhs->getLlvmValue()) ||
+                   (isMain && builder->GetInsertBlock()->getParent() == topLevelFunc));
+    statementBorrowedStore = std::max(statementBorrowedStore, local ? BorrowedStore::LocalVariable
+                                                                    : BorrowedStore::Escaping);
+  }
 
   if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
     if (storeType == nullptr || getOptionalPayloadType(storeType) == nullptr) {

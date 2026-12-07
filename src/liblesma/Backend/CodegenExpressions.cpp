@@ -803,7 +803,9 @@ auto Codegen::releaseSubscriptedTemporary(std::unique_ptr<lesma::Value>& result,
   }
   if (TypeUtils::containsArcManagedValue(result->getType()) && !result->getArcOwnedValue()) {
     if (TypeUtils::mayBorrowRawStorage(result->getType())) {
-      return; // a raw pointer into the container's storage: keep the container alive
+      // A raw pointer into the container's storage: the container lives until the statement ends.
+      deferOwnedTemporary(container);
+      return;
     }
     emitRetainLoadedValue(result->getType(), result->getLlvmValue(), false);
     result->setArcOwnedValue(true);

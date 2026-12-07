@@ -445,6 +445,24 @@ private:
   llvm::Function* arcDebugCleanupStepFn = nullptr;
   llvm::Function* moduleCleanupFn = nullptr;
   std::vector<std::vector<ArcTrackedSlot>> arcOwnedSlotFrames;
+  /** Per function (pushed with arcOwnedSlotFrames): the slots of the owned temporaries the
+   *  current statements deferred (deferOwnedTemporary), released at each statement's end. */
+  struct StatementTemporary {
+    llvm::AllocaInst* slot;
+    lesma::Type* type;
+  };
+  struct StatementTemporaryFrame {
+    /** The function whose statements these are: known from its first statement or temporary. A
+     *  helper emitted in the middle of a statement (without a frame of its own) keeps its
+     *  temporaries alive instead. */
+    llvm::Function* function = nullptr;
+    std::vector<StatementTemporary> pending;
+  };
+  std::vector<StatementTemporaryFrame> statementTemporaryFrames;
+  /** What the assignments of the current statement stored a value into that may point into a
+   *  temporary's raw storage (see finishStatementTemporaries). */
+  enum class BorrowedStore : uint8_t { None, LocalVariable, Escaping };
+  BorrowedStore statementBorrowedStore = BorrowedStore::None;
   /** A generic class method whose body does not compile for one specialization (`list<T>`'s
    *  `contains` uses `==`, which `list<Foo>` lacks when Foo defines none): its function became a
    *  stub, and the error is reported only if the program calls it (see
@@ -949,6 +967,28 @@ protected:
   /** Run LLD with \p args (argv[0] picks the flavor); returns its exit code. */
   /** Release \p value if it is an owned (+1) temporary, and mark it released. */
   auto releaseOwnedTemporary(lesma::Value* value) -> void;
+  /** releaseOwnedTemporary, unless \p resultMayBorrow (the result of the call it was passed to
+   *  may point into its raw storage, TypeUtils::mayBorrowRawStorage): then deferOwnedTemporary. */
+  auto releaseOrDeferOwnedTemporary(lesma::Value* value, bool resultMayBorrow) -> void;
+  /** Keeps the owned temporary \p value alive until the end of the full statement (as C++ and
+   *  Swift do), in a slot of the function's that every exit releases too. */
+  auto deferOwnedTemporary(lesma::Value* value) -> void;
+  /** Where the statement starting now records its deferred temporaries (see visit(Compound)). */
+  [[nodiscard]] auto statementTemporaryMark() -> size_t;
+  /** The end of statement \p stmt: releases the temporaries it deferred since \p mark, or keeps
+   *  them while a variable it declares or assigns may point into one of them. */
+  auto finishStatementTemporaries(size_t mark, const Statement* stmt) -> void;
+  /** Releases the temporaries deferred since \p mark and empties their slots. */
+  auto releaseStatementTemporaries(size_t mark) -> void;
+  /** Gives up the temporaries deferred since \p mark without releasing them (a value that may
+   *  point into one outlives the function): empties their slots so no exit releases them. */
+  auto abandonStatementTemporaries(size_t mark) -> void;
+  /** Before a `return` of a \p returnType value: releases the temporaries the returned
+   *  expression deferred since \p mark, or gives them up if the result may point into one. */
+  auto finishReturnTemporaries(size_t mark, lesma::Type* returnType) -> void;
+  /** Stops tracking the temporaries deferred since \p mark: their slots hold them until the
+   *  statement runs again or the function returns. */
+  auto keepStatementTemporaries(size_t mark) -> void;
   /** `==` / `!=` on these class operands (without an operator) compares identity: they are typed
    *  `C` or `*C` (a list element is typed by the class) but both held by pointer. Not used in a
    *  specialized generic body, where `==` on a T without the operator is an error
@@ -1307,6 +1347,15 @@ protected:
                              lesma::Type* storageTy, llvm::Value* slotPtr) -> void;
   auto emitExplicitConstructorFieldDefaults(std::unique_ptr<lesma::Value>& result,
                                             lesma::Value* ctorSym, const FuncDecl* node) -> void;
+  /** Calls \p callback with each non-static field of \p classNode that has a default value, its
+   *  storage type and its address in the object at \p selfPtr. */
+  auto forEachDefaultedClassField(
+      lesma::Type* classType, const Class* classNode, llvm::Value* selfPtr,
+      llvm::function_ref<void(const VarDecl*, lesma::Type*, llvm::Value*)> callback) -> void;
+  /** For `self.new(...)` in a constructor: the ARC-managed field defaults this constructor
+   *  stored, which the called constructor overwrites, to release after the call. */
+  auto loadFieldDefaultsBeforeDelegation(const DotOp* node, const FuncCall* method)
+      -> std::vector<std::pair<lesma::Type*, llvm::Value*>>;
   auto releaseSubscriptedTemporary(std::unique_ptr<lesma::Value>& result, lesma::Value* container)
       -> void;
   auto getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astNode)
@@ -1607,6 +1656,13 @@ protected:
   auto defineArcThreadsActiveFlag() -> void;
   /** Whether the program imports the stdlib's `thread` module. */
   [[nodiscard]] auto programMayStartThreads() const -> bool;
+  /** The process-wide closure `__thread_at_exit` registers (THREAD_EXIT_HOOK), declared here. */
+  auto getOrCreateThreadExitHook() -> llvm::GlobalVariable*;
+  /** `__thread_at_exit(f)`: \p closure (a `func() -> bool`) runs when the program ends. */
+  auto emitSetThreadExitHook(llvm::Value* closure) -> void;
+  /** At the end of `main`: calls the registered hook, if any. i1: whether no task runs any more,
+   *  so module variables may be released (true without a hook). */
+  auto emitThreadExitHookCall() -> llvm::Value*;
   /** i1: whether refcount updates must be atomic (see getOrCreateArcThreadsActiveFlag). */
   auto emitArcThreadsActive() -> llvm::Value*;
   /** Address of ARC header field \p field (0 = refcount, 1 = destroy fn) of \p payloadPtr. */

@@ -277,9 +277,18 @@ auto Codegen::emitExplicitConstructorFieldDefaults(std::unique_ptr<lesma::Value>
   if (selfSym == nullptr || selfSym->getLlvmValue() == nullptr) {
     throw CodegenError(node->getSpan(), "Constructor missing self parameter");
   }
-  auto* structTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classType));
   llvm::Value* selfPtr =
       builder->CreateLoad(builder->getPtrTy(), selfSym->getLlvmValue(), "self.ptr");
+  forEachDefaultedClassField(classType, classNode, selfPtr,
+                             [&](const VarDecl* field, Type* storageTy, llvm::Value* slotPtr) {
+                               emitFieldDefaultStore(result, field, storageTy, slotPtr);
+                             });
+}
+
+auto Codegen::forEachDefaultedClassField(
+    Type* classType, const Class* classNode, llvm::Value* selfPtr,
+    llvm::function_ref<void(const VarDecl*, Type*, llvm::Value*)> callback) -> void {
+  auto* structTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classType));
   std::vector<Field*> const layoutFields = classType->getFields();
   for (VarDecl* v : classNode->getFields()) {
     if (v->getIsStatic() || v->getValue() == nullptr) {
@@ -295,8 +304,47 @@ auto Codegen::emitExplicitConstructorFieldDefaults(std::unique_ptr<lesma::Value>
     auto const layoutIdx = static_cast<unsigned>(layoutIt - layoutFields.begin());
     unsigned const structIdx = TypeUtils::classDataFieldStructIndex(classType, layoutIdx);
     llvm::Value* slotPtr = builder->CreateStructGEP(structTy, selfPtr, structIdx, name + ".ptr");
-    emitFieldDefaultStore(result, v, (*layoutIt)->type, slotPtr);
+    callback(v, (*layoutIt)->type, slotPtr);
   }
+}
+
+auto Codegen::loadFieldDefaultsBeforeDelegation(const DotOp* node, const FuncCall* method)
+    -> std::vector<std::pair<Type*, llvm::Value*>> {
+  // `self.new(...)` in a constructor: the constructor it calls stores the field defaults again
+  // (emitExplicitConstructorFieldDefaults), over the ones this constructor stored. The values
+  // stored here are read before the call and released after it (they leaked).
+  std::vector<std::pair<Type*, llvm::Value*>> stored;
+  const auto* receiver = llvm::dyn_cast_if_present<Literal>(node->getLeft());
+  if (method->getName() != "new" || receiver == nullptr ||
+      receiver->getType() != TokenType::IDENTIFIER || receiver->getValue() != "self" ||
+      currentFunction == nullptr || currentFunction->getName() != "new") {
+    return stored;
+  }
+  auto const params = currentFunction->getType()->getFields();
+  if (params.empty() || params.front()->type == nullptr ||
+      !params.front()->type->is(BaseType::TY_PTR)) {
+    return stored;
+  }
+  Type* classType = params.front()->type->getElementType();
+  auto astIt =
+      classType != nullptr ? codegenClassAstByType.find(classType) : codegenClassAstByType.end();
+  Value* selfSym = scope->lookup("self");
+  if (astIt == codegenClassAstByType.end() || selfSym == nullptr ||
+      selfSym->getLlvmValue() == nullptr) {
+    return stored;
+  }
+  llvm::Value* selfPtr =
+      builder->CreateLoad(builder->getPtrTy(), selfSym->getLlvmValue(), "self.ptr");
+  forEachDefaultedClassField(
+      classType, astIt->second, selfPtr,
+      [&](const VarDecl* field, Type* storageTy, llvm::Value* slotPtr) {
+        if (TypeUtils::containsArcManagedValue(storageTy)) {
+          stored.emplace_back(storageTy, loadStoredAggregateFieldValue(
+                                             slotPtr, storageTy,
+                                             field->getIdentifier()->getValue() + ".overwritten"));
+        }
+      });
+  return stored;
 }
 
 auto Codegen::defineSynthesizedClassConstructor(std::unique_ptr<lesma::Value>& result,
