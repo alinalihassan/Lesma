@@ -16,6 +16,8 @@ on:
       - tools/wasm/**
       - tools/vscode/syntaxes/**
       - src/stdlib/**
+      - src/runtime/**
+      - third_party/**
       - scripts/build-web.sh
       - scripts/build-wasm-runtime.sh
       - tools/llvm/toolchain.env
@@ -60,7 +62,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: build/Web/dist
-          key: web-compiler-${{ env.VCPKG_COMMIT }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'tools/llvm/toolchain.env', 'tools/wasm/**', 'scripts/build-web.sh', 'scripts/build-wasm-runtime.sh') }}
+          key: web-compiler-${{ env.VCPKG_COMMIT }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'tools/llvm/toolchain.env', 'tools/wasm/**', 'scripts/build-web.sh', 'scripts/build-wasm-runtime.sh', 'third_party/**') }}
 
       - name: Setup Node.JS
         uses: actions/setup-node@v7
@@ -112,7 +114,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.WASM_RUNTIME_PREFIX }}
-          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
+          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c', 'src/runtime/crypto/**', 'third_party/**') }}
 
       - name: Build the WebAssembly runtime
         if: steps.web.outputs.cache-hit != 'true' && (steps.wasm-runtime.outputs.cache-hit != 'true' || steps.emsdk.outputs.cache-hit != 'true')

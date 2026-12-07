@@ -63,8 +63,10 @@ include:
 ## Pull Requests
 
 Pull requests go into `dev`, where they collect until the next release, and the release notes list their titles, so give your PR a title that says what changes for someone using Lesma ("Add async/await on a
-pool of worker threads", not "Update stuff"). Start the title with "Fix" for a fix. Add the `breaking` label when
-programs that compiled before no longer do, or behave differently, and `skip-changelog` to leave a PR out of the notes.
+pool of worker threads", not "Update stuff"). Start the title with "Fix" for a fix. Changes that make programs
+that compiled before no longer compile, or behave differently, ship as minor versions: don't add the `breaking` label
+(which makes a major release) unless the maintainer asks for one, and say in the PR description what breaks. Add
+`skip-changelog` to leave a PR out of the notes.
 Commit messages have no required format; see [Writing a Good Commit Message](http://chris.beams.io/posts/git-commit/).
 
 When submitting a PR, remember to:

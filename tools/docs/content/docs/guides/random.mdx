@@ -1,13 +1,17 @@
 ---
 title: Random
 description: |
-  Seedable, reproducible pseudorandom numbers from the `random` module: bounded ints, floats, Gaussian samples, random bytes, shuffling, and sampling.
+  Secure random numbers, bytes and tokens from the `random` module, plus a seedable generator for reproducible sequences: bounded ints, floats, Gaussian samples, shuffling, and sampling.
 ---
 
-The **`random`** module is a pseudorandom number generator,
-[xoshiro256\*\*](https://prng.di.unimi.it/), seeded through splitmix64. Unlike the prelude's
-`random(a, b)`, which re-seeds from the clock on every call, it keeps its state between calls, so
-results stay well distributed in tight loops, and it can be **seeded** for reproducible runs.
+The **`random`** module has two sources of random numbers:
+
+- The **module-level functions** (`random.randInt`, `random.randBytes`, `random.tokenHex`, ...)
+  read the operating system's cryptographically secure random source on every call. Their results
+  cannot be predicted, so they are safe for keys, tokens and passwords, and they cannot be seeded.
+- A **`Random`** generator, [xoshiro256\*\*](https://prng.di.unimi.it/) seeded through
+  splitmix64, gives the same sequence for the same seed: use it for simulations, procedural
+  content and tests, never for secrets.
 
 ```les
 import random
@@ -17,8 +21,22 @@ let x = random.randFloat() // [0, 1)
 print("rolled ${roll}, x = ${x}")
 ```
 
-The module-level functions share one generator, seeded from the operating system's random source
-(or from the time and process id, where that fails) the first time you use it.
+If the operating system's random source ever fails, the program stops with an error rather than
+fall back to something predictable.
+
+## Secrets: keys and tokens
+
+`randBytes(n)` returns `n` secure random bytes as a `list<uint8>`, and `tokenHex(n)` the same as
+`2 * n` lowercase hex digits, ready for a session id, a password-reset link or an API key. Use at
+least 16 bytes (128 bits) for anything an attacker could try to guess.
+
+```les
+import random
+
+let key = random.randBytes(32) // a 256-bit key
+let session = random.tokenHex(16) // 32 hex digits
+print("${key.len()} ${session.len()}")
+```
 
 ## Reproducible sequences
 
@@ -39,8 +57,9 @@ if again.randInt(1, 100) != a or again.randInt(1, 100) != b {
 }
 ```
 
-`rng.seed(n)` rewinds a generator to the start of the sequence for `n`, and `random.seed(n)` does
-the same for the shared generator. `Random()` without a seed draws one from the operating system.
+`rng.seed(n)` rewinds a generator to the start of the sequence for `n`. `Random()` without a seed
+draws one from the operating system, which makes its sequence vary from run to run, but not secret:
+anyone who sees a few of its outputs can compute the rest.
 
 ## Numbers
 
@@ -76,7 +95,7 @@ platforms; every other function is bit-for-bit reproducible.
 ## Lists
 
 `choice`, `shuffle` and `sample` work on lists of any element type, as methods of `Random` and as
-module functions:
+module functions (which draw from the secure source):
 
 ```les
 import random
@@ -120,9 +139,12 @@ let bytes = random.randBytes(4) // list<uint8>
 print(bytes.len())
 ```
 
+`rng.randBytes(n)` on a `Random` gives bytes from its seeded sequence instead.
+
 <Callout type="warn">
-This generator is **not cryptographically secure**: a few observed outputs are enough to predict
-the rest. Don't use it for passwords, session tokens or keys.
+A **`Random`** is **not cryptographically secure**, whatever its seed: a few observed outputs are
+enough to predict the rest. For passwords, session tokens and keys use the module-level
+`random.randBytes` and `random.tokenHex`.
 </Callout>
 
 ## Next steps

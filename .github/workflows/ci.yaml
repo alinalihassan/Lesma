@@ -166,7 +166,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
-          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
+          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c', 'src/runtime/crypto/**', 'third_party/**') }}
 
       - name: Build the WebAssembly runtime
         if: steps.wasm-runtime.outputs.cache-hit != 'true'
@@ -307,7 +307,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
-          key: wasm-runtime-linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
+          key: wasm-runtime-linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c', 'src/runtime/crypto/**', 'third_party/**') }}
 
       - name: Build the WebAssembly runtime
         if: steps.wasm-runtime.outputs.cache-hit != 'true'

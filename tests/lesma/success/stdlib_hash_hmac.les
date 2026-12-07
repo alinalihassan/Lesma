@@ -213,3 +213,31 @@ check(
   "0f0b9c0f2e137ef4c8fd13e472eb6d1a8ab3049e",
   39,
 )
+
+// constantTimeEquals: equality of MACs and raw digests without an early exit.
+let expected = hash.hmacSha256("key", "The quick brown fox jumps over the lazy dog")
+if not hash
+  .constantTimeEquals(
+    expected,
+    "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+  ) {
+  exit(90)
+}
+if hash
+  .constantTimeEquals(
+    expected,
+    "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd9",
+  ) {
+  exit(91)
+}
+if hash.constantTimeEquals(expected, expected.slice(0, 63)) or not hash.constantTimeEquals("", "") {
+  exit(92)
+}
+let digestA = hash.Sha256().update("abc").digestBytes()
+let digestB = hash.Sha256().update("abd").digestBytes()
+if not hash.constantTimeEquals(digestA, hash.Sha256().update("abc").digestBytes()) {
+  exit(93)
+}
+if hash.constantTimeEquals(digestA, digestB) or hash.constantTimeEquals(digestA, digestA.slice(1)) {
+  exit(94)
+}

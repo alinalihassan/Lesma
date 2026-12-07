@@ -72,7 +72,9 @@ language server built into the compiler, which works with any LSP editor (see
 - **Concurrency.** `async`/`await` tasks on a thread pool, plus threads, channels, mutexes and
   atomics in the `thread` module.
 - **A standard library** for strings, lists and dicts, files, JSON, regular expressions, hashing,
-  base64, dates and times, URLs, sockets and HTTP (libcurl), random numbers and math.
+  base64, dates and times, URLs, sockets and HTTP (libcurl), secure random numbers and math, and
+  cryptography that is secure by default: authenticated encryption, Argon2id password hashing, and
+  post-quantum key exchange (X-Wing) and signatures (ML-DSA).
 - **C interop.** `func extern` calls any C function; `func extern "curl"` names the library it
   comes from.
 - **WebAssembly.** `--target wasm` builds a module that runs in browsers and Node; the compiler

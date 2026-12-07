@@ -56,6 +56,17 @@ for lib in crt1.o libstandalonewasm-nocatch-memgrow.a libstubs.a libc.a libdlmal
 done
 # Lesma's own part of the runtime: files (tools/wasm/syscalls.c).
 emcc -O2 -m64 -c "${REPO_ROOT}/tools/wasm/syscalls.c" -o "${PREFIX}/wasm/lesma-syscalls.o"
+# The `crypto` module's C code (src/runtime/crypto over third_party/), as CMake builds it for the
+# native targets.
+CRYPTO_INCLUDES=(-I"${REPO_ROOT}/src/runtime/crypto" -I"${REPO_ROOT}/third_party/monocypher"
+  -I"${REPO_ROOT}/third_party/mlkem-native" -I"${REPO_ROOT}/third_party/mldsa-native")
+for source in src/runtime/crypto/lesma_crypto.c src/runtime/crypto/lesma_mlkem.c \
+  src/runtime/crypto/lesma_mldsa.c third_party/monocypher/monocypher.c \
+  third_party/monocypher/monocypher-ed25519.c; do
+  emcc -O2 -m64 -std=c99 -w "${CRYPTO_INCLUDES[@]}" -c "${REPO_ROOT}/${source}" \
+    -o "${WORK}/$(basename "${source}" .c).o"
+done
+emar rcs "${PREFIX}/wasm/liblesma_crypto.a" "${WORK}"/lesma_*.o "${WORK}"/monocypher*.o
 # What the C library asks of the host besides WASI: told when the memory has grown (the linker
 # is given this list of symbols that may stay undefined, as imports).
 printf 'emscripten_notify_memory_growth\n' >"${PREFIX}/wasm/host-imports.txt"

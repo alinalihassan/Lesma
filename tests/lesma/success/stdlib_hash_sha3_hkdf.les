@@ -1,0 +1,136 @@
+// hash: SHA3-256/512 and SHAKE128/256 (FIPS 202, checked against OpenSSL), incremental feeding
+// across block boundaries; HMAC over bytes (RFC 4231) and HKDF (RFC 5869, OpenSSL).
+import hash
+from hash import Sha3_256, Shake128, Shake256
+
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+func hex(bytes: list<uint8>) -> str {
+  let digits = "0123456789abcdef"
+  var out = ""
+  for b in bytes {
+    let high = (b >> 4) as int
+    let low = b & 15
+    out = out + digits.slice(high, high + 1) + digits.slice(low, low + 1)
+  }
+  return out
+}
+
+func range8(start: int, end: int) -> list<uint8> {
+  var out: list<uint8> = []
+  var i = start
+  while i < end {
+    out.push(i as uint8)
+    i += 1
+  }
+  return out
+}
+
+check(hash.sha3_256(""), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a", 1)
+check(hash.sha3_256("abc"), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", 2)
+check(
+  hash.sha3_512("abc"),
+  "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0",
+  3,
+)
+check(hash.shake128("", 32), "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26", 4)
+check(
+  hash.shake256("abc", 64),
+  "483366601360a8771c6863080cc4114d8db44530f8f1e1ee4f94ea37e78b5739d5a15bef186a5386c75744c0527e1faa9f8726e462a12a4feb06bd8801e751e4",
+  5,
+)
+
+// 200 bytes: more than one block absorbed (136 for SHA3-256) and squeezed (168 for SHAKE128).
+var long = ""
+for i in range(200) {
+  long = long + "a"
+}
+check(hash.sha3_256(long), "cce34485baf2bf2aca99b94833892a4f52896d3d153f7b840cc4f9fe695f1387", 6)
+check(
+  hash.shake128(long, 200),
+  "70ac9b97e891be583e08929ce4cce50d346b05f9597356d6af94d4643d2af3b67eb416f94f88a5339f507173ea86c5abff2e1d1087032ddc93e06467ef256c277bf49fc94dc03497c52864bb83f1bf4ee8569bfc78474e5f82e8c99a74d5ca2b1ec32bb54838959cd701350b3977e1e6f722884a6c701118df3e3174ad2289440852d03657dfa0b96ac86fb29d88212c19390c0502a62f71f92fc6ddf18c5baa3d66303991213d7964b4d4c81dbb9046a777cf93d39263645a2f90743735045b9df9c4c0ced169f8",
+  7,
+)
+
+// Fed piece by piece (text and bytes), and read twice: the same digest.
+let h = Sha3_256()
+var fed = 0
+while fed < 200 {
+  h.update("a")
+  fed += 1
+}
+check(h.hexDigest(), hash.sha3_256(long), 8)
+check(h.hexDigest(), hash.sha3_256(long), 9)
+check(
+  hex(Sha3_256().updateBytes([0x61 as uint8, 0x62 as uint8]).update("c").digestBytes()),
+  hash.sha3_256("abc"),
+  10,
+)
+// A longer SHAKE output starts with the shorter one.
+let xof = Shake256().update("abc")
+check(xof.hexDigest(16), hash.shake256("abc", 64).slice(0, 32), 11)
+check("${Shake128().digestBytes(0).len()}", "0", 12)
+
+// HMAC-SHA256 over bytes, RFC 4231 test case 1, and HMAC-SHA512 test case 6 (key longer than a
+// block).
+var key: list<uint8> = []
+for i in range(20) {
+  key.push(0x0b as uint8)
+}
+check(
+  hex(hash.hmacSha256Bytes(key, [0x48 as uint8, 0x69, 0x20, 0x54, 0x68, 0x65, 0x72, 0x65])),
+  "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+  13,
+)
+var longKey: list<uint8> = []
+for i in range(131) {
+  longKey.push(0xaa as uint8)
+}
+var message: list<uint8> = []
+for c in "Test Using Larger Than Block-Size Key - Hash Key First" {
+  message.push(c)
+}
+check(
+  hex(hash.hmacSha512Bytes(longKey, message)),
+  "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+  14,
+)
+
+// HKDF-SHA256, RFC 5869 test cases 1 to 3.
+var ikm: list<uint8> = []
+for i in range(22) {
+  ikm.push(0x0b as uint8)
+}
+check(
+  hex(hash.hkdfSha256(ikm, range8(0, 13), range8(0xf0, 0xfa), 42)),
+  "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+  15,
+)
+check(
+  hex(hash.hkdfSha256(range8(0, 80), range8(0x60, 0xb0), range8(0xb0, 0x100), 82)),
+  "b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87",
+  16,
+)
+check(
+  hex(hash.hkdfSha256(ikm, [], [], 42)),
+  "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+  17,
+)
+// HKDF-SHA512 (OpenSSL), and info given as text.
+check(
+  hex(hash.hkdfSha512(ikm, range8(0, 13), range8(0xf0, 0xfa), 42)),
+  "832390086cda71fb47625bb5ceb168e4c8e26a1a16ed34d9fc7fe92c1481579338da362cb8d9f925d7cb",
+  18,
+)
+let fromText = hash.hkdfSha256(ikm, [], "app v1", 32)
+var infoBytes: list<uint8> = []
+for c in "app v1" {
+  infoBytes.push(c)
+}
+check(hex(fromText), hex(hash.hkdfSha256(ikm, [], infoBytes, 32)), 19)
+check("${hash.hkdfSha256(ikm, [], [], 0).len()}", "0", 20)

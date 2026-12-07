@@ -1,0 +1,1051 @@
+// Cryptography that is secure by default: authenticated encryption (XChaCha20-Poly1305), password
+// hashing (Argon2id), post-quantum key exchange (X-Wing: X25519 + ML-KEM-768) and post-quantum
+// signatures (ML-DSA-65), plus the named primitives protocols ask for (Ed25519, X25519,
+// ML-KEM-768, ML-DSA-65 with a context, BLAKE2b, Argon2id as a KDF).
+//
+// The algorithms run in C (src/runtime/crypto over Monocypher, mlkem-native and mldsa-native,
+// linked from lesma-runtime/): constant-time code has to be, since LLVM may turn Lesma's masked
+// arithmetic back into branches. This module only moves bytes and draws randomness, from the
+// operating system's secure source (`random`). Secret keys are seeds: 32 bytes (64 for
+// ML-KEM-768), from which the C side derives the full key for each call.
+//
+// Keys, messages and outputs are `list<uint8>`: a `str` ends at its first 0 byte. Lesma cannot
+// promise to erase a secret from memory: lists are copied and freed without being wiped.
+import base64
+import hash
+import random
+
+func extern malloc(size: int) -> *int8
+
+func extern free(ptr: cstr)
+
+func extern lesma_crypto_wipe(data: *int8, size: int) -> int32
+
+func extern lesma_crypto_aead_seal(
+  ciphertext: *int8,
+  mac: *int8,
+  key: *int8,
+  nonce: *int8,
+  ad: *int8,
+  adSize: int,
+  plaintext: *int8,
+  size: int,
+) -> int32
+
+func extern lesma_crypto_aead_open(
+  plaintext: *int8,
+  mac: *int8,
+  key: *int8,
+  nonce: *int8,
+  ad: *int8,
+  adSize: int,
+  ciphertext: *int8,
+  size: int,
+) -> int32
+
+func extern lesma_crypto_blake2b(
+  hash: *int8,
+  hashSize: int,
+  key: *int8,
+  keySize: int,
+  message: *int8,
+  size: int,
+) -> int32
+
+func extern lesma_crypto_argon2id(
+  hash: *int8,
+  hashSize: int,
+  password: *int8,
+  passwordSize: int,
+  salt: *int8,
+  saltSize: int,
+  key: *int8,
+  keySize: int,
+  ad: *int8,
+  adSize: int,
+  memoryKiB: int,
+  passes: int,
+  lanes: int,
+) -> int32
+
+func extern lesma_crypto_x25519_public_key(publicKey: *int8, secretKey: *int8) -> int32
+
+func extern lesma_crypto_x25519(shared: *int8, secretKey: *int8, publicKey: *int8) -> int32
+
+func extern lesma_crypto_ed25519_public_key(publicKey: *int8, seed: *int8) -> int32
+
+func extern lesma_crypto_ed25519_sign(
+  signature: *int8,
+  seed: *int8,
+  message: *int8,
+  size: int,
+) -> int32
+
+func extern lesma_crypto_ed25519_verify(
+  signature: *int8,
+  publicKey: *int8,
+  message: *int8,
+  size: int,
+) -> int32
+
+func extern lesma_crypto_mlkem768_public_key(publicKey: *int8, seed: *int8) -> int32
+
+func extern lesma_crypto_mlkem768_encapsulate(
+  ciphertext: *int8,
+  shared: *int8,
+  publicKey: *int8,
+  coins: *int8,
+) -> int32
+
+func extern lesma_crypto_mlkem768_decapsulate(
+  shared: *int8,
+  ciphertext: *int8,
+  seed: *int8,
+) -> int32
+
+func extern lesma_crypto_xwing_public_key(publicKey: *int8, seed: *int8) -> int32
+
+func extern lesma_crypto_xwing_encapsulate(
+  ciphertext: *int8,
+  shared: *int8,
+  publicKey: *int8,
+  coins: *int8,
+) -> int32
+
+func extern lesma_crypto_xwing_decapsulate(shared: *int8, ciphertext: *int8, seed: *int8) -> int32
+
+func extern lesma_crypto_mldsa65_public_key(publicKey: *int8, seed: *int8) -> int32
+
+func extern lesma_crypto_mldsa65_sign(
+  signature: *int8,
+  message: *int8,
+  size: int,
+  context: *int8,
+  contextSize: int,
+  seed: *int8,
+  randomness: *int8,
+) -> int32
+
+func extern lesma_crypto_mldsa65_verify(
+  signature: *int8,
+  signatureSize: int,
+  message: *int8,
+  size: int,
+  context: *int8,
+  contextSize: int,
+  publicKey: *int8,
+) -> int32
+
+/** A key pair: the public key to share and the secret key (a seed) to keep. */
+export class KeyPair {
+  var publicKey: list<uint8>
+  var secretKey: list<uint8>
+}
+
+/** The result of encapsulating to a public key: the secret both sides now share, and the
+ * ciphertext to send to the key's owner, who recovers the secret with it.
+ */
+export class Encapsulation {
+  var sharedSecret: list<uint8>
+  var ciphertext: list<uint8>
+}
+
+// --- Byte buffers for the C side -------------------------------------------------------------
+
+// Stops the program: a wrong key size is a bug in the caller, as an index out of range is.
+func fail(message: str) {
+  eprint("crypto: ${message}")
+  exit(1)
+}
+
+func requireSize(what: str, bytes: list<uint8>, size: int) {
+  if bytes.len() != size {
+    fail("${what} must be ${size} bytes, got ${bytes.len()}")
+  }
+}
+
+// A malloc'd copy of bytes (at least 1 byte, so the pointer is never null).
+func bufferOf(bytes: list<uint8>) -> *int8 {
+  let n: int = bytes.len()
+  var size = n
+  if size == 0 {
+    size = 1
+  }
+  let buffer: cstr = malloc(size) as cstr
+  var i: int = 0
+  while i < n {
+    __cstr_byte_set(buffer, i, bytes[i])
+    i += 1
+  }
+  return buffer as *int8
+}
+
+func bufferOfText(text: str) -> *int8 {
+  let n: int = text.len()
+  let buffer: cstr = malloc(n + 1) as cstr
+  let source: cstr = text.cstr()
+  var i: int = 0
+  while i < n {
+    __cstr_byte_set(buffer, i, __cstr_byte_at(source, i))
+    i += 1
+  }
+  return buffer as *int8
+}
+
+func newBuffer(size: int) -> *int8 {
+  if size == 0 {
+    return malloc(1)
+  }
+  return malloc(size)
+}
+
+// Wipes and frees a buffer that held secret bytes.
+func release(buffer: *int8, size: int) {
+  lesma_crypto_wipe(buffer, size)
+  free(buffer as cstr)
+}
+
+// The size bytes at buffer + offset.
+func bytesAt(buffer: *int8, offset: int, size: int) -> list<uint8> {
+  let p: cstr = buffer as cstr
+  var out: list<uint8> = []
+  var i: int = 0
+  while i < size {
+    out.push(__cstr_byte_at(p, offset + i))
+    i += 1
+  }
+  return out
+}
+
+// The bytes of buffer, which is then wiped and freed.
+func takeBytes(buffer: *int8, size: int) -> list<uint8> {
+  let out = bytesAt(buffer, 0, size)
+  release(buffer, size)
+  return out
+}
+
+func textBytes(text: str) -> list<uint8> {
+  let buffer = bufferOfText(text)
+  return takeBytes(buffer, text.len())
+}
+
+func concat(a: list<uint8>, b: list<uint8>) -> list<uint8> {
+  var out = a.copy()
+  for byte in b {
+    out.push(byte)
+  }
+  return out
+}
+
+func slice(bytes: list<uint8>, start: int, end: int) -> list<uint8> {
+  var out: list<uint8> = []
+  var i = start
+  while i < end {
+    out.push(bytes[i])
+    i += 1
+  }
+  return out
+}
+
+// --- Authenticated encryption: XChaCha20-Poly1305 ---------------------------------------------
+
+// Sealed data: version (1) || nonce (24) || tag (16) || ciphertext. The version byte is
+// authenticated with the associated data.
+let SEALED_VERSION: uint8 = 1
+
+let SEALED_OVERHEAD: int = 41
+
+/** Returns a new random 32-byte key for `seal` and `open`. */
+export func generateKey() -> list<uint8> {
+  return random.randBytes(32)
+}
+
+func sealBuffer(
+  key: list<uint8>,
+  plaintext: *int8,
+  size: int,
+  associatedData: list<uint8>,
+) -> list<uint8> {
+  requireSize("an encryption key", key, 32)
+  // 24-byte random nonces never repeat in practice, so one key can seal any number of messages.
+  let nonce = random.randBytes(24)
+  let ad = concat([SEALED_VERSION], associatedData)
+  let keyBuffer = bufferOf(key)
+  let nonceBuffer = bufferOf(nonce)
+  let adBuffer = bufferOf(ad)
+  let mac = newBuffer(16)
+  let ciphertext = newBuffer(size)
+  lesma_crypto_aead_seal(
+    ciphertext,
+    mac,
+    keyBuffer,
+    nonceBuffer,
+    adBuffer,
+    ad.len(),
+    plaintext,
+    size,
+  )
+  var out: list<uint8> = [SEALED_VERSION]
+  for byte in nonce {
+    out.push(byte)
+  }
+  for byte in takeBytes(mac, 16) {
+    out.push(byte)
+  }
+  for byte in takeBytes(ciphertext, size) {
+    out.push(byte)
+  }
+  release(keyBuffer, 32)
+  free(nonceBuffer as cstr)
+  free(adBuffer as cstr)
+  return out
+}
+
+/**
+ * Encrypts and authenticates plaintext under key (32 bytes, from `generateKey`). The result
+ * carries its own random nonce and is 41 bytes longer than plaintext; `open` with the same key
+ * returns plaintext, and fails if a single bit was changed.
+ */
+export func seal(key: list<uint8>, plaintext: list<uint8>) -> list<uint8> {
+  let buffer = bufferOf(plaintext)
+  let out = sealBuffer(key, buffer, plaintext.len(), [])
+  release(buffer, plaintext.len())
+  return out
+}
+
+/** Encrypts and authenticates the bytes of plaintext under key. */
+export func seal(key: list<uint8>, plaintext: str) -> list<uint8> {
+  let buffer = bufferOfText(plaintext)
+  let out = sealBuffer(key, buffer, plaintext.len(), [])
+  release(buffer, plaintext.len())
+  return out
+}
+
+/**
+ * Encrypts plaintext under key and binds it to associatedData, which is authenticated but neither
+ * encrypted nor included: `open` must be given the same associated data (a user id, a file name, a
+ * header) or it fails.
+ */
+export func seal(
+  key: list<uint8>,
+  plaintext: list<uint8>,
+  associatedData: list<uint8>,
+) -> list<uint8> {
+  let buffer = bufferOf(plaintext)
+  let out = sealBuffer(key, buffer, plaintext.len(), associatedData)
+  release(buffer, plaintext.len())
+  return out
+}
+
+/** Decrypts what `seal` produced under key; null when it was altered, or sealed under another key. */
+export func open(key: list<uint8>, sealed: list<uint8>) -> list<uint8>? {
+  return open(key, sealed, [])
+}
+
+/**
+ * Decrypts what `seal` produced under key with associatedData; null when the data, the
+ * associated data or the key do not match.
+ */
+export func open(
+  key: list<uint8>,
+  sealed: list<uint8>,
+  associatedData: list<uint8>,
+) -> list<uint8>? {
+  requireSize("an encryption key", key, 32)
+  if sealed.len() < SEALED_OVERHEAD or sealed[0] != SEALED_VERSION {
+    return null
+  }
+  let size = sealed.len() - SEALED_OVERHEAD
+  let ad = concat([SEALED_VERSION], associatedData)
+  let keyBuffer = bufferOf(key)
+  let nonceBuffer = bufferOf(slice(sealed, 1, 25))
+  let macBuffer = bufferOf(slice(sealed, 25, 41))
+  let ciphertextBuffer = bufferOf(slice(sealed, 41, sealed.len()))
+  let adBuffer = bufferOf(ad)
+  let plaintext = newBuffer(size)
+  let status = lesma_crypto_aead_open(
+    plaintext,
+    macBuffer,
+    keyBuffer,
+    nonceBuffer,
+    adBuffer,
+    ad.len(),
+    ciphertextBuffer,
+    size,
+  )
+  release(keyBuffer, 32)
+  free(nonceBuffer as cstr)
+  free(macBuffer as cstr)
+  free(ciphertextBuffer as cstr)
+  free(adBuffer as cstr)
+  if status != 0 as int32 {
+    free(plaintext as cstr)
+    return null
+  }
+  return takeBytes(plaintext, size)
+}
+
+/**
+ * Decrypts what `seal(key, text)` produced back into text; null when it was altered, sealed under
+ * another key, or holds a 0 byte (which a `str` cannot).
+ */
+export func openText(key: list<uint8>, sealed: list<uint8>) -> str? {
+  let bytes = open(key, sealed)
+  if bytes is null {
+    return null
+  }
+  let n = bytes.len()
+  let text: cstr = malloc(n + 1) as cstr
+  var i = 0
+  while i < n {
+    if bytes[i] == 0 {
+      free(text)
+      return null
+    }
+    __cstr_byte_set(text, i, bytes[i])
+    i += 1
+  }
+  __cstr_byte_set(text, n, 0 as uint8)
+  let out = str(text)
+  free(text)
+  return out
+}
+
+// --- Passwords: Argon2id ----------------------------------------------------------------------
+
+// RFC 9106's second recommended setting: 64 MiB, 3 passes, 4 lanes, 16-byte salt, 32-byte hash.
+let PASSWORD_MEMORY_KIB: int = 65536
+
+let PASSWORD_PASSES: int = 3
+
+let PASSWORD_LANES: int = 4
+
+func argon2idBuffer(
+  password: *int8,
+  passwordSize: int,
+  salt: list<uint8>,
+  memoryKiB: int,
+  passes: int,
+  lanes: int,
+  length: int,
+) -> list<uint8>? {
+  let saltBuffer = bufferOf(salt)
+  let out = newBuffer(length)
+  let status = lesma_crypto_argon2id(
+    out,
+    length,
+    password,
+    passwordSize,
+    saltBuffer,
+    salt.len(),
+    saltBuffer,
+    0,
+    saltBuffer,
+    0,
+    memoryKiB,
+    passes,
+    lanes,
+  )
+  free(saltBuffer as cstr)
+  if status != 0 as int32 {
+    free(out as cstr)
+    return null
+  }
+  return takeBytes(out, length)
+}
+
+/**
+ * Argon2id (RFC 9106) as a key derivation function: length bytes derived from password and salt
+ * (at least 8 bytes, random per password), costing memoryKiB KiB of memory and passes passes over
+ * it, in lanes lanes. To store passwords use `hashPassword`, which picks all of these.
+ *
+ * @returns The derived bytes, or null for parameters out of range.
+ */
+export func argon2id(
+  password: str,
+  salt: list<uint8>,
+  memoryKiB: int,
+  passes: int,
+  lanes: int,
+  length: int,
+) -> list<uint8>? {
+  let buffer = bufferOfText(password)
+  let out = argon2idBuffer(buffer, password.len(), salt, memoryKiB, passes, lanes, length)
+  release(buffer, password.len())
+  return out
+}
+
+func phcBase64(bytes: list<uint8>) -> str {
+  return base64.encodeBytes(bytes).replace("=", "")
+}
+
+func phcDecode(text: str) -> list<uint8>? {
+  var padded = text
+  while padded.len() % 4 != 0 {
+    padded = padded + "="
+  }
+  return base64.decodeBytes(padded)
+}
+
+/**
+ * Hashes password for storage with Argon2id (RFC 9106's recommended 64 MiB, 3 passes, 4 lanes)
+ * and a random salt, as a PHC string such as `$argon2id$v=19$m=65536,t=3,p=4$...$...`, which
+ * records everything `verifyPassword` needs. Takes a noticeable fraction of a second by design.
+ */
+export func hashPassword(password: str) -> str {
+  let salt = random.randBytes(16)
+  let digest = argon2id(password, salt, PASSWORD_MEMORY_KIB, PASSWORD_PASSES, PASSWORD_LANES, 32)
+  if digest is null {
+    fail("could not hash the password (out of memory)")
+    return ""
+  }
+  return "\$argon2id\$v=19\$m=${PASSWORD_MEMORY_KIB},t=${PASSWORD_PASSES},p=${PASSWORD_LANES}\$${phcBase64(salt)}\$${phcBase64(digest)}"
+}
+
+// The parts of an Argon2id PHC string: memory, passes, lanes, salt and hash; null when malformed.
+class PasswordHash {
+  var memoryKiB: int
+  var passes: int
+  var lanes: int
+  var salt: list<uint8>
+  var digest: list<uint8>
+}
+
+func parseParameter(part: str, name: str) -> int? {
+  if not part.startsWith(name + "=") {
+    return null
+  }
+  return part.slice(name.len() + 1).parseInt()
+}
+
+func parsePasswordHash(encoded: str) -> PasswordHash? {
+  let fields = encoded.split("\$")
+  if fields.len() != 6 or fields[0] != "" or fields[1] != "argon2id" or fields[2] != "v=19" {
+    return null
+  }
+  let parameters = fields[3].split(",")
+  if parameters.len() != 3 {
+    return null
+  }
+  let memory = parseParameter(parameters[0], "m")
+  let passes = parseParameter(parameters[1], "t")
+  let lanes = parseParameter(parameters[2], "p")
+  let salt = phcDecode(fields[4])
+  let digest = phcDecode(fields[5])
+  if memory is null or passes is null or lanes is null or salt is null or digest is null {
+    return null
+  }
+  if digest.len() < 16 or digest.len() > 64 {
+    return null
+  }
+  return PasswordHash(memory, passes, lanes, salt, digest)
+}
+
+/**
+ * Whether password matches encoded, a PHC string from `hashPassword` (or another Argon2id
+ * implementation). The comparison takes the same time wherever the hashes differ.
+ */
+export func verifyPassword(password: str, encoded: str) -> bool {
+  let parsed = parsePasswordHash(encoded)
+  if parsed is null {
+    return false
+  }
+  let digest = argon2id(
+    password,
+    parsed.salt,
+    parsed.memoryKiB,
+    parsed.passes,
+    parsed.lanes,
+    parsed.digest.len(),
+  )
+  if digest is null {
+    return false
+  }
+  return hash.constantTimeEquals(digest, parsed.digest)
+}
+
+/**
+ * Whether encoded was made with weaker settings than `hashPassword` uses now (or is not an
+ * Argon2id hash at all): after a successful `verifyPassword`, store `hashPassword(password)` in
+ * its place.
+ */
+export func passwordNeedsRehash(encoded: str) -> bool {
+  let parsed = parsePasswordHash(encoded)
+  if parsed is null {
+    return true
+  }
+  return parsed.memoryKiB < PASSWORD_MEMORY_KIB
+    or parsed.passes < PASSWORD_PASSES
+    or parsed.salt.len() < 16
+    or parsed.digest.len() < 32
+}
+
+// --- Key exchange: X-Wing (X25519 + ML-KEM-768) ------------------------------------------------
+
+func derive(seed: list<uint8>, size: int, publicKeySize: int, kind: int) -> list<uint8> {
+  let seedBuffer = bufferOf(seed)
+  let out = newBuffer(publicKeySize)
+  var status: int32 = 0
+  if kind == 0 {
+    status = lesma_crypto_xwing_public_key(out, seedBuffer)
+  } else if kind == 1 {
+    status = lesma_crypto_mlkem768_public_key(out, seedBuffer)
+  } else if kind == 2 {
+    status = lesma_crypto_mldsa65_public_key(out, seedBuffer)
+  } else if kind == 3 {
+    status = lesma_crypto_ed25519_public_key(out, seedBuffer)
+  } else {
+    status = lesma_crypto_x25519_public_key(out, seedBuffer)
+  }
+  release(seedBuffer, size)
+  if status != 0 as int32 {
+    fail("could not derive a public key")
+  }
+  return takeBytes(out, publicKeySize)
+}
+
+func keyPairOf(seedSize: int, publicKeySize: int, kind: int) -> KeyPair {
+  let seed = random.randBytes(seedSize)
+  return KeyPair(derive(seed, seedSize, publicKeySize, kind), seed)
+}
+
+/**
+ * Returns a new key pair for `encapsulate` / `decapsulate`: X-Wing, which combines X25519 with the
+ * post-quantum ML-KEM-768, and stays secure as long as either one does. The public key is 1216
+ * bytes, the secret key a 32-byte seed.
+ */
+export func generateKemKeyPair() -> KeyPair {
+  return keyPairOf(32, 1216, 0)
+}
+
+/** The X-Wing public key of secretKey (a 32-byte seed). */
+export func kemPublicKey(secretKey: list<uint8>) -> list<uint8> {
+  requireSize("an X-Wing secret key", secretKey, 32)
+  return derive(secretKey, 32, 1216, 0)
+}
+
+/**
+ * Creates a fresh 32-byte shared secret for the owner of publicKey (from `generateKemKeyPair`),
+ * and the 1120-byte ciphertext that lets them recover it with `decapsulate`. Null when publicKey is
+ * not a valid X-Wing public key.
+ */
+export func encapsulate(publicKey: list<uint8>) -> Encapsulation? {
+  if publicKey.len() != 1216 {
+    return null
+  }
+  let coins = random.randBytes(64)
+  let publicBuffer = bufferOf(publicKey)
+  let coinsBuffer = bufferOf(coins)
+  let ciphertext = newBuffer(1120)
+  let shared = newBuffer(32)
+  let status = lesma_crypto_xwing_encapsulate(ciphertext, shared, publicBuffer, coinsBuffer)
+  free(publicBuffer as cstr)
+  release(coinsBuffer, 64)
+  if status != 0 as int32 {
+    free(ciphertext as cstr)
+    release(shared, 32)
+    return null
+  }
+  return Encapsulation(takeBytes(shared, 32), takeBytes(ciphertext, 1120))
+}
+
+/**
+ * Recovers the shared secret from a ciphertext `encapsulate` made for secretKey's public key.
+ * Null when ciphertext has the wrong size; an altered ciphertext gives an unrelated secret (so the
+ * conversation that uses it fails), never an error an attacker could learn from.
+ */
+export func decapsulate(secretKey: list<uint8>, ciphertext: list<uint8>) -> list<uint8>? {
+  requireSize("an X-Wing secret key", secretKey, 32)
+  if ciphertext.len() != 1120 {
+    return null
+  }
+  let secretBuffer = bufferOf(secretKey)
+  let ciphertextBuffer = bufferOf(ciphertext)
+  let shared = newBuffer(32)
+  let status = lesma_crypto_xwing_decapsulate(shared, ciphertextBuffer, secretBuffer)
+  release(secretBuffer, 32)
+  free(ciphertextBuffer as cstr)
+  if status != 0 as int32 {
+    release(shared, 32)
+    return null
+  }
+  return takeBytes(shared, 32)
+}
+
+// --- Signatures: ML-DSA-65 --------------------------------------------------------------------
+
+func mldsaSign(secretKey: list<uint8>, message: *int8, size: int, context: str) -> list<uint8> {
+  requireSize("an ML-DSA-65 secret key", secretKey, 32)
+  if context.len() > 255 {
+    fail("an ML-DSA context must be at most 255 bytes, got ${context.len()}")
+  }
+  let randomness = random.randBytes(32)
+  let secretBuffer = bufferOf(secretKey)
+  let randomBuffer = bufferOf(randomness)
+  let contextBuffer = bufferOfText(context)
+  let signature = newBuffer(3309)
+  let status = lesma_crypto_mldsa65_sign(
+    signature,
+    message,
+    size,
+    contextBuffer,
+    context.len(),
+    secretBuffer,
+    randomBuffer,
+  )
+  release(secretBuffer, 32)
+  release(randomBuffer, 32)
+  free(contextBuffer as cstr)
+  if status != 0 as int32 {
+    fail("ML-DSA signing failed")
+  }
+  return takeBytes(signature, 3309)
+}
+
+func mldsaVerify(
+  publicKey: list<uint8>,
+  message: *int8,
+  size: int,
+  signature: list<uint8>,
+  context: str,
+) -> bool {
+  if publicKey.len() != 1952 or signature.len() != 3309 or context.len() > 255 {
+    return false
+  }
+  let publicBuffer = bufferOf(publicKey)
+  let signatureBuffer = bufferOf(signature)
+  let contextBuffer = bufferOfText(context)
+  let status = lesma_crypto_mldsa65_verify(
+    signatureBuffer,
+    3309,
+    message,
+    size,
+    contextBuffer,
+    context.len(),
+    publicBuffer,
+  )
+  free(publicBuffer as cstr)
+  free(signatureBuffer as cstr)
+  free(contextBuffer as cstr)
+  return status == 0 as int32
+}
+
+/**
+ * Returns a new key pair for `sign` / `verify`: ML-DSA-65 (FIPS 204), a post-quantum signature.
+ * The public key is 1952 bytes, the secret key a 32-byte seed.
+ */
+export func generateSigningKeyPair() -> KeyPair {
+  return keyPairOf(32, 1952, 2)
+}
+
+/** The ML-DSA-65 public key of secretKey (a 32-byte seed). */
+export func signingPublicKey(secretKey: list<uint8>) -> list<uint8> {
+  requireSize("an ML-DSA-65 secret key", secretKey, 32)
+  return derive(secretKey, 32, 1952, 2)
+}
+
+/** Signs message with secretKey (from `generateSigningKeyPair`): a 3309-byte signature. */
+export func sign(secretKey: list<uint8>, message: list<uint8>) -> list<uint8> {
+  let buffer = bufferOf(message)
+  let out = mldsaSign(secretKey, buffer, message.len(), "")
+  free(buffer as cstr)
+  return out
+}
+
+/** Signs the bytes of message with secretKey. */
+export func sign(secretKey: list<uint8>, message: str) -> list<uint8> {
+  let buffer = bufferOfText(message)
+  let out = mldsaSign(secretKey, buffer, message.len(), "")
+  free(buffer as cstr)
+  return out
+}
+
+/** Whether signature is publicKey's owner's signature of message, unchanged. */
+export func verify(publicKey: list<uint8>, message: list<uint8>, signature: list<uint8>) -> bool {
+  let buffer = bufferOf(message)
+  let out = mldsaVerify(publicKey, buffer, message.len(), signature, "")
+  free(buffer as cstr)
+  return out
+}
+
+/** Whether signature is publicKey's owner's signature of the bytes of message. */
+export func verify(publicKey: list<uint8>, message: str, signature: list<uint8>) -> bool {
+  let buffer = bufferOfText(message)
+  let out = mldsaVerify(publicKey, buffer, message.len(), signature, "")
+  free(buffer as cstr)
+  return out
+}
+
+// --- Named primitives ------------------------------------------------------------------------
+
+/** A new ML-DSA-65 key pair, as `generateSigningKeyPair`. */
+export func mldsa65KeyPair() -> KeyPair {
+  return generateSigningKeyPair()
+}
+
+/**
+ * ML-DSA-65 signature of message with a context string (at most 255 bytes) that separates this
+ * use of the key from others; verify with the same context.
+ */
+export func mldsa65Sign(secretKey: list<uint8>, message: list<uint8>, context: str) -> list<uint8> {
+  let buffer = bufferOf(message)
+  let out = mldsaSign(secretKey, buffer, message.len(), context)
+  free(buffer as cstr)
+  return out
+}
+
+/** Whether signature is an ML-DSA-65 signature of message under publicKey and context. */
+export func mldsa65Verify(
+  publicKey: list<uint8>,
+  message: list<uint8>,
+  signature: list<uint8>,
+  context: str,
+) -> bool {
+  let buffer = bufferOf(message)
+  let out = mldsaVerify(publicKey, buffer, message.len(), signature, context)
+  free(buffer as cstr)
+  return out
+}
+
+/** A new ML-KEM-768 (FIPS 203) key pair: 1184-byte public key, 64-byte seed secret key. */
+export func mlkem768KeyPair() -> KeyPair {
+  return keyPairOf(64, 1184, 1)
+}
+
+/** The ML-KEM-768 public key of secretKey (a 64-byte seed). */
+export func mlkem768PublicKey(secretKey: list<uint8>) -> list<uint8> {
+  requireSize("an ML-KEM-768 secret key", secretKey, 64)
+  return derive(secretKey, 64, 1184, 1)
+}
+
+/** ML-KEM-768 encapsulation to publicKey: a 32-byte secret and a 1088-byte ciphertext. */
+export func mlkem768Encapsulate(publicKey: list<uint8>) -> Encapsulation? {
+  if publicKey.len() != 1184 {
+    return null
+  }
+  let coins = random.randBytes(32)
+  let publicBuffer = bufferOf(publicKey)
+  let coinsBuffer = bufferOf(coins)
+  let ciphertext = newBuffer(1088)
+  let shared = newBuffer(32)
+  let status = lesma_crypto_mlkem768_encapsulate(ciphertext, shared, publicBuffer, coinsBuffer)
+  free(publicBuffer as cstr)
+  release(coinsBuffer, 32)
+  if status != 0 as int32 {
+    free(ciphertext as cstr)
+    release(shared, 32)
+    return null
+  }
+  return Encapsulation(takeBytes(shared, 32), takeBytes(ciphertext, 1088))
+}
+
+/** ML-KEM-768 decapsulation; null when ciphertext has the wrong size. */
+export func mlkem768Decapsulate(secretKey: list<uint8>, ciphertext: list<uint8>) -> list<uint8>? {
+  requireSize("an ML-KEM-768 secret key", secretKey, 64)
+  if ciphertext.len() != 1088 {
+    return null
+  }
+  let secretBuffer = bufferOf(secretKey)
+  let ciphertextBuffer = bufferOf(ciphertext)
+  let shared = newBuffer(32)
+  let status = lesma_crypto_mlkem768_decapsulate(shared, ciphertextBuffer, secretBuffer)
+  release(secretBuffer, 64)
+  free(ciphertextBuffer as cstr)
+  if status != 0 as int32 {
+    release(shared, 32)
+    return null
+  }
+  return takeBytes(shared, 32)
+}
+
+/** A new Ed25519 (RFC 8032) key pair: 32-byte public key, 32-byte seed secret key. */
+export func ed25519KeyPair() -> KeyPair {
+  return keyPairOf(32, 32, 3)
+}
+
+/** The Ed25519 public key of secretKey (a 32-byte seed). */
+export func ed25519PublicKey(secretKey: list<uint8>) -> list<uint8> {
+  requireSize("an Ed25519 secret key", secretKey, 32)
+  return derive(secretKey, 32, 32, 3)
+}
+
+func ed25519SignBuffer(secretKey: list<uint8>, message: *int8, size: int) -> list<uint8> {
+  requireSize("an Ed25519 secret key", secretKey, 32)
+  let secretBuffer = bufferOf(secretKey)
+  let signature = newBuffer(64)
+  lesma_crypto_ed25519_sign(signature, secretBuffer, message, size)
+  release(secretBuffer, 32)
+  return takeBytes(signature, 64)
+}
+
+func ed25519VerifyBuffer(
+  publicKey: list<uint8>,
+  message: *int8,
+  size: int,
+  signature: list<uint8>,
+) -> bool {
+  if publicKey.len() != 32 or signature.len() != 64 {
+    return false
+  }
+  let publicBuffer = bufferOf(publicKey)
+  let signatureBuffer = bufferOf(signature)
+  let status = lesma_crypto_ed25519_verify(signatureBuffer, publicBuffer, message, size)
+  free(publicBuffer as cstr)
+  free(signatureBuffer as cstr)
+  return status == 0 as int32
+}
+
+/**
+ * Ed25519 signature (64 bytes) of message. Not post-quantum: use it where a protocol requires
+ * Ed25519, and `sign` otherwise.
+ */
+export func ed25519Sign(secretKey: list<uint8>, message: list<uint8>) -> list<uint8> {
+  let buffer = bufferOf(message)
+  let out = ed25519SignBuffer(secretKey, buffer, message.len())
+  free(buffer as cstr)
+  return out
+}
+
+/** Ed25519 signature of the bytes of message. */
+export func ed25519Sign(secretKey: list<uint8>, message: str) -> list<uint8> {
+  let buffer = bufferOfText(message)
+  let out = ed25519SignBuffer(secretKey, buffer, message.len())
+  free(buffer as cstr)
+  return out
+}
+
+/** Whether signature is a valid Ed25519 signature of message under publicKey. */
+export func ed25519Verify(
+  publicKey: list<uint8>,
+  message: list<uint8>,
+  signature: list<uint8>,
+) -> bool {
+  let buffer = bufferOf(message)
+  let out = ed25519VerifyBuffer(publicKey, buffer, message.len(), signature)
+  free(buffer as cstr)
+  return out
+}
+
+/** Whether signature is a valid Ed25519 signature of the bytes of message under publicKey. */
+export func ed25519Verify(publicKey: list<uint8>, message: str, signature: list<uint8>) -> bool {
+  let buffer = bufferOfText(message)
+  let out = ed25519VerifyBuffer(publicKey, buffer, message.len(), signature)
+  free(buffer as cstr)
+  return out
+}
+
+/** A new X25519 (RFC 7748) key pair: 32-byte public and secret keys. */
+export func x25519KeyPair() -> KeyPair {
+  return keyPairOf(32, 32, 4)
+}
+
+/** The X25519 public key of secretKey. */
+export func x25519PublicKey(secretKey: list<uint8>) -> list<uint8> {
+  requireSize("an X25519 secret key", secretKey, 32)
+  return derive(secretKey, 32, 32, 4)
+}
+
+/**
+ * The raw X25519 shared secret of secretKey and the other side's publicKey; null for a
+ * low-order public key. Not post-quantum, and not a key by itself: pass it through
+ * `hash.hkdfSha256` before use. `encapsulate` does all of this for you.
+ */
+export func x25519(secretKey: list<uint8>, publicKey: list<uint8>) -> list<uint8>? {
+  requireSize("an X25519 secret key", secretKey, 32)
+  if publicKey.len() != 32 {
+    return null
+  }
+  let secretBuffer = bufferOf(secretKey)
+  let publicBuffer = bufferOf(publicKey)
+  let shared = newBuffer(32)
+  let status = lesma_crypto_x25519(shared, secretBuffer, publicBuffer)
+  release(secretBuffer, 32)
+  free(publicBuffer as cstr)
+  if status != 0 as int32 {
+    release(shared, 32)
+    return null
+  }
+  return takeBytes(shared, 32)
+}
+
+func blake2bOf(data: list<uint8>, size: int, key: list<uint8>) -> list<uint8> {
+  if size < 1 or size > 64 or key.len() > 64 {
+    fail(
+      "BLAKE2b needs a size of 1 to 64 bytes and a key of at most 64, got ${size} and ${key.len()}",
+    )
+  }
+  let dataBuffer = bufferOf(data)
+  let keyBuffer = bufferOf(key)
+  let out = newBuffer(size)
+  lesma_crypto_blake2b(out, size, keyBuffer, key.len(), dataBuffer, data.len())
+  free(dataBuffer as cstr)
+  release(keyBuffer, key.len())
+  return takeBytes(out, size)
+}
+
+/** The BLAKE2b (RFC 7693) hash of data, size bytes long (1 to 64). */
+export func blake2b(data: list<uint8>, size: int) -> list<uint8> {
+  return blake2bOf(data, size, [])
+}
+
+/** Keyed BLAKE2b, a MAC: the hash of data under key (at most 64 bytes), size bytes long. */
+export func blake2b(data: list<uint8>, size: int, key: list<uint8>) -> list<uint8> {
+  return blake2bOf(data, size, key)
+}
+
+/** The bytes of text (its UTF-8 encoding), for the functions here that take bytes. */
+export func bytes(text: str) -> list<uint8> {
+  return textBytes(text)
+}
+
+/** bytes as lowercase hex, two digits per byte. */
+export func toHex(bytes: list<uint8>) -> str {
+  let n = bytes.len()
+  let out: cstr = malloc(n * 2 + 1) as cstr
+  let digits: cstr = "0123456789abcdef".cstr()
+  var i = 0
+  while i < n {
+    let b = bytes[i]
+    __cstr_byte_set(out, i * 2, __cstr_byte_at(digits, (b >> 4) as int))
+    __cstr_byte_set(out, i * 2 + 1, __cstr_byte_at(digits, b & 15))
+    i += 1
+  }
+  __cstr_byte_set(out, n * 2, 0 as uint8)
+  let text = str(out)
+  free(out)
+  return text
+}
+
+func hexDigit(c: uint8) -> int {
+  if c >= 48 and c <= 57 {
+    return c as int - 48
+  }
+  if c >= 97 and c <= 102 {
+    return c as int - 87
+  }
+  if c >= 65 and c <= 70 {
+    return c as int - 55
+  }
+  return -1
+}
+
+/** The bytes that text spells in hex (either case); null when it is not an even run of hex digits. */
+export func fromHex(text: str) -> list<uint8>? {
+  let n = text.len()
+  if n % 2 != 0 {
+    return null
+  }
+  let p: cstr = text.cstr()
+  var out: list<uint8> = []
+  var i = 0
+  while i < n {
+    let high = hexDigit(__cstr_byte_at(p, i))
+    let low = hexDigit(__cstr_byte_at(p, i + 1))
+    if high < 0 or low < 0 {
+      return null
+    }
+    out.push((high * 16 + low) as uint8)
+    i += 2
+  }
+  return out
+}

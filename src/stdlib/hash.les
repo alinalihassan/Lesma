@@ -1,4 +1,5 @@
-// Message digests (SHA-1, SHA-256, SHA-512, MD5), HMAC and CRC-32, in pure Lesma.
+// Message digests (SHA-1, SHA-256, SHA-512, SHA-3, SHAKE, MD5), HMAC, HKDF and CRC-32, in pure
+// Lesma.
 //
 // Digests come back as lowercase hex (`hexDigest`) or as a `list<uint8>` of raw bytes
 // (`digestBytes`). The hashers buffer at most one block, so `update` can be fed a large input
@@ -1123,6 +1124,373 @@ export func sha512(text: str) -> str {
   return Sha512().update(text).hexDigest()
 }
 
+// SHA-3 and SHAKE (FIPS 202): the Keccak-f[1600] sponge. Lanes are little-endian 64-bit words,
+// lane (x, y) at index x + 5y. Nothing branches on the data, so hashing secrets takes the same time
+// whatever they hold.
+func keccakRoundConstants() -> list<uint64> {
+  return [
+    0x0000000000000001,
+    0x0000000000008082,
+    0x800000000000808a,
+    0x8000000080008000,
+    0x000000000000808b,
+    0x0000000080000001,
+    0x8000000080008081,
+    0x8000000000008009,
+    0x000000000000008a,
+    0x0000000000000088,
+    0x0000000080008009,
+    0x000000008000000a,
+    0x000000008000808b,
+    0x800000000000008b,
+    0x8000000000008089,
+    0x8000000000008003,
+    0x8000000000008002,
+    0x8000000000000080,
+    0x000000000000800a,
+    0x800000008000000a,
+    0x8000000080008081,
+    0x8000000000008080,
+    0x0000000080000001,
+    0x8000000080008008,
+  ]
+}
+
+// The rho step's rotation of lane x + 5y.
+func keccakRotations() -> list<uint64> {
+  return [
+    0,
+    1,
+    62,
+    28,
+    27,
+    36,
+    44,
+    6,
+    55,
+    20,
+    3,
+    10,
+    43,
+    25,
+    39,
+    41,
+    45,
+    15,
+    21,
+    8,
+    18,
+    2,
+    61,
+    56,
+    14,
+  ]
+}
+
+let keccakRc: list<uint64> = keccakRoundConstants()
+
+let keccakRho: list<uint64> = keccakRotations()
+
+func rotl64(x: uint64, n: uint64) -> uint64 {
+  if n == 0 as uint64 {
+    // x >> 64 would be undefined.
+    return x
+  }
+  return x << n | x >> 64 - n
+}
+
+func keccakF1600(a: list<uint64>, b: list<uint64>, c: list<uint64>) {
+  var round: int = 0
+  while round < 24 {
+    // Theta.
+    var x: int = 0
+    while x < 5 {
+      c[x] = a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20]
+      x += 1
+    }
+    x = 0
+    while x < 5 {
+      let d: uint64 = c[(x + 4) % 5] ^ rotl64(c[(x + 1) % 5], 1 as uint64)
+      var y: int = 0
+      while y < 25 {
+        a[x + y] = a[x + y] ^ d
+        y += 5
+      }
+      x += 1
+    }
+    // Rho and pi: lane (x, y) moves to (y, 2x + 3y).
+    x = 0
+    while x < 5 {
+      var y: int = 0
+      while y < 5 {
+        b[y + 5 * ((2 * x + 3 * y) % 5)] = rotl64(a[x + 5 * y], keccakRho[x + 5 * y])
+        y += 1
+      }
+      x += 1
+    }
+    // Chi.
+    var y: int = 0
+    while y < 25 {
+      x = 0
+      while x < 5 {
+        a[x + y] = b[x + y] ^ ~b[(x + 1) % 5 + y] & b[(x + 2) % 5 + y]
+        x += 1
+      }
+      y += 5
+    }
+    // Iota.
+    a[0] = a[0] ^ keccakRc[round]
+    round += 1
+  }
+}
+
+// A Keccak sponge: `rate` bytes absorbed per permutation, `suffix` the domain bits padded after
+// the message (0x06 for SHA-3, 0x1f for SHAKE).
+class KeccakSponge {
+  var state: list<uint64>
+  var b: list<uint64>
+  var c: list<uint64>
+  var rate: int
+  var suffix: uint64
+  var absorbed: int = 0
+
+  func new(rate: int, suffix: uint64) {
+    self.state = zeroWords64(25)
+    self.b = zeroWords64(25)
+    self.c = zeroWords64(5)
+    self.rate = rate
+    self.suffix = suffix
+  }
+
+  func absorbByte(byte: uint64) {
+    let lane: int = self.absorbed >> 3
+    self.state[lane] = self.state[lane] ^ byte << ((self.absorbed & 7) * 8) as uint64
+    self.absorbed += 1
+    if self.absorbed == self.rate {
+      keccakF1600(self.state, self.b, self.c)
+      self.absorbed = 0
+    }
+  }
+
+  func absorbText(text: str) {
+    let p: cstr = text.cstr()
+    let n: int = text.len()
+    var i: int = 0
+    while i < n {
+      self.absorbByte(__cstr_byte_at(p, i) as uint64)
+      i += 1
+    }
+  }
+
+  func absorbBytes(bytes: list<uint8>) {
+    var i: int = 0
+    let n: int = bytes.len()
+    while i < n {
+      self.absorbByte(bytes[i] as uint64)
+      i += 1
+    }
+  }
+
+  // The first `length` output bytes, from a padded copy: the sponge itself can keep absorbing.
+  func squeeze(length: int) -> list<uint8> {
+    var copy = KeccakSponge(self.rate, self.suffix)
+    copy.state = self.state.copy()
+    copy.absorbed = self.absorbed
+    let last: int = copy.absorbed >> 3
+    copy.state[last] = copy.state[last] ^ self.suffix << ((copy.absorbed & 7) * 8) as uint64
+    let end: int = self.rate - 1 >> 3
+    copy.state[end] = copy.state[end] ^ 0x80 as uint64 << ((self.rate - 1 & 7) * 8) as uint64
+    keccakF1600(copy.state, copy.b, copy.c)
+    var out: list<uint8> = []
+    var at: int = 0
+    while out.len() < length {
+      if at == self.rate {
+        keccakF1600(copy.state, copy.b, copy.c)
+        at = 0
+      }
+      out.push((copy.state[at >> 3] >> ((at & 7) * 8) as uint64) as uint8)
+      at += 1
+    }
+    return out
+  }
+}
+
+/**
+ * Incremental SHA3-256 (FIPS 202). Feed data with `update`, read the digest with `hexDigest` or
+ * `digestBytes`; reading the digest does not reset the hasher.
+ */
+export class Sha3_256 {
+  private var sponge: KeccakSponge
+
+  /** Creates an empty hasher. */
+  func new() {
+    self.sponge = KeccakSponge(136, 0x06 as uint64)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Sha3_256 {
+    self.sponge.absorbText(text)
+    return self
+  }
+
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Sha3_256 {
+    self.sponge.absorbBytes(bytes)
+    return self
+  }
+
+  /** The digest of everything fed so far, as 64 lowercase hex digits. */
+  func hexDigest() -> str {
+    return hexOfBytes(self.digestBytes())
+  }
+
+  /** The digest of everything fed so far, as 32 bytes. */
+  func digestBytes() -> list<uint8> {
+    return self.sponge.squeeze(32)
+  }
+}
+
+/** Incremental SHA3-512 (FIPS 202), used as `Sha3_256` is. */
+export class Sha3_512 {
+  private var sponge: KeccakSponge
+
+  /** Creates an empty hasher. */
+  func new() {
+    self.sponge = KeccakSponge(72, 0x06 as uint64)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Sha3_512 {
+    self.sponge.absorbText(text)
+    return self
+  }
+
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Sha3_512 {
+    self.sponge.absorbBytes(bytes)
+    return self
+  }
+
+  /** The digest of everything fed so far, as 128 lowercase hex digits. */
+  func hexDigest() -> str {
+    return hexOfBytes(self.digestBytes())
+  }
+
+  /** The digest of everything fed so far, as 64 bytes. */
+  func digestBytes() -> list<uint8> {
+    return self.sponge.squeeze(64)
+  }
+}
+
+/**
+ * Incremental SHAKE128 (FIPS 202), an extendable-output function: `digestBytes(n)` returns as
+ * many bytes as asked for. 128-bit security, given at least 32 bytes of output.
+ */
+export class Shake128 {
+  private var sponge: KeccakSponge
+
+  /** Creates an empty hasher. */
+  func new() {
+    self.sponge = KeccakSponge(168, 0x1f as uint64)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Shake128 {
+    self.sponge.absorbText(text)
+    return self
+  }
+
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Shake128 {
+    self.sponge.absorbBytes(bytes)
+    return self
+  }
+
+  /** The first length output bytes, as 2 * length lowercase hex digits. */
+  func hexDigest(length: int) -> str {
+    return hexOfBytes(self.digestBytes(length))
+  }
+
+  /** The first length output bytes. */
+  func digestBytes(length: int) -> list<uint8> {
+    return self.sponge.squeeze(length)
+  }
+}
+
+/** Incremental SHAKE256 (FIPS 202), used as `Shake128` is: 256-bit security from 64 bytes. */
+export class Shake256 {
+  private var sponge: KeccakSponge
+
+  /** Creates an empty hasher. */
+  func new() {
+    self.sponge = KeccakSponge(136, 0x1f as uint64)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Shake256 {
+    self.sponge.absorbText(text)
+    return self
+  }
+
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Shake256 {
+    self.sponge.absorbBytes(bytes)
+    return self
+  }
+
+  /** The first length output bytes, as 2 * length lowercase hex digits. */
+  func hexDigest(length: int) -> str {
+    return hexOfBytes(self.digestBytes(length))
+  }
+
+  /** The first length output bytes. */
+  func digestBytes(length: int) -> list<uint8> {
+    return self.sponge.squeeze(length)
+  }
+}
+
+/**
+ * The SHA3-256 digest of text's bytes, as 64 lowercase hex digits.
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The hex digest.
+ */
+export func sha3_256(text: str) -> str {
+  return Sha3_256().update(text).hexDigest()
+}
+
+/**
+ * The SHA3-512 digest of text's bytes, as 128 lowercase hex digits.
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The hex digest.
+ */
+export func sha3_512(text: str) -> str {
+  return Sha3_512().update(text).hexDigest()
+}
+
+/**
+ * The first length bytes of SHAKE128 over text's bytes, as lowercase hex.
+ *
+ * @param text Input bytes (UTF-8).
+ * @param length Output bytes wanted.
+ * @returns 2 * length hex digits.
+ */
+export func shake128(text: str, length: int) -> str {
+  return Shake128().update(text).hexDigest(length)
+}
+
+/**
+ * The first length bytes of SHAKE256 over text's bytes, as lowercase hex.
+ *
+ * @param text Input bytes (UTF-8).
+ * @param length Output bytes wanted.
+ * @returns 2 * length hex digits.
+ */
+export func shake256(text: str, length: int) -> str {
+  return Shake256().update(text).hexDigest(length)
+}
+
 // The HMAC key block: the key (hashed first when longer than the block), zero-padded.
 func hmacKeyBlock(key: str, blockSize: int, hashedKey: list<uint8>) -> list<uint8> {
   var out: list<uint8> = []
@@ -1202,6 +1570,218 @@ export func hmacSha1(key: str, message: str) -> str {
   let block = hmacKeyBlock(key, 64, hashedKey)
   let inner = Sha1().updateBytes(xorAll(block, 0x36 as uint8)).update(message).digestBytes()
   return Sha1().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).hexDigest()
+}
+
+// HMAC over raw bytes (RFC 2104): the key zero-padded to the block, hashed first when longer.
+func hmacBytes(key: list<uint8>, message: list<uint8>, wide: bool) -> list<uint8> {
+  var blockSize: int = 64
+  if wide {
+    blockSize = 128
+  }
+  var block: list<uint8> = key.copy()
+  if key.len() > blockSize {
+    if wide {
+      block = Sha512().updateBytes(key).digestBytes()
+    } else {
+      block = Sha256().updateBytes(key).digestBytes()
+    }
+  }
+  while block.len() < blockSize {
+    block.push(0)
+  }
+  if wide {
+    let inner = Sha512()
+      .updateBytes(xorAll(block, 0x36 as uint8))
+      .updateBytes(message)
+      .digestBytes()
+    return Sha512().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).digestBytes()
+  }
+  let inner = Sha256().updateBytes(xorAll(block, 0x36 as uint8)).updateBytes(message).digestBytes()
+  return Sha256().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).digestBytes()
+}
+
+/**
+ * HMAC-SHA256 (RFC 2104) of message under key, both raw bytes, as 32 bytes: for keys that are
+ * not text, such as random or derived ones.
+ *
+ * @param key Secret key bytes.
+ * @param message Message bytes.
+ * @returns The MAC.
+ */
+export func hmacSha256Bytes(key: list<uint8>, message: list<uint8>) -> list<uint8> {
+  return hmacBytes(key, message, false)
+}
+
+/**
+ * HMAC-SHA512 (RFC 2104) of message under key, both raw bytes, as 64 bytes.
+ *
+ * @param key Secret key bytes.
+ * @param message Message bytes.
+ * @returns The MAC.
+ */
+export func hmacSha512Bytes(key: list<uint8>, message: list<uint8>) -> list<uint8> {
+  return hmacBytes(key, message, true)
+}
+
+// HKDF (RFC 5869): extract a pseudorandom key from inputKey under salt, then expand it with info.
+func hkdf(
+  inputKey: list<uint8>,
+  salt: list<uint8>,
+  info: list<uint8>,
+  length: int,
+  wide: bool,
+) -> list<uint8> {
+  var hashLen: int = 32
+  if wide {
+    hashLen = 64
+  }
+  if length < 0 or length > 255 * hashLen {
+    eprint("hash: HKDF output length must be between 0 and ${255 * hashLen} bytes, got ${length}")
+    exit(1)
+  }
+  var saltBytes: list<uint8> = salt
+  if salt.len() == 0 {
+    // An absent salt is a block of zeros as long as the hash's output.
+    saltBytes = []
+    while saltBytes.len() < hashLen {
+      saltBytes.push(0)
+    }
+  }
+  let prk = hmacBytes(saltBytes, inputKey, wide)
+  var out: list<uint8> = []
+  var previous: list<uint8> = []
+  var counter: int = 1
+  while out.len() < length {
+    var block: list<uint8> = previous.copy()
+    for b in info {
+      block.push(b)
+    }
+    block.push(counter as uint8)
+    previous = hmacBytes(prk, block, wide)
+    for b in previous {
+      if out.len() < length {
+        out.push(b)
+      }
+    }
+    counter += 1
+  }
+  return out
+}
+
+/**
+ * HKDF-SHA256 (RFC 5869): length bytes of key material derived from inputKey, which must already
+ * be secret and high-entropy (a shared secret, a random key; for passwords use `crypto`'s
+ * `hashPassword`). Different info strings give independent keys from one input key.
+ *
+ * @param inputKey The secret to derive from.
+ * @param salt Optional non-secret randomness (an empty list is allowed).
+ * @param info What the key is for, such as "myapp v1 encryption".
+ * @param length Bytes wanted, at most 8160.
+ * @returns The derived key.
+ */
+export func hkdfSha256(
+  inputKey: list<uint8>,
+  salt: list<uint8>,
+  info: list<uint8>,
+  length: int,
+) -> list<uint8> {
+  return hkdf(inputKey, salt, info, length, false)
+}
+
+/** HKDF-SHA256 with info given as text. */
+export func hkdfSha256(
+  inputKey: list<uint8>,
+  salt: list<uint8>,
+  info: str,
+  length: int,
+) -> list<uint8> {
+  return hkdf(inputKey, salt, bytesOfText(info), length, false)
+}
+
+/**
+ * HKDF-SHA512 (RFC 5869), as `hkdfSha256` with SHA-512.
+ *
+ * @param inputKey The secret to derive from.
+ * @param salt Optional non-secret randomness (an empty list is allowed).
+ * @param info What the key is for.
+ * @param length Bytes wanted, at most 16320.
+ * @returns The derived key.
+ */
+export func hkdfSha512(
+  inputKey: list<uint8>,
+  salt: list<uint8>,
+  info: list<uint8>,
+  length: int,
+) -> list<uint8> {
+  return hkdf(inputKey, salt, info, length, true)
+}
+
+/** HKDF-SHA512 with info given as text. */
+export func hkdfSha512(
+  inputKey: list<uint8>,
+  salt: list<uint8>,
+  info: str,
+  length: int,
+) -> list<uint8> {
+  return hkdf(inputKey, salt, bytesOfText(info), length, true)
+}
+
+func bytesOfText(text: str) -> list<uint8> {
+  let p: cstr = text.cstr()
+  var out: list<uint8> = []
+  var i: int = 0
+  while i < text.len() {
+    out.push(__cstr_byte_at(p, i))
+    i += 1
+  }
+  return out
+}
+
+/**
+ * Whether a and b hold the same bytes, in a time that depends only on their lengths: compare a
+ * received MAC or token with the expected one through this, never `==`, which stops at the first
+ * difference and so tells an attacker how much of a guess was right.
+ *
+ * @param a A byte string, such as a hex MAC.
+ * @param b Another byte string.
+ * @returns true when both have the same length and bytes.
+ */
+export func constantTimeEquals(a: str, b: str) -> bool {
+  let n: int = a.len()
+  if n != b.len() {
+    return false
+  }
+  let pa: cstr = a.cstr()
+  let pb: cstr = b.cstr()
+  var diff: uint8 = 0
+  var i: int = 0
+  while i < n {
+    diff = diff | __cstr_byte_at(pa, i) ^ __cstr_byte_at(pb, i)
+    i += 1
+  }
+  return diff == 0
+}
+
+/**
+ * Whether a and b hold the same bytes (raw digests from `digestBytes()`), in a time that depends
+ * only on their lengths.
+ *
+ * @param a A byte list.
+ * @param b Another byte list.
+ * @returns true when both have the same length and bytes.
+ */
+export func constantTimeEquals(a: list<uint8>, b: list<uint8>) -> bool {
+  let n: int = a.len()
+  if n != b.len() {
+    return false
+  }
+  var diff: uint8 = 0
+  var i: int = 0
+  while i < n {
+    diff = diff | a[i] ^ b[i]
+    i += 1
+  }
+  return diff == 0
 }
 
 /**

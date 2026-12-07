@@ -41,6 +41,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/Archive.h>
+#include <llvm/Object/ObjectFile.h>
 #include <llvm/Support/CachePruning.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
@@ -284,6 +286,60 @@ auto Codegen::runtimeLibraryDir() -> const std::string& {
   static const std::string dir =
       directoryBesideCompiler("lesma-runtime", std::filesystem::path("lesma") / "runtime");
   return dir;
+}
+
+auto Codegen::cryptoRuntimeArchive() -> const std::string& {
+  static const std::string path = []() -> std::string {
+    if (runtimeLibraryDir().empty()) {
+      return {};
+    }
+    std::filesystem::path const archive =
+        std::filesystem::path(runtimeLibraryDir()) / "liblesma_crypto.a";
+    std::error_code ec;
+    return std::filesystem::is_regular_file(archive, ec) ? archive.string() : std::string{};
+  }();
+  return path;
+}
+
+auto Codegen::cryptoRuntimeArchiveSymbols() -> const ArchiveSymbols& {
+  static const ArchiveSymbols symbols = []() -> ArchiveSymbols {
+    ArchiveSymbols out;
+    if (cryptoRuntimeArchive().empty()) {
+      return out;
+    }
+    auto buffer = llvm::MemoryBuffer::getFile(cryptoRuntimeArchive());
+    if (!buffer) {
+      return out;
+    }
+    auto archive = llvm::object::Archive::create((*buffer)->getMemBufferRef());
+    if (!archive) {
+      llvm::consumeError(archive.takeError());
+      return out;
+    }
+    llvm::Error err = llvm::Error::success();
+    for (const llvm::object::Archive::Child& child : (*archive)->children(err)) {
+      auto binary = child.getAsBinary();
+      if (!binary) {
+        llvm::consumeError(binary.takeError());
+        continue;
+      }
+      if (const auto* object = llvm::dyn_cast<llvm::object::ObjectFile>(binary->get())) {
+        forEachObjectSymbol(*object, [&out](llvm::StringRef name, bool undefined) -> void {
+          if (undefined) {
+            out.undefined.insert(name.str());
+          } else {
+            out.defined.insert(name);
+          }
+        });
+      }
+    }
+    llvm::consumeError(std::move(err));
+    // A member's call into another member is not the C library's.
+    std::erase_if(out.undefined,
+                  [&out](const std::string& name) -> bool { return out.defined.contains(name); });
+    return out;
+  }();
+  return symbols;
 }
 
 auto Codegen::hash128Hex(llvm::StringRef data) -> std::string {

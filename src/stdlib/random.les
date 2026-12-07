@@ -1,4 +1,7 @@
-// Pseudorandom numbers: xoshiro256** seeded through splitmix64.
+// Random numbers. The module-level functions draw every value from the operating system's
+// cryptographically secure random source, so they are safe for keys, tokens and passwords; they
+// keep no state, so threads never see the same values. `Random` is a separate, seedable
+// pseudorandom generator (xoshiro256** seeded through splitmix64) for reproducible sequences.
 //
 // Integer results and randFloat() are computed in uint64 arithmetic only, so a given seed yields
 // the same sequence on every platform. gauss() goes through libm (log, sqrt, cos), whose last bit
@@ -17,10 +20,15 @@ func extern sqrt(x: float) -> float
 
 func extern cos(x: float) -> float
 
+func extern malloc(size: int) -> *int8
+
+func extern free(ptr: cstr)
+
 /**
  * A seedable pseudorandom number generator (xoshiro256**, 256 bits of state, period 2^256 - 1).
  *
- * Not suitable for cryptography: its output can be predicted from a few observed values.
+ * Not suitable for cryptography: its output can be predicted from a few observed values. Use the
+ * module-level functions (`random.randBytes`, `random.tokenHex`, ...) for secrets.
  *
  * ```les
  * import random
@@ -36,6 +44,8 @@ export class Random {
   private var s1: uint64
   private var s2: uint64
   private var s3: uint64
+  // Set only on the module's own generator: every draw then comes from the operating system.
+  private var fromOs: bool = false
 
   /** Creates a generator whose sequence is fully determined by seed. */
   func new(seed: int) {
@@ -48,7 +58,7 @@ export class Random {
 
   /**
    * Creates a generator seeded from the operating system's random source, or from the time and
-   * process id where that is unavailable.
+   * process id where that is unavailable. Its sequence is still predictable from its output.
    */
   func new() {
     self.s0 = 0 as uint64
@@ -74,6 +84,9 @@ export class Random {
 
   /** Returns the next 64 random bits. */
   func nextUint64() -> uint64 {
+    if self.fromOs {
+      return osRandomUint64()
+    }
     let result: uint64 = Random.rotl(self.s1 * 5 as uint64, 7 as uint64) * 9 as uint64
     let t: uint64 = self.s1 << 17 as uint64
     self.s2 = self.s2 ^ self.s0
@@ -177,6 +190,9 @@ export class Random {
 
   /** Returns count random bytes. */
   func randBytes(count: int) -> list<uint8> {
+    if self.fromOs {
+      return osRandomBytes(count)
+    }
     var out: list<uint8> = []
     var word: uint64 = 0 as uint64
     var i = 0
@@ -202,6 +218,13 @@ export class Random {
     return r % n
   }
 
+  // The generator behind the module-level functions.
+  static func osBacked() -> Random {
+    let rng = Random(0)
+    rng.fromOs = true
+    return rng
+  }
+
   private static func rotl(x: uint64, k: uint64) -> uint64 {
     return x << k | x >> 64 as uint64 - k
   }
@@ -224,25 +247,62 @@ func entropySeed() -> int {
   return time(0) * 1000003 + getpid() as int
 }
 
+// Fills length bytes at buffer from the operating system's secure random source (getentropy takes
+// at most 256 bytes per call). There is no fallback: a predictable one would silently weaken every
+// key drawn from it, so the program stops instead.
+func osRandomFill(buffer: *int8, length: int) {
+  var offset = 0
+  while offset < length {
+    var chunk = length - offset
+    if chunk > 256 {
+      chunk = 256
+    }
+    if getentropy((buffer as int + offset) as *int8, chunk) != 0 as int32 {
+      eprint("random: the operating system's random source is unavailable")
+      exit(1)
+    }
+    offset += chunk
+  }
+}
+
+func osRandomUint64() -> uint64 {
+  var word: uint64 = 0 as uint64
+  osRandomFill(&word as *int8, 8)
+  return word
+}
+
+func osRandomBytes(count: int) -> list<uint8> {
+  var out: list<uint8> = []
+  if count <= 0 {
+    return out
+  }
+  let buffer = malloc(count)
+  osRandomFill(buffer, count)
+  let bytes = buffer as cstr
+  var i = 0
+  while i < count {
+    out.push(__cstr_byte_at(bytes, i))
+    i += 1
+  }
+  free(bytes)
+  return out
+}
+
 var defaultGenerator: Random? = null
 
-// The module-level functions share one generator, seeded from the OS on first use.
+// The module-level functions share one generator that reads the operating system on every draw.
+// It holds no state, so it cannot be reseeded and threads using it never repeat each other.
 func generator() -> Random {
   let current = defaultGenerator
   if current is not null {
     return current
   }
-  let created = Random()
+  let created = Random.osBacked()
   defaultGenerator = created
   return created
 }
 
-/** Reseeds the generator behind the module-level functions, making their results reproducible. */
-export func seed(n: int) {
-  generator().seed(n)
-}
-
-/** Returns the next 64 random bits. */
+/** Returns the next 64 random bits, from the operating system's secure random source. */
 export func nextUint64() -> uint64 {
   return generator().nextUint64()
 }
@@ -287,7 +347,29 @@ export func sample<T>(items: list<T>, k: int) -> list<T> {
   return generator().sample(items, k)
 }
 
-/** Returns count random bytes. */
+/** Returns count bytes from the operating system's secure random source: fit for keys. */
 export func randBytes(count: int) -> list<uint8> {
   return generator().randBytes(count)
+}
+
+/**
+ * Returns a random token of count secure random bytes as 2 * count lowercase hex digits: fit for
+ * session ids, password-reset links and API keys (16 bytes or more).
+ */
+export func tokenHex(count: int) -> str {
+  let bytes = osRandomBytes(count)
+  let n = bytes.len()
+  var buffer: cstr = malloc(n * 2 + 1) as cstr
+  let digits: cstr = "0123456789abcdef".cstr()
+  var i = 0
+  while i < n {
+    let b: uint8 = bytes[i]
+    __cstr_byte_set(buffer, i * 2, __cstr_byte_at(digits, (b >> 4) as int))
+    __cstr_byte_set(buffer, i * 2 + 1, __cstr_byte_at(digits, b & 15))
+    i += 1
+  }
+  __cstr_byte_set(buffer, n * 2, 0 as uint8)
+  let out: str = str(buffer)
+  free(buffer)
+  return out
 }

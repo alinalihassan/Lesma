@@ -991,6 +991,12 @@ auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuf
       }
     });
   }
+  // The crypto runtime's members (linked from their archive) call libSystem too.
+  const ArchiveSymbols& crypto = cryptoRuntimeArchiveSymbols();
+  undefined.insert(crypto.undefined.begin(), crypto.undefined.end());
+  for (const auto& entry : crypto.defined) {
+    defined.insert(entry.getKey());
+  }
   // Lazy binding (without chained fixups) goes through dyld_stub_binder.
   undefined.insert("dyld_stub_binder");
   std::vector<std::string> exported;
@@ -1204,6 +1210,11 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   for (const auto& obj : objectFiles) {
     args.push_back(obj.c_str());
   }
+  // The `crypto` module's C code: the linker takes only the members the program calls, and they
+  // come before the C library they call into.
+  if (!cryptoRuntimeArchive().empty()) {
+    args.push_back(cryptoRuntimeArchive().c_str());
+  }
   // C libraries the program's `func extern "lib"` declarations name: on macOS the stubs made for
   // them (darwinLibraryStub), elsewhere the library itself (findExternLibrary).
   std::vector<std::string> libraryArgs;
@@ -1336,6 +1347,19 @@ auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> object
     interfaces.push_back(std::move(*interfaceOrErr));
   }
   llvm::orc::JITDylib& mainJd = theJit->getMainJITDylib();
+  // The `crypto` module's C code, only for a program that calls into it.
+  if (!cryptoRuntimeArchive().empty() &&
+      std::ranges::any_of(referenced, [](const llvm::orc::SymbolStringPtr& name) -> bool {
+        return (*name).contains("lesma_crypto_");
+      })) {
+    auto archiveGenerator = llvm::orc::StaticLibraryDefinitionGenerator::Load(
+        theJit->getObjLinkingLayer(), cryptoRuntimeArchive().c_str());
+    if (!archiveGenerator) {
+      throw CodegenError({}, std::string("JIT could not load the crypto runtime: ") +
+                                 llvmErrorToString(archiveGenerator.takeError()));
+    }
+    mainJd.addGenerator(std::move(*archiveGenerator));
+  }
   if (!programState->externLibraries.empty()) {
     std::unordered_map<std::string, std::string> libraryOfSymbol;
     for (const auto& [library, names] : programState->externLibrarySymbols) {

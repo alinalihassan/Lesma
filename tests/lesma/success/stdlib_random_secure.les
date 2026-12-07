@@ -1,0 +1,93 @@
+// random: the module-level functions and the prelude's random(a, b) draw from the operating
+// system's secure random source. They cannot be seeded, so these checks are statistical bounds a
+// working source passes except with negligible probability (below 2^-100 each).
+import random
+
+// 32 secure bytes: two draws are never equal, and one draw is not all one value.
+let k1 = random.randBytes(32)
+let k2 = random.randBytes(32)
+if k1.len() != 32 or k2.len() != 32 {
+  exit(1)
+}
+var same = true
+var flat = true
+var i = 0
+while i < 32 {
+  if k1[i] != k2[i] {
+    same = false
+  }
+  if k1[i] != k1[0] {
+    flat = false
+  }
+  i += 1
+}
+if same or flat {
+  exit(2)
+}
+
+// More than getentropy's 256-byte limit per call, and nothing.
+if random.randBytes(1000).len() != 1000 or random.randBytes(0).len() != 0 {
+  exit(3)
+}
+if random.randBytes(-1).len() != 0 {
+  exit(4)
+}
+
+// tokenHex: 2 lowercase hex digits per byte, different every time.
+let t1 = random.tokenHex(16)
+let t2 = random.tokenHex(16)
+if t1.len() != 32 or t1 == t2 {
+  exit(5)
+}
+for c in t1 {
+  // '0'-'9' or 'a'-'f'.
+  if not (c >= 48 and c <= 57 or c >= 97 and c <= 102) {
+    exit(6)
+  }
+}
+if random.tokenHex(0) != "" {
+  exit(7)
+}
+
+// Bounded draws stay in range and reach both ends.
+var sawLow = false
+var sawHigh = false
+var n = 0
+while n < 400 {
+  let r = random.randInt(1, 6)
+  if r < 1 or r > 6 {
+    exit(8)
+  }
+  sawLow = sawLow or r == 1
+  sawHigh = sawHigh or r == 6
+  let p = random(6, 1)
+  if p < 1 or p > 6 {
+    exit(9)
+  }
+  n += 1
+}
+if not sawLow or not sawHigh {
+  exit(10)
+}
+if random(4, 4) != 4 or random.randBelow(1) != 0 or random.randBelow(0) != 0 {
+  exit(11)
+}
+
+// The whole int range: 64 draws are never all equal.
+let first = random(-9223372036854775807 - 1, 9223372036854775807)
+var varied = false
+n = 0
+while n < 64 {
+  if random(-9223372036854775807 - 1, 9223372036854775807) != first {
+    varied = true
+  }
+  n += 1
+}
+if not varied {
+  exit(12)
+}
+
+let x = random.randFloat()
+if x < 0.0 or x >= 1.0 {
+  exit(13)
+}

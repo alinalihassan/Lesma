@@ -83,9 +83,10 @@ auto Codegen::wasmRuntimeDir() -> std::string {
   return std::filesystem::exists(dir / "crt1.o", ec) ? dir.string() : std::string{};
 }
 
-/// The libraries a WebAssembly program links, in link order (see linkWasmExecutable).
-static constexpr const char* WASM_RUNTIME_LIBRARIES[] = {"standalonewasm-nocatch-memgrow", "stubs",
-                                                         "c", "dlmalloc", "clang_rt.builtins"};
+/// The libraries a WebAssembly program links, in link order (see linkWasmExecutable): the
+/// `crypto` module's C code first, since it calls the C library.
+static constexpr const char* WASM_RUNTIME_LIBRARIES[] = {
+    "lesma_crypto", "standalonewasm-nocatch-memgrow", "stubs", "c", "dlmalloc", "clang_rt.builtins"};
 
 /// The runtime archives, opened once, and the signatures looked up in them so far.
 class Codegen::WasmRuntimeLibraries {

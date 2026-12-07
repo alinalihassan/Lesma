@@ -338,6 +338,37 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${LESMA_LLVM_PREFIX}/lib/lesm
   install(FILES ${LESMA_RUNTIME_LIBS} DESTINATION lib/lesma/runtime)
 endif ()
 
+# The C half of the `crypto` module (src/runtime/crypto over third_party/: Monocypher,
+# mlkem-native, mldsa-native), shipped beside the compiler: programs link it from there and the
+# JIT loads it (Codegen::cryptoRuntimeArchive), pulling in only the members a program calls. Its
+# own flags: optimized in every build (Argon2 at -O0 is many times slower) and never instrumented,
+# since the programs that link it are not. scripts/build-wasm-runtime.sh builds it for WebAssembly.
+set(LESMA_CRYPTO_GLUE_SOURCES
+    ${SRC_DIR}/runtime/crypto/lesma_crypto.c
+    ${SRC_DIR}/runtime/crypto/lesma_mlkem.c
+    ${SRC_DIR}/runtime/crypto/lesma_mldsa.c)
+set(LESMA_CRYPTO_VENDORED_SOURCES
+    ${ROOT_DIR}/third_party/monocypher/monocypher.c
+    ${ROOT_DIR}/third_party/monocypher/monocypher-ed25519.c)
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+  add_library(lesma_crypto STATIC ${LESMA_CRYPTO_GLUE_SOURCES} ${LESMA_CRYPTO_VENDORED_SOURCES})
+  target_include_directories(lesma_crypto PRIVATE
+    ${SRC_DIR}/runtime/crypto
+    ${ROOT_DIR}/third_party/monocypher
+    ${ROOT_DIR}/third_party/mlkem-native
+    ${ROOT_DIR}/third_party/mldsa-native)
+  set_target_properties(lesma_crypto PROPERTIES
+    C_STANDARD 99
+    POSITION_INDEPENDENT_CODE ON
+    ARCHIVE_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/lesma-runtime>")
+  target_compile_options(lesma_crypto PRIVATE -O2 -fno-sanitize=all)
+  # The libraries' unused API functions are static in the single-unit builds.
+  set_source_files_properties(${LESMA_CRYPTO_GLUE_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-Wno-unused-function")
+  set_source_files_properties(${LESMA_CRYPTO_VENDORED_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+  install(FILES $<TARGET_FILE:lesma_crypto> DESTINATION lib/lesma/runtime)
+endif ()
+
 # WebAssembly programs link Emscripten's standalone libc (see Codegen::linkWasmExecutable), built
 # once by scripts/build-wasm-runtime.sh and shipped beside the compiler.
 # Not cached: it follows tools/llvm/toolchain.env (pass -DLESMA_WASM_RUNTIME_DIR=... to override).
@@ -400,6 +431,10 @@ if (LESMA_BUILD_CLI)
   target_link_libraries(${CLI_NAME} PRIVATE ${LIB_NAME} CLI11::CLI11)
   set_target_properties(${CLI_NAME} PROPERTIES OUTPUT_NAME ${LIB_NAME})
   lesma_link_executable(${CLI_NAME})
+  if (TARGET lesma_crypto)
+    # Programs the compiler builds or runs link it from lesma-runtime/.
+    add_dependencies(${CLI_NAME} lesma_crypto)
+  endif ()
   # `lesma lsp`: the language server is part of the compiler executable, so an editor needs only
   # `lesma` and the server always matches the compiler it sits in.
   if (LESMA_BUILD_LSP)

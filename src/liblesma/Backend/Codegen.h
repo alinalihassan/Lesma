@@ -620,6 +620,18 @@ protected:
    *  Emscripten's libc in `wasm/`): `lesma-runtime/` beside the executable or
    *  `../lib/lesma/runtime/`; empty if there are none. */
   [[nodiscard]] static auto runtimeLibraryDir() -> const std::string&;
+  /** `liblesma_crypto.a` in runtimeLibraryDir(): the C half of the `crypto` module (Monocypher,
+   *  ML-KEM, ML-DSA; src/runtime/crypto), which executables link and the JIT loads when a program
+   *  calls into it. Empty if it is missing. */
+  [[nodiscard]] static auto cryptoRuntimeArchive() -> const std::string&;
+  /** What cryptoRuntimeArchive()'s members define, and the C library functions they call. */
+  struct ArchiveSymbols {
+    llvm::StringSet<> defined;
+    std::set<std::string> undefined;
+  };
+  /** cryptoRuntimeArchive()'s symbols, read once: the macOS libSystem stub must export what its
+   *  members call. */
+  [[nodiscard]] static auto cryptoRuntimeArchiveSymbols() -> const ArchiveSymbols&;
   /** \p besideExecutable in the compiler's directory, else `../lib/`\p installed (an install). */
   [[nodiscard]] static auto directoryBesideCompiler(const std::filesystem::path& besideExecutable,
                                                     const std::filesystem::path& installed)

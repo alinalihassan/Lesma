@@ -125,19 +125,21 @@ if letters.len() != 2 or letters[0] == letters[1] {
   exit(20)
 }
 
-// Module-level versions draw from the shared generator; seed() makes them reproducible.
-random.seed(7)
+// Module-level versions draw from the operating system; a shuffle is still a permutation.
 var deckA = [1, 2, 3, 4, 5, 6, 7, 8]
 shuffle(deckA)
-random.seed(7)
 var deckB = [1, 2, 3, 4, 5, 6, 7, 8]
 random.shuffle(deckB)
+var seenA = 0
+var seenB = 0
 i = 0
 while i < 8 {
-  if deckA[i] != deckB[i] {
-    exit(24)
-  }
+  seenA = seenA | 1 << deckA[i]
+  seenB = seenB | 1 << deckB[i]
   i += 1
+}
+if seenA != 510 or seenB != 510 {
+  exit(24)
 }
 let maybe = random.choice([3, 4])
 if maybe is null {

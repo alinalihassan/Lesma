@@ -18,6 +18,7 @@
     "random",
     "random-time-and-sleep",
     "hashing",
+    "crypto",
     "base64",
     "platform",
     "threads"

@@ -1,12 +1,13 @@
 ---
 title: Hashing
 description: |
-  Compute SHA-256, SHA-512, SHA-1 and MD5 digests, HMACs and CRC-32 checksums with the standard `hash` module.
+  Compute SHA-256, SHA-512, SHA-3, SHAKE, SHA-1 and MD5 digests, HMACs, HKDF keys and CRC-32 checksums with the standard `hash` module.
 ---
 
 The **`hash`** module implements the common message digests in pure Lesma, with no external
-libraries: **SHA-256**, **SHA-512**, **SHA-1** and **MD5**, **HMAC** over the SHA functions, and
-the **CRC-32** checksum.
+libraries: **SHA-256**, **SHA-512**, **SHA-3** and **SHAKE**, **SHA-1** and **MD5**, **HMAC** over the
+SHA-2 functions, **HKDF** key derivation, and the **CRC-32** checksum. For encryption, passwords
+and signatures, see [Cryptography](/docs/guides/crypto).
 
 ## One-shot digests
 
@@ -27,6 +28,22 @@ a hasher's `digestBytes()` (below), which returns them as a `list<uint8>`.
 
 SHA-1 and MD5 are broken for collision resistance. Use them only to interoperate with formats that
 require them (Git object ids, legacy checksums), and SHA-256 or SHA-512 for anything new.
+
+## SHA-3 and SHAKE
+
+`sha3_256(text)` and `sha3_512(text)` are the SHA-3 digests (FIPS 202), and the classes `Sha3_256`
+and `Sha3_512` hash incrementally like `Sha256`. **SHAKE** is the extendable-output variant: you
+choose how many bytes you get. `shake128(text, n)` and `shake256(text, n)` return `n` bytes as hex,
+and the classes `Shake128` and `Shake256` take the length in `hexDigest(n)` and `digestBytes(n)`.
+
+```les
+import hash
+
+print(hash.sha3_256("abc"))
+// 3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532
+print(hash.shake128("", 16))
+// 7f9c2ba4e88f827d616045507605853e
+```
 
 ## Incremental hashing
 
@@ -80,7 +97,46 @@ print(mac)
 // f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
 ```
 
-When comparing a received MAC with one you computed, compare the full hex strings.
+To check a MAC you received, compare it with the one you computed using
+`constantTimeEquals(a, b)`, never `==`: `==` stops at the first byte that differs, and the time
+that takes tells an attacker how much of a forged MAC was right. It also takes two `list<uint8>`,
+for raw digests.
+
+```les
+import hash
+
+let expected = hash.hmacSha256("key", "amount=10")
+let received = "f00d"
+if not hash.constantTimeEquals(received, expected) {
+  print("rejected")
+}
+```
+
+`hmacSha256Bytes(key, message)` and `hmacSha512Bytes` take the key and message as `list<uint8>`
+and return the MAC as bytes: use them for random or derived keys, which a `str` cannot hold.
+
+None of these functions is a password hash: SHA-256 and HMAC are fast, which makes guessing
+passwords from a leaked hash fast too.
+
+## Deriving keys: HKDF
+
+`hkdfSha256(inputKey, salt, info, length)` (RFC 5869) turns a secret that is already
+unpredictable, such as a shared secret or a random master key, into one or more keys of the length
+you need. Different `info` labels give independent keys, so one secret can feed several uses.
+`salt` is optional (`[]`). For passwords use `crypto.hashPassword` or `crypto.argon2id`, which are
+slow on purpose.
+
+```les
+import hash
+import random
+
+let master = random.randBytes(32)
+let encryptionKey = hash.hkdfSha256(master, [], "myapp v1 encryption", 32)
+let signingKey = hash.hkdfSha256(master, [], "myapp v1 signing", 32)
+print("${encryptionKey.len()} ${encryptionKey != signingKey}")
+```
+
+`hkdfSha512` is the same with SHA-512 and `info` may be text or bytes.
 
 ## Checksums
 
@@ -100,8 +156,15 @@ print("${shard}")
 | Function / class | Returns |
 | --- | --- |
 | `sha256(text)`, `sha512(text)`, `sha1(text)`, `md5(text)` | lowercase hex digest |
+| `sha3_256(text)`, `sha3_512(text)` | lowercase hex digest |
+| `shake128(text, n)`, `shake256(text, n)` | `n` bytes of output, as hex |
 | `hmacSha256(key, msg)`, `hmacSha512(key, msg)`, `hmacSha1(key, msg)` | lowercase hex MAC |
+| `hmacSha256Bytes(key, msg)`, `hmacSha512Bytes(key, msg)` | MAC as `list<uint8>` |
+| `hkdfSha256(ikm, salt, info, n)`, `hkdfSha512(ikm, salt, info, n)` | `n` derived bytes |
+| `constantTimeEquals(a, b)` | `bool`: equal bytes, compared in time independent of where they differ (`str` or `list<uint8>`) |
 | `crc32(text)` | `int` in `0..2^32-1` |
+| `Sha3_256()`, `Sha3_512()` | hasher, as `Sha256` |
+| `Shake128()`, `Shake256()` | hasher: `update`, `updateBytes`, `hexDigest(n)`, `digestBytes(n)` |
 | `Sha256()`, `Sha512()`, `Sha1()`, `Md5()` | hasher: `update(str)`, `updateBytes(list<uint8>)`, `hexDigest()`, `digestBytes() -> list<uint8>` |
 
 ## Next steps
