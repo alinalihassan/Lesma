@@ -40,10 +40,10 @@ export type LspSession = {
 }
 
 export function startLspSession(
-  lesmaLspPath: string,
+  lesmaPath: string,
   onOutboundJson: (jsonUtf8: Uint8Array) => void,
 ): LspSession {
-  const proc = Bun.spawn([lesmaLspPath], {
+  const proc = Bun.spawn([lesmaPath, "lsp"], {
     stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
@@ -51,10 +51,10 @@ export function startLspSession(
   })
 
   if (!proc.stdin) {
-    throw new Error("lesma-lsp: no stdin")
+    throw new Error("lesma lsp: no stdin")
   }
   if (!proc.stdout) {
-    throw new Error("lesma-lsp: no stdout")
+    throw new Error("lesma lsp: no stdout")
   }
 
   let inboundBuf: Buffer = Buffer.alloc(0)

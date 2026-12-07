@@ -14,6 +14,9 @@
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/Driver.h"
 #include "liblesma/Driver/ProjectManifest.h"
+#ifdef LESMA_HAS_LSP
+#include "lsp/LspServer.h"
+#endif
 
 using namespace lesma;
 
@@ -150,6 +153,8 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   CLI::App* run = app.add_subcommand("run", "Run source code");
   CLI::App* compile = app.add_subcommand("compile", "Compile source code");
   CLI::App* fmt = app.add_subcommand("fmt", "Format Lesma source files");
+  // Editors start this one: the language server lives in the compiler, so the two always agree.
+  CLI::App* lsp = app.add_subcommand("lsp", "Run the language server (LSP over stdin/stdout)");
   // Run by the build after linking the compiler (hidden: an empty group).
   CLI::App* stdlibObjects =
       app.add_subcommand("build-stdlib-objects", "Compile the stdlib's objects")->group("");
@@ -272,6 +277,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
 
   return std::make_unique<CLIOptions>(CLIOptions{
       .command = fmt->parsed()             ? CliCommand::Fmt
+                 : lsp->parsed()           ? CliCommand::Lsp
                  : stdlibObjects->parsed() ? CliCommand::BuildStdlibObjects
                  : run->parsed()           ? CliCommand::Run
                                            : CliCommand::Compile,
@@ -303,6 +309,18 @@ auto main(int argc, char** argv) -> int {
   auto options = parseCli(argc, argv);
   if (options->command == CliCommand::Fmt) {
     exitNow(Driver::formatPaths(options->fmtPaths, options->formatWidth));
+  }
+  if (options->command == CliCommand::Lsp) {
+#ifdef LESMA_HAS_LSP
+    int const exitCode = lsp_srv::runLanguageServer();
+#else
+    lesma::print(LogType::ERROR, "this lesma was built without the language server (configure "
+                                 "with -DLESMA_BUILD_LSP=ON)\n");
+    int const exitCode = 1;
+#endif
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(exitCode);
   }
   if (options->command == CliCommand::BuildStdlibObjects) {
     exitNow(Driver::buildStdlibObjects(options->output, options->target));

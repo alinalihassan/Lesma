@@ -58,7 +58,7 @@ function lspLocationLikeResultToMonaco(
   return lspLocationToMonaco(monaco, result)
 }
 
-/** Must match `SemanticTokensLegend` in lesma-lsp (`src/lsp/main.cpp`). */
+/** Must match `SemanticTokensLegend` in `lesma lsp` (`src/lsp/LspServer.cpp`). */
 const LESMA_SEMANTIC_TOKEN_TYPES: string[] = [
   'namespace',
   'class',

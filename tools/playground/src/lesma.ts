@@ -81,7 +81,7 @@ export async function runLesma(
     let runErr: Error | null = null
 
     try {
-      // Warnings still appear via lesma-lsp in the Problems panel; keep run output free of duplicates.
+      // Warnings still appear via lesma lsp in the Problems panel; keep run output free of duplicates.
       const spawnArgs = [lesmaPath, "run", "--no-warnings"]
       if (debug !== undefined && debug.length > 0) {
         spawnArgs.push("-d", ...debug)

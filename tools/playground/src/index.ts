@@ -66,13 +66,13 @@ Bun.serve<WsData>({
   websocket: {
     open(ws) {
       try {
-        const session = startLspSession(cfg.lesmaLspBin, (jsonUtf8) => {
+        const session = startLspSession(cfg.lesmaBin, (jsonUtf8) => {
           const text = new TextDecoder().decode(jsonUtf8)
           ws.send(text)
         })
         ws.data.session = session
       } catch (e) {
-        console.error("lesma-lsp spawn failed", e)
+        console.error("lesma lsp spawn failed", e)
         ws.close()
       }
     },

@@ -23,7 +23,6 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "LESMA_BUILD_CLI": "ON",
-        "LESMA_BUILD_LSP": "ON",
         "LESMA_BUILD_TESTS": "ON",
         "LESMA_BUILD_BENCHMARKS": "OFF"
       }
@@ -90,7 +89,6 @@
         "CMAKE_BUILD_TYPE": "Release",
         "LESMA_BUILD_CLI": "ON",
         "LESMA_BUILD_TESTS": "OFF",
-        "LESMA_BUILD_LSP": "OFF",
         "LESMA_BUILD_BENCHMARKS": "ON"
       }
     }

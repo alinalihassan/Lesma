@@ -1,7 +1,7 @@
 {
   "name": "lesma",
   "displayName": "Lesma",
-  "description": "Lesma language support: syntax highlighting, native LSP (lesma-lsp) for .les files — diagnostics, hover, go to definition/declaration, completion. C/C++ files use other extensions (e.g. clangd).",
+  "description": "Lesma language support: syntax highlighting, native LSP (lesma lsp) for .les files — diagnostics, hover, go to definition/declaration, completion. C/C++ files use other extensions (e.g. clangd).",
   "author": "Alin Ali Hassan",
   "publisher": "hassanalinali",
   "license": "MIT",
@@ -32,7 +32,7 @@
           ],
           "scope": "machine-overridable",
           "default": null,
-          "description": "Path to the Lesma compiler (lesma). The language server (lesma-lsp) is launched from the same directory. If unset, both are resolved from PATH."
+          "description": "Path to the Lesma compiler (lesma). It also serves as the language server (lesma lsp). If unset, lesma is resolved from PATH."
         }
       }
     },

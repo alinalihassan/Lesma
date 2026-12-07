@@ -3,7 +3,7 @@ title: Build From Source
 description: Build the lesma compiler and language server from the repository with CMake.
 ---
 
-This page builds `lesma` (and `lesma-lsp`, the language server) from a checkout of the repository,
+This page builds `lesma` (the compiler and its language server, `lesma lsp`) from a checkout of the repository,
 and runs the test suite. It works on macOS and Linux, on x86_64 and ARM64.
 
 ## Prerequisites
@@ -89,8 +89,7 @@ result is in `build/Debug`:
 
 | File | What it is |
 | --- | --- |
-| `build/Debug/lesma` | The compiler. |
-| `build/Debug/lesma-lsp` | The language server, for [editors](/docs/getting-started/editor-lsp). |
+| `build/Debug/lesma` | The compiler, and the language server for [editors](/docs/getting-started/editor-lsp) (`lesma lsp`). |
 | `build/Debug/stdlib-objects/` | The standard library, precompiled after each build so programs do not recompile it. |
 
 Check it:
@@ -103,8 +102,8 @@ The presets are:
 
 | Preset | Directory | Builds |
 | --- | --- | --- |
-| `Debug` | `build/Debug` | The compiler with assertions and IR verification, `lesma-lsp`, and the unit tests. Use it when working on Lesma. |
-| `Release` | `build/Release` | An optimized compiler and the unit tests, without `lesma-lsp`. Use it when you only want to use Lesma. |
+| `Debug` | `build/Debug` | The compiler with assertions and IR verification, and the unit tests. Use it when working on Lesma. |
+| `Release` | `build/Release` | An optimized compiler and the unit tests. Use it when you only want to use Lesma. |
 | `Debug_Asan` | `build/Debug_Asan` | `Debug` with AddressSanitizer and LeakSanitizer. |
 | `Bench` | `build/Bench` | An optimized compiler and the benchmarks. |
 
