@@ -5,7 +5,7 @@ from "class_deinit_module_mod.les" import Handle, Holder
 
 class Logged : Handle {
   func new(name: str) {
-    super.new(self, name)
+    super.new(name)
   }
 
   func deinit() {

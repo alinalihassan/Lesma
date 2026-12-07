@@ -241,7 +241,7 @@ print(separate)
 
 ## Printing a list
 
-A list whose elements can be printed prints as `[a, b, c]`, with strings in quotes. That works for numbers, `bool`, strings, optionals, nested lists and classes that implement `Display`. `xs.str()` returns the same text, and interpolation uses it too:
+A list whose elements can be printed prints as `[a, b, c]`, with strings in quotes. That works for numbers, `bool`, strings, optionals, nested lists and dicts, tuples, enums and classes that implement `Display`. `xs.str()` returns the same text, and interpolation uses it too:
 
 ```les
 print([1, 2, 3])
@@ -356,33 +356,34 @@ true
 
 ## Looping over a dict
 
-A `for` loop over a dict visits its keys in the order they were first added. `keys()` and `values()` return them as lists, and `items()` returns a list of `(key, value)` tuples, which you can take apart with `let key, value = pair`:
+A `for` loop over a dict with one name visits its keys in the order they were first added; with two names, `for key, value in d`, it visits the entries. `keys()` and `values()` return the keys and values as lists, and `items()` returns a list of `(key, value)` tuples:
 
 ```les
 let capitals = {"France": "Paris", "Japan": "Tokyo", "Peru": "Lima"}
 for country in capitals {
   print("${country}: ${capitals[country]}")
 }
-print(capitals.keys())
-print(capitals.values())
-for pair in capitals.items() {
-  let country, city = pair
+for country, city in capitals {
   print("${city} is in ${country}")
 }
+print(capitals.keys())
+print(capitals.values())
+print(capitals.items())
 ```
 
 ```text
 France: Paris
 Japan: Tokyo
 Peru: Lima
-["France", "Japan", "Peru"]
-["Paris", "Tokyo", "Lima"]
 Paris is in France
 Tokyo is in Japan
 Lima is in Peru
+["France", "Japan", "Peru"]
+["Paris", "Tokyo", "Lima"]
+[("France", "Paris"), ("Japan", "Tokyo"), ("Peru", "Lima")]
 ```
 
-The loop works on a snapshot of the keys, so it is safe to add or remove entries inside it. `keys()`, `values()` and `items()` are copies too: changing the dict afterwards does not change them.
+The loop works on a snapshot of the keys (or entries), so it is safe to add or remove entries inside it. `keys()`, `values()` and `items()` are copies too: changing the dict afterwards does not change them.
 
 ## Dicts are shared
 
@@ -402,7 +403,21 @@ light
 dark
 ```
 
-A dict cannot be printed directly. Print its `keys()` or `values()`, or loop over it as above.
+## Printing a dict
+
+A dict whose keys and values can be printed prints as `{key: value, ...}`, in insertion order, with strings in quotes. `d.str()` returns the same text, and interpolation uses it too:
+
+```les
+let stock = {"apples": 5, "pears": 2}
+print(stock)
+let empty: dict<str, int> = {}
+print("empty: ${empty}")
+```
+
+```text
+{"apples": 5, "pears": 2}
+empty: {}
+```
 
 ## Collections of collections
 
@@ -469,6 +484,7 @@ veg: ["leek"]
 | `keys()`, `values()` | Lists of the keys or values, in insertion order |
 | `items()` | `list<(K, V)>` of the entries, in insertion order |
 | `copy()` | Shallow copy |
+| `str()` | The dict as text, as `print` shows it |
 
 ## See also
 

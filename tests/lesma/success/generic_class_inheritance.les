@@ -9,7 +9,7 @@ class GBase<T> {
 
 class GChild<T> : GBase<T> {
   func new(v: T) {
-    super.new(self, v)
+    super.new(v)
   }
 }
 var c = GChild(99)

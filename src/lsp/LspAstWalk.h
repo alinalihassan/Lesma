@@ -45,6 +45,7 @@ void forEachAstChild(const AST* node, Fn&& fn) {
     return one(llvm::cast<While>(node)->getBlock());
   case ASTKind::ForIn:
     one(llvm::cast<ForIn>(node)->getIterable());
+    one(llvm::cast<ForIn>(node)->getDestructure()); // `for k, v in xs`: `let k, v = item`
     return one(llvm::cast<ForIn>(node)->getBlock());
   case ASTKind::Assignment:
     one(llvm::cast<Assignment>(node)->getLeftHandSide());

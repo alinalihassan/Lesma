@@ -77,6 +77,15 @@ auto Typechecker::isStdListClassType(Type* type) const -> bool {
   return displayName == "list<T>" || displayName == "list";
 }
 
+auto Typechecker::isStdDictClassType(Type* type) const -> bool {
+  type = pointeeOrSelf(type);
+  if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
+    return false;
+  }
+  const std::string& displayName = templateOf(type)->getDisplayName();
+  return displayName == "dict<K, V>" || displayName == "dict";
+}
+
 auto Typechecker::getStdListElementType(Type* type) const -> Type* {
   if (!isStdListClassType(type)) {
     return nullptr;
@@ -742,6 +751,25 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
     auto it = env.find(t->getGenericName());
     return it != env.end() ? it->second : t;
   }
+  if (t->is(BaseType::TY_TRAIT_EXISTENTIAL) && t->getSpecializationTemplate() != nullptr) {
+    // `Iterator<T>` inside `class Repeat<T>` is `Iterator<str>` in `Repeat<str>`.
+    std::string const baseName = traitExistentialBaseName(t->getDisplayName());
+    auto trait = traitRegistry.find(baseName);
+    if (trait == traitRegistry.end()) {
+      return t;
+    }
+    std::vector<Type*> args;
+    bool changed = false;
+    for (Type* arg : t->getSpecializationArgs()) {
+      args.push_back(substituteInType(arg, env, active));
+      changed = changed || args.back() != arg;
+    }
+    return changed
+               ? getOrCreateSpecializedTraitExistentialType(t->getSpecializationTemplate(),
+                                                            baseName,
+                                                            trait->second->getGenericParams(), args)
+               : t;
+  }
   if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
     return types.pointerTo(substituteInType(t->getElementType(), env, active));
   }
@@ -1102,6 +1130,9 @@ auto Typechecker::getOrCreateSpecializedTraitExistentialType(
   auto u = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
   u->setDisplayName(makeSpecializedDisplayName(traitTemplate, genericParamNames, env));
   Type* ptr = cacheType(std::move(u));
+  // Codegen reads the trait's arguments from the type (calls through it, see
+  // Codegen::specializedTraitExistentialEnvFor).
+  TypeUtils::recordSpecialization(ptr, traitTemplate, genericParamNames, env);
   specializedTraitExistentialTypes[keyStr] = ptr;
   specializedTraitExistentialEnv[ptr] = std::move(env);
   return ptr;
@@ -1296,10 +1327,16 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
     return from->isEqual(to->getElementType());
   }
   if (to->is(BaseType::TY_PTR) && to->getElementType() != nullptr &&
-      to->getElementType()->is(BaseType::TY_TRAIT_EXISTENTIAL) && from->is(BaseType::TY_PTR) &&
-      from->getElementType() != nullptr && from->getElementType()->is(BaseType::TY_CLASS)) {
-    return classDeclaresTrait(from->getElementType(),
-                              traitExistentialBaseName(to->getElementType()->getDisplayName()));
+      to->getElementType()->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+    // A function's trait result (`-> Iterator<int>`, held as `*Iterator<int>`): an object of a
+    // class that implements it, or a value of the trait.
+    Type* trait = to->getElementType();
+    if (Type* cls = classOf(from); cls != nullptr) {
+      return classDeclaresTrait(cls, traitExistentialBaseName(trait->getDisplayName()));
+    }
+    Type* fromTrait = pointeeOrSelf(from);
+    return fromTrait != nullptr && fromTrait->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
+           fromTrait->getDisplayName() == trait->getDisplayName();
   }
   // Void is only assignable to Void
   if (from->is(BaseType::TY_VOID)) {
@@ -1319,7 +1356,9 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
     if (Type* cls = classOf(from); cls != nullptr) {
       return classDeclaresTrait(cls, traitExistentialBaseName(want));
     }
-    return from->is(BaseType::TY_TRAIT_EXISTENTIAL) && from->getDisplayName() == want;
+    Type* fromTrait = pointeeOrSelf(from); // a function's trait result is `*Trait`
+    return fromTrait != nullptr && fromTrait->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
+           fromTrait->getDisplayName() == want;
   }
   if (from->is(BaseType::TY_TUPLE) && to->is(BaseType::TY_TUPLE)) {
     // isAssignableTo accepts anything for a missing target type and nothing for a missing source.
@@ -1363,8 +1402,9 @@ auto Typechecker::functionTypesMatchForTraitImpl(Type* actualFn, Type* expectedF
 }
 
 auto Typechecker::wrapReturnTypeIfNominal(Type* returnType) -> Type* {
-  if (returnType != nullptr &&
-      returnType->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL})) {
+  // An object travels as its reference. A trait value (`-> Iterator<int>`) is itself the pair
+  // of a reference and the implementation's table, held by value.
+  if (returnType != nullptr && returnType->is(BaseType::TY_CLASS)) {
     return types.pointerTo(returnType);
   }
   return returnType;

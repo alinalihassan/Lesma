@@ -1123,6 +1123,17 @@ auto Typechecker::verifyGenericTraitBounds(Value* callee,
           traitExistentialBaseName(concrete->toString()) == traitName) {
         continue; // a `Display` value satisfies `T: Display` (calls dispatch dynamically)
       }
+      if (traitName == "Display" && concrete->isOneOf({BaseType::TY_TUPLE, BaseType::TY_ENUM})) {
+        // Tuples and enums have text (`(1, "a")`, `Circle(1.5)`) when what they hold has.
+        if (isAllowedStringInterpolationExprType(concrete)) {
+          continue;
+        }
+        throw TypeCheckError(span,
+                             "Type {} has no text: every {} must have one (a str, number, bool, "
+                             "or a type that implements Display)",
+                             concrete->toString(),
+                             concrete->is(BaseType::TY_TUPLE) ? "element" : "payload");
+      }
       if (!concrete->is(BaseType::TY_CLASS)) {
         throw TypeCheckError(span, "Generic parameter {} must be a class type to satisfy trait {}",
                              names[i], traitName);
@@ -1144,7 +1155,45 @@ auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName
     // Array is CustomStringConvertible.
     return isAllowedStringInterpolationExprType(getStdListElementType(classTy));
   }
+  if (traitName == "Display" && isStdDictClassType(classTy)) {
+    // A dict likewise when its keys and values can (`{"a": 1}`).
+    Type* cls = pointeeOrSelf(classTy);
+    auto it = specializedTypeEnv.find(cls);
+    if (it == specializedTypeEnv.end()) {
+      return false;
+    }
+    auto key = it->second.find("K");
+    auto value = it->second.find("V");
+    return key != it->second.end() && value != it->second.end() &&
+           isAllowedStringInterpolationExprType(key->second) &&
+           isAllowedStringInterpolationExprType(value->second);
+  }
+  if (traitName == "Display" && classTy->is(BaseType::TY_ENUM)) {
+    return enumHasText(classTy);
+  }
   return llvm::is_contained(templateOf(classTy)->getImplTraitNames(), traitName);
+}
+
+auto Typechecker::enumHasText(Type* enumTy) -> bool {
+  if (llvm::is_contained(enumTextInProgress, enumTy)) {
+    return true; // a recursive enum (through `list<Self>`): decided by its other payloads
+  }
+  try {
+    Type* own = resolveMethodReturnType(enumTy, "str", {}, enumTy->getDeclarationSpan());
+    if (own != nullptr) {
+      return isStdStrClassType(own);
+    }
+  } catch (const TypeCheckError&) {
+    return false;
+  }
+  enumTextInProgress.push_back(enumTy);
+  bool const payloadsHaveText = llvm::all_of(enumTy->getEnumVariants(), [&](EnumVariant* variant) {
+    return variant == nullptr || llvm::all_of(variant->payloadTypes, [&](Type* payload) -> bool {
+             return isAllowedStringInterpolationExprType(payload);
+           });
+  });
+  enumTextInProgress.pop_back();
+  return payloadsHaveText;
 }
 
 } // namespace lesma

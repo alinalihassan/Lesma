@@ -32,8 +32,9 @@ func make_second_reader(seed: int) -> func() -> int {
   return func() -> int => read_box(current)
 }
 
+// The lambda shares `current` with the function, so it sees the later assignment.
 let readerA = make_first_reader(2)
-if readerA() != 2 {
+if readerA() != 7 {
   exit(1)
 }
 

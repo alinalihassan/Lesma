@@ -993,8 +993,8 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   const std::vector<Expression*> args = call->getArguments();
   std::vector<size_t> literalArgs;
   for (size_t i = 0; i < args.size(); ++i) {
-    if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i]) || isIntegerLiteral(args[i]) ||
-        isFloatLiteral(args[i])) {
+    if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i]) ||
+        numericLiteralOf(args[i]) != nullptr) {
       literalArgs.push_back(i);
     }
   }
@@ -1019,6 +1019,9 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
     }
     ++candidatesWithArity;
     std::vector<Type*> retyped = argTypes;
+    // Number literals that take a floating-point parameter's type, marked once this candidate is
+    // the one chosen.
+    std::vector<std::pair<const Literal*, Type*>> floatLiterals;
     bool fits = true;
     for (size_t i : literalArgs) {
       Type* formal = formals[argTypesOffset + i]->type;
@@ -1030,9 +1033,16 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
         fits = false; // a type parameter is inferred from the argument, not the other way round
         break;
       }
-      if (isIntegerLiteral(args[i])) {
+      if (const Literal* number = numericLiteralOf(args[i])) {
+        // `area(2)` with `area(r: float)`, `scale(0.5)` with `scale(f: float32)`: a number
+        // literal takes a floating-point parameter's type.
+        if (Type* floatType = floatTypeForNumericLiteral(formal)) {
+          floatLiterals.emplace_back(number, floatType);
+          retyped[argTypesOffset + i] = floatType;
+          continue;
+        }
         // `f(5)` with `f(b: uint8)`: the literal takes the parameter's integer type if it fits.
-        if (!formal->is(BaseType::TY_INT)) {
+        if (number->getType() != TokenType::INTEGER || !formal->is(BaseType::TY_INT)) {
           fits = false;
           break;
         }
@@ -1048,16 +1058,6 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
         retyped[argTypesOffset + i] = formal;
         continue;
       }
-      if (isFloatLiteral(args[i])) {
-        // `f(1.5)` with `f(x: float32)`: the literal takes the parameter's float type.
-        if (!formal->isFloatingPoint()) {
-          fits = false;
-          break;
-        }
-        visitExprWithExpectedType(result, args[i], formal);
-        retyped[argTypesOffset + i] = formal;
-        continue;
-      }
       try {
         visitExprWithExpectedType(result, args[i], formal);
       } catch (const TypeCheckError&) {
@@ -1067,6 +1067,9 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
       retyped[argTypesOffset + i] = typeAsPtrIfClassForOverload(result->getType());
     }
     if (fits) {
+      for (auto [literal, floatType] : floatLiterals) {
+        literal->setFloatLiteralType(floatType);
+      }
       argTypes = std::move(retyped);
       return true;
     }
@@ -1077,7 +1080,7 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
     throw *literalRangeError;
   }
   for (size_t i : literalArgs) {
-    if (!isIntegerLiteral(args[i])) {
+    if (numericLiteralOf(args[i]) == nullptr) {
       visitExprWithExpectedType(result, args[i], nullptr);
     }
   }
@@ -1098,21 +1101,34 @@ auto Typechecker::markPrivateFunctionsCalledFromGenericCode(const std::string& n
   }
 }
 
-auto Typechecker::isNumericLiteral(const Expression* node, TokenType literalType) -> bool {
+auto Typechecker::numericLiteralOf(const Expression* node) -> const Literal* {
   if (const auto* unary = llvm::dyn_cast_if_present<UnaryOp>(node);
       unary != nullptr && unary->getOperator() == TokenType::MINUS) {
     node = unary->getExpression();
   }
   const auto* literal = llvm::dyn_cast_if_present<Literal>(node);
-  return literal != nullptr && literal->getType() == literalType;
+  return literal != nullptr && (literal->getType() == TokenType::INTEGER ||
+                                literal->getType() == TokenType::DOUBLE)
+             ? literal
+             : nullptr;
+}
+
+auto Typechecker::floatTypeForNumericLiteral(Type* expected) -> Type* {
+  if (expected == nullptr) {
+    return nullptr;
+  }
+  if (expected->isOneOf({BaseType::TY_FLOAT, BaseType::TY_FLOAT32})) {
+    return expected;
+  }
+  Type* payload = getOptionalPayloadType(expected);
+  return payload != nullptr && payload->isOneOf({BaseType::TY_FLOAT, BaseType::TY_FLOAT32})
+             ? payload
+             : nullptr;
 }
 
 auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {
-  return isNumericLiteral(node, TokenType::INTEGER);
-}
-
-auto Typechecker::isFloatLiteral(const Expression* node) -> bool {
-  return isNumericLiteral(node, TokenType::DOUBLE);
+  const Literal* literal = numericLiteralOf(node);
+  return literal != nullptr && literal->getType() == TokenType::INTEGER;
 }
 
 auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<lesma::Value>& result,
@@ -1289,13 +1305,13 @@ void Typechecker::finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<les
                            callSite->getName());
     }
     enforcePrivateMemberReadable(span, constructor);
-    // `Box<float32>(1.5)`: a float literal takes its parameter's type, as in any other call.
+    // `Box<float32>(1.5)`: a number literal takes its parameter's type, as in any other call.
     std::vector<Type*> checkedArgTypes = argTypes;
     const std::vector<Expression*> args = callSite->getArguments();
     const std::vector<Field*> params = constructor->getType()->getFields();
     for (size_t i = 0; i < args.size() && i < checkedArgTypes.size() && i + 1U < params.size();
          ++i) {
-      if (isFloatLiteral(args[i])) {
+      if (numericLiteralOf(args[i]) != nullptr) {
         visitExprWithExpectedType(result, args[i], substituteInType(params[i + 1U]->type, env));
         checkedArgTypes[i] = result->getType();
       }
@@ -1511,6 +1527,15 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
           callee = ctor;
         }
       }
+      if (callee == nullptr) {
+        // `Point(1, 2)` with `new(x: float, y: float)`: type the literals by the parameters.
+        std::vector<Type*> lookupTypes = constructorLookupTypes(classType, argTypes);
+        if (lookupConstructorForAllocatedClass(ctorScope, lookupTypes, classType) == nullptr &&
+            retypeLiteralArgsForCandidates(
+                result, node, methodsNamed("new", templateOrSelf(classType)), lookupTypes)) {
+          argTypes.assign(std::next(lookupTypes.begin()), lookupTypes.end());
+        }
+      }
       if (callee == nullptr && tryFinishGenericClassCallWithInferredTypeArgs(
                                    result, node, classType, argTypes, ctorScope, true)) {
         markValueRead(importStub);
@@ -1574,7 +1599,14 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
     result = std::make_unique<Value>(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
     return true;
   }
-  throw TypeCheckError(span, "Function not found: {}", name);
+  std::vector<Value*> candidates = scope->functionsNamedInChain(name);
+  if (importedScope != nullptr) {
+    llvm::append_range(candidates, importedScope->functionsNamedInChain(importedName));
+  }
+  if (sym != nullptr && sym->getType()->is(BaseType::TY_CLASS)) {
+    llvm::append_range(candidates, methodsNamed("new", templateOrSelf(sym->getType())));
+  }
+  throw noMatchingCallError(node, false, span, name, candidates, argTypes);
 }
 
 auto Typechecker::functionWithSignatureErrorsNamed(const std::vector<Value*>& candidates,
@@ -1643,6 +1675,7 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   if (!callee->getType()->is(BaseType::TY_FUNCTION)) {
     throw TypeCheckError(node->getSpan(), "Not a function: {}", name);
   }
+  checkLambdaSelfReferenceUse(callee, name, node->getSpan());
   // Calling a closure held by an enclosing function's variable or parameter captures it too.
   if (Value* shadow = lambdaCaptureShadowFor(callee, name, node->getSpan())) {
     markValueRead(callee);
@@ -1766,9 +1799,12 @@ void Typechecker::typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& res
   }
   Type* superTy = currentClassType->getClassSuperclass();
   std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
-  // `super.new(self, ...)` passes the receiver; any other `super.method(...)` passes it implicitly
-  // (as codegen does), so the lookup sees it as the first argument either way.
-  if (fc->getName() != "new" || fc->getArguments().empty()) {
+  // `super.method(...)` (`super.new(...)` too) passes the receiver itself (as codegen does), so
+  // the lookup sees it as the first argument. The older `super.new(self, ...)` passed it.
+  if (fc->passesSelfToSuperConstructor()) {
+    emitWarning(fc->getArguments().front()->getSpan(),
+                "`super.new` passes `self` itself: remove this argument");
+  } else {
     argTypes.insert(argTypes.begin(), typeAsPtrIfClassForOverload(currentClassType));
   }
   SymbolTable* insertScope =
@@ -1897,7 +1933,12 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
       result = std::make_unique<Value>(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
       return;
     }
-    throw TypeCheckError(span, "Function not found: {}", name);
+    std::vector<Value*> candidates;
+    for (Type* cls = receiverForLookup; cls != nullptr;
+         cls = cls->is(BaseType::TY_CLASS) ? cls->getClassSuperclass() : nullptr) {
+      llvm::append_range(candidates, methodsNamed(name, templateOrSelf(cls)));
+    }
+    throw noMatchingCallError(fc, !staticCall, span, name, candidates, argTypes);
   }
   // On a specialized receiver (`Set<uint8>`), a literal argument the lookup accepted as
   // `list<int>` for `list<uint8>` must still be built as the parameter's type.

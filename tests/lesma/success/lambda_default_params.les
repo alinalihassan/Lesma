@@ -1,0 +1,25 @@
+// Lambda parameters can have default values, as named functions' can: each call that leaves
+// the argument out evaluates the default.
+let greet = func(name: str, greeting: str = "Hello") => "${greeting}, ${name}!"
+let add = func(a: int, b: int = 10, c = 100) -> int {
+  return a + b + c
+}
+let scale = func(v: float = 2) => v * 1.5
+
+func outer() -> int {
+  let base = 5
+  let shift = func(x: int = base * 2) => x + base
+  return shift() + shift(1)
+}
+
+if greet("Ada") != "Hello, Ada!" or greet("Ada", "Hi") != "Hi, Ada!" {
+  exit(1)
+}
+if add(1) != 111 or add(1, 2) != 103 or add(1, 2, 3) != 6 {
+  exit(1)
+}
+if scale() != 3.0 or outer() != 21 {
+  exit(1)
+}
+print(greet("Ada"))
+print(add(1))

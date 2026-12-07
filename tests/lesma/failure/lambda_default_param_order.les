@@ -1,0 +1,3 @@
+// Parameters with defaults come after those without, in lambdas too.
+let f = func(x: int = 1, y: int) => x + y
+print(f(2))

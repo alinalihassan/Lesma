@@ -310,7 +310,7 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
   std::unique_ptr<lesma::Value> implicitSelfValue;
-  bool const chainingCtorWithExplicitReceiver = method->getName() == "new" && !args.empty();
+  bool const chainingCtorWithExplicitReceiver = method->passesSelfToSuperConstructor();
   if (!chainingCtorWithExplicitReceiver) {
     Value* selfSym = scope->lookup("self");
     if (selfSym == nullptr) {
@@ -384,7 +384,7 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
   // The base class may live in another module (subclassing an imported class).
   auto* calleeFn = llvm::cast<llvm::Function>(localizeFunctionValue(resolved->getLlvmValue()));
   llvm::Value* callResult = builder->CreateCall(calleeFn, finalParams);
-  // The callee only borrows its arguments: release owned temporaries (`super.new(self, a + b)`).
+  // The callee only borrows its arguments: release owned temporaries (`super.new(a + b)`).
   emitReleaseOwnedCallArgs(args, resolved, /*conversionsBorrow=*/true);
   for (auto& temp : defaultTemps) {
     releaseOwnedTemporary(temp.get());
@@ -795,6 +795,8 @@ auto Codegen::callNamedFunction(
 
   const bool genericLambdaNeedsSpecialize =
       symbol->getOriginLambdaExpr() != nullptr && !symbol->getType()->getGenericParams().empty();
+  // What a generic lambda that captures is called with: the environment its variable holds.
+  llvm::Value* genericLambdaEnv = nullptr;
   if (symbol->getLlvmValue() == nullptr || genericLambdaNeedsSpecialize) {
     if (const FuncDecl* templateDecl = findTemplate(true)) {
       symbol = specializeTemplate(templateDecl);
@@ -802,10 +804,22 @@ auto Codegen::callNamedFunction(
       Value* lamSym = lamNode->getResolvedSymbol();
       if (lamSym != nullptr && lamSym->getType() != nullptr &&
           !lamSym->getType()->getGenericParams().empty()) {
+        Value* lambdaVariable = symbol;
         std::unordered_map<std::string, lesma::Type*> bindingEnv = freeCallGenericEnvFromHint();
         symbol = specializeLambda(result, lamNode, localParamTypes,
                                   lamSym->getType()->getGenericParams(), explicitTypeArgs,
                                   bindingEnv.empty() ? nullptr : &bindingEnv);
+        if (symbol->getClosureCalleeUsesEnvParameter()) {
+          if (lambdaVariable->getLlvmValue() == nullptr ||
+              !lambdaVariable->getStoresFuncValuePair()) {
+            throw CodegenError(span, "Lambda {} has no environment here", functionName);
+          }
+          genericLambdaEnv =
+              builder->CreateLoad(builder->getPtrTy(),
+                                  builder->CreateStructGEP(getFuncValuePairLlvmType(),
+                                                           lambdaVariable->getLlvmValue(), 1U),
+                                  functionName + ".env");
+        }
       }
     }
   }
@@ -858,7 +872,7 @@ auto Codegen::callNamedFunction(
   }
 
   llvm::Value* callableValue = nullptr;
-  llvm::Value* loadedClosureEnv = nullptr;
+  llvm::Value* loadedClosureEnv = genericLambdaEnv;
   llvm::Value* loadedClosureUsesEnv = nullptr;
   if (callableLesmaType->is(BaseType::TY_CLASS)) {
     if (symbol->getConstructor() == nullptr ||
@@ -1289,6 +1303,12 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
     -> std::unique_ptr<lesma::Value> {
   if (receiver->getType()->is(BaseType::TY_ARRAY)) {
     return callListMethodByName(result, span, receiver, methodName, args);
+  }
+  if (methodName == "str" && args.empty() && hasStructuralText(receiver->getType())) {
+    // `value.str()` for a `T: Display` bound to a tuple or an enum: the text the compiler writes.
+    auto text = emitStructuralText(span, receiver, pointeeOrSelf(receiver->getType()));
+    releaseOwnedTemporary(receiver);
+    return text;
   }
 
   lesma::Type* receiverType = receiver->getType();

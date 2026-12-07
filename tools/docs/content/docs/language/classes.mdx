@@ -71,6 +71,24 @@ Error: Cannot assign to immutable field owner: a `let` field can only be set by 
 An empty list or dict default needs a type annotation, as everywhere else:
 `var tags: list<str> = []`.
 
+Several fields can share one declaration, as [variables](/docs/language/variables#several-names-at-once)
+can: with a type, each name is a field of that type; with a tuple, each name takes its element as
+its default.
+
+```les
+class Rect {
+  var width, height: int
+  var x, y = (0, 0)
+}
+
+let r = Rect(4, 3)
+print("${r.width}x${r.height} at ${r.x},${r.y}")
+```
+
+```text
+4x3 at 0,0
+```
+
 ## Constructors
 
 Write `func new(...)` to control how objects are built. A class may have several constructors with
@@ -217,8 +235,8 @@ c.incrementBy(3)
 print(c.count)
 ```
 
-Calling `increment()` without `self.` inside `incrementBy` fails with
-`Function not found: increment`.
+Calling `increment()` without `self.` inside `incrementBy` fails: the compiler reports that
+`increment` is a method of `Counter` and asks for `self.increment(...)`.
 
 ## Static members
 
@@ -254,7 +272,7 @@ print(Ticket.issued)
 ```
 
 Static methods are called on the class, never on an object: `a.reset()` is an error
-(`Function not found: reset`). Built-in types have them too: `str.fromByte(65)` is `"A"`.
+(`reset` is static: call it as `Ticket.reset()`). Built-in types have them too: `str.fromByte(65)` is `"A"`.
 
 ## Private members
 
@@ -363,7 +381,7 @@ what let `print` and `${...}` show a `Vec`; see
 ## Inheritance
 
 A class names its base class after a colon. The subclass has all of the base's fields and methods
-and adds its own. It must define a constructor, which calls the base's with `super.new(self, ...)`:
+and adds its own. It must define a constructor, which calls the base's with `super.new(...)`:
 
 ```les
 class Animal {
@@ -384,7 +402,7 @@ class Animal {
 
 class Dog : Animal {
   func new(name: str) {
-    super.new(self, name)
+    super.new(name)
   }
 
   overload func sound() -> str {
@@ -394,7 +412,7 @@ class Dog : Animal {
 
 class Puppy : Dog {
   func new(name: str) {
-    super.new(self, name)
+    super.new(name)
   }
 
   overload func sound() -> str {
@@ -416,12 +434,13 @@ Bit says woof (squeaky)
 
 The rules:
 
-- `super.new(self, ...)` passes `self` explicitly. It works when the base has a generated
-  constructor too (`super.new(self, name)` for a base whose only field is `name`).
+- `super.new(...)` runs the base's constructor on the object being built, passing `self` for you.
+  It works when the base has a generated constructor too (`super.new(name)` for a base whose only
+  field is `name`).
 - Replacing an inherited method needs the `overload` keyword; without it the compiler reports
   ``Method overrides an inherited method; add the `overload` keyword before `func` ``. The
   replacement must have the same parameters and return type as the method it replaces.
-- `super.method(...)` calls the base class's version. Unlike `super.new`, it passes `self` for you.
+- `super.method(...)` calls the base class's version, also passing `self` for you.
 - Calls dispatch on the object's actual class. `describe` is defined once, in `Animal`, but calls
   each subclass's `sound`.
 - A variable, parameter or list typed as the base class holds any subclass, as `animals` does above.

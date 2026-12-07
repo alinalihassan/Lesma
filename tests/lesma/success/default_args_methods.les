@@ -60,7 +60,7 @@ func optLen(s: str? = null) -> int {
 
 class Square : Shape {
   func new() {
-    super.new(self, "square")
+    super.new("square")
   }
 }
 

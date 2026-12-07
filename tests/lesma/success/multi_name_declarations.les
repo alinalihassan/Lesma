@@ -1,0 +1,48 @@
+// `var a, b: T` declares each name with the type; with a value, the names destructure it.
+// Class fields work the same way.
+class Point {
+  var x, y: float
+  let label, id = ("p", 7)
+  var low, high: (int, float) = (1, 2)
+  static var count, limit = (0, 10)
+
+  func new(x: float, y: float) {
+    self.x = x
+    self.y = y
+    Point.count += 1
+  }
+
+  func sum() -> float {
+    return self.x + self.y + self.high
+  }
+}
+
+class Size {
+  var w, h: int
+}
+
+var first, second: int
+first = 1
+second = 2
+
+func pick(flag: bool) -> int {
+  var a, b: int
+  if flag {
+    a = 3
+    b = 4
+  } else {
+    a = 5
+    b = 6
+  }
+  return a * b
+}
+
+let p = Point(1.5, 2)
+let s = Size(3, 4)
+if p.sum() != 5.5 or p.label != "p" or p.id != 7 or p.low != 1 or Point.count != 1 or Point.limit != 10 {
+  exit(1)
+}
+if s.w * s.h != 12 or first + second != 3 or pick(true) != 12 or pick(false) != 30 {
+  exit(1)
+}
+print(p.sum())

@@ -634,36 +634,60 @@ auto Codegen::emitTupleEquality(const BinaryOp* node, lesma::Value* left, lesma:
       right->getLlvmValue() == nullptr) {
     return nullptr;
   }
-  std::vector<Field*> const leftFields = left->getType()->getFields();
-  std::vector<Field*> const rightFields = right->getType()->getFields();
-  if (leftFields.size() != rightFields.size()) {
+  if (left->getType()->getFields().size() != right->getType()->getFields().size()) {
     throw CodegenError(node->getSpan(), "Cannot compare tuples of types {} and {}",
                        left->getType()->toString(), right->getType()->toString());
   }
-  // `==` holds when every element is equal, `!=` when any element differs.
+  // Element by element, as `==` compares each, stopping at the first that decides.
   bool const isEqual = node->getOperator() == TokenType::EQUAL_EQUAL;
-  llvm::Value* combined = builder->getInt1(isEqual);
-  for (size_t i = 0; i < leftFields.size(); ++i) {
-    auto const index = static_cast<unsigned>(i);
-    // The elements are borrowed from the tuples, which are released below.
-    auto lhs = std::make_unique<Value>(
-        "", leftFields[i]->type,
-        builder->CreateExtractValue(left->getLlvmValue(), index, "tuple.cmp.left"));
-    auto rhs = std::make_unique<Value>(
-        "", rightFields[i]->type,
-        builder->CreateExtractValue(right->getLlvmValue(), index, "tuple.cmp.right"));
-    auto element = emitBinaryOpOnValues(node, std::move(lhs), std::move(rhs));
-    if (element == nullptr || element->getLlvmValue() == nullptr ||
-        !element->getLlvmValue()->getType()->isIntegerTy(1)) {
+  auto aggregateOf = [this](lesma::Value* tuple) -> llvm::Value* {
+    llvm::Value* value = tuple->getLlvmValue();
+    return value->getType()->isPointerTy()
+               ? builder->CreateLoad(getOrCreateLlvmType(tuple->getType()), value, "tuple.cmp")
+               : value;
+  };
+  llvm::Value* leftTuple = aggregateOf(left);
+  llvm::Value* rightTuple = aggregateOf(right);
+  std::vector<Field*> const leftFields = left->getType()->getFields();
+  std::vector<Field*> const rightFields = right->getType()->getFields();
+  llvm::Function* parent = builder->GetInsertBlock()->getParent();
+  llvm::BasicBlock* doneBlock = createBlock("tuple.cmp.done", parent);
+  std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incomings;
+  for (unsigned i = 0; i < leftFields.size(); ++i) {
+    auto element = [&](lesma::Type* type, llvm::Value* tuple) {
+      type = substituteCurrentGenerics(type);
+      getOrCreateLlvmType(type);
+      return std::make_unique<Value>("", classAsPointerType(type),
+                                     builder->CreateExtractValue(tuple, {i}, "tuple.cmp.elem"));
+    };
+    auto compared = emitBinaryOpOnValues(node, element(leftFields[i]->type, leftTuple),
+                                         element(rightFields[i]->type, rightTuple));
+    llvm::Value* outcome = compared != nullptr ? compared->getLlvmValue() : nullptr;
+    if (outcome == nullptr || !outcome->getType()->isIntegerTy(1)) {
       throw CodegenError(node->getSpan(), "Cannot compare tuple elements of types {} and {}",
                          leftFields[i]->type->toString(), rightFields[i]->type->toString());
     }
-    combined = isEqual ? builder->CreateAnd(combined, element->getLlvmValue(), "tuple.cmp.eq")
-                       : builder->CreateOr(combined, element->getLlvmValue(), "tuple.cmp.ne");
+    if (i + 1 == leftFields.size()) {
+      incomings.emplace_back(outcome, builder->GetInsertBlock());
+      builder->CreateBr(doneBlock);
+      break;
+    }
+    // `==` goes on while elements are equal; `!=` while they are not different.
+    llvm::BasicBlock* nextBlock = createBlock("tuple.cmp.next", parent);
+    incomings.emplace_back(builder->getInt1(!isEqual), builder->GetInsertBlock());
+    builder->CreateCondBr(outcome, isEqual ? nextBlock : doneBlock,
+                          isEqual ? doneBlock : nextBlock);
+    builder->SetInsertPoint(nextBlock);
+  }
+  builder->SetInsertPoint(doneBlock);
+  llvm::PHINode* phi = builder->CreatePHI(builder->getInt1Ty(),
+                                          static_cast<unsigned>(incomings.size()), "tuple.cmp");
+  for (const auto& [value, block] : incomings) {
+    phi->addIncoming(value, block);
   }
   releaseOwnedTemporary(left);
   releaseOwnedTemporary(right);
-  return makeBoolCompareResult(combined);
+  return makeBoolCompareResult(phi);
 }
 
 auto Codegen::comparisonPredicate(TokenType op, lesma::Type* type) -> llvm::CmpInst::Predicate {
@@ -866,6 +890,15 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
                                           method->getName(), args.values, args.explicitTypes);
     applyFlowNarrowing(result, node->getLspFlowSensitiveType(), "dot.union.narrow.tmp");
     return result;
+  }
+
+  if (leftType != nullptr && leftType->is(BaseType::TY_TUPLE)) {
+    // `value.str()` in generic code whose `T: Display` is a tuple.
+    auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+    if (call == nullptr || call->getName() != "str" || !call->getArguments().empty()) {
+      throw CodegenError(node->getSpan(), "Tuples have no members; index them with `t[0]`");
+    }
+    return callMethodByName(result, node->getSpan(), leftValue.get(), "str", {});
   }
 
   if (leftType != nullptr) {
@@ -1357,16 +1390,26 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   // Cache Types to prevent dangling pointers when result is reassigned
-  if (node->getType() == TokenType::DOUBLE) {
-    // A `float32` literal is rounded once, from its text to the nearest single-precision value.
-    bool const single = node->isResolvedFloat32();
+  Type* floatType = node->getFloatLiteralType();
+  if (node->getType() == TokenType::DOUBLE ||
+      (node->getType() == TokenType::INTEGER && floatType != nullptr)) {
+    // A float literal, or a number literal used as a `float` / `float32` (`area(2)`): a constant
+    // of that type, rounded once from the literal to the nearest value (subnormals and overflow to
+    // infinity included: std::stod threw on both, which ended the compiler).
+    bool const single = floatType != nullptr && floatType->is(BaseType::TY_FLOAT32);
     auto* type = single ? types.primitive(BaseType::TY_FLOAT32, builder->getFloatTy())
                         : types.primitive(BaseType::TY_FLOAT, builder->getDoubleTy());
-    // The nearest value, subnormals (`5e-324`) and overflow to infinity included: std::stod
-    // threw on both, which ended the compiler.
     APFloat value(single ? APFloat::IEEEsingle() : APFloat::IEEEdouble());
-    if (!value.convertFromString(node->getValue(), APFloat::rmNearestTiesToEven)) {
-      throw CodegenError(node->getSpan(), "Invalid float literal {}", node->getValue());
+    if (node->getType() == TokenType::DOUBLE) {
+      if (!value.convertFromString(node->getValue(), APFloat::rmNearestTiesToEven)) {
+        throw CodegenError(node->getSpan(), "Invalid float literal {}", node->getValue());
+      }
+    } else if (auto bits = parseLesmaIntegerLiteralBits(node->getValue())) {
+      value.convertFromAPInt(llvm::APInt(64U, *bits),
+                             !integerLiteralNeedsUnsigned64(node->getValue()),
+                             APFloat::rmNearestTiesToEven);
+    } else {
+      throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
     }
     result = std::make_unique<Value>("", type, ConstantFP::get(theModule->getContext(), value));
   } else if (node->getType() == TokenType::INTEGER) {

@@ -76,7 +76,7 @@ for x in values {
 -3.7: floor -4, ceil -3, trunc -3, round -4
 ```
 
-These functions take a `float`, and Lesma does not convert an `int` argument for you: `ceil(3)` is a compile error (`Function not found: ceil`). Convert first with `as float`, and turn a rounded float back into an `int` with `as int`:
+These functions take a `float`. A number literal becomes one (`ceil(3)` is `ceil(3.0)`), but an `int` variable is not converted for you: convert it with `as float`, and turn a rounded float back into an `int` with `as int`:
 
 ```les
 from math import ceil

@@ -1,0 +1,4 @@
+// `a, b = ...` needs as many values as targets.
+var a = 1
+var b = 2
+a, b = 1, 2, 3

@@ -7,7 +7,7 @@ class Base {
 
 class Derived : Base {
   func new() {
-    super.new(self)
+    super.new()
   }
 
   func deinit() {

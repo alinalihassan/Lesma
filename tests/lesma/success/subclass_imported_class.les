@@ -4,7 +4,7 @@ from "subclass_imported_class_mod.les" import Animal, make, speakTwice
 
 class Dog : Animal {
   func new(name: str) {
-    super.new(self, name)
+    super.new(name)
   }
   overload func speak() -> str {
     return "woof"

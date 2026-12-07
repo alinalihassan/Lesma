@@ -1,0 +1,7 @@
+// Exported names may be declared by destructuring a tuple.
+func bounds() -> (int, int) {
+  return (0, 100)
+}
+
+export let low, high = bounds()
+export var origin, label = (3.5, "origin")

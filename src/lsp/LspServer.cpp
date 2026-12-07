@@ -175,7 +175,8 @@ auto resolveDeclarationSymbolInNode(const AST* node, const AnalysisView& view,
     }
     return nullptr;
   }
-  if (auto const* forNode = llvm::dyn_cast<ForIn>(node)) {
+  if (auto const* forNode = llvm::dyn_cast<ForIn>(node);
+      forNode != nullptr && forNode->getDestructure() == nullptr) {
     Literal* ident = forNode->getIdentifier();
     return ident != nullptr && at(ident->getSpan()) ? ident->getResolvedSymbol() : nullptr;
   }

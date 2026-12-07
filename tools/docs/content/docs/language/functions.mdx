@@ -61,7 +61,25 @@ print(settings.keys())
 ["lang", "theme"]
 ```
 
-An argument must have the parameter's type. Integer literals adapt to a sized integer parameter (`5` for a `uint8`), but not to a `float` one: a function taking `x: float` must be called with `3.0`, not `3` (with `3` the compiler reports "Function not found", since no overload accepts an `int`).
+An argument must have the parameter's type. A number literal takes the parameter's type when it fits: `5` for a `uint8`, `3` for a `float` (it is `3.0`), `0.5` for a `float32`. A variable is not converted: pass an `int` variable to a `float` parameter with `as float`.
+
+```les
+func area(radius: float) -> float {
+  return radius * radius * 3.5
+}
+
+print(area(3))
+```
+
+```text
+31.5
+```
+
+When no function accepts the arguments, the error lists each candidate and why it does not fit:
+
+```text
+Cannot call area(radius: float) with (str): argument 1 (radius) is str, expected float
+```
 
 ### Default values
 
@@ -262,7 +280,21 @@ sum: 5
 - With `=>`, the body is a single expression and the return type is inferred from it, unless you write `-> Type` before the `=>`.
 - With a block, the return type is written as for a named function, and without one the lambda returns nothing. `return` inside the block returns from the lambda.
 
-Parameter types are always written out, and lambda parameters cannot have default values.
+Parameter types are written out, unless the parameter has a default value to take it from. Lambda parameters take defaults as a named function's do: they come after the parameters without one, and each call that leaves the argument out evaluates the default.
+
+```les
+let greet = func(name: str, greeting: str = "Hello") => "${greeting}, ${name}!"
+
+print(greet("Ada"))
+print(greet("Ada", "Welcome"))
+```
+
+```text
+Hello, Ada!
+Welcome, Ada!
+```
+
+A default belongs to the lambda, not to its type: a parameter of type `func(str, str) -> str` must be called with both arguments, whatever lambda it holds.
 
 Lambdas are most often passed straight to another function. The list methods `map`, `filter`, `reduce` and `sorted` take them:
 
@@ -305,7 +337,7 @@ print((func() => 41)() + 1)
 
 ## Closures
 
-A lambda can use the local variables and parameters of the function it is written in. It captures them when it is created: the lambda keeps a copy of each value, so it still works after that function has returned, and later changes to the variable do not affect it.
+A lambda can use the local variables and parameters of the function it is written in. It captures them when it is created, so it still works after that function has returned. A captured variable is shared, as in Swift, Kotlin or JavaScript: when the function or the lambda assigns to it, the other sees the new value.
 
 ```les
 func makeMultiplier(factor: int) -> func(int) -> int {
@@ -317,33 +349,29 @@ let tenfold = makeMultiplier(10)
 print(triple(5))
 print(tenfold(5))
 
-func snapshot() {
+func shared() {
   var count = 1
   let show = func() => count
   count = 2
-  print(show()) // the value when the lambda was created
+  print(show()) // the variable's current value
 }
-snapshot()
+shared()
 ```
 
 ```text
 15
 50
-1
+2
 ```
 
-Because a lambda copies the locals it uses, assigning to one of them inside the lambda (`count += 1`) is not supported. To keep state that a lambda changes, store it in an object: the lambda copies the reference, and both sides see the same object.
+A lambda can assign to the variables it captures, which makes it a simple way to keep state:
 
 ```les
-class Counter {
-  var count: int = 0
-}
-
 func makeCounter() -> func() -> int {
-  let counter = Counter()
+  var count = 0
   return func() -> int {
-    counter.count += 1
-    return counter.count
+    count += 1
+    return count
   }
 }
 
@@ -357,9 +385,48 @@ print(next())
 3
 ```
 
-Top-level variables are not copied: a lambda reads and writes the variable itself, like a named function does.
+Each pass of a loop declares the variables of its body again, so a lambda made in a loop keeps the variables of its own pass:
 
-A lambda cannot call itself through the variable it is assigned to (`let f = func(...) => f(...)` fails with "Function value f is not initialized"). Write a named function for recursion.
+```les
+var steps: list<func() -> int> = []
+for i in range(3) {
+  var hits = i * 10
+  steps.push(func() -> int {
+    hits += 1
+    return hits
+  })
+}
+print(steps[0]())
+print(steps[0]())
+print(steps[2]())
+```
+
+```text
+1
+2
+21
+```
+
+Top-level variables are shared the same way: a lambda reads and writes the variable itself, like a named function does.
+
+A lambda declared with `let` can call itself by that name, for recursion. It needs its return type written out:
+
+```les
+let factorial = func(n: int) -> int {
+  if n <= 1 {
+    return 1
+  }
+  return n * factorial(n - 1)
+}
+
+print(factorial(5))
+```
+
+```text
+120
+```
+
+With `var` it is an error ("Variable 'f' is used in its own initial value"): the variable has no value until the lambda exists, and could be given another one later.
 
 ## Async functions
 

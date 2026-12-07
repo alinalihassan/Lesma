@@ -382,19 +382,56 @@ auto Lexer::scanStringChunk(bool inTemplate) -> std::unique_ptr<Token> {
   return makeToken(TokenType::STRING_TEMPLATE_CHUNK, acc);
 }
 
-auto Lexer::skipDigits() -> void {
-  while (isDigit(peek())) {
+auto Lexer::skipDigits(bool (*isRadixDigit)(char), bool afterDigit) -> bool {
+  bool any = afterDigit;
+  while (true) {
+    if (isRadixDigit(peek())) {
+      advance();
+      any = true;
+      continue;
+    }
+    if (peek() != '_') {
+      return any;
+    }
+    // A digit separator (`1_000_000`, `0xFF_FF`) goes between two digits: not first, last or
+    // doubled, and not beside the `.` or the exponent of a float.
+    llvm::SMLoc const underscoreLoc = loc;
     advance();
+    if (!any || !isRadixDigit(peek())) {
+      lexError(llvm::SMRange{underscoreLoc, loc},
+               "Invalid digit separator: `_` must be between two digits");
+      while (peek() == '_') {
+        advance();
+      }
+    }
   }
 }
 
 auto Lexer::consumeFraction() -> bool {
+  if (peek() == '.' && peek(1) == '_' && isDigit(peek(2))) {
+    llvm::SMLoc const underscoreLoc = llvm::SMLoc::getFromPointer(loc.getPointer() + 1);
+    lexError(
+        llvm::SMRange{underscoreLoc, llvm::SMLoc::getFromPointer(underscoreLoc.getPointer() + 1)},
+        "Invalid digit separator: `_` must be between two digits");
+    advance();
+    advance();
+    skipDigits(isDigit);
+    return true;
+  }
   if (peek() != '.' || !isDigit(peek(1))) {
     return false;
   }
   advance();
-  skipDigits();
+  skipDigits(isDigit);
   return true;
+}
+
+auto Lexer::makeNumberToken(TokenType type) -> std::unique_ptr<Token> {
+  // The token's value has no digit separators; its span keeps the text as written (which is
+  // what the formatter prints).
+  std::string value(beginLoc.getPointer(), loc.getPointer());
+  std::erase(value, '_');
+  return makeToken(type, value);
 }
 
 auto Lexer::scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixDigit)(char))
@@ -403,15 +440,11 @@ auto Lexer::scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixD
     return fmt::format("{}{}", static_cast<char>(std::toupper(name[0])), name.substr(1));
   };
   advance();
-  bool any = false;
-  while (isRadixDigit(peek())) {
-    advance();
-    any = true;
-  }
+  bool const any = skipDigits(isRadixDigit);
   if (isDigit(peek())) {
     // A decimal digit the radix does not have (`0b12`, `0o8`).
     lexError(currentSpan(), fmt::format("Invalid digit in {} integer literal", name));
-    skipDigits();
+    skipDigits(isDigit);
   } else if (!any) {
     lexError(currentSpan(), fmt::format("{} integer literal requires at least one digit after 0{}",
                                         capitalized(), prefix));
@@ -420,9 +453,9 @@ auto Lexer::scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixD
     lexError(currentSpan(),
              fmt::format("{} integer literal cannot have a fractional part", capitalized()));
     consumeFraction();
-    return makeToken(TokenType::DOUBLE);
+    return makeNumberToken(TokenType::DOUBLE);
   }
-  return makeToken(TokenType::INTEGER);
+  return makeNumberToken(TokenType::INTEGER);
 }
 
 auto Lexer::addNumToken() -> std::unique_ptr<Token> {
@@ -443,7 +476,7 @@ auto Lexer::addNumToken() -> std::unique_ptr<Token> {
     }
   }
 
-  skipDigits();
+  skipDigits(isDigit, true); // the first digit is consumed
 
   char const radixProbe = peek();
   if ((radixProbe == 'b' || radixProbe == 'B' || radixProbe == 'o' || radixProbe == 'O' ||
@@ -457,7 +490,7 @@ auto Lexer::addNumToken() -> std::unique_ptr<Token> {
   // (`1e5`, `2.5E-3`). Both are always consumed.
   bool const hasFraction = consumeFraction();
   bool const hasExponent = consumeExponent();
-  return makeToken(hasFraction || hasExponent ? TokenType::DOUBLE : TokenType::INTEGER);
+  return makeNumberToken(hasFraction || hasExponent ? TokenType::DOUBLE : TokenType::INTEGER);
 }
 
 auto Lexer::consumeExponent() -> bool {
@@ -472,7 +505,7 @@ auto Lexer::consumeExponent() -> bool {
   if (signWidth != 0) {
     advance();
   }
-  skipDigits();
+  skipDigits(isDigit);
   return true;
 }
 

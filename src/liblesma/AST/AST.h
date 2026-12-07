@@ -282,9 +282,9 @@ class Literal : public Node<Literal, Expression, ASTKind::Literal> {
   mutable Value* resolvedSymbol = nullptr;
   /** If non-null for STRING literals, codegen emits a boxed stdlib str instance. */
   mutable Type* resolvedStrClassType = nullptr;
-  /** For DOUBLE literals: the typechecker gave this one the type `float32` (it is where a
-   *  `float32` is expected), so codegen emits a single-precision constant. */
-  mutable bool resolvedFloat32 = false;
+  /** If non-null for INTEGER/DOUBLE literals: the floating-point type (`float`, `float32`) the
+   * literal takes from where it is used (`area(2)` for `area(r: float)`). */
+  mutable Type* floatLiteralType = nullptr;
 
 public:
   Literal(llvm::SMRange loc, std::string value, TokenType type)
@@ -296,8 +296,8 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getResolvedStrClassType() const -> Type* { return resolvedStrClassType; }
   auto setResolvedStrClassType(Type* t) const -> void { resolvedStrClassType = t; }
-  [[nodiscard]] auto isResolvedFloat32() const -> bool { return resolvedFloat32; }
-  auto setResolvedFloat32(bool f) const -> void { resolvedFloat32 = f; }
+  [[nodiscard]] auto getFloatLiteralType() const -> Type* { return floatLiteralType; }
+  auto setFloatLiteralType(Type* t) const -> void { floatLiteralType = t; }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
@@ -423,6 +423,8 @@ public:
   [[nodiscard]] auto getName() const -> std::string { return name; }
   /** Hands over the type arguments (`int` of `Pair<int>`), for a parser that rebuilds the type. */
   auto takeTypeArgs() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(typeArgs); }
+  /** Hands over the parameters (a tuple type's elements), for a parser that splits the type. */
+  auto takeParams() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(params); }
   /// Base identifier for symbol lookup (e.g. `Pair` for `Pair<int>`). Plain `getName()` keeps the
   /// full generic spelling for display and diagnostics.
   [[nodiscard]] auto getLookupName() const -> std::string {
@@ -619,6 +621,8 @@ class VarDecl : public Node<VarDecl, Statement, ASTKind::VarDecl> {
   bool isStatic = false;
   /** Set by typechecker: one entry per `vars` (unpack) or one for a simple `let`. */
   mutable std::vector<Value*> resolvedSymbols;
+  /** The names of `for k, v in xs` (ForIn::getDestructure). */
+  bool loopNames = false;
 
 public:
   VarDecl(llvm::SMRange loc, std::vector<std::unique_ptr<Literal>> vars,
@@ -636,12 +640,18 @@ public:
     return vars.front().get();
   }
   [[nodiscard]] auto getVarLiterals() const -> NodeList<Literal> { return vars; }
+  /** Moves the names, type and value out (the parser splitting a multi-name field). */
+  auto takeVarLiterals() -> std::vector<std::unique_ptr<Literal>> { return std::move(vars); }
+  auto takeType() -> std::unique_ptr<TypeExpr> { return std::move(type); }
+  auto takeValue() -> std::unique_ptr<Expression> { return std::move(expr); }
   [[nodiscard]] auto getType() const -> TypeExpr* { return type.get(); }
   [[nodiscard]] auto getValue() const -> Expression* { return expr.get(); }
   [[nodiscard]] auto getMutability() const -> bool { return isMutable; }
   [[nodiscard]] auto isExported() const -> bool { return exported; }
   [[nodiscard]] auto getIsPrivate() const -> bool { return isPrivate; }
   [[nodiscard]] auto getIsStatic() const -> bool { return isStatic; }
+  [[nodiscard]] auto declaresLoopNames() const -> bool { return loopNames; }
+  auto setDeclaresLoopNames() -> void { loopNames = true; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* {
     if (resolvedSymbols.empty()) {
       return nullptr;
@@ -744,23 +754,43 @@ class ForIn : public Node<ForIn, Statement, ASTKind::ForIn> {
   std::unique_ptr<Literal> var;
   std::unique_ptr<Expression> iterable;
   std::unique_ptr<Compound> block;
+  /** `for k, v in xs`: `let k, v = <var>`, run at the start of each iteration (the loop variable
+   *  is then a hidden item; see getLoopNames). */
+  std::unique_ptr<VarDecl> destructure;
   mutable SymbolTable* bodyScope = nullptr;
+  /** Set by the typechecker: `for k, v in d` over a dict visits `d.items()`. */
+  mutable bool dictEntries = false;
 
 public:
   ForIn(llvm::SMRange loc, std::unique_ptr<Literal> var, std::unique_ptr<Expression> iterable,
-        std::unique_ptr<Compound> block)
-      : Node(loc), var(std::move(var)), iterable(std::move(iterable)), block(std::move(block)) {}
+        std::unique_ptr<Compound> block, std::unique_ptr<VarDecl> destructure = nullptr)
+      : Node(loc), var(std::move(var)), iterable(std::move(iterable)), block(std::move(block)),
+        destructure(std::move(destructure)) {}
 
+  /** The loop variable: each item, or the hidden tuple that getDestructure() takes apart. */
   [[nodiscard]] auto getIdentifier() const -> Literal* { return var.get(); }
   [[nodiscard]] auto getIterable() const -> Expression* { return iterable.get(); }
   [[nodiscard]] auto getBlock() const -> Compound* { return block.get(); }
+  [[nodiscard]] auto getDestructure() const -> VarDecl* { return destructure.get(); }
+  /** The names the source binds: `x` in `for x in xs`, `k` and `v` in `for k, v in xs`. */
+  [[nodiscard]] auto getLoopNames() const -> std::vector<Literal*> {
+    if (destructure != nullptr) {
+      return destructure->getVarLiterals();
+    }
+    return {var.get()};
+  }
   [[nodiscard]] auto getBodyScope() const -> SymbolTable* { return bodyScope; }
   auto setBodyScope(SymbolTable* scope) const -> void { bodyScope = scope; }
+  [[nodiscard]] auto iteratesDictEntries() const -> bool { return dictEntries; }
+  auto setIteratesDictEntries(bool value) const -> void { dictEntries = value; }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return fmt::format("{}: {} in {}\n{}", treeLabel(srcMgr, prefix, isTail, "ForIn"),
-                       var->toString(srcMgr, prefix, true),
+    std::string names;
+    for (Literal* name : getLoopNames()) {
+      names += (names.empty() ? "" : ", ") + name->toString(srcMgr, prefix, true);
+    }
+    return fmt::format("{}: {} in {}\n{}", treeLabel(srcMgr, prefix, isTail, "ForIn"), names,
                        iterable->toString(srcMgr, prefix, true),
                        block->toString(srcMgr, childPrefix(prefix, isTail), true));
   }
@@ -998,6 +1028,8 @@ class LambdaExpr : public Node<LambdaExpr, Expression, ASTKind::LambdaExpr> {
   std::unique_ptr<Expression> expressionBody;
   std::unique_ptr<Compound> blockBody;
   mutable Value* resolvedSymbol = nullptr;
+  mutable std::string selfName;
+  mutable bool selfNameMutable = false;
 
 public:
   LambdaExpr(llvm::SMRange loc, std::vector<GenericParamDecl> genericParams,
@@ -1022,6 +1054,15 @@ public:
   [[nodiscard]] auto getBlockBody() const -> Compound* { return blockBody.get(); }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
+  /** The variable this lambda initializes (`let f = func(...) { ... f(...) ... }`): inside its
+   *  body the name means the lambda itself, so it can call itself. Empty otherwise. */
+  [[nodiscard]] auto getSelfName() const -> const std::string& { return selfName; }
+  /** The variable is a `var`: it may be reassigned, so the lambda may not use its name. */
+  [[nodiscard]] auto isSelfNameMutable() const -> bool { return selfNameMutable; }
+  auto setSelfName(std::string name, bool isMutable) const -> void {
+    selfName = std::move(name);
+    selfNameMutable = isMutable;
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -1077,6 +1118,16 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getSuperDispatch() const -> bool { return superDispatch; }
   auto setSuperDispatch(bool value) const -> void { superDispatch = value; }
+  /** `super.new(self, ...)`: the older spelling of `super.new(...)`, which passes `self` itself
+   *  (as every `super.method(...)` does). Still accepted, with a warning. */
+  [[nodiscard]] auto passesSelfToSuperConstructor() const -> bool {
+    if (name != "new" || arguments.empty()) {
+      return false;
+    }
+    const auto* first = llvm::dyn_cast_if_present<Literal>(arguments.front().get());
+    return first != nullptr && first->getType() == TokenType::IDENTIFIER &&
+           first->getValue() == "self";
+  }
   [[nodiscard]] auto getAllocatedClassMonomorph() const -> Type* { return allocatedClassMonomorph; }
   [[nodiscard]] auto getCallsFieldValue() const -> bool { return callsFieldValue; }
   auto setCallsFieldValue(bool value) const -> void { callsFieldValue = value; }
@@ -1119,15 +1170,26 @@ class Assignment : public Node<Assignment, Statement, ASTKind::Assignment> {
   std::unique_ptr<Expression> lhs;
   TokenType op;
   std::unique_ptr<Expression> rhs;
+  /** `a, b = b, a`: hidden names for the values, one per target (see getValueNames). */
+  std::vector<std::unique_ptr<Literal>> valueNames;
 
 public:
   Assignment(llvm::SMRange loc, std::unique_ptr<Expression> lhs, TokenType op,
-             std::unique_ptr<Expression> rhs)
-      : Node(loc), lhs(std::move(lhs)), op(op), rhs(std::move(rhs)) {}
+             std::unique_ptr<Expression> rhs, std::vector<std::unique_ptr<Literal>> valueNames = {})
+      : Node(loc), lhs(std::move(lhs)), op(op), rhs(std::move(rhs)),
+        valueNames(std::move(valueNames)) {}
 
+  /** The target, or for `a, b = ...` a TupleLiteral of the targets. */
   [[nodiscard]] auto getLeftHandSide() const -> Expression* { return lhs.get(); }
   [[nodiscard]] auto getOperator() const -> TokenType { return op; }
+  /** The value, or for `a, b = b, a` the tuple of values (a TupleLiteral when written apart). */
   [[nodiscard]] auto getRightHandSide() const -> Expression* { return rhs.get(); }
+  /** `a, b = b, a`: every value is evaluated before any target is assigned. */
+  [[nodiscard]] auto assignsSeveral() const -> bool { return !valueNames.empty(); }
+  /** The targets: the left-hand side, or each element of `a, b = ...`. */
+  [[nodiscard]] auto getTargets() const -> std::vector<Expression*>;
+  /** `a, b = b, a` assigns target i from a hidden variable holding value i: these name them. */
+  [[nodiscard]] auto getValueNames() const -> NodeList<Literal> { return valueNames; }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -1432,6 +1494,8 @@ public:
       : Node(loc), elements(std::move(elements)) {}
 
   [[nodiscard]] auto getElements() const -> NodeList<Expression> { return elements; }
+  /** Moves the elements out (the parser splitting `var x, y = (a, b)` fields). */
+  auto takeElements() -> std::vector<std::unique_ptr<Expression>> { return std::move(elements); }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
 
@@ -1478,6 +1542,8 @@ public:
       : Node(loc), elements(std::move(elements)) {}
 
   [[nodiscard]] auto getElements() const -> NodeList<Expression> { return elements; }
+  /** Moves the elements out (the parser splitting `var x, y = (a, b)` fields). */
+  auto takeElements() -> std::vector<std::unique_ptr<Expression>> { return std::move(elements); }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
 
@@ -1487,6 +1553,13 @@ public:
            (elements.size() == 1U ? ",)" : ")");
   }
 };
+
+inline auto Assignment::getTargets() const -> std::vector<Expression*> {
+  if (!assignsSeveral()) {
+    return {lhs.get()};
+  }
+  return llvm::cast<TupleLiteral>(lhs.get())->getElements();
+}
 
 class DotOp : public Node<DotOp, Expression, ASTKind::DotOp> {
   std::unique_ptr<Expression> left;
