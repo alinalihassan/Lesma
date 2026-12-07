@@ -440,6 +440,13 @@ private:
   // prototypes)
   std::deque<std::unique_ptr<lesma::Value>> methodSelfSymbols;
   llvm::Function* topLevelFunc;
+  /** The exit code a top-level `return` stores, and the block every path of `main` ends in
+   * (where the program's end runs); created by the first top-level `return`. */
+  llvm::AllocaInst* topLevelExitCode = nullptr;
+  llvm::BasicBlock* topLevelEnd = nullptr;
+  auto emitTopLevelReturn(const Return* node) -> void;
+  auto topLevelExitCodeSlot() -> llvm::AllocaInst*;
+  auto topLevelEndBlock() -> llvm::BasicBlock*;
   MainFnTy* mainFuncAddress = nullptr;
   Value* selfSymbol = nullptr;
   llvm::StructType* arcHeaderLlvmType = nullptr;

@@ -1,0 +1,6 @@
+// An imported module's top level runs when it is imported: it cannot end the program.
+export func one() -> int {
+  return 1
+}
+
+return 2

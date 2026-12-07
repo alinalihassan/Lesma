@@ -735,7 +735,8 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
 
 auto Typechecker::isDeferrableTopLevelStatement(const Statement* stmt) -> bool {
   // Top-level code, which may use a variable whose declaration was itself retried.
-  return llvm::isa_and_present<VarDecl, ExpressionStatement, Assignment, If, While, ForIn>(stmt);
+  return llvm::isa_and_present<VarDecl, ExpressionStatement, Assignment, If, While, ForIn, Return>(
+      stmt);
 }
 
 auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::Value>& result,
@@ -1769,6 +1770,31 @@ auto Typechecker::typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& re
       {.description = "through a pointer to", .compoundDescription = "pointee type"});
 }
 
+auto Typechecker::checkTopLevelReturn(const Return* node) -> std::unique_ptr<lesma::Value> {
+  // `return` / `return code` at the top level of the program's file ends the program with that
+  // exit code, after the usual end-of-program work. A module's top level runs when it is
+  // imported: it cannot end the program.
+  if (ownedProgramImports == nullptr) {
+    throw TypeCheckError(node->getSpan(),
+                         "`return` at the top level ends the program, so it is only allowed in the "
+                         "program's own file, not in an imported module (use `exit(code)` to stop "
+                         "the program from here)");
+  }
+  std::unique_ptr<lesma::Value> result;
+  if (node->getValue() == nullptr) {
+    return result;
+  }
+  visitExprWithExpectedType(result, node->getValue(), types.primitive(BaseType::TY_INT));
+  Type* type = result != nullptr ? result->getType() : nullptr;
+  if (type == nullptr || !type->is(BaseType::TY_INT)) {
+    throw TypeCheckError(node->getSpan(),
+                         "`return` at the top level takes the program's exit code, an integer; "
+                         "got {}",
+                         type != nullptr ? type->toString() : "void");
+  }
+  return result;
+}
+
 // Break targets are not tracked here; codegen enforces them.
 auto Typechecker::visit(const Break* /*node*/) -> std::unique_ptr<lesma::Value> { return nullptr; }
 
@@ -1779,7 +1805,7 @@ auto Typechecker::visit(const Continue* /*node*/) -> std::unique_ptr<lesma::Valu
 auto Typechecker::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   if (currentFunction == nullptr) {
-    throw TypeCheckError(node->getSpan(), "Return not allowed outside function");
+    return checkTopLevelReturn(node);
   }
   Type* expected = currentFunction->getType()->getReturnType();
   if (node->getValue() == nullptr) {

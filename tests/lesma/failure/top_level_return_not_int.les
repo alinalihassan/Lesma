@@ -1,0 +1,2 @@
+// A top-level `return` gives the program's exit code: an integer.
+return "done"

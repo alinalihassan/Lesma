@@ -1,0 +1,4 @@
+// `return` at the top level of an imported module is an error that says why.
+import "top_level_return_in_module/helper.les"
+
+print(helper.one())

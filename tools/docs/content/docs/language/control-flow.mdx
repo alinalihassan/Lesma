@@ -360,6 +360,18 @@ A function with a return type must return a value on every path, or the compiler
 
 `exit(code)` stops the whole program at once with the given exit status (0 for success). It does not run pending `defer` statements.
 
+At the top level of the program's file, `return code` ends the program with that exit status, once the program has finished as it does when its last line runs: objects are freed and background tasks stopped. A bare `return` exits with 0, as falling off the end does. The code is an integer, and the system keeps its low 8 bits (`return 256` is 0, `return -1` is 255). A command-line program usually ends like this:
+
+```les nocheck
+import cli
+
+let app = cli.app("todo", "1.0.0", "Keep a list of things to do")
+// ... commands ...
+return app.main(args())
+```
+
+Only the program's own file may do this: an imported module's top-level code runs when the module is imported, so `return` there is an error.
+
 ## `defer`
 
 `defer statement` schedules a statement to run when the enclosing function ends, whichever way it ends: falling off the end or any `return`. Write the cleanup right next to the setup, and it cannot be forgotten on an early return:
