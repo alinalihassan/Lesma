@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -97,6 +98,18 @@ private:
   static void maybeTimedFile(Timer* timerPtr, const std::string& phase,
                              const std::string& fileLabel, F&& fn);
   static void displayWarnings(const AnalysisResult& result);
+  /** What `-t`, `--time-trace` and `--time-passes` report once the program is compiled (and run,
+   *  for `lesma run`). */
+  static auto reportCompilation(Timer& timer, const std::string& timeTraceFile) -> void;
+  /** A JIT-run program that calls `exit` ends the process inside compileProgram: this
+   *  Codegen::jitExitHook reports for it (see pendingExitReport). */
+  static void reportAtExit();
+  struct ExitReport {
+    Timer* timer;
+    std::string timeTraceFile;
+  };
+  /** Set while a program that something must be reported for runs in the JIT. */
+  static inline std::optional<ExitReport> pendingExitReport;
   /** Whether \p d is a warning in a file of a package other than the root one (hidden unless
    *  `--dependency-warnings`). */
   [[nodiscard]] static auto isDependencyWarning(const AnalysisResult& result,

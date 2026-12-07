@@ -182,6 +182,9 @@ private:
 
   struct ActiveScope {
     double nestedElapsedMs = 0;
+    std::string phase;
+    std::optional<std::string> detailLabel;
+    std::chrono::steady_clock::time_point start;
   };
 
   double total = 0;
@@ -232,7 +235,12 @@ private:
       -> decltype(auto) {
     llvm::TimeTraceScope const traceScope(phase, detailLabel != nullptr ? *detailLabel : "");
     auto start = std::chrono::steady_clock::now();
-    activeScopes.push_back(ActiveScope{});
+    activeScopes.push_back(ActiveScope{
+        .nestedElapsedMs = 0,
+        .phase = phase,
+        .detailLabel = detailLabel != nullptr ? std::optional(*detailLabel) : std::nullopt,
+        .start = start,
+    });
     if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
       std::forward<F>(func)();
       finishMeasurement(phase, detailLabel, start);
@@ -257,6 +265,18 @@ public:
   auto measureFile(const std::string& phase, const std::string& fileLabel, F&& func)
       -> decltype(auto) {
     return measureImpl(phase, &fileLabel, std::forward<F>(func));
+  }
+
+  /** Ends the measurements still running, as if each returned now, innermost first: the process
+   *  is exiting inside them (a program run by the JIT called `exit`). Their `--time-trace` events
+   *  end too. */
+  auto finishOpenMeasurements() -> void {
+    while (!activeScopes.empty()) {
+      ActiveScope const scope = activeScopes.back();
+      finishMeasurement(scope.phase, scope.detailLabel ? &*scope.detailLabel : nullptr,
+                        scope.start);
+      llvm::timeTraceProfilerEnd(); // no-op without a profiler on this thread
+    }
   }
 
   auto printReport() const -> void {

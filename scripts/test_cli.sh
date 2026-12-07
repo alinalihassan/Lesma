@@ -1,8 +1,8 @@
 #!/bin/bash
 # The compiler's command-line behaviour around a program rather than in it: which warnings it
-# shows for a project with dependencies (the CLI and the language server), and when it colors
-# its messages. Uses the realworld packages (tests/lesma/projects/realworld).
-# Usage: test_cli.sh [lesma]
+# shows for a project with dependencies (the CLI and the language server), when it colors its
+# messages, and what it reports for a program that calls `exit`. Uses the realworld packages
+# (tests/lesma/projects/realworld). Usage: test_cli.sh [lesma]
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)
 REPO_ROOT=$(cd -- "${SCRIPT_DIR}/.." &>/dev/null && pwd)
@@ -190,6 +190,27 @@ fi
 ok=0
 [[ "${out}" == *"${ESC}"* ]] && ok=1
 report "colors: on a terminal" "${ok}" "${out}"
+
+# --- Reports of a program that calls exit ------------------------------------------------------
+# `lesma run` runs the program in the compiler's process: its `exit` must not lose -t,
+# --time-trace or --time-passes.
+printf 'print("leaving")\nexit(3)\n' >"${WORK}/exits.les"
+expect "-t reports when the program calls exit" 3 "Total ->" "${WORK}" \
+  "${LESMA}" run -t exits.les
+expect "-t reports the program's run" 3 "Execution ->" "${WORK}" "${LESMA}" run -t exits.les
+rm -f "${WORK}/trace.json"
+out=$(cd "${WORK}" && "${LESMA}" run --time-trace trace.json exits.les 2>&1)
+code=$?
+ok=0
+[ "${code}" -eq 3 ] && python3 -c '
+import json, sys
+events = json.load(open(sys.argv[1]))["traceEvents"]
+names = {e.get("name") for e in events}
+sys.exit(0 if {"Typecheck", "Execution"} <= names else 1)' "${WORK}/trace.json" && ok=1
+report "--time-trace is written when the program calls exit (exit ${code})" "${ok}" "${out}"
+expect "--time-passes reports when the program calls exit" 3 "Pass execution timing report" \
+  "${WORK}" env LESMA_NO_CACHE=1 "${LESMA}" run --release --time-passes exits.les
+expect "the program's output comes first" 3 $'leaving\n' "${WORK}" "${LESMA}" run -t exits.les
 
 if [ "${fail_count}" -ne 0 ]; then
   echo "${fail_count} CLI test(s) failed"
