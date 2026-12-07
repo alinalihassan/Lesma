@@ -79,12 +79,10 @@ then opens a second VS Code window with the extension loaded; open a folder of `
 ## Other editors
 
 `lesma lsp` speaks the Language Server Protocol over standard input and output and takes no
-further arguments, so an editor only needs to start it for files with the `.les` extension. Two details
-matter when configuring a client:
+further arguments, so an editor only needs to start it for files with the `.les` extension. It
+counts columns in whichever encoding your editor asks for (UTF-8, UTF-16 or UTF-32), so it works
+with any client. One detail matters when configuring a client:
 
-- Positions are in UTF-8 bytes. The server announces this (`positionEncoding: utf-8`), and clients
-  that support LSP 3.17 position encodings pick it up; with others, columns are off on lines that
-  contain non-ASCII characters.
 - The workspace root decides which files find-references and completion of import paths look at.
   In a Git repository, the server uses the files Git knows about.
 

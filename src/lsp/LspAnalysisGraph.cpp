@@ -296,7 +296,7 @@ auto AnalysisView::offsetOf(llvm::SMLoc loc) const -> unsigned {
 
 auto AnalysisView::offsetAt(const ::lsp::Position& position) const -> unsigned {
   return static_cast<unsigned>(
-      bufferByteOffsetFromLspUtf8Position(text(), position.line, position.character));
+      bufferByteOffsetFromLspPosition(text(), position.line, position.character));
 }
 
 auto AnalysisView::range(llvm::SMRange span) const -> ::lsp::Range {
@@ -413,8 +413,20 @@ auto uriFromPath(const std::string& path) -> ::lsp::DocumentUri {
   return ::lsp::FileUri::fromPath(normalized.empty() ? path : normalized);
 }
 
-/** \p span → LSP range using negotiated UTF-8 positions. LLVM `getLineAndColumn` column is a
- * 1-based byte index from the line start; LSP `character` is 0-based UTF-8 code units. */
+/** The LSP position of \p loc in \p bufferId, in the negotiated encoding. LLVM's
+ * `getLineAndColumn` gives 1-based lines and byte columns. */
+auto smLocToLspPosition(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMLoc loc)
+    -> ::lsp::Position {
+  auto [line, column] = srcMgr->getLineAndColumn(loc, bufferId);
+  std::size_t const bytesBefore = column > 0U ? column - 1U : 0U;
+  return ::lsp::Position{
+      .line = line > 0U ? line - 1U : 0U,
+      .character =
+          PositionEncoding::unitsIn(llvm::StringRef(loc.getPointer() - bytesBefore, bytesBefore)),
+  };
+}
+
+/** \p span → LSP range, in the negotiated position encoding. */
 auto smRangeToLspRange(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMRange span)
     -> ::lsp::Range {
   if (!span.isValid()) {
@@ -423,20 +435,8 @@ auto smRangeToLspRange(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMRange
         .end = ::lsp::Position{.line = 0U, .character = 0U},
     };
   }
-  auto startLc = srcMgr->getLineAndColumn(span.Start, bufferId);
-  auto endLc = srcMgr->getLineAndColumn(span.End, bufferId);
-  return ::lsp::Range{
-      .start =
-          ::lsp::Position{
-              .line = startLc.first > 0U ? startLc.first - 1U : 0U,
-              .character = startLc.second > 0U ? startLc.second - 1U : 0U,
-          },
-      .end =
-          ::lsp::Position{
-              .line = endLc.first > 0U ? endLc.first - 1U : 0U,
-              .character = endLc.second > 0U ? endLc.second - 1U : 0U,
-          },
-  };
+  return ::lsp::Range{.start = smLocToLspPosition(srcMgr, bufferId, span.Start),
+                      .end = smLocToLspPosition(srcMgr, bufferId, span.End)};
 }
 
 auto findModuleImportPathByAlias(const AnalysisView& analysis, const std::string& alias)

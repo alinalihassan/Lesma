@@ -63,6 +63,8 @@ auto isUsableAnalysis(const AnalysisView& analysis) -> bool;
 auto normalizePath(const std::string& path) -> std::string;
 auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void;
 auto uriFromPath(const std::string& path) -> ::lsp::DocumentUri;
+auto smLocToLspPosition(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMLoc loc)
+    -> ::lsp::Position;
 auto smRangeToLspRange(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMRange span)
     -> ::lsp::Range;
 

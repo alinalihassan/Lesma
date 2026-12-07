@@ -31,7 +31,8 @@ const diagnosticsOf = (uri) =>
   )?.params.diagnostics;
 
 const initialized = request('initialize', { processId: null, rootUri: 'file:///workspace', capabilities: {} });
-assert.equal(initialized.capabilities.positionEncoding, 'utf-8');
+// The playground's editor (Monaco) counts columns in UTF-16, the protocol's default.
+assert.equal(initialized.capabilities.positionEncoding, 'utf-16');
 notify('initialized', {});
 
 const uri = 'file:///workspace/main.les';

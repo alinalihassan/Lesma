@@ -11,12 +11,34 @@
 
 namespace lesma::lsp_srv {
 
-/** With LSP UTF-8 position encoding: \p line is 0-based, \p characterUtf8 is 0-based UTF-8 code
- * units (bytes) from the start of that line. Returns a byte offset into \p utf8Text. */
-[[nodiscard]] auto bufferByteOffsetFromLspUtf8Position(llvm::StringRef utf8Text, unsigned line,
-                                                       unsigned characterUtf8) -> std::size_t;
+/** What an LSP position's `character` counts: the encoding `initialize` agreed on with the client.
+ * Sources are UTF-8, so UTF-8 positions are byte columns; UTF-16 (the protocol's default, which
+ * VS Code's Monaco, Zed and JetBrains use) and UTF-32 count the line's text up to the column.
+ * One per process: a process serves one client. */
+class PositionEncoding {
+public:
+  /** The client's first encoding, in its order of preference; UTF-16 if it names none. */
+  [[nodiscard]] static auto
+  negotiate(const ::lsp::Opt<::lsp::Array<::lsp::PositionEncodingKindEnum>>& offered)
+      -> ::lsp::PositionEncodingKind;
+  /** Positions use \p encoding from now on (UTF-16 until `initialize` chooses). */
+  static auto use(::lsp::PositionEncodingKind encoding) -> void;
+  /** How many code units of the current encoding the UTF-8 text \p utf8 is. */
+  [[nodiscard]] static auto unitsIn(llvm::StringRef utf8) -> unsigned;
+  /** Bytes of the longest prefix of \p utf8Line that is at most \p units code units (all of it if
+   * it is shorter). */
+  [[nodiscard]] static auto bytesForUnits(llvm::StringRef utf8Line, unsigned units) -> std::size_t;
 
-/** The LSP position (UTF-8 code units) of byte \p offset in \p utf8Text. */
+private:
+  static auto slot() -> ::lsp::PositionEncodingKind&;
+};
+
+/** \p line is 0-based, \p character 0-based code units of the negotiated encoding from the start
+ * of that line. Returns a byte offset into \p utf8Text. */
+[[nodiscard]] auto bufferByteOffsetFromLspPosition(llvm::StringRef utf8Text, unsigned line,
+                                                   unsigned character) -> std::size_t;
+
+/** The LSP position (in the negotiated encoding) of byte \p offset in \p utf8Text. */
 [[nodiscard]] auto lspPositionAtBufferOffset(llvm::StringRef utf8Text, std::size_t offset)
     -> ::lsp::Position;
 
