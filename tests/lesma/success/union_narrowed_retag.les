@@ -1,0 +1,109 @@
+class Holder {
+  var v: int | str
+
+  func new(v: int | str) {
+    self.v = v
+  }
+}
+
+func describe(x: int | str) -> str {
+  if x is str {
+    return "str:${x}"
+  }
+  return "int:${x}"
+}
+
+func describe3(x: str | bool | float) -> str {
+  if x is str {
+    return "str:${x}"
+  }
+  if x is bool {
+    return "bool:${x}"
+  }
+  return "float:${x}"
+}
+
+func narrowReturn(u: int | str | bool) -> int | str {
+  if u is bool {
+    return 0
+  }
+  return u
+}
+
+func narrowReturnVar(u: bool | str | int) -> str | int {
+  if u is not bool {
+    let w = u
+    return w
+  }
+  return -1
+}
+
+func ident<T>(x: T) -> T {
+  return x
+}
+
+func check(label: str, got: str, want: str) {
+  if got != want {
+    print("FAIL ${label}: got ${got}, want ${want}")
+    exit(1)
+  }
+}
+
+let values: list<int | str | bool> = [1, "two", true, "four", 5]
+var argOut = ""
+var retOut = ""
+var fieldOut = ""
+var listOut = ""
+var optOut = ""
+var genOut = ""
+var assignOut = ""
+var narrowed: list<int | str> = []
+for u in values {
+  if u is not bool {
+    argOut += describe(u) + " "
+    retOut += describe(narrowReturn(u)) + " "
+    let h = Holder(u)
+    fieldOut += describe(h.v) + " "
+    narrowed.push(u)
+    let o: int | str? = u
+    if o != null {
+      optOut += describe(o) + " "
+    }
+    let g: int | str = ident(u)
+    genOut += describe(g) + " "
+    var a: int | str = 0
+    a = u
+    assignOut += describe(a) + " "
+  }
+}
+for n in narrowed {
+  listOut += describe(n) + " "
+}
+let want = "int:1 str:two str:four int:5 "
+check("arg", argOut, want)
+check("ret", retOut, want)
+check("field", fieldOut, want)
+check("list", listOut, want)
+check("opt", optOut, want)
+check("gen", genOut, want)
+check("assign", assignOut, want)
+
+check("ret var", describe(narrowReturnVar("s")), "str:s")
+check("ret var int", describe(narrowReturnVar(7)), "int:7")
+
+let mixed: list<float | bool | int | str> = [1.5, false, 3, "x"]
+var out3 = ""
+for m in mixed {
+  if m is not int {
+    out3 += describe3(m) + " "
+  }
+}
+check("three", out3, "float:1.5 bool:false str:x ")
+
+let h2 = Holder(1)
+let src: bool | str | int = "fld"
+if src is not bool {
+  h2.v = src
+}
+check("field assign", describe(h2.v), "str:fld")
+print("ok")

@@ -1,0 +1,10 @@
+class Plain {
+  var x: int
+
+  func new(x: int) {
+    self.x = x
+  }
+}
+
+let u: Plain | int = 3
+print("${u}")

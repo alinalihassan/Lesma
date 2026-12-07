@@ -477,7 +477,7 @@ auto Codegen::hasStructuralText(lesma::Type* type) -> bool {
     return false;
   }
   // An enum with a `str()` of its own is written with it.
-  return type->is(BaseType::TY_TUPLE) ||
+  return type->isOneOf({BaseType::TY_TUPLE, BaseType::TY_UNION}) ||
          (type->is(BaseType::TY_ENUM) && !classDeclaresOperator(type, "str"));
 }
 
@@ -510,6 +510,54 @@ auto Codegen::emitParenthesizedText(llvm::SMRange span, const std::string& name,
   return emitTextConcat(span, std::move(text), emitBoxedStrLiteralText(span, close, strClass));
 }
 
+auto Codegen::emitUnionText(llvm::SMRange span, llvm::Value* aggregate, lesma::Type* unionTy,
+                            lesma::Type* strClass, bool quoteStrings)
+    -> std::unique_ptr<lesma::Value> {
+  // The text of the member the union holds, as that member alone is written (`null` for null).
+  llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+  llvm::AllocaInst* slot =
+      createAllocaInEntry(parentFn, getOrCreateLlvmType(unionTy), "text.union");
+  builder->CreateStore(aggregate, slot);
+  llvm::Value* tag = emitTagLoad(unionTy, slot, "text.union.tag");
+  const auto& members = unionTy->getUnionMembers();
+  llvm::BasicBlock* invalidBlock = createBlock("text.union.invalid", parentFn);
+  llvm::BasicBlock* mergeBlock = createBlock("text.union.done", parentFn);
+  auto* dispatch = builder->CreateSwitch(tag, invalidBlock, static_cast<unsigned>(members.size()));
+  std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> incomings;
+  for (unsigned index = 0; index < members.size(); ++index) {
+    lesma::Type* memberTy = substituteCurrentGenerics(members[index]);
+    llvm::BasicBlock* memberBlock = createBlock("text.union.member", parentFn);
+    dispatch->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tag->getType(), index)),
+                      memberBlock);
+    builder->SetInsertPoint(memberBlock);
+    std::unique_ptr<lesma::Value> text;
+    if (memberTy->is(BaseType::TY_NULL)) {
+      text = emitBoxedStrLiteralText(span, "null", strClass);
+    } else {
+      getOrCreateLlvmType(memberTy);
+      // Borrowed from the union.
+      auto member =
+          std::make_unique<Value>("", classAsPointerType(memberTy),
+                                  emitUnionPayloadLoadFromSlot(slot, unionTy, members[index]));
+      text = emitInterpolationValueToBoxedStr(span, std::move(member), memberTy, strClass,
+                                              quoteStrings);
+    }
+    incomings.emplace_back(text->getLlvmValue(), builder->GetInsertBlock());
+    builder->CreateBr(mergeBlock);
+  }
+  builder->SetInsertPoint(invalidBlock);
+  builder->CreateUnreachable();
+  builder->SetInsertPoint(mergeBlock);
+  llvm::PHINode* phi = builder->CreatePHI(builder->getPtrTy(),
+                                          static_cast<unsigned>(incomings.size()), "text.union");
+  for (const auto& [text, block] : incomings) {
+    phi->addIncoming(text, block);
+  }
+  auto out = std::make_unique<Value>("", strClass, phi);
+  out->setArcOwnedValue(true);
+  return out;
+}
+
 auto Codegen::emitStructuralText(llvm::SMRange span, lesma::Value* value, lesma::Type* type)
     -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
@@ -531,6 +579,9 @@ auto Codegen::emitStructuralText(llvm::SMRange span, lesma::Value* value, lesma:
       parts.push_back(builder->CreateExtractValue(aggregate, {i}, "text.part"));
     }
     return emitParenthesizedText(span, "", partTypes, parts, strClass);
+  }
+  if (type->is(BaseType::TY_UNION)) {
+    return emitUnionText(span, aggregate, type, strClass, /*quoteStrings=*/false);
   }
 
   // An enum: the variant's name (`Red`), with its payloads in parentheses (`Circle(1.5)`), as
@@ -647,7 +698,8 @@ auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, 
         [&] { return builder->CreateGlobalString("null"); });
   }
   if (exprTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
-                       BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY, BaseType::TY_TUPLE})) {
+                       BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY, BaseType::TY_TUPLE,
+                       BaseType::TY_UNION})) {
     // Display: the C string of `value.str()`, which has to outlive it, so the box is kept.
     auto text = emitDisplayStrCall(span, v);
     return callMethodByName(result, span, text.get(), "cstr", {})->getLlvmValue();
@@ -692,6 +744,15 @@ auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
     auto out = std::make_unique<Value>("", textType, phi);
     out->setArcOwnedValue(true);
     return out;
+  }
+  if (valueTy->is(BaseType::TY_UNION)) {
+    llvm::Value* aggregate = value->getLlvmValue();
+    if (aggregate->getType()->isPointerTy()) {
+      aggregate = builder->CreateLoad(getOrCreateLlvmType(valueTy), aggregate, "text.value");
+    }
+    auto text = emitUnionText(span, aggregate, valueTy, strClass, quoteStrings);
+    releaseOwnedTemporary(value.get());
+    return text;
   }
   if (valueTy->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_PTR,
                         BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_ARRAY, BaseType::TY_TUPLE})) {

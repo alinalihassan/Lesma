@@ -1,0 +1,102 @@
+trait Shape {
+  func area() -> float
+}
+
+class Sq impl Shape {
+  var s: float
+
+  func new(s: float) {
+    self.s = s
+  }
+
+  func area() -> float {
+    return self.s * self.s
+  }
+}
+
+class Circle impl Shape {
+  var r: float
+
+  func new(r: float) {
+    self.r = r
+  }
+
+  func area() -> float {
+    return 3.0 * self.r * self.r
+  }
+}
+
+func fromVar(n: int) -> Shape {
+  var s: Shape = Sq(1.0)
+  if n > 1 {
+    s = Circle(1.0)
+  }
+  return s
+}
+
+func maybe(n: int) -> Shape? {
+  if n == 0 {
+    return null
+  }
+  let s: Shape = Sq(n as float)
+  return s
+}
+
+func maybeDirect(n: int) -> Shape? {
+  if n == 0 {
+    return null
+  }
+  return Circle(n as float)
+}
+
+func passThrough<T>(x: T) -> T {
+  return x
+}
+
+func all() -> list<Shape> {
+  let out: list<Shape> = [Sq(2.0), Circle(1.0)]
+  return out
+}
+
+func pair() -> (Shape, str) {
+  return (Sq(3.0), "sq")
+}
+
+func check(label: str, got: float, want: float) {
+  if got != want {
+    print("FAIL ${label}: ${got} != ${want}")
+    exit(1)
+  }
+}
+
+check("var", fromVar(1).area(), 1.0)
+check("var2", fromVar(2).area(), 3.0)
+let m = maybe(2)
+if m == null {
+  exit(2)
+} else {
+  check("opt var", m.area(), 4.0)
+}
+if maybe(0) != null {
+  exit(3)
+}
+let md = maybeDirect(1)
+if md != null {
+  check("opt direct", md.area(), 3.0)
+} else {
+  exit(4)
+}
+let g: Shape = passThrough(fromVar(2))
+check("generic", g.area(), 3.0)
+let gs = passThrough(maybe(3))
+if gs != null {
+  check("generic opt", gs.area(), 9.0)
+}
+var total = 0.0
+for s in all() {
+  total += s.area()
+}
+check("list", total, 7.0)
+let p = pair()
+check("tuple", p[0].area(), 9.0)
+print("ok")

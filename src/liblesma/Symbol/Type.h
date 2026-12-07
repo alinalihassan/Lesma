@@ -401,12 +401,8 @@ private:
 
   /** Union members match in any order. */
   auto unionEqual(Type const* rhs, ActivePairs& active) const -> bool {
-    if (declarationSpan.isValid() && declarationSpan.Start == rhs->declarationSpan.Start &&
-        declarationSpan.End == rhs->declarationSpan.End &&
-        (declarationFilePath == rhs->declarationFilePath || declarationFilePath.empty() ||
-         rhs->declarationFilePath.empty())) {
-      return true;
-    }
+    // Members only: a union narrowed (`x is not bool`) or specialized (`T | null`) keeps the
+    // declaration span of the one it was made from, so the span says nothing about its layout.
     const auto& others = rhs->unionMembers;
     if (unionMembers.size() != others.size()) {
       return false;

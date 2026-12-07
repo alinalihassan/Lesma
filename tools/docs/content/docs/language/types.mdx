@@ -265,7 +265,26 @@ How narrowing works:
 - An `and` keeps the narrowing for its right side: `if x is int and x > 7`.
 - Assigning a new value to `x` ends the narrowing.
 
-A union value cannot be printed or used in arithmetic before it is narrowed. The member order does not matter (`int | str` and `str | int` are the same type), and a value of any member type can be assigned to the union.
+A union value cannot be used in arithmetic before it is narrowed. It can be printed and used in string interpolation when every member can: it is written as the member it holds would be. The member order does not matter (`int | str` and `str | int` are the same type), and a value of any member type can be assigned to the union, as can a value of a union with fewer members (such as `x` after `x is not bool`).
+
+```les
+let values: list<int | str | bool> = [8080, "http", true]
+for value in values {
+  print(value)
+  if value is not bool {
+    let port: int | str = value
+    print("not a bool: ${port}")
+  }
+}
+```
+
+```text
+8080
+not a bool: 8080
+http
+not a bool: http
+true
+```
 
 If every member of a union is a class with a method of the same name and signature, you can call that method without narrowing:
 

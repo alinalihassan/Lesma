@@ -148,17 +148,6 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
   };
   Type* argPointee = argTy->is(BaseType::TY_PTR) ? argTy->getElementType() : nullptr;
   if (formalTy->is(BaseType::TY_UNION)) {
-    if (argTy->is(BaseType::TY_UNION)) {
-      const std::vector<Type*>& formalMembers = formalTy->getUnionMembers();
-      const std::vector<Type*>& argMembers = argTy->getUnionMembers();
-      if (formalMembers.size() != argMembers.size()) {
-        return false;
-      }
-      std::vector<bool> usedArg(argMembers.size(), false);
-      return SymbolTable::matchGenericUnionAgainstUnion(formalMembers, 0, argMembers, usedArg,
-                                                        genericBindings, genericBindings,
-                                                        lookupKind, activePairs);
-    }
     // Bindings made while probing a member that does not match are dropped.
     auto matchMember = [&](Type* member, Type* arg) -> bool {
       auto probeBindings = genericBindings;
@@ -169,11 +158,31 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
       genericBindings = std::move(probeBindings);
       return true;
     };
-    return llvm::any_of(formalTy->getUnionMembers(), [&](Type* member) -> bool {
-      return (member != nullptr && member->is(BaseType::TY_CLASS) && argPointee != nullptr &&
-              matchMember(member, argPointee)) ||
-             matchMember(member, argTy);
-    });
+    auto matchSomeMember = [&](Type* arg) -> bool {
+      Type* pointee = arg->is(BaseType::TY_PTR) ? arg->getElementType() : nullptr;
+      return llvm::any_of(formalTy->getUnionMembers(), [&](Type* member) -> bool {
+        return (member != nullptr && member->is(BaseType::TY_CLASS) && pointee != nullptr &&
+                matchMember(member, pointee)) ||
+               matchMember(member, arg);
+      });
+    };
+    if (argTy->is(BaseType::TY_UNION)) {
+      const std::vector<Type*>& formalMembers = formalTy->getUnionMembers();
+      const std::vector<Type*>& argMembers = argTy->getUnionMembers();
+      if (formalMembers.size() == argMembers.size()) {
+        std::vector<bool> usedArg(argMembers.size(), false);
+        return SymbolTable::matchGenericUnionAgainstUnion(formalMembers, 0, argMembers, usedArg,
+                                                          genericBindings, genericBindings,
+                                                          lookupKind, activePairs);
+      }
+      // A narrower union (`int | str`, e.g. a narrowed `int | str | bool`) is widened at the
+      // call: each of its members is one of the parameter's.
+      return formalMembers.size() > argMembers.size() &&
+             llvm::all_of(argMembers, [&](Type* member) -> bool {
+               return member != nullptr && matchSomeMember(member);
+             });
+    }
+    return matchSomeMember(argTy);
   }
   if (formalTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     Type* cls = argPointee != nullptr && argPointee->is(BaseType::TY_CLASS) ? argPointee : argTy;
@@ -541,7 +550,17 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
     if (bound->is(BaseType::TY_PTR) && bound->getElementType() != nullptr) {
       bound = bound->getElementType();
     }
-    // A tuple satisfies `Display` when its elements have text (the typechecker checks the bound).
+    // A tuple or union satisfies `Display` when what it holds has text (the typechecker checks
+    // the bound). An optional of one type is left to `T?` overloads.
+    if (bound->is(BaseType::TY_UNION)) {
+      auto const values = llvm::count_if(bound->getUnionMembers(), [](Type* member) -> bool {
+        return member != nullptr && !member->is(BaseType::TY_NULL);
+      });
+      if (values < 2 || values + 1 < static_cast<std::ptrdiff_t>(bound->getUnionMembers().size())) {
+        return false;
+      }
+      continue;
+    }
     if (!bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_GENERIC,
                          BaseType::TY_ENUM, BaseType::TY_TUPLE})) {
       return false;

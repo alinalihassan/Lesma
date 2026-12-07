@@ -1,0 +1,63 @@
+// Generic functions returning collections of objects that came from calls: `T` is bound to the
+// call's result, and `list<T>` must still be the caller's `list<str>`.
+func name<T>(x: T) -> str {
+  return "n${x}"
+}
+
+func split2<T>(xs: list<T>) -> (list<str>, list<str>) {
+  var a: list<str> = []
+  var b: list<str> = []
+  var i = 0
+  for x in xs {
+    if i % 2 == 0 {
+      a.push(name(x))
+    } else {
+      b.push(name(x))
+    }
+    i += 1
+  }
+  return (a, b)
+}
+
+func firstAndAll<T>(xs: list<T>) -> (list<str>, list<str>) {
+  let first = [name(xs[0])]
+  let pair = (first, [name(xs[1])])
+  return pair
+}
+
+func keep<T>(xs: list<T>) -> (list<T>, int) {
+  return (xs, xs.len())
+}
+
+func pairOf<T>(x: T) -> (T, list<T>) {
+  return (x, [x])
+}
+
+func wrapDict<K, V>(d: dict<K, V>) -> (dict<K, V>, int) {
+  return (d, d.len())
+}
+
+let halves = split2([1, 2, 3])
+if halves[0] != ["n1", "n3"] or halves[1] != ["n2"] {
+  exit(1)
+}
+let fa = firstAndAll(["a", "b"])
+if fa[0] != ["na"] or fa[1] != ["nb"] {
+  exit(2)
+}
+let kept = keep([name(1), name(2)])
+if kept[0] != ["n1", "n2"] or kept[1] != 2 {
+  exit(3)
+}
+let p = pairOf(name(4))
+if p[0] != "n4" or p[1] != ["n4"] {
+  exit(4)
+}
+let d = wrapDict({"a": name(5)})
+if d[0]["a"] != "n5" or d[1] != 1 {
+  exit(5)
+}
+let nested = wrapDict({name(6): [name(7)]})
+if nested[0]["n6"] != ["n7"] {
+  exit(6)
+}

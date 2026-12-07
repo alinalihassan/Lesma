@@ -1,0 +1,63 @@
+class Box {
+  var v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+}
+
+func name(n: int) -> str {
+  return "n${n}"
+}
+
+func box(n: int) -> Box {
+  return Box(n)
+}
+
+func a(n: int) -> (int, str) {
+  let t = (n, name(n))
+  return t
+}
+
+func b(n: int) -> (int, str) {
+  return (n, name(n))
+}
+
+func c(n: int) -> (Box, str) {
+  let t = (box(n), name(n))
+  return t
+}
+
+func takes(t: (int, str)) -> str {
+  return t[1]
+}
+
+print(a(1)[1])
+print(b(2)[1])
+print(c(3)[0].v)
+let top = (4, name(4))
+print(takes(top))
+var l: list<(int, str)> = []
+l.push(top)
+l.push((5, name(5)))
+print(l[1][1])
+let lb = [(box(6), name(6))]
+print(lb[0][0].v)
+var tt: (int, str) = (0, "")
+tt = (7, name(7))
+print(tt[1])
+
+// Elements become the tuple's element types: a union member, a widened number, an optional.
+let widened: (int | str, float) = (5, 2)
+let first = widened[0]
+if first is not int or first != 5 or widened[1] != 2.0 {
+  exit(1)
+}
+
+func optionalFirst() -> (str?, int) {
+  return ("s", 1)
+}
+
+if optionalFirst()[0] ?? "none" != "s" {
+  exit(2)
+}

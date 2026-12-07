@@ -1148,6 +1148,10 @@ protected:
    *  (C then called into the pair's bytes). A closure with captured variables has nowhere to
    *  put them: passing one stops the program with a message. */
   auto passFunctionPointersToC(lesma::Value* callee, std::vector<llvm::Value*>& args) -> void;
+  /** An argument in a C variadic function's `...`: a `str` as its C string, then C's default
+   *  argument promotions (`float32` to `double`, integers narrower than `int` to `int`). */
+  auto emitCVariadicArgument(llvm::SMRange span, lesma::Type* type, llvm::Value* value)
+      -> llvm::Value*;
   auto appendCallableArgument(lesma::Value* arg, std::vector<lesma::Type*>& paramTypes,
                               std::vector<llvm::Value*>& paramsLLVM) -> void;
   /** Visit positional args; \p storage owns values, \p argsOut holds raw pointers into it. */
@@ -1584,11 +1588,17 @@ protected:
   auto emitInterpolationValueToBoxedStr(llvm::SMRange span, std::unique_ptr<lesma::Value> value,
                                         lesma::Type* valueTy, lesma::Type* strClass,
                                         bool quoteStrings = false) -> std::unique_ptr<lesma::Value>;
-  /** Whether \p type is written by the compiler: a tuple, or an enum without its own `str()`. */
+  /** Whether \p type is written by the compiler: a tuple, a union, or an enum without its own
+   *  `str()`. */
   auto hasStructuralText(lesma::Type* type) -> bool;
-  /** The text of a tuple (`(1, "a")`) or an enum (`Red`, `Circle(1.5)`) value, owned (+1). */
+  /** The text of a tuple (`(1, "a")`), a union (its member's) or an enum (`Red`, `Circle(1.5)`)
+   *  value, owned (+1). */
   auto emitStructuralText(llvm::SMRange span, lesma::Value* value, lesma::Type* type)
       -> std::unique_ptr<lesma::Value>;
+  /** The text of the member the union \p aggregate holds, owned (+1); with \p quoteStrings a
+   *  `str` member is quoted, as a tuple's or list's elements are. */
+  auto emitUnionText(llvm::SMRange span, llvm::Value* aggregate, lesma::Type* unionTy,
+                     lesma::Type* strClass, bool quoteStrings) -> std::unique_ptr<lesma::Value>;
   /** `name(part, part)`: \p parts written as tuple elements are. */
   auto emitParenthesizedText(llvm::SMRange span, const std::string& name,
                              const std::vector<lesma::Type*>& partTypes,
@@ -1876,6 +1886,10 @@ private:
    */
   [[nodiscard]] static auto isLesmaTypeReadyForArcTypeMangling(lesma::Type* type) -> bool;
   [[nodiscard]] static auto isLesmaPtrToClass(lesma::Type* t) -> bool;
+  /** A class type argument as the class (`list<str>`), as the typechecker writes it: a generic
+   *  function's `T` is bound to the reference it receives (`*str`), and `list<T>` there must be
+   *  the caller's `list<str>`, not a second specialization `list<*str>`. */
+  [[nodiscard]] static auto classTypeArgument(lesma::Type* arg) -> lesma::Type*;
   /** What pointer type \p t points to; any other type as is. */
   [[nodiscard]] static auto pointeeOrSelf(lesma::Type* t) -> lesma::Type*;
   [[nodiscard]] auto genericMethodMapForSelf(

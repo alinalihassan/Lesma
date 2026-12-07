@@ -1,0 +1,63 @@
+func describe(x: int | str) -> str {
+  if x is str {
+    return "str:${x}"
+  }
+  return "int:${x}"
+}
+
+func make(i: int) -> str | bool | int {
+  if i == 0 {
+    return "zero"
+  }
+  if i == 1 {
+    return true
+  }
+  return i
+}
+
+func check(label: str, got: str, want: str) {
+  if got != want {
+    print("FAIL ${label}: got ${got}, want ${want}")
+    exit(1)
+  }
+}
+
+var out = ""
+for i in range(0, 3) {
+  let m = make(i)
+  if m is bool {
+    out += "bool "
+  } else {
+    out += describe(m) + " "
+  }
+}
+check("else", out, "str:zero bool int:2 ")
+
+let d: dict<str, int | str | bool> = {"a": "x", "b": 2, "c": false}
+var dout = ""
+for k in ["a", "b", "c"] {
+  let v = d[k]
+  if v is not bool {
+    let keep: list<int | str> = [v, v]
+    dout += describe(keep[1]) + " "
+  }
+}
+check("dict", dout, "str:x int:2 ")
+
+let u: bool | int | str = "cap"
+if u is not bool {
+  let f = func() -> str {
+    return describe(u)
+  }
+  check("closure", f(), "str:cap")
+  let t: (int | str, int) = (u, 1)
+  check("tuple", describe(t[0]), "str:cap")
+}
+
+let opt: str | int | bool? = 5
+if opt != null {
+  if opt is not bool {
+    check("opt", describe(opt), "int:5")
+  }
+}
+print("ok")
