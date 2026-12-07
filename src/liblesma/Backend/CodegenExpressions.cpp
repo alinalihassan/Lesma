@@ -526,6 +526,10 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
     Type* lty = left->getType();
     Type* rty = right->getType();
     if (lty != nullptr && rty != nullptr) {
+      if (lty->is(BaseType::TY_VOID) && rty->is(BaseType::TY_VOID)) {
+        // There is one `void` value (`list<void>.contains`).
+        return makeBoolCompareResult(builder->getInt1(isEqual));
+      }
       if (auto nullCmp = emitNullEquality(left.get(), right.get(), isEqual)) {
         return nullCmp;
       }
@@ -1221,8 +1225,7 @@ auto Codegen::emitBufferLiteralData(llvm::Type* storedType, size_t count, const 
   if (count == 0U) {
     return llvm::ConstantPointerNull::get(builder->getPtrTy());
   }
-  uint64_t const elementSize =
-      theModule->getDataLayout().getTypeAllocSize(storedType).getFixedValue();
+  uint64_t const elementSize = getListElementAllocSize(storedType);
   return emitMalloc(builder->getInt64(elementSize * count), name);
 }
 

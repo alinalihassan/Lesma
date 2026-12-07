@@ -160,7 +160,7 @@ auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Ty
   std::vector<llvm::Type*> paramLLVMTypes;
   paramLLVMTypes.reserve(paramTypes.size());
   for (auto* pt : paramTypes) {
-    paramLLVMTypes.push_back(pt->getLlvmType());
+    paramLLVMTypes.push_back(getValueLlvmType(pt));
   }
   llvm::FunctionType* llvmFnTy = FunctionType::get(builder->getVoidTy(), paramLLVMTypes, false);
   Function* f = Function::Create(llvmFnTy, linkage, mangledName, *theModule);
@@ -838,7 +838,7 @@ auto Codegen::declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const En
   std::vector<llvm::Type*> paramLLVMTypes;
   std::vector<std::unique_ptr<Field>> loweredTypeFields;
   for (Field* field : existing->getType()->getFields()) {
-    paramLLVMTypes.push_back(getOrCreateLlvmType(field->type));
+    paramLLVMTypes.push_back(getValueLlvmType(field->type));
     loweredTypeFields.push_back(std::make_unique<Field>(field->name, field->type));
   }
   std::string mangledName =

@@ -232,6 +232,9 @@ auto Codegen::emitValuesEqual(std::unique_ptr<lesma::Value>& result, llvm::SMRan
   if (type->is(BaseType::TY_ENUM)) {
     return emitEnumEquality(result, span, type, left, right);
   }
+  if (type->is(BaseType::TY_VOID)) {
+    return builder->getTrue();
+  }
   lesma::Type* classTy = type->is(BaseType::TY_PTR) ? type->getElementType() : type;
   if (classTy != nullptr && classTy->is(BaseType::TY_CLASS) && left->getType()->isPointerTy()) {
     (void) lookupClassStructSymbol(result, classTy); // emits a specialization's methods
@@ -1147,6 +1150,11 @@ auto Codegen::cast(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, le
     return CodegenTypeUtils::cast(span, val, type, builder.get());
   }
   lesma::Type* fromType = val->getType();
+  if (type->is(BaseType::TY_VOID) && fromType->is(BaseType::TY_VOID)) {
+    // A `void` value stored or passed (`Box<void>.put(f())`): the empty struct, also for the
+    // result of a call to a function without one.
+    return std::make_unique<lesma::Value>("", type, voidValueConstant());
+  }
   // Every function value is the same closure pair at run time, so converting between function
   // types the typechecker accepted (e.g. `func() -> *str` for `func() -> T`, T = str) is free.
   if (type->is(BaseType::TY_FUNCTION) && fromType->is(BaseType::TY_FUNCTION) && fromType != type) {

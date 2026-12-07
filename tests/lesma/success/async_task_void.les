@@ -1,0 +1,100 @@
+// An async function without a result gives a `Task<void>`, an ordinary `Task<T>`: generic code
+// over tasks takes it, and `spawn` of a closure without a result gives one too.
+import thread
+from thread import AtomicInt, Task
+
+let done = AtomicInt(0)
+
+func nothing() {}
+
+async func work(n: int) {
+  done.add(n)
+}
+
+async func early(skip: bool) {
+  if skip {
+    return
+  }
+  done.add(100)
+}
+
+async func explicitEnd() {
+  done.add(1000)
+  return
+}
+
+async func forwards() {
+  return nothing()
+}
+
+async func total() -> int {
+  // `await` on a `Task<void>` inside an async function suspends until it is done.
+  await work(1)
+  let pending: Task<void> = work(2)
+  await pending
+  await early(true)
+  await early(false)
+  await explicitEnd()
+  await forwards()
+  return done.load()
+}
+
+// Generic code over `Task<T>`.
+func joinAll<T>(tasks: list<Task<T>>) -> int {
+  var joined = 0
+  for task in tasks {
+    task.join()
+    joined += 1
+  }
+  return joined
+}
+
+func firstDone<T>(tasks: list<Task<T>>) -> bool {
+  return tasks[0].isDone()
+}
+
+if await total() != 1103 {
+  exit(1)
+}
+
+class Counter {
+  var hits: int
+
+  func new() {
+    self.hits = 0
+  }
+}
+
+// `spawn` of closures without a result; each captures an object.
+let counter = Counter()
+let lock = thread.Mutex()
+var tasks: list<Task<void>> = []
+for i in range(0, 4) {
+  tasks.push(thread.spawn(func() {
+            lock.lock()
+            counter.hits += 1
+            lock.unlock()
+          }))
+}
+if joinAll(tasks) != 4 or counter.hits != 4 or not firstDone(tasks) {
+  exit(2)
+}
+
+// The tasks of async functions without a result, in a list and awaited at the top level.
+var calls: list<Task<void>> = []
+for i in range(0, 3) {
+  calls.push(work(10))
+}
+for call in calls {
+  await call
+}
+if done.load() != 1133 or joinAll(calls) != 3 {
+  exit(3)
+}
+
+// A `Task<void>` and a `Task<int>` share the class.
+let named: thread.Task<void> = thread.spawn(nothing)
+named.join()
+if not named.isDone() {
+  exit(4)
+}

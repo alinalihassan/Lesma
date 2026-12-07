@@ -254,6 +254,33 @@ The type arguments are inferred from the constructor's arguments when it has som
 (`Pair("a", 2)` is a `Pair<str, int>`), and written out otherwise (`Stack<str>()`). Static methods of
 a generic class are called with the type arguments on the class name: `Cell<int>.count()`.
 
+A type argument may be `void`, as in `Task<void>`, the task of an async function without a result.
+A `void` value is what calling a function without a result gives; there is only one, so any two are
+equal, and it has no text (string interpolation rejects it):
+
+```les
+class Stack<T> {
+  var items: list<T> = []
+
+  func push(item: T) {
+    self.items.push(item)
+  }
+}
+
+func tick() {}
+
+let ticks = Stack<void>()
+ticks.push(tick())
+ticks.push(tick())
+print(ticks.items.len())
+print(tick() == tick())
+```
+
+```text
+2
+true
+```
+
 A generic class can inherit from another, passing its parameters on:
 `class Labeled<T> : Box<T>`. Enums can be generic too; see
 [Enums](/docs/language/enums#generic-enums).

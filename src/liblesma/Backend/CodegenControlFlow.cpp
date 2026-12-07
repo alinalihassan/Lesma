@@ -401,6 +401,11 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
     throw CodegenError(node->getSpan(), "Return statements are not allowed at top-level");
   }
   isReturn = true;
+  if (builder->GetInsertBlock()->hasTerminator()) {
+    // After another `return`: unreachable (the typechecker warns), and its value may emit code
+    // (an async function's `__task.__set(...)`).
+    return result;
+  }
   // Runs the exit cleanups, then returns \p value (nothing when null).
   auto emitRet = [this](llvm::Value* value) -> void {
     emitReturnExitCleanups();
@@ -425,6 +430,13 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
     return result;
   }
   result = node->getValue()->accept(*this);
+  if (result->getType() != nullptr && result->getType()->is(BaseType::TY_VOID) &&
+      builder->getCurrentFunctionReturnType()->isVoidTy()) {
+    // `return f()` with a `void` result (`return self.items[0]` in `Box<void>`): evaluated
+    // above, nothing to return.
+    emitRet(nullptr);
+    return result;
+  }
   getOrCreateLlvmType(result->getType());
   lesma::Type* actualType = result->getType();
   // Into a union, or an object into the trait value the function returns.

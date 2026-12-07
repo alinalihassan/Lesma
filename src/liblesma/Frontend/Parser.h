@@ -191,14 +191,19 @@ private:
   auto atFunctionDeclaration() -> bool;
   /** `async func f(a: A) -> R { body }` is the coroutine
    *  `func f(a: A) -> Task<R> { let __task = Task<R>(); __coro_begin(__task); body }` on the
-   *  `thread` module (`VoidTask` for a null \p resultType, when it returns nothing), in which
+   *  `thread` module (`Task<void>` for a null \p resultType, when it returns nothing), in which
    *  `return x` is `return __task.__set(x)`. The type the function's callers see: */
   auto asyncTaskType(std::unique_ptr<TypeExpr> resultType, llvm::SMRange span)
       -> std::unique_ptr<TypeExpr>;
   /** the statements added to its body: */
   auto lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType) -> void;
-  /** and a use of its task. */
+  /** a use of its task, */
   auto asyncTaskReference(llvm::SMRange span) -> std::unique_ptr<Expression>;
+  /** `__task.__set(value)`, what its `return value` becomes, */
+  auto asyncTaskResult(llvm::SMRange span, std::unique_ptr<Expression> value)
+      -> std::unique_ptr<Expression>;
+  /** and `__async.__finished()`, the void value a function without a result sets. */
+  auto asyncNoResult(llvm::SMRange span) -> std::unique_ptr<Expression>;
   /** `{ statements }`. With \p tailExpr (a block expression), a final expression directly before
    *  the `}` is stored there instead of becoming a statement. */
   auto parseBlock(std::unique_ptr<Expression>* tailExpr = nullptr) -> std::unique_ptr<Compound>;

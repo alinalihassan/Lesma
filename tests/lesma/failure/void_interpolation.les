@@ -1,0 +1,5 @@
+// A `void` value has no text.
+func nothing() {}
+
+let unit = nothing()
+print("${unit}")
