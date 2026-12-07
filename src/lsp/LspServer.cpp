@@ -1,3 +1,5 @@
+#include "LspServer.h"
+
 #include <algorithm>
 #include <compare>
 #include <cstdint>
@@ -18,7 +20,6 @@
 #include "LspAnalysisGraph.h"
 #include "LspAstWalk.h"
 #include "LspCompletion.h"
-#include "LspServer.h"
 #include "LspSourceHelpers.h"
 #include "LspTypeFormat.h"
 #include <lsp/connection.h>
@@ -294,11 +295,8 @@ auto formatHoverContent(Value* value, SymbolTable* rootScope, Type* typeDisplayO
     -> std::string {
   Type* type = typeDisplayOverride != nullptr ? typeDisplayOverride : value->getType();
   std::string const& name = value->getName();
-  // For class/enum types, use the actual class/enum name instead of "Class"/"Enum"
-  std::string typeStr = getTypeName(type, rootScope);
-  if (typeStr.empty()) {
-    typeStr = type != nullptr ? type->toString() : "?";
-  }
+  // Class/enum names from the symbol table, lists as `list<T>`, unions from their members.
+  std::string const typeStr = formatTypeName(type, rootScope);
 
   if (value->getDeclarationKind() == ValueDeclarationKind::ENUM_MEMBER) {
     return "enum member `" + name + "`\n\nType: `" + typeStr + "`";
