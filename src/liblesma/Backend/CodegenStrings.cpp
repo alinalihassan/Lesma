@@ -412,8 +412,28 @@ auto Codegen::getOrCreateFloatTextFunction(bool single) -> llvm::Function* {
 auto Codegen::emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text,
                                       lesma::Type* strClass) -> std::unique_ptr<lesma::Value> {
   // The literal's length is known here: it may hold 0 bytes (`"a\0b"`).
-  return emitBoxedStrWithCstrField(span, builder->CreateGlobalString(text), strClass,
-                                   builder->getInt64(text.size()));
+  llvm::Value* boxed =
+      builder->CreateCall(getOrCreateStrLiteralFunction(span, strClass),
+                          {builder->CreateGlobalString(text), builder->getInt64(text.size())});
+  auto out = std::make_unique<Value>("", strClass, boxed);
+  out->setArcOwnedValue(true);
+  return out;
+}
+
+auto Codegen::getOrCreateStrLiteralFunction(llvm::SMRange span, lesma::Type* strClass)
+    -> llvm::Function* {
+  if (llvm::Function* existing = theModule->getFunction(codegen::runtime::STR_LITERAL)) {
+    return existing;
+  }
+  // Private to the module, as the live-object count `--arc-debug` keeps is.
+  auto* fn = llvm::Function::Create(
+      llvm::FunctionType::get(builder->getPtrTy(), {builder->getPtrTy(), builder->getInt64Ty()},
+                              false),
+      llvm::GlobalValue::InternalLinkage, codegen::runtime::STR_LITERAL, *theModule);
+  return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
+    builder->CreateRet(
+        emitBoxedStrWithCstrField(span, fn->getArg(0), strClass, fn->getArg(1))->getLlvmValue());
+  });
 }
 
 auto Codegen::emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,

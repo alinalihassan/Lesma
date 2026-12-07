@@ -1578,6 +1578,10 @@ protected:
                         llvm::function_ref<llvm::Value*()> none) -> llvm::PHINode*;
   auto emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text, lesma::Type* strClass)
       -> std::unique_ptr<lesma::Value>;
+  /** `ptr __lesma_str_literal(ptr bytes, i64 length)`: a new `str` (+1) holding a copy of a
+   *  literal's bytes. One call per literal, instead of the allocations and stores inline: string
+   *  literals are everywhere, and each made ~16 instructions for LLVM to compile. */
+  auto getOrCreateStrLiteralFunction(llvm::SMRange span, lesma::Type* strClass) -> llvm::Function*;
   /** A new `str` holding the bytes at \p nulTerminatedPtr: \p knownLength of them, else up to
    *  its first 0 byte. A buffer this code just malloc'd is adopted, anything else copied. */
   auto emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,
