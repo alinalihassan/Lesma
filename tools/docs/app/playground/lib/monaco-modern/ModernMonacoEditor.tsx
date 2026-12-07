@@ -80,6 +80,10 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
     // Ctrl/Cmd+scroll (and a trackpad pinch, which the browser reports as one) zooms the editor
     // instead of the page.
     let wheelDelta = 0
+    // The size last asked for: the next step starts from it even before the new size comes back
+    // through the props (a fast scroll sends several events at once).
+    let requestedSize: number | null = null
+    let requestedSizeTimer: ReturnType<typeof setTimeout> | undefined
     const onWheel = (event: WheelEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.deltaY === 0) {
         return
@@ -92,10 +96,15 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
       }
       const direction = wheelDelta < 0 ? 1 : -1
       wheelDelta = 0
-      const current = preferencesWithDefaults(propsRef.current.preferences).fontSize
+      const current = requestedSize ?? preferencesWithDefaults(propsRef.current.preferences).fontSize
       const newSize = stepFontSize(current, direction)
       const remote = remoteRef.current
       if (newSize !== current && remote) {
+        requestedSize = newSize
+        clearTimeout(requestedSizeTimer)
+        requestedSizeTimer = setTimeout(() => {
+          requestedSize = null
+        }, 500)
         propsRef.current.onCommand?.({ type: CommandType.EditorZoom, newSize }, remote)
       }
     }
@@ -218,6 +227,7 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
     return () => {
       cancelled = true
       host.removeEventListener('wheel', onWheel, { capture: true })
+      clearTimeout(requestedSizeTimer)
       setMonacoReady(false)
       disposeLsp()
       vimAdapterRef.current?.dispose()
