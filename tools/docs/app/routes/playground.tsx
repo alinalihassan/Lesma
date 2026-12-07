@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react';
+import { LoaderCircle } from 'lucide-react';
 import type { Route } from './+types/playground';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { HomeSiteHeader } from '@/components/site-header';
@@ -15,18 +16,29 @@ export function meta({}: Route.MetaArgs) {
   return [{ title: 'Playground — Lesma' }];
 }
 
+/** Shown while the playground's code loads: its toolbar's shape, so the page does not jump when it appears. */
+function PlaygroundPlaceholder() {
+  return (
+    <div role="status" aria-live="polite" className="flex flex-1 flex-col">
+      <div className="flex h-11 shrink-0 items-center gap-3 px-2" aria-hidden>
+        {['w-12', 'w-16', 'w-20', 'w-[4.5rem]'].map((width) => (
+          <div key={width} className={`bg-fd-muted h-4 animate-pulse rounded ${width}`} />
+        ))}
+      </div>
+      <div className="text-fd-muted-foreground flex flex-1 flex-col items-center justify-center gap-3 text-sm">
+        <LoaderCircle className="text-fd-primary size-6 animate-spin" aria-hidden />
+        Loading playground…
+      </div>
+    </div>
+  );
+}
+
 export default function PlaygroundRoute() {
   return (
     <HomeLayout {...baseOptions()} slots={{ header: HomeSiteHeader }}>
       {/* `relative` so playground `.Playground { position: absolute }` is contained here, not the viewport (which hid the site header). */}
       <div className="relative flex h-[calc(100vh-3.5rem)] min-h-0 w-full flex-1 flex-col">
-        <Suspense
-          fallback={
-            <div className="text-fd-muted-foreground flex flex-1 items-center justify-center text-sm">
-              Loading playground…
-            </div>
-          }
-        >
+        <Suspense fallback={<PlaygroundPlaceholder />}>
           <PlaygroundRoot />
         </Suspense>
       </div>

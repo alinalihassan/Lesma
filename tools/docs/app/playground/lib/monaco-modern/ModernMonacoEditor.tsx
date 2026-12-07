@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { initVimMode } from 'monaco-vim'
 
 import { type DocumentState, type EditorPreferences, type MonacoEditorProps } from '@/playground/lib/editor/props'
-import { EventType } from '@/playground/lib/editor/types/events'
+import { CommandType, EventType } from '@/playground/lib/editor/types/events'
 import { Syntax } from '@/playground/lib/editor/types/common'
 
 import type { editor } from 'modern-monaco/editor-core'
@@ -157,6 +157,28 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
 
       ed.onDidChangeModel(() => {
         lspRef.current?.onActiveModelChanged()
+      })
+
+      // Ctrl/Cmd+Enter runs the workspace, as the toolbar's Run button does. (Format Document,
+      // Shift+Alt+F, is Monaco's own once the language server provides formatting.)
+      ed.addAction({
+        id: 'lesma.run',
+        label: 'Run Program',
+        keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter],
+        contextMenuGroupId: 'navigation',
+        contextMenuOrder: 0,
+        run: () => {
+          const model = ed.getModel()
+          const path = openPathRef.current
+          const remote = remoteRef.current
+          if (!model || !path || !remote) {
+            return
+          }
+          propsRef.current.onCommand?.(
+            { type: CommandType.Run, doc: { path, language: syntaxForPath(path), text: model.getValue() } },
+            remote,
+          )
+        },
       })
     })
 

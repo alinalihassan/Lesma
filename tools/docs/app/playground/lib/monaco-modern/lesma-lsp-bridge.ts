@@ -328,6 +328,7 @@ export class LesmaMonacoLspBridge {
   private signatureHelpDisposable: { dispose: () => void } | null = null
   private semanticTokensDisposable: { dispose: () => void } | null = null
   private documentSymbolDisposable: { dispose: () => void } | null = null
+  private formattingDisposable: { dispose: () => void } | null = null
 
   constructor(
     private readonly monaco: MonacoApi,
@@ -353,6 +354,7 @@ export class LesmaMonacoLspBridge {
     this.signatureHelpDisposable?.dispose()
     this.semanticTokensDisposable?.dispose()
     this.documentSymbolDisposable?.dispose()
+    this.formattingDisposable?.dispose()
 
     this.completionDisposable = this.monaco.languages.registerCompletionItemProvider('lesma', {
       provideCompletionItems: async (model, position, context, _token) => {
@@ -592,6 +594,26 @@ export class LesmaMonacoLspBridge {
         }
       },
     })
+
+    // `lesma fmt`: Format Document (Shift+Alt+F, the context menu, the toolbar's Format button).
+    this.formattingDisposable = this.monaco.languages.registerDocumentFormattingEditProvider('lesma', {
+      displayName: 'lesma fmt',
+      provideDocumentFormattingEdits: async (model, options, _token) => {
+        if (!this.initialized || model.uri.toString() !== this.openUri) {
+          return null
+        }
+        await this.flushSync()
+        const edits = await this.request<lsp.DocumentFormattingParams, lsp.TextEdit[] | null>(
+          'textDocument/formatting',
+          {
+            textDocument: { uri: model.uri.toString() },
+            options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
+          },
+        )
+        // None when the document is already formatted or does not parse.
+        return (edits ?? []).map((e) => ({ range: lspRangeToMonacoRange(this.monaco, e.range), text: e.newText }))
+      },
+    })
   }
 
   private lspCompletionToMonaco(
@@ -810,6 +832,7 @@ export class LesmaMonacoLspBridge {
               dynamicRegistration: false,
               hierarchicalDocumentSymbolSupport: true,
             },
+            formatting: { dynamicRegistration: false },
             definition: { dynamicRegistration: false, linkSupport: true },
             declaration: { dynamicRegistration: false, linkSupport: true },
             references: { dynamicRegistration: false },
@@ -954,6 +977,8 @@ export class LesmaMonacoLspBridge {
     this.semanticTokensDisposable = null
     this.documentSymbolDisposable?.dispose()
     this.documentSymbolDisposable = null
+    this.formattingDisposable?.dispose()
+    this.formattingDisposable = null
 
     if (this.openUri) {
       if (this.session) {

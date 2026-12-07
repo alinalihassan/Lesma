@@ -10,6 +10,7 @@ import { dispatchLoadSnippetFromSource } from '@/playground/store/workspace/disp
 import {
   newMonacoParamsChangeDispatcher,
   newSettingsChangeDispatcher,
+  newUIStateChangeAction,
   runFileDispatcher,
   type State,
 } from '@/playground/store'
@@ -17,6 +18,10 @@ import {
 import { isEmbeddedInParentFrame } from '@/playground/utils/embedding'
 
 import './Header.css'
+
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent)
+const RUN_SHORTCUT = isMac ? '⌘Enter' : 'Ctrl+Enter'
+const FORMAT_SHORTCUT = isMac ? '⇧⌥F' : 'Shift+Alt+F'
 
 export const Header: React.FC = () => {
   const dispatch = useDispatch()
@@ -26,6 +31,7 @@ export const Header: React.FC = () => {
 
   const isDisabled = useSelector(({ status }: State) => Boolean(status?.loading || status?.running))
   const workspaceGeneration = useSelector((s: State) => s.workspace.generation)
+  const canFormat = useSelector((s: State) => Boolean(s.workspace.selectedFile?.endsWith('.les')))
   const commandBarStateKey = isDisabled ? 'disabled' : 'enabled'
 
   const applySettingsChanges = useCallback(
@@ -64,8 +70,8 @@ export const Header: React.FC = () => {
       key: 'run',
       cacheKey: `run-${commandBarStateKey}`,
       text: 'Run',
-      ariaLabel: 'Run program (Ctrl+Enter)',
-      title: 'Run program (Ctrl+Enter)',
+      ariaLabel: `Run program (${RUN_SHORTCUT})`,
+      title: `Run program (${RUN_SHORTCUT})`,
       iconProps: { iconName: 'IoMdPlay' },
       disabled: isDisabled,
       buttonStyles: {
@@ -75,6 +81,18 @@ export const Header: React.FC = () => {
       },
       onClick: () => {
         dispatch(runFileDispatcher)
+      },
+    },
+    {
+      key: 'format',
+      cacheKey: `format-${commandBarStateKey}-${canFormat}`,
+      text: 'Format',
+      ariaLabel: `Format with lesma fmt (${FORMAT_SHORTCUT})`,
+      title: `Format with lesma fmt (${FORMAT_SHORTCUT})`,
+      iconProps: { iconName: 'Code' },
+      disabled: isDisabled || !canFormat,
+      onClick: () => {
+        dispatch(newUIStateChangeAction({ pendingFormat: true }))
       },
     },
     {
@@ -115,6 +133,8 @@ export const Header: React.FC = () => {
       <CommandBar
         key={`pg-cmd-${workspaceGeneration}-${commandBarStateKey}`}
         className="header__commandBar"
+        // Fluent insets the bar (24px on the left): Run lines up with the file tabs instead.
+        styles={{ root: { padding: 0 } }}
         items={menuItems}
         ariaLabel="CodeEditor menu"
       />
