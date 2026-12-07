@@ -412,23 +412,27 @@ auto Parser::checkAssignmentOperator(unsigned long pos) -> bool {
 }
 
 auto Parser::consume(TokenType type) -> Token* {
-  return consume(type, std::string{"Expected: "} + std::string{NAMEOF_ENUM(type)} +
-                           ", found: " + std::string{NAMEOF_ENUM(peek()->type)});
-}
-
-auto Parser::consume(TokenType type, const std::string& errorMessage) -> Token* {
   if (check(type)) {
     return advance();
   }
-  error(peek(), errorMessage);
+  // Built only for the error: consume runs for most tokens.
+  error(peek(), std::string{"Expected: "} + std::string{NAMEOF_ENUM(type)} +
+                    ", found: " + std::string{NAMEOF_ENUM(peek()->type)});
+}
+
+auto Parser::consume(TokenType type, llvm::StringRef errorMessage) -> Token* {
+  if (check(type)) {
+    return advance();
+  }
+  error(peek(), errorMessage.str());
 }
 
 auto Parser::isTypeArgClose() -> bool { return isTypeArgClose(0, pendingTypeArgClosers); }
 
-auto Parser::consumeTypeArgClose(const std::string& errorMessage) -> void {
+auto Parser::consumeTypeArgClose(llvm::StringRef errorMessage) -> void {
   unsigned long consumed = 0;
   if (!consumeTypeArgClose(consumed, pendingTypeArgClosers)) {
-    error(peek(), errorMessage);
+    error(peek(), errorMessage.str());
   }
   if (consumed > 0U) {
     advance();
@@ -476,7 +480,8 @@ auto Parser::consumeNewlineOrBlockEnd() -> void {
 }
 
 auto Parser::consumeIndentedContinuationNewlines(llvm::SMLoc anchorLoc) -> void {
-  if (diagnosticSpanSrcMgr == nullptr) {
+  // Columns cost a line-table search: most `return`s are followed by their value, not a newline.
+  if (diagnosticSpanSrcMgr == nullptr || !check(TokenType::NEWLINE)) {
     return;
   }
   auto columnOf = [this](llvm::SMLoc loc) {
