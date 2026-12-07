@@ -48,12 +48,12 @@ func extern pthread_cond_broadcast(cond: *int8) -> int32
 // is replaced while it does, so waiting never leaves runnable tasks without a thread.
 class Scheduler {
   static var started: bool = false
-  // The pthread mutex and condition variables, as addresses.
-  static var lockAddress: int = 0
+  // The pthread mutex that guards the scheduler.
+  static var lock: *int8
   // Signalled when work is queued; idle workers wait on it.
-  static var readyAddress: int = 0
+  static var ready: *int8
   // Broadcast when a task finishes while some thread waits in `join()`.
-  static var finishedAddress: int = 0
+  static var finished: *int8
   // Suspended coroutines to resume, and closures to call (`spawn`), oldest first.
   static var coroutines: list<int> = []
   static var coroutineHead: int = 0
@@ -74,29 +74,20 @@ class Scheduler {
     }
     Scheduler.started = true
     // pthread_mutex_t is 64 bytes on macOS and at most 48 on Linux; pthread_cond_t is 48.
-    Scheduler.lockAddress = calloc(1, 64) as int
-    Scheduler.readyAddress = calloc(1, 64) as int
-    Scheduler.finishedAddress = calloc(1, 64) as int
-    pthread_mutex_init(Scheduler.lock(), 0)
-    pthread_cond_init(Scheduler.ready(), 0)
-    pthread_cond_init(Scheduler.finished(), 0)
+    Scheduler.lock = calloc(1, 64)
+    Scheduler.ready = calloc(1, 64)
+    Scheduler.finished = calloc(1, 64)
+    pthread_mutex_init(Scheduler.lock, 0)
+    pthread_cond_init(Scheduler.ready, 0)
+    pthread_cond_init(Scheduler.finished, 0)
     Scheduler.target = __cpu_count()
     Scheduler.cooperative = Scheduler.target == 0
   }
-  static func lock() -> *int8 {
-    return Scheduler.lockAddress as *int8
-  }
-  static func ready() -> *int8 {
-    return Scheduler.readyAddress as *int8
-  }
-  static func finished() -> *int8 {
-    return Scheduler.finishedAddress as *int8
-  }
   static func acquire() {
-    pthread_mutex_lock(Scheduler.lock())
+    pthread_mutex_lock(Scheduler.lock)
   }
   static func release() {
-    pthread_mutex_unlock(Scheduler.lock())
+    pthread_mutex_unlock(Scheduler.lock)
   }
   static func hasWork() -> bool {
     return Scheduler.coroutineHead < Scheduler.coroutines.len()
@@ -108,7 +99,7 @@ class Scheduler {
       return
     }
     if Scheduler.idle > 0 {
-      pthread_cond_signal(Scheduler.ready())
+      pthread_cond_signal(Scheduler.ready)
     } else if Scheduler.workers - Scheduler.blocked < Scheduler.target {
       Scheduler.workers += 1
       __thread_detach(__thread_spawn(func() {
@@ -192,7 +183,7 @@ class Scheduler {
         break
       } else {
         Scheduler.idle += 1
-        pthread_cond_wait(Scheduler.ready(), Scheduler.lock())
+        pthread_cond_wait(Scheduler.ready, Scheduler.lock)
         Scheduler.idle -= 1
       }
     }
@@ -232,7 +223,7 @@ class TaskState {
         if Scheduler.cooperative {
           Scheduler.takeTurn("a task")
         } else {
-          pthread_cond_wait(Scheduler.finished(), Scheduler.lock())
+          pthread_cond_wait(Scheduler.finished, Scheduler.lock)
         }
       }
       Scheduler.joiners -= 1
@@ -253,7 +244,7 @@ class TaskState {
     Scheduler.release()
     return true
   }
-  func wake() -> int {
+  func wake() -> *int8 {
     Scheduler.start()
     Scheduler.acquire()
     self.finished = true
@@ -263,9 +254,9 @@ class TaskState {
     }
     self.waiters.clear()
     if Scheduler.joiners > 0 {
-      pthread_cond_broadcast(Scheduler.finished())
+      pthread_cond_broadcast(Scheduler.finished)
     }
-    return Scheduler.lockAddress
+    return Scheduler.lock
   }
 }
 
@@ -309,9 +300,9 @@ export class Task<T> {
     return self
   }
   // and mark the task done, resuming everything that waits for it. Returns the scheduler's
-  // lock (its address) still held: the caller drops its last references to the task and then
-  // unlocks, so nothing that waited for the task runs before those are gone.
-  func __wake() -> int {
+  // lock still held: the caller drops its last references to the task and then unlocks, so
+  // nothing that waited for the task runs before those are gone.
+  func __wake() -> *int8 {
     return self.state.wake()
   }
   func __result() -> T {

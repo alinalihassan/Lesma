@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Plans the release CI makes after a push to dev: whether there is one, its version and its notes.
+"""Plans the release CI makes after a push to main: whether there is one, its version and its notes.
 
   scripts/release.py [--head REV] [--pr N] [--notes FILE] [--github-output FILE]
 
 Releases are git tags (vX.Y.Z); nothing in the repository holds the version (CMake asks
-`git describe`, and CI builds a release with $LESMA_RELEASE_VERSION). A push releases when it
-changed what ships (RELEASE_PATHS) since the latest release. The version follows SemVer from the
+`git describe`, and CI builds a release with $LESMA_RELEASE_VERSION). Pull requests are merged into
+dev, and dev is merged into main (a pull request from dev, or a fast-forward) when they should be
+released together. A push to main releases when it changed what ships (RELEASE_PATHS) since the
+latest release. The version follows SemVer from the
 pull requests merged since then, found in the commit subjects ("Merge pull request #N",
-"Title (#N)"):
+"Title (#N)"; the pull requests that merge dev into main are not counted):
 
   * major if one has the `breaking` label,
   * minor if one is not a fix (title starting with "Fix", or the `bug` label) and does not touch
@@ -19,7 +21,9 @@ planned version above the latest tag, and a planned release's file is the top of
 `<!-- since: YYYY-MM-DD -->` line in it lists only the pull requests merged from that day). The
 notes list the pull requests by kind. Needs `git` and `gh` (GH_TOKEN in CI).
 
---pr N counts an open pull request as merged, to preview the release it would make.
+--pr N counts an open pull request as merged, to preview the release it would make. On dev (or a
+pull request into it) the preview is the release merging dev into main would make: a release tag on
+main's merge commit counts from the dev commit it merged.
 """
 import argparse
 import concurrent.futures
@@ -51,10 +55,22 @@ def gh_json(path: str) -> object:
     return json.loads(run("gh", "api", "--paginate", "--slurp", path))
 
 
-def latest_release(head: str) -> tuple[tuple[int, int, int], str] | None:
-    tags = run("git", "tag", "--merged", head, "--list", "v[0-9]*.[0-9]*.[0-9]*").split()
-    versions = [(tuple(int(x) for x in m.groups()), t) for t in tags if (m := VERSION.match(t))]
-    return max(versions) if versions else None
+def is_ancestor(commit: str, head: str) -> bool:
+    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, head], cwd=REPO).returncode == 0
+
+
+def latest_release(head: str) -> tuple[tuple[int, int, int], str, str] | None:
+    """The latest release head contains: its version, tag and the commit of head's history it
+    released. A release tags main's commit, which dev does not contain when dev was merged into
+    main with a merge commit; on dev that release starts from the dev commit main merged."""
+    tags = run("git", "tag", "--list", "v[0-9]*.[0-9]*.[0-9]*").split()
+    for version, tag in sorted(((tuple(int(x) for x in m.groups()), t) for t in tags if (m := VERSION.match(t))),
+                               reverse=True):
+        commit, *parents = run("git", "rev-list", "--parents", "-n", "1", f"{tag}^{{commit}}").split()
+        for released in [commit, *parents[1:]]:
+            if is_ancestor(released, head):
+                return version, tag, released
+    return None
 
 
 def pull_request(repo: str, number: int) -> dict:
@@ -76,6 +92,8 @@ def pull_request(repo: str, number: int) -> dict:
         "merged": (pr["merged_at"] or "")[:10],
         "kind": kind,
         "skip": "skip-changelog" in labels,
+        # Merges dev into main: a release, not a change of its own.
+        "promotion": pr["base"]["ref"] == "main",
     }
 
 
@@ -145,12 +163,12 @@ def main() -> int:
     head = run("git", "rev-parse", args.head)
 
     latest = latest_release(head)
-    base, previous = latest if latest else ((0, 0, 0), None)
-    revs = f"{previous}..{head}" if previous else head
+    base, previous, released = latest if latest else ((0, 0, 0), None, None)
+    revs = f"{released}..{head}" if released else head
     reason = ""
-    if previous and run("git", "rev-parse", f"{previous}^{{commit}}") == head:
+    if released == head:
         reason = f"{head[:9]} is already {previous}"
-    changed = run("git", "diff", "--name-only", previous, head).splitlines() if previous else ["src/"]
+    changed = run("git", "diff", "--name-only", released, head).splitlines() if released else ["src/"]
     if not reason and not any(RELEASE_PATHS.match(f) for f in changed):
         reason = f"nothing that ships changed since {previous}"
 
@@ -161,6 +179,7 @@ def main() -> int:
     numbers = sorted(set(numbers + args.pr))
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         prs = list(pool.map(lambda n: pull_request(repo, n), numbers)) if not reason else []
+    prs = [pr for pr in prs if not pr["promotion"]]
 
     version = bump(base, {pr["kind"] for pr in prs})
     planned = planned_versions(base)

@@ -296,7 +296,7 @@ function(lesma_link_executable target)
     # writes the sources and the sysroot there and reads the result back.
     target_link_options(${target} PRIVATE
       -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createLesma -sENVIRONMENT=web,worker,node
-      -sINVOKE_RUN=0 -sEXIT_RUNTIME=1 -sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,NODEFS
+      -sINVOKE_RUN=0 -sEXIT_RUNTIME=1 -sEXPORTED_RUNTIME_METHODS=FS,ENV,callMain,NODEFS,HEAPU8
       -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=67108864 -sSTACK_SIZE=8388608 -lnodefs.js)
   elseif (APPLE)
     target_link_options(${target} PRIVATE LINKER:-exported_symbols_list,/dev/null)
@@ -414,12 +414,20 @@ if (LESMA_BUILD_CLI)
     )
     FetchContent_MakeAvailable(lsp_framework)
 
-    find_package(libgit2 CONFIG REQUIRED)
-
     target_sources(${CLI_NAME} PRIVATE src/lsp/LspServer.cpp src/lsp/DocumentStore.cpp
         src/lsp/LspAnalysisGraph.cpp src/lsp/LspCompletion.cpp src/lsp/LspSourceHelpers.cpp
         src/lsp/LspTypeFormat.cpp src/lsp/WorkspaceLesFiles.cpp)
-    target_link_libraries(${CLI_NAME} PRIVATE lsp libgit2::libgit2package)
+    target_link_libraries(${CLI_NAME} PRIVATE lsp)
+    if (EMSCRIPTEN)
+      # The page hands the server its messages (src/lsp/LspWeb.cpp); no Git work trees there, so
+      # no libgit2. lsp-framework generates its protocol types with a program built for the
+      # target: Node runs it (CMAKE_CROSSCOMPILING_EMULATOR), reading and writing the real disk.
+      target_sources(${CLI_NAME} PRIVATE src/lsp/LspWeb.cpp)
+      target_link_options(lspgen PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
+    else ()
+      find_package(libgit2 CONFIG REQUIRED)
+      target_link_libraries(${CLI_NAME} PRIVATE libgit2::libgit2package)
+    endif ()
     target_include_directories(${CLI_NAME} PRIVATE ${lsp_framework_SOURCE_DIR})
     target_compile_definitions(${CLI_NAME} PRIVATE LESMA_HAS_LSP=1)
   endif ()

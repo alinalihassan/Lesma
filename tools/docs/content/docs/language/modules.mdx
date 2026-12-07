@@ -187,7 +187,8 @@ demo (verbose: true)
 ```
 
 An exported `let` cannot be assigned from outside (`Cannot assign to immutable variable appName`).
-Destructuring is not allowed in an exported declaration (`export let a, b = ...`).
+An exported declaration can unpack a tuple (`export let low, high = bounds()`): each name is
+exported.
 
 Two modules cannot import each other, directly or through others: the compiler reports
 `Circular import detected` with the path of the file that closes the cycle. Move what both need into

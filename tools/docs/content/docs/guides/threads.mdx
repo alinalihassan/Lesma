@@ -201,9 +201,9 @@ The `fs` module does this for you: its functions are async and run each file ope
 
 ## What a task sees
 
-An async function gets its arguments as any function does. A lambda passed to `spawn` gets its own copy of the local variables it uses, taken when the lambda is created. Objects (class instances, lists, dicts, strings) are shared: every task that holds one sees the same object, and the object is freed when the last task lets go of it.
+An async function gets its arguments as any function does. A lambda passed to `spawn` shares the local variables it uses with the code that made it, as any lambda does ([Closures](/docs/language/functions#closures)). Objects (class instances, lists, dicts, strings) are shared too: every task that holds one sees the same object, and the object is freed when the last task lets go of it.
 
-Reading a shared object from several tasks at once is fine. Changing one from several tasks at the same time is not: use one of the tools below.
+Reading a shared variable or object from several tasks at once is fine. Changing one from several tasks at the same time is not: use one of the tools below.
 
 ## Counters: `AtomicInt`
 

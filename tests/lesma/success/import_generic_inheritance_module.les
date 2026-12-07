@@ -11,13 +11,13 @@ export class Mid<T> : Root<T> {
   var b: T
 
   func new(v: T, w: T) {
-    super.new(self, v)
+    super.new(v)
     self.b = w
   }
 }
 
 export class Leaf<T> : Mid<T> {
   func new(v: T, w: T) {
-    super.new(self, v, w)
+    super.new(v, w)
   }
 }

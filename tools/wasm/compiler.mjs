@@ -7,7 +7,8 @@
 //   if (ok) await runProgram(wasm, { stdout: ... });
 //
 // Every call runs in a new instance of the module (cheap: the module is compiled once), so a
-// crash or a leak in one compile cannot reach the next.
+// crash or a leak in one compile cannot reach the next. The language server is the exception:
+// `compiler.startLanguageServer(onMessage)` keeps one instance, as an editor keeps `lesma lsp`.
 
 const WORK_DIR = '/work';
 
@@ -38,28 +39,64 @@ export async function loadCompiler(options = {}) {
   const readBuild = options.read ?? ((name) => fetchFile(`${name}${version}`));
   // The index names the compiler file: `lesma.wasm.gz` (gzipped) since the sysroot recorded it.
   const compiler = manifest.compiler ?? 'lesma.wasm';
-  const [{ default: createLesma }, binary, data] = await Promise.all([
+  const [{ default: createLesma }, binary] = await Promise.all([
     import(/* @vite-ignore */ new URL(`lesma.js${version}`, baseUrl).href),
-    readBuild(compiler).then((bytes) => (compiler.endsWith('.gz') ? gunzip(bytes) : bytes)),
-    readBuild('lesma-sysroot.bin'),
+    readBuild(compiler).then(gunzip),
   ]);
-  const sysroot = manifest.files.map(({ path, offset, size }) => ({
-    path,
-    bytes: data.subarray(offset, offset + size),
-  }));
+  // Read when something is first compiled: the language server needs none of it.
+  const sysroot = async () => {
+    const data = await readBuild('lesma-sysroot.bin');
+    return manifest.files.map(({ path, offset, size }) => ({
+      path,
+      bytes: data.subarray(offset, offset + size),
+    }));
+  };
   return new Compiler(createLesma, await WebAssembly.compile(binary), sysroot);
 }
 
+/** Unpacks `lesma.wasm.gz`; bytes that are not gzip are returned as they are. */
 async function gunzip(bytes) {
+  // A server may have said `Content-Encoding: gzip` for a `.gz` file (Vite's dev server does),
+  // and then the browser has unpacked it already.
+  if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) {
+    return bytes;
+  }
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 export class Compiler {
-  constructor(createLesma, module, sysroot) {
+  /**
+   * @param {Function} createLesma  the factory `lesma.js` exports
+   * @param {WebAssembly.Module} module  `lesma.wasm`, compiled
+   * @param {() => Promise<{ path: string, bytes: Uint8Array }[]>} loadSysroot  the files of the
+   *   compiler's virtual disk; called once, when something is first compiled
+   */
+  constructor(createLesma, module, loadSysroot) {
     this.createLesma = createLesma;
     this.module = module;
-    this.sysroot = sysroot;
+    this.loadSysroot = loadSysroot;
+    this.sysroot = null;
+  }
+
+  /** A new instance of the compiler, its `main` not called. */
+  instantiate(print) {
+    return this.createLesma({
+      noInitialRun: true,
+      print,
+      printErr: print,
+      // The compiled module is shared by every instance.
+      instantiateWasm: (imports, done) => {
+        WebAssembly.instantiate(this.module, imports).then((made) => done(made, this.module));
+        return {};
+      },
+      preRun: [
+        (module) => {
+          // Nothing outlives the instance: an object cache would only cost time.
+          module.ENV.LESMA_NO_CACHE = '1';
+        },
+      ],
+    });
   }
 
   /**
@@ -74,26 +111,14 @@ export class Compiler {
    */
   async run(args, { before, after } = {}) {
     const lines = [];
-    let instance;
     try {
-      instance = await this.createLesma({
-        noInitialRun: true,
-        print: (line) => lines.push(line),
-        printErr: (line) => lines.push(line),
-        // The compiled module is shared by every instance.
-        instantiateWasm: (imports, done) => {
-          WebAssembly.instantiate(this.module, imports).then((made) => done(made, this.module));
-          return {};
-        },
-        preRun: [
-          (module) => {
-            // Nothing outlives the instance: an object cache would only cost time.
-            module.ENV.LESMA_NO_CACHE = '1';
-          },
-        ],
-      });
+      this.sysroot ??= this.loadSysroot();
+      const [instance, sysroot] = await Promise.all([
+        this.instantiate((line) => lines.push(line)),
+        this.sysroot,
+      ]);
       const fs = instance.FS;
-      for (const { path, bytes } of this.sysroot) {
+      for (const { path, bytes } of sysroot) {
         fs.mkdirTree(path.slice(0, path.lastIndexOf('/')));
         fs.writeFile(path, bytes);
       }
@@ -146,6 +171,74 @@ export class Compiler {
       after: (fs) => fs.readFile(input, { encoding: 'utf8' }),
     });
     return { ok: exitCode === 0, source: result, output };
+  }
+
+  /**
+   * Start the language server (`lesma lsp`, src/lsp/LspWeb.cpp) in an instance of its own.
+   * @param {(json: string) => void} onMessage  called with each message from the server (answers
+   *   and notifications, without the protocol's headers), during the `send` that caused it
+   * @param {object} [options]
+   * @param {(line: string) => void} [options.log]  what the server prints; default `console.warn`
+   * @returns {Promise<LanguageServer>}
+   */
+  async startLanguageServer(onMessage, { log = (line) => console.warn(line) } = {}) {
+    const instance = await this.instantiate(log);
+    instance.onLspMessage = onMessage;
+    return new LanguageServer(instance);
+  }
+}
+
+/** A running language server. Documents it is not told about are read from its virtual disk. */
+export class LanguageServer {
+  constructor(instance) {
+    this.instance = instance;
+    this.encoder = new TextEncoder();
+    /** What `setFiles` wrote, by directory. */
+    this.written = new Map();
+  }
+
+  /**
+   * Hand the server one message (a JSON-RPC request or notification, as JSON). Its answers reach
+   * `onMessage` before this returns. Throws if the server itself failed (a trap): start another.
+   */
+  send(json) {
+    const bytes = this.encoder.encode(json);
+    const pointer = this.instance._lesmaLspInput(bytes.length);
+    // Read after the call: growing the memory replaces the view.
+    this.instance.HEAPU8.set(bytes, pointer);
+    this.instance._lesmaLspMessage();
+  }
+
+  /**
+   * Make `directory` hold exactly `files` (text by relative path), so the server finds the
+   * modules a document imports: `file:///workspace/main.les` is `/workspace/main.les` here.
+   */
+  setFiles(directory, files) {
+    const fs = this.instance.FS;
+    const before = this.written.get(directory) ?? new Map();
+    const now = new Map(Object.entries(files));
+    for (const name of before.keys()) {
+      if (!now.has(name)) {
+        fs.unlink(`${directory}/${name}`);
+      }
+    }
+    for (const [name, text] of now) {
+      if (before.get(name) !== text) {
+        const path = `${directory}/${name}`;
+        fs.mkdirTree(path.slice(0, path.lastIndexOf('/')));
+        fs.writeFile(path, text);
+      }
+    }
+    this.written.set(directory, now);
+  }
+
+  /** The text of a file on the server's disk (a stdlib module a definition points at), or null. */
+  readFile(path) {
+    try {
+      return this.instance.FS.readFile(path, { encoding: 'utf8' });
+    } catch {
+      return null;
+    }
   }
 }
 

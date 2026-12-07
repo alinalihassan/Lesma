@@ -92,6 +92,31 @@ auto DefiniteAssignment::block(const Compound* body) -> void {
   scopes.pop_back();
 }
 
+auto DefiniteAssignment::assignTarget(const Expression* lhs, TokenType op, const Expression* rhs)
+    -> void {
+  const auto* target = llvm::dyn_cast_if_present<Literal>(lhs);
+  bool const plain =
+      op == TokenType::EQUAL && target != nullptr && target->getType() == TokenType::IDENTIFIER;
+  // `self.field = value` in a constructor gives the field its value.
+  const VarDecl* const field = op == TokenType::EQUAL ? constructorField(lhs) : nullptr;
+  // `x += 1`, `x.field = 1` and `x[0] = 1` read x first.
+  if (!plain && field == nullptr) {
+    expression(lhs);
+  }
+  expression(rhs);
+  if (field != nullptr) {
+    flow.assigned.insert(field);
+  }
+  if (plain) {
+    auto [variable, outsideFunction] = find(target->getValue());
+    if (variable != nullptr && outsideFunction) {
+      read(target->getValue(), target->getSpan()); // reports why a function cannot use it
+    } else if (variable != nullptr) {
+      flow.assigned.insert(variable);
+    }
+  }
+}
+
 auto DefiniteAssignment::statement(const Statement* node) -> void {
   if (node == nullptr) {
     return;
@@ -109,28 +134,15 @@ auto DefiniteAssignment::statement(const Statement* node) -> void {
       declare(name->getValue(), withoutValue ? decl : nullptr);
     }
   } else if (const auto* assignment = llvm::dyn_cast<Assignment>(node)) {
-    const auto* target = llvm::dyn_cast_if_present<Literal>(assignment->getLeftHandSide());
-    bool const plain = assignment->getOperator() == TokenType::EQUAL && target != nullptr &&
-                       target->getType() == TokenType::IDENTIFIER;
-    // `self.field = value` in a constructor gives the field its value.
-    const VarDecl* const field = assignment->getOperator() == TokenType::EQUAL
-                                     ? constructorField(assignment->getLeftHandSide())
-                                     : nullptr;
-    // `x += 1`, `x.field = 1` and `x[0] = 1` read x first.
-    if (!plain && field == nullptr) {
-      expression(assignment->getLeftHandSide());
-    }
-    expression(assignment->getRightHandSide());
-    if (field != nullptr) {
-      flow.assigned.insert(field);
-    }
-    if (plain) {
-      auto [variable, outsideFunction] = find(target->getValue());
-      if (variable != nullptr && outsideFunction) {
-        read(target->getValue(), target->getSpan()); // reports why a function cannot use it
-      } else if (variable != nullptr) {
-        flow.assigned.insert(variable);
+    if (assignment->assignsSeveral()) {
+      // `a, b = b, a`: every value first, then each target in turn.
+      expression(assignment->getRightHandSide());
+      for (const Expression* target : assignment->getTargets()) {
+        assignTarget(target, TokenType::EQUAL, nullptr);
       }
+    } else {
+      assignTarget(assignment->getLeftHandSide(), assignment->getOperator(),
+                   assignment->getRightHandSide());
     }
   } else if (const auto* expr = llvm::dyn_cast<ExpressionStatement>(node)) {
     expression(expr->getExpression());
@@ -167,6 +179,7 @@ auto DefiniteAssignment::statement(const Statement* node) -> void {
     if (loop->getIdentifier() != nullptr) {
       declare(loop->getIdentifier()->getValue());
     }
+    statement(loop->getDestructure()); // `for k, v in xs`: `let k, v = item`
     block(loop->getBlock());
     scopes.pop_back();
     flow = beforeBody;
@@ -317,12 +330,13 @@ auto DefiniteAssignment::function(const FuncDecl* node) -> void {
 }
 
 auto DefiniteAssignment::lambda(const LambdaExpr* node) -> void {
-  // A lambda copies the locals it uses when it is created: they need their values here. What
-  // its body assigns stays in the lambda.
+  // A lambda captures the locals it uses when it is created: they need their values here. Its
+  // body runs whenever it is called, so what it assigns does not count for the code after it.
   Flow const before = flow;
   bool const outerInBody = inConstructorBody;
   inConstructorBody = false; // a `return` in it returns from the lambda
   scopes.emplace_back();
+  declare(node->getSelfName()); // the lambda itself (`let f = func() { f() }`)
   for (const Parameter* parameter : node->getParameters()) {
     declare(parameter->name);
   }

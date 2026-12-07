@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the compiler itself as WebAssembly, so a browser can compile and run Lesma programs with
-# no server: `lesma.js` + `lesma.wasm` (the CLI, built with Emscripten) and `lesma-sysroot.bin` /
+# no server: `lesma.js` + `lesma.wasm` (the CLI, built with Emscripten; the language server too,
+# which the playground's editor runs in a worker) and `lesma-sysroot.bin` /
 # `.json` (what it needs on its virtual disk: the C runtime programs link and the stdlib's
 # objects). tools/wasm/compiler.mjs drives them; programs it compiles run through
 # tools/wasm/runtime.mjs.
@@ -126,7 +127,7 @@ cmake -G Ninja -S "${REPO_ROOT}" -B "${BUILD}" \
   -DCMAKE_BUILD_TYPE=MinSizeRel \
   -DLLVM_DIR="${PREFIX}/lib/cmake/llvm" \
   -DLLD_DIR="${PREFIX}/lib/cmake/lld" \
-  -DLESMA_BUILD_CLI=ON -DLESMA_BUILD_TESTS=OFF -DLESMA_BUILD_LSP=OFF -DLESMA_BUILD_BENCHMARKS=OFF \
+  -DLESMA_BUILD_CLI=ON -DLESMA_BUILD_TESTS=OFF -DLESMA_BUILD_LSP=ON -DLESMA_BUILD_BENCHMARKS=OFF \
   -DLESMA_USE_MIMALLOC=OFF -DLESMA_PREBUILD_STDLIB=OFF
 cmake --build "${BUILD}" --target lesmac
 
@@ -136,7 +137,8 @@ rm -rf "${DIST}"
 mkdir -p "${DIST}"
 cp "${BUILD}/lesma.js" "${BUILD}/lesma.wasm" "${DIST}/"
 cp "${REPO_ROOT}/tools/wasm/compiler.mjs" "${REPO_ROOT}/tools/wasm/runtime.mjs" \
-  "${REPO_ROOT}/tools/wasm/playground-worker.mjs" "${REPO_ROOT}/tools/wasm/demo.html" "${DIST}/"
+  "${REPO_ROOT}/tools/wasm/playground-worker.mjs" "${REPO_ROOT}/tools/wasm/lsp-worker.mjs" \
+  "${REPO_ROOT}/tools/wasm/demo.html" "${DIST}/"
 node "${REPO_ROOT}/tools/wasm/build-sysroot.mjs" "${DIST}" "${WASM_RUNTIME}/wasm"
 ls -l "${DIST}"
 

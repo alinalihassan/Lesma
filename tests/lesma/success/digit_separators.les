@@ -1,0 +1,19 @@
+// Digit separators: `_` between digits, in every base and in floats.
+let million = 1_000_000
+let mask = 0xFF_FF
+let bits = 0b1010_1010
+let perms = 0o7_5_5
+let price = 1_000.5
+let tiny = 2.5e-1_0
+let big = 0xcbf2_9ce4_8422_2325
+
+if million != 1000000 or mask != 65535 or bits != 170 or perms != 493 {
+  exit(1)
+}
+if price != 1000.5 or tiny != 2.5e-10 {
+  exit(1)
+}
+print(million)
+print(mask)
+print(price)
+print(big)

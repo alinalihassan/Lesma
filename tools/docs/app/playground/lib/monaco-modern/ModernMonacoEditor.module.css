@@ -18,3 +18,16 @@
 .gpgMonacoHost[data-font-ligatures='false'] {
   font-variant-ligatures: none;
 }
+
+/* The editor's popups (hover, completion, signature help), on the page's body: an empty box in the
+   corner whose children Monaco positions against the window, above the site's header and the
+   playground's toolbar. */
+.gpgMonacoOverflowLayer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  z-index: 1000;
+}

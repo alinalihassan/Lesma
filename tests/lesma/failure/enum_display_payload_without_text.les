@@ -1,0 +1,10 @@
+// An enum has text only when every payload has (or it declares its own str()).
+class Plain {
+  var x: int = 1
+}
+
+enum Holder {
+  Item(Plain)
+}
+
+print("${Holder.Item(Plain())}")

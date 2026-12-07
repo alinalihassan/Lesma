@@ -1,0 +1,3 @@
+// `_` must be between two digits: not right after the radix prefix.
+let x = 0x_FF
+print(x)

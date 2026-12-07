@@ -178,7 +178,9 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
   if (formalTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     Type* cls = argPointee != nullptr && argPointee->is(BaseType::TY_CLASS) ? argPointee : argTy;
     if (cls->is(BaseType::TY_CLASS)) {
-      return llvm::is_contained(cls->getImplTraitNames(), formalTy->getDisplayName());
+      // `impl Source<int>` is recorded as `Source` (as the typechecker's assignability checks).
+      std::string const& traitName = formalTy->getDisplayName();
+      return llvm::is_contained(cls->getImplTraitNames(), traitName.substr(0, traitName.find('<')));
     }
     return argTy->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
            formalTy->getDisplayName() == argTy->getDisplayName();
@@ -541,8 +543,9 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
     if (bound->is(BaseType::TY_PTR) && bound->getElementType() != nullptr) {
       bound = bound->getElementType();
     }
+    // A tuple satisfies `Display` when its elements have text (the typechecker checks the bound).
     if (!bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_GENERIC,
-                         BaseType::TY_ENUM})) {
+                         BaseType::TY_ENUM, BaseType::TY_TUPLE})) {
       return false;
     }
   }

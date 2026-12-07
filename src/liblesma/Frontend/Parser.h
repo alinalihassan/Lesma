@@ -73,6 +73,10 @@ public:
   auto setSkipFunctionBodies(bool skip) -> void { skipFunctionBodies = skip; }
   /** The alias the `thread` module has in a unit that uses `async` or `await`. */
   static constexpr std::string_view ASYNC_MODULE_ALIAS = "__async";
+  /** The hidden loop variable of `for k, v in xs`, which the names take apart. */
+  static constexpr std::string_view FOR_ITEM_NAME = "__for_item";
+  /** The hidden names `a, b = b, a` holds its values in (`__value0`, ...). */
+  static constexpr std::string_view PARALLEL_VALUE_PREFIX = "__value";
   /** The variable holding an async function's task. */
   static constexpr std::string_view ASYNC_TASK_NAME = "__task";
 
@@ -147,9 +151,13 @@ private:
   bool inClass = false;
   bool inEnum = false;
   bool skipFunctionBodies = false;
-  /** Keep `async func` and `await` as written (FuncDecl::isAsync, a UnaryOp) instead of lowering
-   *  them to the `thread` module's calls: the formatter prints the source's syntax. */
-  bool keepAsyncSyntax = false;
+  /** Keep the source's syntax where the parser otherwise rewrites it (parseWithTrivia: the
+   *  formatter prints what was written): `async func` and `await` (FuncDecl::isAsync, a UnaryOp)
+   *  instead of the `thread` module's calls, and `var x, y: T` fields as one declaration. */
+  bool keepSourceSyntax = false;
+  /** Declarations split off the statement just parsed (`var a, b: int`), which the statement
+   *  loops add after it. */
+  std::vector<std::unique_ptr<VarDecl>> splitDeclarations;
   /** Function bodies (declarations and lambdas) the parser is inside. */
   unsigned functionDepth = 0;
   /** Directly inside the body of an `async func` (not a lambda in it): `await` suspends. */
@@ -230,7 +238,24 @@ private:
   auto parseFor() -> std::unique_ptr<Statement>;
   auto parseVarDecl(bool fieldIsPrivate = false, bool fieldIsStatic = false)
       -> std::unique_ptr<VarDecl>;
+  /** A class field declaration: one field per name (`var x, y: float` is two `float` fields,
+   *  `var x, y = (0.0, 1.0)` two fields with those defaults). The formatter's parse keeps the
+   *  declaration whole, as written. */
+  auto parseClassFields(bool fieldIsPrivate, bool fieldIsStatic)
+      -> std::vector<std::unique_ptr<VarDecl>>;
+  /** One declaration per name of \p declaration (parsed from token \p declStart): each with the
+   *  type, or with its element of a tuple literal value (and of a tuple type). */
+  auto splitDeclaration(std::unique_ptr<VarDecl> declaration, size_t declStart)
+      -> std::vector<std::unique_ptr<VarDecl>>;
+  /** A `let` / `var` statement. `var a, b: int` is one declaration per name: the first is
+   *  returned, the others wait in splitDeclarations. */
+  auto parseLocalVarDecl() -> std::unique_ptr<Statement>;
+  /** Appends \p statement, then the declarations split off it. */
+  auto appendStatement(std::vector<std::unique_ptr<Statement>>& statements,
+                       std::unique_ptr<Statement> statement) -> void;
   auto parseAssignment() -> std::unique_ptr<Statement>;
+  auto parseAssignmentTarget() -> std::unique_ptr<Expression>;
+  auto parseParallelAssignment(std::unique_ptr<Expression> first) -> std::unique_ptr<Statement>;
   auto parseBreak() -> std::unique_ptr<Statement>;
   auto parseContinue() -> std::unique_ptr<Statement>;
   auto parseReturn() -> std::unique_ptr<Statement>;

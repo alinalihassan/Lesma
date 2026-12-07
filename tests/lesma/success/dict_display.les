@@ -1,0 +1,27 @@
+// A dict has text when its keys and values do: `{"a": 1}`, in insertion order, strings quoted.
+enum Color {
+  Red
+  Green
+}
+
+let scores = {"ana": 3, "bo": 5}
+if "${scores}" != "{\"ana\": 3, \"bo\": 5}" or scores.str() != "${scores}" {
+  exit(1)
+}
+let empty: dict<str, int> = {}
+if "${empty}" != "{}" {
+  exit(2)
+}
+let nested: dict<int, list<str>> = {1: ["x"], 2: []}
+if "${nested}" != "{1: [\"x\"], 2: []}" {
+  exit(3)
+}
+let byColor: dict<str, (Color, float)> = {"r": (Color.Red, 0.5)}
+if "${byColor}" != "{\"r\": (Red, 0.5)}" {
+  exit(4)
+}
+let inList = [{"k": true}]
+if "${inList}" != "[{\"k\": true}]" {
+  exit(5)
+}
+print(scores)

@@ -1,0 +1,4 @@
+// `for a, b in xs` needs items that are tuples of two elements.
+for a, b in [1, 2] {
+  print(a + b)
+}

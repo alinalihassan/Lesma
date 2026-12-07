@@ -16,7 +16,7 @@ class ScaleChild : ScaleBase impl Scalable {
   var bump: int
 
   func new(n: int, b: int) {
-    super.new(self, n)
+    super.new(n)
     self.bump = b
   }
   func scale() -> int {
@@ -48,7 +48,7 @@ class PairBase {
 
 class PairCombo : PairBase impl HasU, HasV {
   func new(p: int, q: int) {
-    super.new(self, p, q)
+    super.new(p, q)
   }
   func u_val() -> int {
     return self.u
@@ -76,7 +76,7 @@ class TagBase {
 
 class TagCell : TagBase impl Tagged<int> {
   func new(v: int) {
-    super.new(self, v)
+    super.new(v)
   }
   func tag() -> int {
     return self.n + 100

@@ -449,8 +449,8 @@ for n in Countdown(3) {
 ```
 
 Each loop gets a fresh iterator from `iter()`, so the same `Countdown` can be looped over again, or
-inside another loop over itself. Declare the iterator's own class as the return type of `iter()`:
-with `-> Iterator<int>` the loop currently fails to compile (`For-in iterator must define next()`).
+inside another loop over itself. `iter()` may also declare the trait as its result
+(`func iter() -> Iterator<int>`), which hides the iterator's class from callers.
 
 A class that wraps a list can hand out the list's iterator, whose class is `list_iter<T>`:
 

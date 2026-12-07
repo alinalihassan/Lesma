@@ -1,5 +1,5 @@
-// Two-level inheritance edge cases: `super.new(self, …)` argument forwarding, multiple unrelated
-// base/child pairs, zero/negative operands, and a child that only chains `super.new(self)` (no new
+// Two-level inheritance edge cases: `super.new(…)` argument forwarding, multiple unrelated
+// base/child pairs, zero/negative operands, and a child that only chains `super.new()` (no new
 // fields) so the base initializer still runs.
 class SumBase {
   var total: int
@@ -13,7 +13,7 @@ class SumChild : SumBase {
   var delta: int
 
   func new(u: int, v: int) {
-    super.new(self, u + v)
+    super.new(u + v)
     self.delta = u - v
   }
 }
@@ -30,7 +30,7 @@ class SeedChild : SeedBase {
   var tag: int
 
   func new(m: int, n: int) {
-    super.new(self, m * n)
+    super.new(m * n)
     self.tag = m - n
   }
 }
@@ -45,7 +45,7 @@ class Proto {
 
 class Runner : Proto {
   func new() {
-    super.new(self)
+    super.new()
   }
 }
 var s = SumChild(10, 4)

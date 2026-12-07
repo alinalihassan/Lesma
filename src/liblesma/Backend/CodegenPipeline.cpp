@@ -242,7 +242,8 @@ auto Codegen::emitParameterDebugDeclare(llvm::Function* fn, llvm::Value* storage
 }
 
 auto Codegen::emitAutoVarDebugDeclare(llvm::AllocaInst* allocaInst, llvm::StringRef name,
-                                      SMRange span, llvm::Instruction* insertBefore) -> void {
+                                      SMRange span, llvm::Instruction* insertBefore,
+                                      llvm::Type* boxedValueType) -> void {
   if (!emitDebugInfo || diBuilder == nullptr) {
     return;
   }
@@ -251,11 +252,16 @@ auto Codegen::emitAutoVarDebugDeclare(llvm::AllocaInst* allocaInst, llvm::String
     return;
   }
   auto const [file, line] = debugFileAndLine(span);
-  DIType* ty = getDiTypeForLlvmType(allocaInst->getAllocatedType());
+  DIType* ty = getDiTypeForLlvmType(boxedValueType != nullptr ? boxedValueType
+                                                              : allocaInst->getAllocatedType());
   DILocalVariable* v = diBuilder->createAutoVariable(sp, name, file, line, ty);
   DILocation* dl = DILocation::get(allocaInst->getContext(), line, 0, sp);
+  llvm::SmallVector<uint64_t, 1> ops;
+  if (boxedValueType != nullptr) {
+    ops.push_back(llvm::dwarf::DW_OP_deref);
+  }
   // Before \p insertBefore, else right after the alloca.
-  diBuilder->insertDeclare(allocaInst, v, diBuilder->createExpression(), dl,
+  diBuilder->insertDeclare(allocaInst, v, diBuilder->createExpression(ops), dl,
                            InsertPosition(insertBefore != nullptr
                                               ? insertBefore->getIterator()
                                               : std::next(allocaInst->getIterator())));

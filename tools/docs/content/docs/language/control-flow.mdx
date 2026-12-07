@@ -123,7 +123,29 @@ alan is 41
 105
 ```
 
-For both keys and values, loop over `ages.items()`, which gives `(key, value)` tuples. Your own classes can be used in a `for` loop by implementing the `Iterable` trait ([Traits and Generics](/docs/language/traits-generics)).
+Your own classes can be used in a `for` loop by implementing the `Iterable` trait ([Traits and Generics](/docs/language/traits-generics)).
+
+### Taking items apart
+
+With several names, `for a, b in xs` unpacks each item, which must be a tuple with that many elements. Over a dict, `for key, value in d` visits its entries:
+
+```les
+for name, score in [("ana", 3), ("bo", 5)] {
+  print("${name}: ${score}")
+}
+
+let ages = {"ada": 36, "alan": 41}
+for name, age in ages {
+  print("${name} is ${age}")
+}
+```
+
+```text
+ana: 3
+bo: 5
+ada is 36
+alan is 41
+```
 
 ## `break` and `continue`
 
@@ -335,7 +357,7 @@ The rules:
 
 - Deferred statements run in reverse order: the last one registered runs first.
 - They run after the `return` value has been computed, so `defer f.close()` followed by `return f.read()` reads before closing, and a deferred statement cannot change the returned value.
-- A `defer` inside a loop body runs at the end of each pass, including passes cut short by `break` or `continue`. In the current compiler, such a statement cannot refer to the loop variable or to names declared inside the loop body ("Unknown variable name").
+- A `defer` inside a loop body runs at the end of each pass, including passes cut short by `break` or `continue`, and sees that pass's loop variable and names.
 - `defer` takes a single statement, not a block. To run several, call a function.
 - At the top level of a program, deferred statements run when the top-level code finishes.
 

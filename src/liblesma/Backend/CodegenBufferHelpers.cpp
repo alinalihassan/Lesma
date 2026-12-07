@@ -503,6 +503,11 @@ auto Codegen::emitArcStorageReleaseCall(lesma::Type* type, llvm::Value* slot) ->
 }
 
 auto Codegen::emitReleaseTrackedSlot(const ArcTrackedSlot& tracked) -> void {
+  if (tracked.arcObjectPointer) {
+    emitArcReleaseNullable(
+        builder->CreateLoad(builder->getPtrTy(), tracked.slot, "arc.box.release"));
+    return;
+  }
   if (tracked.slot == nullptr || tracked.type == nullptr ||
       !TypeUtils::containsArcManagedValue(tracked.type) ||
       emitArcStorageReleaseCall(tracked.type, tracked.slot)) {
@@ -572,6 +577,16 @@ auto Codegen::registerArcOwnedSlot(llvm::Value* slot, lesma::Type* type, bool st
     emitEntryNullInit(alloca, alloca->getAllocatedType());
   }
   frame.push_back(ArcTrackedSlot{slot, type, storesFuncValuePair});
+}
+
+auto Codegen::registerArcObjectPointerSlot(llvm::AllocaInst* slot) -> void {
+  emitEntryNullInit(slot, builder->getPtrTy());
+  if (arcOwnedSlotFrames.empty() ||
+      llvm::any_of(arcOwnedSlotFrames.back(),
+                   [slot](const ArcTrackedSlot& t) -> bool { return t.slot == slot; })) {
+    return;
+  }
+  arcOwnedSlotFrames.back().push_back(ArcTrackedSlot{.slot = slot, .arcObjectPointer = true});
 }
 
 auto Codegen::emitReleaseCurrentArcOwnedSlots() -> void {
@@ -748,12 +763,19 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
 
 auto Codegen::getOrCreateArcClosureDestroyFunction(const std::string& key,
                                                    llvm::StructType* envStructTy,
-                                                   const std::vector<lesma::Type*>& captureTypes)
+                                                   const std::vector<lesma::Type*>& captureTypes,
+                                                   const std::vector<bool>& boxedCaptures)
     -> llvm::Function* {
   return getOrCreateArcFunction(
       arcClosureDestroyFns, "__lesma_arc_destroy_env_", key, [&](llvm::Function* fn) -> void {
         llvm::Value* env = fn->getArg(0U);
         for (unsigned i = 0; i < captureTypes.size(); ++i) {
+          if (i < boxedCaptures.size() && boxedCaptures[i]) {
+            emitArcReleaseNullable(builder->CreateLoad(
+                builder->getPtrTy(), builder->CreateStructGEP(envStructTy, env, i, "arc.env.slot"),
+                "arc.env.box"));
+            continue;
+          }
           if (!TypeUtils::containsArcManagedValue(captureTypes[i])) {
             continue;
           }
@@ -763,6 +785,23 @@ auto Codegen::getOrCreateArcClosureDestroyFunction(const std::string& key,
                                                    slot, "arc.env.load"));
         }
         emitArcFreePayload(env);
+      });
+}
+
+auto Codegen::getOrCreateArcBoxDestroyFunction(lesma::Type* storedType, bool storesFuncValuePair)
+    -> llvm::Function* {
+  // Boxes of plain data all free the same way; one that holds references releases them first.
+  bool const holdsReferences = TypeUtils::containsArcManagedValue(storedType);
+  std::string const key =
+      holdsReferences ? "box." + std::to_string(arcClosureDestroyFns.size()) : "box.plain";
+  return getOrCreateArcFunction(
+      arcClosureDestroyFns, "__lesma_arc_destroy_", key, [&](llvm::Function* fn) -> void {
+        llvm::Value* box = fn->getArg(0U);
+        // (A bare function pointer, not a closure pair, owns nothing.)
+        if (holdsReferences && (!storedType->is(BaseType::TY_FUNCTION) || storesFuncValuePair)) {
+          emitReleaseTrackedSlot(ArcTrackedSlot{box, storedType, storesFuncValuePair});
+        }
+        emitArcFreePayload(box);
       });
 }
 
@@ -1297,8 +1336,27 @@ auto Codegen::specializedTraitExistentialEnvFor(lesma::Type* existentialTy)
   if (existentialTy == nullptr || !existentialTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return nullptr;
   }
-  auto it = specializedClassTypeEnvs.find(existentialTy);
-  return it != specializedClassTypeEnvs.end() ? &it->second : nullptr;
+  if (auto it = specializedClassTypeEnvs.find(existentialTy);
+      it != specializedClassTypeEnvs.end()) {
+    return &it->second;
+  }
+  // A specialization the typechecker made (`Iterator<int>` as a declared type) carries its
+  // arguments, in the order of the trait's type parameters.
+  auto decl = traitDeclByName.find(traitExistentialBaseName(existentialTy->getDisplayName()));
+  if (existentialTy->getSpecializationTemplate() == nullptr || decl == traitDeclByName.end() ||
+      decl->second == nullptr) {
+    return nullptr;
+  }
+  std::vector<std::string> const names = decl->second->getGenericParams();
+  const std::vector<lesma::Type*>& args = existentialTy->getSpecializationArgs();
+  if (names.size() != args.size()) {
+    return nullptr;
+  }
+  std::unordered_map<std::string, lesma::Type*> env;
+  for (size_t i = 0; i < names.size(); ++i) {
+    env[names[i]] = args[i];
+  }
+  return &(specializedClassTypeEnvs[existentialTy] = std::move(env));
 }
 
 auto Codegen::lookupClassVtableGlobal(std::unique_ptr<lesma::Value>& result, lesma::Type* classTy)

@@ -1,0 +1,14 @@
+class A {
+  var id: int = 1
+  var name: str = "a"
+}
+
+class B {
+  var id: int = 2
+}
+
+func show(v: A | B) {
+  print(v.name)
+}
+
+show(B())

@@ -1,0 +1,6 @@
+// No overload takes a str: the error names the parameter and the types.
+func area(r: float) -> float {
+  return r * r
+}
+
+print(area("big"))

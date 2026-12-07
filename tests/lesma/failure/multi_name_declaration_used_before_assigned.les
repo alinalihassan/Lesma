@@ -1,0 +1,4 @@
+// Each name of `var a, b: int` must be given a value before it is used.
+var a, b: int
+a = 1
+print(a + b)

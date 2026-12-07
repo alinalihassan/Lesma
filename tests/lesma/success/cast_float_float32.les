@@ -1,0 +1,29 @@
+// `float` and `float32` convert to each other, and to and from every integer type, with `as`.
+let precise: float = 3.75
+let single = precise as float32
+if single as float != 3.75 {
+  exit(1)
+}
+// Rounded to the nearest float32.
+let third = 1.0 / 3.0
+let narrowed = third as float32
+if narrowed as float == third {
+  exit(1)
+}
+if (narrowed as float - third) * 1000000.0 > 1.0 {
+  exit(1)
+}
+if 7 as float32 as int != 7 {
+  exit(1)
+}
+if -2.5 as float32 as int32 != -2 {
+  exit(1)
+}
+let byte: uint8 = 200
+if byte as float32 as uint8 != 200 {
+  exit(1)
+}
+if single as int64 != 3 or single as uint16 != 3 {
+  exit(1)
+}
+print("${precise as float32}")
