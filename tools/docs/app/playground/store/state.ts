@@ -24,8 +24,6 @@ export interface UIState {
   inspectorTab?: InspectorOutputTab
   /** After switching file, editor scrolls to this location */
   pendingEditorReveal?: PendingEditorReveal | null
-  /** The toolbar asked the editor to format the open document (`lesma fmt`). */
-  pendingFormat?: boolean
 }
 
 export interface Position {
@@ -46,6 +44,7 @@ export interface StatusState {
 export interface SettingsState {
   darkMode: boolean
   autoSave: boolean
+  /** Format the open document (`lesma fmt`) before each run. */
   autoFormat: boolean
   enableVimMode: boolean
   /** Pass `-d lexer` to `lesma run` when running from the playground. */

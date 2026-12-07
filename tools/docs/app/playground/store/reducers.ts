@@ -28,7 +28,7 @@ import { type SettingsState, type State, type StatusState, type PanelState, type
 const initialSettingsState: SettingsState = {
   autoSave: config.autoSave,
   darkMode: readStoredChromeThemeIsDark() ?? config.darkThemeEnabled,
-  autoFormat: true,
+  autoFormat: config.autoFormat,
   enableVimMode: config.enableVimMode,
   compilerDebugLexer: config.compilerDebugLexer,
   compilerDebugAst: config.compilerDebugAst,

@@ -10,10 +10,12 @@ import { dispatchLoadSnippetFromSource } from '@/playground/store/workspace/disp
 import {
   newMonacoParamsChangeDispatcher,
   newSettingsChangeDispatcher,
-  newUIStateChangeAction,
+  formatFileDispatcher,
   runFileDispatcher,
+  type Dispatcher,
   type State,
 } from '@/playground/store'
+import { getActiveEditor } from '@/playground/lib/editor/active-editor'
 
 import { isEmbeddedInParentFrame } from '@/playground/utils/embedding'
 
@@ -92,7 +94,10 @@ export const Header: React.FC = () => {
       iconProps: { iconName: 'Code' },
       disabled: isDisabled || !canFormat,
       onClick: () => {
-        dispatch(newUIStateChangeAction({ pendingFormat: true }))
+        dispatch(async (...args: Parameters<Dispatcher>) => {
+          await formatFileDispatcher(...args)
+          getActiveEditor()?.focus()
+        })
       },
     },
     {

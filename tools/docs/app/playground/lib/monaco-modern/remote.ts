@@ -22,6 +22,10 @@ export class MonacoEditorRemote implements EditorRemote {
     await ed.getAction('editor.action.formatDocument')?.run()
   }
 
+  getDocumentText(path: string): string | null {
+    return this.monaco.editor.getModel(this.monaco.Uri.parse(workspaceFileUri(path)))?.getValue() ?? null
+  }
+
   invalidateDocument(_path: string): void {
     /* no-op: Monaco models follow Redux as source of truth */
   }

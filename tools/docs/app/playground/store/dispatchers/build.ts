@@ -4,11 +4,29 @@ import { newProgramFinishAction, newProgramStartAction, newProgramWriteAction } 
 import { newErrorAction } from '@/playground/store/actions/ui'
 
 import type { Dispatcher } from './utils'
+import { formatFileDispatcher, syncOpenDocumentDispatcher } from './editor'
+
+/** Set while a run formats the document, before the store shows it as running. */
+let starting = false
 
 /**
  * Compiles and runs the current workspace in the page (see `LocalClient`).
  */
 export const runFileDispatcher: Dispatcher = async (dispatch: DispatchFn, getState: StateProvider) => {
+  const { status } = getState()
+  if (starting || status?.loading || status?.running) {
+    return
+  }
+  starting = true
+  try {
+    if (getState().settings.autoFormat) {
+      await formatFileDispatcher(dispatch, getState)
+    }
+  } finally {
+    starting = false
+  }
+  syncOpenDocumentDispatcher(dispatch, getState)
+
   const { workspace, settings } = getState()
   const { files } = workspace
   if (!files) {

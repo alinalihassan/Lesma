@@ -46,6 +46,10 @@ export const newSettingsChangeDispatcher =
       }
     }
 
+    if ('autoFormat' in changes) {
+      config.autoFormat = !!changes.autoFormat
+    }
+
     if ('compilerDebugLexer' in changes) {
       config.compilerDebugLexer = !!changes.compilerDebugLexer
     }
