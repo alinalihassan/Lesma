@@ -40,7 +40,6 @@ static const std::unordered_map<std::string_view, TokenType> KEYWORDS = {
     {"or", TokenType::OR},
     {"operator", TokenType::OPERATOR},
     {"return", TokenType::RETURN},
-    {"this", TokenType::THIS},
     {"true", TokenType::TRUE_},
     {"var", TokenType::VAR},
     {"let", TokenType::LET},
