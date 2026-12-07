@@ -903,6 +903,22 @@ TEST(ArcDebugRuntimeTests, StaticArcRootsReportZeroAfterCleanup) {
   expectContains(output, {"[arc] live objects: 0", "roots tracked:", "roots remaining: 0"});
 }
 
+TEST(ArcDebugRuntimeTests, OwnedTemporariesAreReleasedReportZero) {
+  // Narrowed union reads, generic method arguments, trait requirements, list.map results, tuple
+  // reads, comparisons and variadic C arguments of temporaries (each leaked once per iteration).
+  auto const [exitCode, output] =
+      runFileWithArcDebug(successTest("arc_owned_temporaries_released.les"));
+  EXPECT_EQ(exitCode, 0);
+  expectContains(output, {"[arc] live objects: 0"});
+}
+
+TEST(ArcDebugRuntimeTests, JsonParseAndStringifyReportZero) {
+  // `root["k"] is not str or root["k"] != ...` narrowed a +1 union read and dropped its reference.
+  auto const [exitCode, output] = runFileWithArcDebug(successTest("json_parse_stringify.les"));
+  EXPECT_EQ(exitCode, 0);
+  expectContains(output, {"[arc] live objects: 0"});
+}
+
 TEST(ArcDebugRuntimeTests, ArcTracePrintsModuleRootNamesDuringCleanup) {
   auto const [exitCode, output] =
       runFileWithArcDebug(successTest("static_field_callable_closure.les"), true);
