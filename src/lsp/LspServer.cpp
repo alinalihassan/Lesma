@@ -286,8 +286,8 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
   if (std::optional<std::string> problem =
           projectManifestProblem(docStore.getAnalyzeMainFilePath(uri).value_or(""))) {
     primaryDiags.push_back(::lsp::Diagnostic{
-        .range = ::lsp::Range{.start = {.line = 0, .character = 0},
-                              .end = {.line = 0, .character = 0}},
+        .range =
+            ::lsp::Range{.start = {.line = 0, .character = 0}, .end = {.line = 0, .character = 0}},
         .message = "the project's les.jsonc cannot be used, so its dependencies cannot be "
                    "imported: " +
                    *problem,

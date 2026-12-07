@@ -160,9 +160,9 @@ auto ProjectPackages::resolve(const std::vector<Requirement>& roots,
   for (const ResolvedPackage& resolved : resolution.packages) {
     std::optional<StoredPackage> const stored = store().find(resolved.package, resolved.version);
     if (!stored) {
-      throw PackageError(PackageErrorKind::Io, fmt::format("{} {} vanished from the package store",
-                                                           resolved.package.str(),
-                                                           resolved.version.str()));
+      throw PackageError(PackageErrorKind::Io,
+                         fmt::format("{} {} vanished from the package store",
+                                     resolved.package.str(), resolved.version.str()));
     }
     LockedPackage locked{.package = resolved.package,
                          .version = resolved.version,
@@ -186,8 +186,8 @@ auto ProjectPackages::resolve(const std::vector<Requirement>& roots,
       }
     }
     for (const ResolvedDependency& dependency : resolved.dependencies) {
-      locked.dependencies.push_back(LockedPackage::Dependency{
-          .requirement = dependency.requirement, .version = dependency.version});
+      locked.dependencies.push_back(LockedPackage::Dependency{.requirement = dependency.requirement,
+                                                              .version = dependency.version});
     }
     lockfile.packages.push_back(std::move(locked));
   }
@@ -317,7 +317,8 @@ auto ProjectPackages::graphForEditor(const fs::path& sourceFile)
       manifestPath,
       [&](const Requirement& requirement,
           const Package&) -> std::optional<PackageGraph::InstalledPackage> {
-        auto installed = [&](const SemVer& version) -> std::optional<PackageGraph::InstalledPackage> {
+        auto installed =
+            [&](const SemVer& version) -> std::optional<PackageGraph::InstalledPackage> {
           std::error_code ec;
           fs::path directory = store.packageDirectory(requirement.package, version);
           if (!fs::is_directory(directory, ec)) {
@@ -402,8 +403,8 @@ auto ProjectPackages::editAndSync(const std::string& newText) -> SyncResult {
   std::string const original = readManifestText();
   std::optional<std::string> originalLock;
   if (std::ifstream lock(lockfilePath(), std::ios::binary); lock) {
-    originalLock = std::string((std::istreambuf_iterator<char>(lock)),
-                               std::istreambuf_iterator<char>());
+    originalLock =
+        std::string((std::istreambuf_iterator<char>(lock)), std::istreambuf_iterator<char>());
   }
   writeManifest(newText);
   try {
@@ -477,13 +478,11 @@ auto ProjectPackages::init(const fs::path& directory, bool library, const Notice
       throw ProjectManifestError(fmt::format("cannot write {}", path.string()));
     }
   }
-  notice(fmt::format("Created {} in {}: {} and {}", name, root.string(),
-                     ProjectManifest::FILE_NAME,
+  notice(fmt::format("Created {} in {}: {} and {}", name, root.string(), ProjectManifest::FILE_NAME,
                      sourcePath.lexically_relative(root).generic_string()));
 }
 
-auto ProjectPackages::addGitHub(const std::string& spec, const std::string& key, bool dev)
-    -> void {
+auto ProjectPackages::addGitHub(const std::string& spec, const std::string& key, bool dev) -> void {
   requireNetworkCommands("add");
   std::size_t const at = spec.rfind('@');
   PackageId const package =
@@ -493,10 +492,11 @@ auto ProjectPackages::addGitHub(const std::string& spec, const std::string& key,
     try {
       minimum = SemVer::parseOrThrow(spec.substr(at + 1));
     } catch (const PackageError&) {
-      throw PackageError(PackageErrorKind::Invalid,
-                         fmt::format("'{}': the version is a minimum, written X.Y.Z (such as {}@1.4.0, "
-                                     "which means 1.4.0 or any later 1.x version)",
-                                     spec, package.str()));
+      throw PackageError(
+          PackageErrorKind::Invalid,
+          fmt::format("'{}': the version is a minimum, written X.Y.Z (such as {}@1.4.0, "
+                      "which means 1.4.0 or any later 1.x version)",
+                      spec, package.str()));
     }
   } else {
     std::vector<SemVer> releases;
@@ -546,15 +546,15 @@ auto ProjectPackages::addGitHub(const std::string& spec, const std::string& key,
   Requirement const requirement{.package = package, .minimum = minimum};
   std::string text;
   try {
-    text = ManifestEditor::setDependency(readManifestText(),
-                                         dev ? "devDependencies" : "dependencies", name,
-                                         "\"" + requirement.str() + "\"");
+    text =
+        ManifestEditor::setDependency(readManifestText(), dev ? "devDependencies" : "dependencies",
+                                      name, "\"" + requirement.str() + "\"");
     (void) ProjectManifest::parse(text, manifestPath);
   } catch (const ProjectManifestError& e) {
     // A name the manifest rejects (a keyword, a stdlib module): say so in `add`'s terms.
-    throw PackageError(PackageErrorKind::Invalid,
-                       fmt::format("{}{}", e.what(),
-                                   key.empty() ? "; choose a name with --as <name>" : ""));
+    throw PackageError(
+        PackageErrorKind::Invalid,
+        fmt::format("{}{}", e.what(), key.empty() ? "; choose a name with --as <name>" : ""));
   }
   SyncResult const result = editAndSync(text);
   reportChanges(result, package);
@@ -565,8 +565,7 @@ auto ProjectPackages::addGitHub(const std::string& spec, const std::string& key,
                                        : std::string{}));
 }
 
-auto ProjectPackages::addPath(const fs::path& directory, const std::string& key, bool dev)
-    -> void {
+auto ProjectPackages::addPath(const fs::path& directory, const std::string& key, bool dev) -> void {
   requireNetworkCommands("add");
   fs::path const dependencyRoot = fs::absolute(directory).lexically_normal();
   fs::path const dependencyManifest = dependencyRoot / ProjectManifest::FILE_NAME;
@@ -588,8 +587,8 @@ auto ProjectPackages::addPath(const fs::path& directory, const std::string& key,
     name = *derived;
   }
   fs::path relative = dependencyRoot.lexically_relative(manifestPath.parent_path());
-  std::string const written = relative.empty() ? dependencyRoot.generic_string()
-                                               : relative.generic_string();
+  std::string const written =
+      relative.empty() ? dependencyRoot.generic_string() : relative.generic_string();
   ProjectManifest const manifest = ProjectManifest::load(manifestPath);
   if (const DependencySpec* existing = manifest.findDependency(name, true)) {
     throw PackageError(PackageErrorKind::Invalid,
@@ -610,9 +609,9 @@ auto ProjectPackages::addPath(const fs::path& directory, const std::string& key,
                                          dev ? "devDependencies" : "dependencies", name, value);
     (void) ProjectManifest::parse(text, manifestPath);
   } catch (const ProjectManifestError& e) {
-    throw PackageError(PackageErrorKind::Invalid,
-                       fmt::format("{}{}", e.what(),
-                                   key.empty() ? "; choose a name with --as <name>" : ""));
+    throw PackageError(
+        PackageErrorKind::Invalid,
+        fmt::format("{}{}", e.what(), key.empty() ? "; choose a name with --as <name>" : ""));
   }
   reportChanges(editAndSync(text), std::nullopt);
   notice(fmt::format("Added {}{}: {}", name, dev ? " (dev)" : "", written));
@@ -631,11 +630,10 @@ auto ProjectPackages::remove(const std::string& key) -> void {
                        fmt::format("{} has no dependency `{}`{}", manifestPath.string(), key,
                                    names.empty() ? "" : " (it has " + names + ")"));
   }
-  std::string const description = spec->isPath()
-                                       ? spec->path().directory.lexically_relative(
-                                                                    manifestPath.parent_path())
-                                             .generic_string()
-                                       : spec->describe();
+  std::string const description =
+      spec->isPath()
+          ? spec->path().directory.lexically_relative(manifestPath.parent_path()).generic_string()
+          : spec->describe();
   std::optional<std::string> text = ManifestEditor::removeDependency(
       readManifestText(), spec->dev ? "devDependencies" : "dependencies", key);
   if (!text) {
@@ -662,8 +660,8 @@ auto ProjectPackages::changes(const std::optional<Lockfile>& before, const Lockf
       continue;
     }
     if (it->second != locked.version) {
-      lines.push_back(fmt::format("{} {} → {}", locked.package.str(), it->second.str(),
-                                  locked.version.str()));
+      lines.push_back(
+          fmt::format("{} {} → {}", locked.package.str(), it->second.str(), locked.version.str()));
     }
     old.erase(it);
   }
@@ -673,8 +671,8 @@ auto ProjectPackages::changes(const std::optional<Lockfile>& before, const Lockf
   return lines;
 }
 
-auto ProjectPackages::reportChanges(const SyncResult& result,
-                                    const std::optional<PackageId>& added) -> void {
+auto ProjectPackages::reportChanges(const SyncResult& result, const std::optional<PackageId>& added)
+    -> void {
   if (!result.after || !result.before) {
     return; // the first lockfile: `Added` says what matters
   }
@@ -705,8 +703,8 @@ auto ProjectPackages::update(const std::vector<std::string>& keys) -> void {
   for (const std::string& key : keys) {
     const DependencySpec* spec = manifest.findDependency(key, true);
     if (spec == nullptr) {
-      throw PackageError(PackageErrorKind::NotFound, fmt::format("{} has no dependency `{}`",
-                                                                 manifestPath.string(), key));
+      throw PackageError(PackageErrorKind::NotFound,
+                         fmt::format("{} has no dependency `{}`", manifestPath.string(), key));
     }
     if (spec->isPath()) {
       throw PackageError(PackageErrorKind::Invalid,

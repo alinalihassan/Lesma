@@ -2594,12 +2594,10 @@ TEST_F(PackageGraphTest, GitHubDependenciesComeFromTheResolver) {
     asked.push_back(dependent.manifest.name + " -> " + dependency.str());
     return PackageGraph::InstalledPackage{
         .root = root / "store" / dependency.package.owner() / dependency.package.repo(),
-        .identity = RegistryIdentity{.package = dependency.package,
-                                     .version = dependency.minimum}};
+        .identity = RegistryIdentity{.package = dependency.package, .version = dependency.minimum}};
   };
   auto graph = PackageGraph::load(root / "app" / "les.jsonc", resolver);
-  EXPECT_EQ(asked,
-            (std::vector<std::string>{"app -> alin/http@1.4.0", "http -> alin/urls@0.3.0"}));
+  EXPECT_EQ(asked, (std::vector<std::string>{"app -> alin/http@1.4.0", "http -> alin/urls@0.3.0"}));
   const Package* http = graph->root().findDependency("http")->package;
   ASSERT_NE(http, nullptr);
   ASSERT_TRUE(http->registry.has_value());

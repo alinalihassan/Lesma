@@ -175,8 +175,8 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   // The package manager: each works on the project found as `lesma run` finds it (the nearest
   // les.jsonc at or above the current directory).
   constexpr const char* PACKAGES = "Packages";
-  CLI::App* init = app.add_subcommand("init", "Create a project: les.jsonc and main.les")
-                       ->group(PACKAGES);
+  CLI::App* init =
+      app.add_subcommand("init", "Create a project: les.jsonc and main.les")->group(PACKAGES);
   std::string initDir = ".";
   bool initLib = false;
   init->add_option("dir", initDir, "Directory (default: the current one)");
@@ -290,9 +290,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       std::optional<std::filesystem::path> const manifestPath =
           ProjectManifest::find(std::filesystem::current_path());
       if (!manifestPath) {
-        throw ProjectManifestError(fmt::format(
-            "no {} in {} or its parent directories; create one with lesma init",
-            ProjectManifest::FILE_NAME, std::filesystem::current_path().string()));
+        throw ProjectManifestError(
+            fmt::format("no {} in {} or its parent directories; create one with lesma init",
+                        ProjectManifest::FILE_NAME, std::filesystem::current_path().string()));
       }
       ProjectPackages packages(*manifestPath, packageOptions, printPackageNotice);
       if (add->parsed()) {

@@ -87,7 +87,8 @@ TEST_F(LockfileTest, WritesOneStableLayout) {
   Lockfile const read = Lockfile::parse(text, "/p/les.lock");
   EXPECT_EQ(read.str(), text);
   ASSERT_EQ(read.packages.size(), 3U);
-  EXPECT_EQ(read.packages[0], package("alin/http", "1.5.2", {dependency("alin/url@0.3.1", "0.3.4")}));
+  EXPECT_EQ(read.packages[0],
+            package("alin/http", "1.5.2", {dependency("alin/url@0.3.1", "0.3.4")}));
   Lockfile reversed = lockfile;
   std::ranges::reverse(reversed.packages);
   EXPECT_EQ(reversed.str(), text);
@@ -98,7 +99,8 @@ TEST_F(LockfileTest, ReadsTolerantlyAndRejectsWhatItCannotUse) {
   // Unknown fields are ignored (a later lesma may add some).
   Lockfile const read = Lockfile::parse(
       R"({"lockfileVersion": 1, "generatedBy": "x", "packages": {"alin/http@1.0.0": {
-            "tag": "v1.0.0", "commit": ")" + commit('c') + R"(", "hash": ")" + hash('d') +
+            "tag": "v1.0.0", "commit": ")" +
+          commit('c') + R"(", "hash": ")" + hash('d') +
           R"(", "dependencies": {}, "extra": true}}})",
       "/p/les.lock");
   ASSERT_EQ(read.packages.size(), 1U);
@@ -191,8 +193,8 @@ public:
     EXPECT_NO_THROW((void) ProjectManifest::parse(result, "/p/les.jsonc")) << result;
     return result;
   }
-  static auto remove(const std::string& text, const char* key,
-                     const char* section = "dependencies") -> std::string {
+  static auto remove(const std::string& text, const char* key, const char* section = "dependencies")
+      -> std::string {
     std::optional<std::string> result = ManifestEditor::removeDependency(text, section, key);
     EXPECT_TRUE(result.has_value()) << key;
     if (result) {
@@ -268,9 +270,10 @@ TEST_F(ManifestEditorTest, CreatesMissingAndFillsEmptySections) {
             "{\n  \"name\": \"a\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {},\n  "
             "\"devDependencies\": {\n    \"t\": \"a/t@1.0.0\"\n  }\n}\n");
   // One line.
-  EXPECT_EQ(set(R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0"}})", "c",
-                R"("a/c@1.0.0")"),
-            R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0", "c": "a/c@1.0.0"}})");
+  EXPECT_EQ(
+      set(R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0"}})", "c",
+          R"("a/c@1.0.0")"),
+      R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0", "c": "a/c@1.0.0"}})");
 }
 
 TEST_F(ManifestEditorTest, KeepsCrlfLineEnds) {
@@ -314,8 +317,11 @@ TEST_F(ManifestEditorTest, RemovesEntries) {
 )");
   EXPECT_EQ(remove(remove(remove(text, "a"), "b"), "c"),
             "{\n  \"name\": \"a\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {}\n}\n");
-  EXPECT_EQ(remove(R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0", "c": "a/c@1.0.0"}})", "c"),
-            R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0"}})");
+  EXPECT_EQ(
+      remove(
+          R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0", "c": "a/c@1.0.0"}})",
+          "c"),
+      R"({"name": "a", "version": "0.1.0", "dependencies": {"b": "a/b@1.0.0"}})");
   EXPECT_EQ(ManifestEditor::removeDependency(text, "dependencies", "zzz"), std::nullopt);
   EXPECT_EQ(ManifestEditor::removeDependency(text, "devDependencies", "a"), std::nullopt);
 }

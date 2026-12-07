@@ -326,10 +326,9 @@ auto PackageStore::remove(const PackageId& package, const SemVer& version) -> vo
   fs::remove(infoPath(package, version), ec);
   fs::remove_all(packageDirectory(package, version), ec);
   if (ec) {
-    throw PackageError(PackageErrorKind::Io, "cannot remove " + label(package, version) +
-                                                 " from the package store (" +
-                                                 packageDirectory(package, version).string() +
-                                                 "): " + ec.message());
+    throw PackageError(PackageErrorKind::Io,
+                       "cannot remove " + label(package, version) + " from the package store (" +
+                           packageDirectory(package, version).string() + "): " + ec.message());
   }
 }
 

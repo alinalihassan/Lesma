@@ -41,9 +41,7 @@ struct DependencySpec {
   [[nodiscard]] auto path() const -> const PathDependency& {
     return std::get<PathDependency>(source);
   }
-  [[nodiscard]] auto github() const -> const Requirement& {
-    return std::get<Requirement>(source);
-  }
+  [[nodiscard]] auto github() const -> const Requirement& { return std::get<Requirement>(source); }
   /** As written in a les.jsonc: `owner/repo@X.Y.Z`, or the path dependency's directory. */
   [[nodiscard]] auto describe() const -> std::string;
 };

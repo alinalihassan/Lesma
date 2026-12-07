@@ -176,8 +176,7 @@ auto PackageGraph::resolveNamedImport(const std::string& importingFile,
   };
   if (dependency->package == nullptr) {
     return error(fmt::format("Dependency `{}` ({}) is not installed; run `lesma install`",
-                             packageName,
-                             dependency->spec.describe()));
+                             packageName, dependency->spec.describe()));
   }
   const Package& target = *dependency->package;
   const ProjectManifest& manifest = target.manifest;

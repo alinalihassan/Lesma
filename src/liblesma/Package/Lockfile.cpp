@@ -89,11 +89,10 @@ auto Lockfile::parse(std::string_view text, const fs::path& path) -> Lockfile {
     if (!ContentHash::isWellFormed(locked.contentHash)) {
       throw failEntry("\"hash\" must be a content hash, sha256-<hex>");
     }
-    bool const commitValid =
-        (locked.commit.size() == 40 || locked.commit.size() == 64) &&
-        std::ranges::all_of(locked.commit, [](char c) -> bool {
-          return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-        });
+    bool const commitValid = (locked.commit.size() == 40 || locked.commit.size() == 64) &&
+                             std::ranges::all_of(locked.commit, [](char c) -> bool {
+                               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                             });
     if (!locked.commit.empty() && !commitValid) {
       throw failEntry("\"commit\" must be a commit id (40 or 64 lowercase hex digits)");
     }
@@ -140,11 +139,12 @@ auto Lockfile::read(const fs::path& path) -> std::optional<Lockfile> {
 
 auto Lockfile::sort() -> void {
   for (LockedPackage& locked : packages) {
-    std::ranges::sort(locked.dependencies, [](const LockedPackage::Dependency& a,
-                                              const LockedPackage::Dependency& b) -> bool {
-      return std::tie(a.requirement.package, a.requirement.minimum, a.version) <
-             std::tie(b.requirement.package, b.requirement.minimum, b.version);
-    });
+    std::ranges::sort(
+        locked.dependencies,
+        [](const LockedPackage::Dependency& a, const LockedPackage::Dependency& b) -> bool {
+          return std::tie(a.requirement.package, a.requirement.minimum, a.version) <
+                 std::tie(b.requirement.package, b.requirement.minimum, b.version);
+        });
   }
   std::ranges::sort(packages, [](const LockedPackage& a, const LockedPackage& b) -> bool {
     return std::tie(a.package, a.version) < std::tie(b.package, b.version);
@@ -271,8 +271,8 @@ auto Lockfile::differences(const std::vector<Requirement>& roots) const
   auto check = [&](const Requirement& requirement, const std::string& who) -> const LockedPackage* {
     const LockedPackage* locked = find(requirement.package, requirement.minimum.line());
     if (locked == nullptr) {
-      found.push_back(who + " requires " + requirement.str() + ", which " +
-                      std::string(FILE_NAME) + " does not list");
+      found.push_back(who + " requires " + requirement.str() + ", which " + std::string(FILE_NAME) +
+                      " does not list");
       return nullptr;
     }
     if (!accepts(locked->version, requirement,
@@ -301,8 +301,8 @@ auto Lockfile::differences(const std::vector<Requirement>& roots) const
     for (const LockedPackage::Dependency& dependency : locked->dependencies) {
       const LockedPackage* target = check(dependency.requirement, who);
       if (target != nullptr && target->version != dependency.version) {
-        found.push_back(std::string(FILE_NAME) + " records " + dependency.version.str() +
-                        " for " + who + "'s " + dependency.requirement.str() + " but lists " +
+        found.push_back(std::string(FILE_NAME) + " records " + dependency.version.str() + " for " +
+                        who + "'s " + dependency.requirement.str() + " but lists " +
                         target->version.str());
       }
       if (target != nullptr) {

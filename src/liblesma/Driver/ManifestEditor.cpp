@@ -190,10 +190,9 @@ auto ManifestEditor::quote(std::string_view text) -> std::string {
   return quoted + "\"";
 }
 
-auto ManifestEditor::insertMember(std::string_view text, const Object& object,
-                                  std::string_view key, std::string_view valueJson,
-                                  const std::string& memberIndent, bool sortedPosition)
-    -> std::string {
+auto ManifestEditor::insertMember(std::string_view text, const Object& object, std::string_view key,
+                                  std::string_view valueJson, const std::string& memberIndent,
+                                  bool sortedPosition) -> std::string {
   std::string const newline = newlineOf(text);
   std::string const member = quote(key) + ": " + std::string(valueJson);
   std::string result(text);
@@ -202,8 +201,8 @@ auto ManifestEditor::insertMember(std::string_view text, const Object& object,
   if (object.members.empty()) {
     std::string const closeIndent = indentOf(text, object.open);
     if (isBlank(text, object.open + 1, object.close) ||
-        text.substr(object.open + 1, object.close - object.open - 1)
-                .find_first_not_of(" \t\r\n") == NPOS) {
+        text.substr(object.open + 1, object.close - object.open - 1).find_first_not_of(" \t\r\n") ==
+            NPOS) {
       result.replace(object.open, object.close - object.open + 1,
                      "{" + newline + memberIndent + member + newline + closeIndent + "}");
     } else if (multiLine && isBlank(text, lineStart(text, object.close), object.close)) {
@@ -231,10 +230,12 @@ auto ManifestEditor::insertMember(std::string_view text, const Object& object,
   }
 
   // One member per line: in sorted position when the keys are sorted, else last.
-  bool const sorted = sortedPosition && std::ranges::is_sorted(
-      object.members, [](const Member& a, const Member& b) -> bool { return a.key < b.key; });
-  auto next = std::ranges::find_if(
-      object.members, [&key](const Member& m) -> bool { return m.key > key; });
+  bool const sorted =
+      sortedPosition &&
+      std::ranges::is_sorted(
+          object.members, [](const Member& a, const Member& b) -> bool { return a.key < b.key; });
+  auto next =
+      std::ranges::find_if(object.members, [&key](const Member& m) -> bool { return m.key > key; });
   if (sorted && next != object.members.end()) {
     std::size_t at = lineStart(text, next->keyStart);
     // Above the comment lines that introduce the next member.
@@ -266,7 +267,8 @@ auto ManifestEditor::setDependency(std::string_view text, std::string_view secti
   // The top-level fields' indentation, and one level of it.
   std::string rootIndent = "  ";
   if (!root.members.empty() &&
-      isBlank(text, lineStart(text, root.members.front().keyStart), root.members.front().keyStart) &&
+      isBlank(text, lineStart(text, root.members.front().keyStart),
+              root.members.front().keyStart) &&
       lineStart(text, root.members.front().keyStart) > root.open) {
     rootIndent = indentOf(text, root.members.front().keyStart);
   }
@@ -282,8 +284,8 @@ auto ManifestEditor::setDependency(std::string_view text, std::string_view secti
   }
 
   Object const dependencies = scanner.object(found->valueStart);
-  auto existing = std::ranges::find_if(
-      dependencies.members, [&key](const Member& m) -> bool { return m.key == key; });
+  auto existing = std::ranges::find_if(dependencies.members,
+                                       [&key](const Member& m) -> bool { return m.key == key; });
   std::string result(text);
   if (existing != dependencies.members.end()) {
     result.replace(existing->valueStart, existing->valueEnd - existing->valueStart, valueJson);
