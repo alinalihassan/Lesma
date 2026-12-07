@@ -292,6 +292,33 @@ meow
 woof
 ```
 
+Fields work the same way: when every member class has a field of that name with the same type, you
+can read it, and assign it if no member declares it with `let`. A generic method takes explicit type
+arguments through a union as well (`shape.convert<float>()`).
+
+```les
+class Circle {
+  var name = "circle"
+  let sides = 0
+}
+
+class Square {
+  var name = "square"
+  let sides = 4
+}
+
+let shapes: list<Circle | Square> = [Circle(), Square()]
+for shape in shapes {
+  shape.name = shape.name.toUpper()
+  print("${shape.name}: ${shape.sides}")
+}
+```
+
+```text
+CIRCLE: 0
+SQUARE: 4
+```
+
 [Enums](/docs/language/enums) with payloads are the other way to model "one of several shapes", and `match` checks that you handled every variant.
 
 ## `any`
@@ -403,6 +430,8 @@ print(level as int + 100)
 | --- | --- |
 | integer to `float` / `float32` | the nearest floating-point value |
 | float to an integer type | the fractional part is dropped (toward zero) |
+| `float` to `float32` | rounded to the nearest `float32` |
+| `float32` to `float` | the value is kept exactly |
 | wider integer to narrower | the high bits are dropped, so the value wraps |
 | narrower integer to wider | the value is kept (sign-extended for signed types) |
 | `any` to `T` | checked at run time; stops the program if the value is not a `T` |

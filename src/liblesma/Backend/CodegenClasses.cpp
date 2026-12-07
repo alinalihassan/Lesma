@@ -949,11 +949,10 @@ auto Codegen::emitClassStaticFieldValue(Type* classTy, const std::string& field,
     return std::make_unique<Value>(
         "", ft, builder->CreateLoad(holdsClass ? builder->getPtrTy() : ft->getLlvmType(), gv));
   }
-  // The slot itself: an assignment's target (typed as a pointer to the field, unless the field
-  // is a raw pointer), or a function field's stored pair.
-  bool const typedAsPointer = isAssignment && (holdsClass || !ft->is(BaseType::TY_PTR));
-  auto slot = std::make_unique<Value>(
-      "", typedAsPointer ? types.pointerTo(ft, builder->getPtrTy()) : ft, gv);
+  // The slot itself: an assignment's target (typed as a pointer to the field), or a function
+  // field's stored pair.
+  auto slot =
+      std::make_unique<Value>("", isAssignment ? types.pointerTo(ft, builder->getPtrTy()) : ft, gv);
   if (!isAssignment) {
     slot->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
   }

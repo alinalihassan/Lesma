@@ -1107,10 +1107,6 @@ void Typechecker::tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::V
 
 void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& result, Type* unionTy,
                                               const DotOp* node, FuncCall* fc) {
-  if (!fc->getExplicitTypeArgs().empty()) {
-    throw TypeCheckError(node->getSpan(),
-                         "Explicit type arguments are not supported on union method calls");
-  }
   std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
   Type* commonRet = nullptr;
   Value* resolvedSymbol = nullptr;
@@ -1126,6 +1122,14 @@ void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& res
       throw TypeCheckError(node->getSpan(), "Method '{}' is not available on all union members",
                            fc->getName());
     }
+    // `u.get<int>()`: each member's method takes the type arguments, as a call on that member
+    // would.
+    if (bindExplicitTypeArgs(result, fc, resolved.method->getType(), node->getSpan(),
+                             resolved.traitBoundSubs)) {
+      checkArgsMatchExplicitParams(resolved.method->getType()->getFields(), 1U, argTypes,
+                                   resolved.traitBoundSubs, node->getSpan());
+      resolved.returnType = substituteInType(resolved.returnType, resolved.traitBoundSubs);
+    }
     verifyGenericTraitBounds(resolved.method, resolved.traitBoundSubs, node->getSpan());
     if (commonRet == nullptr) {
       commonRet = resolved.returnType;
@@ -1138,6 +1142,46 @@ void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& res
   }
   fc->setResolvedSymbol(resolvedSymbol);
   result = std::make_unique<Value>(commonRet);
+}
+
+void Typechecker::typecheckDotUnionFieldAccess(std::unique_ptr<lesma::Value>& result, Type* unionTy,
+                                               const DotOp* node) {
+  auto* rightLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
+  if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER) {
+    throw TypeCheckError(node->getSpan(), "Expected field name or method call after dot");
+  }
+  const std::string& name = rightLit->getValue();
+  Type* commonType = nullptr;
+  Value* resolvedSymbol = nullptr;
+  for (Type* mem : unionTy->getUnionMembers()) {
+    if (mem == nullptr || !mem->is(BaseType::TY_CLASS)) {
+      throw TypeCheckError(node->getSpan(),
+                           "Reading a field of a union requires every variant to be a class "
+                           "type");
+    }
+    Field* field = TypeUtils::findFieldInFields(mem, name);
+    if (field == nullptr || field->type == nullptr) {
+      throw TypeCheckError(node->getSpan(), "Field '{}' is not available on all union members",
+                           name);
+    }
+    if (commonType == nullptr) {
+      commonType = field->type;
+    } else if (!commonType->isEqual(field->type)) {
+      throw TypeCheckError(node->getSpan(),
+                           "Field '{}' has different types across union members ({} and {})", name,
+                           commonType->toString(), field->type->toString());
+    }
+    if (Value* decl = field->getDeclarationSymbol()) {
+      enforcePrivateMemberReadable(node->getSpan(), decl);
+      markValueRead(decl);
+      // An assignment through the union may only target fields every member lets it change.
+      if (resolvedSymbol == nullptr || !decl->getMutability()) {
+        resolvedSymbol = decl;
+      }
+    }
+  }
+  rightLit->setResolvedSymbol(resolvedSymbol);
+  result = std::make_unique<Value>(commonType);
 }
 
 auto Typechecker::constructorLookupTypes(Type* classType, const std::vector<Type*>& argTypes)
@@ -1904,10 +1948,10 @@ auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   }
   if (base->is(BaseType::TY_UNION)) {
     if (fc == nullptr) {
-      throw TypeCheckError(node->getSpan(),
-                           "Dot on a union requires a method call (fields are not supported)");
+      typecheckDotUnionFieldAccess(result, base, node);
+    } else {
+      typecheckDotUnionMethodCall(result, base, node, fc);
     }
-    typecheckDotUnionMethodCall(result, base, node, fc);
     return narrowed();
   }
   if (base->is(BaseType::TY_ARRAY)) {

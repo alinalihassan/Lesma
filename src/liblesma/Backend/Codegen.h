@@ -1161,6 +1161,16 @@ protected:
                                     const std::vector<lesma::Value*>& args,
                                     const std::vector<lesma::Type*>& explicitTypeArgs)
       -> std::unique_ptr<lesma::Value>;
+  /** `unionValue.field` (an assignment's target too) when every member is a class with it. */
+  auto emitUnionClassFieldAccess(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                 lesma::Value* unionValue, const std::string& fieldName,
+                                 llvm::SMRange fieldSpan) -> std::unique_ptr<lesma::Value>;
+  /** Switches on the union's tag, runs \p emitForMember on each member's object and merges the
+   *  results (void when the members' results are). */
+  auto emitUnionClassMemberDispatch(
+      llvm::SMRange span, lesma::Value* unionValue, const char* blockPrefix,
+      const std::function<std::unique_ptr<lesma::Value>(lesma::Value*)>& emitForMember)
+      -> std::unique_ptr<lesma::Value>;
   auto callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                         lesma::Value* receiver, const std::string& methodName,
                         const std::vector<lesma::Value*>& args = {},

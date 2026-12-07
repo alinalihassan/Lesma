@@ -1347,6 +1347,7 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
       }
     }
     Type* lhsType = (result = lhs->accept(*this))->getType();
+    rejectImmutableFieldAssignment(node, dotLhs);
     Type* targetType = assignmentStorageTypeForDotLhs(result, dotLhs, lhsType);
     checkAssignmentToStorage(result, node, targetType,
                              {.kind = "field",
@@ -1437,6 +1438,38 @@ auto Typechecker::visit(const Assignment* node) -> std::unique_ptr<lesma::Value>
     return result;
   }
   throw TypeCheckError(node->getSpan(), "Invalid assignment target");
+}
+
+auto Typechecker::rejectImmutableFieldAssignment(const Assignment* node, const DotOp* lhs) const
+    -> void {
+  auto* rightLit = llvm::dyn_cast_if_present<Literal>(lhs->getRight());
+  Value* field = rightLit != nullptr ? rightLit->getResolvedSymbol() : nullptr;
+  if (field == nullptr || field->getDeclarationKind() != ValueDeclarationKind::PROPERTY ||
+      field->getMutability()) {
+    return;
+  }
+  Type* owner = field->getMemberDeclaredInClass();
+  Field* staticField =
+      owner != nullptr ? TypeUtils::findStaticFieldInClass(owner, rightLit->getValue()) : nullptr;
+  if (staticField != nullptr && staticField->getDeclarationSymbol() == field) {
+    throw TypeCheckError(node->getSpan(),
+                         "Cannot assign to immutable static field {}: it gets its value where it "
+                         "is declared",
+                         rightLit->getValue());
+  }
+  // A `let` field gets its value once: from its default, or from a constructor of its class
+  // through `self` (not from a lambda written there, which may run later).
+  auto* receiver = llvm::dyn_cast_if_present<Literal>(lhs->getLeft());
+  bool const inConstructor = currentClassType != nullptr && currentFunction != nullptr &&
+                             currentFunction->getName() == "new";
+  if (inConstructor && receiver != nullptr && receiver->getType() == TokenType::IDENTIFIER &&
+      receiver->getValue() == "self") {
+    return;
+  }
+  throw TypeCheckError(node->getSpan(),
+                       "Cannot assign to immutable field {}: a `let` field can only be set by "
+                       "its class's constructor, through `self`",
+                       rightLit->getValue());
 }
 
 auto Typechecker::typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& result,

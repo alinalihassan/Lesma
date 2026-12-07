@@ -1,0 +1,13 @@
+class Cell {
+  let value: int
+  var reset: func() = func() {}
+
+  func new(value: int) {
+    self.value = value
+    self.reset = func() {
+      self.value = 0
+    }
+  }
+}
+
+Cell(1).reset()

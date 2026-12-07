@@ -1,0 +1,30 @@
+// Explicit type arguments on a method called through a union go to each member's method.
+class Left {
+  func wrap<T>(value: T) -> list<T> {
+    return [value]
+  }
+  func empty<T>() -> list<T> {
+    return []
+  }
+}
+
+class Right {
+  func wrap<T>(value: T) -> list<T> {
+    return [value, value]
+  }
+  func empty<T>() -> list<T> {
+    return []
+  }
+}
+
+func sizes(side: Left | Right) -> int {
+  let numbers = side.wrap<int>(7)
+  let words = side.wrap<str>("w")
+  var none = side.empty<float>()
+  none.push(1.5)
+  return numbers.len() * 100 + words.len() * 10 + none.len()
+}
+
+if sizes(Left()) != 111 or sizes(Right()) != 221 {
+  exit(1)
+}

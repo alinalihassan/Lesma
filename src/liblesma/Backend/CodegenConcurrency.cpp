@@ -360,7 +360,7 @@ auto Codegen::emitCoroutineReturn(llvm::SMRange span, lesma::Value* task, llvm::
   auto unlock = theModule->getOrInsertFunction(
       "pthread_mutex_unlock",
       llvm::FunctionType::get(builder->getInt32Ty(), {builder->getPtrTy()}, false));
-  builder->CreateCall(unlock, {builder->CreateIntToPtr(lock->getLlvmValue(), builder->getPtrTy())});
+  builder->CreateCall(unlock, {lock->getLlvmValue()});
   builder->CreateBr(coroutine->cleanupBlock);
 }
 

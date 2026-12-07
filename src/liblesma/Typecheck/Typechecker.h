@@ -623,6 +623,9 @@ class Typechecker final : public ASTVisitor {
   void tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::Value>& result,
                                              const DotOp* node, Type*& base,
                                              bool& dotLeftDenotesTypeName);
+  /** `u.field` on a union of classes that all have \p field, with one type. */
+  void typecheckDotUnionFieldAccess(std::unique_ptr<lesma::Value>& result, Type* unionTy,
+                                    const DotOp* node);
   void typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& result, Type* unionTy,
                                    const DotOp* node, FuncCall* fc);
   [[nodiscard]] auto
@@ -704,6 +707,8 @@ class Typechecker final : public ASTVisitor {
     /** For a variable: its name, which the missing-optional error names. */
     std::string_view variableName;
   };
+  /** Rejects `x.f = v` (and compound forms) on a `let` field outside its class's constructor. */
+  auto rejectImmutableFieldAssignment(const Assignment* node, const DotOp* lhs) const -> void;
   /** `target = v`, `target op= v` or `target ??= v` for storage of type \p targetType. */
   void checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result, const Assignment* node,
                                 Type* targetType, const AssignmentTarget& target);

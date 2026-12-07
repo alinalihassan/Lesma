@@ -60,8 +60,8 @@ Use these Lesma types in `func extern` signatures:
 | no return value (`void`) | leave out `->`, or write `-> void` |
 
 C's `int` is 32 bits, but Lesma's `int` is 64: declaring a C `int` parameter as `int` is a common
-mistake. `float32` values can be made from integers (`4 as float32`), but a `float` cannot be
-converted to `float32` yet.
+mistake. Convert to `float32` with `as`, from an integer or a `float` (`4 as float32`,
+`ratio as float32`), and back to `float` the same way.
 
 C structs and unions have no Lesma equivalent; pass a pointer to memory you lay out yourself, as
 described under [Pointers](#pointers).

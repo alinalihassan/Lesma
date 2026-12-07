@@ -1,0 +1,12 @@
+class Node {
+  let value: int
+
+  func new(value: int, other: Node?) {
+    self.value = value
+    if other is Node {
+      other.value = value
+    }
+  }
+}
+
+Node(1, null)

@@ -1284,11 +1284,8 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   if (from->is(BaseType::TY_VOID)) {
     return to->is(BaseType::TY_VOID);
   }
-  if (to->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT})) {
+  if (to->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32})) {
     return from->is(BaseType::TY_INT) || from->isFloatingPoint();
-  }
-  if (to->is(BaseType::TY_FLOAT32)) {
-    return from->is(BaseType::TY_INT) || from->is(BaseType::TY_FLOAT32);
   }
   if (to->is(BaseType::TY_STRING)) {
     return from->is(BaseType::TY_STRING) ||
