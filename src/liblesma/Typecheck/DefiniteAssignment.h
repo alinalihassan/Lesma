@@ -55,6 +55,9 @@ private:
   using Scope = std::unordered_map<std::string, const VarDecl*>;
 
   std::vector<Scope> scopes;
+  /// How many entries of \c scopes are variables without a value: while there are none, nothing
+  /// is recorded or looked up (most code has none).
+  size_t withoutValueCount = 0;
   /// scopes[0 .. functionBoundary) belong to code around the named function being checked.
   size_t functionBoundary = 0;
   std::string functionName;
@@ -77,6 +80,8 @@ private:
   [[nodiscard]] static auto callsExit(const Statement* statement) -> bool;
 
   auto declare(const std::string& name, const VarDecl* withoutValue = nullptr) -> void;
+  /** Leaves the innermost scope. */
+  auto popScope() -> void;
   /** The variable \p name names when it was declared without a value (innermost scope first),
    *  and whether that is outside the function being checked. */
   [[nodiscard]] auto find(const std::string& name) const -> std::pair<const VarDecl*, bool>;
