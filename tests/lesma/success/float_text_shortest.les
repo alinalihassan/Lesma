@@ -1,0 +1,37 @@
+// A float's text (interpolation, print, list.str) is the shortest that reads back as the same
+// number, laid out like %g: an exponent below 1e-4 and from 1e16 on. Float literals take the
+// nearest double, subnormals and overflow included.
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+check("${3.14159265}", "3.14159265", 1)
+check("${0.1 + 0.2}", "0.30000000000000004", 2)
+check("${1.0 / 3.0}", "0.3333333333333333", 3)
+check("${100.0}", "100", 4)
+check("${1234567.0}", "1234567", 5)
+check("${1e15}", "1000000000000000", 6)
+check("${1e16}", "1e+16", 7)
+check("${1.5e300}", "1.5e+300", 8)
+check("${0.0001}", "0.0001", 9)
+check("${0.00001234}", "1.234e-05", 10)
+check("${-2.5}", "-2.5", 11)
+check("${0.0}", "0", 12)
+check("${-0.0}", "-0", 13)
+check("${1.0 / 0.0}", "inf", 14)
+check("${-1.0 / 0.0}", "-inf", 15)
+check("${0.0 / 0.0}", "nan", 16)
+// Subnormals, the extremes, and a power of two whose 16-digit rounding does not read back.
+check("${5e-324}", "5e-324", 17)
+check("${2.2250738585072014e-308}", "2.2250738585072014e-308", 18)
+check("${1.7976931348623157e308}", "1.7976931348623157e+308", 19)
+check("${7.120236347223045e-307}", "7.120236347223045e-307", 20)
+check("${1e400}", "inf", 21)
+check("${9007199254740993.0}", "9007199254740992", 22)
+let values = [0.5, 2.25, 1e-7]
+check("${values}", "[0.5, 2.25, 1e-07]", 23)
+let maybe: float? = 0.1
+check("${maybe}", "0.1", 24)

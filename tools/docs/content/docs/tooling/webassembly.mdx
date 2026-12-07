@@ -16,13 +16,14 @@ its host through a small set of imports, so the same file runs in a browser and 
 
 ## Running a module
 
-The Lesma repository has the host side in `tools/wasm/`: two JavaScript modules with no
-dependencies.
+The host side is two JavaScript modules with no dependencies, `run.mjs` and `runtime.mjs`. They
+are in `lib/lesma/wasm/` in a [release](/docs/getting-started/install) (`~/.lesma/lib/lesma/wasm/`
+when installed with the script), and in `tools/wasm/` in the repository.
 
 In Node (24 or newer):
 
 ```bash
-node tools/wasm/run.mjs app.wasm arg1 arg2
+node ~/.lesma/lib/lesma/wasm/run.mjs app.wasm arg1 arg2
 ```
 
 The program's `args()` returns `["arg1", "arg2"]`.

@@ -832,6 +832,10 @@ protected:
       -> std::unique_ptr<lesma::Value>;
   auto emitOptionalEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;
+  /** `a == b` / `!=` on two tuples: element by element, each as its own `==` / `!=`. Null when
+   *  the operands are not both tuples. */
+  auto emitTupleEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
+      -> std::unique_ptr<lesma::Value>;
   /** The i1 "is null" test of an optional value (a tagged union with a null arm). */
   auto emitOptionalIsNull(lesma::Value* optional) -> llvm::Value*;
   /** `and` / `or` after \p left is lowered: branch to the right operand only when needed. */
@@ -1202,7 +1206,8 @@ protected:
    */
   [[nodiscard]] auto llvmGlobalForClassStaticField(lesma::Type* classTy,
                                                    const std::string& fieldName) -> llvm::Value*;
-  /** The first symbol of the current scope named \p name (not an import's when \p skipImports). */
+  /** The first symbol of the current scope named \p name (not a method, nor an import's when
+   *  \p skipImports). */
   auto findScopeSymbol(const std::string& name, bool skipImports) -> Value*;
   /** Start emitting \p f, the body of \p value: defer and ARC frames, an entry block. */
   auto beginFunctionBody(lesma::Value* value, llvm::Function* f) -> void;
@@ -1435,6 +1440,13 @@ protected:
   /** A new 80-byte C string holding \p value printed with \p format. */
   auto emitSnprintfToCstr(const char* format, llvm::Value* value, const llvm::Twine& bufName)
       -> llvm::Value*;
+  /** `__lesma_float_text(out, x)`: writes into the 32-byte buffer `out` the shortest decimal
+   *  text that reads back as the double `x` (as JavaScript, Python and Swift print floats). */
+  auto getOrCreateFloatTextFunction() -> llvm::Function*;
+  /** Bytes `__lesma_float_text` may write ("-1.2345678901234567e-308" and its NUL fit). */
+  static constexpr uint64_t FLOAT_TEXT_BUFFER_SIZE = 32U;
+  /** The text of the double \p value (`__lesma_float_text`) in a malloc'd buffer. */
+  auto emitFloatTextToCstr(llvm::Value* value, const llvm::Twine& bufName) -> llvm::Value*;
   /** Text for an optional: \p some of its payload, or \p none when it is null, met in a phi. */
   auto emitOptionalText(lesma::Value* optional, lesma::Type* payloadTy,
                         llvm::function_ref<llvm::Value*(std::unique_ptr<lesma::Value>)> some,

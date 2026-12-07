@@ -119,6 +119,31 @@ null
 an object with 1 key
 ```
 
+Strings may use every JSON escape. `\uXXXX` becomes the character's UTF-8 bytes, and a surrogate pair such as `\ud83d\ude00` is one character:
+
+```les
+from json import Json
+
+match Json.parseArray("[\"caf\\u00e9\", \"\\ud83d\\ude00\", \"tab\\tstop\"]") {
+  Result.Ok(items) => {
+    for item in items {
+      if item is str {
+        print(item)
+      }
+    }
+  }
+  Result.Err(err) => print(err)
+}
+```
+
+```text
+café
+😀
+tab	stop
+```
+
+A surrogate without its other half becomes `�` (U+FFFD), since it has no UTF-8 form. `\u0000` is an error: a `str` cannot hold a zero byte.
+
 ## Parse errors
 
 Invalid input gives a `JsonErr` that says what was wrong and at which byte:
@@ -177,7 +202,29 @@ match Json.stringify(project) {
 {"name":"Lesma","stars":42,"ratio":0.5,"active":true,"license":null,"tags":["llvm","compiler"],"owner":{"name":"Ada"}}
 ```
 
-Keys keep their insertion order, and the output is compact, with no spaces or line breaks. Quotes, backslashes, tabs and line breaks inside strings are escaped.
+Keys keep their insertion order, and the output is compact, with no spaces or line breaks. Quotes, backslashes and control characters inside strings are escaped (`\n`, `\t`, `\u001b`); other characters are written as they are. A float is written as the shortest text that reads back as the same number, so `3.14159265` stays `3.14159265`. `nan` and the infinities have no JSON spelling: writing one gives an error.
+
+Pass a number of spaces as a second argument to put each value on its own line, indented by its depth:
+
+```les
+from json import Json, JsonValue
+
+let config: dict<str, JsonValue> = {"name": "demo", "ports": [8080, 8081], "debug": false}
+print(Json.stringify(config, 2).unwrapOr("{}"))
+```
+
+```text
+{
+  "name": "demo",
+  "ports": [
+    8080,
+    8081
+  ],
+  "debug": false
+}
+```
+
+`Json.write(path, value, indent)` takes the same argument.
 
 To build JSON step by step, start from an empty dict and assign the fields:
 
@@ -291,12 +338,6 @@ a user needs a name and an age
 
 `JsonErr(message)` creates an error with your own message, which is what callers see when decoding fails.
 
-## Limitations
-
-- String escapes `\"`, `\\`, `\/`, `\n`, `\r` and `\t` are supported. `\uXXXX`, `\b` and `\f` are not, and parsing text that contains them fails with `Unsupported escape`.
-- Floats are written with six significant digits, so `3.14159265` comes out as `3.14159`. Store values that need more precision as strings or scaled integers.
-- There is no pretty-printed output.
-
 ## API summary
 
 | Function | Result |
@@ -306,8 +347,9 @@ a user needs a name and an age
 | `Json.parseArray(text)` | `Result<list<JsonValue>, JsonErr>` |
 | `Json.parse<T>(text)` | `Result<T, JsonErr>` through `T.decode` |
 | `Json.stringify(value)` | `Result<str, JsonErr>` for a dict, a list, a `JsonRoot` or a `Serializable` |
+| `Json.stringify(value, indent)` | The same, one value per line, indented by `indent` spaces per level |
 | `Json.read(path)`, `Json.readObject(path)`, `Json.readArray(path)`, `Json.read<T>(path)` | Like the `parse` functions, reading the text from a file |
-| `Json.write(path, value)` | `Result<bool, JsonErr>`: stringifies `value` and writes it to `path` |
+| `Json.write(path, value)`, `Json.write(path, value, indent)` | `Result<bool, JsonErr>`: stringifies `value` and writes it to `path` |
 
 | Type | What it is |
 | --- | --- |

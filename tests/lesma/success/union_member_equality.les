@@ -1,0 +1,39 @@
+// `==`, `!=` and value match between a union and a value of one of its member types: equal when
+// the union holds that member and the values are equal as that type (a str by content).
+from json import Json, JsonValue
+
+enum Color {
+  Red
+  Green
+}
+let u: int | str = "x"
+print(u == "x")
+print(u != "x")
+print(u == "y")
+print(u == 3)
+let v: int | str = 3
+print(v == "x")
+print(v != "x")
+let w: str? = "a"
+print(w == "a")
+print(w != "b")
+let c: Color | int = Color.Green
+print(c == Color.Green)
+print(c == Color.Red)
+func kind(value: JsonValue) -> str {
+  return match value {
+    "yes" => "affirmative"
+    true => "true"
+    1 => "one"
+    null => "nothing"
+    _ => "other"
+  }
+}
+match Json.parseArray("[\"yes\", true, 1, null, 2.5, \"no\"]") {
+  Result.Ok(items) => {
+    for item in items {
+      print(kind(item))
+    }
+  }
+  Result.Err(e) => print(e)
+}

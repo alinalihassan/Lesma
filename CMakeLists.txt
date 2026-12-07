@@ -351,6 +351,9 @@ if (LESMA_WASM_TARGET)
     file(GLOB LESMA_WASM_RUNTIME_LIBS "${LESMA_WASM_RUNTIME_DIR}/wasm/*")
     file(COPY ${LESMA_WASM_RUNTIME_LIBS} DESTINATION "${CMAKE_BINARY_DIR}/lesma-runtime/wasm")
     install(FILES ${LESMA_WASM_RUNTIME_LIBS} DESTINATION lib/lesma/runtime/wasm)
+    # The host that runs such a program (node lib/lesma/wasm/run.mjs app.wasm), or embeds it in a page.
+    install(FILES "${PROJECT_SOURCE_DIR}/tools/wasm/run.mjs" "${PROJECT_SOURCE_DIR}/tools/wasm/runtime.mjs"
+            DESTINATION lib/lesma/wasm)
     set(LESMA_WASM_RUNTIME ON)
   else ()
     message(STATUS "No WebAssembly runtime in ${LESMA_WASM_RUNTIME_DIR}: `lesma compile --target wasm` cannot link (run scripts/build-wasm-runtime.sh)")

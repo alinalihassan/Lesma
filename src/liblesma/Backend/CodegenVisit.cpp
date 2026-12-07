@@ -128,9 +128,11 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
 auto Codegen::findScopeSymbol(const std::string& name, bool skipImports) -> Value* {
   for (Value* symbol : scope->getSymbols()) {
     // A module scope also names what its imports export (the prelude's `list.len` makes a
-    // `len` import symbol): `let len = 3` declares a variable, not that.
-    if (symbol->getName() == name && (!skipImports || symbol->getType() == nullptr ||
-                                      !symbol->getType()->is(BaseType::TY_IMPORT))) {
+    // `len` import symbol): `let len = 3` declares a variable, not that. Nor is a method
+    // (`Shape.area`) what a bare name declares.
+    if (symbol->getName() == name && SymbolTable::isReachableByBareName(symbol) &&
+        (!skipImports || symbol->getType() == nullptr ||
+         !symbol->getType()->is(BaseType::TY_IMPORT))) {
       return symbol;
     }
   }
@@ -1274,9 +1276,13 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
         auto rhsValue = node->getRightHandSide()->accept(*this);
         return setElement(rhsValue.get());
       }
+      // The read only borrows the index: the write below uses it again (a `str` key released
+      // by the read was freed before `d["k"] += 1` stored through it).
+      Value borrowedIndex(*indexValue);
+      borrowedIndex.setArcOwnedValue(false);
       auto currentElem =
           callMethodByName(result, node->getSpan(), baseValue.get(),
-                           std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {indexValue.get()});
+                           std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {&borrowedIndex});
       if (isCompound) {
         auto rhsValue = node->getRightHandSide()->accept(*this);
         auto newValue = emitCompoundSubscriptNewValue(result, node->getSpan(), assignOp,
@@ -1299,9 +1305,13 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
       builder->SetInsertPoint(assignBlock);
       auto rhsValue = node->getRightHandSide()->accept(*this);
       auto valueToSet = cast(result, node->getSpan(), rhsValue.get(), optionalType);
-      result = setElement(valueToSet.get());
+      // Only this branch writes, so the index is released after the branches meet.
+      result = callMethodByName(result, node->getSpan(), baseValue.get(),
+                                std::string{OperatorUtils::SUBSCRIPT_SET_NAME},
+                                {&borrowedIndex, valueToSet.get()});
       builder->CreateBr(mergeBlock);
       builder->SetInsertPoint(mergeBlock);
+      releaseOwnedTemporary(indexValue.get());
       return makeVoidValue();
     }
   }

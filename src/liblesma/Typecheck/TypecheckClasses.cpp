@@ -10,9 +10,11 @@
 #include <vector>
 
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/SMLoc.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
 
 #include "Typechecker.h"
@@ -205,6 +207,7 @@ void Typechecker::registerEnumSyntheticMembers(const Enum* node, Type* enumTypeP
                               ValueDeclarationKind::METHOD, variant->getDeclarationSpan());
     ctorSym->setExported(node->isExported());
     ctorSym->setStaticMethod(true);
+    ctorSym->setEnumVariantConstructor(true);
     ctorSym->setMemberDeclaredInClass(enumTypePtr);
     outerScope->insertSymbol(std::move(ctorSym));
   }
@@ -812,7 +815,19 @@ auto Typechecker::visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> 
   }
 
   // Second pass: resolve requirement signatures (may reference classes declared later in the file).
-  auto savedTraitGenerics = currentGenericTypes;
+  declareTraitMethodSignatures(result, node);
+  return result;
+}
+
+auto Typechecker::declareTraitMethodSignatures(std::unique_ptr<lesma::Value>& result,
+                                               const TraitDecl* node) -> void {
+  if (!traitsWithMethodSignatures.insert(node).second) {
+    return;
+  }
+  // Resolved as at the trait's declaration, whatever code needs them first.
+  auto savedTraitGenerics = std::exchange(currentGenericTypes, {});
+  llvm::scope_exit restoreGenerics(
+      [this, &savedTraitGenerics] { currentGenericTypes = std::move(savedTraitGenerics); });
   for (const auto& p : node->getGenericParamDecls()) {
     currentGenericTypes[p.name] = cacheType(std::make_unique<Type>(p.name));
   }
@@ -828,8 +843,20 @@ auto Typechecker::visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> 
           buildMethodFunctionType(result, req, traitTy));
     }
   }
-  currentGenericTypes = std::move(savedTraitGenerics);
-  return result;
+}
+
+auto Typechecker::declareTraitMethodSignaturesEarly(const TraitDecl* node) -> bool {
+  std::unique_ptr<lesma::Value> result;
+  // Traits are declared at the top level: resolve the signatures there, not in the caller's scope.
+  llvm::SaveAndRestore<SymbolTable*> const atTopLevel(scope, rootScope.get());
+  try {
+    declareTraitMethodSignatures(result, node);
+    return true;
+  } catch (const TypeCheckError& /*err*/) {
+    traitsWithMethodSignatures.erase(node);
+    traitMethodSignatures.erase(node->getIdentifier());
+    return false;
+  }
 }
 
 auto Typechecker::buildMethodFunctionType(std::unique_ptr<lesma::Value>& result, FuncDecl* decl,

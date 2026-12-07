@@ -301,9 +301,7 @@ export func sign(value: float) -> float {
 
 /** Returns true when x is nan. */
 export func isNan(x: float) -> bool {
-  // Written as not (x == x): the compiler currently lowers float != to an ordered comparison,
-  // which is false for nan.
-  return not (x == x)
+  return x != x
 }
 
 /** Returns true when x is positive or negative infinity. */

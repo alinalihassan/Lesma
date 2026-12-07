@@ -1,0 +1,42 @@
+// NaN is unequal to everything, itself included, on every comparison path: plain floats,
+// optionals, unions, enum payloads, generic code; math.isNan is `x != x`.
+import math
+
+enum Reading {
+  Value(float)
+}
+
+func differ<T>(a: T, b: T) -> bool {
+  return a != b
+}
+
+func same<T>(a: T, b: T) -> bool {
+  return a == b
+}
+
+func expect(condition: bool, code: int) {
+  if not condition {
+    print("check ${code} failed")
+    exit(code)
+  }
+}
+
+let nan = 0.0 / 0.0
+expect(nan != nan, 1)
+expect(not (nan == nan), 2)
+let maybe: float? = nan
+expect(maybe != nan, 3)
+expect(not (maybe == nan), 4)
+let either: int | float = nan
+expect(either != nan, 5)
+expect(not (either == nan), 6)
+expect(Reading.Value(nan) != Reading.Value(nan), 7)
+expect(differ(nan, nan), 8)
+expect(not same(nan, nan), 9)
+expect(not [nan].contains(nan), 10)
+expect(math.isNan(nan), 11)
+expect(not math.isNan(1.0), 12)
+expect(not math.isNan(math.inf), 13)
+expect(math.isNan(math.nan), 14)
+let one = 1.0
+expect(not (one != one), 15)

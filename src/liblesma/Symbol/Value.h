@@ -193,6 +193,10 @@ public:
 
   [[nodiscard]] auto isStaticMethod() const -> bool { return staticMethod; }
   auto setStaticMethod(bool v) -> void { staticMethod = v; }
+  /** The constructor of an enum variant (`Shape.Circle`): the one member a bare name reaches
+   *  (`Circle(1.0)`, `Ok(1)`). */
+  [[nodiscard]] auto isEnumVariantConstructor() const -> bool { return enumVariantConstructor; }
+  auto setEnumVariantConstructor(bool v) -> void { enumVariantConstructor = v; }
 
 private:
   std::string name;
@@ -223,6 +227,7 @@ private:
   bool arcOwnedValue = false;
   bool closureCalleeUsesEnvParameter = false;
   bool staticMethod = false;
+  bool enumVariantConstructor = false;
   /** Top-level variable read or written inside a function (needs module storage). */
   bool referencedFromFunction = false;
   bool loopVariable = false;

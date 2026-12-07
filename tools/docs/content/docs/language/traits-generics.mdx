@@ -49,8 +49,9 @@ print(totalArea([Circle(1.0), Square(2.0)]))
 7.14159
 ```
 
-A trait can be used as a type, as `list<HasArea>` is here: the value can be any class that
-implements the trait, and calls go to that class's method.
+A trait can be used as a type, as `list<HasArea>` is here or in `let s: HasArea = Square(3.0)`:
+the value can be any class that implements the trait, and calls (`s.area()`) go to that class's
+method.
 
 Leaving out a method is an error at the class:
 
@@ -60,12 +61,6 @@ Error: Class Circle does not implement trait method 'area' required by HasArea
 
 Traits are explicit. A class that happens to have an `area()` method but does not say
 `impl HasArea` is not a `HasArea`.
-
-<Callout type="warn">
-Calling a method through a trait-typed variable declared at the top level of a file fails to
-compile (`Method 'area' not found on trait 'HasArea'`). Trait-typed parameters, and variables inside
-functions, work.
-</Callout>
 
 ### Default methods
 

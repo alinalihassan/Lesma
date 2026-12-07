@@ -54,12 +54,15 @@ auto Typechecker::expectedEnumSpecialization(Type* enumType) const -> Type* {
   return templateOrSelf(shape)->isEqual(templateOrSelf(enumType)) ? shape : nullptr;
 }
 
-auto Typechecker::traitMethodOverloads(const std::string& traitName,
-                                       const std::string& methodName) const
+auto Typechecker::traitMethodOverloads(const std::string& traitName, const std::string& methodName)
     -> const std::vector<Type*>* {
   auto traitIt = traitMethodSignatures.find(traitName);
   if (traitIt == traitMethodSignatures.end()) {
-    return nullptr;
+    auto declIt = traitRegistry.find(traitName);
+    if (declIt == traitRegistry.end() || !declareTraitMethodSignaturesEarly(declIt->second)) {
+      return nullptr;
+    }
+    traitIt = traitMethodSignatures.find(traitName);
   }
   auto methodIt = traitIt->second.find(methodName);
   return methodIt != traitIt->second.end() && !methodIt->second.empty() ? &methodIt->second
@@ -182,18 +185,30 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
   if (base->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     const std::vector<Type*>* overloads =
         traitMethodOverloads(traitExistentialBaseName(base->getDisplayName()), methodName);
-    Type* matched = overloads != nullptr
-                        ? selectBestFunctionTypeMatch(*overloads, lookupArgTypes(base))
-                        : nullptr;
-    if (matched == nullptr) {
+    if (overloads == nullptr) {
       return {};
     }
-    Type* ret = matched->getReturnType();
-    if (auto envIt = specializedTraitExistentialEnv.find(base);
-        envIt != specializedTraitExistentialEnv.end() && ret != nullptr) {
-      ret = substituteInType(ret, envIt->second);
+    auto envIt = specializedTraitExistentialEnv.find(base);
+    if (envIt == specializedTraitExistentialEnv.end()) {
+      Type* matched = selectBestFunctionTypeMatch(*overloads, lookupArgTypes(base));
+      return {matched != nullptr ? matched->getReturnType() : nullptr, nullptr, {}};
     }
-    return {ret, nullptr, {}};
+    // `Boxed<int>`: the requirements are declared on `Boxed` (`get(self: *Boxed) -> T`); match
+    // the arguments against them with the trait's type arguments substituted.
+    std::vector<Type*> requirements;
+    for (Type* overload : *overloads) {
+      const std::vector<Field*> params = overload->getFields();
+      if (!params.empty() && params[0]->name == "self") {
+        requirements.push_back(substituteInType(overload, envIt->second));
+      }
+    }
+    std::vector<Type*> args;
+    args.reserve(argTypes.size());
+    for (Type* argType : argTypes) {
+      args.push_back(typeAsPtrIfClassForOverload(argType));
+    }
+    Type* matched = selectBestFunctionTypeMatchTail(requirements, args);
+    return {matched != nullptr ? matched->getReturnType() : nullptr, nullptr, {}};
   }
   if (!base->is(BaseType::TY_CLASS) && !base->is(BaseType::TY_ENUM)) {
     return {};
@@ -858,16 +873,21 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
 
   const std::string& name = fc->getName();
   std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
-  Value* func = importScope->lookupFunction(name, argTypes);
+  // A module's functions, not its types' methods: `json.parse` is not `json.Json.parse`.
+  Value* func = importScope->lookupFreeFunction(name, argTypes);
   // `m.f([1, 2])` with `f(xs: list<uint8>)`: type the literal by f's parameter, as for an
   // unqualified call.
   if (func == nullptr && retypeLiteralArgsForCandidates(
-                             result, fc, importScope->functionsNamedInChain(name), argTypes)) {
-    func = importScope->lookupFunction(name, argTypes);
+                             result, fc, importScope->freeFunctionsNamedInChain(name), argTypes)) {
+    func = importScope->lookupFreeFunction(name, argTypes);
   }
   if (func == nullptr) {
     Value* sym = importScope->lookup(name);
     Type* symType = sym != nullptr ? sym->getType() : nullptr;
+    if (sym == nullptr) {
+      throw TypeCheckError(fc->getSpan(), "Function '{}' not found in module `{}`", name,
+                           pathIt->first);
+    }
     if (symType == nullptr ||
         !symType->isOneOf({BaseType::TY_FUNCTION, BaseType::TY_CLASS, BaseType::TY_ENUM})) {
       visitCallArgumentsIgnoringResult(fc);
@@ -1382,11 +1402,11 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
     importStub = sym;
     if (importedScope != nullptr) {
       sym = importedScope->lookup(importedName);
-      callee = importedScope->lookupFunction(importedName, argTypes);
+      callee = importedScope->lookupFreeFunction(importedName, argTypes);
       if (callee == nullptr &&
           retypeLiteralArgsForCandidates(
-              result, node, importedScope->functionsNamedInChain(importedName), argTypes)) {
-        callee = importedScope->lookupFunction(importedName, argTypes);
+              result, node, importedScope->freeFunctionsNamedInChain(importedName), argTypes)) {
+        callee = importedScope->lookupFreeFunction(importedName, argTypes);
       }
       funcCallResolvedViaImportedNameBinding = callee != nullptr;
     }
@@ -1439,8 +1459,7 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
     }
   }
   if (callee == nullptr && maybeRetypeCallArgsForStringLiteralOverload(result, node, argTypes)) {
-    callee = scope->lookupFunction(name, argTypes, FunctionLookupKind::VALUE, nullptr, nullptr,
-                                   explicitGenericArity(node));
+    callee = scope->lookupFreeFunction(name, argTypes, explicitGenericArity(node));
     if (callee == nullptr) {
       Value* classSym = scope->lookupStruct(name);
       if (classSym == nullptr && importedScope != nullptr) {
@@ -1460,8 +1479,8 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
       }
     }
     if (callee == nullptr && importedScope != nullptr) {
-      callee = importedScope->lookupFunction(importedName, argTypes, FunctionLookupKind::VALUE,
-                                             nullptr, nullptr, explicitGenericArity(node));
+      callee =
+          importedScope->lookupFreeFunction(importedName, argTypes, explicitGenericArity(node));
       funcCallResolvedViaImportedNameBinding = callee != nullptr;
     }
   }
@@ -1530,12 +1549,11 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   }
 
   SymbolTable* importedScope = nullptr;
-  Value* callee = scope->lookupFunction(name, argTypes, FunctionLookupKind::VALUE, nullptr, nullptr,
-                                        explicitGenericArity(node));
+  Value* callee = scope->lookupFreeFunction(name, argTypes, explicitGenericArity(node));
   if (callee == nullptr && !importedNameToSource.contains(name) &&
-      retypeLiteralArgsForCandidates(result, node, scope->functionsNamedInChain(name), argTypes)) {
-    callee = scope->lookupFunction(name, argTypes, FunctionLookupKind::VALUE, nullptr, nullptr,
-                                   explicitGenericArity(node));
+      retypeLiteralArgsForCandidates(result, node, scope->freeFunctionsNamedInChain(name),
+                                     argTypes)) {
+    callee = scope->lookupFreeFunction(name, argTypes, explicitGenericArity(node));
   }
   bool funcCallResolvedViaImportedNameBinding = false;
   if (callee == nullptr &&

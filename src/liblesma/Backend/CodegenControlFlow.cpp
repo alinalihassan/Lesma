@@ -716,32 +716,26 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
       }
     }
   } else {
-    // Whether the scrutinee equals a pattern's value.
-    auto emitValueMatchEquals = [&](Value* patternValue) -> llvm::Value* {
+    // Whether the scrutinee equals a pattern's value: exactly `scrutinee == pattern` (the
+    // typechecker checks the pattern as that comparison), so every type `==` takes matches by
+    // value: unions, optionals, tuples, enums, classes through their `==` operator.
+    auto emitValueMatchEquals = [&](const MatchArm& arm,
+                                    std::unique_ptr<Value> patternValue) -> llvm::Value* {
       if (patternValue == nullptr || patternValue->getType() == nullptr) {
-        throw CodegenError(node->getSpan(), "Invalid value match comparison");
+        throw CodegenError(arm.pattern.span, "Invalid value match comparison");
       }
-      llvm::Value* left = scrutinee->getLlvmValue();
-      llvm::Value* right =
-          cast(result, node->getSpan(), patternValue, scrutineeType)->getLlvmValue();
-      // As `==`: enums by variant and payload, a class through its `==` operator (a `str`
-      // pattern compared pointers here, so no string arm ever matched).
-      if (scrutineeType->is(BaseType::TY_ENUM) ||
-          scrutineeType->isOneOf({BaseType::TY_PTR, BaseType::TY_CLASS, BaseType::TY_STRING})) {
-        if (llvm::Value* equal =
-                emitValuesEqual(result, node->getSpan(), scrutineeType, left, right)) {
-          return equal;
-        }
-        return builder->CreateICmpEQ(left, right, "match.eq.ptr");
+      BinaryOp const equality(arm.pattern.span, nullptr, TokenType::EQUAL_EQUAL, nullptr);
+      // Each arm borrows the scrutinee; it is released once an arm has run.
+      auto borrowedScrutinee = std::make_unique<Value>(*scrutinee);
+      borrowedScrutinee->setArcOwnedValue(false);
+      auto equal =
+          emitBinaryOpOnValues(&equality, std::move(borrowedScrutinee), std::move(patternValue));
+      if (equal == nullptr || equal->getLlvmValue() == nullptr ||
+          !equal->getLlvmValue()->getType()->isIntegerTy(1)) {
+        throw CodegenError(arm.pattern.span, "Cannot compare {} with this pattern",
+                           scrutineeType->toString());
       }
-      if (scrutineeType->isFloatingPoint()) {
-        return builder->CreateFCmpOEQ(left, right, "match.eq.float");
-      }
-      if (scrutineeType->is(BaseType::TY_INT) || scrutineeType->is(BaseType::TY_BOOL)) {
-        return builder->CreateICmpEQ(left, right, "match.eq.int");
-      }
-      throw CodegenError(node->getSpan(), "Value match is not yet supported for type {}",
-                         scrutineeType->toString());
+      return equal->getLlvmValue();
     };
 
     llvm::BasicBlock* currentTestBlock = builder->GetInsertBlock();
@@ -754,7 +748,8 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
         llvm::BasicBlock* nextBlock = createBlock("match.next", parentFn);
         builder->SetInsertPoint(currentTestBlock);
         auto patternValue = arm.pattern.valueExpr->accept(*this);
-        builder->CreateCondBr(emitValueMatchEquals(patternValue.get()), armBlock, nextBlock);
+        builder->CreateCondBr(emitValueMatchEquals(arm, std::move(patternValue)), armBlock,
+                              nextBlock);
         currentTestBlock = nextBlock;
       }
       emitArmBody(arm, armBlock, nullptr);

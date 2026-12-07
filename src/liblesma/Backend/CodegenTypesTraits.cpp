@@ -885,8 +885,16 @@ auto Codegen::emitBoxClassToExistential(lesma::Type* existentialType,
   if (!isLesmaPtrToClass(classPtrLesmaType)) {
     throw CodegenError({}, "Box to existential requires class pointer");
   }
-  llvm::GlobalVariable* wit =
-      getOrEmitWitnessTable(classPtrLesmaType->getElementType(), existentialType->getDisplayName());
+  llvm::GlobalVariable* wit = nullptr;
+  {
+    // The requirements' parameter types are written in terms of the trait's type parameters
+    // (`put(value: T)` of `Store<int>`).
+    const auto* envPtr = specializedTraitExistentialEnvFor(existentialType);
+    SpecializationScope const traitGenerics{*this,
+                                            envPtr != nullptr ? *envPtr : currentGenericTypes};
+    wit = getOrEmitWitnessTable(classPtrLesmaType->getElementType(),
+                                existentialType->getDisplayName());
+  }
   llvm::Value* boxed = llvm::UndefValue::get(getOrCreateLlvmType(existentialType));
   boxed = builder->CreateInsertValue(boxed, classPtrVal, 0U);
   return builder->CreateInsertValue(boxed, wit, 1U);
