@@ -259,7 +259,7 @@ even 2
 even 4
 ```
 
-Patterns can be values or enum variants. A value arm matches when the subject `==` the value: integer, float, `bool` and string literals (a negative number such as `-1` works too), tuples, and on a union or an optional, `null` or a value of one of its member types. A string arm matches when the text is equal. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
+Patterns can be values or enum variants. A value arm matches when the subject `==` the value: integer, float, `bool` and string literals (a negative number such as `-1` works too), tuples, list and dict literals (compared by value, so `[1, 2]` matches a list holding 1 then 2), and on a union or an optional, `null` or a value of one of its member types. A string arm matches when the text is equal. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
 
 ```les
 enum Shape {

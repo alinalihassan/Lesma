@@ -275,6 +275,30 @@ export class list<T> impl Iterable<T> {
   func operator []=(index: int, value: T) {
     __buffer_set(self.storage, index, value)
   }
+
+  /**
+   * Whether both lists have the same length and equal elements in the same order, each pair
+   * compared with the element type's `==`.
+   */
+  func operator ==(rhs: list<T>) -> bool {
+    let n = self.len()
+    if n != rhs.len() {
+      return false
+    }
+    var i: int = 0
+    while i < n {
+      if not (__buffer_get(self.storage, i) == __buffer_get(rhs.storage, i)) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+
+  /** Whether the lists differ in length or in some element. */
+  func operator !=(rhs: list<T>) -> bool {
+    return not (self == rhs)
+  }
   func map<U>(f: func(T) -> U) -> list<U> {
     var out: list<U> = []
     var i: int = 0
@@ -697,6 +721,31 @@ export class dict<K, V> impl Iterable<K> {
   }
   func isEmpty() -> bool {
     return self.len() == 0
+  }
+
+  /**
+   * Whether both dicts have the same keys, each mapped to equal values (compared with the value
+   * type's `==`). Insertion order does not matter.
+   */
+  func operator ==(rhs: dict<K, V>) -> bool {
+    let n = self.len()
+    if n != rhs.len() {
+      return false
+    }
+    var i: int = 0
+    while i < n {
+      let at = rhs.find(__buffer_get(self.keyBuf, i))
+      if at < 0 or not (__buffer_get(self.valBuf, i) == __buffer_get(rhs.valBuf, at)) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+
+  /** Whether the dicts differ in some key or value. */
+  func operator !=(rhs: dict<K, V>) -> bool {
+    return not (self == rhs)
   }
   func getOr(key: K, fallback: V) -> V {
     let i = self.find(key)

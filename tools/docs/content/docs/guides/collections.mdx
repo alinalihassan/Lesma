@@ -172,7 +172,7 @@ print(words)
 
 `reverse()` reverses a list in place and `reversed()` returns a reversed copy.
 
-The methods that compare elements (`contains`, `indexOf`, `remove`, `count` with `==`, and `sort()` and `sorted()` with `<`) work for any element type that has those operators: numbers, strings, and your own classes once they define `operator ==` or `operator <`. Calling one on a list of a class without the operator is a compile error. The versions that take a function work for every element type.
+The methods that compare elements use the element type's operators: `contains`, `indexOf`, `remove` and `count` use `==`, and `sort()` and `sorted()` use `<`. Numbers, strings and lists have both. A class compares with its own `operator ==` if it defines one and by identity otherwise. Calling `sort()` on a list of a class without `operator <` is a compile error. The versions that take a function work for every element type.
 
 ## Slicing
 
@@ -238,6 +238,51 @@ print(separate)
 ```
 
 `copy()` is shallow: a copied list of lists holds the same inner lists. `sorted()`, `reversed()`, `slice()`, `map()` and `filter()` all return new lists.
+
+## Comparing lists
+
+`==` and `!=` compare lists by value: two lists are equal when they have the same length and their elements are equal in order. Each pair of elements is compared with the element type's `==`, so lists of lists, strings, enums and tuples compare their contents too. A list of a class without `operator ==` compares those elements by identity:
+
+```les
+let a = [1, 2, 3]
+var b = [1, 2]
+print(a == b)
+b.push(3)
+print(a == b)
+print([["x"], ["y", "z"]] == [["x"], ["y", "z"]])
+let empty: list<int> = []
+print(empty == [])
+```
+
+```text
+false
+true
+true
+true
+```
+
+Because the comparison is by value, a list literal works as a `match` pattern:
+
+```les
+func describe(xs: list<int>) -> str {
+  return match xs {
+    [] => "empty"
+    [0, 0] => "origin"
+    else => "${xs.len()} numbers"
+  }
+}
+print(describe([]))
+print(describe([0, 0]))
+print(describe([3, 4, 5]))
+```
+
+```text
+empty
+origin
+3 numbers
+```
+
+Comparing lists whose elements have no `==` (functions, `any`) is a compile error.
 
 ## Printing a list
 
@@ -403,6 +448,22 @@ light
 dark
 ```
 
+Two dicts are equal (`==`) when they have the same keys and each key maps to equal values; the order the entries were added in does not matter:
+
+```les
+let a = {"x": 1, "y": 2}
+var b = {"y": 2, "x": 1}
+print(a == b)
+b["y"] = 3
+print(a == b)
+```
+
+```text
+true
+false
+```
+
+
 ## Printing a dict
 
 A dict whose keys and values can be printed prints as `{key: value, ...}`, in insertion order, with strings in quotes. `d.str()` returns the same text, and interpolation uses it too:
@@ -460,6 +521,7 @@ veg: ["leek"]
 | `remove(v)` | Remove the first element equal to `v`; whether one was found |
 | `clear()` | Remove every element |
 | `contains(v)`, `indexOf(v)`, `count(v)` | Search by `==`; `indexOf` returns `int?` |
+| `xs == ys`, `xs != ys` | Same length and equal elements in order |
 | `find(pred)`, `some(pred)`, `every(pred)` | Search with a function |
 | `sort()`, `sort(less)` | Stable sort in place, by `<` or by `less` |
 | `sorted()`, `sorted(less)` | Sorted copy |
@@ -483,6 +545,7 @@ veg: ["leek"]
 | `clear()` | Remove every entry |
 | `keys()`, `values()` | Lists of the keys or values, in insertion order |
 | `items()` | `list<(K, V)>` of the entries, in insertion order |
+| `d == e`, `d != e` | Same keys with equal values, in any order |
 | `copy()` | Shallow copy |
 | `str()` | The dict as text, as `print` shows it |
 
