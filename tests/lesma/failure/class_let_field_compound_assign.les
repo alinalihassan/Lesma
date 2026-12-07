@@ -1,0 +1,6 @@
+class Point {
+  let x: int
+}
+
+var p = Point(1)
+p.x += 1

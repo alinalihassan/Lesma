@@ -1,0 +1,3 @@
+// A lambda parameter's default must have the parameter's type.
+let f = func(x: int = "one") => x
+print(f())

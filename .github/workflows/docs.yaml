@@ -170,6 +170,10 @@ jobs:
           cp build/Web/dist/* tools/docs/public/lesma/
           rm tools/docs/public/lesma/lesma.wasm
 
+      # The playground editor's language server: the same build, driven as its worker drives it.
+      - name: Check the language server
+        run: node tools/wasm/test-lsp.mjs
+
       # The runnable examples, compiled by the compiler the Run buttons use and run in Node: every
       # page when the compiler changed, else the pages this push or pull request changed.
       - name: Check the docs examples

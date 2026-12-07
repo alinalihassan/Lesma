@@ -1,0 +1,41 @@
+// A tuple has text when its elements do: `(1, "a")`, strings quoted and escaped as in a list,
+// for `print`, interpolation and any `T: Display`.
+class Point impl Display {
+  var x: int
+
+  func str() -> str {
+    return "P${self.x}"
+  }
+}
+
+func show<T: Display>(value: T) -> str {
+  return "<${value}>"
+}
+
+let pair = (1, "a")
+if "${pair}" != "(1, \"a\")" {
+  exit(1)
+}
+if "${(true, 2.5, "q\"t")}" != "(true, 2.5, \"q\\\"t\")" {
+  exit(2)
+}
+if "${((1, 2), [3], Point(4))}" != "((1, 2), [3], P4)" {
+  exit(3)
+}
+if "${(5,)}" != "(5,)" {
+  exit(4)
+}
+if show((1, "b")) != "<(1, \"b\")>" {
+  exit(5)
+}
+let pairs = [(1, "x"), (2, "y")]
+if "${pairs}" != "[(1, \"x\"), (2, \"y\")]" {
+  exit(6)
+}
+func swapped(t: (int, str)) -> (str, int) {
+  return (t[1], t[0])
+}
+if "t = ${swapped(pair)}!" != "t = (\"a\", 1)!" {
+  exit(7)
+}
+print(pair)

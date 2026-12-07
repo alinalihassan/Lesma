@@ -14,7 +14,7 @@ class Child : Base {
   private var extra: int
 
   func new(t: int, e: int) {
-    super.new(self, t)
+    super.new(t)
     self.extra = e
   }
   overload func bump() -> int {
@@ -26,7 +26,7 @@ class Grandchild : Child {
   var bonus: int
 
   func new(t: int, e: int, b: int) {
-    super.new(self, t, e)
+    super.new(t, e)
     self.bonus = b
   }
   overload func bump() -> int {

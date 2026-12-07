@@ -2,7 +2,7 @@
 // subclass, so they carry no vtable) still dispatch to the prelude's methods.
 class Shout : str {
   func new(s: cstr) {
-    super.new(self, s)
+    super.new(s)
   }
   overload func toUpper() -> str {
     return "SHOUT"

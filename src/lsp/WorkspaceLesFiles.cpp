@@ -1,5 +1,16 @@
 #include "WorkspaceLesFiles.h"
 
+#ifdef __EMSCRIPTEN__
+
+// In a browser the workspace is the page's files: there is no Git work tree to ask (and no
+// libgit2), so the caller walks the directory.
+auto lesma::lsp_srv::tryListLesFilesViaGitRepository(std::string const& /*workspaceRoot*/)
+    -> std::optional<std::vector<std::string>> {
+  return std::nullopt;
+}
+
+#else
+
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -150,3 +161,5 @@ auto tryListLesFilesViaGitRepository(std::string const& workspaceRoot)
 }
 
 } // namespace lesma::lsp_srv
+
+#endif // __EMSCRIPTEN__

@@ -1,0 +1,2 @@
+// Each pair of elements must be comparable.
+print((1, "a") == (1, 2))

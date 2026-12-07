@@ -61,7 +61,25 @@ print(settings.keys())
 ["lang", "theme"]
 ```
 
-An argument must have the parameter's type. Integer literals adapt to a sized integer parameter (`5` for a `uint8`), but not to a `float` one: a function taking `x: float` must be called with `3.0`, not `3` (with `3` the compiler reports "Function not found", since no overload accepts an `int`).
+An argument must have the parameter's type. A number literal takes the parameter's type when it fits: `5` for a `uint8`, `3` for a `float` (it is `3.0`), `0.5` for a `float32`. A variable is not converted: pass an `int` variable to a `float` parameter with `as float`.
+
+```les
+func area(radius: float) -> float {
+  return radius * radius * 3.5
+}
+
+print(area(3))
+```
+
+```text
+31.5
+```
+
+When no function accepts the arguments, the error lists each candidate and why it does not fit:
+
+```text
+Cannot call area(radius: float) with (str): argument 1 (radius) is str, expected float
+```
 
 ### Default values
 
@@ -262,7 +280,21 @@ sum: 5
 - With `=>`, the body is a single expression and the return type is inferred from it, unless you write `-> Type` before the `=>`.
 - With a block, the return type is written as for a named function, and without one the lambda returns nothing. `return` inside the block returns from the lambda.
 
-Parameter types are always written out, and lambda parameters cannot have default values.
+Parameter types are written out, unless the parameter has a default value to take it from. Lambda parameters take defaults as a named function's do: they come after the parameters without one, and each call that leaves the argument out evaluates the default.
+
+```les
+let greet = func(name: str, greeting: str = "Hello") => "${greeting}, ${name}!"
+
+print(greet("Ada"))
+print(greet("Ada", "Welcome"))
+```
+
+```text
+Hello, Ada!
+Welcome, Ada!
+```
+
+A default belongs to the lambda, not to its type: a parameter of type `func(str, str) -> str` must be called with both arguments, whatever lambda it holds.
 
 Lambdas are most often passed straight to another function. The list methods `map`, `filter`, `reduce` and `sorted` take them:
 

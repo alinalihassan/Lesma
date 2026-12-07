@@ -69,7 +69,7 @@ export class Animal {
 
 export class Dog : Animal {
   func new(name: str) {
-    super.new(self, name + "!")
+    super.new(name + "!")
   }
 
   overload func describe(suffix: str = "?") -> str {

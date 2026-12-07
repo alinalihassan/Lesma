@@ -1,0 +1,3 @@
+// `_` must be between two digits: not doubled.
+let x = 1__000
+print(x)

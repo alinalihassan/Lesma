@@ -77,6 +77,15 @@ auto Typechecker::isStdListClassType(Type* type) const -> bool {
   return displayName == "list<T>" || displayName == "list";
 }
 
+auto Typechecker::isStdDictClassType(Type* type) const -> bool {
+  type = pointeeOrSelf(type);
+  if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
+    return false;
+  }
+  const std::string& displayName = templateOf(type)->getDisplayName();
+  return displayName == "dict<K, V>" || displayName == "dict";
+}
+
 auto Typechecker::getStdListElementType(Type* type) const -> Type* {
   if (!isStdListClassType(type)) {
     return nullptr;
@@ -856,6 +865,27 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
   inferGenericBindings(pattern, actual, bindings, span, activePairs);
 }
 
+auto Typechecker::inferGenericBindingsFromExpected(Type* pattern, Type* expected,
+                                                   std::unordered_map<std::string, Type*>& bindings,
+                                                   llvm::SMRange span) -> void {
+  if (pattern == nullptr || expected == nullptr) {
+    return;
+  }
+  std::unordered_map<std::string, Type*> hinted;
+  try {
+    inferGenericBindings(pattern, expected, hinted, span);
+  } catch (const TypeCheckError&) {
+    return;
+  }
+  for (const auto& [name, hint] : hinted) {
+    auto [it, inserted] = bindings.try_emplace(name, hint);
+    if (!inserted && hint != nullptr && it->second != nullptr && !it->second->isEqual(hint) &&
+        isLosslesslyAssignableTo(it->second, hint)) {
+      it->second = hint;
+    }
+  }
+}
+
 auto Typechecker::bindInferredGeneric(std::unordered_map<std::string, Type*>& bindings,
                                       const std::string& genericName, Type* actual,
                                       llvm::SMRange span) -> void {
@@ -1284,11 +1314,8 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
   if (from->is(BaseType::TY_VOID)) {
     return to->is(BaseType::TY_VOID);
   }
-  if (to->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT})) {
+  if (to->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32})) {
     return from->is(BaseType::TY_INT) || from->isFloatingPoint();
-  }
-  if (to->is(BaseType::TY_FLOAT32)) {
-    return from->is(BaseType::TY_INT) || from->is(BaseType::TY_FLOAT32);
   }
   if (to->is(BaseType::TY_STRING)) {
     return from->is(BaseType::TY_STRING) ||

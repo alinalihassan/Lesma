@@ -807,6 +807,28 @@ export class dict<K, V> impl Iterable<K> {
     self.slots = __buffer_new<int>()
     self.slotMask = 0
   }
+  /**
+   * The dict as text, as `print` writes it: `{"a": 1, "b": 2}`, in insertion order, with strings
+   * quoted. Keys and values are written as in `list.str()`; a dict whose keys or values cannot be
+   * written that way has no text (calling this is a compile error).
+   */
+  func str() -> str {
+    let out = StringBuilder()
+    out.append("{")
+    let n = self.len()
+    var i = 0
+    while i < n {
+      if i > 0 {
+        out.append(", ")
+      }
+      out.append(__display_key(__buffer_get(self.keyBuf, i)))
+      out.append(": ")
+      out.append(__display_value(__buffer_get(self.valBuf, i)))
+      i += 1
+    }
+    out.append("}")
+    return out.str()
+  }
   func copy() -> dict<K, V> {
     var out: dict<K, V> = dict<K, V>()
     var i: int = 0
@@ -1021,6 +1043,10 @@ export class str impl Iterable<uint8> {
     }
     __cstr_byte_set(buf, unitLen * n, 0 as uint8)
     return str(buf, true)
+  }
+  /** The string as a list, tuple or enum writes it: quoted, with `"` and `\` escaped. */
+  func __quoted() -> str {
+    return "\"" + self.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
   }
   // Empty needle: unchanged self. Otherwise replaces every non-overlapping occurrence (split then
   // join: linear, where appending piece by piece was quadratic).
@@ -1589,11 +1615,29 @@ export func print<T: Display>(value: T) {
 
 /** A list element's text in `list.str()`: a string quoted, with `"` and `\` escaped. */
 func __display_element(text: str) -> str {
-  return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+  return text.__quoted()
 }
 
 /** A list element's text in `list.str()`: as string interpolation writes it. */
 func __display_element<T>(value: T) -> str {
+  return "${value}"
+}
+
+// A dict's keys and values in `dict.str()`, as list elements are written. (A call from
+// `dict<K, V>` binds only a type parameter of the same name.)
+func __display_key(text: str) -> str {
+  return text.__quoted()
+}
+
+func __display_key<K>(key: K) -> str {
+  return "${key}"
+}
+
+func __display_value(text: str) -> str {
+  return text.__quoted()
+}
+
+func __display_value<V>(value: V) -> str {
   return "${value}"
 }
 

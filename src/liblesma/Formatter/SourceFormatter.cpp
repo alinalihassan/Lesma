@@ -636,7 +636,11 @@ private:
     }
     case ASTKind::ForIn: {
       auto const* forStmt = llvm::cast<ForIn>(node);
-      return docs({docText("for "), docText(forStmt->getIdentifier()->getValue()), docText(" in "),
+      std::string names;
+      for (Literal* name : forStmt->getLoopNames()) {
+        names += (names.empty() ? "" : ", ") + name->getValue();
+      }
+      return docs({docText("for "), docText(names), docText(" in "),
                    formatExpression(forStmt->getIterable()), docText(" "),
                    formatBlock(forStmt->getBlock())});
     }
@@ -646,6 +650,24 @@ private:
       return formatExternFuncDecl(llvm::cast<ExternFuncDecl>(node));
     case ASTKind::Assignment: {
       auto const* assignment = llvm::cast<Assignment>(node);
+      if (assignment->assignsSeveral()) {
+        // `a, b = b, a`: targets and values without parentheses.
+        auto commaSeparated = [this](const std::vector<Expression*>& expressions) -> Doc {
+          std::vector<Doc> parts;
+          for (Expression* expression : expressions) {
+            if (!parts.empty()) {
+              parts.push_back(docText(", "));
+            }
+            parts.push_back(formatExpression(expression));
+          }
+          return docs(std::move(parts));
+        };
+        Expression* values = assignment->getRightHandSide();
+        auto* valueList = llvm::dyn_cast<TupleLiteral>(values);
+        return docs({flatDoc(commaSeparated(assignment->getTargets())), docText(" = "),
+                     valueList != nullptr ? commaSeparated(valueList->getElements())
+                                          : formatExpression(values)});
+      }
       // The parser finds an assignment by its `=` on the statement's first line, so the target
       // never breaks (`self\n.h = ...` would not parse).
       return docs({flatDoc(formatExpression(assignment->getLeftHandSide())), docText(" "),
@@ -1111,6 +1133,18 @@ private:
   [[nodiscard]] auto formatLiteral(const Literal* literal) -> Doc {
     if (literal->getType() == TokenType::STRING) {
       return docText(quoteString(literal->getValue()));
+    }
+    if (literal->getType() == TokenType::INTEGER || literal->getType() == TokenType::DOUBLE) {
+      // A number keeps its digit separators as written (`1_000`); its value has none.
+      llvm::SMRange const span = literal->getSpan();
+      if (span.isValid()) {
+        std::string written(span.Start.getPointer(), span.End.getPointer());
+        std::string withoutSeparators = written;
+        std::erase(withoutSeparators, '_');
+        if (withoutSeparators == literal->getValue()) {
+          return docText(written);
+        }
+      }
     }
     return docText(literal->getValue());
   }

@@ -496,15 +496,17 @@ auto Typechecker::eraseNarrowingAssignedIn(const std::vector<Statement*>& statem
       return;
     }
     if (auto* assign = llvm::dyn_cast_if_present<Assignment>(stmt)) {
-      Value* root = rootStorageSymbolForAssignmentLhs(assign->getLeftHandSide());
-      if (root == nullptr) {
-        narrowing.clear(); // unknown storage: keep nothing
-        return;
+      for (Expression* target : assign->getTargets()) {
+        Value* root = rootStorageSymbolForAssignmentLhs(target);
+        if (root == nullptr) {
+          narrowing.clear(); // unknown storage: keep nothing
+          return;
+        }
+        const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(root);
+        std::erase_if(narrowing, [&rootKey](const auto& entry) {
+          return UnionNarrowingStableKey::rootsEqual(entry.first, rootKey);
+        });
       }
-      const UnionNarrowingStableKey rootKey = unionNarrowingStableRootKeyForSymbol(root);
-      std::erase_if(narrowing, [&rootKey](const auto& entry) {
-        return UnionNarrowingStableKey::rootsEqual(entry.first, rootKey);
-      });
     } else if (auto* comp = llvm::dyn_cast_if_present<Compound>(stmt)) {
       eraseNarrowingAssignedIn(comp->getChildren(), narrowing);
     } else if (auto* ifStmt = llvm::dyn_cast_if_present<If>(stmt)) {

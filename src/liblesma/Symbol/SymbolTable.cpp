@@ -211,9 +211,6 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
       return argTy->isEqual(bindingIt->second) ||
              classOf(argTy)->isEqual(classOf(bindingIt->second));
     }
-    if (argTy->is(BaseType::TY_GENERIC) && genericName != argTy->getGenericName()) {
-      return false;
-    }
     genericBindings[genericName] = argTy;
     return true;
   }
@@ -544,8 +541,9 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
     if (bound->is(BaseType::TY_PTR) && bound->getElementType() != nullptr) {
       bound = bound->getElementType();
     }
+    // A tuple satisfies `Display` when its elements have text (the typechecker checks the bound).
     if (!bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_GENERIC,
-                         BaseType::TY_ENUM})) {
+                         BaseType::TY_ENUM, BaseType::TY_TUPLE})) {
       return false;
     }
   }

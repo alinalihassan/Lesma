@@ -23,7 +23,7 @@ class Derived : Base {
   var extra: int
 
   func new(name: str, extra: int) {
-    super.new(self, name)
+    super.new(name)
     self.extra = extra
   }
 
@@ -36,7 +36,7 @@ class Derived : Base {
 // A subclass without a deinit still runs its base's.
 class Quiet : Base {
   func new(name: str) {
-    super.new(self, name)
+    super.new(name)
   }
 }
 
@@ -60,7 +60,7 @@ class Labeled<T> : Box<T> {
   var label: str
 
   func new(value: T, label: str) {
-    super.new(self, value)
+    super.new(value)
     self.label = label
   }
 

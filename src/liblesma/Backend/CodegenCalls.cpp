@@ -313,7 +313,7 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
   std::unique_ptr<lesma::Value> implicitSelfValue;
-  bool const chainingCtorWithExplicitReceiver = method->getName() == "new" && !args.empty();
+  bool const chainingCtorWithExplicitReceiver = method->passesSelfToSuperConstructor();
   if (!chainingCtorWithExplicitReceiver) {
     Value* selfSym = scope->lookup("self");
     if (selfSym == nullptr) {
@@ -387,7 +387,7 @@ void Codegen::lowerDotOpSuperMethodCall(std::unique_ptr<lesma::Value>& result, c
   // The base class may live in another module (subclassing an imported class).
   auto* calleeFn = llvm::cast<llvm::Function>(localizeFunctionValue(resolved->getLlvmValue()));
   llvm::Value* callResult = builder->CreateCall(calleeFn, finalParams);
-  // The callee only borrows its arguments: release owned temporaries (`super.new(self, a + b)`).
+  // The callee only borrows its arguments: release owned temporaries (`super.new(a + b)`).
   emitReleaseOwnedCallArgs(args, resolved, /*conversionsBorrow=*/true);
   for (auto& temp : defaultTemps) {
     releaseOwnedTemporary(temp.get());
@@ -1191,72 +1191,89 @@ auto Codegen::emitUnionClassMethodDispatch(std::unique_ptr<lesma::Value>& result
                                            const std::vector<lesma::Value*>& args,
                                            const std::vector<lesma::Type*>& explicitTypeArgs)
     -> std::unique_ptr<lesma::Value> {
-  if (!explicitTypeArgs.empty()) {
-    throw CodegenError(span, "Explicit type arguments are not supported on union method calls");
+  auto out = emitUnionClassMemberDispatch(span, unionValue, "union.m", [&](lesma::Value* receiver) {
+    return callMethodByName(result, span, receiver, methodName, args, explicitTypeArgs);
+  });
+  // Each member's call borrowed the object, so a temporary union (`pick().name()`) is released
+  // here, as a class receiver is, unless the result may point into it.
+  if (!TypeUtils::mayBorrowRawStorage(out->getType())) {
+    releaseOwnedTemporary(unionValue);
   }
+  return out;
+}
+
+auto Codegen::emitUnionClassFieldAccess(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
+                                        lesma::Value* unionValue, const std::string& fieldName,
+                                        llvm::SMRange fieldSpan) -> std::unique_ptr<lesma::Value> {
+  // In an assignment each member gives the field's address, so the merged value is the address
+  // of the field of whichever class the union holds.
+  return emitUnionClassMemberDispatch(span, unionValue, "union.f", [&](lesma::Value* receiver) {
+    auto* cls = lookupClassStructSymbol(result, receiver->getType());
+    if (cls == nullptr) {
+      throw CodegenError(span, "Cannot find related class {}",
+                         receiver->getType()->getDisplayName());
+    }
+    return emitClassInstanceDataField(cls, receiver->getLlvmValue(), fieldName, fieldSpan, false);
+  });
+}
+
+auto Codegen::emitUnionClassMemberDispatch(
+    llvm::SMRange span, lesma::Value* unionValue, const char* blockPrefix,
+    const std::function<std::unique_ptr<lesma::Value>(lesma::Value*)>& emitForMember)
+    -> std::unique_ptr<lesma::Value> {
   lesma::Type* unionTy = unionValue->getType();
   if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
-    throw CodegenError(span, "Internal error: union method dispatch without union type");
+    throw CodegenError(span, "Internal error: union member dispatch without union type");
   }
   const std::vector<Type*>& members = unionTy->getUnionMembers();
   if (members.empty()) {
-    throw CodegenError(span, "Internal error: empty union in method dispatch");
+    throw CodegenError(span, "Internal error: empty union in member dispatch");
   }
-  std::vector<lesma::Type*> lookupParams;
-  lookupParams.push_back(types.pointerTo(members[0], builder->getPtrTy()));
-  for (lesma::Value* arg : args) {
-    lookupParams.push_back(classAsPointerType(arg->getType()));
-  }
-  lesma::Value* probeMeth = scope->lookupFunction(methodName, lookupParams);
-  if (probeMeth == nullptr || probeMeth->getType() == nullptr ||
-      !probeMeth->getType()->is(BaseType::TY_FUNCTION)) {
-    throw CodegenError(span, "Internal error: could not resolve union method '{}'", methodName);
-  }
-  lesma::Type* commonRetTy = probeMeth->getType()->getReturnType();
-  bool const returnsVoid = commonRetTy != nullptr && commonRetTy->is(BaseType::TY_VOID);
-
+  std::string const prefix{blockPrefix};
   llvm::Function* parent = builder->GetInsertBlock()->getParent();
   llvm::Value* unionPtr = spillToSlot(unionValue->getLlvmValue(), getOrCreateLlvmType(unionTy),
                                       "union.class.dispatch.slot");
   llvm::Value* tagVal = emitTagLoad(unionTy, unionPtr, "union.dispatch.tag");
-  llvm::BasicBlock* mergeBB = createBlock("union.m.merge", parent);
-  llvm::BasicBlock* defBB = createBlock("union.m.bad", parent);
+  llvm::BasicBlock* mergeBB = createBlock(prefix + ".merge", parent);
+  llvm::BasicBlock* defBB = createBlock(prefix + ".bad", parent);
   llvm::SwitchInst* sw =
       builder->CreateSwitch(tagVal, defBB, static_cast<unsigned>(members.size()));
   builder->SetInsertPoint(defBB);
   builder->CreateUnreachable();
 
+  // Every member's result has the one type the typechecker checked; the first one's describes
+  // the merged value.
+  std::unique_ptr<lesma::Value> first;
   llvm::SmallVector<std::pair<llvm::Value*, llvm::BasicBlock*>> incoming;
   for (unsigned i = 0; i < members.size(); ++i) {
-    llvm::BasicBlock* caseBB = createBlock("union.m.case", parent);
+    llvm::BasicBlock* caseBB = createBlock(prefix + ".case", parent);
     sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagVal->getType(), i)),
                 caseBB);
     builder->SetInsertPoint(caseBB);
     lesma::Value recv("", members[i], emitUnionPayloadLoadFromSlot(unionPtr, unionTy, members[i]));
-    std::unique_ptr<lesma::Value> out =
-        callMethodByName(result, span, &recv, methodName, args, explicitTypeArgs);
-    llvm::BasicBlock* currentBB = builder->GetInsertBlock();
+    std::unique_ptr<lesma::Value> out = emitForMember(&recv);
+    incoming.emplace_back(out != nullptr ? out->getLlvmValue() : nullptr,
+                          builder->GetInsertBlock());
     builder->CreateBr(mergeBB);
-    if (!returnsVoid) {
-      incoming.emplace_back(out->getLlvmValue(), currentBB);
+    if (first == nullptr) {
+      first = std::move(out);
     }
   }
 
   builder->SetInsertPoint(mergeBB);
-  if (returnsVoid) {
+  lesma::Type* commonTy = first != nullptr ? first->getType() : nullptr;
+  llvm::Value* firstValue = incoming.front().first;
+  if (commonTy == nullptr || commonTy->is(BaseType::TY_VOID) || firstValue == nullptr ||
+      firstValue->getType()->isVoidTy()) {
     return makeVoidValue();
   }
-  getOrCreateLlvmType(commonRetTy);
-  llvm::PHINode* phi = builder->CreatePHI(commonRetTy->getLlvmType(),
-                                          static_cast<unsigned>(incoming.size()), "union.m.phi");
+  llvm::PHINode* phi = builder->CreatePHI(firstValue->getType(),
+                                          static_cast<unsigned>(incoming.size()), prefix + ".phi");
   for (auto [value, block] : incoming) {
     phi->addIncoming(value, block);
   }
-  auto out = std::make_unique<lesma::Value>("", commonRetTy, phi);
-  if (commonRetTy != nullptr && TypeUtils::containsArcManagedValue(commonRetTy)) {
-    out->setArcOwnedValue(true);
-  }
-  return out;
+  first->setLlvmValue(phi);
+  return first;
 }
 
 auto Codegen::findEnumTemplateAst(lesma::Type* templateType) const -> const Enum* {
@@ -1275,6 +1292,12 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
     -> std::unique_ptr<lesma::Value> {
   if (receiver->getType()->is(BaseType::TY_ARRAY)) {
     return callListMethodByName(result, span, receiver, methodName, args);
+  }
+  if (methodName == "str" && args.empty() && hasStructuralText(receiver->getType())) {
+    // `value.str()` for a `T: Display` bound to a tuple or an enum: the text the compiler writes.
+    auto text = emitStructuralText(span, receiver, pointeeOrSelf(receiver->getType()));
+    releaseOwnedTemporary(receiver);
+    return text;
   }
 
   lesma::Type* receiverType = receiver->getType();

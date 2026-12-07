@@ -1,0 +1,9 @@
+class Counter {
+  let count: int = 0
+
+  func bump() {
+    self.count += 1
+  }
+}
+
+Counter().bump()

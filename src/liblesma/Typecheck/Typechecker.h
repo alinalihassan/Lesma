@@ -380,6 +380,14 @@ class Typechecker final : public ASTVisitor {
   auto inferGenericBindings(Type* pattern, Type* actual,
                             std::unordered_map<std::string, Type*>& bindings, llvm::SMRange span)
       -> void;
+  /** Add what the context expects of \p pattern (a call's result) to \p bindings: a hint, not a
+   *  constraint. A parameter the arguments bound keeps its type unless the expected one widens it
+   *  losslessly, and an expectation that does not fit \p pattern binds nothing; a mismatch is the
+   *  assignment's or the return's to report (`"${xs.reduce(f, 0)}"` binds `U` to `int`, not
+   *  `str`). */
+  auto inferGenericBindingsFromExpected(Type* pattern, Type* expected,
+                                        std::unordered_map<std::string, Type*>& bindings,
+                                        llvm::SMRange span) -> void;
   auto inferGenericBindings(Type* pattern, Type* actual,
                             std::unordered_map<std::string, Type*>& bindings, llvm::SMRange span,
                             ActiveTypePairs& activePairs) -> void;
@@ -479,7 +487,12 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;
   /** `*p = v` / `*p += v`: \p deref is the target; checks the pointer, pointee and value. */
   auto typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& result, const Assignment* node,
-                                    const UnaryOp* deref) -> void;
+                                    const Expression* rhs, const UnaryOp* deref) -> void;
+  /** `lhs op rhs` of \p node: the whole assignment, or one target of `a, b = b, a`. */
+  auto checkAssignment(const Assignment* node, Expression* lhs, const Expression* rhs)
+      -> std::unique_ptr<lesma::Value>;
+  /** `a, b = b, a`: as many values as targets, each assignable to its target. */
+  auto checkParallelAssignment(const Assignment* node) -> std::unique_ptr<lesma::Value>;
   /** Declared/storage type for a dot-assignment target, not the flow-narrowed read type. */
   [[nodiscard]] auto assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& result,
                                                     const DotOp* lhs, Type* fallbackType) -> Type*;
@@ -490,6 +503,9 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto wrapReturnTypeIfNominal(Type* returnType) -> Type*;
   /** Result type of a binary operator (arithmetic, comparison, logical). Throws on unsupported op.
    */
+  /** `==` / `!=` on tuples: the same size, each pair of elements comparable. */
+  auto typecheckTupleComparison(TokenType op, Type* leftTy, Type* rightTy, llvm::SMRange span)
+      -> Type*;
   auto typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* rightTy, llvm::SMRange span)
       -> Type*;
   /** The list or dict type a list or dict literal on the right of `==` / `!=` takes from the
@@ -511,6 +527,7 @@ class Typechecker final : public ASTVisitor {
   auto isMutableListReceiver(const Expression* expr) -> bool;
   [[nodiscard]] auto isMutatingListFunction(const std::string& functionName) const -> bool;
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
+  [[nodiscard]] auto isStdDictClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
   /** Whether `await` accepts a value of \p type. */
@@ -578,6 +595,24 @@ class Typechecker final : public ASTVisitor {
   std::unordered_set<const Value*> functionsWithSignatureErrors;
   /** The \p candidates entry with a reported signature error, declared in \p declaredInClass
    *  (null for a free function). */
+  /** The error for a call of \p name that no candidate accepts: each candidate and why it does
+   *  not fit \p argTypes (the call's arguments, without a receiver; \p calledOnObject: the call
+   *  has one), or "Function not found" when there is none. */
+  [[nodiscard]] auto noMatchingCallError(const FuncCall* call, bool calledOnObject,
+                                         llvm::SMRange span, const std::string& name,
+                                         const std::vector<Value*>& candidates,
+                                         const std::vector<Type*>& argTypes) -> TypeCheckError;
+  /** Why \p candidate does not accept \p argTypes, shown as \p displayedArgTypes. */
+  [[nodiscard]] auto describeCallMismatch(const Value* candidate, bool calledOnObject,
+                                          const std::vector<Type*>& argTypes,
+                                          const std::vector<std::string>& displayedArgTypes)
+      -> std::string;
+  /** \p type as a call diagnostic shows it: a class without its pointer, a function type as
+   *  `func(int) -> str`. */
+  [[nodiscard]] static auto callDiagnosticTypeName(Type* type) -> std::string;
+  /** `name(a: int, b: str = ...)`, for diagnostics. */
+  [[nodiscard]] static auto describeCallSignature(const std::string& name, Type* fnType)
+      -> std::string;
   [[nodiscard]] auto functionWithSignatureErrorsNamed(const std::vector<Value*>& candidates,
                                                       Type* declaredInClass) const -> Value*;
   /** In generic code, marks this module's non-exported functions named \p name as called from
@@ -586,6 +621,11 @@ class Typechecker final : public ASTVisitor {
   void markPrivateFunctionsCalledFromGenericCode(const std::string& name);
   /** Whether \p node is an integer literal or its negation (`5`, `-5`). */
   [[nodiscard]] static auto isIntegerLiteral(const Expression* node) -> bool;
+  /** The integer or float literal \p node is, or negates (`2`, `-2.5`); else null. */
+  [[nodiscard]] static auto numericLiteralOf(const Expression* node) -> const Literal*;
+  /** The floating-point type a numeric literal takes where \p expected is wanted (`float`,
+   *  `float32`, or one of those made nullable); null when it keeps its own type. */
+  [[nodiscard]] auto floatTypeForNumericLiteral(Type* expected) -> Type*;
   /** Retypes the list, dict and integer literal arguments of \p call by the parameters of the
    *  first candidate they fit; returns whether one did (\p argTypes then holds the new types). */
   auto retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
@@ -624,6 +664,11 @@ class Typechecker final : public ASTVisitor {
                                         const std::vector<Type*>& methodArgTypes,
                                         llvm::SMRange span, Type* staticReceiverTemplate = nullptr);
   void handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  /// `m.f(args)` where module \p module has functions named f (\p candidates) and none takes
+  /// arguments of \p argTypes.
+  [[noreturn]] void throwNoMatchingModuleFunction(const FuncCall* call, const std::string& module,
+                                                  const std::vector<Type*>& argTypes,
+                                                  const std::vector<Value*>& candidates);
   /** `x.deinit()` / `super.deinit()`: only the runtime calls it. */
   static void rejectExplicitDeinitCall(const DotOp* node);
   void typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result, const DotOp* node);
@@ -635,6 +680,9 @@ class Typechecker final : public ASTVisitor {
   void tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::Value>& result,
                                              const DotOp* node, Type*& base,
                                              bool& dotLeftDenotesTypeName);
+  /** `u.field` on a union of classes that all have \p field, with one type. */
+  void typecheckDotUnionFieldAccess(std::unique_ptr<lesma::Value>& result, Type* unionTy,
+                                    const DotOp* node);
   void typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& result, Type* unionTy,
                                    const DotOp* node, FuncCall* fc);
   [[nodiscard]] auto
@@ -716,9 +764,12 @@ class Typechecker final : public ASTVisitor {
     /** For a variable: its name, which the missing-optional error names. */
     std::string_view variableName;
   };
+  /** Rejects `x.f = v` (and compound forms) on a `let` field outside its class's constructor. */
+  auto rejectImmutableFieldAssignment(const Assignment* node, const DotOp* lhs) const -> void;
   /** `target = v`, `target op= v` or `target ??= v` for storage of type \p targetType. */
   void checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result, const Assignment* node,
-                                Type* targetType, const AssignmentTarget& target);
+                                const Expression* rhs, Type* targetType,
+                                const AssignmentTarget& target);
   /** The value of an integer literal tuple or list index (null if \p index is no literal). */
   [[nodiscard]] static auto nonNegativeIndexLiteral(const Expression* index, bool tuple)
       -> std::optional<size_t>;
@@ -762,6 +813,11 @@ class Typechecker final : public ASTVisitor {
   auto verifyGenericTraitBounds(Value* callee, const std::unordered_map<std::string, Type*>& subs,
                                 llvm::SMRange span) -> void;
   auto classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool;
+  /** An enum's text: its own `str()` when it declares one, else the variant's name and payloads
+   *  (`Circle(1.5)`), which needs every payload to have text. */
+  auto enumHasText(Type* enumTy) -> bool;
+  /** Enums whose text is being decided (a payload of `list<Self>` asks about the enum again). */
+  std::vector<Type*> enumTextInProgress;
 
   /** Register trait AST nodes from an imported file so `impl Trait` resolves in the importer. */
   auto registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>& result,
@@ -907,8 +963,8 @@ public:
 
   auto visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> override;
 
-  /** `${}` accepts str, numbers, bool, values whose type implements Display (classes, enums,
-   *  `Display`-typed values) and optionals of those. */
+  /** `${}` accepts str, numbers, bool, values whose type implements Display (classes, `Display`-
+   *  typed values), enums, tuples, lists and dicts of those, and optionals of those. */
   [[nodiscard]] auto isAllowedStringInterpolationExprType(Type* t, bool allowOptional = true)
       -> bool;
   auto getStdStrType(llvm::SMRange span) -> Type*;

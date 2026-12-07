@@ -1,0 +1,5 @@
+class Config {
+  static let limit: int = 3
+}
+
+Config.limit = 4

@@ -1,8 +1,8 @@
 #include <algorithm>
-#include <atomic>
 #include <compare>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -175,7 +175,8 @@ auto resolveDeclarationSymbolInNode(const AST* node, const AnalysisView& view,
     }
     return nullptr;
   }
-  if (auto const* forNode = llvm::dyn_cast<ForIn>(node)) {
+  if (auto const* forNode = llvm::dyn_cast<ForIn>(node);
+      forNode != nullptr && forNode->getDestructure() == nullptr) {
     Literal* ident = forNode->getIdentifier();
     return ident != nullptr && at(ident->getSpan()) ? ident->getResolvedSymbol() : nullptr;
   }
@@ -1904,190 +1905,211 @@ auto serverCapabilities() -> ::lsp::ServerCapabilities {
 
 } // namespace
 
-auto lesma::lsp_srv::runLanguageServer() -> int {
+/** Everything a running server holds; handlers keep references into it. */
+struct lesma::lsp_srv::LanguageServer::State {
+  explicit State(::lsp::io::Stream& stream) : connection(stream), messageHandler(connection) {}
+
+  ::lsp::Connection connection;
+  ::lsp::MessageHandler messageHandler;
+  DocumentStore docStore;
+  AnalysisCache analysisCache;
+  DocumentRequests requests{
+      .messageHandler = messageHandler, .docStore = docStore, .analysisCache = analysisCache};
+  bool running = true;
+};
+
+lesma::lsp_srv::LanguageServer::~LanguageServer() = default;
+
+auto lesma::lsp_srv::LanguageServer::processMessage() -> bool {
+  state->messageHandler.processIncomingMessages();
+  return state->running;
+}
+
+lesma::lsp_srv::LanguageServer::LanguageServer(::lsp::io::Stream& stream)
+    : state(std::make_unique<State>(stream)) {
   // Editors open go-to-definition targets as files: with the built-in stdlib in use, put it on disk
   // once (~/.lesma/cache/stdlib-<hash>/) and work with that copy.
   lesma::Stdlib::useOnDiskCopy();
-  try {
-    auto connection = ::lsp::Connection(::lsp::io::standardIO());
-    auto messageHandler = ::lsp::MessageHandler(connection);
-    DocumentStore docStore;
-    AnalysisCache analysisCache;
-    DocumentRequests requests{
-        .messageHandler = messageHandler, .docStore = docStore, .analysisCache = analysisCache};
-    std::atomic<bool> running{true};
-    namespace req = ::lsp::requests;
-    namespace note = ::lsp::notifications;
+  ::lsp::MessageHandler& messageHandler = state->messageHandler;
+  DocumentStore& docStore = state->docStore;
+  AnalysisCache& analysisCache = state->analysisCache;
+  DocumentRequests& requests = state->requests;
+  namespace req = ::lsp::requests;
+  namespace note = ::lsp::notifications;
 
-    messageHandler.add<req::Initialize>(
-        [](const req::Initialize::Params&) -> req::Initialize::Result {
-          return req::Initialize::Result{
-              .capabilities = serverCapabilities(),
-              .serverInfo =
-                  ::lsp::InitializeResultServerInfo{.name = "lesma", .version = "0.1.0"},
-          };
-        });
-    messageHandler.add<note::Exit>([&running]() { running = false; });
-    messageHandler.add<note::Initialized>([](const note::Initialized::Params&) -> void {});
+  messageHandler.add<req::Initialize>(
+      [](const req::Initialize::Params&) -> req::Initialize::Result {
+        return req::Initialize::Result{
+            .capabilities = serverCapabilities(),
+            .serverInfo = ::lsp::InitializeResultServerInfo{.name = "lesma", .version = "0.1.0"},
+        };
+      });
+  messageHandler.add<note::Exit>([this]() { state->running = false; });
+  messageHandler.add<note::Initialized>([](const note::Initialized::Params&) -> void {});
 
-    messageHandler.add<note::TextDocument_DidOpen>(
-        [&](const note::TextDocument_DidOpen::Params& params) {
-          const auto& doc = params.textDocument;
-          docStore.open(doc.uri, doc.version, doc.text);
-          runAnalyzeAndPublish(doc.uri, docStore, doc.text, doc.version, analysisCache,
+  messageHandler.add<note::TextDocument_DidOpen>(
+      [&](const note::TextDocument_DidOpen::Params& params) {
+        const auto& doc = params.textDocument;
+        docStore.open(doc.uri, doc.version, doc.text);
+        runAnalyzeAndPublish(doc.uri, docStore, doc.text, doc.version, analysisCache,
+                             messageHandler);
+      });
+
+  messageHandler.add<note::TextDocument_DidChange>(
+      [&](const note::TextDocument_DidChange::Params& params) {
+        const auto& uri = params.textDocument.uri;
+        auto doc = docStore.getDocument(uri);
+        if (!doc) {
+          return;
+        }
+        // Full-document sync: the first whole-text change is the new content.
+        std::string text;
+        for (auto const& change : params.contentChanges) {
+          if (auto const* whole =
+                  std::get_if<::lsp::TextDocumentContentChangeEvent_Text>(&change)) {
+            text = whole->text;
+            break;
+          }
+        }
+        if (text.empty()) {
+          text = doc->text;
+        }
+        if (!text.empty()) {
+          docStore.change(uri, params.textDocument.version, text);
+          runAnalyzeAndPublish(uri, docStore, text, params.textDocument.version, analysisCache,
                                messageHandler);
-        });
+        }
+      });
 
-    messageHandler.add<note::TextDocument_DidChange>(
-        [&](const note::TextDocument_DidChange::Params& params) {
-          const auto& uri = params.textDocument.uri;
-          auto doc = docStore.getDocument(uri);
-          if (!doc) {
-            return;
-          }
-          // Full-document sync: the first whole-text change is the new content.
-          std::string text;
-          for (auto const& change : params.contentChanges) {
-            if (auto const* whole =
-                    std::get_if<::lsp::TextDocumentContentChangeEvent_Text>(&change)) {
-              text = whole->text;
-              break;
-            }
-          }
-          if (text.empty()) {
-            text = doc->text;
-          }
-          if (!text.empty()) {
-            docStore.change(uri, params.textDocument.version, text);
-            runAnalyzeAndPublish(uri, docStore, text, params.textDocument.version, analysisCache,
-                                 messageHandler);
-          }
-        });
+  messageHandler.add<note::TextDocument_DidClose>(
+      [&](const note::TextDocument_DidClose::Params& params) {
+        const auto& uri = params.textDocument.uri;
+        if (std::optional<std::string> path = docStore.getPath(uri)) {
+          invalidateLazyImportedAnalysesAffectedBy(*path);
+        }
+        docStore.close(uri);
+        analysisCache.invalidate(uri, docStore);
+        messageHandler.sendNotification<note::TextDocument_PublishDiagnostics>(
+            ::lsp::PublishDiagnosticsParams{.uri = uri, .diagnostics = {}});
+      });
 
-    messageHandler.add<note::TextDocument_DidClose>(
-        [&](const note::TextDocument_DidClose::Params& params) {
-          const auto& uri = params.textDocument.uri;
-          if (std::optional<std::string> path = docStore.getPath(uri)) {
-            invalidateLazyImportedAnalysesAffectedBy(*path);
-          }
-          docStore.close(uri);
-          analysisCache.invalidate(uri, docStore);
-          messageHandler.sendNotification<note::TextDocument_PublishDiagnostics>(
-              ::lsp::PublishDiagnosticsParams{.uri = uri, .diagnostics = {}});
-        });
+  messageHandler.add<req::TextDocument_Formatting>(
+      [&docStore](const req::TextDocument_Formatting::Params& params)
+          -> req::TextDocument_Formatting::Result {
+        std::optional<DocumentStore::Document> document =
+            docStore.getDocument(params.textDocument.uri);
+        if (!document) {
+          return {};
+        }
+        auto formatted = lesma::formatSource(
+            document->text, document->path.empty() ? "untitled.les" : document->path, 100);
+        if (!formatted || *formatted == document->text) {
+          return {};
+        }
+        // One edit that replaces the whole document.
+        return std::vector<::lsp::TextEdit>{::lsp::TextEdit{
+            .range =
+                ::lsp::Range{
+                    .start = ::lsp::Position{.line = 0U, .character = 0U},
+                    .end = lspPositionAtBufferOffset(document->text, document->text.size()),
+                },
+            .newText = std::move(*formatted),
+        }};
+      });
 
-    messageHandler.add<req::TextDocument_Formatting>(
-        [&docStore](const req::TextDocument_Formatting::Params& params)
-            -> req::TextDocument_Formatting::Result {
-          std::optional<DocumentStore::Document> document =
-              docStore.getDocument(params.textDocument.uri);
-          if (!document) {
-            return {};
-          }
-          auto formatted = lesma::formatSource(
-              document->text, document->path.empty() ? "untitled.les" : document->path, 100);
-          if (!formatted || *formatted == document->text) {
-            return {};
-          }
-          // One edit that replaces the whole document.
-          return std::vector<::lsp::TextEdit>{::lsp::TextEdit{
-              .range =
-                  ::lsp::Range{
-                      .start = ::lsp::Position{.line = 0U, .character = 0U},
-                      .end = lspPositionAtBufferOffset(document->text, document->text.size()),
-                  },
-              .newText = std::move(*formatted),
-          }};
-        });
+  requests.on<req::TextDocument_Hover>(
+      [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_HoverResult {
+        return buildHover(result, params.position);
+      });
 
-    requests.on<req::TextDocument_Hover>(
-        [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_HoverResult {
-          return buildHover(result, params.position);
-        });
+  requests.on<req::TextDocument_SemanticTokens_Full>(
+      [](AnalysisResult& result, const auto&) -> ::lsp::TextDocument_SemanticTokens_FullResult {
+        return {::lsp::SemanticTokens{.data = collectSemanticTokens(result)}};
+      });
 
-    requests.on<req::TextDocument_SemanticTokens_Full>(
-        [](AnalysisResult& result, const auto&) -> ::lsp::TextDocument_SemanticTokens_FullResult {
-          return {::lsp::SemanticTokens{.data = collectSemanticTokens(result)}};
-        });
+  requests.on<req::TextDocument_InlayHint>(
+      [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_InlayHintResult {
+        return {collectInlayHints(result, params.range)};
+      });
 
-    requests.on<req::TextDocument_InlayHint>(
-        [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_InlayHintResult {
-          return {collectInlayHints(result, params.range)};
-        });
+  requests.on<req::TextDocument_SignatureHelp>(
+      [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_SignatureHelpResult {
+        auto help = buildSignatureHelp(result, params.position);
+        if (!help) {
+          return {};
+        }
+        return {std::move(*help)};
+      });
 
-    requests.on<req::TextDocument_SignatureHelp>(
-        [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_SignatureHelpResult {
-          auto help = buildSignatureHelp(result, params.position);
-          if (!help) {
-            return {};
-          }
-          return {std::move(*help)};
-        });
+  requests.on<req::TextDocument_Completion>(
+      [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_CompletionResult {
+        CompletionOutcome outcome =
+            completionItems(result, params.position.line, params.position.character);
+        if (outcome.isIncomplete) {
+          return ::lsp::CompletionList{.isIncomplete = true, .items = std::move(outcome.items)};
+        }
+        if (outcome.items.empty()) {
+          return {};
+        }
+        return {std::move(outcome.items)};
+      });
 
-    requests.on<req::TextDocument_Completion>(
-        [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_CompletionResult {
-          CompletionOutcome outcome =
-              completionItems(result, params.position.line, params.position.character);
-          if (outcome.isIncomplete) {
-            return ::lsp::CompletionList{.isIncomplete = true, .items = std::move(outcome.items)};
-          }
-          if (outcome.items.empty()) {
-            return {};
-          }
-          return {std::move(outcome.items)};
-        });
+  requests.on<req::TextDocument_References>(
+      [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_ReferencesResult {
+        std::vector<::lsp::Location> refs =
+            collectReferences(result, params.position, params.context.includeDeclaration);
+        if (refs.empty()) {
+          return {};
+        }
+        return {std::move(refs)};
+      });
 
-    requests.on<req::TextDocument_References>(
-        [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_ReferencesResult {
-          std::vector<::lsp::Location> refs =
-              collectReferences(result, params.position, params.context.includeDeclaration);
-          if (refs.empty()) {
-            return {};
-          }
-          return {std::move(refs)};
-        });
+  // Definition and declaration answer with every candidate when a method is called on a union
+  // of classes, else with the one location.
+  requests.on<req::TextDocument_Definition>(
+      [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_DefinitionResult {
+        std::vector<::lsp::Location> multiple =
+            tryResolveUnionMultiMethodDefinitionLocations(result, params.position);
+        if (multiple.size() > 1U) {
+          return {::lsp::Definition(std::move(multiple))};
+        }
+        auto loc = tryResolveDefinitionLocation(result, params.position);
+        if (!loc) {
+          return {};
+        }
+        return {::lsp::Definition(std::move(*loc))};
+      });
 
-    // Definition and declaration answer with every candidate when a method is called on a union
-    // of classes, else with the one location.
-    requests.on<req::TextDocument_Definition>(
-        [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_DefinitionResult {
-          std::vector<::lsp::Location> multiple =
-              tryResolveUnionMultiMethodDefinitionLocations(result, params.position);
-          if (multiple.size() > 1U) {
-            return {::lsp::Definition(std::move(multiple))};
-          }
-          auto loc = tryResolveDefinitionLocation(result, params.position);
-          if (!loc) {
-            return {};
-          }
-          return {::lsp::Definition(std::move(*loc))};
-        });
+  requests.on<req::TextDocument_Declaration>(
+      [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_DeclarationResult {
+        std::vector<::lsp::Location> multiple =
+            tryResolveUnionMultiMethodDefinitionLocations(result, params.position);
+        if (multiple.size() > 1U) {
+          return {::lsp::Declaration(std::move(multiple))};
+        }
+        auto loc = tryResolveDeclarationLocation(result, params.position);
+        if (!loc) {
+          return {};
+        }
+        return {::lsp::Declaration(std::move(*loc))};
+      });
 
-    requests.on<req::TextDocument_Declaration>(
-        [](AnalysisResult& result, const auto& params) -> ::lsp::TextDocument_DeclarationResult {
-          std::vector<::lsp::Location> multiple =
-              tryResolveUnionMultiMethodDefinitionLocations(result, params.position);
-          if (multiple.size() > 1U) {
-            return {::lsp::Declaration(std::move(multiple))};
-          }
-          auto loc = tryResolveDeclarationLocation(result, params.position);
-          if (!loc) {
-            return {};
-          }
-          return {::lsp::Declaration(std::move(*loc))};
-        });
+  requests.on<req::TextDocument_DocumentSymbol>(
+      [](AnalysisResult& result, const auto&) -> ::lsp::TextDocument_DocumentSymbolResult {
+        std::vector<::lsp::DocumentSymbol> symbols = collectDocumentSymbols(result);
+        if (symbols.empty()) {
+          return {};
+        }
+        return {std::move(symbols)};
+      });
+}
 
-    requests.on<req::TextDocument_DocumentSymbol>(
-        [](AnalysisResult& result, const auto&) -> ::lsp::TextDocument_DocumentSymbolResult {
-          std::vector<::lsp::DocumentSymbol> symbols = collectDocumentSymbols(result);
-          if (symbols.empty()) {
-            return {};
-          }
-          return {std::move(symbols)};
-        });
-
+auto lesma::lsp_srv::runLanguageServer() -> int {
+  try {
+    LanguageServer server(::lsp::io::standardIO());
+    bool running = true;
     while (running) {
-      messageHandler.processIncomingMessages();
+      running = server.processMessage();
     }
     return 0;
   } catch (const std::exception& e) {

@@ -1,0 +1,23 @@
+// `export let a, b = ...` exports each name.
+import "export_destructure_mod.les" as geo
+from "export_destructure_mod.les" import low, label
+
+if geo.low != 0 or geo.high != 100 or low != 0 or label != "origin" {
+  exit(1)
+}
+geo.origin = 1.5
+if geo.origin != 1.5 {
+  exit(1)
+}
+
+// Top-level destructured names can be used by functions.
+let first, second = (1, "two")
+
+func describe() -> str {
+  return "${first} ${second}"
+}
+
+if describe() != "1 two" {
+  exit(1)
+}
+print(describe())

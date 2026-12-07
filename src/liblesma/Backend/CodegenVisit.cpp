@@ -307,7 +307,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
                          usesImplicitSelfParam ? 1U : 0U, true);
 
   // Vtable pointer is set at the allocation site (`ClassName(...)` / malloc) for the concrete
-  // class. Do not re-emit here: a base `super.new(self)` would otherwise overwrite a derived
+  // class. Do not re-emit here: a base `super.new()` would otherwise overwrite a derived
   // object's vtable and break dynamic dispatch (traits / overrides).
 
   if (usesImplicitSelfParam && node->getName() == "new") {
@@ -647,6 +647,34 @@ auto Codegen::emitExistingVarSlotInitializerStore(
   return builder->CreateStore(storedValue, destPtr);
 }
 
+auto Codegen::needsModuleStorage(const Value* variable) const -> bool {
+  // Top-level variables functions use live in module globals: a slot in the top-level code is
+  // not reachable from other functions.
+  return variable->isReferencedFromFunction() && builder->GetInsertBlock() != nullptr &&
+         builder->GetInsertBlock()->getParent() == topLevelFunc;
+}
+
+auto Codegen::bindModuleVariableStorage(Value* variable, const VarDecl* node,
+                                        const std::string& name, llvm::Type* storageLlvmTy)
+    -> llvm::GlobalVariable* {
+  std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
+      filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name);
+  llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
+  if (gv == nullptr) {
+    gv = new llvm::GlobalVariable(*theModule, storageLlvmTy, false,
+                                  node->isExported() ? llvm::GlobalValue::ExternalLinkage
+                                                     : llvm::GlobalValue::InternalLinkage,
+                                  llvm::Constant::getNullValue(storageLlvmTy), mangled);
+  }
+  variable->setLlvmValue(gv);
+  variable->setMangledName(mangled);
+  variable->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+  variable->setMutable(node->getMutability());
+  registerModuleArcRoot(gv, variable->getType(), filename + "::" + name,
+                        variable->getStoresFuncValuePair());
+  return gv;
+}
+
 auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
@@ -685,6 +713,20 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
       }
       bool const storesPair = existing->getStoresFuncValuePair();
       llvm::Type* allocaTy = llvmStorageTypeForVarSlot(elemTy, existing);
+      if (node->isExported() || needsModuleStorage(existing)) {
+        // As for a single name: a module global, which importers and functions can reach.
+        lesma::Type* storedType = classAsPointerType(elemTy);
+        if (storedType != elemTy) {
+          existing->setType(storedType);
+        }
+        llvm::GlobalVariable* gv = bindModuleVariableStorage(existing, node, elemName, allocaTy);
+        auto unpacked = std::make_unique<Value>("", storedType, ev);
+        unpacked->setArcOwnedValue(valueResult->getArcOwnedValue() &&
+                                   TypeUtils::containsArcManagedValue(elemTy));
+        emitSimpleClassPtrOrCastStore(result, node->getSpan(), gv, unpacked, storedType, false,
+                                      storesPair);
+        continue;
+      }
       llvm::AllocaInst* ptr = createAllocaInEntry(parentFct, allocaTy, elemName);
       emitEntryNullInit(ptr, allocaTy);
       lesma::Type* storedType = classAsPointerType(elemTy);
@@ -754,24 +796,8 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
 
     // Exported variables, and top-level ones functions use, live in module globals: a slot in
     // the top-level code is not reachable from other functions.
-    bool const needsModuleStorage = existing->isReferencedFromFunction() &&
-                                    builder->GetInsertBlock() != nullptr &&
-                                    builder->GetInsertBlock()->getParent() == topLevelFunc;
-    if (node->isExported() || needsModuleStorage) {
-      std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
-          filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name);
-      llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
-      if (gv == nullptr) {
-        gv = new llvm::GlobalVariable(*theModule, storageLlvmTy, false,
-                                      node->isExported() ? llvm::GlobalValue::ExternalLinkage
-                                                         : llvm::GlobalValue::InternalLinkage,
-                                      llvm::Constant::getNullValue(storageLlvmTy), mangled);
-      }
-      existing->setLlvmValue(gv);
-      existing->setMangledName(mangled);
-      existing->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
-      existing->setMutable(node->getMutability());
-      registerModuleArcRoot(gv, storedType, filename + "::" + name, storesPair);
+    if (node->isExported() || needsModuleStorage(existing)) {
+      llvm::GlobalVariable* gv = bindModuleVariableStorage(existing, node, name, storageLlvmTy);
       if (llvm::Constant* platformValue = targetPlatformValue(filename, name, storedType)) {
         // The `platform` module's values are the target's, whatever their initializer says.
         gv->setInitializer(platformValue);
@@ -1257,11 +1283,77 @@ auto Codegen::emitReplaceStoredValue(lesma::Value* lhs, lesma::Type* storeType, 
 }
 
 auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
+  if (node->assignsSeveral()) {
+    return emitParallelAssignment(node);
+  }
+  return emitAssignment(node, node->getLeftHandSide(), node->getRightHandSide());
+}
+
+auto Codegen::emitParallelAssignment(const Assignment* node) -> std::unique_ptr<lesma::Value> {
+  // `a, b = b, a`: every value is evaluated (into a tuple) before any target is assigned. Each
+  // target is then assigned from a hidden variable holding its value, which this statement
+  // holds a reference to until every target has its own.
+  setDebugLoc(node->getSpan());
+  std::unique_ptr<lesma::Value> values = node->getRightHandSide()->accept(*this);
+  lesma::Type* valuesType = substituteCurrentGenerics(values->getType());
+  if (valuesType == nullptr || !valuesType->is(BaseType::TY_TUPLE)) {
+    throw CodegenError(node->getSpan(), "Assigning to several targets needs a tuple of values");
+  }
+  llvm::Value* tuple = values->getLlvmValue();
+  if (tuple->getType()->isPointerTy()) {
+    tuple = builder->CreateLoad(getOrCreateLlvmType(valuesType), tuple, "assign.values");
+  }
+  std::vector<Expression*> const targets = node->getTargets();
+  std::vector<Literal*> const valueNames = node->getValueNames();
+  std::vector<Field*> const fields = valuesType->getFields();
+  llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
+  SymbolTable* savedScope = scope;
+  SymbolTable* valueScope = scope->createChildBlock("assign");
+  std::vector<lesma::Value*> held;
+  for (unsigned i = 0; i < targets.size(); ++i) {
+    lesma::Type* elementType = substituteCurrentGenerics(fields[i]->type);
+    getOrCreateLlvmType(elementType);
+    lesma::Type* storedType = classAsPointerType(elementType);
+    auto value = std::make_unique<Value>(valueNames[i]->getValue(), storedType);
+    value->setStoresFuncValuePair(elementType->is(BaseType::TY_FUNCTION));
+    llvm::Type* slotType = llvmStorageTypeForVarSlot(storedType, value.get());
+    llvm::AllocaInst* slot = createAllocaInEntry(parentFct, slotType, valueNames[i]->getValue());
+    llvm::Value* element = builder->CreateExtractValue(tuple, {i}, "assign.value");
+    if (!values->getArcOwnedValue() && TypeUtils::containsArcManagedValue(elementType)) {
+      emitRetainLoadedValue(storedType, element, value->getStoresFuncValuePair());
+    }
+    builder->CreateStore(element, slot);
+    value->setLlvmValue(slot);
+    value->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
+    value->setMutable(false);
+    held.push_back(value.get());
+    valueScope->insertSymbol(std::move(value));
+  }
+  scope = valueScope;
+  std::unique_ptr<lesma::Value> result;
+  for (size_t i = 0; i < targets.size(); ++i) {
+    result = emitAssignment(node, targets[i], valueNames[i]);
+  }
+  scope = savedScope;
+  for (lesma::Value* value : held) {
+    if (TypeUtils::containsArcManagedValue(value->getType())) {
+      bool const pair = value->getStoresFuncValuePair();
+      llvm::Type* slotType = llvmStorageTypeForVarSlot(value->getType(), value);
+      emitReleaseLoadedValue(value->getType(),
+                             builder->CreateLoad(slotType, value->getLlvmValue(), "assign.held"),
+                             pair);
+    }
+  }
+  return makeVoidValue();
+}
+
+auto Codegen::emitAssignment(const Assignment* node, const Expression* lhsTarget,
+                             const Expression* rhs) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   const TokenType assignOp = node->getOperator();
   bool const isCompound = compoundAssignBinaryOperator(assignOp) != TokenType::NULL_TOKEN;
-  if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(node->getLeftHandSide())) {
+  if (const auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(lhsTarget)) {
     auto baseValue = subscript->getLeft()->accept(*this);
     if (baseValue != nullptr && baseValue->getType() != nullptr &&
         (assignOp == TokenType::EQUAL || isCompound ||
@@ -1273,7 +1365,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
                                 {indexValue.get(), element});
       };
       if (assignOp == TokenType::EQUAL) {
-        auto rhsValue = node->getRightHandSide()->accept(*this);
+        auto rhsValue = rhs->accept(*this);
         return setElement(rhsValue.get());
       }
       // The read only borrows the index: the write below uses it again (a `str` key released
@@ -1284,7 +1376,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
           callMethodByName(result, node->getSpan(), baseValue.get(),
                            std::string{OperatorUtils::SUBSCRIPT_GET_NAME}, {&borrowedIndex});
       if (isCompound) {
-        auto rhsValue = node->getRightHandSide()->accept(*this);
+        auto rhsValue = rhs->accept(*this);
         auto newValue = emitCompoundSubscriptNewValue(result, node->getSpan(), assignOp,
                                                       currentElem.get(), rhsValue.get());
         return setElement(newValue.get());
@@ -1303,7 +1395,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
       auto* mergeBlock = createBlock("assign.coalesce.merge", parentFunction);
       builder->CreateCondBr(isNull, assignBlock, mergeBlock);
       builder->SetInsertPoint(assignBlock);
-      auto rhsValue = node->getRightHandSide()->accept(*this);
+      auto rhsValue = rhs->accept(*this);
       auto valueToSet = cast(result, node->getSpan(), rhsValue.get(), optionalType);
       // Only this branch writes, so the index is released after the branches meet.
       result = callMethodByName(result, node->getSpan(), baseValue.get(),
@@ -1320,7 +1412,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> lhsOwner;
   isAssignment = true;
   bool isPtr = true;
-  const Expression* target = node->getLeftHandSide();
+  const Expression* target = lhsTarget;
   const auto* deref = llvm::dyn_cast_if_present<UnaryOp>(target);
   if (const auto* lit = llvm::dyn_cast_if_present<Literal>(target)) {
     lhs = scope->lookup(lit->getValue());
@@ -1340,7 +1432,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
     lhsOwner = target->accept(*this);
   } else {
     throw CodegenError(node->getSpan(), "Unable to assign {} to {}",
-                       node->getRightHandSide()->toString(sourceManager.get(), "", true),
+                       rhs->toString(sourceManager.get(), "", true),
                        target->toString(sourceManager.get(), "", true));
   }
   if (lhsOwner != nullptr) {
@@ -1362,7 +1454,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
     auto* mergeBlock = createBlock("assign.coalesce.merge", parentFunction);
     builder->CreateCondBr(isNull, assignBlock, mergeBlock);
     builder->SetInsertPoint(assignBlock);
-    result = node->getRightHandSide()->accept(*this);
+    result = rhs->accept(*this);
     auto storedValue = cast(result, node->getSpan(), result.get(), storeType);
     emitReplaceStoredValue(lhs, storeType, storedValue.get(), "assign.coalesce.old");
     builder->CreateBr(mergeBlock);
@@ -1370,7 +1462,7 @@ auto Codegen::visit(const Assignment* node) -> std::unique_ptr<lesma::Value> {
     return makeVoidValue();
   }
 
-  result = node->getRightHandSide()->accept(*this);
+  result = rhs->accept(*this);
   if (lhs->getStoresFuncValuePair() && result != nullptr && result->getStoresFuncValuePair()) {
     llvm::StructType* pt = getFuncValuePairLlvmType();
     llvm::Value* rhsAgg = result->getLlvmValue();

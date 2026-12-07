@@ -578,7 +578,15 @@ auto AnalysisIndexBuilder::statement(const Statement* stmt, bool inClass) -> voi
     expression(whileNode->getCond());
     statement(whileNode->getBlock());
   } else if (auto const* forNode = llvm::dyn_cast<ForIn>(stmt)) {
-    if (Literal* loopVar = forNode->getIdentifier()) {
+    if (VarDecl* destructure = forNode->getDestructure()) {
+      // `for k, v in xs`: the names of a `let k, v = item` whose item is hidden.
+      std::vector<Literal*> const names = destructure->getVarLiterals();
+      std::vector<Value*> const symbols = destructure->getResolvedSymbols();
+      for (size_t i = 0; i < names.size(); ++i) {
+        declare(names[i]->getValue(), names[i]->getSpan(), IndexedTokenKind::Variable,
+                i < symbols.size() ? symbols[i] : nullptr);
+      }
+    } else if (Literal* loopVar = forNode->getIdentifier()) {
       declare(loopVar->getValue(), loopVar->getSpan(), IndexedTokenKind::Variable,
               loopVar->getResolvedSymbol());
     }

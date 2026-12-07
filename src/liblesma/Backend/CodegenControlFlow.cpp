@@ -53,6 +53,9 @@ void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* nod
   builder->SetInsertPoint(bLoop);
   loadElementIntoLoopVar();
   scope = loopBodyScope;
+  if (VarDecl* destructure = node->getDestructure()) {
+    destructure->accept(*this); // `for k, v in xs`: `let k, v = item`
+  }
   deferStack.emplace_back();
   node->getBlock()->accept(*this);
   scope = outerScope;
@@ -164,6 +167,13 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   std::unique_ptr<lesma::Value> iterable = node->getIterable()->accept(*this);
+  if (node->iteratesDictEntries()) {
+    // `for key, value in d`: the entries, as `d.items()` lists them (a snapshot, as the keys are
+    // for `for key in d`).
+    auto entries = callMethodByName(result, node->getSpan(), iterable.get(), "items", {});
+    releaseOwnedTemporary(iterable.get());
+    iterable = std::move(entries);
+  }
   lesma::Type* listType = iterable->getType();
   llvm::Value* listHandle = iterable->getLlvmValue();
   if (isLesmaPtrToClass(listType)) {

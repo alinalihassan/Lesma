@@ -59,6 +59,7 @@
       "dependencies": [
         {
           "name": "libgit2",
+          "platform": "!emscripten",
           "default-features": false,
           "features": [
             "pcre2"

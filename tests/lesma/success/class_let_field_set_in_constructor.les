@@ -1,0 +1,43 @@
+// A `let` field gets its value from its default or from a constructor, through `self`; `var`
+// fields change afterwards.
+class Account {
+  let owner: str
+  let opened: int = 2020
+  var balance: int = 0
+
+  func new(owner: str) {
+    self.owner = owner
+  }
+  func new(owner: str, opened: int) {
+    self.owner = owner
+    self.opened = opened
+    self.opened += 1
+  }
+  func deposit(amount: int) {
+    self.balance += amount
+  }
+}
+
+class Savings : Account {
+  let rate: int
+
+  func new(owner: str, rate: int) {
+    super.new(self, owner)
+    self.rate = rate
+  }
+}
+
+let first = Account("ana")
+first.deposit(25)
+first.balance += 5
+if first.owner != "ana" or first.opened != 2020 or first.balance != 30 {
+  exit(1)
+}
+let second = Account("bo", 2000)
+if second.opened != 2001 {
+  exit(1)
+}
+let saver = Savings("cy", 3)
+if saver.owner != "cy" or saver.rate != 3 {
+  exit(1)
+}

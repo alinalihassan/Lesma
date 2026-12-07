@@ -123,7 +123,29 @@ alan is 41
 105
 ```
 
-For both keys and values, loop over `ages.items()`, which gives `(key, value)` tuples. Your own classes can be used in a `for` loop by implementing the `Iterable` trait ([Traits and Generics](/docs/language/traits-generics)).
+Your own classes can be used in a `for` loop by implementing the `Iterable` trait ([Traits and Generics](/docs/language/traits-generics)).
+
+### Taking items apart
+
+With several names, `for a, b in xs` unpacks each item, which must be a tuple with that many elements. Over a dict, `for key, value in d` visits its entries:
+
+```les
+for name, score in [("ana", 3), ("bo", 5)] {
+  print("${name}: ${score}")
+}
+
+let ages = {"ada": 36, "alan": 41}
+for name, age in ages {
+  print("${name} is ${age}")
+}
+```
+
+```text
+ana: 3
+bo: 5
+ada is 36
+alan is 41
+```
 
 ## `break` and `continue`
 

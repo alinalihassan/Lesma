@@ -1,0 +1,54 @@
+// `for a, b in xs` takes each item's tuple apart; over a dict, `for key, value in d` visits its
+// entries in insertion order (`for key in d` still visits the keys).
+let pairs = [(1, "a"), (2, "b")]
+var text = ""
+for n, s in pairs {
+  text += "${n}${s}"
+}
+if text != "1a2b" {
+  exit(1)
+}
+let ages = {"ana": 30, "bo": 25}
+var seen = ""
+for name, age in ages {
+  seen += "${name}=${age};"
+}
+if seen != "ana=30;bo=25;" {
+  exit(2)
+}
+var keys = ""
+for key in ages {
+  keys += key
+}
+if keys != "anabo" {
+  exit(3)
+}
+func dot(xs: list<(int, int)>) -> int {
+  var total = 0
+  for x, y in xs {
+    total += x * y
+  }
+  return total
+}
+if dot([(2, 3), (4, 5)]) != 26 {
+  exit(4)
+}
+var count = 0
+for _, values in {"p": [1], "q": [2, 3]} {
+  count += values.len()
+}
+if count != 3 {
+  exit(5)
+}
+var round = 0
+var joined = ""
+while round < 2 {
+  for first, rest in [("s", (1, 2))] {
+    let x, y = rest
+    joined += "${first}${x + y}"
+  }
+  round += 1
+}
+if joined != "s3s3" {
+  exit(6)
+}
