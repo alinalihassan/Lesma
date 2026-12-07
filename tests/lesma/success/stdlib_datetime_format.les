@@ -1,0 +1,132 @@
+from datetime import DateTime, Duration
+
+let d = DateTime(2024, 3, 1, 12, 30, 5, 0, 7200)
+if d.isoFormat() != "2024-03-01T12:30:05+02:00" or d.str() != d.isoFormat() {
+  exit(1)
+}
+if DateTime(2024, 3, 1, 0, 0, 0, 250000000).isoFormat() != "2024-03-01T00:00:00.250Z" {
+  exit(2)
+}
+if DateTime(2024, 3, 1, 0, 0, 0, 123456000).isoFormat() != "2024-03-01T00:00:00.123456Z" {
+  exit(3)
+}
+if DateTime(2024, 3, 1, 0, 0, 0, 1).isoFormat() != "2024-03-01T00:00:00.000000001Z" {
+  exit(4)
+}
+if DateTime(2024, 3, 1, 0, 0, 0, 0, -(9 * 3600 + 30 * 60)).isoFormat()
+  != "2024-03-01T00:00:00-09:30" {
+  exit(5)
+}
+if DateTime(33, 7, 4).isoFormat() != "0033-07-04T00:00:00Z" or d.dateFormat() != "2024-03-01" {
+  exit(6)
+}
+
+// strftime-style format.
+if d.format("%Y-%m-%d %H:%M:%S") != "2024-03-01 12:30:05" {
+  exit(7)
+}
+if d.format("%A, %d %B %Y") != "Friday, 01 March 2024" or d.format("%a %b %e") != "Fri Mar  1" {
+  exit(8)
+}
+if d.format("%j|%z|%:z|%Z|%%|%u|%w") != "061|+0200|+02:00|+02:00|%|5|5" {
+  exit(9)
+}
+if d.format("%I:%M %p") != "12:30 PM"
+  or DateTime(2024, 3, 1, 0, 5).format("%I:%M %p") != "12:05 AM" {
+  exit(10)
+}
+if d.format("%F %T") != "2024-03-01 12:30:05" or d.format("%y") != "24" {
+  exit(11)
+}
+let frac = DateTime(2024, 3, 1, 9, 0, 0, 123456789)
+if frac.format("%S.%f|%L|%N") != "00.123456|123|123456789" or frac.format("%Z") != "UTC" {
+  exit(12)
+}
+if DateTime(1970, 1, 2).format("%s") != "86400" {
+  exit(13)
+}
+if d.format("") != ""
+  or d.format("plain text") != "plain text"
+  or d.format("%q 100%") != "%q 100%" {
+  exit(14)
+}
+if DateTime(2024, 3, 3).format("%a %A %w %u") != "Sun Sunday 0 7" {
+  exit(15)
+}
+if DateTime(2024, 3, 4).format("%a %A %w %u") != "Mon Monday 1 1"
+  or DateTime(2024, 3, 9).format("%a %A %w %u") != "Sat Saturday 6 6" {
+  exit(26)
+}
+
+// Parsing.
+let p1 = DateTime.parse("2024-03-01") ?? DateTime(1, 1, 1)
+if p1.isoFormat() != "2024-03-01T00:00:00Z" {
+  exit(16)
+}
+let p2 = DateTime.parse("2024-03-01T12:30:00+02:00") ?? DateTime(1, 1, 1)
+if p2 != DateTime(2024, 3, 1, 10, 30) or p2.offset() != 7200 or p2.hour() != 12 {
+  exit(17)
+}
+let p3 = DateTime.parse("2024-03-01T12:30:00.5Z") ?? DateTime(1, 1, 1)
+if p3.nanosecond() != 500000000 or p3.offset() != 0 {
+  exit(18)
+}
+let p4 = DateTime.parse("  2024-03-01 12:30  ") ?? DateTime(1, 1, 1)
+if p4.isoFormat() != "2024-03-01T12:30:00Z" {
+  exit(19)
+}
+let p5 = DateTime.parse("2024-03-01T12:30:00.1234567891-0530") ?? DateTime(1, 1, 1)
+if p5.nanosecond() != 123456789 or p5.offset() != -(5 * 3600 + 30 * 60) {
+  exit(20)
+}
+let p6 = DateTime.parse("2024-12-31t23:59:59,999z") ?? DateTime(1, 1, 1)
+if p6.millisecond() != 999 or p6.second() != 59 {
+  exit(21)
+}
+let p7 = DateTime.parse("2024-03-01T12:30:00+05") ?? DateTime(1, 1, 1)
+if p7.offset() != 18000 {
+  exit(22)
+}
+// Round trip through isoFormat.
+let samples = [
+  d,
+  frac,
+  DateTime(2024, 3, 1, 0, 0, 0, 1),
+  DateTime(1999, 12, 31, 23, 59, 59, 0, -3600),
+]
+for s in samples {
+  let back = DateTime.parse(s.isoFormat())
+  if back is null {
+    exit(23)
+  } else {
+    if back != s or back.offset() != s.offset() or back.isoFormat() != s.isoFormat() {
+      exit(24)
+    }
+  }
+}
+
+// Rejected inputs.
+let bad: list<str> = [
+  "",
+  "2024",
+  "2024-3-01",
+  "2024-02-30",
+  "2023-02-29",
+  "2024-13-01",
+  "2024-00-10",
+  "2024-03-01T",
+  "2024-03-01T24:00",
+  "2024-03-01T12:60",
+  "2024-03-01T12:30:61",
+  "2024-03-01T12:30:00.",
+  "2024-03-01T12:30:00Zjunk",
+  "2024-03-01T12:30:00+2:00",
+  "2024-03-01T12:30:00+02:7",
+  "2024-03-01X12:30",
+  "abcd-ef-gh",
+]
+for b in bad {
+  if DateTime.parse(b) is not null {
+    exit(25)
+  }
+}

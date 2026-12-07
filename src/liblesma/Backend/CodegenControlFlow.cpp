@@ -82,12 +82,24 @@ auto Codegen::visit(const If* node) -> std::unique_ptr<lesma::Value> {
 
   auto const conds = node->getConds();
   auto const blocks = node->getBlocks();
+  bool taken = false;
   for (unsigned i = 0; i < conds.size(); i++) {
-    auto* bIfTrue = createBlock("if.true", parentFct);
-    auto* bIfFalse = i + 1 < conds.size() ? createBlock("if.false", parentFct) : bEnd;
-
     result = conds[i]->accept(*this);
-    builder->CreateCondBr(result->getLlvmValue(), bIfTrue, bIfFalse);
+    // A condition known while compiling (`platform.os == OS.Linux`, `true`): only a branch that
+    // can run is compiled, so it may call what exists only on its platform. Every branch is still
+    // typechecked.
+    auto* known = llvm::dyn_cast<llvm::ConstantInt>(result->getLlvmValue());
+    if (known != nullptr && known->isZero()) {
+      continue;
+    }
+    auto* bIfTrue = createBlock("if.true", parentFct);
+    llvm::BasicBlock* bIfFalse = nullptr;
+    if (known != nullptr) {
+      builder->CreateBr(bIfTrue);
+    } else {
+      bIfFalse = i + 1 < conds.size() ? createBlock("if.false", parentFct) : bEnd;
+      builder->CreateCondBr(result->getLlvmValue(), bIfTrue, bIfFalse);
+    }
     builder->SetInsertPoint(bIfTrue);
 
     UnionNarrowingScope::MapTy narrowMap;
@@ -100,8 +112,15 @@ auto Codegen::visit(const If* node) -> std::unique_ptr<lesma::Value> {
     if (!builder->GetInsertBlock()->hasTerminator()) {
       builder->CreateBr(bEnd);
     }
-
+    if (known != nullptr) {
+      taken = true; // the branches after it never run
+      break;
+    }
     builder->SetInsertPoint(bIfFalse);
+  }
+  // No branch ran: the code after the `if` follows the last condition that could be false.
+  if (!taken && builder->GetInsertBlock() != bEnd && !builder->GetInsertBlock()->hasTerminator()) {
+    builder->CreateBr(bEnd);
   }
 
   bEnd->insertInto(parentFct);
@@ -653,28 +672,48 @@ auto Codegen::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
     llvm::AllocaInst* enumSlot =
         createAllocaInEntry(parentFn, getOrCreateLlvmType(scrutineeType), "match.enum.slot");
     builder->CreateStore(scrutinee->getLlvmValue(), enumSlot);
-    llvm::Value* tagVal = emitTagLoad(scrutineeType, enumSlot, "match.tag");
-
     bool const hasCatchAll = llvm::any_of(node->getArms(), isCatchAll);
-    llvm::BasicBlock* defaultBlock =
-        createBlock(hasCatchAll ? "match.default" : "match.unreachable", parentFn);
-    auto* sw =
-        builder->CreateSwitch(tagVal, defaultBlock, static_cast<unsigned>(node->getArms().size()));
 
-    for (const MatchArm& arm : node->getArms()) {
-      llvm::BasicBlock* armBlock = defaultBlock;
-      if (!isCatchAll(arm)) {
-        armBlock = createBlock("match.case." + arm.pattern.variantName, parentFn);
-        sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(
-                        tagVal->getType(), arm.pattern.resolvedVariantIndex)),
-                    armBlock);
-      }
-      emitArmBody(arm, armBlock, enumSlot);
+    // A scrutinee known while compiling (`match platform.os`): only its arm is compiled, as for
+    // an `if` on a constant. Catch-all arms come last, so the first arm that fits is the one.
+    llvm::ConstantInt* knownTag = nullptr;
+    if (auto* constant = llvm::dyn_cast<llvm::Constant>(scrutinee->getLlvmValue())) {
+      knownTag = llvm::dyn_cast_if_present<llvm::ConstantInt>(constant->getAggregateElement(0U));
     }
+    if (knownTag != nullptr) {
+      const auto& arms = node->getArms();
+      auto chosen = llvm::find_if(arms, [&](const MatchArm& arm) -> bool {
+        return isCatchAll(arm) || arm.pattern.resolvedVariantIndex == knownTag->getZExtValue();
+      });
+      if (chosen != arms.end()) {
+        llvm::BasicBlock* armBlock = createBlock("match.case", parentFn);
+        builder->CreateBr(armBlock);
+        emitArmBody(*chosen, armBlock, enumSlot);
+      } else {
+        builder->CreateUnreachable();
+      }
+    } else {
+      llvm::Value* tagVal = emitTagLoad(scrutineeType, enumSlot, "match.tag");
+      llvm::BasicBlock* defaultBlock =
+          createBlock(hasCatchAll ? "match.default" : "match.unreachable", parentFn);
+      auto* sw = builder->CreateSwitch(tagVal, defaultBlock,
+                                       static_cast<unsigned>(node->getArms().size()));
 
-    if (!hasCatchAll) {
-      builder->SetInsertPoint(defaultBlock);
-      builder->CreateUnreachable();
+      for (const MatchArm& arm : node->getArms()) {
+        llvm::BasicBlock* armBlock = defaultBlock;
+        if (!isCatchAll(arm)) {
+          armBlock = createBlock("match.case." + arm.pattern.variantName, parentFn);
+          sw->addCase(llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(
+                          tagVal->getType(), arm.pattern.resolvedVariantIndex)),
+                      armBlock);
+        }
+        emitArmBody(arm, armBlock, enumSlot);
+      }
+
+      if (!hasCatchAll) {
+        builder->SetInsertPoint(defaultBlock);
+        builder->CreateUnreachable();
+      }
     }
   } else {
     // Whether the scrutinee equals a pattern's value.

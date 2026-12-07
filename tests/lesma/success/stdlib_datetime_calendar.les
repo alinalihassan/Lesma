@@ -1,0 +1,139 @@
+import datetime
+from datetime import DateTime, Duration, isLeapYear, daysInMonth
+
+if not isLeapYear(2024) or isLeapYear(2023) or isLeapYear(1900) or not isLeapYear(2000) {
+  exit(1)
+}
+if daysInMonth(2024, 2) != 29 or daysInMonth(2023, 2) != 28 or daysInMonth(2023, 4) != 30 {
+  exit(2)
+}
+if daysInMonth(2023, 12) != 31 or daysInMonth(2023, 13) != 0 or daysInMonth(2023, 0) != 0 {
+  exit(3)
+}
+if datetime.daysInYear(2024) != 366 or datetime.daysInYear(2100) != 365 {
+  exit(4)
+}
+
+// Construction, fields and Unix time.
+let epoch = DateTime(1970, 1, 1)
+if epoch.unixSeconds() != 0 or epoch.timestamp() != 0.0 or epoch.weekday() != 4 {
+  exit(5)
+}
+let d = DateTime(2024, 3, 1, 12, 30, 0, 0, 7200)
+if d.year() != 2024 or d.month() != 3 or d.day() != 1 or d.hour() != 12 or d.minute() != 30 {
+  exit(6)
+}
+if d.second() != 0 or d.offset() != 7200 or d.isUtc() {
+  exit(7)
+}
+if d.unixSeconds() != 1709289000 {
+  exit(8)
+}
+if DateTime(2000, 3, 1).unixSeconds() != 11017 * 86400 {
+  exit(9)
+}
+if DateTime(1, 1, 1).unixSeconds() != -719162 * 86400 {
+  exit(10)
+}
+if DateTime(9999, 12, 31, 23, 59, 59).unixSeconds() != 253402300799 {
+  exit(11)
+}
+
+// Round trips through the day count over a long range of years.
+var y = -400
+while y <= 2800 {
+  let jan1 = DateTime(y, 1, 1)
+  let dec31 = DateTime(y, 12, 31)
+  if jan1.year() != y or dec31.year() != y or dec31.month() != 12 or dec31.day() != 31 {
+    exit(12)
+  }
+  if dec31.dayOfYear() != datetime.daysInYear(y) {
+    exit(13)
+  }
+  if (dec31 - jan1).totalDays() as int != datetime.daysInYear(y) - 1 {
+    exit(14)
+  }
+  y += 37
+}
+
+// Normalization of out-of-range parts.
+if DateTime(2024, 13, 1).isoFormat() != "2025-01-01T00:00:00Z" {
+  exit(15)
+}
+if DateTime(2024, 3, 0).isoFormat() != "2024-02-29T00:00:00Z" {
+  exit(16)
+}
+if DateTime(2024, 1, 1, 0, 0, -1).isoFormat() != "2023-12-31T23:59:59Z" {
+  exit(17)
+}
+if DateTime(2024, 0, 1).month() != 12 {
+  exit(18)
+}
+if not DateTime.isValid(2024, 2, 29)
+  or DateTime.isValid(2023, 2, 29)
+  or DateTime.isValid(2024, 1, 1, 24, 0, 0) {
+  exit(19)
+}
+// The time parts default to 0; any of them may be passed.
+if not DateTime.isValid(2024, 1, 1, 23)
+  or not DateTime.isValid(2024, 1, 1, 23, 59)
+  or not DateTime.isValid(2024, 1, 1, 23, 59, 59)
+  or DateTime.isValid(2024, 1, 1, 0, 60)
+  or DateTime.isValid(2024, 1, 1, 0, 0, -1)
+  or DateTime.isValid(2024, 4, 31) {
+  exit(29)
+}
+
+// Weekdays and days of year.
+// ISO 8601 numbering: 1 = Monday ... 7 = Sunday.
+if DateTime(1900, 1, 1).weekday() != 1 or DateTime(2024, 2, 29).weekday() != 4 {
+  exit(20)
+}
+if DateTime(2024, 3, 3).weekday() != 7 or DateTime(2024, 3, 4).weekday() != 1 {
+  exit(21)
+}
+// The weekday follows the offset's calendar day.
+if DateTime(2024, 3, 3, 23, 0, 0, 0, -3600).weekday() != 7
+  or DateTime(2024, 3, 3, 23, 0, 0, 0, -3600).toUtc().weekday() != 1 {
+  exit(30)
+}
+var wd = 1
+while wd <= 7 {
+  let day = DateTime(2024, 3, 3 + wd)
+  if day.weekday() != wd or datetime.weekdayName(day.weekday()) != day.format("%A") {
+    exit(31)
+  }
+  wd += 1
+}
+if DateTime(2023, 12, 31).dayOfYear() != 365 or DateTime(2024, 12, 31).dayOfYear() != 366 {
+  exit(22)
+}
+if DateTime(2024, 3, 1).dayOfYear() != 61 {
+  exit(23)
+}
+if datetime.monthName(2) != "February"
+  or datetime.weekdayName(7) != "Sunday"
+  or datetime.weekdayName(1) != "Monday"
+  or datetime.weekdayName(0) != ""
+  or datetime.weekdayName(8) != ""
+  or datetime.monthName(0) != "" {
+  exit(24)
+}
+
+// Offsets: the fields follow the offset, the instant does not change.
+let utc = d.toUtc()
+if utc.hour() != 10 or utc.offset() != 0 or utc != d {
+  exit(25)
+}
+let tokyo = d.toOffset(9 * 3600)
+if tokyo.hour() != 19 or tokyo != d or tokyo.isoFormat() != "2024-03-01T19:30:00+09:00" {
+  exit(26)
+}
+let behind = DateTime(2024, 1, 1, 1, 0, 0, 0, -5 * 3600)
+if behind.toUtc().isoFormat() != "2024-01-01T06:00:00Z" {
+  exit(27)
+}
+let late = DateTime(2023, 12, 31, 23, 0, 0, 0, -3600)
+if late.toUtc().year() != 2024 or late.year() != 2023 {
+  exit(28)
+}

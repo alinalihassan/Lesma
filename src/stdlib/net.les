@@ -1,0 +1,563 @@
+// TCP sockets (client and server) and host name resolution, on the C socket API. macOS and Linux
+// lay some structs out differently and number some constants differently; `isMac()` picks.
+from os import platform
+
+func extern getaddrinfo(node: cstr, service: cstr, hints: *int8, res: *int) -> int32
+
+func extern freeaddrinfo(info: *int8)
+
+func extern gai_strerror(code: int32) -> cstr
+
+func extern socket(domain: int32, kind: int32, protocol: int32) -> int32
+
+func extern connect(fd: int32, addr: *int8, len: uint32) -> int32
+
+func extern bind(fd: int32, addr: *int8, len: uint32) -> int32
+
+func extern listen(fd: int32, backlog: int32) -> int32
+
+func extern accept(fd: int32, addr: *int8, len: *int8) -> int32
+
+func extern send(fd: int32, buf: cstr, len: int, flags: int32) -> int
+
+func extern recv(fd: int32, buf: cstr, len: int, flags: int32) -> int
+
+func extern close(fd: int32) -> int32
+
+func extern shutdown(fd: int32, how: int32) -> int32
+
+func extern setsockopt(fd: int32, level: int32, name: int32, value: *int8, len: uint32) -> int32
+
+func extern getsockname(fd: int32, addr: *int8, len: *int32) -> int32
+
+func extern getpeername(fd: int32, addr: *int8, len: *int32) -> int32
+
+func extern inet_ntop(family: int32, src: *int8, dst: cstr, size: uint32) -> *int8
+
+func extern signal(sig: int32, handler: *int8) -> *int8
+
+func extern free(ptr: *int8)
+
+// 0: not known yet, 1: macOS, 2: elsewhere (Linux).
+var platformKind: int = 0
+
+func isMac() -> bool {
+  if platformKind == 0 {
+    platformKind = 2
+    if platform() == "macos" {
+      platformKind = 1
+    }
+    // Writing to a socket the peer closed raises SIGPIPE, which would kill the program; report
+    // the failed write instead (Python does the same).
+    signal(13 as int32, 1 as *int8)
+  }
+  return platformKind == 1
+}
+
+func solSocket() -> int32 {
+  if isMac() {
+    return 65535 as int32
+  }
+  return 1 as int32
+}
+
+func readInt32(base: *int8, offset: int) -> int {
+  return *((base as int + offset) as *int32) as int
+}
+
+func readPointer(base: *int8, offset: int) -> *int8 {
+  return *((base as int + offset) as *int) as *int8
+}
+
+func writeInt32(base: *int8, offset: int, value: int) {
+  *((base as int + offset) as *int32) = value as int32
+}
+
+// struct addrinfo: ai_addr is at byte 32 on macOS (after ai_canonname), 24 on Linux.
+func addrinfoAddress(info: *int8) -> *int8 {
+  if isMac() {
+    return readPointer(info, 32)
+  }
+  return readPointer(info, 24)
+}
+
+// The numeric address in a sockaddr: "93.184.216.34" or "2606:2800::1".
+func formatAddress(family: int, addr: *int8) -> str {
+  var buf: cstr = calloc(64, 1) as cstr
+  var offset: int = 4
+  if family != 2 {
+    offset = 8
+  }
+  inet_ntop(family as int32, (addr as int + offset) as *int8, buf, 64 as uint32)
+  let out = str(buf)
+  free(buf as *int8)
+  return out
+}
+
+// Port of a sockaddr (big-endian at byte 2 for IPv4 and IPv6 on both platforms).
+func addressPort(addr: *int8) -> int {
+  let hi = __cstr_byte_at(addr as cstr, 2) as int
+  let lo = __cstr_byte_at(addr as cstr, 3) as int
+  return hi * 256 + lo
+}
+
+// getaddrinfo for TCP; passive is for bind. The caller frees the list with freeaddrinfo.
+func lookup(host: str, port: int, passive: bool) -> Result<int, NetError> {
+  var hints = calloc(64, 1)
+  writeInt32(hints, 8, 1)
+  if passive {
+    writeInt32(hints, 0, 1)
+  }
+  var list: int = 0
+  var node: cstr = host.cstr()
+  if host == "" {
+    node = 0 as cstr
+  }
+  let code = getaddrinfo(node, "${port}".cstr(), hints, &list)
+  free(hints)
+  if code != 0 as int32 {
+    return Result<int, NetError>
+      .Err(NetError("Cannot resolve '${host}': ${str(gai_strerror(code))}"))
+  }
+  return Result<int, NetError>.Ok(list)
+}
+
+func setTimeoutOption(fd: int32, seconds: float) -> bool {
+  // struct timeval: tv_sec (int64) then tv_usec (int32 + padding on macOS, int64 on Linux; the
+  // low bytes are the same).
+  var tv = calloc(16, 1)
+  var whole: int = seconds as int
+  var micros: int = ((seconds - whole as float) * 1000000.0) as int
+  if seconds <= 0.0 {
+    whole = 0
+    micros = 0
+  }
+  *(tv as *int) = whole
+  *((tv as int + 8) as *int) = micros
+  var receive: int32 = 20 as int32
+  var sending: int32 = 21 as int32
+  if isMac() {
+    receive = 4102 as int32
+    sending = 4101 as int32
+  }
+  let ok = setsockopt(fd, solSocket(), receive, tv, 16 as uint32) == 0 as int32
+    and setsockopt(fd, solSocket(), sending, tv, 16 as uint32) == 0 as int32
+  free(tv)
+  return ok
+}
+
+func openConnection(host: str, port: int, timeout: float) -> Result<int, NetError> {
+  let found = lookup(host, port, false)
+  let list = match found {
+    Ok(value) => value
+    Err(err) => {
+      return Result<int, NetError>.Err(err)
+    }
+  }
+  var info: *int8 = list as *int8
+  var fd: int32 = -1 as int32
+  // Try each address (IPv6 and IPv4) until one accepts.
+  while info as int != 0 {
+    let candidate = socket(
+      readInt32(info, 4) as int32,
+      readInt32(info, 8) as int32,
+      readInt32(info, 12) as int32,
+    )
+    if candidate >= 0 as int32 {
+      if timeout > 0.0 {
+        setTimeoutOption(candidate, timeout)
+      }
+      if connect(candidate, addrinfoAddress(info), readInt32(info, 16) as uint32) == 0 as int32 {
+        fd = candidate
+        break
+      }
+      close(candidate)
+    }
+    info = readPointer(info, 40)
+  }
+  freeaddrinfo(list as *int8)
+  if fd < 0 as int32 {
+    return Result<int, NetError>.Err(NetError("Cannot connect to ${host}:${port}"))
+  }
+  return Result<int, NetError>.Ok(fd as int)
+}
+
+/**
+ * A network operation that failed, with a human-readable reason.
+ */
+export class NetError impl Display {
+  var message: str
+
+  func new(message: str) {
+    self.message = message
+  }
+  func str() -> str {
+    return self.message
+  }
+}
+
+// Text of bytes (up to the first zero byte, where a str ends).
+func textOfBytes(bytes: list<uint8>) -> str {
+  let n = bytes.len()
+  let buffer = calloc(n + 1, 1)
+  let base = buffer as int
+  var i: int = 0
+  while i < n {
+    *((base + i) as *uint8) = bytes[i]
+    i += 1
+  }
+  let text = str(buffer as cstr)
+  free(buffer)
+  return text
+}
+
+/**
+ * A TCP connection. Create one with `net.connect(host, port)` (or get one from
+ * `TcpListener.accept()`), and `close()` it when done.
+ */
+export class TcpStream impl Display {
+  private var fd: int32
+  // Received bytes that no read has handed out yet (readLine reads ahead).
+  private var pending: list<uint8>
+  private var open: bool = true
+
+  /** Wraps a connected socket descriptor. */
+  func new(fd: int) {
+    self.fd = fd as int32
+    self.pending = []
+  }
+
+  /**
+   * Sends all of data.
+   *
+   * @returns False if the connection failed (closed by the peer, timed out).
+   */
+  func write(data: str) -> bool {
+    if not self.open {
+      return false
+    }
+    var sent: int = 0
+    let n = data.len()
+    let base = data.cstr() as int
+    while sent < n {
+      let wrote = send(self.fd, (base + sent) as cstr, n - sent, 0 as int32)
+      if wrote <= 0 {
+        return false
+      }
+      sent += wrote
+    }
+    return true
+  }
+
+  /**
+   * Sends bytes: binary data, zero bytes included, which `write` (text) stops at.
+   *
+   * @returns False if the connection is closed or the peer went away.
+   */
+  func writeBytes(bytes: list<uint8>) -> bool {
+    if not self.open {
+      return false
+    }
+    let n = bytes.len()
+    if n == 0 {
+      return true
+    }
+    let buffer = calloc(n, 1)
+    let base = buffer as int
+    var i: int = 0
+    while i < n {
+      *((base + i) as *uint8) = bytes[i]
+      i += 1
+    }
+    var sent: int = 0
+    var ok = true
+    while sent < n {
+      let wrote = send(self.fd, (base + sent) as cstr, n - sent, 0 as int32)
+      if wrote <= 0 {
+        ok = false
+        break
+      }
+      sent += wrote
+    }
+    free(buffer)
+    return ok
+  }
+
+  // One recv of at most maxBytes, appended to pending: the number of bytes received, 0 at the
+  // end of the stream, -1 on error or timeout.
+  private func receiveMore(maxBytes: int) -> int {
+    if not self.open or maxBytes <= 0 {
+      return -1
+    }
+    let buffer = calloc(maxBytes, 1)
+    let got = recv(self.fd, buffer as cstr, maxBytes, 0 as int32)
+    let base = buffer as int
+    var i: int = 0
+    while i < got {
+      self.pending.push(*((base + i) as *uint8))
+      i += 1
+    }
+    free(buffer)
+    if got < 0 {
+      return -1
+    }
+    return got
+  }
+
+  // Removes and returns the first n pending bytes.
+  private func takePending(n: int) -> list<uint8> {
+    let head = self.pending.slice(0, n)
+    self.pending = self.pending.slice(n)
+    return head
+  }
+
+  // Pending bytes, or what one recv brings when there are none: up to maxBytes; empty at the end
+  // of the stream; null on error or timeout.
+  private func nextBytes(maxBytes: int) -> list<uint8>? {
+    if self.pending.len() == 0 {
+      let got = self.receiveMore(maxBytes)
+      if got < 0 {
+        return null
+      }
+    }
+    var n = self.pending.len()
+    if maxBytes < n {
+      n = maxBytes
+    }
+    return self.takePending(n)
+  }
+
+  /**
+   * Reads what is available, up to maxBytes, waiting for at least one byte.
+   *
+   * @returns The text read; "" when the peer closed the connection; null on error or timeout.
+   */
+  func read(maxBytes: int) -> str? {
+    let bytes = self.nextBytes(maxBytes)
+    if bytes is null {
+      return null
+    }
+    return textOfBytes(bytes)
+  }
+
+  /**
+   * Reads what is available as bytes, up to maxBytes, waiting for at least one: for binary
+   * data, which text stops at the first zero byte of.
+   *
+   * @returns The bytes; empty when the peer closed the connection; null on error or timeout.
+   */
+  func readBytes(maxBytes: int) -> list<uint8>? {
+    return self.nextBytes(maxBytes)
+  }
+
+  /**
+   * Reads one line, without its "\n" or "\r\n".
+   *
+   * @returns The line, or null at the end of the stream (or on error) with nothing left.
+   */
+  func readLine() -> str? {
+    while true {
+      let at = self.pending.indexOf(10)
+      if at is not null {
+        var line = textOfBytes(self.takePending(at))
+        self.takePending(1)
+        if line.endsWith("\r") {
+          line = line.slice(0, -1)
+        }
+        return line
+      }
+      if self.receiveMore(65536) <= 0 {
+        if self.pending.len() == 0 {
+          return null
+        }
+        return textOfBytes(self.takePending(self.pending.len()))
+      }
+    }
+    return null
+  }
+
+  /** Reads until the peer closes the connection. */
+  func readAll() -> str {
+    return textOfBytes(self.readAllBytes())
+  }
+
+  /** Reads bytes until the peer closes the connection. */
+  func readAllBytes() -> list<uint8> {
+    while self.receiveMore(65536) > 0 {}
+    return self.takePending(self.pending.len())
+  }
+
+  /** Sets a timeout in seconds for reads and writes (0 waits forever). */
+  func setTimeout(seconds: float) -> bool {
+    return setTimeoutOption(self.fd, seconds)
+  }
+
+  /** Stops sending (the peer then reads end of stream) but keeps reading. */
+  func closeWrite() {
+    shutdown(self.fd, 1 as int32)
+  }
+
+  /** The address of the other end, e.g. "127.0.0.1:52144". */
+  func peerAddress() -> str {
+    var addr = calloc(128, 1)
+    var len: int32 = 128 as int32
+    var out = ""
+    if getpeername(self.fd, addr, &len) == 0 as int32 {
+      let family = __cstr_byte_at(addr as cstr, 1) as int
+      var fam: int = family
+      if not isMac() {
+        fam = __cstr_byte_at(addr as cstr, 0) as int
+      }
+      out = "${formatAddress(fam, addr)}:${addressPort(addr)}"
+    }
+    free(addr)
+    return out
+  }
+
+  func isOpen() -> bool {
+    return self.open
+  }
+
+  /** Closes the connection (safe to call twice). */
+  func close() {
+    if self.open {
+      close(self.fd)
+      self.open = false
+    }
+  }
+
+  func str() -> str {
+    return "TcpStream(${self.peerAddress()})"
+  }
+}
+
+/**
+ * A listening TCP socket. `net.listen("127.0.0.1", 8080)`, then `accept()` connections.
+ */
+export class TcpListener impl Display {
+  private var fd: int32
+  private var open: bool = true
+
+  func new(fd: int) {
+    self.fd = fd as int32
+  }
+
+  /** The port it listens on. */
+  func port() -> int {
+    var addr = calloc(128, 1)
+    var len: int32 = 128 as int32
+    var out: int = 0
+    if getsockname(self.fd, addr, &len) == 0 as int32 {
+      out = addressPort(addr)
+    }
+    free(addr)
+    return out
+  }
+
+  /**
+   * Waits for the next connection.
+   *
+   * @returns The connection, or null if the listener is closed or failed.
+   */
+  func accept() -> TcpStream? {
+    if not self.open {
+      return null
+    }
+    let fd = accept(self.fd, 0 as *int8, 0 as *int8)
+    if fd < 0 as int32 {
+      return null
+    }
+    return TcpStream(fd as int)
+  }
+
+  func close() {
+    if self.open {
+      close(self.fd)
+      self.open = false
+    }
+  }
+
+  func str() -> str {
+    return "TcpListener(port=${self.port()})"
+  }
+}
+
+/**
+ * The addresses a host name resolves to (IPv4 and IPv6, no duplicates).
+ *
+ * @returns The numeric addresses, or an empty list if the name does not resolve.
+ */
+export func resolve(host: str) -> list<str> {
+  var out: list<str> = []
+  let found = lookup(host, 0, false)
+  let list = match found {
+    Ok(value) => value
+    Err(_) => {
+      return out
+    }
+  }
+  var info: *int8 = list as *int8
+  while info as int != 0 {
+    let address = formatAddress(readInt32(info, 4), addrinfoAddress(info))
+    if not out.contains(address) {
+      out.push(address)
+    }
+    info = readPointer(info, 40)
+  }
+  freeaddrinfo(list as *int8)
+  return out
+}
+
+/**
+ * Connects to host:port over TCP (a host name or an address; IPv4 and IPv6).
+ *
+ * @param timeout Seconds that the connect and every later read and write may take; 0 (the
+ *   default) waits forever.
+ * @returns The connection, or why it failed.
+ */
+export func connect(host: str, port: int, timeout: float = 0.0) -> Result<TcpStream, NetError> {
+  let opened = openConnection(host, port, timeout)
+  return match opened {
+    Ok(fd) => Result<TcpStream, NetError>.Ok(TcpStream(fd))
+    Err(err) => Result<TcpStream, NetError>.Err(err)
+  }
+}
+
+/**
+ * Listens for TCP connections on host:port. Host "" or "0.0.0.0" means every interface; port 0
+ * picks a free port (read it back with `port()`).
+ */
+export func listen(host: str, port: int) -> Result<TcpListener, NetError> {
+  let found = lookup(host, port, true)
+  let list = match found {
+    Ok(value) => value
+    Err(err) => {
+      return Result<TcpListener, NetError>.Err(err)
+    }
+  }
+  let info = list as *int8
+  let fd = socket(
+    readInt32(info, 4) as int32,
+    readInt32(info, 8) as int32,
+    readInt32(info, 12) as int32,
+  )
+  if fd < 0 as int32 {
+    freeaddrinfo(info)
+    return Result<TcpListener, NetError>.Err(NetError("Cannot create a socket"))
+  }
+  var reuse = calloc(4, 1)
+  writeInt32(reuse, 0, 1)
+  var reuseName: int32 = 2 as int32
+  if isMac() {
+    reuseName = 4 as int32
+  }
+  setsockopt(fd, solSocket(), reuseName, reuse, 4 as uint32)
+  free(reuse)
+  let bound = bind(fd, addrinfoAddress(info), readInt32(info, 16) as uint32)
+  freeaddrinfo(info)
+  if bound != 0 as int32 or listen(fd, 128 as int32) != 0 as int32 {
+    close(fd)
+    return Result<TcpListener, NetError>.Err(NetError("Cannot listen on ${host}:${port}"))
+  }
+  return Result<TcpListener, NetError>.Ok(TcpListener(fd as int))
+}

@@ -1,0 +1,215 @@
+// HMAC-SHA256 / HMAC-SHA512 (RFC 4231 test cases 1-4, 6, 7) and HMAC-SHA1 (RFC 2202), plus
+// key-length boundaries and a key whose bytes xor with ipad to 0.
+import hash
+
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+// RFC 4231 test case 4 key: bytes 0x01..0x19.
+var key4Builder = StringBuilder()
+var i = 1
+while i <= 25 {
+  key4Builder.append(chr(i))
+  i += 1
+}
+let key4 = key4Builder.str()
+
+check(
+  hash.hmacSha256(chr(11).repeat(20), "Hi There"),
+  "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+  1,
+)
+check(
+  hash.hmacSha512(chr(11).repeat(20), "Hi There"),
+  "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854",
+  2,
+)
+check(hash.hmacSha1(chr(11).repeat(20), "Hi There"), "b617318655057264e28bc0b6fb378c8ef146be00", 3)
+check(
+  hash.hmacSha256("Jefe", "what do ya want for nothing?"),
+  "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+  4,
+)
+check(
+  hash.hmacSha512("Jefe", "what do ya want for nothing?"),
+  "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+  5,
+)
+check(
+  hash.hmacSha1("Jefe", "what do ya want for nothing?"),
+  "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+  6,
+)
+check(
+  hash.hmacSha256(chr(170).repeat(20), chr(221).repeat(50)),
+  "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+  7,
+)
+check(
+  hash.hmacSha512(chr(170).repeat(20), chr(221).repeat(50)),
+  "fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb",
+  8,
+)
+check(
+  hash.hmacSha1(chr(170).repeat(20), chr(221).repeat(50)),
+  "125d7342b9ac11cd91a39af48aa17b4f63f175d3",
+  9,
+)
+check(
+  hash.hmacSha256(key4, chr(205).repeat(50)),
+  "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+  10,
+)
+check(
+  hash.hmacSha512(key4, chr(205).repeat(50)),
+  "b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd",
+  11,
+)
+check(hash.hmacSha1(key4, chr(205).repeat(50)), "4c9007f4026250c6bc8414f9bf50c86c2d7235da", 12)
+check(
+  hash.hmacSha256(chr(170).repeat(131), "Test Using Larger Than Block-Size Key - Hash Key First"),
+  "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+  13,
+)
+check(
+  hash.hmacSha512(chr(170).repeat(131), "Test Using Larger Than Block-Size Key - Hash Key First"),
+  "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598",
+  14,
+)
+check(
+  hash.hmacSha1(chr(170).repeat(131), "Test Using Larger Than Block-Size Key - Hash Key First"),
+  "90d0dace1c1bdc957339307803160335bde6df2b",
+  15,
+)
+check(
+  hash
+    .hmacSha256(
+      chr(170).repeat(131),
+      "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+    ),
+  "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+  16,
+)
+check(
+  hash
+    .hmacSha512(
+      chr(170).repeat(131),
+      "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+    ),
+  "e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58",
+  17,
+)
+check(
+  hash
+    .hmacSha1(
+      chr(170).repeat(131),
+      "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+    ),
+  "217e44bb08b6e06a2d6c30f3cb9f537f97c63356",
+  18,
+)
+check(
+  hash.hmacSha256("", ""),
+  "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad",
+  19,
+)
+check(
+  hash.hmacSha512("", ""),
+  "b936cee86c9f87aa5d3c6f2e84cb5a4239a5fe50480a6ec66b70ab5b1f4ac6730c6c515421b327ec1d69402e53dfb49ad7381eb067b338fd7b0cb22247225d47",
+  20,
+)
+check(hash.hmacSha1("", ""), "fbdb1d1b18aa6c08324b7d64b71fb76370690e1d", 21)
+check(
+  hash.hmacSha256("key", "The quick brown fox jumps over the lazy dog"),
+  "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8",
+  22,
+)
+check(
+  hash.hmacSha512("key", "The quick brown fox jumps over the lazy dog"),
+  "b42af09057bac1e2d41708e48a902e09b5ff7f12ab428a4fe86653c73dd248fb82f948a549f7b791a5b41915ee4d1ec3935357e4e2317250d0372afa2ebeeb3a",
+  23,
+)
+check(
+  hash.hmacSha1("key", "The quick brown fox jumps over the lazy dog"),
+  "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9",
+  24,
+)
+check(
+  hash.hmacSha256("k".repeat(64), "exactly one block of key"),
+  "baa93ea4ccc7062ed6870c5e7937dbd35ad7791df4e29df9addeb429ff491acf",
+  25,
+)
+check(
+  hash.hmacSha512("k".repeat(64), "exactly one block of key"),
+  "30b7e0c3801896d2a428829f8c4b8caa3d55ff5f1f346568fd2c6ba1d8faa1b5bf63c0f264389a74cd15eca4ebbb6bcfb34ad1332654bb02c0e4810ac861ffdd",
+  26,
+)
+check(
+  hash.hmacSha1("k".repeat(64), "exactly one block of key"),
+  "ed5f7b99db69e5371226bca264d95330690a70cb",
+  27,
+)
+check(
+  hash.hmacSha256("k".repeat(65), "one byte over"),
+  "c78ea6bbaae214df9544b7aa49b4291b604e38d68a2d0d822359b1c974d7bd0f",
+  28,
+)
+check(
+  hash.hmacSha512("k".repeat(65), "one byte over"),
+  "c2f484eb4775531a7f2fb51efbd480ee65695c4cde15443a64b3c36a3771939fbdcaa86d764e1c9fb6323cbace26f4cb7eb8460f184abdb19ba2e05141007ef1",
+  29,
+)
+check(
+  hash.hmacSha1("k".repeat(65), "one byte over"),
+  "b267ccad6173fca0dc66c067a793de5f0cb1fa30",
+  30,
+)
+check(
+  hash.hmacSha256("k".repeat(128), "sha512 block"),
+  "42ed90e4c46bc8a0d389b0de2d93be97212ec6ae8e032b07a4b2b86cdf5bfc19",
+  31,
+)
+check(
+  hash.hmacSha512("k".repeat(128), "sha512 block"),
+  "e6f23a6ec1d8b4f9b496e6634edfad421725ad83bd856938dc33f7a202a6b7507bd4c9964d6ba6e3b8badfeb6fcf9c45f95b75c2c5441a19386e33ee579b0f19",
+  32,
+)
+check(
+  hash.hmacSha1("k".repeat(128), "sha512 block"),
+  "9b41d5d949daf72cb1c3df602a6aa630aae3cffd",
+  33,
+)
+check(
+  hash.hmacSha256("k".repeat(129), "sha512 block + 1"),
+  "c2522940c4dfb7fa11190d4e029fca523469af853107fc71301e2796fccb4e3c",
+  34,
+)
+check(
+  hash.hmacSha512("k".repeat(129), "sha512 block + 1"),
+  "a4efa54f09c95fc7d46d24e6198cb0f92818de99dcbba55def41b0caf38443a9e7d886093a02da10682e6749db3df2e8ffa09e36efd6159aa3b948470f7913b8",
+  35,
+)
+check(
+  hash.hmacSha1("k".repeat(129), "sha512 block + 1"),
+  "a973bc13ac22c3cf609e9dc748d62dd5c5aa246d",
+  36,
+)
+check(
+  hash.hmacSha256(chr(54).repeat(10), "key bytes equal to ipad (0x36) xor to 0"),
+  "daeb107d231e53db51feef5114facec1bfdf849878162f7dd85210a61921b23f",
+  37,
+)
+check(
+  hash.hmacSha512(chr(54).repeat(10), "key bytes equal to ipad (0x36) xor to 0"),
+  "645d5da52ae0848c20a452c1b8114fee84c71011eec1be7b152bb54fdf8942c78ab34eb051c627a746b62758554d9bab33bf3b2df49a18a631b4153af5aeede9",
+  38,
+)
+check(
+  hash.hmacSha1(chr(54).repeat(10), "key bytes equal to ipad (0x36) xor to 0"),
+  "0f0b9c0f2e137ef4c8fd13e472eb6d1a8ab3049e",
+  39,
+)

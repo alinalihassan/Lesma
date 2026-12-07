@@ -1,3 +1,8 @@
 # Tests that scripts/run_tests.sh leaves out with LESMA_TEST_WASM=1: one name per line (the file
 # name without .les), with the reason as a comment. A WebAssembly program cannot call into a C
-# library named by `func extern "lib"`, for instance. None so far.
+# library named by `func extern "lib"`, for instance.
+fork_child_process  # WebAssembly has no processes (no fork)
+stdlib_fs_files  # creates and lists directories; the WebAssembly host keeps files by path, with none
+stdlib_os  # runs shell commands; WebAssembly has no processes
+stdlib_net_tcp  # sockets and fork; WebAssembly has neither
+stdlib_requests_local  # sockets, fork and libcurl (a C library: func extern "curl")

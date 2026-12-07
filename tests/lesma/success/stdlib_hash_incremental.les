@@ -1,0 +1,316 @@
+// The incremental hashers: chunked updates match one-shot digests, reading a digest does not
+// reset the hasher, digestBytes agrees with hexDigest, and updateBytes accepts bytes a str cannot
+// hold (0).
+import hash
+from hash import Sha256, Sha1, Md5, Sha512
+
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+let data = "%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BIPW^elsz#*18?FMT[bipw~'.5<CJQX_fmt{%+29@GNU/cjqx!(/6=DKRY`gnu|%,3:AHOV]dkry#)07>ELSZahov}&-4;BI"
+
+// Splits data into pieces of the given sizes (cycling) and feeds them one by one.
+func pieces(sizes: list<int>) -> list<str> {
+  var out: list<str> = []
+  var at: int = 0
+  var k: int = 0
+  while at < data.len() {
+    let size = sizes[k % sizes.len()]
+    out.push(data.slice(at, at + size))
+    at += size
+    k += 1
+  }
+  return out
+}
+
+func hexOf(bytes: list<uint8>) -> str {
+  let digits = "0123456789abcdef"
+  var sb = StringBuilder()
+  for b in bytes {
+    sb.append(digits[(b >> 4) as int]).append(digits[(b & 15) as int])
+  }
+  return sb.str()
+}
+
+var h1 = Sha256()
+for p in pieces([1]) {
+  h1.update(p)
+}
+check(h1.hexDigest(), "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf", 1)
+check(
+  hexOf(h1.digestBytes()),
+  "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf",
+  2,
+)
+
+var h3 = Sha1()
+for p in pieces([1]) {
+  h3.update(p)
+}
+check(h3.hexDigest(), "641a12a7a409b83da262e16e283f7151266f2bb6", 3)
+check(hexOf(h3.digestBytes()), "641a12a7a409b83da262e16e283f7151266f2bb6", 4)
+
+var h5 = Md5()
+for p in pieces([1]) {
+  h5.update(p)
+}
+check(h5.hexDigest(), "1777beab97283c2fd3f31f04d8dcd517", 5)
+check(hexOf(h5.digestBytes()), "1777beab97283c2fd3f31f04d8dcd517", 6)
+
+var h7 = Sha512()
+for p in pieces([1]) {
+  h7.update(p)
+}
+check(
+  h7.hexDigest(),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  7,
+)
+check(
+  hexOf(h7.digestBytes()),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  8,
+)
+
+var h9 = Sha256()
+for p in pieces([7]) {
+  h9.update(p)
+}
+check(h9.hexDigest(), "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf", 9)
+check(
+  hexOf(h9.digestBytes()),
+  "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf",
+  10,
+)
+
+var h11 = Sha1()
+for p in pieces([7]) {
+  h11.update(p)
+}
+check(h11.hexDigest(), "641a12a7a409b83da262e16e283f7151266f2bb6", 11)
+check(hexOf(h11.digestBytes()), "641a12a7a409b83da262e16e283f7151266f2bb6", 12)
+
+var h13 = Md5()
+for p in pieces([7]) {
+  h13.update(p)
+}
+check(h13.hexDigest(), "1777beab97283c2fd3f31f04d8dcd517", 13)
+check(hexOf(h13.digestBytes()), "1777beab97283c2fd3f31f04d8dcd517", 14)
+
+var h15 = Sha512()
+for p in pieces([7]) {
+  h15.update(p)
+}
+check(
+  h15.hexDigest(),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  15,
+)
+check(
+  hexOf(h15.digestBytes()),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  16,
+)
+
+var h17 = Sha256()
+for p in pieces([64]) {
+  h17.update(p)
+}
+check(h17.hexDigest(), "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf", 17)
+check(
+  hexOf(h17.digestBytes()),
+  "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf",
+  18,
+)
+
+var h19 = Sha1()
+for p in pieces([64]) {
+  h19.update(p)
+}
+check(h19.hexDigest(), "641a12a7a409b83da262e16e283f7151266f2bb6", 19)
+check(hexOf(h19.digestBytes()), "641a12a7a409b83da262e16e283f7151266f2bb6", 20)
+
+var h21 = Md5()
+for p in pieces([64]) {
+  h21.update(p)
+}
+check(h21.hexDigest(), "1777beab97283c2fd3f31f04d8dcd517", 21)
+check(hexOf(h21.digestBytes()), "1777beab97283c2fd3f31f04d8dcd517", 22)
+
+var h23 = Sha512()
+for p in pieces([64]) {
+  h23.update(p)
+}
+check(
+  h23.hexDigest(),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  23,
+)
+check(
+  hexOf(h23.digestBytes()),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  24,
+)
+
+var h25 = Sha256()
+for p in pieces([63, 1, 65]) {
+  h25.update(p)
+}
+check(h25.hexDigest(), "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf", 25)
+check(
+  hexOf(h25.digestBytes()),
+  "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf",
+  26,
+)
+
+var h27 = Sha1()
+for p in pieces([63, 1, 65]) {
+  h27.update(p)
+}
+check(h27.hexDigest(), "641a12a7a409b83da262e16e283f7151266f2bb6", 27)
+check(hexOf(h27.digestBytes()), "641a12a7a409b83da262e16e283f7151266f2bb6", 28)
+
+var h29 = Md5()
+for p in pieces([63, 1, 65]) {
+  h29.update(p)
+}
+check(h29.hexDigest(), "1777beab97283c2fd3f31f04d8dcd517", 29)
+check(hexOf(h29.digestBytes()), "1777beab97283c2fd3f31f04d8dcd517", 30)
+
+var h31 = Sha512()
+for p in pieces([63, 1, 65]) {
+  h31.update(p)
+}
+check(
+  h31.hexDigest(),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  31,
+)
+check(
+  hexOf(h31.digestBytes()),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  32,
+)
+
+var h33 = Sha256()
+for p in pieces([100, 3]) {
+  h33.update(p)
+}
+check(h33.hexDigest(), "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf", 33)
+check(
+  hexOf(h33.digestBytes()),
+  "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf",
+  34,
+)
+
+var h35 = Sha1()
+for p in pieces([100, 3]) {
+  h35.update(p)
+}
+check(h35.hexDigest(), "641a12a7a409b83da262e16e283f7151266f2bb6", 35)
+check(hexOf(h35.digestBytes()), "641a12a7a409b83da262e16e283f7151266f2bb6", 36)
+
+var h37 = Md5()
+for p in pieces([100, 3]) {
+  h37.update(p)
+}
+check(h37.hexDigest(), "1777beab97283c2fd3f31f04d8dcd517", 37)
+check(hexOf(h37.digestBytes()), "1777beab97283c2fd3f31f04d8dcd517", 38)
+
+var h39 = Sha512()
+for p in pieces([100, 3]) {
+  h39.update(p)
+}
+check(
+  h39.hexDigest(),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  39,
+)
+check(
+  hexOf(h39.digestBytes()),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  40,
+)
+
+var h41 = Sha256()
+for p in pieces([128, 127, 129]) {
+  h41.update(p)
+}
+check(h41.hexDigest(), "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf", 41)
+check(
+  hexOf(h41.digestBytes()),
+  "60f243b17caa46aa095654502941514be9115611d23753d5c5a6b12ccfbfb4cf",
+  42,
+)
+
+var h43 = Sha1()
+for p in pieces([128, 127, 129]) {
+  h43.update(p)
+}
+check(h43.hexDigest(), "641a12a7a409b83da262e16e283f7151266f2bb6", 43)
+check(hexOf(h43.digestBytes()), "641a12a7a409b83da262e16e283f7151266f2bb6", 44)
+
+var h45 = Md5()
+for p in pieces([128, 127, 129]) {
+  h45.update(p)
+}
+check(h45.hexDigest(), "1777beab97283c2fd3f31f04d8dcd517", 45)
+check(hexOf(h45.digestBytes()), "1777beab97283c2fd3f31f04d8dcd517", 46)
+
+var h47 = Sha512()
+for p in pieces([128, 127, 129]) {
+  h47.update(p)
+}
+check(
+  h47.hexDigest(),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  47,
+)
+check(
+  hexOf(h47.digestBytes()),
+  "964c084f5585acdbcb532c4001b26377a6527c5fe5d7e05a9dcd216bb5c3d95e85a7facaa0df5bc847303b5b0191b3890a207431438092fdcad0b425cdd1641e",
+  48,
+)
+
+// Reading the digest does not reset or finalize the hasher.
+var running = Sha256().update("ab")
+check(running.hexDigest(), "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603", 49)
+check(running.hexDigest(), "fb8e20fc2e4c3f248c60c39bd652f3c1347298bb977b8b4d5903b85055620603", 50)
+running.update("c")
+check(running.hexDigest(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 51)
+if running.digestBytes().len() != 32 or Sha1().digestBytes().len() != 20 {
+  exit(52)
+}
+if Md5().digestBytes().len() != 16 or Sha512().digestBytes().len() != 64 {
+  exit(52)
+}
+
+check(
+  Sha256().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
+  "fdeea798fdff8bb71431ca038fe625574eeebf9a0ecde65faa53179ecfd1ba3d",
+  53,
+)
+check(
+  Sha1().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
+  "65364544ab182535b80c9912833ea59fc1581d5e",
+  54,
+)
+check(
+  Md5().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
+  "c57f22b8b84283f0ca7fc47c5ecfb419",
+  55,
+)
+check(
+  Sha512().updateBytes([0, 1, 2, 255, 0, 128]).update("abc").hexDigest(),
+  "f42f4e6a3011d5ec75b1f93e3102febee1a0c7b8263329d643d80ce888a0bfc296864ef9dba5396f95bd9c7e12f12880c6a2e8e83bddd2f78fe81133d2358258",
+  56,
+)
+check(
+  Sha256().updateBytes(Sha256().update("hello").digestBytes()).hexDigest(),
+  "9595c9df90075148eb06860365df33584b75bff782a510c6cd4883a419833d50",
+  57,
+)

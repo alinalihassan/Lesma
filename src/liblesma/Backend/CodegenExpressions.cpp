@@ -899,6 +899,14 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
         }
 
         auto* structVal = scope->lookupStruct(left->getValue());
+        EnumVariant* variant = typeSym->getEnumVariants().size() > static_cast<size_t>(val)
+                                   ? typeSym->getEnumVariants()[static_cast<size_t>(val)]
+                                   : nullptr;
+        if (variant != nullptr && variant->payloadTypes.empty()) {
+          return std::make_unique<Value>(
+              "", structVal->getType(),
+              enumVariantConstant(structVal->getType(), static_cast<unsigned>(val)));
+        }
         llvm::Type* enumLlvmType = structVal->getType()->getLlvmType();
         auto* enumPtr = builder->CreateAlloca(enumLlvmType);
         auto* tagPtr = builder->CreateStructGEP(enumLlvmType, enumPtr, 0);
@@ -929,6 +937,11 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
           }
           if (memTy != nullptr) {
             getOrCreateLlvmType(memTy);
+            if (!isAssignment) {
+              if (llvm::Constant* platformValue = targetPlatformValue(modulePath, name, memTy)) {
+                return std::make_unique<Value>("", memTy, platformValue);
+              }
+            }
             bool const isClassReference = memTy->is(BaseType::TY_CLASS) || isLesmaPtrToClass(memTy);
             llvm::Type* storageTy = isClassReference ? builder->getPtrTy() : memTy->getLlvmType();
             std::string const mangled = MangleUtils::getGlobalVariableSymbolName(modulePath, name);

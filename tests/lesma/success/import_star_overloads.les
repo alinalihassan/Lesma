@@ -1,0 +1,19 @@
+// `import *` of a module with overloaded names; its names take over the prelude's.
+from math import *
+from "import_star_overloads_module.les" import *
+
+if abs(-3) != 3 or abs(-2.5) != 2.5 {
+  exit(1)
+}
+if sqrt(16.0) != 4.0 or max(3, 9) != 9 {
+  exit(2)
+}
+if pi * 2.0 != tau {
+  exit(3)
+}
+if twice(4) != 8 or twice("ab") != "abab" {
+  exit(4)
+}
+if ord(1, 2) != 102 {
+  exit(5)
+}

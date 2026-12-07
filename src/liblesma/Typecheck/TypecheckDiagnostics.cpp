@@ -121,9 +121,12 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
   // can hold duplicate names; emit at most one unused diagnostic per declaration span per scope
   // (same span => same VarDecl), while still warning for distinct bindings that share a name.
   std::unordered_set<std::string> variableNameReadInScope;
+  // `from m import x` with x a variable: reading x uses the import. Keyed by name and module.
+  std::unordered_set<std::string> importedVariableRead;
   for (Value* u : symbols) {
     if (u->getDeclarationKind() == ValueDeclarationKind::VARIABLE && u->isUsed()) {
       variableNameReadInScope.insert(u->getName());
+      importedVariableRead.insert(u->getName() + "\n" + u->getDeclarationFilePath());
     }
   }
   llvm::DenseSet<SpanKey> warnedUnusedVariableDecl;
@@ -142,7 +145,8 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
     if (!isImportStub(v)) {
       continue;
     }
-    if (v->isUsed()) {
+    if (v->isUsed() || importedVariableRead.contains(v->getName() + "\n" +
+                                                     v->getType()->getDeclarationFilePath())) {
       usedImportSpans.insert(spanKey(v->getDeclarationSpan()));
     }
     std::string const moduleName =
