@@ -152,14 +152,14 @@ auto Codegen::callClassComparisonOverload(std::unique_ptr<lesma::Value>& result,
   std::vector<llvm::Value*> paramsLLVM;
   appendCallableArgument(left, paramTypes, paramsLLVM);
   appendCallableArgument(right, paramTypes, paramsLLVM);
-  if (scope->lookupFunction(std::string{*operatorName}, paramTypes) != nullptr) {
+  if (declaresOperatorFor(std::string{*operatorName}, paramTypes)) {
     return callMethodByName(result, node->getSpan(), left, std::string{*operatorName}, {right});
   }
   // A class with `==` but no `!=` of its own: `a != b` is `not (a == b)`, as the typechecker
   // decided (typecheckBinaryOpResult).
   auto const equalName = OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL);
   if (node->getOperator() != TokenType::BANG_EQUAL || !equalName.has_value() ||
-      scope->lookupFunction(std::string{*equalName}, paramTypes) == nullptr) {
+      !declaresOperatorFor(std::string{*equalName}, paramTypes)) {
     return nullptr;
   }
   auto equal = callMethodByName(result, node->getSpan(), left, std::string{*equalName}, {right});

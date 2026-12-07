@@ -17,12 +17,11 @@ namespace lesma {
  *  resolved. Packages with one are immutable (a version never changes), so their modules get
  *  symbol names that are the same on every machine (MangleUtils::getModuleSymbolPrefix). */
 struct RegistryIdentity {
-  std::string owner;
-  std::string repo;
-  SemanticVersion version;
+  PackageId package;
+  SemVer version;
 
   /** `owner/repo`. */
-  [[nodiscard]] auto repository() const -> std::string { return owner + "/" + repo; }
+  [[nodiscard]] auto repository() const -> std::string { return package.str(); }
 };
 
 /** One package of a program: a directory with a les.jsonc. */
@@ -72,7 +71,7 @@ public:
   /** Finds the installed package that satisfies a GitHub dependency of \p dependent; nullopt
    *  leaves the dependency unresolved ("not installed" when it is imported). */
   using GitHubResolver = std::function<std::optional<InstalledPackage>(
-      const GitHubDependency& dependency, const Package& dependent)>;
+      const Requirement& dependency, const Package& dependent)>;
 
   /** What `import <name>` / `import <name>.<export>` names in a file of the graph. */
   struct NamedImport {
@@ -91,8 +90,9 @@ public:
   };
 
   /** The graph of the project whose les.jsonc is \p rootManifestPath. Throws ProjectManifestError
-   *  for an invalid les.jsonc, or a path dependency whose directory or les.jsonc is missing (the
-   *  message names the dependency and the les.jsonc that declares it). */
+   *  for an invalid les.jsonc, a path dependency whose directory or les.jsonc is missing (the
+   *  message names the dependency and the les.jsonc that declares it), or a path dependency of a
+   *  registry package (a package from GitHub must be self-contained). */
   [[nodiscard]] static auto load(const std::filesystem::path& rootManifestPath,
                                  const GitHubResolver& resolveGitHub = {})
       -> std::shared_ptr<const PackageGraph>;
@@ -134,9 +134,10 @@ public:
   [[nodiscard]] auto checkPathImport(const std::string& importingFile,
                                      const std::string& targetPath, std::string_view written) const
       -> std::string;
-  /** For a file of a registry package: `<owner/repo@MAJOR>/<path relative to the package root>`,
-   *  the same on every machine (and different for two major versions of one package). Nullopt
-   *  for any other file. */
+  /** For a file of a registry package: `<owner/repo@LINE>/<path relative to the package root>`
+   *  (LINE: the version's compatibility line, `1` or `0.3`), the same on every machine and
+   *  different for the two lines of one package a program may hold. Nullopt for any other
+   *  file. */
   [[nodiscard]] auto registryModulePath(const std::string& filePath) const
       -> std::optional<std::string>;
 

@@ -1,0 +1,10 @@
+// The other side of the diamond: takes what left.les hands out.
+from "shapes.les" import P, Shape
+
+export func grow(p: P) -> P {
+  return p.bump().bump()
+}
+
+export func areaOf(s: Shape) -> int {
+  return s.area()
+}

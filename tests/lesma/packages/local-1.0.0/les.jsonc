@@ -1,0 +1,6 @@
+{
+  "name": "local",
+  "version": "1.0.0",
+  "lib": "lib.les",
+  "dependencies": { "helper": { "path": "../helper" } }
+}

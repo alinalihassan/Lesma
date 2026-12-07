@@ -1,0 +1,70 @@
+// The module the test programs import: it hands out values of types declared in shapes.les.
+from "shapes.les" import P, Box, Shape, Dog, Speaker
+from "animal.les" import Animal
+
+export class Holder {
+  var p: P = P.make(5)
+  var ps: list<P> = [P.make(1), P.make(2)]
+  var byName: dict<str, P> = {"a": P.make(7)}
+  var maybe: P? = null
+  var pair: (P, int) = (P.make(9), 1)
+}
+
+export func make() -> P {
+  return P()
+}
+
+export func makeAt(n: int) -> P {
+  return P.make(n)
+}
+
+export func box(n: int) -> Box<int> {
+  return Box<int>(n)
+}
+
+export func shape(k: int) -> Shape {
+  if k == 0 {
+    return Shape.Empty
+  }
+  if k == 1 {
+    return Shape.Circle(2)
+  }
+  return Shape.Square(3)
+}
+
+export func dog(name: str) -> Dog {
+  return Dog(name)
+}
+
+export func speaker(name: str) -> Speaker {
+  return Dog(name)
+}
+
+export func maybe(n: int) -> P? {
+  if n < 0 {
+    return null
+  }
+  return P.make(n)
+}
+
+export func many(n: int) -> list<P> {
+  var out: list<P> = []
+  var i = 0
+  while i < n {
+    out.push(P.make(i))
+    i += 1
+  }
+  return out
+}
+
+export func withEach(n: int, f: func(P) -> int) -> int {
+  return f(P.make(n))
+}
+
+export func pairOf(n: int) -> (P, str) {
+  return (P.make(n), "p")
+}
+
+export func animal(name: str) -> Animal {
+  return Dog(name)
+}
