@@ -8,7 +8,7 @@ you contribute effectively.
 ## Getting Started
 
 Before making any code changes, we strongly recommend visiting
-the [Getting Started](https://lesma-lang.com/docs/getting-started/install/) section of the documentation to install
+the [Getting Started](https://lesma.dev/docs/getting-started/install/) section of the documentation to install
 the necessary prerequisites.
 
 ## Feature Requests
@@ -50,7 +50,8 @@ Keep these points in mind:
 1. Your fork doesn't automatically stay up to date with changes in the main repo.
 2. Any changes you make on your PR branch will automatically appear in the PR, so always create different branches for
    multiple PRs.
-3. To avoid commit history issues, always create your PR branches from the main branch.
+3. To avoid commit history issues, always create your PR branches from the `dev` branch (`main` only points at the
+   latest release).
 
 Refer to the [official GitHub documentation](https://help.github.com/) for more information. Some useful resources
 include:
@@ -61,16 +62,44 @@ include:
 
 ## Pull Requests
 
-We use [Semantic Release](https://semantic-release.gitbook.io/semantic-release/) in our CI, which relies
-on [Conventional Commits](https://www.conventionalcommits.org/) for commit messages. Our [CHANGELOG](CHANGELOG.md) with
-all the changes in Lesma is generated based on Semantic Release and Git commit messages.
-
-Please familiarize yourself with the commit message style to avoid having to rename commits during a PR:
-
-* [Writing a Good Commit Message](http://chris.beams.io/posts/git-commit/)
-* [Using Conventional Commits](https://www.conventionalcommits.org/)
+Every merge to `dev` that changes the compiler or the standard library is released automatically, and the release notes
+list pull request titles, so give your PR a title that says what changes for someone using Lesma ("Add async/await on a
+pool of worker threads", not "Update stuff"). Start the title with "Fix" for a fix. Add the `breaking` label when
+programs that compiled before no longer do, or behave differently, and `skip-changelog` to leave a PR out of the notes.
+Commit messages have no required format; see [Writing a Good Commit Message](http://chris.beams.io/posts/git-commit/).
 
 When submitting a PR, remember to:
 
 * Create one PR per feature. Don't combine unrelated changes.
-* Ensure your PR is based on the latest main
+* Ensure your PR is based on the latest `dev`
+
+## Releases
+
+Lesma follows [Semantic Versioning](https://semver.org/), where the public interface is the **language**: its syntax
+and meaning, the standard library's exported API and the `lesma` command line. The compiler's internals are not part of
+it: the C++ library, the LLVM IR it emits, the object cache and the stdlib's shipped objects can change in any release
+(objects are keyed on the compiler build, so a new compiler never reuses an old one's).
+
+* **Major** (`2.0.0`): programs that compiled and ran correctly may no longer do so. The notes say what breaks.
+* **Minor** (`1.1.0`): new language features, standard library APIs or CLI options.
+* **Patch** (`1.0.1`): fixes only. A fix may still reject a program that only compiled because of the bug (as Rust's
+  stability policy allows for soundness fixes).
+
+Nobody makes releases or edits versions by hand. After every push to `dev`, CI's **Release plan** job
+(`scripts/release.py`) looks at what changed since the latest release tag. If anything that ships changed (the compiler,
+the standard library, the build, the VS Code extension), the push is a release: the version is the latest tag bumped by the pull requests merged
+since (`breaking` label: major; anything but a fix or a docs-and-tooling-only change: minor; else patch). The builds are
+made with that version, and once every job has passed, the **Release** job tags the commit `vX.Y.Z`, publishes the
+GitHub release with the archives (macOS arm64, Linux x86_64 and aarch64) and their `SHA256SUMS`, and moves `main` to it
+(the install script is fetched from `main`). The **VS Code extension release** workflow then publishes the extension
+(`tools/vscode`) under the same version, to the Visual Studio Marketplace (trusted publishing) and Open VSX (the
+`OVSX_PAT` secret), so the extension always matches a compiler release and its language server. A failed run releases
+nothing; the next push releases everything since.
+On a pull request, the job's summary previews the release merging it would make.
+
+The version is the tag: nothing in the repository holds it. CMake asks `git describe` (a build between releases reports
+`1.0.0-12-gabc1234`), and release builds get theirs from CI (`LESMA_RELEASE_VERSION`).
+
+The notes list the pull requests by kind. To write highlights for a release, or to make a major release without a
+`breaking` PR, add `.github/release-notes/vX.Y.Z.md` (see the README there): the next release is then at least that
+version, and the file goes at the top of its notes.

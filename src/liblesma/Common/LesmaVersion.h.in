@@ -1,5 +1,5 @@
 #pragma once
 
 namespace lesma {
-#define LESMA_VERSION "@PROJECT_VERSION@"  // NOLINT
+#define LESMA_VERSION "@LESMA_VERSION@"  // NOLINT
 }  // namespace lesma

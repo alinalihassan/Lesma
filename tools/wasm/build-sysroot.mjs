@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import zlib from 'node:zlib';
 import { Compiler } from './compiler.mjs';
 
 const [dist, runtimeDir] = process.argv.slice(2);
@@ -60,5 +61,15 @@ const build = crypto
   .digest('hex')
   .slice(0, 16);
 fs.writeFileSync(path.join(dist, 'lesma-sysroot.bin'), data);
-fs.writeFileSync(path.join(dist, 'lesma-sysroot.json'), JSON.stringify({ build, files: index }));
+// Pages load the compiler gzipped (compiler.mjs decompresses it): a quarter of the size, and under
+// the 25 MiB a file may have on Cloudflare's static hosting, which the plain one nearly reaches.
+const compilerFile = 'lesma.wasm.gz';
+fs.writeFileSync(
+  path.join(dist, compilerFile),
+  zlib.gzipSync(fs.readFileSync(path.join(dist, 'lesma.wasm')), { level: 9 }),
+);
+fs.writeFileSync(
+  path.join(dist, 'lesma-sysroot.json'),
+  JSON.stringify({ build, compiler: compilerFile, files: index }),
+);
 console.log(`lesma-sysroot: ${files.length} files, ${(offset / 1048576).toFixed(1)} MB`);

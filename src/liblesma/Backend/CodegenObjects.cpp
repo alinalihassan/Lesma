@@ -151,8 +151,15 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
     opt.FunctionSections = true;
     opt.DataSections = true;
   }
+  // ELF objects are position-independent. The JIT maps code and data anywhere in the address
+  // space, far above the 2 GB that x86-64's default (static) model addresses with 32-bit
+  // absolute relocations ("out of range of Pointer32Signed fixup"); PIC reaches globals
+  // RIP-relative or through a GOT the JIT builds per object. The same objects link into
+  // executables. Mach-O on arm64 is always PIC.
+  std::optional<llvm::Reloc::Model> const relocation =
+      triple.isOSBinFormatELF() ? std::optional(llvm::Reloc::PIC_) : std::nullopt;
   return std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-      triple, cpu, features, opt, llvm::Reloc::Model(), std::nullopt, level));
+      triple, cpu, features, opt, relocation, std::nullopt, level));
 }
 
 auto Codegen::objectCacheDir() -> std::optional<std::string> {

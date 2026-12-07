@@ -1,0 +1,171 @@
+# Builds the docs site with the playground's compiler (scripts/build-web.sh) and deploys it to
+# Cloudflare (tools/docs/wrangler.jsonc): every push to dev goes live, and a pull request that
+# touches the site uploads a preview version. Deploying needs the repository secrets
+# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; without them the site is only built.
+name: Docs
+
+on:
+  push:
+    branches: [ dev ]
+  pull_request:
+    branches: [ dev ]
+    paths:
+      - tools/docs/**
+      - tools/wasm/**
+      - tools/vscode/syntaxes/**
+      - src/stdlib/**
+      - scripts/build-web.sh
+      - scripts/build-wasm-runtime.sh
+      - tools/llvm/toolchain.env
+      - .github/workflows/docs.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    env:
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-binary-cache
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Unshallow vcpkg submodule
+        run: git -C vcpkg fetch --unshallow
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Setup Node.JS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Locate the toolchains
+        run: |
+          {
+            echo "WEB_LLVM_PREFIX=$(./scripts/build-web.sh --prefix)"
+            echo "EMSDK_DIR=$(./scripts/build-wasm-runtime.sh --emsdk)"
+            echo "WASM_RUNTIME_PREFIX=$(./scripts/build-wasm-runtime.sh --prefix)"
+            echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
+          } >> "$GITHUB_ENV"
+          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+
+      # LLVM and LLD built for Emscripten: slow (about an hour) the first time and whenever the
+      # toolchain changes, so the cache is saved as soon as it is built.
+      - name: Restore LLVM for Emscripten
+        id: web-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.WEB_LLVM_PREFIX }}
+          key: llvm-emscripten-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-web.sh') }}
+
+      - name: Restore the Emscripten SDK
+        id: emsdk
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.EMSDK_DIR }}
+          key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env') }}
+
+      - name: Restore the WebAssembly runtime
+        id: wasm-runtime
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.WASM_RUNTIME_PREFIX }}
+          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
+
+      - name: Build the WebAssembly runtime
+        if: steps.wasm-runtime.outputs.cache-hit != 'true' || steps.emsdk.outputs.cache-hit != 'true'
+        run: ./scripts/build-wasm-runtime.sh
+
+      - name: Save the Emscripten SDK
+        if: steps.emsdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.EMSDK_DIR }}
+          key: ${{ steps.emsdk.outputs.cache-primary-key }}
+
+      - name: Save the WebAssembly runtime
+        if: steps.wasm-runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WASM_RUNTIME_PREFIX }}
+          key: ${{ steps.wasm-runtime.outputs.cache-primary-key }}
+
+      - name: Build LLVM for Emscripten
+        if: steps.web-llvm.outputs.cache-hit != 'true'
+        env:
+          LESMA_LLVM_JOBS: 4
+        run: ./scripts/build-web.sh llvm
+
+      - name: Save LLVM for Emscripten
+        if: steps.web-llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.WEB_LLVM_PREFIX }}
+          key: ${{ steps.web-llvm.outputs.cache-primary-key }}
+
+      - name: Restore vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
+          key: vcpkg-emscripten-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-emscripten-${{ env.VCPKG_COMMIT }}-
+
+      - name: Bootstrap vcpkg
+        run: ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
+
+      - name: Build the compiler for the web
+        run: ./scripts/build-web.sh --install
+
+      - name: Build the site
+        working-directory: tools/docs
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      # Cloudflare's static hosting takes files of at most 25 MiB.
+      - name: Check asset sizes
+        working-directory: tools/docs/build/client
+        run: |
+          du -sh .
+          too_big=$(find . -type f -size +25M)
+          if [ -n "$too_big" ]; then
+            echo "::error::Files over Cloudflare's 25 MiB limit: $too_big"
+            exit 1
+          fi
+
+      - name: Deploy
+        if: env.HAS_CLOUDFLARE == 'true' && github.event_name != 'pull_request'
+        working-directory: tools/docs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bunx wrangler@4 deploy
+
+      # Fails until the Worker exists (the first deploy from dev), so it does not fail the PR.
+      - name: Upload a preview
+        if: env.HAS_CLOUDFLARE == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        working-directory: tools/docs
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ALIAS: pr-${{ github.event.pull_request.number }}
+        run: |
+          bunx wrangler@4 versions upload --preview-alias "$ALIAS" | tee upload.log
+          grep -Eo 'https://[^ ]+workers\.dev[^ ]*' upload.log | sed 's/^/Preview: /' >> "$GITHUB_STEP_SUMMARY" || true

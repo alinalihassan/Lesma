@@ -1,3 +1,8 @@
+# Changelog
+
+Since 1.1.0, every release and its notes are on [GitHub Releases](https://github.com/alinalihassan/Lesma/releases).
+The entries below are the releases before it.
+
 ## [0.18.1](https://github.com/alinalihassan/Lesma/compare/v0.18.0...v0.18.1) (2023-05-01)
 
 

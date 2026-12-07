@@ -3,10 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node ./node_modules/@react-router/dev/bin.js build",
+    "build": "node ./node_modules/@react-router/dev/bin.js build && cp build/client/__spa-fallback.html build/client/404.html",
     "dev": "react-router dev --port 5174",
-    "deploy:cloudflare": "cd ../playground && bun run deploy:cloudflare",
-    "dev:cloudflare": "cd ../playground && bun run dev:cloudflare",
+    "deploy:cloudflare": "bunx wrangler@4 deploy",
     "types:check": "react-router typegen && fumadocs-mdx && tsc --noEmit",
     "postinstall": "fumadocs-mdx",
     "examples:check": "python3 scripts/check-examples.py"

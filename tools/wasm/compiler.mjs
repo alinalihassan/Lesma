@@ -36,9 +36,11 @@ export async function loadCompiler(options = {}) {
   const manifest = JSON.parse(new TextDecoder().decode(await read('lesma-sysroot.json')));
   const version = manifest.build ? `?v=${manifest.build}` : '';
   const readBuild = options.read ?? ((name) => fetchFile(`${name}${version}`));
+  // The index names the compiler file: `lesma.wasm.gz` (gzipped) since the sysroot recorded it.
+  const compiler = manifest.compiler ?? 'lesma.wasm';
   const [{ default: createLesma }, binary, data] = await Promise.all([
     import(/* @vite-ignore */ new URL(`lesma.js${version}`, baseUrl).href),
-    readBuild('lesma.wasm'),
+    readBuild(compiler).then((bytes) => (compiler.endsWith('.gz') ? gunzip(bytes) : bytes)),
     readBuild('lesma-sysroot.bin'),
   ]);
   const sysroot = manifest.files.map(({ path, offset, size }) => ({
@@ -46,6 +48,11 @@ export async function loadCompiler(options = {}) {
     bytes: data.subarray(offset, offset + size),
   }));
   return new Compiler(createLesma, await WebAssembly.compile(binary), sysroot);
+}
+
+async function gunzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 export class Compiler {
