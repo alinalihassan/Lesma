@@ -417,7 +417,7 @@ export func parallelMap<T, U>(items: list<T>, f: func(T) -> U) -> list<U> {
   for w in range(0, workers) {
     let first = w * n / workers
     let last = (w + 1) * n / workers
-    tasks.push(spawn<list<U>>(func() -> list<U> {
+    tasks.push(spawn(func() -> list<U> {
             var part: list<U> = []
             for i in range(first, last) {
               part.push(f(items[i]))
