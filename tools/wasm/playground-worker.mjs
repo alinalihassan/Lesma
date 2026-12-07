@@ -2,7 +2,8 @@
 // compiler built for the web (compiler.mjs) and runs the result (runtime.mjs). Served from the
 // same directory as those and the files they load.
 //
-//   to the worker:   { id, type: 'run', files: { 'main.les': '...' }, debug?: string[], timer?: boolean }
+//   to the worker:   { id, type: 'run', files: { 'main.les': '...' }, debug?: string[], timer?: boolean,
+//                      release?: boolean }
 //   from the worker: { id, type: 'output', kind: 'stdout' | 'stderr', text }   (any number, in order)
 //                    { id, type: 'done', exitCode }
 //                    { id, type: 'unavailable', reason }   the compiler's files could not be loaded
@@ -56,7 +57,7 @@ class OutputBatcher {
   }
 }
 
-async function run({ id, files, debug = [], timer = false }) {
+async function run({ id, files, debug = [], timer = false, release = false }) {
   let runProgram;
   let MemoryFiles;
   try {
@@ -75,7 +76,7 @@ async function run({ id, files, debug = [], timer = false }) {
   }
   const { [entry]: source, ...others } = files;
   const flags = [...(debug.length > 0 ? ['-d', ...debug] : []), ...(timer ? ['-t'] : [])];
-  const { ok, wasm, output } = await compiler.compile(source, { files: others, name: entry, flags });
+  const { ok, wasm, output } = await compiler.compile(source, { files: others, name: entry, flags, release });
   if (output) {
     self.postMessage({ id, type: 'output', kind: 'stderr', text: `${output}\n` });
   }

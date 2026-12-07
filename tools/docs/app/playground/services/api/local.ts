@@ -88,7 +88,14 @@ export class LocalClient implements IAPIClient {
       }
       worker.addEventListener('message', onMessage)
       worker.addEventListener('error', onError)
-      worker.postMessage({ id, type: 'run', files, debug: options?.debug, timer: options?.timer })
+      worker.postMessage({
+        id,
+        type: 'run',
+        files,
+        debug: options?.debug,
+        timer: options?.timer,
+        release: options?.release,
+      })
     })
   }
 

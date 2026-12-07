@@ -55,6 +55,8 @@ export interface SettingsState {
   compilerDebugIr: boolean
   /** Pass `-t` / `--timer` to `lesma run`. */
   compilerTimer: boolean
+  /** Build with `--release` (optimized) instead of the debug profile. */
+  release: boolean
 }
 
 export interface PanelState {

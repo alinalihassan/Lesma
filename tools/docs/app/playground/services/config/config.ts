@@ -13,6 +13,7 @@ const COMPILER_DEBUG_LEXER_KEY = 'lesma.compiler.debugLexer'
 const COMPILER_DEBUG_AST_KEY = 'lesma.compiler.debugAst'
 const COMPILER_DEBUG_IR_KEY = 'lesma.compiler.debugIr'
 const COMPILER_TIMER_KEY = 'lesma.compiler.timer'
+const RELEASE_KEY = 'lesma.compiler.release'
 
 // TODO: move key operations to store.
 
@@ -103,6 +104,14 @@ const Config = {
 
   set compilerTimer(v: boolean) {
     this.setBoolean(COMPILER_TIMER_KEY, v)
+  },
+
+  get release(): boolean {
+    return this.getBoolean(RELEASE_KEY, false)
+  },
+
+  set release(v: boolean) {
+    this.setBoolean(RELEASE_KEY, v)
   },
 
   getString<T = string>(key: string, defaultVal: T) {

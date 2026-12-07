@@ -33,6 +33,7 @@ export const Header: React.FC = () => {
 
   const isDisabled = useSelector(({ status }: State) => Boolean(status?.loading || status?.running))
   const workspaceGeneration = useSelector((s: State) => s.workspace.generation)
+  const release = useSelector((s: State) => s.settings.release)
   const canFormat = useSelector((s: State) => Boolean(s.workspace.selectedFile?.endsWith('.les')))
   const commandBarStateKey = isDisabled ? 'disabled' : 'enabled'
 
@@ -125,6 +126,41 @@ export const Header: React.FC = () => {
     },
   ]
 
+  const setRelease = (value: boolean) => {
+    dispatch(newSettingsChangeDispatcher({ release: value }))
+  }
+  const farItems: ICommandBarItemProps[] = [
+    {
+      key: 'profile',
+      cacheKey: `profile-${commandBarStateKey}-${release}`,
+      text: release ? 'Release' : 'Debug',
+      ariaLabel: `Build profile: ${release ? 'release' : 'debug'}`,
+      title: 'Build profile',
+      iconProps: { iconName: release ? 'Rocket' : 'Bug' },
+      disabled: isDisabled,
+      subMenuProps: {
+        items: [
+          {
+            key: 'debug',
+            text: 'Debug',
+            secondaryText: 'Compiles fastest',
+            canCheck: true,
+            checked: !release,
+            onClick: () => setRelease(false),
+          },
+          {
+            key: 'release',
+            text: 'Release',
+            secondaryText: 'Optimized, --release',
+            canCheck: true,
+            checked: release,
+            onClick: () => setRelease(true),
+          },
+        ],
+      },
+    },
+  ]
+
   const embedded = isEmbeddedInParentFrame()
 
   return (
@@ -136,11 +172,12 @@ export const Header: React.FC = () => {
       }}
     >
       <CommandBar
-        key={`pg-cmd-${workspaceGeneration}-${commandBarStateKey}`}
+        key={`pg-cmd-${workspaceGeneration}-${commandBarStateKey}-${release}`}
         className="header__commandBar"
         // Fluent insets the bar (24px on the left): Run lines up with the file tabs instead.
         styles={{ root: { padding: 0 } }}
         items={menuItems}
+        farItems={farItems}
         ariaLabel="CodeEditor menu"
       />
       <ConnectedSettingsModal

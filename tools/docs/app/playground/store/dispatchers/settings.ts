@@ -62,6 +62,9 @@ export const newSettingsChangeDispatcher =
     if ('compilerTimer' in changes) {
       config.compilerTimer = !!changes.compilerTimer
     }
+    if ('release' in changes) {
+      config.release = !!changes.release
+    }
 
     dispatch(newSettingsChangeAction(changes))
   }

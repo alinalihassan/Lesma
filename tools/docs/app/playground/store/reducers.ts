@@ -34,6 +34,7 @@ const initialSettingsState: SettingsState = {
   compilerDebugAst: config.compilerDebugAst,
   compilerDebugIr: config.compilerDebugIr,
   compilerTimer: config.compilerTimer,
+  release: config.release,
 }
 
 const reducers = {
