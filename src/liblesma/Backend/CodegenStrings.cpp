@@ -22,6 +22,7 @@
 #include "Codegen.h"
 
 #include "liblesma/AST/AST.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Common/OperatorUtils.h"
@@ -119,10 +120,17 @@ auto Codegen::getOrCreateFloatTextFunction(bool single) -> llvm::Function* {
   llvm::Type* i64 = builder->getInt64Ty();
   llvm::Type* ptr = builder->getPtrTy();
   llvm::Type* dbl = builder->getDoubleTy();
+  // Defined once, by the prelude's module, whose object ships with the compiler: a program that
+  // prints a float only calls it (optimizing and compiling its loops took longer than the rest of
+  // a small program). Never inlined: the call is cheap next to the snprintf/strtod calls it makes.
   auto* fn =
       llvm::Function::Create(llvm::FunctionType::get(builder->getVoidTy(), {ptr, dbl}, false),
-                             llvm::GlobalValue::LinkOnceODRLinkage, name, *theModule);
+                             llvm::GlobalValue::ExternalLinkage, name, *theModule);
   fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  fn->addFnAttr(llvm::Attribute::NoInline);
+  if (!Stdlib::isPrelude(filename) || declarationsOnly) {
+    return fn;
+  }
   // The digits are found with the C library, whose printf rounds correctly and whose strtod reads
   // back the nearest double: the shortest digit count whose rounding reads back as x is the
   // shortest round-trip text. Below 15 digits the rounding is the only candidate that can; at 16 a

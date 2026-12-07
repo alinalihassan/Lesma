@@ -1566,7 +1566,8 @@ protected:
   /** `__lesma_float_text(out, x)`: writes into the 32-byte buffer `out` the shortest decimal
    *  text that reads back as the double `x` (as JavaScript, Python and Swift print floats).
    *  With \p single, `__lesma_float32_text`: the shortest text that reads back as the `float32`
-   *  that `x` (widened exactly) holds, so `0.1 as float32` prints as 0.1. */
+   *  that `x` (widened exactly) holds, so `0.1 as float32` prints as 0.1. Defined by the
+   *  prelude's module only; other modules declare it. */
   auto getOrCreateFloatTextFunction(bool single) -> llvm::Function*;
   /** Bytes `__lesma_float_text` may write ("-1.2345678901234567e-308" and its NUL fit). */
   static constexpr uint64_t FLOAT_TEXT_BUFFER_SIZE = 32U;

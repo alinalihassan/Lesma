@@ -1417,6 +1417,13 @@ auto Codegen::run() -> void {
 
   runDeferredStatements(instrs);
 
+  // The prelude defines the float formatters every module calls (see
+  // getOrCreateFloatTextFunction), whether or not its own code uses them.
+  if (Stdlib::isPrelude(filename) && !declarationsOnly) {
+    getOrCreateFloatTextFunction(false);
+    getOrCreateFloatTextFunction(true);
+  }
+
   // Define the function bodies (index-based: specializeFunction may append
   // new prototypes while we iterate, e.g. when combine<int> triggers add<int>). A module whose
   // objects come from the stdlib object cache only needs the declarations made so far.
