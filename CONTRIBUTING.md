@@ -50,7 +50,8 @@ Keep these points in mind:
 1. Your fork doesn't automatically stay up to date with changes in the main repo.
 2. Any changes you make on your PR branch will automatically appear in the PR, so always create different branches for
    multiple PRs.
-3. To avoid commit history issues, always create your PR branches from the main branch.
+3. To avoid commit history issues, always create your PR branches from the `dev` branch (`main` only points at the
+   latest release).
 
 Refer to the [official GitHub documentation](https://help.github.com/) for more information. Some useful resources
 include:
@@ -61,16 +62,37 @@ include:
 
 ## Pull Requests
 
-We use [Semantic Release](https://semantic-release.gitbook.io/semantic-release/) in our CI, which relies
-on [Conventional Commits](https://www.conventionalcommits.org/) for commit messages. Our [CHANGELOG](CHANGELOG.md) with
-all the changes in Lesma is generated based on Semantic Release and Git commit messages.
-
-Please familiarize yourself with the commit message style to avoid having to rename commits during a PR:
-
-* [Writing a Good Commit Message](http://chris.beams.io/posts/git-commit/)
-* [Using Conventional Commits](https://www.conventionalcommits.org/)
+The release notes are built from pull request titles, so give your PR a title that says what changes for someone
+using Lesma ("Add async/await on a pool of worker threads", not "Fix stuff"). Labels decide where it is listed:
+`breaking` (programs that compiled before no longer do, or behave differently), `language`/`stdlib`/`enhancement`,
+`performance`, `bug`, `tooling`/`documentation`, or `skip-changelog` to leave it out. Commit messages have no required
+format; see [Writing a Good Commit Message](http://chris.beams.io/posts/git-commit/).
 
 When submitting a PR, remember to:
 
 * Create one PR per feature. Don't combine unrelated changes.
-* Ensure your PR is based on the latest main
+* Ensure your PR is based on the latest `dev`
+
+## Releases
+
+Lesma follows [Semantic Versioning](https://semver.org/), where the public interface is the **language**: its syntax
+and meaning, the standard library's exported API and the `lesma` command line. The compiler's internals are not part of
+it: the C++ library, the LLVM IR it emits, the object cache and the stdlib's shipped objects can change in any release
+(objects are keyed on the compiler build, so a new compiler never reuses an old one's).
+
+Before 1.0, as SemVer allows:
+
+* **`0.MINOR.0`** — any release that changes the language, the standard library or the CLI. It may break programs;
+  the notes list what breaks under "Breaking changes".
+* **`0.MINOR.PATCH`** — fixes only. A program that compiled and ran correctly keeps doing so. A fix may still reject a
+  program that only compiled because of the bug (as Rust's stability policy allows for soundness fixes).
+
+After 1.0, a major release is the only one that may break correct programs.
+
+To release, run the **Release** workflow (Actions → Release → Run workflow, or `gh workflow run release.yaml -f
+bump=minor`) from `dev`, choosing `minor` or `patch` (or an exact `version`). It runs the full CI on that commit with the
+new version, and only if everything passes: sets the version in `vcpkg.json` (`scripts/set-version.sh`), prepends the
+release notes to [CHANGELOG.md](CHANGELOG.md), commits and tags `vX.Y.Z`, publishes the GitHub release with the
+archives and their `SHA256SUMS`, and moves `main` to it (the install script is fetched from `main`). The notes list the
+pull requests merged since the previous release, grouped by label ([.github/release.yml](.github/release.yml)); pick
+`draft` to add highlights before publishing.

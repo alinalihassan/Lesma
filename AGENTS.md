@@ -32,6 +32,10 @@ Lesma is a compiled, statically typed, imperative, object-oriented language that
 
 ---
 
+## Releases
+
+The version lives in `vcpkg.json` (CMake's project version, `lesma --version`) and is only changed by the **Release** workflow (`.github/workflows/release.yaml`, manual dispatch from `dev`): it runs `ci.yaml` as a reusable workflow on the commit with the new version, and if everything passes commits the version (`scripts/set-version.sh`) and a CHANGELOG entry, tags `vX.Y.Z`, publishes the release with the macOS archive and `SHA256SUMS`, and fast-forwards `main` (which only points at the latest release; the install script is fetched from it). Notes are GitHub's generated notes over merged PR titles, grouped by label (`.github/release.yml`), so PR titles should describe the change for users and breaking PRs get the `breaking` label. Versioning is SemVer over the language, stdlib API and CLI (not compiler internals or object formats): before 1.0, minor releases may break programs, patch releases are fixes only. See "Releases" in `CONTRIBUTING.md`.
+
 ## Performance A/B (`scripts/bench.py`)
 
 **Every change that might affect performance** (parser, typechecker, codegen, emitted ARC/runtime calls, data-structure or ownership refactors) is measured against its base commit, and the result goes in the pull request description. Nothing is stored in the repository: recorded baselines were only comparable on one machine at one moment, and conflicted between branches. Docs, CI and test-script changes don't need a measurement.

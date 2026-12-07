@@ -5,6 +5,15 @@ on:
     branches: [ main, dev ]
   pull_request:
     branches: [ main, dev ]
+  # The release workflow (release.yaml) runs this whole workflow on the commit it releases, with the
+  # version it is about to tag, and publishes the archives the build job uploads.
+  workflow_call:
+    inputs:
+      version:
+        description: Version to build (written into vcpkg.json before configuring)
+        type: string
+        required: false
+        default: ''
 
 env:
   BUILD_TYPE: Release
@@ -95,11 +104,23 @@ jobs:
       - name: Bootstrap vcpkg
         run: ./vcpkg/bootstrap-vcpkg.sh
 
+      - name: Set the release version
+        if: ${{ inputs.version }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ./scripts/set-version.sh "$VERSION"
+
       - name: Configure
         run: cmake --preset Release_Dist_CI
 
       - name: Build
         run: cmake --build --preset Release_Dist_CI
+
+      - name: Check the release version
+        if: ${{ inputs.version }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: test "$(./build/Release/lesma --version)" = "$VERSION"
 
       - name: Test
         working-directory: ${{github.workspace}}/build/Release
@@ -166,41 +187,3 @@ jobs:
           LESMA_TEST_TIMEOUT: 5
           LESMA_TEST_COMPILE: 1
         run: ./scripts/run_tests.sh build/Debug_Asan/lesma
-
-  release:
-    name: Release
-    needs: build
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Setup Node.JS
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Install Semantic Release Dependencies
-        run: |
-          npm install -g @semantic-release/changelog @semantic-release/git @google/semantic-release-replace-plugin
-
-      - name: Download Artifact
-        uses: actions/download-artifact@v4
-        with:
-          pattern: lesma-*
-          merge-multiple: true
-
-      - name: Semantic Release
-        id: semantic
-        uses: cycjimmy/semantic-release-action@v4
-        with:
-          extra_plugins: |
-            @semantic-release/changelog
-            @semantic-release/git
-            @google/semantic-release-replace-plugin
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
