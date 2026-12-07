@@ -1830,6 +1830,10 @@ private:
    */
   [[nodiscard]] static auto isLesmaTypeReadyForArcTypeMangling(lesma::Type* type) -> bool;
   [[nodiscard]] static auto isLesmaPtrToClass(lesma::Type* t) -> bool;
+  /** A class type argument as the class (`list<str>`), as the typechecker writes it: a generic
+   *  function's `T` is bound to the reference it receives (`*str`), and `list<T>` there must be
+   *  the caller's `list<str>`, not a second specialization `list<*str>`. */
+  [[nodiscard]] static auto classTypeArgument(lesma::Type* arg) -> lesma::Type*;
   /** What pointer type \p t points to; any other type as is. */
   [[nodiscard]] static auto pointeeOrSelf(lesma::Type* t) -> lesma::Type*;
   [[nodiscard]] auto genericMethodMapForSelf(

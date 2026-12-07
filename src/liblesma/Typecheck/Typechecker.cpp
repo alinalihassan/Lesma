@@ -2497,7 +2497,9 @@ auto Typechecker::visit(const ListLiteral* node) -> std::unique_ptr<lesma::Value
   Type* elementType = expectedElementType;
   for (Expression* element : elements) {
     visitExprWithExpectedType(result, element, expectedElementType);
-    Type* current = result->getType();
+    // An element holds an object as a class value (`list<str>`), also when it comes from a call,
+    // whose result is the object's reference (`*str`).
+    Type* current = classPointeeOrSelf(result->getType());
     if (current == nullptr) {
       throw TypeCheckError(element->getSpan(), "List element has unknown type");
     }
@@ -2577,7 +2579,8 @@ auto Typechecker::visit(const DictLiteral* node) -> std::unique_ptr<lesma::Value
   auto checkEntry = [this, &result](Expression* expr, Type* expected, Type*& inferred,
                                     const char* part) {
     visitExprWithExpectedType(result, expr, expected);
-    Type* type = result->getType();
+    // An object as a class value (`dict<str, str>`), also from a call (`*str`), as in a list.
+    Type* type = classPointeeOrSelf(result->getType());
     if (type == nullptr) {
       throw TypeCheckError(expr->getSpan(), "Dict {} has unknown type", part);
     }

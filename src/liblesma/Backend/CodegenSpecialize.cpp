@@ -277,6 +277,10 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
   return substituteTypeForSpecializationEnv(t, env, active);
 }
 
+auto Codegen::classTypeArgument(Type* arg) -> Type* {
+  return isLesmaPtrToClass(arg) ? arg->getElementType() : arg;
+}
+
 auto Codegen::substitutedNominalArguments(Type* t,
                                           const std::unordered_map<std::string, Type*>& env,
                                           std::set<Type const*>& active)
@@ -289,7 +293,8 @@ auto Codegen::substitutedNominalArguments(Type* t,
     if (auto envIt = specializedClassTypeEnvs.find(t); envIt != specializedClassTypeEnvs.end()) {
       for (const auto& name : nominalTemplate->getGenericParams()) {
         if (auto b = envIt->second.find(name); b != envIt->second.end()) {
-          args[name] = substituteTypeForSpecializationEnv(b->second, env, active);
+          args[name] =
+              classTypeArgument(substituteTypeForSpecializationEnv(b->second, env, active));
         }
       }
     }
@@ -301,13 +306,13 @@ auto Codegen::substitutedNominalArguments(Type* t,
     const auto& names = tmpl->getGenericParams();
     const auto& bound = t->getSpecializationArgs();
     for (size_t i = 0; i < names.size() && i < bound.size(); ++i) {
-      args[names[i]] = substituteTypeForSpecializationEnv(bound[i], env, active);
+      args[names[i]] = classTypeArgument(substituteTypeForSpecializationEnv(bound[i], env, active));
     }
     return {tmpl, std::move(args)};
   }
   for (const auto& name : nominalTemplate->getGenericParams()) {
     if (auto it = env.find(name); it != env.end()) {
-      args[name] = it->second;
+      args[name] = classTypeArgument(it->second);
     }
   }
   return {nominalTemplate, std::move(args)};
@@ -1044,6 +1049,7 @@ auto Codegen::specializeClass(std::unique_ptr<lesma::Value>& result, const Class
                          "could not infer {} from constructor",
                          node->getIdentifier(), gn);
     }
+    env[gn] = classTypeArgument(env[gn]);
   }
 
   Value* templateSymbol = scope->lookupStruct(node->getIdentifier());
