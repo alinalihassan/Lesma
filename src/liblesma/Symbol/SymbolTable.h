@@ -156,8 +156,10 @@ private:
                               Type* requiredDeclaredInClass,
                               std::optional<size_t> requiredGenericArity, bool bareNameOnly)
       -> Value*;
-  [[nodiscard]] static auto rankVectorBetter(const std::vector<int>& ranksA,
-                                             const std::vector<int>& ranksB) -> bool;
+  /** One rank per parameter of an overload (inline: ranking runs for every candidate). */
+  using OverloadRanks = llvm::SmallVector<int, 8>;
+  [[nodiscard]] static auto rankVectorBetter(llvm::ArrayRef<int> ranksA, llvm::ArrayRef<int> ranksB)
+      -> bool;
   /** \p cls is \p base or one of its subclasses. */
   [[nodiscard]] static auto isSubclassOf(Type* cls, Type* base) -> bool;
   [[nodiscard]] static auto isImportModuleSymbol(const Value* symbol) -> bool;
@@ -168,7 +170,7 @@ private:
                                          const std::vector<Type*>& argTypes,
                                          std::unordered_map<std::string, Type*>& genericBindings,
                                          FunctionLookupKind lookupKind, Type* staticSuperclassType,
-                                         std::vector<int>& ranks) -> bool;
+                                         OverloadRanks& ranks) -> bool;
   [[nodiscard]] static auto superCallSelfPointerMatches(Type* formalTy, Type* argTy,
                                                         Type* staticSuperType) -> bool;
   [[nodiscard]] static auto receiverClassTypeForMethodFn(Type* fnTy) -> Type*;

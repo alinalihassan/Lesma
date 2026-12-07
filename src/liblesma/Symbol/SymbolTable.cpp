@@ -267,8 +267,7 @@ auto SymbolTable::matchGenericSpecialization(
 
 // Returns true if ranksA is strictly better than ranksB (lexicographic; then
 // shorter wins when prefix equal).
-auto SymbolTable::rankVectorBetter(const std::vector<int>& ranksA, const std::vector<int>& ranksB)
-    -> bool {
+auto SymbolTable::rankVectorBetter(llvm::ArrayRef<int> ranksA, llvm::ArrayRef<int> ranksB) -> bool {
   size_t n = std::min(ranksA.size(), ranksB.size());
   for (size_t i = 0; i < n; ++i) {
     if (ranksA[i] != ranksB[i]) {
@@ -362,12 +361,13 @@ auto SymbolTable::rankOverload(Type* functionType, size_t firstFormal,
                                const std::vector<Type*>& argTypes,
                                std::unordered_map<std::string, Type*>& genericBindings,
                                FunctionLookupKind lookupKind, Type* staticSuperclassType,
-                               std::vector<int>& ranks) -> bool {
-  const auto formals = functionType->getFields();
-  if (formals.size() < firstFormal) {
+                               OverloadRanks& ranks) -> bool {
+  // By index, not through getFields(): that copies the list, for every candidate of every call.
+  size_t const allFormals = functionType->getFieldCount();
+  if (allFormals < firstFormal) {
     return false;
   }
-  size_t const formalCount = formals.size() - firstFormal;
+  size_t const formalCount = allFormals - firstFormal;
   for (size_t i = 0; i < std::max(formalCount, argTypes.size()); ++i) {
     if (i >= formalCount) {
       if (!functionType->isVarArgs()) {
@@ -376,7 +376,7 @@ auto SymbolTable::rankOverload(Type* functionType, size_t firstFormal,
       ranks.push_back(SymbolTable::RANK_VARARG);
       break;
     }
-    Field const* formal = formals[i + firstFormal];
+    Field const* formal = functionType->getField(i + firstFormal);
     if (i >= argTypes.size()) {
       if (formal->defaultValue == nullptr) {
         return false;
@@ -405,12 +405,12 @@ auto SymbolTable::selectBestFunctionType(const std::vector<Type*>& candidateFunc
                                          const std::vector<Type*>& argTypes, size_t firstFormal)
     -> Type* {
   Type* bestCandidate = nullptr;
-  std::vector<int> bestRanks;
+  OverloadRanks bestRanks;
   for (Type* funcTy : candidateFunctionTypes) {
     if (funcTy == nullptr || !funcTy->is(BaseType::TY_FUNCTION)) {
       continue;
     }
-    std::vector<int> candidateRanks;
+    OverloadRanks candidateRanks;
     std::unordered_map<std::string, Type*> genericBindings;
     if (!SymbolTable::rankOverload(funcTy, firstFormal, argTypes, genericBindings,
                                    FunctionLookupKind::VALUE, nullptr, candidateRanks) ||
@@ -467,7 +467,7 @@ auto SymbolTable::lookupFunctionMatching(
     Type* excludeFormalReceiverClass, Type* requiredDeclaredInClass,
     std::optional<size_t> requiredGenericArity, bool bareNameOnly) -> Value* {
   Value* bestCandidate = nullptr;
-  std::vector<int> bestRanks;
+  OverloadRanks bestRanks;
 
   for (Value* const sym : symbolsNamed(name)) {
     Type* funcTy = sym->getType();
@@ -494,7 +494,7 @@ auto SymbolTable::lookupFunctionMatching(
       continue;
     }
 
-    std::vector<int> candidateRanks;
+    OverloadRanks candidateRanks;
     std::unordered_map<std::string, Type*> genericBindings;
     if (!SymbolTable::rankOverload(funcTy, 0, paramTypes, genericBindings, lookupKind, nullptr,
                                    candidateRanks) ||
@@ -575,7 +575,7 @@ auto SymbolTable::lookupSuperClassMethod(
     Type* staticSuperclassType, const std::unordered_map<std::string, Type*>* seedGenericBindings)
     -> Value* {
   Value* bestCandidate = nullptr;
-  std::vector<int> bestRanks;
+  OverloadRanks bestRanks;
 
   for (Value* const sym : symbolsNamed(name)) {
     if (!sym->getType()->is(BaseType::TY_FUNCTION)) {
@@ -586,7 +586,7 @@ auto SymbolTable::lookupSuperClassMethod(
       continue;
     }
 
-    std::vector<int> candidateRanks;
+    OverloadRanks candidateRanks;
     std::unordered_map<std::string, Type*> genericBindings;
     if (seedGenericBindings != nullptr) {
       genericBindings = *seedGenericBindings;
