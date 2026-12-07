@@ -8,6 +8,7 @@
     "json",
     "math",
     "random-time-and-sleep",
+    "platform",
     "threads"
   ]
 }

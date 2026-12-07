@@ -387,7 +387,8 @@ void Typechecker::loadImplicitStdModule(const std::string& moduleFilename) {
     }
     // Nominal types need a TYPE_SYMBOL so `file.write` and `str` resolve as types; keep the
     // TY_IMPORT stub too so importedNameToSource / FuncCall logic still opens the defining scope.
-    if (sym->getType()->isOneOf(
+    if (sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
+        sym->getType()->isOneOf(
             {BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TRAIT_EXISTENTIAL})) {
       auto typeSym = std::make_unique<Value>(name, sym->getType());
       typeSym->setCategory(ValueCategory::TYPE_SYMBOL);
@@ -1864,6 +1865,10 @@ auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> 
         if (!pattern.enumName.empty() && pattern.enumName != enumBaseName) {
           throw TypeCheckError(pattern.span, "Match arm enum {} does not match scrutinee enum {}",
                                pattern.enumName, enumBaseName);
+        }
+        // `OS.MacOS =>` names the enum: an import of it (`from platform import OS`) is used.
+        if (!pattern.enumName.empty()) {
+          markValueRead(scope->lookupImportModuleSymbol(pattern.enumName));
         }
         int variantIndex = TypeUtils::findIndexInEnumVariants(scrutineeType, pattern.variantName);
         if (variantIndex < 0) {

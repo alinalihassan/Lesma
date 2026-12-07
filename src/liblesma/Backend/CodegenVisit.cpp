@@ -770,6 +770,12 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
       existing->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       existing->setMutable(node->getMutability());
       registerModuleArcRoot(gv, storedType, filename + "::" + name, storesPair);
+      if (llvm::Constant* platformValue = targetPlatformValue(filename, name, storedType)) {
+        // The `platform` module's values are the target's, whatever their initializer says.
+        gv->setInitializer(platformValue);
+        gv->setConstant(true);
+        return result;
+      }
       if (valueResult != nullptr) {
         emitSimpleClassPtrOrCastStore(result, node->getSpan(), gv, valueResult, storedType, false,
                                       storesPair);
@@ -1690,6 +1696,13 @@ auto Codegen::materializeSymbolValue(lesma::Value* symbol) -> std::unique_ptr<le
     auto out = std::make_unique<Value>(*symbol);
     out->setType(lesmaTy);
     return out;
+  }
+  // `platform.os` and the like, imported by name or read in their own module: the target's value.
+  if (llvm::isa_and_present<llvm::GlobalVariable>(symbol->getLlvmValue())) {
+    if (llvm::Constant* platformValue =
+            targetPlatformValue(symbol->getDeclarationFilePath(), symbol->getName(), lesmaTy)) {
+      return std::make_unique<Value>("", lesmaTy, platformValue);
+    }
   }
 
   llvm::Type* llvmTy = lesmaTy->getLlvmType();

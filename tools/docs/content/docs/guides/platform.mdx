@@ -1,0 +1,72 @@
+---
+title: Platform
+description: Check which operating system and processor a program is compiled for, and compile code for one platform only.
+---
+
+The `platform` module tells a program which operating system and processor architecture it is compiled for. The values are known while compiling, so an `if` or `match` on them compiles only the branch for the target: that branch may call a C function that exists only on its platform. This is what Swift's `#if os(...)` and Zig's `builtin.os` are for.
+
+## The target
+
+`platform.os` is an `OS` and `platform.arch` an `Arch`. Match on them, or compare them with `==`:
+
+```les
+import platform
+from platform import OS, Arch
+
+let name = match platform.os {
+  OS.MacOS => "macOS"
+  OS.Linux => "Linux"
+  OS.Windows => "Windows"
+  OS.Wasm => "WebAssembly"
+}
+print("Compiled for ${name}")
+if platform.arch == Arch.Arm64 {
+  print("on an ARM processor")
+}
+print(platform.isUnix)
+```
+
+```text
+Compiled for macOS
+on an ARM processor
+true
+```
+
+The output depends on where the program is compiled for. Run in this page it says `WebAssembly`, since the page compiles programs to WebAssembly.
+
+| Name | Type | Values |
+| --- | --- | --- |
+| `platform.os` | `OS` | `OS.MacOS`, `OS.Linux`, `OS.Windows`, `OS.Wasm` |
+| `platform.arch` | `Arch` | `Arch.Arm64`, `Arch.X86_64`, `Arch.Wasm64` |
+| `platform.isUnix` | `bool` | `true` on macOS and Linux |
+
+`from platform import os` works too. Lesma does not compile for Windows yet; `OS.Windows` is there so code can name it.
+
+## Code for one platform
+
+Only the branch for the target is compiled, in debug builds as well as with `--release`. A branch may therefore call a C function that the other platforms do not have, and the program still links everywhere:
+
+```les
+import platform
+from platform import OS
+
+// Darwin only: the time since boot, in clock ticks.
+func extern mach_absolute_time() -> uint64
+
+// glibc only: the number of processors.
+func extern get_nprocs() -> int32
+
+match platform.os {
+  OS.MacOS => print(mach_absolute_time() > 0 as uint64)
+  OS.Linux => print(get_nprocs() > 0 as int32)
+  _ => print("neither")
+}
+```
+
+Every branch is still typechecked on every platform, so a mistake in the Linux branch is reported on macOS too. Code outside such a branch is compiled for every target as usual.
+
+The condition has to be one of these values, compared directly: `if platform.os == OS.Linux`, `if platform.isUnix`, or `match platform.os`. A condition that combines them with `and` or `or`, or goes through a variable or function, is decided when the program runs, and then every branch is compiled.
+
+## See also
+
+- [Foreign Functions](/docs/language/ffi) for declaring C functions with `func extern`.

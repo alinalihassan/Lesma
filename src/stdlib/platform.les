@@ -1,0 +1,39 @@
+// The platform a program is compiled for, as Swift's `#if os(...)` or Zig's `builtin.os` tell it.
+//
+//   import platform
+//   from platform import OS
+//
+//   match platform.os {
+//     OS.MacOS => print("macOS")
+//     OS.Linux => print("Linux")
+//     _ => print("elsewhere")
+//   }
+//
+// These values are known while compiling: the compiler puts the target's value wherever one is
+// read (the initializers below only give their types), and an `if` or `match` on them compiles
+// only the branch for the target, in debug builds too. So a branch may call a C function that
+// exists only on its platform. Every branch is still typechecked.
+
+/** The operating systems Lesma compiles for. Windows is not supported yet. */
+export enum OS {
+  MacOS
+  Linux
+  Windows
+  Wasm
+}
+
+/** The processor architectures Lesma compiles for. */
+export enum Arch {
+  Arm64
+  X86_64
+  Wasm64
+}
+
+/** The operating system the program is compiled for (`OS.Wasm` for WebAssembly modules). */
+export let os: OS = OS.Linux
+
+/** The processor architecture the program is compiled for. */
+export let arch: Arch = Arch.Arm64
+
+/** Whether the target is a Unix (macOS or Linux). */
+export let isUnix: bool = true

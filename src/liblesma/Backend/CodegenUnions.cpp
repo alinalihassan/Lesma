@@ -341,6 +341,18 @@ auto Codegen::emitEnumEquality(std::unique_ptr<lesma::Value>& result, llvm::SMRa
   return phi;
 }
 
+auto Codegen::enumVariantConstant(lesma::Type* enumTy, unsigned variantIndex) -> llvm::Constant* {
+  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(enumTy));
+  std::vector<llvm::Constant*> fields;
+  fields.reserve(st->getNumElements());
+  fields.push_back(llvm::ConstantInt::get(getOrCreateEnumTagLlvmType(enumTy), variantIndex));
+  // No payload to hold: the payload storage is zero, as a fresh slot's would be.
+  for (unsigned i = 1; i < st->getNumElements(); ++i) {
+    fields.push_back(llvm::Constant::getNullValue(st->getElementType(i)));
+  }
+  return llvm::ConstantStruct::get(st, fields);
+}
+
 auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm::SMRange span,
                                      lesma::Type* enumTy, unsigned variantIndex,
                                      const std::vector<lesma::Value*>& payloadValues)
@@ -355,6 +367,9 @@ auto Codegen::emitEnumConstructValue(std::unique_ptr<lesma::Value>& result, llvm
   EnumVariant* variant = variants[variantIndex];
   if (payloadValues.size() != variant->payloadTypes.size()) {
     throw CodegenError(span, "Enum constructor payload arity mismatch");
+  }
+  if (variant->payloadTypes.empty()) {
+    return std::make_unique<Value>("", enumTy, enumVariantConstant(enumTy, variantIndex));
   }
   auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(enumTy));
   llvm::Function* parent = builder->GetInsertBlock()->getParent();

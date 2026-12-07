@@ -77,11 +77,13 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
     const bool importedByName = binding != nullptr;
     const std::string localName =
         binding != nullptr && !binding->alias.empty() ? binding->alias : sym->getName();
+    // A variable of a class or enum type (`export let os: OS`) is a variable, handled below.
+    const bool isVariable = sym->getDeclarationKind() == ValueDeclarationKind::VARIABLE;
     const bool exposeClassForModuleImport =
-        !importToScope && sym->getType()->is(BaseType::TY_CLASS);
+        !importToScope && !isVariable && sym->getType()->is(BaseType::TY_CLASS);
     // Class/enum types from the module are always merged for lookup: exported APIs
     // may reference non-exported helper types in signatures.
-    if (sym->getType()->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) &&
+    if (!isVariable && sym->getType()->isOneOf({BaseType::TY_ENUM, BaseType::TY_CLASS}) &&
         (importAll || importedByName || exposeClassForModuleImport)) {
       llvm::StructType* structType =
           StructType::getTypeByName(theModule->getContext(), sym->getName());
