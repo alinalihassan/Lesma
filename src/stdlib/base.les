@@ -821,9 +821,9 @@ export class dict<K, V> impl Iterable<K> {
       if i > 0 {
         out.append(", ")
       }
-      out.append(__display_key(__buffer_get(self.keyBuf, i)))
+      out.append(__display_element(__buffer_get(self.keyBuf, i)))
       out.append(": ")
-      out.append(__display_value(__buffer_get(self.valBuf, i)))
+      out.append(__display_element(__buffer_get(self.valBuf, i)))
       i += 1
     }
     out.append("}")
@@ -1613,31 +1613,13 @@ export func print<T: Display>(value: T) {
   print(value.str())
 }
 
-/** A list element's text in `list.str()`: a string quoted, with `"` and `\` escaped. */
+/** An element's text in `list.str()` and `dict.str()`: a string quoted, `"` and `\` escaped. */
 func __display_element(text: str) -> str {
   return text.__quoted()
 }
 
-/** A list element's text in `list.str()`: as string interpolation writes it. */
+/** An element's text in `list.str()` and `dict.str()`: as string interpolation writes it. */
 func __display_element<T>(value: T) -> str {
-  return "${value}"
-}
-
-// A dict's keys and values in `dict.str()`, as list elements are written. (A call from
-// `dict<K, V>` binds only a type parameter of the same name.)
-func __display_key(text: str) -> str {
-  return text.__quoted()
-}
-
-func __display_key<K>(key: K) -> str {
-  return "${key}"
-}
-
-func __display_value(text: str) -> str {
-  return text.__quoted()
-}
-
-func __display_value<V>(value: V) -> str {
   return "${value}"
 }
 

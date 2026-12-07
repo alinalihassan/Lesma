@@ -24,4 +24,12 @@ let inList = [{"k": true}]
 if "${inList}" != "[{\"k\": true}]" {
   exit(5)
 }
+let deep: dict<str, dict<str, int>> = {"a": {"b": 1}, "c": {}}
+if "${deep}" != "{\"a\": {\"b\": 1}, \"c\": {}}" {
+  exit(6)
+}
+let named: dict<int, str> = {1: "one"}
+if "${[named, named]}" != "[{1: \"one\"}, {1: \"one\"}]" {
+  exit(7)
+}
 print(scores)

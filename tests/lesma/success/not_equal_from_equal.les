@@ -1,0 +1,103 @@
+// A class that defines `==` but not `!=` gets `a != b` as `not (a == b)`, wherever `!=` is
+// compiled; a class that defines both keeps its own `!=`.
+class Point {
+  let x: int
+  let y: int
+
+  func new(x: int, y: int) {
+    self.x = x
+    self.y = y
+  }
+
+  func operator ==(other: Point) -> bool {
+    return self.x == other.x and self.y == other.y
+  }
+}
+
+class Odd {
+  let v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+
+  func operator ==(other: Odd) -> bool {
+    return self.v == other.v
+  }
+
+  // Deliberately the same as `==`: its own `!=` wins.
+  func operator !=(other: Odd) -> bool {
+    return self.v == other.v
+  }
+}
+
+enum Shape {
+  At(Point)
+  Nowhere
+}
+
+func differ<T>(a: T, b: T) -> bool {
+  return a != b
+}
+
+class Box<T> {
+  let item: T
+
+  func new(item: T) {
+    self.item = item
+  }
+
+  func differs(other: T) -> bool {
+    return self.item != other
+  }
+}
+
+let a = Point(1, 2)
+let same = Point(1, 2)
+let other = Point(3, 4)
+
+if a != same {
+  exit(1)
+}
+if not (a != other) {
+  exit(2)
+}
+// Odd's own `!=` is used even for equal values.
+if not (Odd(1) != Odd(1)) {
+  exit(3)
+}
+if Odd(1) != Odd(2) {
+  exit(12)
+}
+// Generic code.
+if differ(a, same) or not differ(a, other) {
+  exit(4)
+}
+if Box<Point>(a).differs(same) or not Box<Point>(a).differs(other) {
+  exit(5)
+}
+// Tuples, optionals and enums holding the class.
+if (1, a) != (1, same) or not ((1, a) != (1, other)) {
+  exit(6)
+}
+let maybe: Point? = Point(1, 2)
+if maybe != a or not (maybe != other) {
+  exit(7)
+}
+if Shape.At(a) != Shape.At(same) or not (Shape.At(a) != Shape.At(other)) {
+  exit(8)
+}
+// `match` value patterns and list search compare with `==`.
+let points = [other, same]
+if not points.contains(a) {
+  exit(9)
+}
+match Shape.At(same) {
+  Shape.At(p) => {
+    if p != a {
+      exit(10)
+    }
+  }
+  Shape.Nowhere => exit(11)
+}
+print("ok")

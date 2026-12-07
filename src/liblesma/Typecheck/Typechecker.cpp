@@ -310,7 +310,17 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
     if (!operatorName.has_value()) {
       return nullptr;
     }
-    return resolveMethodReturnType(leftTy, std::string{*operatorName}, {rightTy}, span);
+    if (Type* own = resolveMethodReturnType(leftTy, std::string{*operatorName}, {rightTy}, span);
+        own != nullptr || op != TokenType::BANG_EQUAL) {
+      return own;
+    }
+    // Without a `!=` of its own, `a != b` is `not (a == b)` when the type's `==` gives a bool.
+    auto equalName = OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL);
+    Type* equalType =
+        equalName.has_value()
+            ? resolveMethodReturnType(leftTy, std::string{*equalName}, {rightTy}, span)
+            : nullptr;
+    return equalType != nullptr && equalType->is(BaseType::TY_BOOL) ? equalType : nullptr;
   };
   // Arithmetic and bitwise operators: the unified type when \p operandsFit holds of it, else a
   // user-defined operator.
