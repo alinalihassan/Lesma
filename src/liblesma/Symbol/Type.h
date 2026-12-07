@@ -245,7 +245,7 @@ public:
   [[nodiscard]] auto declaresImplOf(const std::string& traitDisplayName) const -> bool {
     std::string::size_type const argsStart = traitDisplayName.find('<');
     if (argsStart == std::string::npos) {
-      return std::ranges::contains(implTraitNames, traitDisplayName);
+      return std::ranges::find(implTraitNames, traitDisplayName) != implTraitNames.end();
     }
     for (size_t i = 0; i < implTraitNames.size() && i < implTraitTypeArgs.size(); ++i) {
       if (implTraitTypeArgs[i].empty() ||
