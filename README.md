@@ -1,153 +1,177 @@
 <h1 align="center">
-  <img src="tools/docs/public/logo.svg" height="180px" style="height: 180px" alt="Lesma Programming Language" title="Lesma Programming Language">
+  <img src="tools/docs/public/logo.svg" height="160" alt="Lesma">
   <br>
   Lesma
 </h1>
 
-<div align="center">
+<p align="center">
+  A statically typed language that reads like a script and compiles to native code.
+</p>
 
-[![License: MIT](https://img.shields.io/github/license/alinalihassan/Lesma?color=yellow)](https://github.com/alinalihassan/Lesma/blob/main/LICENSE.txt)
-[![Version](https://img.shields.io/github/v/release/alinalihassan/Lesma?color=blue)](https://github.com/alinalihassan/Lesma/releases)
-[![Platform](https://img.shields.io/badge/platforms-%20Linux%20|%20macOS-green.svg?color=lightgrey)](https://github.com/alinalihassan/Lesma/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/alinalihassan/Lesma/ci.yaml?branch=main)](https://github.com/alinalihassan/Lesma/actions/workflows/ci.yaml)
+<p align="center">
+  <a href="https://github.com/alinalihassan/Lesma/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/alinalihassan/Lesma?color=teal"></a>
+  <a href="https://github.com/alinalihassan/Lesma/actions/workflows/ci.yaml?query=branch%3Adev"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alinalihassan/Lesma/ci.yaml?branch=dev&label=CI"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=hassanalinali.lesma"><img alt="VS Code extension" src="https://img.shields.io/visual-studio-marketplace/v/hassanalinali.lesma?label=VS%20Code"></a>
+  <a href="LICENSE.txt"><img alt="License: MIT" src="https://img.shields.io/github/license/alinalihassan/Lesma?color=yellow"></a>
+</p>
 
-</div>
+<p align="center">
+  <a href="https://lesma.dev/docs">Documentation</a> ·
+  <a href="https://lesma.dev/playground">Playground</a> ·
+  <a href="https://github.com/alinalihassan/Lesma/releases">Releases</a>
+</p>
 
-**Lesma** is a compiled, statically typed, imperative, and object-oriented programming language with a focus on
-expressiveness, elegance, and simplicity without sacrificing performance.
+---
 
-## 📝 Features
+Lesma has classes, enums with data, traits, generics, optionals and `async`/`await`, with every type
+checked before the program runs. A file runs from its first line, `lesma run` compiles it in memory
+and runs it at once, and `lesma compile --release` turns the same file into an optimized executable
+through LLVM. Memory is managed by reference counting: no garbage collector, no manual `free`.
 
-- 🚀 Fast Compilation: compiling at a rate of ≈230k
-  loc/s, [because waiting for code to compile is a thing of the past](https://xkcd.com/303/)
-- ⚡ Blazing Fast Execution: because it should be, it's as fast as C, using LLVM's state-of-the-art optimizations, but it
-  won't ever oblige you to make an extra effort just for the sake of performance
-- 🔬 Statically Typed: because IDE completion is like heaven, while unknown behaviour and runtime exceptions are like
-  hell
-- 🧑‍🎨 Simple: because the code should be easily readable, and it shouldn't make you guess what it does or take long to
-  learn
+```swift
+enum Shape {
+  Circle(float)
+  Rect(float, float)
 
-## ✍️ Example
+  func area() -> float {
+    return match self {
+      Circle(r) => 3.14159 * r * r
+      Rect(w, h) => w * h
+    }
+  }
+}
 
-![Lesma Fibonacci](imgs/lesma_fib.svg)
+class Order impl Display {
+  let id: int
+  var items: list<str> = []
 
-## 📖 Documentation
+  func str() -> str {
+    return "#${self.id}: ${self.items}"
+  }
+}
 
-- [Official Documentation](https://lesma.dev/)
-- [Examples](https://github.com/alinalihassan/Lesma/blob/main/tests/lesma)
-- In-repo docs source: `tools/docs/content/docs/` (e.g. [language/types.mdx](tools/docs/content/docs/language/types.mdx))
+// An async function runs as a task on a pool of threads.
+async func totalArea(shapes: list<Shape>) -> float {
+  var total = 0.0
+  for shape in shapes {
+    total += shape.area()
+  }
+  return total
+}
 
-## Installation
+let order = Order(7)
+order.items.push("coffee")
+order.items.push("bagel")
+print("Order ${order}")
 
-Every Lesma release contains archives with the binary and standard library which you can grab. Alternatively, you can
-use the installer script to do all the work for you. The [get-lesma.sh](scripts/get-lesma.sh) script downloads and
-installs the latest release.
+let task = totalArea([Shape.Circle(1.0), Shape.Rect(2.0, 3.0)])
+print("Total area: ${await task}")
+```
 
-Run the following in your terminal:
+```text
+Order #7: ["coffee", "bagel"]
+Total area: 9.14159
+```
+
+Try it in the [playground](https://lesma.dev/playground): the compiler runs in your browser, so
+nothing is installed and nothing is sent to a server.
+
+## Install
+
+On macOS (Apple silicon) or Linux (x86_64, ARM64):
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)"
 ```
 
-## 🔧 Build
-
-In order to build Lesma, you need a C++23 compiler, LLVM 23 or newer (see **AGENTS.md**), `lld`, and Ninja installed. We recommend using Clang as the host C++ compiler. It's currently only supported on Linux and macOS.
-For a more comprehensive guide, and more information on how to install the prerequisites,
-read the documentation on [Getting Started](https://lesma.dev/docs/getting-started/install/)
-
-### Prerequisites
-
-**Required:**
-- CMake 3.24+
-- Ninja
-- C++23 compiler (Clang recommended)
-- LLVM 23+ (required; CMake rejects older releases)
-- lld (same release as LLVM)
-
-### vcpkg (submodule)
-
-vcpkg is included as a git submodule for dependency management. After cloning Lesma, init and bootstrap it:
+The script installs the latest [release](https://github.com/alinalihassan/Lesma/releases) into
+`~/.lesma` and offers to add `~/.lesma/bin` to your `PATH`. You can also download the archive for
+your platform yourself (`Lesma-Darwin-arm64`, `Lesma-Linux-x86_64`, `Lesma-Linux-aarch64`; checksums
+in `SHA256SUMS`) and unpack it anywhere: it holds the `lesma` executable, the standard library and
+its precompiled objects.
 
 ```bash
-git submodule update --init --recursive
-cd vcpkg
-./bootstrap-vcpkg.sh  # On Linux/macOS
-cd ..
+echo 'print("Hello, World!")' > hello.les
+lesma run hello.les                     # compile in memory and run
+lesma compile --release hello.les       # write an optimized executable, ./hello
+lesma compile --target wasm hello.les   # or a WebAssembly module
+lesma fmt .                             # format every .les file
 ```
 
-### Installing LLVM
+For editor support, install the **Lesma** extension from the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hassanalinali.lesma)
+or [Open VSX](https://open-vsx.org/extension/hassanalinali/lesma). It starts `lesma lsp`, the
+language server built into the compiler, which works with any LSP editor (see
+[Editor & Language Server](https://lesma.dev/docs/getting-started/editor-lsp)).
 
-Lesma links a pinned LLVM and LLD statically (`tools/llvm/toolchain.env`). Build them once; CMake
-then finds them on its own (they live in `~/.lesma/toolchain`, shared by all checkouts):
+## What you get
+
+- **One executable.** `lesma` holds the compiler, LLVM, the linker (LLD), the standard library, the
+  formatter and the language server. Compiled programs depend only on the system C library.
+- **Fast edit-and-run.** Debug builds by default, the standard library ships precompiled, and
+  compiled code is cached, so `lesma run` feels like an interpreter. `--release` turns on LLVM's
+  optimizer.
+- **Types without ceremony.** Local types are inferred; classes, traits, generics with bounds, enums
+  with payloads and `match`, union types, optionals that must be checked before use, and definite
+  assignment checking.
+- **Concurrency.** `async`/`await` tasks on a thread pool, plus threads, channels, mutexes and
+  atomics in the `thread` module.
+- **A standard library** for strings, lists and dicts, files, JSON, regular expressions, hashing,
+  base64, dates and times, URLs, sockets and HTTP (libcurl), random numbers and math.
+- **C interop.** `func extern` calls any C function; `func extern "curl"` names the library it
+  comes from.
+- **WebAssembly.** `--target wasm` builds a module that runs in browsers and Node; the compiler
+  itself also runs in the browser, which is how the playground and the docs' Run buttons work.
+
+macOS and Linux are supported; Windows is not.
+
+## Documentation
+
+[lesma.dev](https://lesma.dev/docs) has the guide: [a tour of the language](https://lesma.dev/docs/getting-started/tour),
+one page per [language feature](https://lesma.dev/docs/language/variables), the
+[standard library](https://lesma.dev/docs/guides/overview) and the [command line](https://lesma.dev/docs/tooling/cli).
+Its source is in [`tools/docs/content`](tools/docs/content), and every code example in it is
+compiled and run in CI.
+
+## Build from source
+
+You need CMake 3.24+, Ninja and a C++23 compiler (Clang recommended):
 
 ```bash
-./scripts/build-llvm.sh   # ~5 min on a 15-core Mac; needs CMake and Ninja
+git clone --recurse-submodules https://github.com/alinalihassan/Lesma
+cd Lesma
+./vcpkg/bootstrap-vcpkg.sh
+./scripts/build-llvm.sh                 # once: the pinned LLVM and LLD, into ~/.lesma/toolchain
+cmake --preset Debug && cmake --build --preset Debug
+./scripts/run_tests.sh                  # the language test suite
 ```
 
-Without it, CMake falls back to a system LLVM 23 and LLD, e.g. `brew install llvm@23 lld@23` with
-`LLVM_DIR` / `LLD_DIR` set to their `lib/cmake/llvm` and `lib/cmake/lld` (the compiler then depends
-on those libraries at run time).
+The compiler is `build/Debug/lesma`. [Build From Source](https://lesma.dev/docs/getting-started/build-from-source)
+covers the presets, the WebAssembly runtime and the tests; [AGENTS.md](AGENTS.md) describes how
+the compiler works inside.
 
-### Building Lesma
+## Repository
 
-1. Clone the repository and init the vcpkg submodule
-    ```bash
-    git clone --recurse-submodules https://github.com/alinalihassan/Lesma
-    cd Lesma
-    ```
-    If you already cloned without `--recurse-submodules`, run `git submodule update --init --recursive` and bootstrap vcpkg (see above).
+| Path | What it is |
+| --- | --- |
+| [`src/liblesma`](src/liblesma) | The compiler: lexer, parser, typechecker, LLVM code generation, JIT and linking. |
+| [`src/stdlib`](src/stdlib) | The standard library, written in Lesma. |
+| [`src/cli`](src/cli), [`src/lsp`](src/lsp) | The `lesma` command line and its language server. |
+| [`tests/lesma`](tests/lesma) | Programs that must run (`success/`) and programs that must be rejected (`failure/`). |
+| [`tools/docs`](tools/docs) | The documentation site and playground, deployed to [lesma.dev](https://lesma.dev). |
+| [`tools/vscode`](tools/vscode) | The VS Code extension. |
+| [`tools/wasm`](tools/wasm) | The WebAssembly host and the in-browser compiler driver. |
+| [`benchmark`](benchmark) | Benchmarks and the A/B tool for performance changes. |
 
-2. Run CMake to configure and build
-    ```bash
-    # Using presets (recommended)
-    cmake --preset Debug
-    cmake --build --preset Debug
+## Contributing
 
-    # Or manually
-    cmake . -Bbuild -DCMAKE_TOOLCHAIN_FILE="$(pwd)/vcpkg/scripts/buildsystems/vcpkg.cmake" -G Ninja
-    cmake --build build
-    ```
+Pull requests are welcome; for larger changes, open an issue first. [CONTRIBUTING.md](CONTRIBUTING.md)
+has the workflow. Releases are automatic: every merge to `dev` that changes what ships is
+versioned from the pull requests it contains, tested, tagged and published with its archives and the
+VS Code extension, so pull request titles become the release notes.
 
-3. Run tests (optional)
-    ```bash
-    cd build/Debug  # or build/Release
-    ctest --output-on-failure
-    ```
+Please follow the [code of conduct](CODE_OF_CONDUCT.md).
 
-### Benchmark suite (optional)
+## License
 
-Enable **`LESMA_BUILD_BENCHMARKS`** in CMake, build the **`benchmark`** target, then from the **repository root** run the integration wall-clock harness (it spawns `lesma run` per test and writes JSON plus an optional Vega-Lite chart spec):
-
-```bash
-./build/Debug/benchmark suite ./build/Debug/lesma \
-  --vega-lite-out suite.vl.json \
-  --json-out bench.json
-```
-
-Timings in `bench.json` are in **milliseconds** (`milliseconds` per test; `total_wall_milliseconds` / `mean_milliseconds_per_test` in `aggregate`). Render a static SVG with Vega-Lite’s CLI (no native `canvas` required); **redirect stdout** so the SVG is not printed in the terminal:
-
-```bash
-npx -p vega-lite vl2svg suite.vl.json > chart.svg
-```
-
-See **AGENTS.md** for flags (`--suite`, `--opt`, GitHub Actions JSON, and PNG options).
-
-## 💬 Contributing
-
-Pull requests are welcome. For major changes, please open an issue to discuss your proposal and what you'd like to
-change.
-
-Repository tooling lives under `tools/`:
-
-- `tools/docs` contains the Fumadocs (Vite + React Router) documentation site, including the in-app playground at `/playground`, and is built into the **unified** container image.
-- `tools/playground` includes **`wrangler.jsonc`** + **`worker.ts`** + **`Dockerfile`** for **Cloudflare Workers + Containers**: one image serves the combined docs SPA at `/` (playground route included) and the compiler API at `/api`.
-- `tools/vscode` contains the VS Code extension that starts the language server (`lesma lsp`).
-- `tools/wasm` is the WebAssembly side: `lesma compile --target wasm app.les` builds a module that `node tools/wasm/run.mjs app.wasm` (or `runtime.mjs` in a page) runs, and `scripts/build-web.sh` builds the compiler itself for the browser, which is what the playground uses to compile and run programs with no server (`--install` puts it in `tools/docs/public/lesma`; `build/Web/dist/demo.html` is a minimal page).
-
-- To keep updated with releases, consider starring the project.
-- Check the [code of conduct](CODE_OF_CONDUCT.md) and [contributing guidelines](CONTRIBUTING.md)
-
-## 📎 License
-
-This software is licensed under the [MIT](https://github.com/alinalihassan/Lesma/blob/main/LICENSE.txt)
-© [Alin Ali Hassan](https://github.com/alinalihassan).
+[MIT](LICENSE.txt) © [Alin Ali Hassan](https://github.com/alinalihassan)

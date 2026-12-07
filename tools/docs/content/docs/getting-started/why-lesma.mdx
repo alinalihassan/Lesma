@@ -89,11 +89,12 @@ is how the [playground](/playground) runs programs in your browser.
 Lesma is a young language, and some things are still missing:
 
 - It runs on macOS and Linux. Windows is not supported.
-- The standard library is small: strings, collections, files, JSON, threads, basic math and time.
-  There is no networking module and no package manager yet; larger programs are split into files
-  with `import`.
-- The language still changes between versions, and the published release archives lag behind the
-  language these pages describe (see [Installing Lesma](/docs/getting-started/install)).
+- The standard library covers the basics (strings, collections, files, JSON, regular expressions,
+  hashing, dates and times, sockets and HTTP, threads and tasks) but not much beyond them, and there
+  is no package manager yet: a project is split into files with `import`, and C libraries are
+  reached through [`func extern`](/docs/language/ffi).
+- Releases follow semantic versioning, but the language is young: expect new features in most
+  minor releases.
 
 ## See also
 

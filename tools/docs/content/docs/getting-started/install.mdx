@@ -7,38 +7,55 @@ This page explains how to get a working `lesma` command and check that it runs. 
 macOS and Linux; Windows is not supported. To try the language without installing anything, use the
 [playground](/playground), which runs the compiler in your browser.
 
-<Callout type="warn">
-The most recent release archive (v0.18.1, from 2023) is much older than the language these pages
-describe: it lacks features most examples here use, such as string interpolation. Until a new
-release is published, [build the compiler from source](/docs/getting-started/build-from-source).
-</Callout>
-
 ## Install a release
 
-Each [GitHub release](https://github.com/alinalihassan/Lesma/releases) has an archive per platform
-with the `lesma` executable and the standard library. The install script downloads the latest one
-for your system into `~/.lesma` and offers to add `~/.lesma/bin` to your `PATH` in `~/.bashrc` and
-`~/.zshrc`:
+Each [GitHub release](https://github.com/alinalihassan/Lesma/releases) has an archive for macOS on
+Apple silicon and for Linux on x86_64 and ARM64. The install script downloads the archive for your
+machine, checks it against the release's `SHA256SUMS`, unpacks it into `~/.lesma` and offers to add
+`~/.lesma/bin` to your `PATH` in `~/.bashrc` and `~/.zshrc`:
 
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)"
 ```
 
-The script needs only `curl`. It picks the archive for your operating system and processor
-(`Lesma-<uname -s>-<uname -m>.tar.gz`, such as `Lesma-Darwin-arm64.tar.gz`), and says so when the
-latest release has none for your machine. To add Lesma to your `PATH` without being asked, pass
-`--non-interactive`:
+The script needs only `curl`. It takes two options:
+
+| Option | Effect |
+| --- | --- |
+| `--version v1.1.0` | Install that release instead of the latest. |
+| `--non-interactive` | Add Lesma to your `PATH` without asking. |
+
+Pass them after `--`:
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)" -- --non-interactive
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/alinalihassan/Lesma/main/scripts/get-lesma.sh)" -- --version v1.1.0
 ```
+
+Running the script again updates Lesma: it replaces the previous installation and keeps the object
+cache.
+
+### Install by hand
+
+The archives are `Lesma-Darwin-arm64.tar.gz`, `Lesma-Linux-x86_64.tar.gz` and
+`Lesma-Linux-aarch64.tar.gz`. Each holds a directory you can put anywhere:
+
+| Path | Contents |
+| --- | --- |
+| `bin/lesma` | The compiler, linker, formatter and language server, in one executable. |
+| `stdlib/` | The standard library's source. |
+| `lib/lesma/stdlib-objects/` | The standard library, precompiled, so programs do not recompile it. |
+| `lib/lesma/runtime/` | What compiled programs link besides your code, including the C library for [WebAssembly](/docs/tooling/webassembly). |
+
+The compiler finds the rest of its installation from where `bin/lesma` is, so only `bin` needs to be
+on your `PATH`. Nothing else has to be installed: on macOS executables link only the system
+library, and on Linux only glibc.
 
 ## Build from source
 
-Building takes a C++ compiler, CMake and Ninja. The first build also compiles LLVM, once: about
-five minutes on a 15-core Mac, longer on smaller machines.
-[Build From Source](/docs/getting-started/build-from-source) has the steps. The compiler ends up in `build/Debug/lesma` (or `build/Release/lesma`); put that directory
-on your `PATH`, or link the executable into a directory that is on it, such as `~/.local/bin`:
+To work on Lesma itself, or on a platform without a release archive,
+[build it from source](/docs/getting-started/build-from-source). The compiler ends up in
+`build/Release/lesma` (or `build/Debug/lesma`); put that directory on your `PATH`, or link the
+executable into a directory that is on it, such as `~/.local/bin`:
 
 ```bash
 ln -s "$PWD/build/Release/lesma" ~/.local/bin/lesma
@@ -53,6 +70,8 @@ the standard library built into the executable.
 ```bash
 lesma --version
 ```
+
+It prints the version, such as `1.1.1`.
 
 Then save a one-line program and run it:
 
@@ -69,12 +88,20 @@ Hello from Lesma
 
 | Path | Contents |
 | --- | --- |
-| `~/.lesma/bin`, `~/.lesma/stdlib` | A release installed by the script. |
+| `~/.lesma/bin`, `~/.lesma/lib`, `~/.lesma/stdlib` | A release installed by the script. |
 | `~/.lesma/cache` | Compiled objects, reused when a program or module has not changed. Safe to delete. |
 | `~/.lesma/toolchain` | The LLVM build used to compile Lesma from source. |
 
 To uninstall a release, delete `~/.lesma` and remove the `PATH` line the script added to your shell
 startup files.
+
+## Versions
+
+Releases follow [semantic versioning](https://semver.org) over the language, the standard library
+and the command line: a minor release adds features, a patch release only fixes bugs, and a major
+release says in its notes what it breaks. Each release's notes are on its
+[GitHub release](https://github.com/alinalihassan/Lesma/releases) page. The VS Code extension is
+released with the compiler under the same version.
 
 ## See also
 
