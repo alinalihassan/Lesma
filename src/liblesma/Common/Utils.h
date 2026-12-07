@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -26,6 +27,8 @@ class FuncCall;
 // CLEAR = no log prefix (plain output); use for version, help, etc.
 enum class LogType : std::uint8_t { ERROR, WARNING, DEBUG, SUCCESS, CLEAR };
 enum class CliCommand : std::uint8_t { Run, Compile, Fmt, BuildStdlibObjects, Lsp };
+
+class PackageGraph;
 
 struct CLIOptions {
   CliCommand command = CliCommand::Run;
@@ -54,6 +57,8 @@ struct CLIOptions {
   std::vector<std::string> programArgs;
   /** `--target wasm`: build for WebAssembly instead of the host; empty: the host. */
   std::string target;
+  /** `run`/`compile` in a project (or of a file inside one): its packages. */
+  std::shared_ptr<const PackageGraph> packages;
 };
 
 /** Smallest event (microseconds) a `--time-trace` keeps; Lesma's programs compile in

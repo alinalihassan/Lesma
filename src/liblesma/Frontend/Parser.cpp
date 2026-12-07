@@ -16,7 +16,6 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/OperatorUtils.h"
-#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Token/Token.h"
 #include "liblesma/Token/TokenType.h"
@@ -2180,15 +2179,26 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
     consume(TokenType::IMPORT);
   }
 
+  // `"path.les"`, or a name: a dependency or a stdlib module (the typechecker decides which),
+  // or `pkg.export`, an export of a dependency.
   Token* token = peek();
-  std::string filepath;
+  std::string target;
+  llvm::SMRange nameSpan = token->span;
   if (advanceIfMatchAny<TokenType::STRING>()) {
-    filepath = token->lexeme;
+    target = token->lexeme;
   } else if (advanceIfMatchAny<TokenType::IDENTIFIER>()) {
-    filepath = Stdlib::modulePath(token->lexeme + ".les");
+    target = token->lexeme;
+    if (advanceIfMatchAny<TokenType::DOT>()) {
+      Token const* exportToken =
+          consume(TokenType::IDENTIFIER, "Expected the name of a package export after '.'");
+      target += "." + exportToken->lexeme;
+      nameSpan = exportToken->span;
+      if (peek()->type == TokenType::DOT) {
+        error(peek(), "Imports name a package export with one dot (`import pkg.export`)");
+      }
+    }
   } else {
-    error(token, "Imports must be either strings for files or identifiers for "
-                 "standard library");
+    error(token, "Imports must be either strings for files or names of modules");
   }
 
   // `x` or `x as y`: the local name and where it is written.
@@ -2199,14 +2209,15 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
       aliasSpan = aliasToken->span;
     }
   };
-  bool const isStd = token->type == TokenType::IDENTIFIER;
+  bool const isModuleName = token->type == TokenType::IDENTIFIER;
   std::string alias;
   llvm::SMRange aliasSpan;
   bool importAll = true;
   std::vector<ImportedNameBinding> importedNames;
   if (!selectiveImport) {
-    alias = getBasename(token->lexeme);
-    aliasSpan = isStd ? token->span : llvm::SMRange();
+    // `import pkg.export` binds `export`; `import "dir/m.les"` binds `m`.
+    alias = isModuleName ? target.substr(target.rfind('.') + 1) : getBasename(token->lexeme);
+    aliasSpan = isModuleName ? nameSpan : llvm::SMRange();
     parseAlias(alias, aliasSpan);
   } else {
     consume(TokenType::IMPORT);
@@ -2229,8 +2240,9 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
   // which belong to the next statement (the formatter dropped them).
   auto endLoc = previous()->getEnd();
   consumeNewline();
-  return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, filepath, alias, aliasSpan,
-                                  isStd, importAll, selectiveImport, std::move(importedNames));
+  return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, target, alias, aliasSpan,
+                                  isModuleName, importAll, selectiveImport,
+                                  std::move(importedNames));
 }
 
 auto Parser::parseTypeAlias() -> std::unique_ptr<Statement> {
@@ -2492,9 +2504,9 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
     // Async functions start threads through the `thread` module, under a name of its own.
     llvm::SMRange const at{statements.front()->getStart(), statements.front()->getStart()};
     statements.insert(statements.begin(),
-                      std::make_unique<Import>(
-                          at, Stdlib::modulePath("thread.les"), std::string{ASYNC_MODULE_ALIAS},
-                          llvm::SMRange(), true, true, false, std::vector<ImportedNameBinding>{}));
+                      std::make_unique<Import>(at, "thread", std::string{ASYNC_MODULE_ALIAS},
+                                               llvm::SMRange(), true, true, false,
+                                               std::vector<ImportedNameBinding>{}));
   }
   if (statements.empty()) {
     return std::make_unique<Compound>(peek()->span, std::move(statements));

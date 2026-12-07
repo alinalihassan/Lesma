@@ -73,6 +73,7 @@ class LambdaExpr;
 class VarDecl;
 class ForIn;
 class DotOp;
+class PackageGraph;
 class Timer;
 
 struct ImportedSpecializationState {
@@ -164,6 +165,9 @@ struct CodegenProgramState {
   /// Mangled per-import fini symbols; called by the main module in reverse init order.
   std::vector<std::string> pendingModuleFinis;
   std::vector<std::string> importedModules;
+  /// The program's packages (null without a project): symbol names of a registry package's
+  /// modules depend on it (MangleUtils::portableModulePath).
+  std::shared_ptr<const PackageGraph> packageGraph;
   /// One root scope per imported module, so a nested import (B) sees its importer's (A) imports.
   std::vector<std::unique_ptr<SymbolTable>> importedScopes;
   std::vector<ImportedSpecializationState> importedSpecializationStates;
@@ -570,6 +574,10 @@ public:
   ~Codegen() override;
   /** Generate every module's IR in full (`-d ir`): the stdlib's prebuilt objects are not used. */
   auto disableStdlibObjectReuse() -> void { programState->stdlibObjectDir.clear(); }
+  /** The program's packages (null without a project); call before run(). */
+  auto setPackageGraph(std::shared_ptr<const PackageGraph> graph) -> void {
+    programState->packageGraph = std::move(graph);
+  }
   /** Keep the names of instructions, arguments and blocks (for `-d ir`); call before run(). */
   auto keepValueNames() -> void {
     theContext->withContextDo([](LLVMContext* ctx) -> void { ctx->setDiscardValueNames(false); });
@@ -1047,9 +1055,15 @@ protected:
       -> void;
   [[nodiscard]] static auto runLld(const std::vector<const char*>& args) -> int;
 
-  auto compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
-                     const std::string& alias, bool importAll, bool importToScope,
+  /** Compiles (or reuses) the module \p filepath (absolute, or relative to this module's file),
+   *  and binds what the import names. */
+  auto compileModule(llvm::SMRange span, const std::string& filepath, const std::string& alias,
+                     bool importAll, bool importToScope,
                      const std::vector<ImportedNameBinding>& importedNames) -> void;
+  /** The program's packages; null without a project. */
+  [[nodiscard]] auto packageGraph() const -> const PackageGraph* {
+    return programState->packageGraph.get();
+  }
   /** \p fn, timed as \p phase of \p file with -t (CodegenImport.cpp). */
   template <typename F>
   auto timedFile(const char* phase, const std::string& file, F&& fn) -> decltype(auto);

@@ -277,6 +277,7 @@ set(COMMON_SOURCES
   src/liblesma/Symbol/TypeUtils.cpp
   src/liblesma/Driver/Driver.cpp
   src/liblesma/Driver/FormatCommand.cpp
+  src/liblesma/Driver/PackageGraph.cpp
   src/liblesma/Driver/ProjectManifest.cpp
   )
 

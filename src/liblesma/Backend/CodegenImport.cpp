@@ -111,7 +111,8 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
                                   ? builder->getPtrTy()
                                   : memTy->getLlvmType();
       std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
-          normalizeResolvedFilesystemPath(sym->getDeclarationFilePath()), sym->getName());
+          normalizeResolvedFilesystemPath(sym->getDeclarationFilePath()), sym->getName(),
+          packageGraph());
       llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
       if (gv == nullptr) {
         gv = new llvm::GlobalVariable(*theModule, storageTy, false,
@@ -209,10 +210,9 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
   }
 }
 
-auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
+auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath,
                             const std::string& moduleAlias, bool importAll, bool importToScope,
                             const std::vector<ImportedNameBinding>& importedNames) -> void {
-  (void) isStd;
   const std::string resolvedPath = normalizeModuleImportPath(filename, filepath);
   const std::string canonicalPath = normalizeResolvedFilesystemPath(resolvedPath);
 
@@ -337,6 +337,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       }
       Typechecker typechecker(canonicalPath, discoverExportedTopLevelNames, nullptr, nullptr, 0,
                               performanceTimer);
+      typechecker.setPackageGraph(programState->packageGraph);
       timedFile("Typecheck", canonicalPath, [&]() -> void { typechecker.run(parser->getAst()); });
       preTypeCache = typechecker.takeTypeCache();
       preScope = typechecker.takeRootScope();
@@ -352,7 +353,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
 
     // The prefix of the module's mangled names: the module's own name, not what this file calls
     // it, so every import form builds the same module (and uses the same shipped objects).
-    std::string const symbolAlias = MangleUtils::getModuleSymbolPrefix(canonicalPath);
+    std::string const symbolAlias =
+        MangleUtils::getModuleSymbolPrefix(canonicalPath, packageGraph());
     // A stdlib module whose objects were built with the compiler: only its declarations are
     // generated.
     std::optional<std::string> const stdlibObject =
@@ -433,12 +435,14 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       // each import as a separate object file.
       if (llvm::Function* importMain = codegen->theModule->getFunction("main");
           importMain != nullptr && importMain->hasInternalLinkage()) {
-        moduleInitSymbol = MangleUtils::getImportedModuleInitSymbolName(canonicalPath);
+        moduleInitSymbol =
+            MangleUtils::getImportedModuleInitSymbolName(canonicalPath, packageGraph());
         importMain->setName(moduleInitSymbol);
         importMain->setLinkage(llvm::GlobalValue::ExternalLinkage);
         importMain->setVisibility(llvm::GlobalValue::HiddenVisibility);
       }
-      moduleFiniSymbol = MangleUtils::getImportedModuleFiniSymbolName(canonicalPath);
+      moduleFiniSymbol =
+          MangleUtils::getImportedModuleFiniSymbolName(canonicalPath, packageGraph());
       if (llvm::Function* importFini = codegen->theModule->getFunction(moduleFiniSymbol);
           importFini != nullptr) {
         importFini->setLinkage(llvm::GlobalValue::ExternalLinkage);

@@ -699,7 +699,8 @@ auto Codegen::emitClassStaticFieldGlobals(std::unique_ptr<lesma::Value>& result,
     std::string const gvName = std::string{"lesma.sfs."} + classManglePart + "." + sym->getName();
     // Other modules read and write the field through a declaration of this symbol (see
     // emitClassStaticFieldValue), so it is named after this module and not private.
-    std::string const symbolName = MangleUtils::getGlobalVariableSymbolName(filename, gvName);
+    std::string const symbolName =
+        MangleUtils::getGlobalVariableSymbolName(filename, gvName, packageGraph());
     if (theModule->getGlobalVariable(symbolName, true) != nullptr) {
       continue;
     }

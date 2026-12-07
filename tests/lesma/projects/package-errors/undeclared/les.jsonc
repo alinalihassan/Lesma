@@ -1,0 +1,1 @@
+{ "name": "undeclared", "version": "0.1.0", "dependencies": { "shapes": { "path": "../../packages/shapes" } } }

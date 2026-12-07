@@ -1115,7 +1115,7 @@ auto Codegen::getOrCreateModuleCleanupFunction() -> llvm::Function* {
   }
   auto* fn = llvm::Function::Create(
       llvm::FunctionType::get(builder->getVoidTy(), {}, false), llvm::GlobalValue::PrivateLinkage,
-      MangleUtils::getImportedModuleFiniSymbolName(filename), *theModule);
+      MangleUtils::getImportedModuleFiniSymbolName(filename, packageGraph()), *theModule);
   moduleCleanupFn = fn;
   auto* doneGlobal = new llvm::GlobalVariable(*theModule, builder->getInt1Ty(), false,
                                               llvm::GlobalValue::PrivateLinkage,

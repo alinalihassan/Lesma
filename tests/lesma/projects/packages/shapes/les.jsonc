@@ -1,0 +1,7 @@
+{
+  "name": "shapes",
+  "version": "2.1.0",
+  "lib": "lib.les",
+  "exports": { "geometry": "geometry.les" },
+  "dependencies": { "utils": { "path": "../utils" } },
+}

@@ -71,6 +71,7 @@ public:
         .timer = false,
         .implicitFilePath = docStore.getAnalyzeMainFilePath(uri).value_or(""),
     });
+    options->packages = packageGraphForFile(options->implicitFilePath);
     Entry& entry = cache[key];
     entry = Entry{.content = content, .version = version, .result = analyze(std::move(options))};
     return entry.result;

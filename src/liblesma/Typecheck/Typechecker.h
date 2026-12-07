@@ -34,9 +34,10 @@ class Timer;
 class TypeAlias;
 class TypeCheckError;
 
-/** Callback to resolve import *: (filepath, isStd, mainFilePath) -> exported names or failure. */
-using GetExportsFn =
-    std::function<ExportDiscoveryResult(const std::string&, bool, const std::string&)>;
+class PackageGraph;
+
+/** Callback to resolve import *: (absolute path of the module) -> exported names or failure. */
+using GetExportsFn = std::function<ExportDiscoveryResult(const std::string&)>;
 
 /** Concrete return type plus callee and substitution map for generic trait bound checks. */
 struct ResolvedMethodCallInfo {
@@ -290,9 +291,14 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto methodIsCalledImplicitly(const Class* classNode, const FuncDecl* method) const
       -> bool;
 
-  /** Resolve absolute path for an import (same logic as Driver getExportsFromFile). */
-  [[nodiscard]] auto resolveImportPath(const std::string& filepath, bool isStd) const
-      -> std::string;
+  /** The program's packages (null without a project): `import name` looks in the dependencies of
+   *  the package that owns this unit's file before the stdlib. */
+  std::shared_ptr<const PackageGraph> packageGraph;
+  /** The file \p node imports (absolute, lexically normal), recorded on the node; nullopt, with
+   *  the error reported, when it names nothing that can be imported from this unit. */
+  auto resolveImport(const Import* node) -> std::optional<std::string>;
+  /** `import name` (not a dependency): the stdlib module, or the error for a name that is none. */
+  auto resolveStdlibImport(const Import* node) -> std::optional<std::string>;
   /** Typecheck an imported file and return its root scope (cached). Returns nullptr if path unknown
    * or typecheck fails. */
   auto getOrTypecheckImport(const std::string& absolutePath) -> SymbolTable*;
@@ -921,6 +927,10 @@ public:
   auto setBuildImportIndexes(bool enabled) -> void { buildImportIndexes = enabled; }
   /** See \c skipStdlibFunctionBodies. */
   auto setSkipStdlibFunctionBodies(bool enabled) -> void { skipStdlibFunctionBodies = enabled; }
+  /** See \c packageGraph; imported modules' typecheckers get the same graph. */
+  auto setPackageGraph(std::shared_ptr<const PackageGraph> graph) -> void {
+    packageGraph = std::move(graph);
+  }
   /** Every module analyzed for this program (including nested and implicit imports). */
   auto takeProgramImports() -> std::unique_ptr<ProgramImportRegistry> {
     programImports = nullptr;

@@ -694,7 +694,8 @@ auto Codegen::bindModuleVariableStorage(Value* variable, const VarDecl* node,
                                         const std::string& name, llvm::Type* storageLlvmTy)
     -> llvm::GlobalVariable* {
   std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
-      filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name);
+      filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name,
+      packageGraph());
   llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
   if (gv == nullptr) {
     gv = new llvm::GlobalVariable(*theModule, storageLlvmTy, false,
@@ -1638,8 +1639,12 @@ auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::V
 auto Codegen::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  compileModule(node->getSpan(), node->getFilePath(), node->isStd(), node->getAlias(),
-                node->getImportAll(), node->getImportScope(), node->getImportedNames());
+  // The typechecker resolved what the import names (a dependency, the stdlib or a file).
+  if (node->getResolvedPath().empty()) {
+    throw CodegenError(node->getSpan(), "Import of `{}` was not resolved", node->getTarget());
+  }
+  compileModule(node->getSpan(), node->getResolvedPath(), node->getAlias(), node->getImportAll(),
+                node->getImportScope(), node->getImportedNames());
   return result;
 }
 
