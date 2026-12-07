@@ -83,7 +83,7 @@ let ones = units.map(func(unit: void) -> int {
 if ones.len() != 4 or ones[3] != 1 {
   exit(5)
 }
-if nothing() != nothing() {
+if nothing() != nothing() or units.copy() != units {
   exit(6)
 }
 
