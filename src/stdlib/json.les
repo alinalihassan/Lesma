@@ -59,7 +59,7 @@ export class Json impl Display {
     let value = match parsed {
       Result.Ok(parsedValue) => parsedValue
       Result.Err(err) => {
-        return rootErr(err)
+        return Json.rootErr(err)
       }
     }
     if value is dict<str, JsonValue> {
@@ -87,7 +87,7 @@ export class Json impl Display {
     let value = match parsed {
       Result.Ok(parsedValue) => parsedValue
       Result.Err(err) => {
-        return objectErr(err)
+        return Json.objectErr(err)
       }
     }
     if value is dict<str, JsonValue> {
@@ -266,7 +266,7 @@ export class Json impl Display {
     let value = match raw {
       Result.Ok(parsedValue) => parsedValue
       Result.Err(err) => {
-        return objectErr(err)
+        return Json.objectErr(err)
       }
     }
     if value is dict<str, JsonValue> {
@@ -484,7 +484,7 @@ export class Json impl Display {
       let key = match keyResult {
         Result.Ok(value) => value
         Result.Err(err) => {
-          return objectErr(err)
+          return Json.objectErr(err)
         }
       }
       self.skipWhitespace()
@@ -496,7 +496,7 @@ export class Json impl Display {
       let value = match valueResult {
         Result.Ok(parsedValue) => parsedValue
         Result.Err(err) => {
-          return objectErr(err)
+          return Json.objectErr(err)
         }
       }
       object[key] = value

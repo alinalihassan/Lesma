@@ -416,8 +416,7 @@ class RegexCompiler {
     return self.repeat(atom, lo, hi, greedy)
   }
 
-  // body{lo,hi} (hi -1: unbounded). Local names are unique within the function: the snapshot
-  // compiler confuses same-named `let`s in sibling blocks.
+  // body{lo,hi} (hi -1: unbounded).
   func repeat(body: list<int>, lo: int, hi: int, greedy: bool) -> list<int> {
     let size = body.len() >> 2
     var out: list<int> = []
@@ -426,46 +425,43 @@ class RegexCompiler {
     if hi < 0 and lo > 0 {
       required = lo - 1
     }
-    var copies: int = 0
-    while copies < required {
+    for _ in range(required) {
       rxAppend(out, body)
-      copies += 1
     }
     let base = out.len() >> 2
     if hi < 0 and lo == 0 {
-      // L: SPLIT body, exit; body; JMP L
+      // L: SPLIT body, done; body; JMP L
+      let done = base + size + 2
       if greedy {
-        rxEmit(out, 6, base + 1, base + size + 2)
+        rxEmit(out, 6, base + 1, done)
       } else {
-        rxEmit(out, 6, base + size + 2, base + 1)
+        rxEmit(out, 6, done, base + 1)
       }
       rxAppend(out, body)
       rxEmit(out, 7, base, 0)
       return out
     }
     if hi < 0 {
-      // L: body; SPLIT L, exit
+      // L: body; SPLIT L, done
       rxAppend(out, body)
+      let done = base + size + 1
       if greedy {
-        rxEmit(out, 6, base, base + size + 1)
+        rxEmit(out, 6, base, done)
       } else {
-        rxEmit(out, 6, base + size + 1, base)
+        rxEmit(out, 6, done, base)
       }
       return out
     }
     // hi - lo optional copies; each SPLIT can skip straight to the end.
-    let optional = hi - lo
-    let finish = base + optional * (size + 1)
-    var extra: int = 0
-    while extra < optional {
+    let done = base + (hi - lo) * (size + 1)
+    for _ in range(hi - lo) {
       let at = out.len() >> 2
       if greedy {
-        rxEmit(out, 6, at + 1, finish)
+        rxEmit(out, 6, at + 1, done)
       } else {
-        rxEmit(out, 6, finish, at + 1)
+        rxEmit(out, 6, done, at + 1)
       }
       rxAppend(out, body)
-      extra += 1
     }
     return out
   }

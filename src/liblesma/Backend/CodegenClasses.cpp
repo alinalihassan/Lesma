@@ -816,6 +816,7 @@ auto Codegen::declareOrDefineSyntheticEnumMethod(lesma::Type* enumType, const En
     syntheticSymbol->setDeclarationKind(ValueDeclarationKind::METHOD);
     syntheticSymbol->setExported(astNode->isExported());
     syntheticSymbol->setStaticMethod(true);
+    syntheticSymbol->setEnumVariantConstructor(true);
     syntheticSymbol->setMemberDeclaredInClass(enumType);
     syntheticSymbol->setDeclarationSpan(variant->getDeclarationSpan());
     syntheticSymbol->setDeclarationFilePath(filename);

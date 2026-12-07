@@ -1,0 +1,112 @@
+// Calls through trait-typed values at the top level of a file, as inside a function.
+trait HasArea {
+  func area() -> float
+  func describe() -> str {
+    return "area ${self.area()}"
+  }
+}
+
+trait Boxed<T> {
+  func get() -> T
+}
+
+class Circle impl HasArea, Boxed<int> {
+  var r: float
+
+  func new(r: float) {
+    self.r = r
+  }
+
+  func area() -> float {
+    return 3.0 * self.r * self.r
+  }
+
+  func get() -> int {
+    return 42
+  }
+}
+
+class Square impl HasArea {
+  var side: float
+
+  func new(side: float) {
+    self.side = side
+  }
+
+  func area() -> float {
+    return self.side * self.side
+  }
+}
+
+let s: HasArea = Circle(1.0)
+print(s.area())
+if s.area() != 3.0 or s.describe() != "area 3" {
+  exit(1)
+}
+
+let shapes: list<HasArea> = [Circle(1.0), Square(2.0)]
+var total = 0.0
+for shape in shapes {
+  total += shape.area()
+}
+if total != 7.0 {
+  exit(1)
+}
+
+let boxed: Boxed<int> = Circle(2.0)
+if boxed.get() != 42 {
+  exit(1)
+}
+
+// A generic trait: its requirements take and return the type arguments.
+trait Store<T> {
+  func get() -> T
+  func put(value: T) -> T
+}
+
+class IntStore impl Store<int> {
+  var v: int = 0
+
+  func new() {}
+
+  func get() -> int {
+    return self.v
+  }
+
+  func put(value: int) -> int {
+    self.v = value
+    return value
+  }
+}
+
+class StrStore impl Store<str> {
+  var v: str = ""
+
+  func new() {}
+
+  func get() -> str {
+    return self.v
+  }
+
+  func put(value: str) -> str {
+    self.v = value
+    return value
+  }
+}
+
+let ints: Store<int> = IntStore()
+let strs: Store<str> = StrStore()
+ints.put(5)
+strs.put("hi")
+if ints.get() + 1 != 6 or strs.get() + "!" != "hi!" {
+  exit(1)
+}
+
+func inFunction() -> str {
+  let store: Store<int> = IntStore()
+  store.put(7)
+  return "${store.get()}"
+}
+if inFunction() != "7" {
+  exit(1)
+}

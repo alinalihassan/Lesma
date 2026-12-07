@@ -1,0 +1,82 @@
+// Sibling blocks of one function may declare the same name, with the same type or another.
+func describe(flag: bool) -> str {
+  if flag {
+    let x = 1
+    return "${x + 1}"
+  } else {
+    let x = "s"
+    return x + "!"
+  }
+}
+
+func mixed(n: int) -> int {
+  var total = 0
+  if n > 0 {
+    let y = n * 2
+    total += y
+  }
+  if n > 1 {
+    let y = "abc"
+    total += y.len()
+  }
+  while total < 10 {
+    let y = [1.5, 2.5]
+    total += y.len()
+  }
+  for i in range(2) {
+    let y = i == 0
+    if y {
+      total += 100
+    }
+  }
+  let y = total * 2
+  return y
+}
+
+class Builder {
+  func new() {}
+
+  func build(flag: bool, n: int) -> list<int> {
+    var out: list<int> = []
+    if flag {
+      let size = n * 2
+      out.push(size)
+    } else {
+      let size = "abc"
+      out.push(size.len())
+    }
+    for _ in range(2) {
+      let at = [out.len()]
+      let f = func() -> int {
+        return at[0]
+      }
+      out.push(f())
+    }
+    while out.len() < 5 {
+      let at = "x${out.len()}"
+      out.push(at.len())
+    }
+    let at = out.len()
+    out.push(at)
+    return out
+  }
+}
+
+if describe(true) != "2" or describe(false) != "s!" {
+  exit(1)
+}
+if mixed(2) != 222 or mixed(0) != 220 {
+  exit(1)
+}
+let b = Builder()
+if "${b.build(true, 3)}" != "[6, 1, 2, 2, 2, 5]" or "${b.build(false, 3)}" != "[3, 1, 2, 2, 2, 5]" {
+  exit(1)
+}
+
+if true {
+  let q = 1
+  print(q)
+} else {
+  let q = "s"
+  print(q)
+}

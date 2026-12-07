@@ -1,0 +1,17 @@
+class Box {
+  var w: int
+
+  func new(w: int) {
+    self.w = w
+  }
+
+  static func make() -> Box {
+    return Box(1)
+  }
+
+  static func twice() -> int {
+    return make().w * 2
+  }
+}
+
+print(Box.twice())

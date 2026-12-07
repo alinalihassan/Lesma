@@ -1192,7 +1192,8 @@ protected:
    */
   [[nodiscard]] auto llvmGlobalForClassStaticField(lesma::Type* classTy,
                                                    const std::string& fieldName) -> llvm::Value*;
-  /** The first symbol of the current scope named \p name (not an import's when \p skipImports). */
+  /** The first symbol of the current scope named \p name (not a method, nor an import's when
+   *  \p skipImports). */
   auto findScopeSymbol(const std::string& name, bool skipImports) -> Value*;
   /** Start emitting \p f, the body of \p value: defer and ARC frames, an entry block. */
   auto beginFunctionBody(lesma::Value* value, llvm::Function* f) -> void;
