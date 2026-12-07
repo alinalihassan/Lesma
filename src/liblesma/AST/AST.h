@@ -335,6 +335,7 @@ public:
 class StringInterpolation
     : public Node<StringInterpolation, Expression, ASTKind::StringInterpolation> {
   std::vector<std::string> chunks;
+  std::vector<std::string> writtenChunks;
   std::vector<std::unique_ptr<Expression>> exprs;
   /** Same as Literal STRING: null => cstr, else boxed stdlib str. */
   mutable Type* resolvedStrClassType = nullptr;
@@ -350,6 +351,14 @@ public:
   }
 
   [[nodiscard]] auto getChunks() const -> const std::vector<std::string>& { return chunks; }
+  /** Each chunk as written in the source, escapes included (empty if unknown); the formatter
+   * keeps this spelling. */
+  [[nodiscard]] auto getWrittenChunks() const -> const std::vector<std::string>& {
+    return writtenChunks;
+  }
+  auto setWrittenChunks(std::vector<std::string> written) -> void {
+    writtenChunks = std::move(written);
+  }
   [[nodiscard]] auto getExprs() const -> NodeList<Expression> { return exprs; }
   [[nodiscard]] auto getResolvedStrClassType() const -> Type* { return resolvedStrClassType; }
   auto setResolvedStrClassType(Type* t) const -> void { resolvedStrClassType = t; }

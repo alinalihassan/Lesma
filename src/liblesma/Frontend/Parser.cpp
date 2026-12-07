@@ -1171,19 +1171,37 @@ auto Parser::parseStringInterpolation() -> std::unique_ptr<Expression> {
   auto* chunk0 = consume(TokenType::STRING_TEMPLATE_CHUNK);
   std::vector<std::string> chunks;
   chunks.push_back(chunk0->lexeme);
+  // The source text of each chunk: from after the opening quote (or the `}`) to the next `${` (or
+  // the closing quote).
+  std::vector<std::string> written;
+  bool writtenKnown = chunk0->span.isValid();
+  const char* chunkStart = writtenKnown ? chunk0->span.Start.getPointer() + 1 : nullptr;
   llvm::SMRange span = chunk0->span;
   std::vector<std::unique_ptr<Expression>> exprs;
   while (check(TokenType::STRING_TEMPLATE_EXPR_START)) {
-    consume(TokenType::STRING_TEMPLATE_EXPR_START);
+    auto* exprStart = consume(TokenType::STRING_TEMPLATE_EXPR_START);
+    writtenKnown = writtenKnown && exprStart->span.isValid();
+    if (writtenKnown) {
+      written.emplace_back(chunkStart, exprStart->span.Start.getPointer());
+    }
     std::unique_ptr<Expression> expr = parseExpression();
     consume(TokenType::STRING_TEMPLATE_EXPR_END);
     exprs.push_back(std::move(expr));
     auto* tail = consume(TokenType::STRING_TEMPLATE_CHUNK,
                          "Expected string text after } in interpolated string");
     chunks.push_back(tail->lexeme);
+    writtenKnown = writtenKnown && tail->span.isValid();
+    chunkStart = writtenKnown ? tail->span.Start.getPointer() : nullptr;
     span = llvm::SMRange{span.Start, tail->span.End};
   }
-  return std::make_unique<StringInterpolation>(span, std::move(chunks), std::move(exprs));
+  auto interpolation =
+      std::make_unique<StringInterpolation>(span, std::move(chunks), std::move(exprs));
+  // The last chunk ends at the closing quote, unless the string is unterminated.
+  if (writtenKnown && span.End.getPointer() > chunkStart && span.End.getPointer()[-1] == '"') {
+    written.emplace_back(chunkStart, span.End.getPointer() - 1);
+    interpolation->setWrittenChunks(std::move(written));
+  }
+  return interpolation;
 }
 
 auto Parser::parsePostfix() -> std::unique_ptr<Expression> {

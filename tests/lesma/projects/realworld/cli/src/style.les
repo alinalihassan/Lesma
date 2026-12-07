@@ -5,8 +5,7 @@ func paint(code: str, text: str) -> str {
   if not enabled {
     return text
   }
-  let escape = chr(27)
-  return "${escape}[${code}m${text}${escape}[0m"
+  return "\e[${code}m${text}\e[0m"
 }
 
 export func bold(text: str) -> str {

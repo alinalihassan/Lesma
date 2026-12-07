@@ -136,6 +136,9 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
     if (escape != std::end(Lexer::STRING_ESCAPES) && ch != '\'') {
       escaped += '\\';
       escaped += escape->first;
+    } else if ((static_cast<unsigned char>(ch) < 0x20U && ch != '\n') || ch == '\x7F') {
+      // Other control bytes are written as `\xHH`, so the output has none.
+      escaped += fmt::format("\\x{:02x}", static_cast<unsigned char>(ch));
     } else {
       escaped.push_back(ch);
     }
@@ -1116,6 +1119,12 @@ private:
 
   [[nodiscard]] auto formatLiteral(const Literal* literal) -> Doc {
     if (literal->getType() == TokenType::STRING) {
+      // A string keeps its escapes as written (`\x1b`, `\e` and `\u{1b}` are the same value).
+      llvm::SMRange const span = literal->getSpan();
+      if (span.isValid() && span.End.getPointer() - span.Start.getPointer() >= 2 &&
+          span.Start.getPointer()[0] == '"' && span.End.getPointer()[-1] == '"') {
+        return docText(std::string(span.Start.getPointer(), span.End.getPointer()));
+      }
       return docText(quoteString(literal->getValue()));
     }
     if (literal->getType() == TokenType::INTEGER || literal->getType() == TokenType::DOUBLE) {
@@ -1136,9 +1145,14 @@ private:
   [[nodiscard]] auto formatStringInterpolation(const StringInterpolation* interpolation) -> Doc {
     std::string rendered = "\"";
     std::vector<std::string> const& chunks = interpolation->getChunks();
+    std::vector<std::string> const& written = interpolation->getWrittenChunks();
+    bool const keepWritten = written.size() == chunks.size();
+    auto chunkText = [&](size_t i) {
+      return keepWritten ? written[i] : escapeString(chunks[i]);
+    };
     auto exprs = interpolation->getExprs();
     for (size_t i = 0; i < exprs.size(); ++i) {
-      rendered += escapeString(chunks[i]);
+      rendered += chunkText(i);
       rendered += "${";
       rendered +=
           lesma::pretty::layout(formatExpression(exprs[i]), clampWidth(INTERPOLATION_FLAT_WIDTH));
@@ -1147,7 +1161,7 @@ private:
       }
       rendered += "}";
     }
-    rendered += escapeString(chunks.back());
+    rendered += chunkText(chunks.size() - 1);
     rendered += "\"";
     return docText(rendered);
   }

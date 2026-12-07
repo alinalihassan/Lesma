@@ -1,0 +1,2 @@
+// A malformed escape is an error that points at it.
+print("\x4")

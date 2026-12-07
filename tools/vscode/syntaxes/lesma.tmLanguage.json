@@ -128,7 +128,7 @@
         },
         {
           "name": "constant.character.escape.lesma",
-          "match": "\\\\."
+          "match": "\\\\(x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]{1,6}\\}|.)"
         },
         {
           "name": "string.quoted.double.lesma",
