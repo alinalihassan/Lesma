@@ -10,6 +10,7 @@ const ERRNO_SUCCESS = 0;
 const ERRNO_BADF = 8;
 const ERRNO_EXIST = 20;
 const ERRNO_INVAL = 28;
+const ERRNO_IO = 29;
 const ERRNO_NOENT = 44;
 const ERRNO_NOSYS = 52;
 const ERRNO_SPIPE = 70;
@@ -23,7 +24,8 @@ const OPEN_EXCLUSIVE = 32;
 
 /**
  * The files a program sees when the host gives it none: kept in memory, gone with the page.
- * A host's own store (`host.files`) has the same five methods; files are read and written whole.
+ * A host's own store (`host.files`) has the same five methods; files are read and written whole,
+ * and `write` may throw (or return false) when the file cannot be stored.
  */
 export class MemoryFiles {
   constructor(initial = {}) {
@@ -84,12 +86,19 @@ export async function runProgram(program, host = {}) {
   const open = new Map();
   let nextFd = 3;
   const text = new TextDecoder();
+  // Writes a changed file back; false when the store refuses it (a directory that does not exist,
+  // no permission), which the program sees as a failed close, as a failed write would be natively.
   const closeFile = (fd) => {
     const file = open.get(fd);
-    if (file?.dirty) {
-      files.write(file.path, file.data.slice(0, file.size));
+    open.delete(fd);
+    if (!file?.dirty) {
+      return true;
     }
-    return open.delete(fd);
+    try {
+      return files.write(file.path, file.data.slice(0, file.size)) !== false;
+    } catch {
+      return false;
+    }
   };
 
   let memory;
@@ -206,8 +215,7 @@ export async function runProgram(program, host = {}) {
       return ERRNO_SUCCESS;
     },
     fd_close(fd) {
-      closeFile(fd);
-      return ERRNO_SUCCESS;
+      return closeFile(fd) ? ERRNO_SUCCESS : ERRNO_IO;
     },
     fd_seek(fd, offset, whence, positionPtr) {
       const file = open.get(fd);
