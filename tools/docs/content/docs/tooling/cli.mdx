@@ -91,6 +91,7 @@ lesma compile --target wasm app.les      # writes ./app.wasm
 | `--target wasm` | `compile` only. Build a WebAssembly module. |
 | `-g`, `--debug-info` | Emit debug information. With `compile`, you can set breakpoints by file and line in LLDB or GDB; the object file (`<output>.o`) is kept, because on macOS the debugger reads the DWARF from it. With `run`, the metadata shows up in `-d ir`. Works best without `--release`. |
 | `--no-warnings` | Do not print warnings. Errors are still printed. |
+| `--dependency-warnings` | In a project, also print the warnings in your dependencies' files (path dependencies included). By default only your own package's warnings are printed; errors always are. |
 | `-t`, `--timer` | Print how long each compiler phase took (reading, lexing, parsing, type checking, code generation, then linking or JIT and execution), with a line per file. |
 | `-d`, `--debug <what>...` | Print the compiler's intermediate output: `lexer` (tokens), `ast` (syntax tree), `ir` (LLVM IR), or `all`. With no value, `all`. Several values go one after another (`-d ir ast`) or comma-separated in the long form (`--debug=ir,ast`). |
 | `--time-passes` | Print how long each LLVM pass took. Passes only run on a cache miss: combine with `LESMA_NO_CACHE=1`. |
