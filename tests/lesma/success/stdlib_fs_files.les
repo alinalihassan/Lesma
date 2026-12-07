@@ -1,0 +1,90 @@
+import fs
+import os
+
+let root = fs.join(os.tempDir(), "lesma-fs-test-${os.pid()}")
+fs.removeAll(root)
+if not fs.mkdirs(fs.join([root, "a", "b"])) {
+  exit(1)
+}
+if not fs.isDir(root) or fs.isFile(root) or not fs.exists(root) {
+  exit(2)
+}
+let notes = fs.join(root, "notes.txt")
+if not fs.writeText(notes, "one\ntwo\n") or not fs.appendText(notes, "three") {
+  exit(3)
+}
+if fs.readText(notes) ?? "" != "one\ntwo\nthree" {
+  exit(4)
+}
+let lines = fs.readLines(notes)
+if lines is null or lines.len() != 3 or lines[2] != "three" {
+  exit(5)
+}
+if fs.size(notes) ?? -1 != 13 or not fs.isFile(notes) {
+  exit(6)
+}
+let copied = fs.join([root, "a", "copy.txt"])
+if not fs.copy(notes, copied) or fs.readText(copied) ?? "" != "one\ntwo\nthree" {
+  exit(7)
+}
+let moved = fs.join([root, "a", "b", "moved.txt"])
+if not fs.move(copied, moved) or fs.exists(copied) or not fs.exists(moved) {
+  exit(8)
+}
+fs.writeLines(fs.join(root, "z.txt"), ["x", "y"])
+if fs.readText(fs.join(root, "z.txt")) ?? "" != "x\ny\n" {
+  exit(9)
+}
+let names = fs.listDir(root)
+if names is null
+  or names.len() != 3
+  or names[0] != "a"
+  or names[1] != "notes.txt"
+  or names[2] != "z.txt" {
+  exit(10)
+}
+let all = fs.walk(root)
+if all.len() != 3 or not all.contains(moved) {
+  exit(11)
+}
+if fs.listDir(notes) is not null or fs.readText(fs.join(root, "missing")) is not null {
+  exit(12)
+}
+if fs.size(root) is not null or fs.mkdir(root) {
+  exit(13)
+}
+if fs.remove(fs.join(root, "a")) {
+  // not empty
+  exit(14)
+}
+if not fs.removeAll(root) or fs.exists(root) {
+  exit(15)
+}
+if fs.remove(root) {
+  exit(16)
+}
+
+// Binary files: zero bytes and bytes above 127 survive a round trip.
+let blob = fs.join(os.tempDir(), "lesma_fs_bytes_${os.pid()}.bin")
+let written: list<uint8> = [0, 255, 10, 0, 128, 7, 1]
+if not fs.writeBytes(blob, written) or fs.size(blob) ?? -1 != 7 {
+  exit(17)
+}
+let back = fs.readBytes(blob)
+if back is null {
+  exit(18)
+}
+if back.len() != written.len() {
+  exit(19)
+}
+var k: int = 0
+while k < written.len() {
+  if back[k] != written[k] {
+    exit(20)
+  }
+  k += 1
+}
+fs.remove(blob)
+if fs.readBytes(blob) is not null {
+  exit(21)
+}

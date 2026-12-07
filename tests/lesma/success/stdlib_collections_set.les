@@ -1,0 +1,131 @@
+from collections import Set
+
+var s = Set<int>()
+if not s.isEmpty() or s.len() != 0 or s.contains(1) {
+  exit(1)
+}
+if not s.add(1) or s.add(1) or not s.add(2) or s.len() != 2 {
+  exit(2)
+}
+if not s.contains(1) or not s.contains(2) or s.contains(3) {
+  exit(3)
+}
+if not s.remove(1) or s.remove(1) or s.contains(1) or s.len() != 1 {
+  exit(4)
+}
+// Re-adding a removed value.
+if not s.add(1) or s.len() != 2 or not s.contains(1) {
+  exit(5)
+}
+
+// Built from a list: duplicates collapse, iteration visits each element once.
+var fromList = Set<int>().addAll([3, 1, 3, 2, 1])
+if fromList.len() != 3 {
+  exit(6)
+}
+var sum = 0
+var visits = 0
+for x in fromList {
+  sum += x
+  visits += 1
+}
+if sum != 6 or visits != 3 {
+  exit(7)
+}
+let items = fromList.toList()
+if items.len() != 3 or items[0] != 3 or items[1] != 1 or items[2] != 2 {
+  exit(8)
+}
+
+// Set algebra.
+var a = Set<int>().addAll([1, 2, 3, 4])
+var b = Set<int>().addAll([3, 4, 5])
+if a.union(b).len() != 5 or not a.union(b).contains(5) {
+  exit(9)
+}
+let inter = a.intersection(b)
+if inter.len() != 2 or not inter.contains(3) or not inter.contains(4) {
+  exit(10)
+}
+let diff = a.difference(b)
+if diff.len() != 2 or not diff.contains(1) or not diff.contains(2) or diff.contains(3) {
+  exit(11)
+}
+let sym = a.symmetricDifference(b)
+if sym.len() != 3 or not sym.contains(1) or not sym.contains(5) or sym.contains(3) {
+  exit(12)
+}
+if not inter.isSubset(a) or a.isSubset(b) or not a.isSuperset(inter) or b.isSuperset(a) {
+  exit(13)
+}
+if a.isDisjoint(b) or not diff.isDisjoint(b) or not Set<int>().isSubset(a) {
+  exit(14)
+}
+if not (a == Set<int>().addAll([4, 3, 2, 1])) or a == b or a != Set([4, 3, 2, 1]) or not (a != b) {
+  exit(15)
+}
+// Equal sizes, different elements; removed elements do not count.
+var e = Set([1, 2, 3, 9])
+if a == e or not (a != e) {
+  exit(25)
+}
+e.remove(9)
+e.add(4)
+if a != e or not (e == a) or Set<int>() != Set<int>() or Set<str>(["x"]) == Set<str>() {
+  exit(26)
+}
+// The operands are unchanged.
+if a.len() != 4 or b.len() != 3 {
+  exit(16)
+}
+
+// copy is independent; clear empties.
+var c = a.copy()
+c.add(10)
+if a.contains(10) or c.len() != 5 {
+  exit(17)
+}
+c.clear()
+if not c.isEmpty() or c.contains(1) or c.toList().len() != 0 {
+  exit(18)
+}
+
+// String elements and many elements (hash index, compaction after removals).
+var words = Set<str>().addAll(["apple", "banana", "apple", "cherry"])
+if words.len() != 3 or not words.contains("banana") or words.contains("durian") {
+  exit(19)
+}
+var big = Set<int>()
+var i = 0
+while i < 1000 {
+  big.add(i * 7)
+  i += 1
+}
+if big.len() != 1000 or not big.contains(6993) or big.contains(6994) {
+  exit(20)
+}
+i = 0
+while i < 1000 {
+  if i % 4 != 0 {
+    big.remove(i * 7)
+  }
+  i += 1
+}
+if big.len() != 250 or big.contains(7) or not big.contains(28) {
+  exit(21)
+}
+var count = 0
+for v in big {
+  if v % 28 != 0 {
+    exit(22)
+  }
+  count += 1
+}
+if count != 250 {
+  exit(23)
+}
+// Removed values can come back after compaction.
+big.add(7)
+if not big.contains(7) or big.len() != 251 {
+  exit(24)
+}

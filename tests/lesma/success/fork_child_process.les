@@ -1,0 +1,30 @@
+// A program can fork: the child runs and exits normally. Under `lesma run` the compiler's own
+// allocator (mimalloc) has to support fork() for this to work; before mimalloc 3.7 every child
+// crashed on macOS.
+func extern fork() -> int32
+
+func extern waitpid(pid: int32, status: *int, options: int32) -> int32
+
+func extern _exit(code: int32)
+
+let pid = fork()
+if pid == 0 as int32 {
+  // The child allocates (string interpolation) before it exits.
+  let message = "child ${pid}"
+  if message.len() == 0 {
+    _exit(3 as int32)
+  }
+  _exit(0 as int32)
+}
+if pid < 0 as int32 {
+  exit(1)
+}
+var status: int = 0
+if waitpid(pid, &status, 0 as int32) != pid {
+  exit(2)
+}
+if status != 0 {
+  print("child exited with status ${status}")
+  exit(4)
+}
+print("child exited normally")

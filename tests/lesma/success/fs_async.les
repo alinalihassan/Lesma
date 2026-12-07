@@ -6,7 +6,7 @@ let path = "lesma_fs_async_test.txt"
 if not await fs.write(path, "hello") {
   exit(1)
 }
-if not await fs.exists(path) {
+if not fs.exists(path) {
   exit(2)
 }
 if not await fs.append(path, " world") {
@@ -47,7 +47,7 @@ async func roundTrip(name: str, copies: int) -> int {
 if await roundTrip(path, 4) != 4024 {
   exit(6)
 }
-if not await fs.delete(path) or await fs.exists(path) {
+if not await fs.delete(path) or fs.exists(path) {
   exit(7)
 }
 if await fs.read(path) is not null {

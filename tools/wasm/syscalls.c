@@ -2,7 +2,8 @@
 // standard streams: its `open` refuses everything else and it leaves the other path calls
 // undefined. These definitions (linked into every program, see Codegen::linkWasmExecutable)
 // take their place and ask the host instead, through four imports of the `lesma` module that
-// tools/wasm/runtime.mjs implements. Reading, writing, seeking and closing a file then go through
+// tools/wasm/runtime.mjs implements; directories, the working directory and `system` have
+// definitions that fail as a system without them would. Reading, writing, seeking and closing a file then go through
 // the same WASI calls (`fd_read`, `fd_write`, `fd_seek`, `fd_close`) as the standard streams.
 //
 // Built by scripts/build-wasm-runtime.sh.
@@ -56,6 +57,10 @@ int __syscall_openat(int dirfd, const char* path, int flags, ...) {
   mode |= (flags & O_TRUNC) ? LESMA_OPEN_TRUNCATE : 0;
   mode |= (flags & O_APPEND) ? LESMA_OPEN_APPEND : 0;
   mode |= (flags & O_EXCL) ? LESMA_OPEN_EXCLUSIVE : 0;
+  // `opendir`: there are no directories (see __syscall_getdents64).
+  if (flags & O_DIRECTORY) {
+    return -ENOTDIR;
+  }
   return lesma_file_open(path, strlen(path), mode);
 }
 
@@ -73,3 +78,22 @@ int __syscall_renameat(int fromDirfd, const char* from, int toDirfd, const char*
 int __syscall_faccessat(int dirfd, const char* path, int mode, int flags) {
   return lesma_file_exists(path, strlen(path)) ? 0 : -ENOENT;
 }
+
+// The host keeps files by path, with no directories, so nothing opens or lists as one: `fs.isDir`
+// is false and `fs.listDir` null, as for a path that is not a directory on other systems.
+int __syscall_getdents64(int fd, void* dirp, size_t count) { return -ENOTDIR; }
+
+// The working directory is the root, and cannot change.
+int __syscall_getcwd(char* buf, size_t size) {
+  if (size < 2) {
+    return -ERANGE;
+  }
+  buf[0] = '/';
+  buf[1] = '\0';
+  return 2;
+}
+
+int __syscall_chdir(const char* path) { return strcmp(path, "/") == 0 ? 0 : -ENOENT; }
+
+// There is no shell: `system(NULL)` reports none, and running a command fails.
+int _emscripten_system(const char* command) { return command == NULL ? 0 : -ENOSYS; }

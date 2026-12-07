@@ -1,0 +1,706 @@
+// Container types beyond the prelude's list and dict: Set, Deque, Counter, PriorityQueue and
+// DefaultDict. Element and key types need `==` (and a hash for O(1) lookups:
+// int, float, bool and str have one; other keys are scanned linearly, as in dict).
+
+/**
+ * An unordered collection of distinct values, backed by a hash table. `for x in set` visits
+ * each element once, in first-insertion order.
+ */
+export class Set<K> impl Iterable<K> {
+  // Removed elements stay in the table as `false` until there are more of them than live
+  // ones, so remove is amortized O(1) (dict.remove shifts its entries).
+  private var items: dict<K, bool>
+  private var live: int = 0
+
+  /** An empty set. */
+  func new() {
+    self.items = dict<K, bool>()
+  }
+
+  /** A set of the distinct values of a list: `Set([1, 2, 2])` has 1 and 2. */
+  func new(values: list<K>) {
+    self.items = dict<K, bool>()
+    self.addAll(values)
+  }
+
+  /** Adds a value; returns true when it was not in the set yet. */
+  func add(value: K) -> bool {
+    if self.items.getOr(value, false) {
+      return false
+    }
+    self.items.set(value, true)
+    self.live += 1
+    return true
+  }
+
+  /** Adds every value of a list; returns the set for chaining. */
+  func addAll(values: list<K>) -> Set<K> {
+    var i = 0
+    while i < values.len() {
+      self.add(values[i])
+      i += 1
+    }
+    return self
+  }
+
+  /** Removes a value; returns true when it was in the set. */
+  func remove(value: K) -> bool {
+    if not self.items.getOr(value, false) {
+      return false
+    }
+    self.items.set(value, false)
+    self.live -= 1
+    if self.items.len() > 16 and self.items.len() > self.live * 2 {
+      self.compact()
+    }
+    return true
+  }
+
+  private func compact() {
+    let keys = self.items.keys()
+    let flags = self.items.values()
+    let fresh = dict<K, bool>()
+    var i = 0
+    while i < keys.len() {
+      if flags[i] {
+        fresh.set(keys[i], true)
+      }
+      i += 1
+    }
+    self.items = fresh
+  }
+
+  /** Whether the set contains value. */
+  func contains(value: K) -> bool {
+    return self.items.getOr(value, false)
+  }
+
+  /** Number of elements. */
+  func len() -> int {
+    return self.live
+  }
+
+  /** Whether the set has no elements. */
+  func isEmpty() -> bool {
+    return self.live == 0
+  }
+
+  /** Removes every element. */
+  func clear() {
+    self.items.clear()
+    self.live = 0
+  }
+
+  /** The elements as a list, in iteration order. */
+  func toList() -> list<K> {
+    var out: list<K> = []
+    let keys = self.items.keys()
+    if keys.len() == self.live {
+      return keys
+    }
+    let flags = self.items.values()
+    var i = 0
+    while i < keys.len() {
+      if flags[i] {
+        __buffer_push(out.storage, keys[i])
+      }
+      i += 1
+    }
+    return out
+  }
+
+  /** Visits the elements (a snapshot: the loop may change the set). */
+  func iter() -> list_iter<K> {
+    return self.toList().iter()
+  }
+
+  /** A copy of the set. */
+  func copy() -> Set<K> {
+    return Set<K>().addAll(self.toList())
+  }
+
+  /** Elements in either set. */
+  func union(other: Set<K>) -> Set<K> {
+    let out = self.copy()
+    out.addAll(other.toList())
+    return out
+  }
+
+  /** Elements in both sets. */
+  func intersection(other: Set<K>) -> Set<K> {
+    let out = Set<K>()
+    let mine = self.toList()
+    var i = 0
+    while i < mine.len() {
+      if other.contains(mine[i]) {
+        out.add(mine[i])
+      }
+      i += 1
+    }
+    return out
+  }
+
+  /** Elements of this set that are not in other. */
+  func difference(other: Set<K>) -> Set<K> {
+    let out = Set<K>()
+    let mine = self.toList()
+    var i = 0
+    while i < mine.len() {
+      if not other.contains(mine[i]) {
+        out.add(mine[i])
+      }
+      i += 1
+    }
+    return out
+  }
+
+  /** Elements in exactly one of the two sets. */
+  func symmetricDifference(other: Set<K>) -> Set<K> {
+    let out = self.difference(other)
+    out.addAll(other.difference(self).toList())
+    return out
+  }
+
+  /** Whether every element of this set is in other. */
+  func isSubset(other: Set<K>) -> bool {
+    if self.live > other.len() {
+      return false
+    }
+    let mine = self.toList()
+    var i = 0
+    while i < mine.len() {
+      if not other.contains(mine[i]) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+
+  /** Whether every element of other is in this set. */
+  func isSuperset(other: Set<K>) -> bool {
+    return other.isSubset(self)
+  }
+
+  /** Whether the sets have no element in common. */
+  func isDisjoint(other: Set<K>) -> bool {
+    let mine = self.toList()
+    var i = 0
+    while i < mine.len() {
+      if other.contains(mine[i]) {
+        return false
+      }
+      i += 1
+    }
+    return true
+  }
+
+  /** Whether both sets have the same elements. */
+  func operator ==(rhs: Set<K>) -> bool {
+    return self.live == rhs.len() and self.isSubset(rhs)
+  }
+
+  /** Whether the sets differ in some element. */
+  func operator !=(rhs: Set<K>) -> bool {
+    return not (self == rhs)
+  }
+}
+
+/**
+ * A double-ended queue: O(1) amortized push and pop at both ends, and O(1) indexing.
+ * `for x in deque` visits the elements front to back.
+ */
+export class Deque<T> impl Iterable<T> {
+  // Two stacks: `front` holds the first elements in reverse (its last item is the deque's
+  // first), `back` the rest in order. A pop from an empty side moves half of the other side
+  // over, which keeps every operation amortized O(1); popped elements are released at once.
+  private var front: list<T>
+  private var back: list<T>
+
+  /** An empty deque. */
+  func new() {
+    self.front = []
+    self.back = []
+  }
+
+  /** A deque holding the values of a list, front to back. */
+  func new(values: list<T>) {
+    self.front = []
+    self.back = values.copy()
+  }
+
+  /** Number of elements. */
+  func len() -> int {
+    return self.front.len() + self.back.len()
+  }
+
+  /** Whether the deque has no elements. */
+  func isEmpty() -> bool {
+    return self.front.len() == 0 and self.back.len() == 0
+  }
+
+  /** Adds a value at the back. */
+  func pushBack(value: T) {
+    self.back.push(value)
+  }
+
+  /** Adds a value at the front. */
+  func pushFront(value: T) {
+    self.front.push(value)
+  }
+
+  /** Adds every value of a list at the back, in order; returns the deque for chaining. */
+  func pushAll(values: list<T>) -> Deque<T> {
+    self.back.extend(values)
+    return self
+  }
+
+  /** Removes and returns the front value (null when empty). */
+  func popFront() -> T? {
+    if self.front.len() == 0 {
+      let n = self.back.len()
+      if n == 0 {
+        return null
+      }
+      let k = (n + 1) / 2
+      var moved = self.back.slice(0, k)
+      moved.reverse()
+      self.front = moved
+      self.back = self.back.slice(k)
+    }
+    return self.front.pop()
+  }
+
+  /** Removes and returns the back value (null when empty). */
+  func popBack() -> T? {
+    if self.back.len() == 0 {
+      let n = self.front.len()
+      if n == 0 {
+        return null
+      }
+      let k = (n + 1) / 2
+      var moved = self.front.slice(0, k)
+      moved.reverse()
+      self.back = moved
+      self.front = self.front.slice(k)
+    }
+    return self.back.pop()
+  }
+
+  /** The front value without removing it (null when empty). */
+  func peekFront() -> T? {
+    if self.front.len() > 0 {
+      return self.front.last()
+    }
+    return self.back.first()
+  }
+
+  /** The back value without removing it (null when empty). */
+  func peekBack() -> T? {
+    if self.back.len() > 0 {
+      return self.back.last()
+    }
+    return self.front.first()
+  }
+
+  /** The value at index (0 is the front), or null out of range. */
+  func get(index: int) -> T? {
+    let nf = self.front.len()
+    if index < 0 {
+      return null
+    }
+    if index < nf {
+      return self.front[nf - 1 - index]
+    }
+    return self.back.get(index - nf)
+  }
+
+  /** The value at index (0 is the front); exits on an out-of-range index, like list. */
+  func operator [](index: int) -> T {
+    let nf = self.front.len()
+    if index >= 0 and index < nf {
+      return self.front[nf - 1 - index]
+    }
+    return self.back[index - nf]
+  }
+
+  /** Replaces the value at index (0 is the front). */
+  func operator []=(index: int, value: T) {
+    let nf = self.front.len()
+    if index >= 0 and index < nf {
+      self.front[nf - 1 - index] = value
+      return
+    }
+    self.back[index - nf] = value
+  }
+
+  /** Removes every element. */
+  func clear() {
+    self.front = []
+    self.back = []
+  }
+
+  /** The elements front to back. */
+  func toList() -> list<T> {
+    var out = self.front.reversed()
+    out.extend(self.back)
+    return out
+  }
+
+  /** Visits the elements front to back (a snapshot: the loop may change the deque). */
+  func iter() -> list_iter<T> {
+    return self.toList().iter()
+  }
+}
+
+/**
+ * Counts occurrences of values: `counter.add(x)` then `counter.get(x)`. Missing values count 0.
+ * `for x in counter` visits the distinct values in first-insertion order.
+ */
+export class Counter<K> impl Iterable<K> {
+  private var counts: dict<K, int>
+
+  /** An empty counter. */
+  func new() {
+    self.counts = dict<K, int>()
+  }
+
+  /** A counter of the values of a list: `Counter(words)`. */
+  func new(values: list<K>) {
+    self.counts = dict<K, int>()
+    self.addAll(values)
+  }
+
+  /** Counts one more occurrence of value. */
+  func add(value: K) {
+    self.add(value, 1)
+  }
+
+  /** Adds n to value's count (n may be negative; counts can go to zero or below). */
+  func add(value: K, n: int) {
+    self.counts.set(value, self.counts.getOr(value, 0) + n)
+  }
+
+  /** Counts one occurrence of every value in a list; returns the counter for chaining. */
+  func addAll(values: list<K>) -> Counter<K> {
+    var i = 0
+    while i < values.len() {
+      self.add(values[i], 1)
+      i += 1
+    }
+    return self
+  }
+
+  /** The count of value (0 when it was never added). */
+  func get(value: K) -> int {
+    return self.counts.getOr(value, 0)
+  }
+
+  /** The count of value (0 when it was never added). */
+  func operator [](value: K) -> int {
+    return self.counts.getOr(value, 0)
+  }
+
+  /** Sets value's count. */
+  func operator []=(value: K, n: int) {
+    self.counts.set(value, n)
+  }
+
+  /** Whether value has been counted (even if its count is now 0). */
+  func has(value: K) -> bool {
+    return self.counts.has(value)
+  }
+
+  /** Forgets value; returns its count (0 when absent). */
+  func remove(value: K) -> int {
+    return self.counts.remove(value) ?? 0
+  }
+
+  /** Number of distinct values. */
+  func len() -> int {
+    return self.counts.len()
+  }
+
+  /** Whether nothing has been counted. */
+  func isEmpty() -> bool {
+    return self.counts.len() == 0
+  }
+
+  /** The sum of all counts. */
+  func total() -> int {
+    let vals = self.counts.values()
+    var sum = 0
+    var i = 0
+    while i < vals.len() {
+      sum += vals[i]
+      i += 1
+    }
+    return sum
+  }
+
+  /** The distinct values, in first-insertion order. */
+  func keys() -> list<K> {
+    return self.counts.keys()
+  }
+
+  /** The counts, in the same order as `keys()`. */
+  func values() -> list<int> {
+    return self.counts.values()
+  }
+
+  /**
+   * The n most common values with their counts, most common first, as (value, count) pairs;
+   * equal counts keep first-insertion order. A negative n (the default) returns every value.
+   */
+  func mostCommon(n: int = -1) -> list<(K, int)> {
+    let keys = self.counts.keys()
+    let vals = self.counts.values()
+    var order: list<int> = []
+    var i = 0
+    while i < keys.len() {
+      order.push(i)
+      i += 1
+    }
+    order.sort(func(a: int, b: int) -> bool => vals[a] > vals[b])
+    var out: list<(K, int)> = []
+    var limit = n
+    if limit < 0 or limit > keys.len() {
+      limit = keys.len()
+    }
+    var j = 0
+    while j < limit {
+      out.push((keys[order[j]], vals[order[j]]))
+      j += 1
+    }
+    return out
+  }
+
+  /** Removes every count. */
+  func clear() {
+    self.counts.clear()
+  }
+
+  /** The counts as a dict. */
+  func toDict() -> dict<K, int> {
+    return self.counts.copy()
+  }
+
+  /** Visits the distinct values in first-insertion order. */
+  func iter() -> list_iter<K> {
+    return self.counts.keys().iter()
+  }
+}
+
+/**
+ * A binary min-heap: `pop` returns the smallest value by `<`, or by a custom `less(a, b)`
+ * ("a comes out before b"). Pass `func(a: int, b: int) -> bool => a > b` for a max-heap.
+ * Values with equal priority come out in no particular order.
+ */
+export class PriorityQueue<T> {
+  private var heap: list<T>
+  // Only new() uses `<`, so a queue with its own less works for types without `<`.
+  private var less: func(T, T) -> bool
+
+  /** An empty queue ordered by `<` (smallest first). */
+  func new() {
+    self.heap = []
+    self.less = func(a: T, b: T) -> bool => a < b
+  }
+
+  /** An empty queue where less(a, b) says whether a comes out before b. */
+  func new(less: func(T, T) -> bool) {
+    self.heap = []
+    self.less = less
+  }
+
+  private func before(a: T, b: T) -> bool {
+    let f = self.less
+    return f(a, b)
+  }
+
+  /** Number of queued values. */
+  func len() -> int {
+    return self.heap.len()
+  }
+
+  /** Whether the queue is empty. */
+  func isEmpty() -> bool {
+    return self.heap.len() == 0
+  }
+
+  /** Adds a value. O(log n). */
+  func push(value: T) {
+    self.heap.push(value)
+    self.siftUp(self.heap.len() - 1)
+  }
+
+  /** Adds every value of a list; returns the queue for chaining. */
+  func pushAll(values: list<T>) -> PriorityQueue<T> {
+    var i = 0
+    while i < values.len() {
+      self.push(values[i])
+      i += 1
+    }
+    return self
+  }
+
+  /** The value that `pop` would return, without removing it (null when empty). */
+  func peek() -> T? {
+    return self.heap.first()
+  }
+
+  /** Removes and returns the first value in priority order (null when empty). O(log n). */
+  func pop() -> T? {
+    let n = self.heap.len()
+    if n == 0 {
+      return null
+    }
+    let top = self.heap[0]
+    let last = self.heap.pop() ?? top
+    if n > 1 {
+      self.heap[0] = last
+      self.siftDown(0)
+    }
+    return top
+  }
+
+  /** Removes every value. */
+  func clear() {
+    self.heap = []
+  }
+
+  /** The queued values in priority order (the queue is left unchanged). O(n log n). */
+  func toSortedList() -> list<T> {
+    let copy = PriorityQueue<T>(self.less)
+    copy.heap = self.heap.copy()
+    var out: list<T> = []
+    while copy.heap.len() > 0 {
+      out.push(copy.pop() ?? self.heap[0])
+    }
+    return out
+  }
+
+  private func siftUp(start: int) {
+    var i = start
+    let item = self.heap[i]
+    while i > 0 {
+      let parent = (i - 1) / 2
+      let p = self.heap[parent]
+      if not self.before(item, p) {
+        break
+      }
+      self.heap[i] = p
+      i = parent
+    }
+    self.heap[i] = item
+  }
+
+  private func siftDown(start: int) {
+    let n = self.heap.len()
+    var i = start
+    let item = self.heap[i]
+    while true {
+      var child = 2 * i + 1
+      if child >= n {
+        break
+      }
+      if child + 1 < n and self.before(self.heap[child + 1], self.heap[child]) {
+        child += 1
+      }
+      let c = self.heap[child]
+      if not self.before(c, item) {
+        break
+      }
+      self.heap[i] = c
+      i = child
+    }
+    self.heap[i] = item
+  }
+}
+
+/**
+ * A dict that creates missing values with a factory: `DefaultDict<str, int>(func() => 0)`.
+ * Reading a missing key with `get` or `[]` stores and returns `factory()`.
+ */
+export class DefaultDict<K, V> impl Iterable<K> {
+  private var items: dict<K, V>
+  private var factory: func() -> V
+
+  /** An empty dict that fills missing keys with factory(). */
+  func new(factory: func() -> V) {
+    self.items = dict<K, V>()
+    self.factory = factory
+  }
+
+  /** The value for key, inserting factory() first when key is missing. */
+  func get(key: K) -> V {
+    let found = self.items.get(key)
+    if found is not null {
+      return found
+    }
+    let make = self.factory
+    let value = make()
+    self.items.set(key, value)
+    return value
+  }
+
+  /** The value for key, inserting factory() first when key is missing. */
+  func operator [](key: K) -> V {
+    return self.get(key)
+  }
+
+  /** Sets the value for key. */
+  func operator []=(key: K, value: V) {
+    self.items.set(key, value)
+  }
+
+  /** Sets the value for key. */
+  func set(key: K, value: V) {
+    self.items.set(key, value)
+  }
+
+  /** Whether key is present (does not insert). */
+  func has(key: K) -> bool {
+    return self.items.has(key)
+  }
+
+  /** Removes key and returns its value (null when absent). */
+  func remove(key: K) -> V? {
+    return self.items.remove(key)
+  }
+
+  /** Number of keys. */
+  func len() -> int {
+    return self.items.len()
+  }
+
+  /** Whether there are no keys. */
+  func isEmpty() -> bool {
+    return self.items.len() == 0
+  }
+
+  /** The keys in insertion order. */
+  func keys() -> list<K> {
+    return self.items.keys()
+  }
+
+  /** The values in key insertion order. */
+  func values() -> list<V> {
+    return self.items.values()
+  }
+
+  /** Removes every key. */
+  func clear() {
+    self.items.clear()
+  }
+
+  /** The entries as a plain dict (a copy). */
+  func toDict() -> dict<K, V> {
+    return self.items.copy()
+  }
+
+  /** Visits the keys in insertion order. */
+  func iter() -> list_iter<K> {
+    return self.items.keys().iter()
+  }
+}

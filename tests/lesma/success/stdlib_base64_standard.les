@@ -1,0 +1,110 @@
+// Standard Base64 (RFC 4648 section 10 vectors), decoding rules (optional padding, skipped
+// whitespace, rejected malformed input) and NUL truncation of the str decoder.
+import base64
+
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+func checkNull(got: str?, code: int) {
+  if got is not null {
+    print("check ${code} failed: expected null, got ${got}")
+    exit(code)
+  }
+}
+
+check(base64.encode(""), "", 1)
+check(base64.decode("") ?? "<null>", "", 2)
+check(base64.decode("") ?? "<null>", "", 3)
+check(base64.encode("f"), "Zg==", 4)
+check(base64.decode("Zg==") ?? "<null>", "f", 5)
+check(base64.decode("Zg") ?? "<null>", "f", 6)
+check(base64.encode("fo"), "Zm8=", 7)
+check(base64.decode("Zm8=") ?? "<null>", "fo", 8)
+check(base64.decode("Zm8") ?? "<null>", "fo", 9)
+check(base64.encode("foo"), "Zm9v", 10)
+check(base64.decode("Zm9v") ?? "<null>", "foo", 11)
+check(base64.decode("Zm9v") ?? "<null>", "foo", 12)
+check(base64.encode("foob"), "Zm9vYg==", 13)
+check(base64.decode("Zm9vYg==") ?? "<null>", "foob", 14)
+check(base64.decode("Zm9vYg") ?? "<null>", "foob", 15)
+check(base64.encode("fooba"), "Zm9vYmE=", 16)
+check(base64.decode("Zm9vYmE=") ?? "<null>", "fooba", 17)
+check(base64.decode("Zm9vYmE") ?? "<null>", "fooba", 18)
+check(base64.encode("foobar"), "Zm9vYmFy", 19)
+check(base64.decode("Zm9vYmFy") ?? "<null>", "foobar", 20)
+check(base64.decode("Zm9vYmFy") ?? "<null>", "foobar", 21)
+check(base64.encode("Man"), "TWFu", 22)
+check(base64.decode("TWFu") ?? "<null>", "Man", 23)
+check(base64.decode("TWFu") ?? "<null>", "Man", 24)
+check(base64.encode("any carnal pleasure."), "YW55IGNhcm5hbCBwbGVhc3VyZS4=", 25)
+check(base64.decode("YW55IGNhcm5hbCBwbGVhc3VyZS4=") ?? "<null>", "any carnal pleasure.", 26)
+check(base64.decode("YW55IGNhcm5hbCBwbGVhc3VyZS4") ?? "<null>", "any carnal pleasure.", 27)
+check(
+  base64.encode("The quick brown fox jumps over the lazy dog"),
+  "VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==",
+  28,
+)
+check(
+  base64.decode("VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw==") ?? "<null>",
+  "The quick brown fox jumps over the lazy dog",
+  29,
+)
+check(
+  base64.decode("VGhlIHF1aWNrIGJyb3duIGZveCBqdW1wcyBvdmVyIHRoZSBsYXp5IGRvZw") ?? "<null>",
+  "The quick brown fox jumps over the lazy dog",
+  30,
+)
+check(base64.encode("héllo wörld ✓ 😀"), "aMOpbGxvIHfDtnJsZCDinJMg8J+YgA==", 31)
+check(base64.decode("aMOpbGxvIHfDtnJsZCDinJMg8J+YgA==") ?? "<null>", "héllo wörld ✓ 😀", 32)
+check(base64.decode("aMOpbGxvIHfDtnJsZCDinJMg8J+YgA") ?? "<null>", "héllo wörld ✓ 😀", 33)
+check(base64.encode("~~~???>>>"), "fn5+Pz8/Pj4+", 34)
+check(base64.decode("fn5+Pz8/Pj4+") ?? "<null>", "~~~???>>>", 35)
+check(base64.decode("fn5+Pz8/Pj4+") ?? "<null>", "~~~???>>>", 36)
+check(
+  base64.encode("x".repeat(1000)),
+  "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==",
+  37,
+)
+check(
+  base64
+    .decode(
+      "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA==",
+    )
+    ?? "<null>",
+  "x".repeat(1000),
+  38,
+)
+check(
+  base64
+    .decode(
+      "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eA",
+    )
+    ?? "<null>",
+  "x".repeat(1000),
+  39,
+)
+check(base64.decode("Zm9v\nYmFy\r\n") ?? "<null>", "foobar", 40)
+check(base64.decode("  Zm9v YmE= ") ?? "<null>", "fooba", 41)
+check(base64.decode("Zm8=\n") ?? "<null>", "fo", 42)
+check(base64.decode("") ?? "<null>", "", 43)
+check(base64.decode("   ") ?? "<null>", "", 44)
+checkNull(base64.decode("Z"), 45)
+checkNull(base64.decode("Zm9vY"), 46)
+checkNull(base64.decode("Zm9v="), 47)
+checkNull(base64.decode("Zm8==="), 48)
+checkNull(base64.decode("Zg="), 49)
+checkNull(base64.decode("Zg==="), 50)
+checkNull(base64.decode("===="), 51)
+checkNull(base64.decode("="), 52)
+checkNull(base64.decode("Zm=9v"), 53)
+checkNull(base64.decode("Zm9v!"), 54)
+checkNull(base64.decode("Zm9v-_"), 55)
+checkNull(base64.decode("Zm8=Zm8="), 56)
+checkNull(base64.decode("Zm 8 = x"), 57)
+checkNull(base64.decode("éééé"), 58)
+check(base64.decode("YQBi") ?? "<null>", "a", 59)
+check(base64.decode("AGI=") ?? "<null>", "", 60)

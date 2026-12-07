@@ -1,0 +1,92 @@
+---
+title: Base64
+description: |
+  Encode and decode Base64 (standard and URL-safe) with the standard `base64` module.
+---
+
+The **`base64`** module converts bytes to and from text: **Base64** in the standard and URL-safe
+alphabets of RFC 4648. For hex, the [`hash`](/docs/guides/hashing) digests already come as
+lowercase hex (`hexDigest()`).
+
+## Encode and decode
+
+```les
+import base64
+
+let encoded = base64.encode("hello, world")
+print(encoded)                              // aGVsbG8sIHdvcmxk
+
+let decoded = base64.decode(encoded) ?? ""
+print(decoded)                              // hello, world
+```
+
+`decode` returns `str?`: `null` when the input is not valid Base64.
+
+```les
+import base64
+
+let text = base64.decode("not base64!")
+if text is null {
+  print("invalid input")
+}
+```
+
+### What `decode` accepts
+
+- **Padding is optional**: `"Zm8="` and `"Zm8"` both decode to `"fo"`. When padding is present it
+  must be correct (`"Zm8=="` is rejected).
+- **ASCII whitespace is skipped** (spaces, tabs, `\r`, `\n`), so line-wrapped MIME or PEM bodies
+  decode as they are.
+- Anything else is rejected: a character outside the alphabet, data after `=`, or a length no
+  encoder produces (one leftover character).
+
+## URL-safe Base64
+
+`encodeUrlSafe` uses `-` and `_` instead of `+` and `/` and leaves out the padding, the form JWTs
+and URL parameters use (as Python's `urlsafe_b64encode`). `decodeUrlSafe` accepts input with or
+without padding, and rejects `+` and `/`. This is still Base64: for percent-encoding, use
+[`url.encode`](/docs/guides/url).
+
+```les
+import base64
+
+print(base64.encode("fo?>"))      // Zm8/Pg==
+print(base64.encodeUrlSafe("fo?>"))   // Zm8_Pg
+print(base64.decodeUrlSafe("Zm8_Pg") ?? "")
+```
+
+## Binary data
+
+A Lesma `str` ends at its first 0 byte, so `decode` and `decodeUrlSafe` **truncate** their result
+at a decoded 0 byte. For binary data, use the `...Bytes` variants, which work on
+`list<uint8>`:
+
+| Text in / out | Bytes in / out |
+| --- | --- |
+| `encode(str) -> str` | `encodeBytes(list<uint8>) -> str` |
+| `decode(str) -> str?` | `decodeBytes(str) -> list<uint8>?` |
+| `encodeUrlSafe(str) -> str` | `encodeUrlSafeBytes(list<uint8>) -> str` |
+| `decodeUrlSafe(str) -> str?` | `decodeUrlSafeBytes(str) -> list<uint8>?` |
+
+```les
+import base64
+
+let bytes: list<uint8> = base64.decodeBytes("AAEC/w==") ?? []
+print(bytes)                                // [0, 1, 2, 255]
+print(base64.encodeBytes(bytes))            // AAEC/w==
+print(base64.encodeBytes([104, 105]))       // aGk=
+```
+
+This pairs with the [`hash`](/docs/guides/hashing) module's `digestBytes()`:
+
+```les
+import base64
+from hash import Sha256
+
+print(base64.encodeBytes(Sha256().update("abc").digestBytes()))
+```
+
+## Next steps
+
+- [Hashing](/docs/guides/hashing) for SHA-256, HMAC and checksums.
+- [JSON](/docs/guides/json) for structured data.

@@ -1,0 +1,56 @@
+import os
+
+// The suite runs `lesma run file.les` with no program arguments.
+if os.args().len() != 0 {
+  exit(1)
+}
+// The source file under `lesma run`, the executable when compiled.
+if os.program() == "" {
+  exit(2)
+}
+if os.env("LESMA_STDLIB_OS_UNSET") is not null or os.env("LESMA_STDLIB_OS_UNSET") ?? "x" != "x" {
+  exit(3)
+}
+if not os.setEnv("LESMA_STDLIB_OS_VAR", "v1") or os.env("LESMA_STDLIB_OS_VAR") ?? "" != "v1" {
+  exit(4)
+}
+// Commands see the variables this process sets.
+let echoed = os.run("printf %s \"\$LESMA_STDLIB_OS_VAR\"")
+if not echoed.ok() or echoed.output != "v1" {
+  exit(5)
+}
+if not os.unsetEnv("LESMA_STDLIB_OS_VAR") or os.env("LESMA_STDLIB_OS_VAR") is not null {
+  exit(6)
+}
+let failed = os.run("echo out; echo err 1>&2; exit 3")
+if failed.code != 3 or failed.output != "out\n" or failed.ok() {
+  exit(7)
+}
+let quoted = os.run(["printf", "%s|", "a b", "it's", "\$HOME", ""])
+if quoted.output != "a b|it's|\$HOME||" {
+  exit(8)
+}
+if os.quote("plain-file.txt") != "plain-file.txt" or os.quote("a b") != "'a b'" {
+  exit(9)
+}
+if os.shell("exit 4") != 4 or os.shell("true") != 0 {
+  exit(10)
+}
+let platform = os.platform()
+if platform != "macos" and platform != "linux" {
+  exit(11)
+}
+if os.arch().len() == 0 or os.hostname().len() == 0 or os.cpuCount() < 1 or os.pid() <= 0 {
+  exit(12)
+}
+let start = os.cwd()
+if not os.chdir(os.tempDir()) or os.cwd() == "" {
+  exit(13)
+}
+if os.chdir("/definitely/not/here") {
+  exit(14)
+}
+os.chdir(start)
+if os.cwd() != start {
+  exit(15)
+}

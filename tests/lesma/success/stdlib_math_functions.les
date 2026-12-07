@@ -1,0 +1,123 @@
+// math: constants, powers, logarithms, trigonometry, classification and comparisons.
+from math import sqrt, cbrt, pow, exp, log, log2, log10, hypot, atan2, fmod, isClose, isNan
+import math
+
+if not isClose(math.pi, 3.141592653589793) or not isClose(math.tau, 2.0 * math.pi) {
+  exit(1)
+}
+if not isClose(math.e, exp(1.0)) {
+  exit(2)
+}
+if not math.isInf(math.inf) or math.isInf(math.nan) or not isNan(math.nan) or isNan(math.inf) {
+  exit(3)
+}
+if -math.inf >= 0.0 or not math.isInf(-math.inf) {
+  exit(4)
+}
+if math.isFinite(math.inf) or math.isFinite(math.nan) or not math.isFinite(1.0) {
+  exit(5)
+}
+
+// Powers and roots.
+// libm's cbrt is not correctly rounded everywhere (glibc differs in the last bit).
+if sqrt(16.0) != 4.0 or not isClose(cbrt(-27.0), -3.0) or not isNan(sqrt(-1.0)) {
+  exit(6)
+}
+if pow(2.0, 10.0) != 1024.0 or not isClose(pow(2.0, 0.5), sqrt(2.0)) {
+  exit(7)
+}
+if pow(3, 4) != 81 or pow(-2, 3) != -8 or pow(7, 0) != 1 or pow(0, 0) != 1 {
+  exit(8)
+}
+if pow(2, 62) != 4611686018427387904 {
+  exit(9)
+}
+if pow(2, -1) != 0 or pow(1, -5) != 1 or pow(-1, -3) != -1 or pow(-1, -4) != 1 {
+  exit(10)
+}
+if not isClose(math.exp2(10.0), 1024.0) or not isClose(math.expm1(0.000000001), 0.000000001) {
+  exit(11)
+}
+
+// Logarithms, including an explicit base.
+if not isClose(log(math.e), 1.0) or log2(8.0) != 3.0 or log10(1000.0) != 3.0 {
+  exit(12)
+}
+if not isClose(log(81.0, 3.0), 4.0) or not isClose(log(0.125, 2.0), -3.0) {
+  exit(13)
+}
+if not isClose(math.log1p(0.000000001), 0.000000001) or log(0.0) != -math.inf {
+  exit(14)
+}
+
+// Trigonometry and friends.
+if math.sin(0.0) != 0.0 or not isClose(math.cos(math.pi), -1.0) {
+  exit(15)
+}
+if not isClose(atan2(1.0, 1.0), math.pi / 4.0) or not isClose(atan2(0.0, -1.0), math.pi) {
+  exit(16)
+}
+if hypot(3.0, 4.0) != 5.0 or fmod(7.5, 2.0) != 1.5 or fmod(-7.5, 2.0) != -1.5 {
+  exit(17)
+}
+if math.tanh(0.0) != 0.0 or not isClose(math.cosh(1.0) - math.sinh(1.0), exp(-1.0)) {
+  exit(18)
+}
+if not isClose(math.asinh(math.sinh(0.7)), 0.7) or not isClose(math.atanh(math.tanh(0.3)), 0.3) {
+  exit(19)
+}
+if not isClose(math.acosh(math.cosh(2.0)), 2.0) {
+  exit(20)
+}
+if not isClose(math.degrees(math.pi), 180.0) or not isClose(math.radians(90.0), math.pi / 2.0) {
+  exit(21)
+}
+
+// min / max / clamp / sign, for ints and floats.
+if math.min(3, -4) != -4
+  or math.max(3, -4) != 3
+  or math.min(2.5, 1.5) != 1.5
+  or math.max(2.5, 1.5) != 2.5 {
+  exit(22)
+}
+if math.min(math.nan, 1.0) != 1.0 or math.max(math.nan, 1.0) != 1.0 {
+  exit(23)
+}
+if math.clamp(15, 0, 10) != 10 or math.clamp(-3, 0, 10) != 0 or math.clamp(4, 0, 10) != 4 {
+  exit(24)
+}
+if math.clamp(1.5, 0.0, 1.0) != 1.0
+  or math.clamp(-0.5, 0.0, 1.0) != 0.0
+  or math.clamp(0.25, 0.0, 1.0) != 0.25 {
+  exit(25)
+}
+if math.sign(-9) != -1 or math.sign(0) != 0 or math.sign(12) != 1 {
+  exit(26)
+}
+if math.sign(-0.5) != -1.0
+  or math.sign(0.0) != 0.0
+  or math.sign(3.0) != 1.0
+  or not isNan(math.sign(math.nan)) {
+  exit(27)
+}
+
+// isClose: relative tolerance by default, absolute tolerance near zero.
+if not isClose(0.1 + 0.2, 0.3) or isClose(1.0, 1.0001) {
+  exit(28)
+}
+if not isClose(1.0, 1.05, 0.1)
+  or isClose(0.0, 0.0000001)
+  or not isClose(0.0, 0.0000001, 0.000000001, 0.000001) {
+  exit(29)
+}
+if not isClose(math.inf, math.inf) or isClose(math.inf, -math.inf) or isClose(math.nan, math.nan) {
+  exit(30)
+}
+
+// The existing helpers still work.
+if math.abs(-5) != 5 or math.abs(-2.5) != 2.5 or math.round(2.5) != 3 or math.floor(-1.5) != -2.0 {
+  exit(31)
+}
+if math.ceil(1.2) != 2.0 or math.trunc(-1.7) != -1.0 {
+  exit(32)
+}

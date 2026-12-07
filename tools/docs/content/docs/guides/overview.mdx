@@ -1,9 +1,9 @@
 ---
 title: Overview
-description: What the prelude gives every program without an import, and the modules you import for JSON, math, time, files and threads.
+description: What the prelude gives every program without an import, and the modules you import for files, HTTP, networking, JSON, text, dates, math, hashing and threads.
 ---
 
-Lesma's standard library comes in two parts. The prelude is loaded into every program automatically and holds the everyday types and functions: strings, lists, dicts, printing, input and files. Everything else lives in a handful of modules that you import by name. This page lists both and points to the guide for each.
+Lesma's standard library comes in two parts. The prelude is loaded into every program automatically and holds the everyday types and functions: strings, lists, dicts, printing, input and files. Everything else lives in modules that you import by name. This page lists both and points to the guide for each.
 
 The standard library ships inside the compiler, so there is nothing to install.
 
@@ -111,9 +111,19 @@ done
 | Module | What it has | Guide |
 | --- | --- | --- |
 | `json` | `Json.parse`, `Json.stringify`, reading and writing JSON files, the `JsonValue` type and the `Serializable` trait | [JSON](/docs/guides/json) |
-| `math` | `abs`, `min`, `max`, `floor`, `ceil`, `trunc`, `round`, `sqrt`, `pow`, `exp`, `log`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, and the constants `pi` and `e` | [Math](/docs/guides/math) |
-| `time` | `sleep(seconds)` | [Random, Time and Sleep](/docs/guides/random-time-and-sleep#sleeping) |
-| `fs` | Async file functions: `read`, `write`, `append`, `delete`, `exists` | [Files](/docs/guides/working-with-files#the-fs-module) |
+| `math` | Rounding, powers, roots, logarithms, trigonometry, `min`/`max`/`clamp`, integer functions, statistics over lists, and constants such as `pi` and `e` | [Math](/docs/guides/math) |
+| `time` | `sleep(seconds)` and clocks | [Random, Time and Sleep](/docs/guides/random-time-and-sleep#sleeping) |
+| `fs` | Files, directories and paths; async `read`, `write`, `append` and `delete` | [Files and Paths](/docs/guides/fs) |
+| `os` | Arguments, environment variables, processes | [OS and Processes](/docs/guides/os) |
+| `requests` | HTTP(S) client: `get`, `post`, `Request`, `Session` (uses the system's libcurl) | [HTTP Requests](/docs/guides/requests) |
+| `net` | TCP clients and servers, DNS | [TCP Networking](/docs/guides/net) |
+| `url` | Parsing URLs, percent-encoding, query strings | [URLs](/docs/guides/url) |
+| `regex` | Regular expressions with a linear-time matcher | [Regular Expressions](/docs/guides/regex) |
+| `collections` | `Set`, `Deque`, `Counter`, `PriorityQueue`, `DefaultDict` | [Collections](/docs/guides/collections-module) |
+| `datetime` | `DateTime` and `Duration`, ISO 8601 | [Dates and Times](/docs/guides/datetime) |
+| `random` | Seedable random numbers, shuffling and sampling | [Random](/docs/guides/random) |
+| `hash` | SHA-256/512, SHA-1, MD5, HMAC, CRC-32 | [Hashing](/docs/guides/hashing) |
+| `base64` | Standard and URL-safe Base64 | [Base64](/docs/guides/base64) |
 | `platform` | `os`, `arch` and `isUnix`: the target, known while compiling, so `if`/`match` on them compiles only its branch | [Platform](/docs/guides/platform) |
 | `thread` | `Task`, `spawn`, `parallelMap`, `blocking`, `Mutex`, `Condition`, `AtomicInt`, `Channel` | [Async and Threads](/docs/guides/threads) |
 
@@ -127,10 +137,21 @@ See [Modules](/docs/language/modules) for how `import` and `from ... import` wor
   <Card title="Strings" href="/docs/guides/strings" />
   <Card title="Lists and Dicts" href="/docs/guides/collections" />
   <Card title="Files" href="/docs/guides/working-with-files" />
+  <Card title="Files and Paths" href="/docs/guides/fs" />
+  <Card title="OS and Processes" href="/docs/guides/os" />
+  <Card title="HTTP Requests" href="/docs/guides/requests" />
+  <Card title="TCP Networking" href="/docs/guides/net" />
+  <Card title="URLs" href="/docs/guides/url" />
+  <Card title="Regular Expressions" href="/docs/guides/regex" />
+  <Card title="Collections" href="/docs/guides/collections-module" />
+  <Card title="Dates and Times" href="/docs/guides/datetime" />
   <Card title="Console Input and Output" href="/docs/guides/console-io" />
   <Card title="JSON" href="/docs/guides/json" />
   <Card title="Math" href="/docs/guides/math" />
+  <Card title="Random" href="/docs/guides/random" />
   <Card title="Random, Time and Sleep" href="/docs/guides/random-time-and-sleep" />
+  <Card title="Hashing" href="/docs/guides/hashing" />
+  <Card title="Base64" href="/docs/guides/base64" />
   <Card title="Platform" href="/docs/guides/platform" />
   <Card title="Async and Threads" href="/docs/guides/threads" />
 </Cards>

@@ -1,0 +1,73 @@
+import regex
+
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+// "message @ position" for an invalid pattern, "ok" when it compiles.
+func problem(pattern: str) -> str {
+  return match regex.compile(pattern) {
+    Result.Ok(_) => "ok"
+    Result.Err(err) => "${err.message()} @ ${err.position()}"
+  }
+}
+
+check(problem("(abc") == "missing ), unterminated subpattern @ 0", 1)
+check(problem("abc)") == "unbalanced parenthesis @ 3", 2)
+check(problem("x[abc") == "unterminated character set @ 1", 3)
+check(problem("a**") == "multiple repeat @ 2", 4)
+check(problem("a{2}{3}") == "multiple repeat @ 4", 5)
+check(problem("*a") == "nothing to repeat @ 0", 6)
+check(problem("a|+") == "nothing to repeat @ 2", 7)
+check(problem("(?i)*") == "nothing to repeat @ 4", 8)
+check(problem("a{3,2}") == "min repeat greater than max repeat @ 1", 9)
+check(problem("a{1001}") == "repeat count too large (at most 1000) @ 1", 10)
+check(problem("ab\\") == "bad escape (end of pattern) @ 2", 11)
+check(problem("\\q") == "bad escape \\q @ 0", 12)
+check(problem("\\xZ1") == "incomplete escape \\x @ 0", 13)
+check(problem("\\u{110000}") == "code point out of range @ 0", 14)
+check(problem("[z-a]") == "bad character range @ 1", 15)
+check(problem("[\\d-z]") == "ok", 16)
+check(problem("(?<n>a)(?<n>b)") == "redefinition of group name 'n' @ 10", 17)
+check(problem("(?<1a>x)") == "bad character in group name @ 3", 18)
+check(problem("(?<>x)") == "missing group name @ 3", 19)
+check(problem("(?<name") == "missing >, unterminated name @ 0", 20)
+check(problem("(?=a)") == "lookahead is not supported @ 0", 21)
+check(problem("(?!a)") == "lookahead is not supported @ 0", 22)
+check(problem("(?<=a)") == "lookbehind is not supported @ 0", 23)
+check(problem("(a)\\1") == "backreferences are not supported @ 3", 24)
+check(problem("(?x)") == "unknown extension (?x @ 0", 25)
+check(problem("(?i") == "missing ), unterminated subpattern @ 0", 26)
+check(problem("(?#open") == "missing ), unterminated comment @ 0", 27)
+
+// Display includes the position.
+let bad = regex.compile("a(b")
+check(match bad {
+    Result.Ok(_) => false
+    Result.Err(err) => err.str() == "missing ), unterminated subpattern at position 1"
+  }, 28)
+
+// Unknown flags are reported without a position.
+let badFlag = regex.compile("a", "ix")
+check(match badFlag {
+    Result.Ok(_) => false
+    Result.Err(err) => err.str() == "unknown flag 'x'" and err.position() == -1
+  }, 29)
+
+// These look odd but are valid, as in Python.
+check(problem("") == "ok" and problem("()") == "ok" and problem("a{x}") == "ok", 30)
+check(problem("a{,}") == "ok" and problem("[]a]") == "ok" and problem("x{,3}") == "ok", 31)
+check(problem("(?i)a(?-i:b)(?s:.)(?m)^") == "ok", 32)
+
+// Module-level helpers treat an invalid pattern as "no match".
+check(not regex.test("(", "("), 33)
+check(regex.search("[", "[") is null, 34)
+check(regex.prefixMatch("*", "*") is null and regex.fullMatch("*", "*") is null, 35)
+check(regex.findAll("(", "((").len() == 0, 36)
+check(regex.replace("(", "a(b", "x") == "a(b" and regex.replace("(", "a(b", "x", 1) == "a(b", 37)
+let pieces = regex.split("(", "a(b")
+check(pieces.len() == 1 and pieces[0] == "a(b", 38)
+// ... and an escaped pattern is always valid.
+check(regex.test(regex.escape("(["), "x(["), 39)

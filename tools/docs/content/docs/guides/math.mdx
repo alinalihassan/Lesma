@@ -141,6 +141,79 @@ print(math.log10(1000.0))
 
 They follow C's math library for values outside their domain: `sqrt(-1.0)` is `nan` and `log(0.0)` is `-inf`, not an error.
 
+## More functions
+
+`math` also has the constants `tau` (2π), `inf` and `nan`; `cbrt`, `hypot(x, y)`, `log2`, `log(x, base)`, `exp2`, `expm1(x)` (`exp(x) - 1`) and `log1p(x)` (`log(1 + x)`), the last two accurate for `x` near zero; `fmod(x, y)`, the floating-point remainder; `atan2(y, x)`, the hyperbolic `sinh`, `cosh`, `tanh` and their inverses `asinh`, `acosh`, `atanh`; and `degrees` and `radians` to convert angles. `pow(int, int)` computes an exact integer power.
+
+```les
+import math
+
+print(math.cbrt(-27.0))
+print(math.hypot(3.0, 4.0))
+print(math.pow(2, 10))
+print(math.degrees(math.atan2(1.0, 1.0)))
+```
+
+```text
+-3
+5
+1024
+45
+```
+
+## Comparing and classifying
+
+```les
+import math
+
+print("${math.min(3, 7)} ${math.max(2.5, 1.5)} ${math.clamp(15, 0, 10)} ${math.sign(-4)}")
+print("${math.isNan(math.nan)} ${math.isInf(-math.inf)} ${math.isFinite(1.0)}")
+print("${math.isClose(0.1 + 0.2, 0.3)}") // true, while 0.1 + 0.2 == 0.3 is false
+```
+
+`min`, `max`, `clamp` and `sign` have `int` and `float` versions. Use `isNan` rather than
+comparing with `math.nan`, since `nan` is not equal to anything, itself included.
+
+`isClose(a, b, relTol = 1e-9, absTol = 0.0)` checks
+`|a - b| <= max(relTol * max(|a|, |b|), absTol)`. The relative tolerance asks for about nine
+matching digits; pass an absolute tolerance to compare values near zero:
+
+```les
+from math import isClose
+
+let tiny = 1e-7
+print("${isClose(0.0, tiny)} ${isClose(0.0, tiny, 1e-9, 1e-6)}") // false true
+```
+
+## Integers
+
+```les
+from math import gcd, lcm, factorial
+
+print("${gcd(12, 18)} ${lcm(4, 6)} ${factorial(10)}") // 6 12 3628800
+```
+
+`factorial(n)` fits in an `int` up to `n = 20`.
+
+## Statistics over lists
+
+```les
+from math import sum, mean, median, stdev, variance, max
+
+let scores = [72, 85, 90, 66, 85]
+print("total ${sum(scores)}, mean ${mean(scores)}, median ${median(scores)}")
+print("stdev ${stdev(scores)}, variance ${variance(scores)}")
+
+let best = max(scores) ?? 0 // null for an empty list
+print("best ${best}")
+```
+
+These accept `list<int>` and `list<float>`. `sum` of a `list<int>` is an `int`; the rest return a
+`float`. `sum` of floats uses compensated summation, so ten `0.1`s add up to exactly `1.0`.
+`min` and `max` of a list return `null` when it is empty; `mean` and `median` return `nan`, and
+`variance` and `stdev` (the **sample** statistics, dividing by `n - 1`) return `nan` for fewer than
+two values. `median` sorts a copy and leaves its argument alone.
+
 ## Function summary
 
 | Function | Returns |
@@ -158,8 +231,14 @@ They follow C's math library for values outside their domain: `sqrt(-1.0)` is `n
 | `sin(x)`, `cos(x)`, `tan(x)` | Sine, cosine and tangent of `x` radians |
 | `asin(x)`, `acos(x)`, `atan(x)` | Inverse functions, in radians |
 | `pi`, `e` | The constants π and e, as `float` |
+| `clamp(x, low, high)`, `sign(x)` | `x` limited to a range; -1, 0 or 1 |
+| `isNan(x)`, `isInf(x)`, `isFinite(x)`, `isClose(a, b)` | Classifying and comparing floats |
+| `gcd(a, b)`, `lcm(a, b)`, `factorial(n)` | Integer number theory |
+| `sum`, `mean`, `median`, `variance`, `stdev`, `min`, `max` of a list | Statistics over `list<int>` or `list<float>` |
+| `tau`, `inf`, `nan` | More `float` constants |
 
 ## See also
 
 - [Random, Time and Sleep](/docs/guides/random-time-and-sleep) for random numbers.
 - [Console Input and Output](/docs/guides/console-io#formatting-numbers) for printing floats with a fixed number of decimals.
+- [Random](/docs/guides/random) for seedable random numbers, shuffling and sampling.
