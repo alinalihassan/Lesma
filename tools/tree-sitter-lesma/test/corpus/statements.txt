@@ -1,0 +1,284 @@
+================================================================================
+Newlines end statements
+================================================================================
+
+let a = 1
+var b: int
+b = a + 2
+print(b)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (integer))
+  (variable_declaration
+    (identifier)
+    (primitive_type))
+  (assignment
+    (identifier)
+    (binary_expression
+      (identifier)
+      (integer)))
+  (expression_statement
+    (call_expression
+      (identifier)
+      (arguments
+        (identifier)))))
+
+================================================================================
+A line starting with an operator continues the statement
+================================================================================
+
+let total = first
+  + second
+  * third
+let ok = a
+  and b
+  or c
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (identifier)
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (binary_expression
+        (identifier)
+        (identifier))
+      (identifier))))
+
+================================================================================
+A method chain continues on the next line
+================================================================================
+
+let names = people
+  .filter(isAdult)
+  .map(name)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (call_expression
+      (member_expression
+        (call_expression
+          (member_expression
+            (identifier)
+            (identifier))
+          (arguments
+            (identifier)))
+        (identifier))
+      (arguments
+        (identifier)))))
+
+================================================================================
+A line starting with an assignment through a pointer is a statement
+================================================================================
+
+let x = a
+*p = 4
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (identifier))
+  (assignment
+    (unary_expression
+      (identifier))
+    (integer)))
+
+================================================================================
+A parenthesis or bracket starts a new statement
+================================================================================
+
+foo()
+(a, b)
+[1, 2]
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (call_expression
+      (identifier)
+      (arguments)))
+  (expression_statement
+    (tuple
+      (identifier)
+      (identifier)))
+  (expression_statement
+    (list
+      (integer)
+      (integer))))
+
+================================================================================
+Line continuation
+================================================================================
+
+let x = 1 + \
+  2
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (integer)
+      (line_continuation)
+      (integer))))
+
+================================================================================
+Else on the next line continues an if
+================================================================================
+
+if a {
+  b()
+}
+else if c {
+  d()
+} else {
+  e()
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (if_statement
+    (identifier)
+    (block
+      (expression_statement
+        (call_expression
+          (identifier)
+          (arguments))))
+    (else_if_clause
+      (identifier)
+      (block
+        (expression_statement
+          (call_expression
+            (identifier)
+            (arguments)))))
+    (else_clause
+      (block
+        (expression_statement
+          (call_expression
+            (identifier)
+            (arguments)))))))
+
+================================================================================
+Comments between statements
+================================================================================
+
+// one
+let a = 1 // trailing
+/* block
+   comment */
+let b = 2
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (line_comment)
+  (variable_declaration
+    (identifier)
+    (integer))
+  (line_comment)
+  (block_comment)
+  (variable_declaration
+    (identifier)
+    (integer)))
+
+================================================================================
+Parallel assignment and compound operators
+================================================================================
+
+a, b = b, a
+self.count += 1
+xs[0] ??= 2
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (assignment
+    (identifier)
+    (identifier)
+    (identifier)
+    (identifier))
+  (assignment
+    (member_expression
+      (identifier)
+      (identifier))
+    (integer))
+  (assignment
+    (subscript_expression
+      (identifier)
+      (integer))
+    (integer)))
+
+================================================================================
+Loops, defer and return
+================================================================================
+
+func f(xs: list<int>) -> int {
+  defer cleanup()
+  for i, x in xs {
+    if x < 0 {
+      continue
+    }
+    break
+  }
+  while true {
+    return 1
+  }
+  return
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (primitive_type)))))
+    (primitive_type)
+    (block
+      (defer_statement
+        (expression_statement
+          (call_expression
+            (identifier)
+            (arguments))))
+      (for_statement
+        (identifier)
+        (identifier)
+        (identifier)
+        (block
+          (if_statement
+            (binary_expression
+              (identifier)
+              (integer))
+            (block
+              (continue_statement)))
+          (break_statement)))
+      (while_statement
+        (true)
+        (block
+          (return_statement
+            (integer))))
+      (return_statement))))

@@ -1,0 +1,246 @@
+================================================================================
+Imports
+================================================================================
+
+import json
+import "shapes.les" as shapes
+from math import sqrt, pi as PI
+from collections import *
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (import_statement
+    (identifier))
+  (import_statement
+    (string
+      (string_content))
+    (identifier))
+  (import_statement
+    (identifier)
+    (imported_name
+      (identifier))
+    (imported_name
+      (identifier)
+      (identifier)))
+  (import_statement
+    (identifier)
+    (wildcard_import)))
+
+================================================================================
+Functions
+================================================================================
+
+export async func load<T: Display & Eq>(path: str, retries: int = 3, ...) -> T? {
+  return null
+}
+func extern "curl" curl_easy_init() -> *int8
+func extern exit(code: int32)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (export_statement
+    (function_declaration
+      (identifier)
+      (type_parameters
+        (type_parameter
+          (identifier)
+          (trait_bound
+            (type_identifier))
+          (trait_bound
+            (type_identifier))))
+      (parameters
+        (parameter
+          (identifier)
+          (type_identifier))
+        (parameter
+          (identifier)
+          (primitive_type)
+          (integer))
+        (variadic_parameter))
+      (optional_type
+        (type_identifier))
+      (block
+        (return_statement
+          (null)))))
+  (function_declaration
+    (extern_clause
+      (string
+        (string_content)))
+    (identifier)
+    (parameters)
+    (pointer_type
+      (primitive_type)))
+  (function_declaration
+    (extern_clause)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (primitive_type)))))
+
+================================================================================
+Classes
+================================================================================
+
+class Square: Shape impl Display, Eq<Square> {
+  private var side: float
+  static let count = 0
+
+  func new(side: float) {
+    self.side = side
+  }
+
+  overload func area() -> float {
+    return self.side ** 2
+  }
+
+  func operator ==(other: Square) -> bool {
+    return self.side == other.side
+  }
+
+  func operator []=(i: int, v: float) {
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (class_declaration
+    (identifier)
+    (type_identifier)
+    (impl_clause
+      (trait_bound
+        (type_identifier))
+      (trait_bound
+        (type_identifier)
+        (type_arguments
+          (type_identifier))))
+    (class_body
+      (field_declaration
+        (modifiers)
+        (variable_declaration
+          (identifier)
+          (primitive_type)))
+      (field_declaration
+        (modifiers)
+        (variable_declaration
+          (identifier)
+          (integer)))
+      (function_declaration
+        (identifier)
+        (parameters
+          (parameter
+            (identifier)
+            (primitive_type)))
+        (block
+          (assignment
+            (member_expression
+              (identifier)
+              (identifier))
+            (identifier))))
+      (function_declaration
+        (modifiers)
+        (identifier)
+        (parameters)
+        (primitive_type)
+        (block
+          (return_statement
+            (binary_expression
+              (member_expression
+                (identifier)
+                (identifier))
+              (integer)))))
+      (function_declaration
+        (operator_name)
+        (parameters
+          (parameter
+            (identifier)
+            (type_identifier)))
+        (primitive_type)
+        (block
+          (return_statement
+            (binary_expression
+              (member_expression
+                (identifier)
+                (identifier))
+              (member_expression
+                (identifier)
+                (identifier))))))
+      (function_declaration
+        (operator_name)
+        (parameters
+          (parameter
+            (identifier)
+            (primitive_type))
+          (parameter
+            (identifier)
+            (primitive_type)))
+        (block)))))
+
+================================================================================
+Enums and traits
+================================================================================
+
+enum Shape<T> {
+  Circle(float)
+  Empty
+
+  func area() -> float {
+    return 0.0
+  }
+}
+
+trait Display {
+  func str() -> str
+  static func make() -> Self {
+    return Self()
+  }
+}
+
+type Id = int | str
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (enum_declaration
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)))
+    (enum_body
+      (enum_variant
+        (identifier)
+        (primitive_type))
+      (enum_variant
+        (identifier))
+      (function_declaration
+        (identifier)
+        (parameters)
+        (primitive_type)
+        (block
+          (return_statement
+            (float))))))
+  (trait_declaration
+    (identifier)
+    (trait_body
+      (function_declaration
+        (identifier)
+        (parameters)
+        (type_identifier))
+      (function_declaration
+        (modifiers)
+        (identifier)
+        (parameters)
+        (type_identifier)
+        (block
+          (return_statement
+            (call_expression
+              (identifier)
+              (arguments)))))))
+  (type_alias
+    (identifier)
+    (union_type
+      (primitive_type)
+      (type_identifier))))

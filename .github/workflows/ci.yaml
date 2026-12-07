@@ -418,6 +418,29 @@ jobs:
           LESMA_TEST_COMPILE: 1
         run: ./scripts/run_tests.sh build/Debug_Asan/lesma
 
+  # The tree-sitter grammar editors highlight with (tools/tree-sitter-lesma): generated from its
+  # grammar.js, its tests pass, and every Lesma program in the repository parses with it, so a
+  # syntax change cannot leave it behind. It does not ship, so the release does not wait for it.
+  tree-sitter:
+    name: Tree-sitter grammar
+    runs-on: avrea-ubuntu-24.04-1-vcpu
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.JS
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # The CLI version that generated the committed parser (src/parser.c records it).
+      - name: Install the tree-sitter CLI
+        run: npm install --global tree-sitter-cli@0.27.2
+
+      - name: Check the grammar
+        run: ./scripts/test_tree_sitter.sh
+
   release:
     name: Release
     needs: [ version, macos, linux, asan ]

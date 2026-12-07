@@ -1,0 +1,70 @@
+================================================================================
+Types
+================================================================================
+
+var a: int?
+var b: *int?
+var c: list<dict<str, (int, str)>>
+var d: func(int, str) -> bool
+var e: func()
+var f: int | str | null
+var g: m.Item
+var h: **int8
+var i: (int | str)?
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (optional_type
+      (primitive_type)))
+  (variable_declaration
+    (identifier)
+    (pointer_type
+      (optional_type
+        (primitive_type))))
+  (variable_declaration
+    (identifier)
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (type_identifier)
+            (tuple_type
+              (primitive_type)
+              (type_identifier)))))))
+  (variable_declaration
+    (identifier)
+    (function_type
+      (primitive_type)
+      (type_identifier)
+      (primitive_type)))
+  (variable_declaration
+    (identifier)
+    (function_type))
+  (variable_declaration
+    (identifier)
+    (union_type
+      (union_type
+        (primitive_type)
+        (type_identifier))
+      (null)))
+  (variable_declaration
+    (identifier)
+    (qualified_type
+      (identifier)
+      (type_identifier)))
+  (variable_declaration
+    (identifier)
+    (pointer_type
+      (primitive_type)))
+  (variable_declaration
+    (identifier)
+    (optional_type
+      (parenthesized_type
+        (union_type
+          (primitive_type)
+          (type_identifier))))))

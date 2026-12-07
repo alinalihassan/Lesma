@@ -1,0 +1,23 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "lesma",
+      "camelcase": "Lesma",
+      "title": "Lesma",
+      "scope": "source.lesma",
+      "path": ".",
+      "file-types": ["les"],
+      "highlights": "queries/highlights.scm",
+      "injection-regex": "^(lesma|les)$"
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Lesma grammar for tree-sitter",
+    "links": {
+      "repository": "https://github.com/alinalihassan/Lesma"
+    }
+  }
+}

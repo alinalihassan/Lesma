@@ -1,0 +1,417 @@
+================================================================================
+Comparison or type arguments
+================================================================================
+
+let a = x < y
+let b = f(x < y, z > w)
+let c = dict<str, int>()
+let d = Box<list<int>>(xs)
+let e = Pair<int>.of(5)
+let f = m.Pair<int>.of(5)
+let g = xs.map<str>(show)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (identifier)
+      (identifier)))
+  (variable_declaration
+    (identifier)
+    (call_expression
+      (identifier)
+      (arguments
+        (binary_expression
+          (identifier)
+          (identifier))
+        (binary_expression
+          (identifier)
+          (identifier)))))
+  (variable_declaration
+    (identifier)
+    (call_expression
+      (identifier)
+      (type_arguments
+        (type_identifier)
+        (primitive_type))
+      (arguments)))
+  (variable_declaration
+    (identifier)
+    (call_expression
+      (identifier)
+      (type_arguments
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (primitive_type))))
+      (arguments
+        (identifier))))
+  (variable_declaration
+    (identifier)
+    (call_expression
+      (member_expression
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (primitive_type)))
+        (identifier))
+      (arguments
+        (integer))))
+  (variable_declaration
+    (identifier)
+    (call_expression
+      (member_expression
+        (generic_type
+          (member_expression
+            (identifier)
+            (identifier))
+          (type_arguments
+            (primitive_type)))
+        (identifier))
+      (arguments
+        (integer))))
+  (variable_declaration
+    (identifier)
+    (call_expression
+      (member_expression
+        (identifier)
+        (identifier))
+      (type_arguments
+        (type_identifier))
+      (arguments
+        (identifier)))))
+
+================================================================================
+Operators and precedence
+================================================================================
+
+let a = -x ** 2
+let b = not a == b
+let c = x ?? y ?? z
+let d = 1 + 2 * 3 << 1 & 4 | 5 ^ 6
+let e = **pp
+let f = &x
+let g = await task
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (unary_expression
+        (identifier))
+      (integer)))
+  (variable_declaration
+    (identifier)
+    (unary_expression
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (identifier)
+      (binary_expression
+        (identifier)
+        (identifier))))
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (binary_expression
+        (binary_expression
+          (binary_expression
+            (integer)
+            (binary_expression
+              (integer)
+              (integer)))
+          (integer))
+        (integer))
+      (binary_expression
+        (integer)
+        (integer))))
+  (variable_declaration
+    (identifier)
+    (unary_expression
+      (identifier)))
+  (variable_declaration
+    (identifier)
+    (unary_expression
+      (identifier)))
+  (variable_declaration
+    (identifier)
+    (unary_expression
+      (identifier))))
+
+================================================================================
+Casts and is
+================================================================================
+
+let a = n as float
+let b = v as int | str
+let c = x is not null
+let d = p as *int8
+let e = x is m.Type
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (cast_expression
+      (identifier)
+      (primitive_type)))
+  (variable_declaration
+    (identifier)
+    (cast_expression
+      (identifier)
+      (union_type
+        (primitive_type)
+        (type_identifier))))
+  (variable_declaration
+    (identifier)
+    (is_expression
+      (identifier)
+      (null)))
+  (variable_declaration
+    (identifier)
+    (cast_expression
+      (identifier)
+      (pointer_type
+        (primitive_type))))
+  (variable_declaration
+    (identifier)
+    (is_expression
+      (identifier)
+      (qualified_type
+        (identifier)
+        (type_identifier)))))
+
+================================================================================
+Literals
+================================================================================
+
+let a = [1, 2.5, 0xFF, 1_000, 2e-3]
+let b = {"a": 1, "b": 2,}
+let c = (1, "two")
+let d = true and false or null
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (list
+      (integer)
+      (float)
+      (integer)
+      (integer)
+      (float)))
+  (variable_declaration
+    (identifier)
+    (dictionary
+      (pair
+        (string
+          (string_content))
+        (integer))
+      (pair
+        (string
+          (string_content))
+        (integer))))
+  (variable_declaration
+    (identifier)
+    (tuple
+      (integer)
+      (string
+        (string_content))))
+  (variable_declaration
+    (identifier)
+    (binary_expression
+      (binary_expression
+        (true)
+        (false))
+      (null))))
+
+================================================================================
+Strings
+================================================================================
+
+let a = "plain $ text"
+let b = "line\n\t${name} is ${age + 1} years"
+let c = "${f("inner ${x}")}"
+let d = "// not a comment"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (string
+      (string_content)
+      (string_content)
+      (string_content)))
+  (variable_declaration
+    (identifier)
+    (string
+      (string_content)
+      (escape_sequence)
+      (escape_sequence)
+      (interpolation
+        (identifier))
+      (string_content)
+      (interpolation
+        (binary_expression
+          (identifier)
+          (integer)))
+      (string_content)))
+  (variable_declaration
+    (identifier)
+    (string
+      (interpolation
+        (call_expression
+          (identifier)
+          (arguments
+            (string
+              (string_content)
+              (interpolation
+                (identifier))))))))
+  (variable_declaration
+    (identifier)
+    (string
+      (string_content))))
+
+================================================================================
+Lambdas
+================================================================================
+
+let double = func(x: int) => x * 2
+let id = func<T>(x: T) -> T {
+  return x
+}
+run(func() {
+  print("hi")
+})
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (lambda_expression
+      (parameters
+        (parameter
+          (identifier)
+          (primitive_type)))
+      (binary_expression
+        (identifier)
+        (integer))))
+  (variable_declaration
+    (identifier)
+    (lambda_expression
+      (type_parameters
+        (type_parameter
+          (identifier)))
+      (parameters
+        (parameter
+          (identifier)
+          (type_identifier)))
+      (type_identifier)
+      (block
+        (return_statement
+          (identifier)))))
+  (expression_statement
+    (call_expression
+      (identifier)
+      (arguments
+        (lambda_expression
+          (parameters)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments
+                  (string
+                    (string_content)))))))))))
+
+================================================================================
+Match
+================================================================================
+
+let r = match shape {
+  Circle(radius) => radius
+  Shape.Rect(w, h) => {
+    w * h
+  }
+  _ => 0
+}
+let v = match x {
+  1 => "one",
+  -1 => "minus one"
+  (2, "b") => "pair"
+  [] => "empty"
+  "s" => "string"
+  else => "other"
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (variable_declaration
+    (identifier)
+    (match_expression
+      (identifier)
+      (match_arm
+        (variant_pattern
+          (identifier)
+          (identifier))
+        (identifier))
+      (match_arm
+        (variant_pattern
+          (identifier)
+          (identifier)
+          (identifier)
+          (identifier))
+        (block
+          (expression_statement
+            (binary_expression
+              (identifier)
+              (identifier)))))
+      (match_arm
+        (variant_pattern
+          (identifier))
+        (integer))))
+  (variable_declaration
+    (identifier)
+    (match_expression
+      (identifier)
+      (match_arm
+        (integer)
+        (string
+          (string_content)))
+      (match_arm
+        (unary_expression
+          (integer))
+        (string
+          (string_content)))
+      (match_arm
+        (tuple
+          (integer)
+          (string
+            (string_content)))
+        (string
+          (string_content)))
+      (match_arm
+        (list)
+        (string
+          (string_content)))
+      (match_arm
+        (string
+          (string_content))
+        (string
+          (string_content)))
+      (match_arm
+        (else_pattern)
+        (string
+          (string_content))))))

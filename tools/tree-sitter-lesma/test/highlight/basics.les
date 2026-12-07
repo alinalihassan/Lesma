@@ -1,0 +1,68 @@
+import json as j
+// <- keyword.import
+//     ^ module
+//           ^ keyword.import
+
+/** A shape. */
+// <- comment.documentation
+export class Square: Shape impl Display {
+// <- keyword.modifier
+//     ^ keyword.type
+//           ^ type.definition
+//                   ^ type
+//                         ^ keyword.type
+//                              ^ type
+  private var side: float
+  // <- keyword.modifier
+  //      ^ keyword
+  //                ^ type.builtin
+
+  func new(side: float) {
+  // <- keyword.function
+  //   ^ constructor
+  //       ^ variable.parameter
+    self.side = side
+    // <- variable.builtin
+    //   ^ property
+  }
+
+  func area() -> float {
+  //   ^ function.method
+    return self.side ** 2
+    // <- keyword.return
+    //               ^ operator
+    //                  ^ number
+  }
+}
+
+func describe(s: Square) -> str {
+//   ^ function
+  let label = "area: ${s.area()}\n"
+  //          ^ string
+  //                 ^ punctuation.special
+  //                     ^ function.method.call
+  //                             ^ string.escape
+  return match s.area() {
+  //     ^ keyword.conditional
+    0.0 => "empty"
+    // <- number.float
+    else => label
+    // <- keyword.conditional
+  }
+}
+
+let shape = Square(2.0)
+//          ^ constructor
+if shape is not null and describe(shape) != "" {
+// <- keyword.conditional
+//       ^ keyword.operator
+//          ^ keyword.operator
+//              ^ constant.builtin
+//                   ^ keyword.operator
+//                       ^ function.call
+  print(true)
+  //    ^ boolean
+}
+let xs = list<int>()
+//       ^ function.call
+//            ^ type.builtin

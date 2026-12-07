@@ -1,0 +1,5 @@
+# Written by `tree-sitter generate --abi 14` from grammar.js: collapsed in diffs.
+src/parser.c linguist-generated -diff
+src/grammar.json linguist-generated -diff
+src/node-types.json linguist-generated -diff
+src/tree_sitter/** linguist-generated -diff

@@ -43,7 +43,7 @@ RELEASE_PATHS = re.compile(
     r"|tools/vscode/|scripts/(build-llvm|build-wasm-runtime|get-lesma)\.sh$)"
 )
 # A pull request that only touches these is docs and tooling.
-TOOLING_PATHS = re.compile(r"^(\.github/|tools/(docs|vscode|playground|linux)/|benchmark/|scripts/|tests/|[^/]+\.md$|\.)")
+TOOLING_PATHS = re.compile(r"^(\.github/|tools/(docs|vscode|playground|linux|tree-sitter-lesma)/|benchmark/|scripts/|tests/|[^/]+\.md$|\.)")
 VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 
 
