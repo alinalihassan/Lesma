@@ -913,6 +913,14 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
       applyFlowNarrowing(result, node->getLspFlowSensitiveType(), "dot.union.narrow.tmp");
       return result;
     }
+    if (method->getName() == "str" && method->getArguments().empty() &&
+        !llvm::all_of(leftType->getUnionMembers(), [](lesma::Type* member) -> bool {
+          return pointeeOrSelf(member)->is(BaseType::TY_CLASS);
+        })) {
+      // `value.str()` in generic code whose `T: Display` is a union (`int | str`): the text of
+      // the member it holds.
+      return callMethodByName(result, node->getSpan(), leftValue.get(), "str", {});
+    }
     auto args = evaluateCallArgs(result, method);
     setDebugLoc(node->getSpan());
     result = emitUnionClassMethodDispatch(result, node->getSpan(), leftValue.get(),
@@ -1402,6 +1410,17 @@ auto Codegen::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Value> {
   for (size_t i = 0; i < elements.size(); ++i) {
     result = elements[i]->accept(*this);
     setDebugLoc(node->getSpan());
+    // The element as the tuple holds it (a union member wrapped, an object boxed as a trait, a
+    // number widened): the typechecker gives the literal the tuple type it is assigned to.
+    if (lesma::Type* fieldTy = fields[i]->type;
+        fieldTy != nullptr && result->getType() != nullptr &&
+        !classAsPointerType(result->getType())->isEqual(classAsPointerType(fieldTy))) {
+      std::unique_ptr<lesma::Value> castResult;
+      auto converted = cast(castResult, elements[i]->getSpan(), result.get(), fieldTy);
+      if (converted->getLlvmValue() != result->getLlvmValue()) {
+        result = std::move(converted);
+      }
+    }
     llvm::Value* ev = result->getLlvmValue();
     bool const elementOwned = result != nullptr && result->getArcOwnedValue();
     bool const elementNeedsArc =

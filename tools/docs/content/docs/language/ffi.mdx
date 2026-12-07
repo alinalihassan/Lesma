@@ -116,15 +116,18 @@ Declare a C variadic function with `...` after its fixed parameters:
 func extern printf(fmt: cstr, ...) -> int32
 
 let count = 1234567890123
-printf("%lld items, %s, %.3f\n", count, "ok", 2.5)
+let name = "lesma"
+printf("%lld items, %s, %s, %.3f\n", count, "ok", name, 2.5)
 ```
 
 ```text
-1234567890123 items, ok, 2.500
+1234567890123 items, ok, lesma, 2.500
 ```
 
-The format must match what you pass: Lesma's `int` is `%lld` (64-bit), `float` is `%f`, a string
-literal or `.cstr()` is `%s`. Within Lesma code, use `print` and string interpolation instead.
+The format must match what you pass: Lesma's `int` is `%lld` (64-bit), `float` is `%f` (a
+`float32` is passed as a `float`), smaller integers and `bool` are `%d`, and a `str` (a variable, a
+literal or an interpolation) is `%s`: it is passed as its C string, which lives until the call
+returns. Within Lesma code, use `print` and string interpolation instead.
 
 ## Libraries
 

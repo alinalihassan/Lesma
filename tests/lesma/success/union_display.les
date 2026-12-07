@@ -1,0 +1,53 @@
+class Point impl Display {
+  var x: int
+
+  func new(x: int) {
+    self.x = x
+  }
+
+  func str() -> str {
+    return "P(${self.x})"
+  }
+}
+
+enum Color {
+  Red
+  Green
+}
+
+func check(label: str, got: str, want: str) {
+  if got != want {
+    print("FAIL ${label}: got ${got}, want ${want}")
+    exit(1)
+  }
+}
+
+let a: int | str = "x"
+let b: int | str = 7
+check("str member", "${a}", "x")
+check("int member", "${b}", "7")
+let c: bool | float | str = true
+check("bool member", "c=${c}", "c=true")
+let d: Point | int = Point(3)
+check("class member", "${d}", "P(3)")
+let e: Color | str = Color.Green
+check("enum member", "${e}", "Green")
+let f: int | str? = null
+check("optional null", "${f}", "null")
+let g: int | str? = "g"
+check("optional value", "${g}", "g")
+let items: list<int | str> = [1, "two"]
+var joined = ""
+for item in items {
+  joined += "${item};"
+}
+check("loop", joined, "1;two;")
+check("tuple", "${(a, b)}", "(\"x\", 7)")
+
+// The member the union holds is printed as it would be on its own.
+print(a)
+print(b)
+print(c)
+print(d)
+print(f)
+print(g)

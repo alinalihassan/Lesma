@@ -1,0 +1,38 @@
+func extern snprintf(buf: cstr, size: int, fmt: cstr, ...) -> int32
+
+func extern malloc(size: int) -> cstr
+
+func extern free(p: cstr)
+
+func greet(name: str) -> str {
+  return "hi ${name}"
+}
+
+func format1(fmt: str, value: str) -> str {
+  let text = malloc(64)
+  snprintf(text, 64, fmt.cstr(), value)
+  let out = str(text)
+  free(text)
+  return out
+}
+
+let name = "lesma"
+let buf = malloc(128)
+snprintf(buf, 128, "[%s] [%s] [%s]", name, greet(name), "v=${1 + 1}")
+if str(buf) != "[lesma] [hi lesma] [v=2]" {
+  print("got ${str(buf)}")
+  exit(1)
+}
+let small: int8 = -3
+let flag = true
+let f: float32 = 1.5
+let u: uint16 = 65535
+snprintf(buf, 128, "%d %d %.2f %u", small, flag, f, u)
+if str(buf) != "-3 1 1.50 65535" {
+  print("got ${str(buf)}")
+  exit(2)
+}
+free(buf)
+if format1("<%s>", name + "!") != "<lesma!>" {
+  exit(3)
+}

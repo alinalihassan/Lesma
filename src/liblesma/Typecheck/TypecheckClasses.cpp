@@ -1149,16 +1149,20 @@ auto Typechecker::verifyGenericTraitBounds(Value* callee,
           traitExistentialBaseName(concrete->toString()) == traitName) {
         continue; // a `Display` value satisfies `T: Display` (calls dispatch dynamically)
       }
-      if (traitName == "Display" && concrete->isOneOf({BaseType::TY_TUPLE, BaseType::TY_ENUM})) {
-        // Tuples and enums have text (`(1, "a")`, `Circle(1.5)`) when what they hold has.
+      if (traitName == "Display" &&
+          concrete->isOneOf({BaseType::TY_TUPLE, BaseType::TY_ENUM, BaseType::TY_UNION})) {
+        // Tuples, enums and unions have text (`(1, "a")`, `Circle(1.5)`, the member a union
+        // holds) when what they hold has.
         if (isAllowedStringInterpolationExprType(concrete)) {
           continue;
         }
+        const char* part = concrete->is(BaseType::TY_TUPLE)  ? "element"
+                           : concrete->is(BaseType::TY_ENUM) ? "payload"
+                                                             : "member";
         throw TypeCheckError(span,
                              "Type {} has no text: every {} must have one (a str, number, bool, "
                              "or a type that implements Display)",
-                             concrete->toString(),
-                             concrete->is(BaseType::TY_TUPLE) ? "element" : "payload");
+                             concrete->toString(), part);
       }
       if (!concrete->is(BaseType::TY_CLASS)) {
         throw TypeCheckError(span, "Generic parameter {} must be a class type to satisfy trait {}",

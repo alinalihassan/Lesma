@@ -80,10 +80,14 @@ auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std:
   if (callableType == nullptr || !callableType->is(lesma::BaseType::TY_FUNCTION)) {
     return symbol->getName();
   }
-  // As makeCallableSignatureKey of the parameters after the first.
+  // As makeCallableSignatureKey of the parameters after a method's `self`. A free function's
+  // first parameter counts: without it `print<T>(value: T)` and `print<T>(value: T?)` shared a
+  // key, so a call of one instantiated the other.
   std::string key = symbol->getName();
   std::vector<lesma::Field*> const fields = callableType->getFields();
-  for (size_t i = 1; i < fields.size(); ++i) {
+  size_t const first =
+      !fields.empty() && fields.front() != nullptr && fields.front()->name == "self" ? 1U : 0U;
+  for (size_t i = first; i < fields.size(); ++i) {
     lesma::Type* type = fields[i] != nullptr ? fields[i]->type : nullptr;
     key += "|" + (type != nullptr ? type->toString() : "?");
   }
@@ -196,6 +200,31 @@ auto Codegen::passFunctionPointersToC(lesma::Value* callee, std::vector<llvm::Va
     args[i] = builder->CreateLoad(builder->getPtrTy(),
                                   builder->CreateStructGEP(pairTy, args[i], 0U), "c.callback");
   }
+}
+
+auto Codegen::emitCVariadicArgument(llvm::SMRange span, lesma::Type* type, llvm::Value* value)
+    -> llvm::Value* {
+  if (type == nullptr || value == nullptr) {
+    return value;
+  }
+  // A `str` is passed as its text (`printf("%s", name)`), as a string literal is. The pointer is
+  // into the string's own bytes: the argument (a variable, or a temporary released after the
+  // call) outlives the call.
+  if (isStrBoxLesmaType(type)) {
+    std::unique_ptr<lesma::Value> result;
+    Value text("", type, value);
+    return callMethodByName(result, span, &text, "cstr", {})->getLlvmValue();
+  }
+  // C's default argument promotions: what a variadic function reads with `va_arg`.
+  llvm::Type* llvmTy = value->getType();
+  if (llvmTy->isFloatTy()) {
+    return builder->CreateFPExt(value, builder->getDoubleTy(), "vararg.fpext");
+  }
+  if (llvmTy->isIntegerTy() && llvmTy->getIntegerBitWidth() < 32U) {
+    bool const isSigned = !type->is(BaseType::TY_BOOL) && type->isSigned();
+    return builder->CreateIntCast(value, builder->getInt32Ty(), isSigned, "vararg.int");
+  }
+  return value;
 }
 
 auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
@@ -874,8 +903,11 @@ auto Codegen::callNamedFunction(
   // a class value into a union parameter, say) yields an owned temporary: released after the
   // call, which only borrows its parameters.
   std::vector<std::unique_ptr<Value>> convertedTemps;
+  bool const variadicCall = callableLesmaType->is(BaseType::TY_FUNCTION) &&
+                            callableLesmaType->isVarArgs() &&
+                            calleeFields.size() < localParamsLLVM.size();
   if (callableLesmaType->is(BaseType::TY_FUNCTION) &&
-      calleeFields.size() == localParamsLLVM.size()) {
+      (calleeFields.size() == localParamsLLVM.size() || variadicCall)) {
     for (size_t i = 0; i < calleeFields.size(); ++i) {
       Value holder("", localParamTypes[i], localParamsLLVM[i]);
       auto casted = cast(result, span, &holder, calleeFields[i]->type);
@@ -884,6 +916,9 @@ auto Codegen::callNamedFunction(
         convertedTemps.push_back(std::move(casted));
       }
     }
+  }
+  for (size_t i = calleeFields.size(); variadicCall && i < callParamsLLVM.size(); ++i) {
+    callParamsLLVM[i] = emitCVariadicArgument(span, localParamTypes[i], localParamsLLVM[i]);
   }
 
   llvm::Value* callableValue = nullptr;

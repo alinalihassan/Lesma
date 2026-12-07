@@ -1,0 +1,65 @@
+class Box {
+  var v: int
+
+  func new(v: int) {
+    self.v = v
+  }
+}
+
+class Holder {
+  var pair: (int, str)
+  var boxes: (Box, str)
+
+  func new() {
+    self.pair = (1, "one")
+    self.boxes = (Box(2), "two")
+  }
+
+  func get() -> (int, str) {
+    return self.pair
+  }
+}
+
+func make(n: int) -> (int, str) {
+  let t = (n, "n${n}")
+  return t
+}
+
+func makeBox(n: int) -> (Box, str) {
+  return (Box(n), "b")
+}
+
+func takes(t: (int, str)) -> str {
+  return t[1]
+}
+
+func takesBox(t: (Box, str)) -> int {
+  return t[0].v
+}
+
+func first<T, U>(t: (T, U)) -> T {
+  return t[0]
+}
+
+func swap<T, U>(t: (T, U)) -> (U, T) {
+  return (t[1], t[0])
+}
+
+print(make(3)[1])
+print(makeBox(4)[0].v)
+print(takes((5, "five")))
+print(takes(make(6)))
+print(takesBox(makeBox(7)))
+let h = Holder()
+print(h.get()[1])
+print(h.boxes[0].v)
+var l: list<(int, str)> = []
+l.push((8, "eight"))
+l.push(make(9))
+print(l[1][1])
+var lb: list<(Box, str)> = [makeBox(10)]
+print(lb[0][0].v)
+print(first(make(11)))
+print(swap(make(12))[0])
+let s = swap((Box(13), "x"))
+print(s[1].v)

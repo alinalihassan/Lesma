@@ -1,0 +1,55 @@
+class Cell {
+  var v: bool | str | int
+
+  func new(v: bool | str | int) {
+    self.v = v
+  }
+
+  func text() -> str {
+    if self.v is not bool {
+      let n: str | int = self.v
+      if n is str {
+        return "s:${n}"
+      }
+      return "i:${n}"
+    }
+    return "b"
+  }
+}
+
+func pick<T>(x: T | str | bool, fallback: T) -> T | str {
+  if x is bool {
+    return fallback
+  }
+  let y = x
+  return y
+}
+
+let c = Cell("q")
+if c.text() != "s:q" {
+  exit(1)
+}
+if Cell(4).text() != "i:4" or Cell(true).text() != "b" {
+  exit(2)
+}
+let pa: int | str | bool = true
+let p = pick(pa, 9)
+let qa: int | str | bool = "w"
+let q = pick(qa, 9)
+let ra: float | str | bool = 3.5
+let r = pick(ra, 1.0)
+if p is int {
+  print("p ${p}")
+} else {
+  exit(3)
+}
+if q is str {
+  print("q ${q}")
+} else {
+  exit(4)
+}
+if r is float {
+  print("r ${r}")
+} else {
+  exit(5)
+}

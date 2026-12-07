@@ -2622,7 +2622,9 @@ auto Typechecker::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Valu
   for (size_t i = 0; i < els.size(); ++i) {
     visitExprWithExpectedType(result, els[i],
                               i < expectedFields.size() ? expectedFields[i]->type : nullptr);
-    Type* t = result->getType();
+    // An element holds an object as a class value (`(int, str)`), also when it comes from a
+    // call, whose result is the object's reference (`*str`).
+    Type* t = classPointeeOrSelf(result->getType());
     if (t == nullptr) {
       throw TypeCheckError(els[i]->getSpan(), "Tuple element has unknown type");
     }
@@ -2640,12 +2642,22 @@ auto Typechecker::visit(const TupleLiteral* node) -> std::unique_ptr<lesma::Valu
                            cached->toString(), expectedType->toString());
     }
     std::vector<Field*> const elemFields = cached->getFields();
+    bool converts = false;
     for (size_t i = 0; i < elemFields.size(); ++i) {
       Type* toElem = expectedFields[i]->type;
-      if (toElem != nullptr && !isAssignableTo(elemFields[i]->type, toElem)) {
+      if (toElem == nullptr) {
+        continue;
+      }
+      if (!isAssignableTo(elemFields[i]->type, toElem)) {
         throw TypeCheckError(els[i]->getSpan(), "Tuple element type {} is not assignable to {}",
                              elemFields[i]->type->toString(), toElem->toString());
       }
+      converts = converts || !elemFields[i]->type->isEqual(classPointeeOrSelf(toElem));
+    }
+    // Each element becomes the expected one (`(Sq(1.0), "a")` for `(Shape, str)`, `5` for
+    // `int | str`): the literal builds the expected tuple, converting as an assignment would.
+    if (converts) {
+      cached = expectedType;
     }
   } else if (expectedType != nullptr && !isLosslesslyAssignableTo(cached, expectedType)) {
     throw TypeCheckError(node->getSpan(),
@@ -2755,10 +2767,12 @@ auto Typechecker::isAllowedStringInterpolationExprType(Type* t, bool allowOption
     return false;
   }
   if (t->is(BaseType::TY_UNION)) {
-    // `T?`: "null" or the payload's text.
-    Type* payload = allowOptional ? getOptionalPayloadType(t) : nullptr;
-    return payload != nullptr && !payload->is(BaseType::TY_UNION) &&
-           isAllowedStringInterpolationExprType(payload, false);
+    // The text of the member it holds (`int | str`); `T?` writes "null" for null.
+    return llvm::all_of(t->getUnionMembers(), [&](Type* member) -> bool {
+      return member != nullptr &&
+             (member->is(BaseType::TY_NULL) ? allowOptional
+                                            : isAllowedStringInterpolationExprType(member, false));
+    });
   }
   if (t->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return traitExistentialBaseName(t->toString()) == "Display";
