@@ -543,6 +543,8 @@ if (LESMA_BUILD_TESTS)
     endif ()
     # `lesma run` / `lesma compile` on a project (les.jsonc).
     add_test(test_lesma_project ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_project.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    # The CLI around a program: dependency warnings, colors, reports of programs that call exit.
+    add_test(test_lesma_cli ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_cli.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # run_tests.sh's watchdog stops tests that hang (forked children included) and the suite ends.
     add_test(test_lesma_watchdog ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_watchdog.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     if (LESMA_BUILD_LSP)

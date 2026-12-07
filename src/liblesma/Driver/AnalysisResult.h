@@ -115,6 +115,10 @@ struct AnalysisResult {
   std::vector<AnalysisDiagnostic> diagnostics;
   /** Copied from Options for Driver printing (warnings are still stored in \c diagnostics). */
   bool suppressWarnings = false;
+  /** Copied from Options: also print the warnings of other packages' files. */
+  bool dependencyWarnings = false;
+  /** The program's packages (Options::packages); null for a program outside a project. */
+  std::shared_ptr<const PackageGraph> packages;
 
   /** Set when parse succeeded (and possibly typecheck). */
   std::unique_ptr<Parser> parser;

@@ -35,6 +35,7 @@
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Driver/Driver.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Formatter/SourceFormatter.h"
 #include "liblesma/Symbol/SymbolTable.h"
 #include "liblesma/Symbol/Type.h"
@@ -262,6 +263,11 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
   AnalysisResult& result = analysisCache.getOrAnalyze(uri, docStore, content, version);
   std::string const primaryNorm = path ? normalizePath(*path) : std::string{};
 
+  // The edited file's warnings are always shown; another package's warnings are its author's
+  // business (as the CLI hides them), so they are not published as if they were the user's.
+  const PackageGraph* packages = result.packages.get();
+  const Package* primaryPackage =
+      packages != nullptr ? packages->packageContaining(result.mainFilePath) : nullptr;
   std::vector<::lsp::Diagnostic> primaryDiags;
   std::unordered_map<std::string, std::vector<::lsp::Diagnostic>> otherDiags;
   for (const auto& d : result.diagnostics) {
@@ -272,6 +278,13 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
     std::string const dNorm =
         normalizePath(!displayPath.empty() ? displayPath : result.mainFilePath);
     bool const inOtherFile = !primaryNorm.empty() && !dNorm.empty() && dNorm != primaryNorm;
+    if (inOtherFile && packages != nullptr &&
+        d.severity == AnalysisDiagnosticSeverity::Warning) {
+      const Package* package = packages->packageContaining(dNorm);
+      if (package != nullptr && package != primaryPackage) {
+        continue;
+      }
+    }
     std::vector<::lsp::Diagnostic>& diags = inOtherFile ? otherDiags[dNorm] : primaryDiags;
     diags.push_back(::lsp::Diagnostic{
         .range = smRangeToLspRange(mgr, bufId, d.span),

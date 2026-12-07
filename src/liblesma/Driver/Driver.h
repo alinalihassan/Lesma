@@ -50,6 +50,10 @@ struct Options {
   bool emitDebugInfo = false;
   /** When true, Driver does not print warnings to stderr (diagnostics still collected). */
   bool suppressWarnings = false;
+  /** Print warnings in the files of packages other than the root one too (`--dependency-warnings`).
+   *  Otherwise, with a package graph, those are hidden: a dependency's warnings are its author's
+   *  business (as Cargo caps lints for dependencies). Errors are always shown. */
+  bool dependencyWarnings = false;
   /** Emit debug-only ARC live-object diagnostics in generated code. */
   bool arcDebug = false;
   /** Emit verbose ARC retain/release/alloc/free trace lines in generated code. */
@@ -80,6 +84,7 @@ struct Options {
 class Timer;
 class Codegen;
 struct AnalysisResult;
+struct AnalysisDiagnostic;
 
 class Driver {
 private:
@@ -92,6 +97,10 @@ private:
   static void maybeTimedFile(Timer* timerPtr, const std::string& phase,
                              const std::string& fileLabel, F&& fn);
   static void displayWarnings(const AnalysisResult& result);
+  /** Whether \p d is a warning in a file of a package other than the root one (hidden unless
+   *  `--dependency-warnings`). */
+  [[nodiscard]] static auto isDependencyWarning(const AnalysisResult& result,
+                                                const AnalysisDiagnostic& d) -> bool;
   /** The JIT-run program's Codegen, deliberately not destroyed (see compileProgram). */
   static inline Codegen* finishedProgram = nullptr;
   // `lesma fmt` (FormatCommand.cpp)

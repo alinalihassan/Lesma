@@ -45,6 +45,8 @@ struct CLIOptions {
   bool emitDebugInfo = false;
   /** When true, do not print compiler warnings to stderr. */
   bool suppressWarnings = false;
+  /** `--dependency-warnings`: also print warnings in other packages' files. */
+  bool dependencyWarnings = false;
   /** Emit debug-only ARC live-object diagnostics in generated code. */
   bool arcDebug = false;
   /** Emit verbose ARC retain/release/alloc/free trace lines in generated code. */

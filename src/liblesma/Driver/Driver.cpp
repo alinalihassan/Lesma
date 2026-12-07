@@ -28,6 +28,7 @@
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Driver/AnalysisResult.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
 #include "liblesma/Typecheck/Typechecker.h"
@@ -50,16 +51,40 @@ void lesma::Driver::displayWarnings(const lesma::AnalysisResult& result) {
     return;
   }
   for (const auto& d : result.diagnostics) {
-    if (d.severity != lesma::AnalysisDiagnosticSeverity::Warning) {
+    if (d.severity != lesma::AnalysisDiagnosticSeverity::Warning ||
+        isDependencyWarning(result, d)) {
       continue;
     }
     lesma::showAnalysisDiagnostic(result, d, false);
   }
 }
 
+auto lesma::Driver::isDependencyWarning(const lesma::AnalysisResult& result,
+                                        const lesma::AnalysisDiagnostic& d) -> bool {
+  // Only a program built in a project has packages; loose files pay nothing here.
+  if (result.packages == nullptr || result.dependencyWarnings) {
+    return false;
+  }
+  llvm::SourceMgr* mgr = nullptr;
+  unsigned bufferId = 0;
+  std::string path;
+  resolveAnalysisDiagnosticSource(result, d, mgr, bufferId, path);
+  // The span decides the file (showInline shows it against the buffer that holds it).
+  if (mgr != nullptr && d.span.Start.isValid()) {
+    unsigned const owner = mgr->FindBufferContainingLoc(d.span.Start);
+    if (owner != 0U) {
+      path = mgr->getMemoryBuffer(owner)->getBufferIdentifier().str();
+    }
+  }
+  const Package* package = result.packages->packageContaining(path);
+  return package != nullptr && package != &result.packages->root();
+}
+
 auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> AnalysisResult {
   AnalysisResult result;
   result.suppressWarnings = options->suppressWarnings;
+  result.dependencyWarnings = options->dependencyWarnings;
+  result.packages = options->packages;
   bool const buildIndex = options->buildIndex;
   result.mainFilePath =
       options->sourceType == SourceType::FILE ? options->source : options->implicitFilePath;

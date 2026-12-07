@@ -141,6 +141,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   bool release = false;
   bool emitDebugInfo = false;
   bool suppressWarnings = false;
+  bool dependencyWarnings = false;
   bool arcDebug = false;
   bool arcTrace = false;
   bool timePasses = false;
@@ -193,7 +194,10 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
     addFlag(sub, "-g,--debug-info", emitDebugInfo,
             "Emit LLVM debug metadata (use with -d ir to print; compile also emits DWARF, best "
             "without --release)");
-    addFlag(sub, "--no-warnings", suppressWarnings, "Do not print compiler warnings to stderr");
+    addFlag(sub, "--no-warnings", suppressWarnings, "Do not print compiler warnings");
+    addFlag(sub, "--dependency-warnings", dependencyWarnings,
+            "Also print warnings in the files of the project's dependencies (path dependencies "
+            "included; hidden by default)");
 #ifndef NDEBUG
     addFlag(sub, "--arc-debug", arcDebug,
             "Emit debug-only ARC live-object diagnostics in generated code");
@@ -267,6 +271,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       }
       if (packages != nullptr && !suppressWarnings) {
         for (const auto& package : packages->allPackages()) {
+          if (package.get() != &packages->root() && !dependencyWarnings) {
+            continue; // a dependency's manifest is its author's business, like its code
+          }
           for (const std::string& field : package->manifest.unknownFields) {
             lesma::print(LogType::WARNING, "{}: unknown field \"{}\" is ignored\n",
                          package->manifest.path.string(), field);
@@ -302,6 +309,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .release = release,
       .emitDebugInfo = emitDebugInfo,
       .suppressWarnings = suppressWarnings,
+      .dependencyWarnings = dependencyWarnings,
       .arcDebug = arcDebug,
       .arcTrace = arcTrace,
       .timePasses = timePasses,
@@ -347,6 +355,7 @@ auto main(int argc, char** argv) -> int {
       .profile = options->release ? BuildProfile::Release : BuildProfile::Debug,
       .emitDebugInfo = options->emitDebugInfo,
       .suppressWarnings = options->suppressWarnings,
+      .dependencyWarnings = options->dependencyWarnings,
       .arcDebug = options->arcDebug,
       .arcTrace = options->arcTrace,
       .timePasses = options->timePasses,
