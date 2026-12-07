@@ -1,0 +1,14 @@
+// A module variable may be changed by any call: assigning it does not narrow it.
+var current: str? = null
+
+func reset() {
+  current = null
+}
+
+func f() -> int {
+  current = "a"
+  reset()
+  return current.len()
+}
+
+print(f())

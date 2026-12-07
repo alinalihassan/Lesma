@@ -185,6 +185,12 @@ class Typechecker final : public ASTVisitor {
   std::vector<Type*> expectedTypes;
   /** Per `if` branch: stable storage identity → narrowed type for `is` / `is not` on unions. */
   std::vector<UnionNarrowingMap> unionNarrowingStack;
+  /** The `if` branch whose narrowing at its end visit(Compound) copies into narrowingCapture. */
+  const Compound* narrowingCaptureBlock = nullptr;
+  UnionNarrowingMap* narrowingCapture = nullptr;
+  /** What the last `if` checked leaves narrowed for the statements after it (mergeNarrowingAfterIf),
+   * applied by the enclosing block after fillUnionNarrowingForFollowingStatements. */
+  std::optional<UnionNarrowingMap> narrowingAfterIf;
 
   /** Registered traits (name → AST) for impl checks and existential method lookup. */
   std::unordered_map<std::string, const TraitDecl*> traitRegistry;
@@ -509,6 +515,28 @@ class Typechecker final : public ASTVisitor {
                                           Type* unionTy, std::vector<Type*>& excluded);
   /** Drop narrowing rooted at \p sym from every active frame (e.g. after assignment through it). */
   void invalidateUnionNarrowingForSymbol(Value* sym);
+  /** Every narrowing in force (inner frames win). */
+  [[nodiscard]] auto flattenedUnionNarrowing() const -> UnionNarrowingMap;
+  /** `x = value` with `x` a local union (`str?`, `int | str`): from here `x` has the member
+   * `value` has (`x ??= v`: the non-null members). */
+  auto narrowAfterAssignment(const std::string& name, Value* sym, TokenType assignOp,
+                             Type* valueType) -> void;
+  /** Without `else`: the narrowing in force when every condition is false (none otherwise). */
+  auto narrowingWhenIfIsSkipped(std::unique_ptr<lesma::Value>& result, const If* node)
+      -> std::optional<UnionNarrowingMap>;
+  /** After an `if`: the variables every path that falls through leaves narrowed to one type. */
+  [[nodiscard]] static auto
+  mergeNarrowingAfterIf(const std::vector<UnionNarrowingMap>& fallThroughStates)
+      -> UnionNarrowingMap;
+  /** Adds what the `if` just checked leaves narrowed to \p frame (the enclosing block's). */
+  auto applyNarrowingAfterIf(UnionNarrowingMap& frame) -> void;
+  /** A loop's head is reached again after its body: nothing the body assigns stays narrowed. */
+  auto forgetNarrowingAssignedInLoop(const Compound* body) -> void;
+  /** The variables an assignment in \p statements (nested blocks, `match` arms and lambdas
+   * included) stores into, as far as they are in scope here. */
+  auto collectAssignedRoots(const std::vector<Statement*>& statements, std::vector<Value*>& roots)
+      -> void;
+  auto collectAssignedRoots(const AST* node, std::vector<Value*>& roots) -> void;
   /** Outermost identifier-like storage for an assignment LHS (for invalidating narrowing on `a.b`
    *  or `a[i]`). */
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;

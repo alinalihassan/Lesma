@@ -1,0 +1,12 @@
+// A variable a lambda assigns may change whenever the lambda is called: not narrowed by assignment.
+func f() -> int {
+  var v: str? = null
+  let reset = func() {
+    v = null
+  }
+  v = "a"
+  reset()
+  return v.len()
+}
+
+print(f())

@@ -1,0 +1,79 @@
+// Assigning a value to an optional or union local narrows it from there, and after an `if` every
+// path through which leaves it narrowed, it stays narrowed.
+func store(v: str) -> str {
+  return "stored ${v}"
+}
+
+func take(arguments: list<str>, i: int, inline: str?) -> str {
+  var inlineValue: str? = inline
+  if inlineValue == null {
+    if i >= arguments.len() {
+      return "needs a value"
+    }
+    inlineValue = arguments[i]
+  }
+  return store(inlineValue)
+}
+
+func unions() -> int {
+  var x: int | str = "a"
+  x = 5
+  return x + 1
+}
+
+func coalesce(s: str?) -> int {
+  var t = s
+  t ??= "default"
+  return t.len()
+}
+
+func elseBranch(flag: bool) -> str {
+  var v: str? = null
+  if flag {
+    v = "yes"
+  } else {
+    v = "no"
+  }
+  return v
+}
+
+// Inside a loop: a variable the body does not assign keeps its narrowing, and one the body
+// assigns is narrowed after the assignment.
+func inLoop(words: list<str>) -> int {
+  var first: str? = null
+  first = "x"
+  var total = 0
+  for word in words {
+    var current: str? = null
+    current = word
+    total += current.len() + first.len()
+  }
+  return total
+}
+
+// `elif` without `else`: assigned in every branch, and the skipped path is excluded by the
+// conditions.
+func chain(n: int) -> str {
+  var label: str? = null
+  if n < 0 {
+    label = "negative"
+  } else if n == 0 {
+    label = "zero"
+  } else {
+    label = "positive"
+  }
+  return label
+}
+
+print(inLoop(["ab", "c"]))
+print(chain(-1))
+print(chain(0))
+print(chain(1))
+print(take(["a", "b"], 1, null))
+print(take(["a"], 1, null))
+print(take([], 0, "x"))
+print(unions())
+print(coalesce(null))
+print(coalesce("abc"))
+print(elseBranch(true))
+print(elseBranch(false))

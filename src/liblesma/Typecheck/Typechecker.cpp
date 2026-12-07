@@ -692,6 +692,7 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
       } else if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
         fillUnionNarrowingForFollowingStatements(
             result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
+        applyNarrowingAfterIf(unionNarrowingStack[followingStatementNarrowingIndex]);
       }
       precededByTerminator = isControlFlowTerminator(elem);
       continue;
@@ -704,6 +705,7 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
     if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
       fillUnionNarrowingForFollowingStatements(
           result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
+      applyNarrowingAfterIf(unionNarrowingStack[followingStatementNarrowingIndex]);
     }
     precededByTerminator = isControlFlowTerminator(elem);
   }
@@ -720,8 +722,12 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
       if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
         fillUnionNarrowingForFollowingStatements(
             result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
+        applyNarrowingAfterIf(unionNarrowingStack[followingStatementNarrowingIndex]);
       }
     }
+  }
+  if (node == narrowingCaptureBlock && narrowingCapture != nullptr) {
+    *narrowingCapture = flattenedUnionNarrowing();
   }
   unionNarrowingStack.pop_back();
   return result;
@@ -949,25 +955,45 @@ auto Typechecker::visit(const If* node) -> std::unique_ptr<lesma::Value> {
     checkCondition(cond);
   }
   std::vector<Compound*> const blocks = node->getBlocks();
+  // What holds after the `if`: what every branch that falls through leaves narrowed (see
+  // mergeNarrowingAfterIf). Each branch's state is taken where its block ends; the path that
+  // skips every branch is known now, before the branches change anything.
+  narrowingAfterIf.reset();
+  std::optional<UnionNarrowingMap> const skipped = narrowingWhenIfIsSkipped(result, node);
+  std::vector<UnionNarrowingMap> fallThroughStates;
+  llvm::SaveAndRestore<const Compound*> const savedCaptureBlock(narrowingCaptureBlock, nullptr);
+  llvm::SaveAndRestore<UnionNarrowingMap*> const savedCapture(narrowingCapture, nullptr);
   for (unsigned bi = 0; bi < blocks.size(); ++bi) {
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>
-        narrowMap;
+    UnionNarrowingMap narrowMap;
     fillUnionNarrowingForIfBlock(result, node, bi, narrowMap);
     bool const pushedNarrowing = !narrowMap.empty();
     if (pushedNarrowing) {
       unionNarrowingStack.push_back(std::move(narrowMap));
     }
+    UnionNarrowingMap endState;
+    narrowingCaptureBlock = blocks[bi];
+    narrowingCapture = &endState;
     visitBranchBody(result, blocks[bi], "if/else branch");
+    narrowingCaptureBlock = nullptr;
+    narrowingCapture = nullptr;
     if (pushedNarrowing) {
       unionNarrowingStack.pop_back();
     }
+    if (blocks[bi] != nullptr && !statementsAlwaysExit(blocks[bi]->getChildren())) {
+      fallThroughStates.push_back(std::move(endState));
+    }
   }
+  if (skipped.has_value()) {
+    fallThroughStates.push_back(*skipped);
+  }
+  narrowingAfterIf = mergeNarrowingAfterIf(fallThroughStates);
   return result;
 }
 
 auto Typechecker::visit(const While* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
+  // The condition and the body run again after the body: what it assigns is not narrowed here.
+  forgetNarrowingAssignedInLoop(node->getBlock());
   checkCondition(node->getCond());
   visitBranchBody(result, node->getBlock(), "while body");
   return result;
@@ -1059,6 +1085,7 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   }
 
   warnIfEmptyCompoundBody(node->getBlock(), "for-in body");
+  forgetNarrowingAssignedInLoop(node->getBlock());
   result = node->getBlock()->accept(*this);
   checkUnusedBindingsInScope(child);
   return result;
@@ -1558,6 +1585,8 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
                               .compoundDescription = "variable of type",
                               .variableName = lit->getValue()});
     invalidateUnionNarrowingForSymbol(sym);
+    narrowAfterAssignment(lit->getValue(), sym, assignOp, result != nullptr ? result->getType()
+                                                                            : nullptr);
     return result;
   }
   if (auto* dotLhs = llvm::dyn_cast_if_present<DotOp>(lhs)) {

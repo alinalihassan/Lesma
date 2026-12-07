@@ -1,0 +1,9 @@
+// Assigning `null` (or an optional) after a non-null value un-narrows the variable.
+func f() -> int {
+  var v: str? = "a"
+  v = "b"
+  v = null
+  return v.len()
+}
+
+print(f())

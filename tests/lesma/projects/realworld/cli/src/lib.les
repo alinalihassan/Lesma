@@ -238,15 +238,14 @@ export class Command {
           matches.flags[p.name] = true
           continue
         }
-        var value = inlineValue ?? ""
         if inlineValue == null {
           if i >= arguments.len() {
             return Outcome.Failure("`--${name}` needs a value")
           }
-          value = arguments[i]
+          inlineValue = arguments[i]
           i += 1
         }
-        let problem = self.store(p, value, matches)
+        let problem = self.store(p, inlineValue, matches)
         if problem != null {
           return Outcome.Failure(problem)
         }
