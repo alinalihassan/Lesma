@@ -49,7 +49,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -83,8 +83,6 @@ jobs:
       HOMEBREW_NO_ANALYTICS: 1
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-binary-cache
-      CCACHE_DIR: ${{ github.workspace }}/../ccache
       # No CCACHE_BASEDIR: it makes __FILE__ relative, and the unit tests find their .les files
       # through it. The runners' paths do not change, so absolute paths still hit.
       CCACHE_MAXSIZE: 500M
@@ -92,7 +90,7 @@ jobs:
     steps:
       - &checkout
         name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       # A treeless clone of the pinned commit: seconds instead of the full history's ~45.
       - &checkout-vcpkg
@@ -109,8 +107,12 @@ jobs:
           if [ ${#missing[@]} -gt 0 ]; then
             brew install "${missing[@]}"
           fi
-          mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE" "$CCACHE_DIR"
+          # Caches live beside the checkout; actions/cache refuses paths with `..` in them.
+          caches=$(dirname "$GITHUB_WORKSPACE")
+          mkdir -p "$caches/vcpkg-binary-cache" "$caches/ccache"
           {
+            echo "VCPKG_DEFAULT_BINARY_CACHE=$caches/vcpkg-binary-cache"
+            echo "CCACHE_DIR=$caches/ccache"
             echo "LESMA_LLVM_PREFIX=$(./scripts/build-llvm.sh --prefix)"
             echo "VCPKG_COMMIT=$(git rev-parse HEAD:vcpkg)"
           } >> "$GITHUB_ENV"
@@ -120,7 +122,7 @@ jobs:
       - &restore-llvm
         name: Restore the LLVM toolchain
         id: llvm
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: llvm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
@@ -133,14 +135,14 @@ jobs:
       - &save-llvm
         name: Save the LLVM toolchain
         if: steps.llvm.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: ${{ steps.llvm.outputs.cache-primary-key }}
 
       # vcpkg's packages, built once per manifest and vcpkg commit instead of on every configure.
       - name: Restore vcpkg packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-macos-release-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'tools/llvm/toolchain.env') }}
@@ -148,7 +150,7 @@ jobs:
       # The compiler's own objects (ccache), saved by pushes to dev and by pull requests: a pull
       # request starts from its own previous run, else from dev's.
       - name: Restore the compiler cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-macos-release-${{ github.sha }}
@@ -161,7 +163,7 @@ jobs:
 
       - name: Cache the WebAssembly runtime
         id: wasm-runtime
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
           key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
@@ -171,7 +173,7 @@ jobs:
         run: ./scripts/build-wasm-runtime.sh
 
       - name: Setup Node.JS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -194,7 +196,7 @@ jobs:
 
       - name: Save the compiler cache
         if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-macos-release-${{ github.sha }}
@@ -238,10 +240,6 @@ jobs:
           - arch: aarch64
             runner: avrea-ubuntu-24.04-arm-4-vcpu-8gb
     runs-on: ${{ matrix.runner }}
-    env:
-      TOOLCHAIN_DIR: ${{ github.workspace }}/../toolchain
-      VCPKG_CACHE_DIR: ${{ github.workspace }}/../vcpkg-binary-cache
-      CCACHE_DIR: ${{ github.workspace }}/../ccache
 
     steps:
       - *checkout
@@ -251,8 +249,13 @@ jobs:
       # runners set up (https://docs.avrea.com/cache/build-cache/ccache/), when there is one.
       - name: Locate the toolchains
         run: |
+          # Caches live beside the checkout; actions/cache refuses paths with `..` in them.
+          caches=$(dirname "$GITHUB_WORKSPACE")
+          TOOLCHAIN_DIR=$caches/toolchain VCPKG_CACHE_DIR=$caches/vcpkg-binary-cache CCACHE_DIR=$caches/ccache
           mkdir -p "$TOOLCHAIN_DIR" "$VCPKG_CACHE_DIR" "$CCACHE_DIR"
           {
+            echo "VCPKG_CACHE_DIR=$VCPKG_CACHE_DIR"
+            echo "CCACHE_DIR=$CCACHE_DIR"
             echo "LESMA_LLVM_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-llvm.sh --prefix)"
             echo "LESMA_WASM_RUNTIME_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-wasm-runtime.sh --prefix)"
             echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
@@ -262,10 +265,10 @@ jobs:
           touch tools/linux/host-ca.pem
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build the toolchain image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         env:
           # No build record artifact (*.dockerbuild) per build: nothing reads them.
           DOCKER_BUILD_RECORD_UPLOAD: false
@@ -283,7 +286,7 @@ jobs:
       # The pinned LLVM/LLD: about an hour to build, so saved as soon as it is built.
       - name: Restore the LLVM toolchain
         id: llvm
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: llvm-Linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
@@ -294,14 +297,14 @@ jobs:
 
       - name: Save the LLVM toolchain
         if: steps.llvm.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.LESMA_LLVM_PREFIX }}
           key: ${{ steps.llvm.outputs.cache-primary-key }}
 
       - name: Restore the WebAssembly runtime
         id: wasm-runtime
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
           key: wasm-runtime-linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
@@ -312,20 +315,20 @@ jobs:
 
       - name: Save the WebAssembly runtime
         if: steps.wasm-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
           key: ${{ steps.wasm-runtime.outputs.cache-primary-key }}
 
       - name: Restore vcpkg packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_CACHE_DIR }}
           key: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**') }}
           restore-keys: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-
 
       - name: Restore the compiler cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-linux-${{ matrix.arch }}-${{ github.sha }}
@@ -338,7 +341,7 @@ jobs:
 
       - name: Save the compiler cache
         if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-linux-${{ matrix.arch }}-${{ github.sha }}
@@ -363,13 +366,13 @@ jobs:
       - *save-llvm
 
       - name: Restore vcpkg packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-macos-asan-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**', 'cmake/triplets/**', 'tools/llvm/toolchain.env') }}
 
       - name: Restore the compiler cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-macos-asan-${{ github.sha }}
@@ -391,7 +394,7 @@ jobs:
 
       - name: Save the compiler cache
         if: always() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/dev')
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-macos-asan-${{ github.sha }}
@@ -421,21 +424,21 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       # Only the archives and the notes: the run has other artifacts (docker's build records) that
       # are not ours to publish, and which download-artifact could not fetch.
       - name: Download the archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: lesma-*
           path: dist
           merge-multiple: true
 
       - name: Download the notes
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: dist

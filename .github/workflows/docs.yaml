@@ -35,11 +35,10 @@ jobs:
     runs-on: avrea-ubuntu-24.04-4-vcpu-8gb
     env:
       HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
-      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-binary-cache
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -47,18 +46,23 @@ jobs:
       # docs alone reuses the one an earlier run built, and skips the four minutes it takes.
       - name: Key the compiler for the web
         run: |
-          echo "VCPKG_COMMIT=$(git rev-parse HEAD:vcpkg)" >> "$GITHUB_ENV"
+          # Beside the checkout; actions/cache refuses paths with `..` in them.
+          VCPKG_DEFAULT_BINARY_CACHE=$(dirname "$GITHUB_WORKSPACE")/vcpkg-binary-cache
           mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+          {
+            echo "VCPKG_COMMIT=$(git rev-parse HEAD:vcpkg)"
+            echo "VCPKG_DEFAULT_BINARY_CACHE=$VCPKG_DEFAULT_BINARY_CACHE"
+          } >> "$GITHUB_ENV"
 
       - name: Restore the compiler for the web
         id: web
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: build/Web/dist
           key: web-compiler-${{ env.VCPKG_COMMIT }}-${{ hashFiles('src/**', 'cmake/**', 'CMakeLists.txt', 'CMakePresets.json', 'vcpkg.json', 'vcpkg-configuration.json', 'tools/llvm/toolchain.env', 'tools/wasm/**', 'scripts/build-web.sh', 'scripts/build-wasm-runtime.sh') }}
 
       - name: Setup Node.JS
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
@@ -88,7 +92,7 @@ jobs:
       - name: Restore LLVM for Emscripten
         if: steps.web.outputs.cache-hit != 'true'
         id: web-llvm
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.WEB_LLVM_PREFIX }}
           key: llvm-emscripten-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-web.sh') }}
@@ -96,7 +100,7 @@ jobs:
       - name: Restore the Emscripten SDK
         if: steps.web.outputs.cache-hit != 'true'
         id: emsdk
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.EMSDK_DIR }}
           key: emsdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/llvm/toolchain.env') }}
@@ -104,7 +108,7 @@ jobs:
       - name: Restore the WebAssembly runtime
         if: steps.web.outputs.cache-hit != 'true'
         id: wasm-runtime
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ env.WASM_RUNTIME_PREFIX }}
           key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
@@ -115,14 +119,14 @@ jobs:
 
       - name: Save the Emscripten SDK
         if: steps.web.outputs.cache-hit != 'true' && steps.emsdk.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.EMSDK_DIR }}
           key: ${{ steps.emsdk.outputs.cache-primary-key }}
 
       - name: Save the WebAssembly runtime
         if: steps.web.outputs.cache-hit != 'true' && steps.wasm-runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.WASM_RUNTIME_PREFIX }}
           key: ${{ steps.wasm-runtime.outputs.cache-primary-key }}
@@ -133,14 +137,14 @@ jobs:
 
       - name: Save LLVM for Emscripten
         if: steps.web.outputs.cache-hit != 'true' && steps.web-llvm.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ env.WEB_LLVM_PREFIX }}
           key: ${{ steps.web-llvm.outputs.cache-primary-key }}
 
       - name: Restore vcpkg packages
         if: steps.web.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.VCPKG_DEFAULT_BINARY_CACHE }}
           key: vcpkg-emscripten-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/ports/**') }}
@@ -153,7 +157,7 @@ jobs:
 
       - name: Save the compiler for the web
         if: steps.web.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: build/Web/dist
           key: ${{ steps.web.outputs.cache-primary-key }}
