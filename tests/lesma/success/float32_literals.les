@@ -90,3 +90,11 @@ check("${3.4e38 as float32}", "3.4e+38", 22)
 let back: float = small
 check("${back}", "0.10000000149011612", 23)
 print(small)
+
+// A literal typed by where it is used is converted straight from its text, extremes included.
+let subnormal: float = 5e-324
+check("${subnormal}", "5e-324", 24)
+let overflow: float = 1e400
+check("${overflow}", "inf", 25)
+let fromInt: float32 = 16777217
+check("${fromInt}", "16777216", 26)

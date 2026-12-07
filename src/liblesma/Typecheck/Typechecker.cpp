@@ -1877,6 +1877,21 @@ auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     visitExprWithExpectedType(right, node->getRight(), float32Type);
   } else if (numericLiteralOf(node->getLeft()) != nullptr && isFloat32(right)) {
     visitExprWithExpectedType(left, node->getLeft(), float32Type);
+  } else if (Type* expectedFloat = floatTypeForNumericLiteral(currentExpectedType());
+             expectedFloat != nullptr && expectedFloat->is(BaseType::TY_FLOAT32) &&
+             llvm::is_contained({TokenType::PLUS, TokenType::MINUS, TokenType::STAR,
+                                 TokenType::SLASH, TokenType::MOD, TokenType::POWER},
+                                op)) {
+    // `let third: float32 = 1.0 / 3.0`: float literals in arithmetic whose result is a `float32`
+    // are `float32`s.
+    auto asFloat32 = [&](const Expression* operand, std::unique_ptr<Value>& value) {
+      if (const Literal* literal = numericLiteralOf(operand);
+          literal != nullptr && literal->getType() == TokenType::DOUBLE) {
+        visitExprWithExpectedType(value, operand, float32Type);
+      }
+    };
+    asFloat32(node->getLeft(), left);
+    asFloat32(node->getRight(), right);
   }
   Type* leftTypeForCheck = left->getType();
   Type* rightTypeForCheck = right->getType();
