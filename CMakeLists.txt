@@ -507,7 +507,7 @@ if (LESMA_BUILD_TESTS)
   find_package(GTest CONFIG REQUIRED)
 
   set(TESTS_NAME tests)
-  set(TEST_SOURCES tests/test.cpp tests/package_tests.cpp)
+  set(TEST_SOURCES tests/test.cpp tests/package_tests.cpp tests/lockfile_tests.cpp)
 
   add_executable(${TESTS_NAME} ${TEST_SOURCES})
   target_link_libraries(${TESTS_NAME} PRIVATE ${LIB_NAME} GTest::gmock GTest::gtest_main)

@@ -218,10 +218,8 @@ auto ManifestEditor::insertMember(std::string_view text, const Object& object,
   const Member& last = object.members.back();
   std::size_t const lastEnd = last.comma != NPOS ? last.comma + 1 : last.valueEnd;
   std::size_t const lastLineEnd = lineEnd(text, lastEnd);
-  bool const ownLines = multiLine && isBlankOrComment(text, lastEnd, lastLineEnd) &&
-                        std::ranges::all_of(object.members, [&](const Member& m) -> bool {
-                          return isBlank(text, lineStart(text, m.keyStart), m.keyStart);
-                        });
+  // Multi-line, with nothing after the last member on its line but a comment.
+  bool const ownLines = multiLine && isBlankOrComment(text, lastEnd, lastLineEnd);
   if (!ownLines) {
     // `{ "a": 1 }`: on the same line.
     if (last.comma != NPOS) {
