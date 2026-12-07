@@ -993,6 +993,26 @@ TEST(LexerTests, LexString) {
   EXPECT_EQ(tokens[3]->lexeme, "hello");
 }
 
+TEST(LexerTests, InterpolatedStringStartsAtItsQuote) {
+  // A plain string and an interpolated one both start at the opening quote: the expression's span
+  // is where hints and diagnostics for it go (`print(text: "Hi, ${name}")`).
+  struct Case {
+    const char* source;
+    TokenType type;
+    const char* lexeme;
+  };
+  for (Case const& c : {Case{"f(\"hi\")\n", TokenType::STRING, "hi"},
+                        Case{"f(\"hi ${x}!\")\n", TokenType::STRING_TEMPLATE_CHUNK, "hi "}}) {
+    auto lexer = lex(c.source);
+    auto tokens = lexer->getTokens();
+    ASSERT_GE(tokens.size(), 3) << c.source;
+    EXPECT_EQ(tokens[2]->type, c.type) << c.source;
+    EXPECT_EQ(tokens[2]->lexeme, c.lexeme) << c.source;
+    EXPECT_EQ(tokens[2]->getStart().getPointer() - tokens.front()->getStart().getPointer(), 2)
+        << c.source;
+  }
+}
+
 TEST(LexerTests, LexInteger) {
   auto lexer = lex("var x = 42\n");
   auto tokens = lexer->getTokens();
