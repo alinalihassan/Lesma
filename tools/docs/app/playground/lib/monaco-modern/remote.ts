@@ -11,8 +11,15 @@ export class MonacoEditorRemote implements EditorRemote {
     private readonly getEditor: () => editor.IStandaloneCodeEditor | null,
   ) {}
 
-  formatDocument(_path: string): void {
-    /* lesma-lsp does not advertise formatting; hook reserved for future use */
+  /** Formats the open document through the language server (`lesma fmt`), as one undoable edit. */
+  async formatDocument(path: string): Promise<void> {
+    const ed = this.getEditor()
+    const model = this.monaco.editor.getModel(this.monaco.Uri.parse(workspaceFileUri(path)))
+    if (!ed || !model || ed.getModel() !== model) {
+      return
+    }
+    // A no-op while the editor is read-only (a program is running).
+    await ed.getAction('editor.action.formatDocument')?.run()
   }
 
   invalidateDocument(_path: string): void {

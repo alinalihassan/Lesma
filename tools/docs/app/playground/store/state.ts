@@ -24,6 +24,8 @@ export interface UIState {
   inspectorTab?: InspectorOutputTab
   /** After switching file, editor scrolls to this location */
   pendingEditorReveal?: PendingEditorReveal | null
+  /** The toolbar asked the editor to format the open document (`lesma fmt`). */
+  pendingFormat?: boolean
 }
 
 export interface Position {

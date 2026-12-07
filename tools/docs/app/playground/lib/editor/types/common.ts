@@ -37,7 +37,7 @@ export interface Range {
  * Offscreen control surface for the playground editor (format, focus, buffer eviction).
  */
 export interface EditorRemote {
-  formatDocument: (path: string) => void
+  formatDocument: (path: string) => Promise<void>
   invalidateDocument: (path: string) => void
   forgetDocument: (path: string) => void
   focus: () => void

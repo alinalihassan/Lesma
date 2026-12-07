@@ -7,7 +7,7 @@ const styles = {
   flex: '1 1 0%',
   overflow: 'hidden',
   display: 'flex',
-  alignitems: 'center',
+  alignItems: 'center',
   justifyContent: 'center',
 }
 

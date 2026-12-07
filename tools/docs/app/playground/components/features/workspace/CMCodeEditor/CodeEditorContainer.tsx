@@ -71,7 +71,15 @@ const mapCommandToAction = (e: EditorCommand, _rem: EditorRemote): AnyAction | D
         fontSize: e.newSize,
       })
     case CommandType.Run:
-      return runFileDispatcher
+      // The editor's text reaches the store after a debounce: run what is on screen.
+      return (dispatch, getState) => {
+        const { status } = getState()
+        if (status?.loading || status?.running) {
+          return
+        }
+        dispatchUpdateFile(e.doc.path, e.doc.text)(dispatch, getState)
+        return runFileDispatcher(dispatch, getState)
+      }
     default:
   }
 }
@@ -93,6 +101,7 @@ export const CodeEditorContainer: React.FC<CodeEditorContainerProps> = ({ onMoun
   const settings = useSelector((state: State) => state.settings)
   const workspace = useSelector((state: State) => state.workspace)
   const pendingReveal = useSelector((state: State) => state.ui?.pendingEditorReveal)
+  const pendingFormat = useSelector((state: State) => state.ui?.pendingFormat)
   const isReadOnly = useSelector(({ status, workspace: ws }: State) =>
     Boolean(status?.loading || status?.running || ws.snippet?.loading),
   )
@@ -162,6 +171,17 @@ export const CodeEditorContainer: React.FC<CodeEditorContainerProps> = ({ onMoun
     }, 32)
     return () => clearTimeout(id)
   }, [pendingReveal, workspace.selectedFile, dispatch])
+
+  useEffect(() => {
+    if (!pendingFormat) {
+      return
+    }
+    dispatch(newUIStateChangeAction({ pendingFormat: false }))
+    const path = workspace.selectedFile
+    if (path) {
+      void editorRemoteRef.current?.formatDocument(path).then(() => editorRemoteRef.current?.focus())
+    }
+  }, [pendingFormat, workspace.selectedFile, dispatch])
 
   return (
     <div
