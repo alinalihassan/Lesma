@@ -2,9 +2,9 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "Lesma: Build lesma + lesma-lsp (Debug)",
+      "label": "Lesma: Build lesma (Debug)",
       "type": "shell",
-      "command": "cmake --build build/Debug --target lesma lesma-lsp",
+      "command": "cmake --build build/Debug --target lesmac",
       "options": {
         "cwd": "${workspaceFolder}"
       },
@@ -39,7 +39,7 @@
     {
       "label": "Lesma: Build LSP + compile extension",
       "dependsOn": [
-        "Lesma: Build lesma + lesma-lsp (Debug)",
+        "Lesma: Build lesma (Debug)",
         "Lesma: Compile VS Code extension"
       ],
       "dependsOrder": "sequence",

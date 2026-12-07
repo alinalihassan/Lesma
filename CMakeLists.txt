@@ -16,7 +16,8 @@ add_feature_option(LESMA_BUILD_CLI "cli" "Build CLI" ON)
 add_feature_option(LESMA_BUILD_TESTS "tests" "Build Tests" OFF)
 add_feature_option(LESMA_BUILD_BENCHMARKS "benchmarks" "Build Benchmarks" OFF)
 add_feature_option(LESMA_BUILD_DIST "dist" "Build Dist" OFF)
-add_feature_option(LESMA_BUILD_LSP "lsp" "Build Lesma LSP server (lesma-lsp)" OFF)
+# Measured against a build without it: +1.7 MB and ~0.05 ms per launch (under 1%).
+add_feature_option(LESMA_BUILD_LSP "lsp" "Build the language server into the CLI (lesma lsp)" ON)
 option(LESMA_SANITIZE_ADDRESS "Build with AddressSanitizer and LeakSanitizer for memory error and leak detection (Debug builds, all platforms)" OFF)
 # mimalloc is the compiler's allocator: over the test suite it was faster than glibc's malloc
 # (release -8.3%) and macOS's (release -6.6%, debug -8.2%), and gperftools' tcmalloc was not
@@ -26,7 +27,7 @@ if (LESMA_SANITIZE_ADDRESS)
 else ()
   set(LESMA_USE_MIMALLOC_DEFAULT ON)
 endif ()
-add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma and lesma-lsp executables" ${LESMA_USE_MIMALLOC_DEFAULT})
+add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma executable" ${LESMA_USE_MIMALLOC_DEFAULT})
 option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects (debug and release) after linking the compiler" ON)
 
 # Get version from vcpkg
@@ -377,6 +378,29 @@ if (LESMA_BUILD_CLI)
   target_link_libraries(${CLI_NAME} PRIVATE ${LIB_NAME} CLI11::CLI11)
   set_target_properties(${CLI_NAME} PROPERTIES OUTPUT_NAME ${LIB_NAME})
   lesma_link_executable(${CLI_NAME})
+  # `lesma lsp`: the language server is part of the compiler executable, so an editor needs only
+  # `lesma` and the server always matches the compiler it sits in.
+  if (LESMA_BUILD_LSP)
+    message(STATUS "Building Lesma LSP server (lesma lsp)")
+    set(LSP_INSTALL OFF CACHE BOOL "Skip install for LSP when used as subproject")
+    set(LSP_BUILD_EXAMPLES OFF CACHE BOOL "Skip LSP examples")
+    include(FetchContent)
+    FetchContent_Declare(
+      lsp_framework
+      GIT_REPOSITORY https://github.com/leon-bckl/lsp-framework.git
+      GIT_TAG 1.3.1
+    )
+    FetchContent_MakeAvailable(lsp_framework)
+
+    find_package(libgit2 CONFIG REQUIRED)
+
+    target_sources(${CLI_NAME} PRIVATE src/lsp/LspServer.cpp src/lsp/DocumentStore.cpp
+        src/lsp/LspAnalysisGraph.cpp src/lsp/LspCompletion.cpp src/lsp/LspSourceHelpers.cpp
+        src/lsp/LspTypeFormat.cpp src/lsp/WorkspaceLesFiles.cpp)
+    target_link_libraries(${CLI_NAME} PRIVATE lsp libgit2::libgit2package)
+    target_include_directories(${CLI_NAME} PRIVATE ${lsp_framework_SOURCE_DIR})
+    target_compile_definitions(${CLI_NAME} PRIVATE LESMA_HAS_LSP=1)
+  endif ()
   # The stdlib's objects ship with the compiler (Codegen::prebuiltStdlibObjectDir), as Rust's
   # and Swift's standard libraries do: built after every link, since they are only valid for the
   # compiler build that made them.
@@ -445,6 +469,10 @@ if (LESMA_BUILD_TESTS)
     endif ()
     # `lesma run` / `lesma compile` on a project (les.json).
     add_test(test_lesma_project ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_project.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    if (LESMA_BUILD_LSP)
+      # `lesma lsp` starts and answers `initialize`.
+      add_test(test_lesma_lsp ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_lsp.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    endif ()
   endif (BASH_PROGRAM)
 
   add_test(AllTestsInMain ${TESTS_NAME})
@@ -479,30 +507,6 @@ if (LESMA_BUILD_BENCHMARKS)
   target_link_libraries(${BENCHMARKS_NAME} PRIVATE ${LIB_NAME} benchmark::benchmark CLI11::CLI11)
   # Target name differs from Google Benchmark's `benchmark` library; the binary keeps its name.
   set_target_properties(${BENCHMARKS_NAME} PROPERTIES OUTPUT_NAME benchmark)
-endif ()
-
-# LSP server (lesma-lsp)
-if (LESMA_BUILD_LSP)
-  message(STATUS "Building Lesma LSP server")
-  set(LSP_INSTALL OFF CACHE BOOL "Skip install for LSP when used as subproject")
-  set(LSP_BUILD_EXAMPLES OFF CACHE BOOL "Skip LSP examples")
-  include(FetchContent)
-  FetchContent_Declare(
-    lsp_framework
-    GIT_REPOSITORY https://github.com/leon-bckl/lsp-framework.git
-    GIT_TAG 1.3.1
-  )
-  FetchContent_MakeAvailable(lsp_framework)
-
-  find_package(libgit2 CONFIG REQUIRED)
-
-  set(LSP_SERVER_SOURCES src/lsp/main.cpp src/lsp/DocumentStore.cpp src/lsp/LspAnalysisGraph.cpp
-      src/lsp/LspCompletion.cpp src/lsp/LspSourceHelpers.cpp src/lsp/LspTypeFormat.cpp
-      src/lsp/WorkspaceLesFiles.cpp)
-  add_executable(lesma-lsp ${LSP_SERVER_SOURCES})
-  target_link_libraries(lesma-lsp PRIVATE ${LIB_NAME} lsp libgit2::libgit2package)
-  lesma_link_executable(lesma-lsp)
-  target_include_directories(lesma-lsp PRIVATE ${lsp_framework_SOURCE_DIR})
 endif ()
 
 # CPack

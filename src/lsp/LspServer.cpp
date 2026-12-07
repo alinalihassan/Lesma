@@ -18,6 +18,7 @@
 #include "LspAnalysisGraph.h"
 #include "LspAstWalk.h"
 #include "LspCompletion.h"
+#include "LspServer.h"
 #include "LspSourceHelpers.h"
 #include "LspTypeFormat.h"
 #include <lsp/connection.h>
@@ -1903,7 +1904,7 @@ auto serverCapabilities() -> ::lsp::ServerCapabilities {
 
 } // namespace
 
-auto main() -> int {
+auto lesma::lsp_srv::runLanguageServer() -> int {
   // Editors open go-to-definition targets as files: with the built-in stdlib in use, put it on disk
   // once (~/.lesma/cache/stdlib-<hash>/) and work with that copy.
   lesma::Stdlib::useOnDiskCopy();
@@ -1923,7 +1924,7 @@ auto main() -> int {
           return req::Initialize::Result{
               .capabilities = serverCapabilities(),
               .serverInfo =
-                  ::lsp::InitializeResultServerInfo{.name = "lesma-lsp", .version = "0.1.0"},
+                  ::lsp::InitializeResultServerInfo{.name = "lesma", .version = "0.1.0"},
           };
         });
     messageHandler.add<note::Exit>([&running]() { running = false; });
@@ -2090,7 +2091,7 @@ auto main() -> int {
     }
     return 0;
   } catch (const std::exception& e) {
-    std::cerr << "lesma-lsp: " << e.what() << '\n';
+    std::cerr << "lesma lsp: " << e.what() << '\n';
     return 1;
   }
 }

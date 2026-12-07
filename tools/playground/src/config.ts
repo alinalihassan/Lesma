@@ -3,7 +3,6 @@ export type ServerConfig = {
   /** Unified docs + playground SPA (`tools/docs` Vite `build/client`). */
   assetsDir: string
   lesmaBin: string
-  lesmaLspBin: string
   runTimeoutMs: number
 }
 
@@ -51,7 +50,6 @@ export function loadConfig(argv: string[]): ServerConfig {
     addr: args.addr ?? envString("LISTEN_ADDR", envString("APP_HTTP_ADDR", ":8080")),
     assetsDir: args.assetsDir ?? envString("APP_ASSETS_DIR", `${cwd}/public`),
     lesmaBin: envString("LESMA_BIN", "lesma"),
-    lesmaLspBin: envString("LESMA_LSP_BIN", "lesma-lsp"),
     runTimeoutMs: envDurationMs("LESMA_RUN_TIMEOUT", 30_000),
   }
 }

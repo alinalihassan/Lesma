@@ -33,7 +33,7 @@ RUN LLVM_CMAKE="$(llvm-config-21 --cmakedir)" \
         -DLLVM_DIR="${LLVM_CMAKE}" -DLLD_DIR=/usr/lib/llvm-21/lib/cmake/lld \
         -DLESMA_BUILD_CLI=ON -DLESMA_BUILD_LSP=ON \
         -DLESMA_BUILD_TESTS=OFF -DLESMA_BUILD_BENCHMARKS=OFF -DLESMA_BUILD_DIST=OFF \
-    && cmake --build build/Release --target lesma lesma-lsp -j"$(nproc)"
+    && cmake --build build/Release --target lesmac -j"$(nproc)"
 
 # Node runs the React Router prerender; Bun is only for `bun install` (lockfile + postinstall).
 FROM node:22-bookworm-slim AS docs-build
@@ -77,7 +77,6 @@ COPY --from=server-workspace /usr/local/bin/bun /usr/local/bin/bun
 RUN useradd --create-home --home-dir /opt/lesma --shell /usr/sbin/nologin playground
 
 COPY --from=lesma-build /src/build/Release/lesma /usr/local/bin/lesma
-COPY --from=lesma-build /src/build/Release/lesma-lsp /usr/local/bin/lesma-lsp
 COPY --from=lesma-build /src/src/stdlib /opt/lesma/.lesma/stdlib/
 
 COPY --from=server-workspace /app /app

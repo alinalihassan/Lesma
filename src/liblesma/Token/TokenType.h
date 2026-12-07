@@ -115,7 +115,6 @@ enum class TokenType : std::uint8_t {
   OPERATOR,
   RETURN,
   SUPER,
-  THIS,
   TRUE_,
   VAR,
   LET,
