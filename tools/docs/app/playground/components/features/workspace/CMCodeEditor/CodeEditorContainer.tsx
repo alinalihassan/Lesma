@@ -15,11 +15,13 @@ import {
   type EditorEvent,
   EventType,
 } from '@/playground/lib/editor/types/events'
+import { getActiveEditor, setActiveEditor } from '@/playground/lib/editor/active-editor'
 import { ModernMonacoEditor } from '@/playground/lib/monaco-modern/ModernMonacoEditor'
 import type { State } from '@/playground/store/state'
 import { VimMode, VimSubMode } from '@/playground/store/vim/state'
 import { newVimDisposeAction, newVimModeChangeAction } from '@/playground/store/vim/actions'
 import { dispatchUpdateFile } from '@/playground/store/workspace/dispatchers/files'
+import { dispatchShareWorkspace } from '@/playground/store/workspace/dispatchers/snippet'
 import { getDefaultFontFamily, getFontFamily } from '@/playground/services/fonts'
 import {
   type Dispatcher,
@@ -71,15 +73,9 @@ const mapCommandToAction = (e: EditorCommand, _rem: EditorRemote): AnyAction | D
         fontSize: e.newSize,
       })
     case CommandType.Run:
-      // The editor's text reaches the store after a debounce: run what is on screen.
-      return (dispatch, getState) => {
-        const { status } = getState()
-        if (status?.loading || status?.running) {
-          return
-        }
-        dispatchUpdateFile(e.doc.path, e.doc.text)(dispatch, getState)
-        return runFileDispatcher(dispatch, getState)
-      }
+      return runFileDispatcher
+    case CommandType.Share:
+      return dispatchShareWorkspace()
     default:
   }
 }
@@ -101,7 +97,6 @@ export const CodeEditorContainer: React.FC<CodeEditorContainerProps> = ({ onMoun
   const settings = useSelector((state: State) => state.settings)
   const workspace = useSelector((state: State) => state.workspace)
   const pendingReveal = useSelector((state: State) => state.ui?.pendingEditorReveal)
-  const pendingFormat = useSelector((state: State) => state.ui?.pendingFormat)
   const isReadOnly = useSelector(({ status, workspace: ws }: State) =>
     Boolean(status?.loading || status?.running || ws.snippet?.loading),
   )
@@ -142,6 +137,7 @@ export const CodeEditorContainer: React.FC<CodeEditorContainerProps> = ({ onMoun
   const handleEditorMount = useCallback(
     (remote: EditorRemote) => {
       editorRemoteRef.current = remote
+      setActiveEditor(remote)
       onMount(remote)
     },
     [onMount],
@@ -149,6 +145,9 @@ export const CodeEditorContainer: React.FC<CodeEditorContainerProps> = ({ onMoun
 
   useEffect(() => {
     return () => {
+      if (getActiveEditor() === editorRemoteRef.current) {
+        setActiveEditor(null)
+      }
       editorRemoteRef.current = null
     }
   }, [])
@@ -171,17 +170,6 @@ export const CodeEditorContainer: React.FC<CodeEditorContainerProps> = ({ onMoun
     }, 32)
     return () => clearTimeout(id)
   }, [pendingReveal, workspace.selectedFile, dispatch])
-
-  useEffect(() => {
-    if (!pendingFormat) {
-      return
-    }
-    dispatch(newUIStateChangeAction({ pendingFormat: false }))
-    const path = workspace.selectedFile
-    if (path) {
-      void editorRemoteRef.current?.formatDocument(path).then(() => editorRemoteRef.current?.focus())
-    }
-  }, [pendingFormat, workspace.selectedFile, dispatch])
 
   return (
     <div

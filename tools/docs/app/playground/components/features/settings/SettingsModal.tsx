@@ -162,6 +162,19 @@ class SettingsModal extends ThemeableComponent<Props, SettingsModalState> {
               }
             />
             <SettingsProperty
+              key="autoFormat"
+              title="Format on Run"
+              control={
+                <Checkbox
+                  label="Format the open file with lesma fmt before running it"
+                  defaultChecked={this.props.settings?.autoFormat}
+                  onChange={(_, val) => {
+                    this.touchSettingsProperty({ autoFormat: val })
+                  }}
+                />
+              }
+            />
+            <SettingsProperty
               key="enableVimMode"
               title="Enable Vim Mode"
               control={

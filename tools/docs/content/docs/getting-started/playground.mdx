@@ -8,18 +8,27 @@ run in the page itself: the compiler is a [WebAssembly](/docs/tooling/webassembl
 nothing is sent to a server. The first run downloads the compiler (several megabytes); after
 that, compiling takes a fraction of a second.
 
-The Run button on the code examples in these docs works the same way.
+The Run button on the code examples in these docs works the same way, and **Open in Playground**
+next to it opens the example in the playground, to change it.
 
 ## Using it
 
-- **Run** (or Ctrl+Enter) compiles the workspace and runs it. Output appears in the terminal as
-  the program prints it.
+- **Run** (or Ctrl+Enter, Cmd+Enter on a Mac) compiles the workspace and runs it. Output appears
+  in the terminal as the program prints it. The open file is formatted first; turn that off with
+  **Format on Run** in Settings.
+- **Format** (or Shift+Alt+F) formats the open file as [`lesma fmt`](/docs/tooling/cli#lesma-fmt) does.
+- **Share** (or Ctrl+S, Cmd+S on a Mac) makes a link to the workspace. The link holds the code
+  itself, so nothing is uploaded: anyone who opens it gets the same files.
+- **Debug** / **Release**, at the right of the toolbar, picks the build profile: debug compiles
+  fastest, release optimizes as `lesma run --release` does.
 - A workspace can have several files. The program starts in `main.les`; the other files can be
   [imported](/docs/language/modules) from it, and are also the files the program sees when it
   [reads and writes files](/docs/guides/working-with-files).
 - **Examples** loads ready-made programs.
 - **Settings** has the editor options (font, Vim mode, layout) and compiler switches: printing the
   tokens, the syntax tree or the LLVM IR, and timing each compiler phase.
+- Ctrl+scroll (Cmd+scroll on a Mac) over the editor, or the buttons in the status bar, changes
+  the size of the code.
 
 ## What is different from running locally
 
