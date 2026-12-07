@@ -142,7 +142,19 @@ auto ProjectPackages::resolve(const std::vector<Requirement>& roots,
   StorePackageSource packages(store(), source, &ProjectPackages::readRequirements, options.offline,
                               pins);
   packages.observeFetches([this](const StoredPackage& stored) -> void { fetched(stored); });
-  Resolution const resolution = PackageResolver(packages).resolve(roots, locks);
+  Resolution resolution;
+  try {
+    resolution = PackageResolver(packages).resolve(roots, locks);
+  } catch (const PackageError& e) {
+    if (!options.offline || e.kind() != PackageErrorKind::Resolution) {
+      throw;
+    }
+    throw PackageError(PackageErrorKind::Offline,
+                       fmt::format("{}\n(--offline: only the versions in the package store, {}, "
+                                   "were considered; run `lesma install` online to download "
+                                   "them)",
+                                   e.what(), store().root().string()));
+  }
 
   Lockfile lockfile;
   for (const ResolvedPackage& resolved : resolution.packages) {
@@ -545,6 +557,7 @@ auto ProjectPackages::addGitHub(const std::string& spec, const std::string& key,
                                    key.empty() ? "; choose a name with --as <name>" : ""));
   }
   SyncResult const result = editAndSync(text);
+  reportChanges(result, package);
   const LockedPackage* locked =
       result.after ? result.after->find(package, minimum.line()) : nullptr;
   notice(fmt::format("Added {}{}: {}{}", name, dev ? " (dev)" : "", requirement.str(),
@@ -601,7 +614,7 @@ auto ProjectPackages::addPath(const fs::path& directory, const std::string& key,
                        fmt::format("{}{}", e.what(),
                                    key.empty() ? "; choose a name with --as <name>" : ""));
   }
-  (void) editAndSync(text);
+  reportChanges(editAndSync(text), std::nullopt);
   notice(fmt::format("Added {}{}: {}", name, dev ? " (dev)" : "", written));
 }
 
@@ -629,7 +642,7 @@ auto ProjectPackages::remove(const std::string& key) -> void {
     throw PackageError(PackageErrorKind::NotFound,
                        fmt::format("{}: cannot find `{}` in the file", manifestPath.string(), key));
   }
-  (void) editAndSync(*text);
+  reportChanges(editAndSync(*text), std::nullopt);
   notice(fmt::format("Removed {} ({})", key, description));
 }
 
@@ -658,6 +671,19 @@ auto ProjectPackages::changes(const std::optional<Lockfile>& before, const Lockf
     lines.push_back(fmt::format("{} {} (removed)", line.first.str(), version.str()));
   }
   return lines;
+}
+
+auto ProjectPackages::reportChanges(const SyncResult& result,
+                                    const std::optional<PackageId>& added) -> void {
+  if (!result.after || !result.before) {
+    return; // the first lockfile: `Added` says what matters
+  }
+  for (const std::string& line : changes(result.before, *result.after)) {
+    // The added package has a line of its own.
+    if (!added || !line.starts_with(added->str() + " ") || !line.ends_with("(new)")) {
+      notice(line);
+    }
+  }
 }
 
 auto ProjectPackages::newerLine(const PackageId& package, const CompatLine& line)

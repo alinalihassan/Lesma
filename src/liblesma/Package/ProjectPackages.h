@@ -119,6 +119,8 @@ private:
   /** Lines describing what changed from \p before to \p after (`alin/http 1.4.0 → 1.5.2`). */
   [[nodiscard]] static auto changes(const std::optional<Lockfile>& before, const Lockfile& after)
       -> std::vector<std::string>;
+  /** Notices for what a command's sync changed in les.lock besides \p added. */
+  auto reportChanges(const SyncResult& result, const std::optional<PackageId>& added) -> void;
   /** The newest release of \p package on a newer line than \p line, if one is published. */
   [[nodiscard]] auto newerLine(const PackageId& package, const CompatLine& line)
       -> std::optional<SemVer>;

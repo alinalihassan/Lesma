@@ -1,0 +1,5 @@
+let prefix = "greet 2.0.0"
+
+export func hello(name: str) -> str {
+  return "${prefix}: hi ${name}"
+}
