@@ -38,6 +38,8 @@ func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
 
 func extern free(ptr: *int8)
 
+func extern isatty(fd: int32) -> int32
+
 /**
  * What a finished command produced: its exit code and everything it wrote to standard output.
  */
@@ -64,7 +66,7 @@ func unameField(index: int) -> str {
   if target.os == OS.MacOS {
     width = 256
   }
-  let field = str((buf as int + index * width) as cstr)
+  let field = str(((buf as int) + index * width) as cstr)
   free(buf)
   return field
 }
@@ -107,7 +109,7 @@ export func program() -> str {
  */
 export func env(name: str) -> str? {
   let value = getenv(name.cstr())
-  if value as int == 0 {
+  if (value as int) == 0 {
     return null
   }
   return str(value as cstr)
@@ -119,14 +121,14 @@ export func env(name: str) -> str? {
  * @returns False if the name is invalid.
  */
 export func setEnv(name: str, value: str) -> bool {
-  return setenv(name.cstr(), value.cstr(), 1 as int32) == 0 as int32
+  return setenv(name.cstr(), value.cstr(), 1 as int32) == (0 as int32)
 }
 
 /**
  * Removes an environment variable.
  */
 export func unsetEnv(name: str) -> bool {
-  return unsetenv(name.cstr()) == 0 as int32
+  return unsetenv(name.cstr()) == (0 as int32)
 }
 
 /**
@@ -146,7 +148,48 @@ export func cwd() -> str {
  * @returns False if the directory does not exist or is not accessible.
  */
 export func chdir(path: str) -> bool {
-  return chdir(path.cstr()) == 0 as int32
+  return chdir(path.cstr()) == (0 as int32)
+}
+
+/** One of the program's standard streams. */
+export enum Stream {
+  Stdin
+  Stdout
+  Stderr
+}
+
+/**
+ * Whether a standard stream is a terminal, rather than a pipe or a file: `lesma run app.les`
+ * in a terminal gives true for `Stream.Stdout`, `lesma run app.les | less` false.
+ */
+export func isTerminal(stream: Stream) -> bool {
+  let fd = match stream {
+    Stream.Stdin => 0
+    Stream.Stdout => 1
+    Stream.Stderr => 2
+  }
+  return isatty(fd as int32) == (1 as int32)
+}
+
+// An environment variable set to something other than "" or "0".
+func envFlag(name: str) -> bool {
+  let value = env(name) ?? ""
+  return value != "" and value != "0"
+}
+
+/**
+ * Whether to color what is written to a stream, by the usual conventions: never when `NO_COLOR`
+ * is set (to anything but ""), always when `CLICOLOR_FORCE` or `FORCE_COLOR` is (to anything but
+ * "" or "0"), else when the stream is a terminal.
+ */
+export func useColor(stream: Stream) -> bool {
+  if env("NO_COLOR") ?? "" != "" {
+    return false
+  }
+  if envFlag("CLICOLOR_FORCE") or envFlag("FORCE_COLOR") {
+    return true
+  }
+  return isTerminal(stream)
 }
 
 /**
@@ -274,7 +317,7 @@ func exitCode(status: int32) -> int {
  */
 export func run(command: str) -> ProcessResult {
   let stream = popen(command.cstr(), "r")
-  if stream as int == 0 {
+  if (stream as int) == 0 {
     return ProcessResult(-1, "")
   }
   let out = StringBuilder()
