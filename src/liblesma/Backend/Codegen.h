@@ -821,6 +821,11 @@ protected:
    *  for anything else (which gets the address of a copy). */
   auto addressOfScalarVariable(const Expression* expr) -> std::unique_ptr<lesma::Value>;
   /** The operator of \p node applied to operands that are already lowered. */
+  /** `lhs op rhs` of \p node: the whole assignment, or one target of `a, b = b, a`. */
+  auto emitAssignment(const Assignment* node, const Expression* lhsTarget, const Expression* rhs)
+      -> std::unique_ptr<lesma::Value>;
+  /** `a, b = b, a`: every value first, then each target. */
+  auto emitParallelAssignment(const Assignment* node) -> std::unique_ptr<lesma::Value>;
   auto emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::Value> left,
                             std::unique_ptr<lesma::Value> right) -> std::unique_ptr<lesma::Value>;
   /** `==` / `!=` where an operand is an optional `T?` (and neither is `null`): null equals only
@@ -832,8 +837,8 @@ protected:
       -> std::unique_ptr<lesma::Value>;
   auto emitOptionalEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;
-  /** `a == b` / `!=` on two tuples: element by element, each as its own `==` / `!=`. Null when
-   *  the operands are not both tuples. */
+  /** `a == b` / `!=` on two tuples: element by element, each as its own `==` / `!=`, stopping at
+   *  the first that decides. Null when the operands are not both tuples. */
   auto emitTupleEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;
   /** The i1 "is null" test of an optional value (a tagged union with a null arm). */
@@ -1445,10 +1450,24 @@ protected:
       -> std::unique_ptr<lesma::Value>;
   auto emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerminatedPtr,
                                  lesma::Type* strClass) -> std::unique_ptr<lesma::Value>;
-  /** The text of an interpolated value as a boxed `str` the caller owns (+1). */
+  /** The text of an interpolated value as a boxed `str` the caller owns (+1). \p quoteStrings
+   *  writes a string quoted, as an element of a tuple or an enum's payload. */
   auto emitInterpolationValueToBoxedStr(llvm::SMRange span, std::unique_ptr<lesma::Value> value,
-                                        lesma::Type* valueTy, lesma::Type* strClass)
+                                        lesma::Type* valueTy, lesma::Type* strClass,
+                                        bool quoteStrings = false) -> std::unique_ptr<lesma::Value>;
+  /** Whether \p type is written by the compiler: a tuple, or an enum without its own `str()`. */
+  auto hasStructuralText(lesma::Type* type) -> bool;
+  /** The text of a tuple (`(1, "a")`) or an enum (`Red`, `Circle(1.5)`) value, owned (+1). */
+  auto emitStructuralText(llvm::SMRange span, lesma::Value* value, lesma::Type* type)
       -> std::unique_ptr<lesma::Value>;
+  /** `name(part, part)`: \p parts written as tuple elements are. */
+  auto emitParenthesizedText(llvm::SMRange span, const std::string& name,
+                             const std::vector<lesma::Type*>& partTypes,
+                             const std::vector<llvm::Value*>& parts, lesma::Type* strClass)
+      -> std::unique_ptr<lesma::Value>;
+  /** `text + tail`, both owned boxed strings. */
+  auto emitTextConcat(llvm::SMRange span, std::unique_ptr<lesma::Value> text,
+                      std::unique_ptr<lesma::Value> tail) -> std::unique_ptr<lesma::Value>;
   /** The text of an interpolated value as a NUL-terminated C string. */
   auto emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* value, lesma::Type* valueTy)
       -> llvm::Value*;

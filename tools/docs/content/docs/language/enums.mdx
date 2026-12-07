@@ -42,8 +42,36 @@ Enum values can be compared with `==` and `!=`, passed to and returned from func
 variables, fields and collections like any other value.
 
 They have no numeric value and no ordering: `Direction.North as int` and
-`Direction.North < Direction.South` are compile errors. They also cannot be printed or interpolated
-directly; write a method that returns a string ([below](#methods)).
+`Direction.North < Direction.South` are compile errors.
+
+## Printing enums
+
+`print` and string interpolation write an enum value as its variant's name, without the enum's
+name, as Rust's `{:?}` and Swift do. A variant with a payload adds its values in parentheses, with
+strings quoted:
+
+```les
+enum Shape {
+  Circle(float)
+  Label(str)
+  Empty
+}
+
+print(Shape.Circle(1.5))
+print("shape: ${Shape.Label("box")}")
+print([Shape.Empty, Shape.Circle(2.5)])
+```
+
+```text
+Circle(1.5)
+shape: Label("box")
+[Empty, Circle(2.5)]
+```
+
+To choose the text yourself, give the enum a `str()` method that returns a `str`: printing and
+interpolation then use it ([methods](#methods) shows how to write one). An enum whose payload has no
+text of its own (a function, or a class that does not implement `Display`) and no `str()` method
+cannot be printed.
 
 ## Variants with payloads
 
@@ -212,7 +240,30 @@ south <-> north
 
 Instance methods are called on values (`d.label()`) and static methods on the type
 (`Direction.all()`); mixing them up is a compile error. Enums cannot have fields, a `deinit` or
-an `impl` clause, so an enum cannot implement a trait such as `Display`.
+an `impl` clause. A method named `str()` returning `str` is how an enum is printed, and lets it be
+passed where a `Display` value is expected:
+
+```les
+enum Direction {
+  North
+  South
+
+  func str() -> str {
+    return match self {
+      North => "↑"
+      South => "↓"
+    }
+  }
+}
+
+print(Direction.North)
+print("heading ${Direction.South}")
+```
+
+```text
+↑
+heading ↓
+```
 
 ## Generic enums
 

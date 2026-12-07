@@ -77,6 +77,15 @@ auto Typechecker::isStdListClassType(Type* type) const -> bool {
   return displayName == "list<T>" || displayName == "list";
 }
 
+auto Typechecker::isStdDictClassType(Type* type) const -> bool {
+  type = pointeeOrSelf(type);
+  if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
+    return false;
+  }
+  const std::string& displayName = templateOf(type)->getDisplayName();
+  return displayName == "dict<K, V>" || displayName == "dict";
+}
+
 auto Typechecker::getStdListElementType(Type* type) const -> Type* {
   if (!isStdListClassType(type)) {
     return nullptr;

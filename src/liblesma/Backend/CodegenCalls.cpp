@@ -1273,6 +1273,12 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
   if (receiver->getType()->is(BaseType::TY_ARRAY)) {
     return callListMethodByName(result, span, receiver, methodName, args);
   }
+  if (methodName == "str" && args.empty() && hasStructuralText(receiver->getType())) {
+    // `value.str()` for a `T: Display` bound to a tuple or an enum: the text the compiler writes.
+    auto text = emitStructuralText(span, receiver, pointeeOrSelf(receiver->getType()));
+    releaseOwnedTemporary(receiver);
+    return text;
+  }
 
   lesma::Type* receiverType = receiver->getType();
   receiverType = pointeeOrSelf(receiverType);

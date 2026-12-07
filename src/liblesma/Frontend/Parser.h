@@ -73,6 +73,10 @@ public:
   auto setSkipFunctionBodies(bool skip) -> void { skipFunctionBodies = skip; }
   /** The alias the `thread` module has in a unit that uses `async` or `await`. */
   static constexpr std::string_view ASYNC_MODULE_ALIAS = "__async";
+  /** The hidden loop variable of `for k, v in xs`, which the names take apart. */
+  static constexpr std::string_view FOR_ITEM_NAME = "__for_item";
+  /** The hidden names `a, b = b, a` holds its values in (`__value0`, ...). */
+  static constexpr std::string_view PARALLEL_VALUE_PREFIX = "__value";
   /** The variable holding an async function's task. */
   static constexpr std::string_view ASYNC_TASK_NAME = "__task";
 
@@ -226,6 +230,8 @@ private:
   auto parseVarDecl(bool fieldIsPrivate = false, bool fieldIsStatic = false)
       -> std::unique_ptr<VarDecl>;
   auto parseAssignment() -> std::unique_ptr<Statement>;
+  auto parseAssignmentTarget() -> std::unique_ptr<Expression>;
+  auto parseParallelAssignment(std::unique_ptr<Expression> first) -> std::unique_ptr<Statement>;
   auto parseBreak() -> std::unique_ptr<Statement>;
   auto parseContinue() -> std::unique_ptr<Statement>;
   auto parseReturn() -> std::unique_ptr<Statement>;

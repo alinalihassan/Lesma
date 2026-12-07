@@ -1549,30 +1549,57 @@ auto Parser::parseWhile() -> std::unique_ptr<Statement> {
 auto Parser::parseFor() -> std::unique_ptr<Statement> {
   auto loc = peek()->span;
   consume(TokenType::FOR);
-  auto* identifier = consume(TokenType::IDENTIFIER);
+  std::vector<std::unique_ptr<Literal>> names;
+  do {
+    auto* identifier = consume(TokenType::IDENTIFIER);
+    names.push_back(
+        std::make_unique<Literal>(identifier->span, identifier->lexeme, identifier->type));
+  } while (advanceIfMatchAny<TokenType::COMMA>());
   consume(TokenType::IN);
   skipNewlines();
   auto iterable = parseExpression();
   auto block = parseBlock();
-  auto var = std::make_unique<Literal>(identifier->span, identifier->lexeme, identifier->type);
-  return std::make_unique<ForIn>(llvm::SMRange{loc.Start, block->getEnd()}, std::move(var),
-                                 std::move(iterable), std::move(block));
+  llvm::SMRange const span{loc.Start, block->getEnd()};
+  if (names.size() == 1U) {
+    return std::make_unique<ForIn>(span, std::move(names.front()), std::move(iterable),
+                                   std::move(block));
+  }
+  // `for k, v in xs` is `for item in xs { let k, v = item ... }`: the item is a hidden name at
+  // the start of the names (no width, so the names keep their own hover and definition).
+  llvm::SMRange const itemSpan{names.front()->getStart(), names.front()->getStart()};
+  llvm::SMRange const namesSpan{names.front()->getStart(), names.back()->getEnd()};
+  auto destructure = std::make_unique<VarDecl>(
+      namesSpan, std::move(names), nullptr,
+      std::make_unique<Literal>(itemSpan, std::string{FOR_ITEM_NAME}, TokenType::IDENTIFIER),
+      false);
+  destructure->setDeclaresLoopNames();
+  return std::make_unique<ForIn>(
+      span, std::make_unique<Literal>(itemSpan, std::string{FOR_ITEM_NAME}, TokenType::IDENTIFIER),
+      std::move(iterable), std::move(block), std::move(destructure));
 }
 
-auto Parser::parseAssignment() -> std::unique_ptr<Statement> {
+auto Parser::parseAssignmentTarget() -> std::unique_ptr<Expression> {
   // `*p = v` stores through a raw pointer: the target is a dereference.
-  auto identifier = checkAny<TokenType::STAR, TokenType::POWER>() ? parseUnary() : parsePostfix();
+  auto target = checkAny<TokenType::STAR, TokenType::POWER>() ? parseUnary() : parsePostfix();
 
-  auto* literalPtr = llvm::dyn_cast_if_present<Literal>(identifier.get());
-  auto* dotOpPtr = llvm::dyn_cast_if_present<DotOp>(identifier.get());
-  auto* subscriptPtr = llvm::dyn_cast_if_present<SubscriptOp>(identifier.get());
-  auto* derefPtr = llvm::dyn_cast_if_present<UnaryOp>(identifier.get());
+  auto* literalPtr = llvm::dyn_cast_if_present<Literal>(target.get());
+  auto* dotOpPtr = llvm::dyn_cast_if_present<DotOp>(target.get());
+  auto* subscriptPtr = llvm::dyn_cast_if_present<SubscriptOp>(target.get());
+  auto* derefPtr = llvm::dyn_cast_if_present<UnaryOp>(target.get());
 
   if ((literalPtr == nullptr || literalPtr->getType() != TokenType::IDENTIFIER) &&
       dotOpPtr == nullptr && subscriptPtr == nullptr &&
       (derefPtr == nullptr || derefPtr->getOperator() != TokenType::STAR)) {
-    throw ParserError(identifier->getSpan(), "Expected identifier, field access, subscript, or "
-                                             "pointer dereference for assignment");
+    throw ParserError(target->getSpan(), "Expected identifier, field access, subscript, or "
+                                         "pointer dereference for assignment");
+  }
+  return target;
+}
+
+auto Parser::parseAssignment() -> std::unique_ptr<Statement> {
+  auto identifier = parseAssignmentTarget();
+  if (check(TokenType::COMMA)) {
+    return parseParallelAssignment(std::move(identifier));
   }
 
   if (checkAssignmentOperator(0)) {
@@ -1586,6 +1613,50 @@ auto Parser::parseAssignment() -> std::unique_ptr<Statement> {
   }
 
   error(peek(), fmt::format("Unsupported assignment operator: {}", peek()->lexeme));
+}
+
+auto Parser::parseParallelAssignment(std::unique_ptr<Expression> first)
+    -> std::unique_ptr<Statement> {
+  // `a, b = b, a`: the targets, then the values (several, or one tuple).
+  std::vector<std::unique_ptr<Expression>> targets;
+  targets.push_back(std::move(first));
+  while (advanceIfMatchAny<TokenType::COMMA>()) {
+    targets.push_back(parseAssignmentTarget());
+  }
+  llvm::SMLoc const start = targets.front()->getStart();
+  llvm::SMRange const targetsSpan{start, targets.back()->getEnd()};
+  if (!check(TokenType::EQUAL)) {
+    throw ParserError(peek()->span, fmt::format("Assigning to several targets needs `=`, found {}",
+                                                peek()->lexeme));
+  }
+  advance();
+  skipNewlines();
+  std::vector<std::unique_ptr<Expression>> values;
+  values.push_back(parseExpression());
+  while (advanceIfMatchAny<TokenType::COMMA>()) {
+    skipNewlines();
+    values.push_back(parseExpression());
+  }
+  llvm::SMLoc const end = values.back()->getEnd();
+  std::unique_ptr<Expression> rhs;
+  if (values.size() == 1U) {
+    rhs = std::move(values.front());
+  } else {
+    llvm::SMRange const valuesSpan{values.front()->getStart(), end};
+    rhs = std::make_unique<TupleLiteral>(valuesSpan, std::move(values));
+  }
+  consumeNewlineOrBlockEnd();
+  // Each target is assigned from a hidden name holding its value, so every value is evaluated
+  // before any target changes. The names are local to the statement.
+  std::vector<std::unique_ptr<Literal>> valueNames;
+  for (size_t i = 0; i < targets.size(); ++i) {
+    llvm::SMRange const at{targets[i]->getStart(), targets[i]->getStart()};
+    valueNames.push_back(std::make_unique<Literal>(
+        at, std::string{PARALLEL_VALUE_PREFIX} + std::to_string(i), TokenType::IDENTIFIER));
+  }
+  return std::make_unique<Assignment>(
+      llvm::SMRange{start, end}, std::make_unique<TupleLiteral>(targetsSpan, std::move(targets)),
+      TokenType::EQUAL, std::move(rhs), std::move(valueNames));
 }
 
 auto Parser::parseBreak() -> std::unique_ptr<Statement> {

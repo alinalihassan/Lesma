@@ -117,7 +117,7 @@ missing: null
 literal: ${name}
 ```
 
-You can interpolate strings, numbers, `bool`s, lists of those, optionals of those (`null` prints as `null`), and values of any class or enum that implements the `Display` trait, whose `str()` method supplies the text. A union, a dict or a class without `Display` is rejected with "Unsupported type in string interpolation". See [Traits and Generics](/docs/language/traits-generics) for implementing `Display`.
+You can interpolate strings, numbers, `bool`s, enums, values of any class that implements the `Display` trait (whose `str()` method supplies the text), lists, dicts and tuples of those, and optionals of those (`null` prints as `null`). Inside a list, dict, tuple or enum payload, strings are quoted: `"${("a", 1)}"` is `("a", 1)`. A union or a class without `Display` is rejected with "Unsupported type in string interpolation". See [Traits and Generics](/docs/language/traits-generics) for implementing `Display`.
 
 ## Lists, dicts and tuples
 
