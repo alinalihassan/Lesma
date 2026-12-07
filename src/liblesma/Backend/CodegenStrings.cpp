@@ -438,6 +438,8 @@ auto Codegen::getOrCreateStrLiteralFunction(llvm::SMRange span, lesma::Type* str
       llvm::FunctionType::get(builder->getPtrTy(), {builder->getPtrTy(), builder->getInt64Ty()},
                               false),
       llvm::GlobalValue::InternalLinkage, codegen::runtime::STR_LITERAL, *theModule);
+  // Inlined, it would be the same ~16 instructions per literal again for an optimized build.
+  fn->addFnAttr(llvm::Attribute::NoInline);
   return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
     builder->CreateRet(
         emitBoxedStrWithCstrField(span, fn->getArg(0), strClass, fn->getArg(1))->getLlvmValue());
