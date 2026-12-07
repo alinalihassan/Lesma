@@ -249,7 +249,7 @@ jobs:
             echo "LESMA_LLVM_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-llvm.sh --prefix)"
             echo "LESMA_WASM_RUNTIME_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-wasm-runtime.sh --prefix)"
             echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
-            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -v $CCACHE_DIR:/ccache -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=500M -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=4 -e CMAKE_BUILD_PARALLEL_LEVEL=4 -e LESMA_RELEASE_VERSION -w /src lesma-linux"
+            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -v $CCACHE_DIR:/ccache -e CCACHE_DIR=/ccache -e CCACHE_MAXSIZE=500M -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=$(nproc) -e CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) -e LESMA_RELEASE_VERSION -w /src lesma-linux"
           } >> "$GITHUB_ENV"
           # The image copies extra CA certificates from the host for scripts/linux.sh; none here.
           touch tools/linux/host-ca.pem
