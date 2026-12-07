@@ -31,7 +31,8 @@ concurrency:
 jobs:
   site:
     name: Build and deploy
-    runs-on: ubuntu-latest
+    # Avrea's runners, as ci.yaml's.
+    runs-on: avrea-ubuntu-24.04-8-vcpu
     env:
       HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-binary-cache
@@ -128,8 +129,6 @@ jobs:
 
       - name: Build LLVM for Emscripten
         if: steps.web.outputs.cache-hit != 'true' && steps.web-llvm.outputs.cache-hit != 'true'
-        env:
-          LESMA_LLVM_JOBS: 4
         run: ./scripts/build-web.sh llvm
 
       - name: Save LLVM for Emscripten
