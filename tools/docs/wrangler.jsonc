@@ -1,0 +1,19 @@
+// The docs site and playground on Cloudflare: a Worker with only static assets (no script), so it
+// runs on the free plan. The playground compiles and runs programs in the browser
+// (public/lesma, from scripts/build-web.sh --install). Deployed by .github/workflows/docs.yaml.
+{
+  "$schema": "https://unpkg.com/wrangler@4/config-schema.json",
+  "name": "lesma-docs",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./build/client",
+    // Every page is prerendered; anything else gets React Router's SPA fallback (`bun run build`
+    // copies it to 404.html), with a 404 status.
+    "not_found_handling": "404-page"
+  },
+  // Pull requests upload a version with a preview URL (<alias>-lesma-docs.<subdomain>.workers.dev).
+  "workers_dev": true,
+  "preview_urls": true
+  // To serve the site from your own domain (its zone must be in the same Cloudflare account):
+  // "routes": [{ "pattern": "lesma-lang.com", "custom_domain": true }]
+}

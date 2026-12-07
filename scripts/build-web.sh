@@ -145,5 +145,7 @@ if [ "${1:-}" = "--install" ]; then
   rm -rf "${PLAYGROUND}"
   mkdir -p "${PLAYGROUND}"
   cp "${DIST}"/* "${PLAYGROUND}/"
+  # The page loads the gzipped compiler the index names (lesma.wasm.gz).
+  rm "${PLAYGROUND}/lesma.wasm"
   echo "Installed the compiler for the web in ${PLAYGROUND}"
 fi

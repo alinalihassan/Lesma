@@ -6,9 +6,7 @@ The playground UI lives in this app at [`/playground`](./app/routes/playground.t
 
 ### Shipping
 
-The Vite build (`bun run build`) is only **browser assets**. Production ships **`tools/playground/Dockerfile`** (or `bun run dev` / `wrangler deploy` there): one process serves `build/client` **and** **`/api`** (`lesma run`, compile, `lesma-lsp`). Use **`tools/playground/wrangler.jsonc`** on Cloudflare (Workers + **Containers**).
-
-**Running programs needs no server:** the playground compiles and runs them in the page with the compiler built for the web, which must be in `public/lesma/` (`scripts/build-web.sh --install` from the repository root; the directory is not checked in). A static `build/client` is enough for that; the server is only what the editor's LSP features talk to. Programs need 64-bit WebAssembly memories (Chrome/Edge 133+, Firefox 134+; not Safari, where Run reports that).
+The site is static: `bun run build` writes prerendered pages and the SPA to `build/client`, and the playground compiles and runs programs in the page with the compiler built for the web, which must be in `public/lesma/` (`scripts/build-web.sh --install` from the repository root; the directory is not checked in; the compiler is `lesma.wasm.gz`, which `compiler.mjs` unpacks). Programs need 64-bit WebAssembly memories (Chrome/Edge 133+, Firefox 134+; not Safari, where Run reports that). Only the editor's LSP features (hover, diagnostics while typing) talk to a server (`tools/playground`), which is not deployed: without it they are off.
 
 ## Commands
 
@@ -19,19 +17,11 @@ From `tools/docs`:
 - `bun run build` — production client build under `build/client/` (prerendered HTML + SPA assets).
 - `bun run types:check` — React Router typegen, MDX codegen, and `tsc`.
 - `bun run examples:check` — compiles and runs every Lesma code block in `content/` with the compiler in `build/Debug` (or `LESMA=<path>`). Each block must be a complete program; mark the exceptions ```` ```les nocheck ````. Those are also the blocks that get a **Run** button on the site.
-- **`bun run deploy:cloudflare`** — runs **`deploy:cloudflare`** in `tools/playground` (Workers + **Containers** with the unified image).
-- **`bun run dev:cloudflare`** — `wrangler dev` from `tools/playground`.
+- `bun run deploy:cloudflare` — deploys `build/client` with [`wrangler.jsonc`](./wrangler.jsonc) (needs `wrangler login` or `CLOUDFLARE_API_TOKEN`). CI does this on every push to `dev`.
 
 ## Cloudflare
 
-Do **not** deploy this folder alone as a static-only Worker for the main site. Use **`tools/playground/wrangler.jsonc`**, which runs the Docker image that serves:
-
-- docs + playground SPA at `/` (playground at `/playground`)
-- compiler API + LSP at `/api`
-
-1. `cd tools/playground && bun install`
-2. `npx wrangler login`
-3. From `tools/docs`: `bun run deploy:cloudflare` (delegates to `tools/playground`), or run `bun run deploy:cloudflare` directly in `tools/playground`.
+[`wrangler.jsonc`](./wrangler.jsonc) deploys `build/client` as a Worker with only static assets (free plan; each file at most 25 MiB). [`.github/workflows/docs.yaml`](../../.github/workflows/docs.yaml) builds the compiler for the web and the site, deploys on every push to `dev`, and uploads a preview version (`pr-<number>-lesma-docs.<subdomain>.workers.dev`) for pull requests that touch the site. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (permission *Workers Scripts: Edit*) and `CLOUDFLARE_ACCOUNT_ID`; without them it only builds. A custom domain is a `routes` entry in `wrangler.jsonc`.
 
 ## Structure
 

@@ -126,14 +126,131 @@ jobs:
         working-directory: ${{github.workspace}}/build/Release
         run: ctest -C ${{env.BUILD_TYPE}} --rerun-failed --output-on-failure
 
+      # Every runnable example in the docs compiles and runs (tools/docs/scripts/check-examples.py).
+      - name: Check the docs examples
+        env:
+          LESMA: build/Release/lesma
+        run: python3 tools/docs/scripts/check-examples.py
+
       - name: Package Artifact
         working-directory: ${{github.workspace}}/build/Release
         run: ninja package
 
       - uses: actions/upload-artifact@v7
         with:
-          name: lesma-macos
+          name: lesma-macos-arm64
           path: ${{github.workspace}}/build/Release/Lesma*.tar.gz
+
+  # Linux archives, built in the Debian bookworm image of tools/linux/Containerfile (as
+  # scripts/linux.sh does locally), so the compiler runs on glibc 2.36 and newer.
+  linux:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TOOLCHAIN_DIR: ${{ github.workspace }}/../toolchain
+      VCPKG_CACHE_DIR: ${{ github.workspace }}/../vcpkg-binary-cache
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Unshallow vcpkg submodule
+        run: git -C vcpkg fetch --unshallow
+
+      - name: Set the release version
+        if: ${{ inputs.version }}
+        env:
+          VERSION: ${{ inputs.version }}
+        run: ./scripts/set-version.sh "$VERSION"
+
+      - name: Locate the toolchains
+        run: |
+          mkdir -p "$TOOLCHAIN_DIR" "$VCPKG_CACHE_DIR"
+          {
+            echo "LESMA_LLVM_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-llvm.sh --prefix)"
+            echo "LESMA_WASM_RUNTIME_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-wasm-runtime.sh --prefix)"
+            echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
+            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=4 -e CMAKE_BUILD_PARALLEL_LEVEL=4 -e LESMA_VERSION_CHECK -w /src lesma-linux"
+          } >> "$GITHUB_ENV"
+          # The image copies extra CA certificates from the host for scripts/linux.sh; none here.
+          touch tools/linux/host-ca.pem
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the toolchain image
+        uses: docker/build-push-action@v6
+        with:
+          context: tools/linux
+          file: tools/linux/Containerfile
+          tags: lesma-linux
+          load: true
+          cache-from: type=gha,scope=lesma-linux-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=lesma-linux-${{ matrix.arch }}
+
+      # The pinned LLVM/LLD: about an hour to build, so saved as soon as it is built.
+      - name: Restore the LLVM toolchain
+        id: llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LESMA_LLVM_PREFIX }}
+          key: llvm-Linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-llvm.sh') }}
+
+      - name: Build LLVM and LLD
+        if: steps.llvm.outputs.cache-hit != 'true'
+        run: $IN_IMAGE tools/linux/ci.sh toolchain
+
+      - name: Save the LLVM toolchain
+        if: steps.llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LESMA_LLVM_PREFIX }}
+          key: ${{ steps.llvm.outputs.cache-primary-key }}
+
+      - name: Restore the WebAssembly runtime
+        id: wasm-runtime
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
+          key: wasm-runtime-linux-${{ matrix.arch }}-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
+
+      - name: Build the WebAssembly runtime
+        if: steps.wasm-runtime.outputs.cache-hit != 'true'
+        run: $IN_IMAGE tools/linux/ci.sh wasm
+
+      - name: Save the WebAssembly runtime
+        if: steps.wasm-runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.LESMA_WASM_RUNTIME_PREFIX }}
+          key: ${{ steps.wasm-runtime.outputs.cache-primary-key }}
+
+      - name: Restore vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_CACHE_DIR }}
+          key: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-linux-${{ matrix.arch }}-${{ env.VCPKG_COMMIT }}-
+
+      - name: Build, test and package
+        env:
+          LESMA_VERSION_CHECK: ${{ inputs.version }}
+        run: $IN_IMAGE tools/linux/ci.sh build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lesma-linux-${{ matrix.arch }}
+          path: ${{ github.workspace }}/build/Release/Lesma*.tar.gz
 
   memory:
     name: Memory

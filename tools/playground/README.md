@@ -1,5 +1,7 @@
 # Lesma playground (Bun + Hono)
 
+> **Not deployed.** The docs site and playground are deployed as static assets (`tools/docs/wrangler.jsonc`, `.github/workflows/docs.yaml`): programs compile and run in the browser. This server is only needed for the editor's LSP features, and its Dockerfile still targets LLVM 21.
+
 Single package: **`src/`** is a [Hono](https://hono.dev/) server on Bun — HTTP API (`/api/*`), static SPA from the docs build, WebSocket bridge to `lesma-lsp`. **`worker.ts`** is the Cloudflare Worker entry (containers).
 
 The playground **UI** (Monaco, terminal, Redux) is part of **`tools/docs`** (`app/playground/`) and ships as the `/playground` route in the same Vite bundle as the docs.
