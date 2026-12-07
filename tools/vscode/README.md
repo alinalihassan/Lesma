@@ -7,15 +7,15 @@ compiler repository.
 
 - Syntax highlighting for `.les`
 - Language configuration for auto-close and indent/dedent behavior
-- Native LSP integration via `lesma-lsp`
-- Document formatting for `.les` via `lesma-lsp`
+- Native LSP integration via `lesma lsp`
+- Document formatting for `.les` via `lesma lsp`
 - Commands for installing Lesma and running the active file
 
 ## Native language server
 
-The extension launches `lesma-lsp` over stdio. Set `lesma.compilerPath` to your
-`lesma` executable and the extension will resolve `lesma-lsp` from the same
-directory.
+The extension launches `lesma lsp` over stdio: the language server is part of
+the compiler. Set `lesma.compilerPath` to your `lesma` executable if it is not
+on your `PATH`.
 
 The extension registers as the document formatter for `.les` files through the
 language server's standard `textDocument/formatting` support. This makes
@@ -47,4 +47,4 @@ For local development in VS Code:
 ## Troubleshooting
 
 Open `Output -> Lesma Language Server` in VS Code. A healthy startup logs
-`lesma-lsp connected` after the server launches.
+`lesma lsp connected` after the server launches.

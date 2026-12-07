@@ -141,7 +141,7 @@ Repository tooling lives under `tools/`:
 
 - `tools/docs` contains the Fumadocs (Vite + React Router) documentation site, including the in-app playground at `/playground`, and is built into the **unified** container image.
 - `tools/playground` includes **`wrangler.jsonc`** + **`worker.ts`** + **`Dockerfile`** for **Cloudflare Workers + Containers**: one image serves the combined docs SPA at `/` (playground route included) and the compiler API at `/api`.
-- `tools/vscode` contains the VS Code extension that launches the native `lesma-lsp` server.
+- `tools/vscode` contains the VS Code extension that starts the language server (`lesma lsp`).
 - `tools/wasm` is the WebAssembly side: `lesma compile --target wasm app.les` builds a module that `node tools/wasm/run.mjs app.wasm` (or `runtime.mjs` in a page) runs, and `scripts/build-web.sh` builds the compiler itself for the browser, which is what the playground uses to compile and run programs with no server (`--install` puts it in `tools/docs/public/lesma`; `build/Web/dist/demo.html` is a minimal page).
 
 - To keep updated with releases, consider starring the project.
