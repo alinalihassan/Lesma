@@ -795,6 +795,8 @@ auto Codegen::callNamedFunction(
 
   const bool genericLambdaNeedsSpecialize =
       symbol->getOriginLambdaExpr() != nullptr && !symbol->getType()->getGenericParams().empty();
+  // What a generic lambda that captures is called with: the environment its variable holds.
+  llvm::Value* genericLambdaEnv = nullptr;
   if (symbol->getLlvmValue() == nullptr || genericLambdaNeedsSpecialize) {
     if (const FuncDecl* templateDecl = findTemplate(true)) {
       symbol = specializeTemplate(templateDecl);
@@ -802,10 +804,22 @@ auto Codegen::callNamedFunction(
       Value* lamSym = lamNode->getResolvedSymbol();
       if (lamSym != nullptr && lamSym->getType() != nullptr &&
           !lamSym->getType()->getGenericParams().empty()) {
+        Value* lambdaVariable = symbol;
         std::unordered_map<std::string, lesma::Type*> bindingEnv = freeCallGenericEnvFromHint();
         symbol = specializeLambda(result, lamNode, localParamTypes,
                                   lamSym->getType()->getGenericParams(), explicitTypeArgs,
                                   bindingEnv.empty() ? nullptr : &bindingEnv);
+        if (symbol->getClosureCalleeUsesEnvParameter()) {
+          if (lambdaVariable->getLlvmValue() == nullptr ||
+              !lambdaVariable->getStoresFuncValuePair()) {
+            throw CodegenError(span, "Lambda {} has no environment here", functionName);
+          }
+          genericLambdaEnv =
+              builder->CreateLoad(builder->getPtrTy(),
+                                  builder->CreateStructGEP(getFuncValuePairLlvmType(),
+                                                           lambdaVariable->getLlvmValue(), 1U),
+                                  functionName + ".env");
+        }
       }
     }
   }
@@ -858,7 +872,7 @@ auto Codegen::callNamedFunction(
   }
 
   llvm::Value* callableValue = nullptr;
-  llvm::Value* loadedClosureEnv = nullptr;
+  llvm::Value* loadedClosureEnv = genericLambdaEnv;
   llvm::Value* loadedClosureUsesEnv = nullptr;
   if (callableLesmaType->is(BaseType::TY_CLASS)) {
     if (symbol->getConstructor() == nullptr ||

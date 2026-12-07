@@ -57,6 +57,7 @@ void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* nod
     destructure->accept(*this); // `for k, v in xs`: `let k, v = item`
   }
   deferStack.emplace_back();
+  loopBodyStarting = node->getBlock();
   node->getBlock()->accept(*this);
   scope = outerScope;
   finishLoopBody(bInc);
@@ -65,10 +66,9 @@ void Codegen::emitForInLoopIteration(llvm::Function* parentFct, const ForIn* nod
 }
 
 auto Codegen::finishLoopBody(llvm::BasicBlock* next) -> void {
-  // Fall-through paths (e.g. an if's false branch followed by i++) still need the per-iteration
-  // defer flush and the jump to \p next; break/continue already terminated their block.
+  // Fall-through paths (e.g. an if's false branch followed by i++) jump to \p next; the body ran
+  // their defers where it ended (visit(Compound)), break/continue terminated their block.
   if (builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator()) {
-    finishLoopDeferFrameIfAny();
     builder->CreateBr(next);
   }
   isBreak = false;
@@ -152,6 +152,7 @@ auto Codegen::visit(const While* node) -> std::unique_ptr<lesma::Value> {
   builder->SetInsertPoint(bLoop);
   size_t const deferDepthBeforeLoop = deferStack.size();
   deferStack.emplace_back();
+  loopBodyStarting = node->getBlock();
   result = node->getBlock()->accept(*this);
   finishLoopBody(bCond);
 
@@ -258,6 +259,14 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     iteratorValue = callMethodByName(result, node->getSpan(), iterable.get(), "iter");
     if (iteratorValue != nullptr && TypeUtils::isArcReferenceType(iteratorValue->getType())) {
       iteratorSlot = holdInTrackedSlot(iteratorValue.get(), "for.iter.slot");
+    } else if (iteratorValue != nullptr && iteratorValue->getArcOwnedValue() &&
+               iteratorValue->getType()->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+      // `iter() -> Iterator<int>`: the trait value holds the iterator object.
+      iteratorSlot = createAllocaInEntry(parentFct, builder->getPtrTy(), "for.iter.slot");
+      registerArcObjectPointerSlot(iteratorSlot);
+      builder->CreateStore(
+          builder->CreateExtractValue(iteratorValue->getLlvmValue(), {0U}, "for.iter.object"),
+          iteratorSlot);
     }
     // `next()` is called on this value every iteration: it must not count as an owned
     // temporary (the slot owns the iterator and releases it after the loop).
@@ -418,7 +427,9 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
   result = node->getValue()->accept(*this);
   getOrCreateLlvmType(result->getType());
   lesma::Type* actualType = result->getType();
-  if (declaredReturnType != nullptr && declaredReturnType->is(BaseType::TY_UNION) &&
+  // Into a union, or an object into the trait value the function returns.
+  if (declaredReturnType != nullptr &&
+      declaredReturnType->isOneOf({BaseType::TY_UNION, BaseType::TY_TRAIT_EXISTENTIAL}) &&
       actualType != nullptr && !actualType->isEqual(declaredReturnType)) {
     result = cast(result, node->getSpan(), result.get(), declaredReturnType);
     actualType = result != nullptr ? result->getType() : actualType;

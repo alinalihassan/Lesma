@@ -1,0 +1,85 @@
+// `iter()` may return the `Iterator<T>` trait instead of its own iterator class.
+class Countdown impl Iterable<int> {
+  var start: int
+
+  func iter() -> Iterator<int> {
+    return CountdownIter(self.start)
+  }
+}
+
+class CountdownIter impl Iterator<int> {
+  var current: int
+
+  func next() -> int? {
+    if self.current <= 0 {
+      return null
+    }
+    self.current -= 1
+    return self.current + 1
+  }
+}
+
+class Repeat<T> impl Iterable<T> {
+  var item: T
+  var times: int
+
+  func iter() -> Iterator<T> {
+    return RepeatIter<T>(self.item, self.times)
+  }
+}
+
+class RepeatIter<T> impl Iterator<T> {
+  var item: T
+  var left: int
+
+  func next() -> T? {
+    if self.left == 0 {
+      return null
+    }
+    self.left -= 1
+    return self.item
+  }
+}
+
+// Returns its own iterator class: calls through `Iterable<int>` still get an `Iterator<int>`.
+class Range2 impl Iterable<int> {
+  var end: int
+
+  func iter() -> CountdownIter {
+    return CountdownIter(self.end)
+  }
+}
+
+func total(xs: Iterable<int>) -> int {
+  var sum = 0
+  for x in xs {
+    sum += x
+  }
+  return sum
+}
+
+func firstOf(it: Iterator<str>) -> str {
+  return it.next() ?? "none"
+}
+
+func check(ok: bool, code: int) {
+  if !ok {
+    exit(code)
+  }
+}
+
+var seen: list<int> = []
+for n in Countdown(3) {
+  seen.push(n)
+}
+check(seen.len() == 3 and seen[0] == 3 and seen[2] == 1, 1)
+var words = ""
+for s in Repeat<str>("hi", 2) {
+  words += s
+}
+check(words == "hihi", 2)
+check(total(Countdown(4)) == 10, 3)
+check(total(Range2(3)) == 6, 4)
+check(firstOf(Repeat<str>("a", 1).iter()) == "a", 5)
+let it: Iterator<int> = Countdown(2).iter()
+check(it.next() ?? 0 == 2, 6)

@@ -1,0 +1,79 @@
+// A lambda declared with `let` calls itself by the variable's name.
+class Node {
+  var value: int
+  var children: list<Node>
+
+  func new(value: int, children: list<Node>) {
+    self.value = value
+    self.children = children
+  }
+}
+
+func check(ok: bool, code: int) {
+  if !ok {
+    exit(code)
+  }
+}
+
+func sumTree(root: Node, scale: int) -> int {
+  let walk = func(n: Node) -> int {
+    var total = n.value * scale
+    for c in n.children {
+      total += walk(c)
+    }
+    return total
+  }
+  return walk(root)
+}
+
+func countdown(n: int) -> list<int> {
+  var seen: list<int> = []
+  let go = func(k: int) {
+    if k < 0 {
+      return
+    }
+    seen.push(k)
+    let again = func() => go(k - 1)
+    again()
+  }
+  go(n)
+  return seen
+}
+
+func escaping() -> func(int) -> int {
+  let fact = func(k: int) -> int {
+    if k <= 1 {
+      return 1
+    }
+    return k * fact(k - 1)
+  }
+  return fact
+}
+
+func genericDepth() -> int {
+  let scale = 3
+  let depth = func<T>(value: T, n: int) -> int {
+    if n == 0 {
+      return scale
+    }
+    return depth(value, n - 1) + 1
+  }
+  return depth("a", 2) + depth(1, 1)
+}
+
+let fib = func(k: int) -> int {
+  if k < 2 {
+    return k
+  }
+  return fib(k - 1) + fib(k - 2)
+}
+
+let none: list<Node> = []
+let tree = Node(1, [Node(2, none), Node(3, [Node(4, none)])])
+check(sumTree(tree, 10) == 100, 1)
+let down = countdown(3)
+check(down.len() == 4 and down[0] == 3 and down[3] == 0, 2)
+let factorial = escaping()
+check(factorial(6) == 720, 3)
+check(genericDepth() == 9, 4)
+check(fib(10) == 55, 5)

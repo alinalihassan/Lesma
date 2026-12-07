@@ -128,8 +128,8 @@ The check is deliberately simple, so you can predict it:
   one. A branch that ends in `return`, `break`, `continue` or `exit(...)` does not count against
   it.
 - A loop body may not run at all, so what is assigned only inside a loop has no value after it.
-- A lambda copies the variables it uses when it is created, so they need their values at that
-  point.
+- A lambda can read the variables it uses whenever it is called, so they need their values
+  where the lambda is created.
 - A named function can be called from anywhere, so it cannot use a variable of the code around
   it that was declared without a value. Give such a variable its value where it is declared.
 

@@ -1,0 +1,13 @@
+// A `var` has no value in its own initializer (and may be reassigned later): only a `let`
+// lambda can call itself.
+func f() -> int {
+  var g = func(n: int) -> int {
+    if n == 0 {
+      return 0
+    }
+    return g(n - 1)
+  }
+  return g(3)
+}
+
+print(f())
