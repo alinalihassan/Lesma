@@ -495,9 +495,9 @@ class FuncDecl;
 struct EnumValueDecl {
   std::string name;
   llvm::SMRange span;
-  std::vector<std::unique_ptr<TypeExpr>> payloadTypes;
-  std::vector<CommentTrivia> leadingComments;
-  std::optional<CommentTrivia> trailingComment;
+  std::vector<std::unique_ptr<TypeExpr>> payloadTypes{};
+  std::vector<CommentTrivia> leadingComments{};
+  std::optional<CommentTrivia> trailingComment{};
   unsigned extraBlankLinesBefore = 0;
 
   [[nodiscard]] auto getPayloadTypes() const -> NodeList<TypeExpr> { return payloadTypes; }

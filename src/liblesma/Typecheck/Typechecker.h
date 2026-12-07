@@ -280,8 +280,8 @@ class Typechecker final : public ASTVisitor {
   auto insertBlockLocalSymbol(std::unique_ptr<Value> symbol) -> void;
   struct BlockDeclarations {
     SymbolTable* scope = nullptr;
-    std::vector<Value*> declared;
-    std::vector<Value*> shadowed;
+    std::vector<Value*> declared{};
+    std::vector<Value*> shadowed{};
   };
   std::vector<BlockDeclarations> blockDeclarations;
   /** Bindings of finished blocks, hidden until the unit is checked (codegen needs them). */
@@ -773,12 +773,12 @@ class Typechecker final : public ASTVisitor {
                                       std::string_view targetKind);
   /** How the diagnostics of an assignment name its target. */
   struct AssignmentTarget {
-    std::string_view kind;
-    std::string_view description;
-    std::string_view compoundDescription;
-    std::string_view notOptionalMessage;
+    std::string_view kind{};
+    std::string_view description{};
+    std::string_view compoundDescription{};
+    std::string_view notOptionalMessage{};
     /** For a variable: its name, which the missing-optional error names. */
-    std::string_view variableName;
+    std::string_view variableName{};
   };
   /** Rejects `x.f = v` (and compound forms) on a `let` field outside its class's constructor. */
   auto rejectImmutableFieldAssignment(const Assignment* node, const DotOp* lhs) const -> void;

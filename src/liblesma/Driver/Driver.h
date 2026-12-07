@@ -41,7 +41,7 @@ struct Options {
   bool timer = false;
   /** When sourceType is STRING, used as the logical file path (imports, diagnostics). LSP sets
    *  this to the open document's filesystem path. */
-  std::string implicitFilePath;
+  std::string implicitFilePath{};
   /** Debug (unoptimized, the CLI's default) or release (`--release`, optimized). */
   BuildProfile profile = BuildProfile::Debug;
   /** Emit DWARF debug info in object files (compile subcommand). */
@@ -55,17 +55,17 @@ struct Options {
   /** Print LLVM's per-pass timing report to stderr. */
   bool timePasses = false;
   /** Write a Chrome trace (chrome://tracing, ui.perfetto.dev) of the compile here; empty: off. */
-  std::string timeTraceFile;
+  std::string timeTraceFile{};
   /** Build AnalysisResult::index (symbol occurrences for the LSP). `run`/`compile` skip it. */
   bool buildIndex = true;
   /** `lesma build-stdlib-objects`: compile the stdlib modules the program imports into this
    *  directory instead of running or linking the program. */
-  std::string writeStdlibObjectsTo;
+  std::string writeStdlibObjectsTo{};
   /** JIT runs: arguments after the source file, passed to the program's `main` (its argv[0] is
    *  the source file). */
-  std::vector<std::string> programArgs;
+  std::vector<std::string> programArgs{};
   /** `--target`: empty for the host, or a name Codegen::targetPlatformNamed knows (`wasm`). */
-  std::string target;
+  std::string target{};
   /** Leave the stdlib's non-generic function bodies unchecked, since the stdlib's shipped
    *  objects supply their code (Typechecker::skipStdlibFunctionBodies). compileProgram sets it
    *  when those objects are used, and clears allowSkippingStdlibBodies if it has to start over. */

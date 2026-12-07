@@ -493,6 +493,8 @@ struct ActiveCallSite {
   const FuncCall* call = nullptr;
   const Expression* receiver = nullptr;
   unsigned spanLength = 0U;
+  /** Position in the walk, which orders calls with equal spans. */
+  size_t order = 0U;
 };
 
 struct CallableCandidate {
@@ -840,9 +842,15 @@ auto findActiveCallSites(const AnalysisView& analysis, unsigned offset)
       analysis.ast, nullptr,
       [&](const Expression* expr) -> bool { return spanLength(expr).has_value(); },
       [&](const FuncCall* call, const Expression* receiver) -> void {
-        sites.push_back({.call = call, .receiver = receiver, .spanLength = *spanLength(call)});
+        sites.push_back({.call = call,
+                         .receiver = receiver,
+                         .spanLength = *spanLength(call),
+                         .order = sites.size()});
       });
-  std::ranges::stable_sort(sites, {}, &ActiveCallSite::spanLength);
+  // Not stable_sort: libstdc++ 12's (the Linux builds) uses the deprecated get_temporary_buffer.
+  std::ranges::sort(sites, {}, [](const ActiveCallSite& site) -> std::pair<unsigned, size_t> {
+    return {site.spanLength, site.order};
+  });
   return sites;
 }
 
