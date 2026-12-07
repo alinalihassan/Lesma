@@ -17,11 +17,11 @@ From `tools/docs`:
 - `bun run build` — production client build under `build/client/` (prerendered HTML + SPA assets).
 - `bun run types:check` — React Router typegen, MDX codegen, and `tsc`.
 - `bun run examples:check` — compiles and runs every Lesma code block in `content/` with the compiler in `build/Debug` (or `LESMA=<path>`). Each block must be a complete program; mark the exceptions ```` ```les nocheck ````. Those are also the blocks that get a **Run** button on the site.
-- `bun run deploy:cloudflare` — deploys `build/client` with [`wrangler.jsonc`](./wrangler.jsonc) (needs `wrangler login` or `CLOUDFLARE_API_TOKEN`). CI does this on every push to `dev`.
+- `bun run deploy:cloudflare` — deploys `build/client` with [`wrangler.jsonc`](./wrangler.jsonc) (needs `wrangler login` or `CLOUDFLARE_API_TOKEN`). CI does this on every push to `main`.
 
 ## Cloudflare
 
-[`wrangler.jsonc`](./wrangler.jsonc) deploys `build/client` as a Worker with only static assets (free plan; each file at most 25 MiB). [`.github/workflows/docs.yaml`](../../.github/workflows/docs.yaml) builds the compiler for the web and the site, deploys on every push to `dev`, and uploads a preview version (`pr-<number>-lesma-docs.<subdomain>.workers.dev`) for pull requests that touch the site. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (permission *Workers Scripts: Edit*) and `CLOUDFLARE_ACCOUNT_ID`; without them it only builds. It serves lesma.dev and www.lesma.dev (`routes` in `wrangler.jsonc`).
+[`wrangler.jsonc`](./wrangler.jsonc) deploys `build/client` as a Worker with only static assets (free plan; each file at most 25 MiB). [`.github/workflows/docs.yaml`](../../.github/workflows/docs.yaml) builds the compiler for the web and the site, deploys on every push to `main` (pushes to `dev` only build and check it), and uploads a preview version (`pr-<number>-lesma-docs.<subdomain>.workers.dev`) for pull requests that touch the site. It needs the repository secrets `CLOUDFLARE_API_TOKEN` (permission *Workers Scripts: Edit*) and `CLOUDFLARE_ACCOUNT_ID`; without them it only builds. It serves lesma.dev and www.lesma.dev (`routes` in `wrangler.jsonc`).
 
 ## Structure
 
