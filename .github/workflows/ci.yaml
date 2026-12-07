@@ -5,21 +5,17 @@ on:
     branches: [ main, dev ]
   pull_request:
     branches: [ main, dev ]
-  # The release workflow (release.yaml) runs this whole workflow on the commit it releases, with the
-  # version it is about to tag, and publishes the archives the build job uploads.
-  workflow_call:
-    inputs:
-      version:
-        description: Version to build (written into vcpkg.json before configuring)
-        type: string
-        required: false
-        default: ''
 
-# A new push to a pull request cancels its previous run; pushes to branches and release runs
-# (workflow_dispatch through release.yaml) always finish.
+# A new push to a pull request cancels its previous run. Pushes to a branch run one at a time and
+# always finish (a newer push waiting replaces an older one waiting), so each release run sees the
+# tag the previous one made.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read
 
 env:
   BUILD_TYPE: Release
@@ -27,6 +23,43 @@ env:
   CXX: clang++
 
 jobs:
+  # Every push to dev that changes what ships is released (scripts/release.py): the version comes
+  # from the pull requests merged since the latest tag, the builds below are made with it, and the
+  # release job tags and publishes them once everything passed. On a pull request it previews the
+  # release merging it would make.
+  version:
+    name: Release plan
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Only a release depends on the plan: elsewhere it is a preview and cannot fail the run.
+      - name: Plan the release
+        id: plan
+        continue-on-error: ${{ github.event_name != 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          ./scripts/release.py --notes notes.md --github-output plan.txt ${PR:+--pr "$PR"}
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/dev ]; then
+            cat plan.txt >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: ignore
+
   toolchain:
     name: LLVM toolchain
     runs-on: macos-latest
@@ -56,7 +89,7 @@ jobs:
 
   build:
     name: Build
-    needs: toolchain
+    needs: [ version, toolchain ]
     runs-on: macos-latest
 
     steps:
@@ -110,22 +143,18 @@ jobs:
       - name: Bootstrap vcpkg
         run: ./vcpkg/bootstrap-vcpkg.sh
 
-      - name: Set the release version
-        if: ${{ inputs.version }}
-        env:
-          VERSION: ${{ inputs.version }}
-        run: ./scripts/set-version.sh "$VERSION"
-
       - name: Configure
+        env:
+          LESMA_RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: cmake --preset Release_Dist_CI
 
       - name: Build
         run: cmake --build --preset Release_Dist_CI
 
       - name: Check the release version
-        if: ${{ inputs.version }}
+        if: needs.version.outputs.release == 'true'
         env:
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: test "$(./build/Release/lesma --version)" = "$VERSION"
 
       - name: Test
@@ -151,6 +180,7 @@ jobs:
   # scripts/linux.sh does locally), so the compiler runs on glibc 2.36 and newer.
   linux:
     name: Linux (${{ matrix.arch }})
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -173,12 +203,6 @@ jobs:
       - name: Unshallow vcpkg submodule
         run: git -C vcpkg fetch --unshallow
 
-      - name: Set the release version
-        if: ${{ inputs.version }}
-        env:
-          VERSION: ${{ inputs.version }}
-        run: ./scripts/set-version.sh "$VERSION"
-
       - name: Locate the toolchains
         run: |
           mkdir -p "$TOOLCHAIN_DIR" "$VCPKG_CACHE_DIR"
@@ -186,7 +210,7 @@ jobs:
             echo "LESMA_LLVM_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-llvm.sh --prefix)"
             echo "LESMA_WASM_RUNTIME_PREFIX=$(LESMA_TOOLCHAIN_DIR="$TOOLCHAIN_DIR" ./scripts/build-wasm-runtime.sh --prefix)"
             echo "VCPKG_COMMIT=$(git -C vcpkg rev-parse HEAD)"
-            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=4 -e CMAKE_BUILD_PARALLEL_LEVEL=4 -e LESMA_VERSION_CHECK -w /src lesma-linux"
+            echo "IN_IMAGE=docker run --rm -v $GITHUB_WORKSPACE:/src -v $TOOLCHAIN_DIR:/toolchain -v $VCPKG_CACHE_DIR:/vcpkg-cache -e LESMA_TOOLCHAIN_DIR=/toolchain -e VCPKG_DEFAULT_BINARY_CACHE=/vcpkg-cache -e LESMA_LLVM_JOBS=4 -e CMAKE_BUILD_PARALLEL_LEVEL=4 -e LESMA_RELEASE_VERSION -w /src lesma-linux"
           } >> "$GITHUB_ENV"
           # The image copies extra CA certificates from the host for scripts/linux.sh; none here.
           touch tools/linux/host-ca.pem
@@ -250,7 +274,7 @@ jobs:
 
       - name: Build, test and package
         env:
-          LESMA_VERSION_CHECK: ${{ inputs.version }}
+          LESMA_RELEASE_VERSION: ${{ needs.version.outputs.version }}
         run: $IN_IMAGE tools/linux/ci.sh build
 
       - uses: actions/upload-artifact@v7
@@ -310,3 +334,55 @@ jobs:
           LESMA_TEST_TIMEOUT: 5
           LESMA_TEST_COMPILE: 1
         run: ./scripts/run_tests.sh build/Debug_Asan/lesma
+
+  release:
+    name: Release
+    needs: [ version, build, linux, memory ]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download the archives and notes
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksum the archives
+        working-directory: dist
+        run: sha256sum Lesma-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      # The tag is the commit CI built and tested; nothing is committed for a release.
+      - name: Tag the release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "Lesma $VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/v$VERSION"
+
+      - name: Publish the GitHub release
+        run: |
+          mv dist/notes.md notes.md
+          gh release create "v$VERSION" dist/Lesma-*.tar.gz dist/SHA256SUMS --verify-tag \
+            --title "Lesma $VERSION" --notes-file notes.md
+
+      # `main` is the latest release: the install command in the README and the docs fetches
+      # get-lesma.sh from it.
+      - name: Move main to the release
+        run: |
+          git fetch origin main
+          if git merge-base --is-ancestor FETCH_HEAD "$GITHUB_SHA"; then
+            git push origin "$GITHUB_SHA:refs/heads/main"
+          else
+            echo "::warning::main is not an ancestor of v$VERSION; left as it is"
+          fi

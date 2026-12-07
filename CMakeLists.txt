@@ -30,10 +30,29 @@ endif ()
 add_feature_option(LESMA_USE_MIMALLOC "mimalloc" "Use mimalloc as the allocator of the lesma executable" ${LESMA_USE_MIMALLOC_DEFAULT})
 option(LESMA_PREBUILD_STDLIB "Compile the stdlib's objects (debug and release) after linking the compiler" ON)
 
-# Get version from vcpkg
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json VCPKG_MANIFEST)
-string(JSON LESMA_VERSION GET ${VCPKG_MANIFEST} version)
-set(VERSION ${LESMA_VERSION})
+# The version `lesma --version` prints. Releases are git tags (vX.Y.Z) made by CI, which builds
+# them with $LESMA_RELEASE_VERSION; any other build reports the nearest release tag, as
+# `git describe` does (1.0.0, or 1.0.0-12-gabc1234 twelve commits later), or 0.0.0 without one.
+if (NOT "$ENV{LESMA_RELEASE_VERSION}" STREQUAL "")
+  set(LESMA_VERSION "$ENV{LESMA_RELEASE_VERSION}")
+else ()
+  execute_process(
+    COMMAND git describe --tags --match "v[0-9]*.[0-9]*.[0-9]*"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE LESMA_GIT_DESCRIBE
+    RESULT_VARIABLE LESMA_GIT_DESCRIBE_RESULT
+    OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if (LESMA_GIT_DESCRIBE_RESULT EQUAL 0)
+    string(REGEX REPLACE "^v" "" LESMA_VERSION "${LESMA_GIT_DESCRIBE}")
+  else ()
+    set(LESMA_VERSION "0.0.0")
+  endif ()
+endif ()
+string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" VERSION "${LESMA_VERSION}")
+if (NOT VERSION)
+  message(FATAL_ERROR "LESMA_RELEASE_VERSION '${LESMA_VERSION}' does not start with MAJOR.MINOR.PATCH")
+endif ()
+message(STATUS "Lesma version ${LESMA_VERSION}")
 
 # The pinned, static LLVM and LLD (tools/llvm/toolchain.env, built by scripts/build-llvm.sh) are
 # used when installed and no other LLVM was asked for: the compiler then depends on no LLVM, LLD,

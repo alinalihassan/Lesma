@@ -22,8 +22,9 @@ build)
   ./vcpkg/bootstrap-vcpkg.sh -disableMetrics
   cmake --preset Release_Dist_CI
   cmake --build --preset Release_Dist_CI
-  if [ -n "${LESMA_VERSION_CHECK:-}" ]; then
-    test "$(./build/Release/lesma --version)" = "$LESMA_VERSION_CHECK"
+  # A release build (LESMA_RELEASE_VERSION, which CMake reads) reports exactly that version.
+  if [ -n "${LESMA_RELEASE_VERSION:-}" ]; then
+    test "$(./build/Release/lesma --version)" = "$LESMA_RELEASE_VERSION"
   fi
   (cd build/Release && ctest -C Release --rerun-failed --output-on-failure)
   ninja -C build/Release package

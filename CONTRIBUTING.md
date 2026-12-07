@@ -62,11 +62,11 @@ include:
 
 ## Pull Requests
 
-The release notes are built from pull request titles, so give your PR a title that says what changes for someone
-using Lesma ("Add async/await on a pool of worker threads", not "Fix stuff"). Labels decide where it is listed:
-`breaking` (programs that compiled before no longer do, or behave differently), `language`/`stdlib`/`enhancement`,
-`performance`, `bug`, `tooling`/`documentation`, or `skip-changelog` to leave it out. Commit messages have no required
-format; see [Writing a Good Commit Message](http://chris.beams.io/posts/git-commit/).
+Every merge to `dev` that changes the compiler or the standard library is released automatically, and the release notes
+list pull request titles, so give your PR a title that says what changes for someone using Lesma ("Add async/await on a
+pool of worker threads", not "Update stuff"). Start the title with "Fix" for a fix. Add the `breaking` label when
+programs that compiled before no longer do, or behave differently, and `skip-changelog` to leave a PR out of the notes.
+Commit messages have no required format; see [Writing a Good Commit Message](http://chris.beams.io/posts/git-commit/).
 
 When submitting a PR, remember to:
 
@@ -80,19 +80,23 @@ and meaning, the standard library's exported API and the `lesma` command line. T
 it: the C++ library, the LLVM IR it emits, the object cache and the stdlib's shipped objects can change in any release
 (objects are keyed on the compiler build, so a new compiler never reuses an old one's).
 
-Before 1.0, as SemVer allows:
+* **Major** (`2.0.0`): programs that compiled and ran correctly may no longer do so. The notes say what breaks.
+* **Minor** (`1.1.0`): new language features, standard library APIs or CLI options.
+* **Patch** (`1.0.1`): fixes only. A fix may still reject a program that only compiled because of the bug (as Rust's
+  stability policy allows for soundness fixes).
 
-* **`0.MINOR.0`** — any release that changes the language, the standard library or the CLI. It may break programs;
-  the notes list what breaks under "Breaking changes".
-* **`0.MINOR.PATCH`** — fixes only. A program that compiled and ran correctly keeps doing so. A fix may still reject a
-  program that only compiled because of the bug (as Rust's stability policy allows for soundness fixes).
+Nobody makes releases or edits versions by hand. After every push to `dev`, CI's **Release plan** job
+(`scripts/release.py`) looks at what changed since the latest release tag. If anything that ships changed (the compiler,
+the standard library, the build), the push is a release: the version is the latest tag bumped by the pull requests merged
+since (`breaking` label: major; anything but a fix or a docs-and-tooling-only change: minor; else patch). The builds are
+made with that version, and once every job has passed, the **Release** job tags the commit `vX.Y.Z`, publishes the
+GitHub release with the archives (macOS arm64, Linux x86_64 and aarch64) and their `SHA256SUMS`, and moves `main` to it
+(the install script is fetched from `main`). A failed run releases nothing; the next push releases everything since.
+On a pull request, the job's summary previews the release merging it would make.
 
-After 1.0, a major release is the only one that may break correct programs.
+The version is the tag: nothing in the repository holds it. CMake asks `git describe` (a build between releases reports
+`1.0.0-12-gabc1234`), and release builds get theirs from CI (`LESMA_RELEASE_VERSION`).
 
-To release, run the **Release** workflow (Actions → Release → Run workflow, or `gh workflow run release.yaml -f
-bump=minor`) from `dev`, choosing `minor` or `patch` (or an exact `version`). It runs the full CI on that commit with the
-new version, and only if everything passes: sets the version in `vcpkg.json` (`scripts/set-version.sh`), prepends the
-release notes to [CHANGELOG.md](CHANGELOG.md), commits and tags `vX.Y.Z`, publishes the GitHub release with the
-archives and their `SHA256SUMS`, and moves `main` to it (the install script is fetched from `main`). The notes list the
-pull requests merged since the previous release, grouped by label ([.github/release.yml](.github/release.yml)); pick
-`draft` to add highlights before publishing.
+The notes list the pull requests by kind. To write highlights for a release, or to make a major release without a
+`breaking` PR, add `.github/release-notes/vX.Y.Z.md` (see the README there): the next release is then at least that
+version, and the file goes at the top of its notes.
