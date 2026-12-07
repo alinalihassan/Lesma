@@ -98,7 +98,7 @@ func takeStream(stream: *int8, buffer: *int, size: *int) -> str {
   if data == 0 {
     return ""
   }
-  let out = str(data as cstr)
+  let out = str(data as cstr, *size)
   free(data as *int8)
   return out
 }
@@ -145,7 +145,7 @@ func parseHeaders(raw: str) -> dict<str, str> {
 export class Response impl Display {
   /** HTTP status code, e.g. 200 or 404; 0 when no response arrived. */
   var status: int
-  /** The body as text (up to its first zero byte: use `content` for binary data). */
+  /** The body as text (`content` has the same bytes as a list). */
   var text: str
   /** Header names in lowercase; repeated headers are joined with ", ". */
   var headers: dict<str, str>
@@ -464,7 +464,7 @@ export class Request {
       fclose(bodySink)
       if bodyBuffer != 0 {
         content = streamBytes(bodyBuffer, bodySize)
-        text = str(bodyBuffer as cstr)
+        text = str(bodyBuffer as cstr, bodySize)
         free(bodyBuffer as *int8)
       }
     }

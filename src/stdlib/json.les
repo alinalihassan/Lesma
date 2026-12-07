@@ -704,9 +704,6 @@ export class Json impl Display {
     } else if first >= 0xDC00 and first <= 0xDFFF {
       code = 0xFFFD
     }
-    if code == 0 {
-      return Result.Err(JsonErr("Strings cannot hold U+0000 (\\u0000 at byte ${escapeAt})"))
-    }
     return Result.Ok(Json.utf8(code))
   }
 

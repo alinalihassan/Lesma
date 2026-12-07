@@ -73,10 +73,12 @@ described under [Pointers](#pointers).
 conversion is needed in each direction:
 
 - A string literal passed where a `cstr` is expected becomes one automatically.
-- A `str` value is passed with `.cstr()`, which returns a pointer to the string's own bytes. It is
-  valid as long as the `str` is alive and unchanged; the C function must not keep it or write to it.
-- A `cstr` returned by C becomes a Lesma string with `str(p)`, which copies the bytes. Check for a
-  null pointer first: `p as int == 0`.
+- A `str` value is passed with `.cstr()`, which returns a pointer to the string's own bytes,
+  followed by a 0 byte. It is valid as long as the `str` is alive and unchanged; the C function must
+  not keep it or write to it. A `str` may itself contain 0 bytes: C sees it up to the first one.
+- A `cstr` returned by C becomes a Lesma string with `str(p)`, which copies the bytes up to the
+  first 0 byte, or `str(p, length)`, which copies exactly `length` bytes (for a buffer and its size,
+  0 bytes included). Check for a null pointer first: `p as int == 0`.
 
 ```les
 func extern strlen(s: cstr) -> int

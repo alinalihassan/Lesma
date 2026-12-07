@@ -1,4 +1,4 @@
-// str: comparison, concat, search, trim, subscript (mutable copy via strdup).
+// str: comparison, concat, search, trim, subscript (on the string's own copy of its bytes).
 if "a" + "b" != "ab" {
   exit(1)
 }
@@ -55,7 +55,7 @@ if "ab"[0] != "a" {
 if "ab"[1] != "b" {
   exit(18)
 }
-// Mutable subscript: str owns a strdup buffer (safe for in-place byte writes).
+// Mutable subscript: str owns its buffer (safe for in-place byte writes).
 var mut = "ab"
 mut[0] = "c"
 if mut != "cb" {

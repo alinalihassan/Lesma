@@ -60,7 +60,10 @@ check(firstString("[\"a\\bb\\fc\\/\"]", 9), "a${chr(8)}b${chr(12)}c/", 10)
 check(firstString("[\"\\u0041\\\"\\\\\"]", 11), "A\"\\", 12)
 check(parseError("[\"\\x\"]", 13), "Invalid escape '\\x' at byte 2", 14)
 check(parseError("[\"\\u12G4\"]", 15), "Invalid \\u escape at byte 2", 16)
-check(parseError("[\"\\u0000\"]", 17), "Strings cannot hold U+0000 (\\u0000 at byte 2)", 18)
+let nul = firstString("[\"a\\u0000b\"]", 17)
+if nul.len() != 3 or nul.byteAt(1) != 0 or nul != "a\0b" {
+  exit(18)
+}
 check(parseError("[\"a\nb\"]", 19), "Unescaped control character in string at byte 3", 20)
 
 let texts: list<JsonValue> = ["${chr(1)}\t\n\"\\${chr(8)}${chr(12)}${chr(31)}", cafe, face]

@@ -102,8 +102,7 @@ export func readLines(path: str) -> list<str>? {
 }
 
 /**
- * Reads a whole file as bytes, for binary files: images, archives, anything that may contain
- * zero bytes, which text stops at.
+ * Reads a whole file as a list of bytes (`readText` has the same bytes as a `str`).
  *
  * @returns The bytes, or null if the file cannot be read.
  */

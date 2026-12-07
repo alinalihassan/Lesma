@@ -41,8 +41,9 @@ if lines is not null {
 | `remove(path)` | `bool`: a file or an empty directory |
 | `removeAll(path)` | `bool`: a directory and everything in it |
 
-Text stops at a zero byte, so binary files go through `readBytes` and `writeBytes`. Their bytes are
-a `list<uint8>`, which stores one byte per element (as Swift's `[UInt8]` does).
+Text keeps every byte of a file, 0 bytes included. To work with a file's bytes one by one, use
+`readBytes` and `writeBytes`: their bytes are a `list<uint8>`, which stores one byte per element
+(as Swift's `[UInt8]` does).
 
 ```les
 import fs
