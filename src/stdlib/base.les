@@ -24,16 +24,19 @@ func extern atof(s: cstr) -> float
 
 func extern strtod(s: cstr, end: *int) -> float
 
-func extern rand() -> int
+// C's `int` is 32 bits: a function returning one is declared `-> int32`, not `-> int`. Read as a
+// 64-bit int, a negative result (strcmp's "less", -1 for an error) is garbage on x86-64, where
+// the upper half of the register is not the sign.
+func extern rand() -> int32
 
 func extern srand(seed: int)
 
 // C `time(NULL)`; pass 0.
 func extern time(timer: int) -> int
 
-func extern strcmp(a: cstr, b: cstr) -> int
+func extern strcmp(a: cstr, b: cstr) -> int32
 
-func extern strncmp(a: cstr, b: cstr, n: int) -> int
+func extern strncmp(a: cstr, b: cstr, n: int) -> int32
 
 func extern strdup(s: cstr) -> cstr
 
@@ -41,19 +44,19 @@ func extern memcpy(dest: cstr, src: cstr, n: int) -> cstr
 
 func extern fopen(path: cstr, mode: cstr) -> *int8
 
-func extern fclose(stream: *int8) -> int
+func extern fclose(stream: *int8) -> int32
 
 func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
 
-func extern fseek(stream: *int8, offset: int, whence: int) -> int
+func extern fseek(stream: *int8, offset: int, whence: int) -> int32
 
 func extern ftell(stream: *int8) -> int
 
 func extern fwrite(src: cstr, size: int, count: int, stream: *int8) -> int
 
-func extern remove(path: cstr) -> int
+func extern remove(path: cstr) -> int32
 
-func extern rename(old_path: cstr, new_path: cstr) -> int
+func extern rename(old_path: cstr, new_path: cstr) -> int32
 
 // ASCII whitespace only (TAB, LF, VT, FF, CR, SPACE). uint8 avoids signed-byte pitfalls with UTF-8.
 func __str_byte_is_ascii_whitespace(b: uint8) -> bool {
@@ -821,7 +824,7 @@ export class str impl Iterable<uint8> {
     if m > n {
       return false
     }
-    return strncmp(self.storage, prefix.storage, m) == 0
+    return strncmp(self.storage, prefix.storage, m) == 0 as int32
   }
   func endsWith(suffix: str) -> bool {
     let n = self.len()
@@ -829,7 +832,7 @@ export class str impl Iterable<uint8> {
     if m > n {
       return false
     }
-    return strcmp(__cstr_offset(self.storage, n - m), suffix.storage) == 0
+    return strcmp(__cstr_offset(self.storage, n - m), suffix.storage) == 0 as int32
   }
   func contains(sub: str) -> bool {
     return self.indexOf(sub) is not null
@@ -1040,23 +1043,23 @@ export class str impl Iterable<uint8> {
     return self + unit.repeat(need)
   }
   func operator ==(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) == 0
+    return strcmp(self.storage, rhs.storage) == 0 as int32
   }
   func operator !=(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) != 0
+    return strcmp(self.storage, rhs.storage) != 0 as int32
   }
   // Byte-wise (UTF-8 code unit) ordering, as sorting needs.
   func operator <(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) < 0
+    return strcmp(self.storage, rhs.storage) < 0 as int32
   }
   func operator <=(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) <= 0
+    return strcmp(self.storage, rhs.storage) <= 0 as int32
   }
   func operator >(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) > 0
+    return strcmp(self.storage, rhs.storage) > 0 as int32
   }
   func operator >=(rhs: str) -> bool {
-    return strcmp(self.storage, rhs.storage) >= 0
+    return strcmp(self.storage, rhs.storage) >= 0 as int32
   }
   func toInt() -> int {
     return atoll(self.storage)
@@ -1107,7 +1110,7 @@ export class str impl Iterable<uint8> {
     }
     var i: int = n - m
     while i >= 0 {
-      if strncmp(__cstr_offset(self.storage, i), needle.storage, m) == 0 {
+      if strncmp(__cstr_offset(self.storage, i), needle.storage, m) == 0 as int32 {
         return i
       }
       i -= 1
@@ -1355,7 +1358,7 @@ export class file {
     if fp == 0 {
       return null
     }
-    if fseek(fp, 0, 2) != 0 {
+    if fseek(fp, 0, 2) != 0 as int32 {
       fclose(fp)
       return null
     }
@@ -1364,7 +1367,7 @@ export class file {
       fclose(fp)
       return null
     }
-    if fseek(fp, 0, 0) != 0 {
+    if fseek(fp, 0, 0) != 0 as int32 {
       fclose(fp)
       return null
     }
@@ -1419,7 +1422,7 @@ export class file {
     free(buf)
     fclose(in_fp)
     fclose(out_fp)
-    if rename(temp_path.cstr(), path.cstr()) != 0 {
+    if rename(temp_path.cstr(), path.cstr()) != 0 as int32 {
       remove(temp_path.cstr())
     }
   }
@@ -1517,9 +1520,9 @@ export func random(bound1: int, bound2: int) -> int {
     return bound1
   }
   if bound1 < bound2 {
-    return bound1 + rand() % (bound2 - bound1 + 1)
+    return bound1 + (rand() as int) % (bound2 - bound1 + 1)
   }
-  return bound2 + rand() % (bound1 - bound2 + 1)
+  return bound2 + (rand() as int) % (bound1 - bound2 + 1)
 }
 
 /**
