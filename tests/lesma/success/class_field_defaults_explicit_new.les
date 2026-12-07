@@ -14,7 +14,7 @@ class Derived : Base {
   var tag: str = "derived"
 
   func new() {
-    super.new(self)
+    super.new()
     self.extra.push(4)
   }
 }

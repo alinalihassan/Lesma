@@ -706,7 +706,7 @@ class Named {
 }
 class Sub : Named {
   func new(name: str) {
-    super.new(self, name + "!")
+    super.new(name + "!")
   }
 }
 let a = P(1)
@@ -916,6 +916,43 @@ TEST(LexerTests, LexHexDigitEIsNotExponent) {
   EXPECT_EQ(tokens[3]->lexeme, "0x1e5");
 }
 
+TEST(LexerTests, LexDigitSeparators) {
+  for (auto const& [lit, type, value] :
+       std::initializer_list<std::tuple<std::string, TokenType, std::string>>{
+           {"1_000_000", TokenType::INTEGER, "1000000"},
+           {"0xFF_FF", TokenType::INTEGER, "0xFFFF"},
+           {"0b1010_1010", TokenType::INTEGER, "0b10101010"},
+           {"0o7_7", TokenType::INTEGER, "0o77"},
+           {"1_000.5", TokenType::DOUBLE, "1000.5"},
+           {"1_0.2_5e-1_0", TokenType::DOUBLE, "10.25e-10"}}) {
+    auto lexer = lex("var x = " + lit + "\n");
+    auto tokens = lexer->getTokens();
+
+    ASSERT_GE(tokens.size(), 5) << lit;
+    EXPECT_EQ(tokens[3]->type, type) << lit;
+    EXPECT_EQ(tokens[3]->lexeme, value) << lit;
+    EXPECT_EQ(tokens[4]->type, TokenType::NEWLINE) << lit;
+  }
+}
+
+TEST(LexerTests, LexMisplacedDigitSeparatorIsAnError) {
+  for (std::string const lit : {"1__000", "1000_", "0x_FF", "1_.5", "1._5", "1_e5", "1.5_"}) {
+    EXPECT_THROW((void) lex("var x = " + lit + "\n"), LexerError) << lit;
+  }
+}
+
+TEST(FormatterTests, FormatKeepsDeclarationsAsWritten) {
+  std::string const src =
+      "var a, b: int\n\nclass P {\n  var x, y: float\n  var m, n = (1, 2)\n}\n\n"
+      "let f = func(x: int, y: int = 2) => x + y\n";
+  EXPECT_EQ(format(src), src);
+}
+
+TEST(FormatterTests, FormatKeepsDigitSeparators) {
+  EXPECT_EQ(format("let x = 1_000_000 + 0xFF_FF\nlet y = 1_000.5\n"),
+            "let x = 1_000_000 + 0xFF_FF\nlet y = 1_000.5\n");
+}
+
 TEST(LexerTests, LexString) {
   auto lexer = lex("var s = \"hello\"\n");
   auto tokens = lexer->getTokens();
@@ -999,6 +1036,30 @@ TEST(ParserTests, ParseVarDecl) {
 
 TEST(ParserTests, ParseLetDecl) {
   EXPECT_NE(onlyStatementText("let x = 10\n").find("VarDecl"), std::string::npos);
+}
+
+TEST(ParserTests, SplitsMultiNameDeclarationsWithoutValues) {
+  // `var a, b: int` is one declaration per name, as are class fields declared together; a local
+  // with a value stays one destructuring declaration.
+  auto srcMgr = initializeSrcMgr("var a, b: int\nlet c, d = (1, 2)\nclass P {\n  var x, y: "
+                                 "float\n  var m, n: (int, str) = (1, \"s\")\n}\n");
+  Lexer lexer(srcMgr);
+  lexer.scanAll();
+  Parser parser(lexer.getTokens());
+  parser.parse();
+  std::vector<Statement*> const statements = parser.getAst()->getChildren();
+  ASSERT_EQ(statements.size(), 4U);
+  EXPECT_EQ(llvm::cast<VarDecl>(statements[1])->getIdentifier()->getValue(), "b");
+  EXPECT_EQ(llvm::cast<VarDecl>(statements[1])->getType()->getName(), "int");
+  EXPECT_EQ(llvm::cast<VarDecl>(statements[2])->getVarLiterals().size(), 2U);
+  auto const* cls = llvm::dyn_cast<Class>(statements[3]);
+  ASSERT_NE(cls, nullptr);
+  std::vector<VarDecl*> const fields = cls->getFields();
+  ASSERT_EQ(fields.size(), 4U);
+  EXPECT_EQ(fields[1]->getIdentifier()->getValue(), "y");
+  EXPECT_EQ(fields[1]->getType()->getName(), "float");
+  EXPECT_EQ(fields[3]->getType()->getName(), "str");
+  EXPECT_NE(fields[3]->getValue(), nullptr);
 }
 
 TEST(ParserTests, ParsesNewlineBeforeClosersWithoutTrailingComma) {

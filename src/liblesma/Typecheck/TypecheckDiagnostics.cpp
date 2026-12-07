@@ -6,6 +6,8 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SMLoc.h"
 
 #include "Typechecker.h"
@@ -14,6 +16,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
+#include "liblesma/Symbol/SymbolTable.h"
 
 namespace lesma {
 
@@ -249,6 +252,137 @@ void Typechecker::warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to
   }
   emitWarning(span, fmt::format("Implicit conversion from {} to {} may lose precision",
                                 from->toString(), to->toString()));
+}
+
+auto Typechecker::callDiagnosticTypeName(Type* type) -> std::string {
+  type = classPointeeOrSelf(type);
+  if (type == nullptr) {
+    return "?";
+  }
+  if (!type->is(BaseType::TY_FUNCTION)) {
+    return type->toString();
+  }
+  std::vector<std::string> params;
+  for (Field* field : type->getFields()) {
+    params.push_back(callDiagnosticTypeName(field->type));
+  }
+  Type* ret = type->getReturnType();
+  return fmt::format(
+      "func({}){}", llvm::join(params, ", "),
+      ret == nullptr || ret->is(BaseType::TY_VOID) ? "" : " -> " + callDiagnosticTypeName(ret));
+}
+
+auto Typechecker::describeCallSignature(const std::string& name, Type* fnType) -> std::string {
+  std::string out = name + "(";
+  bool first = true;
+  for (Field* field : fnType->getFields()) {
+    if (first && field->name == "self") {
+      first = false;
+      continue;
+    }
+    if (out.back() != '(') {
+      out += ", ";
+    }
+    first = false;
+    out += fmt::format("{}: {}", field->name, callDiagnosticTypeName(field->type));
+    if (field->defaultValue != nullptr) {
+      out += " = ...";
+    }
+  }
+  if (fnType->isVarArgs()) {
+    out += out.back() == '(' ? "..." : ", ...";
+  }
+  return out + ")";
+}
+
+auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObject,
+                                       const std::vector<Type*>& argTypes,
+                                       const std::vector<std::string>& displayedArgTypes)
+    -> std::string {
+  Type* fnType = candidate->getType();
+  std::vector<Field*> formals = fnType->getFields();
+  bool const takesSelf = !formals.empty() && formals.front()->name == "self";
+  Type* owner = candidate->getMemberDeclaredInClass();
+  std::string const ownerName = owner != nullptr ? templateOrSelf(owner)->toString() : "";
+  if (!calledOnObject && takesSelf && candidate->getName() != "new") {
+    return fmt::format("it is a method{}: call it on an object (`self.{}(...)` inside the class)",
+                       owner != nullptr ? " of " + ownerName : "", candidate->getName());
+  }
+  if (calledOnObject && !takesSelf && owner != nullptr) {
+    return fmt::format("it is static: call it on the class (`{}.{}(...)`)", ownerName,
+                       candidate->getName());
+  }
+  if (takesSelf) {
+    formals.erase(formals.begin());
+  }
+  size_t const required = static_cast<size_t>(
+      llvm::count_if(formals, [](const Field* field) { return field->defaultValue == nullptr; }));
+  if (argTypes.size() < required || (argTypes.size() > formals.size() && !fnType->isVarArgs())) {
+    std::string const expected = required == formals.size()
+                                     ? fmt::format("{}", required)
+                                     : fmt::format("{} to {}", required, formals.size());
+    return fmt::format("takes {} argument{}, got {}", expected, formals.size() == 1U ? "" : "s",
+                       argTypes.size());
+  }
+  std::unordered_map<std::string, Type*> bindings;
+  for (size_t i = 0; i < argTypes.size() && i < formals.size(); ++i) {
+    if (!SymbolTable::matchGenericParameter(formals[i]->type, argTypes[i], bindings,
+                                            FunctionLookupKind::VALUE)) {
+      return fmt::format("argument {} ({}) is {}, expected {}", i + 1, formals[i]->name,
+                         displayedArgTypes[i], callDiagnosticTypeName(formals[i]->type));
+    }
+  }
+  return "the arguments do not satisfy its type parameters' bounds";
+}
+
+auto Typechecker::noMatchingCallError(const FuncCall* call, bool calledOnObject, llvm::SMRange span,
+                                      const std::string& name,
+                                      const std::vector<Value*>& candidates,
+                                      const std::vector<Type*>& argTypes) -> TypeCheckError {
+  // One entry per function (a symbol may be found through several scopes).
+  std::vector<const Value*> functions;
+  for (Value* candidate : candidates) {
+    Type* fnType = candidate != nullptr ? candidate->getType() : nullptr;
+    if (fnType != nullptr && fnType->is(BaseType::TY_FUNCTION) &&
+        llvm::none_of(functions,
+                      [fnType](const Value* seen) { return seen->getType() == fnType; })) {
+      functions.push_back(candidate);
+    }
+  }
+  if (functions.empty() || llvm::is_contained(argTypes, nullptr)) {
+    return TypeCheckError(span, "Function not found: {}", name);
+  }
+  std::vector<std::string> displayed;
+  const std::vector<Expression*> callArgs = call->getArguments();
+  for (size_t i = 0; i < argTypes.size(); ++i) {
+    // A string literal no overload took is typed as a `cstr`; it is a `str` to the reader.
+    const auto* literal = i < callArgs.size() ? llvm::dyn_cast<Literal>(callArgs[i]) : nullptr;
+    bool const stringLiteral =
+        argTypes[i]->is(BaseType::TY_STRING) &&
+        ((literal != nullptr && literal->getType() == TokenType::STRING) ||
+         (i < callArgs.size() && llvm::isa<StringInterpolation>(callArgs[i])));
+    displayed.push_back(stringLiteral ? std::string("str") : callDiagnosticTypeName(argTypes[i]));
+  }
+  std::string const args = "(" + llvm::join(displayed, ", ") + ")";
+  auto describe = [&](const Value* candidate) {
+    return fmt::format("{}: {}", describeCallSignature(name, candidate->getType()),
+                       describeCallMismatch(candidate, calledOnObject, argTypes, displayed));
+  };
+  if (functions.size() == 1U) {
+    const Value* only = functions.front();
+    return TypeCheckError(span, "Cannot call {} with {}: {}",
+                          describeCallSignature(name, only->getType()), args,
+                          describeCallMismatch(only, calledOnObject, argTypes, displayed));
+  }
+  constexpr size_t MAX_LISTED = 6;
+  std::string message = fmt::format("No overload of {} accepts {}:", name, args);
+  for (size_t i = 0; i < functions.size() && i < MAX_LISTED; ++i) {
+    message += "\n  " + describe(functions[i]);
+  }
+  if (functions.size() > MAX_LISTED) {
+    message += fmt::format("\n  and {} more", functions.size() - MAX_LISTED);
+  }
+  return TypeCheckError(span, "{}", message);
 }
 
 } // namespace lesma

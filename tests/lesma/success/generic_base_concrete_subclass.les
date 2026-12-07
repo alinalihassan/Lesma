@@ -21,7 +21,7 @@ class Base<T> {
 
 class Child : Base<int> {
   func new(v: int) {
-    super.new(self, v)
+    super.new(v)
   }
 
   overload func get() -> int {
@@ -31,7 +31,7 @@ class Child : Base<int> {
 
 class IntBox : Box<int> {
   func new(v: int) {
-    super.new(self, v)
+    super.new(v)
   }
 
   overload func getOr(d: int = 8) -> int {

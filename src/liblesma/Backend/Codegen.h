@@ -1671,6 +1671,13 @@ protected:
                                 std::unordered_map<std::string, lesma::Type*>& env,
                                 bool* bindingConflict = nullptr) -> void;
 
+  /** Whether \p variable, declared in the top-level code, is used by a function: then it lives
+   *  in a module global, as an exported variable does. */
+  [[nodiscard]] auto needsModuleStorage(const Value* variable) const -> bool;
+  /** Makes (or finds) the module global for \p name of \p node (external when exported) and
+   *  binds \p variable to it. */
+  auto bindModuleVariableStorage(Value* variable, const VarDecl* node, const std::string& name,
+                                 llvm::Type* storageLlvmTy) -> llvm::GlobalVariable*;
   /** Lowers a declared parameter's type (a class becomes a pointer to it) and its default. A
    *  default whose type holds ARC-managed values (`str`, a class) allocates: it is recorded as
    *  \c Field::defaultExpression and evaluated at each call site. Others (numbers, enum members)

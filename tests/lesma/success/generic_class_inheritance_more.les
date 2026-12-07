@@ -12,14 +12,14 @@ class Mid<T> : Root<T> {
   var b: T
 
   func new(v: T, w: T) {
-    super.new(self, v)
+    super.new(v)
     self.b = w
   }
 }
 
 class Leaf<T> : Mid<T> {
   func new(v: T, w: T) {
-    super.new(self, v, w)
+    super.new(v, w)
   }
 }
 var l = Leaf(1, 2)
@@ -40,7 +40,7 @@ class PChild<T, U> : PBase<T, U> {
   var c: T
 
   func new(x: T, y: U, z: T) {
-    super.new(self, x, y)
+    super.new(x, y)
     self.c = z
   }
 }
@@ -58,7 +58,7 @@ class GBase<T> {
 
 class GChild<U> : GBase<U> {
   func new(v: U) {
-    super.new(self, v)
+    super.new(v)
   }
 }
 var gc = GChild("hi")
@@ -77,7 +77,7 @@ class Mix<T, U> {
 
 class MixChild<V> : Mix<int, V> {
   func new(a: int, b: V) {
-    super.new(self, a, b)
+    super.new(a, b)
   }
 }
 var m = MixChild(5, "x")
