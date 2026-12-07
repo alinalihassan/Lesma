@@ -1648,9 +1648,12 @@ protected:
   auto emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Type* listType,
                         llvm::Value* listHandle) -> llvm::Value*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
+  /// \p argValues are the arguments \p paramsLLVM were lowered from (one each), so a stored value
+  /// can take over an owned temporary's reference.
   auto genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                             const std::vector<lesma::Type*>& paramTypes,
-                            const std::vector<llvm::Value*>& paramsLLVM)
+                            const std::vector<llvm::Value*>& paramsLLVM,
+                            const std::vector<lesma::Value*>& argValues)
       -> std::unique_ptr<lesma::Value>;
   auto symbolUsesDirectLlvmValue(const lesma::Value* symbol) const -> bool;
   auto materializeSymbolValue(lesma::Value* symbol) -> std::unique_ptr<lesma::Value>;

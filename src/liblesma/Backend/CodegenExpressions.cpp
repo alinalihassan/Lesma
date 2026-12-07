@@ -566,8 +566,12 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
     if (comparesByReference(finalType, left.get(), right.get()) &&
         (currentGenericTypes.empty() ||
          !classDeclaresOperator(pointeeOrSelf(left->getType()), "__operator_equal"))) {
-      return makeBoolCompareResult(
-          builder->CreateICmp(identity, left->getLlvmValue(), right->getLlvmValue()));
+      llvm::Value* same =
+          builder->CreateICmp(identity, left->getLlvmValue(), right->getLlvmValue());
+      // Only the addresses are compared: release temporaries (`C() == c` leaked the object).
+      releaseOwnedTemporary(left.get());
+      releaseOwnedTemporary(right.get());
+      return makeBoolCompareResult(same);
     }
     left = cast(result, node->getSpan(), left.get(), finalType);
     right = cast(result, node->getSpan(), right.get(), finalType);
@@ -585,12 +589,19 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
       // `Shape.Circle(1.0) == Shape.Circle(2.0)` true).
       llvm::Value* equal = emitEnumEquality(result, node->getSpan(), finalType,
                                             left->getLlvmValue(), right->getLlvmValue());
+      // Only read: release temporaries (`Token.Word("a") == t` leaked the constructed value).
+      releaseOwnedTemporary(left.get());
+      releaseOwnedTemporary(right.get());
       return makeBoolCompareResult(isEqual ? equal : builder->CreateNot(equal, "enum.ne"));
     }
     if (finalType->isFloatingPoint() ||
         finalType->isOneOf({BaseType::TY_PTR, BaseType::TY_INT, BaseType::TY_BOOL})) {
-      return makeBoolCompareResult(builder->CreateCmp(comparisonPredicate(op, finalType),
-                                                      left->getLlvmValue(), right->getLlvmValue()));
+      llvm::Value* compared = builder->CreateCmp(comparisonPredicate(op, finalType),
+                                                 left->getLlvmValue(), right->getLlvmValue());
+      // A list compared by identity with a call's result (`shared != same()`) leaked it.
+      releaseOwnedTemporary(left.get());
+      releaseOwnedTemporary(right.get());
+      return makeBoolCompareResult(compared);
     }
     break;
   }
@@ -757,6 +768,15 @@ auto Codegen::visit(const SubscriptOp* node) -> std::unique_ptr<lesma::Value> {
     }
     llvm::Value* ev = builder->CreateExtractValue(listValue->getLlvmValue(), idx, "tuple.sub");
     result = std::make_unique<Value>("", tf[idx]->type, ev);
+    if (!isAssignment && listValue->getArcOwnedValue()) {
+      // `pairs()[0][1]`: the tuple is a temporary. Keep the element, then release the tuple
+      // (it leaked before), as for a field of a temporary object.
+      if (TypeUtils::containsArcManagedValue(result->getType())) {
+        emitRetainLoadedValue(result->getType(), ev, false);
+        result->setArcOwnedValue(true);
+      }
+      releaseOwnedTemporary(listValue.get());
+    }
   } else {
     if (isAssignment) {
       throw CodegenError(node->getSpan(), "Operator [] assignment requires operator []=");
@@ -919,8 +939,13 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
       }
       auto args = evaluateCallArgs(result, call);
       setDebugLoc(node->getSpan());
-      return callMethodByName(result, node->getSpan(), leftValue.get(), call->getName(),
-                              args.values, args.explicitTypes, call->getResolvedSymbol());
+      result = callMethodByName(result, node->getSpan(), leftValue.get(), call->getName(),
+                                args.values, args.explicitTypes, call->getResolvedSymbol());
+      // The implementation borrows its arguments, as every method does.
+      for (lesma::Value* arg : args.values) {
+        releaseOwnedTemporary(arg);
+      }
+      return result;
     }
     bool const isTypeSymbol = leftValue->getCategory() == ValueCategory::TYPE_SYMBOL;
     if (receiverType->is(BaseType::TY_GENERIC) && isTypeSymbol) {

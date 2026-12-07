@@ -1,0 +1,93 @@
+// Owned temporaries are released however they are used: each pattern ran in a loop and leaked
+// once per iteration (`LESMA_TEST_ARC=1 ./scripts/run_tests.sh` checks nothing is left at exit).
+func extern printf(fmt: cstr, ...)
+
+class C {
+  var name: str = "c"
+
+  func pick<T>(value: T) -> T {
+    return value
+  }
+}
+
+class Left {
+  func wrap<T>(value: T) -> list<T> {
+    return [value]
+  }
+}
+
+class Right {
+  func wrap<T>(value: T) -> list<T> {
+    return [value, value]
+  }
+}
+
+trait Store<T> {
+  func put(value: T) -> T
+}
+
+class StrStore impl Store<str> {
+  var v: str = ""
+
+  func put(value: str) -> str {
+    self.v = value
+    return value
+  }
+}
+
+enum Token {
+  Word(str)
+  End
+}
+
+func pairs() -> list<(int, str)> {
+  let s = "a" + "b"
+  return [(1, s)]
+}
+
+func shared() -> list<str> {
+  return names
+}
+
+func sizes(side: Left | Right) -> int {
+  return side.wrap<str>("w").len()
+}
+
+let names = ["n"]
+let c = C()
+let store: Store<str> = StrStore()
+var d: dict<str, int | str | bool> = {}
+d["k"] = "v" + "w"
+var total = 0
+var i = 0
+while i < 3 {
+  // A union read narrowed by a condition (`d["k"]` is a +1 call result).
+  if d["k"] is not str or d["k"] != "vw" {
+    exit(1)
+  }
+  if d["k"] is not bool {
+    let narrowed = d["k"]
+    if narrowed is not str {
+      exit(2)
+    }
+  }
+  // Generic methods, called directly, on a temporary receiver and through a union.
+  total += c.pick("k").len() + C().pick(1) + sizes(Left()) + sizes(Right())
+  // A trait requirement whose parameter is the trait's type parameter.
+  total += store.put("x" + "y").len()
+  // A heap value returned by a list.map callback.
+  total += [1, 2].map(func(k: int) -> str => "${k}")[1].len()
+  // A tuple read out of a temporary list.
+  total += pairs()[0][1].len()
+  // Comparisons that only read their operands.
+  if Token.Word("a") != Token.Word("a") or C() == c or names != shared() {
+    exit(3)
+  }
+  // A C function's variadic argument.
+  printf("%s", "")
+  printf("", "${i}")
+  i += 1
+}
+if total != 3 * (1 + 1 + 1 + 2 + 2 + 1 + 2) {
+  exit(4)
+}

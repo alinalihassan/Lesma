@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <regex>
 #include <set>
 #include <string>
 #include <utility>
@@ -832,6 +833,36 @@ if match current {
 )");
 }
 
+TEST(ArcDebugRuntimeTests, TraitValueResultsAndArgumentsReportZero) {
+  // A class instance returned as a trait value, used once (`make().area()`), and objects passed
+  // to a method called through a trait value.
+  runArcPatternReportsZero("trait_values", R"(trait Shape {
+  func area(scale: Box) -> int
+}
+class Box {
+  var v: int
+}
+class Square impl Shape {
+  func area(scale: Box) -> int {
+    return scale.v
+  }
+}
+func make() -> Shape {
+  return Square()
+}
+func maybe() -> Shape? {
+  return Square()
+}
+print(make().area(Box(2)))
+let kept: Shape = make()
+print(kept.area(Box(3)))
+let optional = maybe()
+if optional is not null {
+  print(optional.area(Box(4)))
+}
+)");
+}
+
 TEST(ArcDebugRuntimeTests, AnyBoxedEnumPayloadReportsZero) {
   runArcPatternReportsZero("any_boxed_enum_payload_zero", BOX_CLASS + R"(enum MaybeBox {
   None
@@ -870,6 +901,22 @@ TEST(ArcDebugRuntimeTests, StaticArcRootsReportZeroAfterCleanup) {
       runFileWithArcDebug(successTest("static_field_callable_closure.les"));
   EXPECT_EQ(exitCode, 0);
   expectContains(output, {"[arc] live objects: 0", "roots tracked:", "roots remaining: 0"});
+}
+
+TEST(ArcDebugRuntimeTests, OwnedTemporariesAreReleasedReportZero) {
+  // Narrowed union reads, generic method arguments, trait requirements, list.map results, tuple
+  // reads, comparisons and variadic C arguments of temporaries (each leaked once per iteration).
+  auto const [exitCode, output] =
+      runFileWithArcDebug(successTest("arc_owned_temporaries_released.les"));
+  EXPECT_EQ(exitCode, 0);
+  expectContains(output, {"[arc] live objects: 0"});
+}
+
+TEST(ArcDebugRuntimeTests, JsonParseAndStringifyReportZero) {
+  // `root["k"] is not str or root["k"] != ...` narrowed a +1 union read and dropped its reference.
+  auto const [exitCode, output] = runFileWithArcDebug(successTest("json_parse_stringify.les"));
+  EXPECT_EQ(exitCode, 0);
+  expectContains(output, {"[arc] live objects: 0"});
 }
 
 TEST(ArcDebugRuntimeTests, ArcTracePrintsModuleRootNamesDuringCleanup) {
@@ -960,6 +1007,26 @@ TEST(LexerTests, LexString) {
   ASSERT_GE(tokens.size(), 5);
   EXPECT_EQ(tokens[3]->type, TokenType::STRING);
   EXPECT_EQ(tokens[3]->lexeme, "hello");
+}
+
+TEST(LexerTests, InterpolatedStringStartsAtItsQuote) {
+  // A plain string and an interpolated one both start at the opening quote: the expression's span
+  // is where hints and diagnostics for it go (`print(text: "Hi, ${name}")`).
+  struct Case {
+    const char* source;
+    TokenType type;
+    const char* lexeme;
+  };
+  for (Case const& c : {Case{"f(\"hi\")\n", TokenType::STRING, "hi"},
+                        Case{"f(\"hi ${x}!\")\n", TokenType::STRING_TEMPLATE_CHUNK, "hi "}}) {
+    auto lexer = lex(c.source);
+    auto tokens = lexer->getTokens();
+    ASSERT_GE(tokens.size(), 3) << c.source;
+    EXPECT_EQ(tokens[2]->type, c.type) << c.source;
+    EXPECT_EQ(tokens[2]->lexeme, c.lexeme) << c.source;
+    EXPECT_EQ(tokens[2]->getStart().getPointer() - tokens.front()->getStart().getPointer(), 2)
+        << c.source;
+  }
 }
 
 TEST(LexerTests, LexInteger) {
@@ -1212,6 +1279,71 @@ TEST(FormatterTests, FormatSourceKeepsParenthesesThatChangeMeaningOrReadAsChains
                              "print((f ** 2.0) as int)\n"
                              "print(2.0 ** (3.0 ** 2.0))\n";
   EXPECT_EQ(format(source), source);
+}
+
+/** The syntax tree of \p source as text, without source positions: equal for two sources exactly
+ *  when they parse to the same tree. Empty when \p source does not parse. */
+auto syntaxTreeWithoutPositions(const std::string& source) -> std::string {
+  auto parsed = parseSourceForFormatting(source, "format_test.les");
+  if (!parsed.has_value()) {
+    return "";
+  }
+  std::string const tree = parsed->parser->getAst()->toString(parsed->sourceMgr.get(), "", true);
+  static std::regex const POSITION(R"(\[Line\([0-9-]+\):Col\([0-9-]+\)\])");
+  return std::regex_replace(tree, POSITION, "");
+}
+
+TEST(FormatterTests, FormattingKeepsTheSyntaxTreeOfEveryProgram) {
+  // Every test program and the stdlib, at the default width and at a narrow one (which breaks
+  // lines inside expressions): formatting may change layout and parentheses, never the tree.
+  std::filesystem::path const repo = std::filesystem::path(__FILE__).parent_path().parent_path();
+  size_t checked = 0;
+  for (std::filesystem::path const dir :
+       {repo / "tests" / "lesma", repo / "src" / "stdlib", repo / "benchmark" / "programs"}) {
+    if (!std::filesystem::exists(dir)) {
+      continue;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir)) {
+      if (entry.path().extension() != ".les") {
+        continue;
+      }
+      std::string const source = readFile(entry.path());
+      std::string const tree = syntaxTreeWithoutPositions(source);
+      if (tree.empty()) {
+        continue; // a failure test that does not parse
+      }
+      for (int const width : {100, 30}) {
+        auto formatted = formatSource(source, entry.path().string(), width);
+        ASSERT_TRUE(formatted.has_value()) << entry.path() << ": " << formatted.error().message;
+        // Reported without the trees, which are long: `lesma fmt` and `lesma run -d ast` show them.
+        EXPECT_TRUE(syntaxTreeWithoutPositions(*formatted) == tree)
+            << entry.path().string() << " parses differently once formatted at width " << width;
+      }
+      ++checked;
+    }
+  }
+  EXPECT_GT(checked, 300U);
+}
+
+TEST(FormatterTests, FormatSourceKeepsParenthesesTheParserNeeds) {
+  // Operators the type after `as` / `is` would take (`|` makes a union, `<` starts type
+  // arguments), a right-associative `??`, and parentheses kept for readers (casts and prefix
+  // operators under `**`); every other pair is dropped.
+  std::string const source = "print((x as int) | 1)\n"
+                             "print((x as Box) < y)\n"
+                             "print(1 + (x as int) | 2)\n"
+                             "print((a ?? b) ?? c)\n"
+                             "print(a ?? b ?? c)\n"
+                             "print((n as int) % 3)\n"
+                             "print(1 + (n as int))\n"
+                             "print((-2) ** 2)\n"
+                             "print(2 ** -2)\n"
+                             "print((x is int) == true)\n";
+  EXPECT_EQ(format(source), source);
+  EXPECT_EQ(
+      format("print((-x) as int)\nprint(-(x as int))\nprint(*(*p))\nprint((a.b)[0])\n"
+             "print((await t) + 1)\n"),
+      "print(-x as int)\nprint(-(x as int))\nprint(**p)\nprint(a.b[0])\nprint(await t + 1)\n");
 }
 
 TEST(FormatterTests, FormatSourceKeepsAssignmentTargetOnOneLine) {

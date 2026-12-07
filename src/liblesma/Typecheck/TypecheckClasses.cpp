@@ -358,6 +358,28 @@ auto Typechecker::typeStoresInline(Type* type, Type* inner) -> bool {
   return false;
 }
 
+auto Typechecker::declareEnumStub(const Enum* node, SymbolTable* outerScope) -> Type* {
+  if (outerScope->lookupType(node->getIdentifier()) != nullptr) {
+    throw TypeCheckError(node->getNameSpan(), "Duplicate enum definition: {}",
+                         node->getIdentifier());
+  }
+  auto stub =
+      std::make_unique<Type>(BaseType::TY_ENUM, nullptr, std::vector<std::unique_ptr<Field>>{});
+  stub->setDisplayName(node->getIdentifier() + makeGenericDisplaySuffix(node->getGenericParams()));
+  stub->setDeclarationSpan(node->getNameSpan());
+  stub->setDeclarationFilePath(mainFilePath);
+  stub->setGenericParams(node->getGenericParams());
+  Type* enumTypePtr = stub.get();
+  outerScope->insertType(node->getIdentifier(), std::move(stub));
+
+  auto enumSymbol = makeSymbol(node->getIdentifier(), enumTypePtr, ValueCategory::TYPE_SYMBOL,
+                               ValueDeclarationKind::ENUM, node->getNameSpan());
+  enumSymbol->setExported(node->isExported());
+  outerScope->insertSymbol(std::move(enumSymbol));
+  node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
+  return enumTypePtr;
+}
+
 auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
@@ -366,25 +388,9 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
 
   Type* enumTypePtr = outerScope->lookupType(node->getIdentifier());
   if (declarationPass) {
-    if (enumTypePtr != nullptr) {
-      throw TypeCheckError(node->getNameSpan(), "Duplicate enum definition: {}",
-                           node->getIdentifier());
+    if (hoistedTypeDecls.erase(node) == 0U) {
+      enumTypePtr = declareEnumStub(node, outerScope);
     }
-    auto stub =
-        std::make_unique<Type>(BaseType::TY_ENUM, nullptr, std::vector<std::unique_ptr<Field>>{});
-    stub->setDisplayName(node->getIdentifier() +
-                         makeGenericDisplaySuffix(node->getGenericParams()));
-    stub->setDeclarationSpan(node->getNameSpan());
-    stub->setDeclarationFilePath(mainFilePath);
-    stub->setGenericParams(node->getGenericParams());
-    enumTypePtr = stub.get();
-    outerScope->insertType(node->getIdentifier(), std::move(stub));
-
-    auto enumSymbol = makeSymbol(node->getIdentifier(), enumTypePtr, ValueCategory::TYPE_SYMBOL,
-                                 ValueDeclarationKind::ENUM, node->getNameSpan());
-    enumSymbol->setExported(node->isExported());
-    outerScope->insertSymbol(std::move(enumSymbol));
-    node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
 
     Type* savedTemplateBeingDeclared = classTemplateBeingDeclared;
     size_t savedFieldCountExpected = classFieldCountExpected;
@@ -598,18 +604,24 @@ auto Typechecker::declareClassStub(const Class* node, SymbolTable* outerScope) -
   return classTypePtr;
 }
 
-auto Typechecker::hoistClassDeclarations(const Compound* node) -> void {
-  // Top-level classes may refer to each other in any order (a field, parameter or return type
-  // naming a class declared further down), as in Python or TypeScript: declare every class's
-  // name before any class body is checked.
+auto Typechecker::hoistTypeDeclarations(const Compound* node) -> void {
+  // Top-level classes, traits, enums and type aliases may be named anywhere in their module (a
+  // field, parameter, variable or return type naming one declared further down), as in Python or
+  // TypeScript: declare every name before anything is checked.
   for (Statement* elem : node->getChildren()) {
-    auto* classNode = llvm::dyn_cast_if_present<Class>(elem);
-    if (classNode == nullptr) {
-      continue;
-    }
     try {
-      declareClassStub(classNode, scope);
-      hoistedClassDecls.insert(classNode);
+      if (auto* classNode = llvm::dyn_cast_if_present<Class>(elem)) {
+        declareClassStub(classNode, scope);
+      } else if (auto* traitNode = llvm::dyn_cast_if_present<TraitDecl>(elem)) {
+        declareTraitType(traitNode);
+      } else if (auto* enumNode = llvm::dyn_cast_if_present<Enum>(elem)) {
+        declareEnumStub(enumNode, scope);
+      } else if (auto* aliasNode = llvm::dyn_cast_if_present<TypeAlias>(elem)) {
+        declareTypeAliasStub(aliasNode);
+      } else {
+        continue;
+      }
+      hoistedTypeDecls.insert(elem);
     } catch (const TypeCheckError& err) {
       recoverFromTypeError(err);
     }
@@ -624,7 +636,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
 
   Type* classTypePtr = outerScope->lookupType(node->getIdentifier());
   if (declarationPass) {
-    if (hoistedClassDecls.erase(node) == 0U) {
+    if (hoistedTypeDecls.erase(node) == 0U) {
       classTypePtr = declareClassStub(node, outerScope);
     }
 
@@ -735,6 +747,14 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
 
   classTypePtr->setGenericParams(node->getGenericParams());
   classTypePtr->setImplTraitNames(node->getImplTraitNames());
+  std::vector<std::vector<Type*>> implTypeArgs;
+  for (const auto& typeArgExprs : node->getImplTraitTypeArgs()) {
+    std::vector<Type*>& args = implTypeArgs.emplace_back();
+    for (const auto& typeArgExpr : typeArgExprs) {
+      args.push_back((result = typeArgExpr->accept(*this))->getType());
+    }
+  }
+  classTypePtr->setImplTraitTypeArgs(std::move(implTypeArgs));
   auto* selfPtrType = types.pointerTo(classTypePtr);
   SymbolTable* savedMethodInsertScope = currentMethodInsertScope;
   bool const savedClassExportedFlag = currentClassExported;
@@ -790,27 +810,33 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
   return result;
 }
 
+auto Typechecker::declareTraitType(const TraitDecl* node) -> void {
+  const std::string& traitName = node->getIdentifier();
+  const bool typeExists = scope->lookupType(traitName) != nullptr;
+  // registerTraitsFromImportedModule may have pre-registered stdlib traits from a cached parse;
+  // compiling that module as main uses a fresh parse — same name, not a user duplicate.
+  if (typeExists && traitRegistry.contains(traitName)) {
+    throw TypeCheckError(node->getNameSpan(), "Duplicate trait '{}'", traitName);
+  }
+  traitRegistry[traitName] = node;
+  if (typeExists) {
+    return;
+  }
+  auto traitType = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
+  traitType->setDisplayName(traitName);
+  auto traitSym = makeSymbol(traitName, traitType.get(), ValueCategory::TYPE_SYMBOL,
+                             ValueDeclarationKind::TRAIT, node->getNameSpan());
+  traitSym->setExported(node->isExported());
+  scope->insertType(traitName, std::move(traitType));
+  scope->insertSymbol(std::move(traitSym));
+}
+
 auto Typechecker::visit(const TraitDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   if (declarationPass) {
-    const std::string& traitName = node->getIdentifier();
-    const bool typeExists = scope->lookupType(traitName) != nullptr;
-    // registerTraitsFromImportedModule may have pre-registered stdlib traits from a cached parse;
-    // compiling that module as main uses a fresh parse — same name, not a user duplicate.
-    if (typeExists && traitRegistry.contains(traitName)) {
-      throw TypeCheckError(node->getNameSpan(), "Duplicate trait '{}'", traitName);
+    if (hoistedTypeDecls.erase(node) == 0U) {
+      declareTraitType(node);
     }
-    traitRegistry[traitName] = node;
-    if (typeExists) {
-      return result;
-    }
-    auto traitType = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
-    traitType->setDisplayName(traitName);
-    auto traitSym = makeSymbol(traitName, traitType.get(), ValueCategory::TYPE_SYMBOL,
-                               ValueDeclarationKind::TRAIT, node->getNameSpan());
-    traitSym->setExported(node->isExported());
-    scope->insertType(traitName, std::move(traitType));
-    scope->insertSymbol(std::move(traitSym));
     return result;
   }
 
@@ -1172,6 +1198,15 @@ auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName
     return enumHasText(classTy);
   }
   return llvm::is_contained(templateOf(classTy)->getImplTraitNames(), traitName);
+}
+
+auto Typechecker::classImplementsTraitType(Type* classTy, const std::string& traitDisplayName)
+    -> bool {
+  std::string const traitName = traitExistentialBaseName(traitDisplayName);
+  // A specialization's own type records its `impl` type arguments; the template's are in terms
+  // of its type parameters.
+  return traitName == traitDisplayName ? classDeclaresTrait(classTy, traitName)
+                                       : classTy->declaresImplOf(traitDisplayName);
 }
 
 auto Typechecker::enumHasText(Type* enumTy) -> bool {

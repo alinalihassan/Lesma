@@ -201,6 +201,25 @@ public:
 
   [[nodiscard]] auto getLspFlowSensitiveType() const -> Type* { return lspFlowSensitiveType; }
   auto setLspFlowSensitiveType(Type* t) const -> void { lspFlowSensitiveType = t; }
+
+protected:
+  /** \p operand as an operand of this expression in the dump: in parentheses when it is itself
+   *  an operator expression, a lambda or a `match`, so the dump shows how expressions nest. */
+  static auto operandToString(const Expression* operand, llvm::SourceMgr* srcMgr,
+                              const std::string& prefix, bool isTail) -> std::string {
+    std::string text = operand->toString(srcMgr, prefix, isTail);
+    switch (operand->getKind()) {
+    case ASTKind::BinaryOp:
+    case ASTKind::IsOp:
+    case ASTKind::CastOp:
+    case ASTKind::UnaryOp:
+    case ASTKind::LambdaExpr:
+    case ASTKind::MatchExpr:
+      return "(" + text + ")";
+    default:
+      return text;
+    }
+  }
 };
 
 struct CommentTrivia {
@@ -1238,8 +1257,9 @@ public:
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return left->toString(srcMgr, prefix, isTail) + " " + std::string{NAMEOF_ENUM(op)} + " " +
-           right->toString(srcMgr, prefix, isTail);
+    return operandToString(left.get(), srcMgr, prefix, isTail) + " " +
+           std::string{NAMEOF_ENUM(op)} + " " +
+           operandToString(right.get(), srcMgr, prefix, isTail);
   }
 };
 
@@ -1284,8 +1304,8 @@ public:
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return left->toString(srcMgr, prefix, isTail) + "[" + index->toString(srcMgr, prefix, isTail) +
-           "]";
+    return operandToString(left.get(), srcMgr, prefix, isTail) + "[" +
+           index->toString(srcMgr, prefix, isTail) + "]";
   }
 };
 
@@ -1309,8 +1329,8 @@ public:
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return left->toString(srcMgr, prefix, isTail) + " " + std::string{NAMEOF_ENUM(op)} + " " +
-           right->toString(srcMgr, prefix, isTail);
+    return operandToString(left.get(), srcMgr, prefix, isTail) + " " +
+           std::string{NAMEOF_ENUM(op)} + " " + right->toString(srcMgr, prefix, isTail);
   }
 };
 
@@ -1327,7 +1347,8 @@ public:
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return expr->toString(srcMgr, prefix, isTail) + " as " + type->toString(srcMgr, prefix, isTail);
+    return operandToString(expr.get(), srcMgr, prefix, isTail) + " as " +
+           type->toString(srcMgr, prefix, isTail);
   }
 };
 
@@ -1487,7 +1508,7 @@ public:
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return std::string{NAMEOF_ENUM(op)} + expr->toString(srcMgr, prefix, isTail);
+    return std::string{NAMEOF_ENUM(op)} + operandToString(expr.get(), srcMgr, prefix, isTail);
   }
 };
 
@@ -1583,7 +1604,8 @@ public:
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return left->toString(srcMgr, prefix, isTail) + "." + right->toString(srcMgr, prefix, isTail);
+    return operandToString(left.get(), srcMgr, prefix, isTail) + "." +
+           right->toString(srcMgr, prefix, isTail);
   }
 };
 

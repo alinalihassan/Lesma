@@ -641,6 +641,7 @@ auto Codegen::emitInterpolationValueToCstr(llvm::SMRange span, lesma::Value* v, 
     return emitOptionalText(
         v, payloadTy,
         [&](std::unique_ptr<lesma::Value> payload) {
+          payload->setArcOwnedValue(false); // borrowed from the optional
           return emitInterpolationValueToCstr(span, payload.get(), payloadTy);
         },
         [&] { return builder->CreateGlobalString("null"); });

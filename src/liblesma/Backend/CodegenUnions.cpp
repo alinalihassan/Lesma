@@ -644,10 +644,15 @@ auto Codegen::materializeNarrowedUnionValue(lesma::Value* value, lesma::Type* na
     throw CodegenError({}, "Cannot narrow union value without lowered storage");
   }
   llvm::Value* storage = spillToSlot(value->getLlvmValue(), unionLlvmTy, tempName);
+  // The payload is the union's only reference to it, so the narrowed value owns it exactly when
+  // the union did (a call's +1 result: `d["k"]` after `d["k"] is str`). Dropping that ownership
+  // leaked the payload, since nothing released the union temporary either.
+  bool const ownsPayload = value->getArcOwnedValue();
   // A member read out of the union; a function member is a closure pair, as \p value's is.
   auto memberValue = [&](lesma::Type* memberTy) -> std::unique_ptr<Value> {
     auto member = std::make_unique<Value>("", memberTy,
                                           emitUnionPayloadLoadFromSlot(storage, unionTy, memberTy));
+    member->setArcOwnedValue(ownsPayload);
     if (memberTy->is(BaseType::TY_FUNCTION)) {
       member->setStoresFuncValuePair(true);
       member->setCategory(ValueCategory::DIRECT_VALUE);
@@ -677,15 +682,18 @@ auto Codegen::materializeNarrowedUnionValue(lesma::Value* value, lesma::Type* na
         llvm::cast<llvm::ConstantInt>(llvm::ConstantInt::get(tagVal->getType(), *sourceIndex)),
         caseBlock);
     builder->SetInsertPoint(caseBlock);
+    // Re-tagged, not copied: the narrowed union takes over the payload's reference (if any).
     emitUnionWrapValueToSlot({}, memberValue(memberTy).get(), narrowedType, *narrowedIndex,
-                             narrowedSlot);
+                             narrowedSlot, /*retainBorrowedPayload=*/false);
     builder->CreateBr(mergeBlock);
   }
   builder->SetInsertPoint(invalidBlock);
   builder->CreateUnreachable();
   builder->SetInsertPoint(mergeBlock);
-  return std::make_unique<Value>("", narrowedType,
-                                 builder->CreateLoad(narrowedStructTy, narrowedSlot, tempName));
+  auto narrowed = std::make_unique<Value>(
+      "", narrowedType, builder->CreateLoad(narrowedStructTy, narrowedSlot, tempName));
+  narrowed->setArcOwnedValue(ownsPayload);
+  return narrowed;
 }
 
 auto Codegen::emitUnionWrapValueToSlot(llvm::SMRange /*span*/, lesma::Value* val,
@@ -1314,6 +1322,13 @@ auto Codegen::castToUnion(std::unique_ptr<lesma::Value>& result, llvm::SMRange s
     }
     if (fromType->isEqual(memI)) {
       return emitUnionWrapValue(span, val, type, i);
+    }
+    // An object into the arm of a trait its class implements (`Shape?`).
+    if (lesma::Type* classPtr = classAsPointerType(fromType);
+        memI->is(BaseType::TY_TRAIT_EXISTENTIAL) && isLesmaPtrToClass(classPtr) &&
+        classPtr->getElementType()->declaresImplOf(memI->getDisplayName())) {
+      auto boxed = cast(result, span, val, memI);
+      return emitUnionWrapValue(span, boxed.get(), type, i);
     }
     if (unionArmAccepts(result, fromType, memI)) {
       // Nominal values use pointer ABI; reuse the existing handle and retag it with the

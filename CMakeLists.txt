@@ -481,6 +481,11 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources_release ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_release PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                          ENVIRONMENT "LESMA_TEST_RELEASE=1;LESMA_TEST_COMPILE=1")
+    # Reference counting: every success test (but those in tests/lesma/arc-leak-skip.txt) runs with
+    # --arc-debug and must have freed every object by exit.
+    add_test(test_lesma_sources_arc ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    set_tests_properties(test_lesma_sources_arc PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                         ENVIRONMENT "LESMA_TEST_ARC=1;LESMA_TEST_TIMEOUT=10")
     # The stdlib built into the compiler (what a lone `lesma` binary uses) must behave the same.
     add_test(test_lesma_sources_embedded_stdlib ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_embedded_stdlib PROPERTIES

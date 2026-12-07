@@ -1,0 +1,135 @@
+// A class instance converts to a trait it implements wherever a value of the trait is expected:
+// results, arguments, variables, fields, list elements and optionals. Traits, like classes, may be
+// named anywhere in their module, also above their declaration.
+func largest(shapes: list<Shape>) -> Shape {
+  var best: Shape = shapes[0]
+  for shape in shapes {
+    if shape.area() > best.area() {
+      best = shape
+    }
+  }
+  return best
+}
+
+func make(kind: str) -> Shape {
+  if kind == "circle" {
+    return Circle(1.0)
+  }
+  return Square(2.0)
+}
+
+func describe(shape: Shape) -> str {
+  return "${shape.name()} ${shape.area()}"
+}
+
+func maybe(found: bool) -> Shape? {
+  if found {
+    return Square(3.0)
+  }
+  return null
+}
+
+// Top-level code above the trait's declaration.
+let first: Shape = make("circle")
+if first.name() != "circle" {
+  exit(1)
+}
+for kind in ["square"] {
+  if make(kind).area() != 4.0 {
+    exit(2)
+  }
+}
+
+trait Shape {
+  func area() -> float
+  func name() -> str
+}
+
+class Circle impl Shape {
+  var r: float
+
+  func area() -> float {
+    return 3.0 * self.r * self.r
+  }
+
+  func name() -> str {
+    return "circle"
+  }
+}
+
+class Square impl Shape {
+  var side: float
+
+  func area() -> float {
+    return self.side * self.side
+  }
+
+  func name() -> str {
+    return "square"
+  }
+}
+
+class Holder {
+  var shape: Shape
+
+  func new(shape: Shape) {
+    self.shape = shape
+  }
+}
+
+print(make("circle").area())
+print(describe(make("square")))
+print(describe(Circle(2.0)))
+print(largest([Circle(1.0), Square(1.0), make("square")]).name())
+
+var current: Shape = Circle(1.0)
+current = Square(5.0)
+print(current.area())
+
+let holder = Holder(Circle(1.0))
+holder.shape = Square(1.0)
+print(holder.shape.name())
+
+var shapes: list<Shape> = [Circle(1.0)]
+shapes.push(Square(2.0))
+print(shapes.len())
+
+let found = maybe(true)
+if found is not null {
+  print(found.area())
+}
+if maybe(false) is not null {
+  exit(3)
+}
+let optional: Shape? = Circle(1.0)
+if optional is not null {
+  print(optional.name())
+}
+
+if first.name() == "circle" {
+  print(first.area())
+}
+
+// A trait value a call returns, used once: its object is released (and the arguments of calls
+// through a trait value are too).
+trait Sink {
+  func take(box: Box) -> int
+}
+
+class Box {
+  var v: int
+}
+
+class Counter impl Sink {
+  func take(box: Box) -> int {
+    return box.v
+  }
+}
+
+func sink() -> Sink {
+  return Counter()
+}
+
+print(sink().take(Box(4)))
+let kept: Sink = Counter()
+print(kept.take(Box(5)))

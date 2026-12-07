@@ -1030,6 +1030,15 @@ auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
     callArgs.push_back(a->getLlvmValue());
   }
   llvm::Value* ret = builder->CreateCall(callTy, fnPtr, callArgs);
+  // The implementation borrows its arguments and receiver, which are passed unconverted: release
+  // owned temporaries, as direct method calls do (`store.put("hi")` through a `Store<str>`
+  // leaked the string: the caller's fallback took the requirement's `T` for a conversion).
+  for (lesma::Value* a : args) {
+    releaseOwnedTemporary(a);
+  }
+  if (!TypeUtils::mayBorrowRawStorage(retLesma)) {
+    releaseOwnedTemporary(receiver);
+  }
   if (llvmRet->isVoidTy()) {
     return makeVoidValue();
   }

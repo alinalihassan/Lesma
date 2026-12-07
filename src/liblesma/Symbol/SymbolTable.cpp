@@ -178,9 +178,7 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
   if (formalTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     Type* cls = argPointee != nullptr && argPointee->is(BaseType::TY_CLASS) ? argPointee : argTy;
     if (cls->is(BaseType::TY_CLASS)) {
-      // `impl Source<int>` is recorded as `Source` (as the typechecker's assignability checks).
-      std::string const& traitName = formalTy->getDisplayName();
-      return llvm::is_contained(cls->getImplTraitNames(), traitName.substr(0, traitName.find('<')));
+      return cls->declaresImplOf(formalTy->getDisplayName());
     }
     return argTy->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
            formalTy->getDisplayName() == argTy->getDisplayName();

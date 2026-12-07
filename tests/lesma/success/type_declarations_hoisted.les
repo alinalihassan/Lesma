@@ -1,0 +1,47 @@
+// Classes, traits, enums and type aliases may be named anywhere in their module: in signatures
+// above their declarations, and in top-level code (also inside `if` and `for`) that comes first.
+func describe(shape: Shape, color: Color) -> str {
+  return "${shape.name()} ${colorName(color)}"
+}
+
+func colorName(color: Color) -> str {
+  return match color {
+    Color.Red => "red"
+    Color.Blue => "blue"
+  }
+}
+
+func twice(n: Count) -> Count {
+  return n * 2
+}
+
+let shape: Shape = Square()
+let color: Color = Color.Blue
+if shape.name() == "square" {
+  print(describe(shape, color))
+}
+for i in [1, 2] {
+  print(twice(i))
+}
+var total = 0
+while total < 2 {
+  total += twice(1)
+}
+print(total)
+
+trait Shape {
+  func name() -> str
+}
+
+class Square impl Shape {
+  func name() -> str {
+    return "square"
+  }
+}
+
+enum Color {
+  Red
+  Blue
+}
+
+type Count = int
