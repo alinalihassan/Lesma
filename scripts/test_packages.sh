@@ -184,6 +184,18 @@ print(deco.fancy("you"))
 EOF
 expect "the diamond builds" 0 $'greet 1.1.0: hello world\n*** greet 1.1.0: hello you ***' "${APP}" "${LESMA}" run
 
+# Two builds at once (an editor's and a terminal's), with no les.lock and an empty store: both
+# resolve, download and write les.lock; both succeed and leave one consistent lockfile.
+cp "${APP}/les.lock" "${WORK}/lock.before-race"
+rm -rf "${LESMA_PACKAGES_DIR}" "${APP}/les.lock"
+(cd "${APP}" && "${LESMA}" run >"${WORK}/race1.out" 2>&1; echo $? >"${WORK}/race1.code") &
+(cd "${APP}" && "${LESMA}" run >"${WORK}/race2.out" 2>&1; echo $? >"${WORK}/race2.code") &
+wait
+check "two concurrent builds both succeed" test "$(cat "${WORK}/race1.code")$(cat "${WORK}/race2.code")" = "00"
+check "...and agree on les.lock" test "$(cat "${APP}/les.lock")" = "$(cat "${WORK}/lock.before-race")"
+check "...leaving no temporary files" test -z "$(ls "${APP}" | grep tmp)"
+expect "...and a usable store" 0 "*** greet 1.1.0: hello you ***" "${APP}" "${LESMA}" run --offline
+
 # remove, and a remove that the next lines undo.
 expect "remove" 0 "Removed deco (lesma-test/deco@0.3.0)" "${APP}" "${LESMA}" remove deco
 check "remove drops deco from les.lock" lacks "$(cat "${APP}/les.lock")" "lesma-test/deco"
