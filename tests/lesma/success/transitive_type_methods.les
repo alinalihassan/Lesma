@@ -1,0 +1,108 @@
+// Values whose types are declared in modules this file never imports (transitive_types/shapes.les
+// and animal.les, reached through api.les): their methods, operators and traits still work.
+import "transitive_types/api.les" as b
+
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+// Calls, chained calls and calls through a `let`.
+let p = b.make()
+check(p.bump().n == 1, 1)
+check(b.make().bump().bump().n == 2, 2)
+
+// Overloads; a private method, a private function and a module variable of the declaring module.
+let q = b.makeAt(4)
+check(q.add(1) == 5, 3)
+check(q.add(1, 2) == 10, 4)
+check(q.add("n=") == "n=4", 5)
+check(q.describe() == "count=4", 6)
+check(q.revealed() == 400, 7)
+check(q.createdSoFar() >= 3, 8)
+
+// Operators, Display and iteration.
+check(q == b.makeAt(4), 9)
+check(q != b.makeAt(5), 10)
+check(q[3] == 12, 11)
+check((q + b.makeAt(2)).n == 6, 12)
+check("${q}" == "P(4)", 13)
+print(q)
+var total = 0
+for i in q {
+  total += i
+}
+check(total == 10, 14)
+
+// A generic class, with a generic method.
+let bx = b.box(6)
+check(bx.get() == 6, 15)
+check(bx.map(func(v: int) -> str {
+        return "v${v}"
+      }).get() == "v6", 16)
+check(b.box(2).map(func(v: int) -> int {
+        return v * 10
+      }).get() == 20, 17)
+
+// Enums: methods, and match with variant patterns.
+check(b.shape(1).area() == 12, 18)
+check(b.shape(0).area() == 0, 19)
+match b.shape(2) {
+  Circle(r) => {
+    exit(20)
+  }
+  Square(s) => {
+    check(s == 3, 21)
+  }
+  Empty => {
+    exit(22)
+  }
+}
+
+// A subclass whose superclass is declared in yet another module: inherited methods and fields,
+// and virtual dispatch through a value typed as the superclass.
+let d = b.dog("Rex")
+check(d.speak() == "Rex says woof", 23)
+check(d.older(2) == 5, 24)
+check(d.name == "Rex" and d.age == 3 and d.legs() == 4, 25)
+let a = b.animal("Max")
+check(a.speak() == "Max says woof", 26)
+check(a.older(1) == 4, 27)
+
+// A value typed as a trait declared in an unimported module.
+check(b.speaker("Fido").speak() == "Fido says woof", 28)
+let s = b.speaker("Rex")
+check(s.speak() == "Rex says woof", 29)
+
+// Fields of an imported class, containers, optionals, tuples and closures.
+let h = b.Holder()
+check(h.p.bump().n == 6, 30)
+check(h.ps[1].add(10) == 12, 31)
+var described = ""
+for x in h.ps {
+  described = described + x.describe()
+}
+check(described == "count=1count=2", 32)
+check(h.byName["a"].bump().n == 8, 33)
+h.maybe = b.makeAt(8)
+if h.maybe != null {
+  check(h.maybe.add(1) == 9, 34)
+} else {
+  exit(35)
+}
+let m = b.maybe(3)
+if m != null {
+  check(m.bump().n == 4, 36)
+} else {
+  exit(37)
+}
+check(b.maybe(-1) == null, 38)
+check(h.pair[0].bump().n == 10, 39)
+check(b.pairOf(11)[0].add(1) == 12, 40)
+check(b.many(3)[2].bump().n == 3, 41)
+let f = func(n: int) -> int {
+  return b.makeAt(n).bump().n
+}
+check(f(20) == 21, 42)
+print("transitive types ok")

@@ -1,0 +1,23 @@
+// Three levels: this file imports facade.les, which imports api.les, which imports shapes.les.
+import "transitive_types/facade.les" as c
+
+let h = c.make(5)
+if h.p.bump().n != 6 or h.p.add(1, 2) != 14 {
+  exit(1)
+}
+if h.p.describe() != "count=6" or "${h.p}" != "P(6)" {
+  exit(2)
+}
+for p in h.ps {
+  if p.bump().n < 2 {
+    exit(3)
+  }
+}
+if c.point(3) != 5 {
+  exit(4)
+}
+let items = c.items(3)
+if items[0] != 1 or items[2] != 3 {
+  exit(5)
+}
+print("three levels ok")

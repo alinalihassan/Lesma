@@ -1,0 +1,19 @@
+// One side of a diamond: both sides import shapes.les, the test program imports neither of them.
+from "shapes.les" import P, Shape
+import "shapes.les"
+
+export func start(n: int) -> P {
+  return P.make(n)
+}
+
+export func pick(k: int) -> Shape {
+  if k == 0 {
+    return Shape.Empty
+  }
+  return Shape.Circle(k)
+}
+
+// A trait named through the module's alias.
+export func speaker(name: str) -> shapes.Speaker {
+  return shapes.Dog(name)
+}

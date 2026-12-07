@@ -823,6 +823,8 @@ auto Typechecker::declareTraitType(const TraitDecl* node) -> void {
   }
   auto traitType = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
   traitType->setDisplayName(traitName);
+  traitType->setDeclarationSpan(node->getNameSpan());
+  traitType->setDeclarationFilePath(mainFilePath);
   auto traitSym = makeSymbol(traitName, traitType.get(), ValueCategory::TYPE_SYMBOL,
                              ValueDeclarationKind::TRAIT, node->getNameSpan());
   traitSym->setExported(node->isExported());

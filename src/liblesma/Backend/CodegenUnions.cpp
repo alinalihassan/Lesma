@@ -245,8 +245,7 @@ auto Codegen::emitValuesEqual(std::unique_ptr<lesma::Value>& result, llvm::SMRan
     std::vector<llvm::Value*> paramsLLVM;
     appendCallableArgument(&leftValue, paramTypes, paramsLLVM);
     appendCallableArgument(&rightValue, paramTypes, paramsLLVM);
-    if (operatorName.has_value() &&
-        scope->lookupFunction(std::string{*operatorName}, paramTypes) != nullptr) {
+    if (operatorName.has_value() && declaresOperatorFor(std::string{*operatorName}, paramTypes)) {
       auto equal =
           callMethodByName(result, span, &leftValue, std::string{*operatorName}, {&rightValue});
       return equal != nullptr ? equal->getLlvmValue() : nullptr;
@@ -535,6 +534,18 @@ auto Codegen::classDeclaresOperator(lesma::Type* classTy, const std::string& ope
       return owner != nullptr && (owner->isEqual(classTy) || owner->isEqual(templateTy) ||
                                   owner->getDisplayName() == templateTy->getDisplayName());
     });
+  };
+  return declaredIn(scope) || llvm::any_of(*importedScopes, [&](const auto& imported) -> bool {
+           return declaredIn(imported.get());
+         });
+}
+
+auto Codegen::declaresOperatorFor(const std::string& operatorName,
+                                  const std::vector<lesma::Type*>& paramTypes) -> bool {
+  // The operator is a method of the module declaring the class, which this one need not have
+  // imported (the class reached it through another module); callMethodByName looks there too.
+  auto declaredIn = [&](SymbolTable* table) -> bool {
+    return table != nullptr && table->lookupFunction(operatorName, paramTypes) != nullptr;
   };
   return declaredIn(scope) || llvm::any_of(*importedScopes, [&](const auto& imported) -> bool {
            return declaredIn(imported.get());
