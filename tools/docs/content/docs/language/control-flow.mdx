@@ -357,7 +357,7 @@ The rules:
 
 - Deferred statements run in reverse order: the last one registered runs first.
 - They run after the `return` value has been computed, so `defer f.close()` followed by `return f.read()` reads before closing, and a deferred statement cannot change the returned value.
-- A `defer` inside a loop body runs at the end of each pass, including passes cut short by `break` or `continue`. In the current compiler, such a statement cannot refer to the loop variable or to names declared inside the loop body ("Unknown variable name").
+- A `defer` inside a loop body runs at the end of each pass, including passes cut short by `break` or `continue`, and sees that pass's loop variable and names.
 - `defer` takes a single statement, not a block. To run several, call a function.
 - At the top level of a program, deferred statements run when the top-level code finishes.
 

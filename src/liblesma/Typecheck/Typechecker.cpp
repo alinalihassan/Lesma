@@ -151,21 +151,24 @@ auto Typechecker::currentFunctionRootScope() const -> SymbolTable* {
   return functionScopeStack.empty() ? nullptr : functionScopeStack.back();
 }
 
-auto Typechecker::getOrCreateLambdaCaptureShadow(Value* outerSym, const std::string& name,
-                                                 llvm::SMRange span) -> Value* {
-  if (currentFunction == nullptr || currentFunction->getBodyScope() == nullptr) {
+auto Typechecker::getOrCreateLambdaCaptureShadow(Value* lambda, Value* outerSym,
+                                                 const std::string& name, llvm::SMRange span)
+    -> Value* {
+  if (lambda == nullptr || lambda->getBodyScope() == nullptr) {
     throw TypeCheckError(span, "Internal error: lambda capture outside lambda");
   }
-  SymbolTable* body = currentFunction->getBodyScope();
+  SymbolTable* body = lambda->getBodyScope();
   if (Value* shallow = body->lookupShallow(name); shallow != nullptr) {
     if (shallow->getClosureSlotOuter() != nullptr) {
       return shallow;
     }
     throw TypeCheckError(span, "Lambda capture '{}' conflicts with a parameter or local", name);
   }
-  currentFunction->pushClosureCaptureOuterIfNew(outerSym);
+  lambda->pushClosureCaptureOuterIfNew(outerSym);
+  outerSym->getCaptureOrigin()->setCapturedByLambda(true);
   auto shadow = newStorageSymbol(name, outerSym->getType(), ValueDeclarationKind::VARIABLE, span);
   shadow->setClosureSlotOuter(outerSym);
+  shadow->setMutable(outerSym->getMutability());
   Value* raw = shadow.get();
   body->insertSymbol(std::move(shadow));
   return raw;
@@ -194,7 +197,39 @@ auto Typechecker::lambdaCaptureShadowFor(Value* sym, const std::string& name, ll
       return nullptr; // declared inside this lambda
     }
   }
-  return getOrCreateLambdaCaptureShadow(sym, name, span);
+  // Every lambda between the declaration and here captures it, the outermost from the variable
+  // and each inner one from the lambda around it: an inner lambda's environment is built inside
+  // the outer lambda, where only the outer one's copy exists.
+  Value* captured = sym;
+  for (Value* lambda : lambdaStack) {
+    bool declaredOutside = false;
+    for (SymbolTable* s = lambda->getBodyScope()->getParent(); s != nullptr && !declaredOutside;
+         s = s->getParent()) {
+      declaredOutside = s == foundScope;
+    }
+    if (declaredOutside) {
+      captured = getOrCreateLambdaCaptureShadow(lambda, captured, name, span);
+    }
+  }
+  return captured == sym ? getOrCreateLambdaCaptureShadow(currentFunction, sym, name, span)
+                         : captured;
+}
+
+auto Typechecker::checkLambdaSelfReferenceUse(const Value* sym, const std::string& name,
+                                              llvm::SMRange span) -> void {
+  if (sym == nullptr || !sym->isLambdaSelfReference()) {
+    return;
+  }
+  if (sym->getMutability()) {
+    // As in Swift and Kotlin: the `var` has no value yet, and once it has, it may be another.
+    throw TypeCheckError(span,
+                         "Variable '{}' is used in its own initial value: declare it with `let` "
+                         "for a lambda that calls itself",
+                         name);
+  }
+  if (sym->getType() == nullptr || sym->getType()->getReturnType() == nullptr) {
+    throw TypeCheckError(span, "Lambda '{}' uses itself, so it needs a declared return type", name);
+  }
 }
 
 auto Typechecker::cacheType(std::unique_ptr<Type> type) -> Type* {
@@ -684,6 +719,7 @@ auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::
   bool const savedInTopLevel = inTopLevel;
   auto savedGenerics = currentGenericTypes;
   size_t const savedFunctionScopes = functionScopeStack.size();
+  size_t const savedLambdas = lambdaStack.size();
   size_t const savedExpectedTypes = expectedTypes.size();
   size_t const savedNarrowing = unionNarrowingStack.size();
   deferringTopLevelStatement = true;
@@ -698,6 +734,7 @@ auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::
     inTopLevel = savedInTopLevel;
     currentGenericTypes = std::move(savedGenerics);
     functionScopeStack.resize(savedFunctionScopes);
+    lambdaStack.resize(savedLambdas);
     expectedTypes.resize(savedExpectedTypes);
     unionNarrowingStack.resize(savedNarrowing);
     return false;
@@ -769,6 +806,9 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
     declType = (result = node->getType()->accept(*this))->getType();
   }
   if (node->getValue() != nullptr) {
+    if (const auto* lambda = llvm::dyn_cast<LambdaExpr>(node->getValue())) {
+      lambda->setSelfName(node->getIdentifier()->getValue(), node->getMutability());
+    }
     visitExprWithExpectedType(result, node->getValue(), declType);
     Type* initType = result->getType();
     if (declType != nullptr) {
@@ -1471,9 +1511,15 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
     // A top-level variable assigned inside a function or lambda lives in module storage, as when
     // it is read there.
     noteModuleVariableUse(lit->getValue(), sym);
+    // An enclosing function's variable assigned inside a lambda is captured (the lambda writes
+    // the variable's shared box, see Value::needsSharedBox).
     if (binaryOp.has_value()) {
       markValueRead(sym);
     }
+    if (Value* shadow = lambdaCaptureShadowFor(sym, lit->getValue(), node->getSpan())) {
+      sym = shadow;
+    }
+    sym->getCaptureOrigin()->setReassigned(true);
     checkAssignmentToStorage(result, node, rhs, sym->getType(),
                              {.kind = "variable",
                               .description = "to variable of type",
@@ -1510,6 +1556,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
                               .notOptionalMessage = "Null-coalescing assignment requires field "
                                                     "target to have an optional type"});
     invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(lhs));
+    markStorageRootReassigned(lhs);
     return result;
   }
   if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(lhs)) {
@@ -1532,6 +1579,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
                                 .notOptionalMessage = "Null-coalescing assignment requires list "
                                                       "element type to be optional"});
       invalidateUnionNarrowingForSymbol(rootStorageSymbolForAssignmentLhs(lhs));
+      markStorageRootReassigned(lhs);
       return result;
     }
 
@@ -1768,11 +1816,27 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
 
   scope = lambdaBodyScope;
   declareParameterSymbols(node->getParameters(), paramTypes, 0, true, false);
+  if (const std::string& selfName = node->getSelfName();
+      !selfName.empty() && lambdaBodyScope->lookupShallow(selfName) == nullptr) {
+    // `let f = func(...) { f(...) }`: inside the body `f` is this lambda (the variable has no
+    // value until the lambda exists).
+    auto self =
+        newStorageSymbol(selfName, funcTypePtr, ValueDeclarationKind::VARIABLE, node->getSpan());
+    self->setStoresFuncValuePair(true);
+    self->setLambdaSelfReference(true);
+    if (generic) {
+      self->setOriginLambdaExpr(node); // its calls specialize the lambda, as the variable's do
+    }
+    self->setMutable(node->isSelfNameMutable());
+    self->setUsed(true);
+    lambdaBodyScope->insertSymbol(std::move(self));
+  }
 
   Value* savedFunction = currentFunction;
   bool const savedTopLevel = inTopLevel;
   currentFunction = lambdaSymbolPtr;
   functionScopeStack.push_back(scope);
+  lambdaStack.push_back(lambdaSymbolPtr);
   inTopLevel = false;
   // A lambda sees the enclosing function's bounds (`x.encode()` on its T: Codec); its own type
   // parameters shadow them.
@@ -1806,15 +1870,12 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
 
   currentGenericParamTraitBounds = std::move(savedTraitBounds);
   functionScopeStack.pop_back();
+  lambdaStack.pop_back();
   currentFunction = savedFunction;
   inTopLevel = savedTopLevel;
   scope = enclosing;
   if (generic) {
     currentGenericTypes = std::move(savedGenerics);
-  }
-  if (generic && !lambdaSymbolPtr->getClosureCaptureOuters().empty()) {
-    throw TypeCheckError(node->getSpan(),
-                         "Generic lambdas that capture outer variables are not supported yet");
   }
   return std::make_unique<Value>(*lambdaSymbolPtr);
 }
@@ -2288,6 +2349,8 @@ auto Typechecker::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
     if (operand == nullptr) {
       throw TypeCheckError(node->getSpan(), "Address-of requires a value");
     }
+    // Whatever is written through the pointer is an assignment to the variable.
+    markStorageRootReassigned(node->getExpression());
     return std::make_unique<Value>(types.pointerTo(operand));
   case TokenType::STAR:
     if (operand == nullptr || !operand->is(BaseType::TY_PTR)) {
@@ -2618,6 +2681,7 @@ auto Typechecker::visitIdentifier(const Literal* node) -> std::unique_ptr<lesma:
       }
     }
   }
+  checkLambdaSelfReferenceUse(sym, name, node->getSpan());
   Value* resolved = lambdaCaptureShadowFor(sym, name, node->getSpan());
   markValueRead(sym);
   node->setResolvedSymbol(resolved != nullptr ? resolved : sym);

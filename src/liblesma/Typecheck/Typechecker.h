@@ -134,6 +134,8 @@ class Typechecker final : public ASTVisitor {
   std::unordered_map<std::string, Type*> currentGenericTypes;
   std::size_t lambdaCounter = 0U;
   std::vector<SymbolTable*> functionScopeStack;
+  /** The lambdas being checked, outermost first (see lambdaCaptureShadowFor). */
+  std::vector<Value*> lambdaStack;
   /** Specialized class types: key = template toString + "|" + concrete types,
    * value = Type* with concrete fields. */
   std::unordered_map<std::string, Type*> specializedClassTypes;
@@ -300,10 +302,13 @@ class Typechecker final : public ASTVisitor {
   void validateParameterDefaultOrdering(llvm::SMRange span, const std::vector<Parameter*>& params);
   void registerEnumSyntheticMembers(const Enum* node, Type* enumTypePtr, SymbolTable* outerScope);
   [[nodiscard]] auto currentFunctionRootScope() const -> SymbolTable*;
+  /** Rejects a use of a lambda's own name (LambdaExpr::getSelfName) it cannot have. */
+  static auto checkLambdaSelfReferenceUse(const Value* sym, const std::string& name,
+                                          llvm::SMRange span) -> void;
   /** Capture shadow for \p sym when it is an enclosing function's local used in a lambda. */
   auto lambdaCaptureShadowFor(Value* sym, const std::string& name, llvm::SMRange span) -> Value*;
-  auto getOrCreateLambdaCaptureShadow(Value* outerSym, const std::string& name, llvm::SMRange span)
-      -> Value*;
+  auto getOrCreateLambdaCaptureShadow(Value* lambda, Value* outerSym, const std::string& name,
+                                      llvm::SMRange span) -> Value*;
   /** Get or create a specialized class type by substituting env into template's
    * fields. */
   auto getOrCreateSpecializedClassType(Type* classTemplate,
@@ -485,6 +490,8 @@ class Typechecker final : public ASTVisitor {
   /** Outermost identifier-like storage for an assignment LHS (for invalidating narrowing on `a.b`
    *  or `a[i]`). */
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;
+  /** Records that the variable \p lhs stores into is assigned (see Value::needsSharedBox). */
+  auto markStorageRootReassigned(Expression* lhs) -> void;
   /** `*p = v` / `*p += v`: \p deref is the target; checks the pointer, pointee and value. */
   auto typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& result, const Assignment* node,
                                     const Expression* rhs, const UnaryOp* deref) -> void;

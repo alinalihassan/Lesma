@@ -1656,6 +1656,7 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   if (!callee->getType()->is(BaseType::TY_FUNCTION)) {
     throw TypeCheckError(node->getSpan(), "Not a function: {}", name);
   }
+  checkLambdaSelfReferenceUse(callee, name, node->getSpan());
   // Calling a closure held by an enclosing function's variable or parameter captures it too.
   if (Value* shadow = lambdaCaptureShadowFor(callee, name, node->getSpan())) {
     markValueRead(callee);

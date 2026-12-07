@@ -231,6 +231,13 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     if (typ == nullptr && sym == nullptr) {
       throw CodegenError(node->getSpan(), "Type not found: {}", node->getName());
     }
+    if (typ != nullptr && typ->is(BaseType::TY_TRAIT_EXISTENTIAL) && !explicitTypeArgs.empty()) {
+      // `Iterator<int>`: calls through it read the requirements with T bound to int.
+      Type* specialized = specializedTraitExistentialType(typ, explicitTypeArgs);
+      getOrCreateLlvmType(specialized);
+      result = std::make_unique<Value>(specialized);
+      return result;
+    }
     if (typ != nullptr && typ->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
       getOrCreateLlvmType(typ);
       Value* traitSym = scope->lookup(lookupName);
@@ -776,13 +783,18 @@ auto Codegen::findTraitRequirement(const TraitDecl* trait, const std::string& me
   return nullptr;
 }
 
-auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::string& traitName,
+auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, lesma::Type* existentialType,
                                             const FuncDecl* req) -> llvm::Function* {
+  std::string const& traitName = existentialType->getDisplayName();
   std::string cacheKey = traitName + "|" + classType->getDisplayName() + "|" + req->getName();
   if (auto it = traitThunkCache.find(cacheKey); it != traitThunkCache.end()) {
     return it->second;
   }
 
+  // The requirement's types are written in terms of the trait's type parameters.
+  const auto* traitEnv = specializedTraitExistentialEnvFor(existentialType);
+  SpecializationScope const traitGenerics{*this,
+                                          traitEnv != nullptr ? *traitEnv : currentGenericTypes};
   lesma::Type* selfPtr = types.pointerTo(classType, builder->getPtrTy());
   std::vector<lesma::Type*> lookupArgs = {selfPtr};
   for (Parameter* p : req->getParameters()) {
@@ -808,13 +820,26 @@ auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::s
   }
   auto* realFn = llvm::cast<llvm::Function>(methodSym->getLlvmValue());
   llvm::FunctionType* rft = realFn->getFunctionType();
+  // `iter() -> CountdownIter` for `iter() -> Iterator<int>`: callers through the trait get a
+  // trait value.
+  lesma::Type* const requiredResult =
+      req->getReturnType() != nullptr ? req->getReturnType()->accept(*this)->getType() : nullptr;
+  lesma::Type* const methodResult = methodSym->getType()->getReturnType();
+  bool const boxesResult = requiredResult != nullptr &&
+                           requiredResult->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
+                           isLesmaPtrToClass(classAsPointerType(methodResult));
+  llvm::GlobalVariable* resultWitness =
+      boxesResult ? getOrEmitWitnessTable(classAsPointerType(methodResult)->getElementType(),
+                                          requiredResult)
+                  : nullptr;
 
   llvm::SmallVector<llvm::Type*, 8> tparams;
   tparams.push_back(builder->getPtrTy());
   for (unsigned i = 1; i < rft->getNumParams(); ++i) {
     tparams.push_back(rft->getParamType(i));
   }
-  llvm::FunctionType* tft = llvm::FunctionType::get(rft->getReturnType(), tparams, false);
+  llvm::FunctionType* tft = llvm::FunctionType::get(
+      boxesResult ? getOrCreateLlvmType(requiredResult) : rft->getReturnType(), tparams, false);
 
   std::string thunkName = "lesma.trait.thunk." + cacheKey;
   for (char& c : thunkName) {
@@ -833,6 +858,11 @@ auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::s
     llvm::CallInst* call = tmpBuilder.CreateCall(rft, realFn, callArgs);
     if (rft->getReturnType()->isVoidTy()) {
       tmpBuilder.CreateRetVoid();
+    } else if (boxesResult) {
+      // The object's reference (+1, as every result) becomes the trait value's.
+      llvm::Value* boxed = llvm::UndefValue::get(tft->getReturnType());
+      boxed = tmpBuilder.CreateInsertValue(boxed, call, 0U);
+      tmpBuilder.CreateRet(tmpBuilder.CreateInsertValue(boxed, resultWitness, 1U));
     } else {
       tmpBuilder.CreateRet(call);
     }
@@ -841,8 +871,9 @@ auto Codegen::emitErasedThunkForTraitMethod(lesma::Type* classType, const std::s
   return thunk;
 }
 
-auto Codegen::getOrEmitWitnessTable(lesma::Type* classType, const std::string& traitName)
+auto Codegen::getOrEmitWitnessTable(lesma::Type* classType, lesma::Type* existentialType)
     -> llvm::GlobalVariable* {
+  std::string const& traitName = existentialType->getDisplayName();
   std::string cacheKey = traitName + "|" + classType->getDisplayName();
   if (auto it = witnessGlobalCache.find(cacheKey); it != witnessGlobalCache.end()) {
     return it->second;
@@ -856,6 +887,17 @@ auto Codegen::getOrEmitWitnessTable(lesma::Type* classType, const std::string& t
   if (ordIt == traitRequirementMethodOrder.end()) {
     throw CodegenError({}, "Codegen: trait {} has no requirement order", traitName);
   }
+  llvm::ArrayType* at = llvm::ArrayType::get(builder->getPtrTy(), ordIt->second.size());
+  std::string gname = "lesma.witness." + cacheKey;
+  for (char& c : gname) {
+    if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '.' && c != '_') {
+      c = '_';
+    }
+  }
+  // Cached before its entries: a method may return a trait value of this very table.
+  auto* gv = new llvm::GlobalVariable(*theModule, at, true, llvm::GlobalValue::PrivateLinkage,
+                                      nullptr, gname);
+  witnessGlobalCache[cacheKey] = gv;
   std::vector<llvm::Constant*> constants;
   constants.reserve(ordIt->second.size());
   for (const std::string& mn : ordIt->second) {
@@ -863,19 +905,9 @@ auto Codegen::getOrEmitWitnessTable(lesma::Type* classType, const std::string& t
     if (req == nullptr) {
       throw CodegenError({}, "Codegen: trait {} missing requirement {}", traitName, mn);
     }
-    constants.push_back(emitErasedThunkForTraitMethod(classType, traitName, req));
+    constants.push_back(emitErasedThunkForTraitMethod(classType, existentialType, req));
   }
-  llvm::ArrayType* at = llvm::ArrayType::get(builder->getPtrTy(), constants.size());
-  llvm::Constant* init = llvm::ConstantArray::get(at, constants);
-  std::string gname = "lesma.witness." + cacheKey;
-  for (char& c : gname) {
-    if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '.' && c != '_') {
-      c = '_';
-    }
-  }
-  auto* gv = new llvm::GlobalVariable(*theModule, at, true, llvm::GlobalValue::PrivateLinkage, init,
-                                      gname);
-  witnessGlobalCache[cacheKey] = gv;
+  gv->setInitializer(llvm::ConstantArray::get(at, constants));
   return gv;
 }
 
@@ -885,19 +917,44 @@ auto Codegen::emitBoxClassToExistential(lesma::Type* existentialType,
   if (!isLesmaPtrToClass(classPtrLesmaType)) {
     throw CodegenError({}, "Box to existential requires class pointer");
   }
-  llvm::GlobalVariable* wit = nullptr;
-  {
-    // The requirements' parameter types are written in terms of the trait's type parameters
-    // (`put(value: T)` of `Store<int>`).
-    const auto* envPtr = specializedTraitExistentialEnvFor(existentialType);
-    SpecializationScope const traitGenerics{*this,
-                                            envPtr != nullptr ? *envPtr : currentGenericTypes};
-    wit = getOrEmitWitnessTable(classPtrLesmaType->getElementType(),
-                                existentialType->getDisplayName());
-  }
+  llvm::GlobalVariable* wit =
+      getOrEmitWitnessTable(classPtrLesmaType->getElementType(), existentialType);
   llvm::Value* boxed = llvm::UndefValue::get(getOrCreateLlvmType(existentialType));
   boxed = builder->CreateInsertValue(boxed, classPtrVal, 0U);
   return builder->CreateInsertValue(boxed, wit, 1U);
+}
+
+auto Codegen::specializedTraitExistentialType(lesma::Type* traitTemplate,
+                                              const std::vector<lesma::Type*>& typeArgs)
+    -> lesma::Type* {
+  std::string const baseName = traitExistentialBaseName(traitTemplate->getDisplayName());
+  auto decl = traitDeclByName.find(baseName);
+  if (decl == traitDeclByName.end() || decl->second == nullptr ||
+      decl->second->getGenericParams().size() != typeArgs.size()) {
+    return traitTemplate;
+  }
+  std::vector<std::string> const names = decl->second->getGenericParams();
+  std::unordered_map<std::string, lesma::Type*> env;
+  for (size_t i = 0; i < names.size(); ++i) {
+    env[names[i]] = typeArgs[i];
+  }
+  std::string const key = TypeUtils::makeSpecializedClassKey(traitTemplate, names, env);
+  if (auto it = specializedClassTypesByKey.find(key); it != specializedClassTypesByKey.end()) {
+    return it->second;
+  }
+  // Named as the typechecker names it: existentials are equal by name.
+  std::string displayName = baseName + "<";
+  for (size_t i = 0; i < typeArgs.size(); ++i) {
+    displayName += (i > 0U ? ", " : "") + typeArgs[i]->toString();
+  }
+  displayName += ">";
+  auto type = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
+  type->setDisplayName(displayName);
+  Type* specialized = cacheType(std::move(type));
+  TypeUtils::recordSpecialization(specialized, traitTemplate, names, env);
+  specializedClassTypeEnvs[specialized] = std::move(env);
+  specializedClassTypesByKey[key] = specialized;
+  return specialized;
 }
 
 auto Codegen::callExistentialMethod(llvm::SMRange span, lesma::Value* receiver,
