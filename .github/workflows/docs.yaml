@@ -32,7 +32,7 @@ jobs:
   site:
     name: Build and deploy
     # Avrea's runners, as ci.yaml's.
-    runs-on: avrea-ubuntu-24.04-4-vcpu-8gb
+    runs-on: avrea-ubuntu-24.04-2-vcpu
     env:
       HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
 
