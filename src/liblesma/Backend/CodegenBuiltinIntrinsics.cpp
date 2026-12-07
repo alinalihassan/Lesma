@@ -5,11 +5,14 @@
 #include <unordered_map>
 
 #include <llvm/IR/Intrinsics.h>
+#include <llvm/TargetParser/Triple.h>
 
 #include "Codegen.h"
 
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
+#include "liblesma/Common/Stdlib.h"
+#include "liblesma/Common/Utils.h"
 #include "liblesma/Symbol/Type.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
@@ -544,6 +547,43 @@ auto Codegen::emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Valu
   bits = builder->CreateXor(bits, builder->CreateLShr(bits, 27));
   bits = builder->CreateMul(bits, builder->getInt64(0x94d049bb133111ebULL));
   return builder->CreateXor(bits, builder->CreateLShr(bits, 31), "hash");
+}
+
+auto Codegen::targetPlatformValue(const std::string& declarationFile, const std::string& name,
+                                  lesma::Type* type) -> llvm::Constant* {
+  if (type == nullptr || (name != "os" && name != "arch" && name != "isUnix")) {
+    return nullptr;
+  }
+  static std::string const platformModule =
+      normalizeResolvedFilesystemPath(Stdlib::modulePath("platform.les"));
+  if (declarationFile.empty() ||
+      normalizeResolvedFilesystemPath(declarationFile) != platformModule) {
+    return nullptr;
+  }
+  llvm::Triple const& triple = targetTriple();
+  if (name == "isUnix") {
+    return builder->getInt1(triple.isOSDarwin() || triple.isOSLinux());
+  }
+  if (!type->is(BaseType::TY_ENUM)) {
+    return nullptr;
+  }
+  // The variant of `OS` / `Arch` named after the target; the enums are declared in platform.les.
+  std::string variant;
+  if (name == "os") {
+    variant = triple.isWasm()        ? "Wasm"
+              : triple.isOSDarwin()  ? "MacOS"
+              : triple.isOSWindows() ? "Windows"
+                                     : "Linux";
+  } else {
+    variant = triple.isWasm()                            ? "Wasm64"
+              : triple.getArch() == llvm::Triple::x86_64 ? "X86_64"
+                                                         : "Arm64";
+  }
+  int const index = TypeUtils::findIndexInEnumVariants(type, variant);
+  if (index < 0) {
+    throw CodegenError({}, "platform.{}: the enum has no variant {}", name, variant);
+  }
+  return enumVariantConstant(type, static_cast<unsigned>(index));
 }
 
 } // namespace lesma

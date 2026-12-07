@@ -1,0 +1,57 @@
+// platform: the target's OS and architecture, known while compiling. Each branch below calls a C
+// function that exists only on its platform; if the others were compiled too, linking (or the
+// JIT's symbol lookup) would fail on every platform.
+import platform
+from platform import OS, Arch, os, isUnix
+
+// Darwin only.
+func extern mach_absolute_time() -> uint64
+
+// glibc only.
+func extern get_nprocs() -> int32
+
+var checked = 0
+match platform.os {
+  OS.MacOS => {
+    if mach_absolute_time() == 0 as uint64 {
+      exit(1)
+    }
+    checked += 1
+  }
+  OS.Linux => {
+    if get_nprocs() < 1 as int32 {
+      exit(2)
+    }
+    checked += 1
+  }
+  _ => {
+    checked += 1
+  }
+}
+
+// The same through `if`, and through the name imported on its own.
+if os == OS.MacOS {
+  if mach_absolute_time() == 0 as uint64 {
+    exit(3)
+  }
+  checked += 1
+} else if os == OS.Linux {
+  if get_nprocs() < 1 as int32 {
+    exit(4)
+  }
+  checked += 1
+} else {
+  checked += 1
+}
+
+// isUnix and arch agree with os.
+if isUnix != (os == OS.MacOS or os == OS.Linux) {
+  exit(5)
+}
+if (os == OS.Wasm) != (platform.arch == Arch.Wasm64) {
+  exit(6)
+}
+if checked != 2 {
+  exit(7)
+}
+print("ok")

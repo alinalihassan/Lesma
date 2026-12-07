@@ -19,6 +19,7 @@
     "random-time-and-sleep",
     "hashing",
     "base64",
+    "platform",
     "threads"
   ]
 }

@@ -775,6 +775,9 @@ protected:
                               lesma::Type* enumTy, unsigned variantIndex,
                               const std::vector<lesma::Value*>& payloadValues)
       -> std::unique_ptr<lesma::Value>;
+  /** A variant of \p enumTy without a payload, as a constant: comparisons with it fold, so a
+   *  condition on a constant (`platform.os == OS.Linux`) is known while compiling. */
+  auto enumVariantConstant(lesma::Type* enumTy, unsigned variantIndex) -> llvm::Constant*;
   [[nodiscard]] auto getOptionalPayloadType(lesma::Type* type) const -> lesma::Type*;
   auto materializeNarrowedUnionValue(lesma::Value* value, lesma::Type* narrowedType,
                                      const std::string& tempName) -> std::unique_ptr<lesma::Value>;
@@ -1475,6 +1478,12 @@ protected:
       -> llvm::Value*;
   /** Processors online (at least 1). */
   auto emitCpuCount() -> llvm::Value*;
+  /** The value of the stdlib `platform` module's variable \p name for the target (`os`, `arch`,
+   *  `isUnix`; see src/stdlib/platform.les), or null when \p declarationFile is not that module or
+   *  \p name not one of them. Every read of them is this constant, so `if platform.os == ...`
+   *  and `match platform.os` compile only the branch for the target. */
+  auto targetPlatformValue(const std::string& declarationFile, const std::string& name,
+                           lesma::Type* type) -> llvm::Constant*;
   /** Call the `deinit()` methods of \p classTy and its bases on \p object (in its destroy fn). */
   auto emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) -> void;
   /** The `deinit()` \p cls itself declares (its specialization's for a generic class), or null. */

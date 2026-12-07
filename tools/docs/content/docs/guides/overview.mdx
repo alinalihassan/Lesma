@@ -124,6 +124,7 @@ done
 | `random` | Seedable random numbers, shuffling and sampling | [Random](/docs/guides/random) |
 | `hash` | SHA-256/512, SHA-1, MD5, HMAC, CRC-32 | [Hashing](/docs/guides/hashing) |
 | `base64` | Standard and URL-safe Base64 | [Base64](/docs/guides/base64) |
+| `platform` | `os`, `arch` and `isUnix`: the target, known while compiling, so `if`/`match` on them compiles only its branch | [Platform](/docs/guides/platform) |
 | `thread` | `Task`, `spawn`, `parallelMap`, `blocking`, `Mutex`, `Condition`, `AtomicInt`, `Channel` | [Async and Threads](/docs/guides/threads) |
 
 `async` and `await` need no import: the compiler imports `thread` for you when a program uses them. Import it yourself to use `spawn`, the synchronization types or the `Task` type name.
@@ -151,5 +152,6 @@ See [Modules](/docs/language/modules) for how `import` and `from ... import` wor
   <Card title="Random, Time and Sleep" href="/docs/guides/random-time-and-sleep" />
   <Card title="Hashing" href="/docs/guides/hashing" />
   <Card title="Base64" href="/docs/guides/base64" />
+  <Card title="Platform" href="/docs/guides/platform" />
   <Card title="Async and Threads" href="/docs/guides/threads" />
 </Cards>
