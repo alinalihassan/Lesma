@@ -1,7 +1,5 @@
 #pragma once
 
-#include <compare>
-#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -11,6 +9,8 @@
 #include <variant>
 #include <vector>
 
+#include "liblesma/Package/PackageId.h"
+
 namespace lesma {
 
 /** A `les.jsonc` that cannot be used; `what()` is the whole message, path included. */
@@ -19,58 +19,10 @@ public:
   using std::runtime_error::runtime_error;
 };
 
-/** A SemVer 2.0 version: MAJOR.MINOR.PATCH[-prerelease][+build]. Ordered by SemVer precedence
- *  (the build part is ignored, a prerelease comes before its release). */
-struct SemanticVersion {
-  uint64_t major = 0;
-  uint64_t minor = 0;
-  uint64_t patch = 0;
-  std::string prerelease; ///< without the `-`; empty for a release
-  std::string build;      ///< without the `+`
-
-  /** \p text as a version, or nullopt if it is not exactly one (no `v` prefix, no leading
-   *  zeros, no ranges). */
-  [[nodiscard]] static auto parse(std::string_view text) -> std::optional<SemanticVersion>;
-  [[nodiscard]] auto toString() const -> std::string;
-  [[nodiscard]] auto operator<=>(const SemanticVersion& other) const -> std::strong_ordering;
-  [[nodiscard]] auto operator==(const SemanticVersion& other) const -> bool {
-    return (*this <=> other) == std::strong_ordering::equal;
-  }
-
-private:
-  /** A dot-separated list of non-empty identifiers (letters, digits, `-`), as SemVer's
-   *  prerelease and build parts. */
-  [[nodiscard]] static auto isDotSeparatedIdentifiers(std::string_view text) -> bool;
-  [[nodiscard]] static auto comparePrerelease(std::string_view a, std::string_view b)
-      -> std::strong_ordering;
-};
-
 /** `"utils": { "path": "../utils" }`: a package in a directory of its own (it has a les.jsonc). */
 struct PathDependency {
   /** The package's directory (absolute, lexically normal). */
   std::filesystem::path directory;
-};
-
-/** `"http": "alin/http@1.4.0"`: the GitHub repository `alin/http`, version 1.4.0 or any later
- *  1.x version (a minimum: there are no ranges or operators). */
-struct GitHubDependency {
-  std::string owner;
-  std::string repo;
-  SemanticVersion minimum;
-
-  /** \p text as `owner/repo@X.Y.Z`. Throws ProjectManifestError (the message names no file). */
-  [[nodiscard]] static auto parse(std::string_view text) -> GitHubDependency;
-  /** `owner/repo`. */
-  [[nodiscard]] auto repository() const -> std::string { return owner + "/" + repo; }
-  /** `owner/repo@X.Y.Z`, as written in a les.jsonc. */
-  [[nodiscard]] auto toString() const -> std::string {
-    return repository() + "@" + minimum.toString();
-  }
-  /** Whether \p version satisfies the requirement: the same major version, not older than the
-   *  minimum. */
-  [[nodiscard]] auto accepts(const SemanticVersion& version) const -> bool {
-    return version.major == minimum.major && version >= minimum;
-  }
 };
 
 /** One entry of `dependencies` or `devDependencies`. */
@@ -79,7 +31,9 @@ struct DependencySpec {
   std::string name;
   /** Declared in `devDependencies`. */
   bool dev = false;
-  std::variant<PathDependency, GitHubDependency> source;
+  /** A path dependency, or a GitHub repository at a minimum version (`"alin/http@1.4.0"`: 1.4.0
+   *  or any later version on its compatibility line, see SemVer::line). */
+  std::variant<PathDependency, Requirement> source;
 
   [[nodiscard]] auto isPath() const -> bool {
     return std::holds_alternative<PathDependency>(source);
@@ -87,9 +41,7 @@ struct DependencySpec {
   [[nodiscard]] auto path() const -> const PathDependency& {
     return std::get<PathDependency>(source);
   }
-  [[nodiscard]] auto github() const -> const GitHubDependency& {
-    return std::get<GitHubDependency>(source);
-  }
+  [[nodiscard]] auto github() const -> const Requirement& { return std::get<Requirement>(source); }
   /** As written in a les.jsonc: `owner/repo@X.Y.Z`, or the path dependency's directory. */
   [[nodiscard]] auto describe() const -> std::string;
 };
@@ -166,12 +118,18 @@ public:
    *  character keeps its line and column. */
   [[nodiscard]] static auto toPlainJson(std::string_view text) -> std::string;
 
-private:
-  [[nodiscard]] static auto isValidName(std::string_view name) -> bool;
-  /** load, for a project about to be run or compiled: its entry file must exist. */
-  [[nodiscard]] static auto loadToRun(const std::filesystem::path& manifestPath) -> ProjectManifest;
   /** Whether \p key can name a dependency: an identifier that is not a keyword. */
   [[nodiscard]] static auto isValidDependencyKey(std::string_view key) -> bool;
+  /** Whether \p name is a valid package `name`: letters, digits, `-` and `_`, starting with a
+   *  letter or digit. */
+  [[nodiscard]] static auto isValidName(std::string_view name) -> bool;
+  /** \p text as a dependency's `owner/repo@X.Y.Z`. Throws ProjectManifestError (the message
+   *  names no file). */
+  [[nodiscard]] static auto parseRequirement(std::string_view text) -> Requirement;
+
+private:
+  /** load, for a project about to be run or compiled: its entry file must exist. */
+  [[nodiscard]] static auto loadToRun(const std::filesystem::path& manifestPath) -> ProjectManifest;
 };
 
 } // namespace lesma

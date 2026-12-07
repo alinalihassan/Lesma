@@ -1,0 +1,145 @@
+// Declarations the test programs reach only through other modules: they never import this file.
+from "animal.les" import Animal
+
+var created = 0
+
+func describeCount(n: int) -> str {
+  return "count=${n}"
+}
+
+export class P impl Display, Iterable<int> {
+  var n: int = 0
+
+  func new() {
+    created += 1
+  }
+
+  func bump() -> P {
+    self.n += 1
+    return self
+  }
+
+  func add(k: int) -> int {
+    return self.n + k
+  }
+
+  func add(k: int, scale: int) -> int {
+    return (self.n + k) * scale
+  }
+
+  func add(text: str) -> str {
+    return "${text}${self.n}"
+  }
+
+  static func make(n: int) -> P {
+    let p = P()
+    p.n = n
+    return p
+  }
+
+  func describe() -> str {
+    return describeCount(self.n)
+  }
+
+  func createdSoFar() -> int {
+    return created
+  }
+
+  private func secret() -> int {
+    return self.n * 100
+  }
+
+  func revealed() -> int {
+    return self.secret()
+  }
+
+  func operator ==(other: P) -> bool {
+    return self.n == other.n
+  }
+
+  func operator [](i: int) -> int {
+    return self.n * i
+  }
+
+  func operator +(other: P) -> P {
+    return P.make(self.n + other.n)
+  }
+
+  func str() -> str {
+    return "P(${self.n})"
+  }
+
+  func iter() -> Iterator<int> {
+    return Countdown(self.n)
+  }
+}
+
+class Countdown impl Iterator<int> {
+  var left: int
+
+  func new(left: int) {
+    self.left = left
+  }
+
+  func next() -> int? {
+    if self.left <= 0 {
+      return null
+    }
+    self.left -= 1
+    return self.left + 1
+  }
+}
+
+export class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func get() -> T {
+    return self.value
+  }
+
+  func map<U>(f: func(T) -> U) -> Box<U> {
+    return Box<U>(f(self.value))
+  }
+}
+
+export enum Shape {
+  Circle(int)
+  Square(int)
+  Empty
+
+  func area() -> int {
+    match self {
+      Circle(r) => {
+        return 3 * r * r
+      }
+      Square(s) => {
+        return s * s
+      }
+      Empty => {
+        return 0
+      }
+    }
+  }
+}
+
+export trait Speaker {
+  func speak() -> str
+}
+
+export class Dog : Animal impl Speaker {
+  func new(name: str) {
+    super.new(name)
+  }
+
+  overload func speak() -> str {
+    return "${self.name} says woof"
+  }
+
+  func legs() -> int {
+    return 4
+  }
+}

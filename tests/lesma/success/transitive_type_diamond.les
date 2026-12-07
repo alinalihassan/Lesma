@@ -1,0 +1,26 @@
+// A diamond this file only sees the tips of: left.les and right.les both import shapes.les.
+import "transitive_types/left.les"
+import "transitive_types/right.les"
+
+let p = left.start(1)
+let grown = right.grow(p)
+if grown.n != 3 or p.n != 3 or not (grown == p) {
+  exit(1)
+}
+if right.areaOf(left.pick(2)) != 12 or left.pick(2).area() != 12 or left.pick(0).area() != 0 {
+  exit(2)
+}
+match left.pick(1) {
+  Circle(r) => {
+    if r != 1 {
+      exit(3)
+    }
+  }
+  _ => {
+    exit(4)
+  }
+}
+if left.speaker("Ace").speak() != "Ace says woof" {
+  exit(5)
+}
+print("diamond ok")

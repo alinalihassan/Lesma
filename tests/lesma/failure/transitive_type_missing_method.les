@@ -1,0 +1,5 @@
+// A method the class does not declare, on a value whose class this file never imported.
+import "../success/transitive_types/api.les" as b
+
+let p = b.make()
+print(p.missing(1))

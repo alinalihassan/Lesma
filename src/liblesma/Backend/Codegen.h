@@ -881,6 +881,10 @@ protected:
    *  null, otherwise the payloads are compared. Null when this does not apply. */
   /** Whether \p classTy (or its generic template) declares the method \p operatorName. */
   auto classDeclaresOperator(lesma::Type* classTy, const std::string& operatorName) -> bool;
+  /** Whether an operator method taking \p paramTypes exists in this module's scope or an
+   *  imported module's (a class can reach a module that never imported its own). */
+  auto declaresOperatorFor(const std::string& operatorName,
+                           const std::vector<lesma::Type*>& paramTypes) -> bool;
   /** `a == b` / `!=` on two values of one union type (same member type, equal values). */
   auto emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;

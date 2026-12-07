@@ -211,6 +211,9 @@ auto StorePackageSource::requirements(const PackageId& package, const SemVer& ve
     }
   }
   StoredPackage const stored = store.fetch(request);
+  if (fetchObserver) {
+    fetchObserver(stored);
+  }
   return readRequirements(package, version, stored.directory);
 }
 

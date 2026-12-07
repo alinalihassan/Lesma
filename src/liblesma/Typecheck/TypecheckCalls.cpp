@@ -1951,6 +1951,10 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
          cls = cls->is(BaseType::TY_CLASS) ? cls->getClassSuperclass() : nullptr) {
       llvm::append_range(candidates, methodsNamed(name, templateOrSelf(cls)));
     }
+    if (candidates.empty() && receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+      throw TypeCheckError(span, "`{}` has no {}method `{}`", callDiagnosticTypeName(base),
+                           staticCall ? "static " : "", name);
+    }
     throw noMatchingCallError(fc, !staticCall, span, name, candidates, argTypes);
   }
   // On a specialized receiver (`Set<uint8>`), a literal argument the lookup accepted as
@@ -2090,6 +2094,7 @@ auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
       throw TypeCheckError(node->getSpan(), "Expected method call after dot on trait value");
     }
     std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+    registerTraitOfType(base);
     Type* retType = resolveMethodReturnType(base, fc->getName(), argTypes, node->getSpan());
     if (retType == nullptr) {
       throw TypeCheckError(node->getSpan(), "Method '{}' not found on trait '{}'", fc->getName(),

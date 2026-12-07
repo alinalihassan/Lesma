@@ -90,6 +90,10 @@ struct ImportedModuleAnalysis {
   std::unordered_map<Type*, std::unordered_map<std::string, Type*>> specializedTypeEnv;
   std::unordered_map<Type*, Type*> specializedTypeToTemplate;
   std::unordered_map<std::string, Type*> specializedClassTypes;
+  /** The requirement signatures (trait -> method -> overloads) of the traits this module declares,
+   *  as its own typecheck resolved them: an importer could not resolve the types they name. */
+  std::unordered_map<std::string, std::unordered_map<std::string, std::vector<Type*>>>
+      traitMethodSignatures;
   /** Set once codegen has taken the AST and scope out of this analysis. */
   bool consumedByCodegen = false;
   /** Non-generic function bodies were left unchecked (Typechecker::skipStdlibFunctionBodies):

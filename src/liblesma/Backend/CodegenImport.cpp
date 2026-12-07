@@ -101,6 +101,16 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
       continue;
     }
 
+    // `from m import Speaker`: the trait is a type the importer's signatures name.
+    if (sym->getDeclarationKind() == ValueDeclarationKind::TRAIT &&
+        sym->getType()->is(BaseType::TY_TRAIT_EXISTENTIAL) && (importAll || importedByName)) {
+      auto traitSymbol = std::make_unique<Value>(*sym);
+      traitSymbol->setName(localName);
+      scope->insertTypeRef(localName, sym->getType());
+      scope->insertSymbol(std::move(traitSymbol));
+      continue;
+    }
+
     if (sym->getDeclarationKind() == ValueDeclarationKind::VARIABLE && sym->isExported()) {
       if (!importAll && !importedByName) {
         continue;

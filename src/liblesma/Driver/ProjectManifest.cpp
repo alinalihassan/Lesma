@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
@@ -91,148 +90,25 @@ auto ProjectManifest::isValidDependencyKey(std::string_view key) -> bool {
          Token::getIdentifierType(std::string(key), nullptr) == TokenType::IDENTIFIER;
 }
 
-auto SemanticVersion::isDotSeparatedIdentifiers(std::string_view text) -> bool {
-  bool atStart = true;
-  for (unsigned char const c : text) {
-    if (c == '.') {
-      if (atStart) {
-        return false;
-      }
-      atStart = true;
-    } else if (std::isalnum(c) != 0 || c == '-') {
-      atStart = false;
-    } else {
-      return false;
-    }
-  }
-  return !atStart;
-}
-
-auto SemanticVersion::parse(std::string_view text) -> std::optional<SemanticVersion> {
-  // MAJOR.MINOR.PATCH, then an optional -prerelease and an optional +build.
-  SemanticVersion version;
-  size_t const coreEnd = std::min(text.find_first_of("-+"), text.size());
-  std::string_view core = text.substr(0, coreEnd);
-  for (uint64_t* part : {&version.major, &version.minor, &version.patch}) {
-    size_t const digits = std::min(core.find('.'), core.size());
-    bool const isLast = part == &version.patch;
-    if (digits == 0 || (digits == core.size()) != isLast ||
-        !std::ranges::all_of(core.substr(0, digits),
-                             [](unsigned char c) -> bool { return std::isdigit(c) != 0; }) ||
-        (digits > 1 && core.front() == '0')) {
-      return std::nullopt;
-    }
-    auto [end, ec] = std::from_chars(core.data(), core.data() + digits, *part);
-    if (ec != std::errc() || end != core.data() + digits) {
-      return std::nullopt;
-    }
-    core.remove_prefix(isLast ? digits : digits + 1);
-  }
-  std::string_view rest = text.substr(coreEnd);
-  if (rest.starts_with('-')) {
-    size_t const end = std::min(rest.find('+'), rest.size());
-    if (!isDotSeparatedIdentifiers(rest.substr(1, end - 1))) {
-      return std::nullopt;
-    }
-    version.prerelease = std::string(rest.substr(1, end - 1));
-    rest.remove_prefix(end);
-  }
-  if (!rest.empty()) {
-    if (!isDotSeparatedIdentifiers(rest.substr(1))) {
-      return std::nullopt;
-    }
-    version.build = std::string(rest.substr(1));
-  }
-  return version;
-}
-
-auto SemanticVersion::toString() const -> std::string {
-  std::string text = fmt::format("{}.{}.{}", major, minor, patch);
-  if (!prerelease.empty()) {
-    text += "-" + prerelease;
-  }
-  if (!build.empty()) {
-    text += "+" + build;
-  }
-  return text;
-}
-
-auto SemanticVersion::comparePrerelease(std::string_view a, std::string_view b)
-    -> std::strong_ordering {
-  // A release comes after its prereleases; identifiers compare one by one, numbers numerically
-  // and before words, and a longer list wins a tie.
-  if (a.empty() || b.empty()) {
-    return a.empty() <=> b.empty();
-  }
-  auto isNumber = [](std::string_view id) -> bool {
-    return std::ranges::all_of(id, [](unsigned char c) -> bool { return std::isdigit(c) != 0; });
-  };
-  while (!a.empty() && !b.empty()) {
-    size_t const aEnd = std::min(a.find('.'), a.size());
-    size_t const bEnd = std::min(b.find('.'), b.size());
-    std::string_view const x = a.substr(0, aEnd);
-    std::string_view const y = b.substr(0, bEnd);
-    bool const xNumber = isNumber(x);
-    bool const yNumber = isNumber(y);
-    std::strong_ordering order = std::strong_ordering::equal;
-    if (xNumber && yNumber) {
-      order = x.size() != y.size() ? x.size() <=> y.size() : x.compare(y) <=> 0;
-    } else if (xNumber != yNumber) {
-      order = xNumber ? std::strong_ordering::less : std::strong_ordering::greater;
-    } else {
-      order = x.compare(y) <=> 0;
-    }
-    if (order != std::strong_ordering::equal) {
-      return order;
-    }
-    a.remove_prefix(std::min(aEnd + 1, a.size()));
-    b.remove_prefix(std::min(bEnd + 1, b.size()));
-  }
-  return a.size() <=> b.size();
-}
-
-auto SemanticVersion::operator<=>(const SemanticVersion& other) const -> std::strong_ordering {
-  if (auto order = major <=> other.major; order != 0) {
-    return order;
-  }
-  if (auto order = minor <=> other.minor; order != 0) {
-    return order;
-  }
-  if (auto order = patch <=> other.patch; order != 0) {
-    return order;
-  }
-  return comparePrerelease(prerelease, other.prerelease);
-}
-
-auto GitHubDependency::parse(std::string_view text) -> GitHubDependency {
+auto ProjectManifest::parseRequirement(std::string_view text) -> Requirement {
   constexpr std::string_view FORM = "expected \"owner/repo@X.Y.Z\", such as \"alin/http@1.4.0\"";
   size_t const at = text.find('@');
   size_t const slash = text.find('/');
   if (at == std::string_view::npos || slash == std::string_view::npos || slash > at) {
     throw ProjectManifestError(fmt::format("\"{}\": {}", text, FORM));
   }
-  GitHubDependency dependency;
-  dependency.owner = std::string(text.substr(0, slash));
-  dependency.repo = std::string(text.substr(slash + 1, at - slash - 1));
-  // GitHub's rules: an owner is letters, digits and single inner hyphens; a repository also
-  // takes `_` and `.`.
-  bool const ownerValid = !dependency.owner.empty() && dependency.owner.size() <= 39 &&
-                          dependency.owner.front() != '-' && dependency.owner.back() != '-' &&
-                          !dependency.owner.contains("--") &&
-                          std::ranges::all_of(dependency.owner, [](unsigned char c) -> bool {
-                            return std::isalnum(c) != 0 || c == '-';
-                          });
-  bool const repoValid = !dependency.repo.empty() && dependency.repo.size() <= 100 &&
-                         dependency.repo != "." && dependency.repo != ".." &&
-                         std::ranges::all_of(dependency.repo, [](unsigned char c) -> bool {
-                           return std::isalnum(c) != 0 || c == '-' || c == '_' || c == '.';
-                         });
-  if (!ownerValid || !repoValid) {
-    throw ProjectManifestError(fmt::format("\"{}\": \"{}\" is not a GitHub repository; {}", text,
-                                           text.substr(0, at), FORM));
+  std::string_view const owner = text.substr(0, slash);
+  std::string_view const repo = text.substr(slash + 1, at - slash - 1);
+  std::string problem = PackageId::ownerProblem(owner);
+  if (problem.empty()) {
+    problem = PackageId::repoProblem(repo);
+  }
+  if (!problem.empty()) {
+    throw ProjectManifestError(fmt::format("\"{}\": \"{}\" is not a GitHub repository ({}); {}",
+                                           text, text.substr(0, at), problem, FORM));
   }
   std::string_view const version = text.substr(at + 1);
-  std::optional<SemanticVersion> minimum = SemanticVersion::parse(version);
+  std::optional<SemVer> minimum = SemVer::parse(version);
   if (!minimum) {
     bool const looksLikeRange = version.empty() ||
                                 version.find_first_of("^~<>=*|xX ,") != std::string_view::npos ||
@@ -240,21 +116,20 @@ auto GitHubDependency::parse(std::string_view text) -> GitHubDependency {
     throw ProjectManifestError(
         looksLikeRange
             ? fmt::format("\"{}\": a version is a minimum, written X.Y.Z: \"{}@1.4.0\" means "
-                          "1.4.0 or any later 1.x version; ranges and operators such as \"^\", "
-                          "\"~\" or \">=\" are not supported",
+                          "1.4.0 or any later 1.x version (\"@0.4.0\": any later 0.4.x); ranges "
+                          "and operators such as \"^\", \"~\" or \">=\" are not supported",
                           text, text.substr(0, at))
             : fmt::format("\"{}\": invalid version \"{}\": expected X.Y.Z, such as \"1.4.0\"", text,
                           version));
   }
-  dependency.minimum = std::move(*minimum);
-  return dependency;
+  return Requirement{.package = PackageId::make(owner, repo), .minimum = std::move(*minimum)};
 }
 
 auto DependencySpec::describe() const -> std::string {
   if (isPath()) {
     return path().directory.string();
   }
-  return github().toString();
+  return github().str();
 }
 
 auto ProjectManifest::entryExists() const -> bool {
@@ -328,7 +203,7 @@ auto ProjectManifest::parse(std::string_view text, const fs::path& manifestPath)
                            manifest.name));
   }
   manifest.version = *readString("version", true);
-  if (!SemanticVersion::parse(manifest.version)) {
+  if (!SemVer::parse(manifest.version)) {
     throw fail(fmt::format("invalid \"version\" \"{}\": expected MAJOR.MINOR.PATCH, such as "
                            "\"0.1.0\"",
                            manifest.version));
@@ -406,7 +281,7 @@ auto ProjectManifest::parse(std::string_view text, const fs::path& manifestPath)
       DependencySpec dependency{.name = name, .dev = dev, .source = PathDependency{}};
       if (std::optional<llvm::StringRef> const text = spec.getAsString()) {
         try {
-          dependency.source = GitHubDependency::parse(text->str());
+          dependency.source = parseRequirement(text->str());
         } catch (const ProjectManifestError& e) {
           throw failDependency(e.what());
         }

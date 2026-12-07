@@ -92,6 +92,9 @@ public:
   auto fetch(const FetchRequest& request) -> StoredPackage;
   /** The versions of \p package in the store, oldest first. */
   [[nodiscard]] auto installedVersions(const PackageId& package) const -> std::vector<SemVer>;
+  /** Deletes a stored package (its files and record); nothing if it is not stored. Throws
+   *  PackageError (Io). */
+  auto remove(const PackageId& package, const SemVer& version) -> void;
   /** Rehashes a stored package and checks the hash recorded when it was extracted. Returns the
    *  hash; throws PackageError (NotFound, Integrity). */
   [[nodiscard]] auto verify(const PackageId& package, const SemVer& version) const -> std::string;

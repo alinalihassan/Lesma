@@ -184,6 +184,7 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
                                                     shared->second->rootScope != nullptr) {
     mergeImportedSpecializations(*shared->second);
     importedModuleCache[normPath] = shared->second;
+    adoptImportsOf(*shared->second);
     return shared->second->rootScope.get();
   }
   TypecheckImportActiveGuard const activeGuard(normPath);
@@ -229,6 +230,14 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   imported->specializedTypeEnv = sub.takeSpecializedTypeEnv();
   imported->specializedTypeToTemplate = sub.takeSpecializedTypeToTemplate();
   imported->specializedClassTypes = sub.takeSpecializedClassTypes();
+  for (Statement* stmt : ast->getChildren()) {
+    if (auto* trait = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
+      if (auto sigIt = sub.traitMethodSignatures.find(trait->getIdentifier());
+          sigIt != sub.traitMethodSignatures.end()) {
+        imported->traitMethodSignatures[trait->getIdentifier()] = sigIt->second;
+      }
+    }
+  }
   mergeImportedSpecializations(*imported);
   if (buildImportIndexes) {
     imported->index = buildAnalysisIndex(
@@ -241,8 +250,61 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   imported->functionBodiesSkipped = sub.skippedFunctionBodies;
   SymbolTable* scopePtr = imported->rootScope.get();
   (*programImports)[normPath] = imported;
-  importedModuleCache[normPath] = std::move(imported);
+  importedModuleCache[normPath] = imported;
+  adoptImportsOf(*imported);
   return scopePtr;
+}
+
+auto Typechecker::adoptDeclaringModule(const std::string& declarationFilePath) -> bool {
+  if (declarationFilePath.empty() || declarationFilePath == mainFilePath) {
+    return false;
+  }
+  const std::string normPath = normalizeResolvedFilesystemPath(declarationFilePath);
+  if (importedModuleCache.contains(normPath)) {
+    return true;
+  }
+  // Only a finished analysis: the module may be the one being checked (an import cycle).
+  auto shared = programImports->find(normPath);
+  if (shared == programImports->end() || shared->second == nullptr ||
+      shared->second->rootScope == nullptr) {
+    return false;
+  }
+  mergeImportedSpecializations(*shared->second);
+  importedModuleCache[normPath] = shared->second;
+  adoptImportsOf(*shared->second);
+  return true;
+}
+
+auto Typechecker::registerTraitOfType(Type* traitType) -> void {
+  if (traitType == nullptr || !traitType->is(BaseType::TY_TRAIT_EXISTENTIAL) ||
+      traitRegistry.contains(traitExistentialBaseName(traitType->getDisplayName()))) {
+    return;
+  }
+  Type* declared = traitType->getSpecializationTemplate() != nullptr
+                       ? traitType->getSpecializationTemplate()
+                       : traitType;
+  // Calls through the trait read its requirements, registered per unit from the modules that
+  // declare traits: the one declaring this trait may never have been imported here.
+  const std::string& path = declared->getDeclarationFilePath();
+  if (adoptDeclaringModule(path)) {
+    std::unique_ptr<lesma::Value> unused;
+    registerTraitsFromImportedModule(unused, path);
+  }
+}
+
+auto Typechecker::adoptImportsOf(const ImportedModuleAnalysis& module) -> void {
+  // Every type an imported module's declarations name (a method's result, a field, a payload) is
+  // declared in it or in a module it reached, whose analysis is finished: that whole closure
+  // joins this unit's lookups, so the methods of such a type are found wherever its values go.
+  for (const auto& [path, nested] : module.importedModules) {
+    if (nested == nullptr || nested->rootScope == nullptr || path == mainFilePath ||
+        importedModuleCache.contains(path)) {
+      continue;
+    }
+    mergeImportedSpecializations(*nested);
+    importedModuleCache[path] = nested;
+    adoptImportsOf(*nested);
+  }
 }
 
 auto Typechecker::mergeImportedSpecializations(const ImportedModuleAnalysis& imported) -> void {
@@ -299,6 +361,13 @@ auto Typechecker::registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>
     traitRegistry[tr->getIdentifier()] = tr;
     auto& signatures = traitMethodSignatures[tr->getIdentifier()];
     signatures.clear();
+    // Resolved by the module itself: its requirements may name types only it imports. The
+    // program's modules share their types.
+    if (auto ownIt = imported->traitMethodSignatures.find(tr->getIdentifier());
+        ownIt != imported->traitMethodSignatures.end()) {
+      signatures = ownIt->second;
+      continue;
+    }
     llvm::SaveAndRestore<std::unordered_map<std::string, Type*>> const traitGenerics(
         currentGenericTypes);
     for (const auto& p : tr->getGenericParamDecls()) {

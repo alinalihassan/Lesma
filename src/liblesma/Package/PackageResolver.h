@@ -17,6 +17,7 @@ namespace lesma {
 
 class GitHubSource;
 class PackageStore;
+struct StoredPackage;
 
 /** What the resolver needs to know about packages. */
 class PackageSource {
@@ -156,6 +157,11 @@ public:
   auto versions(const PackageId& package) -> std::vector<SemVer> override;
   auto requirements(const PackageId& package, const SemVer& version)
       -> std::vector<Requirement> override;
+  /** Calls \p observer with every package fetched from the store (StoredPackage::downloaded says
+   *  whether it was downloaded), for progress messages. */
+  auto observeFetches(std::function<void(const StoredPackage&)> observer) -> void {
+    fetchObserver = std::move(observer);
+  }
 
 private:
   PackageStore& store;
@@ -163,6 +169,7 @@ private:
   ManifestReader readRequirements;
   bool offline;
   Pins pins;
+  std::function<void(const StoredPackage&)> fetchObserver;
 };
 
 } // namespace lesma

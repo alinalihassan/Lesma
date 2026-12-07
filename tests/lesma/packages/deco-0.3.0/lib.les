@@ -1,0 +1,5 @@
+import greet
+
+export func fancy(name: str) -> str {
+  return "*** ${greet.hello(name)} ***"
+}

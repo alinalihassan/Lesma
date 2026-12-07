@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,8 @@
 #include "liblesma/Driver/Driver.h"
 #include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Driver/ProjectManifest.h"
+#include "liblesma/Package/PackageError.h"
+#include "liblesma/Package/ProjectPackages.h"
 #ifdef LESMA_HAS_LSP
 #include "lsp/LspServer.h"
 #endif
@@ -44,6 +47,13 @@ auto defaultExecutableName(const std::string& sourceFile, bool wasm) -> std::str
   std::fflush(stdout);
   std::fflush(stderr);
   std::_Exit(exitCode);
+}
+
+// Progress of the package manager: stderr, so a program's own output stays clean.
+auto printPackageNotice(const std::string& line) -> void {
+  std::fflush(stdout);
+  fmt::print(stderr, "{}\n", line);
+  std::fflush(stderr);
 }
 
 auto parseDebugFlags(const std::vector<std::string>& debugOptions) -> Debug {
@@ -163,6 +173,40 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   std::string stdlibObjectDir;
   stdlibObjects->add_option("dir", stdlibObjectDir, "Output directory")->required();
   stdlibObjects->add_option("--target", target, "Target platform");
+  // The package manager: each works on the project found as `lesma run` finds it (the nearest
+  // les.jsonc at or above the current directory).
+  constexpr const char* PACKAGES = "Packages";
+  CLI::App* init =
+      app.add_subcommand("init", "Create a project: les.jsonc and main.les")->group(PACKAGES);
+  std::string initDir = ".";
+  bool initLib = false;
+  init->add_option("dir", initDir, "Directory (default: the current one)");
+  CLI::App* add = app.add_subcommand("add", "Add a dependency: owner/repo[@X.Y.Z] from GitHub, "
+                                            "or --path <dir>")
+                      ->group(PACKAGES);
+  std::string addSpec;
+  std::string addPath;
+  std::string addAs;
+  bool addDev = false;
+  add->add_option("package", addSpec,
+                  "GitHub repository owner/repo, optionally @X.Y.Z (a minimum; default: the "
+                  "newest release)");
+  add->add_option("--path", addPath, "A package directory instead of a GitHub repository");
+  add->add_option("--as", addAs,
+                  "The name files import it by (default: the repository's name, with - and . "
+                  "as _)");
+  CLI::App* remove =
+      app.add_subcommand("remove", "Remove a dependency from les.jsonc")->group(PACKAGES);
+  std::string removeName;
+  remove->add_option("name", removeName, "The dependency's name in les.jsonc")->required();
+  CLI::App* update = app.add_subcommand("update", "Move dependencies to the newest version on "
+                                                  "their compatibility line")
+                         ->group(PACKAGES);
+  std::vector<std::string> updateNames;
+  update->add_option("names", updateNames, "Dependencies to update (default: all)");
+  CLI::App* install = app.add_subcommand("install", "Download the packages les.lock names "
+                                                    "(resolving first if it is out of date)")
+                          ->group(PACKAGES);
   app.require_subcommand();
 
   // Without a source file, `run` and `compile` build the project of the current directory (the
@@ -187,6 +231,15 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                     const std::string& description) -> void {
     sub->add_flag_callback(name, [&target]() -> void { target = true; }, description);
   };
+  addFlag(init, "--lib", initLib, "A library: src/lib.les and \"lib\" instead of main.les");
+  addFlag(add, "--dev", addDev, "Add to devDependencies");
+  ProjectPackages::Options packageOptions;
+  for (CLI::App* sub : {run, compile, add, remove, update, install}) {
+    addFlag(sub, "--frozen", packageOptions.frozen,
+            "Never change les.lock: an out-of-date lockfile is an error (for CI)");
+    addFlag(sub, "--offline", packageOptions.offline,
+            "Never use the network: use only packages already in the package store");
+  }
   bool debugFlagUnused = false; // -d is parsed above; declared for --help
   for (CLI::App* sub : {run, compile}) {
     addFlag(sub, "--release", release,
@@ -231,6 +284,49 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
     exitNow(app.exit(e));
   }
 
+  if (init->parsed() || add->parsed() || remove->parsed() || update->parsed() ||
+      install->parsed()) {
+    try {
+      if (init->parsed()) {
+        ProjectPackages::init(std::filesystem::absolute(initDir), initLib, printPackageNotice);
+        exitNow(0);
+      }
+      std::optional<std::filesystem::path> const manifestPath =
+          ProjectManifest::find(std::filesystem::current_path());
+      if (!manifestPath) {
+        throw ProjectManifestError(
+            fmt::format("no {} in {} or its parent directories; create one with lesma init",
+                        ProjectManifest::FILE_NAME, std::filesystem::current_path().string()));
+      }
+      ProjectPackages packages(*manifestPath, packageOptions, printPackageNotice);
+      if (add->parsed()) {
+        if (addPath.empty() == addSpec.empty()) {
+          throw PackageError(PackageErrorKind::Invalid,
+                             "lesma add takes a GitHub repository (owner/repo[@X.Y.Z]) or "
+                             "--path <dir>, not both");
+        }
+        if (!addPath.empty()) {
+          packages.addPath(std::filesystem::absolute(addPath), addAs, addDev);
+        } else {
+          packages.addGitHub(addSpec, addAs, addDev);
+        }
+      } else if (remove->parsed()) {
+        packages.remove(removeName);
+      } else if (update->parsed()) {
+        packages.update(updateNames);
+      } else {
+        packages.install();
+      }
+    } catch (const ProjectManifestError& e) {
+      lesma::print(LogType::ERROR, "{}\n", e.what());
+      exitNow(1);
+    } catch (const PackageError& e) {
+      lesma::print(LogType::ERROR, "{}\n", e.what());
+      exitNow(1);
+    }
+    exitNow(0);
+  }
+
   // Default to "all" when -d is specified without arguments
   if (debugRequested && debug.empty()) {
     debug.emplace_back("all");
@@ -250,7 +346,8 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   if (run->parsed() || compile->parsed()) {
     try {
       if (auto manifest = ProjectManifest::forInput(file, std::filesystem::current_path())) {
-        packages = PackageGraph::load(manifest->path);
+        packages =
+            ProjectPackages::graphForBuild(manifest->path, packageOptions, printPackageNotice);
         file = manifest->entry.string();
         // A project's executable goes to its build directory, wherever the compiler is run.
         if (output.empty() && compile->parsed()) {
@@ -267,7 +364,13 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
           output = executable.string();
         }
       } else {
-        packages = PackageGraph::forSourceFile(std::filesystem::absolute(file));
+        // A source file inside a project resolves its imports through that project.
+        std::optional<std::filesystem::path> const manifestPath =
+            ProjectManifest::find(std::filesystem::absolute(file).parent_path());
+        if (manifestPath) {
+          packages =
+              ProjectPackages::graphForBuild(*manifestPath, packageOptions, printPackageNotice);
+        }
       }
       if (packages != nullptr && !suppressWarnings) {
         for (const auto& package : packages->allPackages()) {
@@ -280,6 +383,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
           }
         }
       }
+    } catch (const PackageError& e) {
+      lesma::print(LogType::ERROR, "{}\n", e.what());
+      exitNow(1);
     } catch (const ProjectManifestError& e) {
       lesma::print(LogType::ERROR, "{}\n", e.what());
       if (file.empty() && !ProjectManifest::find(std::filesystem::current_path())) {

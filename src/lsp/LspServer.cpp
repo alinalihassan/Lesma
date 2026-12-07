@@ -295,6 +295,19 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
     });
   }
 
+  // An invalid les.jsonc leaves the file without its project: say so on the file.
+  if (std::optional<std::string> problem =
+          projectManifestProblem(docStore.getAnalyzeMainFilePath(uri).value_or(""))) {
+    primaryDiags.push_back(::lsp::Diagnostic{
+        .range =
+            ::lsp::Range{.start = {.line = 0, .character = 0}, .end = {.line = 0, .character = 0}},
+        .message = "the project's les.jsonc cannot be used, so its dependencies cannot be "
+                   "imported: " +
+                   *problem,
+        .severity = ::lsp::Opt<::lsp::DiagnosticSeverityEnum>(::lsp::DiagnosticSeverity::Error),
+    });
+  }
+
   using Publish = ::lsp::notifications::TextDocument_PublishDiagnostics;
   messageHandler.sendNotification<Publish>(
       ::lsp::PublishDiagnosticsParams{.uri = uri, .diagnostics = std::move(primaryDiags)});
