@@ -1,0 +1,7 @@
+// Lists compare their elements with `==`, which functions do not have: a compile error at the
+// comparison, not a runtime failure.
+func hello() {
+  print("hello")
+}
+let handlers = [hello]
+print(handlers == [hello])

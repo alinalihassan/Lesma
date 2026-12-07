@@ -202,7 +202,9 @@ Both operands of an arithmetic operator must be numbers: `"n = " + 5` is rejecte
 
 `==`, `!=`, `<`, `<=`, `>` and `>=` produce a `bool`. Numbers compare by value, also across types (`5 == 5.0` is `true`), and strings compare by content, with `<` ordering them byte by byte.
 
-For lists, dicts and class instances, `==` asks whether both sides are the same object, not whether they have equal contents: `[1, 2] == [1, 2]` is `false`. A class can define its own `==` ([Classes](/docs/language/classes)).
+Lists and dicts compare by value: two lists are equal when they have the same length and equal elements in the same order, and two dicts when they have the same keys mapped to equal values, in any order. Elements are compared with their own `==`, so nested lists, strings and enums work as you would expect. A list of functions has no `==`, and comparing one is a compile error.
+
+Class instances compare by identity unless the class defines its own `==` ([Classes](/docs/language/classes)): `==` asks whether both sides are the same object.
 
 ```les
 let a = [1, 2]
@@ -212,13 +214,17 @@ print("apple" < "banana")
 print("lesma" == "les" + "ma")
 print(a == b)
 print(a == [1, 2])
+print([[1], [2, 3]] == [[1], [2, 3]])
+print({"x": 1, "y": 2} == {"y": 2, "x": 1})
 ```
 
 ```text
 true
 true
 true
-false
+true
+true
+true
 ```
 
 Comparisons do not chain: `1 < x < 10` is an error. Write `1 < x and x < 10`.

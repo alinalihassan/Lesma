@@ -1,9 +1,7 @@
-// list<Point>.contains needs `==` on Point, which it does not define.
+// list<Point>.sort needs `<` on Point, which it does not define.
 class Point {
   var x: int
 }
 let p = Point(1)
-let points: list<Point> = [p]
-if points.contains(p) {
-  exit(0)
-}
+var points: list<Point> = [p, Point(2)]
+points.sort()
