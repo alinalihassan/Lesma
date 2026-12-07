@@ -2,6 +2,7 @@
 // expressions, at the top level and in functions; the type stays usable in type positions.
 class Cmd {
   let name: str
+
   func flag(f: str) -> Cmd {
     print("${self.name} --${f}")
     return self
@@ -33,6 +34,7 @@ for x in range {
 
 class Box {
   var n = 1
+
   static func make() -> Box {
     return Box()
   }

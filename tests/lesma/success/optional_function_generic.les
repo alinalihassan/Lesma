@@ -2,14 +2,18 @@
 func double(x: int) -> int {
   return x * 2
 }
+
 func makeAdder(base: int) -> func(int) -> int {
   return func(x: int) -> int => x + base
 }
+
 func firstOr<T>(value: T?, fallback: T) -> T {
   return value ?? fallback
 }
+
 class Box<T> {
   var item: T? = null
+
   func get(fallback: T) -> T {
     let i = self.item
     if i != null {

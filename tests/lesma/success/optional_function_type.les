@@ -35,7 +35,6 @@ func makeAdder(base: int) -> func(int) -> int {
   return func(x: int) -> int => x + base
 }
 
-
 var h: (func(int) -> int)? = null
 print(h == null)
 h = double
@@ -44,10 +43,10 @@ if h != null {
   print(h(4))
 }
 let suffix = "!"
-let fb = h ?? func(x: int) -> int => x
+let fb = h ?? (func(x: int) -> int => x)
 print(fb(5))
 let k: (func(int) -> int)? = null
-let fb2 = k ?? func(x: int) -> int => x + 100
+let fb2 = k ?? (func(x: int) -> int => x + 100)
 print(fb2(5))
 print(apply(3))
 print(apply(3, double))
@@ -76,7 +75,6 @@ for f in fs {
     print(f())
   }
 }
-
 
 // A field narrowed by `!= null` and called through the object.
 class Hook {

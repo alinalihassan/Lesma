@@ -1,8 +1,8 @@
 // `export Name` makes names imported from another module part of this module's interface, as if
 // declared here: classes, enums, traits, type aliases, functions (overloads and generic ones,
 // renamed with `as`) and module variables, through `m.Name`, `from m import Name` and chains.
-import "reexport/api.les" as api
-import "reexport/shapes.les" as shapes
+import "reexport/api.les"
+import "reexport/shapes.les"
 from "reexport/api.les" import Param, Kind, wrap, head
 from "reexport/outer.les" import box
 
