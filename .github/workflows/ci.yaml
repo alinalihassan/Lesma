@@ -26,7 +26,7 @@ permissions:
   pull-requests: read
 
 # Jobs run on Avrea's runners (https://docs.avrea.com/runners/): GitHub's images, sized per job
-# (macOS 8 vCPU / 24 GB, the smallest; Linux x86_64 4 / 8 GB; Linux arm 2 / 8 GB; 2 / 8 GB for
+# (macOS 8 vCPU / 24 GB, the smallest; Linux 4 / 8 GB; 2 / 8 GB for
 # the small jobs), with the cache served beside them. Their labels are
 # avrea-<os>-<version>[-arm]-<n>-vcpu; actions/cache and artifacts work unchanged.
 
@@ -236,7 +236,7 @@ jobs:
           - arch: x86_64
             runner: avrea-ubuntu-24.04-4-vcpu-8gb
           - arch: aarch64
-            runner: avrea-ubuntu-24.04-arm-2-vcpu
+            runner: avrea-ubuntu-24.04-arm-4-vcpu-8gb
     runs-on: ${{ matrix.runner }}
     env:
       TOOLCHAIN_DIR: ${{ github.workspace }}/../toolchain
