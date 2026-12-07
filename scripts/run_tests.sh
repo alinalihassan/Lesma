@@ -190,7 +190,7 @@ run_single_test() {
     elif [ "${ret}" -ne 0 ] && [ "${result#fail-compile}" = "${result}" ]; then
       result="fail-binary ${name} ${ret}"
     fi
-    printf '%s\n' "${result}" >"${result_file}"
+    write_result "${result}" "${result_file}"
     return
   fi
   test_compiler "${file}" "run" "${compiler_path}" "${quiet}"
@@ -218,7 +218,14 @@ run_single_test() {
     [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 0 ] || result="fail-timeout ${name}"
     rm -f "${bin}"
   fi
-  printf '%s\n' "${result}" >"${result_file}"
+  write_result "${result}" "${result_file}"
+}
+
+# write_result LINE FILE: the suite's collector polls for FILE and reads it as soon as it exists, so
+# it must appear whole: written beside it, then renamed into place (a rename is atomic).
+write_result() {
+  printf '%s\n' "$1" >"$2.partial"
+  mv -f "$2.partial" "$2"
 }
 
 result_path_for_file() {

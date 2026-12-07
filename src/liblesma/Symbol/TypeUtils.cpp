@@ -274,6 +274,12 @@ auto canonicalizeUnionMembers(std::vector<Type*> arms)
   return {std::move(unique), std::move(displayName)};
 }
 
+auto isNamedUnion(Type const* type) -> bool {
+  // An alias name is an identifier; a spelled-out union has at least two arms joined by `|`.
+  return type != nullptr && type->is(BaseType::TY_UNION) && !type->getDisplayName().empty() &&
+         type->getDisplayName().find('|') == std::string::npos;
+}
+
 auto computeOptionalPayloadMembers(Type* type) -> std::optional<OptionalPayloadMembers> {
   if (type == nullptr || !type->is(BaseType::TY_UNION)) {
     return std::nullopt;

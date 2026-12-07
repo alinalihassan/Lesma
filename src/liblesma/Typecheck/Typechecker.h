@@ -356,7 +356,8 @@ class Typechecker final : public ASTVisitor {
                              llvm::function_ref<bool(const std::string&, Type*, Type*)> holds) const
       -> bool;
   /** The union of \p arms in canonical form, or the single arm left after deduplication. Takes
-   *  \p like's display name (if any) and declaration site. */
+   *  \p like's declaration site, and its name if an alias names it (TypeUtils::isNamedUnion);
+   *  otherwise the name is spelled from \p arms (`int | null`, not the template's `V | null`). */
   auto makeUnionType(std::vector<Type*> arms, const Type* like = nullptr) -> Type*;
   /** A copy of \p field with type \p type; its declaration symbol forwards uses to the original. */
   [[nodiscard]] static auto cloneFieldAs(Field* field, Type* type) -> std::unique_ptr<Field>;
@@ -515,6 +516,14 @@ class Typechecker final : public ASTVisitor {
       -> Type*;
   auto typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* rightTy, llvm::SMRange span)
       -> Type*;
+  /** The list or dict type a list or dict literal on the right of `==` / `!=` takes from the
+   *  left operand (`xs == []`), or null. */
+  [[nodiscard]] auto collectionLiteralComparedWith(TokenType op, Type* leftType,
+                                                   const Expression* right) -> Type*;
+  /** The part of \p type that `==` cannot compare (a function or `any`), looking into list
+   *  elements, dict keys and values, tuples and unions: lists and dicts compare their contents.
+   *  Null when `==` applies. */
+  [[nodiscard]] auto typeWithoutEquality(Type* type, std::vector<Type*>& visiting) const -> Type*;
   auto visitExprWithExpectedType(std::unique_ptr<lesma::Value>& result, const Expression* node,
                                  Type* expected) -> void;
   [[nodiscard]] auto currentExpectedType() const -> Type*;
@@ -657,6 +666,10 @@ class Typechecker final : public ASTVisitor {
       SymbolTable* insertScope, Type* superTy, const std::string& methodName,
       const std::vector<Type*>& argTypes, const std::unordered_map<std::string, Type*>* superSeed)
       -> Value*;
+  /** For the LSP: records on \p call the signature of \p calleeType with \p bindings applied
+   *  (`func() -> int` for `getVal` on a `Box<int>`), when an index is built. */
+  void recordInstantiatedCalleeType(const FuncCall* call, Type* calleeType,
+                                    const std::unordered_map<std::string, Type*>& bindings);
   void finalizeResolvedMethodCallTyping(std::unique_ptr<lesma::Value>& result, FuncCall* fc,
                                         Value* method,
                                         std::unordered_map<std::string, Type*>& methodTypeEnv,

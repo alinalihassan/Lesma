@@ -560,7 +560,12 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
     if (auto overloaded = callClassComparisonOverload(result, node, left.get(), right.get())) {
       return overloaded;
     }
-    if (currentGenericTypes.empty() && comparesByReference(finalType, left.get(), right.get())) {
+    // In generic code too (`list<T>.contains` for a class `T` without `==`), but only for a class
+    // that declares no `==`: one whose operator was not found here must not silently compare
+    // identity.
+    if (comparesByReference(finalType, left.get(), right.get()) &&
+        (currentGenericTypes.empty() ||
+         !classDeclaresOperator(pointeeOrSelf(left->getType()), "__operator_equal"))) {
       return makeBoolCompareResult(
           builder->CreateICmp(identity, left->getLlvmValue(), right->getLlvmValue()));
     }

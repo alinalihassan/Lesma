@@ -1530,6 +1530,15 @@ TEST(FormatterTests, FormatSourceSupportsValuePositionTypeReceivers) {
             "}\n");
 }
 
+TEST(TypecheckTests, SubstitutedUnionsAreNamedByTheirTypeArguments) {
+  // `dict<K, V>.get` returns `V?`: on a `dict<str, int>` that is an `int | null`, in messages too.
+  AnalysisResult const result = analyzeSource("let d = {\"a\": 1}\nlet g: str = d.get(\"a\")\n");
+  ASSERT_TRUE(result.hasErrors());
+  std::string const message = firstDiagnostic(result);
+  EXPECT_NE(message.find("int | null"), std::string::npos) << message;
+  EXPECT_EQ(message.find("V | null"), std::string::npos) << message;
+}
+
 TEST(TypecheckTests, TopLevelCodeUsesLaterFunctionsAndClasses) {
   // Analysis records errors and continues: a statement retried after the declarations must not
   // leave a stale error from its first attempt.
@@ -1953,6 +1962,57 @@ var nestedValue = holder.payload.value
   }
 
   EXPECT_TRUE(sawNestedValueAccess);
+}
+
+TEST(AnalysisIndexTests, UsesOfGenericCodeCarryTheirTypeArguments) {
+  constexpr auto source = R"(class Box<T> {
+    var val: T
+
+    func new(v: T) {
+        self.val = v
+    }
+    func getVal() -> T {
+        return self.val
+    }
+}
+
+func identity<U>(x: U) -> U {
+    return x
+}
+
+var intBox = Box(42)
+let a = intBox.getVal()
+let b = intBox.val
+let c = identity("hi")
+)";
+
+  AnalysisResult const result = analyzeSource(source);
+  ASSERT_FALSE(result.hasErrors()) << firstDiagnostic(result);
+
+  // What hover shows for each use outside the class: `func() -> int`, `int` and
+  // `func(str) -> str` (inside it, `self.val` is a `T`).
+  auto useOf = [&](const std::string& name) -> lesma::Type* {
+    for (const IndexedSymbolOccurrence& occurrence : result.index.symbolOccurrences) {
+      if (occurrence.name == name && occurrence.dotBase != std::optional<std::string>("self") &&
+          (occurrence.modifiers & analysis_index_modifier::DECLARATION) == 0U &&
+          occurrence.flowSensitiveType != nullptr) {
+        return occurrence.flowSensitiveType;
+      }
+    }
+    return nullptr;
+  };
+  lesma::Type* getVal = useOf("getVal");
+  ASSERT_NE(getVal, nullptr);
+  ASSERT_TRUE(getVal->is(BaseType::TY_FUNCTION));
+  EXPECT_TRUE(getVal->getReturnType()->is(BaseType::TY_INT));
+  lesma::Type* val = useOf("val");
+  ASSERT_NE(val, nullptr);
+  EXPECT_TRUE(val->is(BaseType::TY_INT));
+  lesma::Type* identity = useOf("identity");
+  ASSERT_NE(identity, nullptr);
+  ASSERT_TRUE(identity->is(BaseType::TY_FUNCTION));
+  EXPECT_FALSE(identity->getReturnType()->is(BaseType::TY_GENERIC));
+  EXPECT_FALSE(identity->getFields().front()->type->is(BaseType::TY_GENERIC));
 }
 
 TEST(AnalysisIndexTests, ImportedModulesAreIndexedDuringTypecheck) {

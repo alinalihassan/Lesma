@@ -110,7 +110,7 @@ auto Typechecker::makeUnionType(std::vector<Type*> arms, const Type* like) -> Ty
   unionType->setUnionMembers(std::move(canonical));
   unionType->setDisplayName(displayName);
   if (like != nullptr) {
-    if (!like->getDisplayName().empty()) {
+    if (TypeUtils::isNamedUnion(like)) {
       unionType->setDisplayName(like->getDisplayName());
     }
     unionType->setDeclarationSpan(like->getDeclarationSpan());

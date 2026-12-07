@@ -141,6 +141,9 @@ auto Codegen::callClassComparisonOverload(std::unique_ptr<lesma::Value>& result,
   if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS)) {
     return nullptr;
   }
+  // A specialization's methods exist once it is emitted: `[1] == [1]` may be the first use of
+  // `list<int>`, and its `==` would not be found (comparing identity instead).
+  (void) lookupClassStructSymbol(result, classTy);
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
   appendCallableArgument(left, paramTypes, paramsLLVM);
