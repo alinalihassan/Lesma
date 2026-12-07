@@ -35,10 +35,11 @@ env:
   CXX: clang++
 
 jobs:
-  # Every push to dev that changes what ships is released (scripts/release.py): the version comes
-  # from the pull requests merged since the latest tag, the builds below are made with it, and the
-  # release job tags and publishes them once everything passed. On a pull request it previews the
-  # release merging it would make.
+  # Pull requests collect on dev; every push to main (dev merged into it) that changes what ships
+  # is released (scripts/release.py): the version comes from the pull requests merged since the
+  # latest tag, the builds below are made with it, and the release job tags and publishes them once
+  # everything passed. On a pull request it previews the release (for one into dev, the release
+  # the next merge of dev into main would make).
   version:
     name: Release plan
     runs-on: avrea-ubuntu-24.04-2-vcpu
@@ -62,7 +63,7 @@ jobs:
         run: |
           ./scripts/release.py --notes notes.md --github-output plan.txt ${PR:+--pr "$PR"}
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/dev ]; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             cat plan.txt >> "$GITHUB_OUTPUT"
           fi
 
@@ -462,14 +463,3 @@ jobs:
           mv dist/notes.md notes.md
           gh release create "v$VERSION" dist/Lesma-*.tar.gz dist/SHA256SUMS --verify-tag \
             --title "Lesma $VERSION" --notes-file notes.md
-
-      # `main` is the latest release: the install command in the README and the docs fetches
-      # get-lesma.sh from it.
-      - name: Move main to the release
-        run: |
-          git fetch origin main
-          if git merge-base --is-ancestor FETCH_HEAD "$GITHUB_SHA"; then
-            git push origin "$GITHUB_SHA:refs/heads/main"
-          else
-            echo "::warning::main is not an ancestor of v$VERSION; left as it is"
-          fi

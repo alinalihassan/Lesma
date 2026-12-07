@@ -1,5 +1,5 @@
 # Publishes the VS Code extension (tools/vscode) with every Lesma release, under the release's
-# version: when the CI workflow (ci.yaml) finishes on dev and tagged the commit it built
+# version: when the CI workflow (ci.yaml) finishes on main and tagged the commit it built
 # (vX.Y.Z), or by hand for a release you name. A change to tools/vscode is itself a release
 # (RELEASE_PATHS in scripts/release.py), so the extension and the compiler never drift apart.
 #
@@ -14,7 +14,7 @@ on:
   workflow_run:
     workflows: [ CI ]
     types: [ completed ]
-    branches: [ dev ]
+    branches: [ main ]
   workflow_dispatch:
     inputs:
       version:
@@ -32,7 +32,7 @@ concurrency:
 jobs:
   publish:
     name: Publish
-    # After a push to dev that CI passed; the release job, if the push was a release, has tagged it.
+    # After a push to main that CI passed; the release job, if the push was a release, has tagged it.
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     # The Marketplace's trusted publishing policy names this environment: a token from a job
