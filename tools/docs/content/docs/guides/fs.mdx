@@ -1,0 +1,90 @@
+---
+title: Files and Paths
+description: |
+  Read and write files, create, list and remove directories, and work with paths using the fs
+  module.
+---
+
+`fs` covers what Python splits between `os`, `os.path`, `shutil` and `pathlib`. Functions report
+failure by returning `false` or `null`, so a missing file never stops the program.
+
+```les
+import fs
+
+let config = fs.join(["build", "out", "config.txt"])
+fs.mkdirs(fs.dirname(config))                // like mkdir -p
+fs.writeText(config, "mode=debug\n")
+fs.appendText(config, "verbose=true\n")
+
+let text = fs.readText(config) ?? ""
+let lines = fs.readLines(config)
+if lines is not null {
+    for line in lines {
+        print(line)
+    }
+}
+```
+
+## Files
+
+| Function | Result |
+| --- | --- |
+| `readText(path)` | `str?`: the contents, `null` if unreadable |
+| `readLines(path)` | `list<str>?` without line endings |
+| `readBytes(path)` | `list<uint8>?`: every byte, for binary files |
+| `writeBytes(path, bytes)` | `bool`: writes a `list<uint8>` as is |
+| `writeText(path, text)`, `appendText(path, text)`, `writeLines(path, lines)` | `bool` |
+| `copy(from, to)`, `move(from, to)` | `bool` |
+| `size(path)` | `int?` bytes |
+| `exists(path)`, `isFile(path)`, `isDir(path)` | `bool` |
+| `remove(path)` | `bool`: a file or an empty directory |
+| `removeAll(path)` | `bool`: a directory and everything in it |
+
+Text stops at a zero byte, so binary files go through `readBytes` and `writeBytes`. Their bytes are
+a `list<uint8>`, which stores one byte per element (as Swift's `[UInt8]` does).
+
+```les
+import fs
+
+fs.writeBytes("blob.bin", [0, 255, 10, 0])
+let bytes = fs.readBytes("blob.bin") ?? []
+print(bytes.len())                           // 4
+```
+
+## Directories
+
+```les
+import fs
+
+if fs.mkdir("cache") {
+    print("created")
+}
+let names = fs.listDir(".")                // sorted, without "." and ".."; null if unreadable
+if names is not null {
+    for name in names {
+        if fs.extension(name) == ".les" {
+            print(name)
+        }
+    }
+}
+let everything = fs.walk("src")           // every file below src, recursively
+```
+
+## Paths
+
+Path helpers only look at the text; they never touch the disk.
+
+| Function | Example |
+| --- | --- |
+| `join(a, b)`, `join([parts])` | `join("a", "b.txt")` is `"a/b.txt"` |
+| `basename(p)`, `dirname(p)` | `"b.txt"`, `"a"` for `"a/b.txt"` |
+| `extension(p)`, `stem(p)` | `".gz"`, `"b.tar"` for `"b.tar.gz"` |
+| `normalize(p)` | `"a/./b/../c"` becomes `"a/c"` |
+| `absolute(p)`, `isAbsolute(p)` | relative to `os.cwd()` |
+
+`join` puts exactly one `/` between parts, as Node's `path.join` and Swift's
+`appendingPathComponent` do: `join("a/", "b")` is `"a/b"`, and `join("/a", "/b")` is `"/a/b"`.
+Unlike Python's `os.path.join`, an absolute second part does not replace the first.
+
+The prelude's [`file`](/docs/guides/working-with-files) type remains available for code that
+already uses it.

@@ -93,7 +93,7 @@ deleted
 
 ## The `fs` module
 
-`import fs` gives you async versions of the same operations, plus `append` and `exists`. Each function returns a task; `await` it for the result. At the top level of a program `await` waits for the task. Inside an `async func` it lets other tasks run while the file operation finishes (see [Async and Threads](/docs/guides/threads)).
+`import fs` gives you async versions of the same operations, plus `append`, and much more for files, directories and paths (see [Files and Paths](/docs/guides/fs)). `fs.read`, `fs.write`, `fs.append` and `fs.delete` return a task; `await` it for the result. At the top level of a program `await` waits for the task. Inside an `async func` it lets other tasks run while the file operation finishes (see [Async and Threads](/docs/guides/threads)).
 
 ```les
 import fs
@@ -104,9 +104,9 @@ await fs.append("log.txt", "done\n")
 
 let text = await fs.read("log.txt")
 print(text ?? "")
-print(await fs.exists("log.txt"))
+print(fs.exists("log.txt"))
 print(await fs.delete("log.txt"))
-print(await fs.exists("log.txt"))
+print(fs.exists("log.txt"))
 ```
 
 ```text
@@ -119,13 +119,13 @@ true
 false
 ```
 
-| Function | Result after `await` |
+| Function | Result |
 | --- | --- |
-| `fs.read(path)` | The contents as `str?`, `null` when the file cannot be read |
-| `fs.write(path, text)` | `bool`: whether all of `text` was written; replaces the file |
-| `fs.append(path, text)` | `bool`: whether all of `text` was written to the end; creates the file if needed |
-| `fs.delete(path)` | `bool`: whether the file was deleted |
-| `fs.exists(path)` | `bool`: whether a file or directory exists at `path` |
+| `fs.read(path)` | After `await`: the contents as `str?`, `null` when the file cannot be read |
+| `fs.write(path, text)` | After `await`: `bool`, whether all of `text` was written; replaces the file |
+| `fs.append(path, text)` | After `await`: `bool`, whether all of `text` was written to the end; creates the file if needed |
+| `fs.delete(path)` | After `await`: `bool`, whether the file was deleted |
+| `fs.exists(path)` | `bool`, right away: whether a file or directory exists at `path` |
 
 The benefit of `fs` is that several operations can be in flight at once: start them all, then await the results:
 

@@ -1,0 +1,51 @@
+// random: choice, shuffle and sample are generic, so they work on class and bool elements.
+from random import Random, choice, shuffle, sample
+import random
+
+class Card {
+  var name: str
+  var rank: int
+}
+
+let rng = Random(7)
+var cards = [Card("ace", 1), Card("king", 13), Card("queen", 12), Card("jack", 11)]
+rng.shuffle(cards)
+var total = 0
+for c in cards {
+  total += c.rank
+}
+if cards.len() != 4 or total != 37 {
+  exit(1)
+}
+let top = rng.choice(cards)
+if top is null {
+  exit(2)
+}
+if top.rank < 1 {
+  exit(3)
+}
+let hand = rng.sample(cards, 2)
+if hand.len() != 2 or hand[0] == hand[1] {
+  exit(4)
+}
+let none: list<Card> = []
+if rng.choice(none) is not null {
+  exit(5)
+}
+
+// Module functions, with a value type the old overloads did not cover.
+var flags = [true, false, false]
+shuffle(flags)
+if flags.filter(func(b: bool) -> bool => b).len() != 1 {
+  exit(6)
+}
+if sample(flags, 5).len() != 3 {
+  exit(7)
+}
+let picked = choice(cards)
+if picked is null {
+  exit(8)
+}
+if random.choice([2.5]) != 2.5 {
+  exit(9)
+}

@@ -1,0 +1,151 @@
+---
+title: Dates and Times
+description: |
+  Clocks from the `time` module, and calendar dates, durations, parsing, and formatting from `datetime`.
+---
+
+Two modules cover time. **`time`** reads the clocks: the wall clock for "what time is it" and a
+monotonic clock for measuring how long something takes. **`datetime`** works with calendar
+values: `DateTime` (a date and time of day with a UTC offset) and `Duration` (a span of time).
+
+## Reading the clocks
+
+```les
+import time
+
+let started = time.now()          // seconds since 1970-01-01 UTC, as a float
+let ms = time.nowMillis()         // the same clock, in whole milliseconds
+
+let t0 = time.monotonic()         // monotonic clock, in seconds
+time.sleep(0.05)
+print("slept ${time.monotonic() - t0} s")
+
+let n0 = time.monotonicNanos()    // the same clock, in whole nanoseconds
+time.sleep(0.01)
+print("slept ${(time.monotonicNanos() - n0) / 1000000} ms")
+```
+
+The wall clock (`now`, `nowMillis`, `nowNanos`) can jump when the system clock is adjusted. The
+monotonic clock (`monotonic` in seconds, `monotonicNanos` in nanoseconds) only moves forward, so
+use it for timing: subtract two readings to get the elapsed time. Its readings only mean
+something relative to each other.
+
+## Making a DateTime
+
+```les
+import time
+from datetime import DateTime
+
+let launch = DateTime(2024, 3, 1, 12, 30)                 // 2024-03-01T12:30:00Z
+let paris = DateTime(2024, 3, 1, 12, 30, 0, 0, 3600)      // UTC offset in seconds: +01:00
+let now = DateTime.now()                                  // local time, with the current offset
+let utc = DateTime.utcNow()
+let fromUnix = DateTime.fromUnix(1709289000)             // 2024-03-01T10:30:00Z
+let atOffset = DateTime.fromUnix(1709289000, 0, 3600)     // same instant, shown at +01:00
+let fromFloat = DateTime.fromTimestamp(time.now())        // fractional seconds, as time.now()
+```
+
+The constructor takes year, month, day, then optional hour, minute, second, nanosecond, and
+offset. A part that is out of range carries over into the next one, the way a calendar does:
+`DateTime(2024, 13, 1)` is January 1st 2025, and day 0 is the last day of the previous month.
+Use `DateTime.isValid(y, m, d)` (or `isValid(y, m, d, hour, minute, second)`) to check parts
+first, or parse text, which rejects bad dates.
+
+`DateTime.fromUnix(seconds, nanosecond, offset)` builds the instant a Unix time names; the
+nanosecond and the offset default to 0 (UTC). `fromUnixMillis`, `fromUnixNanos`, and
+`fromTimestamp` (float seconds) do the same from other units, and `unixSeconds()`,
+`unixMillis()`, `unixNanos()`, and `timestamp()` convert back.
+
+A `DateTime` is one instant. `==`, `<`, and subtraction compare instants, so `12:30+01:00` equals
+`11:30Z`. Read the fields with `year()`, `month()`, `day()`, `hour()`, `minute()`, `second()`,
+`nanosecond()` (or `millisecond()` / `microsecond()`), and `offset()`. Change only the offset with
+`toUtc()`, `toOffset(seconds)`, or `toLocal()`.
+
+## Durations and arithmetic
+
+```les
+from datetime import DateTime, Duration
+
+let meeting = DateTime(2024, 2, 28, 23, 30)
+let later = meeting + Duration.hours(1)            // 2024-02-29T00:30:00Z (leap day)
+let gap = DateTime(2025, 1, 1) - DateTime(2024, 12, 25)
+print(gap.str())                                   // 7d
+print("${gap.totalDays() as int} days, ${gap.totalHours()} hours")
+
+let timeout = Duration.seconds(1.5) + Duration.millis(250)
+if timeout > Duration.seconds(1) {
+  print(timeout.str())                             // 1.75s
+}
+```
+
+You create a `Duration` with `nanos`, `micros`, `millis`, `seconds` (int or float), `minutes`,
+`hours`, `days`, or `weeks`. It supports `+`, `-`, `*` and `/` (by a number, or by another
+duration for a ratio), and the comparison operators. Convert it back with `totalNanos()`,
+`totalMicros()`, or `totalMillis()`, which return a whole number, or with `totalSeconds()`,
+`totalMinutes()`, `totalHours()`, or `totalDays()`, which return a float (`d.totalSeconds() as int`
+for whole seconds).
+
+Adding or subtracting a `Duration` moves a `DateTime` by that exact span, and subtracting two
+date-times gives the `Duration` between them (`a - b` is the same as `a.since(b)`). With a fixed
+UTC offset, `d + Duration.days(1)` is the same time of day on the next day. `addMonths` and
+`addYears` step through the calendar instead, keeping the wall-clock time. When the target
+month is shorter, the day is clamped to its last day:
+
+```les
+from datetime import DateTime
+
+print(DateTime(2024, 1, 31).addMonths(1).dateFormat())   // 2024-02-29
+print(DateTime(2024, 2, 29).addYears(1).dateFormat())    // 2025-02-28
+```
+
+## Parsing and formatting
+
+`DateTime.parse` reads ISO 8601 / RFC 3339 text and returns `null` when the text is invalid:
+
+```les
+from datetime import DateTime
+
+let parsed = DateTime.parse("2024-03-01T12:30:00.250+02:00")
+if parsed is not null {
+  print(parsed.isoFormat())                      // 2024-03-01T12:30:00.250+02:00
+  print(parsed.toUtc().isoFormat())              // 2024-03-01T10:30:00.250Z
+  print(parsed.format("%A, %d %B %Y at %H:%M"))  // Friday, 01 March 2024 at 12:30
+}
+```
+
+`parse` accepts a bare date (`2024-03-01`) or a date and time joined by `T` or a space. The
+seconds and fraction are optional, and the offset can be `Z`, `+02:00`, `+0200`, or `+02`. Text
+without an offset is read as UTC.
+
+`format` takes strftime-style directives:
+
+| Directive | Meaning | Directive | Meaning |
+| --- | --- | --- | --- |
+| `%Y` / `%y` | year / 2-digit year | `%a` / `%A` | `Fri` / `Friday` |
+| `%m` | month `01`–`12` | `%b` / `%B` | `Mar` / `March` |
+| `%d` / `%e` | day `01` / ` 1` | `%j` | day of year `001`–`366` |
+| `%H` / `%I` | hour 24h / 12h | `%p` | `AM` / `PM` |
+| `%M` / `%S` | minute / second | `%f` / `%L` / `%N` | micro / milli / nanoseconds |
+| `%z` / `%:z` | `+0200` / `+02:00` | `%Z` | `UTC` or the offset |
+| `%u` / `%w` | weekday 1–7 (Mon) / 0–6 (Sun) | `%s` | Unix seconds |
+| `%F` / `%T` | `%Y-%m-%d` / `%H:%M:%S` | `%%` | a literal `%` |
+
+Day and month names are always in English, since formatting does not use the system locale.
+
+## Calendar helpers
+
+```les
+import datetime
+from datetime import DateTime
+
+print(datetime.isLeapYear(2024))                  // true
+print(datetime.daysInMonth(2023, 2))              // 28
+let d = DateTime(2024, 3, 3)
+print("${d.weekday()} ${d.dayOfYear()}")          // 7 63  (ISO 8601: Monday = 1, Sunday = 7)
+print(datetime.weekdayName(d.weekday()))          // Sunday
+```
+
+## Next steps
+
+- [Collections](/docs/guides/collections) for sets, queues, and caches.
+- [Random Numbers, Time, and Sleep](/docs/guides/random-time-and-sleep) for random numbers and pauses.

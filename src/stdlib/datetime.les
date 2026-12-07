@@ -1,0 +1,1053 @@
+// Calendar dates and times. Pure Lesma apart from reading the clock and the local UTC offset:
+// conversions use Howard Hinnant's days_from_civil / civil_from_days (proleptic Gregorian
+// calendar), not timegm/mktime, and formatting does not call strftime.
+func extern clock_gettime(clockId: int32, ts: *int8) -> int32
+
+func extern localtime_r(timer: *int, result: *int8) -> *int8
+
+func extern free(ptr: *int8)
+
+let NANOS_PER_SECOND: int = 1000000000
+let SECONDS_PER_DAY: int = 86400
+
+let WEEKDAY_NAMES: list<str> = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+]
+let MONTH_NAMES: list<str> = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+]
+
+// Division and remainder rounding toward negative infinity (Lesma's `/` and `%` truncate).
+func floorDiv(a: int, b: int) -> int {
+  let q = a / b
+  if a % b != 0 and (a < 0) != (b < 0) {
+    return q - 1
+  }
+  return q
+}
+
+func floorMod(a: int, b: int) -> int {
+  return a - floorDiv(a, b) * b
+}
+
+// Days since 1970-01-01 of a proleptic Gregorian date (month 1..12, any day).
+func daysFromCivil(year: int, month: int, day: int) -> int {
+  var y = year
+  if month <= 2 {
+    y -= 1
+  }
+  let era = floorDiv(y, 400)
+  let yoe = y - era * 400
+  var mp = month + 9
+  if month > 2 {
+    mp = month - 3
+  }
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * 146097 + doe - 719468
+}
+
+// The (year, month, day) of a day count since 1970-01-01.
+func civilFromDays(days: int) -> (int, int, int) {
+  let z = days + 719468
+  let era = floorDiv(z, 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  var m = mp - 9
+  if mp < 10 {
+    m = mp + 3
+  }
+  var y = yoe + era * 400
+  if m <= 2 {
+    y += 1
+  }
+  return (y, m, d)
+}
+
+// Reads CLOCK_REALTIME as (seconds, nanoseconds).
+func realtimeNow() -> (int, int) {
+  let ts = calloc(16, 1)
+  clock_gettime(0 as int32, ts)
+  let secs: int = *(ts as *int)
+  let ns: int = *((ts as int + 8) as *int)
+  free(ts)
+  return (secs, ns)
+}
+
+// The local UTC offset in seconds at a Unix time (struct tm's tm_gmtoff, byte 40 on macOS and glibc).
+func localOffsetAt(unixSeconds: int) -> int {
+  var t: int = unixSeconds
+  let tm = calloc(128, 1)
+  var off: int = 0
+  if localtime_r(&t, tm) as int != 0 {
+    off = *((tm as int + 40) as *int)
+  }
+  free(tm)
+  return off
+}
+
+// Appends n in decimal, left-padded with zeros to width digits (a minus sign comes first).
+func appendPadded(sb: StringBuilder, n: int, width: int) {
+  if n < 0 {
+    sb.append("-")
+    sb.append("${-n}".padStart(width, "0"))
+    return
+  }
+  sb.append("${n}".padStart(width, "0"))
+}
+
+// Appends ".fff", ".ffffff" or ".fffffffff" for a nonzero nanosecond count (nothing for 0).
+func appendFraction(sb: StringBuilder, ns: int) {
+  if ns == 0 {
+    return
+  }
+  sb.append(".")
+  if ns % 1000000 == 0 {
+    appendPadded(sb, ns / 1000000, 3)
+  } else if ns % 1000 == 0 {
+    appendPadded(sb, ns / 1000, 6)
+  } else {
+    appendPadded(sb, ns, 9)
+  }
+}
+
+// Appends a UTC offset as +HH:MM (or +HHMM without the colon).
+func appendOffset(sb: StringBuilder, offset: int, colon: bool) {
+  var o = offset
+  if o < 0 {
+    sb.append("-")
+    o = -o
+  } else {
+    sb.append("+")
+  }
+  appendPadded(sb, o / 3600, 2)
+  if colon {
+    sb.append(":")
+  }
+  appendPadded(sb, o / 60 % 60, 2)
+  if o % 60 != 0 {
+    if colon {
+      sb.append(":")
+    }
+    appendPadded(sb, o % 60, 2)
+  }
+}
+
+// Value of count ASCII digits at pos, or -1 when they are missing.
+func parseDigits(text: str, pos: int, count: int) -> int {
+  if pos + count > text.len() {
+    return -1
+  }
+  var value = 0
+  var i = 0
+  while i < count {
+    let b = text.byteAt(pos + i)
+    if b < 48 or b > 57 {
+      return -1
+    }
+    value = value * 10 + (b - 48)
+    i += 1
+  }
+  return value
+}
+
+/**
+ * Whether year is a leap year in the Gregorian calendar.
+ *
+ * @param year The year (e.g. 2024).
+ * @returns True for years divisible by 4, except centuries not divisible by 400.
+ */
+export func isLeapYear(year: int) -> bool {
+  return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+/**
+ * Number of days in a month.
+ *
+ * @param year The year (matters for February).
+ * @param month The month, 1 (January) to 12 (December).
+ * @returns 28 to 31, or 0 for a month outside 1..12.
+ */
+export func daysInMonth(year: int, month: int) -> int {
+  if month == 2 {
+    if isLeapYear(year) {
+      return 29
+    }
+    return 28
+  }
+  if month == 4 or month == 6 or month == 9 or month == 11 {
+    return 30
+  }
+  if month < 1 or month > 12 {
+    return 0
+  }
+  return 31
+}
+
+/**
+ * Number of days in a year: 366 for leap years, 365 otherwise.
+ *
+ * @param year The year.
+ */
+export func daysInYear(year: int) -> int {
+  if isLeapYear(year) {
+    return 366
+  }
+  return 365
+}
+
+/**
+ * A signed span of time with nanosecond precision (an int64 of nanoseconds, about ±292 years).
+ * Build one with `Duration.seconds(90)`, `Duration.minutes(5)`, `Duration.millis(250)` etc.
+ * and combine them with `+ - * /` and the comparison operators.
+ */
+export class Duration impl Display {
+  private var ns: int
+
+  /** A duration of the given number of nanoseconds. */
+  func new(nanoseconds: int) {
+    self.ns = nanoseconds
+  }
+
+  /** The zero duration. */
+  static func zero() -> Duration {
+    return Duration(0)
+  }
+
+  /** A duration of n nanoseconds. */
+  static func nanos(n: int) -> Duration {
+    return Duration(n)
+  }
+
+  /** A duration of n microseconds. */
+  static func micros(n: int) -> Duration {
+    return Duration(n * 1000)
+  }
+
+  /** A duration of n milliseconds. */
+  static func millis(n: int) -> Duration {
+    return Duration(n * 1000000)
+  }
+
+  /** A duration of n seconds. */
+  static func seconds(n: int) -> Duration {
+    return Duration(n * NANOS_PER_SECOND)
+  }
+
+  /** A duration of a fractional number of seconds, rounded to the nearest nanosecond. */
+  static func seconds(n: float) -> Duration {
+    let scaled = n * 1000000000.0
+    if scaled < 0.0 {
+      return Duration((scaled - 0.5) as int)
+    }
+    return Duration((scaled + 0.5) as int)
+  }
+
+  /** A duration of n minutes. */
+  static func minutes(n: int) -> Duration {
+    return Duration(n * 60 * NANOS_PER_SECOND)
+  }
+
+  /** A duration of n hours. */
+  static func hours(n: int) -> Duration {
+    return Duration(n * 3600 * NANOS_PER_SECOND)
+  }
+
+  /** A duration of n days of 24 hours. */
+  static func days(n: int) -> Duration {
+    return Duration(n * SECONDS_PER_DAY * NANOS_PER_SECOND)
+  }
+
+  /** A duration of n weeks of 7 days. */
+  static func weeks(n: int) -> Duration {
+    return Duration(n * 7 * SECONDS_PER_DAY * NANOS_PER_SECOND)
+  }
+
+  /** Whole nanoseconds. */
+  func totalNanos() -> int {
+    return self.ns
+  }
+
+  /** Whole microseconds (truncated toward zero). */
+  func totalMicros() -> int {
+    return self.ns / 1000
+  }
+
+  /** Whole milliseconds (truncated toward zero). */
+  func totalMillis() -> int {
+    return self.ns / 1000000
+  }
+
+  /** Seconds, with the fractional part. */
+  func totalSeconds() -> float {
+    return self.ns as float / 1000000000.0
+  }
+
+  /** Minutes, with the fractional part. */
+  func totalMinutes() -> float {
+    return self.ns as float / 60000000000.0
+  }
+
+  /** Hours, with the fractional part. */
+  func totalHours() -> float {
+    return self.ns as float / 3600000000000.0
+  }
+
+  /** Days of 24 hours, with the fractional part. */
+  func totalDays() -> float {
+    return self.ns as float / 86400000000000.0
+  }
+
+  /** Whether the duration is zero. */
+  func isZero() -> bool {
+    return self.ns == 0
+  }
+
+  /** Whether the duration is negative. */
+  func isNegative() -> bool {
+    return self.ns < 0
+  }
+
+  /** The duration with its sign removed. */
+  func abs() -> Duration {
+    if self.ns < 0 {
+      return Duration(-self.ns)
+    }
+    return self
+  }
+
+  func operator +(rhs: Duration) -> Duration {
+    return Duration(self.ns + rhs.ns)
+  }
+  func operator -(rhs: Duration) -> Duration {
+    return Duration(self.ns - rhs.ns)
+  }
+  func operator -() -> Duration {
+    return Duration(-self.ns)
+  }
+  func operator *(factor: int) -> Duration {
+    return Duration(self.ns * factor)
+  }
+  func operator *(factor: float) -> Duration {
+    return Duration.seconds(self.totalSeconds() * factor)
+  }
+  /** Divides by an integer, truncating toward zero. */
+  func operator /(divisor: int) -> Duration {
+    return Duration(self.ns / divisor)
+  }
+  /** The ratio of two durations. */
+  func operator /(rhs: Duration) -> float {
+    return self.ns as float / rhs.ns as float
+  }
+  func operator ==(rhs: Duration) -> bool {
+    return self.ns == rhs.ns
+  }
+  func operator !=(rhs: Duration) -> bool {
+    return self.ns != rhs.ns
+  }
+  func operator <(rhs: Duration) -> bool {
+    return self.ns < rhs.ns
+  }
+  func operator <=(rhs: Duration) -> bool {
+    return self.ns <= rhs.ns
+  }
+  func operator >(rhs: Duration) -> bool {
+    return self.ns > rhs.ns
+  }
+  func operator >=(rhs: Duration) -> bool {
+    return self.ns >= rhs.ns
+  }
+
+  /**
+   * A compact human-readable form: `1d2h3m4.5s`, `90m` style components with zero parts
+   * left out (`2h`, `1m30s`), sub-second durations in `ms`, `us` or `ns` (`250ms`), and `0s`.
+   */
+  func str() -> str {
+    if self.ns == 0 {
+      return "0s"
+    }
+    let sb = StringBuilder()
+    var n = self.ns
+    if n < 0 {
+      sb.append("-")
+      // -n overflows for the most negative value; it is clamped one nanosecond short.
+      if n == -9223372036854775807 - 1 {
+        n = 9223372036854775807
+      } else {
+        n = -n
+      }
+    }
+    if n < 1000 {
+      sb.append("${n}ns")
+      return sb.str()
+    }
+    if n < 1000000 {
+      sb.append("${n / 1000}")
+      Duration.appendTrimmedFraction(sb, n % 1000, 3)
+      sb.append("us")
+      return sb.str()
+    }
+    if n < NANOS_PER_SECOND {
+      sb.append("${n / 1000000}")
+      Duration.appendTrimmedFraction(sb, n % 1000000, 6)
+      sb.append("ms")
+      return sb.str()
+    }
+    let totalSecs = n / NANOS_PER_SECOND
+    let frac = n % NANOS_PER_SECOND
+    let d = totalSecs / SECONDS_PER_DAY
+    let h = totalSecs / 3600 % 24
+    let m = totalSecs / 60 % 60
+    let s = totalSecs % 60
+    if d > 0 {
+      sb.append("${d}d")
+    }
+    if h > 0 {
+      sb.append("${h}h")
+    }
+    if m > 0 {
+      sb.append("${m}m")
+    }
+    if s > 0 or frac > 0 {
+      sb.append("${s}")
+      Duration.appendTrimmedFraction(sb, frac, 9)
+      sb.append("s")
+    }
+    return sb.str()
+  }
+
+  // Appends ".ddd" for value / 10^digits without trailing zeros (nothing for 0).
+  private static func appendTrimmedFraction(sb: StringBuilder, value: int, digits: int) {
+    if value == 0 {
+      return
+    }
+    var v = value
+    var width = digits
+    while v % 10 == 0 {
+      v = v / 10
+      width -= 1
+    }
+    sb.append(".")
+    appendPadded(sb, v, width)
+  }
+}
+
+/**
+ * A calendar date and time of day with nanosecond precision and a fixed UTC offset (seconds
+ * east of UTC). It denotes one instant: comparisons and differences use that instant, so
+ * `12:00+02:00 == 10:00Z`. The calendar is the proleptic Gregorian one (years may be < 1).
+ */
+export class DateTime impl Display {
+  // The instant as Unix seconds (UTC) plus nanoseconds in [0, 1e9), and the offset.
+  private var unixSecs: int
+  private var nano: int
+  private var off: int
+  // Wall-clock fields at the offset, derived from the instant.
+  private var yr: int
+  private var mon: int
+  private var dy: int
+  private var hr: int
+  private var mn: int
+  private var sc: int
+
+  /**
+   * Builds a date and time from its parts. Out-of-range parts carry over like a calendar
+   * would (month 13 is January of the next year, day 0 the last day of the previous month,
+   * minute 60 the next hour); use `DateTime.isValid` or `DateTime.parse` to reject them.
+   *
+   * @param year Year, e.g. 2024.
+   * @param month Month 1..12.
+   * @param day Day of the month 1..31.
+   * @param hour Hour 0..23.
+   * @param minute Minute 0..59.
+   * @param second Second 0..59.
+   * @param nanosecond Nanosecond 0..999999999.
+   * @param offset UTC offset in seconds (east positive): 0 is UTC, 7200 is +02:00.
+   */
+  func new(
+    year: int,
+    month: int,
+    day: int,
+    hour: int = 0,
+    minute: int = 0,
+    second: int = 0,
+    nanosecond: int = 0,
+    offset: int = 0,
+  ) {
+    let m0 = month - 1
+    let days = daysFromCivil(year + floorDiv(m0, 12), floorMod(m0, 12) + 1, 1) + day - 1
+    let localSecs = days * SECONDS_PER_DAY + hour * 3600 + minute * 60 + second
+    self.unixSecs = 0
+    self.nano = 0
+    self.off = 0
+    self.yr = 1970
+    self.mon = 1
+    self.dy = 1
+    self.hr = 0
+    self.mn = 0
+    self.sc = 0
+    self
+      .setInstant(
+        localSecs - offset + floorDiv(nanosecond, NANOS_PER_SECOND),
+        floorMod(nanosecond, NANOS_PER_SECOND),
+        offset,
+      )
+  }
+
+  private func setInstant(unixSeconds: int, nanosecond: int, offset: int) {
+    self.unixSecs = unixSeconds
+    self.nano = nanosecond
+    self.off = offset
+    let local = unixSeconds + offset
+    let days = floorDiv(local, SECONDS_PER_DAY)
+    let secOfDay = local - days * SECONDS_PER_DAY
+    // `let y, m, d = ...` is rejected inside a class body, so index the tuple.
+    let ymd = civilFromDays(days)
+    self.yr = ymd[0]
+    self.mon = ymd[1]
+    self.dy = ymd[2]
+    self.hr = secOfDay / 3600
+    self.mn = secOfDay / 60 % 60
+    self.sc = secOfDay % 60
+  }
+
+  /**
+   * The instant unixSeconds + nanosecond (UTC), shown at the given offset.
+   *
+   * @param unixSeconds Seconds since 1970-01-01T00:00:00Z.
+   * @param nanosecond Extra nanoseconds; values outside 0..999999999 carry into the seconds.
+   * @param offset UTC offset in seconds for the wall-clock fields (0 is UTC).
+   */
+  static func fromUnix(unixSeconds: int, nanosecond: int = 0, offset: int = 0) -> DateTime {
+    var dt = DateTime(1970, 1, 1)
+    dt
+      .setInstant(
+        unixSeconds + floorDiv(nanosecond, NANOS_PER_SECOND),
+        floorMod(nanosecond, NANOS_PER_SECOND),
+        offset,
+      )
+    return dt
+  }
+
+  /** The instant `nanoseconds` after the Unix epoch, in UTC. */
+  static func fromUnixNanos(nanoseconds: int) -> DateTime {
+    return DateTime
+      .fromUnix(floorDiv(nanoseconds, NANOS_PER_SECOND), floorMod(nanoseconds, NANOS_PER_SECOND))
+  }
+
+  /** The instant `milliseconds` after the Unix epoch, in UTC. */
+  static func fromUnixMillis(milliseconds: int) -> DateTime {
+    return DateTime.fromUnix(floorDiv(milliseconds, 1000), floorMod(milliseconds, 1000) * 1000000)
+  }
+
+  /**
+   * The instant `seconds` after the Unix epoch (fractional, as `time.now()` returns), in UTC.
+   * The fraction is rounded to the microsecond, the precision a float timestamp holds today.
+   */
+  static func fromTimestamp(seconds: float) -> DateTime {
+    var whole = seconds as int
+    if whole as float > seconds {
+      whole -= 1
+    }
+    var micros = ((seconds - whole as float) * 1000000.0 + 0.5) as int
+    if micros >= 1000000 {
+      whole += 1
+      micros -= 1000000
+    }
+    return DateTime.fromUnix(whole, micros * 1000)
+  }
+
+  /** The current time in the system's local time zone (the offset in effect now). */
+  static func now() -> DateTime {
+    let t = realtimeNow()
+    return DateTime.fromUnix(t[0], t[1], localOffsetAt(t[0]))
+  }
+
+  /** The current time in UTC. */
+  static func utcNow() -> DateTime {
+    let t = realtimeNow()
+    return DateTime.fromUnix(t[0], t[1])
+  }
+
+  /**
+   * Parses an ISO 8601 / RFC 3339 date or date-time:
+   * `2024-03-01`, `2024-03-01T12:30`, `2024-03-01T12:30:00`, `2024-03-01 12:30:00.250`,
+   * with an optional `Z`, `+02:00`, `+0200` or `+02` offset. A time without an offset, and a
+   * bare date (midnight), are taken as UTC. Fractions beyond nanoseconds are truncated.
+   *
+   * @param text The text, surrounding whitespace allowed.
+   * @returns The date-time, or null when text is not valid (including impossible dates such
+   * as 2023-02-29 or hour 24).
+   */
+  static func parse(text: str) -> DateTime? {
+    let s = text.trim()
+    let n = s.len()
+    let year = parseDigits(s, 0, 4)
+    if year < 0 or n < 10 or s.byteAt(4) != 45 or s.byteAt(7) != 45 {
+      return null
+    }
+    let month = parseDigits(s, 5, 2)
+    let day = parseDigits(s, 8, 2)
+    if month < 1 or month > 12 or day < 1 or day > daysInMonth(year, month) {
+      return null
+    }
+    if n == 10 {
+      return DateTime(year, month, day)
+    }
+    let sep = s.byteAt(10)
+    // 'T', 't' or ' '.
+    if sep != 84 and sep != 116 and sep != 32 {
+      return null
+    }
+    let hour = parseDigits(s, 11, 2)
+    let minute = parseDigits(s, 14, 2)
+    if hour < 0 or hour > 23 or s.byteAt(13) != 58 or minute < 0 or minute > 59 {
+      return null
+    }
+    var pos = 16
+    var second = 0
+    var nanosecond = 0
+    if s.byteAt(pos) == 58 {
+      second = parseDigits(s, pos + 1, 2)
+      if second < 0 or second > 59 {
+        return null
+      }
+      pos += 3
+      // '.' or ','
+      if s.byteAt(pos) == 46 or s.byteAt(pos) == 44 {
+        pos += 1
+        var digits = 0
+        while pos < n and s.byteAt(pos) >= 48 and s.byteAt(pos) <= 57 {
+          if digits < 9 {
+            nanosecond = nanosecond * 10 + (s.byteAt(pos) - 48)
+          }
+          digits += 1
+          pos += 1
+        }
+        if digits == 0 {
+          return null
+        }
+        while digits < 9 {
+          nanosecond = nanosecond * 10
+          digits += 1
+        }
+      }
+    }
+    var offset = 0
+    if pos < n {
+      let c = s.byteAt(pos)
+      if c == 90 or c == 122 {
+        // 'Z' / 'z'
+        pos += 1
+      } else if c == 43 or c == 45 {
+        let oh = parseDigits(s, pos + 1, 2)
+        if oh < 0 or oh > 23 {
+          return null
+        }
+        pos += 3
+        var om = 0
+        if pos < n {
+          if s.byteAt(pos) == 58 {
+            pos += 1
+          }
+          om = parseDigits(s, pos, 2)
+          if om < 0 or om > 59 {
+            return null
+          }
+          pos += 2
+        }
+        offset = oh * 3600 + om * 60
+        if c == 45 {
+          offset = -offset
+        }
+      } else {
+        return null
+      }
+    }
+    if pos != n {
+      return null
+    }
+    return DateTime(year, month, day, hour, minute, second, nanosecond, offset)
+  }
+
+  /**
+   * Whether the parts name a real calendar date and time of day, with no carrying over (see
+   * the constructor): `isValid(2023, 2, 29)` and `isValid(2024, 1, 1, 24)` are false.
+   *
+   * @param year The year.
+   * @param month Month, valid in 1..12.
+   * @param day Day of the month, valid from 1 to the month's length.
+   * @param hour Hour, valid in 0..23.
+   * @param minute Minute, valid in 0..59.
+   * @param second Second, valid in 0..59.
+   */
+  static func isValid(
+    year: int,
+    month: int,
+    day: int,
+    hour: int = 0,
+    minute: int = 0,
+    second: int = 0,
+  ) -> bool {
+    return month >= 1
+      and month <= 12
+      and day >= 1
+      and day <= daysInMonth(year, month)
+      and hour >= 0
+      and hour <= 23
+      and minute >= 0
+      and minute <= 59
+      and second >= 0
+      and second <= 59
+  }
+
+  /** The year at this date-time's offset. */
+  func year() -> int {
+    return self.yr
+  }
+
+  /** The month, 1 (January) to 12 (December). */
+  func month() -> int {
+    return self.mon
+  }
+
+  /** The day of the month, 1 to 31. */
+  func day() -> int {
+    return self.dy
+  }
+
+  /** The hour, 0 to 23. */
+  func hour() -> int {
+    return self.hr
+  }
+
+  /** The minute, 0 to 59. */
+  func minute() -> int {
+    return self.mn
+  }
+
+  /** The second, 0 to 59. */
+  func second() -> int {
+    return self.sc
+  }
+
+  /** The nanosecond within the second, 0 to 999999999. */
+  func nanosecond() -> int {
+    return self.nano
+  }
+
+  /** The microsecond within the second, 0 to 999999. */
+  func microsecond() -> int {
+    return self.nano / 1000
+  }
+
+  /** The millisecond within the second, 0 to 999. */
+  func millisecond() -> int {
+    return self.nano / 1000000
+  }
+
+  /** The UTC offset in seconds (east of UTC positive). */
+  func offset() -> int {
+    return self.off
+  }
+
+  /** Whether the offset is zero. */
+  func isUtc() -> bool {
+    return self.off == 0
+  }
+
+  /** ISO 8601 day of the week: 1 = Monday ... 7 = Sunday (as Temporal's `dayOfWeek`). */
+  func weekday() -> int {
+    return floorMod(daysFromCivil(self.yr, self.mon, self.dy) + 3, 7) + 1
+  }
+
+  /** Day of the year: 1 (January 1st) to 365 or 366. */
+  func dayOfYear() -> int {
+    return daysFromCivil(self.yr, self.mon, self.dy) - daysFromCivil(self.yr, 1, 1) + 1
+  }
+
+  /** Seconds since the Unix epoch, with the fraction. */
+  func timestamp() -> float {
+    return self.unixSecs as float + self.nano as float / 1000000000.0
+  }
+
+  /** Whole seconds since the Unix epoch (rounded toward negative infinity). */
+  func unixSeconds() -> int {
+    return self.unixSecs
+  }
+
+  /** Milliseconds since the Unix epoch (rounded toward negative infinity). */
+  func unixMillis() -> int {
+    return self.unixSecs * 1000 + self.nano / 1000000
+  }
+
+  /** Nanoseconds since the Unix epoch (fits years 1678 to 2262). */
+  func unixNanos() -> int {
+    return self.unixSecs * NANOS_PER_SECOND + self.nano
+  }
+
+  /** The same instant at UTC (offset 0). */
+  func toUtc() -> DateTime {
+    return DateTime.fromUnix(self.unixSecs, self.nano)
+  }
+
+  /** The same instant at another UTC offset (seconds east of UTC). */
+  func toOffset(offset: int) -> DateTime {
+    return DateTime.fromUnix(self.unixSecs, self.nano, offset)
+  }
+
+  /** The same instant in the system's local time zone (the offset in effect at that instant). */
+  func toLocal() -> DateTime {
+    return DateTime.fromUnix(self.unixSecs, self.nano, localOffsetAt(self.unixSecs))
+  }
+
+  /** The same day at 00:00:00, keeping the offset. */
+  func startOfDay() -> DateTime {
+    return DateTime(self.yr, self.mon, self.dy, 0, 0, 0, 0, self.off)
+  }
+
+  /** The duration from other to this date-time (negative when other is later). */
+  func since(other: DateTime) -> Duration {
+    return Duration((self.unixSecs - other.unixSecs) * NANOS_PER_SECOND + self.nano - other.nano)
+  }
+
+  /**
+   * The same wall-clock time n months later (n may be negative). The day is clamped to the
+   * target month's length: January 31st plus one month is February 28th or 29th.
+   */
+  func addMonths(n: int) -> DateTime {
+    let m0 = self.mon - 1 + n
+    let y = self.yr + floorDiv(m0, 12)
+    let m = floorMod(m0, 12) + 1
+    var d = self.dy
+    let last = daysInMonth(y, m)
+    if d > last {
+      d = last
+    }
+    return DateTime(y, m, d, self.hr, self.mn, self.sc, self.nano, self.off)
+  }
+
+  /** The same wall-clock time n years later; February 29th becomes the 28th in common years. */
+  func addYears(n: int) -> DateTime {
+    return self.addMonths(n * 12)
+  }
+
+  /** The date-time a duration later (earlier for a negative duration), at the same offset. */
+  func operator +(d: Duration) -> DateTime {
+    // fromUnix carries nanoseconds outside 0..999999999 into the seconds.
+    return DateTime.fromUnix(self.unixSecs, self.nano + d.totalNanos(), self.off)
+  }
+  /** The date-time a duration earlier, at the same offset. */
+  func operator -(d: Duration) -> DateTime {
+    return self + -d
+  }
+  /** The duration from other to this date-time, as `since`. */
+  func operator -(other: DateTime) -> Duration {
+    return self.since(other)
+  }
+  func operator ==(rhs: DateTime) -> bool {
+    return self.unixSecs == rhs.unixSecs and self.nano == rhs.nano
+  }
+  func operator !=(rhs: DateTime) -> bool {
+    return self.unixSecs != rhs.unixSecs or self.nano != rhs.nano
+  }
+  func operator <(rhs: DateTime) -> bool {
+    return self.unixSecs < rhs.unixSecs or self.unixSecs == rhs.unixSecs and self.nano < rhs.nano
+  }
+  func operator <=(rhs: DateTime) -> bool {
+    return not (rhs < self)
+  }
+  func operator >(rhs: DateTime) -> bool {
+    return rhs < self
+  }
+  func operator >=(rhs: DateTime) -> bool {
+    return not (self < rhs)
+  }
+
+  /** The date as `YYYY-MM-DD`. */
+  func dateFormat() -> str {
+    let sb = StringBuilder()
+    appendPadded(sb, self.yr, 4)
+    sb.append("-")
+    appendPadded(sb, self.mon, 2)
+    sb.append("-")
+    appendPadded(sb, self.dy, 2)
+    return sb.str()
+  }
+
+  /**
+   * RFC 3339 / ISO 8601 text: `2024-03-01T12:30:00Z`, `2024-03-01T12:30:00.250+02:00`. The
+   * fraction is printed only when nonzero, with 3, 6 or 9 digits; offset 0 prints as `Z`.
+   */
+  func isoFormat() -> str {
+    let sb = StringBuilder()
+    appendPadded(sb, self.yr, 4)
+    sb.append("-")
+    appendPadded(sb, self.mon, 2)
+    sb.append("-")
+    appendPadded(sb, self.dy, 2)
+    sb.append("T")
+    appendPadded(sb, self.hr, 2)
+    sb.append(":")
+    appendPadded(sb, self.mn, 2)
+    sb.append(":")
+    appendPadded(sb, self.sc, 2)
+    appendFraction(sb, self.nano)
+    if self.off == 0 {
+      sb.append("Z")
+    } else {
+      appendOffset(sb, self.off, true)
+    }
+    return sb.str()
+  }
+
+  /**
+   * Formats with strftime-style directives (English names, no locale):
+   * `%Y` year, `%y` 2-digit year, `%m` month 01-12, `%d` day 01-31, `%e` day space-padded,
+   * `%H` hour 00-23, `%I` hour 01-12, `%p` AM/PM, `%M` minute, `%S` second,
+   * `%f` microseconds (6 digits), `%L` milliseconds (3 digits), `%N` nanoseconds (9 digits),
+   * `%j` day of year 001-366, `%a`/`%A` short/full weekday, `%b`/`%B` short/full month,
+   * `%u` ISO weekday 1-7, `%w` weekday 0-6 (Sunday 0), `%z` offset `+0200`, `%:z` `+02:00`,
+   * `%Z` `UTC` or the offset, `%s` Unix seconds, `%F` = `%Y-%m-%d`, `%T` = `%H:%M:%S`,
+   * `%%` a percent sign. Unknown directives are copied as is.
+   */
+  func format(pattern: str) -> str {
+    let sb = StringBuilder()
+    let n = pattern.len()
+    var i = 0
+    var runStart = 0
+    while i < n {
+      if pattern.byteAt(i) != 37 or i + 1 >= n {
+        i += 1
+        continue
+      }
+      if i > runStart {
+        sb.append(pattern.slice(runStart, i))
+      }
+      let c = pattern[i + 1]
+      i += 2
+      runStart = i
+      if c == "Y" {
+        appendPadded(sb, self.yr, 4)
+      } else if c == "y" {
+        appendPadded(sb, floorMod(self.yr, 100), 2)
+      } else if c == "m" {
+        appendPadded(sb, self.mon, 2)
+      } else if c == "d" {
+        appendPadded(sb, self.dy, 2)
+      } else if c == "e" {
+        sb.append("${self.dy}".padStart(2, " "))
+      } else if c == "H" {
+        appendPadded(sb, self.hr, 2)
+      } else if c == "I" {
+        var h12 = self.hr % 12
+        if h12 == 0 {
+          h12 = 12
+        }
+        appendPadded(sb, h12, 2)
+      } else if c == "p" {
+        if self.hr < 12 {
+          sb.append("AM")
+        } else {
+          sb.append("PM")
+        }
+      } else if c == "M" {
+        appendPadded(sb, self.mn, 2)
+      } else if c == "S" {
+        appendPadded(sb, self.sc, 2)
+      } else if c == "f" {
+        appendPadded(sb, self.nano / 1000, 6)
+      } else if c == "L" {
+        appendPadded(sb, self.nano / 1000000, 3)
+      } else if c == "N" {
+        appendPadded(sb, self.nano, 9)
+      } else if c == "j" {
+        appendPadded(sb, self.dayOfYear(), 3)
+      } else if c == "a" {
+        sb.append(WEEKDAY_NAMES[self.weekday() - 1].slice(0, 3))
+      } else if c == "A" {
+        sb.append(WEEKDAY_NAMES[self.weekday() - 1])
+      } else if c == "b" or c == "h" {
+        sb.append(MONTH_NAMES[self.mon - 1].slice(0, 3))
+      } else if c == "B" {
+        sb.append(MONTH_NAMES[self.mon - 1])
+      } else if c == "u" {
+        sb.append("${self.weekday()}")
+      } else if c == "w" {
+        sb.append("${self.weekday() % 7}")
+      } else if c == "z" {
+        appendOffset(sb, self.off, false)
+      } else if c == ":" and i < n and pattern[i] == "z" {
+        appendOffset(sb, self.off, true)
+        i += 1
+        runStart = i
+      } else if c == "Z" {
+        if self.off == 0 {
+          sb.append("UTC")
+        } else {
+          appendOffset(sb, self.off, true)
+        }
+      } else if c == "s" {
+        sb.append("${self.unixSecs}")
+      } else if c == "F" {
+        sb.append(self.dateFormat())
+      } else if c == "T" {
+        appendPadded(sb, self.hr, 2)
+        sb.append(":")
+        appendPadded(sb, self.mn, 2)
+        sb.append(":")
+        appendPadded(sb, self.sc, 2)
+      } else if c == "%" {
+        sb.append("%")
+      } else {
+        sb.append("%")
+        sb.append(c)
+      }
+    }
+    if n > runStart {
+      sb.append(pattern.slice(runStart, n))
+    }
+    return sb.str()
+  }
+
+  /** Same as `isoFormat()`. */
+  func str() -> str {
+    return self.isoFormat()
+  }
+}
+
+/** Full English name of a month 1..12 ("" outside that range). */
+export func monthName(month: int) -> str {
+  if month < 1 or month > 12 {
+    return ""
+  }
+  return MONTH_NAMES[month - 1]
+}
+
+/** Full English name of an ISO weekday, 1 = Monday ... 7 = Sunday ("" outside that range). */
+export func weekdayName(weekday: int) -> str {
+  if weekday < 1 or weekday > 7 {
+    return ""
+  }
+  return WEEKDAY_NAMES[weekday - 1]
+}

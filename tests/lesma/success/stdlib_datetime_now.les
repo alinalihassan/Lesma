@@ -1,0 +1,67 @@
+import time
+from datetime import DateTime, Duration
+
+let utc = DateTime.utcNow()
+if utc.year() < 2024 or utc.offset() != 0 {
+  exit(1)
+}
+let local = DateTime.now()
+if local.year() < 2024 or local.offset() < -14 * 3600 or local.offset() > 14 * 3600 {
+  exit(2)
+}
+// Both read the same clock, so they are the same instant within a few seconds.
+if (local - utc).abs() > Duration.seconds(5) {
+  exit(3)
+}
+if local.toUtc().offset() != 0 or local.toUtc().toLocal().offset() != local.toLocal().offset() {
+  exit(4)
+}
+
+// fromTimestamp agrees with the clock and round trips.
+let t = time.now()
+let fromT = DateTime.fromTimestamp(t)
+if (fromT - utc).abs() > Duration.seconds(5) {
+  exit(5)
+}
+let back = fromT.timestamp() - t
+if back > 0.000001 or back < -0.000001 {
+  exit(6)
+}
+
+// Exact timestamp conversions.
+if DateTime.fromTimestamp(0.0).isoFormat() != "1970-01-01T00:00:00Z" {
+  exit(7)
+}
+if DateTime.fromTimestamp(-1.5).isoFormat() != "1969-12-31T23:59:58.500Z" {
+  exit(8)
+}
+if DateTime.fromUnix(1709289000).isoFormat() != "2024-03-01T10:30:00Z" {
+  exit(9)
+}
+if DateTime.fromTimestamp(1709289000.25).millisecond() != 250 {
+  exit(10)
+}
+if DateTime.fromUnixMillis(-1).isoFormat() != "1969-12-31T23:59:59.999Z" {
+  exit(11)
+}
+if DateTime.fromUnixNanos(1500000000).isoFormat() != "1970-01-01T00:00:01.500Z" {
+  exit(12)
+}
+let exact = DateTime(2024, 3, 1, 10, 30, 0, 123456789)
+if DateTime.fromUnixNanos(exact.unixNanos()) != exact or exact.unixMillis() != 1709289000123 {
+  exit(13)
+}
+// fromUnix: nanosecond and offset default to 0; passed explicitly they are honoured.
+if DateTime.fromUnix(0, 0, 3600).hour() != 1 or DateTime.fromUnix(0, -1).second() != 59 {
+  exit(14)
+}
+let atOffset = DateTime.fromUnix(1709289000, 250000000, -5 * 3600)
+if atOffset.isoFormat() != "2024-03-01T05:30:00.250-05:00"
+  or atOffset != DateTime.fromUnix(1709289000, 250000000)
+  or DateTime.fromUnix(1709289000).offset() != 0
+  or DateTime.fromUnix(1709289000, 1).nanosecond() != 1 {
+  exit(15)
+}
+if DateTime.fromUnix(0, 1500000000).isoFormat() != "1970-01-01T00:00:01.500Z" {
+  exit(16)
+}

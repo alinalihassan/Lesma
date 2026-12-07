@@ -1,0 +1,125 @@
+// random: a fixed seed gives the same xoshiro256** sequence on every platform. Expected values
+// come from a reference implementation (splitmix64 seeding, xoshiro256**, rejection sampling).
+from random import Random
+import random
+
+let r = Random(42)
+if "${r.nextUint64()}" != "1546998764402558742" {
+  exit(1)
+}
+if "${r.nextUint64()}" != "6990951692964543102" {
+  exit(2)
+}
+if "${r.nextUint64()}" != "12544586762248559009" {
+  exit(3)
+}
+if "${r.nextUint64()}" != "17057574109182124193" {
+  exit(4)
+}
+
+// Seed 0 and negative seeds are valid (splitmix64 never leaves the state all zero).
+let z = Random(0)
+if "${z.nextUint64()}" != "11091344671253066420" or "${z.nextUint64()}" != "13793997310169335082" {
+  exit(5)
+}
+if "${Random(-1).nextUint64()}" != "10328197420357168392" {
+  exit(6)
+}
+
+// Dice rolls, unbiased bounded ints.
+let dice = Random(42)
+let expectedRolls = [1, 1, 6, 6, 5, 1, 5, 4, 5, 6]
+for want in expectedRolls {
+  if dice.randInt(1, 6) != want {
+    exit(7)
+  }
+}
+
+let wide = Random(2026)
+for want in [731452, -533577, 248018, 106385, -320485] {
+  if wide.randInt(-1000000, 1000000) != want {
+    exit(8)
+  }
+}
+
+let big = Random(99)
+for want in [432450796990294708, 403964113915512446, 976827202264503747] {
+  if big.randBelow(1000000000000000000) != want {
+    exit(9)
+  }
+}
+
+// The whole int range: one raw draw per call.
+let full = Random(5)
+if full.randInt(-9223372036854775807 - 1, 9223372036854775807) != 5320248114040590185 {
+  exit(10)
+}
+if full.randInt(-9223372036854775807 - 1, 9223372036854775807) != -7340285363121412900 {
+  exit(11)
+}
+
+// randFloat uses the top 53 bits: scaling back by 2^53 recovers them exactly.
+let f = Random(42)
+for want in [755370490430936, 3413550631330343, 6125286505004179] {
+  if (f.randFloat() * 9007199254740992.0) as int != want {
+    exit(12)
+  }
+}
+
+// Fisher-Yates with a fixed seed.
+var deck = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+Random(7).shuffle(deck)
+let wantDeck = [8, 3, 9, 0, 7, 2, 1, 6, 5, 4]
+var i = 0
+while i < deck.len() {
+  if deck[i] != wantDeck[i] {
+    exit(13)
+  }
+  i += 1
+}
+
+// Bytes are taken little-endian from each 64-bit draw: 0x16 0xc7 0x2e 0x0c 0x2e 0x0b 0x78 0x15.
+let wantBytes: list<uint8> = [22, 199, 46, 12, 46, 11, 120, 21]
+let gotBytes = Random(42).randBytes(8)
+if gotBytes.len() != 8 {
+  exit(14)
+}
+i = 0
+while i < 8 {
+  if gotBytes[i] != wantBytes[i] {
+    exit(14)
+  }
+  i += 1
+}
+
+// Two generators with one seed agree; seed() rewinds.
+let a = Random(123)
+let b = Random(123)
+var k = 0
+while k < 100 {
+  if a.randInt(0, 1000) != b.randInt(0, 1000) {
+    exit(15)
+  }
+  k += 1
+}
+let firstDraw = "${a.nextUint64()}"
+a.seed(123)
+let replay = Random(123)
+if "${a.nextUint64()}" != "${replay.nextUint64()}" {
+  exit(16)
+}
+if firstDraw == "${Random(123).nextUint64()}" {
+  // a was 100 draws in, so its next value differs from a fresh generator's first.
+  exit(17)
+}
+
+// The module-level functions share one generator that seed() makes reproducible.
+random.seed(42)
+if "${random.nextUint64()}" != "1546998764402558742" {
+  exit(18)
+}
+random.seed(42)
+let rolls = [random.randInt(1, 6), random.randInt(1, 6), random.randInt(1, 6)]
+if rolls[0] != 1 or rolls[1] != 1 or rolls[2] != 6 {
+  exit(19)
+}

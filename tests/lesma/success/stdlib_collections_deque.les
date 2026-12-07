@@ -1,0 +1,119 @@
+from collections import Deque
+
+var d = Deque<int>()
+if not d.isEmpty() or d.len() != 0 or d.popFront() is not null or d.popBack() is not null {
+  exit(1)
+}
+if d.peekFront() is not null or d.peekBack() is not null or d.get(0) is not null {
+  exit(2)
+}
+d.pushBack(2)
+d.pushBack(3)
+d.pushFront(1)
+d.pushFront(0)
+if d.len() != 4 or d[0] != 0 or d[3] != 3 or d.get(1) ?? -1 != 1 or d.get(4) is not null {
+  exit(3)
+}
+if d.peekFront() ?? -1 != 0 or d.peekBack() ?? -1 != 3 {
+  exit(4)
+}
+d[1] = 10
+d[3] = 30
+let snapshot = d.toList()
+if snapshot.len() != 4 or snapshot[1] != 10 or snapshot[3] != 30 {
+  exit(5)
+}
+if d.popFront() ?? -1 != 0 or d.popBack() ?? -1 != 30 or d.popBack() ?? -1 != 2 {
+  exit(6)
+}
+if d.popBack() ?? -1 != 10 or not d.isEmpty() {
+  exit(7)
+}
+
+// Used as a queue (FIFO) and a stack (LIFO), from both ends.
+var q = Deque<str>()
+q.pushAll(["a", "b", "c"])
+if q.popFront() ?? "" != "a" or q.popFront() ?? "" != "b" {
+  exit(8)
+}
+q.pushBack("d")
+if q.popFront() ?? "" != "c" or q.popFront() ?? "" != "d" or q.popFront() is not null {
+  exit(9)
+}
+var st = Deque<str>()
+st.pushFront("x")
+st.pushFront("y")
+if st.popFront() ?? "" != "y" or st.popBack() ?? "" != "x" or not st.isEmpty() {
+  exit(10)
+}
+
+// Iteration front to back.
+var it = Deque<int>().pushAll([5, 6, 7])
+it.pushFront(4)
+var expected = 4
+for x in it {
+  if x != expected {
+    exit(11)
+  }
+  expected += 1
+}
+if expected != 8 {
+  exit(12)
+}
+
+// Random mix of operations checked against a list model.
+var model: list<int> = []
+var dq = Deque<int>()
+var seed = 12345
+var step = 0
+while step < 5000 {
+  seed = (seed * 1103515245 + 12345) % 2147483648
+  let op = seed / 65536 % 6
+  if op == 0 or op == 1 {
+    dq.pushBack(step)
+    model.push(step)
+  } else if op == 2 {
+    dq.pushFront(step)
+    model.insert(0, step)
+  } else if op == 3 {
+    let got = dq.popFront()
+    let want = model.removeAt(0)
+    if got ?? -1 != want ?? -1 {
+      exit(13)
+    }
+  } else if op == 4 {
+    let got = dq.popBack()
+    let want = model.pop()
+    if got ?? -1 != want ?? -1 {
+      exit(14)
+    }
+  } else {
+    if dq.len() > 0 {
+      let idx = seed % dq.len()
+      if dq[idx] != model[idx] {
+        exit(15)
+      }
+    }
+  }
+  if dq.len() != model.len() {
+    exit(16)
+  }
+  if model.len() > 0 {
+    if dq.peekFront() ?? -1 != model[0] or dq.peekBack() ?? -1 != model[model.len() - 1] {
+      exit(17)
+    }
+  }
+  step += 1
+}
+let all = dq.toList()
+var k = 0
+while k < model.len() {
+  if all[k] != model[k] {
+    exit(18)
+  }
+  k += 1
+}
+dq.clear()
+if not dq.isEmpty() or dq.popBack() is not null {
+  exit(19)
+}

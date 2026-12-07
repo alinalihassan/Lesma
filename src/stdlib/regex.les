@@ -1,0 +1,1925 @@
+// Regular expressions in pure Lesma: the same behaviour on every platform (no POSIX regcomp).
+//
+// A pattern is compiled once into a flat instruction list (four ints per instruction: op, x, y,
+// z) and matched by a backtracking VM that works on byte offsets. Every branch point (SPLIT) is
+// remembered per text position in a bitmap: a (branch, position) pair that was tried once and
+// failed cannot succeed later, so it is never retried. That bounds a search to
+// O(branches * text length) steps (no exponential blow-up on patterns like `(a*)*b`) and makes
+// loops whose body can match the empty string terminate. Back-references and look-around are not
+// supported because they would break that invariant.
+//
+// Instructions:
+//   0 MATCH                        accept (fullMatch also requires the end of the text)
+//   1 CHAR   x=byte                one byte
+//   2 CHARI  x=lowercase byte      one byte, ASCII case-insensitive
+//   3 ANY                          one character except "\n"
+//   4 ANYNL                        one character, "\n" included (dotAll)
+//   5 CLASS  x=class index         one character in (or, negated, not in) a class
+//   6 SPLIT  x=first y=second z=branch index   try x, then y
+//   7 JMP    x=target
+//   8 SAVE   x=capture slot        record the position in a capture slot
+//   9 ASSERT x=kind                zero-width: 0 \A, 1 \z, 2 ^ (multiline), 3 $ (multiline),
+//                                  4 \b, 5 \B
+//
+// A "character" is one UTF-8 sequence: `.`, classes and the empty-match advance of findAll /
+// replace / split never stop inside a multi-byte character. Classes, `\d`, `\w`, `\s`, `\b` and
+// case-insensitivity follow ASCII; other code points only match themselves or a class range
+// that contains them. Bytes that are not valid UTF-8 are matched one at a time.
+func extern free(ptr: cstr)
+
+// The byte at i (0-255). Callers check 0 <= i < length: this skips str.byteAt's strlen.
+func rxByte(cs: cstr, i: int) -> int {
+  return __cstr_byte_at(cs, i) as int
+}
+
+// Bytes [start, end) of cs as a new str.
+func rxSlice(cs: cstr, start: int, end: int) -> str {
+  let piece = __str_slice(cs, start, end - start)
+  let out = str(piece)
+  free(piece)
+  return out
+}
+
+func rxIsWord(b: int) -> bool {
+  return b >= 97 and b <= 122 or b >= 65 and b <= 90 or b >= 48 and b <= 57 or b == 95
+}
+
+func rxIsDigit(b: int) -> bool {
+  return b >= 48 and b <= 57
+}
+
+func rxIsSpace(b: int) -> bool {
+  return b == 32 or b >= 9 and b <= 13
+}
+
+// Characters escape() puts a backslash before.
+func rxIsMeta(b: int) -> bool {
+  if b == 92 or b == 46 or b == 94 or b == 36 or b == 124 or b == 63 or b == 42 or b == 43 {
+    return true
+  }
+  return b == 40 or b == 41 or b == 91 or b == 93 or b == 123 or b == 125 or b == 45 or b == 35
+}
+
+func rxIsAlpha(b: int) -> bool {
+  return b >= 97 and b <= 122 or b >= 65 and b <= 90
+}
+
+func rxLower(b: int) -> int {
+  if b >= 65 and b <= 90 {
+    return b + 32
+  }
+  return b
+}
+
+func rxHexValue(b: int) -> int {
+  if b >= 48 and b <= 57 {
+    return b - 48
+  }
+  if b >= 97 and b <= 102 {
+    return b - 87
+  }
+  if b >= 65 and b <= 70 {
+    return b - 55
+  }
+  return -1
+}
+
+// The code point at pos and the number of bytes it takes. Invalid UTF-8 decodes as one byte.
+func rxDecode(cs: cstr, n: int, pos: int) -> (int, int) {
+  let b = rxByte(cs, pos)
+  if b < 192 or b >= 248 {
+    return (b, 1)
+  }
+  var need: int = 3
+  var cp: int = b & 7
+  if b < 224 {
+    need = 1
+    cp = b & 31
+  } else if b < 240 {
+    need = 2
+    cp = b & 15
+  }
+  if pos + need >= n {
+    return (b, 1)
+  }
+  var j: int = 1
+  while j <= need {
+    let c = rxByte(cs, pos + j)
+    if c & 192 != 128 {
+      return (b, 1)
+    }
+    cp = cp << 6 | c & 63
+    j += 1
+  }
+  return (cp, need + 1)
+}
+
+// The offset of the character after the one at pos (pos + 1 past the end).
+func rxNextChar(cs: cstr, n: int, pos: int) -> int {
+  var next = pos + 1
+  while next < n and rxByte(cs, next) & 192 == 128 {
+    next += 1
+  }
+  return next
+}
+
+// Appends one instruction to a fragment.
+func rxEmit(frag: list<int>, op: int, x: int, y: int) {
+  var out = frag
+  out.push(op)
+  out.push(x)
+  out.push(y)
+  out.push(0)
+}
+
+// Appends src to dst. Jump targets are relative to their fragment's start, so src's are moved
+// by dst's current length.
+func rxAppend(dst: list<int>, src: list<int>) {
+  var out = dst
+  let offset = dst.len() >> 2
+  var j: int = 0
+  let count = src.len()
+  while j < count {
+    let op = src[j]
+    var x = src[j + 1]
+    var y = src[j + 2]
+    if op == 6 {
+      x += offset
+      y += offset
+    } else if op == 7 {
+      x += offset
+    }
+    out.push(op)
+    out.push(x)
+    out.push(y)
+    out.push(src[j + 3])
+    j += 4
+  }
+}
+
+/**
+ * An error compiling a regular expression: what is wrong and the byte offset in the pattern.
+ */
+export class RegexError impl Display {
+  private var text: str
+  private var offset: int
+
+  func new(message: str, position: int) {
+    self.text = message
+    self.offset = position
+  }
+
+  /** The problem, without the position. */
+  func message() -> str {
+    return self.text
+  }
+
+  /** The byte offset in the pattern where the problem was found, or -1 (bad flags). */
+  func position() -> int {
+    return self.offset
+  }
+
+  /** The message followed by " at position N". */
+  func str() -> str {
+    if self.offset < 0 {
+      return self.text
+    }
+    return "${self.text} at position ${self.offset}"
+  }
+}
+
+// Recursive-descent parser that turns a pattern into instruction fragments. The first error is
+// kept in errText / errPos and stops parsing.
+class RegexCompiler {
+  var source: str
+  var cs: cstr
+  var n: int
+  var i: int = 0
+  var ignoreCase: bool = false
+  var multiline: bool = false
+  var dotAll: bool = false
+  var groups: int = 1
+  var depth: int = 0
+  var names: dict<str, int>
+  var classData: list<int>
+  var ranges: list<int>
+  var failed: bool = false
+  var errText: str = ""
+  var errPos: int = 0
+  var atomRepeatable: bool = true
+  var w0: int = 0
+  var w1: int = 0
+
+  func new(pattern: str) {
+    self.source = pattern
+    self.cs = pattern.cstr()
+    self.n = pattern.len()
+    self.names = {}
+    self.classData = []
+    self.ranges = []
+  }
+
+  func fail(message: str, position: int) {
+    if not self.failed {
+      self.failed = true
+      self.errText = message
+      self.errPos = position
+    }
+  }
+
+  func peek() -> int {
+    if self.i < self.n {
+      return rxByte(self.cs, self.i)
+    }
+    return -1
+  }
+
+  func peekAt(at: int) -> int {
+    if at < self.n {
+      return rxByte(self.cs, at)
+    }
+    return -1
+  }
+
+  // The whole program: SAVE 0, the pattern, SAVE 1, MATCH.
+  func compileAll() -> list<int> {
+    var prog: list<int> = []
+    rxEmit(prog, 8, 0, 0)
+    let body = self.parseAlternation()
+    if self.failed {
+      return prog
+    }
+    if self.i < self.n {
+      self.fail("unbalanced parenthesis", self.i)
+      return prog
+    }
+    rxAppend(prog, body)
+    rxEmit(prog, 8, 1, 0)
+    rxEmit(prog, 0, 0, 0)
+    return prog
+  }
+
+  func parseAlternation() -> list<int> {
+    var branches: list<list<int>> = []
+    branches.push(self.parseSequence())
+    while not self.failed and self.peek() == 124 {
+      self.i += 1
+      branches.push(self.parseSequence())
+    }
+    if branches.len() == 1 {
+      return branches[0]
+    }
+    var total: int = 0
+    var j: int = 0
+    while j < branches.len() {
+      total += (branches[j].len() >> 2) + 2
+      j += 1
+    }
+    total -= 2
+    var out: list<int> = []
+    j = 0
+    while j < branches.len() {
+      let branch = branches[j]
+      if j < branches.len() - 1 {
+        let here = out.len() >> 2
+        rxEmit(out, 6, here + 1, here + 2 + (branch.len() >> 2))
+        rxAppend(out, branch)
+        rxEmit(out, 7, total, 0)
+      } else {
+        rxAppend(out, branch)
+      }
+      j += 1
+    }
+    return out
+  }
+
+  func parseSequence() -> list<int> {
+    var out: list<int> = []
+    while not self.failed and self.i < self.n {
+      let c = self.peek()
+      if c == 124 or c == 41 {
+        break
+      }
+      let atomStart = self.i
+      self.atomRepeatable = true
+      let atom = self.parseAtom()
+      if self.failed {
+        break
+      }
+      let repeated = self.parseQuantifier(atom, atomStart)
+      if self.failed {
+        break
+      }
+      rxAppend(out, repeated)
+      if out.len() >> 2 > 200000 {
+        self.fail("pattern too large", atomStart)
+      }
+    }
+    return out
+  }
+
+  // When the text at `at` is a counted repetition `{n}`, `{n,}`, `{,m}` or `{n,m}`, returns its
+  // bounds (max -1 for unbounded) and the offset after `}`; otherwise end is -1.
+  func braceQuantifier(at: int) -> (int, int, int) {
+    var j = at + 1
+    var lo: int = 0
+    var loDigits: int = 0
+    while rxIsDigit(self.peekAt(j)) {
+      if lo < 100000 {
+        lo = lo * 10 + self.peekAt(j) - 48
+      }
+      loDigits += 1
+      j += 1
+    }
+    var hi: int = lo
+    if self.peekAt(j) == 44 {
+      j += 1
+      var hiDigits: int = 0
+      hi = 0
+      while rxIsDigit(self.peekAt(j)) {
+        if hi < 100000 {
+          hi = hi * 10 + self.peekAt(j) - 48
+        }
+        hiDigits += 1
+        j += 1
+      }
+      if hiDigits == 0 {
+        hi = -1
+      }
+      if loDigits == 0 and hiDigits == 0 {
+        return (0, 0, -1)
+      }
+    } else if loDigits == 0 {
+      return (0, 0, -1)
+    }
+    if self.peekAt(j) != 125 {
+      return (0, 0, -1)
+    }
+    return (lo, hi, j + 1)
+  }
+
+  func isQuantifierAt(at: int) -> bool {
+    let c = self.peekAt(at)
+    if c == 42 or c == 43 or c == 63 {
+      return true
+    }
+    if c == 123 {
+      let q = self.braceQuantifier(at)
+      return q[2] >= 0
+    }
+    return false
+  }
+
+  func parseQuantifier(atom: list<int>, atomStart: int) -> list<int> {
+    if not self.isQuantifierAt(self.i) {
+      return atom
+    }
+    if not self.atomRepeatable {
+      self.fail("nothing to repeat", self.i)
+      return atom
+    }
+    let at = self.i
+    let c = self.peek()
+    var lo: int = 0
+    var hi: int = -1
+    if c == 42 {
+      self.i += 1
+    } else if c == 43 {
+      lo = 1
+      self.i += 1
+    } else if c == 63 {
+      hi = 1
+      self.i += 1
+    } else {
+      let q = self.braceQuantifier(self.i)
+      lo = q[0]
+      hi = q[1]
+      self.i = q[2]
+    }
+    var greedy: bool = true
+    if self.peek() == 63 {
+      greedy = false
+      self.i += 1
+    }
+    if self.isQuantifierAt(self.i) {
+      self.fail("multiple repeat", self.i)
+      return atom
+    }
+    if hi >= 0 and hi < lo {
+      self.fail("min repeat greater than max repeat", at)
+      return atom
+    }
+    if lo > 1000 or hi > 1000 {
+      self.fail("repeat count too large (at most 1000)", at)
+      return atom
+    }
+    return self.repeat(atom, lo, hi, greedy)
+  }
+
+  // body{lo,hi} (hi -1: unbounded). Local names are unique within the function: the snapshot
+  // compiler confuses same-named `let`s in sibling blocks.
+  func repeat(body: list<int>, lo: int, hi: int, greedy: bool) -> list<int> {
+    let size = body.len() >> 2
+    var out: list<int> = []
+    // Required copies; an unbounded repeat with lo >= 1 makes its last one a `+` loop.
+    var required = lo
+    if hi < 0 and lo > 0 {
+      required = lo - 1
+    }
+    var copies: int = 0
+    while copies < required {
+      rxAppend(out, body)
+      copies += 1
+    }
+    let base = out.len() >> 2
+    if hi < 0 and lo == 0 {
+      // L: SPLIT body, exit; body; JMP L
+      if greedy {
+        rxEmit(out, 6, base + 1, base + size + 2)
+      } else {
+        rxEmit(out, 6, base + size + 2, base + 1)
+      }
+      rxAppend(out, body)
+      rxEmit(out, 7, base, 0)
+      return out
+    }
+    if hi < 0 {
+      // L: body; SPLIT L, exit
+      rxAppend(out, body)
+      if greedy {
+        rxEmit(out, 6, base, base + size + 1)
+      } else {
+        rxEmit(out, 6, base + size + 1, base)
+      }
+      return out
+    }
+    // hi - lo optional copies; each SPLIT can skip straight to the end.
+    let optional = hi - lo
+    let finish = base + optional * (size + 1)
+    var extra: int = 0
+    while extra < optional {
+      let at = out.len() >> 2
+      if greedy {
+        rxEmit(out, 6, at + 1, finish)
+      } else {
+        rxEmit(out, 6, finish, at + 1)
+      }
+      rxAppend(out, body)
+      extra += 1
+    }
+    return out
+  }
+
+  func parseAtom() -> list<int> {
+    var out: list<int> = []
+    let c = self.peek()
+    if c == 40 {
+      return self.parseGroup()
+    }
+    if c == 91 {
+      return self.parseClass()
+    }
+    if c == 46 {
+      self.i += 1
+      if self.dotAll {
+        rxEmit(out, 4, 0, 0)
+      } else {
+        rxEmit(out, 3, 0, 0)
+      }
+      return out
+    }
+    if c == 94 {
+      self.i += 1
+      if self.multiline {
+        rxEmit(out, 9, 2, 0)
+      } else {
+        rxEmit(out, 9, 0, 0)
+      }
+      return out
+    }
+    if c == 36 {
+      self.i += 1
+      if self.multiline {
+        rxEmit(out, 9, 3, 0)
+      } else {
+        rxEmit(out, 9, 1, 0)
+      }
+      return out
+    }
+    if c == 92 {
+      return self.parseEscape()
+    }
+    if self.isQuantifierAt(self.i) {
+      self.fail("nothing to repeat", self.i)
+      return out
+    }
+    self.emitLiteralSequence(out)
+    return out
+  }
+
+  // A literal character at i: one ASCII byte or a whole UTF-8 sequence (so `é+` repeats é).
+  func emitLiteralSequence(out: list<int>) {
+    let c = self.peek()
+    self.i += 1
+    if c < 192 {
+      self.emitByte(out, c)
+      return
+    }
+    rxEmit(out, 1, c, 0)
+    while self.i < self.n and self.peek() & 192 == 128 {
+      rxEmit(out, 1, self.peek(), 0)
+      self.i += 1
+    }
+  }
+
+  func emitByte(out: list<int>, b: int) {
+    if self.ignoreCase and rxIsAlpha(b) {
+      rxEmit(out, 2, rxLower(b), 0)
+    } else {
+      rxEmit(out, 1, b, 0)
+    }
+  }
+
+  // A code point as its UTF-8 bytes.
+  func emitCodePoint(out: list<int>, cp: int) {
+    if cp < 128 {
+      self.emitByte(out, cp)
+    } else if cp < 2048 {
+      rxEmit(out, 1, 192 | cp >> 6, 0)
+      rxEmit(out, 1, 128 | cp & 63, 0)
+    } else if cp < 65536 {
+      rxEmit(out, 1, 224 | cp >> 12, 0)
+      rxEmit(out, 1, 128 | cp >> 6 & 63, 0)
+      rxEmit(out, 1, 128 | cp & 63, 0)
+    } else {
+      rxEmit(out, 1, 240 | cp >> 18, 0)
+      rxEmit(out, 1, 128 | cp >> 12 & 63, 0)
+      rxEmit(out, 1, 128 | cp >> 6 & 63, 0)
+      rxEmit(out, 1, 128 | cp & 63, 0)
+    }
+  }
+
+  // Parses a group name terminated by `>`; i is at its first character.
+  func parseGroupName(groupStart: int) -> str {
+    let nameStart = self.i
+    while self.i < self.n and self.peek() != 62 {
+      let b = self.peek()
+      let ok = rxIsAlpha(b) or b == 95 or rxIsDigit(b) and self.i > nameStart
+      if not ok {
+        self.fail("bad character in group name", self.i)
+        return ""
+      }
+      self.i += 1
+    }
+    if self.i >= self.n {
+      self.fail("missing >, unterminated name", groupStart)
+      return ""
+    }
+    if self.i == nameStart {
+      self.fail("missing group name", self.i)
+      return ""
+    }
+    let name = rxSlice(self.cs, nameStart, self.i)
+    self.i += 1
+    if self.names.has(name) {
+      self.fail("redefinition of group name '${name}'", nameStart)
+      return ""
+    }
+    return name
+  }
+
+  func parseGroup() -> list<int> {
+    var out: list<int> = []
+    let groupStart = self.i
+    self.i += 1
+    self.depth += 1
+    if self.depth > 500 {
+      self.fail("too many nested groups", groupStart)
+      return out
+    }
+    let savedIgnoreCase = self.ignoreCase
+    let savedMultiline = self.multiline
+    let savedDotAll = self.dotAll
+    var capture: bool = true
+    var name: str = ""
+    if self.peek() == 63 {
+      self.i += 1
+      let c = self.peek()
+      let next = self.peekAt(self.i + 1)
+      if c == 58 {
+        capture = false
+        self.i += 1
+      } else if c == 80 and next == 60 {
+        self.i += 2
+        name = self.parseGroupName(groupStart)
+      } else if c == 80 and next == 61 {
+        self.fail("backreferences are not supported", groupStart)
+      } else if c == 60 and (next == 61 or next == 33) {
+        self.fail("lookbehind is not supported", groupStart)
+      } else if c == 60 {
+        self.i += 1
+        name = self.parseGroupName(groupStart)
+      } else if c == 61 or c == 33 {
+        self.fail("lookahead is not supported", groupStart)
+      } else if c == 35 {
+        // (?# comment )
+        while self.i < self.n and self.peek() != 41 {
+          self.i += 1
+        }
+        if self.i >= self.n {
+          self.fail("missing ), unterminated comment", groupStart)
+        }
+        self.i += 1
+        self.depth -= 1
+        self.atomRepeatable = false
+        return out
+      } else {
+        // Inline flags: (?ims-ims) for the rest of the enclosing group, (?ims-ims:...) scoped.
+        var on: bool = true
+        var sawFlag: bool = false
+        while self.i < self.n {
+          let f = self.peek()
+          if f == 105 {
+            self.ignoreCase = on
+          } else if f == 109 {
+            self.multiline = on
+          } else if f == 115 {
+            self.dotAll = on
+          } else if f == 45 and on {
+            on = false
+          } else {
+            break
+          }
+          sawFlag = true
+          self.i += 1
+        }
+        let end = self.peek()
+        if end < 0 {
+          self.fail("missing ), unterminated subpattern", groupStart)
+          return out
+        }
+        if not sawFlag or end != 41 and end != 58 {
+          let flagText = rxSlice(self.cs, groupStart + 2, self.i + 1)
+          self.fail("unknown extension (?${flagText}", groupStart)
+          return out
+        }
+        self.i += 1
+        if end == 41 {
+          self.depth -= 1
+          self.atomRepeatable = false
+          return out
+        }
+        capture = false
+      }
+      if self.failed {
+        return out
+      }
+    }
+    var index: int = 0
+    if capture {
+      index = self.groups
+      self.groups += 1
+      if name.len() > 0 {
+        self.names[name] = index
+      }
+    }
+    let inner = self.parseAlternation()
+    if self.failed {
+      return out
+    }
+    if self.peek() != 41 {
+      self.fail("missing ), unterminated subpattern", groupStart)
+      return out
+    }
+    self.i += 1
+    self.depth -= 1
+    self.ignoreCase = savedIgnoreCase
+    self.multiline = savedMultiline
+    self.dotAll = savedDotAll
+    if capture {
+      rxEmit(out, 8, index * 2, 0)
+      rxAppend(out, inner)
+      rxEmit(out, 8, index * 2 + 1, 0)
+      return out
+    }
+    return inner
+  }
+
+  // Escapes outside a class.
+  func parseEscape() -> list<int> {
+    var out: list<int> = []
+    let escStart = self.i
+    self.i += 1
+    if self.i >= self.n {
+      self.fail("bad escape (end of pattern)", escStart)
+      return out
+    }
+    let c = self.peek()
+    if c == 100 or c == 119 or c == 115 or c == 68 or c == 87 or c == 83 {
+      self.i += 1
+      self.w0 = 0
+      self.w1 = 0
+      let rangeStart = self.ranges.len()
+      self.addShorthand(rxLower(c), false)
+      var negated: bool = false
+      if c < 97 {
+        negated = true
+      }
+      rxEmit(out, 5, self.finishClass(negated, rangeStart), 0)
+      return out
+    }
+    if c == 98 or c == 66 or c == 65 or c == 122 or c == 90 {
+      self.i += 1
+      var kind: int = 1
+      if c == 98 {
+        kind = 4
+      } else if c == 66 {
+        kind = 5
+      } else if c == 65 {
+        kind = 0
+      }
+      rxEmit(out, 9, kind, 0)
+      return out
+    }
+    if c >= 49 and c <= 57 {
+      self.fail("backreferences are not supported", escStart)
+      return out
+    }
+    let cp = self.parseCharEscape(escStart, false)
+    if self.failed {
+      return out
+    }
+    if cp >= 0 {
+      self.emitCodePoint(out, cp)
+      return out
+    }
+    // An escaped literal (punctuation or a non-ASCII character).
+    self.emitLiteralSequence(out)
+    return out
+  }
+
+  // Escapes that stand for one character: returns its code point (i moves past it), or -1 when
+  // the escaped character is a literal to read at i (punctuation, non-ASCII). Fails on an unknown
+  // letter or digit escape.
+  func parseCharEscape(escStart: int, inClass: bool) -> int {
+    let c = self.peek()
+    if c == 110 {
+      self.i += 1
+      return 10
+    }
+    if c == 116 {
+      self.i += 1
+      return 9
+    }
+    if c == 114 {
+      self.i += 1
+      return 13
+    }
+    if c == 102 {
+      self.i += 1
+      return 12
+    }
+    if c == 118 {
+      self.i += 1
+      return 11
+    }
+    if c == 48 {
+      self.i += 1
+      return 0
+    }
+    if c == 98 and inClass {
+      self.i += 1
+      return 8
+    }
+    if c == 120 {
+      let hi = rxHexValue(self.peekAt(self.i + 1))
+      let lo = rxHexValue(self.peekAt(self.i + 2))
+      if hi < 0 or lo < 0 {
+        self.fail("incomplete escape \\x", escStart)
+        return -1
+      }
+      self.i += 3
+      return hi * 16 + lo
+    }
+    if c == 117 {
+      self.i += 1
+      var cp: int = 0
+      if self.peek() == 123 {
+        self.i += 1
+        var digits: int = 0
+        while self.i < self.n and self.peek() != 125 {
+          let h = rxHexValue(self.peek())
+          if h < 0 or digits >= 6 {
+            self.fail("bad escape \\u{...}", escStart)
+            return -1
+          }
+          cp = cp * 16 + h
+          digits += 1
+          self.i += 1
+        }
+        if self.i >= self.n or digits == 0 {
+          self.fail("bad escape \\u{...}", escStart)
+          return -1
+        }
+        self.i += 1
+      } else {
+        var k: int = 0
+        while k < 4 {
+          let hex = rxHexValue(self.peek())
+          if hex < 0 {
+            self.fail("incomplete escape \\u", escStart)
+            return -1
+          }
+          cp = cp * 16 + hex
+          self.i += 1
+          k += 1
+        }
+      }
+      if cp > 1114111 {
+        self.fail("code point out of range", escStart)
+        return -1
+      }
+      return cp
+    }
+    if rxIsAlpha(c) or rxIsDigit(c) {
+      self.fail("bad escape \\${chr(c)}", escStart)
+      return -1
+    }
+    if c < 128 {
+      self.i += 1
+      return c
+    }
+    return -1
+  }
+
+  // Adds a shorthand class (d, w or s; negated for \D \W \S) to the class being built.
+  func addShorthand(letter: int, negated: bool) {
+    var b: int = 0
+    while b < 128 {
+      var has: bool = false
+      if letter == 100 {
+        has = rxIsDigit(b)
+      } else if letter == 119 {
+        has = rxIsWord(b)
+      } else {
+        has = rxIsSpace(b)
+      }
+      if has != negated {
+        self.setBit(b)
+      }
+      b += 1
+    }
+    if negated {
+      self.ranges.push(128)
+      self.ranges.push(1114111)
+    }
+  }
+
+  func setBit(b: int) {
+    if b < 64 {
+      self.w0 = self.w0 | 1 << b
+    } else {
+      self.w1 = self.w1 | 1 << b - 64
+    }
+  }
+
+  func hasBit(b: int) -> bool {
+    if b < 64 {
+      return self.w0 >> b & 1 != 0
+    }
+    return self.w1 >> b - 64 & 1 != 0
+  }
+
+  func addRange(lo: int, hi: int) {
+    var b = lo
+    while b <= hi and b < 128 {
+      self.setBit(b)
+      b += 1
+    }
+    if hi >= 128 {
+      var start = lo
+      if start < 128 {
+        start = 128
+      }
+      self.ranges.push(start)
+      self.ranges.push(hi)
+    }
+  }
+
+  // Stores the class built in w0 / w1 / ranges[rangeStart...] and returns its index.
+  func finishClass(negated: bool, rangeStart: int) -> int {
+    if self.ignoreCase {
+      var b: int = 65
+      while b <= 90 {
+        if self.hasBit(b) or self.hasBit(b + 32) {
+          self.setBit(b)
+          self.setBit(b + 32)
+        }
+        b += 1
+      }
+    }
+    let index = self.classData.len() / 5
+    self.classData.push(self.w0)
+    self.classData.push(self.w1)
+    if negated {
+      self.classData.push(1)
+    } else {
+      self.classData.push(0)
+    }
+    self.classData.push(rangeStart)
+    self.classData.push((self.ranges.len() - rangeStart) / 2)
+    return index
+  }
+
+  // One class member at i: returns its code point, or -1 after adding a shorthand set.
+  func parseClassAtom(classStart: int) -> int {
+    let c = self.peek()
+    if c == 92 {
+      let escStart = self.i
+      self.i += 1
+      if self.i >= self.n {
+        self.fail("unterminated character set", classStart)
+        return -1
+      }
+      let e = self.peek()
+      if e == 100 or e == 119 or e == 115 or e == 68 or e == 87 or e == 83 {
+        self.i += 1
+        self.addShorthand(rxLower(e), e < 97)
+        return -1
+      }
+      let cp = self.parseCharEscape(escStart, true)
+      if self.failed or cp >= 0 {
+        return cp
+      }
+    }
+    // A plain character, or the non-ASCII character after a backslash.
+    let plain = self.peek()
+    if plain < 128 {
+      self.i += 1
+      return plain
+    }
+    let decoded = rxDecode(self.cs, self.n, self.i)
+    self.i += decoded[1]
+    return decoded[0]
+  }
+
+  func parseClass() -> list<int> {
+    var out: list<int> = []
+    let classStart = self.i
+    self.i += 1
+    var negated: bool = false
+    if self.peek() == 94 {
+      negated = true
+      self.i += 1
+    }
+    self.w0 = 0
+    self.w1 = 0
+    let rangeStart = self.ranges.len()
+    var first: bool = true
+    while true {
+      if self.i >= self.n {
+        self.fail("unterminated character set", classStart)
+        return out
+      }
+      if self.peek() == 93 and not first {
+        self.i += 1
+        break
+      }
+      first = false
+      let itemStart = self.i
+      let lo = self.parseClassAtom(classStart)
+      if self.failed {
+        return out
+      }
+      if lo < 0 {
+        continue
+      }
+      if self.peek() == 45 and self.peekAt(self.i + 1) != 93 and self.peekAt(self.i + 1) >= 0 {
+        self.i += 1
+        let hi = self.parseClassAtom(classStart)
+        if self.failed {
+          return out
+        }
+        if hi < 0 or hi < lo {
+          self.fail("bad character range", itemStart)
+          return out
+        }
+        self.addRange(lo, hi)
+      } else {
+        self.addRange(lo, lo)
+      }
+    }
+    rxEmit(out, 5, self.finishClass(negated, rangeStart), 0)
+    return out
+  }
+}
+
+/**
+ * The result of a successful match: the matched text, its position and its capture groups.
+ * Offsets are byte offsets into the searched text.
+ */
+export class Match impl Display {
+  private var source: str
+  private var caps: list<int>
+  private var names: dict<str, int>
+
+  func new(source: str, caps: list<int>, names: dict<str, int>) {
+    self.source = source
+    self.caps = caps
+    self.names = names
+  }
+
+  /** The whole matched text (group 0). */
+  func text() -> str {
+    return rxSlice(self.source.cstr(), self.caps[0], self.caps[1])
+  }
+
+  /**
+   * Byte offset where group `group` starts (0, the default, is the whole match), or -1 when it
+   * did not take part (or does not exist).
+   */
+  func start(group: int = 0) -> int {
+    if group < 0 or group * 2 >= self.caps.len() {
+      return -1
+    }
+    return self.caps[group * 2]
+  }
+
+  /**
+   * Byte offset just past group `group` (0, the default, is the whole match), or -1 when it did
+   * not take part (or does not exist).
+   */
+  func end(group: int = 0) -> int {
+    if group < 0 or group * 2 >= self.caps.len() {
+      return -1
+    }
+    return self.caps[group * 2 + 1]
+  }
+
+  /** The text of group `index` (0 is the whole match); null when it did not take part. */
+  func group(index: int) -> str? {
+    if index < 0 or index * 2 >= self.caps.len() {
+      return null
+    }
+    let s = self.caps[index * 2]
+    let e = self.caps[index * 2 + 1]
+    if s < 0 or e < 0 {
+      return null
+    }
+    return rxSlice(self.source.cstr(), s, e)
+  }
+
+  /** The text of the named group `(?<name>...)`; null when it did not take part or is unknown. */
+  func group(name: str) -> str? {
+    let index = self.names.get(name)
+    if index is null {
+      return null
+    }
+    return self.group(index)
+  }
+
+  /** Number of capture groups in the pattern (not counting group 0). */
+  func groupCount() -> int {
+    return self.caps.len() / 2 - 1
+  }
+
+  /**
+   * The text of groups 1..groupCount() in order; "" for groups that did not take part (use
+   * group(i) to tell them apart from empty groups).
+   */
+  func groups() -> list<str> {
+    var out: list<str> = []
+    var g: int = 1
+    while g * 2 < self.caps.len() {
+      out.push(self.group(g) ?? "")
+      g += 1
+    }
+    return out
+  }
+
+  /** The whole matched text. */
+  func str() -> str {
+    return self.text()
+  }
+}
+
+/**
+ * A compiled regular expression. Compile once with `regex.compile` and reuse it: matching
+ * allocates nothing per character.
+ */
+export class Regex impl Display {
+  private var source: str
+  private var code: list<int>
+  private var classData: list<int>
+  private var ranges: list<int>
+  private var names: dict<str, int>
+  private var splitCount: int = 0
+  private var firstSet: list<int>
+  private var useFirstSet: bool = false
+  private var anchoredStart: bool = false
+  private var caps: list<int>
+  private var stack: list<int>
+  private var memo: list<int>
+  private var memoLo: int = 0
+  private var memoHi: int = -1
+
+  /**
+   * Used by `regex.compile`, which is how a Regex is made: RegexCompiler is not exported, so
+   * other modules cannot call this.
+   */
+  func new(pattern: str, compiler: RegexCompiler, prog: list<int>) {
+    self.source = pattern
+    self.code = prog
+    self.classData = compiler.classData
+    self.ranges = compiler.ranges
+    self.names = compiler.names
+    self.caps = []
+    var j: int = 0
+    while j < compiler.groups * 2 {
+      self.caps.push(-1)
+      j += 1
+    }
+    self.stack = []
+    self.memo = []
+    self.memoLo = 1 << 62
+    self.memoHi = -1
+    self.firstSet = [0, 0, 0, 0]
+    // Number the branch points for the memo bitmap.
+    var pc: int = 0
+    while pc * 4 < prog.len() {
+      if prog[pc * 4] == 6 {
+        self.code[pc * 4 + 3] = self.splitCount
+        self.splitCount += 1
+      }
+      pc += 1
+    }
+    self.analyze()
+  }
+
+  // Finds the bytes a match can start with (when it cannot be empty) and whether every match
+  // must start at offset 0, so search can skip hopeless start positions.
+  private func analyze() {
+    let count = self.code.len() >> 2
+    var seen: list<bool> = []
+    var j: int = 0
+    while j < count {
+      seen.push(false)
+      j += 1
+    }
+    var work: list<int> = [0]
+    var canBeEmpty: bool = false
+    while work.len() > 0 {
+      let pc = work.pop() ?? 0
+      if seen[pc] {
+        continue
+      }
+      seen[pc] = true
+      let at = pc * 4
+      let op = self.code[at]
+      let x = self.code[at + 1]
+      if op == 0 {
+        canBeEmpty = true
+      } else if op == 1 {
+        self.addFirst(x)
+      } else if op == 2 {
+        self.addFirst(x)
+        self.addFirst(x - 32)
+      } else if op == 3 or op == 4 or op == 5 {
+        var b: int = 0
+        while b < 256 {
+          if b >= 128 and b < 192 {
+            b += 1
+            continue
+          }
+          if op == 4 or op == 3 and b != 10 or op == 5 and self.classMayStart(x, b) {
+            self.addFirst(b)
+          }
+          b += 1
+        }
+      } else if op == 6 {
+        work.push(self.code[at + 2])
+        work.push(x)
+      } else if op == 7 {
+        work.push(x)
+      } else {
+        // SAVE and assertions consume nothing: look past them.
+        work.push(pc + 1)
+      }
+    }
+    self.useFirstSet = not canBeEmpty
+    self.anchoredStart = self.startsAnchored()
+  }
+
+  // True when every path from the start reaches \A before consuming input.
+  private func startsAnchored() -> bool {
+    let count = self.code.len() >> 2
+    var seen: list<bool> = []
+    var j: int = 0
+    while j < count {
+      seen.push(false)
+      j += 1
+    }
+    var work: list<int> = [0]
+    while work.len() > 0 {
+      let pc = work.pop() ?? 0
+      if seen[pc] {
+        continue
+      }
+      seen[pc] = true
+      let op = self.code[pc * 4]
+      let x = self.code[pc * 4 + 1]
+      if op == 9 and x == 0 {
+        continue
+      }
+      if op == 6 {
+        work.push(self.code[pc * 4 + 2])
+        work.push(x)
+      } else if op == 7 {
+        work.push(x)
+      } else if op == 8 or op == 9 {
+        work.push(pc + 1)
+      } else {
+        return false
+      }
+    }
+    return true
+  }
+
+  private func addFirst(b: int) {
+    self.firstSet[b >> 6] = self.firstSet[b >> 6] | 1 << (b & 63)
+  }
+
+  // Whether a character starting with byte b may be in class cls (lead bytes: conservatively).
+  private func classMayStart(cls: int, b: int) -> bool {
+    let base = cls * 5
+    if b >= 128 {
+      return self.classData[base + 2] != 0 or self.classData[base + 4] > 0
+    }
+    var hit: bool = false
+    if b < 64 {
+      hit = self.classData[base] >> b & 1 != 0
+    } else {
+      hit = self.classData[base + 1] >> b - 64 & 1 != 0
+    }
+    // Written without nested comparisons: `lesma fmt` drops the parentheses they need.
+    if self.classData[base + 2] != 0 {
+      return not hit
+    }
+    return hit
+  }
+
+  // Offset after the class character at pos, or -1 when it does not match.
+  private func classStep(cs: cstr, n: int, pos: int, cls: int) -> int {
+    if pos >= n {
+      return -1
+    }
+    let base = cls * 5
+    let data = self.classData
+    let b = rxByte(cs, pos)
+    var hit: bool = false
+    var size: int = 1
+    if b < 64 {
+      hit = data[base] >> b & 1 != 0
+    } else if b < 128 {
+      hit = data[base + 1] >> b - 64 & 1 != 0
+    } else {
+      let decoded = rxDecode(cs, n, pos)
+      let cp = decoded[0]
+      size = decoded[1]
+      var r = data[base + 3]
+      let rangeEnd = r + data[base + 4] * 2
+      let ranges = self.ranges
+      while r < rangeEnd {
+        if cp >= ranges[r] and cp <= ranges[r + 1] {
+          hit = true
+          break
+        }
+        r += 2
+      }
+    }
+    if data[base + 2] != 0 {
+      hit = not hit
+    }
+    if hit {
+      return pos + size
+    }
+    return -1
+  }
+
+  private func assertAt(cs: cstr, n: int, pos: int, kind: int) -> bool {
+    if kind == 0 {
+      return pos == 0
+    }
+    if kind == 1 {
+      return pos == n
+    }
+    if kind == 2 {
+      return pos == 0 or rxByte(cs, pos - 1) == 10
+    }
+    if kind == 3 {
+      return pos == n or rxByte(cs, pos) == 10
+    }
+    let before = pos > 0 and rxIsWord(rxByte(cs, pos - 1))
+    let after = pos < n and rxIsWord(rxByte(cs, pos))
+    if kind == 4 {
+      return before != after
+    }
+    return before == after
+  }
+
+  // Runs the program from offset start. On success self.caps holds the match.
+  private func run(cs: cstr, n: int, start: int, toEnd: bool) -> bool {
+    let code = self.code
+    var caps = self.caps
+    var stack = self.stack
+    var memo = self.memo
+    let k = self.splitCount
+    var lo = self.memoLo
+    var hi = self.memoHi
+    if stack.len() < 2 {
+      stack.push(0)
+      stack.push(0)
+    }
+    stack[0] = 0
+    stack[1] = start
+    var sp: int = 2
+    var found: bool = false
+    while sp > 0 and not found {
+      sp -= 2
+      var pc = stack[sp]
+      var pos = stack[sp + 1]
+      if pc < 0 {
+        // Undo a SAVE while backtracking.
+        caps[-1 - pc] = pos
+        continue
+      }
+      var alive: bool = true
+      while alive {
+        let at = pc << 2
+        let op = code[at]
+        if op == 1 {
+          if pos < n and rxByte(cs, pos) == code[at + 1] {
+            pc += 1
+            pos += 1
+          } else {
+            alive = false
+          }
+        } else if op == 6 {
+          let bit = pos * k + code[at + 3]
+          let wi = bit >> 6
+          let mask = 1 << (bit & 63)
+          let w = memo[wi]
+          if w & mask != 0 {
+            alive = false
+          } else {
+            memo[wi] = w | mask
+            if wi < lo {
+              lo = wi
+            }
+            if wi > hi {
+              hi = wi
+            }
+            if sp == stack.len() {
+              stack.push(code[at + 2])
+              stack.push(pos)
+            } else {
+              stack[sp] = code[at + 2]
+              stack[sp + 1] = pos
+            }
+            sp += 2
+            pc = code[at + 1]
+          }
+        } else if op == 5 {
+          let next = self.classStep(cs, n, pos, code[at + 1])
+          if next < 0 {
+            alive = false
+          } else {
+            pos = next
+            pc += 1
+          }
+        } else if op == 7 {
+          pc = code[at + 1]
+        } else if op == 8 {
+          let slot = code[at + 1]
+          if sp == stack.len() {
+            stack.push(-1 - slot)
+            stack.push(caps[slot])
+          } else {
+            stack[sp] = -1 - slot
+            stack[sp + 1] = caps[slot]
+          }
+          sp += 2
+          caps[slot] = pos
+          pc += 1
+        } else if op == 2 {
+          if pos < n and rxLower(rxByte(cs, pos)) == code[at + 1] {
+            pc += 1
+            pos += 1
+          } else {
+            alive = false
+          }
+        } else if op == 3 or op == 4 {
+          if pos >= n {
+            alive = false
+          } else {
+            let b = rxByte(cs, pos)
+            if b < 128 {
+              if b == 10 and op == 3 {
+                alive = false
+              } else {
+                pos += 1
+                pc += 1
+              }
+            } else {
+              pos = rxNextChar(cs, n, pos)
+              pc += 1
+            }
+          }
+        } else if op == 9 {
+          if self.assertAt(cs, n, pos, code[at + 1]) {
+            pc += 1
+          } else {
+            alive = false
+          }
+        } else {
+          if toEnd and pos != n {
+            alive = false
+          } else {
+            found = true
+            alive = false
+          }
+        }
+      }
+    }
+    self.memoLo = lo
+    self.memoHi = hi
+    return found
+  }
+
+  // Looks for a match starting at or after from (mode 0), exactly at from (1), or exactly at
+  // from and ending at n (2). On success self.caps holds the match.
+  private func exec(cs: cstr, n: int, startAt: int, mode: int) -> bool {
+    var caps = self.caps
+    var j: int = 0
+    while j < caps.len() {
+      caps[j] = -1
+      j += 1
+    }
+    if self.splitCount > 0 {
+      let words = (n + 1) * self.splitCount + 63 >> 6
+      var memo = self.memo
+      var w = self.memoLo
+      while w <= self.memoHi {
+        memo[w] = 0
+        w += 1
+      }
+      while memo.len() < words {
+        memo.push(0)
+      }
+      self.memoLo = 1 << 62
+      self.memoHi = -1
+    }
+    let anchored = mode != 0 or self.anchoredStart
+    let fs = self.firstSet
+    let useFirst = self.useFirstSet and not anchored
+    var s = startAt
+    while s <= n {
+      if useFirst {
+        while s < n {
+          let b = rxByte(cs, s)
+          if fs[b >> 6] >> (b & 63) & 1 != 0 {
+            break
+          }
+          s += 1
+        }
+        if s >= n {
+          return false
+        }
+      }
+      if self.run(cs, n, s, mode == 2) {
+        return true
+      }
+      if anchored or s >= n {
+        return false
+      }
+      s = rxNextChar(cs, n, s)
+    }
+    return false
+  }
+
+  private func clampStart(start: int, n: int) -> int {
+    if start < 0 {
+      return 0
+    }
+    if start > n {
+      return n
+    }
+    return start
+  }
+
+  /** The pattern this Regex was compiled from. */
+  func pattern() -> str {
+    return self.source
+  }
+
+  /** Number of capture groups (not counting group 0). */
+  func groupCount() -> int {
+    return self.caps.len() / 2 - 1
+  }
+
+  /** Whether the pattern matches anywhere in text. */
+  func test(text: str) -> bool {
+    return self.exec(text.cstr(), text.len(), 0, 0)
+  }
+
+  /**
+   * The first match starting at or after byte offset start (0, the default: anywhere in text),
+   * or null. start is clamped to the text.
+   */
+  func search(text: str, start: int = 0) -> Match? {
+    let n = text.len()
+    if self.exec(text.cstr(), n, self.clampStart(start, n), 0) {
+      return Match(text, self.caps.copy(), self.names)
+    }
+    return null
+  }
+
+  /** A match that starts at the beginning of text (it need not reach the end), or null. */
+  func prefixMatch(text: str) -> Match? {
+    if self.exec(text.cstr(), text.len(), 0, 1) {
+      return Match(text, self.caps.copy(), self.names)
+    }
+    return null
+  }
+
+  /** A match covering all of text, or null. */
+  func fullMatch(text: str) -> Match? {
+    if self.exec(text.cstr(), text.len(), 0, 2) {
+      return Match(text, self.caps.copy(), self.names)
+    }
+    return null
+  }
+
+  /**
+   * Every non-overlapping match, left to right. After an empty match the search resumes one
+   * character later, so this always terminates.
+   */
+  func findAll(text: str) -> list<Match> {
+    let cs = text.cstr()
+    let n = text.len()
+    var out: list<Match> = []
+    var pos: int = 0
+    while pos <= n {
+      if not self.exec(cs, n, pos, 0) {
+        break
+      }
+      out.push(Match(text, self.caps.copy(), self.names))
+      pos = self.resumeAfter(cs, n)
+    }
+    return out
+  }
+
+  // Where the next search starts after the match in self.caps.
+  private func resumeAfter(cs: cstr, n: int) -> int {
+    if self.caps[1] > self.caps[0] {
+      return self.caps[1]
+    }
+    return rxNextChar(cs, n, self.caps[1])
+  }
+
+  /**
+   * Replaces the first limit matches, left to right (every match when limit < 0, the default;
+   * `replace(text, r, 1)` replaces the first). In replacement, `$0` is the whole match,
+   * `$1`...`$99` a group, `$<name>` a named group and `$$` a literal `$` (write "\$1" in a Lesma
+   * string literal or plain "$1"). Groups that did not take part insert nothing; unknown
+   * references stay literal.
+   */
+  func replace(text: str, replacement: str, limit: int = -1) -> str {
+    if replacement.indexOf("\$") is null {
+      let constant: func(Match) -> str = func(unused: Match) -> str => replacement
+      return self.replace(text, constant, limit)
+    }
+    let template = self.parseTemplate(replacement)
+    let expand: func(Match) -> str = func(m: Match) -> str => Regex.expandTemplate(template, m)
+    return self.replace(text, expand, limit)
+  }
+
+  /**
+   * Replaces the first limit matches (every match when limit < 0, the default) with what f
+   * returns for each; f is called once per replaced match, left to right.
+   */
+  func replace(text: str, f: func(Match) -> str, limit: int = -1) -> str {
+    let cs = text.cstr()
+    let n = text.len()
+    let out = StringBuilder()
+    var last: int = 0
+    var pos: int = 0
+    var done: int = 0
+    while pos <= n and (limit < 0 or done < limit) {
+      if not self.exec(cs, n, pos, 0) {
+        break
+      }
+      let s = self.caps[0]
+      let e = self.caps[1]
+      pos = self.resumeAfter(cs, n)
+      let m = Match(text, self.caps.copy(), self.names)
+      if s > last {
+        out.append(rxSlice(cs, last, s))
+      }
+      out.append(f(m))
+      last = e
+      done += 1
+    }
+    if done == 0 {
+      return text
+    }
+    if last < n {
+      out.append(rxSlice(cs, last, n))
+    }
+    return out.str()
+  }
+
+  // A replacement template as pieces: a literal (group -1) or a group reference.
+  private func parseTemplate(replacement: str) -> RegexTemplate {
+    let template = RegexTemplate()
+    let cs = replacement.cstr()
+    let n = replacement.len()
+    let groupLimit = self.groupCount()
+    var litStart: int = 0
+    var j: int = 0
+    while j < n {
+      if rxByte(cs, j) != 36 or j + 1 >= n {
+        j += 1
+        continue
+      }
+      let next = rxByte(cs, j + 1)
+      var group: int = -1
+      var end: int = j + 1
+      if next == 36 {
+        template.add(rxSlice(cs, litStart, j + 1), -1)
+        j += 2
+        litStart = j
+        continue
+      }
+      if rxIsDigit(next) {
+        group = next - 48
+        end = j + 2
+        if j + 2 < n and rxIsDigit(rxByte(cs, j + 2)) {
+          let two = group * 10 + rxByte(cs, j + 2) - 48
+          if two <= groupLimit {
+            group = two
+            end = j + 3
+          }
+        }
+        if group > groupLimit {
+          group = -1
+        }
+      } else if next == 60 {
+        var close = j + 2
+        while close < n and rxByte(cs, close) != 62 {
+          close += 1
+        }
+        if close < n {
+          let index = self.names.get(rxSlice(cs, j + 2, close))
+          if index is not null {
+            group = index
+            end = close + 1
+          }
+        }
+      }
+      if group < 0 {
+        j += 1
+        continue
+      }
+      template.add(rxSlice(cs, litStart, j), -1)
+      template.add("", group)
+      j = end
+      litStart = j
+    }
+    template.add(rxSlice(cs, litStart, n), -1)
+    return template
+  }
+
+  private static func expandTemplate(template: RegexTemplate, m: Match) -> str {
+    let out = StringBuilder()
+    var j: int = 0
+    while j < template.groups.len() {
+      let g = template.groups[j]
+      if g < 0 {
+        out.append(template.texts[j])
+      } else {
+        out.append(m.group(g) ?? "")
+      }
+      j += 1
+    }
+    return out.str()
+  }
+
+  /**
+   * Splits text around the first limit matches (every match when limit <= 0, the default); the
+   * rest of the text is the last element. Capture groups are not included in the result.
+   */
+  func split(text: str, limit: int = 0) -> list<str> {
+    let cs = text.cstr()
+    let n = text.len()
+    var out: list<str> = []
+    var last: int = 0
+    var pos: int = 0
+    var done: int = 0
+    while pos <= n and (limit <= 0 or done < limit) {
+      if not self.exec(cs, n, pos, 0) {
+        break
+      }
+      let s = self.caps[0]
+      let e = self.caps[1]
+      out.push(rxSlice(cs, last, s))
+      last = e
+      done += 1
+      pos = self.resumeAfter(cs, n)
+    }
+    out.push(rxSlice(cs, last, n))
+    return out
+  }
+
+  /** The pattern. */
+  func str() -> str {
+    return self.source
+  }
+}
+
+// A parsed replacement template (see Regex.replace).
+class RegexTemplate {
+  var texts: list<str>
+  var groups: list<int>
+
+  func new() {
+    self.texts = []
+    self.groups = []
+  }
+
+  func add(text: str, group: int) {
+    if group < 0 and text.len() == 0 {
+      return
+    }
+    self.texts.push(text)
+    self.groups.push(group)
+  }
+}
+
+/**
+ * Compiles a pattern (Python `re` / JavaScript-style syntax). flags is a string of letters, in
+ * any combination (e.g. "im"): "i" ignore ASCII case, "m" multiline (`^` and `$` also match at
+ * line breaks), "s" dotAll (`.` also matches "\n"); "" (the default) sets none. Errors report
+ * the problem and its byte offset in the pattern (-1 for an unknown flag).
+ */
+export func compile(pattern: str, flags: str = "") -> Result<Regex, RegexError> {
+  let compiler = RegexCompiler(pattern)
+  var j: int = 0
+  while j < flags.len() {
+    let f = flags.byteAt(j)
+    if f == 105 {
+      compiler.ignoreCase = true
+    } else if f == 109 {
+      compiler.multiline = true
+    } else if f == 115 {
+      compiler.dotAll = true
+    } else {
+      return Result<Regex, RegexError>.Err(RegexError("unknown flag '${flags[j]}'", -1))
+    }
+    j += 1
+  }
+  let prog = compiler.compileAll()
+  if compiler.failed {
+    return Result<Regex, RegexError>.Err(RegexError(compiler.errText, compiler.errPos))
+  }
+  return Result<Regex, RegexError>.Ok(Regex(pattern, compiler, prog))
+}
+
+/** Escapes every regex metacharacter in text so it matches literally. */
+export func escape(text: str) -> str {
+  let cs = text.cstr()
+  let n = text.len()
+  let out = StringBuilder()
+  var last: int = 0
+  var j: int = 0
+  while j < n {
+    let b = rxByte(cs, j)
+    if rxIsMeta(b) {
+      if j > last {
+        out.append(rxSlice(cs, last, j))
+      }
+      out.append("\\")
+      last = j
+    }
+    j += 1
+  }
+  if last == 0 {
+    return text
+  }
+  out.append(rxSlice(cs, last, n))
+  return out.str()
+}
+
+var regexCache: dict<str, Regex> = {}
+
+// Compiled patterns for the module-level helpers (cleared when it grows past 64 entries).
+func cachedRegex(pattern: str) -> Regex? {
+  let hit = regexCache.get(pattern)
+  if hit is not null {
+    return hit
+  }
+  let compiled = compile(pattern)
+  return match compiled {
+    Result.Ok(re) => {
+      if regexCache.len() >= 64 {
+        regexCache.clear()
+      }
+      regexCache[pattern] = re
+      re
+    }
+    Result.Err(_) => null
+  }
+}
+
+/** Whether pattern matches anywhere in text (false for an invalid pattern). */
+export func test(pattern: str, text: str) -> bool {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.test(text)
+  }
+  return false
+}
+
+/** The first match of pattern in text, or null (also for an invalid pattern). */
+export func search(pattern: str, text: str) -> Match? {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.search(text)
+  }
+  return null
+}
+
+/** A match of pattern at the start of text, or null (also for an invalid pattern). */
+export func prefixMatch(pattern: str, text: str) -> Match? {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.prefixMatch(text)
+  }
+  return null
+}
+
+/** A match of pattern covering all of text, or null (also for an invalid pattern). */
+export func fullMatch(pattern: str, text: str) -> Match? {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.fullMatch(text)
+  }
+  return null
+}
+
+/** Every non-overlapping match of pattern in text (empty for an invalid pattern). */
+export func findAll(pattern: str, text: str) -> list<Match> {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.findAll(text)
+  }
+  return []
+}
+
+/**
+ * Replaces the first limit matches of pattern in text (every match when limit < 0, the
+ * default), like Python's `re.sub`; replacement uses the syntax of `Regex.replace` (`$1` inserts
+ * group 1). text is returned unchanged for an invalid pattern.
+ */
+export func replace(pattern: str, text: str, replacement: str, limit: int = -1) -> str {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.replace(text, replacement, limit)
+  }
+  return text
+}
+
+/**
+ * Replaces the first limit matches of pattern in text (every match when limit < 0, the
+ * default) with what f returns for each. text is returned unchanged for an invalid pattern.
+ */
+export func replace(pattern: str, text: str, f: func(Match) -> str, limit: int = -1) -> str {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.replace(text, f, limit)
+  }
+  return text
+}
+
+/**
+ * Splits text around the first limit matches of pattern (every match when limit <= 0, the
+ * default), like Python's `re.split`: `regex.split("\\s*,\\s*", "a , b,c")` is ["a", "b", "c"].
+ * [text] for an invalid pattern.
+ */
+export func split(pattern: str, text: str, limit: int = 0) -> list<str> {
+  let re = cachedRegex(pattern)
+  if re is not null {
+    return re.split(text, limit)
+  }
+  return [text]
+}

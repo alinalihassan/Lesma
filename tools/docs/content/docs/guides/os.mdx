@@ -1,0 +1,72 @@
+---
+title: OS and Processes
+description: |
+  Read program arguments and environment variables, find the working directory and platform, and
+  run other programs with the os module.
+---
+
+```les
+import os
+```
+
+## Arguments
+
+`os.args()` is the list of arguments after the program, the same whether you run the source or a
+compiled executable:
+
+```les
+import os
+
+// lesma run greet.les Ada   or   ./greet Ada
+let args = os.args()
+if args.len() == 0 {
+    print("usage: greet <name>")
+    exit(2)
+}
+print("Hello, ${args[0]}!")
+```
+
+`os.program()` is the program itself (`argv[0]`).
+
+## Environment
+
+```les
+import os
+
+let home = os.env("HOME")                  // str?: null when it is not set
+let level = os.env("LOG_LEVEL") ?? "info"  // with a fallback
+os.setEnv("APP_MODE", "test")              // also seen by commands run below
+os.unsetEnv("APP_MODE")
+```
+
+## Running commands
+
+`os.run` runs a command through `/bin/sh`, waits for it, and captures its standard output
+(standard error still goes to the terminal):
+
+```les
+import os
+
+let result = os.run("git rev-parse --short HEAD")
+if result.ok() {
+    print("commit " + result.output.trim())
+} else {
+    print("git failed with exit code ${result.code}")
+}
+
+// A list of arguments is quoted for you, so spaces and quotes are safe:
+let listing = os.run(["ls", "-l", "My Documents"])
+```
+
+Quote untrusted text yourself with `os.quote(arg)` when you build a command string. `os.shell(cmd)`
+runs a command attached to the terminal and returns its exit code.
+
+## The machine
+
+| Function | Example |
+| --- | --- |
+| `os.cwd()` / `os.chdir(path)` | current directory / change it (`false` if it fails) |
+| `os.platform()` | `"macos"`, `"linux"` |
+| `os.arch()` | `"arm64"`, `"x86_64"` |
+| `os.hostname()`, `os.pid()`, `os.cpuCount()` | |
+| `os.homeDir()`, `os.tempDir()` | `$HOME`, `$TMPDIR` or `/tmp` |
