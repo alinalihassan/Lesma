@@ -278,8 +278,7 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
     std::string const dNorm =
         normalizePath(!displayPath.empty() ? displayPath : result.mainFilePath);
     bool const inOtherFile = !primaryNorm.empty() && !dNorm.empty() && dNorm != primaryNorm;
-    if (inOtherFile && packages != nullptr &&
-        d.severity == AnalysisDiagnosticSeverity::Warning) {
+    if (inOtherFile && packages != nullptr && d.severity == AnalysisDiagnosticSeverity::Warning) {
       const Package* package = packages->packageContaining(dNorm);
       if (package != nullptr && package != primaryPackage) {
         continue;
