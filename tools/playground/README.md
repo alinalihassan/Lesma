@@ -1,6 +1,6 @@
 # Lesma playground (Bun + Hono)
 
-Single package: **`src/`** is a [Hono](https://hono.dev/) server on Bun — HTTP API (`/api/*`), static SPA from the docs build, WebSocket bridge to `lesma-lsp`. **`worker.ts`** is the Cloudflare Worker entry (containers).
+Single package: **`src/`** is a [Hono](https://hono.dev/) server on Bun — HTTP API (`/api/*`), static SPA from the docs build, WebSocket bridge to `lesma lsp`. **`worker.ts`** is the Cloudflare Worker entry (containers).
 
 The playground **UI** (Monaco, terminal, Redux) is part of **`tools/docs`** (`app/playground/`) and ships as the `/playground` route in the same Vite bundle as the docs.
 
@@ -84,7 +84,7 @@ One hostname is enough: **docs** are at `https://lesma.dev/`, the **playground**
 
 ## Environment (server)
 
-See `src/config.ts` for flags and env vars (`LESMA_BIN`, `LESMA_LSP_BIN`, `LESMA_RUN_TIMEOUT`, etc.).
+See `src/config.ts` for flags and env vars (`LESMA_BIN`, `LESMA_RUN_TIMEOUT`, etc.).
 
 ## Troubleshooting
 

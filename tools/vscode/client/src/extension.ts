@@ -1,4 +1,3 @@
-import * as path from "path";
 import { workspace, ExtensionContext } from "vscode";
 import * as vscode from "vscode";
 
@@ -14,15 +13,14 @@ import OutputConsole from "./utils/OutputConsole";
 
 let client: LanguageClient;
 
-function getLspServerCommand(): string {
+/** The compiler: `lesma lsp` is the language server, so there is no second executable to find. */
+function getLesmaCommand(): string {
   const config = workspace.getConfiguration("lesma");
   const compilerPath = config.get<string | null>("compilerPath");
   if (compilerPath) {
-    const dir = path.dirname(resolveWorkspaceConfigPath(compilerPath));
-    const exe = process.platform === "win32" ? "lesma-lsp.exe" : "lesma-lsp";
-    return path.join(dir, exe);
+    return resolveWorkspaceConfigPath(compilerPath);
   }
-  return process.platform === "win32" ? "lesma-lsp.exe" : "lesma-lsp";
+  return process.platform === "win32" ? "lesma.exe" : "lesma";
 }
 
 export function activate(context: ExtensionContext) {
@@ -31,10 +29,9 @@ export function activate(context: ExtensionContext) {
   checkForLesma();
   setLesmaCommands(context);
 
-  const lspCommand = getLspServerCommand();
   const serverOptions: ServerOptions = {
-    command: lspCommand,
-    args: [],
+    command: getLesmaCommand(),
+    args: ["lsp"],
   };
 
   const lspOutputChannel = vscode.window.createOutputChannel("Lesma Language Server");
@@ -57,10 +54,10 @@ export function activate(context: ExtensionContext) {
   OutputConsole.println("Lesma extension started");
   void client.start().then(() => {
     lspOutputChannel.appendLine(
-      "lesma-lsp connected. Language features (diagnostics, hover, go to definition, completion) apply to **.les** files only."
+      "lesma lsp connected. Language features (diagnostics, hover, go to definition, completion) apply to **.les** files only."
     );
     lspOutputChannel.appendLine(
-      "Use **Go to Definition** (F12) or **Go to Declaration** to jump to the local import binding when available. Set **lesma.compilerPath** to your `lesma` binary (same folder as `lesma-lsp`)."
+      "Use **Go to Definition** (F12) or **Go to Declaration** to jump to the local import binding when available. Set **lesma.compilerPath** to your `lesma` binary if it is not on your PATH."
     );
     // Notify the server about all Lesma documents already open (e.g. when the server
     // starts late after a rebuild). This ensures diagnostics, hover, etc. work in tabs

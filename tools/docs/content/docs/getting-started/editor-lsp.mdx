@@ -1,16 +1,16 @@
 ---
 title: Editor & Language Server
-description: Set up VS Code or another editor with lesma-lsp for diagnostics, completion and navigation.
+description: Set up VS Code or another editor with lesma lsp for diagnostics, completion and navigation.
 ---
 
-This page sets up editor support for `.les` files. It comes from `lesma-lsp`, a language server
-built alongside the compiler, so it understands code exactly as `lesma` does. The VS Code extension
+This page sets up editor support for `.les` files. It comes from `lesma lsp`, the language server
+inside the compiler, so it understands code exactly as `lesma run` does. The VS Code extension
 in the repository starts it for you; any other editor with a Language Server Protocol client can
 use it too.
 
 ## What you get
 
-`lesma-lsp` checks each file as you type and provides:
+`lesma lsp` checks each file as you type and provides:
 
 | Feature | Notes |
 | --- | --- |
@@ -25,21 +25,19 @@ use it too.
 | Inlay hints | The inferred type after `let x = ...` (click to insert it), and parameter names in calls. |
 | Formatting | The same style as `lesma fmt`. |
 
-## Get lesma-lsp
+## Get the language server
 
-`lesma-lsp` is not part of the release archives yet, so build it from source. The `Debug` preset
-builds it next to the compiler, in `build/Debug/lesma-lsp`; for an optimized build, add
-`-DLESMA_BUILD_LSP=ON` to the `Release` preset. See
-[Build From Source](/docs/getting-started/build-from-source).
+There is nothing extra to install: the server is the `lesma` executable itself, started as
+`lesma lsp`. A compiler configured with `-DLESMA_BUILD_LSP=OFF` does not have it and says so.
 
 ## VS Code
 
 The extension lives in `tools/vscode` in the repository. It adds syntax highlighting, starts
-`lesma-lsp`, and adds a Lesma: Run command that runs the active file, plus Lesma: Run with Flags,
+`lesma lsp`, and adds a Lesma: Run command that runs the active file, plus Lesma: Run with Flags,
 which first asks for options such as `--release` or `-t` and passes them to `lesma run`.
 
 <Callout type="warn">
-The Lesma extension on the Visual Studio Marketplace (1.0.7, from 2023) predates `lesma-lsp`, so it
+The Lesma extension on the Visual Studio Marketplace (1.0.7, from 2023) predates the language server, so it
 has no diagnostics, completion or navigation. Use the extension from the repository instead.
 </Callout>
 
@@ -50,13 +48,12 @@ cd tools/vscode && npm install && cd ../..
 code .
 ```
 
-In Run and Debug, start Lesma: Run Extension. It builds `lesma` and `lesma-lsp` (`build/Debug`)
+In Run and Debug, start Lesma: Run Extension. It builds `lesma` (`build/Debug`)
 and the extension, then opens a second VS Code window with the extension loaded; open a folder of
 `.les` files there.
 
-The extension looks for `lesma` and `lesma-lsp` on your `PATH`. If they are elsewhere, point the
-`lesma.compilerPath` setting at the `lesma` executable; `lesma-lsp` is taken from the same
-directory:
+The extension looks for `lesma` on your `PATH`. If it is elsewhere, point the
+`lesma.compilerPath` setting at the executable:
 
 ```json
 {
@@ -66,12 +63,12 @@ directory:
 ```
 
 If nothing happens, open the Output panel and select Lesma Language Server: a working server logs
-`lesma-lsp connected`.
+`lesma lsp connected`.
 
 ## Other editors
 
-`lesma-lsp` speaks the Language Server Protocol over standard input and output and takes no
-arguments, so an editor only needs to start it for files with the `.les` extension. Two details
+`lesma lsp` speaks the Language Server Protocol over standard input and output and takes no
+further arguments, so an editor only needs to start it for files with the `.les` extension. Two details
 matter when configuring a client:
 
 - Positions are in UTF-8 bytes. The server announces this (`positionEncoding: utf-8`), and clients
@@ -85,7 +82,7 @@ For example, in Neovim 0.11 or newer (in `init.lua`):
 ```lua
 vim.filetype.add({ extension = { les = 'lesma' } })
 vim.lsp.config('lesma', {
-  cmd = { 'lesma-lsp' },
+  cmd = { 'lesma', 'lsp' },
   filetypes = { 'lesma' },
   root_markers = { 'les.json', '.git' },
 })
