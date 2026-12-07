@@ -31,10 +31,12 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 NOTES_DIR = REPO / ".github" / "release-notes"
-# Changes under these paths change what a release ships.
+# Changes under these paths change what a release ships. The VS Code extension is published with
+# every release, under the same version (.github/workflows/vscode-release.yaml), so a change to
+# it alone is a release too.
 RELEASE_PATHS = re.compile(
     r"^(src/|cmake/|CMakeLists\.txt$|CMakePresets\.json$|vcpkg\.json$|vcpkg$|tools/llvm/|tools/wasm/"
-    r"|scripts/(build-llvm|build-wasm-runtime|get-lesma)\.sh$)"
+    r"|tools/vscode/|scripts/(build-llvm|build-wasm-runtime|get-lesma)\.sh$)"
 )
 # A pull request that only touches these is docs and tooling.
 TOOLING_PATHS = re.compile(r"^(\.github/|tools/(docs|vscode|playground|linux)/|benchmark/|scripts/|tests/|[^/]+\.md$|\.)")

@@ -87,11 +87,14 @@ it: the C++ library, the LLVM IR it emits, the object cache and the stdlib's shi
 
 Nobody makes releases or edits versions by hand. After every push to `dev`, CI's **Release plan** job
 (`scripts/release.py`) looks at what changed since the latest release tag. If anything that ships changed (the compiler,
-the standard library, the build), the push is a release: the version is the latest tag bumped by the pull requests merged
+the standard library, the build, the VS Code extension), the push is a release: the version is the latest tag bumped by the pull requests merged
 since (`breaking` label: major; anything but a fix or a docs-and-tooling-only change: minor; else patch). The builds are
 made with that version, and once every job has passed, the **Release** job tags the commit `vX.Y.Z`, publishes the
 GitHub release with the archives (macOS arm64, Linux x86_64 and aarch64) and their `SHA256SUMS`, and moves `main` to it
-(the install script is fetched from `main`). A failed run releases nothing; the next push releases everything since.
+(the install script is fetched from `main`). The **VS Code extension release** workflow then publishes the extension
+(`tools/vscode`) under the same version, to the Visual Studio Marketplace (trusted publishing) and Open VSX (the
+`OVSX_PAT` secret), so the extension always matches a compiler release and its language server. A failed run releases
+nothing; the next push releases everything since.
 On a pull request, the job's summary previews the release merging it would make.
 
 The version is the tag: nothing in the repository holds it. CMake asks `git describe` (a build between releases reports
