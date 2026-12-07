@@ -69,20 +69,18 @@ def suite_args(lesma: Path, profile: str) -> list[str]:
     return ["--profile", profile] + ([] if has_profiles(lesma) else ["--legacy-opt-flags"])
 
 
-def suite_json(bench: Path, lesma: Path, out: Path, env: dict[str, str], profile: str,
-               failed_hint: str, root: Path) -> dict | None:
-    """One pass of the wall-clock suite; None (after reporting) if it or any program failed."""
+def suite_times(bench: Path, lesma: Path, out: Path, env: dict[str, str], profile: str,
+                root: Path) -> dict[str, float] | None:
+    """One pass of the wall-clock suite: milliseconds per program that passed (a program that
+    failed is left out); None (after reporting) if the suite itself did not run."""
     res = run([str(bench), "suite", str(lesma), "--repo-root", str(root),
                *suite_args(lesma, profile), "--json-out", str(out)], env=env)
-    if res.returncode != 0 or not out.exists():
+    if not out.exists():
         print(res.stdout[-2000:], res.stderr[-2000:], file=sys.stderr)
         return None
     data = json.loads(out.read_text())
-    if data["aggregate"].get("failures"):
-        print(f"error: {data['aggregate']['failures']} suite programs failed{failed_hint}",
-              file=sys.stderr)
-        return None
-    return data
+    return {t["file"]: t["milliseconds"] for t in data["tests"]
+            if t.get("milliseconds") is not None and not t.get("unexpected")}
 
 
 def timed_program(lesma: Path, prog: Path, profile: str,
@@ -134,18 +132,26 @@ def ab(args: argparse.Namespace) -> int:
         return 1
     if args.what in ("programs", "micro"):
         return 0
-    totals: dict[str, list[float]] = {"A": [], "B": []}
+    passes: dict[str, list[dict[str, float]]] = {"A": [], "B": []}
     with tempfile.TemporaryDirectory() as tmp:
         for r in range(args.rounds):
             order = [("A", a), ("B", b)] if r % 2 == 0 else [("B", b), ("A", a)]
             for side, exe in order:
                 print(f"round {r + 1}/{args.rounds}: {side} ...", flush=True)
-                data = suite_json(bench, exe, Path(tmp) / f"{side}{r}.json",
-                                  lesma_env(args, side, LESMA_NO_CACHE="1"), args.profile,
-                                  f" with {exe}", Path(args.repo_root).resolve())
-                if data is None:
+                times = suite_times(bench, exe, Path(tmp) / f"{side}{r}.json",
+                                    lesma_env(args, side, LESMA_NO_CACHE="1"), args.profile,
+                                    Path(args.repo_root).resolve())
+                if times is None:
                     return 1
-                totals[side].append(data["aggregate"]["total_wall_milliseconds"])
+                passes[side].append(times)
+    # Only programs every run of both compilers passed are compared: a base that fails a test
+    # (one written for a later fix) would otherwise make its total smaller.
+    every = passes["A"] + passes["B"]
+    common = set.intersection(*(set(t) for t in every))
+    left_out = sorted(set.union(*(set(t) for t in every)) - common)
+    if left_out:
+        print(f"\nleft out ({len(left_out)}: failed in some run of A or B): {', '.join(left_out)}")
+    totals = {side: [sum(t[f] for f in common) for t in runs] for side, runs in passes.items()}
     ma, mb = statistics.median(totals["A"]), statistics.median(totals["B"])
     print(f"\nA {a}\n  runs: {', '.join(f'{t:.0f}' for t in totals['A'])} ms  median {ma:.0f} ms")
     print(f"B {b}\n  runs: {', '.join(f'{t:.0f}' for t in totals['B'])} ms  median {mb:.0f} ms")
