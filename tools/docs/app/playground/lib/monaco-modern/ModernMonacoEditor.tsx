@@ -9,6 +9,8 @@ import { Syntax } from '@/playground/lib/editor/types/common'
 import type { editor } from 'modern-monaco/editor-core'
 import type { VimAdapterInstance } from 'monaco-vim'
 
+import { stepFontSize, WHEEL_DELTA_PER_STEP } from '@/playground/lib/editor/zoom'
+
 import { applyMonacoColorScheme, ensureMonaco, type MonacoApi } from './init-monaco'
 import { LesmaMonacoLspBridge } from './lesma-lsp-bridge'
 import { MonacoEditorRemote } from './remote'
@@ -74,6 +76,30 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
     if (!host) {
       return
     }
+
+    // Ctrl/Cmd+scroll (and a trackpad pinch, which the browser reports as one) zooms the editor
+    // instead of the page.
+    let wheelDelta = 0
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.deltaY === 0) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      wheelDelta += event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : event.deltaY * WHEEL_DELTA_PER_STEP
+      if (Math.abs(wheelDelta) < WHEEL_DELTA_PER_STEP) {
+        return
+      }
+      const direction = wheelDelta < 0 ? 1 : -1
+      wheelDelta = 0
+      const current = preferencesWithDefaults(propsRef.current.preferences).fontSize
+      const newSize = stepFontSize(current, direction)
+      const remote = remoteRef.current
+      if (newSize !== current && remote) {
+        propsRef.current.onCommand?.({ type: CommandType.EditorZoom, newSize }, remote)
+      }
+    }
+    host.addEventListener('wheel', onWheel, { capture: true, passive: false })
 
     let cancelled = false
     // Monaco styles its widgets through the `monaco-editor` class (the theme's colors too).
@@ -184,6 +210,7 @@ export const ModernMonacoEditor: React.FC<MonacoEditorProps> = (props) => {
 
     return () => {
       cancelled = true
+      host.removeEventListener('wheel', onWheel, { capture: true })
       setMonacoReady(false)
       disposeLsp()
       vimAdapterRef.current?.dispose()
