@@ -376,6 +376,14 @@ class Typechecker final : public ASTVisitor {
   auto inferGenericBindings(Type* pattern, Type* actual,
                             std::unordered_map<std::string, Type*>& bindings, llvm::SMRange span)
       -> void;
+  /** Add what the context expects of \p pattern (a call's result) to \p bindings: a hint, not a
+   *  constraint. A parameter the arguments bound keeps its type unless the expected one widens it
+   *  losslessly, and an expectation that does not fit \p pattern binds nothing; a mismatch is the
+   *  assignment's or the return's to report (`"${xs.reduce(f, 0)}"` binds `U` to `int`, not
+   *  `str`). */
+  auto inferGenericBindingsFromExpected(Type* pattern, Type* expected,
+                                        std::unordered_map<std::string, Type*>& bindings,
+                                        llvm::SMRange span) -> void;
   auto inferGenericBindings(Type* pattern, Type* actual,
                             std::unordered_map<std::string, Type*>& bindings, llvm::SMRange span,
                             ActiveTypePairs& activePairs) -> void;

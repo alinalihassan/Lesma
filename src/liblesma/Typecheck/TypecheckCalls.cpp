@@ -785,9 +785,7 @@ void Typechecker::finalizeResolvedMethodCallTyping(
                                  &methodType->getGenericParams());
   }
   Type* retType = methodType->getReturnType();
-  if (Type* expected = currentExpectedType(); expected != nullptr && retType != nullptr) {
-    inferGenericBindings(retType, expected, methodTypeEnv, span);
-  }
+  inferGenericBindingsFromExpected(retType, currentExpectedType(), methodTypeEnv, span);
   verifyGenericTraitBounds(method, methodTypeEnv, span);
   if (!methodTypeEnv.empty() && retType != nullptr) {
     retType = substituteInType(retType, methodTypeEnv);
@@ -1551,16 +1549,14 @@ void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& 
         !funcType->getReturnType()->is(BaseType::TY_VOID)) {
       pattern = funcType->getReturnType();
     }
-    bool const inferFromExpected = shape != nullptr && pattern != nullptr;
-    if (inferFromExpected) {
-      inferGenericBindings(pattern, shape, bindings, span);
-      retypeCallArgumentsWithExpectedParams(result, node, funcType, bindings, argTypes);
+    if (shape != nullptr && pattern != nullptr) {
+      std::unordered_map<std::string, Type*> hinted;
+      inferGenericBindingsFromExpected(pattern, shape, hinted, span);
+      retypeCallArgumentsWithExpectedParams(result, node, funcType, hinted, argTypes);
     }
     size_t const firstParam = !fields.empty() && fields[0]->name == "self" ? 1U : 0U;
     inferGenericBindingsFromArgs(fields, firstParam, argTypes, bindings, span);
-    if (inferFromExpected) {
-      inferGenericBindings(pattern, shape, bindings, span);
-    }
+    inferGenericBindingsFromExpected(pattern, shape, bindings, span);
   }
   if (allocatedClass != nullptr) {
     Type* valueType = nullptr;
@@ -1867,7 +1863,11 @@ auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
     return std::move(result);
   };
 
+  // The expected type is the member's (`return words.map(...).reduce(..., 0).str()` in a function
+  // returning `str`), not the receiver's: it must not bind the receiver's generics.
+  expectedTypes.push_back(nullptr);
   result = node->getLeft()->accept(*this);
+  expectedTypes.pop_back();
   bool dotLeftDenotesTypeName = result->getCategory() == ValueCategory::TYPE_SYMBOL;
   Type* base = result->getType();
   tryPeelDotReceiverFromNamedImportStub(result, node, base, dotLeftDenotesTypeName);

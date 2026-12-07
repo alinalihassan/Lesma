@@ -540,8 +540,10 @@ auto Codegen::defineMethodPrototype(std::unique_ptr<lesma::Value>& result, size_
   auto* savedSelfForFnBody = selfSymbol;
   // The formal receiver's class (`self`, or `cls` for static methods): its type parameters (`T` on
   // `Cell<T>`) apply to the body too; `specializationEnvs` may only hold the method's own.
+  // A free function whose first parameter is a class (`total(words: list<str>)`) has no receiver:
+  // only a method's first parameter is `self`.
   Type* classTy = cls != nullptr ? receiverClassType(cls->getType()) : nullptr;
-  if (classTy == nullptr) {
+  if (classTy == nullptr && fn->getDeclarationKind() == ValueDeclarationKind::METHOD) {
     classTy = firstParameterClassType(fn);
   }
   auto clsEnv =
@@ -617,7 +619,7 @@ auto Codegen::defineSpecializedMethodOrStub(std::unique_ptr<lesma::Value>& resul
     auto* fn = llvm::cast<Function>(value->getLlvmValue());
     std::string method = node->getName();
     if (auto fields = value->getType()->getFields();
-        !fields.empty() && fields.front()->type != nullptr &&
+        value->getDeclarationKind() == ValueDeclarationKind::METHOD && !fields.empty() && fields.front()->type != nullptr &&
         fields.front()->type->getElementType() != nullptr) {
       method = fields.front()->type->getElementType()->getDisplayName() + "." + method;
     }
