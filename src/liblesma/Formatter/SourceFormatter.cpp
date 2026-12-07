@@ -594,6 +594,14 @@ private:
     switch (node->getKind()) {
     case ASTKind::Import:
       return formatImport(llvm::cast<Import>(node));
+    case ASTKind::ReExport: {
+      std::vector<Doc> names;
+      for (const ImportedNameBinding& binding : llvm::cast<ReExport>(node)->getNames()) {
+        names.push_back(docText(binding.alias.empty() ? binding.name
+                                                      : binding.name + " as " + binding.alias));
+      }
+      return docs({docText("export "), docJoin(docText(", "), names)});
+    }
     case ASTKind::TypeAlias: {
       auto const* typeAlias = llvm::cast<TypeAlias>(node);
       return docs({docText(typeAlias->isExported() ? "export type " : "type "),

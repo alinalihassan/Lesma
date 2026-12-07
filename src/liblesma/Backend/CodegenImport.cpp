@@ -51,6 +51,17 @@ auto Codegen::findImportedName(const std::vector<ImportedNameBinding>& importedN
   return it != importedNames.end() ? &*it : nullptr;
 }
 
+auto Codegen::methodClassName(const std::string& mangledMethod) -> std::string {
+  // `prefix=>Class::method...`: the class a method's mangled name names.
+  const size_t colcol = mangledMethod.find("::");
+  if (colcol == std::string::npos) {
+    return {};
+  }
+  std::string classPart = mangledMethod.substr(0, colcol);
+  const size_t arrow = classPart.find("=>");
+  return arrow != std::string::npos ? classPart.substr(arrow + 2) : classPart;
+}
+
 auto Codegen::insertImportAlias(const std::string& moduleAlias, bool importToScope,
                                 const std::string& importedModuleAbsolutePath) -> void {
   if (importToScope) {
@@ -121,14 +132,15 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
                                   ? builder->getPtrTy()
                                   : memTy->getLlvmType();
       std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
-          normalizeResolvedFilesystemPath(sym->getDeclarationFilePath()), sym->getName(),
+          normalizeResolvedFilesystemPath(sym->getDeclarationFilePath()), sym->getDeclaredName(),
           packageGraph());
       llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
       if (gv == nullptr) {
         gv = new llvm::GlobalVariable(*theModule, storageTy, false,
                                       llvm::GlobalValue::ExternalLinkage, nullptr, mangled);
       }
-      auto vs = std::make_unique<Value>(localName, memTy);
+      auto vs = std::make_unique<Value>(sym->getDeclaredName(), memTy);
+      vs->renameAsReExport(localName);
       vs->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       vs->setDeclarationKind(ValueDeclarationKind::VARIABLE);
       vs->setMutable(sym->getMutability());
@@ -165,16 +177,8 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
     const bool isMethodSym = MangleUtils::isMethod(sym->getMangledName());
     bool methodClassImported = true;
     if (isMethodSym && !importAll && importToScope) {
-      const std::string& mn = sym->getMangledName();
-      const size_t colcol = mn.find("::");
-      if (colcol != std::string::npos) {
-        std::string classPart = mn.substr(0, colcol);
-        const size_t arrow = classPart.find("=>");
-        if (arrow != std::string::npos) {
-          classPart = classPart.substr(arrow + 2);
-        }
-        methodClassImported = findImportedName(importedNames, classPart) != nullptr;
-      }
+      methodClassImported =
+          findImportedName(importedNames, methodClassName(sym->getMangledName())) != nullptr;
     }
     if (funcSymbol == nullptr || !funcSymbol->isExported() ||
         (!importAll && !importedByName &&

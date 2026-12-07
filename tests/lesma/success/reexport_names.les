@@ -1,0 +1,39 @@
+// `export Name` makes names imported from another module part of this module's interface, as if
+// declared here: classes, enums, traits, type aliases, functions (overloads and generic ones,
+// renamed with `as`) and module variables, through `m.Name`, `from m import Name` and chains.
+import "reexport/api.les" as api
+import "reexport/shapes.les" as shapes
+from "reexport/api.les" import Param, Kind, wrap, head
+from "reexport/outer.les" import box
+
+func describe(p: api.Param) -> str {
+  return "${p.label()} ${p.kind == api.Kind.Option}"
+}
+
+let p = api.Param("verbose")
+p.kind = api.Kind.Option
+print(describe(p))
+// The same class, whichever module named it.
+let q: shapes.Param = p
+print(q.label())
+let r: Param = Param.flag("x")
+print(describe(r))
+match r.kind {
+  Kind.Flag => print("flag")
+  Kind.Option => print("option")
+}
+let n: api.Named = p
+print(n.label())
+let words: api.Names = ["a", "b"]
+print(api.wrap("t"))
+print(api.wrap(3))
+print(wrap("u"))
+print(head(words))
+print(api.head([4, 5]))
+print(box("o"))
+print(api.version)
+print(api.counter)
+api.counter = 10
+print(shapes.counter)
+print(api.bump())
+print(shapes.counter)

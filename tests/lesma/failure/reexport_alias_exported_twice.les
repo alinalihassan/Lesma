@@ -1,0 +1,4 @@
+// An alias may not repeat a name already exported.
+from "../success/reexport/shapes.les" import Param as P
+
+export P as Param, Param

@@ -72,6 +72,11 @@ list.run(func(m: cli.Matches) -> int {
 })
 
 // `done` and `remove` both take the number of an item.
+// An item's number: a positional `cli.Param` that must be an integer.
+func itemNumber(param: cli.Param) -> cli.Param {
+  return param.integer()
+}
+
 func withItem(m: cli.Matches, change: func(Store, Item) -> str) -> int {
   let store = open(m)
   if store == null {
@@ -88,7 +93,7 @@ func withItem(m: cli.Matches, change: func(Store, Item) -> str) -> int {
 }
 
 let done = app.command("done", "Mark an item as finished")
-done.positional("id", "The item's number").integer()
+itemNumber(done.positional("id", "The item's number"))
 done.run(func(m: cli.Matches) -> int {
   return withItem(m, func(store: Store, item: Item) -> str {
     item.done = true
@@ -97,7 +102,7 @@ done.run(func(m: cli.Matches) -> int {
 })
 
 let remove = app.command("remove", "Delete an item")
-remove.positional("id", "The item's number").integer()
+itemNumber(remove.positional("id", "The item's number"))
 remove.run(func(m: cli.Matches) -> int {
   return withItem(m, func(store: Store, item: Item) -> str {
     store.remove(item.id)

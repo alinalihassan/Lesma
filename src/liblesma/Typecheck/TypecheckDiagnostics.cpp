@@ -15,6 +15,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/Stdlib.h"
+#include "liblesma/Common/Utils.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Symbol/SymbolTable.h"
 
@@ -148,8 +149,16 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
     if (!isImportStub(v)) {
       continue;
     }
-    if (v->isUsed() || importedVariableRead.contains(v->getName() + "\n" +
-                                                     v->getType()->getDeclarationFilePath())) {
+    // A re-exported variable is read where it is declared (canonicalImportSource).
+    auto source = importedNameToSource.find(v->getName());
+    bool const readThroughSource =
+        source != importedNameToSource.end() &&
+        (importedVariableRead.contains(v->getName() + "\n" + source->second.first) ||
+         importedVariableRead.contains(v->getName() + "\n" +
+                                       normalizeResolvedFilesystemPath(source->second.first)));
+    if (v->isUsed() || readThroughSource ||
+        importedVariableRead.contains(v->getName() + "\n" +
+                                      v->getType()->getDeclarationFilePath())) {
       usedImportSpans.insert(spanKey(v->getDeclarationSpan()));
     }
     std::string const moduleName =

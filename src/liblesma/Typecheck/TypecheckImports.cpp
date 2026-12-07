@@ -76,10 +76,13 @@ void Typechecker::insertImportedVariableAlias(const std::string& resolvedPath,
       !vs->isExported()) {
     return;
   }
-  auto clone = newStorageSymbol(localName, vs->getType(), ValueDeclarationKind::VARIABLE,
-                                vs->getDeclarationSpan());
+  // Named as imported, declared as in its module (a re-export of it names that storage).
+  auto clone = newStorageSymbol(vs->getDeclaredName(), vs->getType(),
+                                ValueDeclarationKind::VARIABLE, vs->getDeclarationSpan());
+  clone->renameAsReExport(localName);
   clone->setMutable(vs->getMutability());
-  clone->setDeclarationFilePath(vs->getDeclarationFilePath());
+  clone->setDeclarationFilePath(vs->getDeclarationFilePath().empty() ? resolvedPath
+                                                                      : vs->getDeclarationFilePath());
   clone->setExported(false);
   scope->insertSymbol(std::move(clone));
 }
@@ -426,8 +429,10 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
       return result;
     }
     for (const std::string& name : discovery.names) {
+      // Where the name is declared: one declaration reached through two modules is no conflict.
+      auto const [sourcePath, sourceName] = canonicalImportSource({resolvedPath, name});
       if (auto existing = importedNameToSource.find(name); existing != importedNameToSource.end()) {
-        if (existing->second == std::make_pair(resolvedPath, name)) {
+        if (existing->second == std::make_pair(sourcePath, sourceName)) {
           continue; // overloads of one exported name are listed once per overload
         }
         // The prelude's names give way, as they do to `from m import name` and to local
@@ -439,8 +444,8 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
         }
       }
       addImportSymbol(name, node->getSpan());
-      importedNameToSource[name] = std::make_pair(resolvedPath, name);
-      insertImportedVariableAlias(resolvedPath, name, name);
+      importedNameToSource[name] = std::make_pair(sourcePath, sourceName);
+      insertImportedVariableAlias(sourcePath, sourceName, name);
     }
     addModuleAlias();
     return result;
@@ -477,11 +482,162 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
         !alias.empty() && binding.aliasSpan.isValid()
             ? binding.aliasSpan
             : (binding.nameSpan.isValid() ? binding.nameSpan : node->getSpan());
+    // A name the module re-exports is imported from the module declaring it.
+    auto const [sourcePath, sourceName] = canonicalImportSource({resolvedPath, name});
+    // The same declaration twice (`from a import P`, `from b import P` re-exporting a's) is fine;
+    // two different ones cannot share the name.
+    if (auto existing = importedNameToSource.find(localName);
+        existing != importedNameToSource.end() && !Stdlib::isPrelude(existing->second.first) &&
+        existing->second != std::make_pair(sourcePath, sourceName)) {
+      recoverFromTypeError(TypeCheckError(
+          localSpan,
+          "`{}` is already imported from `{}`, and names something else there: import one of "
+          "them under another name (`from ... import {} as ...`)",
+          localName, getBasename(existing->second.first), name));
+      continue;
+    }
     addImportSymbol(localName, localSpan);
-    importedNameToSource[localName] = std::make_pair(resolvedPath, name);
-    insertImportedVariableAlias(resolvedPath, name, localName);
+    importedNameToSource[localName] = std::make_pair(sourcePath, sourceName);
+    insertImportedVariableAlias(sourcePath, sourceName, localName);
   }
   return result;
+}
+
+auto Typechecker::canonicalImportSource(std::pair<std::string, std::string> source)
+    -> std::pair<std::string, std::string> {
+  // Follow `export Name` chains (a module may re-export what another one re-exported) to the
+  // module declaring the name: importing it from there is the same as importing it from here.
+  for (int depth = 0; depth < MAX_RE_EXPORT_CHAIN; ++depth) {
+    SymbolTable* moduleScope = getOrTypecheckImport(source.first);
+    if (moduleScope == nullptr) {
+      return source;
+    }
+    const std::pair<std::string, std::string>* next = nullptr;
+    for (Value* symbol : moduleScope->getSymbols()) {
+      if (symbol != nullptr && symbol->getName() == source.second && symbol->isExported() &&
+          !symbol->getReExportSource().first.empty()) {
+        next = &symbol->getReExportSource();
+        break;
+      }
+    }
+    if (next == nullptr) {
+      return source;
+    }
+    source = *next;
+  }
+  return source;
+}
+
+auto Typechecker::visit(const ReExport* node) -> std::unique_ptr<lesma::Value> {
+  if (!declarationPass) {
+    return nullptr;
+  }
+  if (currentFunction != nullptr || scope != rootScope.get()) {
+    throw TypeCheckError(node->getSpan(), "`export Name` is only allowed at the top level");
+  }
+  for (const ImportedNameBinding& binding : node->getNames()) {
+    try {
+      reExportImportedName(binding);
+    } catch (const TypeCheckError& err) {
+      recoverFromTypeError(err);
+    }
+  }
+  return nullptr;
+}
+
+auto Typechecker::reExportImportedName(const ImportedNameBinding& binding) -> void {
+  const std::string& name = binding.name;
+  const std::string& exported = binding.alias.empty() ? name : binding.alias;
+  llvm::SMRange const span = binding.alias.empty() ? binding.nameSpan : binding.aliasSpan;
+  if (!reExportedNames.insert(exported).second) {
+    throw TypeCheckError(span, "`{}` is already exported", exported);
+  }
+  auto source = importedNameToSource.find(name);
+  if (source == importedNameToSource.end()) {
+    if (importAliasToPath.contains(name)) {
+      throw TypeCheckError(binding.nameSpan,
+                           "`{}` is a module: export the names you want from it (`from ... import "
+                           "Name`, then `export Name`)",
+                           name);
+    }
+    if (Value* own = rootScope->lookup(name); own != nullptr) {
+      throw TypeCheckError(binding.nameSpan,
+                           "`{}` is declared in this file: write `export` on its declaration; "
+                           "`export {}` is for names imported from another module",
+                           name, name);
+    }
+    throw TypeCheckError(binding.nameSpan,
+                         "`{}` is not in scope: import it first (`from \"file.les\" import {}`)",
+                         name, name);
+  }
+  // The exported name must not mean something else here.
+  for (Value* existing : rootScope->getSymbols()) {
+    if (existing != nullptr && existing->getName() == exported && existing->isExported() &&
+        existing->getDeclarationFilePath() == mainFilePath) {
+      throw TypeCheckError(span, "`{}` is already exported by its declaration in this file",
+                           exported);
+    }
+  }
+  SymbolTable* sourceScope = getOrTypecheckImport(source->second.first);
+  if (sourceScope == nullptr) {
+    return;
+  }
+  const std::string& sourceName = source->second.second;
+  // Uses the import: the import is not "unused".
+  for (Value* stub : rootScope->getSymbols()) {
+    if (stub != nullptr && stub->getName() == name &&
+        stub->getCategory() == ValueCategory::MODULE_SYMBOL) {
+      stub->setUsed(true);
+    }
+  }
+  std::vector<Value*> originals;
+  for (Value* symbol : sourceScope->getSymbols()) {
+    if (symbol != nullptr && symbol->getName() == sourceName && symbol->isExported() &&
+        symbol->getCategory() != ValueCategory::MODULE_SYMBOL &&
+        SymbolTable::isReachableByBareName(symbol)) {
+      originals.push_back(symbol);
+    }
+  }
+  if (originals.empty()) {
+    throw TypeCheckError(binding.nameSpan, "`{}` is not exported by `{}`", sourceName,
+                         getBasename(source->second.first));
+  }
+  for (Value* original : originals) {
+    if (original->getDeclarationKind() == ValueDeclarationKind::VARIABLE) {
+      // The importer's own alias of the variable (insertImportedVariableAlias), now exported:
+      // reads and writes through this module reach the one variable.
+      Value* alias = nullptr;
+      for (Value* candidate : rootScope->getSymbols()) {
+        if (candidate != nullptr && candidate->getName() == exported &&
+            candidate->getDeclarationKind() == ValueDeclarationKind::VARIABLE) {
+          alias = candidate;
+        }
+      }
+      if (alias == nullptr) {
+        auto clone =
+            newStorageSymbol(original->getDeclaredName(), original->getType(),
+                             ValueDeclarationKind::VARIABLE, original->getDeclarationSpan());
+        clone->renameAsReExport(exported);
+        clone->setMutable(original->getMutability());
+        clone->setDeclarationFilePath(original->getDeclarationFilePath());
+        alias = clone.get();
+        rootScope->insertSymbol(std::move(clone));
+      }
+      alias->setExported(true);
+      alias->setReExportSource(source->second.first, sourceName);
+      continue;
+    }
+    // Classes, enums, traits, type aliases and every overload of a function: the same types, so
+    // a value of the type is the same whichever module named it.
+    auto copy = std::make_unique<Value>(*original);
+    copy->renameAsReExport(exported);
+    copy->setExported(true);
+    copy->setReExportSource(source->second.first, sourceName);
+    if (copy->getCategory() == ValueCategory::TYPE_SYMBOL && copy->getType() != nullptr) {
+      rootScope->insertTypeRef(exported, copy->getType());
+    }
+    rootScope->insertSymbol(std::move(copy));
+  }
 }
 
 } // namespace lesma

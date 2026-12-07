@@ -1,0 +1,4 @@
+// A different class with the same name as shapes.les's.
+export class Param {
+  let id: int
+}

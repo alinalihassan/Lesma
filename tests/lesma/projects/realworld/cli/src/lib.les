@@ -2,6 +2,9 @@ import textkit
 from textkit.table import Table
 from "param.les" import Param, Kind
 
+// A parameter's declaration and its kind, for code that builds or inspects them.
+export Param, Kind
+
 // What a command line was parsed into: read it in a command's handler.
 export class Matches {
   // The commands that were named, from the program down: `["todo", "add"]`.

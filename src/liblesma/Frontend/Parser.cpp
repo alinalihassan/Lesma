@@ -2175,7 +2175,7 @@ auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType
 }
 
 auto Parser::parseExport() -> std::unique_ptr<Statement> {
-  consume(TokenType::EXPORT);
+  Token const* exportToken = consume(TokenType::EXPORT);
 
   if (inClass) {
     error(peek(), "Cannot export class members");
@@ -2183,16 +2183,39 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
 
   skipNewlines();
 
+  // `export Name, Other as Alias`: names already in scope.
+  if (check(TokenType::IDENTIFIER) && !atFunctionDeclaration()) {
+    return parseReExport(exportToken);
+  }
   if (!checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::TRAIT,
                 TokenType::TYPE, TokenType::LET, TokenType::VAR>() &&
       !atFunctionDeclaration()) {
-    error(peek(), "Can only export functions, classes, enums, traits, type aliases, and variables");
+    error(peek(), "Can only export functions, classes, enums, traits, type aliases, variables, "
+                  "and names already in scope (`export Name`)");
   }
 
   isExported = true;
   std::unique_ptr<Statement> statement = parseStatement(true);
   isExported = false;
   return statement;
+}
+
+auto Parser::parseReExport(Token const* exportToken) -> std::unique_ptr<Statement> {
+  std::vector<ImportedNameBinding> names;
+  llvm::SMRange span = exportToken->span;
+  do {
+    Token const* nameToken = consume(TokenType::IDENTIFIER, "Expected a name to export");
+    ImportedNameBinding binding{.name = nameToken->lexeme, .nameSpan = nameToken->span};
+    span = llvm::SMRange{span.Start, nameToken->span.End};
+    if (advanceIfMatchAny<TokenType::AS>()) {
+      Token const* aliasToken = consume(TokenType::IDENTIFIER, "Expected the exported name");
+      binding.alias = aliasToken->lexeme;
+      binding.aliasSpan = aliasToken->span;
+      span = llvm::SMRange{span.Start, aliasToken->span.End};
+    }
+    names.push_back(std::move(binding));
+  } while (advanceIfMatchAny<TokenType::COMMA>());
+  return std::make_unique<ReExport>(span, std::move(names));
 }
 
 auto Parser::parseImport() -> std::unique_ptr<Statement> {

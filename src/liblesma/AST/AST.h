@@ -39,6 +39,7 @@ enum class ASTKind : std::uint8_t {
   Compound,
   Enum,
   Import,
+  ReExport,
   TypeAlias,
   VarDecl,
   If,
@@ -630,6 +631,29 @@ public:
       -> std::string override {
     return fmt::format("{}: {} as {} from {}\n", treeLabel(srcMgr, prefix, isTail, "Import"),
                        target, alias, moduleName ? "module" : "file");
+  }
+};
+
+/** `export Name, Other as Alias`: names already in scope (imported) become part of this module's
+ *  interface, as if declared here. The typechecker checks each one names an import. */
+class ReExport : public Node<ReExport, Statement, ASTKind::ReExport> {
+  /** `name` is what is in scope, `alias` (when not empty) the name importers see. */
+  std::vector<ImportedNameBinding> names;
+
+public:
+  ReExport(llvm::SMRange loc, std::vector<ImportedNameBinding> names)
+      : Node(loc), names(std::move(names)) {}
+
+  [[nodiscard]] auto getNames() const -> const std::vector<ImportedNameBinding>& { return names; }
+
+  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
+      -> std::string override {
+    std::vector<std::string> spelled;
+    for (const ImportedNameBinding& binding : names) {
+      spelled.push_back(binding.alias.empty() ? binding.name : binding.name + " as " + binding.alias);
+    }
+    return fmt::format("{}: {}\n", treeLabel(srcMgr, prefix, isTail, "ReExport"),
+                       llvm::join(spelled, ", "));
   }
 };
 

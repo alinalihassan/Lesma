@@ -64,6 +64,10 @@ auto discoverExportedTopLevelNames(const std::string& absolutePath) -> ExportDis
         for (Literal* lit : vd->getVarLiterals()) {
           out.push_back(lit->getValue());
         }
+      } else if (auto* re = llvm::dyn_cast_if_present<ReExport>(stmt)) {
+        for (const ImportedNameBinding& binding : re->getNames()) {
+          out.push_back(binding.alias.empty() ? binding.name : binding.alias);
+        }
       }
     }
 

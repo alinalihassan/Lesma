@@ -1659,6 +1659,47 @@ auto Codegen::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
   return result;
 }
 
+auto Codegen::visit(const ReExport* node) -> std::unique_ptr<lesma::Value> {
+  // The imports above put the names in this module's scope (exposeImportedSymbols); exported,
+  // the modules importing this one see them as its own (same mangled names, same types).
+  for (const ImportedNameBinding& binding : node->getNames()) {
+    for (Value* symbol : scope->getSymbols()) {
+      // A class's methods (its constructor too) go with it.
+      if (symbol != nullptr && symbol->getType() != nullptr &&
+          symbol->getType()->is(BaseType::TY_FUNCTION) &&
+          MangleUtils::isMethod(symbol->getMangledName()) &&
+          methodClassName(symbol->getMangledName()) == binding.name) {
+        symbol->setExported(true);
+        continue;
+      }
+      if (symbol == nullptr || symbol->getName() != binding.name ||
+          symbol->getCategory() == ValueCategory::MODULE_SYMBOL) {
+        continue;
+      }
+      // A variable is exported as the symbol exposeImportedSymbols bound to the declaring
+      // module's global; the typechecker's alias of it (exported for the typechecker, no storage)
+      // must not be exposed to importers too.
+      if (symbol->getDeclarationKind() == ValueDeclarationKind::VARIABLE &&
+          symbol->getLlvmValue() == nullptr) {
+        symbol->setExported(false);
+        continue;
+      }
+      if (binding.alias.empty()) {
+        symbol->setExported(true);
+        continue;
+      }
+      auto renamed = std::make_unique<Value>(*symbol);
+      renamed->renameAsReExport(binding.alias);
+      renamed->setExported(true);
+      if (renamed->getCategory() == ValueCategory::TYPE_SYMBOL && renamed->getType() != nullptr) {
+        scope->insertTypeRef(binding.alias, renamed->getType());
+      }
+      scope->insertSymbol(std::move(renamed));
+    }
+  }
+  return nullptr;
+}
+
 auto Codegen::visit(const TypeAlias* /*node*/) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   // Type aliases are compile-time only.

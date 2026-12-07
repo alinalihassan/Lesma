@@ -282,7 +282,8 @@ void Typechecker::diagnoseUnusedNonExportedClassMembers(const Class* classNode) 
     return;
   }
   for (VarDecl* field : classNode->getFields()) {
-    if (field->isExported()) {
+    // A field of an exported class is part of the module's interface, as its methods are.
+    if (field->isExported() || classNode->isExported()) {
       continue;
     }
     Value* vs = field->getResolvedSymbol();

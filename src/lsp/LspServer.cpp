@@ -1161,6 +1161,26 @@ auto resolveImportedSymbol(AnalysisResult& result, const AnalysisView& analysis,
   if (resolved == nullptr) {
     return std::nullopt;
   }
+  // A name the module re-exports (`export Name`) is declared where it was imported from.
+  if (const auto& [sourcePath, sourceName] = resolved->getReExportSource();
+      !sourcePath.empty() && normalizePath(sourcePath) != normalizePath(modulePath)) {
+    if (std::optional<ResolvedSymbol> original =
+            resolveImportedSymbol(result, analysis, sourcePath, sourceName, offset, id)) {
+      return original;
+    }
+  }
+  if (resolved->getCategory() == ValueCategory::MODULE_SYMBOL &&
+      target->importedNameToSource != nullptr) {
+    if (auto it = target->importedNameToSource->find(symbolName);
+        it != target->importedNameToSource->end() &&
+        normalizePath(it->second.first) != normalizePath(modulePath)) {
+      if (std::optional<ResolvedSymbol> original =
+              resolveImportedSymbol(result, analysis, it->second.first, it->second.second, offset,
+                                    id)) {
+        return original;
+      }
+    }
+  }
   return ResolvedSymbol{.value = resolved, .owner = *target};
 }
 

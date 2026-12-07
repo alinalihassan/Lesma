@@ -221,6 +221,8 @@ class Typechecker final : public ASTVisitor {
   ImportAliasMap importAliasToPath;
   /** Named import/local binding -> (absolute path, exported name). */
   ImportedNameSourceMap importedNameToSource;
+  /** The names `export Name` statements of this module made part of its interface. */
+  std::unordered_set<std::string> reExportedNames;
   /** Cache of fully analyzed imported modules for import-aware symbol resolution: the modules
    *  this one imports (directly or via the implicit stdlib). */
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModuleCache;
@@ -269,6 +271,13 @@ class Typechecker final : public ASTVisitor {
   void markImportNameStubUsedForQualifiedAccess(const std::string& modulePath,
                                                 const std::string& exportedName);
   void checkUnusedBindingsInScope(SymbolTable* blockScope);
+  /** `export Name as Alias`: the module's interface gains exported copies of what \p name names
+   * in the module it was imported from (same types and declaration sites). */
+  auto reExportImportedName(const ImportedNameBinding& binding) -> void;
+  /** (module, name) imported, or, for a name that module re-exports, where it is declared. */
+  auto canonicalImportSource(std::pair<std::string, std::string> source)
+      -> std::pair<std::string, std::string>;
+  static constexpr int MAX_RE_EXPORT_CHAIN = 64;
   /** `return [code]` outside any function: allowed only in the program's entry file. */
   auto checkTopLevelReturn(const Return* node) -> std::unique_ptr<lesma::Value>;
   /** A module variable may not share its name with a type the module declares. */
@@ -993,6 +1002,7 @@ public:
   auto visit(const While* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const ForIn* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Import* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ReExport* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Enum* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Class* node) -> std::unique_ptr<lesma::Value> override;

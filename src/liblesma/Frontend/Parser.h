@@ -220,6 +220,7 @@ private:
                                 bool declaresInheritanceOverload = false,
                                 bool methodIsStatic = false) -> std::unique_ptr<Statement>;
   auto parseExport() -> std::unique_ptr<Statement>;
+  auto parseReExport(Token const* exportToken) -> std::unique_ptr<Statement>;
   auto parseImport() -> std::unique_ptr<Statement>;
   auto parseTypeAlias() -> std::unique_ptr<Statement>;
   auto parseClass() -> std::unique_ptr<Statement>;

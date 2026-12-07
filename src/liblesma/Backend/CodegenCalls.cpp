@@ -83,7 +83,7 @@ auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std:
   // As makeCallableSignatureKey of the parameters after a method's `self`. A free function's
   // first parameter counts: without it `print<T>(value: T)` and `print<T>(value: T?)` shared a
   // key, so a call of one instantiated the other.
-  std::string key = symbol->getName();
+  std::string key = symbol->getDeclaredName();
   std::vector<lesma::Field*> const fields = callableType->getFields();
   size_t const first =
       !fields.empty() && fields.front() != nullptr && fields.front()->name == "self" ? 1U : 0U;

@@ -1,0 +1,4 @@
+// A module is not a name to re-export: its names are.
+import "../success/reexport/shapes.les" as shapes
+
+export shapes

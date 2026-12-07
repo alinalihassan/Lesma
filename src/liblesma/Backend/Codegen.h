@@ -1100,6 +1100,9 @@ protected:
   auto visit(const While* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const ForIn* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Import* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ReExport* node) -> std::unique_ptr<lesma::Value> override;
+  /** The class a method's mangled name names (`m=>Param::new...` -> `Param`); empty if none. */
+  [[nodiscard]] static auto methodClassName(const std::string& mangledMethod) -> std::string;
   auto visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Enum* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Class* node) -> std::unique_ptr<lesma::Value> override;

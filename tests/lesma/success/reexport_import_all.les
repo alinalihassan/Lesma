@@ -1,0 +1,8 @@
+// `from m import *` brings in what `m` re-exports, too.
+from "reexport/api.les" import *
+
+let p = Param("all")
+print(p.label())
+print(wrap("w"))
+print(head([7, 8]))
+print(version)
