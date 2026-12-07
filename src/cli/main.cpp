@@ -94,6 +94,30 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       }
     }
   }
+  // `--color=auto|always|never` (or `--color X`) applies to every subcommand and to what is
+  // printed before CLI11 runs, so it is taken here; the program's own arguments are already split
+  // off.
+  std::vector<char*> withoutColor(argv, argv + 1);
+  for (int i = 1; i < argc; ++i) {
+    std::string_view arg(argv[i]);
+    if (arg == "--") {
+      withoutColor.insert(withoutColor.end(), argv + i, argv + argc);
+      break;
+    }
+    if (arg != "--color" && !arg.starts_with("--color=")) {
+      withoutColor.push_back(argv[i]);
+      continue;
+    }
+    arg = arg == "--color" ? (i + 1 < argc ? std::string_view(argv[++i]) : "") : arg.substr(8);
+    if (auto choice = TerminalColor::parseChoice(arg)) {
+      TerminalColor::choose(*choice);
+    } else {
+      lesma::print(LogType::ERROR, "--color: {} is not one of auto, always, never\n", arg);
+      exitNow(1);
+    }
+  }
+  argc = static_cast<int>(withoutColor.size());
+  argv = withoutColor.data();
   // `-d` takes any number of values, which made it swallow what followed (`lesma run -d ir
   // app.les` read the file as a value): its values are taken here, only as long as they are
   // debug options, and CLI11 sees a plain flag.
@@ -151,6 +175,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   bool release = false;
   bool emitDebugInfo = false;
   bool suppressWarnings = false;
+  bool dependencyWarnings = false;
   bool arcDebug = false;
   bool arcTrace = false;
   bool timePasses = false;
@@ -160,6 +185,10 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   CLI::App app{"Lesma programming language", "lesma"};
   app.set_version_flag("-v,--version", LESMA_VERSION, "Print the Lesma version");
   app.set_help_all_flag("-s,--subcommands", "Expand help to show subcommand flags and options");
+  std::string colorUnused; // --color is parsed above; declared for --help
+  app.add_option("--color", colorUnused,
+                 "Color the compiler's messages: auto (when the stream is a terminal and NO_COLOR "
+                 "is unset; the default), always or never");
 
   CLI::App* run = app.add_subcommand("run", "Run source code");
   CLI::App* compile = app.add_subcommand("compile", "Compile source code");
@@ -246,7 +275,10 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
     addFlag(sub, "-g,--debug-info", emitDebugInfo,
             "Emit LLVM debug metadata (use with -d ir to print; compile also emits DWARF, best "
             "without --release)");
-    addFlag(sub, "--no-warnings", suppressWarnings, "Do not print compiler warnings to stderr");
+    addFlag(sub, "--no-warnings", suppressWarnings, "Do not print compiler warnings");
+    addFlag(sub, "--dependency-warnings", dependencyWarnings,
+            "Also print warnings in the files of the project's dependencies (path dependencies "
+            "included; hidden by default)");
 #ifndef NDEBUG
     addFlag(sub, "--arc-debug", arcDebug,
             "Emit debug-only ARC live-object diagnostics in generated code");
@@ -370,6 +402,9 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       }
       if (packages != nullptr && !suppressWarnings) {
         for (const auto& package : packages->allPackages()) {
+          if (package.get() != &packages->root() && !dependencyWarnings) {
+            continue; // a dependency's manifest is its author's business, like its code
+          }
           for (const std::string& field : package->manifest.unknownFields) {
             lesma::print(LogType::WARNING, "{}: unknown field \"{}\" is ignored\n",
                          package->manifest.path.string(), field);
@@ -408,6 +443,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .release = release,
       .emitDebugInfo = emitDebugInfo,
       .suppressWarnings = suppressWarnings,
+      .dependencyWarnings = dependencyWarnings,
       .arcDebug = arcDebug,
       .arcTrace = arcTrace,
       .timePasses = timePasses,
@@ -453,6 +489,7 @@ auto main(int argc, char** argv) -> int {
       .profile = options->release ? BuildProfile::Release : BuildProfile::Debug,
       .emitDebugInfo = options->emitDebugInfo,
       .suppressWarnings = options->suppressWarnings,
+      .dependencyWarnings = options->dependencyWarnings,
       .arcDebug = options->arcDebug,
       .arcTrace = options->arcTrace,
       .timePasses = options->timePasses,

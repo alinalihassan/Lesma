@@ -217,11 +217,12 @@ auto ProjectPackages::installLocked(const Lockfile& lockfile) -> void {
       list += "\n  " + package;
     }
     throw PackageError(PackageErrorKind::Offline,
-                       fmt::format("{} package{} of {} not in the package store ({}), and "
+                       fmt::format("{} package{} in {} {} not in the package store ({}), and "
                                    "--offline does not download:{}\nRun `lesma install` online "
                                    "first.",
-                                   missing.size(), missing.size() == 1 ? " is" : "s are",
-                                   Lockfile::FILE_NAME, store().root().string(), list));
+                                   missing.size(), missing.size() == 1 ? "" : "s",
+                                   Lockfile::FILE_NAME, missing.size() == 1 ? "is" : "are",
+                                   store().root().string(), list));
   }
 }
 

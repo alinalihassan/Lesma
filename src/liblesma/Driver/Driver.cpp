@@ -16,6 +16,8 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/TimeProfiler.h>
+#include <llvm/Support/Timer.h>
+#include <llvm/Support/raw_ostream.h>
 
 #include <fmt/format.h>
 
@@ -28,6 +30,7 @@
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Driver/AnalysisResult.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
 #include "liblesma/Typecheck/Typechecker.h"
@@ -50,16 +53,40 @@ void lesma::Driver::displayWarnings(const lesma::AnalysisResult& result) {
     return;
   }
   for (const auto& d : result.diagnostics) {
-    if (d.severity != lesma::AnalysisDiagnosticSeverity::Warning) {
+    if (d.severity != lesma::AnalysisDiagnosticSeverity::Warning ||
+        isDependencyWarning(result, d)) {
       continue;
     }
     lesma::showAnalysisDiagnostic(result, d, false);
   }
 }
 
+auto lesma::Driver::isDependencyWarning(const lesma::AnalysisResult& result,
+                                        const lesma::AnalysisDiagnostic& d) -> bool {
+  // Only a program built in a project has packages; loose files pay nothing here.
+  if (result.packages == nullptr || result.dependencyWarnings) {
+    return false;
+  }
+  llvm::SourceMgr* mgr = nullptr;
+  unsigned bufferId = 0;
+  std::string path;
+  resolveAnalysisDiagnosticSource(result, d, mgr, bufferId, path);
+  // The span decides the file (showInline shows it against the buffer that holds it).
+  if (mgr != nullptr && d.span.Start.isValid()) {
+    unsigned const owner = mgr->FindBufferContainingLoc(d.span.Start);
+    if (owner != 0U) {
+      path = mgr->getMemoryBuffer(owner)->getBufferIdentifier().str();
+    }
+  }
+  const Package* package = result.packages->packageContaining(path);
+  return package != nullptr && package != &result.packages->root();
+}
+
 auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> AnalysisResult {
   AnalysisResult result;
   result.suppressWarnings = options->suppressWarnings;
+  result.dependencyWarnings = options->dependencyWarnings;
+  result.packages = options->packages;
   bool const buildIndex = options->buildIndex;
   result.mainFilePath =
       options->sourceType == SourceType::FILE ? options->source : options->implicitFilePath;
@@ -208,8 +235,24 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
   if (!timeTraceFile.empty()) {
     llvm::timeTraceProfilerInitialize(TIME_TRACE_GRANULARITY_US, "lesma");
   }
+  // A program run by the JIT runs in this process: if it calls `exit`, compileProgram never
+  // returns, so what was asked for is reported from the JIT's `exit` instead
+  // (Codegen::exitFromJitProgram). Not earlier, before the program starts: the run's own time
+  // ("Execution", its trace event) belongs in the report.
+  bool const reportsSomething = options->timer || !timeTraceFile.empty() || options->timePasses;
+  if (jit && reportsSomething) {
+    pendingExitReport = ExitReport{.timer = &timer, .timeTraceFile = timeTraceFile};
+    Codegen::setJitExitHook(reportAtExit);
+  }
   int const exitCode = compileProgram(std::move(options), jit, timer);
-  if (!timeTraceFile.empty()) {
+  pendingExitReport.reset();
+  reportCompilation(timer, timeTraceFile);
+  llvm::llvm_shutdown();
+  return exitCode;
+}
+
+auto Driver::reportCompilation(Timer& timer, const std::string& timeTraceFile) -> void {
+  if (!timeTraceFile.empty() && llvm::timeTraceProfilerEnabled()) {
     if (llvm::Error err = llvm::timeTraceProfilerWrite(timeTraceFile, timeTraceFile)) {
       lesma::print(LogType::ERROR, "Could not write the time trace: {}\n",
                    llvm::toString(std::move(err)));
@@ -219,9 +262,29 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
   if (llvm::TimePassesIsEnabled) {
     llvm::reportAndResetTimings(); // code generation (legacy pass manager) timers
   }
-  llvm::llvm_shutdown();
   timer.printReport();
-  return exitCode;
+}
+
+void Driver::reportAtExit() {
+  if (!pendingExitReport) {
+    return;
+  }
+  ExitReport const report = *pendingExitReport;
+  pendingExitReport.reset();
+  // The program's `exit` ends "Execution" (and its trace event) here. The trace is per thread:
+  // an `exit` called on one of the program's worker threads cannot write it.
+  report.timer->finishOpenMeasurements();
+  if (!report.timeTraceFile.empty() && !llvm::timeTraceProfilerEnabled()) {
+    lesma::print(LogType::ERROR, "Could not write the time trace: the program exited from a "
+                                 "thread of its own\n");
+  }
+  reportCompilation(*report.timer, report.timeTraceFile);
+  if (llvm::TimePassesIsEnabled) {
+    // The optimizer's timers, which llvm_shutdown would print (the process is exiting: shutting
+    // LLVM down here would run its destructors twice).
+    llvm::TimerGroup::printAll(llvm::errs());
+  }
+  std::fflush(stdout);
 }
 
 auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, Timer& timer)

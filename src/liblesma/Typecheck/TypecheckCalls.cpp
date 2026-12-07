@@ -2128,6 +2128,7 @@ auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
       throw TypeCheckError(node->getSpan(), "Expected method call after dot on trait value");
     }
     std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+    registerTraitOfType(base);
     Type* retType = resolveMethodReturnType(base, fc->getName(), argTypes, node->getSpan());
     if (retType == nullptr) {
       throw TypeCheckError(node->getSpan(), "Method '{}' not found on trait '{}'", fc->getName(),

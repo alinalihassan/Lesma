@@ -707,6 +707,10 @@ auto Codegen::reportUsedUncompilableSpecializations() -> void {
 }
 
 auto Codegen::exitFromJitProgram(int64_t code) -> void {
+  std::fflush(nullptr); // the program's output first, then what the hook reports
+  if (jitExitHook != nullptr) {
+    jitExitHook();
+  }
   std::fflush(nullptr);
   std::_Exit(static_cast<int>(code));
 }

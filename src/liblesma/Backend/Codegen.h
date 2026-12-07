@@ -561,6 +561,9 @@ private:
   std::unordered_map<unsigned, llvm::DIFile*> diFileByBufferId;
 
 public:
+  /** Called when a program run by the JIT calls `exit` (which ends the process without returning
+   *  to the Driver), before its output is flushed; null: nothing. */
+  static auto setJitExitHook(void (*hook)()) -> void { jitExitHook = hook; }
   /** Codegen lowers a module using the semantic scope and type cache produced
    * by the typechecker. */
   /** \p program is null for the main module (which then owns the program state, with \p imports
@@ -738,8 +741,10 @@ protected:
    *  the first time the JIT looks up one of its functions, so importing a module that could call
    *  it (`requests` and libcurl) costs nothing unless the program does. */
   class ExternLibraryGenerator;
-  /** `exit` for JIT-ed programs: flush stdio and _Exit, skipping the compiler's destructors. */
+  /** `exit` for JIT-ed programs: run jitExitHook, flush stdio and _Exit, skipping the compiler's
+   *  destructors. */
   [[noreturn]] static auto exitFromJitProgram(int64_t code) -> void;
+  static inline void (*jitExitHook)() = nullptr;
   /** File of the objects of stdlib module \p canonicalPath imported under \p alias (symbols are
    *  mangled with it) in \c stdlibObjectDir, or nullopt when the stdlib's objects are not used.
    *  Named after the sources it is built from (the module, the prelude and the modules it

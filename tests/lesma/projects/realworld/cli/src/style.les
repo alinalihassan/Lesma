@@ -1,5 +1,8 @@
-// ANSI styles for terminal output. `enabled` turns them all off (for pipes and tests).
-export var enabled = true
+// ANSI styles for terminal output: on when stdout is a terminal and NO_COLOR is unset (see
+// os.useColor); `enabled = false` turns them all off.
+import os
+
+export var enabled = os.useColor(os.Stream.Stdout)
 
 func paint(code: str, text: str) -> str {
   if not enabled {

@@ -1,6 +1,5 @@
 import cli
 import cli.style
-from cli.param import Param
 from textkit.table import Table
 from "store.les" import Store, Item
 
