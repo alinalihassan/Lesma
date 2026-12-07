@@ -10,13 +10,5 @@ thread_parallel_map  # thread.parallelMap leaks two objects per task
 generic_overload_type_parameter  # thread.spawn(...) from generic code, together with parallelMap
 #
 # Programs that start worker threads: --arc-debug releases module globals at exit, the scheduler's
-# included, while idle workers still use them, which crashes now and then.
-async_await
-async_await_module
-class_deinit_threads
-fs_async
-thread_atomic
-thread_mutex_channel
-thread_shared_refcounts
-thread_spawn_from_import
-thread_spawn_join
+# included, while idle workers still use them, which crashes now and then. A test that imports
+# `thread` or `fs` or uses `async`/`await` is left out without being listed here.

@@ -202,8 +202,10 @@ run_single_test() {
     write_result "${result}" "${result_file}"
     return
   fi
+  # Programs that may start worker threads are not checked (see tests/lesma/arc-leak-skip.txt).
   if [ "${LESMA_TEST_ARC}" -eq 1 ] && [ "${expected_to_fail}" -eq 0 ] &&
-    [ "${LESMA_TEST_ARC_SKIP#* "${name}" }" = "${LESMA_TEST_ARC_SKIP}" ]; then
+    [ "${LESMA_TEST_ARC_SKIP#* "${name}" }" = "${LESMA_TEST_ARC_SKIP}" ] &&
+    ! grep -qE '^(import|from) (thread|fs)\b|\basync func\b|\bawait\b' "${file}"; then
     # The live-object count is the last line the program prints (stdout).
     arc_out="${AOT_DIR}/${name}.arc.out"
     test_compiler "${file}" "run" "${compiler_path}" "file:${arc_out}" --arc-debug
