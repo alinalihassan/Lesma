@@ -1,30 +1,18 @@
+import platform
+from platform import OS
+
 func extern usleep(usec: int)
 
 func extern clock_gettime(clockId: int32, ts: *int8) -> int32
 
-func extern uname(buf: *int8) -> int32
-
 func extern free(ptr: *int8)
 
-func extern strcmp(a: cstr, b: cstr) -> int32
-
-// CLOCK_MONOTONIC differs between platforms (6 on Darwin, 1 on Linux); resolved once by uname.
-var monotonicClockId: int32 = -1 as int32
-
+// CLOCK_MONOTONIC differs between platforms: 6 on Darwin, 1 on Linux and WebAssembly.
 func monotonicClock() -> int32 {
-  if monotonicClockId < 0 as int32 {
-    var id: int32 = 1 as int32
-    // struct utsname is 5 x 256 bytes on macOS (5 x 65 on Linux).
-    let buf = calloc(2048, 1)
-    if uname(buf) == 0 as int32 {
-      if strcmp(buf as cstr, "Darwin") == 0 as int32 {
-        id = 6 as int32
-      }
-    }
-    free(buf)
-    monotonicClockId = id
+  if platform.os == OS.MacOS {
+    return 6 as int32
   }
-  return monotonicClockId
+  return 1 as int32
 }
 
 // Reads a clock as (seconds, nanoseconds). timespec is two 64-bit fields on both platforms.

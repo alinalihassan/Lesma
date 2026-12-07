@@ -2,6 +2,10 @@
 // other programs.
 
 // Defined by the program's main module (the compiler saves main's argc/argv).
+// Imported under another name: this module's own `platform()` takes that one.
+import platform as target
+from platform import OS
+
 func extern __lesma_argc() -> int
 
 func extern __lesma_argv() -> *int8
@@ -52,14 +56,12 @@ export class ProcessResult impl Display {
   }
 }
 
-// uname's fields are fixed-size strings: 256 bytes each on macOS, 65 on Linux. Both start with
-// sysname, so it tells the two layouts apart.
+// uname's fields are fixed-size strings: 256 bytes each on macOS, 65 on Linux.
 func unameField(index: int) -> str {
   var buf = calloc(2048, 1)
   uname(buf)
-  let sysname = str(buf as cstr)
   var width: int = 65
-  if sysname == "Darwin" {
+  if target.os == OS.MacOS {
     width = 256
   }
   let field = str((buf as int + index * width) as cstr)
@@ -155,14 +157,16 @@ export func pid() -> int {
 }
 
 /**
- * The operating system: "macos", "linux", or the lowercase kernel name elsewhere.
+ * The operating system the program is compiled for: "macos", "linux", "windows" or "wasm". The
+ * `platform` module has the same as values known while compiling (`platform.os`).
  */
 export func platform() -> str {
-  let sysname = unameField(0)
-  if sysname == "Darwin" {
-    return "macos"
+  return match target.os {
+    OS.MacOS => "macos"
+    OS.Linux => "linux"
+    OS.Windows => "windows"
+    OS.Wasm => "wasm"
   }
-  return sysname.toLower()
 }
 
 /**
@@ -189,7 +193,7 @@ export func hostname() -> str {
 export func cpuCount() -> int {
   // _SC_NPROCESSORS_ONLN
   var name: int32 = 84 as int32
-  if platform() == "macos" {
+  if target.os == OS.MacOS {
     name = 58 as int32
   }
   let n = sysconf(name)

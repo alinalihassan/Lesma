@@ -1,6 +1,8 @@
 // TCP sockets (client and server) and host name resolution, on the C socket API. macOS and Linux
-// lay some structs out differently and number some constants differently; `isMac()` picks.
-from os import platform
+// lay some structs out differently and number some constants differently; `platform.os` picks,
+// while compiling.
+import platform
+from platform import OS
 
 func extern getaddrinfo(node: cstr, service: cstr, hints: *int8, res: *int) -> int32
 
@@ -38,24 +40,19 @@ func extern signal(sig: int32, handler: *int8) -> *int8
 
 func extern free(ptr: *int8)
 
-// 0: not known yet, 1: macOS, 2: elsewhere (Linux).
-var platformKind: int = 0
+var sigpipeIgnored: bool = false
 
-func isMac() -> bool {
-  if platformKind == 0 {
-    platformKind = 2
-    if platform() == "macos" {
-      platformKind = 1
-    }
-    // Writing to a socket the peer closed raises SIGPIPE, which would kill the program; report
-    // the failed write instead (Python does the same).
+// Writing to a socket the peer closed raises SIGPIPE, which would kill the program; report the
+// failed write instead (Python does the same). Done once, when the first stream is made.
+func ignoreSigpipe() {
+  if not sigpipeIgnored {
+    sigpipeIgnored = true
     signal(13 as int32, 1 as *int8)
   }
-  return platformKind == 1
 }
 
 func solSocket() -> int32 {
-  if isMac() {
+  if platform.os == OS.MacOS {
     return 65535 as int32
   }
   return 1 as int32
@@ -75,7 +72,7 @@ func writeInt32(base: *int8, offset: int, value: int) {
 
 // struct addrinfo: ai_addr is at byte 32 on macOS (after ai_canonname), 24 on Linux.
 func addrinfoAddress(info: *int8) -> *int8 {
-  if isMac() {
+  if platform.os == OS.MacOS {
     return readPointer(info, 32)
   }
   return readPointer(info, 24)
@@ -136,7 +133,7 @@ func setTimeoutOption(fd: int32, seconds: float) -> bool {
   *((tv as int + 8) as *int) = micros
   var receive: int32 = 20 as int32
   var sending: int32 = 21 as int32
-  if isMac() {
+  if platform.os == OS.MacOS {
     receive = 4102 as int32
     sending = 4101 as int32
   }
@@ -223,6 +220,7 @@ export class TcpStream impl Display {
 
   /** Wraps a connected socket descriptor. */
   func new(fd: int) {
+    ignoreSigpipe()
     self.fd = fd as int32
     self.pending = []
   }
@@ -405,7 +403,7 @@ export class TcpStream impl Display {
     if getpeername(self.fd, addr, &len) == 0 as int32 {
       let family = __cstr_byte_at(addr as cstr, 1) as int
       var fam: int = family
-      if not isMac() {
+      if platform.os != OS.MacOS {
         fam = __cstr_byte_at(addr as cstr, 0) as int
       }
       out = "${formatAddress(fam, addr)}:${addressPort(addr)}"
@@ -548,7 +546,7 @@ export func listen(host: str, port: int) -> Result<TcpListener, NetError> {
   var reuse = calloc(4, 1)
   writeInt32(reuse, 0, 1)
   var reuseName: int32 = 2 as int32
-  if isMac() {
+  if platform.os == OS.MacOS {
     reuseName = 4 as int32
   }
   setsockopt(fd, solSocket(), reuseName, reuse, 4 as uint32)
