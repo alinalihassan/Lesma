@@ -1,0 +1,14 @@
+// Command-line parsing: flags, options, positionals, subcommands and generated help.
+{
+  "name": "cli",
+  "version": "0.1.0",
+  "description": "Declare a command line, get parsed arguments and help text",
+  "lib": "src/lib.les",
+  "exports": {
+    "style": "src/style.les",
+    "param": "src/param.les",
+  },
+  "dependencies": {
+    "textkit": { "path": "../textkit" },
+  },
+}

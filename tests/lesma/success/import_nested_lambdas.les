@@ -1,0 +1,2 @@
+import "import_nested_lambdas_mid.les" as c
+print(c.both([1, 2, 3]))

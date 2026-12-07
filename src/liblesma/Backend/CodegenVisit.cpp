@@ -1884,7 +1884,10 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   llvm::Type* llvmReturnType = retType->isOneOf({BaseType::TY_CLASS, BaseType::TY_PTR})
                                    ? builder->getPtrTy()
                                    : retType->getLlvmType();
-  std::string const lambdaName = resolved->getName();
+  // An import's private functions become hidden externals (compileModule), so the name carries
+  // the module's prefix: two imported modules each have a `__lambda_0`.
+  std::string const lambdaName =
+      alias.empty() ? resolved->getName() : fmt::format("{}:{}", alias, resolved->getName());
   llvm::FunctionType* llvmFnType = FunctionType::get(llvmReturnType, paramLLVMTypes, false);
   Function* f =
       Function::Create(llvmFnType, llvm::GlobalValue::PrivateLinkage, lambdaName, *theModule);

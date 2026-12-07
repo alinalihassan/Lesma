@@ -1,0 +1,4 @@
+import "import_nested_lambdas_leaf.les" as b
+export func both(xs: list<int>) -> list<int> {
+  return b.small(xs).map(func(x: int) => x + 1)
+}

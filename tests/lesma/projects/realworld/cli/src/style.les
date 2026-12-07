@@ -1,0 +1,30 @@
+// ANSI styles for terminal output. `enabled` turns them all off (for pipes and tests).
+export var enabled = true
+
+func paint(code: str, text: str) -> str {
+  if not enabled {
+    return text
+  }
+  let escape = chr(27)
+  return "${escape}[${code}m${text}${escape}[0m"
+}
+
+export func bold(text: str) -> str {
+  return paint("1", text)
+}
+
+export func dim(text: str) -> str {
+  return paint("2", text)
+}
+
+export func red(text: str) -> str {
+  return paint("31", text)
+}
+
+export func green(text: str) -> str {
+  return paint("32", text)
+}
+
+export func yellow(text: str) -> str {
+  return paint("33", text)
+}

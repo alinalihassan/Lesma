@@ -1,0 +1,368 @@
+import textkit
+from textkit.table import Table
+from "param.les" import Param, Kind
+
+// What a command line was parsed into: read it in a command's handler.
+export class Matches {
+  // The commands that were named, from the program down: `["todo", "add"]`.
+  var path: list<str> = []
+  var values: dict<str, str> = {}
+  var flags: dict<str, bool> = {}
+  var extra: list<str> = []
+
+  // Whether the flag was given.
+  func flag(name: str) -> bool {
+    return self.flags.getOr(name, false)
+  }
+
+  // An option's or positional's value: what was given, else its default, else null.
+  func get(name: str) -> str? {
+    return self.values.get(name)
+  }
+
+  // As `get`, for a value that is required or has a default.
+  func value(name: str) -> str {
+    return self.values.getOr(name, "")
+  }
+
+  // As `value`, for a parameter declared with `integer()`.
+  func number(name: str) -> int {
+    return self.value(name).parseInt() ?? 0
+  }
+
+  // The arguments a `rest` parameter collected.
+  func rest() -> list<str> {
+    return self.extra
+  }
+}
+
+class Action {
+  let call: func(Matches) -> int
+}
+
+// What `Command.parse` made of the arguments.
+export enum Outcome {
+  // A command to run with its arguments.
+  Run(Command, Matches)
+  // `--help` or `--version`: text for standard output.
+  Show(str)
+  // A mistake in the arguments: a message for standard error.
+  Failure(str)
+}
+
+// A program or one of its subcommands.
+export class Command {
+  let name: str
+  let summary: str
+  var version = ""
+  var params: list<Param> = []
+  var commands: list<Command> = []
+  var action: Action? = null
+
+  func new(name: str, summary: str) {
+    self.name = name
+    self.summary = summary
+  }
+
+  func add(param: Param) -> Param {
+    self.params.push(param)
+    return param
+  }
+
+  // `--name` / `-s`: true when given.
+  func flag(name: str, short: str, help: str) -> Param {
+    return self.add(Param(Kind.Flag, name, short, help))
+  }
+
+  // `--name value`, `--name=value` or `-s value`.
+  func option(name: str, short: str, help: str) -> Param {
+    return self.add(Param(Kind.Option, name, short, help))
+  }
+
+  // A required argument given by position.
+  func positional(name: str, help: str) -> Param {
+    return self.add(Param(Kind.Positional, name, "", help).required())
+  }
+
+  // Every argument left after the positionals.
+  func rest(name: str, help: str) -> Param {
+    return self.add(Param(Kind.Rest, name, "", help))
+  }
+
+  func command(name: str, summary: str) -> Command {
+    let sub = Command(name, summary)
+    self.commands.push(sub)
+    return sub
+  }
+
+  // What the command does; the handler's result is the program's exit code.
+  func run(handler: func(Matches) -> int) -> Command {
+    self.action = Action(handler)
+    return self
+  }
+
+  func findCommand(name: str) -> Command? {
+    return self.commands.find(func(c: Command) => c.name == name)
+  }
+
+  func findLong(name: str) -> Param? {
+    return self.params.find(func(p: Param) => p.isNamed() and p.name == name)
+  }
+
+  func findShort(short: str) -> Param? {
+    return self.params.find(func(p: Param) => p.isNamed() and p.short == short)
+  }
+
+  func positionals() -> list<Param> {
+    return self.params.filter(func(p: Param) => p.kind == Kind.Positional)
+  }
+
+  func restParam() -> Param? {
+    return self.params.find(func(p: Param) => p.kind == Kind.Rest)
+  }
+
+  func usage(path: str) -> str {
+    var line = "Usage: ${path}"
+    if self.params.some(func(p: Param) => p.isNamed()) {
+      line = line + " [options]"
+    }
+    for p in self.positionals() {
+      line = line + " <${p.name}>"
+    }
+    let rest = self.restParam()
+    if rest != null {
+      line = line + " [${rest.name}...]"
+    }
+    if not self.commands.isEmpty() {
+      line = line + " <command>"
+    }
+    return line
+  }
+
+  // The help text `--help` prints for this command, reached as `path` (`"todo add"`).
+  func help(path: str) -> str {
+    let out = StringBuilder()
+    out.append(self.summary + "\n\n" + self.usage(path) + "\n")
+    let arguments = Table()
+    let options = Table()
+    for p in self.params {
+      if p.isNamed() {
+        options.row([p.spelling(), p.describe()])
+      } else {
+        arguments.row([p.spelling(), p.describe()])
+      }
+    }
+    options.row(["-h, --help", "Show this help"])
+    if not self.version.isEmpty() {
+      options.row(["    --version", "Show the version"])
+    }
+    if not arguments.isEmpty() {
+      out.append("\nArguments:\n" + arguments.render("  "))
+    }
+    out.append("\nOptions:\n" + options.render("  "))
+    if not self.commands.isEmpty() {
+      let commands = Table()
+      for c in self.commands {
+        commands.row([c.name, c.summary])
+      }
+      out.append("\nCommands:\n" + commands.render("  "))
+      out.append("\nRun `${path} <command> --help` for a command's options.\n")
+    }
+    return out.str()
+  }
+
+  func unknownOption(written: str, name: str, path: str) -> Outcome {
+    let names = self.params.filter(func(p: Param) => p.isNamed()).map(func(p: Param) => p.name)
+    let near = textkit.closest(name, names)
+    if near != null {
+      return Outcome.Failure("unknown option `${written}` for `${path}` (did you mean `--${near}`?)")
+    }
+    return Outcome.Failure("unknown option `${written}` for `${path}`")
+  }
+
+  // Stores `value` for `p`, or returns what is wrong with it.
+  func store(p: Param, value: str, matches: Matches) -> str? {
+    let problem = p.check(value)
+    if problem != null {
+      return problem
+    }
+    matches.values[p.name] = value
+    return null
+  }
+
+  // Parses `arguments` (as `args()` gives them) for this command, reached as `path`.
+  func parseAs(arguments: list<str>, path: list<str>, inherited: Matches?) -> Outcome {
+    let shown = " ".join(path)
+    let matches = Matches()
+    matches.path = path
+    if inherited != null {
+      // A subcommand also sees what was given to the commands above it.
+      matches.values = inherited.values.copy()
+      matches.flags = inherited.flags.copy()
+    }
+    for p in self.params {
+      let fallback = p.fallback
+      if fallback != null {
+        matches.values[p.name] = fallback
+      }
+    }
+    let positionals = self.positionals()
+    var nextPositional = 0
+    var onlyPositionals = false
+    var i = 0
+    while i < arguments.len() {
+      let arg = arguments[i]
+      i += 1
+      if not onlyPositionals and arg == "--" {
+        onlyPositionals = true
+        continue
+      }
+      if not onlyPositionals and (arg == "--help" or arg == "-h") {
+        return Outcome.Show(self.help(shown))
+      }
+      if not onlyPositionals and arg == "--version" and not self.version.isEmpty() {
+        return Outcome.Show("${self.name} ${self.version}\n")
+      }
+      if not onlyPositionals and arg.startsWith("--") {
+        var name = arg.slice(2)
+        var inlineValue: str? = null
+        let eq = name.indexOf("=")
+        if eq != null {
+          inlineValue = name.slice(eq + 1)
+          name = name.slice(0, eq)
+        }
+        let p = self.findLong(name)
+        if p == null {
+          return self.unknownOption("--${name}", name, shown)
+        }
+        if p.kind == Kind.Flag {
+          if inlineValue != null {
+            return Outcome.Failure("`--${name}` takes no value")
+          }
+          matches.flags[p.name] = true
+          continue
+        }
+        var value = inlineValue ?? ""
+        if inlineValue == null {
+          if i >= arguments.len() {
+            return Outcome.Failure("`--${name}` needs a value")
+          }
+          value = arguments[i]
+          i += 1
+        }
+        let problem = self.store(p, value, matches)
+        if problem != null {
+          return Outcome.Failure(problem)
+        }
+        continue
+      }
+      if not onlyPositionals and arg.startsWith("-") and arg.len() > 1 and arg.parseInt() == null {
+        // `-v`, `-abc` (several flags) or `-f value` / `-fvalue`.
+        var j = 1
+        while j < arg.len() {
+          let letter = arg.slice(j, j + 1)
+          j += 1
+          let p = self.findShort(letter)
+          if p == null {
+            return Outcome.Failure("unknown option `-${letter}` for `${shown}`")
+          }
+          if p.kind == Kind.Flag {
+            matches.flags[p.name] = true
+            continue
+          }
+          var value = arg.slice(j)
+          j = arg.len()
+          if value.isEmpty() {
+            if i >= arguments.len() {
+              return Outcome.Failure("`-${letter}` needs a value")
+            }
+            value = arguments[i]
+            i += 1
+          }
+          let problem = self.store(p, value, matches)
+          if problem != null {
+            return Outcome.Failure(problem)
+          }
+        }
+        continue
+      }
+      if not self.commands.isEmpty() and nextPositional == positionals.len() {
+        let sub = self.findCommand(arg)
+        if sub != null {
+          var subPath = path.copy()
+          subPath.push(arg)
+          return sub.parseAs(arguments.slice(i), subPath, matches)
+        }
+        if arg == "help" {
+          return Outcome.Show(self.help(shown))
+        }
+        let near = textkit.closest(arg, self.commands.map(func(c: Command) => c.name))
+        if near != null {
+          return Outcome.Failure("unknown command `${arg}` (did you mean `${near}`?)")
+        }
+        return Outcome.Failure("unknown command `${arg}`")
+      }
+      if nextPositional < positionals.len() {
+        let problem = self.store(positionals[nextPositional], arg, matches)
+        if problem != null {
+          return Outcome.Failure(problem)
+        }
+        nextPositional += 1
+        continue
+      }
+      if self.restParam() != null {
+        matches.extra.push(arg)
+        continue
+      }
+      return Outcome.Failure("unexpected argument `${arg}` for `${shown}`")
+    }
+    for p in self.params {
+      if p.isRequired and not matches.values.has(p.name) {
+        return Outcome.Failure("missing ${p.label()} for `${shown}`")
+      }
+    }
+    if self.action == null {
+      if self.commands.isEmpty() {
+        return Outcome.Failure("`${shown}` does nothing: it has no handler")
+      }
+      return Outcome.Failure("missing command for `${shown}`")
+    }
+    return Outcome.Run(self, matches)
+  }
+
+  func parse(arguments: list<str>) -> Outcome {
+    return self.parseAs(arguments, [self.name], null)
+  }
+
+  // Parses `arguments` and runs the command they name. Returns the exit code: the handler's,
+  // 0 after `--help` or `--version`, 2 for a mistake in the arguments (reported on stderr).
+  func main(arguments: list<str>) -> int {
+    return match self.parse(arguments) {
+      Run(command, matches) => command.invoke(matches)
+      Show(text) => {
+        print(text.trimEnd())
+        0
+      }
+      Failure(message) => {
+        eprint("error: ${message}")
+        eprint("Try `${self.name} --help`.")
+        2
+      }
+    }
+  }
+
+  func invoke(matches: Matches) -> int {
+    let action = self.action
+    if action == null {
+      return 2
+    }
+    return action.call(matches)
+  }
+}
+
+// A program: its name, version (for `--version`) and what it is for.
+export func app(name: str, version: str, summary: str) -> Command {
+  let root = Command(name, summary)
+  root.version = version
+  return root
+}
