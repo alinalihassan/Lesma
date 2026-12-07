@@ -1,0 +1,16 @@
+// `impl Store<str>` does not make a class a `Store<int>`.
+trait Store<T> {
+  func get() -> T
+}
+
+class TextStore impl Store<str> {
+  func get() -> str {
+    return "text"
+  }
+}
+
+func total(store: Store<int>) -> int {
+  return store.get()
+}
+
+print(total(TextStore()))

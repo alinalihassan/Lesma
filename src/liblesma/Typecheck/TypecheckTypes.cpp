@@ -195,6 +195,14 @@ auto Typechecker::materializeImportedNominalType(Type* type) -> Type* {
   copy->setBuiltinStringClass(type->isBuiltinStringClass());
   copy->setGenericParams(type->getGenericParams());
   copy->setImplTraitNames(type->getImplTraitNames());
+  std::vector<std::vector<Type*>> implTypeArgs;
+  for (const auto& args : type->getImplTraitTypeArgs()) {
+    std::vector<Type*>& copied = implTypeArgs.emplace_back();
+    for (Type* arg : args) {
+      copied.push_back(materializeImportedType(arg));
+    }
+  }
+  copy->setImplTraitTypeArgs(std::move(implTypeArgs));
   copy->setDeclarationSpan(type->getDeclarationSpan());
   copy->setDeclarationFilePath(type->getDeclarationFilePath());
   for (Field* field : type->getFields()) {
@@ -668,6 +676,7 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
   aliasStub->setGenericParams(resolvedType->getGenericParams());
   aliasStub->setGenericParamTraitBounds(resolvedType->getGenericParamTraitBounds());
   aliasStub->setImplTraitNames(resolvedType->getImplTraitNames());
+  aliasStub->setImplTraitTypeArgs(resolvedType->getImplTraitTypeArgs());
   aliasStub->setClassSuperclass(resolvedType->getClassSuperclass());
   aliasStub->setClassHasDerivedClass(resolvedType->getClassHasDerivedClass());
   aliasStub->setBuiltinStringClass(resolvedType->isBuiltinStringClass());
@@ -1038,6 +1047,15 @@ void Typechecker::registerSpecializedClassType(Type* specialized, Type* classTem
   specializedTypeToTemplate[specialized] = classTemplate;
   specialized->setGenericParams(genericParamNames);
   specialized->setImplTraitNames(classTemplate->getImplTraitNames());
+  // `class Box<T> impl Store<T>`: `Box<int>` implements `Store<int>`.
+  std::vector<std::vector<Type*>> implTypeArgs;
+  for (const auto& args : classTemplate->getImplTraitTypeArgs()) {
+    std::vector<Type*>& substituted = implTypeArgs.emplace_back();
+    for (Type* arg : args) {
+      substituted.push_back(substituteInType(arg, storedEnv));
+    }
+  }
+  specialized->setImplTraitTypeArgs(std::move(implTypeArgs));
   specialized->setDeclarationSpan(classTemplate->getDeclarationSpan());
   specialized->setDeclarationFilePath(classTemplate->getDeclarationFilePath());
   if (classTemplate->is(BaseType::TY_CLASS)) {
@@ -1326,17 +1344,25 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
       to->getElementType()->is(BaseType::TY_CLASS) && from->is(BaseType::TY_CLASS)) {
     return from->isEqual(to->getElementType());
   }
-  if (to->is(BaseType::TY_PTR) && to->getElementType() != nullptr &&
-      to->getElementType()->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    // A function's trait result (`-> Iterator<int>`, held as `*Iterator<int>`): an object of a
-    // class that implements it, or a value of the trait.
-    Type* trait = to->getElementType();
-    if (Type* cls = classOf(from); cls != nullptr) {
-      return classDeclaresTrait(cls, traitExistentialBaseName(trait->getDisplayName()));
+  // A trait value (`HasArea`; `*HasArea` as a function's result) holds an instance of any class
+  // that implements the trait.
+  auto traitOf = [](Type* t) -> Type* {
+    if (t->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+      return t;
     }
-    Type* fromTrait = pointeeOrSelf(from);
-    return fromTrait != nullptr && fromTrait->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
-           fromTrait->getDisplayName() == trait->getDisplayName();
+    if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr &&
+        t->getElementType()->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+      return t->getElementType();
+    }
+    return nullptr;
+  };
+  if (Type* toTrait = traitOf(to); toTrait != nullptr) {
+    const std::string& want = toTrait->getDisplayName();
+    if (Type* cls = classOf(from); cls != nullptr) {
+      return classImplementsTraitType(cls, want);
+    }
+    Type* fromTrait = traitOf(from);
+    return fromTrait != nullptr && fromTrait->getDisplayName() == want;
   }
   // Void is only assignable to Void
   if (from->is(BaseType::TY_VOID)) {
@@ -1350,15 +1376,6 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
            (from->is(BaseType::TY_PTR) && from->getElementType() != nullptr &&
             (from->getElementType()->is(BaseType::TY_INT) ||
              from->getElementType()->is(BaseType::TY_VOID)));
-  }
-  if (to->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    const std::string& want = to->getDisplayName();
-    if (Type* cls = classOf(from); cls != nullptr) {
-      return classDeclaresTrait(cls, traitExistentialBaseName(want));
-    }
-    Type* fromTrait = pointeeOrSelf(from); // a function's trait result is `*Trait`
-    return fromTrait != nullptr && fromTrait->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
-           fromTrait->getDisplayName() == want;
   }
   if (from->is(BaseType::TY_TUPLE) && to->is(BaseType::TY_TUPLE)) {
     // isAssignableTo accepts anything for a missing target type and nothing for a missing source.
@@ -1418,29 +1435,34 @@ auto Typechecker::resolveType(std::unique_ptr<lesma::Value>& result, const TypeE
   return resolveCustomTypeExpr(result, node);
 }
 
+auto Typechecker::declareTypeAliasStub(const TypeAlias* node) -> void {
+  const std::string& aliasName = node->getIdentifier();
+  typeAliasRegistry[aliasName] = node;
+  if (scope->lookupType(aliasName) != nullptr) {
+    throw TypeCheckError(node->getNameSpan(), "Duplicate type '{}'", aliasName);
+  }
+  auto stub = std::make_unique<Type>(BaseType::TY_INVALID);
+  stub->setDisplayName(aliasName);
+  stub->setDeclarationSpan(node->getNameSpan());
+  stub->setDeclarationFilePath(mainFilePath);
+  Type* aliasTypePtr = stub.get();
+  scope->insertType(aliasName, std::move(stub));
+
+  auto aliasSymbol = std::make_unique<Value>(aliasName, aliasTypePtr);
+  aliasSymbol->setCategory(ValueCategory::TYPE_SYMBOL);
+  aliasSymbol->setDeclarationKind(ValueDeclarationKind::TYPE);
+  aliasSymbol->setExported(node->isExported());
+  aliasSymbol->setDeclarationSpan(node->getNameSpan());
+  aliasSymbol->setDeclarationFilePath(mainFilePath);
+  scope->insertSymbol(std::move(aliasSymbol));
+  node->setResolvedSymbol(scope->lookup(aliasName));
+}
+
 auto Typechecker::visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   const std::string& aliasName = node->getIdentifier();
-  if (declarationPass) {
-    typeAliasRegistry[aliasName] = node;
-    if (scope->lookupType(aliasName) != nullptr) {
-      throw TypeCheckError(node->getNameSpan(), "Duplicate type '{}'", aliasName);
-    }
-    auto stub = std::make_unique<Type>(BaseType::TY_INVALID);
-    stub->setDisplayName(aliasName);
-    stub->setDeclarationSpan(node->getNameSpan());
-    stub->setDeclarationFilePath(mainFilePath);
-    Type* aliasTypePtr = stub.get();
-    scope->insertType(aliasName, std::move(stub));
-
-    auto aliasSymbol = std::make_unique<Value>(aliasName, aliasTypePtr);
-    aliasSymbol->setCategory(ValueCategory::TYPE_SYMBOL);
-    aliasSymbol->setDeclarationKind(ValueDeclarationKind::TYPE);
-    aliasSymbol->setExported(node->isExported());
-    aliasSymbol->setDeclarationSpan(node->getNameSpan());
-    aliasSymbol->setDeclarationFilePath(mainFilePath);
-    scope->insertSymbol(std::move(aliasSymbol));
-    node->setResolvedSymbol(scope->lookup(aliasName));
+  if (declarationPass && hoistedTypeDecls.erase(node) == 0U) {
+    declareTypeAliasStub(node);
   }
   std::ignore = resolveTypeAlias(result, aliasName, node->getSpan());
   return result;

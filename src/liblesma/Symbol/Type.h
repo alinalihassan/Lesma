@@ -116,6 +116,9 @@ class Type : public DeclarationSite {
   std::vector<std::vector<std::string>> genericParamTraitBounds;
   /** For TY_CLASS: explicit `impl Trait` names from the declaration. */
   std::vector<std::string> implTraitNames;
+  /** Parallel to implTraitNames once the class is declared: each `impl`'s type arguments
+   *  (`impl Store<int>`; empty for a trait without type parameters). */
+  std::vector<std::vector<Type*>> implTraitTypeArgs;
   /** For TY_CLASS: instance method names in vtable order (root-to-leaf, overrides share a slot). */
   std::vector<std::string> classVtableMethodOrder;
   // Owned collection of Fields
@@ -230,6 +233,35 @@ public:
   }
   auto setImplTraitNames(std::vector<std::string> names) -> void {
     implTraitNames = std::move(names);
+  }
+  [[nodiscard]] auto getImplTraitTypeArgs() const -> const std::vector<std::vector<Type*>>& {
+    return implTraitTypeArgs;
+  }
+  auto setImplTraitTypeArgs(std::vector<std::vector<Type*>> args) -> void {
+    implTraitTypeArgs = std::move(args);
+  }
+  /** Whether this class's `impl` list names the trait type \p traitDisplayName: `HasArea`, or
+   *  `Store<int>` (the same type arguments). A name without type arguments matches by name. */
+  [[nodiscard]] auto declaresImplOf(const std::string& traitDisplayName) const -> bool {
+    std::string::size_type const argsStart = traitDisplayName.find('<');
+    if (argsStart == std::string::npos) {
+      return std::ranges::contains(implTraitNames, traitDisplayName);
+    }
+    for (size_t i = 0; i < implTraitNames.size() && i < implTraitTypeArgs.size(); ++i) {
+      if (implTraitTypeArgs[i].empty() ||
+          traitDisplayName.compare(0U, argsStart, implTraitNames[i]) != 0 ||
+          implTraitNames[i].size() != argsStart) {
+        continue;
+      }
+      std::string spelled = implTraitNames[i] + "<";
+      for (size_t j = 0; j < implTraitTypeArgs[i].size(); ++j) {
+        spelled += (j > 0 ? ", " : "") + implTraitTypeArgs[i][j]->toString();
+      }
+      if (spelled + ">" == traitDisplayName) {
+        return true;
+      }
+    }
+    return false;
   }
   [[nodiscard]] auto getClassSuperclass() const -> Type* { return classSuperclass; }
   auto setClassSuperclass(Type* super) -> void { classSuperclass = super; }

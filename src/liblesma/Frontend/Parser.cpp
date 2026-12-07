@@ -411,12 +411,6 @@ auto Parser::checkAssignmentOperator(unsigned long pos) -> bool {
                   TokenType::NULL_COALESCE_EQUAL>(pos);
 }
 
-auto Parser::checkComparisonOperator(unsigned long pos) -> bool {
-  return checkAny<TokenType::EQUAL_EQUAL, TokenType::BANG_EQUAL, TokenType::LESS,
-                  TokenType::LESS_EQUAL, TokenType::GREATER, TokenType::GREATER_EQUAL,
-                  TokenType::IS, TokenType::IS_NOT>(pos);
-}
-
 auto Parser::consume(TokenType type) -> Token* {
   return consume(type, std::string{"Expected: "} + std::string{NAMEOF_ENUM(type)} +
                            ", found: " + std::string{NAMEOF_ENUM(peek()->type)});
@@ -1008,15 +1002,13 @@ auto Parser::parseMatchPattern() -> MatchPattern {
   }
 
   if (advanceIfMatchAny<TokenType::LEFT_PAREN>()) {
-    while (!check(TokenType::RIGHT_PAREN)) {
+    // Newlines and a trailing comma as in calls: the formatter breaks long patterns so.
+    parseCommaList(TokenType::RIGHT_PAREN, [&] {
       auto* binding =
           consume(TokenType::IDENTIFIER, "Expected identifier or '_' in match pattern payload");
       pattern.bindings.push_back(binding->lexeme);
       pattern.bindingSpans.push_back(binding->span);
-      if (!check(TokenType::RIGHT_PAREN)) {
-        consume(TokenType::COMMA);
-      }
-    }
+    });
     auto* rightParen = consume(TokenType::RIGHT_PAREN);
     pattern.span = llvm::SMRange{pattern.span.Start, rightParen->getEnd()};
   }
@@ -1339,46 +1331,27 @@ auto Parser::continueLineBefore() -> void {
   }
 }
 
-template <auto parseOperand, TokenType... ops>
-auto Parser::parseBinaryLevel() -> std::unique_ptr<Expression> {
-  auto left = (this->*parseOperand)();
+auto Parser::parseInfix(Precedence level) -> std::unique_ptr<Expression> {
+  if (level == Precedence::Cast) {
+    return parseCast();
+  }
+  // `not` is a prefix operator that chains: `not not x`.
+  if (level == Precedence::Not && advanceIfMatchAny<TokenType::NOT>()) {
+    auto* op = previous();
+    skipNewlines();
+    auto expr = parseInfix(Precedence::Not);
+    return std::make_unique<UnaryOp>(llvm::SMRange{op->getStart(), expr->getEnd()}, TokenType::NOT,
+                                     std::move(expr));
+  }
+  auto left = parseInfix(tighterPrecedence(level));
   while (true) {
     // A line starting with an operator continues the expression, unless it is an assignment
     // through a pointer (`*p = v`, `**pp = v`), which starts a new statement.
-    while (check(TokenType::NEWLINE) && checkAny<ops...>(1) &&
+    while (check(TokenType::NEWLINE) && infixPrecedence(peek(1)->type) == level &&
            !(checkAny<TokenType::STAR, TokenType::POWER>(1) && lineHasAssignmentOperatorAt(1))) {
       advance();
     }
-    if (!advanceIfMatchAny<ops...>()) {
-      return left;
-    }
-    auto op = previous()->type;
-    skipNewlines();
-    auto right = (this->*parseOperand)();
-    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                      std::move(left), op, std::move(right));
-  }
-}
-
-auto Parser::parseMult() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parsePower, TokenType::STAR, TokenType::SLASH, TokenType::MOD>();
-}
-
-auto Parser::parsePower() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseCast, TokenType::POWER>();
-}
-
-auto Parser::parseAdd() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseMult, TokenType::PLUS, TokenType::MINUS>();
-}
-
-auto Parser::parseCompare() -> std::unique_ptr<Expression> {
-  auto left = parseCoalesce();
-  while (true) {
-    while (check(TokenType::NEWLINE) && checkComparisonOperator(1)) {
-      advance();
-    }
-    if (!checkComparisonOperator(0)) {
+    if (infixPrecedence(peek()->type) != level) {
       return left;
     }
     auto op = advance()->type;
@@ -1387,64 +1360,18 @@ auto Parser::parseCompare() -> std::unique_ptr<Expression> {
       auto right = parseType();
       left = std::make_unique<IsOp>(llvm::SMRange{left->getStart(), right->getEnd()},
                                     std::move(left), op, std::move(right));
-    } else {
-      auto right = parseCoalesce();
-      left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                        std::move(left), op, std::move(right));
+      continue;
+    }
+    auto right = parseInfix(isRightAssociative(level) ? level : tighterPrecedence(level));
+    left = std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
+                                      std::move(left), op, std::move(right));
+    if (isRightAssociative(level)) {
+      return left;
     }
   }
 }
 
-auto Parser::parseCoalesce() -> std::unique_ptr<Expression> {
-  auto left = parseBitwiseOr();
-  continueLineBefore<TokenType::NULL_COALESCE>();
-  if (!advanceIfMatchAny<TokenType::NULL_COALESCE>()) {
-    return left;
-  }
-  auto op = previous()->type;
-  skipNewlines();
-  auto right = parseCoalesce();
-  return std::make_unique<BinaryOp>(llvm::SMRange{left->getStart(), right->getEnd()},
-                                    std::move(left), op, std::move(right));
-}
-
-auto Parser::parseShift() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseAdd, TokenType::SHIFT_LEFT, TokenType::SHIFT_RIGHT>();
-}
-
-auto Parser::parseBitwiseAnd() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseShift, TokenType::AMPERSAND>();
-}
-
-auto Parser::parseBitwiseXor() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseBitwiseAnd, TokenType::XOR>();
-}
-
-auto Parser::parseBitwiseOr() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseBitwiseXor, TokenType::PIPE>();
-}
-
-auto Parser::parseNot() -> std::unique_ptr<Expression> {
-  // `not` is a prefix operator that chains: `not not x`.
-  if (advanceIfMatchAny<TokenType::NOT>()) {
-    auto* op = previous();
-    skipNewlines();
-    auto expr = parseNot();
-    return std::make_unique<UnaryOp>(llvm::SMRange{op->getStart(), expr->getEnd()}, TokenType::NOT,
-                                     std::move(expr));
-  }
-  return parseCompare();
-}
-
-auto Parser::parseAnd() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseNot, TokenType::AND>();
-}
-
-auto Parser::parseOr() -> std::unique_ptr<Expression> {
-  return parseBinaryLevel<&Parser::parseAnd, TokenType::OR>();
-}
-
-auto Parser::parseExpression() -> std::unique_ptr<Expression> { return parseOr(); }
+auto Parser::parseExpression() -> std::unique_ptr<Expression> { return parseInfix(Precedence::Or); }
 
 // Statements
 auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::unique_ptr<VarDecl> {
@@ -2319,6 +2246,8 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
   std::vector<std::string> implTraitNames;
   std::vector<llvm::SMRange> implTraitSpans;
   std::vector<std::vector<std::unique_ptr<TypeExpr>>> implTraitTypeArgs;
+  // The formatter moves a long head's `impl` list to a line of its own.
+  continueLineBefore<TokenType::IMPL>();
   if (advanceIfMatchAny<TokenType::IMPL>()) {
     while (true) {
       skipNewlines();

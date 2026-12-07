@@ -14,6 +14,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/LesmaError.h"
+#include "liblesma/Common/OperatorPrecedence.h"
 #include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Token/Token.h"
 #include "liblesma/Token/TokenType.h"
@@ -125,8 +126,6 @@ private:
   auto checkBuiltinType(unsigned long pos) -> bool;
   /** `=`, `+=`, `??=`, ... */
   auto checkAssignmentOperator(unsigned long pos) -> bool;
-  /** `==`, `<`, `is`, `is not`, ... */
-  auto checkComparisonOperator(unsigned long pos) -> bool;
   /** Skips newlines while the next line starts with one of \p types (it continues this one). */
   template <TokenType... types>
   auto continueLineBefore() -> void;
@@ -134,9 +133,6 @@ private:
    *  comma are allowed. */
   template <typename ParseItem>
   auto parseCommaList(TokenType close, ParseItem parseItem) -> void;
-  /** One left-associative precedence level: \p parseOperand operands joined by \p ops. */
-  template <auto parseOperand, TokenType... ops>
-  auto parseBinaryLevel() -> std::unique_ptr<Expression>;
   /** True if the line from token \p pos on has an assignment operator (`=`, `+=`, ...). */
   auto lineHasAssignmentOperatorAt(unsigned long pos) -> bool;
 
@@ -272,19 +268,10 @@ private:
   /** One union arm: no top-level `|` (inner `parseType` still allows unions in parens / ptr). */
   auto parseTypePrimary() -> std::unique_ptr<TypeExpr>;
   auto parseExpression() -> std::unique_ptr<Expression>;
-  auto parseOr() -> std::unique_ptr<Expression>;
-  auto parseAnd() -> std::unique_ptr<Expression>;
-  auto parseNot() -> std::unique_ptr<Expression>;
-  auto parseCoalesce() -> std::unique_ptr<Expression>;
-  auto parseBitwiseOr() -> std::unique_ptr<Expression>;
-  auto parseBitwiseXor() -> std::unique_ptr<Expression>;
-  auto parseBitwiseAnd() -> std::unique_ptr<Expression>;
-  auto parseShift() -> std::unique_ptr<Expression>;
   auto parsePostfix() -> std::unique_ptr<Expression>;
-  auto parseCompare() -> std::unique_ptr<Expression>;
-  auto parseAdd() -> std::unique_ptr<Expression>;
-  auto parseMult() -> std::unique_ptr<Expression>;
-  auto parsePower() -> std::unique_ptr<Expression>;
+  /** An expression of precedence \p level or tighter: its operands, joined by the infix
+   *  operators of that level (`infixPrecedence`). */
+  auto parseInfix(Precedence level) -> std::unique_ptr<Expression>;
   auto parseCast() -> std::unique_ptr<Expression>;
   auto parseUnary() -> std::unique_ptr<Expression>;
   auto parseTerm() -> std::unique_ptr<Expression>;

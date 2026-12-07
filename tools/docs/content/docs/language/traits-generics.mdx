@@ -51,7 +51,9 @@ print(totalArea([Circle(1.0), Square(2.0)]))
 
 A trait can be used as a type, as `list<HasArea>` is here or in `let s: HasArea = Square(3.0)`:
 the value can be any class that implements the trait, and calls (`s.area()`) go to that class's
-method.
+method. Anywhere a trait value is expected (a parameter, a function's result, a field, a list
+element, an optional `HasArea?`), an instance of such a class is converted to it. Like classes,
+traits can be named anywhere in their file, also above their declaration.
 
 Leaving out a method is an error at the class:
 
@@ -137,7 +139,8 @@ print("${ada.name()} is ${ada.age()}")
 ### Generic traits and static requirements
 
 A trait can take type parameters, which the class fills in when it implements it
-(`impl Boxed<int>`). A trait can also require a `static` method, which the class must declare
+(`impl Boxed<int>`). `Boxed<int>` is then a type like `HasArea`, which holds instances of the
+classes that implement `Boxed<int>` (not `Boxed<str>`). A trait can also require a `static` method, which the class must declare
 `static` too. Together they describe things like "a type that can be parsed from text":
 
 ```les

@@ -915,8 +915,13 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
       }
       auto args = evaluateCallArgs(result, call);
       setDebugLoc(node->getSpan());
-      return callMethodByName(result, node->getSpan(), leftValue.get(), call->getName(),
-                              args.values, args.explicitTypes, call->getResolvedSymbol());
+      result = callMethodByName(result, node->getSpan(), leftValue.get(), call->getName(),
+                                args.values, args.explicitTypes, call->getResolvedSymbol());
+      // The implementation borrows its arguments, as every method does.
+      for (lesma::Value* arg : args.values) {
+        releaseOwnedTemporary(arg);
+      }
+      return result;
     }
     bool const isTypeSymbol = leftValue->getCategory() == ValueCategory::TYPE_SYMBOL;
     if (receiverType->is(BaseType::TY_GENERIC) && isTypeSymbol) {

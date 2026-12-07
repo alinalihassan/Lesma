@@ -1307,6 +1307,13 @@ auto Codegen::castToUnion(std::unique_ptr<lesma::Value>& result, llvm::SMRange s
     if (fromType->isEqual(memI)) {
       return emitUnionWrapValue(span, val, type, i);
     }
+    // An object into the arm of a trait its class implements (`Shape?`).
+    if (lesma::Type* classPtr = classAsPointerType(fromType);
+        memI->is(BaseType::TY_TRAIT_EXISTENTIAL) && isLesmaPtrToClass(classPtr) &&
+        classPtr->getElementType()->declaresImplOf(memI->getDisplayName())) {
+      auto boxed = cast(result, span, val, memI);
+      return emitUnionWrapValue(span, boxed.get(), type, i);
+    }
     if (unionArmAccepts(result, fromType, memI)) {
       // Nominal values use pointer ABI; reuse the existing handle and retag it with the
       // destination union arm type that type-checking already proved assignable.

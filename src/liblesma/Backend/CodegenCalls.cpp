@@ -1329,7 +1329,10 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
   lesma::Type* receiverType = receiver->getType();
   receiverType = pointeeOrSelf(receiverType);
   if (receiverType->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    return callExistentialMethod(span, receiver, methodName, args, explicitTypeArgs);
+    auto out = callExistentialMethod(span, receiver, methodName, args, explicitTypeArgs);
+    // `make().area()`: the trait value a call returned is released once its method returns.
+    releaseOwnedTemporary(receiver);
+    return out;
   }
   if (receiverType->is(BaseType::TY_CLASS) && classHasSingleBufferStorageField(receiverType) &&
       isBuiltinListBuiltinMethodName(methodName)) {

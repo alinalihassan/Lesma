@@ -1,0 +1,16 @@
+// A class converts to a trait only if it declares `impl` of it, also as a function's result.
+trait HasArea {
+  func area() -> float
+}
+
+class Blob {
+  func area() -> float {
+    return 1.0
+  }
+}
+
+func make() -> HasArea {
+  return Blob()
+}
+
+print(make().area())
