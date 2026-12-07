@@ -32,7 +32,7 @@ jobs:
   site:
     name: Build and deploy
     # Avrea's runners, as ci.yaml's.
-    runs-on: avrea-ubuntu-24.04-8-vcpu
+    runs-on: avrea-ubuntu-24.04-4-vcpu-8gb
     env:
       HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/../vcpkg-binary-cache
