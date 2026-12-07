@@ -1,5 +1,5 @@
 # Publishes the VS Code extension (tools/vscode) with every Lesma release, under the release's
-# version: when the Build workflow (ci.yaml) finishes on dev and tagged the commit it built
+# version: when the CI workflow (ci.yaml) finishes on dev and tagged the commit it built
 # (vX.Y.Z), or by hand for a release you name. A change to tools/vscode is itself a release
 # (RELEASE_PATHS in scripts/release.py), so the extension and the compiler never drift apart.
 #
@@ -12,7 +12,7 @@ name: VS Code extension release
 
 on:
   workflow_run:
-    workflows: [ Build ]
+    workflows: [ CI ]
     types: [ completed ]
     branches: [ dev ]
   workflow_dispatch:

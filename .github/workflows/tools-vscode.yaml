@@ -1,4 +1,4 @@
-name: Validate VS Code Extension
+name: VS Code extension
 
 on:
   pull_request:
@@ -8,6 +8,7 @@ on:
 
 jobs:
   build-and-lint:
+    name: Build and lint
     runs-on: ubuntu-latest
     defaults:
       run:

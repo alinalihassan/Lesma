@@ -1,4 +1,4 @@
-name: Build
+name: CI
 
 # Changes that cannot change what ships (the docs site and its workflow, the playground, the
 # top-level Markdown files) skip this workflow; docs.yaml checks the docs examples instead.
@@ -74,8 +74,8 @@ jobs:
           if-no-files-found: ignore
 
   # The macOS archive (arm64): the release build and its tests.
-  build:
-    name: Build
+  macos:
+    name: macOS (arm64)
     needs: version
     runs-on: avrea-macos-26-8-vcpu
     env: &macos-env
@@ -351,9 +351,12 @@ jobs:
           name: lesma-linux-${{ matrix.arch }}
           path: ${{ github.workspace }}/build/Release/Lesma*.tar.gz
 
-  # The ASan/LSan build and the suite under it; needs no release version, so it starts at once.
-  memory:
-    name: Memory
+  # The compiler built with AddressSanitizer and LeakSanitizer (Debug_Asan), and the suite under it:
+  # memory errors in the compiler, and leaks or use-after-free in the programs' reference counting
+  # (the ARC gtests check every object is freed at exit). Needs no release version, so it starts at
+  # once.
+  asan:
+    name: AddressSanitizer (macOS)
     runs-on: avrea-macos-26-8-vcpu
     env: *macos-env
 
@@ -413,7 +416,7 @@ jobs:
 
   release:
     name: Release
-    needs: [ version, build, linux, memory ]
+    needs: [ version, macos, linux, asan ]
     if: needs.version.outputs.release == 'true'
     runs-on: avrea-ubuntu-24.04-2-vcpu
     permissions:
