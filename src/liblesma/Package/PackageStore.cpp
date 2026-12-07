@@ -320,6 +320,19 @@ auto PackageStore::installedVersions(const PackageId& package) const -> std::vec
   return versions;
 }
 
+auto PackageStore::remove(const PackageId& package, const SemVer& version) -> void {
+  std::error_code ec;
+  // The record first: a directory without one is rehashed, never trusted on a stale record.
+  fs::remove(infoPath(package, version), ec);
+  fs::remove_all(packageDirectory(package, version), ec);
+  if (ec) {
+    throw PackageError(PackageErrorKind::Io, "cannot remove " + label(package, version) +
+                                                 " from the package store (" +
+                                                 packageDirectory(package, version).string() +
+                                                 "): " + ec.message());
+  }
+}
+
 auto PackageStore::verify(const PackageId& package, const SemVer& version) const -> std::string {
   fs::path const directory = packageDirectory(package, version);
   std::error_code ec;

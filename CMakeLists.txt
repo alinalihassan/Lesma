@@ -277,6 +277,7 @@ set(COMMON_SOURCES
   src/liblesma/Symbol/TypeUtils.cpp
   src/liblesma/Driver/Driver.cpp
   src/liblesma/Driver/FormatCommand.cpp
+  src/liblesma/Driver/ManifestEditor.cpp
   src/liblesma/Driver/PackageGraph.cpp
   src/liblesma/Driver/ProjectManifest.cpp
   )
@@ -286,9 +287,11 @@ list(APPEND COMMON_SOURCES
   src/liblesma/Package/ContentHash.cpp
   src/liblesma/Package/GitHubSource.cpp
   src/liblesma/Package/HttpClient.cpp
+  src/liblesma/Package/Lockfile.cpp
   src/liblesma/Package/PackageId.cpp
   src/liblesma/Package/PackageResolver.cpp
   src/liblesma/Package/PackageStore.cpp
+  src/liblesma/Package/ProjectPackages.cpp
   src/liblesma/Package/SemVer.cpp
   )
 
