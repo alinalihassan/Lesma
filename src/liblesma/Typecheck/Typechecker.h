@@ -487,7 +487,12 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;
   /** `*p = v` / `*p += v`: \p deref is the target; checks the pointer, pointee and value. */
   auto typecheckStoreThroughPointer(std::unique_ptr<lesma::Value>& result, const Assignment* node,
-                                    const UnaryOp* deref) -> void;
+                                    const Expression* rhs, const UnaryOp* deref) -> void;
+  /** `lhs op rhs` of \p node: the whole assignment, or one target of `a, b = b, a`. */
+  auto checkAssignment(const Assignment* node, Expression* lhs, const Expression* rhs)
+      -> std::unique_ptr<lesma::Value>;
+  /** `a, b = b, a`: as many values as targets, each assignable to its target. */
+  auto checkParallelAssignment(const Assignment* node) -> std::unique_ptr<lesma::Value>;
   /** Declared/storage type for a dot-assignment target, not the flow-narrowed read type. */
   [[nodiscard]] auto assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& result,
                                                     const DotOp* lhs, Type* fallbackType) -> Type*;
@@ -498,6 +503,9 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto wrapReturnTypeIfNominal(Type* returnType) -> Type*;
   /** Result type of a binary operator (arithmetic, comparison, logical). Throws on unsupported op.
    */
+  /** `==` / `!=` on tuples: the same size, each pair of elements comparable. */
+  auto typecheckTupleComparison(TokenType op, Type* leftTy, Type* rightTy, llvm::SMRange span)
+      -> Type*;
   auto typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* rightTy, llvm::SMRange span)
       -> Type*;
   auto visitExprWithExpectedType(std::unique_ptr<lesma::Value>& result, const Expression* node,
@@ -511,6 +519,7 @@ class Typechecker final : public ASTVisitor {
   auto isMutableListReceiver(const Expression* expr) -> bool;
   [[nodiscard]] auto isMutatingListFunction(const std::string& functionName) const -> bool;
   [[nodiscard]] auto isStdListClassType(Type* type) const -> bool;
+  [[nodiscard]] auto isStdDictClassType(Type* type) const -> bool;
   [[nodiscard]] auto getStdListElementType(Type* type) const -> Type*;
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
   /** Whether `await` accepts a value of \p type. */
@@ -728,7 +737,8 @@ class Typechecker final : public ASTVisitor {
   auto rejectImmutableFieldAssignment(const Assignment* node, const DotOp* lhs) const -> void;
   /** `target = v`, `target op= v` or `target ??= v` for storage of type \p targetType. */
   void checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result, const Assignment* node,
-                                Type* targetType, const AssignmentTarget& target);
+                                const Expression* rhs, Type* targetType,
+                                const AssignmentTarget& target);
   /** The value of an integer literal tuple or list index (null if \p index is no literal). */
   [[nodiscard]] static auto nonNegativeIndexLiteral(const Expression* index, bool tuple)
       -> std::optional<size_t>;
@@ -772,6 +782,11 @@ class Typechecker final : public ASTVisitor {
   auto verifyGenericTraitBounds(Value* callee, const std::unordered_map<std::string, Type*>& subs,
                                 llvm::SMRange span) -> void;
   auto classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool;
+  /** An enum's text: its own `str()` when it declares one, else the variant's name and payloads
+   *  (`Circle(1.5)`), which needs every payload to have text. */
+  auto enumHasText(Type* enumTy) -> bool;
+  /** Enums whose text is being decided (a payload of `list<Self>` asks about the enum again). */
+  std::vector<Type*> enumTextInProgress;
 
   /** Register trait AST nodes from an imported file so `impl Trait` resolves in the importer. */
   auto registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>& result,
@@ -917,8 +932,8 @@ public:
 
   auto visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> override;
 
-  /** `${}` accepts str, numbers, bool, values whose type implements Display (classes, enums,
-   *  `Display`-typed values) and optionals of those. */
+  /** `${}` accepts str, numbers, bool, values whose type implements Display (classes, `Display`-
+   *  typed values), enums, tuples, lists and dicts of those, and optionals of those. */
   [[nodiscard]] auto isAllowedStringInterpolationExprType(Type* t, bool allowOptional = true)
       -> bool;
   auto getStdStrType(llvm::SMRange span) -> Type*;

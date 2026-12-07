@@ -1,0 +1,6 @@
+// A tuple has text only when every element has.
+class Plain {
+  var x: int = 1
+}
+
+print((1, Plain()))

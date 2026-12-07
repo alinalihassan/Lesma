@@ -1,0 +1,64 @@
+// An enum has text: a variant's name, with its payloads in parentheses (`Circle(1.5)`), strings
+// quoted; an enum with a `str()` of its own is written with it.
+enum Shape {
+  Circle(float)
+  Rect(int, int)
+  Label(str)
+  Empty
+}
+
+enum Tree {
+  Leaf(int)
+  Node(list<Tree>)
+}
+
+enum Dir {
+  Up
+  Down
+
+  func str() -> str {
+    return match self {
+      Up => "^"
+      Down => "v"
+    }
+  }
+}
+
+func show<T: Display>(value: T) -> str {
+  return "<${value}>"
+}
+
+if "${Shape.Circle(1.5)}" != "Circle(1.5)" or "${Shape.Rect(2, 3)}" != "Rect(2, 3)" {
+  exit(1)
+}
+if "${Shape.Label("hi")}" != "Label(\"hi\")" or "${Shape.Empty}" != "Empty" {
+  exit(2)
+}
+if "${Dir.Up}${Dir.Down}" != "^v" or show(Dir.Down) != "<v>" {
+  exit(3)
+}
+let tree = Tree.Node([Tree.Leaf(1), Tree.Node([])])
+if "${tree}" != "Node([Leaf(1), Node([])])" {
+  exit(4)
+}
+let ok: Result<int, str> = Result<int, str>.Ok(3)
+let err: Result<int, str> = Result<int, str>.Err("no")
+if "${ok} ${err}" != "Ok(3) Err(\"no\")" {
+  exit(5)
+}
+var maybe: Shape? = Shape.Empty
+if "${maybe}" != "Empty" {
+  exit(6)
+}
+maybe = null
+if "${maybe}" != "null" {
+  exit(7)
+}
+if show(Shape.Circle(2.0)) != "<Circle(2)>" or "${[Shape.Empty]}" != "[Empty]" {
+  exit(8)
+}
+if "${(Shape.Empty, Dir.Up)}" != "(Empty, ^)" {
+  exit(9)
+}
+print(Shape.Rect(1, 2))
+print(Dir.Up)

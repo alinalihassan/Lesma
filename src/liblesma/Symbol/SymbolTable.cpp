@@ -541,8 +541,9 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
     if (bound->is(BaseType::TY_PTR) && bound->getElementType() != nullptr) {
       bound = bound->getElementType();
     }
+    // A tuple satisfies `Display` when its elements have text (the typechecker checks the bound).
     if (!bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_GENERIC,
-                         BaseType::TY_ENUM})) {
+                         BaseType::TY_ENUM, BaseType::TY_TUPLE})) {
       return false;
     }
   }
