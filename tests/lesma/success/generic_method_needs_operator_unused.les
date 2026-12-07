@@ -1,5 +1,5 @@
 // A generic class method is compiled for each type argument; one whose body needs an operator
-// the type lacks (`==` here) is fine as long as nothing calls it.
+// the type lacks (`<` here, for `sort()`) is fine as long as nothing calls it.
 class Point {
   var x: int
 }

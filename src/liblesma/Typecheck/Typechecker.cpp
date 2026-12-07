@@ -237,6 +237,40 @@ auto Typechecker::cacheType(std::unique_ptr<Type> type) -> Type* {
   return typeCache.back().get();
 }
 
+auto Typechecker::typeWithoutEquality(Type* type, std::vector<Type*>& visiting) const -> Type* {
+  if (type == nullptr) {
+    return nullptr;
+  }
+  if (type->isOneOf({BaseType::TY_FUNCTION, BaseType::TY_ANY})) {
+    return type;
+  }
+  // A recursive type (`JsonValue`, a union holding `list<JsonValue>`) is checked once.
+  if (llvm::is_contained(visiting, type)) {
+    return nullptr;
+  }
+  std::vector<Type*> parts;
+  if (Type* element = getStdListElementType(type); element != nullptr) {
+    parts.push_back(element);
+  } else if (Type* key = stdDictTypeArg(type, "K"); key != nullptr) {
+    parts = {key, stdDictTypeArg(type, "V")};
+  } else if (type->is(BaseType::TY_TUPLE)) {
+    for (Field* field : type->getFields()) {
+      parts.push_back(field->type);
+    }
+  } else if (type->is(BaseType::TY_UNION)) {
+    parts = type->getUnionMembers();
+  }
+  visiting.push_back(type);
+  Type* found = nullptr;
+  for (Type* part : parts) {
+    if ((found = typeWithoutEquality(part, visiting)) != nullptr) {
+      break;
+    }
+  }
+  visiting.pop_back();
+  return found;
+}
+
 auto Typechecker::typecheckTupleComparison(TokenType op, Type* leftTy, Type* rightTy,
                                            llvm::SMRange span) -> Type* {
   // Tuples are equal when their elements are, pairwise, as `==` compares each (Python, Swift,
@@ -334,6 +368,15 @@ auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* righ
   case TokenType::LESS_EQUAL: {
     bool const leftNull = leftTy->is(BaseType::TY_NULL);
     bool const rightNull = rightTy->is(BaseType::TY_NULL);
+    if (equality && !leftNull && !rightNull) {
+      std::vector<Type*> visiting;
+      for (Type* side : {leftTy, rightTy}) {
+        if (Type* incomparable = typeWithoutEquality(side, visiting); incomparable != nullptr) {
+          throw TypeCheckError(span, "Cannot compare {} with {}: {} values have no `==`",
+                               leftTy->toString(), rightTy->toString(), incomparable->toString());
+        }
+      }
+    }
     if ((leftTy->is(BaseType::TY_TUPLE) || rightTy->is(BaseType::TY_TUPLE)) && !hasGeneric) {
       return typecheckTupleComparison(op, leftTy, rightTy, span);
     }
@@ -1837,6 +1880,22 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
   return std::make_unique<Value>(*lambdaSymbolPtr);
 }
 
+auto Typechecker::collectionLiteralComparedWith(TokenType op, Type* leftType,
+                                                const Expression* right) -> Type* {
+  if ((op != TokenType::EQUAL_EQUAL && op != TokenType::BANG_EQUAL) || leftType == nullptr ||
+      !llvm::isa_and_present<ListLiteral, DictLiteral>(right)) {
+    return nullptr;
+  }
+  if (Type* payload = getOptionalPayloadType(leftType); payload != nullptr) {
+    leftType = payload;
+  }
+  bool const isList = llvm::isa<ListLiteral>(right);
+  if (isList ? isStdListClassType(leftType) : stdDictTypeArg(leftType, "K") != nullptr) {
+    return leftType;
+  }
+  return nullptr;
+}
+
 auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
   TokenType const op = node->getOperator();
   std::unique_ptr<lesma::Value> result;
@@ -1859,6 +1918,11 @@ auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     // `find(k) ?? []`: the default is typed by the optional's payload, as an initializer is by a
     // declared type.
     visitExprWithExpectedType(result, node->getRight(), payload);
+  } else if (Type* collection =
+                 collectionLiteralComparedWith(op, left->getType(), node->getRight());
+             collection != nullptr) {
+    // `xs == []`: the literal takes the list's type, as a `match` pattern takes the scrutinee's.
+    visitExprWithExpectedType(result, node->getRight(), collection);
   } else {
     result = node->getRight()->accept(*this);
   }

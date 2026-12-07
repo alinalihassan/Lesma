@@ -1,0 +1,4 @@
+// Dicts compare their values with `==`, which `any` does not have.
+let a: dict<str, any> = {"n": 1}
+let b: dict<str, any> = {"n": 1}
+print(a == b)

@@ -516,6 +516,14 @@ class Typechecker final : public ASTVisitor {
       -> Type*;
   auto typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* rightTy, llvm::SMRange span)
       -> Type*;
+  /** The list or dict type a list or dict literal on the right of `==` / `!=` takes from the
+   *  left operand (`xs == []`), or null. */
+  [[nodiscard]] auto collectionLiteralComparedWith(TokenType op, Type* leftType,
+                                                   const Expression* right) -> Type*;
+  /** The part of \p type that `==` cannot compare (a function or `any`), looking into list
+   *  elements, dict keys and values, tuples and unions: lists and dicts compare their contents.
+   *  Null when `==` applies. */
+  [[nodiscard]] auto typeWithoutEquality(Type* type, std::vector<Type*>& visiting) const -> Type*;
   auto visitExprWithExpectedType(std::unique_ptr<lesma::Value>& result, const Expression* node,
                                  Type* expected) -> void;
   [[nodiscard]] auto currentExpectedType() const -> Type*;

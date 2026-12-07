@@ -1,0 +1,126 @@
+// `==` / `!=` on lists and dicts compare their contents, with the element type's own `==`.
+func check(ok: bool, code: int) {
+  if not ok {
+    print("failed check ${code}")
+    exit(code)
+  }
+}
+
+class Card {
+  var name: str
+}
+
+class Money {
+  var cents: int
+
+  func operator ==(rhs: Money) -> bool {
+    return self.cents == rhs.cents
+  }
+}
+
+enum Shape {
+  Circle(float)
+  Square(int)
+  Empty
+}
+
+// Lists of numbers, strings, floats.
+let a = [1, 2, 3]
+let b = [1, 2, 3]
+check(a == b, 1)
+check(not (a != b), 2)
+check(a == [1, 2, 3], 3)
+check([1, 2] != [1, 2, 3], 4)
+check([1, 2, 4] != [1, 2, 3], 5)
+let empty: list<int> = []
+let empty2: list<int> = []
+check(empty == empty2, 6)
+check(["a", "b"] == ["a", "b"], 7)
+check(["a", "b"] != ["a", "B"], 8)
+let nan = 0.0 / 0.0
+check([nan] != [nan], 9)
+check([1.5, 2.5] == [1.5, 2.5], 10)
+
+// Changing one list does not make it equal to a copy taken before.
+var c = a.copy()
+check(c == a, 11)
+c.push(4)
+check(c != a, 12)
+
+// Nested lists compare element by element, recursively.
+check([[1, 2], [3]] == [[1, 2], [3]], 13)
+check([[1, 2], [3]] != [[1, 2], [4]], 14)
+check([["x"], ["y", "z"]] == [["x"], ["y", "z"]], 15)
+
+// Classes: their `==` operator when they have one, identity otherwise.
+check([Money(5), Money(7)] == [Money(5), Money(7)], 16)
+let card = Card("ace")
+check([card] == [card], 17)
+check([Card("ace")] != [Card("ace")], 18)
+
+// Enums by value, tuples element-wise.
+check([Shape.Circle(1.0), Shape.Empty] == [Shape.Circle(1.0), Shape.Empty], 19)
+check([Shape.Square(2)] != [Shape.Square(3)], 20)
+check([(1, "a"), (2, "b")] == [(1, "a"), (2, "b")], 21)
+
+// Dicts: same keys mapped to equal values, in any order.
+let d1 = {"x": 1, "y": 2}
+let d2 = {"y": 2, "x": 1}
+check(d1 == d2, 22)
+check(not (d1 != d2), 23)
+check(d1 != {"x": 1, "y": 3}, 24)
+check(d1 != {"x": 1}, 25)
+check(d1 != {"x": 1, "z": 2}, 26)
+check({"k": [1, 2]} == {"k": [1, 2]}, 27)
+var big: dict<int, int> = {}
+var big2: dict<int, int> = {}
+for i in range(0, 20) {
+  big[i] = i * i
+  big2[19 - i] = (19 - i) * (19 - i)
+}
+check(big == big2, 28)
+big2[3] = 0
+check(big != big2, 29)
+
+// Optionals and lists inside other values.
+let maybe: list<int>? = [1, 2]
+check(maybe == [1, 2], 30)
+let none: list<int>? = null
+check(none != [1, 2], 31)
+check(none == null, 32)
+check(([1], "t") == ([1], "t"), 33)
+
+// list methods that compare with `==` now find equal lists.
+let rows = [[1, 2], [3, 4]]
+check(rows.contains([3, 4]), 34)
+let found = rows.indexOf([3, 4]) ?? -1
+check(found == 1, 35)
+check(rows.count([1, 2]) == 1, 36)
+
+// `match` with list literal patterns.
+func describe(xs: list<int>) -> str {
+  return match xs {
+    [] => "empty"
+    [1] => "one"
+    [1, 2] => "one two"
+    else => "other"
+  }
+}
+check(describe([]) == "empty", 37)
+check(describe([1]) == "one", 38)
+check(describe([1, 2]) == "one two", 39)
+check(describe([2, 1]) == "other", 40)
+
+// A class without `==` compares by identity in list methods too, as `==` on it does.
+let first = Card("a")
+let deck = [first, Card("a")]
+check(deck.contains(first), 41)
+check(deck.indexOf(first) ?? -1 == 0, 42)
+check(not deck.contains(Card("a")), 43)
+
+// An empty literal takes its type from the other side.
+check(empty == [], 44)
+check(a != [], 45)
+let noEntries: dict<str, int> = {}
+check(noEntries == {}, 46)
+check(maybe != [], 47)

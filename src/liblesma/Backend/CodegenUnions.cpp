@@ -234,6 +234,7 @@ auto Codegen::emitValuesEqual(std::unique_ptr<lesma::Value>& result, llvm::SMRan
   }
   lesma::Type* classTy = type->is(BaseType::TY_PTR) ? type->getElementType() : type;
   if (classTy != nullptr && classTy->is(BaseType::TY_CLASS) && left->getType()->isPointerTy()) {
+    (void) lookupClassStructSymbol(result, classTy); // emits a specialization's methods
     auto const operatorName = OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL);
     lesma::Value leftValue("", type, left);
     lesma::Value rightValue("", type, right);
