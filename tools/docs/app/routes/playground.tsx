@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import type { Route } from './+types/playground';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
@@ -34,13 +34,23 @@ function PlaygroundPlaceholder() {
 }
 
 export default function PlaygroundRoute() {
+  // The playground only works in a browser (Monaco, workers, localStorage; Fluent UI does not even
+  // load under Node): the server renders the placeholder, and the playground is loaded once the
+  // page has hydrated.
+  const [inBrowser, setInBrowser] = useState(false);
+  useEffect(() => setInBrowser(true), []);
+
   return (
     <HomeLayout {...baseOptions()} slots={{ header: HomeSiteHeader }}>
       {/* `relative` so playground `.Playground { position: absolute }` is contained here, not the viewport (which hid the site header). */}
       <div className="relative flex h-[calc(100vh-3.5rem)] min-h-0 w-full flex-1 flex-col">
-        <Suspense fallback={<PlaygroundPlaceholder />}>
-          <PlaygroundRoot />
-        </Suspense>
+        {inBrowser ? (
+          <Suspense fallback={<PlaygroundPlaceholder />}>
+            <PlaygroundRoot />
+          </Suspense>
+        ) : (
+          <PlaygroundPlaceholder />
+        )}
       </div>
     </HomeLayout>
   );
