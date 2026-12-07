@@ -6,14 +6,14 @@ The playground UI lives in this app at [`/playground`](./app/routes/playground.t
 
 ### Shipping
 
-The site is static: `bun run build` writes prerendered pages and the SPA to `build/client`, and the playground compiles and runs programs in the page with the compiler built for the web, which must be in `public/lesma/` (`scripts/build-web.sh --install` from the repository root; the directory is not checked in; the compiler is `lesma.wasm.gz`, which `compiler.mjs` unpacks). Programs need 64-bit WebAssembly memories (Chrome/Edge 133+, Firefox 134+; not Safari, where Run reports that). Only the editor's LSP features (hover, diagnostics while typing) talk to a server (`tools/playground`), which is not deployed: without it they are off.
+The site is static: `bun run build` writes prerendered pages and the SPA to `build/client`, and the playground compiles and runs programs in the page with the compiler built for the web, which must be in `public/lesma/` (`scripts/build-web.sh --install` from the repository root; the directory is not checked in; the compiler is `lesma.wasm.gz`, which `compiler.mjs` unpacks). Programs need 64-bit WebAssembly memories (Chrome/Edge 133+, Firefox 134+; not Safari, where Run reports that). The editor's language server (hover, diagnostics while typing, completion) is that same compiler running `lesma lsp` in a worker (`public/lesma/lsp-worker.mjs`), so it needs no server either, and works in Safari.
 
 ## Commands
 
 From `tools/docs`:
 
 - `bun install` — installs dependencies and runs `fumadocs-mdx` (generates `.source/`).
-- `bun run dev` — dev server on **port 5174**. Run the Bun API from `tools/playground` (`bun run dev`, default **8080**) so `/api` and LSP WebSockets work; Vite proxies `/api` to that server (see [`vite.config.ts`](./vite.config.ts)).
+- `bun run dev` — dev server on **port 5174**. Run and the editor's language server need `public/lesma/` (`scripts/build-web.sh --install`); nothing else has to run.
 - `bun run build` — production client build under `build/client/` (prerendered HTML + SPA assets).
 - `bun run types:check` — React Router typegen, MDX codegen, and `tsc`.
 - `bun run examples:check` — compiles and runs every Lesma code block in `content/` with the compiler in `build/Debug` (or `LESMA=<path>`). Each block must be a complete program; mark the exceptions ```` ```les nocheck ````. Those are also the blocks that get a **Run** button on the site.

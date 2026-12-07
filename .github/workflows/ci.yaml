@@ -1,13 +1,12 @@
 name: CI
 
-# Changes that cannot change what ships (the docs site and its workflow, the playground, the
-# top-level Markdown files) skip this workflow; docs.yaml checks the docs examples instead.
+# Changes that cannot change what ships (the docs site and its workflow, the top-level
+# Markdown files) skip this workflow; docs.yaml checks the docs examples instead.
 on:
   push:
     branches: [ main, dev ]
     paths-ignore: &docs-only
       - tools/docs/**
-      - tools/playground/**
       - '*.md'
       - .github/workflows/docs.yaml
   pull_request:

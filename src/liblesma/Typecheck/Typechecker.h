@@ -616,6 +616,11 @@ class Typechecker final : public ASTVisitor {
                                         const std::vector<Type*>& methodArgTypes,
                                         llvm::SMRange span, Type* staticReceiverTemplate = nullptr);
   void handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result, const DotOp* node);
+  /// `m.f(args)` where module \p module has functions named f (\p candidates) and none takes
+  /// arguments of \p argTypes.
+  [[noreturn]] void throwNoMatchingModuleFunction(const FuncCall* call, const std::string& module,
+                                                  const std::vector<Type*>& argTypes,
+                                                  const std::vector<Value*>& candidates);
   /** `x.deinit()` / `super.deinit()`: only the runtime calls it. */
   static void rejectExplicitDeinitCall(const DotOp* node);
   void typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result, const DotOp* node);

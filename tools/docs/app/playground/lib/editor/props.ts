@@ -39,6 +39,8 @@ export interface MonacoEditorProps {
   onUnmount?: () => void
   onEvent?: (e: EditorEvent) => void
   onCommand?: (cmd: EditorCommand, rem: EditorRemote) => void
+  /** The workspace's files (text by path): what the language server lets the document import. */
+  files?: Record<string, string>
   /** LSP diagnostics for the active document (drives status bar problem counts). */
   onDiagnostics?: (workspacePath: string, diagnostics: Diagnostic[]) => void
 }

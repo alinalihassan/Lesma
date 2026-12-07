@@ -11,21 +11,6 @@ import svgr from 'vite-plugin-svgr';
 import * as MdxConfig from './source.config';
 import { modernMonacoShikiLoadedLanguages } from './vite-plugins/modern-monaco-shiki-languages';
 
-function playgroundApiProxyTarget(): string {
-  const explicit = process.env.VITE_API_PROXY?.trim();
-  if (explicit) {
-    return explicit.replace(/\/$/, '');
-  }
-  const addr = process.env.LISTEN_ADDR?.trim() ?? ':8080';
-  if (addr.startsWith(':')) {
-    return `http://127.0.0.1${addr}`;
-  }
-  if (/^https?:\/\//i.test(addr)) {
-    return addr.replace(/\/$/, '');
-  }
-  return `http://${addr}`;
-}
-
 export default defineConfig({
   optimizeDeps: {
     // Let Vite transform `modern-monaco/dist/core.mjs` so custom `registerSyntax` grammars get Shiki tokenizers.
@@ -52,21 +37,6 @@ export default defineConfig({
     },
     port: 5174,
     strictPort: false,
-    proxy: {
-      '/api': {
-        target: playgroundApiProxyTarget(),
-        changeOrigin: true,
-        ws: true,
-        // Docs search is served by this app at `/api/search` (Fumadocs + `routes/search.ts`).
-        // Do not forward it to the playground API (also mounted at `/api`).
-        bypass(req) {
-          const path = (req.url ?? '').split('?')[0] ?? '';
-          if (path === '/api/search' || path.startsWith('/api/search/')) {
-            return req.url;
-          }
-        },
-      },
-    },
   },
   resolve: {
     tsconfigPaths: true,

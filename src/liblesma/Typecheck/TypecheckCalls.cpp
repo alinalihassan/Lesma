@@ -916,7 +916,21 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
       markImportNameStubUsedForQualifiedAccess(modulePath, name);
       return;
     }
-    func = sym;
+    // The module has functions of that name, and none takes these arguments: say so here, as for
+    // an unqualified call (it used to be found only when code was generated, so an editor showed
+    // nothing).
+    std::vector<Type*> const givenTypes = argTypes; // the retry below sees string literals as C's
+    if (maybeRetypeCallArgsForStringLiteralOverload(result, fc, argTypes)) {
+      func = importScope->lookupFreeFunction(name, argTypes);
+    }
+    if (func == nullptr) {
+      if (!sym->isExported()) {
+        throw TypeCheckError(fc->getSpan(), "Function '{}' is not exported by module `{}`", name,
+                             pathIt->first);
+      }
+      throwNoMatchingModuleFunction(fc, pathIt->first, givenTypes,
+                                    importScope->freeFunctionsNamedInChain(name));
+    }
   }
   // `export` is what makes a function part of its module's interface (it used to be checked
   // for `import *`, variables and type annotations only).
@@ -945,6 +959,31 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
     retType = wrapReturnTypeIfNominal(substituteInType(retType, env));
   }
   result = std::make_unique<Value>(retType != nullptr ? retType : voidType);
+}
+
+void Typechecker::throwNoMatchingModuleFunction(const FuncCall* call, const std::string& module,
+                                                const std::vector<Type*>& argTypes,
+                                                const std::vector<Value*>& candidates) {
+  auto describe = [](Type* type) -> std::string {
+    return type != nullptr ? type->toString() : "?";
+  };
+  std::string given;
+  for (Type* argType : argTypes) {
+    given += (given.empty() ? "" : ", ") + describe(classPointeeOrSelf(argType));
+  }
+  // What the function does take, when there is one to name (overloads would be a list).
+  std::string expected;
+  if (candidates.size() == 1U && candidates.front() != nullptr &&
+      candidates.front()->getType() != nullptr) {
+    std::string params;
+    for (const Field* param : candidates.front()->getType()->getFields()) {
+      params += (params.empty() ? "" : ", ") + param->name + ": " +
+                describe(classPointeeOrSelf(param->type));
+    }
+    expected = fmt::format(": it takes ({})", params);
+  }
+  throw TypeCheckError(call->getSpan(), "Function '{}' of module `{}` does not take ({}){}",
+                       call->getName(), module, given, expected);
 }
 
 auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result,

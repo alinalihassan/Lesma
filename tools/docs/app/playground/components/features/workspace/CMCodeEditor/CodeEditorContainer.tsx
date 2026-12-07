@@ -178,6 +178,7 @@ export const CodeEditorContainer: React.FC<CodeEditorContainerProps> = ({ onMoun
       <ModernMonacoEditor
         workspaceKey={workspace.generation}
         value={doc}
+        files={workspace.files}
         preferences={preferences}
         readonly={isReadOnly}
         onMount={handleEditorMount}
