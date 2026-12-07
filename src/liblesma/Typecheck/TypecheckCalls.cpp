@@ -258,7 +258,7 @@ auto Typechecker::resolveMethodReturnType(Type* baseType, const std::string& met
 auto Typechecker::isMutableListReceiver(const Expression* expr) -> bool {
   if (auto const* lit = llvm::dyn_cast_if_present<Literal>(expr)) {
     return lit->getType() != TokenType::IDENTIFIER ||
-           !bindingForbidsContentMutation(scope->lookup(lit->getValue()));
+           !bindingForbidsContentMutation(scope->lookupValue(lit->getValue()));
   }
   if (auto const* sub = llvm::dyn_cast_if_present<SubscriptOp>(expr)) {
     return isMutableListReceiver(sub->getLeft());

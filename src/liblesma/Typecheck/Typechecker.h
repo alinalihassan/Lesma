@@ -269,6 +269,8 @@ class Typechecker final : public ASTVisitor {
   void markImportNameStubUsedForQualifiedAccess(const std::string& modulePath,
                                                 const std::string& exportedName);
   void checkUnusedBindingsInScope(SymbolTable* blockScope);
+  /** A module variable may not share its name with a type the module declares. */
+  auto rejectModuleVariableNamedLikeOwnType(const std::string& name, llvm::SMRange span) -> void;
   void warnShadowingFromEnclosing(const std::string& name, llvm::SMRange span);
   [[nodiscard]] static auto tryGetLiteralBool(const Expression* e, bool& outValue) -> bool;
   void warnIfTrivialBoolCondition(const Expression* cond);

@@ -44,9 +44,9 @@ add.run(func(m: cli.Matches) -> int {
   return save(store)
 })
 
-let show = app.command("list", "Show the list")
-show.flag("all", "a", "Include finished items")
-show.run(func(m: cli.Matches) -> int {
+let list = app.command("list", "Show the list")
+list.flag("all", "a", "Include finished items")
+list.run(func(m: cli.Matches) -> int {
   let store = open(m)
   if store == null {
     return 1

@@ -280,7 +280,7 @@ auto Typechecker::rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value* {
       return nullptr;
     }
     Value* resolved = lit->getResolvedSymbol();
-    return resolved != nullptr ? resolved : scope->lookup(lit->getValue());
+    return resolved != nullptr ? resolved : scope->lookupValue(lit->getValue());
   }
   if (auto* dot = llvm::dyn_cast_if_present<DotOp>(lhs)) {
     return rootStorageSymbolForAssignmentLhs(dot->getLeft());
@@ -426,7 +426,7 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
     }
     Value* root = lit->getResolvedSymbol();
     if (root == nullptr) {
-      root = scope->lookup(lit->getValue());
+      root = scope->lookupValue(lit->getValue());
     }
     return root != nullptr ? std::optional(unionNarrowingStableKeyForSymbol(root)) : std::nullopt;
   }

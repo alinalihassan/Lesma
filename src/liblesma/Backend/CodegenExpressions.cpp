@@ -1513,6 +1513,13 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     if (val == nullptr) {
       throw CodegenError(node->getSpan(), "Unknown variable name {}", node->getValue());
     }
+    // `let Box = Box.make()`: the local is in scope (without storage yet) while its own
+    // initializer runs, where the typechecker resolved the name to the type.
+    if (Value* rs = node->getResolvedSymbol();
+        rs != nullptr && rs->getCategory() == ValueCategory::TYPE_SYMBOL &&
+        val->getCategory() != ValueCategory::TYPE_SYMBOL && val->getLlvmValue() == nullptr) {
+      val = rs;
+    }
     if (val->getType() != nullptr && val->getType()->is(BaseType::TY_FUNCTION) &&
         val->getCategory() == ValueCategory::CALLABLE_SYMBOL &&
         val->getDeclarationKind() == ValueDeclarationKind::FUNCTION &&

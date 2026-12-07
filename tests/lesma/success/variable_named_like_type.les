@@ -1,0 +1,52 @@
+// A variable named like a type (`list`, `str`, `dict`, `file`, `range`) is the variable in
+// expressions, at the top level and in functions; the type stays usable in type positions.
+class Cmd {
+  let name: str
+  func flag(f: str) -> Cmd {
+    print("${self.name} --${f}")
+    return self
+  }
+}
+
+func show(items: list<int>) -> str {
+  return "${items.len()} items"
+}
+
+let list = Cmd("list")
+list.flag("all")
+print(list.name)
+let str = "abc"
+print(str.len())
+print(str[0])
+var dict: dict<str, int> = {}
+dict["a"] = 1
+print(dict.len())
+let range = [1, 2, 3]
+print(range[1])
+print(show(range))
+let file = Cmd("file")
+let file2: Cmd = file
+print(file2.name)
+for x in range {
+  print(x)
+}
+
+class Box {
+  var n = 1
+  static func make() -> Box {
+    return Box()
+  }
+}
+
+// Inside a function a local may even shadow a class of this module; outside it, the class is
+// unchanged.
+func shadowed() -> int {
+  let Box = Box.make()
+  return Box.n
+}
+
+print(shadowed())
+print(Box.make().n)
+var list2: list<int> = []
+list2.push(4)
+print(list2)

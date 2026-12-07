@@ -1,0 +1,8 @@
+// A module variable named like a class the module declares would hide the class's constructor
+// and static methods in the whole module: an error that says so.
+class Box {
+  var n = 1
+}
+
+let Box = 3
+print(Box)

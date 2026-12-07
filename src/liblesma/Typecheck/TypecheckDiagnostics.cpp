@@ -187,13 +187,36 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
   }
 }
 
+auto Typechecker::rejectModuleVariableNamedLikeOwnType(const std::string& name,
+                                                       llvm::SMRange span) -> void {
+  // A variable shadows a type in expressions (`let list = ...; list.push(1)`). A module variable
+  // is in scope in the whole module, so one named like a type the module itself declares would
+  // hide that type's constructor and static methods everywhere, its own methods included.
+  if (scope == nullptr || scope != rootScope.get()) {
+    return;
+  }
+  Value* type = rootScope->lookupStruct(name);
+  if (type == nullptr || type->getCategory() != ValueCategory::TYPE_SYMBOL ||
+      type->getType() == nullptr || type->getType()->getDeclarationFilePath() != mainFilePath) {
+    return;
+  }
+  throw TypeCheckError(span,
+                       "A module variable cannot be named `{}`, like the type this module "
+                       "declares: it would hide the type's constructor and static methods in the "
+                       "whole module. Rename the variable (or declare it inside a function, where "
+                       "it shadows the type only there)",
+                       name);
+}
+
 void Typechecker::warnShadowingFromEnclosing(const std::string& name, llvm::SMRange span) {
   if (warningDiagnostics == nullptr || declarationPass || scope == nullptr ||
       scope->getParent() == nullptr || !span.isValid()) {
     return;
   }
   Value* outer = scope->getParent()->lookup(name);
-  if (outer == nullptr) {
+  // A variable named like a type (`let list = ...`) shadows it only in expressions: the type
+  // stays usable in type positions.
+  if (outer == nullptr || outer->getCategory() == ValueCategory::TYPE_SYMBOL) {
     return;
   }
   bool const outerIsImport = outer->getCategory() == ValueCategory::MODULE_SYMBOL &&

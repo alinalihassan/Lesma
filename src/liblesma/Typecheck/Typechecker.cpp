@@ -779,6 +779,9 @@ auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::
 auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   std::vector<Literal*> const names = node->getVarLiterals();
+  for (Literal* name : names) {
+    rejectModuleVariableNamedLikeOwnType(name->getValue(), name->getSpan());
+  }
   if (names.size() > 1U) {
     Type* declTupleType = nullptr;
     if (node->getType() != nullptr) {
@@ -1559,7 +1562,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
   std::optional<TokenType> binaryOp = compoundToBinaryOp(assignOp);
 
   if (auto* lit = llvm::dyn_cast_if_present<Literal>(lhs)) {
-    Value* sym = scope->lookup(lit->getValue());
+    Value* sym = scope->lookupValue(lit->getValue());
     if (sym == nullptr) {
       throw TypeCheckError(node->getSpan(), "Variable not found: {}", lit->getValue());
     }
@@ -1622,7 +1625,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
   }
   if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(lhs)) {
     if (auto* baseLit = llvm::dyn_cast_if_present<Literal>(subscript->getLeft())) {
-      Value* sym = scope->lookup(baseLit->getValue());
+      Value* sym = scope->lookupValue(baseLit->getValue());
       if (bindingForbidsContentMutation(sym)) {
         throw TypeCheckError(node->getSpan(), "Cannot assign through immutable variable {}",
                              baseLit->getValue());
@@ -2760,7 +2763,8 @@ auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
 
 auto Typechecker::visitIdentifier(const Literal* node) -> std::unique_ptr<lesma::Value> {
   const std::string& name = node->getValue();
-  Value* sym = scope->lookup(name);
+  // A variable named like a type is the value here; the type stays usable in type positions.
+  Value* sym = scope->lookupValue(name);
   if (sym == nullptr) {
     throw TypeCheckError(node->getSpan(), "Unknown name: {}", name);
   }

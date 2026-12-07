@@ -66,6 +66,9 @@ public:
   [[nodiscard]] static auto isReachableByBareName(const Value* symbol) -> bool;
   /** The symbol \p name denotes here (a method only through its type, never by bare name). */
   auto lookup(const std::string& name) -> Value*;
+  /** lookup for a name used as a value: a variable or parameter named like a type it shares a
+   * scope with (`let list = ...` at the top level, beside the prelude's `list`) wins. */
+  auto lookupValue(const std::string& name) -> Value*;
   /** Like \c lookup, but returns the \c MODULE_SYMBOL with \c TY_IMPORT if present for \p name,
    *  even when \c lookup would prefer another binding (e.g. an imported variable alias). */
   auto lookupImportModuleSymbol(const std::string& name) -> Value*;
