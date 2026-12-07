@@ -8,6 +8,7 @@ import { Emitter, languages } from 'modern-monaco/editor-core'
 import * as lsp from 'vscode-languageserver-protocol'
 
 import type { MonacoApi } from './init-monaco'
+import { openLspSession, type LspSession } from './lesma-lsp-worker'
 import { workspacePathFromFileUri } from './workspace-uri'
 
 type ITextModel = editor.ITextModel
@@ -296,7 +297,8 @@ function lspInlayHintToMonaco(monaco: MonacoApi, h: lsp.InlayHint): languages.In
 
 /**
  * JSON-RPC LSP client for lesma-lsp: diagnostics, completion, hover, signature help, semantic
- * tokens, document symbols, inlay hints, definition / declaration / references (WebSocket).
+ * tokens, document symbols, inlay hints, definition / declaration / references. The server is
+ * `lesma lsp` in a worker of the page (`lesma-lsp-worker.ts`).
  */
 export class LesmaMonacoLspBridge {
   /**
@@ -306,7 +308,9 @@ export class LesmaMonacoLspBridge {
    */
   private readonly documentFeaturesInvalidation = new Emitter<void>()
 
-  private ws: WebSocket | null = null
+  private session: LspSession | null = null
+  /** The workspace files the server was last given (compared by identity: the store's object). */
+  private sentFiles: Record<string, string> | null = null
   private nextId = 0
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>()
   private initialized = false
@@ -327,30 +331,16 @@ export class LesmaMonacoLspBridge {
 
   constructor(
     private readonly monaco: MonacoApi,
-    private readonly socketUrl: string,
     private readonly getActiveModel: () => ITextModel | null,
+    /** The workspace's files (text by path): what the active document can import. */
+    private readonly getWorkspaceFiles: () => Record<string, string>,
     private readonly onDiagnostics?: (workspacePath: string, diagnostics: lsp.Diagnostic[]) => void,
   ) {}
 
   start(): void {
     this.registerLanguageFeatures()
-    this.ws = new WebSocket(this.socketUrl)
-    this.ws.binaryType = 'arraybuffer'
-    this.ws.addEventListener('message', (ev: MessageEvent<string | ArrayBuffer>) => {
-      const data = typeof ev.data === 'string' ? ev.data : new TextDecoder().decode(ev.data)
-      this.handleMessage(data)
-    })
-    this.ws.addEventListener('open', () => {
-      void this.handshake()
-    })
-    this.ws.addEventListener('error', () => {
-      console.warn('[lesma-lsp] WebSocket error (is the playground server running with lesma-lsp?)', this.socketUrl)
-    })
-    this.ws.addEventListener('close', (ev) => {
-      if (import.meta.env.DEV) {
-        console.warn('[lesma-lsp] WebSocket closed', ev.code, ev.reason || '(no reason)')
-      }
-    })
+    this.session = openLspSession((json) => this.handleMessage(json))
+    void this.handshake()
   }
 
   private registerLanguageFeatures(): void {
@@ -470,6 +460,7 @@ export class LesmaMonacoLspBridge {
               position: { line: position.lineNumber - 1, character: position.column - 1 },
             },
           )
+          await this.ensureModels(result)
           return lspLocationLikeResultToMonaco(this.monaco, result)
         } catch {
           return null
@@ -491,6 +482,7 @@ export class LesmaMonacoLspBridge {
               position: { line: position.lineNumber - 1, character: position.column - 1 },
             },
           )
+          await this.ensureModels(result)
           return lspLocationLikeResultToMonaco(this.monaco, result)
         } catch {
           return null
@@ -513,6 +505,7 @@ export class LesmaMonacoLspBridge {
           if (result == null || result.length === 0) {
             return null
           }
+          await this.ensureModels(result)
           return result.map((loc) => lspLocationToMonaco(this.monaco, loc))
         } catch {
           return null
@@ -648,15 +641,46 @@ export class LesmaMonacoLspBridge {
   }
 
   private send(data: unknown): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(data))
+    if (!this.session) {
+      return
+    }
+    // Imports are read from the server's disk: keep it the workspace the page shows.
+    const files = this.getWorkspaceFiles()
+    if (files !== this.sentFiles) {
+      this.sentFiles = files
+      this.session.send(JSON.stringify(data), files)
+    } else {
+      this.session.send(JSON.stringify(data))
+    }
+  }
+
+  /**
+   * Monaco shows a location only in a model it has: make one for each file it lacks (another
+   * workspace file, or a stdlib module on the server's disk), so definitions elsewhere can be
+   * peeked at.
+   */
+  private async ensureModels(result: lsp.Location | lsp.Location[] | null | undefined): Promise<void> {
+    const locations = result == null ? [] : Array.isArray(result) ? result : [result]
+    for (const uriStr of new Set(locations.map((loc) => loc.uri))) {
+      const uri = this.monaco.Uri.parse(uriStr)
+      if (this.monaco.editor.getModel(uri)) {
+        continue
+      }
+      const workspacePath = workspacePathFromFileUri(uriStr)
+      const text =
+        workspacePath != null
+          ? (this.getWorkspaceFiles()[workspacePath] ?? null)
+          : ((await this.session?.readFile(decodeURIComponent(new URL(uriStr).pathname))) ?? null)
+      if (text != null && !this.monaco.editor.getModel(uri)) {
+        this.monaco.editor.createModel(text, 'lesma', uri)
+      }
     }
   }
 
   private request<P, R>(method: string, params: P): Promise<R> {
     return new Promise((resolve, reject) => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        reject(new Error('LSP WebSocket not connected'))
+      if (!this.session) {
+        reject(new Error('LSP not connected'))
         return
       }
       const id = ++this.nextId
@@ -834,7 +858,7 @@ export class LesmaMonacoLspBridge {
     const want = Boolean(model && uri && isLesmaWorkspaceUri(uri))
 
     if (this.openUri && (!want || uri !== this.openUri)) {
-      if (this.initialized && this.ws?.readyState === WebSocket.OPEN) {
+      if (this.initialized && this.session) {
         this.notify('textDocument/didClose', { textDocument: { uri: this.openUri } })
       }
       this.clearMarkers(this.openUri)
@@ -844,7 +868,7 @@ export class LesmaMonacoLspBridge {
 
     this.attachModelListener(model ?? null)
 
-    if (!want || !model || !uri || !this.initialized || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!want || !model || !uri || !this.initialized || !this.session) {
       return
     }
 
@@ -891,7 +915,7 @@ export class LesmaMonacoLspBridge {
     if (!model || !this.openUri || model.uri.toString() !== this.openUri) {
       return
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.initialized) {
+    if (!this.session || !this.initialized) {
       return
     }
     if (!this.documentDirty) {
@@ -932,7 +956,7 @@ export class LesmaMonacoLspBridge {
     this.documentSymbolDisposable = null
 
     if (this.openUri) {
-      if (this.ws?.readyState === WebSocket.OPEN) {
+      if (this.session) {
         this.notify('textDocument/didClose', { textDocument: { uri: this.openUri } })
       }
       this.publishDiagnosticsToStore(this.openUri, [])
@@ -946,8 +970,8 @@ export class LesmaMonacoLspBridge {
 
     this.documentFeaturesInvalidation.dispose()
 
-    this.ws?.close()
-    this.ws = null
+    this.session?.close()
+    this.session = null
     this.initialized = false
   }
 }

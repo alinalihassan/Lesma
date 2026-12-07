@@ -28,7 +28,7 @@ const files = fs
 
 const { default: createLesma } = await import(pathToFileURL(path.resolve(dist, 'lesma.js')).href);
 const module = await WebAssembly.compile(fs.readFileSync(path.join(dist, 'lesma.wasm')));
-const compiler = new Compiler(createLesma, module, files);
+const compiler = new Compiler(createLesma, module, async () => files);
 const { exitCode, output, result } = await compiler.run(['build-stdlib-objects', OBJECTS], {
   after: (disk) =>
     disk

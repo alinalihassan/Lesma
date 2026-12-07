@@ -574,10 +574,13 @@ class CompletionBuilder {
         {"copy", "copy() -> " + formatBufferArrayTypeName(bufferType, root)},
     }};
     for (std::string_view name : OperatorUtils::BUILTIN_LIST_METHOD_NAMES) {
-      auto const* detail =
-          llvm::find_if(details, [&](const auto& entry) -> bool { return entry.first == name; });
-      candidates.add(std::string{name}, Kind::Method,
-                     detail != details.end() ? detail->second : std::string{name});
+      std::string detail{name};
+      for (auto const& [method, signature] : details) {
+        if (method == name) {
+          detail = signature;
+        }
+      }
+      candidates.add(std::string{name}, Kind::Method, std::move(detail));
     }
   }
 
