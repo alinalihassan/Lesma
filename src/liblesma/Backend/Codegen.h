@@ -1227,7 +1227,7 @@ protected:
   auto makeCallResult(lesma::Type* returnType, llvm::Value* value) -> std::unique_ptr<lesma::Value>;
   /** Call \p call through \p binding, a function value bound under its name in a child scope. */
   auto callThroughBinding(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
-                          const char* scopeName, std::unique_ptr<lesma::Value> binding)
+                          std::unique_ptr<lesma::Value> binding)
       -> std::unique_ptr<lesma::Value>;
   /** True for methods lowered via buffer unwrapping (list-like class layout). */
   [[nodiscard]] auto isBuiltinListBuiltinMethodName(const std::string& methodName) const -> bool;

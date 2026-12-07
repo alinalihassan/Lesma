@@ -746,13 +746,13 @@ auto SymbolTable::releaseOwnedTypesInto(std::vector<std::unique_ptr<Type>>& dest
     dest.push_back(std::move(owned));
   }
   types.clear();
-  for (auto& [childName, child] : children) {
+  for (auto& child : children) {
     child->releaseOwnedTypesInto(dest);
   }
 }
 
-auto SymbolTable::createChildBlock(const std::string& blockName) -> SymbolTable* {
-  return attachClonedChild(blockName, std::make_unique<SymbolTable>(this));
+auto SymbolTable::createChildBlock() -> SymbolTable* {
+  return attachClonedChild(std::make_unique<SymbolTable>(this));
 }
 
 auto SymbolTable::getParent() -> SymbolTable* { return parent; }
@@ -775,21 +775,15 @@ auto SymbolTable::cloneSubtreeForCodegen(SymbolTable* newParent,
   for (const auto& [k, t] : typeRefs) {
     dst->insertTypeRef(k, t);
   }
-  for (const auto& [childKey, childPtr] : children) {
-    dst->children.emplace(childKey, childPtr->cloneSubtreeForCodegen(dst, oldToNew));
+  dst->children.reserve(children.size());
+  for (const auto& child : children) {
+    dst->children.push_back(child->cloneSubtreeForCodegen(dst, oldToNew));
   }
   return owned;
 }
 
-auto SymbolTable::attachClonedChild(std::string const& blockName,
-                                    std::unique_ptr<SymbolTable> child) -> SymbolTable* {
-  int idx = 1;
-  while (children.contains(blockName + std::to_string(idx))) {
-    idx++;
-  }
-  SymbolTable* ptr = child.get();
-  children.emplace(blockName + std::to_string(idx), std::move(child));
-  return ptr;
+auto SymbolTable::attachClonedChild(std::unique_ptr<SymbolTable> child) -> SymbolTable* {
+  return children.emplace_back(std::move(child)).get();
 }
 
 auto SymbolTable::remapValueBodyScopesForCodegenClone(
@@ -799,7 +793,7 @@ auto SymbolTable::remapValueBodyScopesForCodegenClone(
       sym->setBodyScope(it->second);
     }
   }
-  for (auto& [key, child] : children) {
+  for (auto& child : children) {
     child->remapValueBodyScopesForCodegenClone(oldToNew);
   }
 }

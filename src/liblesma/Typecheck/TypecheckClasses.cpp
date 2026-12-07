@@ -328,10 +328,9 @@ auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDec
   return false;
 }
 
-auto Typechecker::enterGenericScope(const std::string& blockName,
-                                    const std::vector<GenericParamDecl>& genericParams)
+auto Typechecker::enterGenericScope(const std::vector<GenericParamDecl>& genericParams)
     -> SymbolTable* {
-  scope = scope->createChildBlock(blockName);
+  scope = scope->createChildBlock();
   for (const auto& param : genericParams) {
     currentGenericTypes[param.name] = cacheType(std::make_unique<Type>(param.name));
   }
@@ -384,7 +383,7 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
   SymbolTable* outerScope = scope;
-  node->setGenericScope(enterGenericScope("enum_generics", node->getGenericParamDecls()));
+  node->setGenericScope(enterGenericScope(node->getGenericParamDecls()));
 
   Type* enumTypePtr = outerScope->lookupType(node->getIdentifier());
   if (declarationPass) {
@@ -447,7 +446,7 @@ auto Typechecker::visit(const Enum* node) -> std::unique_ptr<lesma::Value> {
                            "Only classes can declare `deinit`; enum values are not destroyed one "
                            "by one");
     }
-    scope = scope->createChildBlock("enum_method");
+    scope = scope->createChildBlock();
     if (!func->getIsStatic()) {
       scope->insertSymbol(makeSymbol("self", enumTypePtr, ValueCategory::ADDRESSABLE_STORAGE,
                                      ValueDeclarationKind::PARAMETER, func->getNameSpan()));
@@ -498,7 +497,7 @@ void Typechecker::registerSynthesizedClassConstructor(const Class* node, Type* c
                             ValueDeclarationKind::METHOD, node->getNameSpan());
   ctorSym->setExported(node->isExported());
   ctorSym->setMemberDeclaredInClass(classTypePtr);
-  SymbolTable* body = outerScope->createChildBlock("function");
+  SymbolTable* body = outerScope->createChildBlock();
   ctorSym->setBodyScope(body);
   outerScope->insertSymbol(std::move(ctorSym));
   // `self`, then one parameter per field.
@@ -632,7 +631,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   auto savedGenerics = currentGenericTypes;
   SymbolTable* outerScope = scope;
-  node->setGenericScope(enterGenericScope("class_generics", node->getGenericParamDecls()));
+  node->setGenericScope(enterGenericScope(node->getGenericParamDecls()));
 
   Type* classTypePtr = outerScope->lookupType(node->getIdentifier());
   if (declarationPass) {
@@ -762,7 +761,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
   for (FuncDecl* func : node->getMethods()) {
     currentClassType = classTypePtr;
     currentMethodInsertScope = outerScope;
-    scope = scope->createChildBlock("method");
+    scope = scope->createChildBlock();
     if (!func->getIsStatic()) {
       auto selfSym = std::make_unique<Value>("self", selfPtrType);
       selfSym->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
@@ -917,7 +916,7 @@ auto Typechecker::registerTraitDefaultMethodSymbol(std::unique_ptr<lesma::Value>
   auto declaredFunc =
       makeSymbol(req->getName(), buildMethodFunctionType(result, req, classType),
                  ValueCategory::CALLABLE_SYMBOL, ValueDeclarationKind::METHOD, req->getNameSpan());
-  SymbolTable* child = insertScope->createChildBlock("trait_default");
+  SymbolTable* child = insertScope->createChildBlock();
   declaredFunc->setBodyScope(child);
   req->setResolvedSymbol(declaredFunc.get());
   insertScope->insertSymbol(std::move(declaredFunc));

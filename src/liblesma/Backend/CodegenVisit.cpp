@@ -276,7 +276,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
     std::unordered_map<SymbolTable*, SymbolTable*> clonedScopeMap;
     auto clonedRoot = templateBodyScope->cloneSubtreeForCodegen(savedScope, clonedScopeMap);
     clonedRoot->remapValueBodyScopesForCodegenClone(clonedScopeMap);
-    scope = savedScope->attachClonedChild(node->getName() + ".specialized", std::move(clonedRoot));
+    scope = savedScope->attachClonedChild(std::move(clonedRoot));
     codegenTemplateBodyScopeRemap = std::move(clonedScopeMap);
     for (const auto& [genericName, genericType] : currentGenericTypes) {
       if (genericType == nullptr || findScopeSymbol(genericName, false) != nullptr) {
@@ -289,7 +289,7 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
     }
   }
   if (scope == nullptr) {
-    scope = savedScope->createChildBlock(node->getName());
+    scope = savedScope->createChildBlock();
   }
   std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
   coroutine.reset();
@@ -389,10 +389,10 @@ auto Codegen::defineLambdaFunction(std::unique_ptr<lesma::Value>& result, lesma:
     std::unordered_map<SymbolTable*, SymbolTable*> clonedScopeMap;
     auto clonedRoot = templateBody->cloneSubtreeForCodegen(home, clonedScopeMap);
     clonedRoot->remapValueBodyScopesForCodegenClone(clonedScopeMap);
-    scope = home->attachClonedChild("lambda.specialized", std::move(clonedRoot));
+    scope = home->attachClonedChild(std::move(clonedRoot));
     codegenTemplateBodyScopeRemap = std::move(clonedScopeMap);
   } else {
-    scope = savedScope->createChildBlock("lambda_spec");
+    scope = savedScope->createChildBlock();
   }
   // A lambda inside an async function is an ordinary function.
   std::optional<CoroutineState> enclosingCoroutine = std::move(coroutine);
@@ -1410,7 +1410,7 @@ auto Codegen::emitParallelAssignment(const Assignment* node) -> std::unique_ptr<
   std::vector<Field*> const fields = valuesType->getFields();
   llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
   SymbolTable* savedScope = scope;
-  SymbolTable* valueScope = scope->createChildBlock("assign");
+  SymbolTable* valueScope = scope->createChildBlock();
   std::vector<lesma::Value*> held;
   for (unsigned i = 0; i < targets.size(); ++i) {
     lesma::Type* elementType = substituteCurrentGenerics(fields[i]->type);

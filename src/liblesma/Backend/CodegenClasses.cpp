@@ -173,7 +173,7 @@ auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Ty
   lesma::Value* ctor = nullptr;
   if (specializedClassSymbolsByType.contains(classType)) {
     // A specialization has no typechecked symbol: declare one, with a scope for its body.
-    SymbolTable* bodyScope = scope->createChildBlock("synthetic_ctor");
+    SymbolTable* bodyScope = scope->createChildBlock();
     for (Field* param : loweredTypePtr->getFields()) {
       auto ps = std::make_unique<Value>(param->name, param->type);
       ps->setCategory(ValueCategory::ADDRESSABLE_STORAGE);

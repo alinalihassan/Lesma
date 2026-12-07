@@ -92,7 +92,7 @@ public:
   // For imported types - stores non-owning reference (caller must ensure Type
   // outlives SymbolTable)
   auto insertTypeRef(const std::string& name, Type* type) -> void;
-  auto createChildBlock(const std::string& blockName) -> SymbolTable*;
+  auto createChildBlock() -> SymbolTable*;
   auto getParent() -> SymbolTable*;
 
   // Returns raw pointers for non-owning access
@@ -118,10 +118,8 @@ public:
                          std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
       -> std::unique_ptr<SymbolTable>;
 
-  /** Take ownership of a subtree produced by \c cloneSubtreeForCodegen (naming like \c
-   * createChildBlock). */
-  auto attachClonedChild(std::string const& blockName, std::unique_ptr<SymbolTable> child)
-      -> SymbolTable*;
+  /** Take ownership of a subtree produced by \c cloneSubtreeForCodegen, as a child scope. */
+  auto attachClonedChild(std::unique_ptr<SymbolTable> child) -> SymbolTable*;
 
   /** Remap \c Value::bodyScope on this tree when it points at a template table listed in \p
    * oldToNew. */
@@ -209,8 +207,9 @@ private:
   }
   // Non-owning references to imported Types (must outlive this SymbolTable)
   std::unordered_map<std::string, Type*> typeRefs;
-  /** Child scopes last so they are destroyed before this table's types/symbols. */
-  std::unordered_map<std::string, std::unique_ptr<SymbolTable>> children;
+  /** Child scopes last so they are destroyed before this table's types/symbols. Nothing looks a
+   *  child up: lookups go from a child to its parent. */
+  std::vector<std::unique_ptr<SymbolTable>> children;
 };
 
 /** Pick the best-matching overload from candidate function types (same rules as

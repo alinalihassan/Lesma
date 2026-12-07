@@ -242,14 +242,14 @@ auto Codegen::localizeFunctionValue(llvm::Value* value) -> llvm::Value* {
 }
 
 auto Codegen::callThroughBinding(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
-                                 const char* scopeName, std::unique_ptr<lesma::Value> binding)
+                                 std::unique_ptr<lesma::Value> binding)
     -> std::unique_ptr<lesma::Value> {
   binding->setCategory(binding->getLlvmValue()->getType()->isPointerTy()
                            ? ValueCategory::ADDRESSABLE_STORAGE
                            : ValueCategory::DIRECT_VALUE);
   binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
   binding->setStoresFuncValuePair(true);
-  ScopeRestore const restore{scope, scope->createChildBlock(scopeName)};
+  ScopeRestore const restore{scope, scope->createChildBlock()};
   scope->insertSymbol(std::move(binding));
   return genFuncCall(result, call, {});
 }
@@ -265,7 +265,7 @@ auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
     }
     auto function = materializeNarrowedUnionValue(holder, narrowed, node->getName() + ".narrowed");
     return callThroughBinding(
-        result, node, "narrowed_call",
+        result, node,
         std::make_unique<Value>(node->getName(), narrowed, function->getLlvmValue()));
   }
   return genFuncCall(result, node, {});
@@ -317,7 +317,7 @@ void Codegen::emitFunctionFieldCall(std::unique_ptr<lesma::Value>& result, const
                                           call->getSpan(), true);
   auto binding = std::make_unique<Value>(call->getName(), field->getType(), field->getLlvmValue());
   binding->setClosureCalleeUsesEnvParameter(field->getClosureCalleeUsesEnvParameter());
-  result = callThroughBinding(result, call, "field_call", std::move(binding));
+  result = callThroughBinding(result, call, std::move(binding));
 }
 
 auto Codegen::substituteCurrentGenerics(lesma::Type* type) -> lesma::Type* {
@@ -1780,7 +1780,7 @@ auto Codegen::visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> {
   auto binding =
       std::make_unique<Value>(node->bindingName(), callee->getType(), callee->getLlvmValue());
   binding->setClosureCalleeUsesEnvParameter(callee->getClosureCalleeUsesEnvParameter());
-  result = callThroughBinding(result, node->getCall(), "call_expr", std::move(binding));
+  result = callThroughBinding(result, node->getCall(), std::move(binding));
   releaseOwnedTemporary(callee.get());
   return result;
 }
