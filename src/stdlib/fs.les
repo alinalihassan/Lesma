@@ -13,7 +13,9 @@
 // The operating system has no way to wait for an ordinary file as it has for a socket, so each
 // async call runs on a worker thread that another one stands in for while it waits
 // (`thread.blocking`), as in other async runtimes.
-from os import cwd, platform
+from os import cwd
+import platform
+from platform import OS
 import thread
 
 func extern access(path: cstr, mode: int32) -> int32
@@ -327,7 +329,7 @@ export func listDir(path: str) -> list<str>? {
   }
   // struct dirent: d_name is at byte 21 on macOS, 19 on Linux (glibc).
   var nameOffset: int = 19
-  if platform() == "macos" {
+  if platform.os == OS.MacOS {
     nameOffset = 21
   }
   var names: list<str> = []
