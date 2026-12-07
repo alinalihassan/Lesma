@@ -21,6 +21,10 @@
     {
       "name": "plf-nanotimer",
       "version>=": "1.0.8"
+    },
+    {
+      "name": "zlib",
+      "platform": "!emscripten"
     }
   ],
   "features": {
