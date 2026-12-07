@@ -1,5 +1,8 @@
-// Files without holding up the program: every function here is async, so the read or write runs
-// while other tasks do.
+// Files, directories and paths. Functions report failure with false / null instead of
+// stopping the program.
+//
+// The functions below `read` hold up the program while they work. `read`, `write`, `append` and
+// `delete` are async instead, so the I/O runs while other tasks do:
 //
 //   import fs
 //
@@ -8,72 +11,537 @@
 //   print((await config) ?? "{}")
 //
 // The operating system has no way to wait for an ordinary file as it has for a socket, so each
-// call runs on a worker thread that another one stands in for while it waits (`thread.blocking`),
-// as in other async runtimes. For a file read once at startup, `file(path).text()` is simpler.
+// async call runs on a worker thread that another one stands in for while it waits
+// (`thread.blocking`), as in other async runtimes.
+from os import cwd, platform
 import thread
-
-func extern fopen(path: cstr, mode: cstr) -> *int8
-
-func extern fclose(fp: *int8) -> int32
-
-func extern fwrite(data: cstr, size: int, count: int, fp: *int8) -> int
-
-func extern remove(path: cstr) -> int32
 
 func extern access(path: cstr, mode: int32) -> int32
 
-func writeWithMode(path: str, text: str, mode: cstr) -> bool {
-  var fp: *int8 = fopen(path.cstr(), mode)
-  if fp == 0 {
+func extern opendir(path: cstr) -> *int8
+
+func extern readdir(dir: *int8) -> *int8
+
+func extern closedir(dir: *int8) -> int32
+
+func extern mkdir(path: cstr, mode: uint16) -> int32
+
+func extern rmdir(path: cstr) -> int32
+
+func extern unlink(path: cstr) -> int32
+
+func extern rename(oldPath: cstr, newPath: cstr) -> int32
+
+func extern fopen(path: cstr, mode: cstr) -> *int8
+
+func extern fclose(stream: *int8) -> int32
+
+func extern fwrite(src: cstr, size: int, count: int, stream: *int8) -> int
+
+func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+
+func extern fseek(stream: *int8, offset: int, whence: int32) -> int32
+
+func extern ftell(stream: *int8) -> int
+
+func extern free(ptr: *int8)
+
+func extern malloc(size: int) -> *int8
+
+/**
+ * True if something exists at path (file, directory or other).
+ */
+export func exists(path: str) -> bool {
+  return access(path.cstr(), 0 as int32) == 0 as int32
+}
+
+/**
+ * True if path is a directory.
+ */
+export func isDir(path: str) -> bool {
+  let dir = opendir(path.cstr())
+  if dir as int == 0 {
     return false
   }
-  let n = text.len()
-  var written = 0
-  if n > 0 {
-    written = fwrite(text.cstr(), 1, n, fp)
-  }
-  return fclose(fp) == 0 and written == n
+  closedir(dir)
+  return true
+}
+
+/**
+ * True if path exists and is not a directory.
+ */
+export func isFile(path: str) -> bool {
+  return exists(path) and not isDir(path)
 }
 
 /**
  * Reads a whole file as text.
  *
- * @return The contents, or null when the file cannot be read.
+ * @returns Its contents, or null if it cannot be read.
+ */
+export func readText(path: str) -> str? {
+  if isDir(path) {
+    return null
+  }
+  return file(path).text()
+}
+
+/**
+ * Reads a file's lines (without line endings).
+ *
+ * @returns The lines, or null if the file cannot be read.
+ */
+export func readLines(path: str) -> list<str>? {
+  let text = readText(path)
+  if text is null {
+    return null
+  }
+  return text.lines()
+}
+
+/**
+ * Reads a whole file as bytes, for binary files: images, archives, anything that may contain
+ * zero bytes, which text stops at.
+ *
+ * @returns The bytes, or null if the file cannot be read.
+ */
+export func readBytes(path: str) -> list<uint8>? {
+  if isDir(path) {
+    return null
+  }
+  let stream = fopen(path.cstr(), "rb")
+  if stream as int == 0 {
+    return null
+  }
+  var bytes: list<uint8> = []
+  let chunk = malloc(65536)
+  while true {
+    let got = fread(chunk as cstr, 1, 65536, stream)
+    if got <= 0 {
+      break
+    }
+    let base = chunk as int
+    var i: int = 0
+    while i < got {
+      bytes.push(*((base + i) as *uint8))
+      i += 1
+    }
+  }
+  free(chunk)
+  fclose(stream)
+  return bytes
+}
+
+/**
+ * Writes bytes to a file, replacing what was there.
+ *
+ * @returns False if the file cannot be written.
+ */
+export func writeBytes(path: str, bytes: list<uint8>) -> bool {
+  let stream = fopen(path.cstr(), "wb")
+  if stream as int == 0 {
+    return false
+  }
+  let n = bytes.len()
+  var written: int = 0
+  if n > 0 {
+    let buffer = malloc(n)
+    let base = buffer as int
+    var i: int = 0
+    while i < n {
+      *((base + i) as *uint8) = bytes[i]
+      i += 1
+    }
+    written = fwrite(buffer as cstr, 1, n, stream)
+    free(buffer)
+  }
+  return fclose(stream) == 0 as int32 and written == n
+}
+
+func writeWithMode(path: str, text: str, mode: cstr) -> bool {
+  let stream = fopen(path.cstr(), mode)
+  if stream as int == 0 {
+    return false
+  }
+  let n = text.len()
+  var written: int = 0
+  if n > 0 {
+    written = fwrite(text.cstr(), 1, n, stream)
+  }
+  return fclose(stream) == 0 as int32 and written == n
+}
+
+/**
+ * Writes text to a file, replacing what was there (the file is created if needed).
+ *
+ * @returns False if the file cannot be written.
+ */
+export func writeText(path: str, text: str) -> bool {
+  return writeWithMode(path, text, "wb")
+}
+
+/**
+ * Appends text to the end of a file (created if needed).
+ */
+export func appendText(path: str, text: str) -> bool {
+  return writeWithMode(path, text, "ab")
+}
+
+/**
+ * Writes lines to a file, each followed by "\n".
+ */
+export func writeLines(path: str, lines: list<str>) -> bool {
+  if lines.len() == 0 {
+    return writeText(path, "")
+  }
+  return writeText(path, "\n".join(lines) + "\n")
+}
+
+/**
+ * The size of a file in bytes, or null if it cannot be opened.
+ */
+export func size(path: str) -> int? {
+  if isDir(path) {
+    return null
+  }
+  let stream = fopen(path.cstr(), "rb")
+  if stream as int == 0 {
+    return null
+  }
+  var n: int = -1
+  if fseek(stream, 0, 2 as int32) == 0 as int32 {
+    n = ftell(stream)
+  }
+  fclose(stream)
+  if n < 0 {
+    return null
+  }
+  return n
+}
+
+/**
+ * Copies a file's bytes to another path (overwriting it).
+ *
+ * @returns False if either file cannot be opened or written.
+ */
+export func copy(source: str, destination: str) -> bool {
+  let input = fopen(source.cstr(), "rb")
+  if input as int == 0 {
+    return false
+  }
+  let output = fopen(destination.cstr(), "wb")
+  if output as int == 0 {
+    fclose(input)
+    return false
+  }
+  var ok = true
+  var buf: cstr = calloc(65536, 1) as cstr
+  while true {
+    let got = fread(buf, 1, 65536, input)
+    if got <= 0 {
+      break
+    }
+    if fwrite(buf, 1, got, output) != got {
+      ok = false
+      break
+    }
+  }
+  free(buf as *int8)
+  fclose(input)
+  return fclose(output) == 0 as int32 and ok
+}
+
+/**
+ * Moves or renames a file or directory (replacing an existing file at the destination).
+ */
+export func move(source: str, destination: str) -> bool {
+  return rename(source.cstr(), destination.cstr()) == 0 as int32
+}
+
+/**
+ * Removes a file or an empty directory.
+ *
+ * @returns False if nothing was removed.
+ */
+export func remove(path: str) -> bool {
+  if isDir(path) {
+    return rmdir(path.cstr()) == 0 as int32
+  }
+  return unlink(path.cstr()) == 0 as int32
+}
+
+/**
+ * Removes a file, or a directory with everything in it.
+ *
+ * @returns False if something could not be removed.
+ */
+export func removeAll(path: str) -> bool {
+  if not isDir(path) {
+    return unlink(path.cstr()) == 0 as int32
+  }
+  var ok = true
+  let none: list<str> = []
+  let entries = listDir(path) ?? none
+  for name in entries {
+    if not removeAll(join(path, name)) {
+      ok = false
+    }
+  }
+  return rmdir(path.cstr()) == 0 as int32 and ok
+}
+
+/**
+ * Creates a directory (its parent must exist).
+ *
+ * @returns False if it could not be created (including when it already exists).
+ */
+export func mkdir(path: str) -> bool {
+  return mkdir(path.cstr(), 511 as uint16) == 0 as int32
+}
+
+/**
+ * Creates a directory and any missing parents; succeeds if it already exists.
+ */
+export func mkdirs(path: str) -> bool {
+  if isDir(path) {
+    return true
+  }
+  let parent = dirname(path)
+  if parent != path and parent != "" and not isDir(parent) {
+    if not mkdirs(parent) {
+      return false
+    }
+  }
+  return mkdir(path) or isDir(path)
+}
+
+/**
+ * The names in a directory (not "." or ".."), sorted.
+ *
+ * @returns The names, or null if path is not a readable directory.
+ */
+export func listDir(path: str) -> list<str>? {
+  let dir = opendir(path.cstr())
+  if dir as int == 0 {
+    return null
+  }
+  // struct dirent: d_name is at byte 21 on macOS, 19 on Linux (glibc).
+  var nameOffset: int = 19
+  if platform() == "macos" {
+    nameOffset = 21
+  }
+  var names: list<str> = []
+  while true {
+    let entry = readdir(dir)
+    if entry as int == 0 {
+      break
+    }
+    let name = str((entry as int + nameOffset) as cstr)
+    if name != "." and name != ".." {
+      names.push(name)
+    }
+  }
+  closedir(dir)
+  names.sort()
+  return names
+}
+
+/**
+ * Every file under a directory, recursively, as paths starting with dir (sorted per directory).
+ */
+export func walk(dir: str) -> list<str> {
+  var out: list<str> = []
+  let entries = listDir(dir) ?? out
+  for name in entries {
+    let child = join(dir, name)
+    if isDir(child) {
+      let nested: list<str> = walk(child)
+      out.extend(nested)
+    } else {
+      out.push(child)
+    }
+  }
+  return out
+}
+
+/**
+ * Joins two path parts with exactly one "/" between them, as Node's `path.join` and Swift's
+ * `appendingPathComponent` do: `join("a/", "b")` is "a/b", and an absolute second part is still
+ * appended (`join("/a", "/b")` is "/a/b", unlike Python's `os.path.join`).
+ *
+ * @param base The leading part; when it is "", the result is part unchanged.
+ * @param part The part to append; when it is "" (or only slashes), the result is base unchanged.
+ */
+export func join(base: str, part: str) -> str {
+  if base == "" {
+    return part
+  }
+  var tail = part
+  while tail.startsWith("/") {
+    tail = tail.slice(1)
+  }
+  if tail == "" {
+    return base
+  }
+  var head = base
+  while head.endsWith("/") {
+    head = head.slice(0, -1)
+  }
+  return head + "/" + tail
+}
+
+/**
+ * Joins several path parts the same way, left to right: `fs.join(["a", "b", "c.txt"])` is
+ * "a/b/c.txt" and `fs.join(["/srv", "/www/"])` is "/srv/www/".
+ */
+export func join(parts: list<str>) -> str {
+  var out: str = ""
+  for part in parts {
+    out = join(out, part)
+  }
+  return out
+}
+
+/**
+ * The last part of a path: `basename("/a/b.txt")` is "b.txt".
+ */
+export func basename(path: str) -> str {
+  var p = path
+  while p.len() > 1 and p.endsWith("/") {
+    p = p.slice(0, -1)
+  }
+  let at = p.lastIndexOf("/")
+  if at is null or p == "/" {
+    return p
+  }
+  return p.slice(at + 1)
+}
+
+/**
+ * Everything before the last part: `dirname("/a/b.txt")` is "/a", `dirname("b.txt")` is ".".
+ */
+export func dirname(path: str) -> str {
+  var p = path
+  while p.len() > 1 and p.endsWith("/") {
+    p = p.slice(0, -1)
+  }
+  let at = p.lastIndexOf("/")
+  if at is null {
+    return "."
+  }
+  if at == 0 {
+    return "/"
+  }
+  return p.slice(0, at)
+}
+
+/**
+ * The extension with its dot: `extension("a/b.tar.gz")` is ".gz"; "" when there is none
+ * (dotfiles like ".bashrc" have none).
+ */
+export func extension(path: str) -> str {
+  let name = basename(path)
+  let at = name.lastIndexOf(".")
+  if at is null or at == 0 {
+    return ""
+  }
+  return name.slice(at)
+}
+
+/**
+ * The file name without its extension: `stem("a/b.txt")` is "b".
+ */
+export func stem(path: str) -> str {
+  let name = basename(path)
+  let ext = extension(name)
+  return name.slice(0, name.len() - ext.len())
+}
+
+/**
+ * True if path starts at the root ("/").
+ */
+export func isAbsolute(path: str) -> bool {
+  return path.startsWith("/")
+}
+
+/**
+ * Removes "." parts, empty parts and resolves ".." without touching the file system:
+ * `normalize("a/./b/../c/")` is "a/c".
+ */
+export func normalize(path: str) -> str {
+  let absolute = path.startsWith("/")
+  var parts: list<str> = []
+  for part in path.split("/") {
+    if part == "" or part == "." {
+      continue
+    }
+    if part == ".." {
+      if parts.len() > 0 and parts.last() ?? "" != ".." {
+        parts.pop()
+      } else if not absolute {
+        parts.push("..")
+      }
+      continue
+    }
+    parts.push(part)
+  }
+  let joined = "/".join(parts)
+  if absolute {
+    return "/" + joined
+  }
+  if joined == "" {
+    return "."
+  }
+  return joined
+}
+
+/**
+ * The normalized absolute form of path, relative to the current directory.
+ */
+export func absolute(path: str) -> str {
+  if isAbsolute(path) {
+    return normalize(path)
+  }
+  return normalize(join(cwd(), path))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Async
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Reads a whole file as text, without holding up other tasks.
+ *
+ * @returns Its contents, or null if it cannot be read.
  */
 export async func read(path: str) -> str? {
-  return thread.blocking(func() -> str? => file(path).text())
+  return thread.blocking(func() -> str? => readText(path))
 }
 
 /**
- * Replaces a file's contents with `text`, creating the file if needed.
+ * Replaces a file's contents with `text`, creating the file if needed, without holding up other
+ * tasks.
  *
- * @return Whether everything was written.
+ * @returns Whether everything was written.
  */
 export async func write(path: str, text: str) -> bool {
-  return thread.blocking(func() -> bool => writeWithMode(path, text, "wb"))
+  return thread.blocking(func() -> bool => writeText(path, text))
 }
 
 /**
- * Adds `text` to the end of a file, creating the file if needed.
+ * Adds `text` to the end of a file, creating the file if needed, without holding up other tasks.
  *
- * @return Whether everything was written.
+ * @returns Whether everything was written.
  */
 export async func append(path: str, text: str) -> bool {
-  return thread.blocking(func() -> bool => writeWithMode(path, text, "ab"))
+  return thread.blocking(func() -> bool => appendText(path, text))
 }
 
 /**
- * Deletes a file.
+ * Deletes a file (or an empty directory), without holding up other tasks.
  *
- * @return Whether it was deleted.
+ * @returns Whether it was deleted.
  */
 export async func delete(path: str) -> bool {
-  return thread.blocking(func() -> bool => remove(path.cstr()) == 0)
-}
-
-/**
- * Whether a file or directory exists at `path`.
- */
-export async func exists(path: str) -> bool {
-  return thread.blocking(func() -> bool => access(path.cstr(), 0 as int32) == 0)
+  return thread.blocking(func() -> bool => remove(path))
 }

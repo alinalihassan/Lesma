@@ -1,0 +1,111 @@
+---
+title: Hashing
+description: |
+  Compute SHA-256, SHA-512, SHA-1 and MD5 digests, HMACs and CRC-32 checksums with the standard `hash` module.
+---
+
+The **`hash`** module implements the common message digests in pure Lesma, with no external
+libraries: **SHA-256**, **SHA-512**, **SHA-1** and **MD5**, **HMAC** over the SHA functions, and
+the **CRC-32** checksum.
+
+## One-shot digests
+
+Each digest function takes a `str` (its UTF-8 bytes) and returns the digest as lowercase hex:
+
+```les
+import hash
+
+print(hash.sha256("abc"))
+// ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+print(hash.sha512("abc"))
+print(hash.sha1("abc"))   // a9993e364706816aba3e25717850c26c9cd0d89d
+print(hash.md5("abc"))    // 900150983cd24fb0d6963f7d28e17f72
+```
+
+Digests come back as hex rather than raw bytes because a Lesma `str` ends at its first 0 byte, and
+a raw digest can contain one. When you need the bytes themselves, use a hasher's `digestBytes()`
+(below), which returns the bytes as a `list<uint8>`.
+
+SHA-1 and MD5 are broken for collision resistance. Use them only to interoperate with formats that
+require them (Git object ids, legacy checksums), and SHA-256 or SHA-512 for anything new.
+
+## Incremental hashing
+
+`Sha256`, `Sha512`, `Sha1` and `Md5` are hasher classes. Feed data with `update` (chainable), then
+read the digest. A hasher buffers at most one block, so it handles input of any size piece by
+piece, and reading the digest does not reset it: you can keep feeding data afterwards.
+
+```les
+from hash import Sha256
+
+let h = Sha256()
+h.update("hello ").update("world")
+print(h.hexDigest())          // same as hash.sha256("hello world")
+
+let raw = h.digestBytes()     // list<uint8>, 32 bytes
+print("${raw.len()} ${raw[0]}")
+```
+
+`updateBytes(list<uint8>)` feeds raw bytes, including 0, which a `str` cannot hold. For
+example, a double SHA-256:
+
+```les
+from hash import Sha256
+
+let once = Sha256().update("hello").digestBytes()
+print(Sha256().updateBytes(once).hexDigest())
+```
+
+Combine `digestBytes()` with the [`base64`](/docs/guides/base64) module when a protocol wants a
+Base64 digest:
+
+```les
+import base64
+from hash import Sha256
+
+print(base64.encodeBytes(Sha256().update("abc").digestBytes()))
+// ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=
+```
+
+## HMAC
+
+`hmacSha256(key, message)`, `hmacSha512` and `hmacSha1` compute an RFC 2104 HMAC and return it as
+hex. Keys longer than the hash's block size (64 bytes, or 128 for SHA-512) are hashed first, as
+the RFC specifies.
+
+```les
+import hash
+
+let mac = hash.hmacSha256("key", "The quick brown fox jumps over the lazy dog")
+print(mac)
+// f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+```
+
+When comparing a received MAC with one you computed, compare the full hex strings.
+
+## Checksums
+
+`crc32(text)` is the IEEE CRC-32 used by zlib, gzip and PNG (Python's `zlib.crc32`); it returns a
+non-negative `int` below 2^32.
+
+```les
+from hash import crc32
+
+print("${crc32("123456789")}")   // 3421780262 (0xcbf43926)
+let shard = crc32("user:42") % 16   // a bucket in 0..15
+print("${shard}")
+```
+
+## API summary
+
+| Function / class | Returns |
+| --- | --- |
+| `sha256(text)`, `sha512(text)`, `sha1(text)`, `md5(text)` | lowercase hex digest |
+| `hmacSha256(key, msg)`, `hmacSha512(key, msg)`, `hmacSha1(key, msg)` | lowercase hex MAC |
+| `crc32(text)` | `int` in `0..2^32-1` |
+| `Sha256()`, `Sha512()`, `Sha1()`, `Md5()` | hasher: `update(str)`, `updateBytes(list<uint8>)`, `hexDigest()`, `digestBytes() -> list<uint8>` |
+
+## Next steps
+
+- [Base64](/docs/guides/base64) to encode digests and binary data as text.
+- [Working with Files](/docs/guides/working-with-files) to hash a file's contents.

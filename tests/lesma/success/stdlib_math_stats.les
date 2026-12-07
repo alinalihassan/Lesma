@@ -1,0 +1,73 @@
+// math: sums and statistics over lists.
+from math import sum, mean, median, variance, stdev, min, max, isClose, isNan
+
+let ints = [4, 8, 15, 16, 23, 42]
+let floats = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+let noInts: list<int> = []
+let noFloats: list<float> = []
+
+if sum(ints) != 108 or sum(noInts) != 0 or sum(noFloats) != 0.0 {
+  exit(1)
+}
+if sum(floats) != 40.0 {
+  exit(2)
+}
+// Compensated summation: ten 0.1s add up to exactly 1.0 (naive summation gives 0.9999999999999999).
+var tenths: list<float> = []
+var i = 0
+while i < 10 {
+  tenths.push(0.1)
+  i += 1
+}
+if sum(tenths) != 1.0 {
+  exit(3)
+}
+// Large and small values: 1e16 + 1 - 1e16 survives.
+if sum([10000000000000000.0, 1.0, -10000000000000000.0]) != 1.0 {
+  exit(4)
+}
+
+// min / max of lists: null when empty.
+if min(ints) ?? -1 != 4 or max(ints) ?? -1 != 42 {
+  exit(5)
+}
+if min(floats) ?? -1.0 != 2.0 or max(floats) ?? -1.0 != 9.0 {
+  exit(6)
+}
+if min(noInts) is not null or max(noFloats) is not null {
+  exit(7)
+}
+if min([-3, -7, 2]) ?? 0 != -7 or max([-3.5, -1.5]) ?? 0.0 != -1.5 {
+  exit(8)
+}
+
+// mean, median.
+if mean(ints) != 18.0 or mean(floats) != 5.0 or not isNan(mean(noInts)) {
+  exit(9)
+}
+if median(ints) != 15.5 or median(floats) != 4.5 or median([3, 1, 2]) != 2.0 {
+  exit(10)
+}
+if median([9.5]) != 9.5 or not isNan(median(noFloats)) {
+  exit(11)
+}
+// median sorts a copy: the argument keeps its order.
+let unsorted = [5.0, 1.0, 3.0]
+if median(unsorted) != 3.0 or unsorted[0] != 5.0 {
+  exit(12)
+}
+
+// Sample variance and standard deviation (divide by n - 1).
+if not isClose(variance(floats), 32.0 / 7.0) or not isClose(stdev(floats), 2.138089935299395) {
+  exit(13)
+}
+if not isClose(variance([1, 2, 3, 4]), 5.0 / 3.0)
+  or not isClose(stdev([1, 2, 3, 4]), 1.2909944487358056) {
+  exit(14)
+}
+if not isNan(variance([1.0])) or not isNan(stdev(noInts)) {
+  exit(15)
+}
+if stdev([7, 7, 7]) != 0.0 {
+  exit(16)
+}

@@ -1,0 +1,1225 @@
+// Message digests (SHA-1, SHA-256, SHA-512, MD5), HMAC and CRC-32, in pure Lesma.
+//
+// A Lesma `str` is NUL-terminated, so a raw digest (which may contain a 0 byte) is never returned
+// as a `str`: digests come back as lowercase hex (`hexDigest`) or as a `list<uint8>`
+// (`digestBytes`). The hashers buffer at most one block, so `update` can be fed a large input
+// piece by piece.
+func extern malloc(size: int) -> *int8
+
+func extern free(ptr: cstr)
+
+func makeCrc32Table() -> list<uint32> {
+  var table: list<uint32> = []
+  var n: int = 0
+  while n < 256 {
+    var c: uint32 = n as uint32
+    var k: int = 0
+    while k < 8 {
+      if c & 1 != 0 {
+        c = 0xedb88320 ^ c >> 1
+      } else {
+        c = c >> 1
+      }
+      k += 1
+    }
+    table.push(c)
+    n += 1
+  }
+  return table
+}
+
+let hexDigits: str = "0123456789abcdef"
+
+// The round-constant tables are built by functions so each list literal gets its element type from
+// the return type (a typed `let` of a long literal formats badly).
+func sha256Constants() -> list<uint32> {
+  return [
+    0x428a2f98,
+    0x71374491,
+    0xb5c0fbcf,
+    0xe9b5dba5,
+    0x3956c25b,
+    0x59f111f1,
+    0x923f82a4,
+    0xab1c5ed5,
+    0xd807aa98,
+    0x12835b01,
+    0x243185be,
+    0x550c7dc3,
+    0x72be5d74,
+    0x80deb1fe,
+    0x9bdc06a7,
+    0xc19bf174,
+    0xe49b69c1,
+    0xefbe4786,
+    0x0fc19dc6,
+    0x240ca1cc,
+    0x2de92c6f,
+    0x4a7484aa,
+    0x5cb0a9dc,
+    0x76f988da,
+    0x983e5152,
+    0xa831c66d,
+    0xb00327c8,
+    0xbf597fc7,
+    0xc6e00bf3,
+    0xd5a79147,
+    0x06ca6351,
+    0x14292967,
+    0x27b70a85,
+    0x2e1b2138,
+    0x4d2c6dfc,
+    0x53380d13,
+    0x650a7354,
+    0x766a0abb,
+    0x81c2c92e,
+    0x92722c85,
+    0xa2bfe8a1,
+    0xa81a664b,
+    0xc24b8b70,
+    0xc76c51a3,
+    0xd192e819,
+    0xd6990624,
+    0xf40e3585,
+    0x106aa070,
+    0x19a4c116,
+    0x1e376c08,
+    0x2748774c,
+    0x34b0bcb5,
+    0x391c0cb3,
+    0x4ed8aa4a,
+    0x5b9cca4f,
+    0x682e6ff3,
+    0x748f82ee,
+    0x78a5636f,
+    0x84c87814,
+    0x8cc70208,
+    0x90befffa,
+    0xa4506ceb,
+    0xbef9a3f7,
+    0xc67178f2,
+  ]
+}
+
+func sha256InitialState() -> list<uint32> {
+  return [
+    0x6a09e667,
+    0xbb67ae85,
+    0x3c6ef372,
+    0xa54ff53a,
+    0x510e527f,
+    0x9b05688c,
+    0x1f83d9ab,
+    0x5be0cd19,
+  ]
+}
+
+func sha512Constants() -> list<uint64> {
+  return [
+    0x428a2f98d728ae22,
+    0x7137449123ef65cd,
+    0xb5c0fbcfec4d3b2f,
+    0xe9b5dba58189dbbc,
+    0x3956c25bf348b538,
+    0x59f111f1b605d019,
+    0x923f82a4af194f9b,
+    0xab1c5ed5da6d8118,
+    0xd807aa98a3030242,
+    0x12835b0145706fbe,
+    0x243185be4ee4b28c,
+    0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f,
+    0x80deb1fe3b1696b1,
+    0x9bdc06a725c71235,
+    0xc19bf174cf692694,
+    0xe49b69c19ef14ad2,
+    0xefbe4786384f25e3,
+    0x0fc19dc68b8cd5b5,
+    0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275,
+    0x4a7484aa6ea6e483,
+    0x5cb0a9dcbd41fbd4,
+    0x76f988da831153b5,
+    0x983e5152ee66dfab,
+    0xa831c66d2db43210,
+    0xb00327c898fb213f,
+    0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2,
+    0xd5a79147930aa725,
+    0x06ca6351e003826f,
+    0x142929670a0e6e70,
+    0x27b70a8546d22ffc,
+    0x2e1b21385c26c926,
+    0x4d2c6dfc5ac42aed,
+    0x53380d139d95b3df,
+    0x650a73548baf63de,
+    0x766a0abb3c77b2a8,
+    0x81c2c92e47edaee6,
+    0x92722c851482353b,
+    0xa2bfe8a14cf10364,
+    0xa81a664bbc423001,
+    0xc24b8b70d0f89791,
+    0xc76c51a30654be30,
+    0xd192e819d6ef5218,
+    0xd69906245565a910,
+    0xf40e35855771202a,
+    0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8,
+    0x1e376c085141ab53,
+    0x2748774cdf8eeb99,
+    0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63,
+    0x4ed8aa4ae3418acb,
+    0x5b9cca4f7763e373,
+    0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc,
+    0x78a5636f43172f60,
+    0x84c87814a1f0ab72,
+    0x8cc702081a6439ec,
+    0x90befffa23631e28,
+    0xa4506cebde82bde9,
+    0xbef9a3f7b2c67915,
+    0xc67178f2e372532b,
+    0xca273eceea26619c,
+    0xd186b8c721c0c207,
+    0xeada7dd6cde0eb1e,
+    0xf57d4f7fee6ed178,
+    0x06f067aa72176fba,
+    0x0a637dc5a2c898a6,
+    0x113f9804bef90dae,
+    0x1b710b35131c471b,
+    0x28db77f523047d84,
+    0x32caab7b40c72493,
+    0x3c9ebe0a15c9bebc,
+    0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6,
+    0x597f299cfc657e2a,
+    0x5fcb6fab3ad6faec,
+    0x6c44198c4a475817,
+  ]
+}
+
+func sha512InitialState() -> list<uint64> {
+  return [
+    0x6a09e667f3bcc908,
+    0xbb67ae8584caa73b,
+    0x3c6ef372fe94f82b,
+    0xa54ff53a5f1d36f1,
+    0x510e527fade682d1,
+    0x9b05688c2b3e6c1f,
+    0x1f83d9abfb41bd6b,
+    0x5be0cd19137e2179,
+  ]
+}
+
+// MD5 per-round shift amounts and sine-derived constants (RFC 1321).
+func md5Shifts() -> list<uint32> {
+  return [
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    7,
+    12,
+    17,
+    22,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    5,
+    9,
+    14,
+    20,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    4,
+    11,
+    16,
+    23,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21,
+    6,
+    10,
+    15,
+    21,
+  ]
+}
+
+func md5Constants() -> list<uint32> {
+  return [
+    0xd76aa478,
+    0xe8c7b756,
+    0x242070db,
+    0xc1bdceee,
+    0xf57c0faf,
+    0x4787c62a,
+    0xa8304613,
+    0xfd469501,
+    0x698098d8,
+    0x8b44f7af,
+    0xffff5bb1,
+    0x895cd7be,
+    0x6b901122,
+    0xfd987193,
+    0xa679438e,
+    0x49b40821,
+    0xf61e2562,
+    0xc040b340,
+    0x265e5a51,
+    0xe9b6c7aa,
+    0xd62f105d,
+    0x02441453,
+    0xd8a1e681,
+    0xe7d3fbc8,
+    0x21e1cde6,
+    0xc33707d6,
+    0xf4d50d87,
+    0x455a14ed,
+    0xa9e3e905,
+    0xfcefa3f8,
+    0x676f02d9,
+    0x8d2a4c8a,
+    0xfffa3942,
+    0x8771f681,
+    0x6d9d6122,
+    0xfde5380c,
+    0xa4beea44,
+    0x4bdecfa9,
+    0xf6bb4b60,
+    0xbebfbc70,
+    0x289b7ec6,
+    0xeaa127fa,
+    0xd4ef3085,
+    0x04881d05,
+    0xd9d4d039,
+    0xe6db99e5,
+    0x1fa27cf8,
+    0xc4ac5665,
+    0xf4292244,
+    0x432aff97,
+    0xab9423a7,
+    0xfc93a039,
+    0x655b59c3,
+    0x8f0ccc92,
+    0xffeff47d,
+    0x85845dd1,
+    0x6fa87e4f,
+    0xfe2ce6e0,
+    0xa3014314,
+    0x4e0811a1,
+    0xf7537e82,
+    0xbd3af235,
+    0x2ad7d2bb,
+    0xeb86d391,
+  ]
+}
+
+let sha256K: list<uint32> = sha256Constants()
+
+let sha512K: list<uint64> = sha512Constants()
+
+let sha512Init: list<uint64> = sha512InitialState()
+
+let md5S: list<uint32> = md5Shifts()
+
+let md5K: list<uint32> = md5Constants()
+
+let crc32Table: list<uint32> = makeCrc32Table()
+
+func zeroWords32(count: int) -> list<uint32> {
+  var out: list<uint32> = []
+  var i: int = 0
+  while i < count {
+    out.push(0 as uint32)
+    i += 1
+  }
+  return out
+}
+
+func zeroWords64(count: int) -> list<uint64> {
+  var out: list<uint64> = []
+  var i: int = 0
+  while i < count {
+    out.push(0 as uint64)
+    i += 1
+  }
+  return out
+}
+
+func rotr32(x: uint32, n: uint32) -> uint32 {
+  return x >> n | x << 32 - n
+}
+
+func rotl32(x: uint32, n: uint32) -> uint32 {
+  return x << n | x >> 32 - n
+}
+
+func rotr64(x: uint64, n: uint64) -> uint64 {
+  return x >> n | x << 64 - n
+}
+
+// Lowercase hex of the first `count` words: each word's bytes most significant first when
+// `bigEndian`, else least significant first (MD5's little-endian output).
+func hexOfWords32(words: list<uint32>, count: int, bigEndian: bool) -> str {
+  let size: int = count * 8
+  var buf: cstr = malloc(size + 1) as cstr
+  let digits: cstr = hexDigits.cstr()
+  var at: int = 0
+  var i: int = 0
+  while i < count {
+    let w: uint32 = words[i]
+    var j: int = 0
+    while j < 4 {
+      var shift: uint32 = (24 - j * 8) as uint32
+      if not bigEndian {
+        shift = (j * 8) as uint32
+      }
+      let b: uint32 = w >> shift & 0xff
+      __cstr_byte_set(buf, at, __cstr_byte_at(digits, (b >> 4) as int))
+      __cstr_byte_set(buf, at + 1, __cstr_byte_at(digits, (b & 15) as int))
+      at += 2
+      j += 1
+    }
+    i += 1
+  }
+  __cstr_byte_set(buf, at, 0 as uint8)
+  let out: str = str(buf)
+  free(buf)
+  return out
+}
+
+func bytesOfWords32(words: list<uint32>, count: int, bigEndian: bool) -> list<uint8> {
+  var out: list<uint8> = []
+  var i: int = 0
+  while i < count {
+    let w: uint32 = words[i]
+    var j: int = 0
+    while j < 4 {
+      var shift: uint32 = (24 - j * 8) as uint32
+      if not bigEndian {
+        shift = (j * 8) as uint32
+      }
+      out.push((w >> shift) as uint8)
+      j += 1
+    }
+    i += 1
+  }
+  return out
+}
+
+func hexOfBytes(bytes: list<uint8>) -> str {
+  let n: int = bytes.len()
+  var buf: cstr = malloc(n * 2 + 1) as cstr
+  let digits: cstr = hexDigits.cstr()
+  var i: int = 0
+  while i < n {
+    let b: uint8 = bytes[i]
+    __cstr_byte_set(buf, i * 2, __cstr_byte_at(digits, (b >> 4) as int))
+    __cstr_byte_set(buf, i * 2 + 1, __cstr_byte_at(digits, (b & 15) as int))
+    i += 1
+  }
+  __cstr_byte_set(buf, n * 2, 0 as uint8)
+  let out: str = str(buf)
+  free(buf)
+  return out
+}
+
+// Compresses the block in w[0..15] into the state h, updating both in place (w is extended to
+// the message schedule).
+func sha256Compress(h: list<uint32>, w: list<uint32>) {
+  var t: int = 16
+  while t < 64 {
+    let w15: uint32 = w[t - 15]
+    let w2: uint32 = w[t - 2]
+    let s0: uint32 = rotr32(w15, 7 as uint32) ^ rotr32(w15, 18 as uint32) ^ w15 >> 3
+    let s1: uint32 = rotr32(w2, 17 as uint32) ^ rotr32(w2, 19 as uint32) ^ w2 >> 10
+    w[t] = w[t - 16] + s0 + w[t - 7] + s1
+    t += 1
+  }
+  var a: uint32 = h[0]
+  var b: uint32 = h[1]
+  var c: uint32 = h[2]
+  var d: uint32 = h[3]
+  var e: uint32 = h[4]
+  var f: uint32 = h[5]
+  var g: uint32 = h[6]
+  var hh: uint32 = h[7]
+  t = 0
+  while t < 64 {
+    let bigS1: uint32 = rotr32(e, 6 as uint32) ^ rotr32(e, 11 as uint32) ^ rotr32(e, 25 as uint32)
+    let ch: uint32 = e & f ^ ~e & g
+    let temp1: uint32 = hh + bigS1 + ch + sha256K[t] + w[t]
+    let bigS0: uint32 = rotr32(a, 2 as uint32) ^ rotr32(a, 13 as uint32) ^ rotr32(a, 22 as uint32)
+    let maj: uint32 = a & b ^ a & c ^ b & c
+    let temp2: uint32 = bigS0 + maj
+    hh = g
+    g = f
+    f = e
+    e = d + temp1
+    d = c
+    c = b
+    b = a
+    a = temp1 + temp2
+    t += 1
+  }
+  h[0] = h[0] + a
+  h[1] = h[1] + b
+  h[2] = h[2] + c
+  h[3] = h[3] + d
+  h[4] = h[4] + e
+  h[5] = h[5] + f
+  h[6] = h[6] + g
+  h[7] = h[7] + hh
+}
+
+// Same scheme as sha256Compress.
+func sha1Compress(h: list<uint32>, w: list<uint32>) {
+  var t: int = 16
+  while t < 80 {
+    w[t] = rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1 as uint32)
+    t += 1
+  }
+  var a: uint32 = h[0]
+  var b: uint32 = h[1]
+  var c: uint32 = h[2]
+  var d: uint32 = h[3]
+  var e: uint32 = h[4]
+  t = 0
+  while t < 80 {
+    var f: uint32 = 0
+    var k: uint32 = 0
+    if t < 20 {
+      f = b & c | ~b & d
+      k = 0x5a827999
+    } else if t < 40 {
+      f = b ^ c ^ d
+      k = 0x6ed9eba1
+    } else if t < 60 {
+      f = b & c | b & d | c & d
+      k = 0x8f1bbcdc
+    } else {
+      f = b ^ c ^ d
+      k = 0xca62c1d6
+    }
+    let temp: uint32 = rotl32(a, 5 as uint32) + f + e + k + w[t]
+    e = d
+    d = c
+    c = rotl32(b, 30 as uint32)
+    b = a
+    a = temp
+    t += 1
+  }
+  h[0] = h[0] + a
+  h[1] = h[1] + b
+  h[2] = h[2] + c
+  h[3] = h[3] + d
+  h[4] = h[4] + e
+}
+
+// Same scheme as sha256Compress.
+func md5Compress(h: list<uint32>, w: list<uint32>) {
+  var a: uint32 = h[0]
+  var b: uint32 = h[1]
+  var c: uint32 = h[2]
+  var d: uint32 = h[3]
+  var t: int = 0
+  while t < 64 {
+    var f: uint32 = 0
+    var g: int = 0
+    if t < 16 {
+      f = b & c | ~b & d
+      g = t
+    } else if t < 32 {
+      f = d & b | ~d & c
+      g = 5 * t + 1 & 15
+    } else if t < 48 {
+      f = b ^ c ^ d
+      g = 3 * t + 5 & 15
+    } else {
+      f = c ^ (b | ~d)
+      g = 7 * t & 15
+    }
+    let sum: uint32 = a + f + md5K[t] + w[g]
+    a = d
+    d = c
+    c = b
+    b = b + rotl32(sum, md5S[t])
+    t += 1
+  }
+  h[0] = h[0] + a
+  h[1] = h[1] + b
+  h[2] = h[2] + c
+  h[3] = h[3] + d
+}
+
+// Same scheme as sha256Compress.
+func sha512Compress(h: list<uint64>, w: list<uint64>) {
+  var t: int = 16
+  while t < 80 {
+    let w15: uint64 = w[t - 15]
+    let w2: uint64 = w[t - 2]
+    let s0: uint64 = rotr64(w15, 1 as uint64) ^ rotr64(w15, 8 as uint64) ^ w15 >> 7
+    let s1: uint64 = rotr64(w2, 19 as uint64) ^ rotr64(w2, 61 as uint64) ^ w2 >> 6
+    w[t] = w[t - 16] + s0 + w[t - 7] + s1
+    t += 1
+  }
+  var a: uint64 = h[0]
+  var b: uint64 = h[1]
+  var c: uint64 = h[2]
+  var d: uint64 = h[3]
+  var e: uint64 = h[4]
+  var f: uint64 = h[5]
+  var g: uint64 = h[6]
+  var hh: uint64 = h[7]
+  t = 0
+  while t < 80 {
+    let bigS1: uint64 = rotr64(e, 14 as uint64) ^ rotr64(e, 18 as uint64) ^ rotr64(e, 41 as uint64)
+    let ch: uint64 = e & f ^ ~e & g
+    let temp1: uint64 = hh + bigS1 + ch + sha512K[t] + w[t]
+    let bigS0: uint64 = rotr64(a, 28 as uint64) ^ rotr64(a, 34 as uint64) ^ rotr64(a, 39 as uint64)
+    let maj: uint64 = a & b ^ a & c ^ b & c
+    let temp2: uint64 = bigS0 + maj
+    hh = g
+    g = f
+    f = e
+    e = d + temp1
+    d = c
+    c = b
+    b = a
+    a = temp1 + temp2
+    t += 1
+  }
+  h[0] = h[0] + a
+  h[1] = h[1] + b
+  h[2] = h[2] + c
+  h[3] = h[3] + d
+  h[4] = h[4] + e
+  h[5] = h[5] + f
+  h[6] = h[6] + g
+  h[7] = h[7] + hh
+}
+
+/**
+ * Incremental SHA-256 (FIPS 180-4). Feed data with `update`, read the digest with `hexDigest` or
+ * `digestBytes`; reading the digest does not reset the hasher, so more data may follow.
+ *
+ * ```les
+ * let h = hash.Sha256()
+ * h.update("hello ").update("world")
+ * print(h.hexDigest())
+ * ```
+ */
+export class Sha256 {
+  private var h: list<uint32>
+  // Message schedule; words 0-15 also hold the partial block being buffered.
+  private var w: list<uint32>
+  private var buffered: int = 0
+  private var total: int = 0
+
+  /** Creates a hasher with the SHA-256 initial state. */
+  func new() {
+    self.h = sha256InitialState()
+    self.w = zeroWords32(64)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Sha256 {
+    self.feed(text.cstr(), text.len())
+    return self
+  }
+
+  /** Feeds raw bytes, e.g. another digest's `digestBytes()`. */
+  func updateBytes(bytes: list<uint8>) -> Sha256 {
+    var i: int = 0
+    let n: int = bytes.len()
+    while i < n {
+      self.feedByte(bytes[i] as uint32)
+      i += 1
+    }
+    self.total += n
+    return self
+  }
+
+  /** The digest of everything fed so far, as 64 lowercase hex digits. */
+  func hexDigest() -> str {
+    return hexOfWords32(self.finished(), 8, true)
+  }
+
+  /** The digest of everything fed so far, as 32 bytes. */
+  func digestBytes() -> list<uint8> {
+    return bytesOfWords32(self.finished(), 8, true)
+  }
+
+  private func feed(p: cstr, n: int) {
+    var off: int = 0
+    while self.buffered > 0 and off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint32)
+      off += 1
+    }
+    while off + 64 <= n {
+      var t: int = 0
+      while t < 16 {
+        let at: int = off + t * 4
+        let b0: uint32 = __cstr_byte_at(p, at) as uint32
+        let b1: uint32 = __cstr_byte_at(p, at + 1) as uint32
+        let b2: uint32 = __cstr_byte_at(p, at + 2) as uint32
+        let b3: uint32 = __cstr_byte_at(p, at + 3) as uint32
+        self.w[t] = b0 << 24 | b1 << 16 | b2 << 8 | b3
+        t += 1
+      }
+      sha256Compress(self.h, self.w)
+      off += 64
+    }
+    while off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint32)
+      off += 1
+    }
+    self.total += n
+  }
+
+  // Buffers one byte (does not count it in `total`); compresses when the block fills.
+  private func feedByte(b: uint32) {
+    let index: int = self.buffered >> 2
+    let shift: uint32 = (24 - (self.buffered & 3) * 8) as uint32
+    if self.buffered & 3 == 0 {
+      self.w[index] = b << shift
+    } else {
+      self.w[index] = self.w[index] | b << shift
+    }
+    self.buffered += 1
+    if self.buffered == 64 {
+      sha256Compress(self.h, self.w)
+      self.buffered = 0
+    }
+  }
+
+  // The final state for the data so far, computed on a copy so the hasher can keep going.
+  private func finished() -> list<uint32> {
+    var copy = Sha256()
+    copy.h = self.h.copy()
+    copy.w = self.w.copy()
+    copy.buffered = self.buffered
+    let bitLen: uint64 = self.total as uint64 << 3
+    copy.feedByte(0x80 as uint32)
+    while copy.buffered != 56 {
+      copy.feedByte(0 as uint32)
+    }
+    var shift: int = 56
+    while shift >= 0 {
+      copy.feedByte((bitLen >> shift as uint64 & 0xff) as uint32)
+      shift -= 8
+    }
+    return copy.h
+  }
+}
+
+/**
+ * Incremental SHA-1 (FIPS 180-4). SHA-1 is broken for collision resistance: use it only to
+ * interoperate (Git object ids, legacy protocols), never for new security designs.
+ */
+export class Sha1 {
+  private var h: list<uint32>
+  private var w: list<uint32>
+  private var buffered: int = 0
+  private var total: int = 0
+
+  /** Creates a hasher with the SHA-1 initial state. */
+  func new() {
+    self.h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
+    self.w = zeroWords32(80)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Sha1 {
+    self.feed(text.cstr(), text.len())
+    return self
+  }
+
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Sha1 {
+    var i: int = 0
+    let n: int = bytes.len()
+    while i < n {
+      self.feedByte(bytes[i] as uint32)
+      i += 1
+    }
+    self.total += n
+    return self
+  }
+
+  /** The digest of everything fed so far, as 40 lowercase hex digits. */
+  func hexDigest() -> str {
+    return hexOfWords32(self.finished(), 5, true)
+  }
+
+  /** The digest of everything fed so far, as 20 bytes. */
+  func digestBytes() -> list<uint8> {
+    return bytesOfWords32(self.finished(), 5, true)
+  }
+
+  private func feed(p: cstr, n: int) {
+    var off: int = 0
+    while self.buffered > 0 and off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint32)
+      off += 1
+    }
+    while off + 64 <= n {
+      var t: int = 0
+      while t < 16 {
+        let at: int = off + t * 4
+        let b0: uint32 = __cstr_byte_at(p, at) as uint32
+        let b1: uint32 = __cstr_byte_at(p, at + 1) as uint32
+        let b2: uint32 = __cstr_byte_at(p, at + 2) as uint32
+        let b3: uint32 = __cstr_byte_at(p, at + 3) as uint32
+        self.w[t] = b0 << 24 | b1 << 16 | b2 << 8 | b3
+        t += 1
+      }
+      sha1Compress(self.h, self.w)
+      off += 64
+    }
+    while off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint32)
+      off += 1
+    }
+    self.total += n
+  }
+
+  private func feedByte(b: uint32) {
+    let index: int = self.buffered >> 2
+    let shift: uint32 = (24 - (self.buffered & 3) * 8) as uint32
+    if self.buffered & 3 == 0 {
+      self.w[index] = b << shift
+    } else {
+      self.w[index] = self.w[index] | b << shift
+    }
+    self.buffered += 1
+    if self.buffered == 64 {
+      sha1Compress(self.h, self.w)
+      self.buffered = 0
+    }
+  }
+
+  private func finished() -> list<uint32> {
+    var copy = Sha1()
+    copy.h = self.h.copy()
+    copy.w = self.w.copy()
+    copy.buffered = self.buffered
+    let bitLen: uint64 = self.total as uint64 << 3
+    copy.feedByte(0x80 as uint32)
+    while copy.buffered != 56 {
+      copy.feedByte(0 as uint32)
+    }
+    var shift: int = 56
+    while shift >= 0 {
+      copy.feedByte((bitLen >> shift as uint64 & 0xff) as uint32)
+      shift -= 8
+    }
+    return copy.h
+  }
+}
+
+/**
+ * Incremental MD5 (RFC 1321). MD5 is broken for collision resistance: use it only for checksums
+ * and interoperability, never for security.
+ */
+export class Md5 {
+  private var h: list<uint32>
+  // Words 0-15 of the block being buffered, little-endian.
+  private var w: list<uint32>
+  private var buffered: int = 0
+  private var total: int = 0
+
+  /** Creates a hasher with the MD5 initial state. */
+  func new() {
+    self.h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+    self.w = zeroWords32(16)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Md5 {
+    self.feed(text.cstr(), text.len())
+    return self
+  }
+
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Md5 {
+    var i: int = 0
+    let n: int = bytes.len()
+    while i < n {
+      self.feedByte(bytes[i] as uint32)
+      i += 1
+    }
+    self.total += n
+    return self
+  }
+
+  /** The digest of everything fed so far, as 32 lowercase hex digits. */
+  func hexDigest() -> str {
+    return hexOfWords32(self.finished(), 4, false)
+  }
+
+  /** The digest of everything fed so far, as 16 bytes. */
+  func digestBytes() -> list<uint8> {
+    return bytesOfWords32(self.finished(), 4, false)
+  }
+
+  private func feed(p: cstr, n: int) {
+    var off: int = 0
+    while self.buffered > 0 and off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint32)
+      off += 1
+    }
+    while off + 64 <= n {
+      var t: int = 0
+      while t < 16 {
+        let at: int = off + t * 4
+        let b0: uint32 = __cstr_byte_at(p, at) as uint32
+        let b1: uint32 = __cstr_byte_at(p, at + 1) as uint32
+        let b2: uint32 = __cstr_byte_at(p, at + 2) as uint32
+        let b3: uint32 = __cstr_byte_at(p, at + 3) as uint32
+        self.w[t] = b0 | b1 << 8 | b2 << 16 | b3 << 24
+        t += 1
+      }
+      md5Compress(self.h, self.w)
+      off += 64
+    }
+    while off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint32)
+      off += 1
+    }
+    self.total += n
+  }
+
+  private func feedByte(b: uint32) {
+    let index: int = self.buffered >> 2
+    let shift: uint32 = ((self.buffered & 3) * 8) as uint32
+    if self.buffered & 3 == 0 {
+      self.w[index] = b << shift
+    } else {
+      self.w[index] = self.w[index] | b << shift
+    }
+    self.buffered += 1
+    if self.buffered == 64 {
+      md5Compress(self.h, self.w)
+      self.buffered = 0
+    }
+  }
+
+  private func finished() -> list<uint32> {
+    var copy = Md5()
+    copy.h = self.h.copy()
+    copy.w = self.w.copy()
+    copy.buffered = self.buffered
+    let bitLen: uint64 = self.total as uint64 << 3
+    copy.feedByte(0x80 as uint32)
+    while copy.buffered != 56 {
+      copy.feedByte(0 as uint32)
+    }
+    var shift: int = 0
+    while shift < 64 {
+      copy.feedByte((bitLen >> shift as uint64 & 0xff) as uint32)
+      shift += 8
+    }
+    return copy.h
+  }
+}
+
+/**
+ * Incremental SHA-512 (FIPS 180-4): 128-byte blocks over 64-bit words.
+ */
+export class Sha512 {
+  private var h: list<uint64>
+  private var w: list<uint64>
+  private var buffered: int = 0
+  private var total: int = 0
+
+  /** Creates a hasher with the SHA-512 initial state. */
+  func new() {
+    self.h = sha512Init.copy()
+    self.w = zeroWords64(80)
+  }
+
+  /** Feeds the bytes of `text`. Returns the hasher, so calls can be chained. */
+  func update(text: str) -> Sha512 {
+    self.feed(text.cstr(), text.len())
+    return self
+  }
+
+  /** Feeds raw bytes. */
+  func updateBytes(bytes: list<uint8>) -> Sha512 {
+    var i: int = 0
+    let n: int = bytes.len()
+    while i < n {
+      self.feedByte(bytes[i] as uint64)
+      i += 1
+    }
+    self.total += n
+    return self
+  }
+
+  /** The digest of everything fed so far, as 128 lowercase hex digits. */
+  func hexDigest() -> str {
+    return hexOfBytes(self.digestBytes())
+  }
+
+  /** The digest of everything fed so far, as 64 bytes. */
+  func digestBytes() -> list<uint8> {
+    let h = self.finished()
+    var out: list<uint8> = []
+    var i: int = 0
+    while i < 8 {
+      var shift: int = 56
+      while shift >= 0 {
+        out.push((h[i] >> shift as uint64) as uint8)
+        shift -= 8
+      }
+      i += 1
+    }
+    return out
+  }
+
+  private func feed(p: cstr, n: int) {
+    var off: int = 0
+    while self.buffered > 0 and off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint64)
+      off += 1
+    }
+    while off + 128 <= n {
+      var t: int = 0
+      while t < 16 {
+        let at: int = off + t * 8
+        var word: uint64 = 0
+        var k: int = 0
+        while k < 8 {
+          word = word << 8 | __cstr_byte_at(p, at + k) as uint64
+          k += 1
+        }
+        self.w[t] = word
+        t += 1
+      }
+      sha512Compress(self.h, self.w)
+      off += 128
+    }
+    while off < n {
+      self.feedByte(__cstr_byte_at(p, off) as uint64)
+      off += 1
+    }
+    self.total += n
+  }
+
+  private func feedByte(b: uint64) {
+    let index: int = self.buffered >> 3
+    let shift: uint64 = (56 - (self.buffered & 7) * 8) as uint64
+    if self.buffered & 7 == 0 {
+      self.w[index] = b << shift
+    } else {
+      self.w[index] = self.w[index] | b << shift
+    }
+    self.buffered += 1
+    if self.buffered == 128 {
+      sha512Compress(self.h, self.w)
+      self.buffered = 0
+    }
+  }
+
+  private func finished() -> list<uint64> {
+    var copy = Sha512()
+    copy.h = self.h.copy()
+    copy.w = self.w.copy()
+    copy.buffered = self.buffered
+    let bitLen: uint64 = self.total as uint64 << 3
+    copy.feedByte(0x80 as uint64)
+    while copy.buffered != 112 {
+      copy.feedByte(0 as uint64)
+    }
+    // The length field is 128 bits; the high 64 are zero for any input that fits in memory.
+    var high: int = 0
+    while high < 8 {
+      copy.feedByte(0 as uint64)
+      high += 1
+    }
+    var shift: int = 56
+    while shift >= 0 {
+      copy.feedByte(bitLen >> shift as uint64 & 0xff)
+      shift -= 8
+    }
+    return copy.h
+  }
+}
+
+/**
+ * The SHA-256 digest of text's bytes, as 64 lowercase hex digits.
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The hex digest, e.g. sha256("abc") starts with "ba7816bf".
+ */
+export func sha256(text: str) -> str {
+  return Sha256().update(text).hexDigest()
+}
+
+/**
+ * The SHA-1 digest of text's bytes, as 40 lowercase hex digits (legacy; prefer sha256).
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The hex digest.
+ */
+export func sha1(text: str) -> str {
+  return Sha1().update(text).hexDigest()
+}
+
+/**
+ * The MD5 digest of text's bytes, as 32 lowercase hex digits (checksums only, not security).
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The hex digest.
+ */
+export func md5(text: str) -> str {
+  return Md5().update(text).hexDigest()
+}
+
+/**
+ * The SHA-512 digest of text's bytes, as 128 lowercase hex digits.
+ *
+ * @param text Input bytes (UTF-8).
+ * @returns The hex digest.
+ */
+export func sha512(text: str) -> str {
+  return Sha512().update(text).hexDigest()
+}
+
+// The HMAC key block: the key (hashed first when longer than the block), zero-padded.
+func hmacKeyBlock(key: str, blockSize: int, hashedKey: list<uint8>) -> list<uint8> {
+  var out: list<uint8> = []
+  if key.len() > blockSize {
+    out = hashedKey
+  } else {
+    let p: cstr = key.cstr()
+    let n: int = key.len()
+    var i: int = 0
+    while i < n {
+      out.push(__cstr_byte_at(p, i))
+      i += 1
+    }
+  }
+  while out.len() < blockSize {
+    out.push(0)
+  }
+  return out
+}
+
+func xorAll(bytes: list<uint8>, mask: uint8) -> list<uint8> {
+  var out: list<uint8> = []
+  var i: int = 0
+  while i < bytes.len() {
+    out.push(bytes[i] ^ mask)
+    i += 1
+  }
+  return out
+}
+
+/**
+ * HMAC-SHA256 (RFC 2104) of message under key, as 64 lowercase hex digits.
+ *
+ * @param key Secret key bytes; keys longer than 64 bytes are hashed first, as the RFC specifies.
+ * @param message Message bytes.
+ * @returns The hex MAC.
+ */
+export func hmacSha256(key: str, message: str) -> str {
+  var hashedKey: list<uint8> = []
+  if key.len() > 64 {
+    hashedKey = Sha256().update(key).digestBytes()
+  }
+  let block = hmacKeyBlock(key, 64, hashedKey)
+  let inner = Sha256().updateBytes(xorAll(block, 0x36 as uint8)).update(message).digestBytes()
+  return Sha256().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).hexDigest()
+}
+
+/**
+ * HMAC-SHA512 (RFC 2104) of message under key, as 128 lowercase hex digits.
+ *
+ * @param key Secret key bytes; keys longer than 128 bytes are hashed first.
+ * @param message Message bytes.
+ * @returns The hex MAC.
+ */
+export func hmacSha512(key: str, message: str) -> str {
+  var hashedKey: list<uint8> = []
+  if key.len() > 128 {
+    hashedKey = Sha512().update(key).digestBytes()
+  }
+  let block = hmacKeyBlock(key, 128, hashedKey)
+  let inner = Sha512().updateBytes(xorAll(block, 0x36 as uint8)).update(message).digestBytes()
+  return Sha512().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).hexDigest()
+}
+
+/**
+ * HMAC-SHA1 (RFC 2104) of message under key, as 40 lowercase hex digits (legacy protocols).
+ *
+ * @param key Secret key bytes; keys longer than 64 bytes are hashed first.
+ * @param message Message bytes.
+ * @returns The hex MAC.
+ */
+export func hmacSha1(key: str, message: str) -> str {
+  var hashedKey: list<uint8> = []
+  if key.len() > 64 {
+    hashedKey = Sha1().update(key).digestBytes()
+  }
+  let block = hmacKeyBlock(key, 64, hashedKey)
+  let inner = Sha1().updateBytes(xorAll(block, 0x36 as uint8)).update(message).digestBytes()
+  return Sha1().updateBytes(xorAll(block, 0x5c as uint8)).updateBytes(inner).hexDigest()
+}
+
+/**
+ * The CRC-32 checksum (IEEE 802.3 / zlib / PNG polynomial) of text's bytes.
+ *
+ * @param text Input bytes.
+ * @returns The checksum as a non-negative int below 2^32 (crc32("123456789") is 0xcbf43926).
+ */
+export func crc32(text: str) -> int {
+  let p: cstr = text.cstr()
+  let n: int = text.len()
+  var crc: uint32 = 0xffffffff
+  var i: int = 0
+  while i < n {
+    let b: uint32 = __cstr_byte_at(p, i) as uint32
+    crc = crc32Table[((crc ^ b) & 0xff) as int] ^ crc >> 8
+    i += 1
+  }
+  return (crc ^ 0xffffffff) as int
+}

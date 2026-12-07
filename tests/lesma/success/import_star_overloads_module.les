@@ -1,0 +1,12 @@
+// Overloads and a prelude name, imported with `import *` in import_star_overloads.les.
+export func twice(n: int) -> int {
+  return n * 2
+}
+
+export func twice(s: str) -> str {
+  return s + s
+}
+
+export func ord(a: int, b: int) -> int {
+  return a * 100 + b
+}

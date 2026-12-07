@@ -1,0 +1,56 @@
+from fs import join, basename, dirname, extension, stem, normalize, isAbsolute, absolute
+import os
+
+// join puts exactly one "/" between parts; an absolute second part is appended, not substituted.
+if join("a", "b") != "a/b" or join("a/", "b") != "a/b" or join("a", "/b") != "a/b" {
+  exit(1)
+}
+if join("", "b") != "b" or join("a", "") != "a" or join(["a", "b", "c.txt"]) != "a/b/c.txt" {
+  exit(2)
+}
+if basename("/a/b.txt") != "b.txt" or basename("b.txt") != "b.txt" or basename("/a/b/") != "b" {
+  exit(3)
+}
+if basename("/") != "/" {
+  exit(4)
+}
+if dirname("/a/b.txt") != "/a" or dirname("b.txt") != "." or dirname("/b") != "/" {
+  exit(5)
+}
+if dirname("a/b/c/") != "a/b" {
+  exit(6)
+}
+if extension("a/b.tar.gz") != ".gz" or extension("a/.bashrc") != "" or extension("a/b") != "" {
+  exit(7)
+}
+if stem("a/b.txt") != "b" or stem("a/b.tar.gz") != "b.tar" or stem(".bashrc") != ".bashrc" {
+  exit(8)
+}
+if normalize("a/./b/../c/") != "a/c" or normalize("/../a//b") != "/a/b" {
+  exit(9)
+}
+if normalize("../x/..") != ".." or normalize("") != "." or normalize("a/..") != "." {
+  exit(10)
+}
+if not isAbsolute("/x") or isAbsolute("x") {
+  exit(11)
+}
+if absolute("x/../y") != normalize(os.cwd() + "/y") {
+  exit(12)
+}
+if join("/a", "/b") != "/a/b" or join("a//", "//b") != "a/b" or join("/", "b") != "/b" {
+  exit(13)
+}
+if join("/", "/b") != "/b"
+  or join("", "/b") != "/b"
+  or join("a", "/") != "a"
+  or join("a", "b/") != "a/b/" {
+  exit(14)
+}
+if join(["/srv", "/www/", "index.html"]) != "/srv/www/index.html" or join(["a", "", "b"]) != "a/b" {
+  exit(15)
+}
+let none: list<str> = []
+if join(none) != "" or join(["/"]) != "/" or join(["", "x"]) != "x" {
+  exit(16)
+}

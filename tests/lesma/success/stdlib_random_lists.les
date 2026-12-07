@@ -1,0 +1,145 @@
+// random: choice, shuffle and sample on lists.
+from random import Random, choice, shuffle, sample
+import random
+
+let rng = Random(31337)
+
+// shuffle is a permutation: same elements, usually a new order.
+var xs: list<int> = []
+var i = 0
+while i < 50 {
+  xs.push(i)
+  i += 1
+}
+rng.shuffle(xs)
+if xs.len() != 50 {
+  exit(1)
+}
+let sortedXs = xs.sorted()
+i = 0
+var moved = 0
+while i < 50 {
+  if sortedXs[i] != i {
+    exit(2)
+  }
+  if xs[i] != i {
+    moved += 1
+  }
+  i += 1
+}
+if moved < 25 {
+  exit(3)
+}
+
+// Strings and floats too; empty and one-element lists are fine.
+var words = ["pear", "fig", "kiwi", "plum"]
+rng.shuffle(words)
+let sortedWords = words.sorted()
+if ", ".join(sortedWords) != "fig, kiwi, pear, plum" {
+  exit(4)
+}
+var floats = [0.5, 1.5, 2.5]
+rng.shuffle(floats)
+if floats.len() != 3
+  or not floats.contains(0.5)
+  or not floats.contains(1.5)
+  or not floats.contains(2.5) {
+  exit(5)
+}
+var empty: list<int> = []
+rng.shuffle(empty)
+var single = [42]
+rng.shuffle(single)
+if empty.len() != 0 or single[0] != 42 {
+  exit(6)
+}
+
+// Every ordering of three elements turns up, about equally often.
+var orders: dict<str, int> = {}
+i = 0
+while i < 6000 {
+  var abc = ["a", "b", "c"]
+  rng.shuffle(abc)
+  let key = "".join(abc)
+  orders[key] = orders.getOr(key, 0) + 1
+  i += 1
+}
+if orders.len() != 6 {
+  exit(7)
+}
+for ordering in orders {
+  if orders[ordering] < 850 or orders[ordering] > 1150 {
+    exit(8)
+  }
+}
+
+// choice: an element of the list, or null when it is empty.
+let picked = rng.choice(words)
+if picked is null {
+  exit(9)
+}
+if picked is not null {
+  if not words.contains(picked) {
+    exit(10)
+  }
+}
+let none = rng.choice(empty)
+if none is not null {
+  exit(11)
+}
+let noWord = choice(list<str>())
+if noWord is not null {
+  exit(12)
+}
+let someFloat = rng.choice(floats) ?? -1.0
+if not floats.contains(someFloat) {
+  exit(13)
+}
+
+// sample: k distinct positions, the source list untouched, k clamped to [0, len].
+let source = [10, 20, 30, 40, 50, 60]
+let three = rng.sample(source, 3)
+if three.len() != 3 {
+  exit(14)
+}
+for v in three {
+  if not source.contains(v) {
+    exit(15)
+  }
+  if three.count(v) != 1 {
+    exit(16)
+  }
+}
+if source[0] != 10 or source[5] != 60 or source.len() != 6 {
+  exit(17)
+}
+let all = rng.sample(source, 100)
+if all.len() != 6 or all.sorted()[5] != 60 {
+  exit(18)
+}
+if rng.sample(source, 0).len() != 0 or rng.sample(source, -3).len() != 0 {
+  exit(19)
+}
+let letters = sample(["x", "y", "z"], 2)
+if letters.len() != 2 or letters[0] == letters[1] {
+  exit(20)
+}
+
+// Module-level versions draw from the shared generator; seed() makes them reproducible.
+random.seed(7)
+var deckA = [1, 2, 3, 4, 5, 6, 7, 8]
+shuffle(deckA)
+random.seed(7)
+var deckB = [1, 2, 3, 4, 5, 6, 7, 8]
+random.shuffle(deckB)
+i = 0
+while i < 8 {
+  if deckA[i] != deckB[i] {
+    exit(24)
+  }
+  i += 1
+}
+let maybe = random.choice([3, 4])
+if maybe is null {
+  exit(25)
+}
