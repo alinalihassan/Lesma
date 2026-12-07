@@ -1,10 +1,10 @@
 ---
 title: CLI Reference
-description: The lesma command's subcommands, flags, les.json projects and environment variables.
+description: The lesma command's subcommands, flags, les.jsonc projects and environment variables.
 ---
 
 The `lesma` executable compiles, runs and formats Lesma code. This page lists its subcommands and
-every flag they take, how projects with a `les.json` work, and the environment variables the
+every flag they take, how projects with a `les.jsonc` work, and the environment variables the
 compiler reads.
 
 ```bash
@@ -123,9 +123,9 @@ formats the current directory. It prints the path of each file it changed.
 The language server formats with the same rules, so formatting on save in an
 [editor](/docs/getting-started/editor-lsp) gives the same result.
 
-## Projects (les.json)
+## Projects (les.jsonc)
 
-A project is a directory with a `les.json` file that names the program and its entry file. Inside
+A project is a directory with a `les.jsonc` file that names the program and its entry file. Inside
 it, `lesma run` and `lesma compile` need no file name, from the project directory or any directory
 below it.
 
@@ -142,10 +142,10 @@ The file is JSON that also allows `//` and `/* */` comments and trailing commas.
 
 | Field | Description |
 | --- | --- |
-| `name` | Required. Letters, digits, `-` and `_`, starting with a letter or digit. `lesma compile` writes the executable to `build/<name>` beside the `les.json`, creating `build` if needed. |
+| `name` | Required. Letters, digits, `-` and `_`, starting with a letter or digit. `lesma compile` writes the executable to `build/<name>` beside the `les.jsonc`, creating `build` if needed. |
 | `version` | Required. A [semantic version](https://semver.org): `MAJOR.MINOR.PATCH`, optionally followed by `-prerelease` and `+build`. |
 | `description` | Optional. |
-| `entry` | Optional. The program's main file, relative to the `les.json`. Default: `main.les`. |
+| `entry` | Optional. The program's main file, relative to the `les.jsonc`. Default: `main.les`. |
 
 Any other field is ignored, with a warning.
 
@@ -153,10 +153,10 @@ Any other field is ignored, with a warning.
 
 | Argument | Input |
 | --- | --- |
-| none | The `les.json` in the current directory or the nearest parent directory that has one. |
-| a directory | That directory's `les.json`. |
-| a `les.json` file | That project. |
-| a `.les` file | That file alone. Any `les.json` around it is ignored. |
+| none | The `les.jsonc` in the current directory or the nearest parent directory that has one. |
+| a directory | That directory's `les.jsonc`. |
+| a `les.jsonc` file | That project. |
+| a `.les` file | That file alone. Any `les.jsonc` around it is ignored. |
 
 The entry file imports the project's other files with `import "file.les"`; see
 [Modules & Imports](/docs/language/modules). A project has no dependencies section: the standard

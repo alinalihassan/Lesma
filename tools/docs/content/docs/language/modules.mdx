@@ -196,7 +196,7 @@ a third module that each imports.
 
 ## Projects
 
-A directory with a `les.json` manifest is a project. The manifest names the project and its entry
+A directory with a `les.jsonc` manifest is a project. The manifest names the project and its entry
 file (`main.les` unless `entry` says otherwise), so `lesma run` and `lesma compile` with no file
 argument build the project of the current directory, and `lesma compile` writes the executable to
 `build/<name>`. Imports inside the project work exactly as described above. See

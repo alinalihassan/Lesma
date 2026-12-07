@@ -40,6 +40,8 @@ func extern signal(sig: int32, handler: *int8) -> *int8
 
 func extern free(ptr: *int8)
 
+func extern poll(fds: *int8, count: int, timeoutMs: int32) -> int32
+
 var sigpipeIgnored: bool = false
 
 // Writing to a socket the peer closed raises SIGPIPE, which would kill the program; report the
@@ -435,6 +437,7 @@ export class TcpStream impl Display {
 export class TcpListener impl Display {
   private var fd: int32
   private var open: bool = true
+  private var seconds: float = 0.0
 
   func new(fd: int) {
     self.fd = fd as int32
@@ -455,10 +458,14 @@ export class TcpListener impl Display {
   /**
    * Waits for the next connection.
    *
-   * @returns The connection, or null if the listener is closed or failed.
+   * @returns The connection, or null if the listener is closed or failed, or no connection came
+   *   within the timeout (`setTimeout`).
    */
   func accept() -> TcpStream? {
     if not self.open {
+      return null
+    }
+    if self.seconds > 0.0 and not self.waitReadable() {
       return null
     }
     let fd = accept(self.fd, 0 as *int8, 0 as *int8)
@@ -466,6 +473,31 @@ export class TcpListener impl Display {
       return null
     }
     return TcpStream(fd as int)
+  }
+
+  /** Sets how many seconds `accept()` waits for a connection (0, the default, waits forever). */
+  func setTimeout(seconds: float) {
+    self.seconds = seconds
+  }
+
+  // Whether a connection is waiting within the timeout (a listening socket's SO_RCVTIMEO does
+  // not bound accept on macOS, so poll).
+  private func waitReadable() -> bool {
+    // struct pollfd: int fd, short events (POLLIN = 1), short revents.
+    var entry = calloc(8, 1)
+    writeInt32(entry, 0, self.fd as int)
+    *((entry as int + 4) as *int16) = 1 as int16
+    var ms = (self.seconds * 1000.0) as int
+    if ms < 1 {
+      ms = 1
+    }
+    let ready = poll(entry, 1, ms as int32) > 0 as int32
+    free(entry)
+    return ready
+  }
+
+  func isOpen() -> bool {
+    return self.open
   }
 
   func close() {

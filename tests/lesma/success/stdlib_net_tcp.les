@@ -18,9 +18,12 @@ func listenLocal() -> TcpListener {
 
 func serve(server: TcpListener) {
   // Three connections: a line-based exchange, one that sends a large payload, then one that
-  // echoes bytes back.
+  // echoes bytes back. Every wait is bounded, so the server ends even if the test process is
+  // gone.
+  server.setTimeout(10.0)
   let first = server.accept()
   if first is not null {
+    first.setTimeout(10.0)
     let greeting = first.readLine() ?? "<none>"
     let second = first.readLine() ?? "<none>"
     first.write("got ${greeting} and ${second}\n")
@@ -28,11 +31,13 @@ func serve(server: TcpListener) {
   }
   let bulk = server.accept()
   if bulk is not null {
+    bulk.setTimeout(10.0)
     bulk.write("x".repeat(200000))
     bulk.close()
   }
   let echo = server.accept()
   if echo is not null {
+    echo.setTimeout(10.0)
     echo.writeBytes(echo.readAllBytes())
     echo.close()
   }
@@ -52,6 +57,16 @@ let server = listenLocal()
 let port = server.port()
 if port <= 0 {
   exit(4)
+}
+// No one connects: accept gives up after its timeout.
+let idle = listenLocal()
+idle.setTimeout(0.05)
+if idle.accept() is not null or not idle.isOpen() {
+  exit(5)
+}
+idle.close()
+if idle.accept() is not null or idle.isOpen() {
+  exit(6)
 }
 let pid = fork()
 if pid == 0 as int32 {

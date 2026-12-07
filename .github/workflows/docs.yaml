@@ -1,13 +1,14 @@
 # Builds the docs site with the playground's compiler (scripts/build-web.sh, cached by the hash of
 # what it is built from), checks every runnable example with it, and deploys the site to
-# Cloudflare (tools/docs/wrangler.jsonc): every push to dev goes live, and a pull request that
-# touches the site uploads a preview version. Deploying needs the repository secrets
+# Cloudflare (tools/docs/wrangler.jsonc): every push to main (a release) goes live, and a pull
+# request that touches the site uploads a preview version. Pushes to dev build and check the site
+# without deploying it, which also keeps the caches that pull requests restore warm. Deploying needs the repository secrets
 # CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; without them the site is only built.
 name: Docs
 
 on:
   push:
-    branches: [ dev ]
+    branches: [ dev, main ]
   pull_request:
     branches: [ dev ]
     paths:
@@ -209,15 +210,16 @@ jobs:
             exit 1
           fi
 
+      # What is live is what was last released: main, or a run started by hand.
       - name: Deploy
-        if: env.HAS_CLOUDFLARE == 'true' && github.event_name != 'pull_request'
+        if: env.HAS_CLOUDFLARE == 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
         working-directory: tools/docs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: bunx wrangler@4 deploy
 
-      # Fails until the Worker exists (the first deploy from dev), so it does not fail the PR.
+      # Fails until the Worker exists (the first deploy from main), so it does not fail the PR.
       - name: Upload a preview
         if: env.HAS_CLOUDFLARE == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         continue-on-error: true

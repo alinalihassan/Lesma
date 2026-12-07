@@ -90,57 +90,69 @@ exec_quietly() {
 }
 
 # run_with_watchdog QUIET CMD [ARGS...]: run CMD under the LESMA_TEST_TIMEOUT watchdog.
+#
+# CMD runs in a process group of its own (job control, `set -m`), and the watchdog signals the
+# whole group: a test program may fork (a server in a child process), and killing only the
+# compiler would leave that child running, holding the suite's stdout and stderr open, so anything
+# reading them through a pipe (ctest, `| tee`) would wait forever. Whatever is left in the group
+# once CMD exits (a child a failed test never stopped) is killed too. The watchdogs are process
+# groups as well, so stopping one stops its `sleep`, and they write nowhere.
 run_with_watchdog() {
   local cpid kpid hard_pid ret timeout_flag
 
   LESMA_WATCHDOG_TIMED_OUT=0
 
-  if [ "${LESMA_TEST_TIMEOUT}" -eq 0 ]; then
-    (exec_quietly "$@")
-    return $?
-  fi
-
   timeout_flag=$(mktemp "${TMPDIR:-/tmp}/lesma-test-timeout.XXXXXX") || return 1
 
-  # The subshell execs CMD, so $! is CMD itself and the watchdog's signals reach it.
-  exec_quietly "$@" &
+  set -m
+  # The subshell execs CMD, so $! is CMD itself and the leader of its process group. Job control
+  # does not give background jobs /dev/null as stdin, so do it here (a test must never wait for
+  # input, or be stopped for reading from the terminal).
+  exec_quietly "$@" </dev/null &
   cpid=$!
 
-  # Watchdog: after LESMA_TEST_TIMEOUT, SIGTERM then SIGKILL after ~1s if still alive.
-  (
-    sleep "${LESMA_TEST_TIMEOUT}"
-    if kill -0 "${cpid}" 2>/dev/null; then
-      printf '1' >"${timeout_flag}"
-      kill -TERM "${cpid}" 2>/dev/null || true
-      i=0
-      while [ "${i}" -lt 10 ] && kill -0 "${cpid}" 2>/dev/null; do
-        sleep 0.1
-        i=$((i + 1))
-      done
+  kpid=
+  hard_pid=
+  if [ "${LESMA_TEST_TIMEOUT}" -gt 0 ]; then
+    # Watchdog: after LESMA_TEST_TIMEOUT, SIGTERM then SIGKILL after ~1s if still alive.
+    (
+      sleep "${LESMA_TEST_TIMEOUT}"
       if kill -0 "${cpid}" 2>/dev/null; then
-        kill -KILL "${cpid}" 2>/dev/null || true
+        printf '1' >"${timeout_flag}"
+        kill -TERM -- "-${cpid}" 2>/dev/null || true
+        i=0
+        while [ "${i}" -lt 10 ] && kill -0 "${cpid}" 2>/dev/null; do
+          sleep 0.1
+          i=$((i + 1))
+        done
+        kill -KILL -- "-${cpid}" 2>/dev/null || true
       fi
-    fi
-  ) &
-  kpid=$!
+    ) </dev/null >/dev/null 2>&1 &
+    kpid=$!
 
-  # Hard ceiling so wait on cpid cannot block without bound if signal delivery misbehaves.
-  (
-    sleep $((LESMA_TEST_TIMEOUT + 5))
-    if kill -0 "${cpid}" 2>/dev/null; then
-      kill -KILL "${cpid}" 2>/dev/null || true
-      printf '1' >"${timeout_flag}"
-    fi
-  ) &
-  hard_pid=$!
+    # Hard ceiling so wait on cpid cannot block without bound if signal delivery misbehaves.
+    (
+      sleep $((LESMA_TEST_TIMEOUT + 5))
+      if kill -0 "${cpid}" 2>/dev/null; then
+        printf '1' >"${timeout_flag}"
+        kill -KILL -- "-${cpid}" 2>/dev/null || true
+      fi
+    ) </dev/null >/dev/null 2>&1 &
+    hard_pid=$!
+  fi
+  set +m
 
-  wait "${cpid}"
+  # 2>/dev/null: bash would report a job killed by a signal ("Terminated: 15") on stderr.
+  wait "${cpid}" 2>/dev/null
   ret=$?
 
-  kill "${kpid}" 2>/dev/null || true
-  wait "${kpid}" 2>/dev/null || true
-  kill "${hard_pid}" 2>/dev/null || true
-  wait "${hard_pid}" 2>/dev/null || true
+  # Anything CMD started and left behind.
+  kill -KILL -- "-${cpid}" 2>/dev/null || true
+  local watchdog
+  for watchdog in ${kpid} ${hard_pid}; do
+    kill -KILL -- "-${watchdog}" 2>/dev/null || true
+    wait "${watchdog}" 2>/dev/null || true
+  done
 
   if [ -s "${timeout_flag}" ]; then
     LESMA_WATCHDOG_TIMED_OUT=1
@@ -389,9 +401,13 @@ trap 'rm -rf "${TMPDIR_RESULTS}"' EXIT
 AOT_DIR="${TMPDIR_RESULTS}/aot"
 mkdir -p "${AOT_DIR}"
 
-# shellcheck disable=SC2086
-success_files=("${SCRIPT_DIR}"/../tests/lesma/success/*.les)
-failure_files=("${SCRIPT_DIR}"/../tests/lesma/failure/*.les)
+# LESMA_TEST_DIR: the directory holding success/ and failure/ (default tests/lesma); the
+# watchdog's self-test (scripts/test_watchdog.sh) points it at programs that hang.
+TESTS_DIR="${LESMA_TEST_DIR:-${REPO_ROOT}/tests/lesma}"
+shopt -s nullglob
+success_files=("${TESTS_DIR}"/success/*.les)
+failure_files=("${TESTS_DIR}"/failure/*.les)
+shopt -u nullglob
 
 # keep_matching FILES...: sets `filtered` to the files whose name contains LESMA_TEST_FILTER
 # (bash 3.2 on macOS has no mapfile, so the array is rebuilt by hand).

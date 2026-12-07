@@ -183,7 +183,7 @@ auto ProjectManifest::parse(std::string_view text, const fs::path& manifestPath)
   manifest.description = readString("description", false).value_or("");
   fs::path const entry = readString("entry", false).value_or(std::string(DEFAULT_ENTRY));
   if (entry.empty() || entry.is_absolute()) {
-    throw fail("\"entry\" must be a path relative to the les.json");
+    throw fail("\"entry\" must be a path relative to the les.jsonc");
   }
   manifest.entry = (manifestPath.parent_path() / entry).lexically_normal();
 
