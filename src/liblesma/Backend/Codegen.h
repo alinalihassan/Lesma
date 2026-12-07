@@ -107,6 +107,22 @@ struct ArcTrackedSlot {
   llvm::Value* slot = nullptr;
   lesma::Type* type = nullptr;
   bool storesFuncValuePair = false;
+  /** The slot holds a pointer to an ARC object, released as such: a variable's shared box (see
+   *  Codegen::emitSharedVariableBox) or the object of a trait value. */
+  bool arcObjectPointer = false;
+};
+
+/** What a lambda captures, in the order of its environment's slots (see visit(LambdaExpr)). */
+struct LambdaCaptureLayout {
+  /** The typechecker's captured symbols (each has a shadow in the lambda's body scope). */
+  std::vector<lesma::Value*> outers;
+  /** The symbols holding them where the lambda is created. */
+  std::vector<lesma::Value*> sites;
+  std::vector<lesma::Type*> types;
+  /** Slots that hold a variable's shared box rather than its value. */
+  std::vector<bool> boxed;
+  llvm::StructType* envStructTy = nullptr;
+  [[nodiscard]] auto empty() const -> bool { return outers.empty(); }
 };
 
 struct ModuleArcTrackedRoot {
@@ -372,7 +388,10 @@ private:
   /** Whether a specialization of generic \p node takes `self`: a method being compiled in a
    *  method, not a free generic function called from one (`twice(self.v)` in `Box<T>.pair`). */
   [[nodiscard]] auto specializationTakesSelf(const FuncDecl* node) const -> bool;
-  std::unordered_map<std::string, const LambdaExpr*> genericLambdas;
+  /** A generic lambda's captures as laid out by its latest creation (the variable holding it
+   *  holds that environment), and each specialization's. */
+  std::unordered_map<const lesma::Value*, LambdaCaptureLayout> genericLambdaCaptures;
+  std::unordered_map<const lesma::Value*, LambdaCaptureLayout> specializedLambdaCaptures;
   std::vector<std::pair<lesma::Value*, const LambdaExpr*>> lambdaPrototypes;
   llvm::StructType* funcValuePairLlvmType = nullptr;
   std::unordered_map<std::string, std::unordered_map<std::string, const FuncDecl*>> genericMethods;
@@ -443,6 +462,7 @@ private:
     llvm::Value* storage;
     lesma::Type* type;
     bool isMutable;
+    bool storedInBox;
   };
   std::vector<BlockRebinding> blockRebindings;
   /** Specialized generic class methods whose bodies compiled: unused ones that call an
@@ -712,8 +732,11 @@ protected:
   auto emitParameterDebugDeclare(llvm::Function* fn, llvm::Value* storage, llvm::StringRef name,
                                  unsigned dwArgNo, llvm::DIFile* file, unsigned line,
                                  llvm::Type* paramLlvmTy, llvm::Instruction* insertBefore) -> void;
+  /** \p boxedValueType: the alloca holds a pointer to the variable's shared box, which holds a
+   *  value of this type. */
   auto emitAutoVarDebugDeclare(llvm::AllocaInst* allocaInst, llvm::StringRef name,
-                               llvm::SMRange span, llvm::Instruction* insertBefore) -> void;
+                               llvm::SMRange span, llvm::Instruction* insertBefore,
+                               llvm::Type* boxedValueType = nullptr) -> void;
   auto setDebugLoc(llvm::SMRange span) -> void;
   /** Alloca in \p fn's entry block (after PHIs) so LLVM mem2reg can promote loop/stack slots. */
   auto createAllocaInEntry(llvm::Function* fn, llvm::Type* elemTy, const std::string& name)
@@ -1030,8 +1053,10 @@ protected:
   auto emitReturnExitCleanups() -> void;
   /** End of loop iteration / \c break / \c continue: run the innermost loop defer frame if any. */
   auto finishLoopDeferFrameIfAny() -> void;
-  /** End of a loop body: unless it already left, run its defers and jump to \p next. */
+  /** End of a loop body: unless it already left, jump to \p next. */
   auto finishLoopBody(llvm::BasicBlock* next) -> void;
+  /** The loop body about to be visited: visit(Compound) runs the loop's defers at its end. */
+  const Compound* loopBodyStarting = nullptr;
   /** `break` / `continue`: run the loop's defers and jump to the innermost of \p targets. */
   auto emitLoopJump(llvm::SMRange span, const std::stack<llvm::BasicBlock*>& targets,
                     const char* outsideLoopMessage) -> void;
@@ -1219,10 +1244,27 @@ protected:
   /** Close the frames of \p beginFunctionBody and resume emitting in \p resumeBlock. */
   auto endFunctionBody(llvm::BasicBlock* resumeBlock) -> void;
   /** Name, spill and bind \p f's arguments; \p params name those from \p firstParamArg on.
-   *  \p retypeExisting gives a typecheck symbol the lowered parameter type. */
+   *  \p retypeExisting gives a typecheck symbol the lowered parameter type. \p leadingArgs:
+   *  arguments before the first field's (a closure environment). */
   auto bindFunctionParameters(llvm::Function* f, lesma::Value* value, llvm::SMRange declSpan,
                               const std::vector<Parameter*>& params, unsigned firstParamArg,
-                              bool retypeExisting) -> void;
+                              bool retypeExisting, unsigned leadingArgs = 0U) -> void;
+  /** The captures of \p lambda where it is being created; \p specializing: in a specialization
+   *  of a generic function or class. */
+  auto lambdaCaptureLayout(lesma::Value* lambda, bool specializing, llvm::SMRange span)
+      -> LambdaCaptureLayout;
+  /** In lambda \p f (environment in its first argument), point each capture's shadow in \p body
+   *  at its environment slot. */
+  auto bindLambdaCaptureShadows(llvm::Function* f, SymbolTable* body,
+                                const LambdaCaptureLayout& layout, bool retypeShadows,
+                                llvm::SMRange span) -> void;
+  /** A new environment holding what \p layout captures, at the lambda's creation. */
+  auto emitLambdaEnvironment(const LambdaCaptureLayout& layout, const std::string& destroyKey,
+                             const std::string& lambdaName) -> llvm::Value*;
+  /** Inside \p f, the lambda's own name (LambdaExpr::getSelfName) means \p f with the
+   *  environment it was called with. */
+  auto bindLambdaSelfName(const LambdaExpr* node, SymbolTable* body, llvm::Function* f,
+                          lesma::Type* fnType, bool takesEnvironment) -> void;
   /** A lambda's expression or block body, returning; \p noValueMessage when it yields nothing. */
   auto emitLambdaBody(std::unique_ptr<lesma::Value>& result, const LambdaExpr* node,
                       lesma::Type* retType, const char* noValueMessage) -> void;
@@ -1285,11 +1327,13 @@ protected:
       -> std::unordered_map<std::string, lesma::Type*>;
   /** Lower every non-null type of \p typesToLower. */
   auto lowerLlvmTypes(const std::vector<lesma::Type*>& typesToLower) -> void;
-  /** The symbol and LLVM function of a specialization named \p mangledName taking \p fields. */
+  /** The symbol and LLVM function of a specialization named \p mangledName taking \p fields
+   *  (after a closure environment, when \p takesEnvironment). */
   auto makeSpecializedFunctionSymbol(const std::string& name, const std::string& mangledName,
                                      std::vector<std::unique_ptr<Field>> fields,
                                      lesma::Type* returnType, bool varArgs,
-                                     llvm::GlobalValue::LinkageTypes linkage)
+                                     llvm::GlobalValue::LinkageTypes linkage,
+                                     bool takesEnvironment = false)
       -> std::unique_ptr<lesma::Value>;
   /** Bind generic class \p node's type parameters in \p env from the types of the arguments its
    *  constructor is called with. */
@@ -1429,6 +1473,9 @@ protected:
   auto popArcOwnedSlotFrame(bool emitCleanup) -> void;
   auto registerArcOwnedSlot(llvm::Value* slot, lesma::Type* type, bool storesFuncValuePair = false)
       -> void;
+  /** Tracks \p slot, an entry-block slot holding a pointer to an ARC object (null when empty),
+   *  as registerArcOwnedSlot does a value's slot. */
+  auto registerArcObjectPointerSlot(llvm::AllocaInst* slot) -> void;
   auto emitReleaseCurrentArcOwnedSlots() -> void;
   auto registerModuleArcRoot(llvm::GlobalVariable* slot, lesma::Type* type,
                              const std::string& debugName, bool storesFuncValuePair = false)
@@ -1438,9 +1485,25 @@ protected:
   auto getOrCreateArcStorageReleaseFunction(lesma::Type* type) -> llvm::Function*;
   auto getOrCreateArcPayloadDestroyFunction(lesma::Type* type) -> llvm::Function*;
   auto getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function*;
+  /** \p boxedCaptures: which environment slots hold a variable's shared box (released as one). */
   auto getOrCreateArcClosureDestroyFunction(const std::string& key, llvm::StructType* envStructTy,
-                                            const std::vector<lesma::Type*>& captureTypes)
+                                            const std::vector<lesma::Type*>& captureTypes,
+                                            const std::vector<bool>& boxedCaptures = {})
       -> llvm::Function*;
+  /** Destroys a shared variable box: releases the value it holds, then frees it. */
+  auto getOrCreateArcBoxDestroyFunction(lesma::Type* storedType, bool storesFuncValuePair)
+      -> llvm::Function*;
+  /** Storage for a variable lambdas capture and someone assigns (Value::needsSharedBox): a
+   *  zeroed ARC box holding the value, which the function and every closure capturing the
+   *  variable share. The function's reference lives in an entry-block slot, released like any
+   *  local's (and before a loop re-declares it, so each iteration gets its own box). Returns the
+   *  box, which is also the address of the value. */
+  auto emitSharedVariableBox(llvm::Type* storageTy, lesma::Type* storedType,
+                             bool storesFuncValuePair, const std::string& name, llvm::SMRange span)
+      -> llvm::Value*;
+  /** Whether the variable \p node declares (\p symbol in codegen) lives in a shared box. */
+  [[nodiscard]] static auto declaresSharedBoxVariable(const VarDecl* node, size_t index,
+                                                      const lesma::Value* symbol) -> bool;
   auto emitCstrConcatValues(llvm::Value* a, llvm::Value* b) -> llvm::Value*;
   /** A new 80-byte C string holding \p value printed with \p format. */
   auto emitSnprintfToCstr(const char* format, llvm::Value* value, const llvm::Twine& bufName)
@@ -1634,6 +1697,9 @@ protected:
       -> const std::unordered_map<std::string, lesma::Type*>*;
   [[nodiscard]] auto specializedTraitExistentialEnvFor(lesma::Type* existentialTy)
       -> const std::unordered_map<std::string, lesma::Type*>*;
+  /** The existential of generic trait \p traitTemplate with \p typeArgs (`Iterator<int>`). */
+  auto specializedTraitExistentialType(lesma::Type* traitTemplate,
+                                       const std::vector<lesma::Type*>& typeArgs) -> lesma::Type*;
   [[nodiscard]] auto lookupClassVtableGlobal(std::unique_ptr<lesma::Value>& result,
                                              lesma::Type* classTy) -> llvm::GlobalVariable*;
 
@@ -1649,9 +1715,12 @@ protected:
     bool isSigned = false;
   };
   [[nodiscard]] static auto builtinTypeSpec(TokenType token) -> std::optional<BuiltinTypeSpec>;
-  auto emitErasedThunkForTraitMethod(lesma::Type* classType, const std::string& traitName,
+  /** The witness-table entry of \p classType's method for \p req of \p existentialType (the
+   *  trait, with its arguments): the method, called with the object as `self`, and its result
+   *  made the trait value the requirement returns when the method returns an object. */
+  auto emitErasedThunkForTraitMethod(lesma::Type* classType, lesma::Type* existentialType,
                                      const FuncDecl* req) -> llvm::Function*;
-  auto getOrEmitWitnessTable(lesma::Type* classType, const std::string& traitName)
+  auto getOrEmitWitnessTable(lesma::Type* classType, lesma::Type* existentialType)
       -> llvm::GlobalVariable*;
   auto emitBoxClassToExistential(lesma::Type* existentialType, lesma::Type* classPtrLesmaType,
                                  llvm::Value* classPtrVal) -> llvm::Value*;

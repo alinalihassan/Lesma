@@ -330,12 +330,13 @@ auto DefiniteAssignment::function(const FuncDecl* node) -> void {
 }
 
 auto DefiniteAssignment::lambda(const LambdaExpr* node) -> void {
-  // A lambda copies the locals it uses when it is created: they need their values here. What
-  // its body assigns stays in the lambda.
+  // A lambda captures the locals it uses when it is created: they need their values here. Its
+  // body runs whenever it is called, so what it assigns does not count for the code after it.
   Flow const before = flow;
   bool const outerInBody = inConstructorBody;
   inConstructorBody = false; // a `return` in it returns from the lambda
   scopes.emplace_back();
+  declare(node->getSelfName()); // the lambda itself (`let f = func() { f() }`)
   for (const Parameter* parameter : node->getParameters()) {
     declare(parameter->name);
   }

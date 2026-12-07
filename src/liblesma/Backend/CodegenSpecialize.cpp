@@ -692,7 +692,8 @@ auto Codegen::wrapNominalReturnAsPointer(Type* t) -> Type* {
   if (t == nullptr) {
     return nullptr;
   }
-  if (t->is(BaseType::TY_PTR)) {
+  // A trait value is the pair of a reference and a table, passed and returned by value.
+  if (t->isOneOf({BaseType::TY_PTR, BaseType::TY_TRAIT_EXISTENTIAL})) {
     return t;
   }
   if (TypeUtils::passesByPointerInAbi(t)) {
@@ -775,10 +776,14 @@ auto Codegen::specializationTakesSelf(const FuncDecl* node) const -> bool {
 auto Codegen::makeSpecializedFunctionSymbol(const std::string& name, const std::string& mangledName,
                                             std::vector<std::unique_ptr<Field>> fields,
                                             lesma::Type* returnType, bool varArgs,
-                                            llvm::GlobalValue::LinkageTypes linkage)
+                                            llvm::GlobalValue::LinkageTypes linkage,
+                                            bool takesEnvironment)
     -> std::unique_ptr<lesma::Value> {
   std::vector<llvm::Type*> paramLLVMTypes;
-  paramLLVMTypes.reserve(fields.size());
+  paramLLVMTypes.reserve(fields.size() + 1U);
+  if (takesEnvironment) {
+    paramLLVMTypes.push_back(builder->getPtrTy());
+  }
   for (const auto& field : fields) {
     paramLLVMTypes.push_back(getOrCreateLlvmType(field->type));
   }
@@ -878,12 +883,32 @@ auto Codegen::specializeLambda(std::unique_ptr<lesma::Value>& result, const Lamb
                  ? *bindingEnvHint
                  : bindingEnvFromParameters(result, node->getSpan(), node->getParameters(), 0U,
                                             paramTypes, genericNames, explicitTypeArgs);
+  // Inside a specialization of a generic function or class, the lambda also sees its bindings
+  // (the type of a captured `value: U`): they are part of what the specialization is.
+  std::vector<std::string> enclosingNames;
+  for (const auto& [name, type] : currentGenericTypes) {
+    if (!llvm::is_contained(genericNames, name) && env.try_emplace(name, type).second) {
+      enclosingNames.push_back(name);
+    }
+  }
+  std::ranges::sort(enclosingNames);
   SpecializationScope const specialization{*this, env};
   lowerLlvmTypes(paramTypes);
   lowerLlvmTypes(explicitTypeArgs);
   // Also the specialization's symbol name: a lambda's name is unique, whatever its parameters.
   std::string key = templateSym->getName();
   appendGenericBindingSuffix(node->getSpan(), key, genericNames, env);
+  if (!enclosingNames.empty()) {
+    appendGenericBindingSuffix(node->getSpan(), key, enclosingNames, env);
+  }
+  // A lambda that captures is called with the environment its creation made (held by the
+  // variable it initialized): one layout of it per creation site emitted, so per enclosing
+  // specialization too.
+  LambdaCaptureLayout captures;
+  if (auto it = genericLambdaCaptures.find(templateSym); it != genericLambdaCaptures.end()) {
+    captures = it->second;
+    key += "|" + captures.envStructTy->getName().str();
+  }
   if (auto it = specializedFunctions.find(key); it != specializedFunctions.end()) {
     return it->second;
   }
@@ -900,15 +925,21 @@ auto Codegen::specializeLambda(std::unique_ptr<lesma::Value>& result, const Lamb
   } else {
     returnType = substituteTypeForSpecializationEnv(templateSym->getType()->getReturnType(), env);
   }
-  auto func = makeSpecializedFunctionSymbol(templateSym->getName(), key, std::move(fields),
-                                            returnType, false, Function::PrivateLinkage);
+  bool const takesEnvironment = !captures.empty();
+  auto func =
+      makeSpecializedFunctionSymbol(templateSym->getName(), key, std::move(fields), returnType,
+                                    false, Function::PrivateLinkage, takesEnvironment);
   func->setDeclarationKind(ValueDeclarationKind::FUNCTION);
+  func->setClosureCalleeUsesEnvParameter(takesEnvironment);
   func->setBodyScope(templateSym->getBodyScope());
   auto* funcPtr = func.get();
   scope->insertSymbol(std::move(func));
   lambdaPrototypes.emplace_back(funcPtr, node);
   specializedFunctions.emplace(std::move(key), funcPtr);
   specializationEnvs.emplace(funcPtr, std::move(env));
+  if (takesEnvironment) {
+    specializedLambdaCaptures.emplace(funcPtr, std::move(captures));
+  }
   return funcPtr;
 }
 

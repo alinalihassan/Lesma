@@ -137,6 +137,18 @@ auto Typechecker::rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value* {
   return nullptr;
 }
 
+auto Typechecker::markStorageRootReassigned(Expression* lhs) -> void {
+  // `t.x = v` changes a value held in the variable itself: an assignment to it, for the lambdas
+  // that share it. Through a reference (an object, a list) the variable is unchanged.
+  Value* root = rootStorageSymbolForAssignmentLhs(lhs);
+  if (root == nullptr || !root->getMutability() || root->getType() == nullptr ||
+      (!llvm::isa<Literal>(lhs) &&
+       (TypeUtils::isArcReferenceType(root->getType()) || root->getType()->is(BaseType::TY_PTR)))) {
+    return;
+  }
+  root->getCaptureOrigin()->setReassigned(true);
+}
+
 auto Typechecker::assignmentStorageTypeForDotLhs(std::unique_ptr<lesma::Value>& result,
                                                  const DotOp* lhs, Type* fallbackType) -> Type* {
   if (lhs == nullptr) {

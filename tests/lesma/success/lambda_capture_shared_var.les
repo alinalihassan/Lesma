@@ -1,0 +1,170 @@
+// A captured `var` is shared: the function and every lambda that captures it see each
+// other's assignments, also after the function returns.
+class Item {
+  var name: str
+
+  func new(name: str) {
+    self.name = name
+  }
+}
+
+func makeCounter() -> func() -> int {
+  var count = 0
+  return func() -> int {
+    count += 1
+    return count
+  }
+}
+
+func check(ok: bool, code: int) {
+  if !ok {
+    exit(code)
+  }
+}
+
+func sharedBothWays() {
+  var total = 0
+  let add = func(n: int) {
+    total += n
+  }
+  add(3)
+  add(4)
+  check(total == 7, 2)
+  total = 100
+  let show = func() => total
+  check(show() == 100, 3)
+  total = 5
+  check(show() == 5, 4)
+}
+
+func referenceValues() {
+  var name = "a"
+  let append = func(s: str) {
+    name = name + s
+  }
+  append("b")
+  append("c")
+  check(name == "abc", 5)
+
+  var current = Item("first")
+  let swap = func(n: str) {
+    current = Item(n)
+  }
+  swap("second")
+  check(current.name == "second", 6)
+
+  var names: list<str> = []
+  let reset = func() {
+    names = ["x", "y"]
+  }
+  names.push("a")
+  reset()
+  check(names.len() == 2 and names[0] == "x", 7)
+
+  var op = func(x: int) => x + 1
+  let change = func() {
+    op = func(x: int) => x * 10
+  }
+  check(op(4) == 5, 8)
+  change()
+  check(op(4) == 40, 9)
+}
+
+func perIteration() {
+  // Each pass declares its own `v`: every lambda keeps the one of its pass.
+  var fs: list<func() -> int> = []
+  for i in range(3) {
+    var v = i
+    fs.push(func() -> int {
+          v += 10
+          return v
+        })
+  }
+  check(fs[0]() == 10 and fs[0]() == 20, 10)
+  check(fs[2]() == 12, 11)
+}
+
+func throughNestedLambdas() {
+  // The inner lambda reaches `n` through the outer one, which does not use it itself.
+  var n = 0
+  let outer = func() {
+    let inner = func() {
+      n += 1
+    }
+    inner()
+    inner()
+  }
+  outer()
+  check(n == 2, 12)
+}
+
+func destructured() {
+  var a, b = (1, 2)
+  let bump = func() {
+    a += 10
+    b += 20
+  }
+  bump()
+  check(a + b == 33, 13)
+}
+
+func assignedLater() {
+  var x: int
+  let setX = func() {
+    x = 7
+  }
+  x = 1
+  setX()
+  check(x == 7, 14)
+}
+
+func earlyReturn(limit: int) -> int {
+  for i in range(10) {
+    var hits = 0
+    let hit = func() {
+      hits += i
+    }
+    hit()
+    hit()
+    if hits >= limit {
+      return hits
+    }
+  }
+  return -1
+}
+
+func collect<T>(value: T) -> list<T> {
+  var items: list<T> = []
+  let add = func(v: T) {
+    items.push(v)
+    items = items
+  }
+  add(value)
+  add(value)
+  return items
+}
+
+let next = makeCounter()
+next()
+next()
+check(next() == 3, 1)
+sharedBothWays()
+referenceValues()
+perIteration()
+throughNestedLambdas()
+destructured()
+assignedLater()
+check(earlyReturn(6) == 6, 15)
+check(collect<int>(3).len() == 2, 16)
+check(collect<str>("s")[1] == "s", 17)
+
+var topTotal = 0
+for i in range(3) {
+  var local = i
+  let f = func() {
+    local *= 2
+    topTotal += local
+  }
+  f()
+}
+check(topTotal == 6, 18)

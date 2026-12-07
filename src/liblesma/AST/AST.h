@@ -1028,6 +1028,8 @@ class LambdaExpr : public Node<LambdaExpr, Expression, ASTKind::LambdaExpr> {
   std::unique_ptr<Expression> expressionBody;
   std::unique_ptr<Compound> blockBody;
   mutable Value* resolvedSymbol = nullptr;
+  mutable std::string selfName;
+  mutable bool selfNameMutable = false;
 
 public:
   LambdaExpr(llvm::SMRange loc, std::vector<GenericParamDecl> genericParams,
@@ -1052,6 +1054,15 @@ public:
   [[nodiscard]] auto getBlockBody() const -> Compound* { return blockBody.get(); }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
+  /** The variable this lambda initializes (`let f = func(...) { ... f(...) ... }`): inside its
+   *  body the name means the lambda itself, so it can call itself. Empty otherwise. */
+  [[nodiscard]] auto getSelfName() const -> const std::string& { return selfName; }
+  /** The variable is a `var`: it may be reassigned, so the lambda may not use its name. */
+  [[nodiscard]] auto isSelfNameMutable() const -> bool { return selfNameMutable; }
+  auto setSelfName(std::string name, bool isMutable) const -> void {
+    selfName = std::move(name);
+    selfNameMutable = isMutable;
+  }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
