@@ -1,4 +1,6 @@
-cmake_minimum_required(VERSION 3.24)
+# Policies up to the newest CMake the build is tested with take their NEW behaviour, so newer
+# CMakes (Homebrew's on the macOS runners) do not warn about each one.
+cmake_minimum_required(VERSION 3.24...4.5)
 
 # Export compile commands for LSP support (clangd)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -131,6 +133,8 @@ if (EMSCRIPTEN)
   # The compiler as WebAssembly (scripts/build-web.sh): it throws and catches C++ exceptions.
   add_compile_options(-fwasm-exceptions)
   add_link_options(-fwasm-exceptions)
+  # The pinned SDK (EMSCRIPTEN_VERSION 7.0.3) ships binaryen 134 but checks for 133.
+  add_link_options(-Wno-version-check)
 elseif (APPLE)
   add_link_options(LINKER:-dead_strip LINKER:-dead_strip_dylibs)
 elseif (UNIX)
@@ -171,8 +175,18 @@ message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "Using LLVMConfig.cmake from ${LLVM_DIR}")
 
 list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
+# LLVM's options file predates CMP0219 (macro arguments keep their backslashes): its -Wcomment
+# check passes C source with escapes through a macro and needs the old behaviour.
+cmake_policy(PUSH)
+if (POLICY CMP0219)
+  cmake_policy(SET CMP0219 OLD)
+endif ()
 include(HandleLLVMOptions)
-add_definitions(${LLVM_DEFINITIONS})
+cmake_policy(POP)
+# One string of flags ("-D_GLIBCXX_USE_CXX11_ABI=1 -D__STDC_CONSTANT_MACROS ..." on Linux):
+# passed whole, it became one definition whose value held the others.
+separate_arguments(LLVM_DEFINITIONS_LIST NATIVE_COMMAND ${LLVM_DEFINITIONS})
+add_definitions(${LLVM_DEFINITIONS_LIST})
 llvm_map_components_to_libnames(LLVM_LIBS core support demangle native orcjit linker ipo passes bitreader bitwriter transformutils)
 # `lesma compile --target wasm` needs LLVM's WebAssembly backend (the pinned toolchain has it).
 if ("WebAssembly" IN_LIST LLVM_TARGETS_TO_BUILD)
@@ -413,6 +427,9 @@ if (LESMA_BUILD_CLI)
       GIT_TAG 1.3.1
     )
     FetchContent_MakeAvailable(lsp_framework)
+    # Its code is not ours to fix: HandleLLVMOptions' warning flags apply to every target.
+    target_compile_options(lsp PRIVATE -w)
+    target_compile_options(lspgen PRIVATE -w)
 
     target_sources(${CLI_NAME} PRIVATE src/lsp/LspServer.cpp src/lsp/DocumentStore.cpp
         src/lsp/LspAnalysisGraph.cpp src/lsp/LspCompletion.cpp src/lsp/LspSourceHelpers.cpp

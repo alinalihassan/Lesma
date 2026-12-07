@@ -1298,7 +1298,7 @@ TEST(FormatterTests, FormattingKeepsTheSyntaxTreeOfEveryProgram) {
   // lines inside expressions): formatting may change layout and parentheses, never the tree.
   std::filesystem::path const repo = std::filesystem::path(__FILE__).parent_path().parent_path();
   size_t checked = 0;
-  for (std::filesystem::path const dir :
+  for (std::filesystem::path const& dir :
        {repo / "tests" / "lesma", repo / "src" / "stdlib", repo / "benchmark" / "programs"}) {
     if (!std::filesystem::exists(dir)) {
       continue;

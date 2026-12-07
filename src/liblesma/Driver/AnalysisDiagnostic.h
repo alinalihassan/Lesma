@@ -18,11 +18,11 @@ struct AnalysisDiagnostic {
   AnalysisDiagnosticSeverity severity = AnalysisDiagnosticSeverity::Error;
   /** When non-null, \p span is in this manager at \p spanBufferId; otherwise use
    *  \c AnalysisResult::sourceMgr and \c AnalysisResult::mainBufferId. */
-  std::shared_ptr<llvm::SourceMgr> spanSourceMgr;
+  std::shared_ptr<llvm::SourceMgr> spanSourceMgr{};
   unsigned spanBufferId = 0;
   /** Absolute or logical path for display and LSP routing; if empty with null \p spanSourceMgr,
    *  use \c AnalysisResult::mainFilePath. */
-  std::string spanDisplayPath;
+  std::string spanDisplayPath{};
 };
 
 } // namespace lesma

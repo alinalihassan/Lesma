@@ -527,9 +527,12 @@ auto Codegen::planCodegenPartitions(llvm::Module& mod, const std::string& module
   }
 
   // Largest function first, each to the partition with the least code so far: a few huge
-  // functions (a program's top level is one) do not end up sharing a thread.
-  std::ranges::stable_sort(functions,
-                           [](const auto& a, const auto& b) -> bool { return a.first > b.first; });
+  // functions (a program's top level is one) do not end up sharing a thread. Equal sizes go by
+  // name (unique in the module), so the plan does not depend on the sort. Not stable_sort:
+  // libstdc++ 12's (Debian bookworm, the Linux builds) uses the deprecated get_temporary_buffer.
+  std::ranges::sort(functions, [](const auto& a, const auto& b) -> bool {
+    return a.first != b.first ? a.first > b.first : a.second->getName() < b.second->getName();
+  });
   std::vector<size_t> load(partitions, 0);
   for (const auto& [size, fn] : functions) {
     auto lightest = static_cast<unsigned>(std::ranges::min_element(load) - load.begin());
@@ -705,15 +708,15 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
     llvm::Module* mod = nullptr;
     std::string label;
     bool validIr = true;
-    llvm::SmallVector<char, 0> bitcode;
-    std::string cachePath;
+    llvm::SmallVector<char, 0> bitcode{};
+    std::string cachePath{};
     /// `lesma build-stdlib-objects`, release: write the optimized IR here too.
-    std::string optimizedIrPath;
-    std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
+    std::string optimizedIrPath{};
+    std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects{};
     bool fromCache = false;
     /// Debug builds: how \c bitcode is code-generated as several objects (nothing changes the
     /// module after it is hashed, so the bitcode written for the cache key is the workers' too).
-    CodegenPartitionPlan plan;
+    CodegenPartitionPlan plan{};
     /** Code-generate on several threads. Not the stdlib's shipped objects: they are built once,
      *  and every object a program links costs the JIT a link of its own. */
     bool split = true;
