@@ -28,51 +28,6 @@ checked before the program runs. A file runs from its first line, `lesma run` co
 and runs it at once, and `lesma compile --release` turns the same file into an optimized executable
 through LLVM. Memory is managed by reference counting: no garbage collector, no manual `free`.
 
-```swift
-enum Shape {
-  Circle(float)
-  Rect(float, float)
-
-  func area() -> float {
-    return match self {
-      Circle(r) => 3.14159 * r * r
-      Rect(w, h) => w * h
-    }
-  }
-}
-
-class Order impl Display {
-  let id: int
-  var items: list<str> = []
-
-  func str() -> str {
-    return "#${self.id}: ${self.items}"
-  }
-}
-
-// An async function runs as a task on a pool of threads.
-async func totalArea(shapes: list<Shape>) -> float {
-  var total = 0.0
-  for shape in shapes {
-    total += shape.area()
-  }
-  return total
-}
-
-let order = Order(7)
-order.items.push("coffee")
-order.items.push("bagel")
-print("Order ${order}")
-
-let task = totalArea([Shape.Circle(1.0), Shape.Rect(2.0, 3.0)])
-print("Total area: ${await task}")
-```
-
-```text
-Order #7: ["coffee", "bagel"]
-Total area: 9.14159
-```
-
 Try it in the [playground](https://lesma.dev/playground): the compiler runs in your browser, so
 nothing is installed and nothing is sent to a server.
 
