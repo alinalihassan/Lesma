@@ -426,22 +426,26 @@ auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, l
   }
   // Parameters line up with the trailing arguments (methods may carry a leading `self`).
   std::vector<Field*> const params = callee->getType()->getFields();
-  if (params.size() < args.size()) {
+  // A C function's variadic arguments (`printf("%s", "v=${x}")`) follow its parameters and are
+  // passed as they are.
+  bool const variadic = callee->getType()->isVarArgs();
+  if (params.size() < args.size() && !variadic) {
     return;
   }
   // A class object passed for a `*Class` parameter is the same pointer, not a conversion.
   auto objectType = [](lesma::Type* t) -> lesma::Type* {
     return isLesmaPtrToClass(t) ? t->getElementType() : t;
   };
-  size_t const offset = params.size() - args.size();
+  size_t const offset = params.size() > args.size() ? params.size() - args.size() : 0;
   for (size_t i = 0; i < args.size(); ++i) {
     lesma::Value* arg = args[i];
     if (arg == nullptr || !arg->getArcOwnedValue() || arg->getLlvmValue() == nullptr ||
         !TypeUtils::containsArcManagedValue(arg->getType())) {
       continue;
     }
-    lesma::Type* paramTy = objectType(params[offset + i]->type);
-    if (!conversionsBorrow &&
+    bool const isVariadicArg = offset + i >= params.size();
+    lesma::Type* paramTy = isVariadicArg ? nullptr : objectType(params[offset + i]->type);
+    if (!conversionsBorrow && !isVariadicArg &&
         (paramTy == nullptr || !paramTy->isEqual(objectType(arg->getType())))) {
       continue; // converted at the call: ownership moved into the converted value
     }
@@ -452,6 +456,7 @@ auto Codegen::emitReleaseOwnedCallArgs(const std::vector<lesma::Value*>& args, l
       value = builder->CreateLoad(getFuncValuePairLlvmType(), value, "arg.fnpair.release");
     }
     emitReleaseLoadedValue(arg->getType(), value);
+    arg->setArcOwnedValue(false); // released: a later release site skips it
   }
 }
 

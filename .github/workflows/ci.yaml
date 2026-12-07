@@ -407,6 +407,10 @@ jobs:
           ASAN_OPTIONS: detect_container_overflow=0
         run: ./build/Debug_Asan/tests --gtest_filter=ArcDebugRuntimeTests.*
 
+      # Memory errors in the programs' reference counting. Leaks are not reported here (LeakSanitizer
+      # is off on macOS, and the objects of an exiting program are still reachable): ctest's
+      # test_lesma_sources_arc (macOS and Linux jobs) runs every success test with --arc-debug and
+      # checks that each frees every object by exit.
       - name: Run ARC memory suite
         env:
           ASAN_OPTIONS: detect_container_overflow=0

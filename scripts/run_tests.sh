@@ -59,6 +59,13 @@ LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
 [ "${LESMA_TEST_WASM:-0}" = 1 ] || LESMA_TEST_WASM=0
 LESMA_TEST_WASM_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/wasm-skip.txt" 2>/dev/null | tr '\n' ' ') "
 
+# LESMA_TEST_ARC=1 runs each success test with `--arc-debug` and fails it unless every reference-
+# counted object was freed by exit ("[arc] live objects: 0"). A program that ends with exit(...)
+# prints no count and is not checked. Tests named in tests/lesma/arc-leak-skip.txt (known leaks,
+# and programs that start worker threads) run as usual, without the check.
+[ "${LESMA_TEST_ARC:-0}" = 1 ] || LESMA_TEST_ARC=0
+LESMA_TEST_ARC_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/arc-leak-skip.txt" 2>/dev/null | tr '\n' ' ') "
+
 # Watchdog timeout must not reuse a process exit code. The old LESMA_TEST_TIMEOUT_EXIT=124 matched
 # GNU timeout but collided with forwarded codes: Driver returns LesmaError::getExitCode() (uint8_t,
 # LesmaError.h) from Driver.cpp; src/cli/main.cpp forwards that to std::_Exit. Any 0–255 can be a
@@ -66,13 +73,15 @@ LESMA_TEST_WASM_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/wasm-skip.tx
 # run_with_watchdog).
 
 # exec_quietly QUIET CMD [ARGS...]: replace this (sub)shell with CMD.
-# QUIET: "out" = drop stdout; "all" = drop stdout+stderr; anything else = keep both.
+# QUIET: "out" = drop stdout; "all" = drop stdout+stderr; "file:PATH" = stdout to PATH;
+# anything else = keep both.
 exec_quietly() {
   local quiet="$1"
   shift
   case "${quiet}" in
   all) exec "$@" >/dev/null 2>&1 ;;
   out) exec "$@" >/dev/null ;;
+  file:*) exec "$@" >"${quiet#file:}" ;;
   *) exec "$@" ;;
   esac
 }
@@ -154,13 +163,13 @@ test_compiler() {
 # Writes one status line to result_file only.
 # quiet modes: "out" = drop subprocess stdout (JIT program output); "all" = drop stdout+stderr.
 # Lines: pass NAME EXPECT_FAIL | fail-run NAME EXPECT GOT | fail-expect NAME
-#        | fail-compile NAME GOT | fail-binary NAME GOT | fail-timeout NAME
+#        | fail-compile NAME GOT | fail-binary NAME GOT | fail-timeout NAME | fail-leak NAME LIVE
 run_single_test() {
   local file="$1"
   local expected_to_fail="$2"
   local compiler_path="$3"
   local result_file="$4"
-  local name bin ret quiet=out result
+  local name bin ret quiet=out result arc_out live
 
   name=$(basename -s .les "${file}")
   result="pass ${name} ${expected_to_fail}"
@@ -193,8 +202,19 @@ run_single_test() {
     write_result "${result}" "${result_file}"
     return
   fi
-  test_compiler "${file}" "run" "${compiler_path}" "${quiet}"
-  ret=$?
+  if [ "${LESMA_TEST_ARC}" -eq 1 ] && [ "${expected_to_fail}" -eq 0 ] &&
+    [ "${LESMA_TEST_ARC_SKIP#* "${name}" }" = "${LESMA_TEST_ARC_SKIP}" ]; then
+    # The live-object count is the last line the program prints (stdout).
+    arc_out="${AOT_DIR}/${name}.arc.out"
+    test_compiler "${file}" "run" "${compiler_path}" "file:${arc_out}" --arc-debug
+    ret=$?
+    live=$(sed -n 's/^\[arc\] live objects: \([-0-9]*\).*/\1/p' "${arc_out}" | tail -n 1)
+    [ "${LESMA_TEST_VERBOSE}" -eq 1 ] && cat "${arc_out}"
+    rm -f "${arc_out}"
+  else
+    test_compiler "${file}" "run" "${compiler_path}" "${quiet}"
+    ret=$?
+  fi
 
   if [ "${LESMA_WATCHDOG_TIMED_OUT}" -eq 1 ]; then
     result="fail-timeout ${name}"
@@ -202,6 +222,8 @@ run_single_test() {
     [ "${ret}" -ne 0 ] || result="fail-expect ${name}"
   elif [ "${ret}" -ne 0 ]; then
     result="fail-run ${name} 0 ${ret}"
+  elif [ -n "${live}" ] && [ "${live}" != 0 ]; then
+    result="fail-leak ${name} ${live}"
   elif [ "${LESMA_TEST_COMPILE}" -eq 1 ]; then
     # Ahead-of-time path: object emission, linking, and imported module initializers.
     bin="${AOT_DIR}/${name}"
@@ -270,6 +292,10 @@ process_result_line() {
   fail-expect)
     detail="Run succeeded but was expected to fail"
     summary="expected failure but run succeeded"
+    ;;
+  fail-leak)
+    detail="Run succeeded but $3 objects were still alive at exit (--arc-debug)"
+    summary="leaked $3 objects (LESMA_TEST_ARC; tests/lesma/arc-leak-skip.txt lists known leaks)"
     ;;
   fail-timeout)
     detail="Timed out after ${LESMA_TEST_TIMEOUT}s (LESMA_TEST_TIMEOUT)"
@@ -395,6 +421,9 @@ if [ "${LESMA_TEST_WASM}" -eq 1 ]; then
   failure_files=("${filtered[@]}")
 elif [ "${LESMA_TEST_COMPILE}" -eq 0 ]; then
   printf 'Note: JIT only; set LESMA_TEST_COMPILE=1 to also compile and run executables.\n'
+fi
+if [ "${LESMA_TEST_ARC}" -eq 1 ]; then
+  printf 'Note: success tests run with --arc-debug and must free every object by exit.\n'
 fi
 
 run_suite_parallel "${TMPDIR_RESULTS}" 0 "${success_files[@]}"

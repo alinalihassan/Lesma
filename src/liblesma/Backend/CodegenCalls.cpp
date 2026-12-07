@@ -1217,9 +1217,33 @@ auto Codegen::emitUnionClassMethodDispatch(std::unique_ptr<lesma::Value>& result
                                            const std::vector<lesma::Value*>& args,
                                            const std::vector<lesma::Type*>& explicitTypeArgs)
     -> std::unique_ptr<lesma::Value> {
+  // Each member's call is its own path and releases the owned arguments on it (clearing their
+  // flags): give every path the arguments as they came, else only the first member's released
+  // them. They stay owned afterwards only if no path took care of them.
+  std::vector<bool> ownedOnEntry;
+  std::vector<bool> ownedOnEveryPath(args.size(), true);
+  ownedOnEntry.reserve(args.size());
+  for (lesma::Value* arg : args) {
+    ownedOnEntry.push_back(arg != nullptr && arg->getArcOwnedValue());
+  }
   auto out = emitUnionClassMemberDispatch(span, unionValue, "union.m", [&](lesma::Value* receiver) {
-    return callMethodByName(result, span, receiver, methodName, args, explicitTypeArgs);
+    for (size_t i = 0; i < args.size(); ++i) {
+      if (args[i] != nullptr) {
+        args[i]->setArcOwnedValue(ownedOnEntry[i]);
+      }
+    }
+    auto memberResult =
+        callMethodByName(result, span, receiver, methodName, args, explicitTypeArgs);
+    for (size_t i = 0; i < args.size(); ++i) {
+      ownedOnEveryPath[i] = ownedOnEveryPath[i] && args[i] != nullptr && args[i]->getArcOwnedValue();
+    }
+    return memberResult;
   });
+  for (size_t i = 0; i < args.size(); ++i) {
+    if (args[i] != nullptr) {
+      args[i]->setArcOwnedValue(ownedOnEntry[i] && ownedOnEveryPath[i]);
+    }
+  }
   // Each member's call borrowed the object, so a temporary union (`pick().name()`) is released
   // here, as a class receiver is, unless the result may point into it.
   if (!TypeUtils::mayBorrowRawStorage(out->getType())) {
@@ -1506,10 +1530,23 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
   }
   if (directMethod == nullptr || directMethod->getLlvmValue() == nullptr) {
     selfSymbol = cls;
+    lastCalledFunctionSymbol = nullptr;
     auto resultValue =
         callNamedFunction(result, span, methodName, paramTypes, paramsLLVM, explicitTypeArgs,
                           resolvedCallee, nullptr, callSiteGenericBindings);
     selfSymbol = savedSelfSymbol;
+    // As below and as genFuncCall does: the callee (a generic method specialized just now)
+    // borrows the receiver and the arguments, and callNamedFunction released whatever it
+    // converted, so owned temporaries are released here. Callers that release arguments again
+    // skip them (releaseOwnedTemporary clears the flag); `c.pick("k")` leaked the string, and
+    // `C().pick(1)` the object, once per call.
+    emitReleaseOwnedCallArgs(args,
+                             lastCalledFunctionSymbol != nullptr ? lastCalledFunctionSymbol
+                                                                 : resolvedCallee,
+                             /*conversionsBorrow=*/true);
+    if (!staticCall && !TypeUtils::mayBorrowRawStorage(resultValue->getType())) {
+      releaseOwnedTemporary(receiver);
+    }
     return resultValue;
   }
   // Method symbols may retain template types with TY_GENERIC; call sites are not inside
@@ -1674,7 +1711,9 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
     }
   }
   if (isListIntrinsicName(node->getName())) {
-    return genListIntrinsicCall(result, node, paramTypes, paramsLLVM);
+    std::vector<lesma::Value*> argValues(extraParams.begin(), extraParams.end());
+    argValues.insert(argValues.end(), args.values.begin(), args.values.end());
+    return genListIntrinsicCall(result, node, paramTypes, paramsLLVM, argValues);
   }
   lastCalledFunctionSymbol = nullptr;
   moduleQualifiedCallScope = qualifiedScope;

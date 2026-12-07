@@ -90,7 +90,8 @@ auto Codegen::isListIntrinsicName(const std::string& functionName) const -> bool
 
 auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                                    const std::vector<lesma::Type*>& paramTypes,
-                                   const std::vector<llvm::Value*>& paramsLLVM)
+                                   const std::vector<llvm::Value*>& paramsLLVM,
+                                   const std::vector<lesma::Value*>& argValues)
     -> std::unique_ptr<lesma::Value> {
   auto const kindOpt = classifyBuiltinIntrinsic(node->getName());
   llvm::Type* i8 = builder->getInt8Ty();
@@ -101,6 +102,28 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   auto expectArgs = [&](size_t count, const char* message) -> void {
     if (paramTypes.size() != count || paramsLLVM.size() != count) {
       throw CodegenError(node->getSpan(), "{}", message);
+    }
+  };
+  // Argument \p index as lowered, carrying the original's ownership (an owned temporary, such as
+  // `f(x)` in `__buffer_push(out.storage, f(x))`, is +1).
+  auto loweredArg = [&](size_t index) -> Value {
+    Value arg("", paramTypes[index], paramsLLVM[index]);
+    if (index < argValues.size() && argValues[index] != nullptr) {
+      arg.setArcOwnedValue(argValues[index]->getArcOwnedValue());
+    }
+    return arg;
+  };
+  // After storing argument \p index into a list: the element took over an owned temporary's
+  // reference (\p elementOwned), else it retained its own and the temporary is released. Without
+  // this, list.map leaked every heap value its callback returned.
+  auto settleStoredArg = [&](size_t index, bool elementOwned) -> void {
+    if (index >= argValues.size() || argValues[index] == nullptr) {
+      return;
+    }
+    if (elementOwned) {
+      argValues[index]->setArcOwnedValue(false);
+    } else {
+      releaseOwnedTemporary(argValues[index]);
     }
   };
   auto cstrValue = [this](llvm::Value* value) -> std::unique_ptr<Value> {
@@ -338,7 +361,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* elementPtr =
         builder->CreateGEP(getListStoredElementType(listType),
                            emitListDataPtr(listType, listHandle), length, "list.push.ptr");
-    Value pushedArg("", paramTypes[1], paramsLLVM[1]);
+    Value pushedArg = loweredArg(1U);
     bool elementOwned = false;
     auto* storedElement = getListStoredElementValue(result, node->getSpan(), &pushedArg,
                                                     listType->getElementType(), elementOwned);
@@ -348,6 +371,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     }
     builder->CreateStore(storedElement, elementPtr);
     emitStoreListLength(listType, listHandle, nextLength);
+    settleStoredArg(1U, elementOwned);
     return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferGet: {
@@ -365,7 +389,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   case BuiltinIntrinsicKind::BufferSet: {
     expectArgs(3U, "__buffer_set expects buffer, index, and value");
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
-    Value setArg("", paramTypes[2], paramsLLVM[2]);
+    Value setArg = loweredArg(2U);
     bool elementOwned = false;
     auto* storedElement = getListStoredElementValue(result, node->getSpan(), &setArg,
                                                     listType->getElementType(), elementOwned);
@@ -379,6 +403,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                              TypeUtils::isFunctionType(listType->getElementType()));
     }
     builder->CreateStore(storedElement, elementPtr);
+    settleStoredArg(2U, elementOwned);
     return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferPop: {
