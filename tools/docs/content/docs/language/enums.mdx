@@ -33,11 +33,6 @@ print(heading == Direction.North)
 print(heading != Direction.South)
 ```
 
-```text
-true
-true
-```
-
 Enum values can be compared with `==` and `!=`, passed to and returned from functions, and stored in
 variables, fields and collections like any other value.
 
@@ -60,12 +55,6 @@ enum Shape {
 print(Shape.Circle(1.5))
 print("shape: ${Shape.Label("box")}")
 print([Shape.Empty, Shape.Circle(2.5)])
-```
-
-```text
-Circle(1.5)
-shape: Label("box")
-[Empty, Circle(2.5)]
 ```
 
 To choose the text yourself, give the enum a `str()` method that returns a `str`: printing and
@@ -99,12 +88,6 @@ for s in shapes {
 }
 ```
 
-```text
-3.14159
-6
-0
-```
-
 The compiler checks the number and types of payload values where a variant is built and where it is
 matched. The only way to read a payload is to match on the value.
 
@@ -121,12 +104,6 @@ enum Shape {
 print(Shape.Circle(1.0) == Shape.Circle(1.0))
 print(Shape.Circle(1.0) == Shape.Circle(2.0))
 print(Shape.Rect(2.0, 3.0) != Shape.Circle(2.0))
-```
-
-```text
-true
-false
-true
 ```
 
 ## Matching on enums
@@ -155,13 +132,6 @@ print(describe(Event.Click(1, 2)))
 print(describe(Event.Key("q")))
 print(describe(Event.Resize(800, 600)))
 print(describe(Event.Quit))
-```
-
-```text
-click at 1,2
-key q
-width now 800
-something else
 ```
 
 A `match` must cover every variant. Leave one out without an `else` and the compiler names it:
@@ -233,11 +203,6 @@ for d in Direction.all() {
 }
 ```
 
-```text
-north <-> south
-south <-> north
-```
-
 Instance methods are called on values (`d.label()`) and static methods on the type
 (`Direction.all()`); mixing them up is a compile error. Enums cannot have fields, a `deinit` or
 an `impl` clause. A method named `str()` returning `str` is how an enum is printed, and lets it be
@@ -258,11 +223,6 @@ enum Direction {
 
 print(Direction.North)
 print("heading ${Direction.South}")
-```
-
-```text
-↑
-heading ↓
 ```
 
 ## Generic enums
@@ -321,10 +281,6 @@ let e = Expr.Sum([Expr.Num(1), Expr.Sum([Expr.Num(2), Expr.Num(3)])])
 print(e.value())
 ```
 
-```text
-6
-```
-
 A class that holds the nested value works too, and is the usual choice for trees whose nodes have
 fields of their own.
 
@@ -363,13 +319,6 @@ for b in [2, 0] {
 
 print(divide(9, 3).unwrapOr(-1))
 print(divide(9, 0).unwrapOr(-1))
-```
-
-```text
-quotient 5
-error: division by zero
-3
--1
 ```
 
 There is no `Option` enum: a value that may be missing is an optional type such as `int?`, see

@@ -20,12 +20,6 @@ print(names)
 print(scores)
 ```
 
-```text
-[3, 1, 2]
-["Ada"]
-[9.5]
-```
-
 Writing `var names = []` without the type is a compile error: `Empty list literal requires an explicit list<T> context`.
 
 Declare a list with `var` when you are going to change it. The compiler rejects `push`, `pop`, `clear` and assigning an element through a name declared with `let`.
@@ -43,16 +37,6 @@ print(colors.get(3))
 print(colors.first())
 print(colors.last())
 print(colors.isEmpty())
-```
-
-```text
-3
-red
-blue
-null
-red
-blue
-false
 ```
 
 Negative indexes do not count from the end in `xs[i]`; use `xs[xs.len() - 1]` or `last()`.
@@ -78,17 +62,6 @@ queue.clear()
 print(queue.len())
 ```
 
-```text
-["a", "b", "c", "d", "e", "f"]
-f
-b
-true
-false
-["a", "c", "e"]
-["A", "c", "e"]
-0
-```
-
 `pop()` and `removeAt(i)` return `null` when there is nothing to remove. `insert(i, value)` clamps the position, so `insert(0, v)` puts `v` first and any position at or past the end appends it. `remove(value)` returns whether it found the value.
 
 ## Looping
@@ -105,15 +78,6 @@ for i in range(planets.len()) {
 }
 ```
 
-```text
-Mercury
-Venus
-Earth
-1. Mercury
-2. Venus
-3. Earth
-```
-
 ## Searching
 
 `contains`, `indexOf` and `count` compare elements with `==`:
@@ -126,13 +90,6 @@ print(rolls.indexOf(1))
 print(rolls.count(2))
 ```
 
-```text
-true
-1
-null
-2
-```
-
 To search by a condition rather than by value, pass a function. `find` returns the first matching element (or `null`), `some` whether any element matches, and `every` whether all of them do:
 
 ```les
@@ -140,12 +97,6 @@ let rolls = [4, 2, 6, 2, 5]
 print(rolls.find(func(n: int) -> bool => n > 4))
 print(rolls.some(func(n: int) -> bool => n == 1))
 print(rolls.every(func(n: int) -> bool => n >= 1 and n <= 6))
-```
-
-```text
-6
-false
-true
 ```
 
 ## Sorting and reversing
@@ -163,13 +114,6 @@ print(words.sorted(func(a: str, b: str) -> bool => a.len() < b.len()))
 print(words)
 ```
 
-```text
-[1, 3, 5, 8]
-[8, 5, 3, 1]
-["fig", "kiwi", "banana", "cherry"]
-["banana", "fig", "cherry", "kiwi"]
-```
-
 `reverse()` reverses a list in place and `reversed()` returns a reversed copy.
 
 The methods that compare elements use the element type's operators: `contains`, `indexOf`, `remove` and `count` use `==`, and `sort()` and `sorted()` use `<`. Numbers, strings and lists have both. A class compares with its own `operator ==` if it defines one and by identity otherwise. Calling `sort()` on a list of a class without `operator <` is a compile error. The versions that take a function work for every element type.
@@ -184,13 +128,6 @@ print(letters.slice(1, 3))
 print(letters.slice(2))
 print(letters.slice(-2))
 print(letters.slice(0, 100))
-```
-
-```text
-["b", "c"]
-["c", "d", "e"]
-["d", "e"]
-["a", "b", "c", "d", "e"]
 ```
 
 ## Transforming
@@ -210,14 +147,6 @@ cheap.forEach(func(p: int) {
 })
 ```
 
-```text
-["$12", "$5", "$30", "$8"]
-[5, 8]
-55
-cheap: 5
-cheap: 8
-```
-
 ## Lists are shared
 
 A list is an object. Assigning it to another variable, storing it in a field or passing it to a function shares the same list; it does not copy it. A change through any of those names is visible through all of them. Call `copy()` when you need an independent list:
@@ -230,11 +159,6 @@ shared.push(3)
 separate.push(99)
 print(original)
 print(separate)
-```
-
-```text
-[1, 2, 3]
-[1, 2, 99]
 ```
 
 `copy()` is shallow: a copied list of lists holds the same inner lists. `sorted()`, `reversed()`, `slice()`, `map()` and `filter()` all return new lists.
@@ -254,13 +178,6 @@ let empty: list<int> = []
 print(empty == [])
 ```
 
-```text
-false
-true
-true
-true
-```
-
 Because the comparison is by value, a list literal works as a `match` pattern:
 
 ```les
@@ -276,12 +193,6 @@ print(describe([0, 0]))
 print(describe([3, 4, 5]))
 ```
 
-```text
-empty
-origin
-3 numbers
-```
-
 Comparing lists whose elements have no `==` (functions, `any`) is a compile error.
 
 ## Printing a list
@@ -293,12 +204,6 @@ print([1, 2, 3])
 print([["x", "y"], ["z"]])
 let flags: list<bool?> = [true, null]
 print("flags: ${flags}")
-```
-
-```text
-[1, 2, 3]
-[["x", "y"], ["z"]]
-flags: [true, null]
 ```
 
 Printing a list of a class that does not implement `Display` is a compile error.
@@ -313,11 +218,6 @@ var codes: dict<int, str> = {}
 codes[404] = "Not Found"
 print(ages.len())
 print(codes.len())
-```
-
-```text
-2
-1
 ```
 
 Keys are usually strings or integers. Any type that has `==` works as a key; strings and integers are also hashed, so lookups in large dicts stay fast.
@@ -340,13 +240,6 @@ print(stock["apples"])
 print(stock.get("plums"))
 print(stock.getOr("plums", 0))
 print(stock.has("pears"))
-```
-
-```text
-7
-null
-0
-true
 ```
 
 `d[key]` with a missing key prints an error to standard error and ends the program with exit code 1, so use `get`, `getOr` or `has` unless the key is certainly there:
@@ -372,13 +265,6 @@ for word in counts {
 }
 ```
 
-```text
-the: 2
-cat: 1
-and: 1
-hat: 1
-```
-
 ## Removing entries
 
 `remove(key)` deletes an entry and returns its value, or `null` if the key was not there. The other entries keep their order. `clear()` removes everything:
@@ -390,13 +276,6 @@ print(stock.remove("pears"))
 print(stock.keys())
 stock.clear()
 print(stock.isEmpty())
-```
-
-```text
-2
-null
-["apples", "plums"]
-true
 ```
 
 ## Looping over a dict
@@ -416,18 +295,6 @@ print(capitals.values())
 print(capitals.items())
 ```
 
-```text
-France: Paris
-Japan: Tokyo
-Peru: Lima
-Paris is in France
-Tokyo is in Japan
-Lima is in Peru
-["France", "Japan", "Peru"]
-["Paris", "Tokyo", "Lima"]
-[("France", "Paris"), ("Japan", "Tokyo"), ("Peru", "Lima")]
-```
-
 The loop works on a snapshot of the keys (or entries), so it is safe to add or remove entries inside it. `keys()`, `values()` and `items()` are copies too: changing the dict afterwards does not change them.
 
 ## Dicts are shared
@@ -443,11 +310,6 @@ print(settings["theme"])
 print(backup["theme"])
 ```
 
-```text
-light
-dark
-```
-
 Two dicts are equal (`==`) when they have the same keys and each key maps to equal values; the order the entries were added in does not matter:
 
 ```les
@@ -456,11 +318,6 @@ var b = {"y": 2, "x": 1}
 print(a == b)
 b["y"] = 3
 print(a == b)
-```
-
-```text
-true
-false
 ```
 
 
@@ -473,11 +330,6 @@ let stock = {"apples": 5, "pears": 2}
 print(stock)
 let empty: dict<str, int> = {}
 print("empty: ${empty}")
-```
-
-```text
-{"apples": 5, "pears": 2}
-empty: {}
 ```
 
 ## Collections of collections
@@ -497,12 +349,6 @@ for name in groups {
 var grid = [[0, 0], [0, 0]]
 grid[1][0] = 7
 print(grid)
-```
-
-```text
-fruit: ["apple", "pear"]
-veg: ["leek"]
-[[0, 0], [7, 0]]
 ```
 
 ## List methods

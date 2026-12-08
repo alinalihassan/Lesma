@@ -24,11 +24,6 @@ p.x = 10
 print(p.x)
 ```
 
-```text
-3, 4
-10
-```
-
 Calling the class name (`Point(3, 4)`) creates an object. There is no `new` keyword at the call site.
 
 Note that `p` is declared with `let` and its field still changes: `let` stops you from pointing `p`
@@ -49,10 +44,6 @@ class Account {
 let acct = Account("ana")
 acct.balance += 25
 print("${acct.owner}: ${acct.balance} ${acct.currency}")
-```
-
-```text
-ana: 25 EUR
 ```
 
 Use `let` for a field that is set once, when the object is built, and `var` for one that changes over
@@ -83,10 +74,6 @@ class Rect {
 
 let r = Rect(4, 3)
 print("${r.width}x${r.height} at ${r.x},${r.y}")
-```
-
-```text
-4x3 at 0,0
 ```
 
 ## Constructors
@@ -120,11 +107,6 @@ let r = Rect(2, 3)
 let s = Rect(4)
 print("${r.label}: ${r.area()}")
 print("${s.label}: ${s.area()}")
-```
-
-```text
-rect: 6
-square: 16
 ```
 
 Field defaults are applied before the constructor body runs, so `label` is already `"rect"` when
@@ -266,11 +248,6 @@ Ticket.reset()
 print(Ticket.issued)
 ```
 
-```text
-1 2 issued=2
-0
-```
-
 Static methods are called on the class, never on an object: `a.reset()` is an error
 (`reset` is static: call it as `Ticket.reset()`). Built-in types have them too: `str.fromByte(65)` is `"A"`.
 
@@ -354,15 +331,6 @@ v += Vec(10, 10)
 print(v)
 ```
 
-```text
-(4, 6)
-(3, 6)
-(-1, -2)
-true
-false
-(11, 12)
-```
-
 | Kind | Operators |
 |------|-----------|
 | Arithmetic | `+` `-` `*` `/` `%` `**` |
@@ -428,12 +396,6 @@ for a in animals {
 }
 ```
 
-```text
-generic says ...
-Rex says woof
-Bit says woof (squeaky)
-```
-
 The rules:
 
 - `super.new(...)` runs the base's constructor on the object being built, passing `self` for you.
@@ -475,12 +437,6 @@ bump(b)
 print(a.count)
 print(a == b)
 print(a == Counter())
-```
-
-```text
-1
-true
-false
 ```
 
 Unless the class defines `operator ==`, `==` and `!=` compare identity: whether both sides are the
@@ -525,18 +481,6 @@ print("after work")
 var current = Connection("first")
 current = Connection("second")
 print("end of program, holding ${current.name}")
-```
-
-```text
-open db
-working with db
-close db
-after work
-open first
-open second
-close first
-end of program, holding second
-close second
 ```
 
 `c` is freed when `work` returns, `first` when `current` is reassigned, and `second` when the

@@ -18,10 +18,6 @@ let hex = 0xFF
 print(decimal == binary and binary == octal and octal == hex)
 ```
 
-```text
-true
-```
-
 An integer literal is an `int` (64-bit signed). A literal too large for `int` but within 64 bits is a `uint64` with exactly the bits written, so hash constants and masks can be written directly.
 
 ```les
@@ -32,11 +28,6 @@ print(fnvOffset)
 print(smallest)
 ```
 
-```text
-14695981039346656037
--9223372036854775808
-```
-
 A floating-point literal has a fractional part, an exponent, or both. There must be a digit on each side of the dot: write `0.5` and `5.0`, not `.5` or `5.`.
 
 ```les
@@ -45,10 +36,6 @@ let thousand = 1e3
 let tiny = 2.5E-4
 
 print(half + thousand + tiny)
-```
-
-```text
-1000.50025
 ```
 
 Underscores can separate the digits of any number, in any base, to make long ones readable. Each `_` must sit between two digits: `1__000`, `1000_`, `0x_FF` and `1_.5` are errors.
@@ -65,13 +52,6 @@ print(flags)
 print(price)
 ```
 
-```text
-1250000
-65535
-165
-1000.25
-```
-
 A number literal takes the floating-point type it is used as: an integer literal passed to a `float` parameter, assigned to a `float` variable or field, or returned as a `float` is that `float`, so `2` and `2.0` mean the same there. A float literal used as a `float32` is a `float32`.
 
 ```les
@@ -82,11 +62,6 @@ func half(x: float) -> float {
 let ratio: float = 3
 print(half(3))
 print(ratio / 2.0)
-```
-
-```text
-1.5
-1.5
 ```
 
 ## Booleans and null
@@ -123,15 +98,6 @@ lines")
 print("caf\u{e9} \x41\x42")
 ```
 
-```text
-name:	Lesma
-She said "hi"
-C:\temp
-two
-lines
-café AB
-```
-
 ### Interpolation
 
 `${expression}` inside a string literal inserts the value of any expression:
@@ -148,15 +114,6 @@ print("total: ${price * 2.0}")
 print("items: ${items}")
 print("missing: ${missing}")
 print("literal: \${name}")
-```
-
-```text
-Hi Ada, you have 2 items
-first: PEN
-total: 5
-items: ["pen", "ink"]
-missing: null
-literal: ${name}
 ```
 
 You can interpolate strings, numbers, `bool`s, enums, values of any class that implements the `Display` trait (whose `str()` method supplies the text), lists, dicts and tuples of those, and optionals of those (`null` prints as `null`). Inside a list, dict, tuple or enum payload, strings are quoted: `"${("a", 1)}"` is `("a", 1)`. A union or a class without `Display` is rejected with "Unsupported type in string interpolation". See [Traits and Generics](/docs/language/traits-generics) for implementing `Display`.
@@ -178,13 +135,6 @@ print(primes[3])
 print(grid[1][0])
 print(ports["https"])
 print(pair[1])
-```
-
-```text
-7
-3
-443
-Not Found
 ```
 
 The element types come from the values (`[1, 2.5]` is a `list<float>`). An empty `[]` or `{}` needs a type from its context, such as an annotation (`var names: list<str> = []`) or a parameter type; without one the compiler reports `Empty list literal requires an explicit list<T> context`. [Collections](/docs/guides/collections) covers working with lists and dicts, and [Tuples](/docs/language/tuples) covers tuples.
@@ -222,15 +172,6 @@ print([[1], [2, 3]] == [[1], [2, 3]])
 print({"x": 1, "y": 2} == {"y": 2, "x": 1})
 ```
 
-```text
-true
-true
-true
-true
-true
-true
-```
-
 Comparisons do not chain: `1 < x < 10` is an error. Write `1 < x and x < 10`.
 
 ## Logical operators
@@ -249,11 +190,6 @@ if check("left", false) and check("right", true) {
 print(not true)
 ```
 
-```text
-evaluated left
-false
-```
-
 ## Bitwise operators
 
 On integers, `&` (and), `|` (or), `^` (xor), `~` (complement), `<<` (shift left) and `>>` (shift right, keeping the sign for signed types) work on the bits:
@@ -269,15 +205,6 @@ print(mode ^ read)
 print(~0)
 print(1 << 4)
 print(-16 >> 2)
-```
-
-```text
-6
-true
-2
--1
-16
--4
 ```
 
 Unlike C, the bitwise operators bind more tightly than comparisons, so `mode & write != 0` means `(mode & write) != 0`.
@@ -327,13 +254,6 @@ print(fallback ?? 1 + 1) // + binds first: fallback ?? (1 + 1)
 print(not 1 == 2) // not applies to the comparison: not (1 == 2)
 ```
 
-```text
-64
-4
-2
-true
-```
-
 When in doubt, add parentheses.
 
 ## Long expressions
@@ -350,10 +270,6 @@ let label = "total"
   .toUpper()
 
 print("${label}: ${total}")
-```
-
-```text
-TOTAL: 134
 ```
 
 `lesma fmt` joins such lines again when the result fits on one line.
