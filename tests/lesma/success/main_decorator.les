@@ -1,0 +1,26 @@
+// `@main` marks the function the program runs after its top-level code; its result is the exit
+// code (0 here), and the end of the program still releases everything (the leak check sees 0).
+class Thing {
+  let name: str
+}
+
+var things: list<Thing> = []
+var order: list<str> = []
+
+@main
+func run() -> int {
+  order.push("main")
+  for t in things {
+    let copy = Thing(t.name + "!")
+    if copy.name == "b!" {
+      print("main sees ${copy.name} after ${order}")
+      return 0
+    }
+  }
+  return 1
+}
+
+// Top-level code below the function still runs first.
+things.push(Thing("a"))
+things.push(Thing("b"))
+order.push("top level")

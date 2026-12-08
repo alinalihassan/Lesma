@@ -29,13 +29,13 @@ print(abs(-0.25))
 
 ## Minimum and maximum
 
-`min` and `max` take two integers or two floats and return the smaller or larger one, with the same type:
+`min` and `max` take two or more integers, or two or more floats, and return the smallest or largest one, with the same type:
 
 ```les
 import math
 
 print(math.min(3, 8))
-print(math.max(3, 8))
+print(math.max(3, 8, 5))
 print(math.max(-0.5, -2.0))
 ```
 
@@ -139,7 +139,7 @@ print("${isClose(0.0, tiny)} ${isClose(0.0, tiny, 1e-9, 1e-6)}") // false true
 ```les
 from math import gcd, lcm, factorial
 
-print("${gcd(12, 18)} ${lcm(4, 6)} ${factorial(10)}") // 6 12 3628800
+print("${gcd(12, 18)} ${lcm(4, 6, 10)} ${factorial(10)}") // 6 60 3628800
 ```
 
 `factorial(n)` fits in an `int` up to `n = 20`.
@@ -168,7 +168,7 @@ two values. `median` sorts a copy and leaves its argument alone.
 | Function | Returns |
 | --- | --- |
 | `abs(x: int) -> int`, `abs(x: float) -> float` | Absolute value |
-| `min(a, b)`, `max(a, b)` | The smaller or larger of two `int`s or two `float`s |
+| `min(a, b, ...)`, `max(a, b, ...)` | The smallest or largest of two or more `int`s or `float`s |
 | `floor(x: float) -> float` | Largest whole number not greater than `x` |
 | `ceil(x: float) -> float` | Smallest whole number not less than `x` |
 | `trunc(x: float) -> float` | `x` without its fractional part |
@@ -182,7 +182,7 @@ two values. `median` sorts a copy and leaves its argument alone.
 | `pi`, `e` | The constants π and e, as `float` |
 | `clamp(x, low, high)`, `sign(x)` | `x` limited to a range; -1, 0 or 1 |
 | `isNan(x)`, `isInf(x)`, `isFinite(x)`, `isClose(a, b)` | Classifying and comparing floats |
-| `gcd(a, b)`, `lcm(a, b)`, `factorial(n)` | Integer number theory |
+| `gcd(a, b, ...)`, `lcm(a, b, ...)`, `factorial(n)` | Integer number theory |
 | `sum`, `mean`, `median`, `variance`, `stdev`, `min`, `max` of a list | Statistics over `list<int>` or `list<float>` |
 | `tau`, `inf`, `nan` | More `float` constants |
 

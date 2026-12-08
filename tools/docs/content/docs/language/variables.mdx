@@ -176,6 +176,21 @@ if value > 5 {
 print("outside: ${value}")
 ```
 
+### Variables named like types
+
+A variable may have the name of a type, such as `list`, `str` or `file`. In an expression the name means the variable; where a type is expected it still means the type:
+
+```les
+var list: list<int> = [3, 1, 2]
+list.push(0)
+print(list.len())
+
+let str = "abc"
+print(str.toUpper())
+```
+
+Inside a function, a variable may even have the name of a class of your own file; that class is then reached by that name again after the function. A top-level variable cannot: it is visible in the whole file, so the class's constructor and static methods could not be called anywhere, and the compiler reports it.
+
 ## Top-level variables and constants
 
 Variables declared at the top level of a file are visible in every function of that file, including functions written above the declaration. A top-level `let` is the way to write a constant:

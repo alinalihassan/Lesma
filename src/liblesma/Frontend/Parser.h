@@ -72,8 +72,13 @@ public:
    *  enums (FuncDecl::isBodySkipped): for stdlib modules whose shipped objects supply that code
    *  (Typechecker::skipStdlibFunctionBodies). */
   auto setSkipFunctionBodies(bool skip) -> void { skipFunctionBodies = skip; }
+  /** `lesma test`: the unit is the program's main file, and its `@test` functions are registered
+   *  with the `test` module, which runs them after the top-level code (see parseCompound). */
+  auto setTestMode(bool on) -> void { testMode = on; }
   /** The alias the `thread` module has in a unit that uses `async` or `await`. */
   static constexpr std::string_view ASYNC_MODULE_ALIAS = "__async";
+  /** The alias the `test` module has in the main unit of a `lesma test` program. */
+  static constexpr std::string_view TEST_MODULE_ALIAS = "__test";
   /** The hidden loop variable of `for k, v in xs`, which the names take apart. */
   static constexpr std::string_view FOR_ITEM_NAME = "__for_item";
   /** The hidden names `a, b = b, a` holds its values in (`__value0`, ...). */
@@ -167,6 +172,14 @@ private:
   /** Statements a declaration adds after itself (a decorated function's hidden function and the
    *  variable holding what its decorators returned), which the statement loops add after it. */
   std::vector<std::unique_ptr<Statement>> trailingStatements;
+  /** `@main`: the decorator's span, the declaration it marked (as returned to the statement
+   * parser), whether it is async, how many were seen, and the call of it that parseCompound
+   * appends to the program (see noteEntryPoint). */
+  llvm::SMRange entryPointSpan;
+  const Statement* entryPointDecl = nullptr;
+  bool entryPointIsAsync = false;
+  unsigned entryPointCount = 0;
+  std::unique_ptr<Statement> entryPointCall;
   /** Methods a decorated method adds to its class or enum (its hidden implementation). */
   std::vector<std::unique_ptr<FuncDecl>> trailingMethods;
   /** Decorated functions so far: each one's hidden names end in its number. */
@@ -181,6 +194,8 @@ private:
   /** The unit has an `async func` or an `await`: it imports the `thread` module (see
    *  parseCompound). */
   bool usesAsync = false;
+  /** See setTestMode. */
+  bool testMode = false;
   /** Calls of expressions so far (CallExpr): each one's FuncCall gets a unique name. */
   unsigned callExpressionCount = 0;
   /** Parsing the members of a generic class or enum (their bodies are never skipped). */
@@ -231,7 +246,8 @@ private:
   };
   /// Parses `(` … `)`. When `allowVarargsEllipsis` is true, `...` is accepted as a trailing
   /// varargs marker.
-  /// With \p allowPack (a lambda), the last parameter may be a pack: `args: A...`.
+  /// With \p allowPack (a lambda), the last parameter may be a pack: `args: A...`; otherwise
+  /// (a named function, not an extern) it may be variadic: `xs: T...` (Parameter::variadic).
   auto parseParameterList(bool allowVarargsEllipsis, bool allowPack = false)
       -> ParameterListParseResult;
   /** `-> T`, or a `void` type (at the token before) when there is no arrow. */
@@ -255,11 +271,30 @@ private:
   auto parseDecorators() -> std::vector<Decorator>;
   /** The decorators of the declaration being parsed. */
   auto takeDecorators() -> std::vector<Decorator>;
+  /** What `@test`, `@test("name")`, `@test.skip` or `@test.todo` says about a function. */
+  struct TestDeclaration {
+    enum class Kind : std::uint8_t { RUN, SKIP, TODO };
+    Kind kind = Kind::RUN;
+    /** The name the runner shows: the string given, else the function's name. */
+    std::string name;
+    llvm::SMRange span;
+  };
+  /** `test`, `test.skip`, ...: the decorators `takeTestDecorator` takes. */
+  [[nodiscard]] static auto isTestDecorator(std::string_view name) -> bool;
+  /** Removes the `@test` decorator from \p decorators, checking that \p decl can be a test (a
+   *  top-level function without parameters or type parameters that returns nothing). */
+  auto takeTestDecorator(std::vector<Decorator>& decorators, const FuncDecl& decl, bool isMethod,
+                         bool isAsync) -> std::optional<TestDeclaration>;
+  /** In test mode, `__test.__register(f, "name", line, kind)` after the declaration. */
+  auto registerTest(const TestDeclaration& test, const FuncDecl& decl, bool isAsync) -> void;
   [[nodiscard]] static auto isBuiltinDecorator(std::string_view name) -> bool;
   /** The message of `@deprecated("...")` / `@mustUse("...")`: one optional string literal. */
   auto decoratorMessage(const Decorator& decorator) -> std::string;
   /** Removes the built-in decorators from \p decorators and returns what they say (null when
    *  there is none); `@derive`'s names go to \p derived. What is left are functions to call. */
+  /** Called for a top-level statement during which `@main` was seen: checks it marked that
+   * statement (a top-level function) and builds the call that ends the program. */
+  auto noteEntryPoint(const Statement* statement) -> void;
   auto takeBuiltinDecorators(std::vector<Decorator>& decorators, DecoratorTarget target,
                              bool returnsValue, DerivedTraits* derived)
       -> std::shared_ptr<const DeclarationAttributes>;
@@ -290,6 +325,7 @@ private:
       -> std::unique_ptr<Expression>;
 
   auto parseExport() -> std::unique_ptr<Statement>;
+  auto parseReExport(Token const* exportToken) -> std::unique_ptr<Statement>;
   auto parseImport() -> std::unique_ptr<Statement>;
   auto parseTypeAlias() -> std::unique_ptr<Statement>;
   auto parseClass() -> std::unique_ptr<Statement>;

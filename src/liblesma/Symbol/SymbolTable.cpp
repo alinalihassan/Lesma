@@ -160,6 +160,14 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
       return true;
     };
     auto matchSomeMember = [&](Type* arg) -> bool {
+      // `null` is the union's own `null` member: it binds no type parameter (`T?` with `null`
+      // leaves `T` to the other arguments).
+      if (arg->is(BaseType::TY_NULL) &&
+          llvm::any_of(formalTy->getUnionMembers(), [](Type* member) -> bool {
+            return member != nullptr && member->is(BaseType::TY_NULL);
+          })) {
+        return true;
+      }
       Type* pointee = arg->is(BaseType::TY_PTR) ? arg->getElementType() : nullptr;
       return llvm::any_of(formalTy->getUnionMembers(), [&](Type* member) -> bool {
         return (member != nullptr && member->is(BaseType::TY_CLASS) && pointee != nullptr &&
@@ -393,12 +401,85 @@ auto SymbolTable::rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> in
       argTy->is(BaseType::TY_PTR) && formalTy->getElementType() != nullptr &&
       argTy->getElementType() != nullptr && formalTy->getElementType()->is(BaseType::TY_CLASS) &&
       argTy->getElementType()->is(BaseType::TY_CLASS)) {
-    return argTy->getElementType()->isEqual(formalTy->getElementType())
-               ? SymbolTable::RANK_EXACT
-               : SymbolTable::RANK_PTR_SUBCLASS;
+    if (argTy->getElementType()->isEqual(formalTy->getElementType())) {
+      return SymbolTable::RANK_EXACT;
+    }
+    return SymbolTable::typeContainsGeneric(formalTy) ? SymbolTable::RANK_GENERIC_PATTERN
+                                                      : SymbolTable::RANK_PTR_SUBCLASS;
   }
-  return SymbolTable::typeContainsGeneric(formalTy) ? SymbolTable::RANK_GENERIC
-                                                    : SymbolTable::RANK_EXACT;
+  if (!SymbolTable::typeContainsGeneric(formalTy)) {
+    return SymbolTable::RANK_EXACT;
+  }
+  // `f<E>(xs: list<E>)` is a better match for a list than `f<T>(x: T)`, as in C++ and Swift.
+  return formalTy->isNominal() && !formalTy->getSpecializationArgs().empty()
+             ? SymbolTable::RANK_GENERIC_PATTERN
+             : SymbolTable::RANK_GENERIC;
+}
+
+thread_local SymbolTable::VariadicCall* SymbolTable::VariadicCall::active = nullptr;
+
+SymbolTable::VariadicCall::VariadicCall(std::string name, bool passesList)
+    : name(std::move(name)), passesList(passesList), outer(active) {
+  active = this;
+}
+
+SymbolTable::VariadicCall::~VariadicCall() { active = outer; }
+
+auto SymbolTable::VariadicCall::rejectedSplits(size_t argumentCount) const -> std::vector<size_t> {
+  std::vector<size_t> splits;
+  for (auto [variadicIndex, lookupArguments] : rejected) {
+    // A method's or constructor's lookup is given the receiver before the call's arguments.
+    size_t const receivers = lookupArguments - argumentCount;
+    if (lookupArguments >= argumentCount && variadicIndex >= receivers &&
+        variadicIndex - receivers <= argumentCount &&
+        !llvm::is_contained(splits, variadicIndex - receivers)) {
+      splits.push_back(variadicIndex - receivers);
+    }
+  }
+  // More fixed parameters first: `f(a: str, xs: any...)` is a better fit for `f("a", 1)` than
+  // `f(xs: any...)`.
+  llvm::sort(splits, std::greater<>());
+  return splits;
+}
+
+auto SymbolTable::VariadicCall::alsoNamed(const std::string& otherName) -> void {
+  if (active != nullptr) {
+    active->alias = otherName;
+  }
+}
+
+auto SymbolTable::VariadicCall::turnedVariadicAway() -> bool {
+  return active != nullptr && !active->rejected.empty();
+}
+
+auto SymbolTable::noteVariadicCallMatch(const std::string* name, Type* functionType) -> void {
+  VariadicCall* call = VariadicCall::active;
+  if (call != nullptr && call->passesList && functionType != nullptr &&
+      functionType->isVariadic() &&
+      (name == nullptr || *name == call->name || *name == call->alias || *name == "new")) {
+    call->matched = true;
+  }
+}
+
+auto SymbolTable::variadicCallAdmits(const std::string* name, Type* functionType,
+                                     size_t firstFormal, size_t argumentCount,
+                                     FunctionLookupKind lookupKind) -> bool {
+  VariadicCall* call = VariadicCall::active;
+  if (call == nullptr || lookupKind == FunctionLookupKind::OVERLOAD_IDENTITY ||
+      (name != nullptr && *name != call->name && *name != call->alias && *name != "new")) {
+    return true;
+  }
+  if (!call->passesList) {
+    if (!functionType->isVariadic()) {
+      return true;
+    }
+    if (functionType->getFieldCount() > firstFormal) {
+      call->rejected.emplace_back(functionType->getFieldCount() - 1U - firstFormal, argumentCount);
+    }
+    return false;
+  }
+  // Only from the call's own candidates: unnamed lookups may be other ones (an operator).
+  return name == nullptr || functionType->isVariadic() || functionType->endsInPackSpread();
 }
 
 auto SymbolTable::rankOverload(Type* functionType, size_t firstFormal,
@@ -456,7 +537,9 @@ auto SymbolTable::selectBestFunctionType(const std::vector<Type*>& candidateFunc
     }
     OverloadRanks candidateRanks;
     std::unordered_map<std::string, Type*> genericBindings;
-    if (!SymbolTable::rankOverload(funcTy, firstFormal, argTypes, genericBindings,
+    if (!SymbolTable::variadicCallAdmits(nullptr, funcTy, firstFormal, argTypes.size(),
+                                         FunctionLookupKind::VALUE) ||
+        !SymbolTable::rankOverload(funcTy, firstFormal, argTypes, genericBindings,
                                    FunctionLookupKind::VALUE, nullptr, candidateRanks) ||
         (firstFormal == 0 && !SymbolTable::traitBoundsCanHold(funcTy, genericBindings))) {
       continue;
@@ -466,6 +549,7 @@ auto SymbolTable::selectBestFunctionType(const std::vector<Type*>& candidateFunc
       bestCandidate = funcTy;
     }
   }
+  SymbolTable::noteVariadicCallMatch(nullptr, bestCandidate);
   return bestCandidate;
 }
 
@@ -540,7 +624,8 @@ auto SymbolTable::lookupFunctionMatching(
 
     OverloadRanks candidateRanks;
     std::unordered_map<std::string, Type*> genericBindings;
-    if (!SymbolTable::rankOverload(funcTy, 0, paramTypes, genericBindings, lookupKind, nullptr,
+    if (!SymbolTable::variadicCallAdmits(&name, funcTy, 0, paramTypes.size(), lookupKind) ||
+        !SymbolTable::rankOverload(funcTy, 0, paramTypes, genericBindings, lookupKind, nullptr,
                                    candidateRanks) ||
         !SymbolTable::traitBoundsCanHold(funcTy, genericBindings)) {
       continue;
@@ -568,6 +653,9 @@ auto SymbolTable::lookupFunctionMatching(
   }
 
   if (bestCandidate != nullptr || parent == nullptr) {
+    if (bestCandidate != nullptr && lookupKind == FunctionLookupKind::VALUE) {
+      SymbolTable::noteVariadicCallMatch(&name, bestCandidate->getType());
+    }
     return bestCandidate;
   }
   return parent->lookupFunctionMatching(name, std::move(paramTypes), lookupKind,
@@ -635,7 +723,9 @@ auto SymbolTable::lookupSuperClassMethod(
     if (seedGenericBindings != nullptr) {
       genericBindings = *seedGenericBindings;
     }
-    if (!SymbolTable::rankOverload(sym->getType(), 0, paramTypes, genericBindings,
+    if (!SymbolTable::variadicCallAdmits(&name, sym->getType(), 0, paramTypes.size(),
+                                         FunctionLookupKind::VALUE) ||
+        !SymbolTable::rankOverload(sym->getType(), 0, paramTypes, genericBindings,
                                    FunctionLookupKind::VALUE, staticSuperclassType,
                                    candidateRanks)) {
       continue;
@@ -650,6 +740,9 @@ auto SymbolTable::lookupSuperClassMethod(
   }
 
   if (bestCandidate != nullptr || parent == nullptr) {
+    if (bestCandidate != nullptr) {
+      SymbolTable::noteVariadicCallMatch(&name, bestCandidate->getType());
+    }
     return bestCandidate;
   }
   return parent->lookupSuperClassMethod(name, std::move(paramTypes), receiverMatches,
@@ -718,6 +811,28 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
   return parent->lookup(name);
 }
 
+auto SymbolTable::lookupValue(const std::string& name) -> Value* {
+  // The innermost table naming it decides, as in lookup; there a variable or parameter named
+  // like a type (`let list = ...`, the prelude's `list` in the same module scope) is the value.
+  for (SymbolTable* table = this; table != nullptr; table = table->parent) {
+    bool named = false;
+    for (Value* const v : table->symbolsNamed(name)) {
+      if (!SymbolTable::isReachableByBareName(v)) {
+        continue;
+      }
+      named = true;
+      if (v->getDeclarationKind() == ValueDeclarationKind::VARIABLE ||
+          v->getDeclarationKind() == ValueDeclarationKind::PARAMETER) {
+        return v;
+      }
+    }
+    if (named) {
+      return table->lookup(name);
+    }
+  }
+  return nullptr;
+}
+
 auto SymbolTable::isImportModuleSymbol(const Value* symbol) -> bool {
   return symbol->getCategory() == ValueCategory::MODULE_SYMBOL && symbol->getType() != nullptr &&
          symbol->getType()->is(BaseType::TY_IMPORT);
@@ -755,7 +870,9 @@ auto SymbolTable::lookupStruct(const std::string& name) -> Value* {
         (!stTy->getDisplayName().empty() && stTy->getDisplayName() == name)) {
       return sym.get();
     }
-    if (sym->getName() == name) {
+    // By name, only a type: a variable `list` holding an object is not the class `list`.
+    if (sym->getName() == name && sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
+        sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER) {
       if (stTy->getLlvmType() != nullptr) {
         return sym.get();
       }

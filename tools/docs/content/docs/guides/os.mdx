@@ -40,6 +40,25 @@ os.unsetEnv("APP_MODE")
 print("home: ${home ?? "unset"}, log level: ${level}")
 ```
 
+## Terminals and colors
+
+`os.isTerminal(stream)` tells whether `os.Stream.Stdin`, `os.Stream.Stdout` or `os.Stream.Stderr`
+is a terminal rather than a pipe or a file. `os.useColor(stream)` adds the usual conventions on top:
+no colors when `NO_COLOR` is set, colors anyway when `CLICOLOR_FORCE` or `FORCE_COLOR` is. Use it
+to keep color codes out of files and pipes:
+
+```les
+import os
+
+var title = "Report"
+if os.useColor(os.Stream.Stdout) {
+    let escape = chr(27)
+    title = "${escape}[1m${title}${escape}[0m" // bold
+}
+print(title)
+print("stdout is a terminal: ${os.isTerminal(os.Stream.Stdout)}")
+```
+
 ## Running commands
 
 `os.run` runs a command through `/bin/sh`, waits for it, and captures its standard output
@@ -55,8 +74,8 @@ if result.ok() {
     print("git failed with exit code ${result.code}")
 }
 
-// A list of arguments is quoted for you, so spaces and quotes are safe:
-let listing = os.run(["ls", "-l", "My Documents"])
+// A program and its arguments are quoted for you, so spaces and quotes are safe:
+let listing = os.run("ls", "-l", "My Documents")
 print(listing.ok())
 ```
 

@@ -857,6 +857,11 @@ auto Codegen::emitPayloadlessEnumVariant(std::unique_ptr<lesma::Value>& result, 
 auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  // As for a plain call (visit(const FuncCall*)): `obj.f(1, 2)` was gathered into `obj.f([1, 2])`.
+  std::optional<SymbolTable::VariadicCall> resolving;
+  if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
+    resolving.emplace(call->getName(), call->passesVariadicList());
+  }
   if (llvm::isa_and_present<SuperExpr>(node->getLeft())) {
     lowerDotOpSuperMethodCall(result, node);
     return result;
@@ -1083,12 +1088,19 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
         if (field != nullptr && knownModule) {
           std::string const name = field->getValue();
           lesma::Type* memTy = nullptr;
+          // A variable the module re-exports (`export counter`) lives in the module declaring it.
+          std::string storageModule = modulePath;
+          std::string storageName = name;
           for (size_t i = 0; i < importedModules->size(); ++i) {
             if (normalizeResolvedFilesystemPath(importedModules->at(i)) == modulePath) {
               Value* vs = importedScopes->at(i)->lookup(name);
               if (vs != nullptr && vs->getDeclarationKind() == ValueDeclarationKind::VARIABLE &&
                   vs->isExported()) {
                 memTy = vs->getType();
+                if (!vs->getDeclarationFilePath().empty()) {
+                  storageModule = normalizeResolvedFilesystemPath(vs->getDeclarationFilePath());
+                }
+                storageName = vs->getDeclaredName();
                 break;
               }
             }
@@ -1096,13 +1108,15 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
           if (memTy != nullptr) {
             getOrCreateLlvmType(memTy);
             if (!isAssignment) {
-              if (llvm::Constant* platformValue = targetPlatformValue(modulePath, name, memTy)) {
+              if (llvm::Constant* platformValue =
+                      targetPlatformValue(storageModule, storageName, memTy)) {
                 return std::make_unique<Value>("", memTy, platformValue);
               }
             }
             bool const isClassReference = memTy->is(BaseType::TY_CLASS) || isLesmaPtrToClass(memTy);
             llvm::Type* storageTy = isClassReference ? builder->getPtrTy() : memTy->getLlvmType();
-            std::string const mangled = MangleUtils::getGlobalVariableSymbolName(modulePath, name);
+            std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
+                storageModule, storageName, packageGraph());
             llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
             if (gv == nullptr) {
               gv = new llvm::GlobalVariable(*theModule, storageTy, false,
@@ -1511,6 +1525,13 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     auto* val = scope->lookup(node->getValue());
     if (val == nullptr) {
       throw CodegenError(node->getSpan(), "Unknown variable name {}", node->getValue());
+    }
+    // `let Box = Box.make()`: the local is in scope (without storage yet) while its own
+    // initializer runs, where the typechecker resolved the name to the type.
+    if (Value* rs = node->getResolvedSymbol();
+        rs != nullptr && rs->getCategory() == ValueCategory::TYPE_SYMBOL &&
+        val->getCategory() != ValueCategory::TYPE_SYMBOL && val->getLlvmValue() == nullptr) {
+      val = rs;
     }
     if (val->getType() != nullptr && val->getType()->is(BaseType::TY_FUNCTION) &&
         val->getCategory() == ValueCategory::CALLABLE_SYMBOL &&

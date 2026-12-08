@@ -43,6 +43,8 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   CoroResume,
   CoroBegin,
   CoroAwait,
+  CallerLocation,
+  Describe,
 };
 
 auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
@@ -74,6 +76,8 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__atomic_store", BuiltinIntrinsicKind::Atomic},
       {"__atomic_add", BuiltinIntrinsicKind::Atomic},
       {"__atomic_cas", BuiltinIntrinsicKind::Atomic},
+      {"__caller_location", BuiltinIntrinsicKind::CallerLocation},
+      {"__describe", BuiltinIntrinsicKind::Describe},
   };
   auto const it = kTable.find(name);
   if (it == kTable.end()) {
@@ -162,6 +166,14 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   case BuiltinIntrinsicKind::CoroAwait:
     // Lowered where the call's argument values are at hand (see Codegen::genFuncCall).
     throw CodegenError(node->getSpan(), "{} is only valid in an async function", node->getName());
+  case BuiltinIntrinsicKind::CallerLocation:
+    return emitSourceLocationText(node->getSpan());
+  case BuiltinIntrinsicKind::Describe: {
+    expectArgs(1U, "__describe expects one value");
+    // Borrowed: the call's argument temporaries are released after it, as for any call.
+    auto value = std::make_unique<Value>("", paramTypes[0], paramsLLVM[0]);
+    return emitDescribedText(node->getSpan(), std::move(value));
+  }
   case BuiltinIntrinsicKind::CpuCount:
     return std::make_unique<Value>("", types.integer(64, true, builder->getInt64Ty()),
                                    emitCpuCount());

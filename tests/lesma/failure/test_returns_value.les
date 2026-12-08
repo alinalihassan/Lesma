@@ -1,0 +1,4 @@
+@test
+func adds() -> int {
+  return 1
+}

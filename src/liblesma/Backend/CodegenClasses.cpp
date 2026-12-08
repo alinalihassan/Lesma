@@ -699,7 +699,8 @@ auto Codegen::emitClassStaticFieldGlobals(std::unique_ptr<lesma::Value>& result,
     std::string const gvName = std::string{"lesma.sfs."} + classManglePart + "." + sym->getName();
     // Other modules read and write the field through a declaration of this symbol (see
     // emitClassStaticFieldValue), so it is named after this module and not private.
-    std::string const symbolName = MangleUtils::getGlobalVariableSymbolName(filename, gvName);
+    std::string const symbolName =
+        MangleUtils::getGlobalVariableSymbolName(filename, gvName, packageGraph());
     if (theModule->getGlobalVariable(symbolName, true) != nullptr) {
       continue;
     }
@@ -1017,6 +1018,11 @@ auto Codegen::emitClassInstanceDataField(Value* classStructSym, llvm::Value* obj
                                          bool baseMayBeNonPointer)
     -> std::unique_ptr<lesma::Value> {
   lesma::Type* structTy = classStructSym->getType();
+  // A class of a module imported under an alias (`let h = m.C()`): its type may not have been
+  // lowered in this module yet.
+  if (structTy->getLlvmType() == nullptr) {
+    getOrCreateLlvmType(structTy);
+  }
   auto const fields = structTy->getFields();
   auto fieldIt = llvm::find_if(fields, [&field](Field* f) -> bool { return f->name == field; });
   if (fieldIt == fields.end()) {

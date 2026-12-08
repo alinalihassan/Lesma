@@ -15,6 +15,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/Stdlib.h"
+#include "liblesma/Common/Utils.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/SymbolTable.h"
@@ -192,8 +193,16 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
     if (!isImportStub(v)) {
       continue;
     }
-    if (v->isUsed() || importedVariableRead.contains(v->getName() + "\n" +
-                                                     v->getType()->getDeclarationFilePath())) {
+    // A re-exported variable is read where it is declared (canonicalImportSource).
+    auto source = importedNameToSource.find(v->getName());
+    bool const readThroughSource =
+        source != importedNameToSource.end() &&
+        (importedVariableRead.contains(v->getName() + "\n" + source->second.first) ||
+         importedVariableRead.contains(v->getName() + "\n" +
+                                       normalizeResolvedFilesystemPath(source->second.first)));
+    if (v->isUsed() || readThroughSource ||
+        importedVariableRead.contains(v->getName() + "\n" +
+                                      v->getType()->getDeclarationFilePath())) {
       usedImportSpans.insert(spanKey(v->getDeclarationSpan()));
     }
     std::string const moduleName =
@@ -231,13 +240,36 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
   }
 }
 
+auto Typechecker::rejectModuleVariableNamedLikeOwnType(const std::string& name,
+                                                       llvm::SMRange span) -> void {
+  // A variable shadows a type in expressions (`let list = ...; list.push(1)`). A module variable
+  // is in scope in the whole module, so one named like a type the module itself declares would
+  // hide that type's constructor and static methods everywhere, its own methods included.
+  if (scope == nullptr || scope != rootScope.get()) {
+    return;
+  }
+  Value* type = rootScope->lookupStruct(name);
+  if (type == nullptr || type->getCategory() != ValueCategory::TYPE_SYMBOL ||
+      type->getType() == nullptr || type->getType()->getDeclarationFilePath() != mainFilePath) {
+    return;
+  }
+  throw TypeCheckError(span,
+                       "A module variable cannot be named `{}`, like the type this module "
+                       "declares: it would hide the type's constructor and static methods in the "
+                       "whole module. Rename the variable (or declare it inside a function, where "
+                       "it shadows the type only there)",
+                       name);
+}
+
 void Typechecker::warnShadowingFromEnclosing(const std::string& name, llvm::SMRange span) {
   if (warningDiagnostics == nullptr || declarationPass || scope == nullptr ||
       scope->getParent() == nullptr || !span.isValid()) {
     return;
   }
   Value* outer = scope->getParent()->lookup(name);
-  if (outer == nullptr) {
+  // A variable named like a type (`let list = ...`) shadows it only in expressions: the type
+  // stays usable in type positions.
+  if (outer == nullptr || outer->getCategory() == ValueCategory::TYPE_SYMBOL) {
     return;
   }
   bool const outerIsImport = outer->getCategory() == ValueCategory::MODULE_SYMBOL &&
@@ -298,6 +330,35 @@ void Typechecker::warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to
                                 from->toString(), to->toString()));
 }
 
+auto Typechecker::optionalFunctionHint(Type* from, Type* to) -> std::string {
+  if (from == nullptr || to == nullptr || !from->is(BaseType::TY_NULL) ||
+      !to->is(BaseType::TY_FUNCTION)) {
+    return "";
+  }
+  Type* ret = to->getReturnType();
+  if (ret == nullptr || !ret->is(BaseType::TY_UNION) ||
+      std::ranges::none_of(ret->getUnionMembers(), [](Type* member) -> bool {
+        return member != nullptr && member->is(BaseType::TY_NULL);
+      })) {
+    return "";
+  }
+  std::vector<std::string> params;
+  for (Field* field : to->getFields()) {
+    params.push_back(field->type != nullptr ? field->type->toString() : "?");
+  }
+  std::vector<std::string> results;
+  for (Type* member : ret->getUnionMembers()) {
+    if (member != nullptr && !member->is(BaseType::TY_NULL)) {
+      results.push_back(member->toString());
+    }
+  }
+  std::string const function =
+      fmt::format("func({}) -> {}", llvm::join(params, ", "), llvm::join(results, " | "));
+  return fmt::format(" (`{}?` is a function whose result is optional; an optional function is "
+                     "written in parentheses: `({})?`)",
+                     function, function);
+}
+
 auto Typechecker::callDiagnosticTypeName(Type* type) -> std::string {
   type = classPointeeOrSelf(type);
   if (type == nullptr) {
@@ -316,6 +377,16 @@ auto Typechecker::callDiagnosticTypeName(Type* type) -> std::string {
       ret == nullptr || ret->is(BaseType::TY_VOID) ? "" : " -> " + callDiagnosticTypeName(ret));
 }
 
+auto Typechecker::variadicElementType(Type* fnType) -> Type* {
+  if (fnType == nullptr || !fnType->isVariadic() || fnType->getFieldCount() == 0U) {
+    return nullptr;
+  }
+  Type* list = classPointeeOrSelf(fnType->getField(fnType->getFieldCount() - 1U)->type);
+  return list != nullptr && list->getSpecializationArgs().size() == 1U
+             ? list->getSpecializationArgs().front()
+             : nullptr;
+}
+
 auto Typechecker::describeCallSignature(const std::string& name, Type* fnType) -> std::string {
   std::string out = name + "(";
   bool first = true;
@@ -328,6 +399,12 @@ auto Typechecker::describeCallSignature(const std::string& name, Type* fnType) -
       out += ", ";
     }
     first = false;
+    if (Type* element = field == fnType->getFields().back() && fnType->isVariadic()
+                            ? variadicElementType(fnType)
+                            : nullptr) {
+      out += fmt::format("{}: {}...", field->name, callDiagnosticTypeName(element));
+      continue;
+    }
     out += fmt::format("{}: {}", field->name, callDiagnosticTypeName(field->type));
     if (field->defaultValue != nullptr) {
       out += " = ...";
@@ -359,6 +436,10 @@ auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObje
   if (takesSelf) {
     formals.erase(formals.begin());
   }
+  if (Type* element = variadicElementType(fnType)) {
+    return describeVariadicCallMismatch(candidate->getName(), formals, element, argTypes,
+                                        displayedArgTypes);
+  }
   size_t const required = static_cast<size_t>(
       llvm::count_if(formals, [](const Field* field) { return field->defaultValue == nullptr; }));
   if (argTypes.size() < required || (argTypes.size() > formals.size() && !fnType->isVarArgs())) {
@@ -375,6 +456,54 @@ auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObje
       return fmt::format("argument {} ({}) is {}, expected {}", i + 1, formals[i]->name,
                          displayedArgTypes[i], callDiagnosticTypeName(formals[i]->type));
     }
+  }
+  return "the arguments do not satisfy its type parameters' bounds";
+}
+
+auto Typechecker::describeVariadicCallMismatch(const std::string& name,
+                                               const std::vector<Field*>& formals, Type* element,
+                                               const std::vector<Type*>& argTypes,
+                                               const std::vector<std::string>& displayedArgTypes)
+    -> std::string {
+  size_t const fixed = formals.size() - 1U;
+  size_t const required = static_cast<size_t>(
+      llvm::count_if(llvm::ArrayRef(formals).drop_back(),
+                     [](const Field* field) { return field->defaultValue == nullptr; }));
+  if (argTypes.size() < required) {
+    return fmt::format("takes at least {} argument{}, got {}", required, required == 1U ? "" : "s",
+                       argTypes.size());
+  }
+  std::unordered_map<std::string, Type*> bindings;
+  for (size_t i = 0; i < argTypes.size(); ++i) {
+    bool const gathered = i >= fixed;
+    Type* formal = gathered ? element : formals[i]->type;
+    if (SymbolTable::matchGenericParameter(formal, argTypes[i], bindings,
+                                           FunctionLookupKind::VALUE)) {
+      continue;
+    }
+    // `T` already bound by an earlier argument is shown as that type: `expected int (T)`.
+    std::string expected = callDiagnosticTypeName(formal);
+    if (auto bound = formal->is(BaseType::TY_GENERIC) ? bindings.find(formal->getGenericName())
+                                                      : bindings.end();
+        bound != bindings.end() && bound->second != nullptr) {
+      expected = fmt::format("{} ({})", callDiagnosticTypeName(bound->second), expected);
+    }
+    std::string mismatch =
+        fmt::format("argument {} ({}) is {}, expected {}", i + 1, formals[std::min(i, fixed)]->name,
+                    displayedArgTypes[i], expected);
+    // `f(items)` for `f(xs: int...)`: the list itself, which the call must spread.
+    std::unordered_map<std::string, Type*> asList = bindings;
+    if (gathered && i + 1U == argTypes.size() &&
+        SymbolTable::matchGenericParameter(formals.back()->type, argTypes[i], asList,
+                                           FunctionLookupKind::VALUE)) {
+      mismatch += "; to pass a list's elements, spread it (`items...`)";
+    }
+    return mismatch;
+  }
+  // `f()` for `f<T>(xs: T...)`: nothing says what T is.
+  if (element->is(BaseType::TY_GENERIC) && !bindings.contains(element->getGenericName())) {
+    return fmt::format("no argument says what `{0}` is: name it (`{1}<int>(...)`)",
+                       element->getGenericName(), name);
   }
   return "the arguments do not satisfy its type parameters' bounds";
 }
@@ -411,9 +540,9 @@ auto Typechecker::noMatchingCallError(const FuncCall* call, bool calledOnObject,
   // `f<int>(x)` for an `f` with another number of type parameters, before its arguments.
   size_t const typeArgCount = call->getExplicitTypeArgs().size();
   auto mismatch = [&](const Value* candidate) -> std::string {
-    if (call->spreadsLastArgument() && !candidate->getType()->endsInPackSpread()) {
-      return "`...` forwards a pack to a function value whose parameters end with it "
-             "(`f: func(A...) -> R`)";
+    if (call->spreadsLastArgument() && !candidate->getType()->endsInPackSpread() &&
+        !candidate->getType()->isVariadic()) {
+      return "it has no variadic parameter (`xs: T...`) for `...` to spread a list into";
     }
     if (!call->spreadsLastArgument() && candidate->getType()->endsInPackSpread()) {
       return fmt::format("it takes the pack `{}`: forward one with `...` (`{}(args...)`)",

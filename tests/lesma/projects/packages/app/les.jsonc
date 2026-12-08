@@ -1,0 +1,13 @@
+// An application with two path dependencies, where `shapes` depends on `utils` too (a diamond:
+// both reach one `utils` module). Run by scripts/test_project.sh.
+{
+  "name": "app",
+  "version": "0.1.0",
+  "dependencies": {
+    "utils": { "path": "../utils" },
+    "shapes": { "path": "../shapes" },
+  },
+  "devDependencies": {
+    "inner": { "path": "vendor/inner" },
+  },
+}

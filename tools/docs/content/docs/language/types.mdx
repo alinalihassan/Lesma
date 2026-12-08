@@ -180,6 +180,28 @@ print(greet(2))
 
 `if name != null { ... }` and `if name is str { ... }` narrow the same way inside their block.
 
+Assigning a value narrows a local variable too: after `name = "ada"`, `name` is a `str` until it is assigned an optional or `null` again. After an `if`, a variable is narrowed when every path that reaches the code after it leaves it narrowed, so filling in a missing value works without a second variable:
+
+```les
+func label(args: list<str>, given: str?) -> str {
+  var value = given
+  if value == null {
+    if args.isEmpty() {
+      return "nothing"
+    }
+    value = args[0]
+  }
+  // Either it was not null, or the branch assigned it: `value` is a str.
+  return value.toUpper()
+}
+
+print(label([], "a"))
+print(label(["b"], null))
+print(label([], null))
+```
+
+The same goes for unions: after `x = 5`, an `int | str` variable is an `int`. This applies to a function's own variables and parameters. A module variable is not narrowed by assigning it (any function you call may change it), and neither is a variable that a lambda assigns. In a loop, a variable the loop body assigns is not narrowed at the top of the body, since the body may have changed it on the previous pass.
+
 ## Union types
 
 A union type `A | B` holds a value of any of its member types. It is useful for a result that can be one of a few shapes. `T?` is the union `T | null`.

@@ -51,6 +51,17 @@ auto Codegen::findImportedName(const std::vector<ImportedNameBinding>& importedN
   return it != importedNames.end() ? &*it : nullptr;
 }
 
+auto Codegen::methodClassName(const std::string& mangledMethod) -> std::string {
+  // `prefix=>Class::method...`: the class a method's mangled name names.
+  const size_t colcol = mangledMethod.find("::");
+  if (colcol == std::string::npos) {
+    return {};
+  }
+  std::string classPart = mangledMethod.substr(0, colcol);
+  const size_t arrow = classPart.find("=>");
+  return arrow != std::string::npos ? classPart.substr(arrow + 2) : classPart;
+}
+
 auto Codegen::insertImportAlias(const std::string& moduleAlias, bool importToScope,
                                 const std::string& importedModuleAbsolutePath) -> void {
   if (importToScope) {
@@ -101,6 +112,16 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
       continue;
     }
 
+    // `from m import Speaker`: the trait is a type the importer's signatures name.
+    if (sym->getDeclarationKind() == ValueDeclarationKind::TRAIT &&
+        sym->getType()->is(BaseType::TY_TRAIT_EXISTENTIAL) && (importAll || importedByName)) {
+      auto traitSymbol = std::make_unique<Value>(*sym);
+      traitSymbol->setName(localName);
+      scope->insertTypeRef(localName, sym->getType());
+      scope->insertSymbol(std::move(traitSymbol));
+      continue;
+    }
+
     if (sym->getDeclarationKind() == ValueDeclarationKind::VARIABLE && sym->isExported()) {
       if (!importAll && !importedByName) {
         continue;
@@ -111,13 +132,15 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
                                   ? builder->getPtrTy()
                                   : memTy->getLlvmType();
       std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
-          normalizeResolvedFilesystemPath(sym->getDeclarationFilePath()), sym->getName());
+          normalizeResolvedFilesystemPath(sym->getDeclarationFilePath()), sym->getDeclaredName(),
+          packageGraph());
       llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
       if (gv == nullptr) {
         gv = new llvm::GlobalVariable(*theModule, storageTy, false,
                                       llvm::GlobalValue::ExternalLinkage, nullptr, mangled);
       }
-      auto vs = std::make_unique<Value>(localName, memTy);
+      auto vs = std::make_unique<Value>(sym->getDeclaredName(), memTy);
+      vs->renameAsReExport(localName);
       vs->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
       vs->setDeclarationKind(ValueDeclarationKind::VARIABLE);
       vs->setMutable(sym->getMutability());
@@ -154,16 +177,8 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
     const bool isMethodSym = MangleUtils::isMethod(sym->getMangledName());
     bool methodClassImported = true;
     if (isMethodSym && !importAll && importToScope) {
-      const std::string& mn = sym->getMangledName();
-      const size_t colcol = mn.find("::");
-      if (colcol != std::string::npos) {
-        std::string classPart = mn.substr(0, colcol);
-        const size_t arrow = classPart.find("=>");
-        if (arrow != std::string::npos) {
-          classPart = classPart.substr(arrow + 2);
-        }
-        methodClassImported = findImportedName(importedNames, classPart) != nullptr;
-      }
+      methodClassImported =
+          findImportedName(importedNames, methodClassName(sym->getMangledName())) != nullptr;
     }
     if (funcSymbol == nullptr || !funcSymbol->isExported() ||
         (!importAll && !importedByName &&
@@ -209,10 +224,9 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
   }
 }
 
-auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
+auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath,
                             const std::string& moduleAlias, bool importAll, bool importToScope,
                             const std::vector<ImportedNameBinding>& importedNames) -> void {
-  (void) isStd;
   const std::string resolvedPath = normalizeModuleImportPath(filename, filepath);
   const std::string canonicalPath = normalizeResolvedFilesystemPath(resolvedPath);
 
@@ -337,6 +351,7 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       }
       Typechecker typechecker(canonicalPath, discoverExportedTopLevelNames, nullptr, nullptr, 0,
                               performanceTimer);
+      typechecker.setPackageGraph(programState->packageGraph);
       timedFile("Typecheck", canonicalPath, [&]() -> void { typechecker.run(parser->getAst()); });
       preTypeCache = typechecker.takeTypeCache();
       preScope = typechecker.takeRootScope();
@@ -352,7 +367,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
 
     // The prefix of the module's mangled names: the module's own name, not what this file calls
     // it, so every import form builds the same module (and uses the same shipped objects).
-    std::string const symbolAlias = MangleUtils::getModuleSymbolPrefix(canonicalPath);
+    std::string const symbolAlias =
+        MangleUtils::getModuleSymbolPrefix(canonicalPath, packageGraph());
     // A stdlib module whose objects were built with the compiler: only its declarations are
     // generated.
     std::optional<std::string> const stdlibObject =
@@ -433,12 +449,14 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath, boo
       // each import as a separate object file.
       if (llvm::Function* importMain = codegen->theModule->getFunction("main");
           importMain != nullptr && importMain->hasInternalLinkage()) {
-        moduleInitSymbol = MangleUtils::getImportedModuleInitSymbolName(canonicalPath);
+        moduleInitSymbol =
+            MangleUtils::getImportedModuleInitSymbolName(canonicalPath, packageGraph());
         importMain->setName(moduleInitSymbol);
         importMain->setLinkage(llvm::GlobalValue::ExternalLinkage);
         importMain->setVisibility(llvm::GlobalValue::HiddenVisibility);
       }
-      moduleFiniSymbol = MangleUtils::getImportedModuleFiniSymbolName(canonicalPath);
+      moduleFiniSymbol =
+          MangleUtils::getImportedModuleFiniSymbolName(canonicalPath, packageGraph());
       if (llvm::Function* importFini = codegen->theModule->getFunction(moduleFiniSymbol);
           importFini != nullptr) {
         importFini->setLinkage(llvm::GlobalValue::ExternalLinkage);

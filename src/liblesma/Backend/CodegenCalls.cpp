@@ -83,7 +83,7 @@ auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std:
   // As makeCallableSignatureKey of the parameters after a method's `self`. A free function's
   // first parameter counts: without it `print<T>(value: T)` and `print<T>(value: T?)` shared a
   // key, so a call of one instantiated the other.
-  std::string key = symbol->getName();
+  std::string key = symbol->getDeclaredName();
   std::vector<lesma::Field*> const fields = callableType->getFields();
   size_t const first =
       !fields.empty() && fields.front() != nullptr && fields.front()->name == "self" ? 1U : 0U;
@@ -152,14 +152,14 @@ auto Codegen::callClassComparisonOverload(std::unique_ptr<lesma::Value>& result,
   std::vector<llvm::Value*> paramsLLVM;
   appendCallableArgument(left, paramTypes, paramsLLVM);
   appendCallableArgument(right, paramTypes, paramsLLVM);
-  if (scope->lookupFunction(std::string{*operatorName}, paramTypes) != nullptr) {
+  if (declaresOperatorFor(std::string{*operatorName}, paramTypes)) {
     return callMethodByName(result, node->getSpan(), left, std::string{*operatorName}, {right});
   }
   // A class with `==` but no `!=` of its own: `a != b` is `not (a == b)`, as the typechecker
   // decided (typecheckBinaryOpResult).
   auto const equalName = OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL);
   if (node->getOperator() != TokenType::BANG_EQUAL || !equalName.has_value() ||
-      scope->lookupFunction(std::string{*equalName}, paramTypes) == nullptr) {
+      !declaresOperatorFor(std::string{*equalName}, paramTypes)) {
     return nullptr;
   }
   auto equal = callMethodByName(result, node->getSpan(), left, std::string{*equalName}, {right});
@@ -257,6 +257,8 @@ auto Codegen::callThroughBinding(std::unique_ptr<lesma::Value>& result, const Fu
 auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  // The overload the typechecker chose: a variadic one only for a call that passes the list.
+  SymbolTable::VariadicCall const resolving(node->getName(), node->passesVariadicList());
   if (Type* narrowed = node->getNarrowedCalleeType(); narrowed != nullptr) {
     // The optional function narrowed to its function (Typechecker): bound under its own name.
     Value* holder = scope->lookup(node->getName());
@@ -315,6 +317,10 @@ void Codegen::emitFunctionFieldCall(std::unique_ptr<lesma::Value>& result, const
   }
   auto field = emitClassInstanceDataField(cls, receiver->getLlvmValue(), call->getName(),
                                           call->getSpan(), true);
+  if (Type* narrowed = call->getNarrowedCalleeType(); narrowed != nullptr) {
+    // An optional function field the typechecker narrowed to its function.
+    field = materializeNarrowedUnionValue(field.get(), narrowed, call->getName() + ".narrowed");
+  }
   auto binding = std::make_unique<Value>(call->getName(), field->getType(), field->getLlvmValue());
   binding->setClosureCalleeUsesEnvParameter(field->getClosureCalleeUsesEnvParameter());
   result = callThroughBinding(result, call, std::move(binding));
@@ -491,16 +497,14 @@ auto Codegen::evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const
     storage.push_back(std::move(result));
     argsOut.push_back(storage.back().get());
   }
-  if (call->spreadsLastArgument() && !argsOut.empty()) {
+  // `f(xs...)` for a variadic parameter passes the list as it is.
+  if (call->spreadsLastArgument() && !argsOut.empty() && argsOut.back()->getType() != nullptr &&
+      argsOut.back()->getType()->is(BaseType::TY_TUPLE)) {
     // `f(args...)`: the pack's tuple is passed one element per parameter (borrowed, as the
     // pack's own parameters were).
     lesma::Value* pack = argsOut.back();
     argsOut.pop_back();
     lesma::Type* tuple = pack->getType();
-    if (tuple == nullptr || !tuple->is(BaseType::TY_TUPLE)) {
-      throw CodegenError(call->getSpan(), "`...` forwards a pack, not a {}",
-                         tuple != nullptr ? tuple->toString() : "value");
-    }
     llvm::Value* aggregate = pack->getLlvmValue();
     for (size_t i = 0; i < tuple->getFieldCount(); ++i) {
       lesma::Type* elementType = tuple->getField(i)->type;
@@ -766,7 +770,9 @@ auto Codegen::callNamedFunction(
     for (auto* candidate : symbol == nullptr ? scope->getSymbols() : std::vector<Value*>{}) {
       if (candidate == nullptr || candidate->getName() != functionName ||
           !candidate->getType()->is(BaseType::TY_FUNCTION) ||
-          candidate->getLlvmValue() == nullptr) {
+          candidate->getLlvmValue() == nullptr ||
+          !SymbolTable::variadicCallAdmits(&functionName, candidate->getType(), 0,
+                                           localParamTypes.size(), FunctionLookupKind::VALUE)) {
         continue;
       }
       SignatureMatch const match =

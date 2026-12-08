@@ -1,0 +1,8 @@
+import "internal.les"
+
+var count = 0
+
+export func bump() -> int {
+  count = count + internal.step()
+  return count
+}

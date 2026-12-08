@@ -251,7 +251,7 @@ auto symbolDetail(Value* value, SymbolTable* root) -> std::string {
   }
   std::string detail = value->getName() + "(";
   for (const auto& [i, field] : llvm::enumerate(type->getFields())) {
-    detail += (i > 0U ? ", " : "") + field->name + ": " + formatTypeName(field->type, root);
+    detail += (i > 0U ? ", " : "") + field->name + ": " + formatParameterTypeName(type, i, root);
   }
   detail += ")";
   if (type->getReturnType() != nullptr && !type->getReturnType()->is(BaseType::TY_VOID)) {
@@ -314,6 +314,7 @@ auto reanalyzeWithCompletionPlaceholder(const AnalysisResult& result, llvm::Stri
       .timer = false,
       .implicitFilePath = result.mainFilePath,
   });
+  options->packages = packageGraphForFile(result.mainFilePath);
   return analyze(std::move(options));
 }
 

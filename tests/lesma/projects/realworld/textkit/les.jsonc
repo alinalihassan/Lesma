@@ -1,0 +1,10 @@
+// Small text helpers: wrapping, edit distance, aligned tables. A library package (no entry).
+{
+  "name": "textkit",
+  "version": "0.2.0",
+  "description": "Word wrapping, closest-match suggestions and aligned tables",
+  "lib": "src/lib.les",
+  "exports": {
+    "table": "src/table.les",
+  },
+}

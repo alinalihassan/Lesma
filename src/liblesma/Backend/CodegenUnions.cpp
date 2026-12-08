@@ -245,8 +245,7 @@ auto Codegen::emitValuesEqual(std::unique_ptr<lesma::Value>& result, llvm::SMRan
     std::vector<llvm::Value*> paramsLLVM;
     appendCallableArgument(&leftValue, paramTypes, paramsLLVM);
     appendCallableArgument(&rightValue, paramTypes, paramsLLVM);
-    if (operatorName.has_value() &&
-        scope->lookupFunction(std::string{*operatorName}, paramTypes) != nullptr) {
+    if (operatorName.has_value() && declaresOperatorFor(std::string{*operatorName}, paramTypes)) {
       auto equal =
           callMethodByName(result, span, &leftValue, std::string{*operatorName}, {&rightValue});
       return equal != nullptr ? equal->getLlvmValue() : nullptr;
@@ -541,6 +540,18 @@ auto Codegen::classDeclaresOperator(lesma::Type* classTy, const std::string& ope
          });
 }
 
+auto Codegen::declaresOperatorFor(const std::string& operatorName,
+                                  const std::vector<lesma::Type*>& paramTypes) -> bool {
+  // The operator is a method of the module declaring the class, which this one need not have
+  // imported (the class reached it through another module); callMethodByName looks there too.
+  auto declaredIn = [&](SymbolTable* table) -> bool {
+    return table != nullptr && table->lookupFunction(operatorName, paramTypes) != nullptr;
+  };
+  return declaredIn(scope) || llvm::any_of(*importedScopes, [&](const auto& imported) -> bool {
+           return declaredIn(imported.get());
+         });
+}
+
 auto Codegen::emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
     -> std::unique_ptr<lesma::Value> {
   if (left == nullptr || right == nullptr || left->getType() == nullptr ||
@@ -705,9 +716,12 @@ auto Codegen::emitUnionWrapValueToSlot(llvm::SMRange /*span*/, lesma::Value* val
   llvm::Value* tagPtr = builder->CreateStructGEP(st, destSlot, 0U, "union.tag.ptr");
   builder->CreateStore(llvm::ConstantInt::get(st->getElementType(0U), variantIndex), tagPtr);
   llvm::Value* payPtr = builder->CreateStructGEP(st, destSlot, 1U, "union.pay.ptr");
-  llvm::Value* v =
-      coerceToStorageType(val->getLlvmValue(), getStoredAggregateFieldLlvmType(val->getType()),
-                          /*isSigned=*/true, "union.pay");
+  llvm::Type* storedTy = getStoredAggregateFieldLlvmType(val->getType());
+  llvm::Value* raw = val->getLlvmValue();
+  if (storedTy == getFuncValuePairLlvmType()) {
+    raw = emitClosurePairValue(raw); // a function member is stored as its closure pair
+  }
+  llvm::Value* v = coerceToStorageType(raw, storedTy, /*isSigned=*/true, "union.pay");
   if (v == nullptr) {
     throw CodegenError({}, "Internal error: union payload store type mismatch");
   }

@@ -1,0 +1,221 @@
+// A last parameter `xs: T...` takes any number of arguments as a `list<T>`; `f(xs...)` passes the
+// elements of a list.
+import "variadic_parameters_mod.les" as mod
+from "variadic_parameters_mod.les" import total, Tags
+from "variadic_parameters_mod.les" import total as addUp
+
+func check(got: str, want: str, code: int) {
+  if got != want {
+    print("check ${code} failed: got ${got}, want ${want}")
+    exit(code)
+  }
+}
+
+func count(values: int...) -> int {
+  return values.len()
+}
+
+func join(separator: str, parts: str...) -> str {
+  var out = ""
+  for i in range(parts.len()) {
+    if i > 0 {
+      out += separator
+    }
+    out += parts[i]
+  }
+  return out
+}
+
+func largest<T>(first: T, rest: T...) -> T {
+  var best = first
+  for value in rest {
+    if value > best {
+      best = value
+    }
+  }
+  return best
+}
+
+func sizes<T>(values: T...) -> int {
+  return values.len()
+}
+
+func bytes(values: uint8...) -> list<uint8> {
+  return values
+}
+
+func scaled(factor: float, values: float...) -> list<float> {
+  var out: list<float> = []
+  for value in values {
+    out.push(value * factor)
+  }
+  return out
+}
+
+func mixed(items: int | str...) -> str {
+  var out = ""
+  for item in items {
+    out += "${item};"
+  }
+  return out
+}
+
+func nested(groups: list<int>...) -> int {
+  var sum = 0
+  for group in groups {
+    sum += group.len()
+  }
+  return sum
+}
+
+// An overload that takes the arguments as written is preferred.
+func pick<T>(value: T) -> str {
+  return "one ${value}"
+}
+
+func pick(values: int...) -> str {
+  return "many ${values.len()}"
+}
+
+func log(message: str) -> str {
+  return message
+}
+
+func log(message: str, values: int...) -> str {
+  return "${message}: ${values}"
+}
+
+class Vec<T> {
+  var items: list<T>
+
+  func new(items: T...) {
+    self.items = items
+  }
+
+  func extend(more: T...) {
+    for item in more {
+      self.items.push(item)
+    }
+  }
+}
+
+class Base {
+  var tags: list<str>
+
+  func new(tags: str...) {
+    self.tags = tags
+  }
+
+  func add(more: str...) -> int {
+    for tag in more {
+      self.tags.push(tag)
+    }
+    return self.tags.len()
+  }
+}
+
+class Child : Base {
+  func new(name: str) {
+    super.new(name, "child")
+  }
+
+  overload func add(more: str...) -> int {
+    return super.add(more...) + 100
+  }
+}
+
+trait Sink {
+  func put(items: int...) -> int
+}
+
+class Counter impl Sink {
+  var n = 0
+
+  func put(items: int...) -> int {
+    self.n += items.len()
+    return self.n
+  }
+}
+
+func feed<S: Sink>(sink: S) -> int {
+  return sink.put(1, 2, 3)
+}
+
+func announced<A..., R>(f: func(A...) -> R) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    return f(args...)
+  }
+}
+
+@announced
+func words(parts: str...) -> int {
+  return parts.len()
+}
+
+async func countLater(values: int...) -> int {
+  return values.len()
+}
+
+check("${count()}", "0", 1)
+check("${count(4)}", "1", 2)
+check("${count(4, 5, 6)}", "3", 3)
+let numbers = [7, 8]
+check("${count(numbers...)}", "2", 4)
+check("${count([1, 2, 3]...)}", "3", 5)
+check(join(", ", "a", "b", "c"), "a, b, c", 6)
+check(join("-"), "", 7)
+let parts = ["x", "y"]
+check(join("+", parts...), "x+y", 8)
+check("${largest(3, 9, 2)}", "9", 9)
+check(largest("pear", "apple"), "pear", 10)
+check("${largest(1)}", "1", 11)
+check("${sizes<int>()}", "0", 12)
+check("${sizes<str>("a", "b")}", "2", 13)
+check("${bytes(1, 2, 255)}", "[1, 2, 255]", 14)
+check("${scaled(2, 1, 2.5)}", "${[2.0, 5.0]}", 15)
+check(mixed(1, "two", 3), "1;two;3;", 16)
+check("${nested([1], [2, 3], [])}", "3", 17)
+check(pick([1, 2]), "one [1, 2]", 18)
+check(pick(1), "one 1", 19)
+check(pick(1, 2), "many 2", 20)
+check(pick(numbers...), "many 2", 21)
+check(log("hi"), "hi", 22)
+check(log("hi", 1, 2), "hi: [1, 2]", 23)
+
+let v = Vec(1, 2, 3)
+v.extend(4, 5)
+v.extend()
+check("${v.items}", "[1, 2, 3, 4, 5]", 24)
+let w = Vec<str>()
+w.extend("z")
+check("${w.items}", "[\"z\"]", 25)
+
+let c = Child("c")
+check("${c.tags}", "[\"c\", \"child\"]", 26)
+check("${c.add("x", "y")}", "104", 27)
+let b: Base = c
+check("${b.add()}", "104", 28)
+
+check("${words("a", "b", "c")}", "3", 29)
+check("${await countLater(1, 2, 3, 4)}", "4", 30)
+
+// A function value keeps its variadic parameter; one typed `func(list<int>) -> int` takes a list.
+let counter = count
+check("${counter(1, 2)}", "2", 31)
+let listCounter: func(list<int>) -> int = count
+check("${listCounter([1, 2, 3])}", "3", 32)
+
+// From another module: qualified, imported, imported under another name.
+check("${mod.total(1, 2, 3)}", "6", 33)
+check("${total(4, 5)}", "9", 34)
+check("${addUp()}", "0", 35)
+check("${Tags("a", "b").add("c").add().names}", "[\"a\", \"b\", \"c\"]", 36)
+check("${Tags.of("x").names}", "[\"x\"]", 37)
+check("${mod.Tags("q", "r").names}", "[\"q\", \"r\"]", 38)
+
+// Trait requirements: on the class, through a type parameter's bound and on a trait value.
+let counter2 = Counter()
+check("${counter2.put(4)}", "1", 39)
+check("${feed(counter2)}", "4", 40)
+let sink: Sink = counter2
+check("${sink.put(5, 6)}", "6", 41)

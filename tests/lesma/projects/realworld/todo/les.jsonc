@@ -1,0 +1,11 @@
+// A to-do list on the command line, built on the `cli` package. Run by scripts/test_project.sh.
+{
+  "name": "todo",
+  "version": "1.2.0",
+  "description": "Keep a list of things to do",
+  "entry": "src/main.les",
+  "dependencies": {
+    "cli": { "path": "../cli" },
+    "textkit": { "path": "../textkit" },
+  },
+}

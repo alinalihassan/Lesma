@@ -574,6 +574,15 @@ auto AnalysisIndexBuilder::statement(const Statement* stmt, bool inClass) -> voi
           isModuleAlias ? std::optional<IndexedTokenKind>(IndexedTokenKind::Namespace)
                         : std::nullopt);
     }
+  } else if (auto const* reExport = llvm::dyn_cast<ReExport>(stmt)) {
+    // `export Name as Alias`: a use of the imported name; the alias declares the exported one.
+    for (const ImportedNameBinding& binding : reExport->getNames()) {
+      add(binding.name, std::nullopt, binding.nameSpan, false, false, 0U, std::nullopt);
+      if (!binding.alias.empty()) {
+        add(binding.alias, std::nullopt, binding.aliasSpan, false, false,
+            analysis_index_modifier::DECLARATION, std::nullopt);
+      }
+    }
   } else if (auto const* exprStmt = llvm::dyn_cast<ExpressionStatement>(stmt)) {
     expression(exprStmt->getExpression());
   } else if (auto const* ifNode = llvm::dyn_cast<If>(stmt)) {

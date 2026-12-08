@@ -1,0 +1,7 @@
+// Without `...`, a list is one argument: a list<int> is not an int.
+func count(values: int...) -> int {
+  return values.len()
+}
+
+let numbers = [1, 2]
+print(count(numbers))

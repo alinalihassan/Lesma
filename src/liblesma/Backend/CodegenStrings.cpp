@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include <llvm/ADT/STLExtras.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DebugLoc.h>
@@ -426,6 +428,79 @@ auto Codegen::emitBoxedStrLiteralText(llvm::SMRange span, const std::string& tex
   auto out = std::make_unique<Value>("", strClass, boxed);
   out->setArcOwnedValue(true);
   return out;
+}
+
+auto Codegen::emitSourceLocationText(llvm::SMRange span) -> std::unique_ptr<lesma::Value> {
+  lesma::Type* strClass = resolveBuiltinStrClass();
+  if (strClass == nullptr) {
+    throw CodegenError(span, "__caller_location needs the prelude's str");
+  }
+  std::string text = "<unknown>";
+  unsigned const bufferId =
+      span.Start.isValid() ? sourceManager->FindBufferContainingLoc(span.Start) : 0U;
+  if (bufferId != 0U) {
+    auto const [line, column] = sourceManager->getLineAndColumn(span.Start, bufferId);
+    text = fmt::format("{}:{}:{}",
+                       sourceManager->getMemoryBuffer(bufferId)->getBufferIdentifier().str(), line,
+                       column);
+  }
+  return emitBoxedStrLiteralText(span, text, strClass);
+}
+
+auto Codegen::typeHasText(lesma::Type* type) -> bool {
+  llvm::SmallPtrSet<lesma::Type*, 8> visiting;
+  auto hasText = [&](auto&& self, lesma::Type* t) -> bool {
+    t = pointeeOrSelf(t);
+    if (t == nullptr) {
+      return false;
+    }
+    if (t->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32, BaseType::TY_BOOL,
+                    BaseType::TY_STRING}) ||
+        t->isBuiltinStringClass()) {
+      return true;
+    }
+    if (!visiting.insert(t).second) {
+      return true; // a recursive type: written as far as its parts are
+    }
+    auto all = [&](const std::vector<lesma::Type*>& parts) {
+      return llvm::all_of(parts, [&](lesma::Type* part) { return self(self, part); });
+    };
+    bool result = false;
+    if (t->is(BaseType::TY_UNION)) {
+      result = llvm::all_of(t->getUnionMembers(), [&](lesma::Type* member) {
+        return member != nullptr && (member->is(BaseType::TY_NULL) || self(self, member));
+      });
+    } else if (t->is(BaseType::TY_TUPLE)) {
+      result = llvm::all_of(t->getFields(), [&](Field* field) { return self(self, field->type); });
+    } else if (t->is(BaseType::TY_ARRAY)) {
+      result = self(self, t->getElementType());
+    } else if (t->is(BaseType::TY_ENUM) && !classDeclaresOperator(t, "str")) {
+      result = llvm::all_of(t->getEnumVariants(),
+                            [&](EnumVariant* variant) { return all(variant->payloadTypes); });
+    } else if (t->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
+      // Its `str()`; a specialization's (`list<T>.str()`) writes its type arguments.
+      result = classDeclaresOperator(t, "str") && all(t->getSpecializationArgs());
+    }
+    visiting.erase(t);
+    return result;
+  };
+  return hasText(hasText, type);
+}
+
+auto Codegen::emitDescribedText(llvm::SMRange span, std::unique_ptr<lesma::Value> value)
+    -> std::unique_ptr<lesma::Value> {
+  lesma::Type* strClass = resolveBuiltinStrClass();
+  if (strClass == nullptr) {
+    throw CodegenError(span, "__describe needs the prelude's str");
+  }
+  lesma::Type* type = value->getType();
+  if (typeHasText(type)) {
+    return emitInterpolationValueToBoxedStr(span, std::move(value), type, strClass,
+                                            /*quoteStrings=*/true);
+  }
+  lesma::Type* named = pointeeOrSelf(type);
+  return emitBoxedStrLiteralText(span, "<" + (named != nullptr ? named->toString() : "?") + ">",
+                                 strClass);
 }
 
 auto Codegen::getOrCreateStrLiteralFunction(llvm::SMRange span, lesma::Type* strClass)

@@ -1,0 +1,29 @@
+// Of two generic overloads, the one whose parameter is a generic class (`list<E>`) is a better
+// match for such an argument than a bare type parameter (`T`); a non-generic overload is better
+// still.
+class Box<T> {
+  var value: T
+}
+
+func describe<T>(value: T) -> str {
+  return "a value"
+}
+
+func describe<E>(values: list<E>) -> str {
+  return "a list of ${values.len()}"
+}
+
+func describe<T>(box: Box<T>) -> str {
+  return "a box"
+}
+
+func describe(text: str) -> str {
+  return "the text ${text}"
+}
+
+print(describe(1))
+print(describe([1, 2, 3]))
+print(describe(["a"]))
+print(describe(Box<int>(1)))
+print(describe("x"))
+print(describe(3.5))

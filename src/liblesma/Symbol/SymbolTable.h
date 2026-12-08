@@ -32,6 +32,60 @@ class SymbolTable {
       -> bool;
 
 public:
+  /**
+   * The call being resolved, and how it passes a variadic parameter (`xs: T...`, a `list<T>`):
+   * with its arguments one by one, as written (`f(1, 2)`, `f(items)`), which a variadic
+   * function does not take (the typechecker then gathers them into a list and resolves the call
+   * again), or with the list itself (`f(items...)`, or the list the typechecker gathered), which
+   * only a variadic function (or a value of a pack's function type) takes. While one is alive,
+   * overload lookups of functions named like the call (or `new`, for a constructor call) apply
+   * it; other lookups, and every lookup without one, see a variadic parameter as the plain
+   * `list<T>` it is. Nests: a call resolved inside another's arguments has its own.
+   */
+  class VariadicCall {
+  public:
+    VariadicCall(std::string name, bool passesList);
+    ~VariadicCall();
+    VariadicCall(const VariadicCall&) = delete;
+    auto operator=(const VariadicCall&) -> VariadicCall& = delete;
+    VariadicCall(VariadicCall&&) = delete;
+    auto operator=(VariadicCall&&) -> VariadicCall& = delete;
+
+    /** Where the variadic parameter of each variadic function a lookup turned away starts,
+     *  counted in the call's \p argumentCount arguments (a receiver the lookup was given first
+     *  is not one of them), largest first: the splits at which to gather the arguments. */
+    [[nodiscard]] auto rejectedSplits(size_t argumentCount) const -> std::vector<size_t>;
+    /** The call being resolved looks its function up under \p otherName too (an imported
+     *  function's name, for a call through an alias). */
+    static auto alsoNamed(const std::string& otherName) -> void;
+    /** Whether a lookup for the call being resolved turned a variadic function away. */
+    [[nodiscard]] static auto turnedVariadicAway() -> bool;
+    /** Whether a lookup found a variadic function that takes the call's list. */
+    [[nodiscard]] auto matchedVariadic() const -> bool { return matched; }
+
+  private:
+    friend class SymbolTable;
+    std::string name;
+    std::string alias;
+    bool passesList;
+    bool matched = false;
+    VariadicCall* outer;
+    /** Per variadic function turned away: the index of its variadic parameter among the
+     *  lookup's arguments, and how many arguments the lookup had. */
+    llvm::SmallVector<std::pair<size_t, size_t>, 2> rejected;
+    static thread_local VariadicCall* active;
+  };
+
+  /** Whether the call being resolved (VariadicCall) may call \p functionType, a candidate named
+   *  \p name (null: a candidate of the call itself) given \p argumentCount arguments from its
+   *  parameter \p firstFormal on. */
+  [[nodiscard]] static auto variadicCallAdmits(const std::string* name, Type* functionType,
+                                               size_t firstFormal, size_t argumentCount,
+                                               FunctionLookupKind lookupKind) -> bool;
+  /** A lookup for the call being resolved (\p name as for variadicCallAdmits) found
+   *  \p functionType. */
+  static auto noteVariadicCallMatch(const std::string* name, Type* functionType) -> void;
+
   explicit SymbolTable(SymbolTable* parent) : parent(parent) {};
   ~SymbolTable() = default;
 
@@ -66,6 +120,9 @@ public:
   [[nodiscard]] static auto isReachableByBareName(const Value* symbol) -> bool;
   /** The symbol \p name denotes here (a method only through its type, never by bare name). */
   auto lookup(const std::string& name) -> Value*;
+  /** lookup for a name used as a value: a variable or parameter named like a type it shares a
+   * scope with (`let list = ...` at the top level, beside the prelude's `list`) wins. */
+  auto lookupValue(const std::string& name) -> Value*;
   /** Like \c lookup, but returns the \c MODULE_SYMBOL with \c TY_IMPORT if present for \p name,
    *  even when \c lookup would prefer another binding (e.g. an imported variable alias). */
   auto lookupImportModuleSymbol(const std::string& name) -> Value*;
@@ -145,7 +202,9 @@ public:
 private:
   using ActivePairs = llvm::SmallVector<std::pair<Type*, Type*>, 8>;
 
-  static constexpr int RANK_EXACT = 3;
+  static constexpr int RANK_EXACT = 4;
+  /** A generic class or enum (`list<E>`, `Result<T, E>`): more specific than a bare `T`. */
+  static constexpr int RANK_GENERIC_PATTERN = 3;
   static constexpr int RANK_GENERIC = 2;
   static constexpr int RANK_PTR_SUBCLASS = 2;
   static constexpr int RANK_DEFAULTED = 1;

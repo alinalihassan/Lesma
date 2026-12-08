@@ -73,6 +73,7 @@ class LambdaExpr;
 class VarDecl;
 class ForIn;
 class DotOp;
+class PackageGraph;
 class Timer;
 
 struct ImportedSpecializationState {
@@ -164,6 +165,9 @@ struct CodegenProgramState {
   /// Mangled per-import fini symbols; called by the main module in reverse init order.
   std::vector<std::string> pendingModuleFinis;
   std::vector<std::string> importedModules;
+  /// The program's packages (null without a project): symbol names of a registry package's
+  /// modules depend on it (MangleUtils::portableModulePath).
+  std::shared_ptr<const PackageGraph> packageGraph;
   /// One root scope per imported module, so a nested import (B) sees its importer's (A) imports.
   std::vector<std::unique_ptr<SymbolTable>> importedScopes;
   std::vector<ImportedSpecializationState> importedSpecializationStates;
@@ -502,6 +506,8 @@ private:
   bool isAssignment = false;
   bool isJit = false;
   bool isMain = true;
+  /** `main`'s slot for the exit code the `@main` function returned (null without one). */
+  llvm::AllocaInst* programExitCode = nullptr;
   bool emitDebugInfo = false;
   /// An import whose objects come from the stdlib object cache: emit declarations (and the
   /// metadata importers need) but no function bodies.
@@ -550,6 +556,9 @@ private:
   std::unordered_map<unsigned, llvm::DIFile*> diFileByBufferId;
 
 public:
+  /** Called when a program run by the JIT calls `exit` (which ends the process without returning
+   *  to the Driver), before its output is flushed; null: nothing. */
+  static auto setJitExitHook(void (*hook)()) -> void { jitExitHook = hook; }
   /** Codegen lowers a module using the semantic scope and type cache produced
    * by the typechecker. */
   /** \p program is null for the main module (which then owns the program state, with \p imports
@@ -570,6 +579,10 @@ public:
   ~Codegen() override;
   /** Generate every module's IR in full (`-d ir`): the stdlib's prebuilt objects are not used. */
   auto disableStdlibObjectReuse() -> void { programState->stdlibObjectDir.clear(); }
+  /** The program's packages (null without a project); call before run(). */
+  auto setPackageGraph(std::shared_ptr<const PackageGraph> graph) -> void {
+    programState->packageGraph = std::move(graph);
+  }
   /** Keep the names of instructions, arguments and blocks (for `-d ir`); call before run(). */
   auto keepValueNames() -> void {
     theContext->withContextDo([](LLVMContext* ctx) -> void { ctx->setDiscardValueNames(false); });
@@ -723,8 +736,10 @@ protected:
    *  the first time the JIT looks up one of its functions, so importing a module that could call
    *  it (`requests` and libcurl) costs nothing unless the program does. */
   class ExternLibraryGenerator;
-  /** `exit` for JIT-ed programs: flush stdio and _Exit, skipping the compiler's destructors. */
+  /** `exit` for JIT-ed programs: run jitExitHook, flush stdio and _Exit, skipping the compiler's
+   *  destructors. */
   [[noreturn]] static auto exitFromJitProgram(int64_t code) -> void;
+  static inline void (*jitExitHook)() = nullptr;
   /** File of the objects of stdlib module \p canonicalPath imported under \p alias (symbols are
    *  mangled with it) in \c stdlibObjectDir, or nullopt when the stdlib's objects are not used.
    *  Named after the sources it is built from (the module, the prelude and the modules it
@@ -873,6 +888,10 @@ protected:
    *  null, otherwise the payloads are compared. Null when this does not apply. */
   /** Whether \p classTy (or its generic template) declares the method \p operatorName. */
   auto classDeclaresOperator(lesma::Type* classTy, const std::string& operatorName) -> bool;
+  /** Whether an operator method taking \p paramTypes exists in this module's scope or an
+   *  imported module's (a class can reach a module that never imported its own). */
+  auto declaresOperatorFor(const std::string& operatorName,
+                           const std::vector<lesma::Type*>& paramTypes) -> bool;
   /** `a == b` / `!=` on two values of one union type (same member type, equal values). */
   auto emitUnionEquality(const BinaryOp* node, lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;
@@ -1000,6 +1019,8 @@ protected:
                                    lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;
   /** Release the owned result of a call used as a statement (`f()`, `obj.m()`). */
+  /** The `@main` function's result (an `int`, or none) becomes the program's exit code. */
+  auto storeProgramExitCode(const lesma::Value* value) -> void;
   auto releaseDiscardedCallResult(std::unique_ptr<lesma::Value>& result,
                                   const Expression* expression) -> void;
   /** Before a declaration inside a loop stores into its slot, release the previous iteration's
@@ -1047,9 +1068,15 @@ protected:
       -> void;
   [[nodiscard]] static auto runLld(const std::vector<const char*>& args) -> int;
 
-  auto compileModule(llvm::SMRange span, const std::string& filepath, bool isStd,
-                     const std::string& alias, bool importAll, bool importToScope,
+  /** Compiles (or reuses) the module \p filepath (absolute, or relative to this module's file),
+   *  and binds what the import names. */
+  auto compileModule(llvm::SMRange span, const std::string& filepath, const std::string& alias,
+                     bool importAll, bool importToScope,
                      const std::vector<ImportedNameBinding>& importedNames) -> void;
+  /** The program's packages; null without a project. */
+  [[nodiscard]] auto packageGraph() const -> const PackageGraph* {
+    return programState->packageGraph.get();
+  }
   /** \p fn, timed as \p phase of \p file with -t (CodegenImport.cpp). */
   template <typename F>
   auto timedFile(const char* phase, const std::string& file, F&& fn) -> decltype(auto);
@@ -1070,6 +1097,9 @@ protected:
   auto visit(const While* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const ForIn* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Import* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ReExport* node) -> std::unique_ptr<lesma::Value> override;
+  /** The class a method's mangled name names (`m=>Param::new...` -> `Param`); empty if none. */
+  [[nodiscard]] static auto methodClassName(const std::string& mangledMethod) -> std::string;
   auto visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Enum* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Class* node) -> std::unique_ptr<lesma::Value> override;
@@ -1583,6 +1613,16 @@ protected:
                         llvm::function_ref<llvm::Value*()> none) -> llvm::PHINode*;
   auto emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text, lesma::Type* strClass)
       -> std::unique_ptr<lesma::Value>;
+  /** `__caller_location()`: a new `str` (+1), "path:line:column" of \p span. */
+  auto emitSourceLocationText(llvm::SMRange span) -> std::unique_ptr<lesma::Value>;
+  /** `__describe(value)`: a new `str` (+1), the value as an element of a list is written (a
+   *  string quoted), or `<Type>` for a type without text, such as a class without `str()`: what
+   *  the `test` module shows of any value. */
+  auto emitDescribedText(llvm::SMRange span, std::unique_ptr<lesma::Value> value)
+      -> std::unique_ptr<lesma::Value>;
+  /** Whether a value of the concrete type \p type can be written as text (the typechecker's
+   *  rule for string interpolation, on a specialization's types). */
+  auto typeHasText(lesma::Type* type) -> bool;
   /** `ptr __lesma_str_literal(ptr bytes, i64 length)`: a new `str` (+1) holding a copy of a
    *  literal's bytes. One call per literal, instead of the allocations and stores inline: string
    *  literals are everywhere, and each made ~16 instructions for LLVM to compile. */

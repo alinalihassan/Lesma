@@ -73,6 +73,8 @@ class ProgramExit extends Error {
  * @param {(chunk: Uint8Array) => void} [host.stderr]
  * @param {(max: number) => Uint8Array | null} [host.stdin]  up to `max` bytes; null or empty: end of input
  * @param {MemoryFiles} [host.files]  where the program's files live; default: a new MemoryFiles
+ * @param {(fd: number) => boolean} [host.isTerminal]  whether standard stream `fd` (0, 1, 2) is a
+ *   terminal, which is what the program's `isatty` (`os.isTerminal`) answers; default: none is
  * @returns {Promise<{ exitCode: number, trap?: string }>} `trap`: why the program stopped, when it
  *   did not exit by itself (stack overflow, an out-of-bounds access, ...); exitCode is then 134.
  */
@@ -81,6 +83,7 @@ export async function runProgram(program, host = {}) {
   const args = (host.args ?? ['program']).map((arg) => new TextEncoder().encode(`${arg}\0`));
   const out = { 1: host.stdout ?? (() => {}), 2: host.stderr ?? (() => {}) };
   const stdin = host.stdin ?? (() => null);
+  const isTerminal = host.isTerminal ?? (() => false);
   const files = host.files ?? new MemoryFiles();
   // Open files by descriptor (3 and up): the whole content, written back when the file closes.
   const open = new Map();
@@ -232,9 +235,13 @@ export async function runProgram(program, host = {}) {
       return ERRNO_SUCCESS;
     },
     fd_fdstat_get(fd, statPtr) {
-      // The standard streams are character devices, the rest regular files.
+      // A standard stream is a character device when it is a terminal (libc's isatty asks for
+      // one), else of unknown type (a pipe, a file, a page); the rest are regular files.
       bytes(statPtr, 24).fill(0);
-      view.setUint8(Number(statPtr), fd <= 2 ? 2 : 4);
+      const CHARACTER_DEVICE = 2;
+      const REGULAR_FILE = 4;
+      const type = fd > 2 ? REGULAR_FILE : isTerminal(fd) ? CHARACTER_DEVICE : 0;
+      view.setUint8(Number(statPtr), type);
       return fd <= 2 || open.has(fd) ? ERRNO_SUCCESS : ERRNO_BADF;
     },
     random_get(ptr, len) {

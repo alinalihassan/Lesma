@@ -1,0 +1,4 @@
+// `@main` in an imported module is an error that says why.
+import "main_in_module/helper.les"
+
+print(helper.one())

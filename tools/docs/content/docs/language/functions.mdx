@@ -82,6 +82,53 @@ greet("Ada", "Hi", 2)
 
 A default is evaluated again at every call that uses it, so a default list or object is never shared between calls. Methods and constructors take defaults the same way.
 
+### Variadic parameters
+
+A last parameter written `name: T...` takes any number of arguments, none included. Inside the function it is a `list<T>`:
+
+```les
+func total(prices: float...) -> float {
+  var sum = 0.0
+  for price in prices {
+    sum += price
+  }
+  return sum
+}
+
+print(total(1.5, 2.25, 4))
+print(total())
+
+let cart = [9.99, 0.01]
+print(total(cart...))
+```
+
+To pass the elements of a list you already have, spread it with `...` as the last argument, as `total(cart...)` does. Without `...`, a list is one argument like any other: `total(cart)` is an error, since a `list<float>` is not a `float`.
+
+The parameters before the variadic one are passed as usual, and a generic `T...` takes its type from the arguments:
+
+```les
+func log(level: str, parts: str...) {
+  print("[${level}] ${" ".join(parts)}")
+}
+
+func largest<T>(first: T, rest: T...) -> T {
+  var best = first
+  for value in rest {
+    if value > best {
+      best = value
+    }
+  }
+  return best
+}
+
+log("info", "server", "started")
+log("warn", "disk", "almost", "full")
+print(largest(3, 11, 7))
+print(largest("pear", "fig", "plum"))
+```
+
+Methods and constructors take variadic parameters too (`Vec(1, 2, 3)` for `func new(values: int...)`), and so does a function stored in a variable. The arguments have the element's type, so number literals fit it as they would a plain parameter (`bytes(1, 2, 255)` for `bytes: uint8...`), and a union element type (`items: int | str...`) takes a mix. When an overload without a variadic parameter takes the arguments as written, it is the one called. A variadic parameter has no default: without arguments it is an empty list.
+
 ## Return values
 
 `return value` ends the function and hands the value back. The compiler checks that every path through a function with a return type ends in a `return` ("Non-void function may reach end without returning").
@@ -208,6 +255,31 @@ func applyTwice(f: func(int) -> int, x: int) -> int {
 
 print(applyTwice(double, 5))
 ```
+
+### Optional functions
+
+A function that may be missing, such as a callback nobody set, has an optional function type. Write the function type in parentheses: `(func(int) -> int)?`. Without them, `func(int) -> int?` is a function that returns an `int?`. Like any optional, check it for `null` before you call it:
+
+```les
+class Button {
+  let label: str
+  var onClick: (func(str) -> int)? = null
+
+  func click() -> int {
+    if self.onClick == null {
+      return 0
+    }
+    return self.onClick(self.label)
+  }
+}
+
+let ok = Button("OK")
+print(ok.click())
+ok.onClick = func(label: str) -> int => label.len()
+print(ok.click())
+```
+
+A function type can be a member of any union (`int | (func() -> int)`), and a type parameter can stand for a function type (`Box<func(int) -> int>`).
 
 ## Lambdas
 

@@ -707,6 +707,10 @@ auto Codegen::reportUsedUncompilableSpecializations() -> void {
 }
 
 auto Codegen::exitFromJitProgram(int64_t code) -> void {
+  std::fflush(nullptr); // the program's output first, then what the hook reports
+  if (jitExitHook != nullptr) {
+    jitExitHook();
+  }
   std::fflush(nullptr);
   std::_Exit(static_cast<int>(code));
 }
@@ -1398,8 +1402,8 @@ auto Codegen::run() -> void {
   // The prelude does not import itself.
   if (!Stdlib::isPrelude(filename)) {
     for (const auto& moduleName : implicitStdlibModules) {
-      compileModule(llvm::SMRange(), Stdlib::modulePath(moduleName), true, std::string(moduleName),
-                    true, true, {});
+      compileModule(llvm::SMRange(), Stdlib::modulePath(moduleName), std::string(moduleName), true,
+                    true, {});
     }
   }
 
@@ -1553,7 +1557,11 @@ auto Codegen::run() -> void {
     builder->CreateBr(returnBlock);
     builder->SetInsertPoint(returnBlock);
   }
-  builder->CreateRet(ConstantInt::getSigned(builder->getInt64Ty(), 0));
+  // The program's exit code: what its `@main` function returned, else 0.
+  builder->CreateRet(programExitCode != nullptr
+                         ? static_cast<llvm::Value*>(builder->CreateLoad(
+                               builder->getInt64Ty(), programExitCode, "exit.code"))
+                         : ConstantInt::getSigned(builder->getInt64Ty(), 0));
   popArcOwnedSlotFrame(false);
 
   finalizeDebugMetadata();
@@ -1890,10 +1898,14 @@ auto Codegen::importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn
   llvm::Module& dest = *destFn.getParent();
   llvm::SmallPtrSet<const llvm::GlobalValue*, 16> referenced;
   collectReferencedGlobals(srcFn, referenced);
+  // By name: a pointer set's order differs from run to run, and the declarations made below
+  // follow it, so the program's IR (and its object-cache key) would differ every run.
+  std::vector<const llvm::GlobalValue*> inNameOrder(referenced.begin(), referenced.end());
+  std::ranges::sort(inNameOrder, {}, [](const llvm::GlobalValue* gv) { return gv->getName(); });
   llvm::ValueToValueMapTy vmap;
   // Map every global the body uses into the program first; give up on anything that cannot be
   // referenced from another module (local functions, non-constant local data, aliases).
-  for (const llvm::GlobalValue* gv : referenced) {
+  for (const llvm::GlobalValue* gv : inNameOrder) {
     if (const auto* fn = llvm::dyn_cast<llvm::Function>(gv)) {
       if (fn->hasLocalLinkage()) {
         return false;

@@ -273,6 +273,7 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     copy->setGenericParams(type->getGenericParams());
     copy->setGenericParamTraitBounds(type->getGenericParamTraitBounds());
     copy->setVarArgs(type->isVarArgs());
+    copy->setVariadic(type->isVariadic());
     break;
   case BaseType::TY_UNION: {
     std::vector<Type*> members;
@@ -302,7 +303,10 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
   case BaseType::TY_TRAIT_EXISTENTIAL:
     copy = cacheType(std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr));
     copy->setDisplayName(type->getDisplayName());
+    copy->setDeclarationSpan(type->getDeclarationSpan());
+    copy->setDeclarationFilePath(type->getDeclarationFilePath());
     importedTypeCopies[type] = copy;
+    registerTraitOfType(copy);
     if (auto envIt = specializedTraitExistentialEnv.find(type);
         envIt != specializedTraitExistentialEnv.end()) {
       auto envCopy = materializeImportedEnv(envIt->second);
@@ -806,6 +810,7 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
     funcType->setGenericParams(t->getGenericParams());
     funcType->setGenericParamTraitBounds(t->getGenericParamTraitBounds());
     funcType->setVarArgs(t->isVarArgs());
+    funcType->setVariadic(t->isVariadic());
     return cacheType(std::move(funcType));
   }
   if (t->is(BaseType::TY_TUPLE)) {
@@ -1483,6 +1488,15 @@ auto Typechecker::resolvePackSpread(std::unique_ptr<lesma::Value>& result, const
   // A pack bound to its tuple: the function type takes the elements (see FUNC_TYPE).
   if (pack != nullptr && pack->is(BaseType::TY_TUPLE)) {
     return pack;
+  }
+  if (node->getType() != TokenType::CUSTOM_TYPE || !node->getTypeArgs().empty() ||
+      (pack != nullptr && !pack->is(BaseType::TY_GENERIC))) {
+    // `func(xs: int...)` as a lambda, `func(int...)` as a type: only a named function has a
+    // variadic parameter.
+    throw TypeCheckError(node->getSpan(),
+                         "`{0}...` spreads a pack, and `{0}` is a type: a variadic parameter "
+                         "(`xs: {0}...`) belongs to a named function (`func f(xs: {0}...)`)",
+                         node->getName());
   }
   if (pack == nullptr || !pack->is(BaseType::TY_GENERIC) || !pack->isPack()) {
     throw TypeCheckError(node->getSpan(),

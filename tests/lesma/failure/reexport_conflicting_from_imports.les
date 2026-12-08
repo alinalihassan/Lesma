@@ -1,0 +1,5 @@
+// Two different classes named `Param` imported by name into one file: an error.
+from "reexport/other.les" import Param
+from "../success/reexport/api.les" import Param
+
+print(Param("x").name)

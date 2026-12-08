@@ -204,6 +204,21 @@ exit(0)
 print("never printed")
 ```
 
+A program that does its work in a function can return the code from it instead: mark the function with [`@main`](/docs/language/decorators#main) and the program runs it after its top-level code and exits with what it returns.
+
+```les
+@main
+func run() -> int {
+  let arguments = args()
+  if arguments.len() > 5 {
+    eprint("too many arguments")
+    return 2
+  }
+  print("${arguments.len()} arguments")
+  return 0
+}
+```
+
 ## See also
 
 - [Strings](/docs/guides/strings) for interpolation, padding and number parsing.

@@ -1,0 +1,16 @@
+// A union with a function member, narrowed by `is`.
+func pick(n: int) -> int | (func() -> int) {
+  if n > 0 {
+    return n
+  }
+  let c = 41
+  return func() -> int => c + 1
+}
+for n in [1, 0] {
+  let v = pick(n)
+  if v is int {
+    print("int ${v}")
+  } else {
+    print("func ${v()}")
+  }
+}

@@ -1,0 +1,18 @@
+// An assignment in a `match` arm inside the loop body counts too.
+func f() -> int {
+  var v: str? = null
+  v = "a"
+  var total = 0
+  for i in [1, 2] {
+    total += v.len()
+    match i {
+      1 => {
+        v = null
+      }
+      _ => {}
+    }
+  }
+  return total
+}
+
+print(f())

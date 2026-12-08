@@ -100,6 +100,11 @@ public:
   auto operator=(Value&&) -> Value& = default;
 
   [[nodiscard]] auto getName() const -> std::string { return name; }
+  /** The name it is declared with: getName(), except for a copy a module re-exports under
+   * another name (`export first as head`). */
+  [[nodiscard]] auto getDeclaredName() const -> std::string {
+    return declaredName.empty() ? name : declaredName;
+  }
   [[nodiscard]] auto getMangledName() const -> std::string { return mangledName; }
   [[nodiscard]] auto getLlvmValue() const -> llvm::Value* { return llvmValue; }
   [[nodiscard]] auto getMutability() const -> bool { return mutableVar; }
@@ -127,6 +132,21 @@ public:
 
   auto setLlvmValue(llvm::Value* value) -> void { llvmValue = value; }
   auto setName(const std::string& value) -> void { name = value; }
+  /** For a copy a module re-exports (`export Name`): the module it was imported from and its
+   * name there; empty otherwise. */
+  [[nodiscard]] auto getReExportSource() const -> const std::pair<std::string, std::string>& {
+    return reExportSource;
+  }
+  auto setReExportSource(std::string path, std::string sourceName) -> void {
+    reExportSource = {std::move(path), std::move(sourceName)};
+  }
+  /** Renames a re-exported copy, keeping the name it is declared with (getDeclaredName). */
+  auto renameAsReExport(const std::string& exported) -> void {
+    if (exported != name) {
+      declaredName = getDeclaredName();
+      name = exported;
+    }
+  }
   auto setMangledName(const std::string& value) -> void { mangledName = value; }
   auto setType(Type* value) -> void {
     // Re-setting the owned type must not free it (callers may pass back getType()).
@@ -248,6 +268,8 @@ private:
   // For functions
   bool exported = false;
   bool calledFromGenericCode = false;
+  std::string declaredName;
+  std::pair<std::string, std::string> reExportSource;
   // For classes
   lesma::Value* constructor = nullptr;
   const void* genericClassTemplate = nullptr;

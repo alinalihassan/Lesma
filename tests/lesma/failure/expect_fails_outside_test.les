@@ -1,0 +1,5 @@
+// A failed check outside a test ends the program with exit code 1.
+from test import expect
+
+expect(1 + 1).toBe(3)
+print("not reached")

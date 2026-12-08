@@ -1,0 +1,7 @@
+// A library: no entry file, a `lib` and one export. src/internal.les is private to it.
+{
+  "name": "utils",
+  "version": "1.0.0",
+  "lib": "src/lib.les",
+  "exports": { "text": "src/text.les" },
+}

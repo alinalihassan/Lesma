@@ -1,0 +1,6 @@
+// `export Name` belongs at the top level.
+from "../success/reexport/shapes.les" import wrap
+
+func f() {
+  export wrap
+}

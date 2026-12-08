@@ -130,7 +130,12 @@ class Type : public DeclarationSite {
   std::vector<std::unique_ptr<Field>> fields;
   /** For TY_CLASS: static `let`/`var` (not part of instance layout). */
   std::vector<std::unique_ptr<Field>> staticFields;
+  /** C's variable arguments (`func extern printf(format: cstr, ...)`). */
   bool varArgs = false;
+  /** For TY_FUNCTION: the last parameter is variadic (`xs: T...`), a `list<T>` that a call fills
+   *  with its remaining arguments (see SymbolTable::VariadicCall). Not part of the type's
+   *  identity: a variable of type `func(list<T>)` may hold the function. */
+  bool variadic = false;
   bool signedInt = true;
   /** For TY_INT when LLVM type is not yet set: 0 means default width (64). */
   std::uint16_t intWidth = 0;
@@ -200,6 +205,7 @@ public:
     return genericParams;
   }
   [[nodiscard]] auto isVarArgs() const -> bool { return varArgs; }
+  [[nodiscard]] auto isVariadic() const -> bool { return variadic; }
   [[nodiscard]] auto isSigned() const -> bool { return signedInt; }
   /** Resolved integer width for TY_INT (defaults to 64 for plain `int`). */
   [[nodiscard]] auto getIntWidth() const -> unsigned {
@@ -293,6 +299,7 @@ public:
     classVtableMethodOrder = std::move(order);
   }
   auto setVarArgs(bool value) -> void { varArgs = value; }
+  auto setVariadic(bool value) -> void { variadic = value; }
   auto addField(std::unique_ptr<Field> field) -> void { fields.push_back(std::move(field)); }
   auto addStaticField(std::unique_ptr<Field> field) -> void {
     staticFields.push_back(std::move(field));
@@ -343,17 +350,36 @@ public:
   }
 
   [[nodiscard]] auto toString() const -> std::string {
+    if (baseType == BaseType::TY_FUNCTION) {
+      // As written in source: `func(int, str) -> bool`, `func()` without a result. Objects are
+      // passed by pointer, which the source does not spell (`func(str)`, not `func(*str)`).
+      auto spelled = [](Type const* type) -> Type const* {
+        return type != nullptr && type->is(BaseType::TY_PTR) && type->elementType != nullptr &&
+                       type->elementType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})
+                   ? type->elementType
+                   : type;
+      };
+      std::string result =
+          "func(" +
+          joinTypeNames(fields, ", ",
+                        [&](const auto& field) -> Type const* { return spelled(field->type); }) +
+          ")";
+      if (returnType != nullptr && !returnType->is(BaseType::TY_VOID)) {
+        result += " -> " + spelled(returnType)->toString();
+      }
+      return result;
+    }
     std::string result = baseName();
     if (elementType != nullptr && baseType != BaseType::TY_PTR) {
       result += "<" + elementType->toString() + ">";
     }
     if (!fields.empty() &&
         !isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TUPLE, BaseType::TY_UNION})) {
-      result += baseType == BaseType::TY_FUNCTION ? " ( " : " { ";
+      result += " { ";
       for (const auto& field : fields) {
         result += field->name + ": " + field->type->toString() + "; ";
       }
-      result += baseType == BaseType::TY_FUNCTION ? ")" : "}";
+      result += '}';
     }
     if (returnType != nullptr) {
       result += " -> " + returnType->toString();
@@ -578,10 +604,18 @@ private:
           nonNullMember = member;
         }
         if (sawNullMember && nonNullMember != nullptr) {
-          return nonNullMember->toString() + "?";
+          return nonNullMember->is(BaseType::TY_FUNCTION) ? "(" + nonNullMember->toString() + ")?"
+                                                          : nonNullMember->toString() + "?";
         }
       }
-      return joinTypeNames(unionMembers, " | ", [](Type* member) -> Type* { return member; });
+      std::string joined;
+      for (Type* member : unionMembers) {
+        std::string const name = member != nullptr ? member->toString() : "?";
+        joined +=
+            (joined.empty() ? "" : " | ") +
+            (member != nullptr && member->is(BaseType::TY_FUNCTION) ? "(" + name + ")" : name);
+      }
+      return joined;
     }
     }
     return {};

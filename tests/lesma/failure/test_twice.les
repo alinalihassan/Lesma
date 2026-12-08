@@ -1,0 +1,3 @@
+@test
+@test.skip
+func adds() {}

@@ -3,7 +3,7 @@ import os
 
 let root = fs.join(os.tempDir(), "lesma-fs-test-${os.pid()}")
 fs.removeAll(root)
-if not fs.mkdirs(fs.join([root, "a", "b"])) {
+if not fs.mkdirs(fs.join(root, "a", "b")) {
   exit(1)
 }
 if not fs.isDir(root) or fs.isFile(root) or not fs.exists(root) {
@@ -23,11 +23,11 @@ if lines is null or lines.len() != 3 or lines[2] != "three" {
 if fs.size(notes) ?? -1 != 13 or not fs.isFile(notes) {
   exit(6)
 }
-let copied = fs.join([root, "a", "copy.txt"])
+let copied = fs.join(root, "a", "copy.txt")
 if not fs.copy(notes, copied) or fs.readText(copied) ?? "" != "one\ntwo\nthree" {
   exit(7)
 }
-let moved = fs.join([root, "a", "b", "moved.txt"])
+let moved = fs.join(root, "a", "b", "moved.txt")
 if not fs.move(copied, moved) or fs.exists(copied) or not fs.exists(moved) {
   exit(8)
 }

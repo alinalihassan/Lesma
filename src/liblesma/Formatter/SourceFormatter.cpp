@@ -136,6 +136,9 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
     if (escape != std::end(Lexer::STRING_ESCAPES) && ch != '\'') {
       escaped += '\\';
       escaped += escape->first;
+    } else if ((static_cast<unsigned char>(ch) < 0x20U && ch != '\n') || ch == '\x7F') {
+      // Other control bytes are written as `\xHH`, so the output has none.
+      escaped += fmt::format("\\x{:02x}", static_cast<unsigned char>(ch));
     } else {
       escaped.push_back(ch);
     }
@@ -148,14 +151,17 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
 }
 
 [[nodiscard]] auto formatImportTarget(const Import* node) -> std::string {
-  if (node->isStd()) {
-    return getBasename(node->getFilePath());
+  if (node->isModuleName()) {
+    return node->getTarget();
   }
-  return quoteString(node->getFilePath());
+  return quoteString(node->getTarget());
 }
 
 [[nodiscard]] auto defaultImportAlias(const Import* node) -> std::string {
-  return getBasename(node->getFilePath());
+  if (node->isModuleName()) {
+    return node->getTarget().substr(node->getTarget().rfind('.') + 1);
+  }
+  return getBasename(node->getTarget());
 }
 
 [[nodiscard]] auto docText(std::string value) -> Doc {
@@ -501,11 +507,14 @@ private:
     return true;
   }
 
-  /** An operand of an infix operator. A cast keeps its parentheses, which the parser does not need
-   *  (`(n as int) % 3`): languages disagree on how tightly `as` binds. */
+  /** An operand of an infix operator. A cast written in parentheses keeps them, which the parser
+   *  does not need (`(n as int) % 3`): languages disagree on how tightly `as` binds. One written
+   *  without them is left so (`n as int % 3`). */
   [[nodiscard]] auto formatInfixOperand(const Expression* operand, Precedence level,
                                         bool typeFollows) -> Doc {
-    return formatExpression(operand, llvm::isa<CastOp>(operand) ? Precedence::Primary : level,
+    const auto* cast = llvm::dyn_cast<CastOp>(operand);
+    return formatExpression(operand,
+                            cast != nullptr && cast->isParenthesized() ? Precedence::Primary : level,
                             typeFollows);
   }
 
@@ -588,6 +597,14 @@ private:
     switch (node->getKind()) {
     case ASTKind::Import:
       return formatImport(llvm::cast<Import>(node));
+    case ASTKind::ReExport: {
+      std::vector<Doc> names;
+      for (const ImportedNameBinding& binding : llvm::cast<ReExport>(node)->getNames()) {
+        names.push_back(docText(binding.alias.empty() ? binding.name
+                                                      : binding.name + " as " + binding.alias));
+      }
+      return docs({docText("export "), docJoin(docText(", "), names)});
+    }
     case ASTKind::TypeAlias: {
       auto const* typeAlias = llvm::cast<TypeAlias>(node);
       return docs({docText(typeAlias->isExported() ? "export type " : "type "),
@@ -952,7 +969,13 @@ private:
     std::vector<Doc> docsOut;
     for (const Parameter* parameter : parameters) {
       std::vector<Doc> parts{docText(parameter->name)};
-      if (parameter->type != nullptr) {
+      if (parameter->variadic && parameter->type != nullptr &&
+          parameter->type->getTypeArgs().size() == 1U) {
+        // `xs: T...`, which the parser holds as `list<T>`.
+        parts.push_back(docText(": "));
+        parts.push_back(formatType(parameter->type->getTypeArgs()[0]));
+        parts.push_back(docText("..."));
+      } else if (parameter->type != nullptr) {
         parts.push_back(docText(": "));
         parts.push_back(formatType(parameter->type.get()));
       }
@@ -1000,14 +1023,22 @@ private:
       return formatTuple(formatTypes(type->getParams()));
     case TokenType::UNION_TYPE: {
       auto arms = type->getParams();
+      // A function member is parenthesized: `(func() -> int)?` is an optional function,
+      // `func() -> int?` a function returning an optional.
+      auto formatArm = [this](const TypeExpr* arm) -> Doc {
+        Doc doc = formatType(arm);
+        return arm->getType() == TokenType::FUNC_TYPE ? docs({docText("("), doc, docText(")")})
+                                                      : doc;
+      };
       // `T | null` (in either order) is written `T?`.
       if (arms.size() == 2U) {
         bool const firstIsNull = arms[0]->getType() == TokenType::NIL;
         if (firstIsNull != (arms[1]->getType() == TokenType::NIL)) {
-          return docs({formatType(arms[firstIsNull ? 1 : 0]), docText("?")});
+          return docs({formatArm(arms[firstIsNull ? 1 : 0]), docText("?")});
         }
       }
-      return docJoin(docText(" | "), formatTypes(arms));
+      return docJoin(docText(" | "),
+                     mapDocs(arms, [&](const auto& arm) { return formatArm(&*arm); }));
     }
     default:
       return docText(type->getName());
@@ -1136,6 +1167,12 @@ private:
 
   [[nodiscard]] auto formatLiteral(const Literal* literal) -> Doc {
     if (literal->getType() == TokenType::STRING) {
+      // A string keeps its escapes as written (`\x1b`, `\e` and `\u{1b}` are the same value).
+      llvm::SMRange const span = literal->getSpan();
+      if (span.isValid() && span.End.getPointer() - span.Start.getPointer() >= 2 &&
+          span.Start.getPointer()[0] == '"' && span.End.getPointer()[-1] == '"') {
+        return docText(std::string(span.Start.getPointer(), span.End.getPointer()));
+      }
       return docText(quoteString(literal->getValue()));
     }
     if (literal->getType() == TokenType::INTEGER || literal->getType() == TokenType::DOUBLE) {
@@ -1156,9 +1193,14 @@ private:
   [[nodiscard]] auto formatStringInterpolation(const StringInterpolation* interpolation) -> Doc {
     std::string rendered = "\"";
     std::vector<std::string> const& chunks = interpolation->getChunks();
+    std::vector<std::string> const& written = interpolation->getWrittenChunks();
+    bool const keepWritten = written.size() == chunks.size();
+    auto chunkText = [&](size_t i) {
+      return keepWritten ? written[i] : escapeString(chunks[i]);
+    };
     auto exprs = interpolation->getExprs();
     for (size_t i = 0; i < exprs.size(); ++i) {
-      rendered += escapeString(chunks[i]);
+      rendered += chunkText(i);
       rendered += "${";
       rendered +=
           lesma::pretty::layout(formatExpression(exprs[i]), clampWidth(INTERPOLATION_FLAT_WIDTH));
@@ -1167,7 +1209,7 @@ private:
       }
       rendered += "}";
     }
-    rendered += escapeString(chunks.back());
+    rendered += chunkText(chunks.size() - 1);
     rendered += "\"";
     return docText(rendered);
   }

@@ -1,0 +1,6 @@
+// A name declared in this file is exported with `export` on its declaration.
+func helper() -> int {
+  return 1
+}
+
+export helper

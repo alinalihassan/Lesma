@@ -145,6 +145,33 @@ Reaching an unexported function or class from another file is a compile error:
 `geometry.squareRoot(2.0)` reports "Function 'squareRoot' is not exported by module `geometry`", and
 `from "geometry.les" import squareRoot` reports "`squareRoot` is not exported by `geometry`".
 
+### Re-exporting imported names
+
+A library split across files can still offer one module to import. Import the names as usual, then
+`export` them without a declaration; `as` gives one another name:
+
+```les nocheck
+// cli.les: the library's public module
+from "param.les" import Param, Kind
+from "text.les" import wrap
+
+export Param, Kind
+export wrap as wrapText
+```
+
+Code that imports `cli` sees these names exactly as if `cli` declared them: `cli.Param("verbose")`,
+`from cli import Param`, `cli.Param` in a type annotation, `cli.Kind.Flag` in a `match`, and
+`from cli import *`. They are the same declarations, not copies: a `Param` from `cli` and one from
+`param.les` are the same type, and importing it through both modules into one file is not a conflict
+(two *different* declarations imported under one name are). Classes, enums, traits, type aliases,
+functions (every overload, generic ones too) and module variables can be re-exported; reading or
+assigning a re-exported `var` reaches the one variable. A module can re-export what another one
+re-exported, including names from the standard library or a dependency.
+
+`export Name` only takes names you imported: a name declared in the same file is exported with
+`export` on its declaration, and a module (`import "param.les" as param`) cannot be exported, only the
+names you import from it.
+
 ## Module-level code and globals
 
 A module's top-level statements run once, when the program starts, before the code of the module

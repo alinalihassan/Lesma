@@ -1,0 +1,27 @@
+// A module with variadic functions and a variadic constructor, used by variadic_parameters.les.
+export func total(values: int...) -> int {
+  var sum = 0
+  for value in values {
+    sum += value
+  }
+  return sum
+}
+
+export class Tags {
+  var names: list<str>
+
+  func new(names: str...) {
+    self.names = names
+  }
+
+  func add(more: str...) -> Tags {
+    for name in more {
+      self.names.push(name)
+    }
+    return self
+  }
+
+  static func of(names: str...) -> Tags {
+    return Tags(names...)
+  }
+}
