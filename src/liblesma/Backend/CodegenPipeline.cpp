@@ -410,6 +410,9 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_str_concat2", &__lesma_rt_str_concat2);
   registerRt("__lesma_rt_str_from_i64", &__lesma_rt_str_from_i64);
   registerRt("__lesma_rt_float_text", &__lesma_rt_float_text);
+  registerRt("__lesma_rt_float_text_len", &__lesma_rt_float_text_len);
+  registerRt("__lesma_rt_json_scan", &__lesma_rt_json_scan);
+  registerRt("__lesma_rt_json_number", &__lesma_rt_json_number);
   registerRt("__lesma_rt_hash_blocks", &__lesma_rt_hash_blocks);
   registerRt("__lesma_rt_crc32", &__lesma_rt_crc32);
   registerRt("__lesma_rt_float32_text", &__lesma_rt_float32_text);

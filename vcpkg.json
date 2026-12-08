@@ -29,6 +29,10 @@
     {
       "name": "highway",
       "platform": "!emscripten"
+    },
+    {
+      "name": "fast-float",
+      "platform": "!emscripten"
     }
   ],
   "features": {

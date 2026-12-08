@@ -57,6 +57,10 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   StrRtNew,
   HashRtBlocks,
   HashRtCrc32,
+  JsonRtScan,
+  JsonRtNumber,
+  FloatText,
+  IntText,
   StrRtToLower,
   StrRtToUpper,
   StrRtIsDigit,
@@ -118,6 +122,10 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__str_rt_new", BuiltinIntrinsicKind::StrRtNew},
       {"__hash_rt_blocks", BuiltinIntrinsicKind::HashRtBlocks},
       {"__hash_rt_crc32", BuiltinIntrinsicKind::HashRtCrc32},
+      {"__json_rt_scan", BuiltinIntrinsicKind::JsonRtScan},
+      {"__json_rt_number", BuiltinIntrinsicKind::JsonRtNumber},
+      {"__float_text", BuiltinIntrinsicKind::FloatText},
+      {"__int_text", BuiltinIntrinsicKind::IntText},
       {"__str_rt_tolower", BuiltinIntrinsicKind::StrRtToLower},
       {"__str_rt_toupper", BuiltinIntrinsicKind::StrRtToUpper},
       {"__str_rt_is_digit", BuiltinIntrinsicKind::StrRtIsDigit},
@@ -457,6 +465,80 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                                 {builder->getInt64Ty(), builder->getPtrTy(), builder->getInt64Ty()});
     return std::make_unique<Value>(
         "", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2]}));
+  }
+  case BuiltinIntrinsicKind::JsonRtScan: {
+    // The first byte a JSON string cannot hold as it is, at or after the position; -1 where
+    // there is no runtime (the json module then scans in Lesma).
+    expectArgs(3U, "__json_rt_scan expects (cstr, int, int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-1));
+    }
+    auto rtFn =
+        runtimeFunction("__lesma_rt_json_scan", builder->getInt64Ty(),
+                        {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
+    }
+    return std::make_unique<Value>(
+        "", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2]}));
+  }
+  case BuiltinIntrinsicKind::JsonRtNumber: {
+    // The JSON number at the position (see __lesma_rt_json_number); -100 where there is no
+    // runtime (the json module then reads it in Lesma).
+    expectArgs(5U, "__json_rt_number expects (cstr, int, int, *float, *int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-100));
+    }
+    auto rtFn = runtimeFunction("__lesma_rt_json_number", builder->getInt64Ty(),
+                                {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty(),
+                                 builder->getPtrTy(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::ModRef));
+    }
+    return std::make_unique<Value>(
+        "", intTy,
+        builder->CreateCall(
+            rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3], paramsLLVM[4]}));
+  }
+  case BuiltinIntrinsicKind::FloatText: {
+    // Writes the text "${x}" gives a float into the FLOAT_TEXT_BUFFER_SIZE bytes at `out`, with a
+    // 0 after it, and is its length: what a writer needs to put the text in place.
+    expectArgs(2U, "__float_text expects (cstr, float)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    llvm::Value* x = paramsLLVM[1];
+    if (x->getType()->isFloatTy()) {
+      x = builder->CreateFPExt(x, builder->getDoubleTy());
+    }
+    if (!targetIsWasm()) {
+      auto rtFn = runtimeFunction("__lesma_rt_float_text_len", builder->getInt64Ty(),
+                                  {builder->getPtrTy(), builder->getDoubleTy()});
+      return std::make_unique<Value>("", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], x}));
+    }
+    builder->CreateCall(getOrCreateFloatTextFunction(false), {paramsLLVM[0], x});
+    llvm::FunctionCallee strlenFn = theModule->getOrInsertFunction(
+        "strlen", llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy()}, false));
+    return std::make_unique<Value>("", intTy, builder->CreateCall(strlenFn, {paramsLLVM[0]}));
+  }
+  case BuiltinIntrinsicKind::IntText: {
+    // Writes the decimal text of an int at `out` (at most 20 bytes, no 0 after it) and is its
+    // length; -1 where there is no runtime.
+    expectArgs(2U, "__int_text expects (cstr, int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-1));
+    }
+    auto rtFn = runtimeFunction("__lesma_rt_i64_to_chars", builder->getInt64Ty(),
+                                {builder->getPtrTy(), builder->getInt64Ty()});
+    return std::make_unique<Value>("", intTy,
+                                   builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1]}));
   }
   case BuiltinIntrinsicKind::StrRtNew: {
     // A str holding a copy of `len` bytes: object and bytes in one block (the runtime's slab for

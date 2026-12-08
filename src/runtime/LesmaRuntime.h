@@ -36,7 +36,13 @@ auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t;
 // bits, 64-byte blocks), SHA-256 (8 x 32, 64) or SHA-512 (8 x 64, 128), with the algorithm's
 // round constants at `constants` (unused for SHA-1). Returns 0, having done nothing, when this
 // CPU has no instructions for it: the caller then uses its own code.
-enum : int64_t { LESMA_RT_HASH_SHA1 = 1, LESMA_RT_HASH_SHA256 = 2, LESMA_RT_HASH_SHA512 = 3 };
+// MD5 (4 x 32, 64-byte blocks) has no instructions: it is portable C, on every native target.
+enum : int64_t {
+  LESMA_RT_HASH_SHA1 = 1,
+  LESMA_RT_HASH_SHA256 = 2,
+  LESMA_RT_HASH_SHA512 = 3,
+  LESMA_RT_HASH_MD5 = 4
+};
 auto __lesma_rt_hash_blocks(int64_t kind, void* state, const void* constants, const char* data,
                             int64_t blocks) noexcept -> uint8_t;
 // The CRC-32 register (IEEE polynomial; the caller inverts before and after) after `len` bytes.
@@ -45,6 +51,8 @@ auto __lesma_rt_crc32(int64_t crc, const char* data, int64_t len) noexcept -> in
 // --- Shortest round-trip float text (Dragonbox), into a 32-byte buffer ---
 auto __lesma_rt_float_text(char* out, double x) noexcept -> void;
 auto __lesma_rt_float32_text(char* out, double x) noexcept -> void;
+// The same text as __lesma_rt_float_text; returns its length.
+auto __lesma_rt_float_text_len(char* out, double x) noexcept -> int64_t;
 
 // --- Single-allocation inline `str` constructors ---
 auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcept -> void*;
@@ -94,5 +102,19 @@ auto __lesma_rt_swiss_rebuild_i64(void* ctrlBuf, void* slotsBuf, const int64_t* 
                                   int64_t cap) noexcept -> void;
 auto __lesma_rt_swiss_rebuild_str(void* ctrlBuf, void* slotsBuf, const void* const* keyStrs,
                                   int64_t n, int64_t cap) noexcept -> void;
+
+// --- JSON kernels ---
+// The index of the first quote, backslash or control character at or after `pos`, else `len`.
+auto __lesma_rt_json_scan(const char* s, int64_t len, int64_t pos) noexcept -> int64_t;
+// The JSON number at `pos`: end * 2 + 1 for a float (*outFloat), end * 2 for an int (*outInt,
+// clamped to the int range), or one of these errors.
+enum : int64_t {
+  LESMA_RT_JSON_BAD_NUMBER = -1,
+  LESMA_RT_JSON_LEADING_ZERO = -2,
+  LESMA_RT_JSON_BAD_FRACTION = -3,
+  LESMA_RT_JSON_BAD_EXPONENT = -4
+};
+auto __lesma_rt_json_number(const char* s, int64_t len, int64_t pos, double* outFloat,
+                            int64_t* outInt) noexcept -> int64_t;
 
 } // extern "C"
