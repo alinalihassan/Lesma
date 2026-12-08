@@ -1108,6 +1108,9 @@ export class Regex impl Display {
   private var firstSet: list<int>
   private var useFirstSet: bool = false
   private var anchoredStart: bool = false
+  // The literal bytes every match starts with ("" when there are none): search jumps from one
+  // occurrence to the next instead of trying every position.
+  private var prefix: str = ""
   private var caps: list<int>
   private var stack: list<int>
   private var memo: list<int>
@@ -1199,6 +1202,25 @@ export class Regex impl Display {
     }
     self.useFirstSet = not canBeEmpty
     self.anchoredStart = self.startsAnchored()
+    self.prefix = self.literalPrefix()
+  }
+
+  // The bytes of the literal instructions the program starts with, before anything else but
+  // the saves of group starts.
+  private func literalPrefix() -> str {
+    let count = self.code.len() >> 2
+    let out = StringBuilder()
+    var pc: int = 0
+    while pc < count {
+      let op = self.code[pc * 4]
+      if op == 1 {
+        out.append(chr(self.code[pc * 4 + 1]))
+      } else if op != 8 {
+        break
+      }
+      pc += 1
+    }
+    return out.str()
   }
 
   // True when every path from the start reaches \A before consuming input.
@@ -1473,9 +1495,17 @@ export class Regex impl Display {
     let anchored = mode != 0 or self.anchoredStart
     let fs = self.firstSet
     let useFirst = self.useFirstSet and not anchored
+    let prefix = self.prefix
+    let usePrefix = not anchored and prefix.len() > 0 and __str_rt_is_native()
     var s = startAt
     while s <= n {
-      if useFirst {
+      if usePrefix {
+        let at = __str_rt_find(__cstr_offset(cs, s), n - s, prefix.cstr(), prefix.len())
+        if at < 0 {
+          return false
+        }
+        s += at
+      } else if useFirst {
         while s < n {
           let b = rxByte(cs, s)
           if fs[b >> 6] >> (b & 63) & 1 != 0 {

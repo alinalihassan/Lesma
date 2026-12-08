@@ -54,6 +54,7 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   StrRtSplit,
   StrRtJoin,
   StrRtConcat,
+  StrRtNew,
   StrRtToLower,
   StrRtToUpper,
   StrRtIsDigit,
@@ -112,6 +113,7 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__str_rt_split", BuiltinIntrinsicKind::StrRtSplit},
       {"__str_rt_join", BuiltinIntrinsicKind::StrRtJoin},
       {"__str_rt_concat", BuiltinIntrinsicKind::StrRtConcat},
+      {"__str_rt_new", BuiltinIntrinsicKind::StrRtNew},
       {"__str_rt_tolower", BuiltinIntrinsicKind::StrRtToLower},
       {"__str_rt_toupper", BuiltinIntrinsicKind::StrRtToUpper},
       {"__str_rt_is_digit", BuiltinIntrinsicKind::StrRtIsDigit},
@@ -421,6 +423,35 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     }
     llvm::Value* res = builder->CreateCall(
         rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3], strDestroyArg});
+    emitArcDebugDelta(1, res, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, res);
+    out->setArcOwnedValue(true);
+    return out;
+  }
+  case BuiltinIntrinsicKind::StrRtNew: {
+    // A str holding a copy of `len` bytes: object and bytes in one block (the runtime's slab for
+    // short ones) instead of the two a `str` made by the prelude has.
+    expectArgs(2U, "__str_rt_new expects (cstr, int)");
+    lesma::Type* strClass = resolveBuiltinStrClass();
+    getOrCreateLlvmType(strClass);
+    if (targetIsWasm()) {
+      auto out = std::make_unique<Value>("", strClass,
+                                         llvm::ConstantPointerNull::get(builder->getPtrTy()));
+      out->setArcOwnedValue(true);
+      return out;
+    }
+    auto rtFn = runtimeFunction("__lesma_rt_str_new", builder->getPtrTy(),
+                                {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
+                           llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+    }
+    llvm::Value* res = builder->CreateCall(
+        rtFn, {paramsLLVM[0], paramsLLVM[1], getRuntimeStrDestroyArg(strClass)});
     emitArcDebugDelta(1, res, "[arc] alloc");
     auto out = std::make_unique<Value>("", strClass, res);
     out->setArcOwnedValue(true);
