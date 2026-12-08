@@ -30,9 +30,17 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   BufferSetLen,
   BufferGetUnchecked,
   BufferInitUnchecked,
+  BufferSetUnchecked,
   BufferSortNumeric,
   BufferFindNumeric,
   BufferCountNumeric,
+  SwissInit,
+  SwissMatch,
+  SwissSetSlot,
+  SwissFindFast,
+  SwissRebuildFast,
+  SwissCtz,
+  SwissHashH2,
   BufferLen,
   BufferCopy,
   BufferClear,
@@ -80,9 +88,17 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__buffer_set_len", BuiltinIntrinsicKind::BufferSetLen},
       {"__buffer_get_unchecked", BuiltinIntrinsicKind::BufferGetUnchecked},
       {"__buffer_init_unchecked", BuiltinIntrinsicKind::BufferInitUnchecked},
+      {"__buffer_set_unchecked", BuiltinIntrinsicKind::BufferSetUnchecked},
       {"__buffer_sort_numeric", BuiltinIntrinsicKind::BufferSortNumeric},
       {"__buffer_find_numeric", BuiltinIntrinsicKind::BufferFindNumeric},
       {"__buffer_count_numeric", BuiltinIntrinsicKind::BufferCountNumeric},
+      {"__swiss_init", BuiltinIntrinsicKind::SwissInit},
+      {"__swiss_match", BuiltinIntrinsicKind::SwissMatch},
+      {"__swiss_set_slot", BuiltinIntrinsicKind::SwissSetSlot},
+      {"__swiss_find_fast", BuiltinIntrinsicKind::SwissFindFast},
+      {"__swiss_rebuild_fast", BuiltinIntrinsicKind::SwissRebuildFast},
+      {"__swiss_ctz", BuiltinIntrinsicKind::SwissCtz},
+      {"__swiss_hash_h2", BuiltinIntrinsicKind::SwissHashH2},
       {"__buffer_len", BuiltinIntrinsicKind::BufferLen},
       {"__buffer_copy", BuiltinIntrinsicKind::BufferCopy},
       {"__buffer_clear", BuiltinIntrinsicKind::BufferClear},
@@ -512,10 +528,194 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     out->setArcOwnedValue(true);
     return out;
   }
+  case BuiltinIntrinsicKind::SwissCtz: {
+    expectArgs(1U, "__swiss_ctz expects (int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    llvm::Value* ctz = builder->CreateIntrinsic(
+        llvm::Intrinsic::cttz, {builder->getInt64Ty()}, {paramsLLVM[0], builder->getInt1(true)},
+        nullptr, "swiss.ctz");
+    return std::make_unique<Value>("", intTy, ctz);
+  }
+  case BuiltinIntrinsicKind::SwissHashH2: {
+    expectArgs(1U, "__swiss_hash_h2 expects (int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    llvm::Value* h2 = builder->CreateAnd(builder->CreateLShr(paramsLLVM[0], 57),
+                                         builder->getInt64(0x7F), "swiss.h2");
+    return std::make_unique<Value>("", intTy, h2);
+  }
+  case BuiltinIntrinsicKind::SwissInit: {
+    expectArgs(3U, "__swiss_init expects (ctrlBuf, slotsBuf, cap)");
+    if (!targetIsWasm()) {
+      auto rtFn = runtimeFunction("__lesma_rt_swiss_init", builder->getVoidTy(),
+                                  {builder->getPtrTy(), builder->getPtrTy(), builder->getInt64Ty()});
+      if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+          fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        fn->addFnAttr(llvm::Attribute::WillReturn);
+      }
+      builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2]});
+      return makeVoidValue();
+    }
+    // Portable LLVM IR path (WASM): allocate ctrl (cap + 16, filled 0x80) and slots (cap * 4).
+    llvm::Value* cap = paramsLLVM[2];
+    llvm::Value* ctrlBytes = builder->CreateAdd(cap, builder->getInt64(16), "swiss.ctrl.bytes");
+    emitListClear(paramTypes[0], paramsLLVM[0]);
+    llvm::Value* ctrlData = emitMalloc(ctrlBytes, "swiss.ctrl.data");
+    builder->CreateMemSet(ctrlData, builder->getInt8(0x80), ctrlBytes, llvm::MaybeAlign(1));
+    emitStoreListDataPtr(paramTypes[0], paramsLLVM[0], ctrlData);
+    emitStoreListLength(paramTypes[0], paramsLLVM[0], ctrlBytes);
+    emitStoreListCapacity(paramTypes[0], paramsLLVM[0], ctrlBytes);
+
+    emitListClear(paramTypes[1], paramsLLVM[1]);
+    llvm::Value* slotsBytes = builder->CreateShl(cap, builder->getInt64(2), "swiss.slots.bytes");
+    llvm::Value* slotsData = emitMalloc(slotsBytes, "swiss.slots.data");
+    emitStoreListDataPtr(paramTypes[1], paramsLLVM[1], slotsData);
+    emitStoreListLength(paramTypes[1], paramsLLVM[1], cap);
+    emitStoreListCapacity(paramTypes[1], paramsLLVM[1], cap);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::SwissMatch: {
+    expectArgs(3U, "__swiss_match expects (ctrlBuf, pos, h2)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    llvm::Value* ctrlData = emitListDataPtr(paramTypes[0], paramsLLVM[0]);
+    llvm::Value* h2Byte = builder->CreateTrunc(paramsLLVM[2], i8, "swiss.h2.i8");
+    if (!targetIsWasm()) {
+      auto rtFn = runtimeFunction("__lesma_rt_swiss_match_pair", builder->getInt64Ty(),
+                                  {builder->getPtrTy(), builder->getInt64Ty(), i8});
+      if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+          fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        fn->addFnAttr(llvm::Attribute::WillReturn);
+        fn->setOnlyReadsMemory();
+        fn->setOnlyAccessesArgMemory();
+      }
+      return std::make_unique<Value>(
+          "", intTy, builder->CreateCall(rtFn, {ctrlData, paramsLLVM[1], h2Byte}, "swiss.pair"));
+    }
+    // Portable inline <16 x i8> vector match for WASM.
+    auto* vecTy = llvm::FixedVectorType::get(i8, 16);
+    llvm::Value* groupPtr = builder->CreateInBoundsGEP(i8, ctrlData, paramsLLVM[1], "swiss.grp");
+    llvm::LoadInst* v = builder->CreateLoad(vecTy, groupPtr, "swiss.v");
+    v->setAlignment(llvm::Align(1));
+    llvm::Value* splatH2 = builder->CreateVectorSplat(16, h2Byte);
+    llvm::Value* splatEmpty = builder->CreateVectorSplat(16, builder->getInt8(0x80));
+    llvm::Value* tagMask = builder->CreateZExt(
+        builder->CreateBitCast(builder->CreateICmpEQ(v, splatH2), builder->getInt16Ty()),
+        builder->getInt64Ty());
+    llvm::Value* emptyMask = builder->CreateZExt(
+        builder->CreateBitCast(builder->CreateICmpEQ(v, splatEmpty), builder->getInt16Ty()),
+        builder->getInt64Ty());
+    llvm::Value* packed = builder->CreateOr(tagMask, builder->CreateShl(emptyMask, 16), "swiss.pair");
+    return std::make_unique<Value>("", intTy, packed);
+  }
+  case BuiltinIntrinsicKind::SwissSetSlot: {
+    expectArgs(6U, "__swiss_set_slot expects (ctrlBuf, slotsBuf, slotMask, pos, h2, entryIdx)");
+    llvm::Value* ctrlData = emitListDataPtr(paramTypes[0], paramsLLVM[0]);
+    llvm::Value* slotsData = emitListDataPtr(paramTypes[1], paramsLLVM[1]);
+    llvm::Value* slotMask = paramsLLVM[2];
+    llvm::Value* pos = paramsLLVM[3];
+    llvm::Value* h2Byte = builder->CreateTrunc(paramsLLVM[4], i8, "swiss.h2.i8");
+    llvm::Value* entryI32 =
+        builder->CreateTrunc(paramsLLVM[5], builder->getInt32Ty(), "swiss.entry.i32");
+    auto* st0 = builder->CreateStore(h2Byte, builder->CreateInBoundsGEP(i8, ctrlData, pos));
+    st0->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    llvm::Value* mirrorIdx = builder->CreateAdd(
+        builder->CreateAnd(builder->CreateSub(pos, builder->getInt64(16)), slotMask),
+        builder->getInt64(16), "swiss.mirror");
+    auto* st1 = builder->CreateStore(h2Byte, builder->CreateInBoundsGEP(i8, ctrlData, mirrorIdx));
+    st1->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    auto* st2 = builder->CreateStore(
+        entryI32, builder->CreateInBoundsGEP(builder->getInt32Ty(), slotsData, pos));
+    st2->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::SwissFindFast: {
+    expectArgs(5U, "__swiss_find_fast expects (ctrlBuf, slotsBuf, keyBuf, slotMask, key)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    constexpr int64_t FALLBACK_SENTINEL = -9223372036854775807LL;
+    lesma::Type* keyTy = paramTypes[2]->getElementType();
+    if (!targetIsWasm() && keyTy != nullptr) {
+      if (keyTy->is(BaseType::TY_INT) && keyTy->isSigned() && keyTy->getIntWidth() == 64U) {
+        auto rtFn = runtimeFunction("__lesma_rt_swiss_find_i64", builder->getInt64Ty(),
+                                    {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
+                                     builder->getInt64Ty(), builder->getInt64Ty()});
+        if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+            fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+          fn->addFnAttr(llvm::Attribute::NoUnwind);
+          fn->addFnAttr(llvm::Attribute::WillReturn);
+          fn->setOnlyReadsMemory();
+          fn->setOnlyAccessesArgMemory();
+        }
+        return std::make_unique<Value>(
+            "", intTy,
+            builder->CreateCall(rtFn, {emitListDataPtr(paramTypes[0], paramsLLVM[0]),
+                                       emitListDataPtr(paramTypes[1], paramsLLVM[1]),
+                                       emitListDataPtr(paramTypes[2], paramsLLVM[2]),
+                                       paramsLLVM[3], paramsLLVM[4]},
+                                "swiss.find.i64"));
+      }
+      if (isStrBoxLesmaType(keyTy)) {
+        auto rtFn = runtimeFunction("__lesma_rt_swiss_find_str", builder->getInt64Ty(),
+                                    {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
+                                     builder->getInt64Ty(), builder->getPtrTy()});
+        if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+            fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+          fn->addFnAttr(llvm::Attribute::NoUnwind);
+          fn->addFnAttr(llvm::Attribute::WillReturn);
+          fn->setOnlyReadsMemory();
+        }
+        return std::make_unique<Value>(
+            "", intTy,
+            builder->CreateCall(rtFn, {emitListDataPtr(paramTypes[0], paramsLLVM[0]),
+                                       emitListDataPtr(paramTypes[1], paramsLLVM[1]),
+                                       emitListDataPtr(paramTypes[2], paramsLLVM[2]),
+                                       paramsLLVM[3], paramsLLVM[4]},
+                                "swiss.find.str"));
+      }
+    }
+    return std::make_unique<Value>("", intTy, builder->getInt64(FALLBACK_SENTINEL));
+  }
+  case BuiltinIntrinsicKind::SwissRebuildFast: {
+    expectArgs(5U, "__swiss_rebuild_fast expects (ctrlBuf, slotsBuf, keyBuf, n, cap)");
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+    lesma::Type* keyTy = paramTypes[2]->getElementType();
+    if (!targetIsWasm() && keyTy != nullptr) {
+      if (keyTy->is(BaseType::TY_INT) && keyTy->isSigned() && keyTy->getIntWidth() == 64U) {
+        auto rtFn = runtimeFunction("__lesma_rt_swiss_rebuild_i64", builder->getVoidTy(),
+                                    {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
+                                     builder->getInt64Ty(), builder->getInt64Ty()});
+        if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+            fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+          fn->addFnAttr(llvm::Attribute::NoUnwind);
+          fn->addFnAttr(llvm::Attribute::WillReturn);
+        }
+        builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1],
+                                   emitListDataPtr(paramTypes[2], paramsLLVM[2]), paramsLLVM[3],
+                                   paramsLLVM[4]});
+        return std::make_unique<Value>("", boolTy, builder->getInt1(true));
+      }
+      if (isStrBoxLesmaType(keyTy)) {
+        auto rtFn = runtimeFunction("__lesma_rt_swiss_rebuild_str", builder->getVoidTy(),
+                                    {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
+                                     builder->getInt64Ty(), builder->getInt64Ty()});
+        if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+            fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+          fn->addFnAttr(llvm::Attribute::NoUnwind);
+          fn->addFnAttr(llvm::Attribute::WillReturn);
+        }
+        builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1],
+                                   emitListDataPtr(paramTypes[2], paramsLLVM[2]), paramsLLVM[3],
+                                   paramsLLVM[4]});
+        return std::make_unique<Value>("", boolTy, builder->getInt1(true));
+      }
+    }
+    return std::make_unique<Value>("", boolTy, builder->getInt1(false));
+  }
   case BuiltinIntrinsicKind::BufferReserve:
   case BuiltinIntrinsicKind::BufferSetLen:
   case BuiltinIntrinsicKind::BufferGetUnchecked:
   case BuiltinIntrinsicKind::BufferInitUnchecked:
+  case BuiltinIntrinsicKind::BufferSetUnchecked:
   case BuiltinIntrinsicKind::BufferSortNumeric:
   case BuiltinIntrinsicKind::BufferFindNumeric:
   case BuiltinIntrinsicKind::BufferCountNumeric:
@@ -574,6 +774,28 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     if (!elementOwned && TypeUtils::containsArcManagedValue(listType->getElementType())) {
       emitRetainLoadedValue(listType->getElementType(), storedElement,
                             setArg.getStoresFuncValuePair());
+    }
+    auto* elemStore = builder->CreateStore(storedElement, elementPtr);
+    elemStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    settleStoredArg(2U, elementOwned);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::BufferSetUnchecked: {
+    expectArgs(3U, "__buffer_set_unchecked expects buffer, index, and value");
+    auto* elementPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[1]);
+    Value setArg = loweredArg(2U);
+    bool elementOwned = false;
+    auto* storedElement = getListStoredElementValue(result, node->getSpan(), &setArg,
+                                                    listType->getElementType(), elementOwned);
+    if (TypeUtils::containsArcManagedValue(listType->getElementType())) {
+      if (!elementOwned) {
+        emitRetainLoadedValue(listType->getElementType(), storedElement,
+                              setArg.getStoresFuncValuePair());
+      }
+      auto* oldElement = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
+      oldElement->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+      emitReleaseLoadedValue(listType->getElementType(), oldElement,
+                             TypeUtils::isFunctionType(listType->getElementType()));
     }
     auto* elemStore = builder->CreateStore(storedElement, elementPtr);
     elemStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
@@ -856,6 +1078,18 @@ auto Codegen::emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Valu
         builder->CreateStructGEP(structTy, value,
                                  TypeUtils::classDataFieldStructIndex(classType, 1U)),
         "hash.str.length");
+    if (!targetIsWasm()) {
+      auto rtHash = runtimeFunction("__lesma_rt_hash_bytes", builder->getInt64Ty(),
+                                    {builder->getPtrTy(), builder->getInt64Ty()});
+      if (auto* fn = llvm::dyn_cast<llvm::Function>(rtHash.getCallee());
+          fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        fn->addFnAttr(llvm::Attribute::WillReturn);
+        fn->setOnlyReadsMemory();
+        fn->setOnlyAccessesArgMemory();
+      }
+      return builder->CreateCall(rtHash, {storage, length}, "hash.str");
+    }
     bits = builder->CreateCall(getOrCreateStrHashFunction(), {storage, length}, "hash.str");
     break;
   }

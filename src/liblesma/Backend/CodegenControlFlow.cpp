@@ -18,6 +18,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Backend/CodegenError.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Symbol/Type.h"
 #include "liblesma/Symbol/TypeUtils.h"
@@ -167,32 +168,91 @@ auto Codegen::visit(const While* node) -> std::unique_ptr<lesma::Value> {
 auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  std::unique_ptr<lesma::Value> iterable = node->getIterable()->accept(*this);
-  if (node->iteratesDictEntries()) {
-    // `for key, value in d`: the entries, as `d.items()` lists them (a snapshot, as the keys are
-    // for `for key in d`).
-    auto entries = callMethodByName(result, node->getSpan(), iterable.get(), "items", {});
-    releaseOwnedTemporary(iterable.get());
-    iterable = std::move(entries);
+
+  // Direct zero-allocation lowering for `for i in range(stop | start, stop [, step])`: avoids
+  // heap-allocating `range_values` + `range_iter` and boxing each element into `int?`, turning
+  // range loops into plain integer loops LLVM can unroll and auto-vectorize.
+  bool useDirectRange = false;
+  llvm::Value* rangeStartVal = nullptr;
+  llvm::Value* rangeStopVal = nullptr;
+  llvm::Value* rangeStepVal = nullptr;
+  if (!node->iteratesDictEntries()) {
+    if (const auto* rangeCall = dynamic_cast<const FuncCall*>(node->getIterable());
+        rangeCall != nullptr && rangeCall->getName() == "range" &&
+        !rangeCall->spreadsLastArgument() && !rangeCall->gathersVariadicArguments() &&
+        rangeCall->getArguments().size() >= 1U && rangeCall->getArguments().size() <= 3U) {
+      Value* resolvedRange = rangeCall->getResolvedSymbol();
+      lesma::Type* fnTy = resolvedRange != nullptr ? resolvedRange->getType() : nullptr;
+      lesma::Type* retTy = (fnTy != nullptr && fnTy->is(BaseType::TY_FUNCTION))
+                               ? pointeeOrSelf(fnTy->getReturnType())
+                               : nullptr;
+      if (retTy != nullptr && retTy->is(BaseType::TY_CLASS) &&
+          retTy->getDisplayName() == "range_values" &&
+          (Stdlib::contains(resolvedRange->getDeclarationFilePath()) ||
+           Stdlib::contains(retTy->getDeclarationFilePath()))) {
+        auto evalIntArg = [&](const Expression* argExpr) -> llvm::Value* {
+          auto val = argExpr->accept(*this);
+          llvm::Value* v = val != nullptr ? val->getLlvmValue() : nullptr;
+          if (v == nullptr) {
+            return nullptr;
+          }
+          if (!v->getType()->isIntegerTy(64)) {
+            bool const isSigned = val->getType() == nullptr || val->getType()->isSigned();
+            v = builder->CreateIntCast(v, builder->getInt64Ty(), isSigned, "range.arg.i64");
+          }
+          return v;
+        };
+        const auto& args = rangeCall->getArguments();
+        if (args.size() == 1U) {
+          rangeStartVal = builder->getInt64(0);
+          rangeStopVal = evalIntArg(args[0]);
+          rangeStepVal = builder->getInt64(1);
+        } else if (args.size() == 2U) {
+          rangeStartVal = evalIntArg(args[0]);
+          rangeStopVal = evalIntArg(args[1]);
+          rangeStepVal = builder->getInt64(1);
+        } else {
+          rangeStartVal = evalIntArg(args[0]);
+          rangeStopVal = evalIntArg(args[1]);
+          rangeStepVal = evalIntArg(args[2]);
+        }
+        useDirectRange = rangeStartVal != nullptr && rangeStopVal != nullptr &&
+                         rangeStepVal != nullptr;
+      }
+    }
   }
-  lesma::Type* listType = iterable->getType();
-  llvm::Value* listHandle = iterable->getLlvmValue();
-  if (isLesmaPtrToClass(listType)) {
-    listType = listType->getElementType();
-  }
-  if (listType != nullptr && listType->is(BaseType::TY_CLASS) &&
-      classTypeDeclaresIterable(listType) && classHasSingleBufferStorageField(listType)) {
-    // A list-like class: iterate its buffer by index.
-    auto fields = listType->getFields();
-    if (!fields.empty() && fields.front()->type != nullptr &&
-        fields.front()->type->is(BaseType::TY_ARRAY)) {
-      unsigned const bufIdx = TypeUtils::classDataFieldStructIndex(listType, 0U);
-      auto* storagePtr =
-          builder->CreateStructGEP(cast<llvm::StructType>(getOrCreateLlvmType(listType)),
-                                   iterable->getLlvmValue(), bufIdx, "list.storage.ptr");
-      listHandle = builder->CreateLoad(getOrCreateLlvmType(fields.front()->type), storagePtr,
-                                       "list.storage");
-      listType = fields.front()->type;
+
+  std::unique_ptr<lesma::Value> iterable;
+  lesma::Type* listType = nullptr;
+  llvm::Value* listHandle = nullptr;
+  if (!useDirectRange) {
+    iterable = node->getIterable()->accept(*this);
+    if (node->iteratesDictEntries()) {
+      // `for key, value in d`: the entries, as `d.items()` lists them (a snapshot, as the keys are
+      // for `for key in d`).
+      auto entries = callMethodByName(result, node->getSpan(), iterable.get(), "items", {});
+      releaseOwnedTemporary(iterable.get());
+      iterable = std::move(entries);
+    }
+    listType = iterable->getType();
+    listHandle = iterable->getLlvmValue();
+    if (isLesmaPtrToClass(listType)) {
+      listType = listType->getElementType();
+    }
+    if (listType != nullptr && listType->is(BaseType::TY_CLASS) &&
+        classTypeDeclaresIterable(listType) && classHasSingleBufferStorageField(listType)) {
+      // A list-like class: iterate its buffer by index.
+      auto fields = listType->getFields();
+      if (!fields.empty() && fields.front()->type != nullptr &&
+          fields.front()->type->is(BaseType::TY_ARRAY)) {
+        unsigned const bufIdx = TypeUtils::classDataFieldStructIndex(listType, 0U);
+        auto* storagePtr =
+            builder->CreateStructGEP(cast<llvm::StructType>(getOrCreateLlvmType(listType)),
+                                     iterable->getLlvmValue(), bufIdx, "list.storage.ptr");
+        listHandle = builder->CreateLoad(getOrCreateLlvmType(fields.front()->type), storagePtr,
+                                         "list.storage");
+        listType = fields.front()->type;
+      }
     }
   }
   SymbolTable* savedScope = scope;
@@ -255,7 +315,10 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> iteratorValue;
   llvm::AllocaInst* iteratorSlot = nullptr;
   llvm::AllocaInst* indexPtr = nullptr;
-  if (!useArrayIndex) {
+  if (useDirectRange) {
+    indexPtr = createAllocaInEntry(parentFct, builder->getInt64Ty(), "for.range.cur");
+    builder->CreateStore(rangeStartVal, indexPtr);
+  } else if (!useArrayIndex) {
     iteratorValue = callMethodByName(result, node->getSpan(), iterable.get(), "iter");
     if (iteratorValue != nullptr && TypeUtils::isArcReferenceType(iteratorValue->getType())) {
       iteratorSlot = holdInTrackedSlot(iteratorValue.get(), "for.iter.slot");
@@ -282,7 +345,7 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   // A temporary iterable (`for x in [1, 2]`, `for c in "ab"`) stays alive for the whole loop: the
   // indexed path reads the list directly and a str iterator borrows the string's bytes.
   llvm::AllocaInst* iterableSlot = nullptr;
-  if (iterable->getArcOwnedValue() && iterable->getLlvmValue() != nullptr &&
+  if (iterable != nullptr && iterable->getArcOwnedValue() && iterable->getLlvmValue() != nullptr &&
       iterable->getLlvmValue()->getType()->isPointerTy() &&
       TypeUtils::isArcReferenceType(iterable->getType())) {
     iterableSlot = holdInTrackedSlot(iterable.get(), "for.iterable.slot");
@@ -296,7 +359,35 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   bCond->insertInto(parentFct);
   builder->SetInsertPoint(bCond);
 
-  if (useArrayIndex) {
+  if (useDirectRange) {
+    auto* curVal = builder->CreateLoad(builder->getInt64Ty(), indexPtr, "for.range.val");
+    llvm::Value* cond = nullptr;
+    if (auto* constStep = llvm::dyn_cast<llvm::ConstantInt>(rangeStepVal)) {
+      const int64_t stepInt = constStep->getSExtValue();
+      if (stepInt > 0) {
+        cond = builder->CreateICmpSLT(curVal, rangeStopVal, "for.range.cond");
+      } else if (stepInt < 0) {
+        cond = builder->CreateICmpSGT(curVal, rangeStopVal, "for.range.cond");
+      } else {
+        cond = builder->getFalse();
+      }
+    } else {
+      auto* posStep = builder->CreateICmpSGT(rangeStepVal, builder->getInt64(0));
+      auto* negStep = builder->CreateICmpSLT(rangeStepVal, builder->getInt64(0));
+      auto* posCond = builder->CreateAnd(posStep, builder->CreateICmpSLT(curVal, rangeStopVal));
+      auto* negCond = builder->CreateAnd(negStep, builder->CreateICmpSGT(curVal, rangeStopVal));
+      cond = builder->CreateOr(posCond, negCond, "for.range.cond");
+    }
+    builder->CreateCondBr(cond, bLoop, bEnd);
+
+    emitForInLoopIteration(parentFct, node, savedScope, forBodyScope, bLoop, bInc, [&] {
+      builder->CreateStore(curVal, loopVar->getLlvmValue());
+    });
+
+    auto* nextVal =
+        builder->CreateAdd(builder->CreateLoad(builder->getInt64Ty(), indexPtr), rangeStepVal);
+    builder->CreateStore(nextVal, indexPtr);
+  } else if (useArrayIndex) {
     auto* idxVal = builder->CreateLoad(builder->getInt64Ty(), indexPtr);
     auto* lenVal = emitListLength(listType, listHandle);
     builder->CreateCondBr(builder->CreateICmpSLT(idxVal, lenVal), bLoop, bEnd);
