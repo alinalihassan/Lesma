@@ -4,13 +4,10 @@
 
 /**
  * An unordered collection of distinct values, backed by a hash table. `for x in set` visits
- * each element once, in first-insertion order.
+ * each element once, in insertion order (a value removed and added again counts as new).
  */
 export class Set<K> impl Iterable<K> {
-  // Removed elements stay in the table as `false` until there are more of them than live
-  // ones, so remove is amortized O(1) (dict.remove shifts its entries).
   private var items: dict<K, bool>
-  private var live: int = 0
 
   /** An empty set. */
   func new() {
@@ -25,11 +22,10 @@ export class Set<K> impl Iterable<K> {
 
   /** Adds a value; returns true when it was not in the set yet. */
   func add(value: K) -> bool {
-    if self.items.getOr(value, false) {
+    if self.items.has(value) {
       return false
     }
     self.items.set(value, true)
-    self.live += 1
     return true
   }
 
@@ -45,73 +41,37 @@ export class Set<K> impl Iterable<K> {
 
   /** Removes a value; returns true when it was in the set. */
   func remove(value: K) -> bool {
-    if not self.items.getOr(value, false) {
-      return false
-    }
-    self.items.set(value, false)
-    self.live -= 1
-    if self.items.len() > 16 and self.items.len() > self.live * 2 {
-      self.compact()
-    }
-    return true
-  }
-
-  private func compact() {
-    let keys = self.items.keys()
-    let flags = self.items.values()
-    let fresh = dict<K, bool>()
-    var i = 0
-    while i < keys.len() {
-      if flags[i] {
-        fresh.set(keys[i], true)
-      }
-      i += 1
-    }
-    self.items = fresh
+    return self.items.remove(value) is not null
   }
 
   /** Whether the set contains value. */
   func contains(value: K) -> bool {
-    return self.items.getOr(value, false)
+    return self.items.has(value)
   }
 
   /** Number of elements. */
   func len() -> int {
-    return self.live
+    return self.items.len()
   }
 
   /** Whether the set has no elements. */
   func isEmpty() -> bool {
-    return self.live == 0
+    return self.items.isEmpty()
   }
 
   /** Removes every element. */
   func clear() {
     self.items.clear()
-    self.live = 0
   }
 
   /** The elements as a list, in iteration order. */
   func toList() -> list<K> {
-    var out: list<K> = []
-    let keys = self.items.keys()
-    if keys.len() == self.live {
-      return keys
-    }
-    let flags = self.items.values()
-    var i = 0
-    while i < keys.len() {
-      if flags[i] {
-        __buffer_push(out.storage, keys[i])
-      }
-      i += 1
-    }
-    return out
+    return self.items.keys()
   }
 
-  /** Visits the elements (a snapshot: the loop may change the set). */
-  func iter() -> list_iter<K> {
-    return self.toList().iter()
+  /** Visits the elements (those present when the loop starts: the loop may change the set). */
+  func iter() -> dict_iter<K> {
+    return self.items.iter()
   }
 
   /** A copy of the set. */
@@ -163,7 +123,7 @@ export class Set<K> impl Iterable<K> {
 
   /** Whether every element of this set is in other. */
   func isSubset(other: Set<K>) -> bool {
-    if self.live > other.len() {
+    if self.len() > other.len() {
       return false
     }
     let mine = self.toList()
@@ -197,7 +157,7 @@ export class Set<K> impl Iterable<K> {
 
   /** Whether both sets have the same elements. */
   func operator ==(rhs: Set<K>) -> bool {
-    return self.live == rhs.len() and self.isSubset(rhs)
+    return self.len() == rhs.len() and self.isSubset(rhs)
   }
 
   /** Whether the sets differ in some element. */
@@ -486,8 +446,8 @@ export class Counter<K> impl Iterable<K> {
   }
 
   /** Visits the distinct values in first-insertion order. */
-  func iter() -> list_iter<K> {
-    return self.counts.keys().iter()
+  func iter() -> dict_iter<K> {
+    return self.counts.iter()
   }
 }
 
@@ -700,7 +660,7 @@ export class DefaultDict<K, V> impl Iterable<K> {
   }
 
   /** Visits the keys in insertion order. */
-  func iter() -> list_iter<K> {
-    return self.items.keys().iter()
+  func iter() -> dict_iter<K> {
+    return self.items.iter()
   }
 }

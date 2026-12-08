@@ -24,7 +24,8 @@ auto DefiniteAssignment::needsValue(const VarDecl* decl) -> bool {
     return false;
   }
   const TypeExpr* type = decl->getType();
-  return type == nullptr || (type->getType() != TokenType::PTR_TYPE && type->getName() != "cstr");
+  return type == nullptr || (type->getType() != TokenType::PTR_TYPE && type->getName() != "cstr" &&
+                             type->getLookupName() != "__buffer");
 }
 
 auto DefiniteAssignment::merge(const Flow& a, const Flow& b) -> Flow {

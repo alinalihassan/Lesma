@@ -295,6 +295,7 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_reserve" || functionName == "__buffer_zeroed" ||
          functionName == "__buffer_get_unchecked" || functionName == "__buffer_init_unchecked" ||
          functionName == "__buffer_set_unchecked" || functionName == "__buffer_set_len" ||
+         functionName == "__buffer_take_unchecked" || functionName == "__buffer_move_unchecked" ||
          functionName == "__swiss_init" || functionName == "__swiss_match" ||
          functionName == "__swiss_set_slot" || functionName == "__swiss_find_fast" ||
          functionName == "__swiss_rebuild_fast" || functionName == "__swiss_ctz" ||
@@ -653,6 +654,16 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
   if (name == "__buffer_reserve" || name == "__buffer_set_len") {
     require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
             "{} expects (buffer, int)", name);
+    return yield(voidType);
+  }
+  if (name == "__buffer_take_unchecked") {
+    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
+            "__buffer_take_unchecked expects (buffer, int)");
+    return yield(elementType);
+  }
+  if (name == "__buffer_move_unchecked") {
+    require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT) && argIs(2, BaseType::TY_INT),
+            "__buffer_move_unchecked expects (buffer, int, int)");
     return yield(voidType);
   }
   if (name == "__buffer_get_unchecked") {

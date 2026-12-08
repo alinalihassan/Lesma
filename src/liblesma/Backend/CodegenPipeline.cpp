@@ -451,10 +451,7 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_sort_i64", &__lesma_rt_sort_i64);
   registerRt("__lesma_rt_sort_f64", &__lesma_rt_sort_f64);
   registerRt("__lesma_rt_hash_bytes", &__lesma_rt_hash_bytes);
-  registerRt("__lesma_rt_swiss_match", &__lesma_rt_swiss_match);
-  registerRt("__lesma_rt_swiss_match_pair", &__lesma_rt_swiss_match_pair);
   registerRt("__lesma_rt_swiss_init", &__lesma_rt_swiss_init);
-  registerRt("__lesma_rt_swiss_find_i64", &__lesma_rt_swiss_find_i64);
   registerRt("__lesma_rt_swiss_find_str", &__lesma_rt_swiss_find_str);
   registerRt("__lesma_rt_swiss_rebuild_i64", &__lesma_rt_swiss_rebuild_i64);
   registerRt("__lesma_rt_swiss_rebuild_str", &__lesma_rt_swiss_rebuild_str);

@@ -90,11 +90,7 @@ auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void;
 
 // --- Fast 64-bit word string hashing & Google Highway SIMD SwissTable kernels ---
 auto __lesma_rt_hash_bytes(const char* data, int64_t len) noexcept -> int64_t;
-auto __lesma_rt_swiss_match(const uint8_t* ctrl, uint8_t tag) noexcept -> uint32_t;
-auto __lesma_rt_swiss_match_pair(const uint8_t* ctrl, int64_t pos, uint8_t h2) noexcept -> int64_t;
 auto __lesma_rt_swiss_init(void* ctrlBuf, void* slotsBuf, int64_t cap) noexcept -> void;
-auto __lesma_rt_swiss_find_i64(const uint8_t* ctrl, const int32_t* slots, const int64_t* keys,
-                               int64_t slotMask, int64_t key) noexcept -> int64_t;
 auto __lesma_rt_swiss_find_str(const uint8_t* ctrl, const int32_t* slots,
                                const void* const* keyStrs, int64_t slotMask,
                                const void* keyStr) noexcept -> int64_t;

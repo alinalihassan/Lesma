@@ -72,7 +72,8 @@ private:
 
   /** Whether \p decl is checked: it has no value, and is not a raw pointer (`*T`, `cstr`),
    *  which starts as the null pointer: C's own "no value", and there is no other way to
-   *  write one. */
+   *  write one. The stdlib's `__buffer<T>` is exempt too: a field of one starts null (the dict
+   *  allocates its hash index only once it needs one). */
   [[nodiscard]] static auto needsValue(const VarDecl* decl) -> bool;
   /** What both of two paths guarantee. */
   [[nodiscard]] static auto merge(const Flow& a, const Flow& b) -> Flow;
