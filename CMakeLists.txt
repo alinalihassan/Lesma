@@ -322,6 +322,49 @@ function(lesma_link_executable target)
 endfunction()
 
 ## Create Library
+# The C half of the `crypto` module (src/runtime/crypto over third_party/: Monocypher,
+# mlkem-native, mldsa-native), embedded in the compiler as the stdlib is (Common/EmbeddedRuntime.h):
+# the JIT loads it from memory and executables link the members they call. Its own flags:
+# optimized in every build (Argon2 at -O0 is many times slower), never instrumented (the programs
+# that link it are not), and without debug info, which would only grow the compiler.
+# scripts/build-wasm-runtime.sh builds it for WebAssembly into the wasm runtime instead.
+set(LESMA_CRYPTO_GLUE_SOURCES
+    ${SRC_DIR}/runtime/crypto/lesma_crypto.c
+    ${SRC_DIR}/runtime/crypto/lesma_mlkem.c
+    ${SRC_DIR}/runtime/crypto/lesma_mldsa.c)
+set(LESMA_CRYPTO_VENDORED_SOURCES
+    ${ROOT_DIR}/third_party/monocypher/monocypher.c
+    ${ROOT_DIR}/third_party/monocypher/monocypher-ed25519.c)
+set(EMBEDDED_CRYPTO_CPP "${CMAKE_CURRENT_BINARY_DIR}/generated/EmbeddedCryptoRuntime.cpp")
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+  add_library(lesma_crypto STATIC ${LESMA_CRYPTO_GLUE_SOURCES} ${LESMA_CRYPTO_VENDORED_SOURCES})
+  target_include_directories(lesma_crypto PRIVATE
+    ${SRC_DIR}/runtime/crypto
+    ${ROOT_DIR}/third_party/monocypher
+    ${ROOT_DIR}/third_party/mlkem-native
+    ${ROOT_DIR}/third_party/mldsa-native)
+  set_target_properties(lesma_crypto PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(lesma_crypto PRIVATE -O2 -g0 -fno-sanitize=all)
+  # The libraries' unused API functions are static in the single-unit builds.
+  set_source_files_properties(${LESMA_CRYPTO_GLUE_SOURCES} PROPERTIES
+    COMPILE_OPTIONS "-Wno-unused-function")
+  set_source_files_properties(${LESMA_CRYPTO_VENDORED_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+  add_custom_command(
+    OUTPUT "${EMBEDDED_CRYPTO_CPP}"
+    COMMAND ${CMAKE_COMMAND} -DINPUT=$<TARGET_FILE:lesma_crypto> -DOUTPUT=${EMBEDDED_CRYPTO_CPP}
+            -P ${ROOT_DIR}/cmake/EmbedCryptoRuntime.cmake
+    DEPENDS lesma_crypto ${ROOT_DIR}/cmake/EmbedCryptoRuntime.cmake
+    COMMENT "Embedding the crypto runtime"
+    VERBATIM)
+else ()
+  add_custom_command(
+    OUTPUT "${EMBEDDED_CRYPTO_CPP}"
+    COMMAND ${CMAKE_COMMAND} -DOUTPUT=${EMBEDDED_CRYPTO_CPP}
+            -P ${ROOT_DIR}/cmake/EmbedCryptoRuntime.cmake
+    DEPENDS ${ROOT_DIR}/cmake/EmbedCryptoRuntime.cmake
+    VERBATIM)
+endif ()
+
 # The compiler carries its own copy of the stdlib (Common/Stdlib.h), regenerated whenever a stdlib
 # file changes.
 file(GLOB STDLIB_SOURCES CONFIGURE_DEPENDS "${STDLIB_DIR}/*.les")
@@ -333,7 +376,7 @@ add_custom_command(
   DEPENDS ${STDLIB_SOURCES} ${ROOT_DIR}/cmake/EmbedStdlib.cmake
   COMMENT "Embedding the Lesma stdlib"
   VERBATIM)
-add_library(${LIB_NAME} ${COMMON_SOURCES} ${EMBEDDED_STDLIB_CPP})
+add_library(${LIB_NAME} ${COMMON_SOURCES} ${EMBEDDED_STDLIB_CPP} ${EMBEDDED_CRYPTO_CPP})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
 # A compiler run from this build tree prefers this checkout's src/stdlib (see Stdlib::resolve):
 # stdlib edits apply without a rebuild and worktrees stay separate.

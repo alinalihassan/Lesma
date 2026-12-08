@@ -27,9 +27,9 @@ func extern strtod(s: cstr, end: *int) -> float
 // C's `int` is 32 bits: a function returning one is declared `-> int32`, not `-> int`. Read as a
 // 64-bit int, a negative result (strcmp's "less", -1 for an error) is garbage on x86-64, where
 // the upper half of the register is not the sign.
-func extern rand() -> int32
-
-func extern srand(seed: int)
+//
+// getentropy fills a buffer of at most 256 bytes from the operating system's secure random source.
+func extern getentropy(buffer: *int8, length: int) -> int32
 
 // C `time(NULL)`; pass 0.
 func extern time(timer: int) -> int
@@ -1523,9 +1523,9 @@ export class file {
     if in_fp == 0 {
       return
     }
-    let temp_path: str = path + ".tmp.${time(0)}.${rand()}"
-    remove(temp_path.cstr())
-    var out_fp: *int8 = fopen(temp_path.cstr(), "wb")
+    // An unguessable name, created exclusively ("x"): never an existing file or a planted symlink.
+    let temp_path: str = path + ".tmp.${secureRandomWord()}"
+    var out_fp: *int8 = fopen(temp_path.cstr(), "wbx")
     if out_fp == 0 {
       fclose(in_fp)
       return
@@ -1595,8 +1595,14 @@ export func input(prompt: str) -> str {
   return result
 }
 
-class RandomState {
-  static var seeded: bool = false
+// 64 bits from the operating system's secure random source. Stops the program if it fails: a
+// predictable fallback would make every value drawn from it guessable.
+func secureRandomWord() -> uint64 {
+  var word: uint64 = 0 as uint64
+  if getentropy(&word as *int8, 8) != 0 as int32 {
+    runtimeError("random: the operating system's random source is unavailable")
+  }
+  return word
 }
 
 /**
@@ -1630,28 +1636,36 @@ export func eprint(text: str) {
   dprintf(2, "\n")
 }
 
-// Inclusive integer in either order (min/max need not match argument order).
 /**
- * Returns a pseudorandom integer between the two bounds, inclusive.
+ * Returns a random integer between the two bounds, inclusive, from the operating system's secure
+ * random source. Every value of the range is equally likely.
  *
  * @param bound1 One end of the range.
  * @param bound2 The other end of the range.
  * @returns A value in the inclusive range [min(bound1, bound2), max(bound1, bound2)].
  */
 export func random(bound1: int, bound2: int) -> int {
-  // Seeded once per program: seeding on every call repeated one number for a whole second.
-  if not RandomState.seeded {
-    RandomState.seeded = true
-    srand(time(0))
-  }
-
   if bound1 == bound2 {
     return bound1
   }
-  if bound1 < bound2 {
-    return bound1 + rand() as int % (bound2 - bound1 + 1)
+  var low = bound1
+  var high = bound2
+  if low > high {
+    low = bound2
+    high = bound1
   }
-  return bound2 + rand() as int % (bound1 - bound2 + 1)
+  let span: uint64 = high as uint64 - low as uint64 + 1 as uint64
+  if span == 0 as uint64 {
+    // The whole int range.
+    return secureRandomWord() as int
+  }
+  // Rejecting the 2^64 mod span lowest draws makes every residue equally likely.
+  let threshold: uint64 = (0 as uint64 - span) % span
+  var r = secureRandomWord()
+  while r < threshold {
+    r = secureRandomWord()
+  }
+  return (low as uint64 + r % span) as int
 }
 
 /**

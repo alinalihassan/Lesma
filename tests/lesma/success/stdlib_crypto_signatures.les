@@ -1,0 +1,94 @@
+// crypto: ML-DSA-65 signatures (the public key OpenSSL derives from a seed, round trips, tampering,
+// contexts) and Ed25519 against RFC 8032's test vectors.
+import crypto
+import hash
+
+func check(ok: bool, code: int) {
+  if not ok {
+    print("check ${code} failed")
+    exit(code)
+  }
+}
+
+func hexOf(text: str) -> list<uint8> {
+  return crypto.fromHex(text) ?? []
+}
+
+// ML-DSA-65: the public key of the seed 00..1f, as OpenSSL derives it.
+var seed: list<uint8> = []
+for i in range(32) {
+  seed.push(i as uint8)
+}
+let derived = crypto.signingPublicKey(seed)
+check(derived.len() == 1952, 1)
+check(
+  hash.Sha3_256().updateBytes(derived).hexDigest()
+    == "1800725067e388d837d911fe4f66101cc1961b1bb755030dc574272cfb00013f",
+  2,
+)
+
+let pair = crypto.generateSigningKeyPair()
+check(pair.secretKey.len() == 32 and pair.publicKey.len() == 1952, 3)
+check(crypto.signingPublicKey(pair.secretKey) == pair.publicKey, 4)
+let signature = crypto.sign(pair.secretKey, "pay 10 to alice")
+check(signature.len() == 3309, 5)
+check(crypto.verify(pair.publicKey, "pay 10 to alice", signature), 6)
+check(not crypto.verify(pair.publicKey, "pay 99 to alice", signature), 7)
+var flipped = signature.copy()
+flipped[100] = flipped[100] ^ 1
+check(not crypto.verify(pair.publicKey, "pay 10 to alice", flipped), 8)
+check(not crypto.verify(crypto.generateSigningKeyPair().publicKey, "pay 10 to alice", signature), 9)
+check(not crypto.verify(pair.publicKey, "pay 10 to alice", signature.slice(1)), 10)
+check(not crypto.verify(pair.publicKey.slice(1), "pay 10 to alice", signature), 11)
+// Signing is hedged: two signatures of one message differ, and both verify.
+let again = crypto.sign(pair.secretKey, "pay 10 to alice")
+check(again != signature and crypto.verify(pair.publicKey, "pay 10 to alice", again), 12)
+// Bytes and text sign the same message.
+let bytes = crypto.bytes("pay 10 to alice")
+check(crypto.verify(pair.publicKey, bytes, signature), 13)
+let fromBytes = crypto.sign(pair.secretKey, bytes)
+check(crypto.verify(pair.publicKey, "pay 10 to alice", fromBytes), 14)
+// A context separates uses of one key: a signature only verifies under its own context.
+let contextual = crypto.mldsa65Sign(pair.secretKey, bytes, "invoices v1")
+check(crypto.mldsa65Verify(pair.publicKey, bytes, contextual, "invoices v1"), 15)
+check(not crypto.mldsa65Verify(pair.publicKey, bytes, contextual, "invoices v2"), 16)
+check(not crypto.verify(pair.publicKey, bytes, contextual), 17)
+check(crypto.mldsa65Verify(pair.publicKey, bytes, signature, ""), 18)
+// An empty message.
+let empty = crypto.sign(pair.secretKey, "")
+check(
+  crypto.verify(pair.publicKey, "", empty) and not crypto.verify(pair.publicKey, "x", empty),
+  19,
+)
+
+// Ed25519, RFC 8032 section 7.1, tests 1 and 2.
+let secret1 = hexOf("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+let public1 = crypto.ed25519PublicKey(secret1)
+check(
+  crypto.toHex(public1) == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+  20,
+)
+let signature1 = crypto.ed25519Sign(secret1, "")
+check(
+  crypto.toHex(signature1)
+    == "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+  21,
+)
+check(crypto.ed25519Verify(public1, "", signature1), 22)
+let secret2 = hexOf("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+let signature2 = crypto.ed25519Sign(secret2, [0x72 as uint8])
+check(
+  crypto.toHex(crypto.ed25519PublicKey(secret2))
+    == "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+  23,
+)
+check(
+  crypto.toHex(signature2)
+    == "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+  24,
+)
+check(crypto.ed25519Verify(crypto.ed25519PublicKey(secret2), [0x72 as uint8], signature2), 25)
+check(not crypto.ed25519Verify(crypto.ed25519PublicKey(secret2), [0x73 as uint8], signature2), 26)
+let ed = crypto.ed25519KeyPair()
+check(crypto.ed25519Verify(ed.publicKey, "m", crypto.ed25519Sign(ed.secretKey, "m")), 27)
+check(not crypto.ed25519Verify(ed.publicKey, "m", signature1), 28)

@@ -41,6 +41,8 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/Archive.h>
+#include <llvm/Object/ObjectFile.h>
 #include <llvm/Support/CachePruning.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
@@ -61,6 +63,7 @@
 #include "Codegen.h"
 
 #include "liblesma/Backend/CodegenError.h"
+#include "liblesma/Common/EmbeddedRuntime.h"
 #include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
@@ -284,6 +287,74 @@ auto Codegen::runtimeLibraryDir() -> const std::string& {
   static const std::string dir =
       directoryBesideCompiler("lesma-runtime", std::filesystem::path("lesma") / "runtime");
   return dir;
+}
+
+auto Codegen::cryptoRuntimeBuffer() -> std::unique_ptr<llvm::MemoryBuffer> {
+  std::string_view const archive = EmbeddedRuntime::cryptoArchive();
+  if (archive.empty()) {
+    throw CodegenError({}, "This compiler was built without the crypto runtime, which programs "
+                           "that import `crypto` need");
+  }
+  return llvm::MemoryBuffer::getMemBuffer(llvm::StringRef(archive.data(), archive.size()),
+                                          "liblesma_crypto.a", false);
+}
+
+auto Codegen::objectsCallCryptoRuntime(
+    const std::vector<std::unique_ptr<llvm::MemoryBuffer>>& objects) -> bool {
+  bool calls = false;
+  for (const auto& object : objects) {
+    auto fileOrErr = llvm::object::ObjectFile::createObjectFile(object->getMemBufferRef());
+    if (!fileOrErr) {
+      llvm::consumeError(fileOrErr.takeError());
+      continue;
+    }
+    forEachObjectSymbol(**fileOrErr, [&calls](llvm::StringRef name, bool undefined) -> void {
+      calls = calls || (undefined && name.contains("lesma_crypto_"));
+    });
+    if (calls) {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto Codegen::cryptoRuntimeArchiveSymbols() -> const ArchiveSymbols& {
+  static const ArchiveSymbols symbols = []() -> ArchiveSymbols {
+    ArchiveSymbols out;
+    std::string_view const bytes = EmbeddedRuntime::cryptoArchive();
+    if (bytes.empty()) {
+      return out;
+    }
+    auto archive = llvm::object::Archive::create(llvm::MemoryBufferRef(
+        llvm::StringRef(bytes.data(), bytes.size()), "liblesma_crypto.a"));
+    if (!archive) {
+      llvm::consumeError(archive.takeError());
+      return out;
+    }
+    llvm::Error err = llvm::Error::success();
+    for (const llvm::object::Archive::Child& child : (*archive)->children(err)) {
+      auto binary = child.getAsBinary();
+      if (!binary) {
+        llvm::consumeError(binary.takeError());
+        continue;
+      }
+      if (const auto* object = llvm::dyn_cast<llvm::object::ObjectFile>(binary->get())) {
+        forEachObjectSymbol(*object, [&out](llvm::StringRef name, bool undefined) -> void {
+          if (undefined) {
+            out.undefined.insert(name.str());
+          } else {
+            out.defined.insert(name);
+          }
+        });
+      }
+    }
+    llvm::consumeError(std::move(err));
+    // A member's call into another member is not the C library's.
+    std::erase_if(out.undefined,
+                  [&out](const std::string& name) -> bool { return out.defined.contains(name); });
+    return out;
+  }();
+  return symbols;
 }
 
 auto Codegen::hash128Hex(llvm::StringRef data) -> std::string {

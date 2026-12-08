@@ -1,7 +1,6 @@
 // random: a fixed seed gives the same xoshiro256** sequence on every platform. Expected values
 // come from a reference implementation (splitmix64 seeding, xoshiro256**, rejection sampling).
 from random import Random
-import random
 
 let r = Random(42)
 if "${r.nextUint64()}" != "1546998764402558742" {
@@ -113,13 +112,9 @@ if firstDraw == "${Random(123).nextUint64()}" {
   exit(17)
 }
 
-// The module-level functions share one generator that seed() makes reproducible.
-random.seed(42)
-if "${random.nextUint64()}" != "1546998764402558742" {
-  exit(18)
-}
-random.seed(42)
-let rolls = [random.randInt(1, 6), random.randInt(1, 6), random.randInt(1, 6)]
+// Random() with the same seed is the reproducible way; the module-level functions cannot be seeded.
+let replayed = Random(42)
+let rolls = [replayed.randInt(1, 6), replayed.randInt(1, 6), replayed.randInt(1, 6)]
 if rolls[0] != 1 or rolls[1] != 1 or rolls[2] != 6 {
   exit(19)
 }

@@ -24,7 +24,7 @@ true
 
 The first line varies from run to run.
 
-The generator is seeded from the clock once, on the first call, so consecutive calls give different numbers:
+Every call reads the operating system's secure random source, so the numbers cannot be predicted and every value of the range is equally likely:
 
 ```les
 var rolls: list<int> = []
@@ -38,7 +38,7 @@ print(rolls)
 [4, 1, 6, 6, 2]
 ```
 
-The seed is the time in whole seconds, so two runs started within the same second produce the same sequence.
+For a sequence you can replay, use a seeded `Random` from the [`random`](/docs/guides/random) module.
 
 ## The current time
 

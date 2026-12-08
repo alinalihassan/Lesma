@@ -1,0 +1,239 @@
+---
+title: Cryptography
+description: |
+  Encrypt data, store passwords, agree on keys and sign messages with the standard `crypto` module, using modern algorithms that resist quantum computers where it matters.
+---
+
+The **`crypto`** module covers what programs usually need from cryptography, with one recommended
+algorithm for each job, so you don't have to choose:
+
+| Job | Functions | Algorithm |
+| --- | --- | --- |
+| Encrypt data with a key | `generateKey`, `seal`, `open` | XChaCha20-Poly1305 |
+| Store passwords | `hashPassword`, `verifyPassword` | Argon2id |
+| Agree on a key with someone | `generateKemKeyPair`, `encapsulate`, `decapsulate` | X-Wing (X25519 + ML-KEM-768) |
+| Sign messages | `generateSigningKeyPair`, `sign`, `verify` | ML-DSA-65 |
+
+Key exchange and signatures are **post-quantum**: a large quantum computer breaks the elliptic
+curves behind X25519, Ed25519 and ECDSA, whatever the curve's size, but not ML-KEM or ML-DSA. The
+algorithms run in vetted C libraries (Monocypher, mlkem-native and mldsa-native) that ship with the
+compiler, and all randomness comes from the operating system's secure source.
+
+Keys, messages and results are `list<uint8>`. A function that takes a message also takes a `str`,
+and `crypto.bytes(text)` gives the bytes of any text. `crypto.toHex` and `crypto.fromHex`, or the
+[`base64`](/docs/guides/base64) module, turn bytes into text for storage.
+
+## Encrypting data
+
+`generateKey()` returns a random 32-byte key. `seal(key, data)` encrypts and authenticates `data`;
+`open(key, sealed)` gives it back, or `null` if a single bit was changed or the key is wrong.
+`openText` does the same for text.
+
+```les
+import crypto
+
+let key = crypto.generateKey()
+let sealed = crypto.seal(key, "meet at noon")
+print("${sealed.len()} bytes")
+
+print(crypto.openText(key, sealed) ?? "tampered")
+
+var forged = sealed.copy()
+forged[50] = forged[50] ^ 1
+print(crypto.openText(key, forged) ?? "tampered")
+```
+
+```text
+53 bytes
+meet at noon
+tampered
+```
+
+Each sealed message carries its own random nonce, so one key can encrypt any number of messages,
+and sealing the same text twice gives different bytes. A sealed message is 41 bytes longer than
+the original.
+
+**Associated data** is checked but not encrypted: pass the same bytes to `open`, or it fails. Use
+it to bind a ciphertext to its context, so a sealed balance for one user cannot be replayed as
+another user's:
+
+```les
+import crypto
+
+let key = crypto.generateKey()
+let sealed = crypto.seal(key, crypto.bytes("balance: 100"), crypto.bytes("user 42"))
+print(crypto.open(key, sealed, crypto.bytes("user 42")) is not null)
+print(crypto.open(key, sealed, crypto.bytes("user 43")) is not null)
+```
+
+```text
+true
+false
+```
+
+## Storing passwords
+
+Never store a password, or a plain hash of one. `hashPassword` runs Argon2id with a random salt and
+returns a string that records the salt and settings; `verifyPassword` checks a password against it.
+Argon2id is deliberately slow and memory-hungry (64 MiB per call), so guessing passwords from a
+leaked database is too.
+
+```les
+import crypto
+
+let stored = crypto.hashPassword("correct horse battery staple")
+print(stored.startsWith("$argon2id$"))
+print(crypto.verifyPassword("correct horse battery staple", stored))
+print(crypto.verifyPassword("Tr0ub4dor&3", stored))
+```
+
+```text
+true
+true
+false
+```
+
+`verifyPassword` also accepts Argon2id strings from other systems. When stronger defaults arrive,
+`passwordNeedsRehash(stored)` says so: after a successful login, store `hashPassword(password)` in
+its place.
+
+## Agreeing on a key
+
+To set up a shared secret with someone, they make a key pair and publish the public key. You
+`encapsulate` to it: that gives you a fresh 32-byte secret and a ciphertext to send them. They
+`decapsulate` the ciphertext with their secret key and get the same secret. Use it as a `seal` key.
+
+```les
+import crypto
+
+// The receiver, once:
+let receiver = crypto.generateKemKeyPair()
+
+// The sender:
+let enc = crypto.encapsulate(receiver.publicKey)
+if enc is null {
+  exit(1)
+}
+let message = crypto.seal(enc.sharedSecret, "the launch code is 0000")
+
+// The receiver, given enc.ciphertext and message:
+let secret = crypto.decapsulate(receiver.secretKey, enc.ciphertext) ?? []
+print(crypto.openText(secret, message) ?? "failed")
+```
+
+```text
+the launch code is 0000
+```
+
+This is **X-Wing**: ML-KEM-768 and X25519 together, combined so the secret stays safe as long as
+either one does. Public keys are 1216 bytes, ciphertexts 1120, and secret keys 32. `encapsulate`
+returns `null` for a malformed public key.
+
+## Signing messages
+
+`sign` proves a message came from the holder of a secret key and was not changed; anyone with the
+public key can `verify` it.
+
+```les
+import crypto
+
+let signer = crypto.generateSigningKeyPair()
+let signature = crypto.sign(signer.secretKey, "release v2.0.0")
+
+print(crypto.verify(signer.publicKey, "release v2.0.0", signature))
+print(crypto.verify(signer.publicKey, "release v2.0.1", signature))
+```
+
+```text
+true
+false
+```
+
+Signatures are **ML-DSA-65** (FIPS 204): 3309 bytes, with 1952-byte public keys. Signing the same
+message twice gives different signatures; both verify.
+
+## Keys
+
+A secret key is a 32-byte random seed (64 for ML-KEM-768), and the public key is derived from it,
+so storing the secret key is enough: `kemPublicKey(secretKey)` and `signingPublicKey(secretKey)`
+give the public key back. Keep secret keys out of logs and source code, and store them sealed under
+another key or in your platform's secret store.
+
+```les
+import crypto
+
+let signer = crypto.generateSigningKeyPair()
+let saved = crypto.toHex(signer.secretKey)
+print(saved.len())
+
+let restored = crypto.fromHex(saved) ?? []
+print(crypto.signingPublicKey(restored) == signer.publicKey)
+```
+
+```text
+64
+true
+```
+
+Lesma cannot promise to erase secrets from memory: lists are copied and freed without being wiped.
+
+## Specific algorithms
+
+When a protocol or file format names an algorithm, use the function with its name:
+
+| Function | Algorithm |
+| --- | --- |
+| `ed25519KeyPair()`, `ed25519PublicKey(sk)`, `ed25519Sign(sk, msg)`, `ed25519Verify(pk, msg, sig)` | Ed25519 signatures (RFC 8032), 32-byte keys and 64-byte signatures. Not post-quantum. |
+| `x25519KeyPair()`, `x25519PublicKey(sk)`, `x25519(sk, pk)` | X25519 key agreement (RFC 7748). The raw result is not a key: pass it through `hash.hkdfSha256`. `null` for a low-order public key. Not post-quantum. |
+| `mlkem768KeyPair()`, `mlkem768PublicKey(sk)`, `mlkem768Encapsulate(pk)`, `mlkem768Decapsulate(sk, ct)` | ML-KEM-768 (FIPS 203) alone. Secret keys are the 64-byte seed. |
+| `mldsa65KeyPair()`, `mldsa65Sign(sk, msg, context)`, `mldsa65Verify(pk, msg, sig, context)` | ML-DSA-65 with a context string of up to 255 bytes that keeps signatures for one purpose from verifying for another. `sign` is `mldsa65Sign` with an empty context. |
+| `argon2id(password, salt, memoryKiB, passes, lanes, length)` | Argon2id (RFC 9106) as a key derivation function: derive an encryption key from a password. |
+| `blake2b(data, size)`, `blake2b(data, size, key)` | BLAKE2b (RFC 7693), 1 to 64 bytes; with a key, a MAC. |
+
+```les
+import crypto
+
+let keys = crypto.ed25519KeyPair()
+let signature = crypto.ed25519Sign(keys.secretKey, "hello")
+print("${signature.len()} ${crypto.ed25519Verify(keys.publicKey, "hello", signature)}")
+
+let salt = crypto.bytes("per-user-salt-16")
+let fileKey = crypto.argon2id("my passphrase", salt, 65536, 3, 4, 32) ?? []
+let sealed = crypto.seal(fileKey, "diary")
+print(crypto.openText(fileKey, sealed) ?? "wrong passphrase")
+```
+
+```text
+64 true
+diary
+```
+
+Store a random salt (`random.randBytes(16)`) beside the data in real use.
+
+A key or seed of the wrong size is a bug in the program, so it stops the program with an error, as
+indexing past the end of a list does. Malformed input from outside (a public key, a ciphertext, a
+signature) gives `null` or `false` instead.
+
+## API summary
+
+| Function | Returns |
+| --- | --- |
+| `generateKey()` | 32-byte random key |
+| `seal(key, data)`, `seal(key, data, associatedData)` | sealed bytes, 41 longer than `data` |
+| `open(key, sealed)`, `open(key, sealed, associatedData)` | `list<uint8>?` |
+| `openText(key, sealed)` | `str?` |
+| `hashPassword(password)` | PHC string, `$argon2id$v=19$m=65536,t=3,p=4$...` |
+| `verifyPassword(password, stored)`, `passwordNeedsRehash(stored)` | `bool` |
+| `generateKemKeyPair()`, `generateSigningKeyPair()` | `KeyPair` with `publicKey` and `secretKey` |
+| `kemPublicKey(sk)`, `signingPublicKey(sk)` | the public key of a secret key |
+| `encapsulate(publicKey)` | `Encapsulation?` with `sharedSecret` and `ciphertext` |
+| `decapsulate(secretKey, ciphertext)` | 32-byte shared secret, or `null` for a wrong-size ciphertext |
+| `sign(secretKey, message)` | signature |
+| `verify(publicKey, message, signature)` | `bool` |
+| `bytes(text)`, `toHex(bytes)`, `fromHex(text)` | conversions |
+
+## Next steps
+
+- [Hashing](/docs/guides/hashing) for SHA-256, SHA-3, HMAC, HKDF and constant-time comparison.
+- [Random](/docs/guides/random) for random bytes and tokens.
+- [Base64](/docs/guides/base64) to store keys and ciphertexts as text.

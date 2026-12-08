@@ -1,0 +1,5 @@
+// seal needs a 32-byte key: anything else stops the program rather than encrypt weakly.
+import crypto
+
+let sealed = crypto.seal([1 as uint8, 2 as uint8, 3 as uint8], "secret")
+print("${sealed.len()}")

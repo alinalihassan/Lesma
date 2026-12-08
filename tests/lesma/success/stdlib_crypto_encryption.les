@@ -1,0 +1,71 @@
+// crypto: seal / open (XChaCha20-Poly1305): round trips, every kind of tampering, associated data,
+// and the sealed format; BLAKE2b against RFC 7693 / OpenSSL; hex helpers.
+import crypto
+
+func check(ok: bool, code: int) {
+  if not ok {
+    print("check ${code} failed")
+    exit(code)
+  }
+}
+
+let key = crypto.generateKey()
+check(key.len() == 32 and key != crypto.generateKey(), 1)
+
+let sealed = crypto.seal(key, "attack at dawn")
+check(sealed.len() == 14 + 41 and sealed[0] == 1, 2)
+check(crypto.openText(key, sealed) == "attack at dawn", 3)
+// A random nonce per message: sealing twice gives different bytes.
+check(crypto.seal(key, "attack at dawn") != sealed, 4)
+// Every byte is authenticated: version, nonce, tag and ciphertext.
+for at in [0, 1, 24, 25, 40, 41, 54] {
+  var tampered = sealed.copy()
+  tampered[at] = tampered[at] ^ 0x80
+  check(crypto.open(key, tampered) is null, 5)
+}
+check(crypto.open(key, sealed.slice(0, sealed.len() - 1)) is null, 6)
+check(crypto.open(key, sealed.slice(0, 40)) is null, 7)
+check(crypto.open(key, []) is null, 8)
+check(crypto.open(crypto.generateKey(), sealed) is null, 9)
+
+// Binary data, including 0 bytes, and the empty message.
+var binary: list<uint8> = []
+for i in range(1000) {
+  binary.push((i * 7) as uint8)
+}
+let sealedBinary = crypto.seal(key, binary)
+check(crypto.open(key, sealedBinary) == binary, 10)
+check(crypto.openText(key, sealedBinary) is null, 11)
+let sealedEmpty = crypto.seal(key, "")
+check(sealedEmpty.len() == 41 and crypto.openText(key, sealedEmpty) == "", 12)
+
+// Associated data must match.
+let header = crypto.bytes("user 42")
+let bound = crypto.seal(key, crypto.bytes("balance: 100"), header)
+check(crypto.open(key, bound, header) == crypto.bytes("balance: 100"), 13)
+check(crypto.open(key, bound, crypto.bytes("user 43")) is null, 14)
+check(crypto.open(key, bound) is null, 15)
+check(crypto.open(key, sealed, header) is null, 16)
+
+// BLAKE2b-512 of "abc" (RFC 7693 appendix A) and keyed BLAKE2b (OpenSSL's BLAKE2BMAC).
+check(
+  crypto.toHex(crypto.blake2b(crypto.bytes("abc"), 64))
+    == "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
+  17,
+)
+var key32: list<uint8> = []
+for i in range(32) {
+  key32.push(i as uint8)
+}
+check(
+  crypto.toHex(crypto.blake2b(crypto.bytes("abc"), 64, key32))
+    == "9af0244b7da7fe29d90a89727e06a0c93977ce1ad7edcb76ac0b24142194ea00c77be4a1d3fededd31d5a593625a508e742fc90d708f8b48a5c246e4e8e42d94",
+  18,
+)
+check(crypto.blake2b([], 16).len() == 16, 19)
+
+// Hex.
+check(crypto.toHex([0 as uint8, 15 as uint8, 255 as uint8]) == "000fff", 20)
+check(crypto.fromHex("000FfF") == [0 as uint8, 15 as uint8, 255 as uint8], 21)
+check(crypto.fromHex("abc") is null and crypto.fromHex("zz") is null, 22)
+check(crypto.fromHex("") == [], 23)
