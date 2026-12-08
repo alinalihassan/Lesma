@@ -409,6 +409,8 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_str_new", &__lesma_rt_str_new);
   registerRt("__lesma_rt_str_concat2", &__lesma_rt_str_concat2);
   registerRt("__lesma_rt_str_from_i64", &__lesma_rt_str_from_i64);
+  registerRt("__lesma_rt_float_text", &__lesma_rt_float_text);
+  registerRt("__lesma_rt_float32_text", &__lesma_rt_float32_text);
   registerRt("__lesma_rt_str_append_unique", &__lesma_rt_str_append_unique);
   registerRt("__lesma_rt_str_lit_i64", &__lesma_rt_str_lit_i64);
   registerRt("__lesma_rt_str_join", &__lesma_rt_str_join);

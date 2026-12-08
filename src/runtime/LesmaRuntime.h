@@ -31,6 +31,10 @@ auto __lesma_rt_enable_mt() noexcept -> void;
 auto __lesma_rt_i64_to_chars(char* buf, int64_t value) noexcept -> int64_t;
 auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t;
 
+// --- Shortest round-trip float text (Dragonbox), into a 32-byte buffer ---
+auto __lesma_rt_float_text(char* out, double x) noexcept -> void;
+auto __lesma_rt_float32_text(char* out, double x) noexcept -> void;
+
 // --- Single-allocation inline `str` constructors ---
 auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t bLen,

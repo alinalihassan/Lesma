@@ -614,6 +614,11 @@ auto Parser::parseAngleBracketTypeArgList() -> std::vector<std::unique_ptr<TypeE
       break;
     }
     outs.push_back(parseType());
+    // The argument ended in `>>`, whose second half closes this list: a comma after it
+    // belongs to what the type is part of (`a: list<list<int>>, b: int`).
+    if (pendingTypeArgClosers > 0U) {
+      break;
+    }
     skipNewlines();
     if (!advanceIfMatchAny<TokenType::COMMA>()) {
       break;
@@ -886,7 +891,7 @@ auto Parser::parseTypePrimaryAt(unsigned long& off, unsigned short& pendingTypeA
           return false;
         }
         skipNewlinesAt(off);
-      } while (check(TokenType::COMMA, off));
+      } while (pendingTypeArgClosers == 0U && check(TokenType::COMMA, off));
       if (!consumeTypeArgClose(off, pendingTypeArgClosers)) {
         return false;
       }

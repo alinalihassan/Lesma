@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
@@ -12,6 +13,14 @@
 #include <malloc.h>
 #endif
 
+#include <cstdio>
+
+// Dragonbox (shortest round-trip digits of a float) as fmt ships it; header-only here, so the
+// runtime archive holds the code and programs still link nothing but the C library.
+#ifndef FMT_HEADER_ONLY
+#define FMT_HEADER_ONLY 1
+#endif
+#include <fmt/format.h>
 #include <hwy/highway.h>
 
 namespace {
@@ -90,6 +99,76 @@ extern "C" void __lesma_rt_str_destroy_slab(void* payload) noexcept {
 extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
   char* raw = static_cast<char*>(payload) - sizeof(LesmaArcHeader);
   std::free(raw);
+}
+
+// The text of a float as Lesma writes it, into `out` (32 bytes): the shortest digits that read
+// back as x, in fixed-point for exponents -4 to 15 and as d.ddde±XX outside; nan, the
+// infinities and the zeros as printf's %g writes them. Codegen::getOrCreateFloatTextFunction
+// is the same layout for targets without this runtime.
+template <typename T> inline void floatText(char* out, T x) noexcept {
+  constexpr size_t BUFFER_BYTES = 32U;
+  const T magnitude = x < 0 ? -x : x;
+  if (!(magnitude < std::numeric_limits<T>::infinity()) || x == 0) {
+    std::snprintf(out, BUFFER_BYTES, "%g", static_cast<double>(x));
+    return;
+  }
+  const auto decimal = fmt::detail::dragonbox::to_decimal(magnitude);
+  auto significand = static_cast<uint64_t>(decimal.significand);
+  int exponent10 = decimal.exponent;
+  while (significand % 10U == 0U) {
+    significand /= 10U;
+    ++exponent10;
+  }
+  char digits[20];
+  int count = 0;
+  for (uint64_t rest = significand; rest != 0U; rest /= 10U) {
+    digits[count++] = static_cast<char>('0' + rest % 10U);
+  }
+  // digits[count - 1] is the first digit; the number is d.ddd x 10^exponent.
+  const int exponent = exponent10 + count - 1;
+  auto digitAt = [&](int index) -> char { return digits[count - 1 - index]; };
+  char* at = out;
+  if (x < 0) {
+    *at++ = '-';
+  }
+  if (exponent < -4 || exponent >= 16) {
+    *at++ = digitAt(0);
+    if (count > 1) {
+      *at++ = '.';
+      for (int i = 1; i < count; ++i) {
+        *at++ = digitAt(i);
+      }
+    }
+    *at++ = 'e';
+    *at++ = exponent < 0 ? '-' : '+';
+    const int shown = exponent < 0 ? -exponent : exponent;
+    if (shown >= 100) {
+      *at++ = static_cast<char>('0' + shown / 100);
+    }
+    *at++ = static_cast<char>('0' + shown / 10 % 10);
+    *at++ = static_cast<char>('0' + shown % 10);
+  } else if (exponent < 0) {
+    *at++ = '0';
+    *at++ = '.';
+    for (int i = 0; i < -exponent - 1; ++i) {
+      *at++ = '0';
+    }
+    for (int i = 0; i < count; ++i) {
+      *at++ = digitAt(i);
+    }
+  } else {
+    const int integerDigits = exponent + 1;
+    for (int i = 0; i < integerDigits; ++i) {
+      *at++ = i < count ? digitAt(i) : '0';
+    }
+    if (count > integerDigits) {
+      *at++ = '.';
+      for (int i = integerDigits; i < count; ++i) {
+        *at++ = digitAt(i);
+      }
+    }
+  }
+  *at = '\0';
 }
 
 // The bytes malloc really gave a block (its size class), or 0 when the C library cannot say.
@@ -381,6 +460,12 @@ auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> 
   out->storage[aLen + bLen] = '\0';
   hdr->destroyFn(oldStr);
   return out;
+}
+
+auto __lesma_rt_float_text(char* out, double x) noexcept -> void { floatText(out, x); }
+
+auto __lesma_rt_float32_text(char* out, double x) noexcept -> void {
+  floatText(out, static_cast<float>(x));
 }
 
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void* {
