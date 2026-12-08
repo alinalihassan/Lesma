@@ -203,15 +203,15 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   stdlibObjects->add_option("--target", target, "Target platform");
   // The package manager: each works on the project found as `lesma run` finds it (the nearest
   // les.jsonc at or above the current directory).
-  constexpr const char* PACKAGES = "Packages";
+  constexpr const char* packagesGroup = "Packages";
   CLI::App* init =
-      app.add_subcommand("init", "Create a project: les.jsonc and main.les")->group(PACKAGES);
+      app.add_subcommand("init", "Create a project: les.jsonc and main.les")->group(packagesGroup);
   std::string initDir = ".";
   bool initLib = false;
   init->add_option("dir", initDir, "Directory (default: the current one)");
   CLI::App* add = app.add_subcommand("add", "Add a dependency: owner/repo[@X.Y.Z] from GitHub, "
                                             "or --path <dir>")
-                      ->group(PACKAGES);
+                      ->group(packagesGroup);
   std::string addSpec;
   std::string addPath;
   std::string addAs;
@@ -224,17 +224,17 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
                   "The name files import it by (default: the repository's name, with - and . "
                   "as _)");
   CLI::App* remove =
-      app.add_subcommand("remove", "Remove a dependency from les.jsonc")->group(PACKAGES);
+      app.add_subcommand("remove", "Remove a dependency from les.jsonc")->group(packagesGroup);
   std::string removeName;
   remove->add_option("name", removeName, "The dependency's name in les.jsonc")->required();
   CLI::App* update = app.add_subcommand("update", "Move dependencies to the newest version on "
                                                   "their compatibility line")
-                         ->group(PACKAGES);
+                         ->group(packagesGroup);
   std::vector<std::string> updateNames;
   update->add_option("names", updateNames, "Dependencies to update (default: all)");
   CLI::App* install = app.add_subcommand("install", "Download the packages les.lock names "
                                                     "(resolving first if it is out of date)")
-                          ->group(PACKAGES);
+                          ->group(packagesGroup);
   app.require_subcommand();
 
   // Without a source file, `run` and `compile` build the project of the current directory (the

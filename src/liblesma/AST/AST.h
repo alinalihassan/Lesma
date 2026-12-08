@@ -663,9 +663,7 @@ public:
   /** `import name` or `import name.export` rather than a quoted file path. */
   [[nodiscard]] auto isModuleName() const -> bool { return moduleName; }
   /** `import pkg.export`: a dependency's export. */
-  [[nodiscard]] auto isDotted() const -> bool {
-    return moduleName && target.find('.') != std::string::npos;
-  }
+  [[nodiscard]] auto isDotted() const -> bool { return moduleName && target.contains('.'); }
   /** The name before the dot (the whole name when there is none). */
   [[nodiscard]] auto getPackageName() const -> std::string {
     return target.substr(0, target.find('.'));
@@ -709,7 +707,8 @@ public:
       -> std::string override {
     std::vector<std::string> spelled;
     for (const ImportedNameBinding& binding : names) {
-      spelled.push_back(binding.alias.empty() ? binding.name : binding.name + " as " + binding.alias);
+      spelled.push_back(binding.alias.empty() ? binding.name
+                                              : binding.name + " as " + binding.alias);
     }
     return fmt::format("{}: {}\n", treeLabel(srcMgr, prefix, isTail, "ReExport"),
                        llvm::join(spelled, ", "));

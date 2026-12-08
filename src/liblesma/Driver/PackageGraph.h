@@ -106,7 +106,7 @@ public:
    *  once it resolves packages itself). The first package added is the root. */
   PackageGraph() = default;
   /** Adds a package; \p root is made absolute and canonical. */
-  auto addPackage(std::filesystem::path root, ProjectManifest manifest,
+  auto addPackage(const std::filesystem::path& root, ProjectManifest manifest,
                   std::optional<RegistryIdentity> registry = std::nullopt) -> Package&;
   /** Records that \p dependent's dependency \p spec resolved to \p package (null: unresolved). */
   static auto addDependency(Package& dependent, DependencySpec spec, const Package* package)

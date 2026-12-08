@@ -91,11 +91,12 @@ auto ProjectManifest::isValidDependencyKey(std::string_view key) -> bool {
 }
 
 auto ProjectManifest::parseRequirement(std::string_view text) -> Requirement {
-  constexpr std::string_view FORM = "expected \"owner/repo@X.Y.Z\", such as \"alin/http@1.4.0\"";
+  constexpr std::string_view expectedForm =
+      "expected \"owner/repo@X.Y.Z\", such as \"alin/http@1.4.0\"";
   size_t const at = text.find('@');
   size_t const slash = text.find('/');
   if (at == std::string_view::npos || slash == std::string_view::npos || slash > at) {
-    throw ProjectManifestError(fmt::format("\"{}\": {}", text, FORM));
+    throw ProjectManifestError(fmt::format("\"{}\": {}", text, expectedForm));
   }
   std::string_view const owner = text.substr(0, slash);
   std::string_view const repo = text.substr(slash + 1, at - slash - 1);
@@ -105,7 +106,7 @@ auto ProjectManifest::parseRequirement(std::string_view text) -> Requirement {
   }
   if (!problem.empty()) {
     throw ProjectManifestError(fmt::format("\"{}\": \"{}\" is not a GitHub repository ({}); {}",
-                                           text, text.substr(0, at), problem, FORM));
+                                           text, text.substr(0, at), problem, expectedForm));
   }
   std::string_view const version = text.substr(at + 1);
   std::optional<SemVer> minimum = SemVer::parse(version);

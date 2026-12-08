@@ -79,7 +79,7 @@ struct Options {
   bool skipStdlibFunctionBodies = false;
   bool allowSkippingStdlibBodies = true;
   /** The program's packages, when it is part of a project (see PackageGraph); null otherwise. */
-  std::shared_ptr<const PackageGraph> packages{};
+  std::shared_ptr<const PackageGraph> packages;
 };
 
 class Timer;

@@ -20,6 +20,8 @@
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <fmt/format.h>
+
 #include "liblesma/Package/ContentHash.h"
 #include "liblesma/Package/PackageError.h"
 
@@ -31,19 +33,19 @@ auto Lockfile::parse(std::string_view text, const fs::path& path) -> Lockfile {
   auto fail = [&path](const std::string& message) -> PackageError {
     return PackageError(PackageErrorKind::Invalid, path.string() + ": " + message);
   };
-  constexpr std::string_view AGAIN =
+  constexpr std::string_view resolveAgain =
       "; fix it, or delete it to resolve the dependencies again (lesma install)";
   llvm::Expected<llvm::json::Value> parsed = llvm::json::parse(text);
   if (!parsed) {
-    throw fail("not valid JSON: " + llvm::toString(parsed.takeError()) + std::string(AGAIN));
+    throw fail("not valid JSON: " + llvm::toString(parsed.takeError()) + std::string(resolveAgain));
   }
   const llvm::json::Object* root = parsed->getAsObject();
   if (root == nullptr) {
-    throw fail("expected an object" + std::string(AGAIN));
+    throw fail("expected an object" + std::string(resolveAgain));
   }
   std::optional<int64_t> const format = root->getInteger("lockfileVersion");
   if (!format) {
-    throw fail("not a lockfile: it has no \"lockfileVersion\"" + std::string(AGAIN));
+    throw fail("not a lockfile: it has no \"lockfileVersion\"" + std::string(resolveAgain));
   }
   if (*format > FORMAT_VERSION) {
     throw fail("written by a newer lesma (lockfile format " + std::to_string(*format) +
@@ -51,7 +53,7 @@ auto Lockfile::parse(std::string_view text, const fs::path& path) -> Lockfile {
                "): upgrade lesma, or delete it to resolve the dependencies again");
   }
   if (*format < FORMAT_VERSION) {
-    throw fail("unknown lockfile format " + std::to_string(*format) + std::string(AGAIN));
+    throw fail("unknown lockfile format " + std::to_string(*format) + std::string(resolveAgain));
   }
 
   Lockfile lockfile;
@@ -61,12 +63,12 @@ auto Lockfile::parse(std::string_view text, const fs::path& path) -> Lockfile {
   }
   const llvm::json::Object* packageObject = packages->getAsObject();
   if (packageObject == nullptr) {
-    throw fail("\"packages\" must be an object" + std::string(AGAIN));
+    throw fail("\"packages\" must be an object" + std::string(resolveAgain));
   }
   for (const auto& [key, value] : *packageObject) {
     std::string const name = key.str();
     auto failEntry = [&](const std::string& message) -> PackageError {
-      return fail("package \"" + name + "\": " + message + std::string(AGAIN));
+      return fail(fmt::format("package \"{}\": {}{}", name, message, resolveAgain));
     };
     std::size_t const at = name.rfind('@');
     std::optional<PackageId> package =

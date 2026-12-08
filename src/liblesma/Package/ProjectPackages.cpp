@@ -28,7 +28,7 @@ namespace lesma {
 
 namespace fs = std::filesystem;
 
-ProjectPackages::ProjectPackages(fs::path manifestPath, Options options, Notice notice)
+ProjectPackages::ProjectPackages(const fs::path& manifestPath, Options options, Notice notice)
     : manifestPath(fs::absolute(manifestPath).lexically_normal()), options(options),
       notice(notice ? std::move(notice) : [](const std::string&) -> void {}) {}
 

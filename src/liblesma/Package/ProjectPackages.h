@@ -43,7 +43,7 @@ public:
   /** Receives one line of progress for the user (no trailing newline). */
   using Notice = std::function<void(const std::string&)>;
 
-  ProjectPackages(std::filesystem::path manifestPath, Options options, Notice notice);
+  ProjectPackages(const std::filesystem::path& manifestPath, Options options, Notice notice);
   ProjectPackages(const ProjectPackages&) = delete;
   ProjectPackages(ProjectPackages&&) = delete;
   auto operator=(const ProjectPackages&) -> ProjectPackages& = delete;

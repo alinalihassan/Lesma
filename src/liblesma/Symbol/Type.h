@@ -352,9 +352,11 @@ public:
                    ? type->elementType
                    : type;
       };
-      std::string result = "func(" + joinTypeNames(fields, ", ", [&](const auto& field) -> Type const* {
-                             return spelled(field->type);
-                           }) + ")";
+      std::string result =
+          "func(" +
+          joinTypeNames(fields, ", ",
+                        [&](const auto& field) -> Type const* { return spelled(field->type); }) +
+          ")";
       if (returnType != nullptr && !returnType->is(BaseType::TY_VOID)) {
         result += " -> " + spelled(returnType)->toString();
       }
@@ -370,7 +372,7 @@ public:
       for (const auto& field : fields) {
         result += field->name + ": " + field->type->toString() + "; ";
       }
-      result += "}";
+      result += '}';
     }
     if (returnType != nullptr) {
       result += " -> " + returnType->toString();
@@ -596,14 +598,15 @@ private:
         }
         if (sawNullMember && nonNullMember != nullptr) {
           return nonNullMember->is(BaseType::TY_FUNCTION) ? "(" + nonNullMember->toString() + ")?"
-                                                           : nonNullMember->toString() + "?";
+                                                          : nonNullMember->toString() + "?";
         }
       }
       std::string joined;
       for (Type* member : unionMembers) {
         std::string const name = member != nullptr ? member->toString() : "?";
-        joined += (joined.empty() ? "" : " | ") +
-                  (member != nullptr && member->is(BaseType::TY_FUNCTION) ? "(" + name + ")" : name);
+        joined +=
+            (joined.empty() ? "" : " | ") +
+            (member != nullptr && member->is(BaseType::TY_FUNCTION) ? "(" + name + ")" : name);
       }
       return joined;
     }

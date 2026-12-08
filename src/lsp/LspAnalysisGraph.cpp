@@ -417,13 +417,13 @@ auto packageGraphForFile(const std::string& sourceFile)
   try {
     std::shared_ptr<const lesma::PackageGraph> graph =
         lesma::ProjectPackages::graphForEditor(sourceFile);
-    std::lock_guard<std::mutex> lock(problems.mutex);
+    std::scoped_lock lock(problems.mutex);
     problems.byFile.erase(sourceFile);
     return graph;
   } catch (const lesma::ProjectManifestError& e) {
     // The file is still analyzed (its dependencies' imports fail); the problem is shown on it and
     // logged once (stderr is the editor's log of the server).
-    std::lock_guard<std::mutex> lock(problems.mutex);
+    std::scoped_lock lock(problems.mutex);
     std::string const message = e.what();
     problems.byFile.insert_or_assign(sourceFile, message);
     if (problems.logged.insert(message).second) {
@@ -435,7 +435,7 @@ auto packageGraphForFile(const std::string& sourceFile)
 
 auto projectManifestProblem(const std::string& sourceFile) -> std::optional<std::string> {
   auto& problems = manifestProblems();
-  std::lock_guard<std::mutex> lock(problems.mutex);
+  std::scoped_lock lock(problems.mutex);
   auto it = problems.byFile.find(sourceFile);
   if (it == problems.byFile.end()) {
     return std::nullopt;

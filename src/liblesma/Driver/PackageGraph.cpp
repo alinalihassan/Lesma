@@ -47,7 +47,7 @@ auto PackageGraph::isWithin(const fs::path& path, const fs::path& directory) -> 
   return inDirectory == directoryEnd;
 }
 
-auto PackageGraph::addPackage(fs::path root, ProjectManifest manifest,
+auto PackageGraph::addPackage(const fs::path& root, ProjectManifest manifest,
                               std::optional<RegistryIdentity> registry) -> Package& {
   auto package = std::make_unique<Package>();
   package->root = canonical(fs::absolute(root));
