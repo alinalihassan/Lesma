@@ -539,6 +539,9 @@ class Scheduler {
           if coro == 0 {
             coro = Scheduler.takeGlobalCoroutine()
           }
+          if coro == 0 and Scheduler.closureHead < Scheduler.closures.len() {
+            continue
+          }
         } else {
           // Stole work without holding the global lock!
           if searching {
@@ -595,10 +598,48 @@ class Scheduler {
         Scheduler.workers -= 1
         break
       } else {
+        let wasSearching = searching
         if searching {
           searching = false
           Scheduler.searching -= 1
           __atomic_add(Scheduler.searchingCell, -1)
+        }
+        // After dropping `searching` (seq-cst atomic), do one final check for work published
+        // while we were still counted as searching so a wakeup can never be lost.
+        if Scheduler.hasGlobalWork() {
+          continue
+        }
+        if wasSearching and w >= 0 and __atomic_load(Scheduler.localWorkCell) > 0 {
+          Scheduler.release()
+          let stolen = Scheduler.stealLocal(w)
+          if stolen != 0 {
+            if Scheduler.hasWork() {
+              Scheduler.acquire()
+              Scheduler.dispatch()
+              Scheduler.release()
+            }
+            __atomic_add(Scheduler.busyCell, 1)
+            var cur = stolen
+            while cur != 0 {
+              __coro_resume(cur)
+              if __atomic_load(Scheduler.stoppingCell) != 0 {
+                break
+              }
+              cur = Scheduler.popLocal(w)
+            }
+            __atomic_add(Scheduler.busyCell, -1)
+            Scheduler.acquire()
+            continue
+          }
+          Scheduler.acquire()
+          if Scheduler.stopping {
+            Scheduler.workers -= 1
+            pthread_cond_broadcast(Scheduler.finished)
+            break
+          }
+          if Scheduler.hasGlobalWork() {
+            continue
+          }
         }
         Scheduler.idle += 1
         __atomic_add(Scheduler.idleCell, 1)
