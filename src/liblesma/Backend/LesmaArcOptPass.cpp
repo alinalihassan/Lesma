@@ -1079,12 +1079,16 @@ auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*
   llvm::SmallVector<llvm::Function*, 16> targetFns;
   bool const hasRuntime = !llvm::Triple(mod.getTargetTriple()).isWasm();
   for (llvm::Function& fn : mod) {
-    if (fn.isDeclaration() || fn.getName() == "__lesma_arc_retain" ||
-        fn.getName() == "__lesma_arc_release") {
+    if (fn.isDeclaration() || fn.getName().starts_with("__lesma_arc_")) {
       continue;
     }
+    // Directly or through a variable's `__lesma_arc_{retain,release}_storage_*` wrapper, which
+    // is how most functions do (the wrappers are inlined below).
     bool const usesArc = llvm::any_of(llvm::instructions(fn), [](const llvm::Instruction& inst) {
-      return isArcRetainCall(inst) || isArcReleaseCall(inst);
+      const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+      const llvm::Function* callee = call != nullptr ? call->getCalledFunction() : nullptr;
+      return callee != nullptr && (callee->getName().starts_with("__lesma_arc_retain") ||
+                                   callee->getName().starts_with("__lesma_arc_release"));
     });
     if (usesArc) {
       targetFns.push_back(&fn);
