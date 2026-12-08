@@ -1,0 +1,18 @@
+// Two modules declare a class with the same name and fields: they are different types, with
+// their own methods and their own destroy functions. A call on the second one's object ran the
+// first one's method, and their mangled names (so their shared ARC helpers) could collide.
+import "same_name_classes/left.les"
+import "same_name_classes/right.les"
+
+func useBoth() {
+  let a = left.Node()
+  let b = right.Node()
+  if a.get("ab") != 3 or b.get("ab") != 102 {
+    exit(1)
+  }
+}
+
+useBoth()
+if left.freed != 1 or right.freed != 10 {
+  exit(2)
+}

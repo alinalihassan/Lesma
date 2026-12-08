@@ -740,6 +740,18 @@ auto Codegen::materializeNarrowedUnionValue(lesma::Value* value, lesma::Type* na
     return member;
   };
   if (!narrowedType->is(BaseType::TY_UNION)) {
+    if (!unionVariantIndexOf(unionTy, narrowedType).has_value()) {
+      // `x is str` on an `any?`: no member is a `str`, the value is boxed in the `any` member.
+      // Reading the payload as a `str` read the box's type info as the string.
+      auto anyMember = llvm::find_if(unionTy->getUnionMembers(), [](Type* memberTy) -> bool {
+        return memberTy->is(BaseType::TY_ANY);
+      });
+      if (anyMember != unionTy->getUnionMembers().end()) {
+        auto boxed = memberValue(*anyMember);
+        std::unique_ptr<lesma::Value> scratch;
+        return cast(scratch, {}, boxed.get(), narrowedType);
+      }
+    }
     return memberValue(narrowedType);
   }
   auto* parentFn = builder->GetInsertBlock()->getParent();

@@ -1692,9 +1692,13 @@ auto Codegen::callMethodByName(std::unique_ptr<lesma::Value>& result, llvm::SMRa
           bindingEnv[name] = type;
         }
       }
+      // As callNamedFunction below: the specialization takes `self` only while selfSymbol is
+      // the receiver's class (a method of an imported class was specialized without it).
+      selfSymbol = staticCall ? nullptr : cls;
       directMethod =
           specializeFunction(result, templateDecl, paramTypes, templateDecl->getGenericParams(),
                              explicitTypeArgs, bindingEnv.empty() ? nullptr : &bindingEnv);
+      selfSymbol = savedSelfSymbol;
     }
   }
   if (directMethod == nullptr || directMethod->getLlvmValue() == nullptr) {

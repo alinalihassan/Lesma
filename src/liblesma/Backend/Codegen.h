@@ -85,7 +85,7 @@ struct ImportedSpecializationState {
   std::unordered_map<lesma::Type*, lesma::Type*> specializedClassTemplateOf;
   std::unordered_map<lesma::Value*, std::unordered_map<std::string, lesma::Type*>>
       specializationEnvs;
-  std::unordered_map<std::string, const Class*> codegenClassAstByDisplayName;
+  std::unordered_multimap<std::string, const Class*> codegenClassAstByDisplayName;
   std::unordered_map<std::string, const Enum*> codegenEnumAstByDisplayName;
   std::unordered_map<std::string, std::vector<std::string>> traitRequirementMethodOrder;
   std::unordered_map<std::string, const TraitDecl*> traitDeclByName;
@@ -434,7 +434,7 @@ private:
   std::unordered_map<std::string, llvm::Function*> arcStorageReleaseFns;
   std::unordered_map<std::string, llvm::Function*> arcClosureDestroyFns;
   std::unordered_map<lesma::Type*, const Class*> codegenClassAstByType;
-  std::unordered_map<std::string, const Class*> codegenClassAstByDisplayName;
+  std::unordered_multimap<std::string, const Class*> codegenClassAstByDisplayName;
   std::unordered_map<lesma::Type*, const Enum*> codegenEnumAstByType;
   std::unordered_map<std::string, const Enum*> codegenEnumAstByDisplayName;
   std::unordered_map<std::string, llvm::Function*> traitThunkCache;
@@ -491,6 +491,8 @@ private:
     lesma::Type* type;
     bool isMutable;
     bool storedInBox;
+    bool storesPair;
+    bool closureUsesEnvParameter;
   };
   std::vector<BlockRebinding> blockRebindings;
   /** Specialized generic class methods whose bodies compiled: unused ones that call an
@@ -1767,6 +1769,11 @@ protected:
   /** Call the `deinit()` methods of \p classTy and its bases on \p object (in its destroy fn). */
   auto emitClassDeinitCalls(lesma::Type* classTy, llvm::Value* object) -> void;
   /** The `deinit()` \p cls itself declares (its specialization's for a generic class), or null. */
+  /** The class declaration \p ast found by name (`codegenClassAstByDisplayName`) is \p cls's:
+   *  two modules may declare classes of one name (`left.Node`, `right.Node`). */
+  static auto classAstDeclares(const Class* ast, lesma::Type* cls) -> bool;
+  /** \p cls's declaration among the classes of its name (`codegenClassAstByDisplayName`). */
+  auto findClassAstByDisplayName(lesma::Type* cls) const -> const Class*;
   auto classDeinitSymbol(lesma::Type* cls) -> lesma::Value*;
   /** After the deinits ran: stop with an error if one stored `self` somewhere. */
   auto emitDeinitEscapeCheck(lesma::Type* classTy, llvm::Value* object) -> void;

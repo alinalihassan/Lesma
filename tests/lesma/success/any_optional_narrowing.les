@@ -1,0 +1,55 @@
+// An `any?` narrowed by `is str` / `is int` holds its value boxed in the `any` member: the read
+// unboxes it (it used to read the box's type information as the string).
+class Store {
+  var store: dict<str, any>? = null
+
+  func put<T>(key: str, value: T) {
+    var s = self.store
+    if s is null {
+      var fresh: dict<str, any> = {}
+      fresh[key] = value as any
+      self.store = fresh
+      return
+    }
+    var map: dict<str, any> = s as dict<str, any>
+    map[key] = value as any
+  }
+
+  func get(key: str) -> any? {
+    let s = self.store
+    if s is null {
+      return null
+    }
+    return s.get(key)
+  }
+}
+
+let st = Store()
+st.put("id", "req-123")
+st.put("n", 41)
+let id = st.get("id")
+var text = ""
+if id is str {
+  text = id as str
+}
+if text != "req-123" {
+  exit(1)
+}
+let n = st.get("n")
+if n is int {
+  if n + 1 != 42 {
+    exit(2)
+  }
+} else {
+  exit(3)
+}
+if st.get("missing") is str {
+  exit(4)
+}
+let local: any? = "local" as any
+if local is str {
+  let s: str = local
+  if s != "local" {
+    exit(5)
+  }
+}

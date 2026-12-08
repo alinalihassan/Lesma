@@ -877,7 +877,12 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
     return result;
   }
 
+  // Only the outermost member of an assignment target is an address: in `a.core.n = 5` the
+  // receiver `a.core` is read (the store went into `a`'s `core` slot, as if it were the object).
+  bool const assigningMember = isAssignment;
+  isAssignment = false;
   auto leftValue = node->getLeft()->accept(*this);
+  isAssignment = assigningMember;
   const auto* left = llvm::dyn_cast_if_present<Literal>(node->getLeft());
   // A name that is both an import and a class or enum of this scope (`from m import Kind`) is
   // the type: its members are handled below as for any other type name.
@@ -1263,6 +1268,15 @@ auto Codegen::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
 
 auto Codegen::emitClassObjectAlloc(lesma::Type* classType, const llvm::Twine& name)
     -> llvm::Value* {
+  // A specialization's methods first: its destroy function calls its `deinit`, which must be
+  // known when that function is made. `var d: dict<int, C> = {}` allocated the dict before
+  // anything had emitted `dict<int, C>`, so its deinit never ran and the values `remove` had
+  // taken out were released again with the buffer.
+  if (!specializedClassSymbolsByType.contains(classType) &&
+      specializedClassTypeEnvs.contains(classType)) {
+    std::unique_ptr<lesma::Value> scratch;
+    lookupClassStructSymbol(scratch, classType);
+  }
   llvm::Type* structType = getOrCreateLlvmType(classType);
   auto* size =
       builder->getInt64(theModule->getDataLayout().getTypeAllocSize(structType).getFixedValue());

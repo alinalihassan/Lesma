@@ -1117,6 +1117,8 @@ auto Typechecker::getOrCreateSpecializedClassType(Type* classTemplate,
   // to Node<T>) hit specializedClassTypes and do not recurse infinitely in substituteInType.
   Type* ptr = cacheType(std::make_unique<Type>(classTemplate->getBaseType(), nullptr,
                                                std::vector<std::unique_ptr<Field>>{}));
+  // Its template's module declares it (mangled names say so, MangleUtils::getTypeMangledName).
+  ptr->setDeclarationFilePath(classTemplate->getDeclarationFilePath());
   registerSpecializedClassType(ptr, classTemplate, std::unordered_map<std::string, Type*>(env));
   if (classTemplate->getClassSuperclass() != nullptr) {
     ptr->setClassSuperclass(substituteInType(classTemplate->getClassSuperclass(), env));

@@ -249,7 +249,13 @@ auto Codegen::emitSpecializedClassMembers(std::unique_ptr<lesma::Value>& result,
                        node->isExported());
 
   bool hasConstructor = false;
-  for (auto* method : node->getMethods()) {
+  // `deinit` first: another method may allocate this class (`copy()`), which makes its destroy
+  // function, and that must call the deinit.
+  std::vector<FuncDecl*> methods = node->getMethods();
+  std::ranges::stable_partition(methods, [](const FuncDecl* method) -> bool {
+    return method->getName() == "deinit" && !method->getIsStatic();
+  });
+  for (auto* method : methods) {
     result = method->accept(*this);
     if (method->getName() == "new") {
       hasConstructor = true;
@@ -1158,6 +1164,9 @@ auto Codegen::specializeClass(std::unique_ptr<lesma::Value>& result, const Class
       std::make_unique<Type>(BaseType::TY_CLASS, structType, std::vector<std::unique_ptr<Field>>{});
   shellType->setDisplayName(displayName);
   shellType->setImplTraitNames(std::vector<std::string>(node->getImplTraitNames()));
+  if (templateType != nullptr) {
+    shellType->setDeclarationFilePath(templateType->getDeclarationFilePath());
+  }
   auto* typePtr = shellType.get();
   scope->insertType(concreteName, std::move(shellType));
 

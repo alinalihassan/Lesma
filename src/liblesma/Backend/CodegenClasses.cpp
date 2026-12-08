@@ -495,10 +495,7 @@ auto Codegen::getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astN
     return it->second;
   }
   if (astNode == nullptr && !classTy->getDisplayName().empty()) {
-    if (auto dit = codegenClassAstByDisplayName.find(classTy->getDisplayName());
-        dit != codegenClassAstByDisplayName.end()) {
-      astNode = dit->second;
-    }
+    astNode = findClassAstByDisplayName(classTy);
   }
   const auto& order = classTy->getClassVtableMethodOrder();
   if (order.empty()) {

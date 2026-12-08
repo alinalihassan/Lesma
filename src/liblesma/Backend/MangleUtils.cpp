@@ -33,6 +33,30 @@ static auto stableHash64(std::string_view data) -> unsigned long long {
   return h;
 }
 
+/** A class or enum as mangled symbols name it: its declared name (`Request`,
+ *  `dict<str, JsonValue>`) qualified by the module that declares it (a specialization's
+ *  template's), never the name of its LLVM struct. That name depends on what a program lowered
+ *  first: LLVM makes struct names unique per context (the second `Response` is `Response.0`) and
+ *  a specialization is `json_dict_...` when its monomorph was emitted first but
+ *  `dict<str, JsonValue>` when a union member reached it first, while a module's shipped object
+ *  and the programs calling it must agree on every symbol. The module keeps `http`'s and
+ *  `requests`' `Request` apart (their destroy helpers are `weak_odr`). */
+static auto getNominalMangledName(Type* type, llvm::StructType* structTy) -> std::string {
+  std::string name = type->getDisplayName();
+  if (name.empty()) {
+    name = structTy->getName().str();
+  }
+  Type* declaredBy =
+      type->getSpecializationTemplate() != nullptr ? type->getSpecializationTemplate() : type;
+  std::string const& file = declaredBy->getDeclarationFilePath().empty()
+                                ? type->getDeclarationFilePath()
+                                : declaredBy->getDeclarationFilePath();
+  if (file.empty()) {
+    return "(struct_" + name + ")";
+  }
+  return "(struct_" + getModuleSymbolPrefix(file, nullptr) + "." + name + ")";
+}
+
 auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   if (type->is(BaseType::TY_GENERIC)) {
     return "(gen_" + type->getGenericName() + ")";
@@ -86,7 +110,10 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   }
   if (type->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
     if (auto* structTy = llvm::dyn_cast<llvm::StructType>(llvmTy)) {
-      return "(struct_" + structTy->getName().str() + ")";
+      if (type->getMangledNominalName().empty()) {
+        type->setMangledNominalName(getNominalMangledName(type, structTy));
+      }
+      return type->getMangledNominalName();
     }
     throw CodegenError(span, "Class/Enum type does not have LLVM struct type");
   }
