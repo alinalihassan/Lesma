@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -60,7 +61,103 @@ auto Parser::takeDecorators() -> std::vector<Decorator> {
 
 auto Parser::isBuiltinDecorator(std::string_view name) -> bool {
   return name == "deprecated" || name == "mustUse" || name == "inline" || name == "noinline" ||
-         name == "derive" || name == "main";
+         name == "derive" || name == "main" || isTestDecorator(name);
+}
+
+auto Parser::isTestDecorator(std::string_view name) -> bool {
+  return name == "test" || name.starts_with("test.");
+}
+
+auto Parser::takeTestDecorator(std::vector<Decorator>& decorators, const FuncDecl& decl,
+                               bool isMethod, bool isAsync) -> std::optional<TestDeclaration> {
+  auto found = std::ranges::find_if(
+      decorators, [](const Decorator& decorator) { return isTestDecorator(decorator.name); });
+  if (found == decorators.end()) {
+    return std::nullopt;
+  }
+  Decorator decorator = std::move(*found);
+  decorators.erase(found);
+  if (auto again = std::ranges::find_if(
+          decorators, [](const Decorator& other) { return isTestDecorator(other.name); });
+      again != decorators.end()) {
+    error(again->span, "A function takes one `@test`");
+  }
+  TestDeclaration test;
+  test.span = decorator.span;
+  if (decorator.name == "test.skip") {
+    test.kind = TestDeclaration::Kind::SKIP;
+  } else if (decorator.name == "test.todo") {
+    test.kind = TestDeclaration::Kind::TODO;
+  } else if (decorator.name != "test") {
+    error(decorator.nameSpan, fmt::format("Unknown `@{}`: a test is `@test`, `@test.skip` or "
+                                          "`@test.todo`",
+                                          decorator.name));
+  }
+  test.name = decl.getName();
+  if (!decorator.arguments.empty()) {
+    const auto* text = llvm::dyn_cast<Literal>(decorator.arguments.front().get());
+    if (decorator.arguments.size() > 1U || text == nullptr ||
+        text->getType() != TokenType::STRING) {
+      error(decorator.span,
+            fmt::format("`@{}` takes one string (the test's name) or nothing", decorator.name));
+    }
+    test.name = text->getValue();
+    if (test.name.empty()) {
+      error(decorator.span, "A test's name cannot be empty");
+    }
+  }
+  if (isMethod || functionDepth > 0U) {
+    error(decorator.span, "`@test` is for functions declared at the top level of a file");
+  }
+  if (!decl.getGenericParamDecls().empty()) {
+    error(decorator.span, "A test cannot be generic");
+  }
+  if (!decl.getParameters().empty()) {
+    error(decorator.span, "A test takes no parameters");
+  }
+  if (!isAsync && decl.getReturnType()->getType() != TokenType::VOID_TYPE) {
+    error(decorator.span, "A test returns nothing: check its results with `expect` or `assert` "
+                          "from the `test` module");
+  }
+  return test;
+}
+
+auto Parser::registerTest(const TestDeclaration& test, const FuncDecl& decl, bool isAsync) -> void {
+  if (!testMode) {
+    return;
+  }
+  llvm::SMRange const at = test.span;
+  // An async test is run to its end: `func() { f().join() }`.
+  std::unique_ptr<Expression> function = identifier(at, decl.getName());
+  if (isAsync) {
+    auto call =
+        std::make_unique<FuncCall>(at, decl.getName(), std::vector<std::unique_ptr<TypeExpr>>{},
+                                   std::vector<std::unique_ptr<Expression>>{});
+    auto join = std::make_unique<DotOp>(
+        at, std::move(call), TokenType::DOT,
+        std::make_unique<FuncCall>(at, "join", std::vector<std::unique_ptr<TypeExpr>>{},
+                                   std::vector<std::unique_ptr<Expression>>{}));
+    std::vector<std::unique_ptr<Statement>> statements;
+    statements.push_back(std::make_unique<ExpressionStatement>(at, std::move(join)));
+    function = std::make_unique<LambdaExpr>(
+        at, std::vector<GenericParamDecl>{}, std::vector<std::unique_ptr<Parameter>>{},
+        std::make_unique<TypeExpr>(at, "void", TokenType::VOID_TYPE), nullptr,
+        std::make_unique<Compound>(at, std::move(statements)));
+  }
+  // __test.__register(f, "name", line, kind)
+  std::vector<std::unique_ptr<Expression>> arguments;
+  arguments.push_back(std::move(function));
+  arguments.push_back(std::make_unique<Literal>(at, test.name, TokenType::STRING));
+  unsigned const line =
+      diagnosticSpanSrcMgr != nullptr ? lineOf(diagnosticSpanSrcMgr.get(), decl.getNameSpan()) : 0U;
+  arguments.push_back(std::make_unique<Literal>(at, std::to_string(line), TokenType::INTEGER));
+  arguments.push_back(std::make_unique<Literal>(
+      at, std::to_string(static_cast<unsigned>(test.kind)), TokenType::INTEGER));
+  auto call = std::make_unique<FuncCall>(at, "__register", std::vector<std::unique_ptr<TypeExpr>>{},
+                                         std::move(arguments));
+  trailingStatements.push_back(std::make_unique<ExpressionStatement>(
+      at, std::make_unique<DotOp>(at, identifier(at, std::string{TEST_MODULE_ALIAS}),
+                                  TokenType::DOT, std::move(call))));
 }
 
 auto Parser::decoratorMessage(const Decorator& decorator) -> std::string {
@@ -88,6 +185,9 @@ auto Parser::takeBuiltinDecorators(std::vector<Decorator>& decorators, Decorator
     if (!isBuiltinDecorator(name)) {
       others.push_back(std::move(decorator));
       continue;
+    }
+    if (isTestDecorator(name)) {
+      error(decorator.span, "`@test` is for functions declared at the top level of a file");
     }
     if (std::ranges::find(seen, name) != seen.end()) {
       error(decorator.span, fmt::format("Duplicate `@{}`", name));

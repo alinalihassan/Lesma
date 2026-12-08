@@ -160,8 +160,7 @@ void Typechecker::inferGenericBindingsFromArgs(const std::vector<Field*>& params
 }
 
 auto Typechecker::visitCallOfFunctionValue(const std::string& name, Type* functionType,
-                                           const FuncCall* call)
-    -> std::unique_ptr<lesma::Value> {
+                                           const FuncCall* call) -> std::unique_ptr<lesma::Value> {
   llvm::SaveAndRestore<SymbolTable*> const outerScope(scope, scope->createChildBlock());
   auto binding = std::make_unique<Value>(name, functionType);
   binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
@@ -301,7 +300,8 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__cpu_count" || functionName == "__coro_resume" ||
          functionName == "__coro_begin" || functionName == "__coro_await" ||
          functionName == "__atomic_load" || functionName == "__atomic_store" ||
-         functionName == "__atomic_add" || functionName == "__atomic_cas";
+         functionName == "__atomic_add" || functionName == "__atomic_cas" ||
+         functionName == "__caller_location" || functionName == "__describe";
 }
 
 auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result,
@@ -319,6 +319,19 @@ auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& r
       throw TypeCheckError(node->getSpan(), "{} argument {} must be int", name, index + 1U);
     }
   };
+  if (name == "__caller_location") {
+    // __caller_location() -> str: "path:line:column" of the call; as a parameter's default, of
+    // the call that leaves the argument out (Codegen::emitDefaultArgument).
+    requireArgs(0U);
+    result = std::make_unique<Value>(getStdStrType(node->getSpan()));
+    return true;
+  }
+  if (name == "__describe") {
+    // __describe(value: T) -> str: its text, or `<Type>` when it has none (Codegen).
+    requireArgs(1U);
+    result = std::make_unique<Value>(getStdStrType(node->getSpan()));
+    return true;
+  }
   if (name == "__cpu_count") {
     // __cpu_count() -> int: processors online; 0 where a program cannot start threads.
     requireArgs(0U);

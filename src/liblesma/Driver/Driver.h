@@ -78,6 +78,9 @@ struct Options {
    *  when those objects are used, and clears allowSkippingStdlibBodies if it has to start over. */
   bool skipStdlibFunctionBodies = false;
   bool allowSkippingStdlibBodies = true;
+  /** Run the main file's `@test` functions after its top-level code (Parser::setTestMode): what
+   *  `lesma test` runs each test file as. */
+  bool testMode = false;
   /** The program's packages, when it is part of a project (see PackageGraph); null otherwise. */
   std::shared_ptr<const PackageGraph> packages{};
 };

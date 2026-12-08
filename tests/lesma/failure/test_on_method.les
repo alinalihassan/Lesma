@@ -1,0 +1,4 @@
+class Calculator {
+  @test
+  func adds() {}
+}

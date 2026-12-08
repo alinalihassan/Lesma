@@ -2241,6 +2241,8 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   if (decorators.empty()) {
     return decl;
   }
+  std::optional<TestDeclaration> const test =
+      takeTestDecorator(decorators, *decl, !ownerType.empty(), asyncFunc);
   bool const returnsValue = asyncFunc || decl->getReturnType()->getType() != TokenType::VOID_TYPE;
   unsigned const entryPointsBefore = entryPointCount;
   auto attributes = takeBuiltinDecorators(
@@ -2264,6 +2266,12 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   if (isEntryPoint) {
     entryPointDecl = decl.get();
     entryPointIsAsync = asyncFunc;
+  }
+  if (test.has_value()) {
+    if (isEntryPoint) {
+      error(test->span, "A test cannot be the program's `@main` function");
+    }
+    registerTest(*test, *decl, asyncFunc);
   }
   return decl;
 }
@@ -2800,9 +2808,24 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
     }
     trailingStatements.clear();
   }
-  if (entryPointCall != nullptr) {
+  if (entryPointCall != nullptr && !testMode) {
     // After all top-level code: the `@main` function runs once the program's modules are set up.
+    // `lesma test` runs the tests instead.
     statements.push_back(std::move(entryPointCall));
+  }
+  if (testMode) {
+    // `lesma test`: the tests the top-level code registered run once it is done, through the
+    // `test` module, under a name of its own.
+    llvm::SMRange const at = peek()->span;
+    statements.push_back(std::make_unique<ExpressionStatement>(
+        at, std::make_unique<DotOp>(
+                at, identifier(at, std::string{TEST_MODULE_ALIAS}), TokenType::DOT,
+                std::make_unique<FuncCall>(at, "__run", std::vector<std::unique_ptr<TypeExpr>>{},
+                                           std::vector<std::unique_ptr<Expression>>{}))));
+    statements.insert(statements.begin(),
+                      std::make_unique<Import>(at, "test", std::string{TEST_MODULE_ALIAS},
+                                               llvm::SMRange(), true, true, false,
+                                               std::vector<ImportedNameBinding>{}));
   }
   if (usesAsync) {
     // Async functions start threads through the `thread` module, under a name of its own.

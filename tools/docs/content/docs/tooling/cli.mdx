@@ -11,6 +11,7 @@ compiler reads.
 lesma run app.les                 # compile in memory and run
 lesma compile app.les             # build the executable ./app
 lesma compile --release app.les   # the same, optimized
+lesma test                        # run the @test functions under the current directory
 lesma fmt src                     # format every .les file under src
 ```
 
@@ -111,6 +112,23 @@ lesma run -d ir app.les              # LLVM IR, then the program's output
 lesma run --release -d ir ast app.les
 ```
 
+## lesma test
+
+```text
+lesma test [options] [paths...]
+```
+
+Runs the tests (functions marked `@test`) in the files and directories given, by default the
+current directory, and exits with code 1 if one failed. See [Testing](/docs/tooling/testing) for
+writing tests.
+
+| Option | Description |
+| --- | --- |
+| `-t`, `--filter <text>` | Run only the tests whose name contains the text. |
+| `--release` | Build the tests optimized. |
+| `-j`, `--jobs <n>` | How many test files run at once. Default: one per processor. |
+| `--timeout <ms>` | How long one test may run before it fails. Default: 5000; 0 for no limit. |
+
 ## lesma fmt
 
 ```text
@@ -184,4 +202,5 @@ show the built-in copy's files under `/<lesma-stdlib>/`.
 ## See also
 
 - [Hello World](/docs/getting-started/first-program): a first run and compile.
+- [Testing](/docs/tooling/testing): `@test`, the `test` module and `lesma test`.
 - [WebAssembly](/docs/tooling/webassembly): building and running `--target wasm` modules.

@@ -281,6 +281,7 @@ set(COMMON_SOURCES
   src/liblesma/Driver/ManifestEditor.cpp
   src/liblesma/Driver/PackageGraph.cpp
   src/liblesma/Driver/ProjectManifest.cpp
+  src/liblesma/Driver/TestRunner.cpp
   )
 # The package manager's library (src/liblesma/Package): versions, downloads, the store, resolution.
 list(APPEND COMMON_SOURCES
@@ -547,6 +548,8 @@ if (LESMA_BUILD_TESTS)
     endif ()
     # `lesma run` / `lesma compile` on a project (les.jsonc).
     add_test(test_lesma_project ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_project.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    # `lesma test`: finding @test functions, running them, and reporting failures and crashes.
+    add_test(test_lesma_test_command ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_test_command.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # The CLI around a program: dependency warnings, colors, reports of programs that call exit.
     add_test(test_lesma_cli ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_cli.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # The package manager against a file:// mirror of tests/lesma/packages (no network).

@@ -16,10 +16,12 @@
 #include "liblesma/Driver/Driver.h"
 #include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Driver/ProjectManifest.h"
+#include "liblesma/Driver/TestRunner.h"
 #include "liblesma/Package/PackageError.h"
 #include "liblesma/Package/ProjectPackages.h"
 #ifdef LESMA_HAS_LSP
 #include "lsp/LspServer.h"
+#include "lsp/WorkspaceLesFiles.h"
 #endif
 
 using namespace lesma;
@@ -193,6 +195,20 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
   CLI::App* run = app.add_subcommand("run", "Run source code");
   CLI::App* compile = app.add_subcommand("compile", "Compile source code");
   CLI::App* fmt = app.add_subcommand("fmt", "Format Lesma source files");
+  CLI::App* test = app.add_subcommand("test", "Run the tests (@test functions) under a directory");
+  std::vector<std::filesystem::path> testPaths;
+  std::string testFilter;
+  unsigned testJobs = 0;
+  unsigned testTimeoutMs = 5000;
+  test->add_option("paths", testPaths,
+                   "Files and directories with tests (default: the current directory; files Git "
+                   "ignores are left out)")
+      ->expected(0, -1);
+  test->add_option("-t,--filter", testFilter, "Run only the tests whose name contains this text");
+  test->add_option("-j,--jobs", testJobs, "Test files run at once (default: one per processor)");
+  test->add_option("--timeout", testTimeoutMs,
+                   "Milliseconds a test may run before it is stopped and fails (0: no limit)")
+      ->default_val(5000);
   // Editors start this one: the language server lives in the compiler, so the two always agree.
   CLI::App* lsp = app.add_subcommand("lsp", "Run the language server (LSP over stdin/stdout)");
   // Run by the build after linking the compiler (hidden: an empty group).
@@ -269,6 +285,13 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
             "Never use the network: use only packages already in the package store");
   }
   bool debugFlagUnused = false; // -d is parsed above; declared for --help
+  bool testMode = false;
+  // What `lesma test` runs each test file with (hidden: an empty group).
+  run->add_flag_callback(
+         "--test-mode", [&testMode]() -> void { testMode = true; },
+         "Run the file's tests after its top-level code")
+      ->group("");
+  addFlag(test, "--release", release, "Run the tests in an optimized build");
   for (CLI::App* sub : {run, compile}) {
     addFlag(sub, "--release", release,
             "Optimized build (default: debug, unoptimized and fastest to compile)");
@@ -427,6 +450,7 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
 
   return std::make_unique<CLIOptions>(CLIOptions{
       .command = fmt->parsed()             ? CliCommand::Fmt
+                 : test->parsed()          ? CliCommand::Test
                  : lsp->parsed()           ? CliCommand::Lsp
                  : stdlibObjects->parsed() ? CliCommand::BuildStdlibObjects
                  : run->parsed()           ? CliCommand::Run
@@ -450,6 +474,11 @@ auto parseCli(int argc, char** argv) -> std::unique_ptr<CLIOptions> {
       .timeTraceFile = timeTraceFile,
       .programArgs = std::move(programArgs),
       .target = target,
+      .testMode = testMode,
+      .testPaths = std::move(testPaths),
+      .testFilter = testFilter,
+      .testJobs = testJobs,
+      .testTimeoutMs = testTimeoutMs,
       .packages = std::move(packages),
   });
 }
@@ -461,6 +490,22 @@ auto main(int argc, char** argv) -> int {
   auto options = parseCli(argc, argv);
   if (options->command == CliCommand::Fmt) {
     exitNow(Driver::formatPaths(options->fmtPaths, options->formatWidth));
+  }
+  if (options->command == CliCommand::Test) {
+    TestOptions testOptions{
+        .paths = options->testPaths,
+        .filter = options->testFilter,
+        .release = options->release,
+        .jobs = options->testJobs,
+        .timeoutMs = options->testTimeoutMs,
+        .listGitFiles = nullptr,
+    };
+#ifdef LESMA_HAS_LSP
+    testOptions.listGitFiles = [](const std::string& directory) {
+      return lsp_srv::tryListLesFilesInGitWorkTree(directory);
+    };
+#endif
+    exitNow(TestRunner(std::move(testOptions)).run());
   }
   if (options->command == CliCommand::Lsp) {
 #ifdef LESMA_HAS_LSP
@@ -496,6 +541,7 @@ auto main(int argc, char** argv) -> int {
       .timeTraceFile = options->timeTraceFile,
       .programArgs = options->programArgs,
       .target = options->target,
+      .testMode = options->testMode,
       .packages = options->packages,
   });
   exitNow(options->jit ? Driver::run(std::move(driverOptions))

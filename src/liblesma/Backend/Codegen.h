@@ -1613,6 +1613,16 @@ protected:
                         llvm::function_ref<llvm::Value*()> none) -> llvm::PHINode*;
   auto emitBoxedStrLiteralText(llvm::SMRange span, const std::string& text, lesma::Type* strClass)
       -> std::unique_ptr<lesma::Value>;
+  /** `__caller_location()`: a new `str` (+1), "path:line:column" of \p span. */
+  auto emitSourceLocationText(llvm::SMRange span) -> std::unique_ptr<lesma::Value>;
+  /** `__describe(value)`: a new `str` (+1), the value as an element of a list is written (a
+   *  string quoted), or `<Type>` for a type without text, such as a class without `str()`: what
+   *  the `test` module shows of any value. */
+  auto emitDescribedText(llvm::SMRange span, std::unique_ptr<lesma::Value> value)
+      -> std::unique_ptr<lesma::Value>;
+  /** Whether a value of the concrete type \p type can be written as text (the typechecker's
+   *  rule for string interpolation, on a specialization's types). */
+  auto typeHasText(lesma::Type* type) -> bool;
   /** `ptr __lesma_str_literal(ptr bytes, i64 length)`: a new `str` (+1) holding a copy of a
    *  literal's bytes. One call per literal, instead of the allocations and stores inline: string
    *  literals are everywhere, and each made ~16 instructions for LLVM to compile. */

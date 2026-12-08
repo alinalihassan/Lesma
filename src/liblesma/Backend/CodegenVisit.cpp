@@ -1310,7 +1310,14 @@ auto Codegen::emitDefaultArgument(std::unique_ptr<lesma::Value>& result, llvm::S
   if (field->defaultExpression == nullptr) {
     return field->defaultValue->getLlvmValue();
   }
-  auto value = field->defaultExpression->accept(*this);
+  // `location: str = __caller_location()`: where this call is, not where the default is written.
+  std::unique_ptr<Value> value;
+  if (const auto* call = llvm::dyn_cast<FuncCall>(field->defaultExpression);
+      call != nullptr && call->getName() == "__caller_location" && call->getArguments().empty()) {
+    value = emitSourceLocationText(span);
+  } else {
+    value = field->defaultExpression->accept(*this);
+  }
   auto casted = cast(result, span, value.get(), field->type);
   llvm::Value* out = casted->getLlvmValue();
   if (out != value->getLlvmValue() && casted->getArcOwnedValue()) {
