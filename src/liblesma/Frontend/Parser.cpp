@@ -1187,6 +1187,9 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
                                             std::move(elems));
     }
     std::ignore = consume(TokenType::RIGHT_PAREN);
+    if (auto* cast = llvm::dyn_cast_if_present<CastOp>(first.get())) {
+      cast->markParenthesized();
+    }
     return first;
   }
   case TokenType::LEFT_SQUARE:

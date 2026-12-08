@@ -1344,6 +1344,11 @@ TEST(FormatterTests, FormatSourceKeepsParenthesesTheParserNeeds) {
       format("print((-x) as int)\nprint(-(x as int))\nprint(*(*p))\nprint((a.b)[0])\n"
              "print((await t) + 1)\n"),
       "print(-x as int)\nprint(-(x as int))\nprint(**p)\nprint(a.b[0])\nprint(await t + 1)\n");
+  // A cast written without parentheses gets none: formatting is stable on such code.
+  std::string const bare = "print(n as int % 3)\n"
+                           "print(p as int == 0)\n"
+                           "print(1 + n as int)\n";
+  EXPECT_EQ(format(bare), bare);
 }
 
 TEST(FormatterTests, FormatSourceKeepsAssignmentTargetOnOneLine) {

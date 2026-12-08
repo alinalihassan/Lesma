@@ -1443,6 +1443,8 @@ public:
 class CastOp : public Node<CastOp, Expression, ASTKind::CastOp> {
   std::unique_ptr<Expression> expr;
   std::unique_ptr<TypeExpr> type;
+  /** Written in parentheses (`(n as int) % 3`), which the formatter keeps for readers. */
+  bool parenthesized = false;
 
 public:
   CastOp(llvm::SMRange loc, std::unique_ptr<Expression> expr, std::unique_ptr<TypeExpr> type)
@@ -1450,6 +1452,8 @@ public:
 
   [[nodiscard]] auto getExpression() const -> Expression* { return expr.get(); }
   [[nodiscard]] auto getType() const -> TypeExpr* { return type.get(); }
+  [[nodiscard]] auto isParenthesized() const -> bool { return parenthesized; }
+  auto markParenthesized() -> void { parenthesized = true; }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {

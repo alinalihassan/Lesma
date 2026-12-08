@@ -501,11 +501,14 @@ private:
     return true;
   }
 
-  /** An operand of an infix operator. A cast keeps its parentheses, which the parser does not need
-   *  (`(n as int) % 3`): languages disagree on how tightly `as` binds. */
+  /** An operand of an infix operator. A cast written in parentheses keeps them, which the parser
+   *  does not need (`(n as int) % 3`): languages disagree on how tightly `as` binds. One written
+   *  without them is left so (`n as int % 3`). */
   [[nodiscard]] auto formatInfixOperand(const Expression* operand, Precedence level,
                                         bool typeFollows) -> Doc {
-    return formatExpression(operand, llvm::isa<CastOp>(operand) ? Precedence::Primary : level,
+    const auto* cast = llvm::dyn_cast<CastOp>(operand);
+    return formatExpression(operand,
+                            cast != nullptr && cast->isParenthesized() ? Precedence::Primary : level,
                             typeFollows);
   }
 
