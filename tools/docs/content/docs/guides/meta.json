@@ -15,6 +15,7 @@
     "regex",
     "datetime",
     "math",
+    "bigint",
     "random",
     "random-time-and-sleep",
     "hashing",

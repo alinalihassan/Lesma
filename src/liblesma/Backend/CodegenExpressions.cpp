@@ -548,7 +548,10 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
       if (auto tupleCmp = emitTupleEquality(node, left.get(), right.get())) {
         return tupleCmp;
       }
-      if (lty->is(BaseType::TY_PTR) && rty->is(BaseType::TY_INT)) {
+      // A raw pointer against an address. Not an object: its class's `==` taking an int, if any,
+      // is found below (`big == 1` compared the object's address with 1).
+      if (lty->is(BaseType::TY_PTR) && rty->is(BaseType::TY_INT) &&
+          (lty->getElementType() == nullptr || !lty->getElementType()->is(BaseType::TY_CLASS))) {
         llvm::Value* lv = builder->CreatePtrToInt(left->getLlvmValue(), builder->getInt64Ty());
         return makeBoolCompareResult(builder->CreateICmp(identity, lv, right->getLlvmValue()));
       }

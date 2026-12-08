@@ -1,0 +1,162 @@
+from bigint import BigInt
+
+func assertEq(actual: str, expected: str, label: str) {
+  if actual != expected {
+    print("FAIL ${label}: got '${actual}', expected '${expected}'")
+    exit(1)
+  }
+}
+
+func assertTrue(cond: bool, label: str) {
+  if not cond {
+    print("FAIL ${label}")
+    exit(1)
+  }
+}
+
+// Construction, sign, zero, and int conversions.
+let zero = BigInt(0)
+assertEq("${zero}", "0", "zero str")
+assertEq(zero.toHex(), "0", "zero hex")
+assertTrue(zero.isZero(), "zero isZero")
+assertTrue(not zero.isNegative(), "zero not negative")
+assertTrue(zero.sign() == 0, "zero sign")
+assertTrue(zero.bitLength() == 0, "zero bitLength")
+assertTrue(zero.toInt() ?? -1 == 0, "zero toInt")
+
+let negZero = BigInt.parse("-0") ?? BigInt(1)
+assertTrue(negZero.isZero() and not negZero.isNegative(), "neg zero normalized")
+assertEq("${negZero}", "0", "neg zero str")
+
+let minInt = BigInt(-9223372036854775807 - 1)
+assertEq("${minInt}", "-9223372036854775808", "INT64_MIN str")
+assertTrue(minInt.toInt() ?? 0 == -9223372036854775807 - 1, "INT64_MIN toInt")
+assertTrue((minInt - 1).toInt() is null, "INT64_MIN - 1 toInt null")
+
+let maxInt = BigInt(9223372036854775807)
+assertEq("${maxInt}", "9223372036854775807", "INT64_MAX str")
+assertTrue(maxInt.toInt() ?? 0 == 9223372036854775807, "INT64_MAX toInt")
+assertTrue((maxInt + 1).toInt() is null, "INT64_MAX + 1 toInt null")
+
+// Parsing and formatting across bases.
+assertTrue(BigInt.parse("") is null, "parse empty")
+assertTrue(BigInt.parse("  +  ") is null, "parse sign only")
+assertTrue(BigInt.parse("12a") is null, "parse invalid decimal")
+assertTrue(BigInt.parse("10", 1) is null, "parse base 1")
+assertTrue(BigInt.parse("10", 37) is null, "parse base 37")
+
+let hexVal = BigInt.parse("  -DeadBeef0123456789ABCDEF  ", 16) ?? BigInt(0)
+assertEq(hexVal.toHex(), "-deadbeef0123456789abcdef", "hex roundtrip")
+assertEq(
+  hexVal.toString(2),
+  "-110111101010110110111110111011110000000100100011010001010110011110001001101010111100110111101111",
+  "bin format",
+)
+let parsedBase36 = BigInt.parse("lesma2026", 36) ?? BigInt(0)
+assertEq(parsedBase36.toString(36), "lesma2026", "base36 roundtrip")
+
+// Arithmetic, carries across 64-bit limb boundaries, and comparisons.
+let two64 = BigInt(1) << 64
+assertEq(two64.toHex(), "10000000000000000", "2^64 hex")
+assertEq((two64 - 1).toHex(), "ffffffffffffffff", "2^64 - 1")
+assertEq((two64 - 1 + 1).toHex(), "10000000000000000", "limb carry")
+assertEq((two64 * two64 - 1).toHex(), "ffffffffffffffffffffffffffffffff", "2^128 - 1")
+assertTrue(two64 > maxInt, "2^64 > maxInt")
+assertTrue(-two64 < minInt, "-2^64 < minInt")
+assertTrue(BigInt(42) == 42 and BigInt(42) < 43 and BigInt(42) > 41, "mixed int compare")
+
+// Division and remainder signs (truncating / and %, flooring mod).
+let pairs: list<(int, int)> = [(17, 5), (-17, 5), (17, -5), (-17, -5)]
+for pair in pairs {
+  let a, b = pair
+  let ba = BigInt(a)
+  let bb = BigInt(b)
+  let qq, rr = ba.divMod(bb)
+  assertTrue(qq == a / b, "divMod q ${a}/${b}")
+  assertTrue(rr == a % b, "divMod r ${a}%${b}")
+  assertTrue(qq * bb + rr == ba, "divMod identity ${a}/${b}")
+  assertTrue(ba / b == a / b, "div int ${a}/${b}")
+  assertTrue(ba % b == a % b, "rem int ${a}%${b}")
+}
+assertTrue(BigInt(-1).mod(BigInt(7)) == 6, "floor mod negative")
+assertTrue(BigInt(1).mod(BigInt(-7)) == -6, "floor mod neg modulus")
+
+// Large multiplication (exercises Karatsuba/Toom), division, and base conversion.
+var fact100 = BigInt(1)
+var i = 2
+while i <= 100 {
+  fact100 = fact100 * i
+  i += 1
+}
+assertEq(
+  "${fact100}",
+  "93326215443944152681699238856266700490715968264381621468592963895217599993229915608941463976156518286253697920827223758251185210916864000000000000000000000000",
+  "100!",
+)
+
+let bigA = BigInt(3) ** 300
+let bigB = BigInt(7) ** 120
+let qBig, rBig = bigA.divMod(bigB)
+assertTrue(qBig * bigB + rBig == bigA, "large divMod identity")
+assertTrue(rBig >= 0 and rBig < bigB, "large divMod rem range")
+let roundtrip = BigInt.parse("${bigA}") ?? BigInt(0)
+assertTrue(roundtrip == bigA, "large decimal roundtrip")
+
+// Very large multiply/divide past Karatsuba + Burnikel-Ziegler thresholds.
+let huge1 = (BigInt(1) << 2500) + BigInt(123456789)
+let huge2 = (BigInt(1) << 2500) - BigInt(987654321)
+let prod = huge1 * huge2
+let qh, rh = prod.divMod(huge1)
+assertTrue(qh == huge2 and rh == 0, "huge mul/div roundtrip")
+let sProd = prod.sqrt()
+assertTrue(sProd * sProd <= prod and (sProd + 1) * (sProd + 1) > prod, "huge sqrt bounds")
+assertTrue((huge1 * huge1).sqrt() == huge1, "exact huge sqrt")
+assertTrue((huge1 * huge1 - 1).sqrt() == huge1 - 1, "huge sqrt - 1")
+
+// Shifts, bit tests, bitwise operators.
+let sh = BigInt(0x1234) << 128
+assertTrue(sh >> 128 == 0x1234, "shift 128 roundtrip")
+assertTrue(sh.testBit(128 + 2) and not sh.testBit(128 + 1), "testBit")
+assertTrue(BigInt(-5) >> 1 == -3, "arithmetic right shift negative")
+assertTrue(BigInt(0b1100) & BigInt(0b1010) == 0b1000, "bit and")
+assertTrue(BigInt(0b1100) | BigInt(0b1010) == 0b1110, "bit or")
+assertTrue(BigInt(0b1100) ^ BigInt(0b1010) == 0b0110, "bit xor")
+assertTrue(~BigInt(5) == -6, "bit not")
+
+// gcd, modPow, modInverse (secp256k1 prime check).
+let p = BigInt.parse("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f", 16)
+  ?? BigInt(0)
+let x = BigInt(123456789)
+let inv = x.modInverse(p) ?? BigInt(0)
+assertTrue((x * inv).mod(p) == 1, "secp256k1 modInverse")
+assertTrue(x.modPow(p - 2, p) == inv, "Fermat modPow matches modInverse")
+assertTrue(BigInt(48).gcd(BigInt(18)) == 6, "gcd")
+assertTrue(BigInt(6).modInverse(BigInt(9)) is null, "modInverse null when not coprime")
+
+// Trimmed pidigits check (first 30 digits of pi).
+var q = BigInt(1)
+var r = BigInt(0)
+var t = BigInt(1)
+var k = 1
+var n = 3
+var l = 3
+var piDigits = StringBuilder()
+while piDigits.len() < 30 {
+  if q * 4 + r - t < t * n {
+    piDigits.append("${n}")
+    let nr = (r - t * n) * 10
+    n = ((q * 3 + r) * 10 / t - n * 10).toInt() ?? 0
+    q = q * 10
+    r = nr
+  } else {
+    let nr = (q * 2 + r) * l
+    let nn = (q * (7 * k + 2) + r * l) / (t * l)
+    q = q * k
+    t = t * l
+    l += 2
+    k += 1
+    n = nn.toInt() ?? 0
+    r = nr
+  }
+}
+assertEq(piDigits.str(), "314159265358979323846264338327", "pidigits 30")
