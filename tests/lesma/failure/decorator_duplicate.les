@@ -1,0 +1,8 @@
+// A built-in decorator is written once.
+@deprecated
+@deprecated("twice")
+func one() -> int {
+  return 1
+}
+
+print(one())

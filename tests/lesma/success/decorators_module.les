@@ -1,0 +1,35 @@
+// Decorated declarations of another module, and its decorators on declarations here.
+import "decorators_module_mod.les" as tools
+from "decorators_module_mod.les" import Point, Plugin, square, plugin, counted
+
+@plugin("user:")
+class Shout impl Plugin {
+  static func name() -> str {
+    return "shout"
+  }
+}
+
+@counted
+func cube(n: int) -> int {
+  return n * n * n
+}
+
+if square(4) != 16 or tools.square(5) != 25 or tools.calls != 2 {
+  exit(1)
+}
+if cube(2) != 8 or tools.calls != 3 {
+  exit(2)
+}
+let p = Point(1, 2)
+if p.scaled(3) != Point(3, 6) or tools.calls != 4 {
+  exit(3)
+}
+if "${p}" != "Point(x: 1, y: 2)" {
+  exit(4)
+}
+if tools.registered != ["builtin:echo", "user:shout"] {
+  exit(5)
+}
+if tools.oldSquare(3) != 9 {
+  exit(6)
+}

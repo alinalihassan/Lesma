@@ -1,0 +1,8 @@
+// The pack goes on as one: `f(args...)`, not `f(args)`.
+func wrap<A..., R>(f: func(A...) -> R) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    return f(args)
+  }
+}
+
+print(wrap(func(x: int) => x)(1))

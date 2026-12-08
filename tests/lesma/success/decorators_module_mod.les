@@ -1,0 +1,64 @@
+// Decorators, and decorated declarations, for decorators_function.les and decorators_module.les.
+export var calls = 0
+
+// Calls the function twice (counting each call) and returns the second result.
+export func doubled<R>(f: func() -> R) -> func() -> R {
+  return func() -> R {
+    calls += 1
+    f()
+    calls += 1
+    return f()
+  }
+}
+
+export func counted<A, R>(f: func(A) -> R) -> func(A) -> R {
+  return func(a: A) -> R {
+    calls += 1
+    return f(a)
+  }
+}
+
+export func countedMethod<S, A, R>(f: func(S, A) -> R) -> func(S, A) -> R {
+  return func(object: S, a: A) -> R {
+    calls += 1
+    return f(object, a)
+  }
+}
+
+export var registered: list<str> = []
+
+export trait Plugin {
+  static func name() -> str
+}
+
+export func plugin<T: Plugin>(prefix: str) {
+  registered.push(prefix + T.name())
+}
+
+@counted
+export func square(n: int) -> int {
+  return n * n
+}
+
+@deprecated("use square")
+export func oldSquare(n: int) -> int {
+  return n * n
+}
+
+@derive(Eq, Display)
+export class Point {
+  var x: int
+  var y: int
+
+  @countedMethod
+  func scaled(by: int) -> Point {
+    return Point(self.x * by, self.y * by)
+  }
+}
+
+@plugin("builtin:")
+export class Echo impl Plugin {
+  static func name() -> str {
+    return "echo"
+  }
+}

@@ -16,6 +16,7 @@
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
+#include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/SymbolTable.h"
 
 namespace lesma {
@@ -68,6 +69,44 @@ auto Typechecker::mainFileIsPrelude() -> bool {
   return mainFileIsPreludeMemo->second;
 }
 
+auto Typechecker::noteDeprecatedUse(llvm::SMRange span, const Value* symbol) -> void {
+  const DeclarationAttributes* attributes = symbol != nullptr ? symbol->getAttributes() : nullptr;
+  if (attributes == nullptr || !attributes->deprecated) {
+    return;
+  }
+  // The declaration may use itself: a recursive function, a class's methods naming the class.
+  if (symbol == currentFunction ||
+      (currentClassType != nullptr && symbol->getCategory() == ValueCategory::TYPE_SYMBOL &&
+       symbol->getType() != nullptr &&
+       symbol->getType()->getDisplayName() == currentClassType->getDisplayName())) {
+    return;
+  }
+  std::string message = fmt::format("'{}' is deprecated", symbol->getName());
+  if (!attributes->deprecationMessage.empty()) {
+    message += ": " + attributes->deprecationMessage;
+  }
+  emitWarning(span, std::move(message));
+}
+
+auto Typechecker::noteUnusedResult(const ExpressionStatement* node) -> void {
+  // `f(x)`, `object.f(x)`, `m.f(x)`
+  const Expression* expression = node->getExpression();
+  if (const auto* dot = llvm::dyn_cast_if_present<DotOp>(expression)) {
+    expression = dot->getRight();
+  }
+  const auto* call = llvm::dyn_cast_if_present<FuncCall>(expression);
+  const Value* callee = call != nullptr ? call->getResolvedSymbol() : nullptr;
+  const DeclarationAttributes* attributes = callee != nullptr ? callee->getAttributes() : nullptr;
+  if (attributes == nullptr || !attributes->mustUse) {
+    return;
+  }
+  std::string message = fmt::format("The result of '{}' is not used", callee->getName());
+  if (!attributes->mustUseMessage.empty()) {
+    message += ": " + attributes->mustUseMessage;
+  }
+  emitWarning(node->getSpan(), std::move(message));
+}
+
 void Typechecker::emitWarning(llvm::SMRange span, std::string message) {
   if (warningDiagnostics == nullptr || !span.isValid() || mainFileIsStdlib()) {
     return;
@@ -81,6 +120,11 @@ void Typechecker::recoverFromTypeError(const TypeCheckError& err) {
   }
   if (mainFileIsStdlib()) {
     throw TypeCheckError(err.getSpan(), std::string(err.what()));
+  }
+  // A function whose decorators did not compile has no decorated function to call: the error
+  // is the one already reported at the decorator.
+  if (std::string_view(err.what()).contains(Parser::DECORATED_PREFIX)) {
+    return;
   }
   appendSemanticDiagnostic(err.getSpan().isValid() ? err.getSpan() : llvm::SMRange(),
                            std::string(err.what()), AnalysisDiagnosticSeverity::Error);
@@ -364,15 +408,33 @@ auto Typechecker::noMatchingCallError(const FuncCall* call, bool calledOnObject,
     displayed.push_back(stringLiteral ? std::string("str") : callDiagnosticTypeName(argTypes[i]));
   }
   std::string const args = "(" + llvm::join(displayed, ", ") + ")";
+  // `f<int>(x)` for an `f` with another number of type parameters, before its arguments.
+  size_t const typeArgCount = call->getExplicitTypeArgs().size();
+  auto mismatch = [&](const Value* candidate) -> std::string {
+    if (call->spreadsLastArgument() && !candidate->getType()->endsInPackSpread()) {
+      return "`...` forwards a pack to a function value whose parameters end with it "
+             "(`f: func(A...) -> R`)";
+    }
+    if (!call->spreadsLastArgument() && candidate->getType()->endsInPackSpread()) {
+      return fmt::format("it takes the pack `{}`: forward one with `...` (`{}(args...)`)",
+                         candidate->getType()->getFields().back()->type->toString(), name);
+    }
+    size_t const typeParamCount = candidate->getType()->getGenericParams().size();
+    if (typeArgCount > 0U && typeParamCount != typeArgCount) {
+      return fmt::format("it takes {} type argument{}, got {}",
+                         typeParamCount == 0U ? "no" : std::to_string(typeParamCount),
+                         typeParamCount == 1U ? "" : "s", typeArgCount);
+    }
+    return describeCallMismatch(candidate, calledOnObject, argTypes, displayed);
+  };
   auto describe = [&](const Value* candidate) {
     return fmt::format("{}: {}", describeCallSignature(name, candidate->getType()),
-                       describeCallMismatch(candidate, calledOnObject, argTypes, displayed));
+                       mismatch(candidate));
   };
   if (functions.size() == 1U) {
     const Value* only = functions.front();
     return TypeCheckError(span, "Cannot call {} with {}: {}",
-                          describeCallSignature(name, only->getType()), args,
-                          describeCallMismatch(only, calledOnObject, argTypes, displayed));
+                          describeCallSignature(name, only->getType()), args, mismatch(only));
   }
   constexpr size_t MAX_LISTED = 6;
   std::string message = fmt::format("No overload of {} accepts {}:", name, args);

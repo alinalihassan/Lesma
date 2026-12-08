@@ -708,9 +708,24 @@ private:
         {docText("from "), docText(target), docText(" import "), docJoin(docText(", "), names)});
   }
 
+  /** `@name(arguments)`, one per line, before the declaration they belong to. */
+  [[nodiscard]] auto formatDecorators(const Decorated* node) -> Doc {
+    std::vector<Doc> lines;
+    for (const Decorator& decorator : node->getDecorators()) {
+      lines.push_back(docText("@" + decorator.name));
+      if (decorator.hasArgumentList) {
+        lines.push_back(
+            wrapDelimited("(", formatExpressions(NodeList<Expression>(decorator.arguments)), ")"));
+      }
+      lines.push_back(hardLine());
+    }
+    return docs(std::move(lines));
+  }
+
   [[nodiscard]] auto formatEnum(const Enum* node) -> Doc {
-    std::vector<Doc> head = declarationHead(node->isExported(), "enum", node->getIdentifier(),
-                                            node->getGenericParamDecls());
+    std::vector<Doc> head{formatDecorators(node)};
+    llvm::append_range(head, declarationHead(node->isExported(), "enum", node->getIdentifier(),
+                                             node->getGenericParamDecls()));
     std::vector<Doc> bodyDocs;
     std::vector<EnumValueDecl> const& values = node->getValueDecls();
     for (size_t i = 0; i < values.size(); ++i) {
@@ -781,7 +796,7 @@ private:
       Doc implList = docGroup(docJoin(docs({docText(","), softLine()}), implDocs));
       head.push_back(docNest(INDENT_WIDTH, docs({softLine(), docText("impl "), implList})));
     }
-    Doc headDoc = docGroup(docs(std::move(head)));
+    Doc headDoc = docs({formatDecorators(node), docGroup(docs(std::move(head)))});
 
     std::vector<Statement*> members;
     for (VarDecl* field : node->getFields()) {
@@ -863,7 +878,7 @@ private:
   }
 
   [[nodiscard]] auto formatFuncDecl(const FuncDecl* node) -> Doc {
-    std::vector<Doc> parts;
+    std::vector<Doc> parts{formatDecorators(node)};
     if (node->isExported() && nominalMemberDepth == 0) {
       parts.push_back(docText("export "));
     }
@@ -924,7 +939,7 @@ private:
     }
     std::vector<Doc> docsOut;
     for (const GenericParamDecl& param : genericParams) {
-      docsOut.push_back(docText(param.name));
+      docsOut.push_back(docText(param.isPack ? param.name + "..." : param.name));
       if (!param.traitBounds.empty()) {
         docsOut.back() = docs({docsOut.back(), docText(": "),
                                docJoin(docText(" & "), mapDocs(param.traitBounds, docText))});
@@ -954,6 +969,14 @@ private:
   }
 
   [[nodiscard]] auto formatType(const TypeExpr* type) -> Doc {
+    if (type != nullptr && type->isSpread()) {
+      return docs({formatUnspreadType(type), docText("...")});
+    }
+    return formatUnspreadType(type);
+  }
+
+  /** A type as written, without the `...` of a pack (`A...`). */
+  [[nodiscard]] auto formatUnspreadType(const TypeExpr* type) -> Doc {
     if (type == nullptr) {
       return docText("void");
     }
@@ -1033,7 +1056,7 @@ private:
     case ASTKind::CallExpr: {
       auto const* callExpr = llvm::cast<CallExpr>(expr);
       return docs({formatExpression(callExpr->getCallee(), level),
-                   wrapDelimited("(", formatExpressions(callExpr->getArguments()), ")")});
+                   formatCallArguments(callExpr->getCall())});
     }
     case ASTKind::SuperExpr:
       return docText("super");
@@ -1168,8 +1191,17 @@ private:
     if (!node->getExplicitTypeArgs().empty()) {
       parts.push_back(wrapDelimited("<", formatTypes(node->getExplicitTypeArgs()), ">"));
     }
-    parts.push_back(wrapDelimited("(", formatExpressions(node->getArguments()), ")"));
+    parts.push_back(formatCallArguments(node));
     return docs(std::move(parts));
+  }
+
+  /** `(a, b)`, or `(a, args...)` when the last argument is a pack. */
+  [[nodiscard]] auto formatCallArguments(const FuncCall* node) -> Doc {
+    std::vector<Doc> arguments = formatExpressions(node->getArguments());
+    if (node->spreadsLastArgument() && !arguments.empty()) {
+      arguments.back() = docs({arguments.back(), docText("...")});
+    }
+    return wrapDelimited("(", arguments, ")");
   }
 };
 

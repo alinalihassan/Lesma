@@ -1,6 +1,7 @@
 #include "TypeUtils.h"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -301,5 +302,66 @@ auto computeOptionalPayloadMembers(Type* type) -> std::optional<OptionalPayloadM
   }
   auto [canonical, displayName] = canonicalizeUnionMembers(std::move(payloadMembers));
   return OptionalPayloadMembers{std::move(canonical), std::move(displayName)};
+}
+auto makePackTuple(const std::vector<Type*>& parameterTypes) -> std::unique_ptr<Type> {
+  std::vector<std::unique_ptr<Field>> fields;
+  std::string displayName = "tuple<";
+  for (Type* parameterType : parameterTypes) {
+    Type* element = parameterType;
+    if (element != nullptr && element->is(BaseType::TY_PTR) &&
+        element->getElementType() != nullptr && element->getElementType()->is(BaseType::TY_CLASS)) {
+      element = element->getElementType();
+    }
+    displayName += (fields.empty() ? "" : ", ") + (element != nullptr ? element->toString() : "?");
+    fields.push_back(std::make_unique<Field>("_" + std::to_string(fields.size()), element));
+  }
+  displayName += ">";
+  auto tuple = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
+  tuple->setDisplayName(displayName);
+  return tuple;
+}
+
+auto packParameterTypes(Type* tuple, llvm::function_ref<Type*(Type*)> pointerTo)
+    -> std::vector<Type*> {
+  std::vector<Type*> out;
+  for (Field* field : tuple->getFields()) {
+    out.push_back(field->type != nullptr && field->type->is(BaseType::TY_CLASS)
+                      ? pointerTo(field->type)
+                      : field->type);
+  }
+  return out;
+}
+
+auto packParameterName(const std::string& packName, size_t index) -> std::string {
+  return packName + "." + std::to_string(index);
+}
+
+auto mentionsPack(Type const* type) -> bool {
+  if (type == nullptr) {
+    return false;
+  }
+  switch (type->getBaseType()) {
+  case BaseType::TY_GENERIC:
+    return type->isPack();
+  case BaseType::TY_PTR:
+  case BaseType::TY_ARRAY:
+    return mentionsPack(type->getElementType());
+  case BaseType::TY_FUNCTION:
+  case BaseType::TY_TUPLE:
+    return mentionsPack(type->getReturnType()) ||
+           std::ranges::any_of(type->getFields(),
+                               [](const Field* field) { return mentionsPack(field->type); });
+  case BaseType::TY_UNION:
+    return std::ranges::any_of(type->getUnionMembers(), mentionsPack);
+  default:
+    return false;
+  }
+}
+
+auto makePackSpread(const std::string& name) -> std::unique_ptr<Type> {
+  auto spread = std::make_unique<Type>(name);
+  spread->setPack(true);
+  spread->setPackSpread(true);
+  return spread;
 }
 } // namespace lesma::TypeUtils

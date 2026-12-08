@@ -1,0 +1,8 @@
+// A pack is forwarded to a function value whose parameters end with it.
+func wrap<A..., R>(f: func(A...) -> R, g: func(int) -> R) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    return g(args...)
+  }
+}
+
+print(wrap(func(x: int) => x, func(x: int) => x)(1))

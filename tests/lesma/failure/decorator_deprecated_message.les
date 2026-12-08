@@ -1,0 +1,7 @@
+// The message of `@deprecated` is one string.
+@deprecated(3)
+func one() -> int {
+  return 1
+}
+
+print(one())

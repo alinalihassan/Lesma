@@ -1,0 +1,6 @@
+// A pack is inferred from the arguments.
+func wrap<A..., R>(f: func(A...) -> R) -> func(A...) -> R {
+  return f
+}
+
+print(wrap<(int,), int>(func(x: int) => x)(1))

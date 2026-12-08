@@ -1,0 +1,7 @@
+// `@` is followed by the decorator's name.
+@ 3
+func one() -> int {
+  return 1
+}
+
+print(one())

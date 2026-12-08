@@ -1,0 +1,7 @@
+// `@derive` is for classes.
+@derive(Eq)
+func one() -> int {
+  return 1
+}
+
+print(one())

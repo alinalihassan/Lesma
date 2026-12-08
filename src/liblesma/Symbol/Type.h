@@ -108,6 +108,11 @@ class Type : public DeclarationSite {
   bool classHasDerivedClass = false;
   /** Marks the stdlib `str` class type so callers do not rely on display-name string checks. */
   bool builtinStringClass = false;
+  /** TY_GENERIC: a pack (`A` of `<A...>`), which stands for a tuple of types. */
+  bool pack = false;
+  /** TY_GENERIC: a pack spread (`A...`), the last parameter of a function type. Substituting the
+   *  pack's tuple for it gives the function one parameter per element. */
+  bool packSpread = false;
   std::string genericName;
   std::string displayName;
   /** Declared generic parameter names in order (for TY_CLASS and TY_FUNCTION). */
@@ -180,6 +185,15 @@ public:
   [[nodiscard]] auto getReturnType() const -> Type* { return returnType; }
   [[nodiscard]] auto getLlvmType() const -> llvm::Type* { return llvmType; }
   [[nodiscard]] auto getGenericName() const -> const std::string& { return genericName; }
+  [[nodiscard]] auto isPack() const -> bool { return pack; }
+  auto setPack(bool value) -> void { pack = value; }
+  [[nodiscard]] auto isPackSpread() const -> bool { return packSpread; }
+  auto setPackSpread(bool value) -> void { packSpread = value; }
+  /** A function type whose last parameter is a pack spread (`func(S, A...) -> R`). */
+  [[nodiscard]] auto endsInPackSpread() const -> bool {
+    return baseType == BaseType::TY_FUNCTION && !fields.empty() && fields.back()->type != nullptr &&
+           fields.back()->type->isPackSpread();
+  }
   [[nodiscard]] auto getDisplayName() const -> const std::string& { return displayName; }
   /** Declared generic parameter names in order (for class/function types). */
   [[nodiscard]] auto getGenericParams() const -> const std::vector<std::string>& {
@@ -473,7 +487,7 @@ private:
              fieldsEqual(fields, rhs->fields, false, active) &&
              equalOrBothNull(returnType, rhs->returnType, active);
     case BaseType::TY_GENERIC:
-      return genericName == rhs->genericName;
+      return genericName == rhs->genericName && packSpread == rhs->packSpread;
     case BaseType::TY_TRAIT_EXISTENTIAL:
       return displayName == rhs->displayName && !displayName.empty();
     case BaseType::TY_TUPLE:
@@ -532,7 +546,7 @@ private:
     case BaseType::TY_FUNCTION:
       return "Function";
     case BaseType::TY_GENERIC:
-      return genericName;
+      return packSpread ? genericName + "..." : genericName;
     case BaseType::TY_CLASS:
       return namedOr("Class");
     case BaseType::TY_ENUM:

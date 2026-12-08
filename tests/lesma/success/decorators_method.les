@@ -1,0 +1,104 @@
+// A method's decorators get a function that takes the object first (none for a static method).
+var log: list<str> = []
+
+func traced<S, A, R>(f: func(S, A) -> R, label: str) -> func(S, A) -> R {
+  return func(object: S, a: A) -> R {
+    log.push(label)
+    return f(object, a)
+  }
+}
+
+func cached(f: func(int) -> int) -> func(int) -> int {
+  var known: dict<int, int> = {}
+  return func(n: int) -> int {
+    if not known.has(n) {
+      known[n] = f(n)
+    }
+    return known[n]
+  }
+}
+
+func clamped(f: func(Account, int) -> int) -> func(Account, int) -> int {
+  return func(account: Account, amount: int) -> int {
+    if amount > account.balance {
+      return f(account, account.balance)
+    }
+    return f(account, amount)
+  }
+}
+
+class Account {
+  var balance: int
+  static var computed = 0
+
+  @clamped
+  @traced("withdraw")
+  func withdraw(amount: int) -> int {
+    self.balance -= amount
+    return amount
+  }
+
+  @traced("fee")
+  private func fee(percent: int) -> int {
+    return self.balance * percent / 100
+  }
+
+  func feeOf(percent: int) -> int {
+    return self.fee(percent)
+  }
+
+  @cached
+  static func triangle(n: int) -> int {
+    Account.computed += 1
+    if n == 0 {
+      return 0
+    }
+    return n + Account.triangle(n - 1)
+  }
+}
+
+class Savings : Account {
+  func new(balance: int) {
+    super.new(balance)
+  }
+
+  @traced("savings")
+  overload func withdraw(amount: int) -> int {
+    return 0
+  }
+}
+
+enum Level {
+  Low
+  High
+
+  @traced("level")
+  func over(limit: int) -> bool {
+    return match self {
+      Low => limit < 1
+      High => limit < 10
+    }
+  }
+}
+
+let account = Account(100)
+if account.withdraw(30) != 30 or account.withdraw(500) != 70 or account.balance != 0 {
+  exit(1)
+}
+if log != ["withdraw", "withdraw"] {
+  exit(2)
+}
+if Account(200).feeOf(5) != 10 {
+  exit(3)
+}
+if Account.triangle(10) != 55 or Account.triangle(10) != 55 or Account.computed != 11 {
+  exit(4)
+}
+log.clear()
+let saver: Account = Savings(50)
+if saver.withdraw(10) != 0 or saver.balance != 50 or log != ["savings"] {
+  exit(5)
+}
+if not Level.High.over(5) or Level.Low.over(5) {
+  exit(6)
+}

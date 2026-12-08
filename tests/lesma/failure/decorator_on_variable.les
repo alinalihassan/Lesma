@@ -1,0 +1,4 @@
+// Decorators go before functions, methods, classes and enums.
+@deprecated
+let limit = 3
+print(limit)

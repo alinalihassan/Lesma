@@ -303,6 +303,14 @@ auto Codegen::defineFunction(std::unique_ptr<lesma::Value>& result, lesma::Value
                        node->getName());
   }
   auto* f = llvm::cast<Function>(value->getLlvmValue());
+  // `@inline` / `@noinline`
+  if (const auto& attributes = node->getAttributes(); attributes != nullptr) {
+    if (attributes->inlineHint == InlineHint::ALWAYS) {
+      f->addFnAttr(llvm::Attribute::AlwaysInline);
+    } else if (attributes->inlineHint == InlineHint::NEVER) {
+      f->addFnAttr(llvm::Attribute::NoInline);
+    }
+  }
   beginFunctionBody(value, f);
   setDebugLoc(node->getBody()->getSpan());
   bindFunctionParameters(f, value, node->getSpan(), node->getParameters(),
@@ -1876,9 +1884,12 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
     fnType->setReturnType(retType);
   }
   getOrCreateLlvmType(retType);
+  // Closures are returned as (code, env) pairs, as from a named function
+  // (makeSpecializedFunctionSymbol).
   llvm::Type* llvmReturnType = retType->isOneOf({BaseType::TY_CLASS, BaseType::TY_PTR})
                                    ? builder->getPtrTy()
-                                   : retType->getLlvmType();
+                               : retType->is(BaseType::TY_FUNCTION) ? getFuncValuePairLlvmType()
+                                                                    : retType->getLlvmType();
   std::string const lambdaName = resolved->getName();
   llvm::FunctionType* llvmFnType = FunctionType::get(llvmReturnType, paramLLVMTypes, false);
   Function* f =
@@ -1901,9 +1912,22 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   setDebugLoc(node->getSpan());
 
   bindLambdaCaptureShadows(f, body, layout, specializing, node->getSpan());
+  // `args: A...`: the parameters from the pack's on are gathered into the tuple `args` is.
+  Field const* packField =
+      specializing && resolved->getType()->endsInPackSpread()
+          ? resolved->getType()->getField(resolved->getType()->getFieldCount() - 1U)
+          : nullptr;
+  size_t const packStart =
+      packField != nullptr ? resolved->getType()->getFieldCount() - 1U : fields.size();
+  std::vector<llvm::Argument*> packArgs;
   unsigned argIdx = hasCaptures ? 1U : 0U;
-  for (Field* field : fields) {
+  for (size_t fieldIndex = 0; fieldIndex < fields.size(); ++fieldIndex) {
+    Field* field = fields[fieldIndex];
     auto* arg = f->getArg(argIdx++);
+    if (fieldIndex >= packStart) {
+      packArgs.push_back(arg);
+      continue;
+    }
     Value* paramSymbol = scope->lookup(field->name);
     if (paramSymbol == nullptr) {
       continue;
@@ -1925,6 +1949,9 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
     llvm::AllocaInst* alloca = createAllocaInEntry(f, arg->getType(), field->name);
     builder->CreateStore(arg, alloca);
     paramSymbol->setLlvmValue(alloca);
+  }
+  if (packField != nullptr) {
+    bindLambdaPackParameter(f, node->getSpan(), packField, packArgs);
   }
   bindLambdaSelfName(node, body, f, fnType, hasCaptures);
 
@@ -1949,6 +1976,40 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   out->setClosureCalleeUsesEnvParameter(hasCaptures);
   out->setArcOwnedValue(hasCaptures);
   return out;
+}
+
+auto Codegen::bindLambdaPackParameter(llvm::Function* f, llvm::SMRange span, const Field* packField,
+                                      const std::vector<llvm::Argument*>& packArgs) -> void {
+  auto bound = currentGenericTypes.find(packField->type->getGenericName());
+  if (bound == currentGenericTypes.end() || bound->second == nullptr ||
+      !bound->second->is(BaseType::TY_TUPLE) || bound->second->getFieldCount() != packArgs.size()) {
+    throw CodegenError(span, "The pack {} has no tuple in this specialization",
+                       packField->type->getGenericName());
+  }
+  lesma::Type* tuple = bound->second;
+  auto* structTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(tuple));
+  llvm::Value* aggregate = llvm::UndefValue::get(structTy);
+  for (size_t i = 0; i < packArgs.size(); ++i) {
+    llvm::Value* element = packArgs[i];
+    lesma::Type* elementType = tuple->getField(i)->type;
+    if (elementType != nullptr && elementType->is(BaseType::TY_FUNCTION) &&
+        element->getType()->isPointerTy()) {
+      // A function argument arrives as a pointer to its closure pair; the tuple holds the pair.
+      element = builder->CreateLoad(getFuncValuePairLlvmType(), element, packField->name + ".fn");
+    }
+    aggregate =
+        builder->CreateInsertValue(aggregate, element, static_cast<unsigned>(i), packField->name);
+  }
+  // Like the parameters it is made of, the tuple is borrowed from the caller: no retains.
+  llvm::AllocaInst* slot = createAllocaInEntry(f, structTy, packField->name);
+  builder->CreateStore(aggregate, slot);
+  Value* symbol = scope->lookup(packField->name);
+  if (symbol == nullptr) {
+    return;
+  }
+  symbol->setType(tuple);
+  symbol->setLlvmValue(slot);
+  symbol->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
 }
 
 auto Codegen::symbolUsesDirectLlvmValue(const lesma::Value* symbol) const -> bool {

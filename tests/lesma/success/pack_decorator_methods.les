@@ -1,0 +1,62 @@
+// A method's decorator gets the object first, then the pack: `func(S, A...) -> R`.
+var log: list<str> = []
+
+func timed<S, A..., R>(f: func(S, A...) -> R, label: str) -> func(S, A...) -> R {
+  return func(object: S, args: A...) -> R {
+    log.push(label)
+    return f(object, args...)
+  }
+}
+
+func announced<A..., R>(f: func(A...) -> R, label: str) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    log.push(label)
+    return f(args...)
+  }
+}
+
+class Account {
+  var balance: int
+
+  @timed("balanceNow")
+  func balanceNow() -> int {
+    return self.balance
+  }
+
+  @timed("move")
+  func move(amount: int, note: str) -> int {
+    self.balance += amount
+    log.push(note)
+    return self.balance
+  }
+
+  @announced("open")
+  static func open(start: int) -> Account {
+    return Account(start)
+  }
+}
+
+enum Level {
+  Low
+  High
+
+  @timed("over")
+  func over(limit: int) -> bool {
+    return match self {
+      Low => limit < 1
+      High => limit < 10
+    }
+  }
+}
+
+let account = Account.open(5)
+if account.balanceNow() != 5 or account.move(3, "deposit") != 8 {
+  exit(1)
+}
+if not Level.High.over(5) {
+  exit(2)
+}
+if log != ["open", "balanceNow", "move", "deposit", "over"] {
+  print(log)
+  exit(3)
+}

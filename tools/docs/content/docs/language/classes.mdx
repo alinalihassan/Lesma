@@ -377,6 +377,9 @@ gets `a != b` as `not (a == b)`. Define `!=` yourself only when it should mean s
 what let `print` and `${...}` show a `Vec`; see
 [Traits and Generics](/docs/language/traits-generics#display).
 
+For a class that should simply compare and print by its fields, `@derive(Eq, Display)` writes `==`
+and `str()` for you; see [Decorators](/docs/language/decorators#derive).
+
 ## Inheritance
 
 A class names its base class after a colon. The subclass has all of the base's fields and methods

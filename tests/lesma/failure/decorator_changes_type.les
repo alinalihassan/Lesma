@@ -1,0 +1,11 @@
+// A decorator returns a function of the type it was given: callers see the declared one.
+func described(f: func(int) -> int) -> func(int) -> str {
+  return func(n: int) => "${f(n)}"
+}
+
+@described
+func square(n: int) -> int {
+  return n * n
+}
+
+print(square(2))

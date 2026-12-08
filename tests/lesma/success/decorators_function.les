@@ -1,0 +1,137 @@
+// A decorator is a function that takes the function declared under it and returns the function
+// called in its place: the nearest one first, its arguments after the function.
+import "decorators_module_mod.les" as tools
+
+var log: list<str> = []
+
+func memoize<A, R>(f: func(A) -> R) -> func(A) -> R {
+  var cache: dict<A, R> = {}
+  return func(a: A) -> R {
+    if cache.has(a) {
+      return cache[a]
+    }
+    let result = f(a)
+    cache[a] = result
+    return result
+  }
+}
+
+func traced<A, R>(f: func(A) -> R, label: str) -> func(A) -> R {
+  return func(a: A) -> R {
+    log.push(label)
+    return f(a)
+  }
+}
+
+func twice(f: func(str)) -> func(str) {
+  return func(text: str) {
+    f(text)
+    f(text)
+  }
+}
+
+func plusOne(f: func(int, int) -> int) -> func(int, int) -> int {
+  return func(a: int, b: int) => f(a, b) + 1
+}
+
+func timesTen(f: func(int, int) -> int) -> func(int, int) -> int {
+  return func(a: int, b: int) => f(a, b) * 10
+}
+
+class Registry {
+  var names: list<str> = []
+
+  func add(f: func() -> int, name: str) -> func() -> int {
+    self.names.push(name)
+    return f
+  }
+}
+let registry = Registry()
+
+// Recursion goes through the decorated function, so every level is memoized.
+@memoize
+@traced("fib")
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+// The nearest decorator is applied first: (a + b + 1) * 10.
+@timesTen
+@plusOne
+func add(a: int, b: int = 2) -> int {
+  return a + b
+}
+
+// Overloads are decorated separately.
+@traced("int")
+func describe(value: int) -> str {
+  return "int ${value}"
+}
+
+@traced("str")
+func describe(value: str) -> str {
+  return "str ${value}"
+}
+
+@twice
+func note(text: str = "default") {
+  log.push(text)
+}
+
+// A method of an object, and a function of a module.
+@registry.add("answer")
+func answer() -> int {
+  return 42
+}
+
+@tools.doubled
+func three() -> int {
+  return 3
+}
+
+@tools.doubled
+async func later() -> int {
+  return 5
+}
+
+if fib(40) != 102334155 {
+  exit(1)
+}
+if log.len() != 41 {
+  exit(2)
+}
+log.clear()
+
+if add(1) != 40 or add(1, 1) != 30 {
+  exit(3)
+}
+if describe(1) != "int 1" or describe("a") != "str a" {
+  exit(4)
+}
+if log != ["int", "str"] {
+  exit(5)
+}
+log.clear()
+note()
+note("x")
+if log != ["default", "default", "x", "x"] {
+  exit(6)
+}
+if answer() != 42 or registry.names != ["answer"] {
+  exit(7)
+}
+if three() != 3 or tools.calls != 2 {
+  exit(8)
+}
+// `doubled` saw a function returning a task: both calls ran.
+if await later() != 5 or tools.calls != 4 {
+  exit(9)
+}
+// A decorated function is still a value.
+let f = add
+if f(0, 0) != 10 {
+  exit(10)
+}

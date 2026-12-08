@@ -1,0 +1,22 @@
+// A lambda can return a function, in generic code too.
+func makeCaller<A, R>(f: func(A) -> R) -> func(A) -> func() -> R {
+  return func(a: A) -> func() -> R {
+    return func() -> R {
+      return f(a)
+    }
+  }
+}
+
+func twice(x: int) -> int {
+  return x * 2
+}
+
+let constant = func(value: int) -> func() -> int {
+  return func() -> int {
+    return value
+  }
+}
+
+if makeCaller(twice)(4)() != 8 or constant(3)() != 3 {
+  exit(1)
+}

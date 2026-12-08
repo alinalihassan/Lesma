@@ -1,0 +1,6 @@
+// A pack parameter (`args: A...`) is for a lambda: a named function's parameters are fixed.
+func call<A..., R>(f: func(A...) -> R, args: A...) -> R {
+  return f(args...)
+}
+
+print(call(func(x: int) => x, 1))

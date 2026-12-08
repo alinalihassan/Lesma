@@ -289,6 +289,8 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     break;
   case BaseType::TY_GENERIC:
     copy = cacheType(std::make_unique<Type>(type->getGenericName()));
+    copy->setPack(type->isPack());
+    copy->setPackSpread(type->isPackSpread());
     break;
   case BaseType::TY_INT:
     copy = types.integer(static_cast<std::uint16_t>(type->getIntWidth()), type->isSigned());
@@ -380,6 +382,10 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
     std::vector<std::unique_ptr<Field>> fields;
     for (TypeExpr* param : node->getParams()) {
       result = param->accept(*this);
+      if (param->isSpread() && result->getType()->is(BaseType::TY_TUPLE)) {
+        appendPackParameters(fields, result->getType(), "");
+        continue;
+      }
       // Class parameters are passed by pointer, as in a declared function or lambda, so
       // `func(P) -> int` accepts `func(p: P) -> int`.
       fields.push_back(
@@ -660,6 +666,8 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
   aliasStub->setElementType(resolvedType->getElementType());
   aliasStub->setReturnType(resolvedType->getReturnType());
   aliasStub->setGenericName(resolvedType->getGenericName());
+  aliasStub->setPack(resolvedType->isPack());
+  aliasStub->setPackSpread(resolvedType->isPackSpread());
   aliasStub->setGenericParams(resolvedType->getGenericParams());
   aliasStub->setGenericParamTraitBounds(resolvedType->getGenericParamTraitBounds());
   aliasStub->setImplTraitNames(resolvedType->getImplTraitNames());
@@ -776,6 +784,17 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
   if (t->is(BaseType::TY_FUNCTION)) {
     std::vector<std::unique_ptr<Field>> fields;
     for (Field* field : t->getFields()) {
+      if (field->type != nullptr && field->type->isPackSpread()) {
+        // `func(A...) -> R` with A bound to `(int, str)` is `func(int, str) -> R`.
+        if (auto bound = env.find(field->type->getGenericName());
+            bound != env.end() && bound->second != nullptr &&
+            bound->second->is(BaseType::TY_TUPLE)) {
+          appendPackParameters(fields, bound->second, field->name);
+          continue;
+        }
+        fields.push_back(std::make_unique<Field>(field->name, field->type));
+        continue;
+      }
       // Class parameters and results are passed by pointer: `func(T) -> T` with T a class must
       // say so too, as a function declared with that class does.
       fields.push_back(std::make_unique<Field>(
@@ -1012,6 +1031,25 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
     }
     auto patternFields = pattern->getFields();
     auto actualFields = actual->getFields();
+    if (pattern->endsInPackSpread() && !actual->endsInPackSpread()) {
+      // `func(S, A...) -> R` for `func(*Account, int, str) -> bool`: S, then A = (int, str).
+      size_t const fixed = patternFields.size() - 1U;
+      if (actualFields.size() < fixed) {
+        return;
+      }
+      std::vector<Type*> rest;
+      for (size_t i = 0; i < actualFields.size(); ++i) {
+        if (i < fixed) {
+          infer(patternFields[i]->type, actualFields[i]->type);
+        } else {
+          rest.push_back(actualFields[i]->type);
+        }
+      }
+      bindInferredGeneric(bindings, patternFields.back()->type->getGenericName(),
+                          cacheType(TypeUtils::makePackTuple(rest)), span);
+      infer(pattern->getReturnType(), actual->getReturnType());
+      return;
+    }
     for (size_t i = 0; i < patternFields.size() && i < actualFields.size(); ++i) {
       infer(patternFields[i]->type, actualFields[i]->type);
     }
@@ -1405,6 +1443,16 @@ auto Typechecker::functionTypesMatchForTraitImpl(Type* actualFn, Type* expectedF
   return ar->isEqual(er) || isLosslesslyAssignableTo(ar, er);
 }
 
+auto Typechecker::appendPackParameters(std::vector<std::unique_ptr<Field>>& fields, Type* tuple,
+                                       const std::string& packName) -> void {
+  size_t index = 0;
+  for (Type* parameterType :
+       TypeUtils::packParameterTypes(tuple, [this](Type* cls) { return types.pointerTo(cls); })) {
+    fields.push_back(
+        std::make_unique<Field>(TypeUtils::packParameterName(packName, index++), parameterType));
+  }
+}
+
 auto Typechecker::wrapReturnTypeIfNominal(Type* returnType) -> Type* {
   // An object travels as its reference. A trait value (`-> Iterator<int>`) is itself the pair
   // of a reference and the implementation's table, held by value.
@@ -1416,10 +1464,33 @@ auto Typechecker::wrapReturnTypeIfNominal(Type* returnType) -> Type* {
 
 auto Typechecker::resolveType(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
     -> Type* {
+  if (node->isSpread()) {
+    return resolvePackSpread(result, node);
+  }
   if (Type* nonCustom = tryResolveNonCustomTypeExpr(result, node)) {
     return nonCustom;
   }
-  return resolveCustomTypeExpr(result, node);
+  Type* type = resolveCustomTypeExpr(result, node);
+  noteDeprecatedUse(node->getSpan(), node->getResolvedSymbol());
+  return type;
+}
+
+auto Typechecker::resolvePackSpread(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
+    -> Type* {
+  Type* pack = node->getType() == TokenType::CUSTOM_TYPE && node->getTypeArgs().empty()
+                   ? resolveCustomTypeExpr(result, node)
+                   : nullptr;
+  // A pack bound to its tuple: the function type takes the elements (see FUNC_TYPE).
+  if (pack != nullptr && pack->is(BaseType::TY_TUPLE)) {
+    return pack;
+  }
+  if (pack == nullptr || !pack->is(BaseType::TY_GENERIC) || !pack->isPack()) {
+    throw TypeCheckError(node->getSpan(),
+                         "`{0}...` needs a pack: declare `{0}...` in the function's type "
+                         "parameters (`func f<{0}...>`)",
+                         node->getName());
+  }
+  return cacheType(TypeUtils::makePackSpread(pack->getGenericName()));
 }
 
 auto Typechecker::declareTypeAliasStub(const TypeAlias* node) -> void {

@@ -16,6 +16,8 @@
 
 #include "Type.h"
 
+#include "liblesma/Common/DeclarationAttributes.h"
+
 namespace lesma {
 class SymbolTable;
 class LambdaExpr;
@@ -222,6 +224,14 @@ public:
    *  (`Circle(1.0)`, `Ok(1)`). */
   [[nodiscard]] auto isEnumVariantConstructor() const -> bool { return enumVariantConstructor; }
   auto setEnumVariantConstructor(bool v) -> void { enumVariantConstructor = v; }
+  /** What the built-in decorators say about the function, class or enum declared; null for
+   *  most. */
+  [[nodiscard]] auto getAttributes() const -> const DeclarationAttributes* {
+    return attributes.get();
+  }
+  auto setAttributes(std::shared_ptr<const DeclarationAttributes> value) -> void {
+    attributes = std::move(value);
+  }
 
 private:
   std::string name;
@@ -260,5 +270,6 @@ private:
   /** Top-level variable read or written inside a function (needs module storage). */
   bool referencedFromFunction = false;
   bool loopVariable = false;
+  std::shared_ptr<const DeclarationAttributes> attributes;
 };
 } // namespace lesma

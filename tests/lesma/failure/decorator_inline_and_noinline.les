@@ -1,0 +1,8 @@
+// One or the other.
+@inline
+@noinline
+func one() -> int {
+  return 1
+}
+
+print(one())

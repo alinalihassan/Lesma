@@ -1,0 +1,6 @@
+// `T...` needs `T` to be a pack.
+func wrap<T, R>(f: func(T...) -> R) -> int {
+  return 1
+}
+
+print(wrap(func(x: int) => x))
