@@ -648,59 +648,6 @@ auto isPureAllocOrReadOnlyCall(const llvm::CallBase* cb) -> bool {
          name == "__lesma_str_literal";
 }
 
-// Pass 1 of LesmaArcCallOptPass (Swift ObjCARCOpt style): eliminate redundant same-block
-// `__lesma_arc_retain(p)` + `__lesma_arc_release(p)` pairs when no intervening instruction can
-// release an ARC object or drop refcounts.
-auto eliminateLocalArcPairs(llvm::Function& fn) -> bool {
-  bool changed = false;
-  llvm::SmallVector<llvm::CallBase*, 16> toErase;
-
-  for (llvm::BasicBlock& bb : fn) {
-    llvm::DenseMap<llvm::Value*, llvm::SmallVector<llvm::CallBase*, 2>> activeRetains;
-    for (llvm::Instruction& inst : bb) {
-      if (isArcRetainCall(inst)) {
-        auto* cb = llvm::cast<llvm::CallBase>(&inst);
-        llvm::Value* key = cb->getArgOperand(0)->stripPointerCasts();
-        activeRetains[key].push_back(cb);
-        continue;
-      }
-      if (isArcReleaseCall(inst)) {
-        auto* cb = llvm::cast<llvm::CallBase>(&inst);
-        llvm::Value* key = cb->getArgOperand(0)->stripPointerCasts();
-        if (auto it = activeRetains.find(key); it != activeRetains.end() && !it->second.empty()) {
-          toErase.push_back(it->second.pop_back_val());
-          toErase.push_back(cb);
-          continue;
-        }
-        // Unmatched release can execute arbitrary destructors: invalidate all active retains.
-        activeRetains.clear();
-        continue;
-      }
-      if (auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst)) {
-        if (!isPureAllocOrReadOnlyCall(cb)) {
-          activeRetains.clear();
-        }
-        continue;
-      }
-      if (llvm::isa<llvm::AtomicRMWInst>(&inst) || llvm::isa<llvm::AtomicCmpXchgInst>(&inst)) {
-        activeRetains.clear();
-        continue;
-      }
-      if (auto* st = llvm::dyn_cast<llvm::StoreInst>(&inst)) {
-        if (st->isVolatile() || st->isAtomic()) {
-          activeRetains.clear();
-        }
-      }
-    }
-  }
-
-  for (llvm::CallBase* cb : toErase) {
-    cb->eraseFromParent();
-    changed = true;
-  }
-  return changed;
-}
-
 } // namespace
 
 auto LesmaArcCallOptPass::isHarmlessExternCall(const llvm::CallBase& call) -> bool {
@@ -921,6 +868,45 @@ auto LesmaArcCallOptPass::borrowLoopCarriedReferences(llvm::Function& fn) -> boo
       borrow.retain->eraseFromParent();
       borrow.release->eraseFromParent();
     }
+    changed = true;
+  }
+  return changed;
+}
+
+auto LesmaArcCallOptPass::eliminateLocalArcPairs(llvm::Function& fn) -> bool {
+  // `retain(p)` ... `release(p)` in one block with nothing between that can lower a count: the
+  // pair changes nothing. Call sites make such pairs around arguments read from fields and
+  // module variables (Codegen::holdArgumentReadFromSharedStorage), needed only when the callee
+  // can release.
+  bool changed = false;
+  llvm::SmallVector<llvm::CallBase*, 16> toErase;
+  for (llvm::BasicBlock& bb : fn) {
+    llvm::DenseMap<llvm::Value*, llvm::SmallVector<llvm::CallBase*, 2>> activeRetains;
+    for (llvm::Instruction& inst : bb) {
+      if (isArcRetainCall(inst)) {
+        auto* cb = llvm::cast<llvm::CallBase>(&inst);
+        activeRetains[cb->getArgOperand(0)->stripPointerCasts()].push_back(cb);
+        continue;
+      }
+      if (isArcReleaseCall(inst)) {
+        auto* cb = llvm::cast<llvm::CallBase>(&inst);
+        llvm::Value* key = cb->getArgOperand(0)->stripPointerCasts();
+        if (auto it = activeRetains.find(key); it != activeRetains.end() && !it->second.empty()) {
+          toErase.push_back(it->second.pop_back_val());
+          toErase.push_back(cb);
+          continue;
+        }
+        // A release may run any destructor.
+        activeRetains.clear();
+        continue;
+      }
+      if (!instructionCannotRelease(inst, 0U)) {
+        activeRetains.clear();
+      }
+    }
+  }
+  for (llvm::CallBase* cb : toErase) {
+    cb->eraseFromParent();
     changed = true;
   }
   return changed;

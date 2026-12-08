@@ -257,6 +257,8 @@ auto Codegen::callThroughBinding(std::unique_ptr<lesma::Value>& result, const Fu
 auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  llvm::scope_exit const releaseHeld(
+      [this, mark = heldArguments.size()] { releaseArgumentsHeldSince(mark); });
   // The overload the typechecker chose: a variadic one only for a call that passes the list.
   SymbolTable::VariadicCall const resolving(node->getName(), node->passesVariadicList());
   if (Type* narrowed = node->getNarrowedCalleeType(); narrowed != nullptr) {
@@ -298,6 +300,16 @@ void Codegen::emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result,
   if (method->getCallsFieldValue()) {
     emitFunctionFieldCall(result, node, receiver, method);
   } else {
+    // The receiver is an argument too: `g.advance()` may assign `g`. Not for a list's built-in
+    // methods, which are lowered in place (callMethodByName) and assign nothing.
+    lesma::Type* receiverType =
+        receiver->getType() != nullptr ? pointeeOrSelf(receiver->getType()) : nullptr;
+    bool const loweredInPlace = receiverType != nullptr && receiverType->is(BaseType::TY_CLASS) &&
+                                classHasSingleBufferStorageField(receiverType) &&
+                                isBuiltinListBuiltinMethodName(method->getName());
+    if (!loweredInPlace) {
+      holdArgumentReadFromSharedStorage(receiver);
+    }
     emitMethodCall(result, node, receiver, method);
   }
 }
@@ -492,10 +504,15 @@ auto Codegen::evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const
   }
   std::vector<Expression*> const operands = call->getArguments();
   storage.reserve(operands.size());
+  // A compiler intrinsic is lowered in place: there is no callee that could assign anything.
+  bool const callsFunction = !classifyBuiltinIntrinsic(call->getName()).has_value();
   for (Expression* arg : operands) {
     result = arg->accept(*this);
     storage.push_back(std::move(result));
     argsOut.push_back(storage.back().get());
+    if (callsFunction) {
+      holdArgumentReadFromSharedStorage(storage.back().get());
+    }
   }
   // `f(xs...)` for a variadic parameter passes the list as it is.
   if (call->spreadsLastArgument() && !argsOut.empty() && argsOut.back()->getType() != nullptr &&
@@ -512,6 +529,47 @@ auto Codegen::evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const
           builder->CreateExtractValue(aggregate, static_cast<unsigned>(i), "pack.element");
       storage.push_back(std::make_unique<Value>("", elementType, element));
       argsOut.push_back(storage.back().get());
+    }
+  }
+}
+
+auto Codegen::holdArgumentReadFromSharedStorage(lesma::Value* value) -> void {
+  // A parameter borrows its argument: the caller's reference keeps the object alive. That holds
+  // for a local or a parameter of the caller, which the callee cannot assign, but not for a
+  // value read from a module variable, a field, a container or a variable closures share: the
+  // callee may assign that place, releasing the only reference while its parameter still names
+  // the object (`func f(p: str) { g = "x"; print(p) }` called as `f(g)`). Such an argument is
+  // retained here and released when the call expression is done (releaseArgumentsHeldSince).
+  // Swift does the same for arguments loaded from class fields and globals. The ARC pass drops
+  // the pair again around a callee that cannot release (eliminateLocalArcPairs).
+  if (value == nullptr || value->getArcOwnedValue() || value->getLlvmValue() == nullptr ||
+      value->getType() == nullptr || !TypeUtils::containsArcManagedValue(value->getType()) ||
+      builder->GetInsertBlock() == nullptr || builder->GetInsertBlock()->hasTerminator()) {
+    return;
+  }
+  auto* load = llvm::dyn_cast<llvm::LoadInst>(value->getLlvmValue()->stripPointerCasts());
+  if (load == nullptr) {
+    return; // a parameter, a constant, a value computed here, or storage passed by address
+  }
+  llvm::Value* from = load->getPointerOperand()->stripPointerCasts();
+  if (llvm::isa<llvm::AllocaInst>(from)) {
+    return; // the caller's own local or parameter slot
+  }
+  bool const isPair =
+      value->getType()->is(BaseType::TY_FUNCTION) && value->getStoresFuncValuePair();
+  emitRetainLoadedValue(value->getType(), load, isPair);
+  heldArguments.push_back({.type = value->getType(), .value = load, .isPair = isPair});
+}
+
+auto Codegen::releaseArgumentsHeldSince(size_t mark) -> void {
+  // After the call, on the path that returns from it (a call that does not return needs none).
+  bool const reachable =
+      builder->GetInsertBlock() != nullptr && !builder->GetInsertBlock()->hasTerminator();
+  while (heldArguments.size() > mark) {
+    HeldArgument const held = heldArguments.back();
+    heldArguments.pop_back();
+    if (reachable) {
+      emitReleaseLoadedValue(held.type, held.value, held.isPair);
     }
   }
 }
@@ -1722,6 +1780,8 @@ auto Codegen::genFuncCall(std::unique_ptr<lesma::Value>& result, const FuncCall*
     -> std::unique_ptr<lesma::Value> {
   std::vector<lesma::Type*> paramTypes;
   std::vector<llvm::Value*> paramsLLVM;
+  llvm::scope_exit const releaseHeld(
+      [this, mark = heldArguments.size()] { releaseArgumentsHeldSince(mark); });
   // `m.Item(3)`: this call (not those in its arguments) names module m's class.
   SymbolTable* const qualifiedScope = std::exchange(moduleQualifiedCallScope, nullptr);
   for (auto* arg : extraParams) {

@@ -1192,6 +1192,17 @@ protected:
   auto appendCallableArgument(lesma::Value* arg, std::vector<lesma::Type*>& paramTypes,
                               std::vector<llvm::Value*>& paramsLLVM) -> void;
   /** Visit positional args; \p storage owns values, \p argsOut holds raw pointers into it. */
+  /** Retains an argument read from a place the callee could assign (see the definition). */
+  auto holdArgumentReadFromSharedStorage(lesma::Value* value) -> void;
+  /** Releases the arguments held since \p mark (the size of heldArguments when a call began). */
+  auto releaseArgumentsHeldSince(size_t mark) -> void;
+  struct HeldArgument {
+    lesma::Type* type;
+    llvm::Value* value;
+    bool isPair;
+  };
+  /// Arguments and receivers retained for the calls being lowered, innermost call last.
+  std::vector<HeldArgument> heldArguments;
   auto evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                              std::vector<std::unique_ptr<lesma::Value>>& storage,
                              std::vector<lesma::Value*>& argsOut) -> void;

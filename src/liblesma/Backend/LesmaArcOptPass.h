@@ -29,6 +29,7 @@ private:
   static auto isBorrowedInLoop(llvm::Value* value, const llvm::PHINode* variable,
                                const llvm::Loop& loop) -> bool;
   auto borrowLoopCarriedReferences(llvm::Function& fn) -> bool;
+  auto eliminateLocalArcPairs(llvm::Function& fn) -> bool;
   static auto isStrConcatCall(const llvm::Instruction& inst) -> bool;
   /// Whether \p a and \p b are one value, or two reads of one field or variable in a block.
   static auto isSameReference(llvm::Value* a, llvm::Value* b) -> bool;

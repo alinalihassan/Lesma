@@ -857,6 +857,8 @@ auto Codegen::emitPayloadlessEnumVariant(std::unique_ptr<lesma::Value>& result, 
 auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  llvm::scope_exit const releaseHeld(
+      [this, mark = heldArguments.size()] { releaseArgumentsHeldSince(mark); });
   // As for a plain call (visit(const FuncCall*)): `obj.f(1, 2)` was gathered into `obj.f([1, 2])`.
   std::optional<SymbolTable::VariadicCall> resolving;
   if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
