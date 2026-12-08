@@ -14,6 +14,7 @@
 #   test  [CONFIG]       build, then run scripts/run_tests.sh against the Linux compiler;
 #                        LESMA_TEST_FILTER / _COMPILE / _RELEASE / _JOBS / _TIMEOUT pass through
 #   unit  [CONFIG] [..]  build, then run the gtest binary (extra args go to it)
+#   run   CONFIG CMD...  build, then run a shell command in the container (from /src)
 #   shell [CONFIG]       interactive shell: repository at /src, build tree at /build/CONFIG
 #   clean [CONFIG]       delete that build tree (all of them without CONFIG)
 #
@@ -178,6 +179,11 @@ unit)
   args=""
   for a in "$@"; do args+=" $(printf '%q' "$a")"; done
   in_container "$config" "tests" "\"/build/$config/tests\"$args"
+  ;;
+run)
+  config="${1:-debug}"
+  shift || true
+  in_container "$config" "lesmac" "$*"
   ;;
 shell)
   config="${1:-debug}"
