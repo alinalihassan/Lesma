@@ -1,0 +1,32 @@
+// A parameter type that ends in `>>` followed by another parameter: the second `>` closes
+// the outer list, and the comma belongs to the parameter list.
+func rows(grid: list<list<int>>, extra: int) -> int {
+  return grid.len() + extra
+}
+
+func cell(table: dict<str, list<int>>, key: str, index: int) -> int {
+  return table[key][index]
+}
+
+class Grid {
+  var cells: list<list<int>>
+
+  func new(cells: list<list<int>>, fill: int) {
+    self.cells = cells
+    self.cells.push([fill])
+  }
+}
+
+let pick = func(grid: list<list<int>>, row: int) -> int => grid[row][0]
+if rows([[1], [2]], 3) != 5 {
+  exit(1)
+}
+if cell({"a": [4, 5]}, "a", 1) != 5 {
+  exit(2)
+}
+if Grid([[1]], 9).cells.len() != 2 {
+  exit(3)
+}
+if pick([[7], [8]], 1) != 8 {
+  exit(4)
+}

@@ -5,7 +5,28 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <malloc.h>
+#include <sys/auxv.h>
+#endif
+#if defined(__aarch64__)
+#include <arm_acle.h>
+#include <arm_neon.h>
+#endif
+
+#include <cstdio>
+
+// Dragonbox (shortest round-trip digits of a float) as fmt ships it; header-only here, so the
+// runtime archive holds the code and programs still link nothing but the C library.
+#ifndef FMT_HEADER_ONLY
+#define FMT_HEADER_ONLY 1
+#endif
+#include <fmt/format.h>
 #include <hwy/highway.h>
 
 namespace {
@@ -84,6 +105,88 @@ extern "C" void __lesma_rt_str_destroy_slab(void* payload) noexcept {
 extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
   char* raw = static_cast<char*>(payload) - sizeof(LesmaArcHeader);
   std::free(raw);
+}
+
+// The text of a float as Lesma writes it, into `out` (32 bytes): the shortest digits that read
+// back as x, in fixed-point for exponents -4 to 15 and as d.ddde±XX outside; nan, the
+// infinities and the zeros as printf's %g writes them. Codegen::getOrCreateFloatTextFunction
+// is the same layout for targets without this runtime.
+template <typename T> inline void floatText(char* out, T x) noexcept {
+  constexpr size_t BUFFER_BYTES = 32U;
+  const T magnitude = x < 0 ? -x : x;
+  if (!(magnitude < std::numeric_limits<T>::infinity()) || x == 0) {
+    std::snprintf(out, BUFFER_BYTES, "%g", static_cast<double>(x));
+    return;
+  }
+  const auto decimal = fmt::detail::dragonbox::to_decimal(magnitude);
+  auto significand = static_cast<uint64_t>(decimal.significand);
+  int exponent10 = decimal.exponent;
+  while (significand % 10U == 0U) {
+    significand /= 10U;
+    ++exponent10;
+  }
+  char digits[20];
+  int count = 0;
+  for (uint64_t rest = significand; rest != 0U; rest /= 10U) {
+    digits[count++] = static_cast<char>('0' + rest % 10U);
+  }
+  // digits[count - 1] is the first digit; the number is d.ddd x 10^exponent.
+  const int exponent = exponent10 + count - 1;
+  auto digitAt = [&](int index) -> char { return digits[count - 1 - index]; };
+  char* at = out;
+  if (x < 0) {
+    *at++ = '-';
+  }
+  if (exponent < -4 || exponent >= 16) {
+    *at++ = digitAt(0);
+    if (count > 1) {
+      *at++ = '.';
+      for (int i = 1; i < count; ++i) {
+        *at++ = digitAt(i);
+      }
+    }
+    *at++ = 'e';
+    *at++ = exponent < 0 ? '-' : '+';
+    const int shown = exponent < 0 ? -exponent : exponent;
+    if (shown >= 100) {
+      *at++ = static_cast<char>('0' + shown / 100);
+    }
+    *at++ = static_cast<char>('0' + shown / 10 % 10);
+    *at++ = static_cast<char>('0' + shown % 10);
+  } else if (exponent < 0) {
+    *at++ = '0';
+    *at++ = '.';
+    for (int i = 0; i < -exponent - 1; ++i) {
+      *at++ = '0';
+    }
+    for (int i = 0; i < count; ++i) {
+      *at++ = digitAt(i);
+    }
+  } else {
+    const int integerDigits = exponent + 1;
+    for (int i = 0; i < integerDigits; ++i) {
+      *at++ = i < count ? digitAt(i) : '0';
+    }
+    if (count > integerDigits) {
+      *at++ = '.';
+      for (int i = integerDigits; i < count; ++i) {
+        *at++ = digitAt(i);
+      }
+    }
+  }
+  *at = '\0';
+}
+
+// The bytes malloc really gave a block (its size class), or 0 when the C library cannot say.
+inline auto allocatedBytes(void* block) noexcept -> size_t {
+#if defined(__APPLE__)
+  return malloc_size(block);
+#elif defined(__linux__)
+  return malloc_usable_size(block);
+#else
+  (void)block;
+  return 0U;
+#endif
 }
 
 inline auto allocSmallStrSlab() noexcept -> char* {
@@ -258,6 +361,236 @@ inline void radixSortU64(uint64_t* data, size_t n) noexcept {
   std::free(scratchMem);
 }
 
+// --- Hash kernels on the CPU's own instructions -------------------------------------------
+// Functions that use an instruction-set extension are compiled for it alone (the rest of the
+// runtime is baseline code) and called only when the CPU reports it.
+#if defined(__aarch64__)
+#if defined(__clang__)
+#define LESMA_RT_TARGET(feature) __attribute__((target(feature)))
+#else
+#define LESMA_RT_TARGET(feature) __attribute__((target("+" feature)))
+#endif
+
+// The round loops are written once and unrolled: their conditions are constants per round.
+#if defined(__clang__)
+#define LESMA_RT_UNROLL _Pragma("clang loop unroll(full)")
+#else
+#define LESMA_RT_UNROLL _Pragma("GCC unroll 64")
+#endif
+
+struct ArmHashFeatures {
+  bool sha1 = false;
+  bool sha2 = false;
+  bool sha512 = false;
+  bool crc32 = false;
+};
+
+inline auto detectArmHashFeatures() noexcept -> ArmHashFeatures {
+  ArmHashFeatures features;
+#if defined(__APPLE__)
+  // Every Apple-silicon Mac has these; SHA-512 is asked for, as it came with ARMv8.2.
+  features.sha1 = features.sha2 = features.crc32 = true;
+  int has = 0;
+  size_t size = sizeof(has);
+  features.sha512 =
+      sysctlbyname("hw.optional.arm.FEAT_SHA512", &has, &size, nullptr, 0) == 0 && has != 0;
+#elif defined(__linux__)
+  constexpr unsigned long SHA1_BIT = 1UL << 5U;
+  constexpr unsigned long SHA2_BIT = 1UL << 6U;
+  constexpr unsigned long CRC32_BIT = 1UL << 7U;
+  constexpr unsigned long SHA512_BIT = 1UL << 21U;
+  const unsigned long caps = getauxval(AT_HWCAP);
+  features.sha1 = (caps & SHA1_BIT) != 0U;
+  features.sha2 = (caps & SHA2_BIT) != 0U;
+  features.crc32 = (caps & CRC32_BIT) != 0U;
+  features.sha512 = (caps & SHA512_BIT) != 0U;
+#endif
+  return features;
+}
+
+// Asked once. Not a function-local static: its guard is a C++ runtime call, and programs link
+// only the C library. Two threads asking at once both store the same bits.
+std::atomic<uint32_t> g_arm_hash_features{0U};
+
+inline auto armHashFeatures() noexcept -> ArmHashFeatures {
+  constexpr uint32_t KNOWN = 1U << 31U;
+  uint32_t bits = g_arm_hash_features.load(std::memory_order_relaxed);
+  if (bits == 0U) {
+    const ArmHashFeatures found = detectArmHashFeatures();
+    bits = KNOWN | (found.sha1 ? 1U : 0U) | (found.sha2 ? 2U : 0U) | (found.sha512 ? 4U : 0U) |
+           (found.crc32 ? 8U : 0U);
+    g_arm_hash_features.store(bits, std::memory_order_relaxed);
+  }
+  return {.sha1 = (bits & 1U) != 0U,
+          .sha2 = (bits & 2U) != 0U,
+          .sha512 = (bits & 4U) != 0U,
+          .crc32 = (bits & 8U) != 0U};
+}
+
+LESMA_RT_TARGET("sha2")
+void sha1BlocksArm(uint32_t* state, const uint8_t* data, size_t blocks) noexcept {
+  constexpr uint32_t ROUND_CONSTANTS[4] = {0x5A827999U, 0x6ED9EBA1U, 0x8F1BBCDCU, 0xCA62C1D6U};
+  uint32x4_t abcd = vld1q_u32(state);
+  uint32_t e = state[4];
+  for (; blocks != 0U; --blocks, data += 64) {
+    const uint32x4_t abcdSaved = abcd;
+    const uint32_t eSaved = e;
+    uint32x4_t w[4];
+    for (int i = 0; i < 4; ++i) {
+      w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 16 * i)));
+    }
+    // Twenty groups of four rounds: choose, parity, majority, parity.
+LESMA_RT_UNROLL
+    for (int i = 0; i < 20; ++i) {
+      uint32x4_t words = w[i & 3];
+      if (i >= 4) {
+        words = vsha1su1q_u32(vsha1su0q_u32(w[i & 3], w[(i + 1) & 3], w[(i + 2) & 3]),
+                              w[(i + 3) & 3]);
+        w[i & 3] = words;
+      }
+      const uint32x4_t wk = vaddq_u32(words, vdupq_n_u32(ROUND_CONSTANTS[i / 5]));
+      const uint32_t nextE = vsha1h_u32(vgetq_lane_u32(abcd, 0));
+      if (i < 5) {
+        abcd = vsha1cq_u32(abcd, e, wk);
+      } else if (i >= 10 && i < 15) {
+        abcd = vsha1mq_u32(abcd, e, wk);
+      } else {
+        abcd = vsha1pq_u32(abcd, e, wk);
+      }
+      e = nextE;
+    }
+    abcd = vaddq_u32(abcd, abcdSaved);
+    e += eSaved;
+  }
+  vst1q_u32(state, abcd);
+  state[4] = e;
+}
+
+LESMA_RT_TARGET("sha2")
+void sha256BlocksArm(uint32_t* state, const uint32_t* k, const uint8_t* data,
+                     size_t blocks) noexcept {
+  uint32x4_t abcd = vld1q_u32(state);
+  uint32x4_t efgh = vld1q_u32(state + 4);
+  for (; blocks != 0U; --blocks, data += 64) {
+    const uint32x4_t abcdSaved = abcd;
+    const uint32x4_t efghSaved = efgh;
+    uint32x4_t w[4];
+    for (int i = 0; i < 4; ++i) {
+      w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 16 * i)));
+    }
+    // Sixteen groups of four rounds; a group's words are replaced by those four groups on.
+LESMA_RT_UNROLL
+    for (int i = 0; i < 16; ++i) {
+      const uint32x4_t wk = vaddq_u32(w[i & 3], vld1q_u32(k + 4 * i));
+      if (i < 12) {
+        w[i & 3] = vsha256su1q_u32(vsha256su0q_u32(w[i & 3], w[(i + 1) & 3]), w[(i + 2) & 3],
+                                   w[(i + 3) & 3]);
+      }
+      const uint32x4_t abcdBefore = abcd;
+      abcd = vsha256hq_u32(abcd, efgh, wk);
+      efgh = vsha256h2q_u32(efgh, abcdBefore, wk);
+    }
+    abcd = vaddq_u32(abcd, abcdSaved);
+    efgh = vaddq_u32(efgh, efghSaved);
+  }
+  vst1q_u32(state, abcd);
+  vst1q_u32(state + 4, efgh);
+}
+
+LESMA_RT_TARGET("sha3")
+void sha512BlocksArm(uint64_t* state, const uint64_t* k, const uint8_t* data,
+                     size_t blocks) noexcept {
+  // v[0..3] are the pairs (a,b) (c,d) (e,f) (g,h); every two rounds they rotate by one.
+  uint64x2_t v[4];
+  for (int i = 0; i < 4; ++i) {
+    v[i] = vld1q_u64(state + 2 * i);
+  }
+  for (; blocks != 0U; --blocks, data += 128) {
+    const uint64x2_t saved[4] = {v[0], v[1], v[2], v[3]};
+    uint64x2_t w[8];
+    for (int i = 0; i < 8; ++i) {
+      w[i] = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(data + 16 * i)));
+    }
+LESMA_RT_UNROLL
+    for (int i = 0; i < 40; ++i) {
+      if (i >= 8) {
+        w[i & 7] = vsha512su1q_u64(vsha512su0q_u64(w[i & 7], w[(i + 1) & 7]), w[(i + 7) & 7],
+                                   vextq_u64(w[(i + 4) & 7], w[(i + 5) & 7], 1));
+      }
+      uint64x2_t& ab = v[(4 - (i & 3)) & 3];
+      uint64x2_t& cd = v[(5 - (i & 3)) & 3];
+      uint64x2_t& ef = v[(6 - (i & 3)) & 3];
+      uint64x2_t& gh = v[(7 - (i & 3)) & 3];
+      const uint64x2_t wk = vaddq_u64(w[i & 7], vld1q_u64(k + 2 * i));
+      const uint64x2_t sum = vaddq_u64(vextq_u64(wk, wk, 1), gh);
+      const uint64x2_t mixed = vsha512hq_u64(sum, vextq_u64(ef, gh, 1), vextq_u64(cd, ef, 1));
+      gh = vsha512h2q_u64(mixed, cd, ab);
+      cd = vaddq_u64(cd, mixed);
+    }
+    for (int i = 0; i < 4; ++i) {
+      v[i] = vaddq_u64(v[i], saved[i]);
+    }
+  }
+  for (int i = 0; i < 4; ++i) {
+    vst1q_u64(state + 2 * i, v[i]);
+  }
+}
+
+LESMA_RT_TARGET("crc")
+auto crc32Arm(uint32_t crc, const uint8_t* data, size_t len) noexcept -> uint32_t {
+  for (; len >= 8U; len -= 8U, data += 8) {
+    uint64_t word = 0;
+    std::memcpy(&word, data, sizeof(word));
+    crc = __crc32d(crc, word);
+  }
+  for (; len != 0U; --len, ++data) {
+    crc = __crc32b(crc, *data);
+  }
+  return crc;
+}
+#endif // __aarch64__
+
+// CRC-32 (the IEEE polynomial, reflected) eight bytes at a time: table[j][b] is the CRC of byte
+// b followed by j zero bytes.
+struct Crc32Tables {
+  uint32_t table[8][256];
+  constexpr Crc32Tables() noexcept : table() {
+    for (uint32_t n = 0; n < 256U; ++n) {
+      uint32_t c = n;
+      for (int bit = 0; bit < 8; ++bit) {
+        c = (c & 1U) != 0U ? 0xEDB88320U ^ (c >> 1U) : c >> 1U;
+      }
+      table[0][n] = c;
+    }
+    for (uint32_t n = 0; n < 256U; ++n) {
+      for (int j = 1; j < 8; ++j) {
+        table[j][n] = table[0][table[j - 1][n] & 0xFFU] ^ (table[j - 1][n] >> 8U);
+      }
+    }
+  }
+};
+constexpr Crc32Tables CRC32_TABLES;
+
+inline auto crc32Portable(uint32_t crc, const uint8_t* data, size_t len) noexcept -> uint32_t {
+  const auto& t = CRC32_TABLES.table;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  for (; len >= 8U; len -= 8U, data += 8) {
+    uint32_t low = 0;
+    uint32_t high = 0;
+    std::memcpy(&low, data, sizeof(low));
+    std::memcpy(&high, data + 4, sizeof(high));
+    low ^= crc;
+    crc = t[7][low & 0xFFU] ^ t[6][(low >> 8U) & 0xFFU] ^ t[5][(low >> 16U) & 0xFFU] ^
+          t[4][low >> 24U] ^ t[3][high & 0xFFU] ^ t[2][(high >> 8U) & 0xFFU] ^
+          t[1][(high >> 16U) & 0xFFU] ^ t[0][high >> 24U];
+  }
+#endif
+  for (; len != 0U; --len, ++data) {
+    crc = t[0][(crc ^ *data) & 0xFFU] ^ (crc >> 8U);
+  }
+  return crc;
+}
+
 } // namespace
 
 extern "C" {
@@ -302,6 +635,117 @@ auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t 
     std::memcpy(outBytes + nA, b, static_cast<size_t>(nB));
   }
   return s;
+}
+
+auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> void* {
+  // `s = s + t` where the caller holds the only reference to `s` and gives it up: grow `s`
+  // in place instead of copying it into a new string, so building a string piece by piece is
+  // linear (the block doubles when it is full). Returns the string that now owns the text,
+  // with the caller's one reference.
+  auto* old = static_cast<LesmaStrPayload*>(oldStr);
+  const auto* rhs = static_cast<const LesmaStrPayload*>(rhsStr);
+  const size_t aLen = old->length > 0 ? static_cast<size_t>(old->length) : 0U;
+  const size_t bLen = rhs->length > 0 ? static_cast<size_t>(rhs->length) : 0U;
+  constexpr size_t FIXED = sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload);
+  char* raw = static_cast<char*>(oldStr) - sizeof(LesmaArcHeader);
+  auto* hdr = reinterpret_cast<LesmaArcHeader*>(raw);
+  const size_t needed = FIXED + aLen + bLen + 1U;
+  const bool inlineBytes = old->storage == raw + FIXED;
+  const bool heap = hdr->destroyFn == &__lesma_rt_str_destroy_heap;
+  const bool slab = hdr->destroyFn == &__lesma_rt_str_destroy_slab;
+  if (inlineBytes && (heap || (slab && needed <= STR_SLAB_SLOT_BYTES))) {
+    // `s + s` and `s + s.slice(...)`-like operands may point into the block that moves.
+    const char* b = rhs->storage;
+    const bool inside = b >= old->storage && b <= old->storage + aLen;
+    const size_t bOffset = inside ? static_cast<size_t>(b - old->storage) : 0U;
+    if (heap) {
+      const size_t capacity = allocatedBytes(raw);
+      if (needed > capacity) {
+        const size_t grown = capacity * 2U;
+        raw = static_cast<char*>(std::realloc(raw, needed > grown ? needed : grown));
+        old = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
+        old->storage = raw + FIXED;
+      }
+    }
+    if (inside) {
+      b = old->storage + bOffset;
+    }
+    if (bLen > 0U) {
+      std::memcpy(old->storage + aLen, b, bLen);
+    }
+    old->length = static_cast<int64_t>(aLen + bLen);
+    old->storage[aLen + bLen] = '\0';
+    return old;
+  }
+  // Any other string (a literal's, one with separate storage): its text moves to a block of the
+  // runtime's, which later appends grow, and the old string is destroyed (its count is 1).
+  raw = static_cast<char*>(std::malloc(needed));
+  auto* fresh = reinterpret_cast<LesmaArcHeader*>(raw);
+  fresh->refCount = 1;
+  fresh->destroyFn = &__lesma_rt_str_destroy_heap;
+  auto* out = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
+  out->vtable = old->vtable;
+  out->storage = raw + FIXED;
+  out->length = static_cast<int64_t>(aLen + bLen);
+  if (aLen > 0U) {
+    std::memcpy(out->storage, old->storage, aLen);
+  }
+  if (bLen > 0U) {
+    std::memcpy(out->storage + aLen, rhs->storage, bLen);
+  }
+  out->storage[aLen + bLen] = '\0';
+  hdr->destroyFn(oldStr);
+  return out;
+}
+
+auto __lesma_rt_hash_blocks(int64_t kind, void* state, const void* constants, const char* data,
+                            int64_t blocks) noexcept -> uint8_t {
+  if (blocks <= 0) {
+    return 1U;
+  }
+#if defined(__aarch64__)
+  const ArmHashFeatures cpu = armHashFeatures();
+  const auto* bytes = reinterpret_cast<const uint8_t*>(data);
+  const auto count = static_cast<size_t>(blocks);
+  if (kind == LESMA_RT_HASH_SHA1 && cpu.sha1) {
+    sha1BlocksArm(static_cast<uint32_t*>(state), bytes, count);
+    return 1U;
+  }
+  if (kind == LESMA_RT_HASH_SHA256 && cpu.sha2) {
+    sha256BlocksArm(static_cast<uint32_t*>(state), static_cast<const uint32_t*>(constants), bytes,
+                    count);
+    return 1U;
+  }
+  if (kind == LESMA_RT_HASH_SHA512 && cpu.sha512) {
+    sha512BlocksArm(static_cast<uint64_t*>(state), static_cast<const uint64_t*>(constants), bytes,
+                    count);
+    return 1U;
+  }
+#else
+  (void)kind;
+  (void)state;
+  (void)constants;
+  (void)data;
+#endif
+  return 0U;
+}
+
+auto __lesma_rt_crc32(int64_t crc, const char* data, int64_t len) noexcept -> int64_t {
+  const auto* bytes = reinterpret_cast<const uint8_t*>(data);
+  const size_t count = len > 0 ? static_cast<size_t>(len) : 0U;
+  const auto start = static_cast<uint32_t>(crc);
+#if defined(__aarch64__)
+  if (armHashFeatures().crc32) {
+    return static_cast<int64_t>(crc32Arm(start, bytes, count));
+  }
+#endif
+  return static_cast<int64_t>(crc32Portable(start, bytes, count));
+}
+
+auto __lesma_rt_float_text(char* out, double x) noexcept -> void { floatText(out, x); }
+
+auto __lesma_rt_float32_text(char* out, double x) noexcept -> void {
+  floatText(out, static_cast<float>(x));
 }
 
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void* {

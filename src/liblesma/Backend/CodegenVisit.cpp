@@ -1732,6 +1732,8 @@ auto Codegen::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
 auto Codegen::visit(const ReExport* node) -> std::unique_ptr<lesma::Value> {
   // The imports above put the names in this module's scope (exposeImportedSymbols); exported,
   // the modules importing this one see them as its own (same mangled names, same types).
+  // Renamed copies join the scope after the walk: inserting moves the symbols being walked.
+  std::vector<std::unique_ptr<Value>> renamedSymbols;
   for (const ImportedNameBinding& binding : node->getNames()) {
     for (Value* symbol : scope->getSymbols()) {
       // A class's methods (its constructor too) go with it.
@@ -1761,11 +1763,14 @@ auto Codegen::visit(const ReExport* node) -> std::unique_ptr<lesma::Value> {
       auto renamed = std::make_unique<Value>(*symbol);
       renamed->renameAsReExport(binding.alias);
       renamed->setExported(true);
-      if (renamed->getCategory() == ValueCategory::TYPE_SYMBOL && renamed->getType() != nullptr) {
-        scope->insertTypeRef(binding.alias, renamed->getType());
-      }
-      scope->insertSymbol(std::move(renamed));
+      renamedSymbols.push_back(std::move(renamed));
     }
+  }
+  for (std::unique_ptr<Value>& renamed : renamedSymbols) {
+    if (renamed->getCategory() == ValueCategory::TYPE_SYMBOL && renamed->getType() != nullptr) {
+      scope->insertTypeRef(renamed->getName(), renamed->getType());
+    }
+    scope->insertSymbol(std::move(renamed));
   }
   return nullptr;
 }

@@ -45,6 +45,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/Archive.h>
 #include <llvm/Object/ObjectFile.h>
 #include <llvm/Pass.h>
 #include <llvm/Passes/OptimizationLevel.h>
@@ -408,6 +409,11 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_str_new", &__lesma_rt_str_new);
   registerRt("__lesma_rt_str_concat2", &__lesma_rt_str_concat2);
   registerRt("__lesma_rt_str_from_i64", &__lesma_rt_str_from_i64);
+  registerRt("__lesma_rt_float_text", &__lesma_rt_float_text);
+  registerRt("__lesma_rt_hash_blocks", &__lesma_rt_hash_blocks);
+  registerRt("__lesma_rt_crc32", &__lesma_rt_crc32);
+  registerRt("__lesma_rt_float32_text", &__lesma_rt_float32_text);
+  registerRt("__lesma_rt_str_append_unique", &__lesma_rt_str_append_unique);
   registerRt("__lesma_rt_str_lit_i64", &__lesma_rt_str_lit_i64);
   registerRt("__lesma_rt_str_join", &__lesma_rt_str_join);
   registerRt("__lesma_rt_str_find_byte", &__lesma_rt_str_find_byte);
@@ -1100,10 +1106,37 @@ auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuf
     }
   }
   if (usesLesmaRt) {
-    // Ensure libc symbols used by `liblesma_rt.a` are present in the synthetic libSystem stub even
-    // when the user program's own object files did not reference them directly.
-    for (const char* sym : {"_malloc", "_free", "_memcpy", "_memcmp", "_memset", "_bzero"}) {
-      undefined.insert(sym);
+    // What the runtime library itself needs from libSystem (`malloc`, `realloc`, `malloc_size`),
+    // read from the archive so a new runtime function cannot leave the stub behind.
+    std::filesystem::path const rtPath = std::filesystem::path(runtimeLibraryDir()) / "liblesma_rt.a";
+    auto buffer = llvm::MemoryBuffer::getFile(rtPath.string());
+    if (!buffer) {
+      throw CodegenError({}, "Cannot read {}: {}", rtPath.string(), buffer.getError().message());
+    }
+    auto archive = llvm::object::Archive::create((*buffer)->getMemBufferRef());
+    if (!archive) {
+      throw CodegenError({}, "Cannot read {}: {}", rtPath.string(),
+                         llvm::toString(archive.takeError()));
+    }
+    llvm::Error err = llvm::Error::success();
+    for (const llvm::object::Archive::Child& child : (*archive)->children(err)) {
+      auto binary = child.getAsBinary();
+      if (!binary) {
+        llvm::consumeError(binary.takeError());
+        continue;
+      }
+      if (auto* member = llvm::dyn_cast<llvm::object::ObjectFile>(binary->get())) {
+        forEachObjectSymbol(*member, [&](llvm::StringRef name, bool isUndefined) {
+          if (isUndefined) {
+            undefined.insert(name.str());
+          } else {
+            defined.insert(name);
+          }
+        });
+      }
+    }
+    if (err) {
+      throw CodegenError({}, "Cannot read {}: {}", rtPath.string(), llvm::toString(std::move(err)));
     }
   }
   std::vector<std::string> exported;
@@ -1810,12 +1843,13 @@ auto Codegen::prepareProgramModules() -> void {
       llvm::any_of(programState->stdlibObjects,
                    [](const auto& entry) -> bool { return entry.second.optimizedIr != nullptr; });
   if ((perModule || shippedStdlibIr) && !emitDebugInfo && hasUsedExternalDeclOrOdr) {
-    importInlinableDefinitions();
+    importInlinableDefinitions(*theModule);
     annotateShippedDeclarations();
     // Cloning across modules adds an (empty) llvm.dbg.cu, which reads back from bitcode as
     // malformed debug info and prints a warning; there is no debug info without -g anyway.
     llvm::StripDebugInfo(*theModule);
   }
+  importInlinableDefinitionsIntoImports();
   bool const hasUnusedInternalDefs = llvm::any_of(*theModule, [](const llvm::Function& fn) {
     return !fn.isDeclaration() && fn.hasLocalLinkage() && fn.use_empty();
   }) || llvm::any_of(theModule->globals(), [](const llvm::GlobalVariable& gv) {
@@ -2017,7 +2051,39 @@ auto Codegen::annotateShippedDeclarations() -> void {
   }
 }
 
-auto Codegen::importInlinableDefinitions() -> void {
+auto Codegen::importInlinableDefinitionsIntoImports() -> void {
+  // Imports call each other (and the prelude above all: `json` reads its text with
+  // `str.byteAt`, every module indexes lists) through declarations too. An import that is
+  // compiled here, not taken from the stdlib's shipped objects, gets the same small bodies the
+  // program does; without them a parser's inner loop was a call per byte.
+  if (profile != BuildProfile::Release || emitDebugInfo) {
+    return;
+  }
+  std::vector<llvm::Module*> compiled;
+  for (const auto& mod : linkedImports) {
+    auto stdlib = programState->stdlibObjects.find(mod.get());
+    if (stdlib != programState->stdlibObjects.end() && !stdlib->second.objects.empty()) {
+      continue;
+    }
+    if (llvm::any_of(*mod, [](const llvm::Function& fn) -> bool { return !fn.isDeclaration(); })) {
+      compiled.push_back(mod.get());
+    }
+  }
+  if (compiled.empty() || linkedImports.size() < 2) {
+    return;
+  }
+  for (auto& [_, entry] : programState->stdlibObjects) {
+    if (entry.hasOptimizedIr && entry.optimizedIr == nullptr && !entry.objects.empty()) {
+      entry.optimizedIr = readStdlibIr(entry.path);
+    }
+  }
+  for (llvm::Module* mod : compiled) {
+    importInlinableDefinitions(*mod);
+    llvm::StripDebugInfo(*mod);
+  }
+}
+
+auto Codegen::importInlinableDefinitions(llvm::Module& dest) -> void {
   // ThinLTO-style function import: the program calls into imports through declarations, which
   // keeps the stdlib objects independent of the program (and cacheable) but hides small helpers
   // (`str.len`, `print`, list accessors) from the inliner. Copy the bodies of small callees into
@@ -2025,8 +2091,17 @@ auto Codegen::importInlinableDefinitions() -> void {
   // copies; calls it keeps go to the import's own object.
   constexpr unsigned MAX_IMPORTED_INSTRUCTIONS = 60;
   constexpr int IMPORT_ROUNDS = 2; // also bring in what imported bodies call
-  llvm::Module& dest = *theModule;
-  std::vector<llvm::Module*> const sources = importDefinitionSources();
+  std::vector<llvm::Module*> sources = importDefinitionSources();
+  for (const auto& mod : linkedImports) {
+    // An import takes bodies from the other imports, never from its own shipped IR.
+    if (mod.get() == &dest) {
+      auto stdlib = programState->stdlibObjects.find(mod.get());
+      std::erase(sources, stdlib != programState->stdlibObjects.end() &&
+                                  stdlib->second.optimizedIr != nullptr
+                              ? stdlib->second.optimizedIr.get()
+                              : mod.get());
+    }
+  }
   for (int round = 0; round < IMPORT_ROUNDS; ++round) {
     bool importedAny = false;
     std::vector<llvm::Function*> declarations;

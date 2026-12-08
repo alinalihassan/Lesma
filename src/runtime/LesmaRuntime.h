@@ -31,10 +31,26 @@ auto __lesma_rt_enable_mt() noexcept -> void;
 auto __lesma_rt_i64_to_chars(char* buf, int64_t value) noexcept -> int64_t;
 auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t;
 
+// --- Hash kernels on CPU instructions (ARMv8 SHA-1/SHA-2/SHA-512/CRC32) ---
+// Compresses `blocks` whole blocks at `data` into `state` (native-endian words): SHA-1 (5 x 32
+// bits, 64-byte blocks), SHA-256 (8 x 32, 64) or SHA-512 (8 x 64, 128), with the algorithm's
+// round constants at `constants` (unused for SHA-1). Returns 0, having done nothing, when this
+// CPU has no instructions for it: the caller then uses its own code.
+enum : int64_t { LESMA_RT_HASH_SHA1 = 1, LESMA_RT_HASH_SHA256 = 2, LESMA_RT_HASH_SHA512 = 3 };
+auto __lesma_rt_hash_blocks(int64_t kind, void* state, const void* constants, const char* data,
+                            int64_t blocks) noexcept -> uint8_t;
+// The CRC-32 register (IEEE polynomial; the caller inverts before and after) after `len` bytes.
+auto __lesma_rt_crc32(int64_t crc, const char* data, int64_t len) noexcept -> int64_t;
+
+// --- Shortest round-trip float text (Dragonbox), into a 32-byte buffer ---
+auto __lesma_rt_float_text(char* out, double x) noexcept -> void;
+auto __lesma_rt_float32_text(char* out, double x) noexcept -> void;
+
 // --- Single-allocation inline `str` constructors ---
 auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t bLen,
                             void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> void*;
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
                             void* destroyFn) noexcept -> void*;

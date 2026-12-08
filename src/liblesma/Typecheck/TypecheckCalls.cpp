@@ -306,7 +306,9 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__cstr_offset" || functionName == "__str_rt_is_native" ||
          functionName == "__str_rt_find" || functionName == "__str_rt_count" ||
          functionName == "__str_rt_split" || functionName == "__str_rt_join" ||
-         functionName == "__str_rt_concat" || functionName == "__str_rt_tolower" ||
+         functionName == "__str_rt_concat" || functionName == "__str_rt_new" ||
+         functionName == "__hash_rt_blocks" || functionName == "__hash_rt_crc32" ||
+         functionName == "__str_rt_tolower" ||
          functionName == "__str_rt_toupper" || functionName == "__str_rt_is_digit" ||
          functionName == "__str_rt_is_alpha" || functionName == "__str_rt_is_alnum" ||
          functionName == "__str_rt_is_space" || functionName == "__hash" ||
@@ -512,6 +514,18 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
   }
   if (name == "__str_rt_concat") {
     require(argTypes.size() == 4U, "__str_rt_concat expects (cstr, int, cstr, int)");
+    return yield(getStdStrType(span));
+  }
+  if (name == "__hash_rt_blocks") {
+    require(argTypes.size() == 5U, "__hash_rt_blocks expects (int, cstr, cstr, cstr, int)");
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
+  if (name == "__hash_rt_crc32") {
+    require(argTypes.size() == 3U, "__hash_rt_crc32 expects (int, cstr, int)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__str_rt_new") {
+    require(argTypes.size() == 2U, "__str_rt_new expects (cstr, int)");
     return yield(getStdStrType(span));
   }
   if (name == "__str_rt_tolower" || name == "__str_rt_toupper") {

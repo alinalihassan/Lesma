@@ -1,0 +1,130 @@
+// `s = s + t` and `s += t` append in place when `s` is the only reference to its string
+// (optimized builds). Another reference to the old string must never see it change.
+func check(cond: bool, code: int) {
+  if not cond {
+    print(code)
+    exit(code)
+  }
+}
+
+class Buffer {
+  var text: str = ""
+
+  func add(piece: str) {
+    self.text = self.text + piece
+  }
+
+  func addTwice(piece: str) {
+    self.text += piece
+    self.text += self.text
+  }
+}
+
+func build(n: int) -> str {
+  var s: str = ""
+  var k: int = 0
+  while k < n {
+    s = s + "ab"
+    s += "c"
+    k += 1
+  }
+  return s
+}
+
+func chain(a: str, b: str) -> str {
+  return a + b + a + "!" + b + a
+}
+
+func keepsAlias(n: int) -> int {
+  var s: str = "seed".repeat(n)
+  let before = s
+  s += "more"
+  s = s + s
+  check(before == "seed".repeat(n), 30)
+  return s.len() + before.len()
+}
+
+func doubles(start: str, times: int) -> str {
+  var s = start + ""
+  var k: int = 0
+  while k < times {
+    s = s + s
+    k += 1
+  }
+  return s
+}
+
+func growsInList() -> int {
+  var parts: list<str> = []
+  var s: str = ""
+  var k: int = 0
+  while k < 40 {
+    s += "x"
+    parts.push(s)
+    k += 1
+  }
+  var total: int = 0
+  for p in parts {
+    total += p.len()
+  }
+  check(parts[0] == "x", 40)
+  check(parts[22] == "x".repeat(23), 41)
+  check(parts[39] == "x".repeat(40), 42)
+  return total
+}
+
+var global: str = ""
+
+func appendGlobal(piece: str) {
+  global = global + piece
+}
+
+let built = build(1000)
+check(built.len() == 3000, 1)
+check(built.startsWith("abcabc"), 2)
+check(built.endsWith("abc"), 3)
+check(build(0) == "", 4)
+check(build(8) == "abc".repeat(8), 5)
+check(chain("1", "22") == "1221!221", 6)
+check(chain("", "") == "!", 7)
+check(keepsAlias(1) == 20, 8)
+check(keepsAlias(20) == 248, 9)
+check(doubles("ab", 3) == "ab".repeat(8), 10)
+check(doubles("0123456789", 6).len() == 640, 11)
+check(growsInList() == 820, 12)
+
+let buffer = Buffer()
+var i: int = 0
+while i < 100 {
+  buffer.add("line ${i}\n")
+  i += 1
+}
+check(buffer.text.len() == 790, 13)
+check(buffer.text.startsWith("line 0\nline 1\n"), 14)
+let small = Buffer()
+small.add("a")
+small.addTwice("b")
+check(small.text == "abab", 15)
+
+i = 0
+while i < 50 {
+  appendGlobal("g${i}")
+  i += 1
+}
+check(global.len() == 140, 16)
+let snapshot = global
+appendGlobal("tail")
+check(snapshot.len() == 140, 17)
+check(global.endsWith("g49tail"), 18)
+
+var keys: dict<str, int> = {}
+var key: str = "k"
+i = 0
+while i < 30 {
+  keys[key] = i
+  key += "k"
+  i += 1
+}
+check(keys.len() == 30, 19)
+check(keys["k"] == 0, 20)
+check(keys["k".repeat(30)] == 29, 21)

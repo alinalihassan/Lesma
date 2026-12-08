@@ -146,6 +146,16 @@ auto Codegen::getOrCreateFloatTextFunction(bool single) -> llvm::Function* {
   return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
     llvm::Value* out = fn->getArg(0);
     llvm::Value* x = fn->getArg(1);
+    if (!targetIsWasm()) {
+      // The runtime finds the digits with Dragonbox instead of this search (a snprintf and a
+      // strtod per digit count tried): the same text, about ten times sooner.
+      builder->CreateCall(runtimeFunction(single ? "__lesma_rt_float32_text"
+                                                 : "__lesma_rt_float_text",
+                                          builder->getVoidTy(), {ptr, dbl}),
+                          {out, x});
+      builder->CreateRetVoid();
+      return;
+    }
     auto* snprintfTy = llvm::FunctionType::get(i32, {ptr, i64, ptr}, true);
     llvm::FunctionCallee snprintfFn = theModule->getOrInsertFunction("snprintf", snprintfTy);
     llvm::Type* readType = single ? builder->getFloatTy() : dbl;

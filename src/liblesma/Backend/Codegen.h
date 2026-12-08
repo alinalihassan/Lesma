@@ -1060,7 +1060,9 @@ protected:
    *  IR, or for stdlib imports compiled with the compiler, the optimized IR shipped with them. */
   [[nodiscard]] auto importDefinitionSources() const -> std::vector<llvm::Module*>;
   /** Copy small import functions the program calls into it as available_externally. */
-  auto importInlinableDefinitions() -> void;
+  auto importInlinableDefinitions(llvm::Module& dest) -> void;
+  /** The same for every import compiled with the program (not taken from a shipped object). */
+  auto importInlinableDefinitionsIntoImports() -> void;
   /** Give the program's declarations of shipped stdlib functions the attributes LLVM inferred
    *  for their definitions (memory effects, nounwind, ...), so calls it does not inline still
    *  optimize like calls within one module. */

@@ -683,18 +683,18 @@ export class dict<K, V> impl Iterable<K> {
       var matchMask: int = pair & 65535
       while matchMask != 0 {
         let bit = __swiss_ctz(matchMask)
-        let slot = (pos + bit) & self.slotMask
+        let slot = pos + bit & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
           return entry
         }
-        matchMask = matchMask & (matchMask - 1)
+        matchMask = matchMask & matchMask - 1
       }
-      if (pair >> 16) != 0 {
+      if pair >> 16 != 0 {
         return -1
       }
       step += 16
-      pos = (pos + step) & self.slotMask
+      pos = pos + step & self.slotMask
     }
     return -1
   }
@@ -728,12 +728,12 @@ export class dict<K, V> impl Iterable<K> {
       let pair = __swiss_match(self.ctrl, pos, h2)
       let emptyMask = pair >> 16
       if emptyMask != 0 {
-        let slot = (pos + __swiss_ctz(emptyMask)) & self.slotMask
+        let slot = pos + __swiss_ctz(emptyMask) & self.slotMask
         __swiss_set_slot(self.ctrl, self.slots, self.slotMask, slot, h2, entry)
         return
       }
       step += 16
-      pos = (pos + step) & self.slotMask
+      pos = pos + step & self.slotMask
     }
   }
   func has(key: K) -> bool {
@@ -793,21 +793,21 @@ export class dict<K, V> impl Iterable<K> {
       var matchMask: int = pair & 65535
       while matchMask != 0 {
         let bit = __swiss_ctz(matchMask)
-        let slot = (pos + bit) & self.slotMask
+        let slot = pos + bit & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
           __buffer_set_unchecked(self.valBuf, entry, value)
           return
         }
-        matchMask = matchMask & (matchMask - 1)
+        matchMask = matchMask & matchMask - 1
       }
       let emptyMask = pair >> 16
       if emptyMask != 0 {
-        emptySlot = (pos + __swiss_ctz(emptyMask)) & self.slotMask
+        emptySlot = pos + __swiss_ctz(emptyMask) & self.slotMask
         break
       }
       step += 16
-      pos = (pos + step) & self.slotMask
+      pos = pos + step & self.slotMask
     }
     __buffer_push(self.keyBuf, key)
     __buffer_push(self.valBuf, value)
@@ -1022,6 +1022,13 @@ export class str impl Iterable<uint8> {
     __cstr_byte_set(buf, 1, 0 as uint8)
     return str(buf, 1, true)
   }
+  // A str holding a copy of the n bytes at p (n >= 0).
+  private static func copyOf(p: cstr, n: int) -> str {
+    if __str_rt_is_native() {
+      return __str_rt_new(p, n)
+    }
+    return str(__str_copy_bytes(p, n), n, true)
+  }
   // An empty string of its own (the str frees its buffer).
   private static func empty() -> str {
     var buf: cstr = malloc(1) as cstr
@@ -1038,7 +1045,7 @@ export class str impl Iterable<uint8> {
     if index < 0 or index >= self.length {
       runtimeError("Index out of range")
     }
-    return str(__str_slice(self.storage, index, 1), 1, true)
+    return str.copyOf(__cstr_offset(self.storage, index), 1)
   }
   func operator []=(index: int, value: str) {
     if index < 0 or index >= self.length {
@@ -1094,7 +1101,7 @@ export class str impl Iterable<uint8> {
       }
       i += 1
     }
-    return str(__str_slice(self.storage, i, n - i), n - i, true)
+    return str.copyOf(__cstr_offset(self.storage, i), n - i)
   }
   func trimEnd() -> str {
     var j: int = self.length - 1
@@ -1104,7 +1111,7 @@ export class str impl Iterable<uint8> {
       }
       j -= 1
     }
-    return str(__str_slice(self.storage, 0, j + 1), j + 1, true)
+    return str.copyOf(__cstr_offset(self.storage, 0), j + 1)
   }
   func trim() -> str {
     return self.trimStart().trimEnd()
@@ -1114,7 +1121,7 @@ export class str impl Iterable<uint8> {
     if index < 0 or index >= self.length {
       return null
     }
-    return str(__str_slice(self.storage, index, 1), 1, true)
+    return str.copyOf(__cstr_offset(self.storage, index), 1)
   }
   func get(index: int) -> str? {
     return self.charAt(index)
@@ -1133,7 +1140,7 @@ export class str impl Iterable<uint8> {
     if s + take > n {
       take = n - s
     }
-    return str(__str_slice(self.storage, s, take), take, true)
+    return str.copyOf(__cstr_offset(self.storage, s), take)
   }
   // Empty separator: one str per code unit. Otherwise splits on each non-overlapping occurrence.
   func split(sep: str) -> list<str> {
@@ -1147,7 +1154,7 @@ export class str impl Iterable<uint8> {
     if m == 0 {
       var k: int = 0
       while k < n {
-        parts.push(str(__str_slice(self.storage, k, 1), 1, true))
+        parts.push(str.copyOf(__cstr_offset(self.storage, k), 1))
         k += 1
       }
       return parts
@@ -1156,10 +1163,10 @@ export class str impl Iterable<uint8> {
     while start <= n {
       let rel: int = __str_find(__cstr_offset(self.storage, start), n - start, sep.storage, m)
       if rel < 0 {
-        parts.push(str(__str_slice(self.storage, start, n - start), n - start, true))
+        parts.push(str.copyOf(__cstr_offset(self.storage, start), n - start))
         break
       }
-      parts.push(str(__str_slice(self.storage, start, rel), rel, true))
+      parts.push(str.copyOf(__cstr_offset(self.storage, start), rel))
       start = start + rel + m
     }
     return parts
@@ -1272,7 +1279,7 @@ export class str impl Iterable<uint8> {
     if width <= n {
       return self
     }
-    let unit: str = str(__str_slice(pad.storage, 0, 1), 1, true)
+    let unit: str = str.copyOf(__cstr_offset(pad.storage, 0), 1)
     return unit.repeat(width - n) + self
   }
   func padEnd(width: int, pad: str) -> str {
@@ -1283,7 +1290,7 @@ export class str impl Iterable<uint8> {
     if width <= n {
       return self
     }
-    let unit: str = str(__str_slice(pad.storage, 0, 1), 1, true)
+    let unit: str = str.copyOf(__cstr_offset(pad.storage, 0), 1)
     return self + unit.repeat(width - n)
   }
   func operator ==(rhs: str) -> bool {
@@ -1408,7 +1415,7 @@ export class str impl Iterable<uint8> {
         if end > start and __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
           end -= 1
         }
-        out.push(str(__str_slice(self.storage, start, end - start), end - start, true))
+        out.push(str.copyOf(__cstr_offset(self.storage, start), end - start))
         start = i + 1
       }
       i += 1
@@ -1418,7 +1425,7 @@ export class str impl Iterable<uint8> {
       if __cstr_byte_at(self.storage, end - 1) == 13 as uint8 {
         end -= 1
       }
-      out.push(str(__str_slice(self.storage, start, end - start), end - start, true))
+      out.push(str.copyOf(__cstr_offset(self.storage, start), end - start))
     }
     return out
   }
@@ -1443,7 +1450,7 @@ export class str impl Iterable<uint8> {
     if lo >= hi {
       return str.empty()
     }
-    return str(__str_slice(self.storage, lo, hi - lo), hi - lo, true)
+    return str.copyOf(__cstr_offset(self.storage, lo), hi - lo)
   }
   func slice(start: int) -> str {
     return self.slice(start, self.length)
