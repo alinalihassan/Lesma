@@ -1201,11 +1201,7 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
       }
       listClassType = receiverType;
       bufferType = receiverType->getFields().front()->type;
-      unsigned const bufIdx = TypeUtils::classDataFieldStructIndex(listClassType, 0U);
-      auto* storagePtr = builder->CreateStructGEP(
-          getOrCreateLlvmType(listClassType), receiver->getLlvmValue(), bufIdx, "list.storage.ptr");
-      bufferHandle =
-          builder->CreateLoad(getOrCreateLlvmType(bufferType), storagePtr, "list.storage");
+      bufferHandle = emitLoadListStorage(listClassType, receiver->getLlvmValue());
     }
   }
   if (bufferType == nullptr || bufferHandle == nullptr) {
@@ -1232,7 +1228,9 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
     auto* elementPtr =
         builder->CreateGEP(getListStoredElementType(bufferType),
                            emitListDataPtr(bufferType, bufferHandle), length, "list.push.ptr");
-    builder->CreateStore(emitStoredElementValue(result, span, args[0], elementType), elementPtr);
+    auto* elementStore = builder->CreateStore(
+        emitStoredElementValue(result, span, args[0], elementType), elementPtr);
+    elementStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     emitStoreListLength(bufferType, bufferHandle, nextLength);
     return makeVoidValue();
   }
@@ -1272,6 +1270,7 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
         builder->CreateGEP(getListStoredElementType(bufferType),
                            emitListDataPtr(bufferType, bufferHandle), newLength, "list.pop.ptr");
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
+    poppedValue->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     emitStoreListLength(bufferType, bufferHandle, newLength);
     Value popped("", elementType, poppedValue);
     if (TypeUtils::isFunctionType(elementType)) {
@@ -1319,15 +1318,18 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
     auto* elementPtr =
         emitListElementPointer(span, bufferType, bufferHandle, args[0]->getLlvmValue());
     if (isGet) {
-      return std::make_unique<Value>(
-          "", elementType, builder->CreateLoad(getListStoredElementType(bufferType), elementPtr));
+      auto* element = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
+      element->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+      return std::make_unique<Value>("", elementType, element);
     }
     llvm::Value* storedElement = emitStoredElementValue(result, span, args[1], elementType);
     if (arcElements) {
       auto* oldElement = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
+      oldElement->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
       emitReleaseLoadedValue(elementType, oldElement, false);
     }
-    builder->CreateStore(storedElement, elementPtr);
+    auto* elementStore = builder->CreateStore(storedElement, elementPtr);
+    elementStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     return makeVoidValue();
   }
 

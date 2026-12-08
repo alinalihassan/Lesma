@@ -1,0 +1,9 @@
+// The loop runs one step too far: index == len() must stop the program.
+var xs = [1.0, 2.0, 3.0]
+var sum = 0.0
+var i = 0
+while i <= xs.len() {
+  sum += xs[i]
+  i += 1
+}
+print(sum)

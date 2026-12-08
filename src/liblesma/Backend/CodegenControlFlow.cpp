@@ -245,12 +245,7 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
       auto fields = listType->getFields();
       if (!fields.empty() && fields.front()->type != nullptr &&
           fields.front()->type->is(BaseType::TY_ARRAY)) {
-        unsigned const bufIdx = TypeUtils::classDataFieldStructIndex(listType, 0U);
-        auto* storagePtr =
-            builder->CreateStructGEP(cast<llvm::StructType>(getOrCreateLlvmType(listType)),
-                                     iterable->getLlvmValue(), bufIdx, "list.storage.ptr");
-        listHandle = builder->CreateLoad(getOrCreateLlvmType(fields.front()->type), storagePtr,
-                                         "list.storage");
+        listHandle = emitLoadListStorage(listType, iterable->getLlvmValue());
         listType = fields.front()->type;
       }
     }

@@ -220,6 +220,23 @@ export class list<T> impl Iterable<T> {
   func new(initial: __buffer<T>) {
     self.storage = initial
   }
+  /**
+   * A list of `count` copies of `value` (`list.filled(8, 0.0)`); empty when `count` is not
+   * positive. Allocates once, unlike pushing the elements one by one.
+   */
+  static func filled(count: int, value: T) -> list<T> {
+    var out: list<T> = []
+    if count > 0 {
+      __buffer_reserve(out.storage, count)
+      var i: int = 0
+      while i < count {
+        __buffer_init_unchecked(out.storage, i, value)
+        i += 1
+      }
+      __buffer_set_len(out.storage, count)
+    }
+    return out
+  }
   func iter() -> list_iter<T> {
     return list_iter<T>(self.storage)
   }
