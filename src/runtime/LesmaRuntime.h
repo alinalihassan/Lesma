@@ -95,4 +95,22 @@ auto __lesma_rt_swiss_rebuild_i64(void* ctrlBuf, void* slotsBuf, const int64_t* 
 auto __lesma_rt_swiss_rebuild_str(void* ctrlBuf, void* slotsBuf, const void* const* keyStrs,
                                   int64_t n, int64_t cap) noexcept -> void;
 
+// --- The regex module's matcher (LesmaRegex.cpp) ---
+// Compiles regex.les's program (code: 4 ints per instruction, classes: 5 ints each, code-point
+// ranges) into a matcher; capSlots is the number of capture slots (2 per group, group 0 too).
+auto __lesma_rt_regex_new(const int64_t* code, int64_t codeLen, const int64_t* classData,
+                          int64_t classLen, const int64_t* ranges, int64_t rangesLen,
+                          int64_t capSlots) noexcept -> void*;
+auto __lesma_rt_regex_free(void* re) noexcept -> void;
+// A match at or after start (mode 0; 3 when continuing the previous search of the same text
+// after its match), at start (1) or at start and to the end (2), as regex.les's Regex.exec: 1
+// with the capture slots in caps, else 0.
+auto __lesma_rt_regex_exec(void* re, const char* text, int64_t n, int64_t start, int64_t mode,
+                           int64_t* caps) noexcept -> uint8_t;
+// Regex.replace with a template, after the caller found the first match (in caps): parts are
+// (group, start, end) triples, the literal tmpl[start, end) when group < 0. A new str.
+auto __lesma_rt_regex_replace(void* re, const char* text, int64_t n, const char* tmpl,
+                              const int64_t* parts, int64_t partsLen, int64_t limit, int64_t* caps,
+                              void* destroyFn) noexcept -> void*;
+
 } // extern "C"

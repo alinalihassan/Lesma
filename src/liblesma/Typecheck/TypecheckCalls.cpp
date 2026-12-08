@@ -294,21 +294,21 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_get" || functionName == "__buffer_set" ||
          functionName == "__buffer_reserve" || functionName == "__buffer_zeroed" ||
          functionName == "__buffer_get_unchecked" || functionName == "__buffer_init_unchecked" ||
-         functionName == "__buffer_set_unchecked" ||
-         functionName == "__buffer_set_len" ||
+         functionName == "__buffer_set_unchecked" || functionName == "__buffer_set_len" ||
          functionName == "__swiss_init" || functionName == "__swiss_match" ||
          functionName == "__swiss_set_slot" || functionName == "__swiss_find_fast" ||
          functionName == "__swiss_rebuild_fast" || functionName == "__swiss_ctz" ||
-         functionName == "__swiss_hash_h2" ||
-         functionName == "__buffer_sort_numeric" || functionName == "__buffer_find_numeric" ||
-         functionName == "__buffer_count_numeric" || functionName == "__cstr_byte_at" ||
-         functionName == "__cstr_byte_set" || functionName == "__str_slice" ||
-         functionName == "__cstr_offset" || functionName == "__str_rt_is_native" ||
-         functionName == "__str_rt_find" || functionName == "__str_rt_count" ||
-         functionName == "__str_rt_split" || functionName == "__str_rt_join" ||
-         functionName == "__str_rt_concat" || functionName == "__str_rt_new" ||
-         functionName == "__hash_rt_blocks" || functionName == "__hash_rt_crc32" ||
-         functionName == "__str_rt_tolower" ||
+         functionName == "__swiss_hash_h2" || functionName == "__buffer_sort_numeric" ||
+         functionName == "__buffer_find_numeric" || functionName == "__buffer_count_numeric" ||
+         functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
+         functionName == "__str_slice" || functionName == "__cstr_offset" ||
+         functionName == "__str_rt_is_native" || functionName == "__str_rt_find" ||
+         functionName == "__str_rt_count" || functionName == "__str_rt_split" ||
+         functionName == "__str_rt_join" || functionName == "__str_rt_concat" ||
+         functionName == "__str_rt_new" || functionName == "__hash_rt_blocks" ||
+         functionName == "__hash_rt_crc32" || functionName == "__regex_rt_new" ||
+         functionName == "__regex_rt_free" || functionName == "__regex_rt_exec" ||
+         functionName == "__regex_rt_replace" || functionName == "__str_rt_tolower" ||
          functionName == "__str_rt_toupper" || functionName == "__str_rt_is_digit" ||
          functionName == "__str_rt_is_alpha" || functionName == "__str_rt_is_alnum" ||
          functionName == "__str_rt_is_space" || functionName == "__hash" ||
@@ -523,6 +523,34 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
   if (name == "__hash_rt_crc32") {
     require(argTypes.size() == 3U, "__hash_rt_crc32 expects (int, cstr, int)");
     return yield(types.integer(64, true));
+  }
+  if (name == "__regex_rt_new") {
+    require(argTypes.size() == 4U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
+                argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT),
+            "__regex_rt_new expects (code, classes, ranges, capture slots)");
+    return yield(cstrType);
+  }
+  if (name == "__regex_rt_free") {
+    require(argTypes.size() == 1U && argIs(0, BaseType::TY_STRING),
+            "__regex_rt_free expects a matcher");
+    return yield(voidType);
+  }
+  if (name == "__regex_rt_exec") {
+    require(argTypes.size() == 6U && argIs(0, BaseType::TY_STRING) &&
+                argIs(1, BaseType::TY_STRING) && argIs(2, BaseType::TY_INT) &&
+                argIs(3, BaseType::TY_INT) && argIs(4, BaseType::TY_INT) &&
+                argIs(5, BaseType::TY_ARRAY),
+            "__regex_rt_exec expects (matcher, text, length, start, mode, captures)");
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
+  if (name == "__regex_rt_replace") {
+    require(argTypes.size() == 7U && argIs(0, BaseType::TY_STRING) &&
+                argIs(1, BaseType::TY_STRING) && argIs(2, BaseType::TY_INT) &&
+                argIs(3, BaseType::TY_STRING) && argIs(4, BaseType::TY_ARRAY) &&
+                argIs(5, BaseType::TY_INT) && argIs(6, BaseType::TY_ARRAY),
+            "__regex_rt_replace expects (matcher, text, length, template, parts, limit, "
+            "captures)");
+    return yield(getStdStrType(span));
   }
   if (name == "__str_rt_new") {
     require(argTypes.size() == 2U, "__str_rt_new expects (cstr, int)");

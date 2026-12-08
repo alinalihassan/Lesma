@@ -1,0 +1,147 @@
+import regex
+from regex import Match, Regex
+
+// The ways a search finds where matches may start (literals at a fixed distance from the
+// start, the literal prefix, the bytes a match can start with, every character) and loops that
+// never give a character back must not change any result. Texts are long enough for the
+// vectorized scans, with matches at the start, at the end and across 16- and 32-byte blocks.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+func compiled(pattern: str, flags: str = "") -> Regex {
+  let re = regex.compile(pattern, flags).unwrap()
+  if re is not null {
+    return re
+  }
+  exit(100)
+}
+
+func startOf(m: Match?) -> int {
+  if m is null {
+    return -1
+  }
+  return m.start()
+}
+
+func textOf(m: Match?) -> str {
+  if m is null {
+    return "<none>"
+  }
+  return m.text()
+}
+
+// A deterministic DNA-like text.
+func dna(length: int) -> str {
+  let letters = ["a", "c", "g", "t"]
+  let out = StringBuilder()
+  var state: int = 12345
+  var i: int = 0
+  while i < length {
+    state = (state * 1103515245 + 12345) % 2147483648
+    out.append(letters[state / 65536 % 4])
+    i += 1
+  }
+  return out.str()
+}
+
+// Non-overlapping occurrences of either word (both of length 8), leftmost first.
+func countEither(text: str, a: str, b: str) -> int {
+  var count: int = 0
+  var i: int = 0
+  while i + 8 <= text.len() {
+    let piece = text.substring(i, 8)
+    if piece == a or piece == b {
+      count += 1
+      i += 8
+    } else {
+      i += 1
+    }
+  }
+  return count
+}
+
+let text = "agggtaaa" + dna(20000) + "tttaccct" + dna(77) + "agggtaaa"
+check(
+  compiled("agggtaaa|tttaccct").findAll(text).len() == countEither(text, "agggtaaa", "tttaccct"),
+  1,
+)
+// [cgt]gggtaaa|tttaccc[acg]: a literal one byte after the start, or at the start.
+let variant = compiled("[cgt]gggtaaa|tttaccc[acg]")
+var expected: int = 0
+var at: int = 0
+while at + 8 <= text.len() {
+  let piece = text.substring(at, 8)
+  let head = piece.substring(1, 7) == "gggtaaa" and piece.substring(0, 1) != "a"
+  let tail = piece.substring(0, 7) == "tttaccc" and piece.substring(7, 1) != "t"
+  if head or tail {
+    expected += 1
+    at += 8
+  } else {
+    at += 1
+  }
+}
+check(variant.findAll(text).len() == expected, 2)
+
+// A search, then findAll of the same text: findAll starts again from the beginning.
+let words = compiled("cat|dog")
+let animals = "a dog and a cat and a dog " + "x".repeat(100) + " cat"
+let first = words.search(animals, 10)
+check(first is not null and first.start() == 12, 3)
+let all = words.findAll(animals)
+check(all.len() == 4 and all[0].start() == 2 and all[3].text() == "cat", 4)
+check(startOf(words.search(animals)) == 2, 5)
+check(regex.findAll("cat|dog", animals).len() == 4, 6)
+
+// Short literals at different distances from the start, the last one in the final bytes.
+let mixed = "x".repeat(40) + "aND" + "y".repeat(33) + "caN" + "z".repeat(17) + "HaS" + "WaS"
+let three = compiled("aND|caN|Ha[DS]|WaS").replace(mixed, "<3>")
+check(three == "x".repeat(40) + "<3>" + "y".repeat(33) + "<3>" + "z".repeat(17) + "<3><3>", 7)
+check(
+  compiled("a[NSt]|BY").replace("BYat" + "q".repeat(50) + "aSaN", "<2>")
+    == "<2><2>" + "q".repeat(50) + "<2><2>",
+  8,
+)
+
+// Case-insensitive literals.
+check(
+  compiled("tha[nt]", "i").findAll("THAN that Thank tHaT " + "-".repeat(40) + "thAn").len() == 5,
+  9,
+)
+
+// Loops over one character that cannot give it back, and ones that must.
+let tags = ("<2>abc<34>" + "-".repeat(20)).repeat(10)
+check(compiled("<[^>]*>").replace(tags, "|") == ("|abc|" + "-".repeat(20)).repeat(10), 10)
+check(
+  compiled("\\|[^|][^|]*\\|").replace("|ab|c|d|" + "e".repeat(40) + "|f|", "-")
+    == "-c-" + "e".repeat(40) + "-",
+  11,
+)
+let header = compiled("(>[^\n]+)?\n")
+  .replace(">ONE x\nACGT\nAC\n>TWO\nGG\n" + "T".repeat(70) + "\n", "")
+check(header == "ACGTACGG" + "T".repeat(70), 12)
+check(textOf(compiled("a*ab").search("xaaab")) == "aaab", 13)
+check(compiled("\\d+\\d").fullMatch("12345") is not null, 14)
+check(textOf(compiled("[a-z]*\\b").search("abc def")) == "abc", 15)
+check(startOf(compiled("x+\$").search("xx\nxxx")) == 3, 16)
+check(startOf(compiled("x+\$", "m").search("xx\nxxx")) == 0, 17)
+check(compiled("[^,]+,?").findAll("a,bb,,ccc," + "d".repeat(50)).len() == 4, 18)
+let spaced = compiled("\\s*,\\s*")
+check(spaced.split("a , b,c ,  d" + " ".repeat(40) + ",e").len() == 5, 19)
+
+// Multi-byte characters: a match never starts inside one.
+let accented = compiled("[^x]bc").search("ébc")
+check(accented is not null and accented.start() == 0 and accented.text() == "ébc", 20)
+check(startOf(compiled("é+").search("café" + "-".repeat(40) + "éé")) == 3, 21)
+check(compiled("ê|é").findAll("aéeê" + "e".repeat(40) + "é").len() == 3, 22)
+
+// Templates and limits on a long text.
+let dates = ("on 2024-01-15 and 1999-12-31, " + ".".repeat(30)).repeat(3)
+let iso = compiled("(?<y>\\d{4})-(\\d{2})-(\\d{2})")
+let swapped = iso.replace(dates, "\$3/\$2/\$<y> (\$\$)")
+check(swapped.indexOf("15/01/2024 (\$)") ?? -1 == 3, 23)
+check(iso.replace(dates, "D", 2).indexOf("D and D, ") ?? -1 == 3, 24)
+check(iso.findAll(dates).len() == 6, 25)
+check(compiled("x").replace(dates, "y") == dates, 26)

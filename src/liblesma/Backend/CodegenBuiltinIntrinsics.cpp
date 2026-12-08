@@ -57,6 +57,10 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   StrRtNew,
   HashRtBlocks,
   HashRtCrc32,
+  RegexRtNew,
+  RegexRtFree,
+  RegexRtExec,
+  RegexRtReplace,
   StrRtToLower,
   StrRtToUpper,
   StrRtIsDigit,
@@ -118,6 +122,10 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__str_rt_new", BuiltinIntrinsicKind::StrRtNew},
       {"__hash_rt_blocks", BuiltinIntrinsicKind::HashRtBlocks},
       {"__hash_rt_crc32", BuiltinIntrinsicKind::HashRtCrc32},
+      {"__regex_rt_new", BuiltinIntrinsicKind::RegexRtNew},
+      {"__regex_rt_free", BuiltinIntrinsicKind::RegexRtFree},
+      {"__regex_rt_exec", BuiltinIntrinsicKind::RegexRtExec},
+      {"__regex_rt_replace", BuiltinIntrinsicKind::RegexRtReplace},
       {"__str_rt_tolower", BuiltinIntrinsicKind::StrRtToLower},
       {"__str_rt_toupper", BuiltinIntrinsicKind::StrRtToUpper},
       {"__str_rt_is_digit", BuiltinIntrinsicKind::StrRtIsDigit},
@@ -457,6 +465,85 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                                 {builder->getInt64Ty(), builder->getPtrTy(), builder->getInt64Ty()});
     return std::make_unique<Value>(
         "", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2]}));
+  }
+  case BuiltinIntrinsicKind::RegexRtNew: {
+    // regex.les's compiled program handed to the runtime's matcher (LesmaRegex.cpp); null on
+    // WebAssembly, where the module runs its own VM.
+    expectArgs(4U, "__regex_rt_new expects (code, classes, ranges, capture slots)");
+    if (targetIsWasm()) {
+      return cstrValue(llvm::ConstantPointerNull::get(builder->getPtrTy()));
+    }
+    auto* i64 = builder->getInt64Ty();
+    auto* ptr = builder->getPtrTy();
+    auto rtFn = runtimeFunction("__lesma_rt_regex_new", ptr, {ptr, i64, ptr, i64, ptr, i64, i64});
+    std::vector<llvm::Value*> args;
+    for (size_t i = 0; i < 3U; ++i) {
+      args.push_back(emitListDataPtr(paramTypes[i], paramsLLVM[i]));
+      args.push_back(emitListLength(paramTypes[i], paramsLLVM[i]));
+    }
+    args.push_back(paramsLLVM[3]);
+    return cstrValue(builder->CreateCall(rtFn, args));
+  }
+  case BuiltinIntrinsicKind::RegexRtFree: {
+    expectArgs(1U, "__regex_rt_free expects a matcher");
+    if (!targetIsWasm()) {
+      auto rtFn =
+          runtimeFunction("__lesma_rt_regex_free", builder->getVoidTy(), {builder->getPtrTy()});
+      builder->CreateCall(rtFn, {paramsLLVM[0]});
+    }
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::RegexRtExec: {
+    expectArgs(6U, "__regex_rt_exec expects (matcher, text, length, start, mode, captures)");
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", boolTy, builder->getInt1(false));
+    }
+    auto* i64 = builder->getInt64Ty();
+    auto* ptr = builder->getPtrTy();
+    auto rtFn = runtimeFunction("__lesma_rt_regex_exec", builder->getInt8Ty(),
+                                {ptr, ptr, i64, i64, i64, ptr});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+    }
+    llvm::Value* found =
+        builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3],
+                                   paramsLLVM[4], emitListDataPtr(paramTypes[5], paramsLLVM[5])});
+    return std::make_unique<Value>("", boolTy, builder->CreateICmpNE(found, builder->getInt8(0)));
+  }
+  case BuiltinIntrinsicKind::RegexRtReplace: {
+    expectArgs(7U, "__regex_rt_replace expects (matcher, text, length, template, parts, limit, "
+                   "captures)");
+    lesma::Type* strClass = resolveBuiltinStrClass();
+    getOrCreateLlvmType(strClass);
+    if (targetIsWasm()) {
+      auto out = std::make_unique<Value>("", strClass,
+                                         llvm::ConstantPointerNull::get(builder->getPtrTy()));
+      out->setArcOwnedValue(true);
+      return out;
+    }
+    auto* i64 = builder->getInt64Ty();
+    auto* ptr = builder->getPtrTy();
+    llvm::Value* strDestroyArg = getRuntimeStrDestroyArg(strClass);
+    auto rtFn = runtimeFunction("__lesma_rt_regex_replace", ptr,
+                                {ptr, ptr, i64, ptr, ptr, i64, i64, ptr, ptr});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+    }
+    llvm::Value* res =
+        builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3],
+                                   emitListDataPtr(paramTypes[4], paramsLLVM[4]),
+                                   emitListLength(paramTypes[4], paramsLLVM[4]), paramsLLVM[5],
+                                   emitListDataPtr(paramTypes[6], paramsLLVM[6]), strDestroyArg});
+    emitArcDebugDelta(1, res, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, res);
+    out->setArcOwnedValue(true);
+    return out;
   }
   case BuiltinIntrinsicKind::StrRtNew: {
     // A str holding a copy of `len` bytes: object and bytes in one block (the runtime's slab for
