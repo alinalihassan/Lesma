@@ -822,13 +822,245 @@ auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void {
   }
 }
 
-auto __lesma_rt_swiss_match(const uint8_t* ctrl, uint8_t tag) noexcept -> uint32_t {
-  const hn::FixedTag<uint8_t, 16> d;
-  const auto v = hn::LoadU(d, ctrl);
-  const auto m = hn::Eq(v, hn::Set(d, tag));
+// --- Fast 64-bit word string hash & Google Highway SIMD SwissTable kernels ---
+// Control byte encoding (Abseil SwissTable / Rust hashbrown):
+//   0x80      = EMPTY
+//   0x00..0x7F = H2(hash) = (uint64_t(hash) >> 57) & 0x7F (FULL)
+constexpr uint8_t SWISS_EMPTY = 0x80U;
+constexpr int64_t SWISS_GROUP_WIDTH = 16;
+
+inline auto swissSplitmix64(uint64_t x) noexcept -> uint64_t {
+  x ^= x >> 30U;
+  x *= 0xbf58476d1ce4e5b9ULL;
+  x ^= x >> 27U;
+  x *= 0x94d049bb133111ebULL;
+  return x ^ (x >> 31U);
+}
+
+inline auto wyMix(uint64_t a, uint64_t b) noexcept -> uint64_t {
+  const __uint128_t prod = static_cast<__uint128_t>(a) * static_cast<__uint128_t>(b);
+  return static_cast<uint64_t>(prod) ^ static_cast<uint64_t>(prod >> 64U);
+}
+
+inline auto readU64Unaligned(const char* p) noexcept -> uint64_t {
+  uint64_t v = 0;
+  std::memcpy(&v, p, sizeof(v));
+  return v;
+}
+
+inline auto readU32Unaligned(const char* p) noexcept -> uint32_t {
+  uint32_t v = 0;
+  std::memcpy(&v, p, sizeof(v));
+  return v;
+}
+
+inline auto hashBytesFast(const char* data, int64_t len) noexcept -> uint64_t {
+  constexpr uint64_t S0 = 0xa0761d6478bd642fULL;
+  constexpr uint64_t S1 = 0xe7037ed1a0b428dbULL;
+  constexpr uint64_t S2 = 0x8ebc6af09c88c6e3ULL;
+  const size_t n = len > 0 ? static_cast<size_t>(len) : 0U;
+  uint64_t seed = S0 ^ wyMix(S1, static_cast<uint64_t>(n));
+  uint64_t a = 0;
+  uint64_t b = 0;
+  if (n <= 16U) {
+    if (n >= 4U) {
+      a = (static_cast<uint64_t>(readU32Unaligned(data)) << 32U) |
+          static_cast<uint64_t>(readU32Unaligned(data + ((n >> 3U) << 2U)));
+      b = (static_cast<uint64_t>(readU32Unaligned(data + n - 4U)) << 32U) |
+          static_cast<uint64_t>(readU32Unaligned(data + n - 4U - ((n >> 3U) << 2U)));
+    } else if (n > 0U) {
+      a = (static_cast<uint64_t>(static_cast<uint8_t>(data[0])) << 16U) |
+          (static_cast<uint64_t>(static_cast<uint8_t>(data[n >> 1U])) << 8U) |
+          static_cast<uint64_t>(static_cast<uint8_t>(data[n - 1U]));
+      b = 0;
+    }
+  } else {
+    const char* p = data;
+    size_t rem = n;
+    while (rem > 16U) {
+      seed = wyMix(readU64Unaligned(p) ^ S1, readU64Unaligned(p + 8U) ^ seed);
+      p += 16U;
+      rem -= 16U;
+    }
+    a = readU64Unaligned(data + n - 16U);
+    b = readU64Unaligned(data + n - 8U);
+  }
+  return wyMix(S1 ^ static_cast<uint64_t>(n), wyMix(a ^ S2, b ^ seed));
+}
+
+inline auto swissMask16(const hn::FixedTag<uint8_t, 16>& d,
+                        hn::Mask<hn::FixedTag<uint8_t, 16>> m) noexcept -> uint32_t {
   uint8_t bits[2] = {0, 0};
   (void) hn::StoreMaskBits(d, m, bits);
   return static_cast<uint32_t>(bits[0]) | (static_cast<uint32_t>(bits[1]) << 8U);
+}
+
+inline void swissSetCtrlMirror(uint8_t* ctrl, int64_t slotMask, int64_t pos, uint8_t h2) noexcept {
+  ctrl[pos] = h2;
+  ctrl[((pos - SWISS_GROUP_WIDTH) & slotMask) + SWISS_GROUP_WIDTH] = h2;
+}
+
+inline void swissInsertUnique(uint8_t* ctrl, int32_t* slots, int64_t slotMask, uint64_t hash,
+                              int32_t entryIdx) noexcept {
+  const hn::FixedTag<uint8_t, 16> d;
+  const auto vEmpty = hn::Set(d, SWISS_EMPTY);
+  const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
+  int64_t pos = static_cast<int64_t>(hash) & slotMask;
+  int64_t step = 0;
+  for (;;) {
+    const auto v = hn::LoadU(d, ctrl + pos);
+    const intptr_t emptyLane = hn::FindFirstTrue(d, hn::Eq(v, vEmpty));
+    if (emptyLane >= 0) {
+      const int64_t slot = (pos + static_cast<int64_t>(emptyLane)) & slotMask;
+      swissSetCtrlMirror(ctrl, slotMask, slot, h2);
+      slots[slot] = entryIdx;
+      return;
+    }
+    step += SWISS_GROUP_WIDTH;
+    pos = (pos + step) & slotMask;
+  }
+}
+
+inline void swissResetBuffers(LesmaBufferPayload* ctrlBuf, LesmaBufferPayload* slotsBuf,
+                              int64_t cap) noexcept {
+  const size_t ctrlBytes = static_cast<size_t>(cap + SWISS_GROUP_WIDTH);
+  if (ctrlBuf->capacity < static_cast<int64_t>(ctrlBytes)) {
+    std::free(ctrlBuf->data);
+    ctrlBuf->data = std::malloc(ctrlBytes);
+    ctrlBuf->capacity = static_cast<int64_t>(ctrlBytes);
+  }
+  ctrlBuf->length = static_cast<int64_t>(ctrlBytes);
+  std::memset(ctrlBuf->data, SWISS_EMPTY, ctrlBytes);
+
+  if (slotsBuf->capacity < cap) {
+    std::free(slotsBuf->data);
+    slotsBuf->data = std::malloc(static_cast<size_t>(cap) * sizeof(int32_t));
+    slotsBuf->capacity = cap;
+  }
+  slotsBuf->length = cap;
+}
+
+auto __lesma_rt_hash_bytes(const char* data, int64_t len) noexcept -> int64_t {
+  return static_cast<int64_t>(hashBytesFast(data, len));
+}
+
+auto __lesma_rt_swiss_match(const uint8_t* ctrl, uint8_t tag) noexcept -> uint32_t {
+  const hn::FixedTag<uint8_t, 16> d;
+  const auto v = hn::LoadU(d, ctrl);
+  return swissMask16(d, hn::Eq(v, hn::Set(d, tag)));
+}
+
+auto __lesma_rt_swiss_match_pair(const uint8_t* ctrl, int64_t pos, uint8_t h2) noexcept -> int64_t {
+  const hn::FixedTag<uint8_t, 16> d;
+  const auto v = hn::LoadU(d, ctrl + pos);
+  const uint32_t tagMask = swissMask16(d, hn::Eq(v, hn::Set(d, h2)));
+  const uint32_t emptyMask = swissMask16(d, hn::Eq(v, hn::Set(d, SWISS_EMPTY)));
+  return static_cast<int64_t>(tagMask | (emptyMask << 16U));
+}
+
+auto __lesma_rt_swiss_init(void* ctrlBuf, void* slotsBuf, int64_t cap) noexcept -> void {
+  swissResetBuffers(static_cast<LesmaBufferPayload*>(ctrlBuf),
+                    static_cast<LesmaBufferPayload*>(slotsBuf), cap);
+}
+
+auto __lesma_rt_swiss_find_i64(const uint8_t* ctrl, const int32_t* slots, const int64_t* keys,
+                               int64_t slotMask, int64_t key) noexcept -> int64_t {
+  const uint64_t hash = swissSplitmix64(static_cast<uint64_t>(key));
+  const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
+  const hn::FixedTag<uint8_t, 16> d;
+  const auto vH2 = hn::Set(d, h2);
+  const auto vEmpty = hn::Set(d, SWISS_EMPTY);
+  int64_t pos = static_cast<int64_t>(hash) & slotMask;
+  int64_t step = 0;
+  for (;;) {
+    const auto v = hn::LoadU(d, ctrl + pos);
+    uint32_t matchMask = swissMask16(d, hn::Eq(v, vH2));
+    while (matchMask != 0U) {
+      const unsigned bit = static_cast<unsigned>(__builtin_ctz(matchMask));
+      const int64_t slot = (pos + static_cast<int64_t>(bit)) & slotMask;
+      const int32_t entry = slots[slot];
+      if (__builtin_expect(keys[entry] == key, 1)) {
+        return static_cast<int64_t>(entry);
+      }
+      matchMask &= matchMask - 1U;
+    }
+    const intptr_t emptyLane = hn::FindFirstTrue(d, hn::Eq(v, vEmpty));
+    if (__builtin_expect(emptyLane >= 0, 1)) {
+      const int64_t emptySlot = (pos + static_cast<int64_t>(emptyLane)) & slotMask;
+      const int64_t encoded = (emptySlot << 7) | static_cast<int64_t>(h2);
+      return -(encoded + 1);
+    }
+    step += SWISS_GROUP_WIDTH;
+    pos = (pos + step) & slotMask;
+  }
+}
+
+auto __lesma_rt_swiss_find_str(const uint8_t* ctrl, const int32_t* slots,
+                               const void* const* keyStrs, int64_t slotMask,
+                               const void* keyStr) noexcept -> int64_t {
+  const auto* needle = static_cast<const LesmaStrPayload*>(keyStr);
+  const char* const needleData = needle->storage;
+  const int64_t needleLen = needle->length;
+  const uint64_t hash = hashBytesFast(needleData, needleLen);
+  const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
+  const hn::FixedTag<uint8_t, 16> d;
+  const auto vH2 = hn::Set(d, h2);
+  const auto vEmpty = hn::Set(d, SWISS_EMPTY);
+  int64_t pos = static_cast<int64_t>(hash) & slotMask;
+  int64_t step = 0;
+  for (;;) {
+    const auto v = hn::LoadU(d, ctrl + pos);
+    uint32_t matchMask = swissMask16(d, hn::Eq(v, vH2));
+    while (matchMask != 0U) {
+      const unsigned bit = static_cast<unsigned>(__builtin_ctz(matchMask));
+      const int64_t slot = (pos + static_cast<int64_t>(bit)) & slotMask;
+      const int32_t entry = slots[slot];
+      const auto* cand = static_cast<const LesmaStrPayload*>(keyStrs[entry]);
+      if (cand->length == needleLen &&
+          (needleLen == 0 ||
+           std::memcmp(cand->storage, needleData, static_cast<size_t>(needleLen)) == 0)) {
+        return static_cast<int64_t>(entry);
+      }
+      matchMask &= matchMask - 1U;
+    }
+    const intptr_t emptyLane = hn::FindFirstTrue(d, hn::Eq(v, vEmpty));
+    if (__builtin_expect(emptyLane >= 0, 1)) {
+      const int64_t emptySlot = (pos + static_cast<int64_t>(emptyLane)) & slotMask;
+      const int64_t encoded = (emptySlot << 7) | static_cast<int64_t>(h2);
+      return -(encoded + 1);
+    }
+    step += SWISS_GROUP_WIDTH;
+    pos = (pos + step) & slotMask;
+  }
+}
+
+auto __lesma_rt_swiss_rebuild_i64(void* ctrlBuf, void* slotsBuf, const int64_t* keys, int64_t n,
+                                  int64_t cap) noexcept -> void {
+  auto* cb = static_cast<LesmaBufferPayload*>(ctrlBuf);
+  auto* sb = static_cast<LesmaBufferPayload*>(slotsBuf);
+  swissResetBuffers(cb, sb, cap);
+  auto* ctrl = static_cast<uint8_t*>(cb->data);
+  auto* slots = static_cast<int32_t*>(sb->data);
+  const int64_t slotMask = cap - 1;
+  for (int64_t i = 0; i < n; ++i) {
+    swissInsertUnique(ctrl, slots, slotMask, swissSplitmix64(static_cast<uint64_t>(keys[i])),
+                      static_cast<int32_t>(i));
+  }
+}
+
+auto __lesma_rt_swiss_rebuild_str(void* ctrlBuf, void* slotsBuf, const void* const* keyStrs,
+                                  int64_t n, int64_t cap) noexcept -> void {
+  auto* cb = static_cast<LesmaBufferPayload*>(ctrlBuf);
+  auto* sb = static_cast<LesmaBufferPayload*>(slotsBuf);
+  swissResetBuffers(cb, sb, cap);
+  auto* ctrl = static_cast<uint8_t*>(cb->data);
+  auto* slots = static_cast<int32_t*>(sb->data);
+  const int64_t slotMask = cap - 1;
+  for (int64_t i = 0; i < n; ++i) {
+    const auto* s = static_cast<const LesmaStrPayload*>(keyStrs[i]);
+    swissInsertUnique(ctrl, slots, slotMask, hashBytesFast(s->storage, s->length),
+                      static_cast<int32_t>(i));
+  }
 }
 
 } // extern "C"

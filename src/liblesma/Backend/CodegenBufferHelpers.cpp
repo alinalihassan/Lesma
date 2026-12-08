@@ -1394,7 +1394,9 @@ auto Codegen::emitListElementPointer(llvm::SMRange /*span*/, lesma::Type* listTy
   auto* failBlock = createBlock("list.bounds.fail", parentFunction);
   auto* length = emitListLength(listType, listHandle);
   auto* inRange = builder->CreateICmpULT(index, length);
-  builder->CreateCondBr(inRange, okBlock, failBlock);
+  auto* br = builder->CreateCondBr(inRange, okBlock, failBlock);
+  llvm::MDBuilder mdb(theModule->getContext());
+  br->setMetadata(llvm::LLVMContext::MD_prof, mdb.createBranchWeights(1000, 1));
 
   builder->SetInsertPoint(failBlock);
   emitRuntimeStderrMessage("Index out of range\n");

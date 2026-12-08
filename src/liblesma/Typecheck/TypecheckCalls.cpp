@@ -294,7 +294,12 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_get" || functionName == "__buffer_set" ||
          functionName == "__buffer_reserve" || functionName == "__buffer_zeroed" ||
          functionName == "__buffer_get_unchecked" || functionName == "__buffer_init_unchecked" ||
+         functionName == "__buffer_set_unchecked" ||
          functionName == "__buffer_set_len" ||
+         functionName == "__swiss_init" || functionName == "__swiss_match" ||
+         functionName == "__swiss_set_slot" || functionName == "__swiss_find_fast" ||
+         functionName == "__swiss_rebuild_fast" || functionName == "__swiss_ctz" ||
+         functionName == "__swiss_hash_h2" ||
          functionName == "__buffer_sort_numeric" || functionName == "__buffer_find_numeric" ||
          functionName == "__buffer_count_numeric" || functionName == "__cstr_byte_at" ||
          functionName == "__cstr_byte_set" || functionName == "__str_slice" ||
@@ -518,6 +523,42 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
     require(argTypes.size() == 2U, "{} expects (cstr, int)", name);
     return yield(types.primitive(BaseType::TY_BOOL));
   }
+  if (name == "__swiss_ctz" || name == "__swiss_hash_h2") {
+    require(argTypes.size() == 1U && argIs(0, BaseType::TY_INT), "{} expects (int)", name);
+    return yield(types.integer(64, true));
+  }
+  if (name == "__swiss_init") {
+    require(argTypes.size() == 3U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
+                argIs(2, BaseType::TY_INT),
+            "__swiss_init expects (ctrlBuf, slotsBuf, cap)");
+    return yield(voidType);
+  }
+  if (name == "__swiss_match") {
+    require(argTypes.size() == 3U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_INT) &&
+                argIs(2, BaseType::TY_INT),
+            "__swiss_match expects (ctrlBuf, pos, h2)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__swiss_set_slot") {
+    require(argTypes.size() == 6U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
+                argIs(2, BaseType::TY_INT) && argIs(3, BaseType::TY_INT) &&
+                argIs(4, BaseType::TY_INT) && argIs(5, BaseType::TY_INT),
+            "__swiss_set_slot expects (ctrlBuf, slotsBuf, slotMask, pos, h2, entryIdx)");
+    return yield(voidType);
+  }
+  if (name == "__swiss_find_fast") {
+    require(argTypes.size() == 5U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
+                argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT),
+            "__swiss_find_fast expects (ctrlBuf, slotsBuf, keyBuf, slotMask, key)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__swiss_rebuild_fast") {
+    require(argTypes.size() == 5U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
+                argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT) &&
+                argIs(4, BaseType::TY_INT),
+            "__swiss_rebuild_fast expects (ctrlBuf, slotsBuf, keyBuf, n, cap)");
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
   if (name == "__buffer_new" || name == "__buffer_zeroed") {
     Type* elementType = nullptr;
     if (const std::vector<TypeExpr*> typeArgs = node->getExplicitTypeArgs();
@@ -549,9 +590,9 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
             "__buffer_get_unchecked expects (buffer, int)");
     return yield(elementType);
   }
-  if (name == "__buffer_init_unchecked") {
+  if (name == "__buffer_init_unchecked" || name == "__buffer_set_unchecked") {
     require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT),
-            "__buffer_init_unchecked expects (buffer, int, value)");
+            "{} expects (buffer, int, value)", name);
     if (!isAssignableTo(argTypes[2], elementType)) {
       throw TypeCheckError(span, "Cannot assign type {} into buffer element type {}",
                            argTypes[2]->toString(), elementType->toString());

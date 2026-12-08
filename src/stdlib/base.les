@@ -635,16 +635,18 @@ export class list<T> impl Iterable<T> {
 export class dict<K, V> impl Iterable<K> {
   var keyBuf: __buffer<K>
   var valBuf: __buffer<V>
-  // Open addressing with linear probing over a power-of-two table: a slot holds an entry index
-  // + 1, 0 is empty. Entries are never removed, so there are no tombstones. slotMask == 0 means
-  // no index yet (dict literals are laid out by codegen and start without one).
-  private var slots: __buffer<int>
+  // SwissTable open-addressing index: 16-byte SIMD control groups (0x80 = empty, 0x00..0x7F = H2)
+  // paired with 32-bit dense entry indices. slotMask == 0 means no index yet (dict literals are
+  // laid out by codegen and start zero-initialized with ctrl/slots null and slotMask == 0).
+  private var ctrl: __buffer<uint8>
+  private var slots: __buffer<int32>
   private var slotMask: int = 0
 
   func new() {
     self.keyBuf = __buffer_new<K>()
     self.valBuf = __buffer_new<V>()
-    self.slots = __buffer_new<int>()
+    self.ctrl = __buffer_new<uint8>()
+    self.slots = __buffer_new<int32>()
   }
   func len() -> int {
     return __buffer_len(self.keyBuf)
@@ -656,7 +658,7 @@ export class dict<K, V> impl Iterable<K> {
       if n < 8 or not __hashable(key) {
         var i: int = 0
         while i < n {
-          if __buffer_get(self.keyBuf, i) == key {
+          if __buffer_get_unchecked(self.keyBuf, i) == key {
             return i
           }
           i += 1
@@ -665,40 +667,74 @@ export class dict<K, V> impl Iterable<K> {
       }
       self.rebuildIndex(n)
     }
-    var s: int = __hash(key) & self.slotMask
+    let fast = __swiss_find_fast(self.ctrl, self.slots, self.keyBuf, self.slotMask, key)
+    if fast != -9223372036854775807 {
+      if fast >= 0 {
+        return fast
+      }
+      return -1
+    }
+    let h = __hash(key)
+    let h2 = __swiss_hash_h2(h)
+    var pos: int = h & self.slotMask
+    var step: int = 0
     while true {
-      let entry: int = __buffer_get(self.slots, s)
-      if entry == 0 {
+      let pair = __swiss_match(self.ctrl, pos, h2)
+      var matchMask: int = pair & 65535
+      while matchMask != 0 {
+        let bit = __swiss_ctz(matchMask)
+        let slot = (pos + bit) & self.slotMask
+        let entry = __buffer_get_unchecked(self.slots, slot) as int
+        if __buffer_get_unchecked(self.keyBuf, entry) == key {
+          return entry
+        }
+        matchMask = matchMask & (matchMask - 1)
+      }
+      if (pair >> 16) != 0 {
         return -1
       }
-      if __buffer_get(self.keyBuf, entry - 1) == key {
-        return entry - 1
-      }
-      s = s + 1 & self.slotMask
+      step += 16
+      pos = (pos + step) & self.slotMask
     }
     return -1
   }
   private func rebuildIndex(n: int) {
-    // Keep the load factor at most 1/2.
+    // Keep the load factor at most 7/8 (SwissTable standard).
     var cap: int = 16
-    while cap < n * 2 {
+    while cap * 7 < n * 8 {
       cap = cap * 2
     }
-    var table: __buffer<int> = __buffer_zeroed<int>(cap)
-    self.slots = table
+    if self.slotMask == 0 {
+      self.ctrl = __buffer_new<uint8>()
+      self.slots = __buffer_new<int32>()
+    }
     self.slotMask = cap - 1
+    if __swiss_rebuild_fast(self.ctrl, self.slots, self.keyBuf, n, cap) {
+      return
+    }
+    __swiss_init(self.ctrl, self.slots, cap)
     var i: int = 0
     while i < n {
-      self.insertSlot(__buffer_get(self.keyBuf, i), i + 1)
+      self.insertSlot(__buffer_get_unchecked(self.keyBuf, i), i)
       i += 1
     }
   }
   private func insertSlot(key: K, entry: int) {
-    var s: int = __hash(key) & self.slotMask
-    while __buffer_get(self.slots, s) != 0 {
-      s = s + 1 & self.slotMask
+    let h = __hash(key)
+    let h2 = __swiss_hash_h2(h)
+    var pos: int = h & self.slotMask
+    var step: int = 0
+    while true {
+      let pair = __swiss_match(self.ctrl, pos, h2)
+      let emptyMask = pair >> 16
+      if emptyMask != 0 {
+        let slot = (pos + __swiss_ctz(emptyMask)) & self.slotMask
+        __swiss_set_slot(self.ctrl, self.slots, self.slotMask, slot, h2, entry)
+        return
+      }
+      step += 16
+      pos = (pos + step) & self.slotMask
     }
-    __buffer_set(self.slots, s, entry)
   }
   func has(key: K) -> bool {
     return self.find(key) >= 0
@@ -708,23 +744,78 @@ export class dict<K, V> impl Iterable<K> {
     if i < 0 {
       return null
     }
-    return __buffer_get(self.valBuf, i)
+    return __buffer_get_unchecked(self.valBuf, i)
   }
   func set(key: K, value: V) {
-    let i = self.find(key)
-    if i >= 0 {
-      __buffer_set(self.valBuf, i, value)
+    let n = self.len()
+    if self.slotMask == 0 {
+      if n < 8 or not __hashable(key) {
+        var i: int = 0
+        while i < n {
+          if __buffer_get_unchecked(self.keyBuf, i) == key {
+            __buffer_set_unchecked(self.valBuf, i, value)
+            return
+          }
+          i += 1
+        }
+        __buffer_push(self.keyBuf, key)
+        __buffer_push(self.valBuf, value)
+        return
+      }
+      self.rebuildIndex(n)
+    }
+    let fast = __swiss_find_fast(self.ctrl, self.slots, self.keyBuf, self.slotMask, key)
+    if fast != -9223372036854775807 {
+      if fast >= 0 {
+        __buffer_set_unchecked(self.valBuf, fast, value)
+        return
+      }
+      let enc = 0 - fast - 1
+      let h2 = enc & 127
+      let emptySlot = enc >> 7
+      __buffer_push(self.keyBuf, key)
+      __buffer_push(self.valBuf, value)
+      let newLen = n + 1
+      if newLen * 8 > (self.slotMask + 1) * 7 {
+        self.rebuildIndex(newLen)
+      } else {
+        __swiss_set_slot(self.ctrl, self.slots, self.slotMask, emptySlot, h2, n)
+      }
       return
+    }
+    let h = __hash(key)
+    let h2 = __swiss_hash_h2(h)
+    var pos: int = h & self.slotMask
+    var step: int = 0
+    var emptySlot: int = 0
+    while true {
+      let pair = __swiss_match(self.ctrl, pos, h2)
+      var matchMask: int = pair & 65535
+      while matchMask != 0 {
+        let bit = __swiss_ctz(matchMask)
+        let slot = (pos + bit) & self.slotMask
+        let entry = __buffer_get_unchecked(self.slots, slot) as int
+        if __buffer_get_unchecked(self.keyBuf, entry) == key {
+          __buffer_set_unchecked(self.valBuf, entry, value)
+          return
+        }
+        matchMask = matchMask & (matchMask - 1)
+      }
+      let emptyMask = pair >> 16
+      if emptyMask != 0 {
+        emptySlot = (pos + __swiss_ctz(emptyMask)) & self.slotMask
+        break
+      }
+      step += 16
+      pos = (pos + step) & self.slotMask
     }
     __buffer_push(self.keyBuf, key)
     __buffer_push(self.valBuf, value)
-    if self.slotMask != 0 {
-      let n = self.len()
-      if n * 2 > self.slotMask + 1 {
-        self.rebuildIndex(n)
-      } else {
-        self.insertSlot(key, n)
-      }
+    let newLen = n + 1
+    if newLen * 8 > (self.slotMask + 1) * 7 {
+      self.rebuildIndex(newLen)
+    } else {
+      __swiss_set_slot(self.ctrl, self.slots, self.slotMask, emptySlot, h2, n)
     }
   }
   func operator [](key: K) -> V {
@@ -732,7 +823,7 @@ export class dict<K, V> impl Iterable<K> {
     if i < 0 {
       runtimeError("Key not found in dict")
     }
-    return __buffer_get(self.valBuf, i)
+    return __buffer_get_unchecked(self.valBuf, i)
   }
   func operator []=(key: K, value: V) {
     self.set(key, value)
@@ -822,7 +913,8 @@ export class dict<K, V> impl Iterable<K> {
   func clear() {
     __buffer_clear(self.keyBuf)
     __buffer_clear(self.valBuf)
-    self.slots = __buffer_new<int>()
+    self.ctrl = __buffer_new<uint8>()
+    self.slots = __buffer_new<int32>()
     self.slotMask = 0
   }
   /**

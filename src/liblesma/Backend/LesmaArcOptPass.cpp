@@ -21,7 +21,9 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Value.h>
 #include <llvm/Support/Casting.h>
+#include <llvm/Transforms/Scalar/SROA.h>
 #include <llvm/Transforms/Utils/Cloning.h>
+#include <llvm/Transforms/Utils/PromoteMemToReg.h>
 
 using namespace lesma;
 
@@ -574,7 +576,386 @@ auto promoteNonEscapingAllocs(llvm::Function& fn, const llvm::DataLayout& dl) ->
   return changed;
 }
 
+auto isArcRetainCall(const llvm::Instruction& inst) -> bool {
+  const auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst);
+  if (cb == nullptr || cb->arg_size() != 1U) {
+    return false;
+  }
+  const llvm::Function* callee = cb->getCalledFunction();
+  return callee != nullptr && callee->getName() == "__lesma_arc_retain";
+}
+
+auto isArcReleaseCall(const llvm::Instruction& inst) -> bool {
+  const auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst);
+  if (cb == nullptr || cb->arg_size() != 1U) {
+    return false;
+  }
+  const llvm::Function* callee = cb->getCalledFunction();
+  return callee != nullptr && callee->getName() == "__lesma_arc_release";
+}
+
+auto isCalleeEffectivelyReadOnly(const llvm::CallBase* cb) -> bool {
+  if (cb->onlyReadsMemory() || cb->doesNotAccessMemory()) {
+    return true;
+  }
+  const llvm::Function* callee = cb->getCalledFunction();
+  if (callee == nullptr || callee->isDeclaration()) {
+    return false;
+  }
+  unsigned count = 0U;
+  for (const llvm::BasicBlock& bb : *callee) {
+    for (const llvm::Instruction& inst : bb) {
+      if (++count > 24U) {
+        return false;
+      }
+      if (llvm::isa<llvm::CallBase>(&inst) || llvm::isa<llvm::AtomicRMWInst>(&inst) ||
+          llvm::isa<llvm::AtomicCmpXchgInst>(&inst)) {
+        return false;
+      }
+      if (const auto* st = llvm::dyn_cast<llvm::StoreInst>(&inst)) {
+        if (!llvm::isa<llvm::AllocaInst>(st->getPointerOperand()->stripInBoundsConstantOffsets()) ||
+            st->isVolatile() || st->isAtomic()) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+auto isPureAllocOrReadOnlyCall(const llvm::CallBase* cb) -> bool {
+  if (isCalleeEffectivelyReadOnly(cb)) {
+    return true;
+  }
+  if (const auto* intr = llvm::dyn_cast<llvm::IntrinsicInst>(cb)) {
+    if (intr->isLifetimeStartOrEnd()) {
+      return true;
+    }
+  }
+  const llvm::Function* callee = cb->getCalledFunction();
+  if (callee == nullptr) {
+    return false;
+  }
+  llvm::StringRef const name = callee->getName();
+  return name == "malloc" || name == "calloc" || name == "__lesma_rt_str_new" ||
+         name == "__lesma_rt_str_from_i64" || name == "__lesma_rt_str_lit_i64" ||
+         name == "__lesma_rt_str_concat2" || name == "__lesma_rt_str_tolower" ||
+         name == "__lesma_rt_str_toupper" || name == "__lesma_rt_str_join" ||
+         name == "__lesma_str_literal";
+}
+
+// Pass 1 of LesmaArcCallOptPass (Swift ObjCARCOpt style): eliminate redundant same-block
+// `__lesma_arc_retain(p)` + `__lesma_arc_release(p)` pairs when no intervening instruction can
+// release an ARC object or drop refcounts.
+auto eliminateLocalArcPairs(llvm::Function& fn) -> bool {
+  bool changed = false;
+  llvm::SmallVector<llvm::CallBase*, 16> toErase;
+
+  for (llvm::BasicBlock& bb : fn) {
+    llvm::DenseMap<llvm::Value*, llvm::SmallVector<llvm::CallBase*, 2>> activeRetains;
+    for (llvm::Instruction& inst : bb) {
+      if (isArcRetainCall(inst)) {
+        auto* cb = llvm::cast<llvm::CallBase>(&inst);
+        llvm::Value* key = cb->getArgOperand(0)->stripPointerCasts();
+        activeRetains[key].push_back(cb);
+        continue;
+      }
+      if (isArcReleaseCall(inst)) {
+        auto* cb = llvm::cast<llvm::CallBase>(&inst);
+        llvm::Value* key = cb->getArgOperand(0)->stripPointerCasts();
+        if (auto it = activeRetains.find(key); it != activeRetains.end() && !it->second.empty()) {
+          toErase.push_back(it->second.pop_back_val());
+          toErase.push_back(cb);
+          continue;
+        }
+        // Unmatched release can execute arbitrary destructors: invalidate all active retains.
+        activeRetains.clear();
+        continue;
+      }
+      if (auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst)) {
+        if (!isPureAllocOrReadOnlyCall(cb)) {
+          activeRetains.clear();
+        }
+        continue;
+      }
+      if (llvm::isa<llvm::AtomicRMWInst>(&inst) || llvm::isa<llvm::AtomicCmpXchgInst>(&inst)) {
+        activeRetains.clear();
+        continue;
+      }
+      if (auto* st = llvm::dyn_cast<llvm::StoreInst>(&inst)) {
+        if (st->isVolatile() || st->isAtomic()) {
+          activeRetains.clear();
+        }
+      }
+    }
+  }
+
+  for (llvm::CallBase* cb : toErase) {
+    cb->eraseFromParent();
+    changed = true;
+  }
+  return changed;
+}
+
+// Check that every use of `startVal` outside `loop` (transitively through PHIs/casts) is strictly
+// a `__lesma_arc_release` call (never stored, returned, or dereferenced outside the loop).
+auto onlyReleasedOutsideLoop(llvm::Value* startVal, const llvm::Loop* loop,
+                             llvm::SmallVectorImpl<llvm::Use*>& outsideEntryUses) -> bool {
+  llvm::SmallVector<llvm::Value*, 16> worklist;
+  llvm::SmallPtrSet<llvm::Value*, 16> visited;
+
+  for (llvm::Use& u : startVal->uses()) {
+    auto* userInst = llvm::dyn_cast<llvm::Instruction>(u.getUser());
+    if (userInst == nullptr) {
+      return false;
+    }
+    if (loop->contains(userInst)) {
+      continue;
+    }
+    outsideEntryUses.push_back(&u);
+    if (isArcReleaseCall(*userInst)) {
+      continue;
+    }
+    if (llvm::isa<llvm::PHINode>(userInst) || llvm::isa<llvm::BitCastInst>(userInst)) {
+      if (visited.insert(userInst).second) {
+        worklist.push_back(userInst);
+      }
+      continue;
+    }
+    return false;
+  }
+
+  while (!worklist.empty()) {
+    llvm::Value* cur = worklist.pop_back_val();
+    for (llvm::Use& u : cur->uses()) {
+      auto* userInst = llvm::dyn_cast<llvm::Instruction>(u.getUser());
+      if (userInst == nullptr) {
+        return false;
+      }
+      if (isArcReleaseCall(*userInst)) {
+        continue;
+      }
+      if (llvm::isa<llvm::PHINode>(userInst) || llvm::isa<llvm::BitCastInst>(userInst)) {
+        if (visited.insert(userInst).second) {
+          worklist.push_back(userInst);
+        }
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+// Pass 2 of LesmaArcCallOptPass (Swift ObjCARCOpt + Julia LICM style): elide loop-carried
+// retain/release traffic on read-only `for v in list` loops where no heap mutation or escaping
+// call occurs inside the loop body and the loop variable is only released after loop exit.
+auto elideReadOnlyLoopArc(llvm::Function& fn) -> bool {
+  llvm::DominatorTree dt(fn);
+  llvm::LoopInfo li(dt);
+  if (li.empty()) {
+    return false;
+  }
+  bool changed = false;
+
+  for (llvm::Loop* loop : li.getLoopsInPreorder()) {
+    // Only optimize innermost loops with a single header and single latch.
+    if (!loop->isInnermost()) {
+      continue;
+    }
+    llvm::BasicBlock* header = loop->getHeader();
+    llvm::BasicBlock* latch = loop->getLoopLatch();
+    if (header == nullptr || latch == nullptr) {
+      continue;
+    }
+
+    // Verify the loop body performs ZERO heap mutations and ZERO non-readonly calls (besides at
+    // most one retain and one release call).
+    llvm::SmallVector<llvm::CallBase*, 2> loopRetains;
+    llvm::SmallVector<llvm::CallBase*, 2> loopReleases;
+    bool safeLoop = true;
+    for (llvm::BasicBlock* bb : loop->blocks()) {
+      for (llvm::Instruction& inst : *bb) {
+        if (isArcRetainCall(inst)) {
+          loopRetains.push_back(llvm::cast<llvm::CallBase>(&inst));
+          continue;
+        }
+        if (isArcReleaseCall(inst)) {
+          loopReleases.push_back(llvm::cast<llvm::CallBase>(&inst));
+          continue;
+        }
+        if (auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst)) {
+          if (!isCalleeEffectivelyReadOnly(cb)) {
+            safeLoop = false;
+            break;
+          }
+          continue;
+        }
+        if (auto* st = llvm::dyn_cast<llvm::StoreInst>(&inst)) {
+          // Only allow stores to non-pointer local allocas (e.g. scalar accumulators not yet
+          // promoted); reject any heap store or pointer store that could mutate containers or
+          // escape the loop variable.
+          llvm::Value* ptrRoot = st->getPointerOperand()->stripInBoundsConstantOffsets();
+          if (!llvm::isa<llvm::AllocaInst>(ptrRoot) || st->getValueOperand()->getType()->isPointerTy() ||
+              st->isVolatile() || st->isAtomic()) {
+            safeLoop = false;
+            break;
+          }
+          continue;
+        }
+        if (llvm::isa<llvm::AtomicRMWInst>(&inst) || llvm::isa<llvm::AtomicCmpXchgInst>(&inst)) {
+          safeLoop = false;
+          break;
+        }
+      }
+      if (!safeLoop) {
+        break;
+      }
+    }
+    if (!safeLoop || loopRetains.size() != 1U || loopReleases.size() != 1U) {
+      continue;
+    }
+
+    llvm::CallBase* retainCall = loopRetains.front();
+    llvm::CallBase* releaseCall = loopReleases.front();
+    llvm::Value* elemVal = retainCall->getArgOperand(0)->stripPointerCasts();
+    llvm::Value* oldVal = releaseCall->getArgOperand(0)->stripPointerCasts();
+
+    // Match the loop-carried `for.loopvar` PHI: `oldVal = phi ptr [ null, %pre ], [ elemVal, %latch ]`.
+    auto* oldPhi = llvm::dyn_cast<llvm::PHINode>(oldVal);
+    if (oldPhi == nullptr || oldPhi->getParent() != header) {
+      continue;
+    }
+    bool phiMatches = true;
+    for (unsigned i = 0; i < oldPhi->getNumIncomingValues(); ++i) {
+      llvm::BasicBlock* pred = oldPhi->getIncomingBlock(i);
+      llvm::Value* inc = oldPhi->getIncomingValue(i)->stripPointerCasts();
+      if (loop->contains(pred)) {
+        if (inc != elemVal && inc != oldPhi) {
+          phiMatches = false;
+          break;
+        }
+      } else {
+        if (!llvm::isa<llvm::ConstantPointerNull>(inc)) {
+          phiMatches = false;
+          break;
+        }
+      }
+    }
+    if (!phiMatches) {
+      continue;
+    }
+    // Verify `elemVal` is loaded inside the loop (borrowing from an existing container element).
+    auto* elemLoad = llvm::dyn_cast<llvm::LoadInst>(elemVal);
+    if (elemLoad == nullptr || !loop->contains(elemLoad->getParent())) {
+      continue;
+    }
+
+    // Verify neither `oldPhi` nor `elemVal` is used outside the loop for anything except
+    // `__lesma_arc_release`.
+    llvm::SmallVector<llvm::Use*, 8> outsideUses;
+    if (!onlyReleasedOutsideLoop(oldPhi, loop, outsideUses) ||
+        !onlyReleasedOutsideLoop(elemVal, loop, outsideUses)) {
+      continue;
+    }
+
+    // Rewrite every outgoing use to `null` (so epilogue `release(null)` folds away) and erase
+    // both the in-loop release and retain!
+    llvm::Value* nullPtr =
+        llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(fn.getContext()));
+    for (llvm::Use* u : outsideUses) {
+      u->set(nullPtr);
+    }
+    releaseCall->eraseFromParent();
+    retainCall->eraseFromParent();
+    changed = true;
+  }
+
+  return changed;
+}
+
 } // namespace
+
+auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*mam*/)
+    -> llvm::PreservedAnalyses {
+  // Fast exit: neither local retain/release pair elimination nor read-only loop ARC elision can
+  // trigger without at least one `__lesma_arc_retain` call in the module.
+  llvm::Function* retainFn = mod.getFunction("__lesma_arc_retain");
+  if (retainFn == nullptr || retainFn->use_empty()) {
+    return llvm::PreservedAnalyses::all();
+  }
+  // Collect only the functions that actually call `__lesma_arc_retain` (O(retain calls)).
+  llvm::SmallPtrSet<llvm::Function*, 8> targetFns;
+  for (llvm::User* u : retainFn->users()) {
+    if (auto* cb = llvm::dyn_cast<llvm::CallBase>(u);
+        cb != nullptr && cb->getCalledFunction() == retainFn) {
+      llvm::Function* parent = cb->getFunction();
+      if (parent != nullptr && !parent->isDeclaration() &&
+          parent->getName() != "__lesma_arc_retain" && parent->getName() != "__lesma_arc_release") {
+        targetFns.insert(parent);
+      }
+    }
+  }
+  if (targetFns.empty()) {
+    return llvm::PreservedAnalyses::all();
+  }
+
+  bool changed = false;
+  for (llvm::Function* fn : targetFns) {
+    // 1. Inline tiny `__lesma_arc_release_storage_*` wrappers inside this function so local ARC
+    //    variable allocas become promotable to SSA registers before O3 inlines retain/release.
+    llvm::SmallVector<llvm::CallBase*, 16> storageCalls;
+    for (llvm::BasicBlock& bb : *fn) {
+      for (llvm::Instruction& inst : bb) {
+        if (auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst)) {
+          llvm::Function* callee = cb->getCalledFunction();
+          if (callee != nullptr && !callee->isDeclaration() &&
+              callee->getName().starts_with("__lesma_arc_release_storage_")) {
+            unsigned count = 0U;
+            for (const llvm::BasicBlock& cbb : *callee) {
+              count += static_cast<unsigned>(cbb.size());
+            }
+            if (count <= 8U) {
+              storageCalls.push_back(cb);
+            }
+          }
+        }
+      }
+    }
+    bool inlinedAny = false;
+    for (llvm::CallBase* cb : storageCalls) {
+      llvm::InlineFunctionInfo ifi;
+      if (llvm::InlineFunction(*cb, ifi).isSuccess()) {
+        inlinedAny = true;
+        changed = true;
+      }
+    }
+    // 2. Promote promotable allocas in this function directly via Mem2Reg (far cheaper than full
+    //    SROA + SimplifyCFG + module analysis invalidation).
+    llvm::SmallVector<llvm::AllocaInst*, 16> allocas;
+    for (llvm::Instruction& inst : fn->getEntryBlock()) {
+      if (auto* ai = llvm::dyn_cast<llvm::AllocaInst>(&inst);
+          ai != nullptr && llvm::isAllocaPromotable(ai)) {
+        allocas.push_back(ai);
+      }
+    }
+    if (!allocas.empty()) {
+      llvm::DominatorTree dt(*fn);
+      llvm::PromoteMemToReg(allocas, dt);
+      changed = true;
+    } else if (!inlinedAny) {
+      // Proceed to local pair / loop checks even if no allocas were promoted.
+    }
+    // 3. Eliminate redundant retain/release pairs and read-only for-in loop ARC traffic.
+    if (eliminateLocalArcPairs(*fn)) {
+      changed = true;
+    }
+    if (elideReadOnlyLoopArc(*fn)) {
+      changed = true;
+    }
+  }
+  return changed ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+}
 
 auto LesmaArcOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*mam*/)
     -> llvm::PreservedAnalyses {

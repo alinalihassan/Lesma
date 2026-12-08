@@ -36,6 +36,7 @@
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/MangleUtils.h"
 #include "liblesma/Common/OperatorUtils.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/Type.h"
@@ -1209,6 +1210,44 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   llvm::FunctionType* funcType = FunctionType::get(llvmReturnTypeFor(returnType),
                                                    signature.paramLlvmTypes, node->getVarArgs());
   Function* f = Function::Create(funcType, linkage, mangledName, *theModule);
+  // Rust/Swift-inspired LLVM attributes: Lesma never unwinds via DWARF exceptions, scalars are
+  // always initialized (`noundef`), and class instance `self` pointers are non-null, 8-byte
+  // aligned, and dereferenceable for the full class struct size.
+  f->addFnAttr(llvm::Attribute::NoUnwind);
+  if (node->getName() == "runtimeError" && Stdlib::contains(filename)) {
+    f->addFnAttr(llvm::Attribute::Cold);
+    f->addFnAttr(llvm::Attribute::NoReturn);
+  }
+  if (returnType != nullptr &&
+      returnType->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_BOOL}) &&
+      !funcType->getReturnType()->isVoidTy()) {
+    f->addRetAttr(llvm::Attribute::NoUndef);
+  }
+  for (unsigned pi = 0U; pi < signature.fields.size() && pi < f->arg_size(); ++pi) {
+    lesma::Type* pty = signature.fields[pi] != nullptr ? signature.fields[pi]->type : nullptr;
+    if (pty == nullptr) {
+      continue;
+    }
+    if (pty->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_BOOL})) {
+      f->addParamAttr(pi, llvm::Attribute::NoUndef);
+    } else if (pi == 0U && selfSymbol != nullptr && f->getArg(0)->getType()->isPointerTy()) {
+      lesma::Type* clsTy = pty->is(BaseType::TY_PTR) ? pty->getElementType() : pty;
+      if (clsTy != nullptr && clsTy->is(BaseType::TY_CLASS)) {
+        f->addParamAttr(0U, llvm::Attribute::NonNull);
+        f->addParamAttr(0U, llvm::Attribute::NoUndef);
+        f->addParamAttr(0U, llvm::Attribute::getWithAlignment(theModule->getContext(),
+                                                              llvm::Align(8)));
+        if (llvm::Type* clsLlvm = getOrCreateLlvmType(clsTy);
+            clsLlvm != nullptr && clsLlvm->isSized()) {
+          uint64_t const sz = theModule->getDataLayout().getTypeAllocSize(clsLlvm).getFixedValue();
+          if (sz > 0U) {
+            f->addParamAttr(
+                0U, llvm::Attribute::getWithDereferenceableBytes(theModule->getContext(), sz));
+          }
+        }
+      }
+    }
+  }
   if (calledFromGenericCode) {
     f->setVisibility(llvm::GlobalValue::HiddenVisibility);
   }
@@ -1364,6 +1403,11 @@ auto Codegen::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Value>
     f = llvm::cast<Function>(theModule->getOrInsertFunction(node->getName(), ft).getCallee());
     if (node->isExported()) {
       f->setLinkage(llvm::GlobalValue::ExternalLinkage);
+    }
+    if (node->getName() == "exit" || node->getName() == "abort" || node->getName() == "_exit") {
+      f->addFnAttr(llvm::Attribute::NoReturn);
+      f->addFnAttr(llvm::Attribute::NoUnwind);
+      f->addFnAttr(llvm::Attribute::Cold);
     }
   }
   existingFunc->setType(cacheLoweredFunctionType(f->getFunctionType(), std::move(signature.fields),
@@ -1972,6 +2016,7 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
   llvm::FunctionType* llvmFnType = FunctionType::get(llvmReturnType, paramLLVMTypes, false);
   Function* f =
       Function::Create(llvmFnType, llvm::GlobalValue::PrivateLinkage, lambdaName, *theModule);
+  f->addFnAttr(llvm::Attribute::NoUnwind);
   resolved->setLlvmValue(f);
   resolved->setMangledName(lambdaName);
   resolved->setClosureCalleeUsesEnvParameter(hasCaptures);

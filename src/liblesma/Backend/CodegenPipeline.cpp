@@ -426,7 +426,14 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_count_i64", &__lesma_rt_count_i64);
   registerRt("__lesma_rt_sort_i64", &__lesma_rt_sort_i64);
   registerRt("__lesma_rt_sort_f64", &__lesma_rt_sort_f64);
+  registerRt("__lesma_rt_hash_bytes", &__lesma_rt_hash_bytes);
   registerRt("__lesma_rt_swiss_match", &__lesma_rt_swiss_match);
+  registerRt("__lesma_rt_swiss_match_pair", &__lesma_rt_swiss_match_pair);
+  registerRt("__lesma_rt_swiss_init", &__lesma_rt_swiss_init);
+  registerRt("__lesma_rt_swiss_find_i64", &__lesma_rt_swiss_find_i64);
+  registerRt("__lesma_rt_swiss_find_str", &__lesma_rt_swiss_find_str);
+  registerRt("__lesma_rt_swiss_rebuild_i64", &__lesma_rt_swiss_rebuild_i64);
+  registerRt("__lesma_rt_swiss_rebuild_str", &__lesma_rt_swiss_rebuild_str);
 #endif
   if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(std::move(runtimeSymbols)))) {
     throw CodegenError({}, "Couldn't define the JIT's runtime symbols:\n" +
@@ -862,6 +869,12 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
   pb.crossRegisterProxies(lam, fam, cgam, mam);
   // LLVM's standard pipeline: function simplification and CGSCC inlining (including the stdlib
   // functions imported available_externally), then loop and vectorization passes.
+  if (!debugCoroutines && profile == BuildProfile::Release) {
+    LesmaArcCallOptPass arcCallPass;
+    if (!arcCallPass.run(mod, mam).areAllPreserved()) {
+      mam.invalidate(mod, llvm::PreservedAnalyses::none());
+    }
+  }
   llvm::ModulePassManager mpm = debugCoroutines
                                     ? pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0)
                                     : pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
