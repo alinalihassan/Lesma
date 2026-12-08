@@ -33,9 +33,6 @@ checked before the program runs. A file runs from its first line, `lesma run` co
 and runs it at once, and `lesma compile --release` turns the same file into an optimized executable
 through LLVM. Memory is managed by reference counting: no garbage collector, no manual `free`.
 
-Try it in the [playground](https://lesma.dev/playground): the compiler runs in your browser, so
-nothing is installed and nothing is sent to a server.
-
 ## Install
 
 On macOS (Apple silicon) or Linux (x86_64, ARM64):
@@ -87,11 +84,20 @@ macOS and Linux are supported; Windows is not.
 
 ## Documentation
 
-[lesma.dev](https://lesma.dev/docs) has the guide: [a tour of the language](https://lesma.dev/docs/getting-started/tour),
-one page per [language feature](https://lesma.dev/docs/language/variables), the
-[standard library](https://lesma.dev/docs/guides/overview) and the [command line](https://lesma.dev/docs/tooling/cli).
-Its source is in [`tools/docs/content`](tools/docs/content), and every code example in it is
-compiled and run in CI.
+The guide lives at [lesma.dev/docs](https://lesma.dev/docs). Good places to start:
+
+| Page | What it covers |
+| --- | --- |
+| [Hello World](https://lesma.dev/docs/getting-started/first-program) | A first program: write it, run it, compile it to an executable. |
+| [A Tour of Lesma](https://lesma.dev/docs/getting-started/tour) | The whole language in short programs, for readers who know another language. |
+| [Language](https://lesma.dev/docs/language/variables) | One page per feature: types, classes, enums, traits and generics, decorators, modules, C interop. |
+| [Language Reference](https://lesma.dev/docs/language/reference) | Keywords, operators, built-in types and prelude functions in compact tables. |
+| [Standard Library](https://lesma.dev/docs/guides/overview) | The prelude and every module: files, JSON, HTTP, sockets, regex, dates, threads and more. |
+| [CLI Reference](https://lesma.dev/docs/tooling/cli) | `lesma`'s subcommands and flags, `les.jsonc` projects and environment variables. |
+| [WebAssembly](https://lesma.dev/docs/tooling/webassembly) | Compiling to a WebAssembly module and running it in a browser or Node. |
+
+Every example on the site is a complete program with a Run button, and CI compiles and runs each
+one. The pages are written in [`tools/docs/content`](tools/docs/content).
 
 ## Build from source
 
@@ -109,19 +115,6 @@ cmake --preset Debug && cmake --build --preset Debug
 The compiler is `build/Debug/lesma`. [Build From Source](https://lesma.dev/docs/getting-started/build-from-source)
 covers the presets, the WebAssembly runtime and the tests; [AGENTS.md](AGENTS.md) describes how
 the compiler works inside.
-
-## Repository
-
-| Path | What it is |
-| --- | --- |
-| [`src/liblesma`](src/liblesma) | The compiler: lexer, parser, typechecker, LLVM code generation, JIT and linking. |
-| [`src/stdlib`](src/stdlib) | The standard library, written in Lesma. |
-| [`src/cli`](src/cli), [`src/lsp`](src/lsp) | The `lesma` command line and its language server. |
-| [`tests/lesma`](tests/lesma) | Programs that must run (`success/`) and programs that must be rejected (`failure/`). |
-| [`tools/docs`](tools/docs) | The documentation site and playground, deployed to [lesma.dev](https://lesma.dev). |
-| [`tools/vscode`](tools/vscode) | The VS Code extension. |
-| [`tools/wasm`](tools/wasm) | The WebAssembly host and the in-browser compiler driver. |
-| [`benchmark`](benchmark) | Benchmarks and the A/B tool for performance changes. |
 
 ## Contributing
 

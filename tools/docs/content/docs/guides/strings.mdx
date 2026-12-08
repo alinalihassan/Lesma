@@ -17,12 +17,6 @@ print("héllo".len()) // é takes two bytes in UTF-8
 print("".isEmpty())
 ```
 
-```text
-5
-6
-true
-```
-
 Indexes and lengths throughout this page are byte positions. For ASCII text, a byte is a character, so this only matters when your text contains accented letters, emoji or other non-ASCII characters.
 
 A string can hold any bytes, including zero bytes (`"\0"`, `chr(0)`): they are counted, compared, printed and written to files like any other byte, as in Python, Swift or Go.
@@ -32,12 +26,6 @@ let s = "a\0b"
 print(s.len())
 print(s.byteAt(1))
 print(s == "a")
-```
-
-```text
-3
-0
-false
 ```
 
 ## Indexing and slicing
@@ -52,13 +40,6 @@ print(word.get(1))
 print(word.get(10))
 ```
 
-```text
-L
-a
-e
-null
-```
-
 `slice(start, end)` returns the bytes from `start` up to, but not including, `end`. Negative positions count from the end, and positions past either end are clamped, as in Python's `s[start:end]`. `slice(start)` goes to the end of the string. `substring(start, length)` takes a length instead of an end position:
 
 ```les
@@ -68,14 +49,6 @@ print(path.slice(5))
 print(path.slice(-3))
 print(path.slice(5, -4))
 print(path.substring(5, 5))
-```
-
-```text
-docs
-guide.txt
-txt
-guide
-guide
 ```
 
 ## Searching
@@ -91,16 +64,6 @@ print(line.indexOf("dog"))
 print(line.count("the"))
 ```
 
-```text
-true
-true
-false
-5
-20
-null
-2
-```
-
 `indexOf` and `lastIndexOf` return an `int?`: the byte position of the first (or last) match, or `null` when there is none. Check for `null` before using the result:
 
 ```les
@@ -112,11 +75,6 @@ if at is null {
   print("user: ${email.slice(0, at)}")
   print("domain: ${email.slice(at + 1)}")
 }
-```
-
-```text
-user: ada
-domain: example.com
 ```
 
 `count` counts non-overlapping occurrences, so `"aaaa".count("aa")` is 2.
@@ -131,12 +89,6 @@ print("Hello, World".toLower())
 print("Émile".toUpper())
 ```
 
-```text
-HELLO, WORLD
-hello, world
-ÉMILE
-```
-
 `isDigit()`, `isAlpha()`, `isAlnum()` and `isSpace()` return `true` when the string is not empty and every byte is an ASCII digit, letter, letter or digit, or whitespace:
 
 ```les
@@ -146,15 +98,6 @@ print("abc".isAlpha())
 print("abc123".isAlnum())
 print(" \t\n".isSpace())
 print("".isDigit())
-```
-
-```text
-true
-false
-true
-true
-true
-false
 ```
 
 ## Trimming and padding
@@ -171,15 +114,6 @@ print("report.txt".removeSuffix(".txt"))
 print("report.txt".removeSuffix(".csv"))
 ```
 
-```text
-[padded]
-[padded   ]
-[   padded]
-1.2.0
-report
-report.txt
-```
-
 `padStart(width, pad)` and `padEnd(width, pad)` add copies of the first byte of `pad` until the string is `width` bytes long, which lines up columns. A string that is already long enough is returned unchanged. `repeat(n)` joins `n` copies of a string:
 
 ```les
@@ -187,13 +121,6 @@ print("7".padStart(3, "0"))
 print("Name".padEnd(8, ".") + "Ada")
 print("Age".padEnd(8, ".") + "36")
 print("=".repeat(11))
-```
-
-```text
-007
-Name....Ada
-Age.....36
-===========
 ```
 
 ## Splitting, joining and replacing
@@ -206,12 +133,6 @@ print("abc".split(""))
 print("first\nsecond\r\nthird\n".lines())
 ```
 
-```text
-["a", "b", "", "c"]
-["a", "b", "c"]
-["first", "second", "third"]
-```
-
 `join` is called on the separator and takes the list to join, the opposite way round from `split`:
 
 ```les
@@ -221,22 +142,11 @@ print(", ".join(["red", "green", "blue"]))
 print("".join(["no", "space"]))
 ```
 
-```text
-2026-12-06
-red, green, blue
-nospace
-```
-
 `replace(old, new)` replaces every occurrence:
 
 ```les
 print("a-b-c".replace("-", " + "))
 print("banana".replace("an", "AN"))
-```
-
-```text
-a + b + c
-bANANa
 ```
 
 ## Building strings
@@ -254,14 +164,6 @@ print(out.len())
 print(out.str())
 ```
 
-```text
-39
-Hello, Ada!
-Hello, Alan!
-Hello, Grace!
-
-```
-
 `append` and `appendLine` (which adds a `\n`) return the builder, so calls chain. `str()` returns the text so far, `len()` its length in bytes, `isEmpty()` whether it is empty, and `clear()` starts again. A `StringBuilder` is `Display`, so you can print or interpolate it directly.
 
 ## Interpolation
@@ -276,12 +178,6 @@ let note: str? = null
 print("${name} bought ${items} items for ${items * price}")
 print("note: ${note}, tags: ${["new", "sale"]}")
 print("Write \${name} to interpolate.")
-```
-
-```text
-Ada bought 3 items for 7.5
-note: null, tags: ["new", "sale"]
-Write ${name} to interpolate.
 ```
 
 Interpolation is also how you turn a number into a string: there is no `str(42)`, but `"${42}"` is the string `42`. A float shows the shortest text that reads back as the same number; see [Console Input and Output](/docs/guides/console-io#formatting-numbers).
@@ -304,16 +200,6 @@ print("2.5e3".parseFloat())
 print("abc".parseFloat())
 ```
 
-```text
-'42' -> 43
-' -7 ' -> -6
-'3.5' is not an integer
-'12abc' is not an integer
-'' is not an integer
-2500
-null
-```
-
 `toInt()` and `toFloat()` are the lenient versions, with C's `atoll` and `atof` behaviour: they read as many leading digits as they can and return `0` when there are none. Prefer `parseInt` and `parseFloat` for anything a user typed.
 
 ```les
@@ -321,13 +207,6 @@ print("42".toInt())
 print("42px".toInt())
 print("px".toInt())
 print("1.5kg".toFloat())
-```
-
-```text
-42
-42
-0
-1.5
 ```
 
 ## Bytes and characters
@@ -339,13 +218,6 @@ print("A".byteAt(0))
 print(ord("a"))
 print(chr(72) + chr(105))
 print(str.fromByte(33))
-```
-
-```text
-65
-97
-Hi
-!
 ```
 
 Together they let you work with character codes, for example to shift letters:
@@ -368,11 +240,6 @@ print(rot13("hello"))
 print(rot13(rot13("hello")))
 ```
 
-```text
-uryyb
-hello
-```
-
 ## Comparing
 
 `==` and `!=` compare the contents of two strings. `<`, `<=`, `>` and `>=` compare byte by byte, which puts ASCII text in dictionary order with every uppercase letter before every lowercase one. That is also the order `sort()` uses for a list of strings:
@@ -382,13 +249,6 @@ print("apple" == "apple")
 print("apple" < "banana")
 print("Zebra" < "apple")
 print(["pear", "Fig", "apple"].sorted())
-```
-
-```text
-true
-true
-true
-["Fig", "apple", "pear"]
 ```
 
 To compare without regard to case, compare `toLower()` versions of both strings.
@@ -407,15 +267,6 @@ for i in range(word.len()) {
 }
 ```
 
-```text
-104
-101
-121
-h
-e
-y
-```
-
 ## Strings are shared
 
 A `str` is an object, and assigning it or passing it to a function shares it rather than copying it. Every method on this page returns a new string and leaves the original alone, so sharing is invisible, with one exception: assigning to an index, `s[i] = "x"`, changes the string in place, and every variable that refers to it sees the change:
@@ -426,11 +277,6 @@ let alias = original
 original[0] = "b"
 print(original)
 print(alias)
-```
-
-```text
-bat
-bat
 ```
 
 Build a new string with `slice` and `+` when other code may hold the old one.

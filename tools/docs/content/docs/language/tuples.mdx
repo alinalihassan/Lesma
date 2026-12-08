@@ -21,12 +21,6 @@ print(entry[0])
 print(entry[2])
 ```
 
-```text
-7
-ana
-true
-```
-
 Elements are read with `[index]`, counting from 0. The index must be an integer literal, because each
 position can have a different type: `point[i]` with a variable `i` is an error
 (`Tuple index must be a non-negative integer literal`), and so is an index past the end
@@ -62,11 +56,6 @@ let first, _, _ = entry
 print(first)
 ```
 
-```text
-ana is 31, active: true
-ana
-```
-
 With the wrong number of names the compiler reports, for example,
 `Tuple has 3 elements but 2 names were given`.
 
@@ -93,10 +82,6 @@ let smallest, largest = minMax([3, 9, 1, 4])
 print("min ${smallest}, max ${largest}")
 ```
 
-```text
-min 1, max 9
-```
-
 A `for` loop takes each item apart the same way when you give it several names, one per element:
 
 ```les
@@ -104,11 +89,6 @@ let scores = [("ana", 3), ("bo", 5)]
 for name, score in scores {
   print("${name}: ${score}")
 }
-```
-
-```text
-ana: 3
-bo: 5
 ```
 
 Looping over a dict with two names visits its entries as `(key, value)` pairs, in insertion order,
@@ -119,11 +99,6 @@ let ages = {"ana": 31, "bo": 25}
 for name, age in ages {
   print("${name} is ${age}")
 }
-```
-
-```text
-ana is 31
-bo is 25
 ```
 
 ## Assigning several values at once
@@ -150,12 +125,6 @@ for _ in [1, 2, 3, 4, 5] {
 print(cur)
 ```
 
-```text
-2 1
-[30, 20, 10]
-8
-```
-
 The number of values must match the number of targets, and only `=` can assign several targets.
 
 ## Printing and comparing
@@ -170,12 +139,6 @@ print("entry: ${entry}")
 print([(1, 2), (3, 4)])
 ```
 
-```text
-("ana", 31, true)
-entry: ("ana", 31, true)
-[(1, 2), (3, 4)]
-```
-
 `==` and `!=` compare two tuples of the same size element by element, each pair as `==` would
 compare it (strings by content, class objects through their `==` operator or by identity):
 
@@ -183,11 +146,6 @@ compare it (strings by content, class objects through their `==` operator or by 
 let a = (1, "x")
 print(a == (1, "x"))
 print(a != (2, "x"))
-```
-
-```text
-true
-true
 ```
 
 Comparing tuples of different sizes, or elements that cannot be compared, is a compile error.
@@ -202,10 +160,6 @@ a new tuple and assign it to a `var`:
 var position = (0, 0)
 position = (position[0] + 1, position[1] + 2)
 print(position)
-```
-
-```text
-(1, 2)
 ```
 
 When the elements have meanings worth naming, or you need methods, a [class](/docs/language/classes)

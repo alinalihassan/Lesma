@@ -32,10 +32,6 @@ let b = slowFib(26) // runs at the same time
 print(await a + await b)
 ```
 
-```text
-196418
-```
-
 To run things in parallel, start them all first and `await` afterwards. `await slowFib(25)` on its own starts the function and waits for it straight away, so nothing overlaps.
 
 ```les
@@ -47,12 +43,6 @@ var tasks = [square(1), square(2), square(3)]
 for task in tasks {
   print(await task)
 }
-```
-
-```text
-1
-4
-9
 ```
 
 An async function without a return type works the same way; `await` then only waits. Methods can be async too:
@@ -73,10 +63,6 @@ class Inbox {
 let inbox = Inbox()
 await inbox.deliver("hello")
 print(inbox.messages.len())
-```
-
-```text
-1
 ```
 
 ## Where `await` is allowed
@@ -100,10 +86,6 @@ async func loadBoth() -> str {
 }
 
 print(await loadBoth())
-```
-
-```text
-item 1, item 2
 ```
 
 Awaiting a task a second time gives the same result again. Await every task you start: the program ends when its top-level code finishes, even if a task is still running.
@@ -130,12 +112,6 @@ print(await pending)
 print(pending.isDone())
 ```
 
-```text
-saved
-42
-true
-```
-
 ## Running a lambda as a task
 
 `thread.spawn` runs any function or lambda as a task, without declaring an async function:
@@ -145,10 +121,6 @@ import thread
 
 let task = thread.spawn(func() -> int => 6 * 7)
 print(await task)
-```
-
-```text
-42
 ```
 
 The task's type follows the lambda's result, as for an async function: a lambda without one gives a `Task<void>`.
@@ -164,11 +136,6 @@ let words = ["a", "bb", "ccc", "dddd"]
 let lengths = thread.parallelMap(words, func(s: str) -> int => s.len())
 print(lengths)
 print(thread.cpuCount() >= 1)
-```
-
-```text
-[1, 2, 3, 4]
-true
 ```
 
 `thread.cpuCount()` is the number of processors the program can use.
@@ -191,10 +158,6 @@ async func slowDouble(n: int) -> int {
 let a = slowDouble(1)
 let b = slowDouble(2)
 print(await a + await b)
-```
-
-```text
-6
 ```
 
 The `fs` module does this for you: its functions are async and run each file operation under `thread.blocking`. See [Files](/docs/guides/working-with-files#the-fs-module).
@@ -225,10 +188,6 @@ for worker in workers {
   await worker
 }
 print(hits.load())
-```
-
-```text
-4000
 ```
 
 | Method | What it does |
@@ -271,10 +230,6 @@ for worker in workers {
 print(account.balance)
 ```
 
-```text
-2000
-```
-
 `lock()`, `unlock()` and `tryLock()` (which takes the lock only if it is free and returns whether it did) are there for code that does not fit in a closure; pair `lock()` with `defer lock.unlock()`. Hold a lock briefly, and never across an `await`.
 
 ## Waiting for a change: `Condition`
@@ -304,10 +259,6 @@ lock.unlock()
 await worker
 ```
 
-```text
-done
-```
-
 For handing values from one task to another, a `Channel` does this for you.
 
 ## Passing values between tasks: `Channel`
@@ -328,12 +279,6 @@ for line in lines {
   print(line)
 }
 await producer
-```
-
-```text
-line 0
-line 1
-line 2
 ```
 
 | Method | What it does |

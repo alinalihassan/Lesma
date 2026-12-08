@@ -25,22 +25,11 @@ if text is null {
 file("greeting.txt").delete()
 ```
 
-```text
-2
-Hello from Lesma
-Second line
-
-```
-
 Because `text()` returns an optional, check it before you use it as a string. Inside the `else` branch the compiler knows `text` is a `str`. When a default value will do, `??` is shorter:
 
 ```les
 let config = file("missing.conf").text() ?? "verbose=false"
 print(config)
-```
-
-```text
-verbose=false
 ```
 
 ## Processing a file line by line
@@ -64,10 +53,6 @@ print("total: ${total}")
 file("sales.csv").delete()
 ```
 
-```text
-total: 245
-```
-
 ## Copying and deleting
 
 `file.write(path, source)` with a `file` as its second argument copies that file's contents to `path`, without reading them into a string first. If the source cannot be read, nothing happens. `delete()` removes a file:
@@ -80,11 +65,6 @@ print(file("backup.txt").text() ?? "no backup")
 file("original.txt").delete()
 file("backup.txt").delete()
 print(file("backup.txt").text() ?? "deleted")
-```
-
-```text
-keep me
-deleted
 ```
 
 <Callout type="info">
@@ -107,16 +87,6 @@ print(text ?? "")
 print(fs.exists("log.txt"))
 print(await fs.delete("log.txt"))
 print(fs.exists("log.txt"))
-```
-
-```text
-started
-working
-done
-
-true
-true
-false
 ```
 
 | Function | Result |
@@ -142,11 +112,6 @@ print(await b ?? "")
 
 await fs.delete("a.txt")
 await fs.delete("b.txt")
-```
-
-```text
-first file
-second file
 ```
 
 Use `file` for the occasional read at startup, and `fs` in async code or when you have many files to handle.

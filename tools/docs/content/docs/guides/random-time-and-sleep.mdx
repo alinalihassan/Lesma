@@ -16,13 +16,7 @@ print(random(10, 1) >= 1)
 print(random(4, 4))
 ```
 
-```text
-You rolled 3
-true
-4
-```
-
-The first line varies from run to run.
+The roll varies from run to run.
 
 The generator is seeded from the clock once, on the first call, so consecutive calls give different numbers:
 
@@ -32,10 +26,6 @@ for i in range(5) {
   rolls.push(random(1, 6))
 }
 print(rolls)
-```
-
-```text
-[4, 1, 6, 6, 2]
 ```
 
 The seed is the time in whole seconds, so two runs started within the same second produce the same sequence.
@@ -52,11 +42,6 @@ print("Unix time: ${now}")
 print("Days since 1970: ${now / 86400}")
 ```
 
-```text
-Unix time: 1796586204
-Days since 1970: 20793
-```
-
 The output depends on when you run it. Subtracting two readings measures elapsed time in whole seconds.
 
 ## Sleeping
@@ -71,12 +56,6 @@ sleep(0.5)
 print("half a second later")
 sleep(1)
 print("and another second")
-```
-
-```text
-waiting...
-half a second later
-and another second
 ```
 
 `sleep` holds the thread that calls it. Inside an `async` function, wrap it in `thread.blocking` so other tasks keep running while it waits; see [Async and Threads](/docs/guides/threads#waiting-for-something-outside-the-program).

@@ -23,11 +23,6 @@ print(abs(-5) as int)
 print(chr(toupper(ord("q") as int32) as int))
 ```
 
-```text
-5
-Q
-```
-
 Functions from the C standard library (`libc`, and `libm` for maths) are always available. Nothing
 checks your declaration against the real C prototype: if the types do not match, the call passes
 the wrong bits and the result is garbage or a crash. Get the prototype from the C header or man
@@ -99,12 +94,6 @@ print(strlen(word.cstr()))
 print(env("LESMA_SURELY_UNSET") ?? "not set")
 ```
 
-```text
-5
-5
-not set
-```
-
 `cstr` and `.cstr()` are only for calling C; the rest of the standard library takes and returns
 `str`.
 
@@ -118,10 +107,6 @@ func extern printf(fmt: cstr, ...) -> int32
 let count = 1234567890123
 let name = "lesma"
 printf("%lld items, %s, %s, %.3f\n", count, "ok", name, 2.5)
-```
-
-```text
-1234567890123 items, ok, lesma, 2.500
 ```
 
 The format must match what you pass: Lesma's `int` is `%lld` (64-bit), `float` is `%f` (a
@@ -172,11 +157,6 @@ let pp: **int = &p
 print(**pp)
 ```
 
-```text
-10
-10
-```
-
 The usual use of `&x` is a C function that returns a second result through a pointer argument:
 
 ```les
@@ -191,10 +171,6 @@ func parseHex(text: str) -> (int, int) {
 
 let value, used = parseHex("ff zz")
 print("${value}, read ${used} characters")
-```
-
-```text
-255, read 2 characters
 ```
 
 `strtol` stores a `char *` into `end`; it is declared `*int` here because only the address is
@@ -228,10 +204,6 @@ print(total)
 free(block)
 ```
 
-```text
-14
-```
-
 A pointer compares with `0` to test for null (`p == 0`, `p as int == 0`), and `0 as *int8` is a null
 pointer to pass to C.
 
@@ -260,10 +232,6 @@ func byByte(a: *int8, b: *int8) -> int32 {
 var word = "dbca"
 qsort(word.cstr() as *int8, word.len(), 1, byByte)
 print(word)
-```
-
-```text
-abcd
 ```
 
 The callback's parameter and return types must match what C passes and expects, here two

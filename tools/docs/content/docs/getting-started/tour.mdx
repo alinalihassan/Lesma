@@ -20,10 +20,6 @@ func greet(name: str) {
 }
 ```
 
-```text
-Hello, world!
-```
-
 `print` and the rest of the prelude (`range`, `list`, `dict`, `str`, `input`, ...) are available
 without an import.
 
@@ -39,10 +35,6 @@ year += 7
 let ratio: float = 0.75
 
 print("${language} in ${year}, ratio ${ratio}")
-```
-
-```text
-Lesma in 2026, ratio 0.75
 ```
 
 A `let` list or dict cannot be changed either: `push` on it is a compile error. Use `var` for
@@ -67,14 +59,6 @@ print(2 ** 10)
 print(7 / 2)
 ```
 
-```text
-3.5
-200
-3
-1024
-3
-```
-
 Dividing two `int`s gives an `int`. See [Types](/docs/language/types) and
 [Literals & Expressions](/docs/language/literals).
 
@@ -92,14 +76,6 @@ print("${text.len()} bytes")
 
 let port = "8080".parseInt() ?? 0
 print(port + 1)
-```
-
-```text
-HELLO, WORLD
-Hello, Lesma
-["Hello", "World"]
-12 bytes
-8081
 ```
 
 `parseInt` returns `int?` because the text may not be a number; `??` supplies a fallback. See
@@ -126,12 +102,6 @@ let quotient, remainder = divide(17, 5)
 print("17 = 5 * ${quotient} + ${remainder}")
 ```
 
-```text
-Hello, Ada!
-Hi, Alan!
-17 = 5 * 3 + 2
-```
-
 Functions are values. A lambda is written `func(params) -> type => expression` (or with a block
 body), and it captures the variables it uses.
 
@@ -145,11 +115,6 @@ print(applyTwice(func(n: int) -> int => n + step, 1))
 
 let squares = [1, 2, 3, 4].map(func(n: int) -> int => n * n)
 print(squares)
-```
-
-```text
-21
-[1, 4, 9, 16]
 ```
 
 See [Functions](/docs/language/functions).
@@ -180,14 +145,6 @@ while n != 1 {
 print("27 reaches 1 in ${steps} steps")
 ```
 
-```text
-1
-2
-4
-5
-27 reaches 1 in 111 steps
-```
-
 Lesma also has `break`, `defer` and the logical operators `and`, `or` and `not`. See
 [Control Flow](/docs/language/control-flow).
 
@@ -208,15 +165,6 @@ for name in ages {
   print("${name} is ${ages[name]}")
 }
 print(ages.get("bob") ?? 0)
-```
-
-```text
-[2, 3, 5, 7]
-[3, 5, 7]
-ada is 36
-alan is 41
-grace is 85
-0
 ```
 
 Iterating a dict visits its keys in insertion order. See [Collections](/docs/guides/collections).
@@ -251,11 +199,6 @@ var counter = Counter()
 counter.increment()
 counter.increment()
 print(counter.count)
-```
-
-```text
-5
-2
 ```
 
 A subclass names its parent after `:`. Its `new` calls the parent's with `super.new(...)`, and
@@ -295,11 +238,6 @@ for shape in shapes {
 }
 ```
 
-```text
-dot with area 0
-rect with area 6
-```
-
 Objects are reference counted and freed as soon as the last reference goes away; there is no garbage
 collector. See [Classes](/docs/language/classes).
 
@@ -334,13 +272,6 @@ let message = match status {
   else => "Unknown"
 }
 print(message)
-```
-
-```text
-3.14159
-6
-0
-Not Found
 ```
 
 See [Enums](/docs/language/enums).
@@ -381,13 +312,6 @@ for input in ["8080", "http"] {
     Err(error) => print(error)
   }
 }
-```
-
-```text
-alan is at 1
--1
-port 8080
-not a number: http
 ```
 
 A union type such as `int | str` holds one of several types, and `is` narrows it the same way. See
@@ -451,13 +375,6 @@ stack.push("b")
 print(stack.pop() ?? "empty")
 ```
 
-```text
-Hello, Rex
-9
-pear
-b
-```
-
 Generic code is compiled separately for each set of type arguments, so it runs as fast as code
 written for one type. See [Traits & Generics](/docs/language/traits-generics).
 
@@ -474,12 +391,6 @@ from math import floor, ceil
 print(math.round(2.6))
 print(floor(2.6))
 print(ceil(2.1))
-```
-
-```text
-3
-2
-3
 ```
 
 To split a program across files, `import "shapes.les"` loads a file relative to the importing one.
@@ -507,10 +418,6 @@ async func fibTask(n: int) -> int {
 let a = fibTask(25)
 let b = fibTask(26)
 print(await a + await b)
-```
-
-```text
-196418
 ```
 
 The `thread` module adds `spawn`, channels, mutexes and atomics. See

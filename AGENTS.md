@@ -325,7 +325,7 @@ Fumadocs (Vite + React Router, prerendered SPA). Content is MDX under `content/d
 - The home page (`app/routes/home.tsx`) shows the programs in `content/home/*.mdx` (a second collection, one code block per file), so they are highlighted, runnable and checked like the docs'.
 - **Deploy:** `.github/workflows/docs.yaml` builds the web compiler and the site and deploys `build/client` to Cloudflare as a static-assets-only Worker (`tools/docs/wrangler.jsonc`) on every push to `main`, so the site documents the last release (pushes to `dev` build and check it without deploying); pull requests touching the site get a preview version. No server: the playground's language server runs in the page too. Cloudflare takes files of at most 25 MiB, which is why the page loads `lesma.wasm.gz`. `ci.yaml` runs `check-examples.py` against the Release build, and `docs.yaml` with the compiler for the web (`--wasm`).
 - Colors are Fumadocs' variables overridden in `app/app.css`: the logo's teal as the only accent.
-- Writing: plain second person, short pages that lead with what the reader learns, small examples with their real output in a ```` ```text ```` block, tables for reference material, no `category` frontmatter. Users never see `cstr` outside the FFI page.
+- Writing: plain second person, short pages that lead with what the reader learns, small examples without their output (the Run button shows it; only programs that cannot run, such as compile errors, show what they print in a ```` ```text ```` block), tables for reference material, no `category` frontmatter. Users never see `cstr` outside the FFI page.
 
 ## Testing on Linux from macOS
 

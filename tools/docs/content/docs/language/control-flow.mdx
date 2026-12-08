@@ -25,12 +25,6 @@ print(describe(12))
 print(describe(25))
 ```
 
-```text
-freezing
-cool
-warm
-```
-
 The condition must be a `bool`. Lesma does not treat `0`, an empty string or `null` as false, so `if count { ... }` is rejected with "Condition must be Bool, got int"; write `if count != 0`.
 
 `if` is a statement, not an expression: `let x = if a { 1 } else { 2 }` does not compile. Use a [`match`](#match) or assign in each branch instead.
@@ -48,13 +42,6 @@ while remaining > 0 {
   remaining -= 1
 }
 print("liftoff")
-```
-
-```text
-3...
-2...
-1...
-liftoff
 ```
 
 Use `while true { ... }` with a `break` for a loop whose exit is in the middle.
@@ -75,16 +62,6 @@ print("--")
 for i in range(10, 0, -4) {
   print(i)
 }
-```
-
-```text
-0
-1
-2
---
-10
-6
-2
 ```
 
 | Call | Values |
@@ -113,16 +90,6 @@ for byte in "hi" {
 }
 ```
 
-```text
-C
-Rust
-Lesma
-ada is 36
-alan is 41
-104
-105
-```
-
 Your own classes can be used in a `for` loop by implementing the `Iterable` trait ([Traits and Generics](/docs/language/traits-generics)).
 
 ### Taking items apart
@@ -138,13 +105,6 @@ let ages = {"ada": 36, "alan": 41}
 for name, age in ages {
   print("${name} is ${age}")
 }
-```
-
-```text
-ana: 3
-bo: 5
-ada is 36
-alan is 41
 ```
 
 ## `break` and `continue`
@@ -164,10 +124,6 @@ for n in numbers {
   total += n
 }
 print(total)
-```
-
-```text
-23
 ```
 
 To leave several nested loops at once, put them in a function and `return` from it.
@@ -190,11 +146,6 @@ print(status(404))
 print(status(418))
 ```
 
-```text
-Not Found
-Unknown
-```
-
 A `match` is an expression: it has the value of the arm that ran, so you can return it, assign it or pass it along. Used as a statement, its arms can be calls such as `print(...)`. An arm whose body is a block evaluates to the block's last expression:
 
 ```les
@@ -214,12 +165,6 @@ let kind = match day % 2 {
   else => "odd"
 }
 print(kind)
-```
-
-```text
-Saturday
-checking an even day
-even
 ```
 
 An arm can also leave instead of producing a value: an `exit(...)` call, or a block whose every path ends in `return`, `break` or `continue`. Such an arm has no value, so only the other arms decide the match's type:
@@ -250,15 +195,6 @@ for n in range(5) {
 }
 ```
 
-```text
-ok
-not found, giving up
-missing
-even 0
-even 2
-even 4
-```
-
 Patterns can be values or enum variants. A value arm matches when the subject `==` the value: integer, float, `bool` and string literals (a negative number such as `-1` works too), tuples, list and dict literals (compared by value, so `[1, 2]` matches a list holding 1 then 2), and on a union or an optional, `null` or a value of one of its member types. A string arm matches when the text is equal. On an enum, an arm names a variant and binds its payload to new names. A match over an enum must handle every variant or have an `else` arm; a missing one is a compile error ("Non-exhaustive match; missing variant Rect"):
 
 ```les
@@ -281,12 +217,6 @@ print(area(Shape.Rect(2.0, 3.0)))
 print(area(Shape.Empty))
 ```
 
-```text
-3.14159
-6
-0
-```
-
 A match on any other type needs an `else` arm, even when the listed values cover every case ("Non-exhaustive match requires an else arm"). Each arm lists one pattern. [Enums](/docs/language/enums) has more on payloads, `Result` and variant shorthand.
 
 Matching a `str` compares its content with each literal:
@@ -302,11 +232,6 @@ func greet(language: str) -> str {
 
 print(greet("fr"))
 print(greet("de"))
-```
-
-```text
-bonjour
-?
 ```
 
 On a union, an arm matches when the subject holds that type and that value:
@@ -327,13 +252,6 @@ print(describe(null))
 print(describe(7))
 ```
 
-```text
-the number zero
-the word zero
-nothing
-something else
-```
-
 ## `return` and `exit`
 
 `return` leaves the current function, with a value if the function declares a return type. Returning early from a branch keeps the main path of a function unindented:
@@ -349,11 +267,6 @@ func check(n: int) {
 
 check(-1)
 check(2)
-```
-
-```text
--1 is negative
-2 is fine
 ```
 
 A function with a return type must return a value on every path, or the compiler reports "Non-void function may reach end without returning".
@@ -381,15 +294,6 @@ process("report.txt", 120)
 process("notes.txt", 0)
 ```
 
-```text
-open report.txt
-process 120 bytes of report.txt
-close report.txt
-open notes.txt
-notes.txt is empty
-close notes.txt
-```
-
 The rules:
 
 - Deferred statements run in reverse order: the last one registered runs first.
@@ -406,12 +310,6 @@ func steps() {
 }
 
 steps()
-```
-
-```text
-body
-registered second, runs first
-registered first, runs last
 ```
 
 ## See also

@@ -40,10 +40,6 @@ let offset: int16 = -1200
 print("${count} ${ratio} ${level} ${offset}")
 ```
 
-```text
-42 0.25 200 -1200
-```
-
 A few rules worth knowing:
 
 - Integer division truncates toward zero: `7 / 2` is `3`, and `-7 / 2` is `-3`.
@@ -67,14 +63,6 @@ print(7 / 2.0)
 print(1.0 / 3.0)
 ```
 
-```text
--128
-0
-3
-3.5
-0.3333333333333333
-```
-
 ## Booleans
 
 `bool` has two values, `true` and `false`. Conditions in `if` and `while` must be a `bool`: Lesma does not treat `0`, `""` or `null` as false, so write the comparison out (`if count > 0`, not `if count`).
@@ -85,10 +73,6 @@ let isAdult = age >= 18
 let hasTicket = false
 
 print(isAdult and not hasTicket)
-```
-
-```text
-true
 ```
 
 ## Strings
@@ -102,12 +86,6 @@ let message = "Hello, " + language + "!"
 print(message)
 print("${language} has ${language.len()} letters")
 print(language.toUpper())
-```
-
-```text
-Hello, Lesma!
-Lesma has 5 letters
-LESMA
 ```
 
 `len()` counts bytes, so `"日本".len()` is `6`. Indexing a string (`text[0]`) gives a one-byte `str`, and a `for` loop over a string visits its bytes as `uint8` values. The [Strings guide](/docs/guides/strings) lists every method; [Literals and Operators](/docs/language/literals#strings) covers escapes and interpolation.
@@ -128,13 +106,6 @@ print(stars["Rust"])
 print(stars.get("Go"))
 ```
 
-```text
-["C", "Rust", "Lesma"]
-Lesma
-4
-null
-```
-
 The element types are inferred from a literal; an empty one needs an annotation (`var names: list<str> = []`). Reading past the end of a list stops the program with `Index out of range`, and reading a missing key with `stars["Go"]` stops it with `Key not found in dict`; `get` returns an optional instead, which is `null` when the index or key is missing. The [Collections guide](/docs/guides/collections) covers every method, and [Tuples](/docs/language/tuples) covers fixed groups of values like `(int, str)`.
 
 ## Optionals and null
@@ -151,11 +122,6 @@ func findUser(id: int) -> str? {
 
 print(findUser(1))
 print(findUser(2))
-```
-
-```text
-ada
-null
 ```
 
 You cannot use an optional as if it were the value inside it. Calling a method on a `str?` or doing arithmetic with an `int?` does not compile:
@@ -187,11 +153,6 @@ nickname ??= "anonymous"
 print(nickname)
 ```
 
-```text
-12 0
-anonymous
-```
-
 ### Check for null
 
 After you compare an optional with `null` (or test it with `is null`), the compiler narrows its type: inside the branch where it cannot be `null`, it is the plain type. When a branch ends with `return`, `break`, `continue` or `exit`, the narrowing carries on to the code after the `if`:
@@ -217,11 +178,6 @@ print(greet(1))
 print(greet(2))
 ```
 
-```text
-hello, ADA
-no user 2
-```
-
 `if name != null { ... }` and `if name is str { ... }` narrow the same way inside their block.
 
 Assigning a value narrows a local variable too: after `name = "ada"`, `name` is a `str` until it is assigned an optional or `null` again. After an `if`, a variable is narrowed when every path that reaches the code after it leaves it narrowed, so filling in a missing value works without a second variable:
@@ -242,12 +198,6 @@ func label(args: list<str>, given: str?) -> str {
 print(label([], "a"))
 print(label(["b"], null))
 print(label([], null))
-```
-
-```text
-A
-B
-nothing
 ```
 
 The same goes for unions: after `x = 5`, an `int | str` variable is an `int`. This applies to a function's own variables and parameters. A module variable is not narrowed by assigning it (any function you call may change it), and neither is a variable that a lambda assigns. In a loop, a variable the loop body assigns is not narrowed at the top of the body, since the body may have changed it on the previous pass.
@@ -280,12 +230,6 @@ for text in ["8080", "http", "70000"] {
 }
 ```
 
-```text
-port 8080
-error: not a number: http
-error: out of range: 70000
-```
-
 How narrowing works:
 
 - Inside `if x is T { ... }`, `x` has type `T`. `is not` narrows the other way.
@@ -304,14 +248,6 @@ for value in values {
     print("not a bool: ${port}")
   }
 }
-```
-
-```text
-8080
-not a bool: 8080
-http
-not a bool: http
-true
 ```
 
 If every member of a union is a class with a method of the same name and signature, you can call that method without narrowing:
@@ -333,11 +269,6 @@ let pets: list<Cat | Dog> = [Cat(), Dog()]
 for pet in pets {
   print(pet.sound())
 }
-```
-
-```text
-meow
-woof
 ```
 
 Fields work the same way: when every member class has a field of that name with the same type, you
@@ -362,11 +293,6 @@ for shape in shapes {
 }
 ```
 
-```text
-CIRCLE: 0
-SQUARE: 4
-```
-
 [Enums](/docs/language/enums) with payloads are the other way to model "one of several shapes", and `match` checks that you handled every variant.
 
 ## `any`
@@ -385,12 +311,6 @@ for value in values {
     print("something else")
   }
 }
-```
-
-```text
-int: 42
-str: hello
-something else
 ```
 
 Unlike a union, `is` does not narrow an `any`: you still write `value as int`. A cast to the wrong type stops the program with `Runtime cast from any failed`. Prefer a union or a [trait](/docs/language/traits-generics) when you know the possible types; `any` is for values that really can be anything, such as parsed JSON.
@@ -429,13 +349,6 @@ print(area(Square(2.0)))
 print(shout("hey"))
 ```
 
-```text
-7
-3.14159
-4
-HEY
-```
-
 An alias can refer to itself, which is how recursive data is described: `type Json = null | bool | float | str | list<Json> | dict<str, Json>`. Aliases can be exported like other top-level declarations ([Modules](/docs/language/modules)).
 
 ## Converting with `as`
@@ -463,15 +376,6 @@ print(-1 as uint8)
 
 let level: uint8 = 200
 print(level as int + 100)
-```
-
-```text
-3.5
-3
--3
-44
-255
-300
 ```
 
 | Conversion | What happens |
@@ -502,13 +406,6 @@ print(maybe is null)
 print(mixed is str)
 print(anything is float)
 print(anything is not int)
-```
-
-```text
-false
-true
-true
-true
 ```
 
 ## See also
