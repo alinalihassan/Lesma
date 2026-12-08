@@ -6,6 +6,12 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(__linux__)
+#include <malloc.h>
+#endif
+
 #include <hwy/highway.h>
 
 namespace {
@@ -84,6 +90,18 @@ extern "C" void __lesma_rt_str_destroy_slab(void* payload) noexcept {
 extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
   char* raw = static_cast<char*>(payload) - sizeof(LesmaArcHeader);
   std::free(raw);
+}
+
+// The bytes malloc really gave a block (its size class), or 0 when the C library cannot say.
+inline auto allocatedBytes(void* block) noexcept -> size_t {
+#if defined(__APPLE__)
+  return malloc_size(block);
+#elif defined(__linux__)
+  return malloc_usable_size(block);
+#else
+  (void)block;
+  return 0U;
+#endif
 }
 
 inline auto allocSmallStrSlab() noexcept -> char* {
@@ -302,6 +320,67 @@ auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t 
     std::memcpy(outBytes + nA, b, static_cast<size_t>(nB));
   }
   return s;
+}
+
+auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> void* {
+  // `s = s + t` where the caller holds the only reference to `s` and gives it up: grow `s`
+  // in place instead of copying it into a new string, so building a string piece by piece is
+  // linear (the block doubles when it is full). Returns the string that now owns the text,
+  // with the caller's one reference.
+  auto* old = static_cast<LesmaStrPayload*>(oldStr);
+  const auto* rhs = static_cast<const LesmaStrPayload*>(rhsStr);
+  const size_t aLen = old->length > 0 ? static_cast<size_t>(old->length) : 0U;
+  const size_t bLen = rhs->length > 0 ? static_cast<size_t>(rhs->length) : 0U;
+  constexpr size_t FIXED = sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload);
+  char* raw = static_cast<char*>(oldStr) - sizeof(LesmaArcHeader);
+  auto* hdr = reinterpret_cast<LesmaArcHeader*>(raw);
+  const size_t needed = FIXED + aLen + bLen + 1U;
+  const bool inlineBytes = old->storage == raw + FIXED;
+  const bool heap = hdr->destroyFn == &__lesma_rt_str_destroy_heap;
+  const bool slab = hdr->destroyFn == &__lesma_rt_str_destroy_slab;
+  if (inlineBytes && (heap || (slab && needed <= STR_SLAB_SLOT_BYTES))) {
+    // `s + s` and `s + s.slice(...)`-like operands may point into the block that moves.
+    const char* b = rhs->storage;
+    const bool inside = b >= old->storage && b <= old->storage + aLen;
+    const size_t bOffset = inside ? static_cast<size_t>(b - old->storage) : 0U;
+    if (heap) {
+      const size_t capacity = allocatedBytes(raw);
+      if (needed > capacity) {
+        const size_t grown = capacity * 2U;
+        raw = static_cast<char*>(std::realloc(raw, needed > grown ? needed : grown));
+        old = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
+        old->storage = raw + FIXED;
+      }
+    }
+    if (inside) {
+      b = old->storage + bOffset;
+    }
+    if (bLen > 0U) {
+      std::memcpy(old->storage + aLen, b, bLen);
+    }
+    old->length = static_cast<int64_t>(aLen + bLen);
+    old->storage[aLen + bLen] = '\0';
+    return old;
+  }
+  // Any other string (a literal's, one with separate storage): its text moves to a block of the
+  // runtime's, which later appends grow, and the old string is destroyed (its count is 1).
+  raw = static_cast<char*>(std::malloc(needed));
+  auto* fresh = reinterpret_cast<LesmaArcHeader*>(raw);
+  fresh->refCount = 1;
+  fresh->destroyFn = &__lesma_rt_str_destroy_heap;
+  auto* out = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
+  out->vtable = old->vtable;
+  out->storage = raw + FIXED;
+  out->length = static_cast<int64_t>(aLen + bLen);
+  if (aLen > 0U) {
+    std::memcpy(out->storage, old->storage, aLen);
+  }
+  if (bLen > 0U) {
+    std::memcpy(out->storage + aLen, rhs->storage, bLen);
+  }
+  out->storage[aLen + bLen] = '\0';
+  hdr->destroyFn(oldStr);
+  return out;
 }
 
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void* {

@@ -12,7 +12,9 @@ namespace lesma {
 /// 1. Inlines trivial `__lesma_arc_release_storage_*` wrappers and promotes locals to SSA.
 /// 2. Eliminates redundant same-block `__lesma_arc_retain(p)` + `__lesma_arc_release(p)` pairs
 ///    when no intervening instruction can release an object or mutate refcounts.
-/// 3. Moves the retain/release of reference variables assigned in a loop to the loop's exits
+/// 3. Appends to a string in place when `s + t` is followed by the release of a uniquely
+///    referenced `s` (see appendToUniqueStrings).
+/// 4. Moves the retain/release of reference variables assigned in a loop to the loop's exits
 ///    when nothing in the loop can release an object (see borrowLoopCarriedReferences).
 class LesmaArcCallOptPass : public llvm::PassInfoMixin<LesmaArcCallOptPass> {
 public:
@@ -27,6 +29,11 @@ private:
   static auto isBorrowedInLoop(llvm::Value* value, const llvm::PHINode* variable,
                                const llvm::Loop& loop) -> bool;
   auto borrowLoopCarriedReferences(llvm::Function& fn) -> bool;
+  static auto isStrConcatCall(const llvm::Instruction& inst) -> bool;
+  /// Whether \p a and \p b are one value, or two reads of one field or variable in a block.
+  static auto isSameReference(llvm::Value* a, llvm::Value* b) -> bool;
+  /// Appends in place where `s + t` is followed by the release of a uniquely referenced `s`.
+  static auto appendToUniqueStrings(llvm::Function& fn) -> bool;
 
   llvm::DenseMap<const llvm::Function*, bool> cannotRelease;
 };

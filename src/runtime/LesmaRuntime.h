@@ -35,6 +35,7 @@ auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t;
 auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t bLen,
                             void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_append_unique(void* oldStr, const void* rhsStr) noexcept -> void*;
 auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void*;
 auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
                             void* destroyFn) noexcept -> void*;

@@ -14,6 +14,7 @@
 #include <llvm/IR/Dominators.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Instructions.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/MDBuilder.h>
@@ -21,6 +22,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Value.h>
 #include <llvm/Support/Casting.h>
+#include <llvm/TargetParser/Triple.h>
 #include <llvm/Analysis/CFG.h>
 #include <llvm/Transforms/Scalar/SROA.h>
 #include <llvm/Transforms/Utils/BasicBlockUtils.h>
@@ -924,24 +926,168 @@ auto LesmaArcCallOptPass::borrowLoopCarriedReferences(llvm::Function& fn) -> boo
   return changed;
 }
 
+auto LesmaArcCallOptPass::isStrConcatCall(const llvm::Instruction& inst) -> bool {
+  const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
+  if (call == nullptr || call->arg_size() != 2U || !call->getType()->isPointerTy()) {
+    return false;
+  }
+  const llvm::Function* callee = call->getCalledFunction();
+  return callee != nullptr && callee->getName().starts_with("&base=>str::__operator_plus:");
+}
+
+auto LesmaArcCallOptPass::isSameReference(llvm::Value* a, llvm::Value* b) -> bool {
+  a = a->stripPointerCasts();
+  b = b->stripPointerCasts();
+  if (a == b) {
+    return true;
+  }
+  // Two reads of one field or module variable (the operand, then the value an assignment
+  // releases): the caller checks that nothing is stored between them.
+  auto* loadA = llvm::dyn_cast<llvm::LoadInst>(a);
+  auto* loadB = llvm::dyn_cast<llvm::LoadInst>(b);
+  if (loadA == nullptr || loadB == nullptr || loadA->isVolatile() || loadB->isVolatile() ||
+      loadA->getParent() != loadB->getParent()) {
+    return false;
+  }
+  llvm::Value* fromA = loadA->getPointerOperand()->stripPointerCasts();
+  llvm::Value* fromB = loadB->getPointerOperand()->stripPointerCasts();
+  if (fromA == fromB) {
+    return true;
+  }
+  auto* gepA = llvm::dyn_cast<llvm::GetElementPtrInst>(fromA);
+  auto* gepB = llvm::dyn_cast<llvm::GetElementPtrInst>(fromB);
+  return gepA != nullptr && gepB != nullptr && gepA->isIdenticalTo(gepB);
+}
+
+auto LesmaArcCallOptPass::appendToUniqueStrings(llvm::Function& fn) -> bool {
+  // `s = s + t`, `s += t` and the temporaries of `a + b + c`: the left string is released right
+  // after the concatenation. When this code holds its only reference (count 1), nobody can see
+  // the string change, so the runtime appends to it in place (growing its block geometrically)
+  // instead of copying it: a string built piece by piece costs linear, not quadratic, time.
+  // CPython does the same for `s += t`.
+  struct Append {
+    llvm::CallBase* concat;
+    llvm::CallBase* release;
+  };
+  llvm::SmallVector<Append, 4> appends;
+  for (llvm::BasicBlock& bb : fn) {
+    for (llvm::Instruction& inst : bb) {
+      if (!isArcReleaseCall(inst)) {
+        continue;
+      }
+      auto* release = llvm::cast<llvm::CallBase>(&inst);
+      llvm::Value* released = release->getArgOperand(0)->stripPointerCasts();
+      // Back to the concatenation: only the release of its right operand, and the read of the
+      // value being released, may lie between.
+      llvm::CallBase* concat = nullptr;
+      llvm::SmallVector<llvm::Value*, 2> releasedBetween;
+      for (llvm::Instruction* at = release->getPrevNode(); at != nullptr; at = at->getPrevNode()) {
+        if (isStrConcatCall(*at)) {
+          concat = llvm::cast<llvm::CallBase>(at);
+          break;
+        }
+        if (isArcReleaseCall(*at)) {
+          releasedBetween.push_back(llvm::cast<llvm::CallBase>(at)->getArgOperand(0));
+          continue;
+        }
+        if (at == released) {
+          continue;
+        }
+        if (llvm::isa<llvm::CallBase>(at) || llvm::isa<llvm::LoadInst>(at) ||
+            llvm::isa<llvm::StoreInst>(at) || at->mayHaveSideEffects() ||
+            llvm::is_contained(at->operand_values(), released)) {
+          break;
+        }
+      }
+      if (concat == nullptr || concat == released ||
+          !isSameReference(concat->getArgOperand(0), released)) {
+        continue;
+      }
+      llvm::Value* left = concat->getArgOperand(0)->stripPointerCasts();
+      llvm::Value* right = concat->getArgOperand(1)->stripPointerCasts();
+      if (llvm::any_of(releasedBetween, [&](llvm::Value* value) -> bool {
+            return value->stripPointerCasts() != right || isSameReference(value, left);
+          })) {
+        continue;
+      }
+      if (left != released) {
+        // Read twice: nothing between the first read and the concatenation may store.
+        bool unchanged = false;
+        for (llvm::Instruction* at = concat->getPrevNode(); at != nullptr; at = at->getPrevNode()) {
+          if (at == left) {
+            unchanged = true;
+            break;
+          }
+          if (llvm::isa<llvm::StoreInst>(at) ||
+              (llvm::isa<llvm::CallBase>(at) &&
+               !isPureAllocOrReadOnlyCall(llvm::cast<llvm::CallBase>(at)))) {
+            break;
+          }
+        }
+        if (!unchanged) {
+          continue;
+        }
+      }
+      if (llvm::any_of(appends, [&](const Append& a) -> bool { return a.concat == concat; })) {
+        continue;
+      }
+      appends.push_back({.concat = concat, .release = release});
+    }
+  }
+  if (appends.empty()) {
+    return false;
+  }
+  llvm::Module& mod = *fn.getParent();
+  llvm::LLVMContext& ctx = fn.getContext();
+  auto* ptrTy = llvm::PointerType::getUnqual(ctx);
+  llvm::FunctionCallee appendFn = mod.getOrInsertFunction(
+      "__lesma_rt_str_append_unique", llvm::FunctionType::get(ptrTy, {ptrTy, ptrTy}, false));
+  if (auto* decl = llvm::dyn_cast<llvm::Function>(appendFn.getCallee())) {
+    decl->addFnAttr(llvm::Attribute::NoUnwind);
+    decl->addFnAttr(llvm::Attribute::WillReturn);
+  }
+  for (const Append& append : appends) {
+    llvm::CallBase* concat = append.concat;
+    llvm::Value* left = concat->getArgOperand(0);
+    llvm::IRBuilder<> builder(concat);
+    llvm::Value* countSlot =
+        builder.CreateInBoundsGEP(builder.getInt8Ty(), left, builder.getInt64(-ARC_HEADER_BYTES));
+    llvm::Value* unique = builder.CreateICmpEQ(builder.CreateLoad(builder.getInt64Ty(), countSlot),
+                                               builder.getInt64(1), "str.append.unique");
+    llvm::Instruction* thenTerm = nullptr;
+    llvm::Instruction* elseTerm = nullptr;
+    llvm::SplitBlockAndInsertIfThenElse(unique, concat->getIterator(), &thenTerm, &elseTerm);
+    builder.SetInsertPoint(thenTerm);
+    llvm::CallInst* appended =
+        builder.CreateCall(appendFn, {left, concat->getArgOperand(1)}, "str.appended");
+    llvm::BasicBlock* tail = concat->getParent();
+    concat->moveBefore(elseTerm->getIterator());
+    append.release->moveBefore(elseTerm->getIterator());
+    append.release->setArgOperand(0, left);
+    auto* merged = llvm::PHINode::Create(ptrTy, 2U, "str.concat", tail->begin());
+    concat->replaceAllUsesWith(merged);
+    merged->addIncoming(appended, thenTerm->getParent());
+    merged->addIncoming(concat, elseTerm->getParent());
+  }
+  return true;
+}
+
 auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*mam*/)
     -> llvm::PreservedAnalyses {
-  // Fast exit: neither local retain/release pair elimination nor read-only loop ARC elision can
-  // trigger without at least one `__lesma_arc_retain` call in the module.
-  llvm::Function* retainFn = mod.getFunction("__lesma_arc_retain");
-  if (retainFn == nullptr || retainFn->use_empty()) {
-    return llvm::PreservedAnalyses::all();
-  }
-  // Collect only the functions that actually call `__lesma_arc_retain` (O(retain calls)).
-  llvm::SmallPtrSet<llvm::Function*, 8> targetFns;
-  for (llvm::User* u : retainFn->users()) {
-    if (auto* cb = llvm::dyn_cast<llvm::CallBase>(u);
-        cb != nullptr && cb->getCalledFunction() == retainFn) {
-      llvm::Function* parent = cb->getFunction();
-      if (parent != nullptr && !parent->isDeclaration() &&
-          parent->getName() != "__lesma_arc_retain" && parent->getName() != "__lesma_arc_release") {
-        targetFns.insert(parent);
-      }
+  // Only functions that call a retain/release helper have anything to do here.
+  // In address order they would differ from run to run, and with them the IR.
+  llvm::SmallVector<llvm::Function*, 16> targetFns;
+  bool const hasRuntime = !llvm::Triple(mod.getTargetTriple()).isWasm();
+  for (llvm::Function& fn : mod) {
+    if (fn.isDeclaration() || fn.getName() == "__lesma_arc_retain" ||
+        fn.getName() == "__lesma_arc_release") {
+      continue;
+    }
+    bool const usesArc = llvm::any_of(llvm::instructions(fn), [](const llvm::Instruction& inst) {
+      return isArcRetainCall(inst) || isArcReleaseCall(inst);
+    });
+    if (usesArc) {
+      targetFns.push_back(&fn);
     }
   }
   if (targetFns.empty()) {
@@ -996,6 +1142,9 @@ auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*
       // Proceed to local pair / loop checks even if no allocas were promoted.
     }
     // 3. Eliminate redundant retain/release pairs and read-only for-in loop ARC traffic.
+    if (hasRuntime && appendToUniqueStrings(*fn)) {
+      changed = true;
+    }
     if (eliminateLocalArcPairs(*fn)) {
       changed = true;
     }

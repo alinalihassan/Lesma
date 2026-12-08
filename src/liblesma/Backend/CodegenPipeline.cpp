@@ -45,6 +45,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/Archive.h>
 #include <llvm/Object/ObjectFile.h>
 #include <llvm/Pass.h>
 #include <llvm/Passes/OptimizationLevel.h>
@@ -408,6 +409,7 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_str_new", &__lesma_rt_str_new);
   registerRt("__lesma_rt_str_concat2", &__lesma_rt_str_concat2);
   registerRt("__lesma_rt_str_from_i64", &__lesma_rt_str_from_i64);
+  registerRt("__lesma_rt_str_append_unique", &__lesma_rt_str_append_unique);
   registerRt("__lesma_rt_str_lit_i64", &__lesma_rt_str_lit_i64);
   registerRt("__lesma_rt_str_join", &__lesma_rt_str_join);
   registerRt("__lesma_rt_str_find_byte", &__lesma_rt_str_find_byte);
@@ -1100,10 +1102,37 @@ auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuf
     }
   }
   if (usesLesmaRt) {
-    // Ensure libc symbols used by `liblesma_rt.a` are present in the synthetic libSystem stub even
-    // when the user program's own object files did not reference them directly.
-    for (const char* sym : {"_malloc", "_free", "_memcpy", "_memcmp", "_memset", "_bzero"}) {
-      undefined.insert(sym);
+    // What the runtime library itself needs from libSystem (`malloc`, `realloc`, `malloc_size`),
+    // read from the archive so a new runtime function cannot leave the stub behind.
+    std::filesystem::path const rtPath = std::filesystem::path(runtimeLibraryDir()) / "liblesma_rt.a";
+    auto buffer = llvm::MemoryBuffer::getFile(rtPath.string());
+    if (!buffer) {
+      throw CodegenError({}, "Cannot read {}: {}", rtPath.string(), buffer.getError().message());
+    }
+    auto archive = llvm::object::Archive::create((*buffer)->getMemBufferRef());
+    if (!archive) {
+      throw CodegenError({}, "Cannot read {}: {}", rtPath.string(),
+                         llvm::toString(archive.takeError()));
+    }
+    llvm::Error err = llvm::Error::success();
+    for (const llvm::object::Archive::Child& child : (*archive)->children(err)) {
+      auto binary = child.getAsBinary();
+      if (!binary) {
+        llvm::consumeError(binary.takeError());
+        continue;
+      }
+      if (auto* member = llvm::dyn_cast<llvm::object::ObjectFile>(binary->get())) {
+        forEachObjectSymbol(*member, [&](llvm::StringRef name, bool isUndefined) {
+          if (isUndefined) {
+            undefined.insert(name.str());
+          } else {
+            defined.insert(name);
+          }
+        });
+      }
+    }
+    if (err) {
+      throw CodegenError({}, "Cannot read {}: {}", rtPath.string(), llvm::toString(std::move(err)));
     }
   }
   std::vector<std::string> exported;
