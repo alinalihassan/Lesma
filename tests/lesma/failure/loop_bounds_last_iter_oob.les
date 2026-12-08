@@ -1,0 +1,13 @@
+// Out-of-bounds access on the last iteration of a versioned loop must still trap at runtime.
+
+func fill(dst: list<float>, src: list<float>, base: int, n: int) {
+  var k = 0
+  while k < n {
+    dst[k] = src[base + k]
+    k += 1
+  }
+}
+
+var dst: list<float> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+var src: list<float> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+fill(dst, src, 0, 8)

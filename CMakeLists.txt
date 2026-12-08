@@ -273,6 +273,7 @@ set(COMMON_SOURCES
   src/liblesma/Backend/CodegenPipeline.cpp
   src/liblesma/Backend/CodegenObjects.cpp
   src/liblesma/Backend/LesmaArcOptPass.cpp
+  src/liblesma/Backend/LesmaLoopBoundsPass.cpp
   src/liblesma/Backend/CodegenBufferHelpers.cpp
   src/liblesma/Backend/CodegenTypesTraits.cpp
   src/liblesma/Backend/CodegenSpecialize.cpp

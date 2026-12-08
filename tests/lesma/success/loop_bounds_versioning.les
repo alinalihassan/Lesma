@@ -1,0 +1,83 @@
+// Exercise loop bounds hoisting and pointer-alias versioning across distinct and aliased lists,
+// positive/negative strides, single-iteration, and zero-iteration loops.
+
+func saxpy(dst: list<float>, a: list<float>, b: list<float>, base: int, n: int) {
+  var k = 0
+  while k < n {
+    dst[k] = a[k] * 2.0 + b[base + k]
+    k += 1
+  }
+}
+
+func reverseCopy(dst: list<int>, src: list<int>, n: int) {
+  var k = n - 1
+  while k >= 0 {
+    dst[k] = src[k] + 10
+    k -= 1
+  }
+}
+
+func stridedSum(xs: list<int>, count: int, stride: int) -> int {
+  var total = 0
+  var k = 0
+  while k < count {
+    total += xs[k * stride]
+    k += 1
+  }
+  return total
+}
+
+// 1. Distinct lists (fast vectorized no-alias path).
+var dst: list<float> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+var a: list<float> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+var b: list<float> = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0]
+saxpy(dst, a, b, 1, 8)
+if dst[0] != 22.0 or dst[7] != 106.0 {
+  exit(1)
+}
+
+// 2. Aliased lists with overlapping backward dependency (must take non-versioned fallback):
+//    dst and b are the same list, base = 0 vs dst[k] = a[k]*2 + dst[k+1] would differ if
+//    incorrectly assumed noalias when written sequentially with base = 0 or overlapping offset.
+var overlap: list<float> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+saxpy(overlap, overlap, overlap, 1, 8)
+// Sequential semantics: overlap[k] = overlap[k]*2 + overlap[k+1]
+// k=0: 2*1+2=4, k=1: 2*2+3=7, ..., k=7: 2*8+9=25
+if overlap[0] != 4.0 or overlap[1] != 7.0 or overlap[7] != 25.0 {
+  exit(2)
+}
+
+// Forward loop-carried alias (dst[k+1] reads value written at k on previous iteration):
+func prefixStep(buf: list<float>, n: int) {
+  var k = 1
+  while k < n {
+    buf[k] = buf[k] + buf[k - 1]
+    k += 1
+  }
+}
+var ps: list<float> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+prefixStep(ps, 8)
+if ps[7] != 36.0 {
+  exit(3)
+}
+
+// 3. Negative stride.
+var rsrc: list<int> = [1, 2, 3, 4, 5, 6, 7, 8]
+var rdst: list<int> = [0, 0, 0, 0, 0, 0, 0, 0]
+reverseCopy(rdst, rsrc, 8)
+if rdst[0] != 11 or rdst[7] != 18 {
+  exit(4)
+}
+
+// 4. Positive stride > 1.
+var st: list<int> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+if stridedSum(st, 4, 3) != 1 + 4 + 7 + 10 {
+  exit(5)
+}
+
+// 5. Single iteration (btc == 0) and zero iterations (must not trap even with out-of-range base).
+saxpy(dst, a, b, 0, 1)
+if dst[0] != 12.0 {
+  exit(6)
+}
+saxpy(dst, a, b, 999, 0)

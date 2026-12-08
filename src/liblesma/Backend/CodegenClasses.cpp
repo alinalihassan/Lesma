@@ -1035,7 +1035,28 @@ auto Codegen::emitClassInstanceDataField(Value* classStructSym, llvm::Value* obj
   auto* ptr = builder->CreateStructGEP(structTy->getLlvmType(), fieldBasePtr, structIdx);
   bool const isFunctionField = type->is(BaseType::TY_FUNCTION);
   if (!isAssignment && !isFunctionField) {
-    return std::make_unique<Value>("", type, loadStoredAggregateFieldValue(ptr, type));
+    llvm::Value* loaded = loadStoredAggregateFieldValue(ptr, type);
+    if (type->is(BaseType::TY_CLASS)) {
+      if (auto* loadInst = llvm::dyn_cast<llvm::LoadInst>(loaded);
+          loadInst != nullptr && loadInst->getType()->isPointerTy()) {
+        llvm::LLVMContext& ctx = theModule->getContext();
+        loadInst->setMetadata(llvm::LLVMContext::MD_nonnull, llvm::MDNode::get(ctx, {}));
+        loadInst->setMetadata(llvm::LLVMContext::MD_noundef, llvm::MDNode::get(ctx, {}));
+        loadInst->setMetadata(
+            llvm::LLVMContext::MD_align,
+            llvm::MDNode::get(ctx, {llvm::ConstantAsMetadata::get(builder->getInt64(8))}));
+        if (llvm::Type* clsLlvm = getOrCreateLlvmType(type);
+            clsLlvm != nullptr && clsLlvm->isSized()) {
+          uint64_t const sz = theModule->getDataLayout().getTypeAllocSize(clsLlvm).getFixedValue();
+          if (sz > 0U) {
+            loadInst->setMetadata(
+                llvm::LLVMContext::MD_dereferenceable,
+                llvm::MDNode::get(ctx, {llvm::ConstantAsMetadata::get(builder->getInt64(sz))}));
+          }
+        }
+      }
+    }
+    return std::make_unique<Value>("", type, loaded);
   }
   auto out = std::make_unique<Value>(
       "", isAssignment ? types.pointerTo(type, builder->getPtrTy()) : type, ptr);

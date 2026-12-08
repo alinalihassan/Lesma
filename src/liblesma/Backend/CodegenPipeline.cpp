@@ -108,6 +108,7 @@ LLD_HAS_DRIVER(wasm)
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Backend/LesmaArcOptPass.h"
+#include "liblesma/Backend/LesmaLoopBoundsPass.h"
 #include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
@@ -892,6 +893,16 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
   pb.registerFunctionAnalyses(fam);
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
+  if (!debugCoroutines && profile == BuildProfile::Release) {
+    pb.registerLateLoopOptimizationsEPCallback(
+        [](llvm::LoopPassManager& lpm, llvm::OptimizationLevel /*level*/) {
+          lpm.addPass(LesmaLoopBoundsPass());
+        });
+    pb.registerVectorizerStartEPCallback(
+        [](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel /*level*/) {
+          fpm.addPass(LesmaClearDeferredUnrollPass());
+        });
+  }
   // LLVM's standard pipeline: function simplification and CGSCC inlining (including the stdlib
   // functions imported available_externally), then loop and vectorization passes.
   if (!debugCoroutines && profile == BuildProfile::Release) {
