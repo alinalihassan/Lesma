@@ -1,0 +1,11 @@
+// An async `@main` function is awaited: the program's exit code is the task's result.
+async func double(n: int) -> int {
+  return n * 2
+}
+
+@main
+async func run() -> int {
+  let total = await double(21)
+  print("total ${total}")
+  return total - 42
+}

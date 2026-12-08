@@ -1,0 +1,5 @@
+// A `@main` function returns an `int` or nothing.
+@main
+func run() -> str {
+  return "done"
+}

@@ -1361,12 +1361,17 @@ public:
 class ExpressionStatement
     : public Node<ExpressionStatement, Statement, ASTKind::ExpressionStatement> {
   std::unique_ptr<Expression> expr;
+  bool programResult = false;
 
 public:
   ExpressionStatement(llvm::SMRange loc, std::unique_ptr<Expression> expr)
       : Node(loc), expr(std::move(expr)) {}
 
   [[nodiscard]] auto getExpression() const -> Expression* { return expr.get(); }
+  /** The call of the `@main` function the parser adds at the end of the program: its value (an
+   * `int`, or none) is the program's exit code. */
+  [[nodiscard]] auto isProgramResult() const -> bool { return programResult; }
+  auto markProgramResult() -> void { programResult = true; }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {

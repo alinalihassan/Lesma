@@ -1,8 +1,8 @@
 #!/bin/bash
 # The compiler's command-line behaviour around a program rather than in it: which warnings it
 # shows for a project with dependencies (the CLI and the language server), when it colors its
-# messages, and what it reports for a program that calls `exit`. Uses the realworld packages
-# (tests/lesma/projects/realworld). Usage: test_cli.sh [lesma]
+# messages, what it reports for a program that calls `exit`, and a `@main` function's exit
+# code. Uses the realworld packages (tests/lesma/projects/realworld). Usage: test_cli.sh [lesma]
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)
 REPO_ROOT=$(cd -- "${SCRIPT_DIR}/.." &>/dev/null && pwd)
@@ -86,7 +86,14 @@ import "lib.les"
 
 print("checked")
 EOF
-DEP_WARNING="Unused non-exported class field 'call'"
+# A warning of the cli package's own (the fixture itself has none).
+cat >>"${RW}/cli/src/lib.les" <<'EOF'
+
+export func warnedHelper() {
+  let unusedInCli = 1
+}
+EOF
+DEP_WARNING="Unused variable 'unusedInCli'"
 ROOT_WARNING="Unused variable 'unused'"
 expect "the root package's warnings are shown" 0 "${ROOT_WARNING}" "${RW}/warn" "${LESMA}" run
 expect_not "a dependency's warnings are hidden" "${DEP_WARNING}" "${RW}/warn" "${LESMA}" run
@@ -211,6 +218,21 @@ report "--time-trace is written when the program calls exit (exit ${code})" "${o
 expect "--time-passes reports when the program calls exit" 3 "Pass execution timing report" \
   "${WORK}" env LESMA_NO_CACHE=1 "${LESMA}" run --release --time-passes exits.les
 expect "the program's output comes first" 3 $'leaving\n' "${WORK}" "${LESMA}" run -t exits.les
+
+# --- The exit code of a `@main` function -------------------------------------------------------
+# Its result is the program's exit code, under `lesma run` and in a compiled executable, sync or
+# async, after the end-of-program work (the leak check still counts).
+printf 'var log: list<str> = []\n@main\nfunc run() -> int {\n  log.push("x")\n  return 3\n}\n' \
+  >"${WORK}/main_code.les"
+printf 'async func three() -> int {\n  return 3\n}\n@main\nasync func run() -> int {\n  return await three()\n}\n' \
+  >"${WORK}/main_async.les"
+expect "@main's result is the exit code" 3 "" "${WORK}" "${LESMA}" run main_code.les
+expect "@main's program is leak-checked" 3 "live objects: 0" "${WORK}" \
+  "${LESMA}" run --arc-debug main_code.les
+expect "an async @main is awaited for the exit code" 3 "" "${WORK}" "${LESMA}" run main_async.les
+expect "a compiled @main program exits with its result" 0 "" "${WORK}" \
+  "${LESMA}" compile main_code.les -o main_code
+expect "the executable's exit code" 3 "" "${WORK}" ./main_code
 
 if [ "${fail_count}" -ne 0 ]; then
   echo "${fail_count} CLI test(s) failed"

@@ -9,7 +9,9 @@ app.flag("plain", "", "No colors")
 
 // Opens the list a command works on, or reports why it cannot.
 func open(m: cli.Matches) -> Store? {
-  style.enabled = not m.flag("plain")
+  if m.flag("plain") {
+    style.enabled = false
+  }
   let store = Store(m.value("file"))
   let problem = store.load()
   if problem != null {
@@ -32,44 +34,44 @@ add.positional("text", "What to do")
 add.rest("more", "More words of the text")
 add.option("priority", "p", "How urgent").choices(["1", "2", "3"]).default("2")
 add.run(func(m: cli.Matches) -> int {
-  let store = open(m)
-  if store == null {
-    return 1
-  }
-  var words = [m.value("text")]
-  words.extend(m.rest())
-  let item = store.add(" ".join(words), m.number("priority"))
-  print("added ${style.bold("#${item.id}")} ${item.text}")
-  return save(store)
-})
+      let store = open(m)
+      if store == null {
+        return 1
+      }
+      var words = [m.value("text")]
+      words.extend(m.rest())
+      let item = store.add(" ".join(words), m.number("priority"))
+      print("added ${style.bold("#${item.id}")} ${item.text}")
+      return save(store)
+    })
 
 let list = app.command("list", "Show the list")
 list.flag("all", "a", "Include finished items")
 list.run(func(m: cli.Matches) -> int {
-  let store = open(m)
-  if store == null {
-    return 1
-  }
-  let table = Table()
-  for item in store.sorted() {
-    if item.done and not m.flag("all") {
-      continue
-    }
-    var mark = "[ ]"
-    var text = item.text
-    if item.done {
-      mark = style.green("[x]")
-      text = style.dim(text)
-    }
-    table.row(["#${item.id}", mark, "p${item.priority}", text])
-  }
-  if table.isEmpty() {
-    print("nothing to do")
-  } else {
-    print(table.render("").trimEnd())
-  }
-  return 0
-})
+      let store = open(m)
+      if store == null {
+        return 1
+      }
+      let table = Table()
+      for item in store.sorted() {
+        if item.done and not m.flag("all") {
+          continue
+        }
+        var mark = "[ ]"
+        var text = item.text
+        if item.done {
+          mark = style.green("[x]")
+          text = style.dim(text)
+        }
+        table.row(["#${item.id}", mark, "p${item.priority}", text])
+      }
+      if table.isEmpty() {
+        print("nothing to do")
+      } else {
+        print(table.render("").trimEnd())
+      }
+      return 0
+    })
 
 // `done` and `remove` both take the number of an item.
 // An item's number: a positional `cli.Param` that must be an integer.
@@ -95,19 +97,22 @@ func withItem(m: cli.Matches, change: func(Store, Item) -> str) -> int {
 let done = app.command("done", "Mark an item as finished")
 itemNumber(done.positional("id", "The item's number"))
 done.run(func(m: cli.Matches) -> int {
-  return withItem(m, func(store: Store, item: Item) -> str {
-    item.done = true
-    return "finished #${item.id} ${item.text}"
-  })
-})
+      return withItem(m, func(store: Store, item: Item) -> str {
+          item.done = true
+          return "finished #${item.id} ${item.text}"
+        })
+    })
 
 let remove = app.command("remove", "Delete an item")
 itemNumber(remove.positional("id", "The item's number"))
 remove.run(func(m: cli.Matches) -> int {
-  return withItem(m, func(store: Store, item: Item) -> str {
-    store.remove(item.id)
-    return "removed #${item.id} ${item.text}"
-  })
-})
+      return withItem(m, func(store: Store, item: Item) -> str {
+          store.remove(item.id)
+          return "removed #${item.id} ${item.text}"
+        })
+    })
 
-exit(app.main(args()))
+@main
+func run() -> int {
+  return app.main(args())
+}

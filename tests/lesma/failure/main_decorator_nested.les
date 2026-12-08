@@ -1,0 +1,6 @@
+// `@main` is for a function at the top level of the program, not one inside another function.
+func outer() {
+  @main
+  func inner() {}
+}
+outer()

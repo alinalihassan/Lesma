@@ -1818,8 +1818,30 @@ auto Typechecker::visit(const UnimplementedStatement* node) -> std::unique_ptr<l
 
 auto Typechecker::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> {
   auto value = node->getExpression()->accept(*this);
+  if (node->isProgramResult()) {
+    checkProgramResult(node, value.get());
+    return value;
+  }
   noteUnusedResult(node);
   return value;
+}
+
+auto Typechecker::checkProgramResult(const ExpressionStatement* node, const lesma::Value* value)
+    -> void {
+  // A module's top-level code runs when it is imported, so only the program's own file can say
+  // where the program starts. A sub-typechecker for an import has no registry of its own.
+  if (ownedProgramImports == nullptr) {
+    throw TypeCheckError(node->getSpan(),
+                         "`@main` marks where the program starts, so it belongs in the program's "
+                         "own file, not in an imported module");
+  }
+  Type* type = value != nullptr ? value->getType() : nullptr;
+  if (type != nullptr && !type->isOneOf({BaseType::TY_INT, BaseType::TY_VOID})) {
+    throw TypeCheckError(node->getSpan(),
+                         "A `@main` function returns the program's exit code, an `int`, or "
+                         "nothing; this one returns `{}`",
+                         callDiagnosticTypeName(type));
+  }
 }
 
 auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {

@@ -2217,17 +2217,30 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     return decl;
   }
   bool const returnsValue = asyncFunc || decl->getReturnType()->getType() != TokenType::VOID_TYPE;
+  unsigned const entryPointsBefore = entryPointCount;
   auto attributes = takeBuiltinDecorators(
       decorators, ownerType.empty() ? DecoratorTarget::FUNCTION : DecoratorTarget::METHOD,
       returnsValue, nullptr);
   if (asyncFunc && attributes != nullptr && attributes->inlineHint != InlineHint::NONE) {
     error(loc, "An async function cannot be `@inline` or `@noinline`");
   }
-  decl->setAttributes(std::move(attributes));
-  if (decorators.empty()) {
-    return decl;
+  bool const isEntryPoint = entryPointCount != entryPointsBefore;
+  if (isEntryPoint && !decl->getParameters().empty()) {
+    error(entryPointSpan,
+          "A `@main` function takes no parameters: the program's arguments are `args()`");
   }
-  return lowerDecoratedFunction(std::move(decl), std::move(decorators), ownerType);
+  if (isEntryPoint && !decl->getGenericParamDecls().empty()) {
+    error(entryPointSpan, "A `@main` function cannot be generic");
+  }
+  decl->setAttributes(std::move(attributes));
+  if (!decorators.empty()) {
+    decl = lowerDecoratedFunction(std::move(decl), std::move(decorators), ownerType);
+  }
+  if (isEntryPoint) {
+    entryPointDecl = decl.get();
+    entryPointIsAsync = asyncFunc;
+  }
+  return decl;
 }
 
 auto Parser::atFunctionDeclaration() -> bool {
@@ -2743,7 +2756,12 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
       break;
     }
     try {
+      unsigned const entryPointsBefore = entryPointCount;
+      std::size_t const parsed = statements.size();
       appendStatement(statements, parseStatement(true));
+      if (entryPointCount != entryPointsBefore) {
+        noteEntryPoint(statements.size() > parsed ? statements[parsed].get() : nullptr);
+      }
     } catch (const ParserError& err) {
       recoverFromParserError(err);
       if (peek()->type == TokenType::RIGHT_BRACE) {
@@ -2755,6 +2773,10 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
       statements.push_back(std::move(trailing));
     }
     trailingStatements.clear();
+  }
+  if (entryPointCall != nullptr) {
+    // After all top-level code: the `@main` function runs once the program's modules are set up.
+    statements.push_back(std::move(entryPointCall));
   }
   if (usesAsync) {
     // Async functions start threads through the `thread` module, under a name of its own.

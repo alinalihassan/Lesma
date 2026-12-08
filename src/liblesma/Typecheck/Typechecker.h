@@ -283,6 +283,8 @@ class Typechecker final : public ASTVisitor {
   auto canonicalImportSource(std::pair<std::string, std::string> source)
       -> std::pair<std::string, std::string>;
   static constexpr int MAX_RE_EXPORT_CHAIN = 64;
+  /** The call of the `@main` function: in the program's own file, with an `int` result or none. */
+  auto checkProgramResult(const ExpressionStatement* node, const lesma::Value* value) -> void;
   /** A module variable may not share its name with a type the module declares. */
   auto rejectModuleVariableNamedLikeOwnType(const std::string& name, llvm::SMRange span) -> void;
   void warnShadowingFromEnclosing(const std::string& name, llvm::SMRange span);

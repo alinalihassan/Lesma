@@ -506,6 +506,8 @@ private:
   bool isAssignment = false;
   bool isJit = false;
   bool isMain = true;
+  /** `main`'s slot for the exit code the `@main` function returned (null without one). */
+  llvm::AllocaInst* programExitCode = nullptr;
   bool emitDebugInfo = false;
   /// An import whose objects come from the stdlib object cache: emit declarations (and the
   /// metadata importers need) but no function bodies.
@@ -1017,6 +1019,8 @@ protected:
                                    lesma::Value* left, lesma::Value* right)
       -> std::unique_ptr<lesma::Value>;
   /** Release the owned result of a call used as a statement (`f()`, `obj.m()`). */
+  /** The `@main` function's result (an `int`, or none) becomes the program's exit code. */
+  auto storeProgramExitCode(const lesma::Value* value) -> void;
   auto releaseDiscardedCallResult(std::unique_ptr<lesma::Value>& result,
                                   const Expression* expression) -> void;
   /** Before a declaration inside a loop stores into its slot, release the previous iteration's

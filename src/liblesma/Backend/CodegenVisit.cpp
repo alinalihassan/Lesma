@@ -1629,6 +1629,10 @@ auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::V
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   result = node->getExpression()->accept(*this);
+  if (node->isProgramResult()) {
+    storeProgramExitCode(result.get());
+    return makeVoidValue();
+  }
   releaseDiscardedCallResult(result, node->getExpression());
   if (expressionCallsStdlibBaseLesExit(node->getExpression()) && currentFunction != nullptr) {
     isReturn = true;
@@ -1647,6 +1651,19 @@ auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::V
     builder->SetInsertPoint(dead);
   }
   return makeVoidValue();
+}
+
+auto Codegen::storeProgramExitCode(const lesma::Value* value) -> void {
+  // The `@main` function's result; `main` returns it after the end-of-program work.
+  if (value == nullptr || value->getType() == nullptr || !value->getType()->is(BaseType::TY_INT)) {
+    return;
+  }
+  if (programExitCode == nullptr) {
+    programExitCode = createAllocaInEntry(builder->GetInsertBlock()->getParent(),
+                                          builder->getInt64Ty(), "program.exit.code");
+    emitEntryNullInit(programExitCode, builder->getInt64Ty());
+  }
+  builder->CreateStore(value->getLlvmValue(), programExitCode);
 }
 
 auto Codegen::visit(const Import* node) -> std::unique_ptr<lesma::Value> {

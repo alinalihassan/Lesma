@@ -1557,7 +1557,11 @@ auto Codegen::run() -> void {
     builder->CreateBr(returnBlock);
     builder->SetInsertPoint(returnBlock);
   }
-  builder->CreateRet(ConstantInt::getSigned(builder->getInt64Ty(), 0));
+  // The program's exit code: what its `@main` function returned, else 0.
+  builder->CreateRet(programExitCode != nullptr
+                         ? static_cast<llvm::Value*>(builder->CreateLoad(
+                               builder->getInt64Ty(), programExitCode, "exit.code"))
+                         : ConstantInt::getSigned(builder->getInt64Ty(), 0));
   popArcOwnedSlotFrame(false);
 
   finalizeDebugMetadata();
