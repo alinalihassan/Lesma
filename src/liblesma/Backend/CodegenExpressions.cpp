@@ -867,6 +867,11 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
     resolving.emplace(call->getName(), call->passesVariadicList());
   }
+  if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+      call != nullptr && call->isFromAsyncSyntax() && call->isAwaitedOperation()) {
+    // `await ch.recv()` at the top level: the operation, which waits by itself.
+    return node->getLeft()->accept(*this);
+  }
   if (llvm::isa_and_present<SuperExpr>(node->getLeft())) {
     lowerDotOpSuperMethodCall(result, node);
     return result;

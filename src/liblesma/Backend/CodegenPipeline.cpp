@@ -1729,7 +1729,7 @@ auto Codegen::run() -> void {
     builder->SetInsertPoint(busyBlock);
     if (emitArcDebug) {
       emitPrintf({builder->CreateGlobalString(
-          "[arc] live objects: not counted (tasks were still running)\n", "arc.debug.busy")});
+          "[arc] live objects: not counted (tasks were still running or waiting)\n", "arc.debug.busy")});
     }
     builder->CreateBr(returnBlock);
     builder->SetInsertPoint(returnBlock);

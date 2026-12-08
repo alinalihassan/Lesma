@@ -1727,6 +1727,16 @@ protected:
    *  unless the task is already done; the value is the task's `__result()`. */
   auto emitCoroutineAwait(llvm::SMRange span, lesma::Value* task, llvm::Value* taskPtr)
       -> std::unique_ptr<lesma::Value>;
+  /** `await recv.op(args)` on an awaitable operation (a channel's `send`/`recv`, and `next` for
+   *  `for v in ch`), in an async function: `recv.__await_<op>(handle, word, args...)` starts the
+   *  operation and says whether to suspend; whoever completes it sets the word (a slot in the
+   *  coroutine's frame) and resumes the coroutine; `recv.__await_<op>_result(word)` is the
+   *  value. No allocation per operation, unlike awaiting a task. */
+  auto emitAwaitOperation(llvm::SMRange span, lesma::Value* receiver, const std::string& operation,
+                          const std::vector<lesma::Value*>& args) -> std::unique_ptr<lesma::Value>;
+  /** `recv.op(args)` marked `isAwaitedOperation` (FuncCall), in an async function. */
+  void emitAwaitedMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                             lesma::Value* receiver, const FuncCall* method);
   /** `coro.suspend` after \p save: execution continues in a new block when a worker resumes. */
   auto emitCoroutineSuspend(llvm::Value* save) -> void;
   /** A `return` of the task \p taskPtr (typed as \p task) in an `async func`, after the

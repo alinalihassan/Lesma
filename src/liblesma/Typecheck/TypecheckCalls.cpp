@@ -393,9 +393,15 @@ auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& r
     if (!node->isFromAsyncSyntax()) {
       throw TypeCheckError(node->getSpan(), "{} is reserved for `async` and `await`", name);
     }
+    if (name == "__coro_await" && !isAwaitableType(task) && markAwaitedOperation(node)) {
+      // `await ch.recv()`: the operation's own result.
+      result = std::make_unique<Value>(argTypes[0]);
+      return true;
+    }
     if (!isAwaitableType(task)) {
       throw TypeCheckError(node->getSpan(),
-                           "`await` needs a task (what calling an `async func` returns), got {}",
+                           "`await` needs a task (what calling an `async func` returns) or a "
+                           "channel operation, got {}",
                            task->toString());
     }
     if (name == "__coro_begin") {
@@ -2483,6 +2489,52 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::V
   result = std::make_unique<Value>(field->type);
 }
 
+auto Typechecker::hasAwaitableOperation(Type* receiver, const std::string& operation,
+                                        llvm::SMRange span) -> bool {
+  // `__await_<op>(handle, word, args...) -> bool` starts the operation for a coroutine and says
+  // whether it must suspend; `__await_<op>_result(word)` finishes it (see Channel).
+  Type* base = pointeeOrSelf(receiver);
+  if (base == nullptr || !base->is(BaseType::TY_CLASS)) {
+    return false;
+  }
+  Type* word = types.integer(64, true);
+  return resolveMethodReturnType(base, "__await_" + operation + "_result", {word}, span) !=
+         nullptr;
+}
+
+auto Typechecker::markAwaitedOperation(const FuncCall* await) -> bool {
+  // `await recv.op(args)` where the receiver's class implements `op` as an awaitable operation.
+  if (await->getArguments().size() != 1U) {
+    return false;
+  }
+  auto const* dot = llvm::dyn_cast_if_present<DotOp>(await->getArguments().front());
+  auto const* operation =
+      dot != nullptr ? llvm::dyn_cast_if_present<FuncCall>(dot->getRight()) : nullptr;
+  if (operation == nullptr || dot->getOperator() != TokenType::DOT) {
+    return false;
+  }
+  std::unique_ptr<Value> const left = dot->getLeft()->accept(*this);
+  if (left == nullptr ||
+      !hasAwaitableOperation(left->getType(), operation->getName(), await->getSpan())) {
+    return false;
+  }
+  operation->setAwaitedOperation(true);
+  return true;
+}
+
+auto Typechecker::awaitsOperationAtTopLevel(const DotOp* join) -> bool {
+  // The parser's `ch.recv().join()` for `await ch.recv()` outside an async function.
+  auto const* dot = llvm::dyn_cast_if_present<DotOp>(join->getLeft());
+  auto const* operation =
+      dot != nullptr ? llvm::dyn_cast_if_present<FuncCall>(dot->getRight()) : nullptr;
+  if (operation == nullptr || dot->getOperator() != TokenType::DOT) {
+    return false;
+  }
+  std::unique_ptr<Value> const left = dot->getLeft()->accept(*this);
+  return left != nullptr &&
+         hasAwaitableOperation(left->getType(), operation->getName(), join->getSpan());
+}
+
 auto Typechecker::isAwaitableType(Type* type) -> bool {
   // The `thread` module's `Task<T>`.
   if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
@@ -2537,6 +2589,12 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
     throw TypeCheckError(node->getSpan(), "Dot operator on unknown type");
   }
   auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+  if (fc != nullptr && fc->isFromAsyncSyntax() && !isAwaitableType(pointeeOrSelf(base)) &&
+      awaitsOperationAtTopLevel(node)) {
+    // `await ch.recv()` at the top level: the operation itself, which waits.
+    fc->setAwaitedOperation(true);
+    return result;
+  }
   if (base->is(BaseType::TY_VOID)) {
     if (fc != nullptr) {
       visitCallArgumentsIgnoringResult(fc);

@@ -1,0 +1,85 @@
+// Long chains of tasks connected by channels that hold one value: a pipeline of 500 stages, and
+// the concurrent prime sieve (a generator and one filter task per prime).
+from thread import Channel, Task
+
+async func stage(input: Channel<int>, out: Channel<int>) {
+  for v in input {
+    await out.send(v + 1)
+  }
+  out.close()
+}
+
+let first = Channel<int>(1)
+var last = first
+for _ in range(500) {
+  let next = Channel<int>(1)
+  stage(last, next)
+  last = next
+}
+async func feed(ch: Channel<int>, count: int) {
+  for i in range(count) {
+    await ch.send(i)
+  }
+  ch.close()
+}
+
+let feeder = feed(first, 200)
+var expected = 500
+for v in last {
+  if v != expected {
+    print("got ${v}, expected ${expected}")
+    exit(1)
+  }
+  expected += 1
+}
+await feeder
+if expected != 700 {
+  exit(2)
+}
+
+async func generate(out: Channel<int>) {
+  var i = 2
+  while await out.send(i) {
+    i += 1
+  }
+}
+
+async func filter(input: Channel<int>, out: Channel<int>, prime: int) {
+  for i in input {
+    if i % prime != 0 and not await out.send(i) {
+      break
+    }
+  }
+  // The filters on both sides end too.
+  input.close()
+  out.close()
+}
+
+async func primes(n: int) -> list<int> {
+  var result: list<int> = []
+  let source = Channel<int>(1)
+  let generator = generate(source)
+  var filters: list<Task<void>> = []
+  var ch = source
+  for _ in range(n) {
+    let prime = await ch.recv() ?? 0
+    result.push(prime)
+    let next = Channel<int>(1)
+    filters.push(filter(ch, next, prime))
+    ch = next
+  }
+  // Closing the last channel ends the last filter, which closes its input, and so on up the
+  // chain to the generator.
+  ch.close()
+  await generator
+  for f in filters {
+    await f
+  }
+  return result
+}
+
+let found = await primes(100)
+if found.len() != 100 or found[0] != 2 or found[24] != 97 or found[99] != 541 {
+  print(found)
+  exit(3)
+}

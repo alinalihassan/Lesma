@@ -1,0 +1,99 @@
+// Objects handed from task to task through bounded channels are freed once the last task lets
+// go of them, including values still buffered or waiting to be sent when a channel is closed.
+from thread import AtomicInt, Channel, Task
+
+let freed = AtomicInt(0)
+
+class Parcel {
+  var id: int
+  var label: str
+
+  func new(id: int) {
+    self.id = id
+    self.label = "parcel ${id}"
+  }
+  func deinit() {
+    freed.add(1)
+  }
+}
+
+async func pack(out: Channel<Parcel>, count: int) {
+  for i in range(count) {
+    await out.send(Parcel(i))
+  }
+  out.close()
+}
+
+async func relay(input: Channel<Parcel>, out: Channel<Parcel>) {
+  for parcel in input {
+    await out.send(parcel)
+  }
+  out.close()
+}
+
+async func unpack(input: Channel<Parcel>) -> int {
+  var total = 0
+  for parcel in input {
+    total += parcel.id
+    if parcel.label != "parcel ${parcel.id}" {
+      return -1
+    }
+  }
+  return total
+}
+
+let a = Channel<Parcel>(1)
+let b = Channel<Parcel>(2)
+let c = Channel<Parcel>(0)
+let packer = pack(a, 300)
+let relay1 = relay(a, b)
+let relay2 = relay(b, c)
+if await unpack(c) != 299 * 300 / 2 {
+  exit(1)
+}
+await packer
+await relay1
+await relay2
+if freed.load() != 300 {
+  print("freed ${freed.load()}")
+  exit(2)
+}
+
+// Closing drops the parcels of waiting senders; buffered ones stay until received or the
+// channel goes away.
+async func sendParcel(ch: Channel<Parcel>, id: int) -> bool {
+  return await ch.send(Parcel(id))
+}
+
+async func dropped() -> int {
+  let ch = Channel<Parcel>(1)
+  var senders: list<Task<bool>> = []
+  for i in range(5) {
+    senders.push(sendParcel(ch, i))
+  }
+  var spins = 0
+  while ch.len() < 1 and spins < 100000 {
+    await idle()
+    spins += 1
+  }
+  ch.close()
+  var delivered = 0
+  for s in senders {
+    if await s {
+      delivered += 1
+    }
+  }
+  return delivered
+}
+
+async func idle() {}
+
+let before = freed.load()
+if await dropped() != 1 {
+  exit(3)
+}
+// Every parcel is gone: the four dropped ones and the buffered one with its channel.
+if freed.load() != before + 5 {
+  print("freed ${freed.load() - before}")
+  exit(4)
+}

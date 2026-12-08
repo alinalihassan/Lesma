@@ -1062,6 +1062,7 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     if (nextType == nullptr) {
       throw TypeCheckError(iterableSpan, "For-in iterator must define next()");
     }
+    node->setAwaitsNext(hasAwaitableOperation(iteratorType, "next", node->getSpan()));
     // The loop variable is next()'s payload: null ends the iteration.
     loopVarType = getOptionalPayloadType(nextType);
     if (loopVarType == nullptr) {

@@ -639,6 +639,13 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
   /** Whether `await` accepts a value of \p type. */
   [[nodiscard]] static auto isAwaitableType(Type* type) -> bool;
+  /** Whether \p receiver's class implements \p operation as an awaitable operation. */
+  auto hasAwaitableOperation(Type* receiver, const std::string& operation, llvm::SMRange span)
+      -> bool;
+  /** `await recv.op(args)` on an awaitable operation: marks the call for codegen. */
+  auto markAwaitedOperation(const FuncCall* await) -> bool;
+  /** `await recv.op(args)` at the top level (the parser's `recv.op(args).join()`). */
+  auto awaitsOperationAtTopLevel(const DotOp* join) -> bool;
   /** The `thread` module's intrinsics: `__thread_*`, `__atomic_*`, `__cpu_count`. */
   auto visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                                      const std::vector<Type*>& argTypes) -> bool;

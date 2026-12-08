@@ -273,6 +273,16 @@ auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
         result, node,
         std::make_unique<Value>(node->getName(), narrowed, function->getLlvmValue()));
   }
+  if (node->isFromAsyncSyntax() && node->getName() == "__coro_await" &&
+      node->getArguments().size() == 1U) {
+    // `await ch.recv()`: the method call suspends by itself (emitAwaitedMethodCall).
+    if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(node->getArguments().front())) {
+      if (auto const* op = llvm::dyn_cast_if_present<FuncCall>(dot->getRight());
+          op != nullptr && op->isAwaitedOperation()) {
+        return dot->accept(*this);
+      }
+    }
+  }
   return genFuncCall(result, node, {});
 }
 
@@ -310,6 +320,10 @@ void Codegen::emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result,
                                 isBuiltinListBuiltinMethodName(method->getName());
     if (!loweredInPlace) {
       holdArgumentReadFromSharedStorage(receiver);
+    }
+    if (method->isAwaitedOperation() && coroutine.has_value() && coroutine->handle != nullptr) {
+      emitAwaitedMethodCall(result, node, receiver, method);
+      return;
     }
     emitMethodCall(result, node, receiver, method);
   }
