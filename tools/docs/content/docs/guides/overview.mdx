@@ -1,6 +1,6 @@
 ---
 title: Overview
-description: What the prelude gives every program without an import, and the modules you import for files, HTTP, networking, JSON, text, dates, math, hashing and threads.
+description: What the prelude gives every program without an import, and the modules you import for files, HTTP clients and servers, networking, JSON, text, dates, math, hashing and threads.
 ---
 
 Lesma's standard library comes in two parts. The prelude is loaded into every program automatically and holds the everyday types and functions: strings, lists, dicts, printing, input and files. Everything else lives in modules that you import by name. This page lists both and points to the guide for each.
@@ -96,6 +96,7 @@ print("done")
 | `fs` | Files, directories and paths; async `read`, `write`, `append` and `delete` | [Files and Paths](/docs/guides/fs) |
 | `os` | Arguments, environment variables, processes | [OS and Processes](/docs/guides/os) |
 | `requests` | HTTP(S) client: `get`, `post`, `Request`, `Session` (uses the system's libcurl) | [HTTP Requests](/docs/guides/requests) |
+| `http` | HTTP server and router: `App`, `Context`, `Response`, middleware | [HTTP Server](/docs/guides/http) |
 | `net` | TCP clients and servers, DNS | [TCP Networking](/docs/guides/net) |
 | `url` | Parsing URLs, percent-encoding, query strings | [URLs](/docs/guides/url) |
 | `regex` | Regular expressions with a linear-time matcher | [Regular Expressions](/docs/guides/regex) |
@@ -121,6 +122,7 @@ See [Modules](/docs/language/modules) for how `import` and `from ... import` wor
   <Card title="Files and Paths" href="/docs/guides/fs" />
   <Card title="OS and Processes" href="/docs/guides/os" />
   <Card title="HTTP Requests" href="/docs/guides/requests" />
+  <Card title="HTTP Server" href="/docs/guides/http" />
   <Card title="TCP Networking" href="/docs/guides/net" />
   <Card title="URLs" href="/docs/guides/url" />
   <Card title="Regular Expressions" href="/docs/guides/regex" />

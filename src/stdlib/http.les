@@ -1,0 +1,2914 @@
+// Hono-inspired HTTP/1.1 web server and router.
+//
+//   import http
+//   from http import App, Context, Response
+//
+//   let app = App()
+//   app.get("/", func(c: Context) -> Response => c.text("Hello!"))
+//   app.get("/users/:id", func(c: Context) -> Response {
+//     return c.json({"id": c.req.param("id") ?? ""})
+//   })
+//   app.serve(3000)
+//
+// Routing uses a per-method static table (O(1) lookup) plus a segment trie for `:param` and `*`
+// wildcard routes, with middleware chains, sub-app mounting (`route`), scoped prefixes
+// (`basePath`), and in-process `fetch`/`request` for zero-socket testing. The server runs a
+// non-blocking HTTP/1.1 keep-alive event loop (kqueue on macOS, epoll on Linux) with optional
+// multi-worker `SO_REUSEPORT` scaling.
+import platform
+from platform import OS, Arch
+import thread
+from thread import AtomicInt, Task
+import url
+from json import Json, JsonValue, JsonRoot, JsonErr, Serializable
+
+func extern malloc(size: int) -> *int8
+
+func extern realloc(ptr: *int8, size: int) -> *int8
+
+func extern free(ptr: *int8)
+
+func extern memcpy(dest: *int8, src: *int8, n: int) -> *int8
+
+func extern memmove(dest: *int8, src: *int8, n: int) -> *int8
+
+func extern memcmp(a: *int8, b: cstr, n: int) -> int32
+
+func extern memchr(s: *int8, c: int32, n: int) -> *int8
+
+func extern memmem(hay: *int8, hayLen: int, needle: cstr, needleLen: int) -> *int8
+
+func extern socket(domain: int32, kind: int32, protocol: int32) -> int32
+
+func extern bind(fd: int32, addr: *int8, len: uint32) -> int32
+
+func extern listen(fd: int32, backlog: int32) -> int32
+
+func extern accept(fd: int32, addr: *int8, len: *int8) -> int32
+
+func extern recv(fd: int32, buf: *int8, len: int, flags: int32) -> int
+
+func extern send(fd: int32, buf: *int8, len: int, flags: int32) -> int
+
+func extern close(fd: int32) -> int32
+
+func extern setsockopt(fd: int32, level: int32, name: int32, value: *int8, len: uint32) -> int32
+
+func extern getsockname(fd: int32, addr: *int8, len: *int32) -> int32
+
+func extern getaddrinfo(node: cstr, service: cstr, hints: *int8, res: *int) -> int32
+
+func extern freeaddrinfo(info: *int8)
+
+func extern gai_strerror(code: int32) -> cstr
+
+func extern fcntl(fd: int32, cmd: int32, ...) -> int32
+
+func extern pipe(fds: *int32) -> int32
+
+func extern read(fd: int32, buf: *int8, count: int) -> int
+
+func extern write(fd: int32, buf: *int8, count: int) -> int
+
+func extern signal(sig: int32, handler: *int8) -> *int8
+
+// macOS-only syscalls (only compiled in `platform.os == OS.MacOS` branches).
+func extern kqueue() -> int32
+
+func extern kevent(
+  kq: int32,
+  changelist: *int8,
+  nchanges: int32,
+  eventlist: *int8,
+  nevents: int32,
+  timeout: *int8,
+) -> int32
+
+func extern __error() -> *int32
+
+// Linux-only syscalls (only compiled in `platform.os == OS.Linux` branches).
+func extern epoll_create1(flags: int32) -> int32
+
+func extern epoll_ctl(epfd: int32, op: int32, fd: int32, event: *int8) -> int32
+
+func extern epoll_wait(epfd: int32, events: *int8, maxevents: int32, timeout: int32) -> int32
+
+func extern __errno_location() -> *int32
+
+let METHOD_GET = 0
+
+let METHOD_POST = 1
+
+let METHOD_PUT = 2
+
+let METHOD_PATCH = 3
+
+let METHOD_DELETE = 4
+
+let METHOD_HEAD = 5
+
+let METHOD_OPTIONS = 6
+
+let METHOD_ALL = 7
+
+let METHOD_COUNT = 8
+
+let INITIAL_READ_BUF = 8192
+
+let INITIAL_WRITE_BUF = 16384
+
+let MAX_HEADER_BYTES = 65536
+
+let MAX_EVENTS = 128
+
+let DEFAULT_MAX_BODY = 10485760
+
+var httpSigpipeIgnored: bool = false
+
+func ignoreSigpipeOnce() {
+  if not httpSigpipeIgnored {
+    httpSigpipeIgnored = true
+    if platform.os == OS.MacOS or platform.os == OS.Linux {
+      signal(13 as int32, 1 as *int8)
+    }
+  }
+}
+
+func lastErrno() -> int {
+  if platform.os == OS.MacOS {
+    return *__error() as int
+  }
+  if platform.os == OS.Linux {
+    return *__errno_location() as int
+  }
+  return 0
+}
+
+func isWouldBlock(err: int) -> bool {
+  if platform.os == OS.MacOS {
+    return err == 35 or err == 4
+  }
+  if platform.os == OS.Linux {
+    return err == 11 or err == 4
+  }
+  return false
+}
+
+func setNonBlocking(fd: int32) -> bool {
+  if platform.os == OS.MacOS {
+    let flags = fcntl(fd, 3 as int32, 0) as int
+    if flags < 0 {
+      return false
+    }
+    return fcntl(fd, 4 as int32, flags | 4) >= 0 as int32
+  }
+  if platform.os == OS.Linux {
+    let flags = fcntl(fd, 3 as int32, 0) as int
+    if flags < 0 {
+      return false
+    }
+    return fcntl(fd, 4 as int32, flags | 2048) >= 0 as int32
+  }
+  return false
+}
+
+func writeInt32At(base: *int8, offset: int, value: int) {
+  *((base as int + offset) as *int32) = value as int32
+}
+
+func readInt32At(base: *int8, offset: int) -> int {
+  return *((base as int + offset) as *int32) as int
+}
+
+func readPtrAt(base: *int8, offset: int) -> *int8 {
+  return *((base as int + offset) as *int) as *int8
+}
+
+func addrinfoAddr(info: *int8) -> *int8 {
+  if platform.os == OS.MacOS {
+    return readPtrAt(info, 32)
+  }
+  return readPtrAt(info, 24)
+}
+
+func sockaddrPort(addr: *int8) -> int {
+  let hi = __cstr_byte_at(addr as cstr, 2) as int
+  let lo = __cstr_byte_at(addr as cstr, 3) as int
+  return hi * 256 + lo
+}
+
+func setSocketIntOption(fd: int32, level: int32, opt: int32, val: int) {
+  let buf = malloc(4)
+  writeInt32At(buf, 0, val)
+  setsockopt(fd, level, opt, buf, 4 as uint32)
+  free(buf)
+}
+
+func setTcpNoDelay(fd: int32) {
+  setSocketIntOption(fd, 6 as int32, 1 as int32, 1)
+}
+
+func methodToId(method: str) -> int {
+  let n = method.len()
+  if n == 3 {
+    if method == "GET" {
+      return METHOD_GET
+    }
+    if method == "PUT" {
+      return METHOD_PUT
+    }
+  } else if n == 4 {
+    if method == "POST" {
+      return METHOD_POST
+    }
+    if method == "HEAD" {
+      return METHOD_HEAD
+    }
+  } else if n == 5 {
+    if method == "PATCH" {
+      return METHOD_PATCH
+    }
+  } else if n == 6 {
+    if method == "DELETE" {
+      return METHOD_DELETE
+    }
+  } else if n == 7 {
+    if method == "OPTIONS" {
+      return METHOD_OPTIONS
+    }
+  }
+  let up = method.toUpper()
+  if up == "GET" {
+    return METHOD_GET
+  }
+  if up == "POST" {
+    return METHOD_POST
+  }
+  if up == "PUT" {
+    return METHOD_PUT
+  }
+  if up == "PATCH" {
+    return METHOD_PATCH
+  }
+  if up == "DELETE" {
+    return METHOD_DELETE
+  }
+  if up == "HEAD" {
+    return METHOD_HEAD
+  }
+  if up == "OPTIONS" {
+    return METHOD_OPTIONS
+  }
+  return METHOD_ALL
+}
+
+// Fast ASCII case-insensitive byte comparison.
+func eqIgnoreCaseBytes(a: *int8, b: cstr, n: int) -> bool {
+  let ab = a as int
+  var i: int = 0
+  while i < n {
+    var ca = *((ab + i) as *uint8) as int
+    var cb = __cstr_byte_at(b, i) as int
+    if ca >= 65 and ca <= 90 {
+      ca += 32
+    }
+    if cb >= 65 and cb <= 90 {
+      cb += 32
+    }
+    if ca != cb {
+      return false
+    }
+    i += 1
+  }
+  return true
+}
+
+func parsePositiveIntBytes(base: int, start: int, end: int) -> int {
+  var s = start
+  var e = end
+  while s < e {
+    let b = *(s as *uint8) as int
+    if b == 32 or b == 9 {
+      s += 1
+    } else {
+      break
+    }
+  }
+  while e > s {
+    let b = *((e - 1) as *uint8) as int
+    if b == 32 or b == 9 {
+      e -= 1
+    } else {
+      break
+    }
+  }
+  if s >= e {
+    return -1
+  }
+  var val: int = 0
+  var i = s
+  while i < e {
+    let b = *(i as *uint8) as int
+    if b < 48 or b > 57 {
+      return -1
+    }
+    val = val * 10 + (b - 48)
+    i += 1
+  }
+  return val
+}
+
+func statusLineFor(code: int) -> str {
+  if code == 200 {
+    return "HTTP/1.1 200 OK\r\n"
+  }
+  if code == 201 {
+    return "HTTP/1.1 201 Created\r\n"
+  }
+  if code == 204 {
+    return "HTTP/1.1 204 No Content\r\n"
+  }
+  if code == 404 {
+    return "HTTP/1.1 404 Not Found\r\n"
+  }
+  if code == 400 {
+    return "HTTP/1.1 400 Bad Request\r\n"
+  }
+  if code == 500 {
+    return "HTTP/1.1 500 Internal Server Error\r\n"
+  }
+  if code == 301 {
+    return "HTTP/1.1 301 Moved Permanently\r\n"
+  }
+  if code == 302 {
+    return "HTTP/1.1 302 Found\r\n"
+  }
+  if code == 304 {
+    return "HTTP/1.1 304 Not Modified\r\n"
+  }
+  if code == 307 {
+    return "HTTP/1.1 307 Temporary Redirect\r\n"
+  }
+  if code == 308 {
+    return "HTTP/1.1 308 Permanent Redirect\r\n"
+  }
+  if code == 401 {
+    return "HTTP/1.1 401 Unauthorized\r\n"
+  }
+  if code == 403 {
+    return "HTTP/1.1 403 Forbidden\r\n"
+  }
+  if code == 405 {
+    return "HTTP/1.1 405 Method Not Allowed\r\n"
+  }
+  if code == 409 {
+    return "HTTP/1.1 409 Conflict\r\n"
+  }
+  if code == 413 {
+    return "HTTP/1.1 413 Payload Too Large\r\n"
+  }
+  if code == 415 {
+    return "HTTP/1.1 415 Unsupported Media Type\r\n"
+  }
+  if code == 422 {
+    return "HTTP/1.1 422 Unprocessable Entity\r\n"
+  }
+  if code == 429 {
+    return "HTTP/1.1 429 Too Many Requests\r\n"
+  }
+  if code == 431 {
+    return "HTTP/1.1 431 Request Header Fields Too Large\r\n"
+  }
+  if code == 202 {
+    return "HTTP/1.1 202 Accepted\r\n"
+  }
+  if code == 502 {
+    return "HTTP/1.1 502 Bad Gateway\r\n"
+  }
+  if code == 503 {
+    return "HTTP/1.1 503 Service Unavailable\r\n"
+  }
+  return "HTTP/1.1 ${code} OK\r\n"
+}
+
+func joinPaths(prefix: str, path: str) -> str {
+  if prefix == "" or prefix == "/" {
+    if path == "" {
+      return "/"
+    }
+    if path == "*" or path.startsWith("/") {
+      return path
+    }
+    return "/" + path
+  }
+  var p = prefix
+  if not p.startsWith("/") {
+    p = "/" + p
+  }
+  while p.len() > 1 and p.endsWith("/") {
+    p = p.slice(0, p.len() - 1)
+  }
+  if path == "" or path == "/" {
+    return p
+  }
+  if path == "*" {
+    return p + "/*"
+  }
+  if path.startsWith("/") {
+    return p + path
+  }
+  return p + "/" + path
+}
+
+func isStaticRoute(path: str) -> bool {
+  return not path.contains(":") and not path.contains("*")
+}
+
+// Converts a `list<uint8>` to a binary-safe `str`.
+func bytesToStr(data: list<uint8>) -> str {
+  let n = data.len()
+  if n == 0 {
+    return ""
+  }
+  let buf = malloc(n + 1)
+  let base = buf as int
+  var i: int = 0
+  while i < n {
+    *((base + i) as *uint8) = data[i]
+    i += 1
+  }
+  *((base + n) as *uint8) = 0 as uint8
+  let out = str(buf as cstr, n)
+  free(buf)
+  return out
+}
+
+/**
+ * An HTTP server error, with a human-readable reason.
+ */
+export class HttpError impl Display {
+  var message: str
+
+  func new(message: str) {
+    self.message = message
+  }
+  func str() -> str {
+    return self.message
+  }
+}
+
+/**
+ * An incoming HTTP request (`c.req`). Headers and query parameters are parsed lazily so routes
+ * that do not inspect them pay no allocation cost.
+ */
+export class Request {
+  /** HTTP method in uppercase, e.g. `"GET"`, `"POST"`. */
+  var method: str
+  /** Request path without query string, e.g. `"/users/42"`. */
+  var path: str
+  /** Full request target including query string, e.g. `"/users/42?page=1"`. */
+  var url: str
+  /** Raw query string without the leading `"?"` (empty when absent). */
+  var rawQuery: str
+  /** HTTP version string, e.g. `"HTTP/1.1"`. */
+  var version: str
+  private var rawHeaders: str
+  private var parsedHeaders: dict<str, str>? = null
+  private var parsedQueries: dict<str, str>? = null
+  private var bodyText: str
+  private var paramNames: list<str>? = null
+  private var paramValues: list<str>? = null
+  private var wildcardValue: str = ""
+
+  /** Constructs a request (also used for in-process testing with `app.fetch(req)`). */
+  func new(
+    method: str,
+    target: str,
+    body: str = "",
+    headers: dict<str, str>? = null,
+    version: str = "HTTP/1.1",
+  ) {
+    self.method = method.toUpper()
+    self.url = target
+    let q = target.indexOf("?")
+    if q is not null {
+      self.path = target.slice(0, q)
+      self.rawQuery = target.slice(q + 1)
+    } else {
+      self.path = target
+      self.rawQuery = ""
+    }
+    if self.path == "" {
+      self.path = "/"
+    }
+    self.version = version
+    self.rawHeaders = ""
+    self.bodyText = body
+    if headers is not null {
+      var lowered: dict<str, str> = {}
+      for k in headers {
+        lowered[k.toLower()] = headers[k]
+      }
+      self.parsedHeaders = lowered
+    }
+  }
+
+  // Fast internal constructor used by the HTTP/1.1 parser (zero extra parsing or dict allocations).
+  func new(
+    method: str,
+    path: str,
+    rawQuery: str,
+    fullUrl: str,
+    version: str,
+    rawHeaders: str,
+    body: str,
+  ) {
+    self.method = method
+    self.path = path
+    self.rawQuery = rawQuery
+    self.url = fullUrl
+    self.version = version
+    self.rawHeaders = rawHeaders
+    self.bodyText = body
+  }
+
+  // Attaches matched route parameters (internal to router).
+  func setMatchedParams(names: list<str>?, values: list<str>?, wild: str) {
+    self.paramNames = names
+    self.paramValues = values
+    self.wildcardValue = wild
+  }
+
+  /** Value of a named route parameter (`:id`), or null if absent. */
+  func param(name: str) -> str? {
+    let names = self.paramNames
+    let values = self.paramValues
+    if names is null or values is null {
+      return null
+    }
+    var i: int = 0
+    let n = names.len()
+    while i < n {
+      if names[i] == name {
+        return values[i]
+      }
+      i += 1
+    }
+    if name == "*" and self.wildcardValue != "" {
+      return self.wildcardValue
+    }
+    return null
+  }
+
+  /** All matched route parameters as a dictionary. */
+  func params() -> dict<str, str> {
+    var out: dict<str, str> = {}
+    let names = self.paramNames
+    let values = self.paramValues
+    if names is not null and values is not null {
+      var i: int = 0
+      let n = names.len()
+      while i < n {
+        out[names[i]] = values[i]
+        i += 1
+      }
+    }
+    return out
+  }
+
+  /** The portion of the path matched by a trailing `*` wildcard, or `""`. */
+  func wildcard() -> str {
+    return self.wildcardValue
+  }
+
+  /** Value of a single query parameter (decoded), or null if absent. */
+  func query(name: str) -> str? {
+    if self.rawQuery == "" {
+      return null
+    }
+    let map = self.queries()
+    return map.get(name)
+  }
+
+  /** All decoded query parameters as a dictionary (last value wins for repeated keys). */
+  func queries() -> dict<str, str> {
+    let cached = self.parsedQueries
+    if cached is not null {
+      return cached
+    }
+    var map: dict<str, str> = {}
+    if self.rawQuery != "" {
+      for pair in url.parseQuery(self.rawQuery) {
+        map[pair[0]] = pair[1]
+      }
+    }
+    self.parsedQueries = map
+    return map
+  }
+
+  /** Case-insensitive lookup of a request header, or null if absent. */
+  func header(name: str) -> str? {
+    let cached = self.parsedHeaders
+    if cached is not null {
+      return cached.get(name.toLower())
+    }
+    // Fast scan over rawHeaders without allocating a dict.
+    let raw = self.rawHeaders
+    let rawLen = raw.len()
+    let targetLen = name.len()
+    if rawLen == 0 or targetLen == 0 {
+      return null
+    }
+    let base = raw.cstr() as int
+    let targetCstr = name.cstr()
+    var pos: int = 0
+    while pos < rawLen {
+      let lineEndPtr = memchr((base + pos) as *int8, 10 as int32, rawLen - pos)
+      var lineEnd = rawLen
+      var nextPos = rawLen
+      if (lineEndPtr as int) != 0 {
+        lineEnd = (lineEndPtr as int) - base
+        nextPos = lineEnd + 1
+      }
+      if lineEnd > pos and *((base + lineEnd - 1) as *uint8) == 13 as uint8 {
+        lineEnd -= 1
+      }
+      let colonPtr = memchr((base + pos) as *int8, 58 as int32, lineEnd - pos)
+      if (colonPtr as int) != 0 {
+        let colonIdx = (colonPtr as int) - base
+        if colonIdx - pos == targetLen
+          and eqIgnoreCaseBytes((base + pos) as *int8, targetCstr, targetLen) {
+          var vStart = colonIdx + 1
+          while vStart < lineEnd {
+            let b = *((base + vStart) as *uint8) as int
+            if b == 32 or b == 9 {
+              vStart += 1
+            } else {
+              break
+            }
+          }
+          var vEnd = lineEnd
+          while vEnd > vStart {
+            let b = *((base + vEnd - 1) as *uint8) as int
+            if b == 32 or b == 9 {
+              vEnd -= 1
+            } else {
+              break
+            }
+          }
+          return str((base + vStart) as cstr, vEnd - vStart)
+        }
+      }
+      pos = nextPos
+    }
+    return null
+  }
+
+  /** All request headers (lowercased names) as a dictionary. */
+  func headers() -> dict<str, str> {
+    let cached = self.parsedHeaders
+    if cached is not null {
+      return cached
+    }
+    var map: dict<str, str> = {}
+    let raw = self.rawHeaders
+    let rawLen = raw.len()
+    if rawLen > 0 {
+      let base = raw.cstr() as int
+      var pos: int = 0
+      while pos < rawLen {
+        let lineEndPtr = memchr((base + pos) as *int8, 10 as int32, rawLen - pos)
+        var lineEnd = rawLen
+        var nextPos = rawLen
+        if (lineEndPtr as int) != 0 {
+          lineEnd = (lineEndPtr as int) - base
+          nextPos = lineEnd + 1
+        }
+        if lineEnd > pos and *((base + lineEnd - 1) as *uint8) == 13 as uint8 {
+          lineEnd -= 1
+        }
+        let colonPtr = memchr((base + pos) as *int8, 58 as int32, lineEnd - pos)
+        if (colonPtr as int) != 0 {
+          let colonIdx = (colonPtr as int) - base
+          var vStart = colonIdx + 1
+          while vStart < lineEnd {
+            let b = *((base + vStart) as *uint8) as int
+            if b == 32 or b == 9 {
+              vStart += 1
+            } else {
+              break
+            }
+          }
+          var vEnd = lineEnd
+          while vEnd > vStart {
+            let b = *((base + vEnd - 1) as *uint8) as int
+            if b == 32 or b == 9 {
+              vEnd -= 1
+            } else {
+              break
+            }
+          }
+          let key = str((base + pos) as cstr, colonIdx - pos).toLower()
+          let val = str((base + vStart) as cstr, vEnd - vStart)
+          let prev = map.get(key)
+          if prev is not null {
+            map[key] = prev + ", " + val
+          } else {
+            map[key] = val
+          }
+        }
+        pos = nextPos
+      }
+    }
+    self.parsedHeaders = map
+    return map
+  }
+
+  /** Value of a cookie from the `Cookie` header, or null if absent. */
+  func cookie(name: str) -> str? {
+    let raw = self.header("cookie")
+    if raw is null or raw == "" {
+      return null
+    }
+    for part in raw.split(";") {
+      let trimmed = part.trim()
+      let eq = trimmed.indexOf("=")
+      if eq is not null {
+        if trimmed.slice(0, eq).trim() == name {
+          return trimmed.slice(eq + 1).trim()
+        }
+      }
+    }
+    return null
+  }
+
+  /** All cookies from the `Cookie` header as a dictionary. */
+  func cookies() -> dict<str, str> {
+    var out: dict<str, str> = {}
+    let raw = self.header("cookie")
+    if raw is null or raw == "" {
+      return out
+    }
+    for part in raw.split(";") {
+      let trimmed = part.trim()
+      let eq = trimmed.indexOf("=")
+      if eq is not null {
+        let k = trimmed.slice(0, eq).trim()
+        if k != "" {
+          out[k] = trimmed.slice(eq + 1).trim()
+        }
+      }
+    }
+    return out
+  }
+
+  /** The request body as text. */
+  func text() -> str {
+    return self.bodyText
+  }
+
+  /** The request body as raw bytes. */
+  func bytes() -> list<uint8> {
+    let n = self.bodyText.len()
+    var out: list<uint8> = []
+    let p = self.bodyText.cstr() as int
+    var i: int = 0
+    while i < n {
+      out.push(*((p + i) as *uint8))
+      i += 1
+    }
+    return out
+  }
+
+  /** Parses the request body as JSON (`dict<str, JsonValue>` or `list<JsonValue>`). */
+  func json() -> Result<JsonRoot, JsonErr> {
+    return Json.parse(self.bodyText)
+  }
+
+  /** Parses the request body as JSON into a `Serializable` class. */
+  func jsonAs<T: Serializable>() -> Result<T, JsonErr> {
+    let parsed = Json.parse(self.text())
+    return match parsed {
+      Ok(root) => T.decode(root as JsonValue)
+      Err(err) => Result<T, JsonErr>.Err(err)
+    }
+  }
+}
+
+/**
+ * An HTTP response returned by route handlers and middleware.
+ */
+export class Response impl Display {
+  /** HTTP status code (default 200). */
+  var status: int
+  /** Response body bytes as a binary-safe string. */
+  var body: str
+  /** Value of the `Content-Type` header (omitted when empty). */
+  var contentType: str
+  var headerNames: list<str>? = null
+  var headerValues: list<str>? = null
+
+  func new(body: str = "", status: int = 200, contentType: str = "text/plain; charset=utf-8") {
+    self.status = status
+    self.body = body
+    self.contentType = contentType
+  }
+
+  /** Sets a response header (replaces any existing header with the same name). Chainable. */
+  func header(name: str, value: str) -> Response {
+    if name.len() == 12 and eqIgnoreCaseBytes(name.cstr() as *int8, "content-type", 12) {
+      self.contentType = value
+      return self
+    }
+    var names = self.headerNames
+    var values = self.headerValues
+    if names is null or values is null {
+      let newNames: list<str> = [name]
+      let newValues: list<str> = [value]
+      self.headerNames = newNames
+      self.headerValues = newValues
+      return self
+    }
+    var namesList: list<str> = names as list<str>
+    var valuesList: list<str> = values as list<str>
+    let nameLen = name.len()
+    let nameCstr = name.cstr()
+    var i: int = 0
+    let n = namesList.len()
+    while i < n {
+      if namesList[i].len() == nameLen
+        and eqIgnoreCaseBytes(namesList[i].cstr() as *int8, nameCstr, nameLen) {
+        valuesList[i] = value
+        return self
+      }
+      i += 1
+    }
+    namesList.push(name)
+    valuesList.push(value)
+    return self
+  }
+
+  /** Appends a response header without replacing existing headers of the same name (e.g. `Set-Cookie`). */
+  func appendHeader(name: str, value: str) -> Response {
+    var names = self.headerNames
+    var values = self.headerValues
+    if names is null or values is null {
+      let newNames: list<str> = [name]
+      let newValues: list<str> = [value]
+      self.headerNames = newNames
+      self.headerValues = newValues
+      return self
+    }
+    names.push(name)
+    values.push(value)
+    return self
+  }
+
+  /** Looks up a response header by name (case-insensitive). */
+  func getHeader(name: str) -> str? {
+    if name.len() == 12 and eqIgnoreCaseBytes(name.cstr() as *int8, "content-type", 12) {
+      if self.contentType == "" {
+        return null
+      }
+      return self.contentType
+    }
+    let names = self.headerNames
+    let values = self.headerValues
+    if names is null or values is null {
+      return null
+    }
+    let nameLen = name.len()
+    let nameCstr = name.cstr()
+    var i: int = 0
+    let n = names.len()
+    while i < n {
+      if names[i].len() == nameLen
+        and eqIgnoreCaseBytes(names[i].cstr() as *int8, nameCstr, nameLen) {
+        return values[i]
+      }
+      i += 1
+    }
+    return null
+  }
+
+  /** Returns all response headers as a dictionary (lowercased keys). */
+  func headers() -> dict<str, str> {
+    var out: dict<str, str> = {}
+    if self.contentType != "" {
+      out["content-type"] = self.contentType
+    }
+    let names = self.headerNames
+    let values = self.headerValues
+    if names is not null and values is not null {
+      var i: int = 0
+      let n = names.len()
+      while i < n {
+        out[names[i].toLower()] = values[i]
+        i += 1
+      }
+    }
+    return out
+  }
+
+  /** Sets the HTTP status code. Chainable. */
+  func setStatus(code: int) -> Response {
+    self.status = code
+    return self
+  }
+
+  static func text(body: str, status: int = 200) -> Response {
+    return Response(body, status, "text/plain; charset=utf-8")
+  }
+
+  static func html(body: str, status: int = 200) -> Response {
+    return Response(body, status, "text/html; charset=utf-8")
+  }
+
+  static func jsonRaw(body: str, status: int = 200) -> Response {
+    return Response(body, status, "application/json; charset=utf-8")
+  }
+
+  static func json(value: dict<str, JsonValue>, status: int = 200) -> Response {
+    let encoded = Json.stringify(value)
+    return match encoded {
+      Ok(text) => Response(text, status, "application/json; charset=utf-8")
+      Err(err) => Response("{\"error\":\"${err}\"}", 500, "application/json; charset=utf-8")
+    }
+  }
+
+  static func json(value: list<JsonValue>, status: int = 200) -> Response {
+    let encoded = Json.stringify(value)
+    return match encoded {
+      Ok(text) => Response(text, status, "application/json; charset=utf-8")
+      Err(err) => Response("{\"error\":\"${err}\"}", 500, "application/json; charset=utf-8")
+    }
+  }
+
+  static func json(value: JsonRoot, status: int = 200) -> Response {
+    let encoded = Json.stringify(value)
+    return match encoded {
+      Ok(text) => Response(text, status, "application/json; charset=utf-8")
+      Err(err) => Response("{\"error\":\"${err}\"}", 500, "application/json; charset=utf-8")
+    }
+  }
+
+  static func json<T: Serializable>(value: T, status: int = 200) -> Response {
+    let encoded = match value.encode() {
+      Ok(v) => v
+      Err(err) => {
+        return Response.jsonRaw("{\"error\":\"${err}\"}", 500)
+      }
+    }
+    if encoded is dict<str, JsonValue> {
+      return Response.json(encoded as dict<str, JsonValue>, status)
+    }
+    if encoded is list<JsonValue> {
+      return Response.json(encoded as list<JsonValue>, status)
+    }
+    return Response.jsonRaw("null", status)
+  }
+
+  static func redirect(location: str, status: int = 302) -> Response {
+    let res = Response("", status, "")
+    return res.header("Location", location)
+  }
+
+  static func empty(status: int = 204) -> Response {
+    return Response("", status, "")
+  }
+
+  static func bytes(
+    data: list<uint8>,
+    contentType: str = "application/octet-stream",
+    status: int = 200,
+  ) -> Response {
+    return Response(bytesToStr(data), status, contentType)
+  }
+
+  func str() -> str {
+    return "<Response [${self.status}]>"
+  }
+}
+
+/**
+ * Per-request context passed to route handlers and middleware (`c`).
+ */
+export class Context {
+  /** The incoming HTTP request. */
+  var req: Request
+  private var defaultStatus: int = 200
+  private var extraNames: list<str>? = null
+  private var extraValues: list<str>? = null
+  private var store: dict<str, any>? = null
+
+  func new(req: Request) {
+    self.req = req
+  }
+
+  /** Sets a header that will be included on the response returned from this request. */
+  func header(name: str, value: str) {
+    var names = self.extraNames
+    var values = self.extraValues
+    if names is null or values is null {
+      let newNames: list<str> = [name]
+      let newValues: list<str> = [value]
+      self.extraNames = newNames
+      self.extraValues = newValues
+      return
+    }
+    var namesList: list<str> = names as list<str>
+    var valuesList: list<str> = values as list<str>
+    let nameLen = name.len()
+    let nameCstr = name.cstr()
+    var i: int = 0
+    let n = namesList.len()
+    while i < n {
+      if namesList[i].len() == nameLen
+        and eqIgnoreCaseBytes(namesList[i].cstr() as *int8, nameCstr, nameLen) {
+        valuesList[i] = value
+        return
+      }
+      i += 1
+    }
+    namesList.push(name)
+    valuesList.push(value)
+  }
+
+  /** Sets the default HTTP status code used by `c.text()`, `c.json()`, `c.html()`, etc. */
+  func status(code: int) {
+    self.defaultStatus = code
+  }
+
+  /** Stores an `any` value on this request context. */
+  func setAny(key: str, value: any) {
+    var s = self.store
+    if s is null {
+      var fresh: dict<str, any> = {}
+      fresh[key] = value
+      self.store = fresh
+      return
+    }
+    var map: dict<str, any> = s as dict<str, any>
+    map[key] = value
+  }
+
+  /** Stores a value on this request context (e.g. from auth middleware). */
+  func set<T>(key: str, value: T) {
+    self.setAny(key, value as any)
+  }
+
+  /** Retrieves a value stored with `c.set(key, value)`, or null if absent. */
+  func get(key: str) -> any? {
+    let s = self.store
+    if s is null {
+      return null
+    }
+    return s.get(key)
+  }
+
+  private func resolveStatus(explicit: int) -> int {
+    if explicit > 0 {
+      return explicit
+    }
+    return self.defaultStatus
+  }
+
+  // Applies any headers staged on the context onto `res` and clears them so they are not applied twice.
+  func applyHeaders(res: Response) -> Response {
+    let names = self.extraNames
+    let values = self.extraValues
+    if names is null or values is null {
+      return res
+    }
+    var i: int = 0
+    let n = names.len()
+    while i < n {
+      res.header(names[i], values[i])
+      i += 1
+    }
+    self.extraNames = null
+    self.extraValues = null
+    return res
+  }
+
+  /** Returns a `text/plain; charset=utf-8` response. */
+  func text(body: str, status: int = 0) -> Response {
+    return self.applyHeaders(Response.text(body, self.resolveStatus(status)))
+  }
+
+  /** Returns a `text/html; charset=utf-8` response. */
+  func html(body: str, status: int = 0) -> Response {
+    return self.applyHeaders(Response.html(body, self.resolveStatus(status)))
+  }
+
+  /** Returns an `application/json; charset=utf-8` response from an already-serialized JSON string. */
+  func jsonRaw(body: str, status: int = 0) -> Response {
+    return self.applyHeaders(Response.jsonRaw(body, self.resolveStatus(status)))
+  }
+
+  /** Returns an `application/json; charset=utf-8` response from a JSON object. */
+  func json(value: dict<str, JsonValue>, status: int = 0) -> Response {
+    return self.applyHeaders(Response.json(value, self.resolveStatus(status)))
+  }
+
+  /** Returns an `application/json; charset=utf-8` response from a JSON array. */
+  func json(value: list<JsonValue>, status: int = 0) -> Response {
+    return self.applyHeaders(Response.json(value, self.resolveStatus(status)))
+  }
+
+  /** Returns an `application/json; charset=utf-8` response from a `JsonRoot`. */
+  func json(value: JsonRoot, status: int = 0) -> Response {
+    return self.applyHeaders(Response.json(value, self.resolveStatus(status)))
+  }
+
+  /** Returns an `application/json; charset=utf-8` response from any `Serializable` value. */
+  func json<T: Serializable>(value: T, status: int = 0) -> Response {
+    let encoded = match value.encode() {
+      Ok(v) => v
+      Err(err) => {
+        return self.jsonRaw("{\"error\":\"${err}\"}", 500)
+      }
+    }
+    if encoded is dict<str, JsonValue> {
+      return self.json(encoded as dict<str, JsonValue>, status)
+    }
+    if encoded is list<JsonValue> {
+      return self.json(encoded as list<JsonValue>, status)
+    }
+    return self.jsonRaw("null", status)
+  }
+
+  /** Returns a response with an arbitrary body and `Content-Type`. */
+  func body(data: str, status: int = 0, contentType: str = "application/octet-stream") -> Response {
+    return self.applyHeaders(Response(data, self.resolveStatus(status), contentType))
+  }
+
+  /** Returns a binary response from a `list<uint8>`. */
+  func bytes(
+    data: list<uint8>,
+    status: int = 0,
+    contentType: str = "application/octet-stream",
+  ) -> Response {
+    return self.applyHeaders(Response.bytes(data, contentType, self.resolveStatus(status)))
+  }
+
+  /** Returns an HTTP redirect response (default 302 Found). */
+  func redirect(location: str, status: int = 302) -> Response {
+    return self.applyHeaders(Response.redirect(location, status))
+  }
+
+  /** Returns a 404 Not Found plain-text response. */
+  func notFound() -> Response {
+    return self.applyHeaders(Response.text("404 Not Found", 404))
+  }
+}
+
+// Handler signature: `func(Context) -> Response`.
+// Middleware signature: `func(Context, func() -> Response) -> Response`.
+
+// Segment trie node for dynamic routes (`/users/:id`, `/files/*`).
+class TrieNode {
+  var staticKeys: list<str> = []
+  var staticChildren: list<TrieNode> = []
+  var paramName: str = ""
+  var paramChild: TrieNode? = null
+  var wildcardIdx: int = -1
+  var handlerIdx: int = -1
+
+  func findStaticChild(pathBase: int, start: int, len: int) -> TrieNode? {
+    let n = self.staticKeys.len()
+    var i: int = 0
+    while i < n {
+      let k = self.staticKeys[i]
+      if k.len() == len and memcmp((pathBase + start) as *int8, k.cstr(), len) == 0 as int32 {
+        return self.staticChildren[i]
+      }
+      i += 1
+    }
+    return null
+  }
+
+  func getOrAddStaticChild(seg: str) -> TrieNode {
+    let n = self.staticKeys.len()
+    var i: int = 0
+    while i < n {
+      if self.staticKeys[i] == seg {
+        return self.staticChildren[i]
+      }
+      i += 1
+    }
+    let child = TrieNode()
+    self.staticKeys.push(seg)
+    self.staticChildren.push(child)
+    return child
+  }
+}
+
+class RegisteredRoute {
+  var method: str
+  var path: str
+  var handler: func(Context) -> Response
+
+  func new(method: str, path: str, handler: func(Context) -> Response) {
+    self.method = method
+    self.path = path
+    self.handler = handler
+  }
+}
+
+class RegisteredMiddleware {
+  var pattern: str
+  var prefix: str
+  var isWildcard: bool
+  var fn: func(Context, func() -> Response) -> Response
+
+  func new(pattern: str, fn: func(Context, func() -> Response) -> Response) {
+    self.pattern = pattern
+    self.fn = fn
+    if pattern == "*" or pattern == "/*" {
+      self.isWildcard = true
+      self.prefix = ""
+    } else if pattern.endsWith("/*") {
+      self.isWildcard = true
+      self.prefix = pattern.slice(0, pattern.len() - 2)
+    } else {
+      self.isWildcard = false
+      self.prefix = pattern
+    }
+  }
+
+  func matches(path: str) -> bool {
+    if self.isWildcard {
+      if self.prefix == "" {
+        return true
+      }
+      if path == self.prefix {
+        return true
+      }
+      return path.startsWith(self.prefix)
+        and path.len() > self.prefix.len()
+        and path.byteAt(self.prefix.len()) == 47
+    }
+    return path == self.prefix
+  }
+}
+
+class RouteMatch {
+  var handlerIdx: int = -1
+  var paramNames: list<str>? = null
+  var paramValues: list<str>? = null
+  var wildcard: str = ""
+}
+
+// Shared routing table owned by an `App` and any `basePath()` views created from it.
+class RouterCore {
+  var staticTables: list<dict<str, int>>
+  var handlers: list<func(Context) -> Response>
+  var dynamicTrees: list<TrieNode>
+  var hasDynamic: list<bool>
+  var routes: list<RegisteredRoute>
+  var middlewares: list<RegisteredMiddleware>
+  var hasMiddleware: bool
+  var notFoundIdx: int
+  var maxBodyBytes: int
+
+  func new() {
+    self.staticTables = []
+    self.handlers = []
+    self.dynamicTrees = []
+    self.hasDynamic = []
+    self.routes = []
+    self.middlewares = []
+    self.hasMiddleware = false
+    self.notFoundIdx = -1
+    self.maxBodyBytes = DEFAULT_MAX_BODY
+    var i: int = 0
+    while i < METHOD_COUNT {
+      let emptyTable: dict<str, int> = {}
+      self.staticTables.push(emptyTable)
+      self.dynamicTrees.push(TrieNode())
+      self.hasDynamic.push(false)
+      i += 1
+    }
+  }
+
+  func addRoute(method: str, path: str, handler: func(Context) -> Response) {
+    let up = method.toUpper()
+    let normPath = joinPaths("", path)
+    self.routes.push(RegisteredRoute(up, normPath, handler))
+    let mid = methodToId(up)
+    let idx = self.handlers.len()
+    self.handlers.push(handler)
+    if isStaticRoute(normPath) {
+      var tbl = self.staticTables[mid]
+      tbl[normPath] = idx
+      return
+    }
+    self.hasDynamic[mid] = true
+    self.insertTrie(self.dynamicTrees[mid], normPath, idx)
+  }
+
+  private func insertTrie(root: TrieNode, path: str, handlerIdx: int) {
+    if path == "*" or path == "/*" {
+      root.wildcardIdx = handlerIdx
+      return
+    }
+    var cur = root
+    let n = path.len()
+    var i: int = 0
+    if n > 0 and path.byteAt(0) == 47 {
+      i = 1
+    }
+    while i < n {
+      var j = i
+      while j < n and path.byteAt(j) != 47 {
+        j += 1
+      }
+      let seg = path.slice(i, j)
+      if seg == "*" {
+        cur.wildcardIdx = handlerIdx
+        return
+      } else if seg.startsWith(":") {
+        let pName = seg.slice(1)
+        let existing = cur.paramChild
+        if existing is not null {
+          cur = existing
+        } else {
+          let next = TrieNode()
+          cur.paramName = pName
+          cur.paramChild = next
+          cur = next
+        }
+      } else {
+        cur = cur.getOrAddStaticChild(seg)
+      }
+      i = j + 1
+    }
+    cur.handlerIdx = handlerIdx
+  }
+
+  private func matchTrie(root: TrieNode, path: str, out: RouteMatch) -> bool {
+    let n = path.len()
+    let base = path.cstr() as int
+    var cur = root
+    var lastWild: int = root.wildcardIdx
+    var lastWildPos: int = 0
+    if n > 0 and *(base as *uint8) == 47 as uint8 {
+      lastWildPos = 1
+    }
+    var i: int = 0
+    if n > 0 and *(base as *uint8) == 47 as uint8 {
+      i = 1
+    }
+    // Root path "/"
+    if i == n {
+      if cur.handlerIdx >= 0 {
+        out.handlerIdx = cur.handlerIdx
+        return true
+      }
+      if cur.wildcardIdx >= 0 {
+        out.handlerIdx = cur.wildcardIdx
+        out.wildcard = ""
+        return true
+      }
+      return false
+    }
+    var pNames: list<str>? = null
+    var pVals: list<str>? = null
+    while i <= n {
+      var j = i
+      while j < n and *((base + j) as *uint8) != 47 as uint8 {
+        j += 1
+      }
+      let segLen = j - i
+      if cur.wildcardIdx >= 0 {
+        lastWild = cur.wildcardIdx
+        lastWildPos = i
+      }
+      var nextNode = cur.findStaticChild(base, i, segLen)
+      if nextNode is null {
+        let pc = cur.paramChild
+        if pc is not null and segLen > 0 {
+          if pNames is null or pVals is null {
+            let ns: list<str> = [cur.paramName]
+            let vs: list<str> = [str((base + i) as cstr, segLen)]
+            pNames = ns
+            pVals = vs
+          } else {
+            var ns: list<str> = pNames
+            var vs: list<str> = pVals
+            ns.push(cur.paramName)
+            vs.push(str((base + i) as cstr, segLen))
+          }
+          nextNode = pc
+        }
+      }
+      if nextNode is null {
+        if lastWild >= 0 {
+          out.handlerIdx = lastWild
+          out.paramNames = pNames
+          out.paramValues = pVals
+          if lastWildPos < n {
+            out.wildcard = str((base + lastWildPos) as cstr, n - lastWildPos)
+          } else {
+            out.wildcard = ""
+          }
+          return true
+        }
+        return false
+      }
+      cur = nextNode
+      if j >= n {
+        break
+      }
+      i = j + 1
+      if i == n {
+        // Trailing slash at end of path: allow wildcard at this node if present.
+        if cur.wildcardIdx >= 0 {
+          out.handlerIdx = cur.wildcardIdx
+          out.paramNames = pNames
+          out.paramValues = pVals
+          out.wildcard = ""
+          return true
+        }
+        break
+      }
+    }
+    if cur.handlerIdx >= 0 {
+      out.handlerIdx = cur.handlerIdx
+      out.paramNames = pNames
+      out.paramValues = pVals
+      return true
+    }
+    if cur.wildcardIdx >= 0 {
+      out.handlerIdx = cur.wildcardIdx
+      out.paramNames = pNames
+      out.paramValues = pVals
+      out.wildcard = ""
+      return true
+    }
+    if lastWild >= 0 {
+      out.handlerIdx = lastWild
+      out.paramNames = pNames
+      out.paramValues = pVals
+      if lastWildPos < n {
+        out.wildcard = str((base + lastWildPos) as cstr, n - lastWildPos)
+      } else {
+        out.wildcard = ""
+      }
+      return true
+    }
+    return false
+  }
+
+  func findHandler(methodId: int, path: str, out: RouteMatch) -> bool {
+    // 1. O(1) static route lookup for exact HTTP method.
+    let exactIdx = self.staticTables[methodId].get(path)
+    if exactIdx is not null {
+      out.handlerIdx = exactIdx
+      return true
+    }
+    // 2. Dynamic trie for exact HTTP method.
+    if self.hasDynamic[methodId] and self.matchTrie(self.dynamicTrees[methodId], path, out) {
+      return true
+    }
+    // 3. Fallback: HEAD requests match GET handlers if no explicit HEAD handler exists.
+    if methodId == METHOD_HEAD {
+      let getExactIdx = self.staticTables[METHOD_GET].get(path)
+      if getExactIdx is not null {
+        out.handlerIdx = getExactIdx
+        return true
+      }
+      if self.hasDynamic[METHOD_GET] and self.matchTrie(self.dynamicTrees[METHOD_GET], path, out) {
+        return true
+      }
+    }
+    // 4. Fallback: `app.all(...)` routes.
+    let allExactIdx = self.staticTables[METHOD_ALL].get(path)
+    if allExactIdx is not null {
+      out.handlerIdx = allExactIdx
+      return true
+    }
+    if self.hasDynamic[METHOD_ALL] and self.matchTrie(self.dynamicTrees[METHOD_ALL], path, out) {
+      return true
+    }
+    return false
+  }
+
+  func dispatch(req: Request, methodId: int) -> Response {
+    // Fast path: no middleware registered + static route hit (avoids RouteMatch overhead).
+    if not self.hasMiddleware {
+      let exactIdx = self.staticTables[methodId].get(req.path)
+      if exactIdx is not null {
+        let h = self.handlers[exactIdx]
+        let c = Context(req)
+        return c.applyHeaders(h(c))
+      }
+      let m = RouteMatch()
+      let found = self.findHandler(methodId, req.path, m)
+      let c = Context(req)
+      if found and m.handlerIdx >= 0 {
+        let h = self.handlers[m.handlerIdx]
+        req.setMatchedParams(m.paramNames, m.paramValues, m.wildcard)
+        return c.applyHeaders(h(c))
+      }
+      if self.notFoundIdx >= 0 {
+        let nf = self.handlers[self.notFoundIdx]
+        return c.applyHeaders(nf(c))
+      }
+      return c.notFound()
+    }
+    // Slow path: middleware chain + route handler.
+    let m = RouteMatch()
+    let found = self.findHandler(methodId, req.path, m)
+    if found {
+      req.setMatchedParams(m.paramNames, m.paramValues, m.wildcard)
+    }
+    let c = Context(req)
+    return self.runMiddlewareAt(0, c, m.handlerIdx)
+  }
+
+  private func runMiddlewareAt(index: int, c: Context, handlerIdx: int) -> Response {
+    let total = self.middlewares.len()
+    var idx = index
+    while idx < total {
+      let mw = self.middlewares[idx]
+      if mw.matches(c.req.path) {
+        let nextIdx = idx + 1
+        let selfRef = self
+        let res = mw.fn(c, func() -> Response {
+              return selfRef.runMiddlewareAt(nextIdx, c, handlerIdx)
+            })
+        return c.applyHeaders(res)
+      }
+      idx += 1
+    }
+    if handlerIdx >= 0 {
+      let h = self.handlers[handlerIdx]
+      return c.applyHeaders(h(c))
+    }
+    if self.notFoundIdx >= 0 {
+      let nf = self.handlers[self.notFoundIdx]
+      return c.applyHeaders(nf(c))
+    }
+    return c.notFound()
+  }
+}
+
+// Reusable byte buffer for zero-allocation HTTP response serialization.
+class ByteBuffer {
+  var data: *int8
+  var len: int = 0
+  var cap: int
+
+  func new(initialCap: int) {
+    self.cap = initialCap
+    self.data = malloc(initialCap)
+  }
+
+  func deinit() {
+    if (self.data as int) != 0 {
+      free(self.data)
+      self.data = 0 as *int8
+    }
+  }
+
+  func clear() {
+    self.len = 0
+  }
+
+  func ensure(extra: int) {
+    let needed = self.len + extra
+    if needed <= self.cap {
+      return
+    }
+    var newCap = self.cap * 2
+    while newCap < needed {
+      newCap = newCap * 2
+    }
+    self.data = realloc(self.data, newCap)
+    self.cap = newCap
+  }
+
+  func writeStr(s: str) {
+    let n = s.len()
+    if n == 0 {
+      return
+    }
+    self.ensure(n)
+    memcpy((self.data as int + self.len) as *int8, s.cstr() as *int8, n)
+    self.len += n
+  }
+
+  func writeInt(val: int) {
+    self.ensure(24)
+    let base = self.data as int
+    if val == 0 {
+      *((base + self.len) as *uint8) = 48 as uint8
+      self.len += 1
+      return
+    }
+    var v = val
+    let start = self.len
+    while v > 0 {
+      let digit = v % 10
+      *((base + self.len) as *uint8) = (48 + digit) as uint8
+      self.len += 1
+      v = v / 10
+    }
+    // Reverse digits in place.
+    var lo = start
+    var hi = self.len - 1
+    while lo < hi {
+      let tmp = *((base + lo) as *uint8)
+      *((base + lo) as *uint8) = *((base + hi) as *uint8)
+      *((base + hi) as *uint8) = tmp
+      lo += 1
+      hi -= 1
+    }
+  }
+}
+
+// Per-connection state in the non-blocking event loop.
+class Conn {
+  var fd: int32
+  var readBuf: *int8
+  var readCap: int
+  var readLen: int = 0
+  var writeBuf: *int8
+  var writeCap: int = 0
+  var writeLen: int = 0
+  var writeOff: int = 0
+  var writeRegistered: bool = false
+  var closeAfterWrite: bool = false
+
+  func new(fd: int32) {
+    self.fd = fd
+    self.readCap = INITIAL_READ_BUF
+    self.readBuf = malloc(INITIAL_READ_BUF)
+    self.writeBuf = 0 as *int8
+  }
+
+  func reset(fd: int32) {
+    self.fd = fd
+    self.readLen = 0
+    self.writeLen = 0
+    self.writeOff = 0
+    self.writeRegistered = false
+    self.closeAfterWrite = false
+  }
+
+  func ensureReadSpace(extra: int) {
+    let needed = self.readLen + extra
+    if needed <= self.readCap {
+      return
+    }
+    var newCap = self.readCap * 2
+    while newCap < needed {
+      newCap = newCap * 2
+    }
+    self.readBuf = realloc(self.readBuf, newCap)
+    self.readCap = newCap
+  }
+
+  func queueWrite(src: *int8, n: int) {
+    let remaining = self.writeLen - self.writeOff
+    if remaining == 0 {
+      self.writeOff = 0
+      self.writeLen = 0
+    } else if self.writeOff > 0 {
+      memmove(self.writeBuf, (self.writeBuf as int + self.writeOff) as *int8, remaining)
+      self.writeOff = 0
+      self.writeLen = remaining
+    }
+    let needed = self.writeLen + n
+    if needed > self.writeCap {
+      var newCap = self.writeCap
+      if newCap < 4096 {
+        newCap = 4096
+      }
+      while newCap < needed {
+        newCap = newCap * 2
+      }
+      if (self.writeBuf as int) == 0 {
+        self.writeBuf = malloc(newCap)
+      } else {
+        self.writeBuf = realloc(self.writeBuf, newCap)
+      }
+      self.writeCap = newCap
+    }
+    memcpy((self.writeBuf as int + self.writeLen) as *int8, src, n)
+    self.writeLen += n
+  }
+
+  func deinit() {
+    if (self.readBuf as int) != 0 {
+      free(self.readBuf)
+      self.readBuf = 0 as *int8
+    }
+    if (self.writeBuf as int) != 0 {
+      free(self.writeBuf)
+      self.writeBuf = 0 as *int8
+    }
+  }
+}
+
+// Writes a serialized HTTP/1.1 response directly into `out` (zero intermediate string allocations).
+func writeHttpResponse(out: ByteBuffer, res: Response, keepAlive: bool, isHead: bool) {
+  out.writeStr(statusLineFor(res.status))
+  if res.contentType != "" {
+    out.writeStr("Content-Type: ")
+    out.writeStr(res.contentType)
+    out.writeStr("\r\n")
+  }
+  let names = res.headerNames
+  let values = res.headerValues
+  if names is not null and values is not null {
+    var i: int = 0
+    let n = names.len()
+    while i < n {
+      out.writeStr(names[i])
+      out.writeStr(": ")
+      out.writeStr(values[i])
+      out.writeStr("\r\n")
+      i += 1
+    }
+  }
+  let bodyLen = res.body.len()
+  out.writeStr("Content-Length: ")
+  out.writeInt(bodyLen)
+  if keepAlive {
+    out.writeStr("\r\nConnection: keep-alive\r\n\r\n")
+  } else {
+    out.writeStr("\r\nConnection: close\r\n\r\n")
+  }
+  if not isHead and bodyLen > 0 {
+    out.writeStr(res.body)
+  }
+}
+
+// Parses a chunked transfer-encoded body starting at `bufBase + bodyStart` up to `bufLen`.
+// Returns `(status, totalConsumedFromBodyStart, decodedBody)` where status is:
+//   1 = complete, 0 = need more bytes, -1 = malformed, -2 = body too large.
+func parseChunkedBody(bufBase: int, bodyStart: int, bufLen: int, maxBody: int) -> (int, int, str) {
+  var pos = bodyStart
+  let decoded = ByteBuffer(256)
+  while true {
+    if pos >= bufLen {
+      return (0, 0, "")
+    }
+    let crlfPtr = memmem((bufBase + pos) as *int8, bufLen - pos, "\r\n", 2)
+    if (crlfPtr as int) == 0 {
+      return (0, 0, "")
+    }
+    let lineEnd = (crlfPtr as int) - bufBase
+    // Parse hex chunk size (stopping at `;` chunk extension if present).
+    var chunkSize: int = 0
+    var hasDigit = false
+    var k = pos
+    while k < lineEnd {
+      let b = *((bufBase + k) as *uint8) as int
+      if b == 59 {
+        break
+      }
+      if b >= 48 and b <= 57 {
+        chunkSize = chunkSize * 16 + (b - 48)
+        hasDigit = true
+      } else if b >= 65 and b <= 70 {
+        chunkSize = chunkSize * 16 + (b - 55)
+        hasDigit = true
+      } else if b >= 97 and b <= 102 {
+        chunkSize = chunkSize * 16 + (b - 87)
+        hasDigit = true
+      } else if b == 32 or b == 9 {
+        if hasDigit {
+          break
+        }
+      } else {
+        return (-1, 0, "")
+      }
+      k += 1
+    }
+    if not hasDigit {
+      return (-1, 0, "")
+    }
+    let dataStart = lineEnd + 2
+    if chunkSize == 0 {
+      // Trailer section ends with CRLF (or empty line immediately: dataStart + 2 <= bufLen).
+      if dataStart + 2 <= bufLen
+        and *((bufBase + dataStart) as *uint8) == 13 as uint8
+        and *((bufBase + dataStart + 1) as *uint8) == 10 as uint8 {
+        let out = str(decoded.data as cstr, decoded.len)
+        return (1, dataStart + 2 - bodyStart, out)
+      }
+      // Look for end of trailers `\r\n\r\n`.
+      let trailerEnd = memmem((bufBase + dataStart) as *int8, bufLen - dataStart, "\r\n\r\n", 4)
+      if (trailerEnd as int) == 0 {
+        return (0, 0, "")
+      }
+      let endOff = (trailerEnd as int) - bufBase + 4
+      let out = str(decoded.data as cstr, decoded.len)
+      return (1, endOff - bodyStart, out)
+    }
+    if decoded.len + chunkSize > maxBody {
+      return (-2, 0, "")
+    }
+    if dataStart + chunkSize + 2 > bufLen {
+      return (0, 0, "")
+    }
+    decoded.ensure(chunkSize)
+    memcpy((decoded.data as int + decoded.len) as *int8, (bufBase + dataStart) as *int8, chunkSize)
+    decoded.len += chunkSize
+    pos = dataStart + chunkSize + 2
+  }
+  return (-1, 0, "")
+}
+
+// Fast inline method recognizer on raw bytes (avoids allocating method strings for standard verbs).
+func recognizeMethod(base: int, len: int) -> (str, int) {
+  if len == 3 {
+    let b0 = *(base as *uint8) as int
+    let b1 = *((base + 1) as *uint8) as int
+    let b2 = *((base + 2) as *uint8) as int
+    if b0 == 71 and b1 == 69 and b2 == 84 {
+      return ("GET", METHOD_GET)
+    }
+    if b0 == 80 and b1 == 85 and b2 == 84 {
+      return ("PUT", METHOD_PUT)
+    }
+  } else if len == 4 {
+    if memcmp(base as *int8, "POST", 4) == 0 as int32 {
+      return ("POST", METHOD_POST)
+    }
+    if memcmp(base as *int8, "HEAD", 4) == 0 as int32 {
+      return ("HEAD", METHOD_HEAD)
+    }
+  } else if len == 5 {
+    if memcmp(base as *int8, "PATCH", 5) == 0 as int32 {
+      return ("PATCH", METHOD_PATCH)
+    }
+  } else if len == 6 {
+    if memcmp(base as *int8, "DELETE", 6) == 0 as int32 {
+      return ("DELETE", METHOD_DELETE)
+    }
+  } else if len == 7 {
+    if memcmp(base as *int8, "OPTIONS", 7) == 0 as int32 {
+      return ("OPTIONS", METHOD_OPTIONS)
+    }
+  }
+  let m = str(base as cstr, len).toUpper()
+  return (m, methodToId(m))
+}
+
+// Opens a non-blocking TCP listening socket bound to `host:port` with SO_REUSEADDR (+ SO_REUSEPORT).
+func openListenSocket(host: str, port: int, reusePort: bool) -> Result<(int32, int), HttpError> {
+  ignoreSigpipeOnce()
+  let hints = calloc(64, 1)
+  // AI_PASSIVE (1) at offset 0, SOCK_STREAM (1) at offset 8.
+  writeInt32At(hints, 0, 1)
+  writeInt32At(hints, 8, 1)
+  var listPtr: int = 0
+  var node: cstr = host.cstr()
+  if host == "" {
+    node = 0 as cstr
+  }
+  let code = getaddrinfo(node, "${port}".cstr(), hints, &listPtr)
+  free(hints)
+  if code != 0 as int32 {
+    return Result<(int32, int), HttpError>
+      .Err(HttpError("Cannot resolve '${host}': ${str(gai_strerror(code))}"))
+  }
+  let info = listPtr as *int8
+  let fd = socket(
+    readInt32At(info, 4) as int32,
+    readInt32At(info, 8) as int32,
+    readInt32At(info, 12) as int32,
+  )
+  if fd < 0 as int32 {
+    freeaddrinfo(info)
+    return Result<(int32, int), HttpError>.Err(HttpError("Cannot create listening socket"))
+  }
+  if platform.os == OS.MacOS {
+    setSocketIntOption(fd, 65535 as int32, 4 as int32, 1)
+    if reusePort {
+      setSocketIntOption(fd, 65535 as int32, 512 as int32, 1)
+    }
+  } else if platform.os == OS.Linux {
+    setSocketIntOption(fd, 1 as int32, 2 as int32, 1)
+    if reusePort {
+      setSocketIntOption(fd, 1 as int32, 15 as int32, 1)
+    }
+  }
+  let bound = bind(fd, addrinfoAddr(info), readInt32At(info, 16) as uint32)
+  freeaddrinfo(info)
+  if bound != 0 as int32 or listen(fd, 4096 as int32) != 0 as int32 {
+    close(fd)
+    return Result<(int32, int), HttpError>.Err(HttpError("Cannot listen on ${host}:${port}"))
+  }
+  setNonBlocking(fd)
+  // Read back the actual bound port (supports port 0).
+  let addr = calloc(128, 1)
+  var addrLen: int32 = 128 as int32
+  var actualPort = port
+  if getsockname(fd, addr, &addrLen) == 0 as int32 {
+    actualPort = sockaddrPort(addr)
+  }
+  free(addr)
+  return Result<(int32, int), HttpError>.Ok((fd, actualPort))
+}
+
+// Platform event-loop helpers: kqueue (macOS) and epoll (Linux).
+func kqSetEvent(ev: *int8, ident: int, filter: int, flags: int) {
+  let base = ev as int
+  *(base as *int) = ident
+  *((base + 8) as *int16) = filter as int16
+  *((base + 10) as *uint16) = flags as uint16
+  *((base + 12) as *uint32) = 0 as uint32
+  *((base + 16) as *int) = 0
+  *((base + 24) as *int) = 0
+}
+
+func epollEventSize() -> int {
+  if platform.arch == Arch.X86_64 {
+    return 12
+  }
+  return 16
+}
+
+func epollWriteEvent(ev: *int8, events: int, fd: int) {
+  let base = ev as int
+  *(base as *uint32) = events as uint32
+  if platform.arch == Arch.X86_64 {
+    *((base + 4) as *int) = fd
+  } else {
+    *((base + 8) as *int) = fd
+  }
+}
+
+func epollReadEvents(ev: *int8) -> int {
+  return *(ev as *uint32) as int
+}
+
+func epollReadFd(ev: *int8) -> int {
+  let base = ev as int
+  if platform.arch == Arch.X86_64 {
+    return *((base + 4) as *int)
+  }
+  return *((base + 8) as *int)
+}
+
+// One non-blocking event-loop worker (owns its kqueue/epoll fd, connections table, and write buffer).
+class EventLoopWorker {
+  var core: RouterCore
+  var listenFd: int32
+  var wakeReadFd: int32
+  var wakeWriteFd: int32
+  var stopFlag: AtomicInt
+  var loopFd: int32 = -1 as int32
+  var conns: list<Conn?> = []
+  var freeConns: list<Conn> = []
+  var outBuf: ByteBuffer
+
+  func new(
+    core: RouterCore,
+    listenFd: int32,
+    wakeReadFd: int32,
+    wakeWriteFd: int32,
+    stopFlag: AtomicInt,
+  ) {
+    self.core = core
+    self.listenFd = listenFd
+    self.wakeReadFd = wakeReadFd
+    self.wakeWriteFd = wakeWriteFd
+    self.stopFlag = stopFlag
+    self.outBuf = ByteBuffer(INITIAL_WRITE_BUF)
+  }
+
+  private func ensureConnSlot(fd: int) {
+    while self.conns.len() <= fd {
+      self.conns.push(null)
+    }
+  }
+
+  private func registerRead(fd: int32) {
+    if platform.os == OS.MacOS {
+      let ev = malloc(32)
+      // EVFILT_READ = -1, EV_ADD | EV_ENABLE = 5
+      kqSetEvent(ev, fd as int, -1, 5)
+      kevent(self.loopFd, ev, 1 as int32, 0 as *int8, 0 as int32, 0 as *int8)
+      free(ev)
+    } else if platform.os == OS.Linux {
+      let ev = malloc(16)
+      // EPOLL_CTL_ADD = 1, EPOLLIN = 1
+      epollWriteEvent(ev, 1, fd as int)
+      epoll_ctl(self.loopFd, 1 as int32, fd, ev)
+      free(ev)
+    }
+  }
+
+  private func setWriteInterest(conn: Conn, wantWrite: bool) {
+    if conn.writeRegistered == wantWrite {
+      return
+    }
+    conn.writeRegistered = wantWrite
+    if platform.os == OS.MacOS {
+      let ev = malloc(32)
+      // EVFILT_WRITE = -2, EV_ADD|EV_ENABLE = 5, EV_DELETE = 2
+      if wantWrite {
+        kqSetEvent(ev, conn.fd as int, -2, 5)
+      } else {
+        kqSetEvent(ev, conn.fd as int, -2, 2)
+      }
+      kevent(self.loopFd, ev, 1 as int32, 0 as *int8, 0 as int32, 0 as *int8)
+      free(ev)
+    } else if platform.os == OS.Linux {
+      let ev = malloc(16)
+      // EPOLL_CTL_MOD = 3, EPOLLIN = 1, EPOLLOUT = 4
+      var mask = 1
+      if wantWrite {
+        mask = 5
+      }
+      epollWriteEvent(ev, mask, conn.fd as int)
+      epoll_ctl(self.loopFd, 3 as int32, conn.fd, ev)
+      free(ev)
+    }
+  }
+
+  private func closeConn(fd: int32) {
+    let idx = fd as int
+    if idx >= 0 and idx < self.conns.len() {
+      let c = self.conns[idx]
+      if c is not null {
+        self.conns[idx] = null
+        close(fd)
+        // Recycle up to 256 idle connection buffers to avoid malloc/free churn.
+        if self.freeConns.len() < 256 and c.readCap <= 65536 {
+          c.reset(-1 as int32)
+          self.freeConns.push(c)
+        }
+        return
+      }
+    }
+    close(fd)
+  }
+
+  private func acceptPending() {
+    while true {
+      let cfd = accept(self.listenFd, 0 as *int8, 0 as *int8)
+      if cfd < 0 as int32 {
+        break
+      }
+      setNonBlocking(cfd)
+      setTcpNoDelay(cfd)
+      let idx = cfd as int
+      self.ensureConnSlot(idx)
+      let recycled = self.freeConns.pop()
+      var conn: Conn = Conn(cfd)
+      if recycled is not null {
+        recycled.reset(cfd)
+        conn = recycled
+      }
+      self.conns[idx] = conn
+      self.registerRead(cfd)
+    }
+  }
+
+  private func flushConnWrites(conn: Conn) -> bool {
+    while conn.writeOff < conn.writeLen {
+      let rem = conn.writeLen - conn.writeOff
+      let n = send(conn.fd, (conn.writeBuf as int + conn.writeOff) as *int8, rem, 0 as int32)
+      if n > 0 {
+        conn.writeOff += n
+      } else if n < 0 and isWouldBlock(lastErrno()) {
+        self.setWriteInterest(conn, true)
+        return true
+      } else {
+        return false
+      }
+    }
+    conn.writeOff = 0
+    conn.writeLen = 0
+    self.setWriteInterest(conn, false)
+    if conn.closeAfterWrite {
+      return false
+    }
+    return true
+  }
+
+  private func sendOrQueue(conn: Conn, buf: ByteBuffer) -> bool {
+    if buf.len == 0 {
+      return true
+    }
+    if conn.writeOff < conn.writeLen {
+      conn.queueWrite(buf.data, buf.len)
+      return self.flushConnWrites(conn)
+    }
+    var off: int = 0
+    let total = buf.len
+    let base = buf.data as int
+    while off < total {
+      let n = send(conn.fd, (base + off) as *int8, total - off, 0 as int32)
+      if n > 0 {
+        off += n
+      } else if n < 0 and isWouldBlock(lastErrno()) {
+        conn.queueWrite((base + off) as *int8, total - off)
+        self.setWriteInterest(conn, true)
+        return true
+      } else {
+        return false
+      }
+    }
+    if conn.closeAfterWrite {
+      return false
+    }
+    return true
+  }
+
+  // Handles readable bytes on `conn`, supporting keep-alive and HTTP pipelining.
+  private func handleRead(conn: Conn) {
+    while true {
+      conn.ensureReadSpace(4096)
+      let avail = conn.readCap - conn.readLen
+      let got = recv(conn.fd, (conn.readBuf as int + conn.readLen) as *int8, avail, 0 as int32)
+      if got > 0 {
+        conn.readLen += got
+        if got < avail {
+          break
+        }
+      } else if got == 0 {
+        self.closeConn(conn.fd)
+        return
+      } else {
+        if isWouldBlock(lastErrno()) {
+          break
+        }
+        self.closeConn(conn.fd)
+        return
+      }
+    }
+    if conn.readLen == 0 {
+      return
+    }
+    self.outBuf.clear()
+    let base = conn.readBuf as int
+    var consumed: int = 0
+    let totalLen = conn.readLen
+    var shouldClose = false
+
+    while consumed < totalLen {
+      let remLen = totalLen - consumed
+      let reqBase = base + consumed
+      let headerEndPtr = memmem(reqBase as *int8, remLen, "\r\n\r\n", 4)
+      if (headerEndPtr as int) == 0 {
+        if remLen > MAX_HEADER_BYTES {
+          writeHttpResponse(
+            self.outBuf,
+            Response.text("431 Request Header Fields Too Large", 431),
+            false,
+            false,
+          )
+          shouldClose = true
+          consumed = totalLen
+        }
+        break
+      }
+      let headerEnd = (headerEndPtr as int) - reqBase
+      // Parse request line: METHOD SP TARGET SP VERSION\r\n
+      let lineEndPtr = memmem(reqBase as *int8, headerEnd + 2, "\r\n", 2)
+      if (lineEndPtr as int) == 0 {
+        writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
+        shouldClose = true
+        consumed = totalLen
+        break
+      }
+      let lineEnd = (lineEndPtr as int) - reqBase
+      let sp1Ptr = memchr(reqBase as *int8, 32 as int32, lineEnd)
+      if (sp1Ptr as int) == 0 {
+        writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
+        shouldClose = true
+        consumed = totalLen
+        break
+      }
+      let sp1 = (sp1Ptr as int) - reqBase
+      let targetStart = sp1 + 1
+      let sp2Ptr = memchr((reqBase + targetStart) as *int8, 32 as int32, lineEnd - targetStart)
+      if (sp2Ptr as int) == 0 {
+        writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
+        shouldClose = true
+        consumed = totalLen
+        break
+      }
+      let sp2 = (sp2Ptr as int) - reqBase
+      let verStart = sp2 + 1
+      let verLen = lineEnd - verStart
+      // Default keep-alive: true for HTTP/1.1, false for HTTP/1.0.
+      var keepAlive = true
+      var version = "HTTP/1.1"
+      if verLen == 8 and *((reqBase + verStart + 7) as *uint8) == 48 as uint8 {
+        keepAlive = false
+        version = "HTTP/1.0"
+      }
+      // Scan headers for Content-Length, Transfer-Encoding, Connection without allocating a dict.
+      var contentLength: int = 0
+      var isChunked = false
+      var badRequest = false
+      let headersStart = lineEnd + 2
+      var hPos = headersStart
+      while hPos < headerEnd {
+        let nlPtr = memchr((reqBase + hPos) as *int8, 10 as int32, headerEnd - hPos)
+        var hEnd = headerEnd
+        var nextH = headerEnd
+        if (nlPtr as int) != 0 {
+          hEnd = (nlPtr as int) - reqBase
+          nextH = hEnd + 1
+        }
+        if hEnd > hPos and *((reqBase + hEnd - 1) as *uint8) == 13 as uint8 {
+          hEnd -= 1
+        }
+        let colonPtr = memchr((reqBase + hPos) as *int8, 58 as int32, hEnd - hPos)
+        if (colonPtr as int) != 0 {
+          let colonIdx = (colonPtr as int) - reqBase
+          let nameLen = colonIdx - hPos
+          let firstByte = *((reqBase + hPos) as *uint8) as int
+          // Fast filter on first letter (C/c for Content-Length & Connection, T/t for Transfer-Encoding).
+          if firstByte == 67 or firstByte == 99 {
+            if nameLen == 14
+              and eqIgnoreCaseBytes((reqBase + hPos) as *int8, "content-length", 14) {
+              let parsedLen = parsePositiveIntBytes(reqBase, reqBase + colonIdx + 1, reqBase + hEnd)
+              if parsedLen < 0 {
+                badRequest = true
+                break
+              }
+              contentLength = parsedLen
+            } else if nameLen == 10
+              and eqIgnoreCaseBytes((reqBase + hPos) as *int8, "connection", 10) {
+              var vs = colonIdx + 1
+              while vs < hEnd
+                and (*((reqBase + vs) as *uint8) == 32 as uint8
+                  or *((reqBase + vs) as *uint8) == 9 as uint8) {
+                vs += 1
+              }
+              var ve = hEnd
+              while ve > vs
+                and (*((reqBase + ve - 1) as *uint8) == 32 as uint8
+                  or *((reqBase + ve - 1) as *uint8) == 9 as uint8) {
+                ve -= 1
+              }
+              let vLen = ve - vs
+              if vLen == 5 and eqIgnoreCaseBytes((reqBase + vs) as *int8, "close", 5) {
+                keepAlive = false
+              } else if vLen == 10
+                and eqIgnoreCaseBytes((reqBase + vs) as *int8, "keep-alive", 10) {
+                keepAlive = true
+              }
+            }
+          } else if firstByte == 84 or firstByte == 116 {
+            if nameLen == 17
+              and eqIgnoreCaseBytes((reqBase + hPos) as *int8, "transfer-encoding", 17) {
+              // Check if value contains "chunked" (case-insensitive check on trimmed value).
+              var vs = colonIdx + 1
+              while vs < hEnd
+                and (*((reqBase + vs) as *uint8) == 32 as uint8
+                  or *((reqBase + vs) as *uint8) == 9 as uint8) {
+                vs += 1
+              }
+              if hEnd - vs >= 7 and eqIgnoreCaseBytes((reqBase + vs) as *int8, "chunked", 7) {
+                isChunked = true
+              }
+            }
+          }
+        }
+        hPos = nextH
+      }
+      if badRequest {
+        writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
+        shouldClose = true
+        consumed = totalLen
+        break
+      }
+      let bodyStart = headerEnd + 4
+      var bodyStr = ""
+      var requestTotal = bodyStart
+      if isChunked {
+        let status, chunkConsumed, decoded = parseChunkedBody(
+          reqBase,
+          bodyStart,
+          remLen,
+          self.core.maxBodyBytes,
+        )
+        if status == 0 {
+          // Need more bytes for chunked body.
+          break
+        }
+        if status == -2 {
+          writeHttpResponse(self.outBuf, Response.text("413 Payload Too Large", 413), false, false)
+          shouldClose = true
+          consumed = totalLen
+          break
+        }
+        if status < 0 {
+          writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
+          shouldClose = true
+          consumed = totalLen
+          break
+        }
+        bodyStr = decoded
+        requestTotal = bodyStart + chunkConsumed
+      } else if contentLength > 0 {
+        if contentLength > self.core.maxBodyBytes {
+          writeHttpResponse(self.outBuf, Response.text("413 Payload Too Large", 413), false, false)
+          shouldClose = true
+          consumed = totalLen
+          break
+        }
+        if bodyStart + contentLength > remLen {
+          // Wait for the remaining body bytes.
+          break
+        }
+        bodyStr = str((reqBase + bodyStart) as cstr, contentLength)
+        requestTotal = bodyStart + contentLength
+      }
+      // Split target into path and rawQuery without intermediate allocations.
+      let targetLen = sp2 - targetStart
+      let qPtr = memchr((reqBase + targetStart) as *int8, 63 as int32, targetLen)
+      var pathStr = ""
+      var queryStr = ""
+      var fullUrl = ""
+      if (qPtr as int) == 0 {
+        pathStr = str((reqBase + targetStart) as cstr, targetLen)
+        fullUrl = pathStr
+      } else {
+        let qOff = (qPtr as int) - (reqBase + targetStart)
+        pathStr = str((reqBase + targetStart) as cstr, qOff)
+        queryStr = str((reqBase + targetStart + qOff + 1) as cstr, targetLen - qOff - 1)
+        fullUrl = str((reqBase + targetStart) as cstr, targetLen)
+      }
+      let methodStr, methodId = recognizeMethod(reqBase, sp1)
+      var rawHeadersStr = ""
+      if headerEnd > headersStart {
+        rawHeadersStr = str((reqBase + headersStart) as cstr, headerEnd - headersStart)
+      }
+      let req = Request(methodStr, pathStr, queryStr, fullUrl, version, rawHeadersStr, bodyStr)
+      let res = self.core.dispatch(req, methodId)
+      writeHttpResponse(self.outBuf, res, keepAlive, methodId == METHOD_HEAD)
+      consumed += requestTotal
+      if not keepAlive {
+        shouldClose = true
+        break
+      }
+    }
+
+    if consumed > 0 {
+      let leftover = totalLen - consumed
+      if leftover > 0 and not shouldClose {
+        memmove(conn.readBuf, (base + consumed) as *int8, leftover)
+        conn.readLen = leftover
+      } else {
+        conn.readLen = 0
+      }
+    }
+    if shouldClose {
+      conn.closeAfterWrite = true
+    }
+    if not self.sendOrQueue(conn, self.outBuf) {
+      self.closeConn(conn.fd)
+    }
+  }
+
+  private func closeAll() {
+    var i: int = 0
+    while i < self.conns.len() {
+      let c = self.conns[i]
+      if c is not null {
+        close(c.fd)
+        self.conns[i] = null
+      }
+      i += 1
+    }
+    self.freeConns.clear()
+    if self.loopFd >= 0 as int32 {
+      close(self.loopFd)
+      self.loopFd = -1 as int32
+    }
+    if self.listenFd >= 0 as int32 {
+      close(self.listenFd)
+      self.listenFd = -1 as int32
+    }
+    if self.wakeReadFd >= 0 as int32 {
+      close(self.wakeReadFd)
+      self.wakeReadFd = -1 as int32
+    }
+    if self.wakeWriteFd >= 0 as int32 {
+      close(self.wakeWriteFd)
+      self.wakeWriteFd = -1 as int32
+    }
+  }
+
+  func run() {
+    if platform.os == OS.MacOS {
+      self.runKqueue()
+    } else if platform.os == OS.Linux {
+      self.runEpoll()
+    }
+    self.closeAll()
+  }
+
+  private func runKqueue() {
+    if platform.os != OS.MacOS {
+      return
+    }
+    self.loopFd = kqueue()
+    if self.loopFd < 0 as int32 {
+      return
+    }
+    self.registerRead(self.listenFd)
+    if self.wakeReadFd >= 0 as int32 {
+      self.registerRead(self.wakeReadFd)
+    }
+    let events = malloc(MAX_EVENTS * 32)
+    let evBase = events as int
+    let drainBuf = malloc(64)
+    while self.stopFlag.load() == 0 {
+      let n = kevent(self.loopFd, 0 as *int8, 0 as int32, events, MAX_EVENTS as int32, 0 as *int8)
+      if n <= 0 as int32 {
+        continue
+      }
+      var i: int = 0
+      let count = n as int
+      while i < count {
+        let ptr = evBase + i * 32
+        let fd = *(ptr as *int) as int32
+        let filter = *((ptr + 8) as *int16) as int
+        let flags = *((ptr + 10) as *uint16) as int
+        if fd == self.listenFd {
+          self.acceptPending()
+        } else if fd == self.wakeReadFd {
+          read(self.wakeReadFd, drainBuf, 64)
+          if self.stopFlag.load() != 0 {
+            break
+          }
+        } else {
+          let idx = fd as int
+          if idx >= 0 and idx < self.conns.len() {
+            let conn = self.conns[idx]
+            if conn is not null {
+              if filter == -1 {
+                self.handleRead(conn)
+              } else if filter == -2 {
+                if not self.flushConnWrites(conn) {
+                  self.closeConn(fd)
+                }
+              } else if flags & 32768 != 0 {
+                self.closeConn(fd)
+              }
+            }
+          }
+        }
+        i += 1
+      }
+    }
+    free(drainBuf)
+    free(events)
+  }
+
+  private func runEpoll() {
+    if platform.os != OS.Linux {
+      return
+    }
+    // EPOLL_CLOEXEC = 524288
+    self.loopFd = epoll_create1(524288 as int32)
+    if self.loopFd < 0 as int32 {
+      return
+    }
+    self.registerRead(self.listenFd)
+    if self.wakeReadFd >= 0 as int32 {
+      self.registerRead(self.wakeReadFd)
+    }
+    let stride = epollEventSize()
+    let events = malloc(MAX_EVENTS * stride)
+    let evBase = events as int
+    let drainBuf = malloc(64)
+    while self.stopFlag.load() == 0 {
+      let n = epoll_wait(self.loopFd, events, MAX_EVENTS as int32, -1 as int32)
+      if n <= 0 as int32 {
+        continue
+      }
+      var i: int = 0
+      let count = n as int
+      while i < count {
+        let evPtr = (evBase + i * stride) as *int8
+        let mask = epollReadEvents(evPtr)
+        let fd = epollReadFd(evPtr) as int32
+        if fd == self.listenFd {
+          self.acceptPending()
+        } else if fd == self.wakeReadFd {
+          read(self.wakeReadFd, drainBuf, 64)
+          if self.stopFlag.load() != 0 {
+            break
+          }
+        } else {
+          let idx = fd as int
+          if idx >= 0 and idx < self.conns.len() {
+            let conn = self.conns[idx]
+            if conn is not null {
+              if mask & 24 != 0 {
+                // EPOLLERR (8) | EPOLLHUP (16)
+                self.closeConn(fd)
+              } else {
+                if mask & 1 != 0 {
+                  self.handleRead(conn)
+                }
+                if mask & 4 != 0 and self.conns[idx] is not null {
+                  if not self.flushConnWrites(conn) {
+                    self.closeConn(fd)
+                  }
+                }
+              }
+            }
+          }
+        }
+        i += 1
+      }
+    }
+    free(drainBuf)
+    free(events)
+  }
+}
+
+/**
+ * A running background HTTP server returned by `app.start(...)`. Call `stop()` to shut it down.
+ */
+export class Server impl Display {
+  private var boundHost: str
+  private var boundPort: int
+  private var stopFlag: AtomicInt
+  private var wakeWriteFds: list<int32>
+  private var tasks: list<Task<void>>
+  private var stopped: bool = false
+
+  func new(
+    host: str,
+    port: int,
+    stopFlag: AtomicInt,
+    wakeWriteFds: list<int32>,
+    tasks: list<Task<void>>,
+  ) {
+    self.boundHost = host
+    self.boundPort = port
+    self.stopFlag = stopFlag
+    self.wakeWriteFds = wakeWriteFds
+    self.tasks = tasks
+  }
+
+  /** The port the server is listening on (the one `start()` picked when given none). */
+  func port() -> int {
+    return self.boundPort
+  }
+
+  /** The host address the server is bound to. */
+  func host() -> str {
+    return self.boundHost
+  }
+
+  /** Whether the server is still running. */
+  func isRunning() -> bool {
+    return not self.stopped and self.stopFlag.load() == 0
+  }
+
+  /** Stops the server and waits for its worker threads to exit. Safe to call twice. */
+  func stop() {
+    if self.stopped {
+      return
+    }
+    self.stopped = true
+    self.stopFlag.store(1)
+    let ping = malloc(1)
+    *(ping as *uint8) = 1 as uint8
+    for wfd in self.wakeWriteFds {
+      if wfd >= 0 as int32 {
+        write(wfd, ping, 1)
+      }
+    }
+    free(ping)
+    for t in self.tasks {
+      t.join()
+    }
+  }
+
+  func str() -> str {
+    return "Server(http://${self.boundHost}:${self.boundPort})"
+  }
+}
+
+func makeWakePipe() -> (int32, int32) {
+  let fds = malloc(8)
+  if pipe(fds as *int32) != 0 as int32 {
+    free(fds)
+    return (-1 as int32, -1 as int32)
+  }
+  let rfd = *(fds as *int32)
+  let wfd = *((fds as int + 4) as *int32)
+  free(fds)
+  setNonBlocking(rfd)
+  setNonBlocking(wfd)
+  return (rfd, wfd)
+}
+
+/**
+ * A Hono-inspired web application and HTTP/1.1 router.
+ *
+ *     let app = App()
+ *     app.get("/", func(c: Context) -> Response => c.text("Hello!"))
+ *     app.get("/users/:id", func(c: Context) -> Response {
+ *       return c.json({"id": c.req.param("id") ?? ""})
+ *     })
+ *     app.serve(3000)
+ */
+export class App {
+  private var core: RouterCore
+  private var prefix: str
+
+  func new() {
+    self.core = RouterCore()
+    self.prefix = ""
+  }
+
+  private func new(core: RouterCore, prefix: str) {
+    self.core = core
+    self.prefix = prefix
+  }
+
+  /** Registers a route for an explicit HTTP method (or `"ALL"` for any method). */
+  func on(method: str, path: str, handler: func(Context) -> Response) -> App {
+    self.core.addRoute(method, joinPaths(self.prefix, path), handler)
+    return self
+  }
+
+  /** Registers a `GET` route. */
+  func get(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("GET", path, handler)
+  }
+
+  /** Registers a `POST` route. */
+  func post(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("POST", path, handler)
+  }
+
+  /** Registers a `PUT` route. */
+  func put(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("PUT", path, handler)
+  }
+
+  /** Registers a `PATCH` route. */
+  func patch(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("PATCH", path, handler)
+  }
+
+  /** Registers a `DELETE` route. */
+  func delete(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("DELETE", path, handler)
+  }
+
+  /** Registers a `HEAD` route. */
+  func head(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("HEAD", path, handler)
+  }
+
+  /** Registers an `OPTIONS` route. */
+  func options(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("OPTIONS", path, handler)
+  }
+
+  /** Registers a route matching every HTTP method. */
+  func all(path: str, handler: func(Context) -> Response) -> App {
+    return self.on("ALL", path, handler)
+  }
+
+  /** Registers a middleware for all paths (or under this app's `basePath`). */
+  func use(middleware: func(Context, func() -> Response) -> Response) -> App {
+    return self.use("*", middleware)
+  }
+
+  /** Registers a middleware scoped to a path or wildcard prefix (e.g. `"/api/*"`). */
+  func use(path: str, middleware: func(Context, func() -> Response) -> Response) -> App {
+    let fullPattern = joinPaths(self.prefix, path)
+    self.core.middlewares.push(RegisteredMiddleware(fullPattern, middleware))
+    self.core.hasMiddleware = true
+    return self
+  }
+
+  /**
+   * Returns a view of this app whose routes and middleware are automatically prefixed with
+   * `prefix`, sharing the same underlying router (just like Hono's `app.basePath`).
+   */
+  func basePath(prefix: str) -> App {
+    return App(self.core, joinPaths(self.prefix, prefix))
+  }
+
+  /**
+   * Mounts all routes and middleware from `sub` under `prefix` (just like Hono's `app.route`).
+   */
+  func route(prefix: str, sub: App) -> App {
+    let base = joinPaths(self.prefix, prefix)
+    for mw in sub.core.middlewares {
+      self.core.middlewares.push(RegisteredMiddleware(joinPaths(base, mw.pattern), mw.fn))
+      self.core.hasMiddleware = true
+    }
+    for r in sub.core.routes {
+      self.core.addRoute(r.method, joinPaths(base, r.path), r.handler)
+    }
+    return self
+  }
+
+  /** Sets a custom handler for unmatched routes (default: `404 Not Found`). */
+  func notFound(handler: func(Context) -> Response) -> App {
+    let idx = self.core.handlers.len()
+    self.core.handlers.push(handler)
+    self.core.notFoundIdx = idx
+    return self
+  }
+
+  /** Sets the maximum request body size in bytes (default 10 MiB). */
+  func maxBodySize(bytes: int) -> App {
+    if bytes > 0 {
+      self.core.maxBodyBytes = bytes
+    }
+    return self
+  }
+
+  /**
+   * Dispatches a `Request` directly through the router and middleware without opening a socket.
+   */
+  func fetch(req: Request) -> Response {
+    return self.core.dispatch(req, methodToId(req.method))
+  }
+
+  /**
+   * Convenience in-process test helper: `app.request("/users/42")` or
+   * `app.request("/items", "POST", "{\"name\":\"a\"}", {"Content-Type": "application/json"})`.
+   */
+  func request(
+    path: str,
+    method: str = "GET",
+    body: str = "",
+    headers: dict<str, str>? = null,
+  ) -> Response {
+    return self.fetch(Request(method, path, body, headers))
+  }
+
+  /**
+   * Starts the server in the background on `host:port` and returns a `Server` handle.
+   * Without a port it listens on a free one (read it with `server.port()`).
+   */
+  func start(
+    port: int? = null,
+    host: str = "127.0.0.1",
+    workers: int = 1,
+  ) -> Result<Server, HttpError> {
+    if platform.os != OS.MacOS and platform.os != OS.Linux {
+      return Result<Server, HttpError>
+        .Err(HttpError("HTTP server is not supported on this platform"))
+    }
+    var nWorkers = workers
+    if nWorkers < 1 {
+      nWorkers = thread.cpuCount()
+    }
+    let reusePort = nWorkers > 1
+    // Port 0 asks the OS for a free one.
+    let firstBound = openListenSocket(host, port ?? 0, reusePort)
+    let firstFd, actualPort = match firstBound {
+      Ok(pair) => pair
+      Err(err) => {
+        return Result<Server, HttpError>.Err(err)
+      }
+    }
+    var listenFds: list<int32> = [firstFd]
+    var w: int = 1
+    while w < nWorkers {
+      let nextBound = openListenSocket(host, actualPort, true)
+      match nextBound {
+        Ok(pair) => {
+          listenFds.push(pair[0])
+        }
+        Err(err) => {
+          for fd in listenFds {
+            close(fd)
+          }
+          return Result<Server, HttpError>.Err(err)
+        }
+      }
+      w += 1
+    }
+    let stopFlag = AtomicInt(0)
+    var wakeWrites: list<int32> = []
+    var tasks: list<Task<void>> = []
+    let core = self.core
+    var i: int = 0
+    while i < nWorkers {
+      let lfd = listenFds[i]
+      let rfd, wfd = makeWakePipe()
+      wakeWrites.push(wfd)
+      let worker = EventLoopWorker(core, lfd, rfd, wfd, stopFlag)
+      let t = thread.spawn(func() {
+            thread.blocking(func() -> int {
+                  worker.run()
+                  return 0
+                })
+          })
+      tasks.push(t)
+      i += 1
+    }
+    return Result<Server, HttpError>.Ok(Server(host, actualPort, stopFlag, wakeWrites, tasks))
+  }
+
+  /**
+   * Starts the server on `host:port` and blocks until stopped. Pass `workers > 1` (or `workers = 0`
+   * for one worker per CPU core) to scale across multiple event-loop threads using `SO_REUSEPORT`.
+   */
+  func serve(port: int = 3000, host: str = "0.0.0.0", workers: int = 1) -> Result<bool, HttpError> {
+    if platform.os != OS.MacOS and platform.os != OS.Linux {
+      return Result<bool, HttpError>.Err(HttpError("HTTP server is not supported on this platform"))
+    }
+    var nWorkers = workers
+    if nWorkers < 1 {
+      nWorkers = thread.cpuCount()
+    }
+    let reusePort = nWorkers > 1
+    let firstBound = openListenSocket(host, port, reusePort)
+    let firstFd, actualPort = match firstBound {
+      Ok(pair) => pair
+      Err(err) => {
+        return Result<bool, HttpError>.Err(err)
+      }
+    }
+    let stopFlag = AtomicInt(0)
+    if nWorkers == 1 {
+      // Single-worker fast path: runs directly on the calling thread without starting worker threads
+      // (keeps reference counting non-atomic for peak single-core throughput).
+      let worker = EventLoopWorker(self.core, firstFd, -1 as int32, -1 as int32, stopFlag)
+      worker.run()
+      return Result<bool, HttpError>.Ok(true)
+    }
+    var listenFds: list<int32> = [firstFd]
+    var w: int = 1
+    while w < nWorkers {
+      let nextBound = openListenSocket(host, actualPort, true)
+      match nextBound {
+        Ok(pair) => {
+          listenFds.push(pair[0])
+        }
+        Err(err) => {
+          for fd in listenFds {
+            close(fd)
+          }
+          return Result<bool, HttpError>.Err(err)
+        }
+      }
+      w += 1
+    }
+    var tasks: list<Task<void>> = []
+    let core = self.core
+    var i: int = 1
+    while i < nWorkers {
+      let lfd = listenFds[i]
+      let worker = EventLoopWorker(core, lfd, -1 as int32, -1 as int32, stopFlag)
+      let t = thread.spawn(func() {
+            thread.blocking(func() -> int {
+                  worker.run()
+                  return 0
+                })
+          })
+      tasks.push(t)
+      i += 1
+    }
+    let mainWorker = EventLoopWorker(core, listenFds[0], -1 as int32, -1 as int32, stopFlag)
+    mainWorker.run()
+    for t in tasks {
+      t.join()
+    }
+    return Result<bool, HttpError>.Ok(true)
+  }
+}
+
+/**
+ * Convenience CORS middleware: attaches `Access-Control-Allow-*` headers and responds `204` to
+ * preflight `OPTIONS` requests.
+ */
+export func cors(
+  origin: str = "*",
+  methods: str = "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  headers: str = "Content-Type, Authorization",
+) -> func(Context, func() -> Response) -> Response {
+  return func(c: Context, next: func() -> Response) -> Response {
+    if c.req.method == "OPTIONS" {
+      let res = Response.empty(204)
+      res.header("Access-Control-Allow-Origin", origin)
+      res.header("Access-Control-Allow-Methods", methods)
+      res.header("Access-Control-Allow-Headers", headers)
+      return res
+    }
+    let res = next()
+    res.header("Access-Control-Allow-Origin", origin)
+    return res
+  }
+}
