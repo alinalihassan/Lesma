@@ -1,0 +1,103 @@
+// The `test` module's matchers, each where it holds. `lesma test tests/lesma/testing` runs these.
+import test
+from test import expect, assert
+
+enum Shape {
+  Circle(float)
+  Square(float)
+}
+
+@derive(Eq, Display)
+class Point {
+  var x: int
+  var y: int
+}
+
+func area(shape: Shape) -> float {
+  return match shape {
+    Circle(r) => 3.0 * r * r
+    Square(side) => side * side
+  }
+}
+
+// Top-level code runs before the tests, which can use what it sets up.
+let origin = Point(0, 0)
+print("set up")
+
+@test
+func numbers() {
+  expect(2 + 3).toBe(5)
+  expect(2 + 3).notToBe(6)
+  expect(10).toBeGreaterThan(9)
+  expect(10).toBeGreaterThanOrEqual(10)
+  expect(-1).toBeLessThan(0)
+  expect(0).toBeLessThanOrEqual(0)
+  expect(0.1 + 0.2).toBeCloseTo(0.3, 0.000001)
+}
+
+@test("strings")
+func strings() {
+  expect("lesma").toBe("lesma")
+  expect("lesma").notToBe("Lesma")
+  expect("hello, world").toContain("world")
+  expect("hello, world").notToContain("moon")
+  expect("hello").toStartWith("he")
+  expect("hello").toEndWith("lo")
+  expect("hello").toHaveLength(5)
+  expect("").toBeEmpty()
+  expect("b").toBeGreaterThan("a")
+}
+
+@test
+func lists() {
+  expect([1, 2, 3]).toBe([1, 2, 3])
+  expect([1, 2, 3]).notToBe([3, 2, 1])
+  expect([1, 2, 3]).toContain(2)
+  expect(["a", "b"]).notToContain("c")
+  expect([1, 2, 3]).toHaveLength(3)
+  let none: list<int> = []
+  expect(none).toBeEmpty()
+}
+
+@test
+func booleansAndOptionals() {
+  expect(1 < 2).toBeTrue()
+  expect(1 > 2).toBeFalse()
+  var missing: int? = null
+  expect(missing).toBeNull()
+  missing = 4
+  expect(missing).notToBeNull()
+}
+
+@test
+func valuesWithEquality() {
+  expect(Point(1, 2)).toBe(Point(1, 2))
+  expect(Point(1, 2)).notToBe(origin)
+  expect(Shape.Square(2.0)).toBe(Shape.Square(2.0))
+  expect(area(Shape.Circle(1.0))).toBeCloseTo(3.0, 0.001)
+  expect({"a": 1}).toBe({"a": 1})
+}
+
+@test
+func assertions() {
+  assert(origin.x == 0)
+  assert(origin.y == 0, "the origin is at 0, 0")
+  test.assert(true)
+}
+
+async func double(n: int) -> int {
+  return n * 2
+}
+
+@test
+async func asynchronous() {
+  expect(await double(21)).toBe(42)
+}
+
+@test.skip("not yet: a slow test")
+func slow() {
+  exit(1)
+}
+
+@test.todo
+func division() {}

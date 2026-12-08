@@ -25,7 +25,7 @@ class Expression;
 class FuncCall;
 // CLEAR = no log prefix (plain output); use for version, help, etc.
 enum class LogType : std::uint8_t { ERROR, WARNING, DEBUG, SUCCESS, CLEAR };
-enum class CliCommand : std::uint8_t { Run, Compile, Fmt, BuildStdlibObjects, Lsp };
+enum class CliCommand : std::uint8_t { Run, Compile, Fmt, BuildStdlibObjects, Lsp, Test };
 
 struct CLIOptions {
   CliCommand command = CliCommand::Run;
@@ -54,6 +54,14 @@ struct CLIOptions {
   std::vector<std::string> programArgs;
   /** `--target wasm`: build for WebAssembly instead of the host; empty: the host. */
   std::string target;
+  /** `run --test-mode` (hidden): run the file's `@test` functions too (what `lesma test` starts).
+   */
+  bool testMode = false;
+  /** `lesma test`: where to look for tests (`fmtPaths` is `fmt`'s), `-t`, `-j` and `--timeout`. */
+  std::vector<std::filesystem::path> testPaths;
+  std::string testFilter;
+  unsigned testJobs = 0;
+  unsigned testTimeoutMs = 5000;
 };
 
 /** Smallest event (microseconds) a `--time-trace` keeps; Lesma's programs compile in

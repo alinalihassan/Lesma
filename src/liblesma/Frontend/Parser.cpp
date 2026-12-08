@@ -2199,6 +2199,8 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   if (decorators.empty()) {
     return decl;
   }
+  std::optional<TestDeclaration> const test =
+      takeTestDecorator(decorators, *decl, !ownerType.empty(), asyncFunc);
   bool const returnsValue = asyncFunc || decl->getReturnType()->getType() != TokenType::VOID_TYPE;
   auto attributes = takeBuiltinDecorators(
       decorators, ownerType.empty() ? DecoratorTarget::FUNCTION : DecoratorTarget::METHOD,
@@ -2207,10 +2209,13 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     error(loc, "An async function cannot be `@inline` or `@noinline`");
   }
   decl->setAttributes(std::move(attributes));
-  if (decorators.empty()) {
-    return decl;
+  if (!decorators.empty()) {
+    decl = lowerDecoratedFunction(std::move(decl), std::move(decorators), ownerType);
   }
-  return lowerDecoratedFunction(std::move(decl), std::move(decorators), ownerType);
+  if (test.has_value()) {
+    registerTest(*test, *decl, asyncFunc);
+  }
+  return decl;
 }
 
 auto Parser::atFunctionDeclaration() -> bool {
@@ -2702,6 +2707,20 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
       statements.push_back(std::move(trailing));
     }
     trailingStatements.clear();
+  }
+  if (testMode) {
+    // `lesma test`: the tests the top-level code registered run once it is done, through the
+    // `test` module, under a name of its own.
+    llvm::SMRange const at = peek()->span;
+    statements.push_back(std::make_unique<ExpressionStatement>(
+        at, std::make_unique<DotOp>(
+                at, identifier(at, std::string{TEST_MODULE_ALIAS}), TokenType::DOT,
+                std::make_unique<FuncCall>(at, "__run", std::vector<std::unique_ptr<TypeExpr>>{},
+                                           std::vector<std::unique_ptr<Expression>>{}))));
+    statements.insert(statements.begin(),
+                      std::make_unique<Import>(
+                          at, Stdlib::modulePath("test.les"), std::string{TEST_MODULE_ALIAS},
+                          llvm::SMRange(), true, true, false, std::vector<ImportedNameBinding>{}));
   }
   if (usesAsync) {
     // Async functions start threads through the `thread` module, under a name of its own.

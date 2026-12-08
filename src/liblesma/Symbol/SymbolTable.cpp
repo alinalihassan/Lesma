@@ -393,12 +393,19 @@ auto SymbolTable::rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> in
       argTy->is(BaseType::TY_PTR) && formalTy->getElementType() != nullptr &&
       argTy->getElementType() != nullptr && formalTy->getElementType()->is(BaseType::TY_CLASS) &&
       argTy->getElementType()->is(BaseType::TY_CLASS)) {
-    return argTy->getElementType()->isEqual(formalTy->getElementType())
-               ? SymbolTable::RANK_EXACT
-               : SymbolTable::RANK_PTR_SUBCLASS;
+    if (argTy->getElementType()->isEqual(formalTy->getElementType())) {
+      return SymbolTable::RANK_EXACT;
+    }
+    return SymbolTable::typeContainsGeneric(formalTy) ? SymbolTable::RANK_GENERIC_PATTERN
+                                                      : SymbolTable::RANK_PTR_SUBCLASS;
   }
-  return SymbolTable::typeContainsGeneric(formalTy) ? SymbolTable::RANK_GENERIC
-                                                    : SymbolTable::RANK_EXACT;
+  if (!SymbolTable::typeContainsGeneric(formalTy)) {
+    return SymbolTable::RANK_EXACT;
+  }
+  // `f<E>(xs: list<E>)` is a better match for a list than `f<T>(x: T)`, as in C++ and Swift.
+  return formalTy->isNominal() && !formalTy->getSpecializationArgs().empty()
+             ? SymbolTable::RANK_GENERIC_PATTERN
+             : SymbolTable::RANK_GENERIC;
 }
 
 auto SymbolTable::rankOverload(Type* functionType, size_t firstFormal,

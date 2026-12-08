@@ -145,7 +145,9 @@ public:
 private:
   using ActivePairs = llvm::SmallVector<std::pair<Type*, Type*>, 8>;
 
-  static constexpr int RANK_EXACT = 3;
+  static constexpr int RANK_EXACT = 4;
+  /** A generic class or enum (`list<E>`, `Result<T, E>`): more specific than a bare `T`. */
+  static constexpr int RANK_GENERIC_PATTERN = 3;
   static constexpr int RANK_GENERIC = 2;
   static constexpr int RANK_PTR_SUBCLASS = 2;
   static constexpr int RANK_DEFAULTED = 1;

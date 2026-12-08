@@ -249,6 +249,7 @@ These are known to the compiler. Nothing is called when the program runs.
 | `@inline` | functions, methods | calls are replaced by the function's body |
 | `@noinline` | functions, methods | calls are never replaced by the body |
 | `@derive(Eq, Display)` | classes | writes `==` and `!=`, and `str()`, from the fields |
+| `@test`, `@test("name")`, `@test.skip`, `@test.todo` | functions | a test, which `lesma test` runs (see [Testing](/docs/tooling/testing)) |
 
 Their names are reserved for decorators: `@inline` is always the built-in one, also when the file has a function called `inline`.
 
@@ -347,6 +348,7 @@ Static fields are left out. A class that defines `==` or `str()` itself cannot d
 - Decorators go directly before `func`, `class` or `enum` (before `export`, and before `private`, `static` or `overload` on a method), one per line or on the same line.
 - Variables, fields, traits and `extern` functions take no decorators.
 - Generic functions, generic classes and enums, constructors, `deinit` and operators take only the built-in ones.
+- `@test` goes on a function at the top level of a file that takes no parameters and returns nothing.
 - The parameters of a function with your own decorators need their types written out.
 
 ## See also

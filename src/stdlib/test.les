@@ -1,0 +1,435 @@
+/**
+ * Tests: the checks a test makes (`expect`, `assert`, `fail`), and the runner behind `lesma test`.
+ *
+ * A function marked `@test` is a test. `lesma test` finds the files that have tests, runs each
+ * file's top-level code and then its tests, each one until its first failed check.
+ */
+
+import platform
+from platform import OS
+
+func extern getenv(name: cstr) -> *int8
+
+func extern dprintf(fd: int, fmt: cstr, ...) -> int32
+
+func extern fflush(stream: *int8) -> int32
+
+func extern clock_gettime(clockId: int32, ts: *int8) -> int32
+
+func extern free(ptr: *int8)
+
+// A registered test: `kind` is 0 to run it, 1 for `@test.skip` and 2 for `@test.todo`.
+class TestCase {
+  var name: str
+  var line: int
+  var kind: int
+  var body: func()
+}
+
+var tests: list<TestCase> = []
+
+// Under `lesma test`: failures are events for the runner instead of messages.
+var running = false
+
+// expect() and assert() calls in the current test, and when it started.
+var checks = 0
+var started = 0
+
+// Generic code (expect<T>) is compiled in the module that uses it, which reaches this module's
+// private functions but not its variables.
+func countCheck() {
+  checks += 1
+}
+
+// Writes one event for `lesma test`, which reads them from the program's output: the fields
+// between SOH "lesma-test" and RS, each after a US. Whatever the test printed before goes first.
+func emit(fields: list<str>) {
+  fflush(0 as *int8)
+  let text = StringBuilder()
+  text.append(chr(1))
+  text.append("lesma-test")
+  for field in fields {
+    text.append(chr(31))
+    text.append(field)
+  }
+  text.append(chr(30))
+  let event = text.str()
+  dprintf(1, "%s", event.cstr())
+}
+
+func environment(name: str) -> str {
+  let value = getenv(name.cstr())
+  if (value as int) == 0 {
+    return ""
+  }
+  return str(value as cstr)
+}
+
+func monotonicNanos() -> int {
+  // CLOCK_MONOTONIC: 6 on Darwin, 1 on Linux and WebAssembly; timespec is two 64-bit fields.
+  var clock = 1 as int32
+  if platform.os == OS.MacOS {
+    clock = 6 as int32
+  }
+  let ts = calloc(16, 1)
+  clock_gettime(clock, ts)
+  let seconds: int = *(ts as *int)
+  let nanos: int = *(((ts as int) + 8) as *int)
+  free(ts)
+  return seconds * 1000000000 + nanos
+}
+
+/** Called where a `@test` function is declared, in a program `lesma test` runs. */
+export func __register(body: func(), name: str, line: int, kind: int) {
+  tests.push(TestCase(name, line, kind, body))
+}
+
+/**
+ * Runs the registered tests, after the file's top-level code: those from `LESMA_TEST_FROM` on
+ * (the runner starts the program again after a test that ended it) whose name contains
+ * `LESMA_TEST_FILTER`.
+ */
+export func __run() {
+  running = true
+  let first = environment("LESMA_TEST_FROM").parseInt() ?? 0
+  let filter = environment("LESMA_TEST_FILTER")
+  emit(["plan", "${tests.len()}"])
+  for index in range(first, tests.len()) {
+    let test = tests[index]
+    if filter.len() > 0 and not test.name.contains(filter) {
+      continue
+    }
+    if test.kind != 0 {
+      var kind = "skip"
+      if test.kind == 2 {
+        kind = "todo"
+      }
+      emit([kind, "${index}", test.name, "${test.line}"])
+      continue
+    }
+    emit(["start", "${index}", test.name, "${test.line}"])
+    checks = 0
+    started = monotonicNanos()
+    let body = test.body
+    body()
+    emit(["pass", "${index}", "${monotonicNanos() - started}", "${checks}"])
+  }
+  emit(["done"])
+}
+
+/**
+ * Fails the test that is running: it stops here, and `lesma test` shows the message and where
+ * `fail` was called. Outside a test, prints them and ends the program with exit code 1.
+ *
+ * @param message What went wrong.
+ * @param location Filled in by the compiler: where the call is.
+ */
+export func fail(message: str, location: str = __caller_location()) {
+  if running {
+    emit(["fail", message, location, "${checks}", "${monotonicNanos() - started}"])
+  } else {
+    fflush(0 as *int8)
+    let text = "${location}: ${message}\n"
+    dprintf(2, "%s", text.cstr())
+  }
+  exit(1)
+}
+
+/**
+ * Fails the test unless the condition holds.
+ *
+ * @param condition What must be true.
+ * @param message Why it matters; shown when it fails.
+ * @param location Filled in by the compiler: where the call is.
+ */
+export func assert(condition: bool, message: str = "", location: str = __caller_location()) {
+  checks += 1
+  if not condition {
+    if message.len() > 0 {
+      fail("assert failed: ${message}", location)
+    }
+    fail("assert failed", location)
+  }
+}
+
+/**
+ * Starts a check of a value: `expect(add(2, 3)).toBe(5)`. Each matcher fails the test when the
+ * value does not match.
+ *
+ * @param value The value the test produced (received).
+ * @param location Filled in by the compiler: where the call is.
+ */
+export func expect<T>(value: T, location: str = __caller_location()) -> Expectation<T> {
+  countCheck()
+  return Expectation<T>(value, location)
+}
+
+/**
+ * Starts a check of a list: the matchers of any value, and `toContain`, `toHaveLength`,
+ * `toBeEmpty`.
+ */
+export func expect<E>(value: list<E>, location: str = __caller_location()) -> ListExpectation<E> {
+  countCheck()
+  return ListExpectation<E>(value, location)
+}
+
+/**
+ * Starts a check of a string: the matchers of any value, and `toContain`, `toStartWith`,
+ * `toEndWith`, `toHaveLength`, `toBeEmpty`.
+ */
+export func expect(value: str, location: str = __caller_location()) -> StrExpectation {
+  checks += 1
+  return StrExpectation(value, location)
+}
+
+// Fails with Bun's layout: the matcher, then a line for what was expected and one for what was
+// received.
+func failMatcher(location: str, matcher: str, expected: str, received: str) {
+  fail("expect(received).${matcher}\n\n${expected}\nReceived: ${received}", location)
+}
+
+/** A value under test, with the matchers that check it (see `expect`). */
+export class Expectation<T> {
+  var value: T
+  var location: str
+
+  func failWith(matcher: str, expected: str) {
+    failMatcher(self.location, matcher, expected, __describe(self.value))
+  }
+
+  /** The value is equal (`==`) to `expected`. */
+  func toBe(expected: T) {
+    if not (self.value == expected) {
+      let wanted = __describe(expected)
+      let received = __describe(self.value)
+      var text = "expect(received).toBe(expected)\n\nExpected: ${wanted}\nReceived: ${received}"
+      if wanted == received {
+        text += "\n\nThey look alike, but `==` is false: an object of a class without `==` is "
+        text += "equal only to itself (`@derive(Eq)` compares the fields)"
+      }
+      fail(text, self.location)
+    }
+  }
+
+  /** The value is not equal (`==`) to `unexpected`. */
+  func notToBe(unexpected: T) {
+    if self.value == unexpected {
+      self.failWith("notToBe(expected)", "Expected: not ${__describe(unexpected)}")
+    }
+  }
+
+  /** The value is `true`. */
+  func toBeTrue() {
+    if not (self.value == true) {
+      self.failWith("toBeTrue()", "Expected: true")
+    }
+  }
+
+  /** The value is `false`. */
+  func toBeFalse() {
+    if not (self.value == false) {
+      self.failWith("toBeFalse()", "Expected: false")
+    }
+  }
+
+  /** The optional value is `null`. */
+  func toBeNull() {
+    if self.value != null {
+      self.failWith("toBeNull()", "Expected: null")
+    }
+  }
+
+  /** The optional value is not `null`. */
+  func notToBeNull() {
+    if self.value == null {
+      failMatcher(self.location, "notToBeNull()", "Expected: not null", "null")
+    }
+  }
+
+  /** The value is greater than (`>`) `bound`. */
+  func toBeGreaterThan(bound: T) {
+    if not (self.value > bound) {
+      self.failWith("toBeGreaterThan(expected)", "Expected: > ${__describe(bound)}")
+    }
+  }
+
+  /** The value is greater than or equal to (`>=`) `bound`. */
+  func toBeGreaterThanOrEqual(bound: T) {
+    if not (self.value >= bound) {
+      self.failWith("toBeGreaterThanOrEqual(expected)", "Expected: >= ${__describe(bound)}")
+    }
+  }
+
+  /** The value is less than (`<`) `bound`. */
+  func toBeLessThan(bound: T) {
+    if not (self.value < bound) {
+      self.failWith("toBeLessThan(expected)", "Expected: < ${__describe(bound)}")
+    }
+  }
+
+  /** The value is less than or equal to (`<=`) `bound`. */
+  func toBeLessThanOrEqual(bound: T) {
+    if not (self.value <= bound) {
+      self.failWith("toBeLessThanOrEqual(expected)", "Expected: <= ${__describe(bound)}")
+    }
+  }
+
+  /** The number is within `tolerance` of `expected`, for results that rounding makes inexact. */
+  func toBeCloseTo(expected: T, tolerance: T) {
+    var difference = self.value - expected
+    if difference < 0 * tolerance {
+      difference = 0 * tolerance - difference
+    }
+    if not (difference <= tolerance) {
+      self.failWith("toBeCloseTo(expected, tolerance)", "Expected: ${expected} ± ${tolerance}")
+    }
+  }
+}
+
+/** A list under test (see `expect`). */
+export class ListExpectation<E> {
+  var value: list<E>
+  var location: str
+
+  func failWith(matcher: str, expected: str) {
+    failMatcher(self.location, matcher, expected, __describe(self.value))
+  }
+
+  /** The list has the same elements (`==`) as `expected`, in the same order. */
+  func toBe(expected: list<E>) {
+    if not (self.value == expected) {
+      self.failWith("toBe(expected)", "Expected: ${__describe(expected)}")
+    }
+  }
+
+  /** The list differs from `unexpected`. */
+  func notToBe(unexpected: list<E>) {
+    if self.value == unexpected {
+      self.failWith("notToBe(expected)", "Expected: not ${__describe(unexpected)}")
+    }
+  }
+
+  /** The list has an element equal (`==`) to `item`. */
+  func toContain(item: E) {
+    if not self.value.contains(item) {
+      self.failWith("toContain(expected)", "Expected to contain: ${__describe(item)}")
+    }
+  }
+
+  /** The list has no element equal (`==`) to `item`. */
+  func notToContain(item: E) {
+    if self.value.contains(item) {
+      self.failWith("notToContain(expected)", "Expected not to contain: ${__describe(item)}")
+    }
+  }
+
+  /** The list has `length` elements. */
+  func toHaveLength(length: int) {
+    if self.value.len() != length {
+      let received = self.value.len()
+      self.failWith("toHaveLength(expected)", "Expected length: ${length} (received ${received})")
+    }
+  }
+
+  /** The list has no elements. */
+  func toBeEmpty() {
+    if self.value.len() != 0 {
+      self.failWith("toBeEmpty()", "Expected: []")
+    }
+  }
+}
+
+/** A string under test (see `expect`). */
+export class StrExpectation {
+  var value: str
+  var location: str
+
+  func failWith(matcher: str, expected: str) {
+    failMatcher(self.location, matcher, expected, self.value.__quoted())
+  }
+
+  /** The string is `expected`. */
+  func toBe(expected: str) {
+    if self.value != expected {
+      self.failWith("toBe(expected)", "Expected: ${expected.__quoted()}")
+    }
+  }
+
+  /** The string is not `unexpected`. */
+  func notToBe(unexpected: str) {
+    if self.value == unexpected {
+      self.failWith("notToBe(expected)", "Expected: not ${unexpected.__quoted()}")
+    }
+  }
+
+  /** `part` occurs in the string. */
+  func toContain(part: str) {
+    if not self.value.contains(part) {
+      self.failWith("toContain(expected)", "Expected to contain: ${part.__quoted()}")
+    }
+  }
+
+  /** `part` does not occur in the string. */
+  func notToContain(part: str) {
+    if self.value.contains(part) {
+      self.failWith("notToContain(expected)", "Expected not to contain: ${part.__quoted()}")
+    }
+  }
+
+  /** The string starts with `prefix`. */
+  func toStartWith(prefix: str) {
+    if not self.value.startsWith(prefix) {
+      self.failWith("toStartWith(expected)", "Expected to start with: ${prefix.__quoted()}")
+    }
+  }
+
+  /** The string ends with `suffix`. */
+  func toEndWith(suffix: str) {
+    if not self.value.endsWith(suffix) {
+      self.failWith("toEndWith(expected)", "Expected to end with: ${suffix.__quoted()}")
+    }
+  }
+
+  /** The string sorts after (`>`) `bound`. */
+  func toBeGreaterThan(bound: str) {
+    if not (self.value > bound) {
+      self.failWith("toBeGreaterThan(expected)", "Expected: > ${bound.__quoted()}")
+    }
+  }
+
+  /** The string sorts after `bound` or is equal to it (`>=`). */
+  func toBeGreaterThanOrEqual(bound: str) {
+    if not (self.value >= bound) {
+      self.failWith("toBeGreaterThanOrEqual(expected)", "Expected: >= ${bound.__quoted()}")
+    }
+  }
+
+  /** The string sorts before (`<`) `bound`. */
+  func toBeLessThan(bound: str) {
+    if not (self.value < bound) {
+      self.failWith("toBeLessThan(expected)", "Expected: < ${bound.__quoted()}")
+    }
+  }
+
+  /** The string sorts before `bound` or is equal to it (`<=`). */
+  func toBeLessThanOrEqual(bound: str) {
+    if not (self.value <= bound) {
+      self.failWith("toBeLessThanOrEqual(expected)", "Expected: <= ${bound.__quoted()}")
+    }
+  }
+
+  /** The string is `length` bytes long. */
+  func toHaveLength(length: int) {
+    if self.value.len() != length {
+      let received = self.value.len()
+      self.failWith("toHaveLength(expected)", "Expected length: ${length} (received ${received})")
+    }
+  }
+
+  /** The string is empty. */
+  func toBeEmpty() {
+    if self.value.len() != 0 {
+      self.failWith("toBeEmpty()", "Expected: \"\"")
+    }
+  }
+}

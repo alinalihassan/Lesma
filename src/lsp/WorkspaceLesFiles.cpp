@@ -9,6 +9,11 @@ auto lesma::lsp_srv::tryListLesFilesViaGitRepository(std::string const& /*worksp
   return std::nullopt;
 }
 
+auto lesma::lsp_srv::tryListLesFilesInGitWorkTree(std::string const& /*directory*/)
+    -> std::optional<std::vector<std::string>> {
+  return std::nullopt;
+}
+
 #else
 
 #include <filesystem>
@@ -65,20 +70,51 @@ auto tryListLesFilesViaGitRepository(std::string const& workspaceRoot)
   if (!std::filesystem::exists(rootPath / ".git", ec)) {
     return std::nullopt;
   }
+  return tryListLesFilesInGitWorkTree(rootPath.string());
+}
+
+auto tryListLesFilesInGitWorkTree(std::string const& directory)
+    -> std::optional<std::vector<std::string>> {
+  std::error_code ec;
+  std::filesystem::path const directoryPath = std::filesystem::absolute(directory, ec);
+  if (ec || directoryPath.empty()) {
+    return std::nullopt;
+  }
 
   ensureLibgit2Initialized();
 
+  // The work tree \p directory is in (it or a parent directory has the `.git`).
   git_repository* repoRaw = nullptr;
-  std::string const rootStr = normalizeAbsolutePathString(rootPath);
-  if (git_repository_open(&repoRaw, rootStr.c_str()) != 0) {
+  if (git_repository_open_ext(&repoRaw, directoryPath.c_str(), 0, nullptr) != 0) {
     return std::nullopt;
   }
   std::unique_ptr<git_repository, decltype(&git_repository_free)> repo(repoRaw,
                                                                        git_repository_free);
+  char const* workdir = git_repository_workdir(repo.get());
+  if (workdir == nullptr) { // a bare repository
+    return std::nullopt;
+  }
+  // Both through symbolic links (`/tmp` is `/private/tmp` on macOS), so one is under the other.
+  std::string workdirStr = workdir;
+  while (workdirStr.size() > 1U && workdirStr.back() == '/') {
+    workdirStr.pop_back();
+  }
+  std::string const rootStr = std::filesystem::weakly_canonical(workdirStr, ec).string();
+  std::string const directoryStr = std::filesystem::weakly_canonical(directoryPath, ec).string();
+  // Only what is under the directory: `src/` of `src/a.les` (empty for the whole work tree).
+  std::string prefix =
+      std::filesystem::path(directoryStr).lexically_relative(rootStr).generic_string();
+  if (prefix.empty() || prefix.starts_with("..")) {
+    return std::nullopt;
+  }
+  prefix = prefix == "." ? std::string{} : prefix + "/";
+  auto isUnderDirectory = [&prefix](char const* rel) -> bool {
+    return std::string_view(rel).starts_with(prefix);
+  };
 
   std::unordered_set<std::string> relPaths;
   auto addRel = [&](char const* rel) -> void {
-    if (isLesRelativePath(rel)) {
+    if (isLesRelativePath(rel) && isUnderDirectory(rel)) {
       relPaths.emplace(rel);
     }
   };
@@ -112,6 +148,14 @@ auto tryListLesFilesViaGitRepository(std::string const& workspaceRoot)
   opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED | GIT_STATUS_OPT_RECURSE_UNTRACKED_DIRS |
                GIT_STATUS_OPT_EXCLUDE_SUBMODULES;
 
+  // Status walks only the directory: a work tree around it may be much larger (a home directory
+  // kept in Git).
+  std::string pathspecText = prefix.empty() ? std::string{} : prefix + "**";
+  char* pathspecEntry = pathspecText.data();
+  if (!prefix.empty()) {
+    opts.pathspec.strings = &pathspecEntry;
+    opts.pathspec.count = 1U;
+  }
   if (git_status_list_new(&stRaw, repo.get(), &opts) != 0) {
     return std::nullopt;
   }
@@ -150,7 +194,8 @@ auto tryListLesFilesViaGitRepository(std::string const& workspaceRoot)
   std::vector<std::string> out;
   out.reserve(relPaths.size());
   for (std::string const& rel : relPaths) {
-    std::filesystem::path const full = std::filesystem::path(rootStr) / rel;
+    // Under the directory as it was given (relPaths are all under it).
+    std::filesystem::path const full = directoryPath / rel.substr(prefix.size());
     std::error_code existsEc;
     if (!std::filesystem::exists(full, existsEc)) {
       continue;

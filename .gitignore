@@ -14,8 +14,8 @@ build/
 # Version file
 src/liblesma/Common/LesmaVersion.h
 
-# Testing file
-test*.les
+# Scratch files at the root (the stdlib's `test` module and the test cases are not)
+/test*.les
 
 # File system specific
 **/.DS_Store

@@ -126,6 +126,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
     Driver::maybeTimedFile(phaseTimer, "Parsing", result.mainFilePath, [&]() -> void {
       parser = std::make_unique<Parser>(lexer->getTokens(), &result.diagnostics, srcMgr,
                                         mainBufferId, result.mainFilePath);
+      parser->setTestMode(options->testMode);
       parser->parse();
       if ((options->debug & Debug::AST) != Debug::NONE) {
         Compound* ast = parser->getAst();

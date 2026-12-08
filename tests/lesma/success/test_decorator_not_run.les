@@ -1,0 +1,37 @@
+// `lesma run` compiles the @test functions but does not run them: only `lesma test` does. The
+// `test` module's checks work outside tests too.
+from test import expect, assert
+
+func add(a: int, b: int) -> int {
+  return a + b
+}
+
+@test
+func wouldFail() {
+  print("a test ran under lesma run")
+  exit(3)
+}
+
+@test("with a name")
+func named() {
+  exit(4)
+}
+
+@test.skip
+func skipped() {
+  exit(5)
+}
+
+@test.todo("later")
+func later() {}
+
+@test
+async func asynchronous() {
+  exit(6)
+}
+
+expect(add(2, 3)).toBe(5)
+expect([1, 2]).toContain(2)
+expect("abc").toStartWith("a")
+assert(add(1, 1) == 2, "one and one")
+print("done")
