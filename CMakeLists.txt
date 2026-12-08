@@ -363,6 +363,12 @@ if (NOT EMSCRIPTEN)
   target_link_libraries(lesma_rt PRIVATE hwy::hwy fmt::fmt-header-only)
   target_compile_options(lesma_rt PRIVATE -O3 -fno-exceptions -fno-rtti -fno-stack-protector -fno-sanitize=all)
   set_target_properties(lesma_rt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lesma-runtime")
+  # Programs link the runtime and the C library, nothing else: a C++ runtime symbol in it (a
+  # static's guard, an exception, operator new) would only fail when a compiled program starts.
+  add_custom_command(TARGET lesma_rt POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:lesma_rt>
+            -P ${ROOT_DIR}/cmake/CheckRuntimeSymbols.cmake
+    VERBATIM)
   if (LESMA_BUILD_DIST)
     install(TARGETS lesma_rt ARCHIVE DESTINATION lib/lesma/runtime)
   endif ()

@@ -1,0 +1,10 @@
+# Fails when the runtime archive needs a symbol of the C++ runtime (see CMakeLists.txt).
+execute_process(COMMAND "${NM}" -u "${ARCHIVE}" OUTPUT_VARIABLE undefined RESULT_VARIABLE status)
+if (NOT status EQUAL 0)
+  message(FATAL_ERROR "Could not list the symbols of ${ARCHIVE}")
+endif ()
+string(REGEX MATCHALL "[^\n]*(_Z[A-Za-z0-9_]+|__cxa_[a-z_]+|_Unwind_[A-Za-z_]+|__gxx_[a-z_0-9]+)[^\n]*" cxx "${undefined}")
+if (cxx)
+  string(REPLACE ";" "\n  " cxx "${cxx}")
+  message(FATAL_ERROR "liblesma_rt needs the C++ runtime, which programs do not link:\n  ${cxx}")
+endif ()

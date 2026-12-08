@@ -683,18 +683,18 @@ export class dict<K, V> impl Iterable<K> {
       var matchMask: int = pair & 65535
       while matchMask != 0 {
         let bit = __swiss_ctz(matchMask)
-        let slot = (pos + bit) & self.slotMask
+        let slot = pos + bit & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
           return entry
         }
-        matchMask = matchMask & (matchMask - 1)
+        matchMask = matchMask & matchMask - 1
       }
-      if (pair >> 16) != 0 {
+      if pair >> 16 != 0 {
         return -1
       }
       step += 16
-      pos = (pos + step) & self.slotMask
+      pos = pos + step & self.slotMask
     }
     return -1
   }
@@ -728,12 +728,12 @@ export class dict<K, V> impl Iterable<K> {
       let pair = __swiss_match(self.ctrl, pos, h2)
       let emptyMask = pair >> 16
       if emptyMask != 0 {
-        let slot = (pos + __swiss_ctz(emptyMask)) & self.slotMask
+        let slot = pos + __swiss_ctz(emptyMask) & self.slotMask
         __swiss_set_slot(self.ctrl, self.slots, self.slotMask, slot, h2, entry)
         return
       }
       step += 16
-      pos = (pos + step) & self.slotMask
+      pos = pos + step & self.slotMask
     }
   }
   func has(key: K) -> bool {
@@ -793,21 +793,21 @@ export class dict<K, V> impl Iterable<K> {
       var matchMask: int = pair & 65535
       while matchMask != 0 {
         let bit = __swiss_ctz(matchMask)
-        let slot = (pos + bit) & self.slotMask
+        let slot = pos + bit & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
           __buffer_set_unchecked(self.valBuf, entry, value)
           return
         }
-        matchMask = matchMask & (matchMask - 1)
+        matchMask = matchMask & matchMask - 1
       }
       let emptyMask = pair >> 16
       if emptyMask != 0 {
-        emptySlot = (pos + __swiss_ctz(emptyMask)) & self.slotMask
+        emptySlot = pos + __swiss_ctz(emptyMask) & self.slotMask
         break
       }
       step += 16
-      pos = (pos + step) & self.slotMask
+      pos = pos + step & self.slotMask
     }
     __buffer_push(self.keyBuf, key)
     __buffer_push(self.valBuf, value)

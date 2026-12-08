@@ -29,6 +29,101 @@ func makeCrc32Table() -> list<uint32> {
 
 let hexDigits: str = "0123456789abcdef"
 
+// The digests the runtime can compress with the CPU's own instructions (__hash_rt_blocks).
+let hashKindSha1: int = 1
+let hashKindSha256: int = 2
+let hashKindSha512: int = 3
+
+// A malloc'd copy of the first count words, each in the machine's byte order (least significant
+// byte first on every target), which is how the runtime reads a state or a table of constants.
+func rawWords32(words: list<uint32>, count: int) -> cstr {
+  var raw: cstr = malloc(count * 4) as cstr
+  var i: int = 0
+  while i < count {
+    let w: uint32 = words[i]
+    __cstr_byte_set(raw, i * 4, w as uint8)
+    __cstr_byte_set(raw, i * 4 + 1, (w >> 8) as uint8)
+    __cstr_byte_set(raw, i * 4 + 2, (w >> 16) as uint8)
+    __cstr_byte_set(raw, i * 4 + 3, (w >> 24) as uint8)
+    i += 1
+  }
+  return raw
+}
+
+func rawWords64(words: list<uint64>, count: int) -> cstr {
+  var raw: cstr = malloc(count * 8) as cstr
+  var i: int = 0
+  while i < count {
+    let w: uint64 = words[i]
+    var k: int = 0
+    while k < 8 {
+      __cstr_byte_set(raw, i * 8 + k, (w >> (k * 8) as uint64) as uint8)
+      k += 1
+    }
+    i += 1
+  }
+  return raw
+}
+
+// Compresses blocks whole blocks at data into the state h with the CPU's SHA instructions;
+// false, with h unchanged, where there are none (the caller's own loop then does the work).
+func compressBlocks32(
+  kind: int,
+  h: list<uint32>,
+  words: int,
+  constants: cstr,
+  data: cstr,
+  blocks: int,
+) -> bool {
+  if not __str_rt_is_native() {
+    return false
+  }
+  let raw = rawWords32(h, words)
+  let done = __hash_rt_blocks(kind, raw, constants, data, blocks)
+  if done {
+    var i: int = 0
+    while i < words {
+      let b0: uint32 = __cstr_byte_at(raw, i * 4) as uint32
+      let b1: uint32 = __cstr_byte_at(raw, i * 4 + 1) as uint32
+      let b2: uint32 = __cstr_byte_at(raw, i * 4 + 2) as uint32
+      let b3: uint32 = __cstr_byte_at(raw, i * 4 + 3) as uint32
+      h[i] = b3 << 24 | b2 << 16 | b1 << 8 | b0
+      i += 1
+    }
+  }
+  free(raw)
+  return done
+}
+
+func compressBlocks64(
+  kind: int,
+  h: list<uint64>,
+  constants: cstr,
+  data: cstr,
+  blocks: int,
+) -> bool {
+  if not __str_rt_is_native() {
+    return false
+  }
+  let raw = rawWords64(h, 8)
+  let done = __hash_rt_blocks(kind, raw, constants, data, blocks)
+  if done {
+    var i: int = 0
+    while i < 8 {
+      var word: uint64 = 0
+      var k: int = 7
+      while k >= 0 {
+        word = word << 8 | __cstr_byte_at(raw, i * 8 + k) as uint64
+        k -= 1
+      }
+      h[i] = word
+      i += 1
+    }
+  }
+  free(raw)
+  return done
+}
+
 // The round-constant tables are built by functions so each list literal gets its element type from
 // the return type (a typed `let` of a long literal formats badly).
 func sha256Constants() -> list<uint32> {
@@ -353,6 +448,10 @@ func md5Constants() -> list<uint32> {
 let sha256K: list<uint32> = sha256Constants()
 
 let sha512K: list<uint64> = sha512Constants()
+
+// The same constants as the runtime reads them; made once and kept for the program's life.
+let sha256KRaw: cstr = rawWords32(sha256K, 64)
+let sha512KRaw: cstr = rawWords64(sha512K, 80)
 
 let sha512Init: list<uint64> = sha512InitialState()
 
@@ -692,6 +791,17 @@ export class Sha256 {
       self.feedByte(__cstr_byte_at(p, off) as uint32)
       off += 1
     }
+    if off + 64 <= n
+      and compressBlocks32(
+        hashKindSha256,
+        self.h,
+        8,
+        sha256KRaw,
+        __cstr_offset(p, off),
+        (n - off) / 64,
+      ) {
+      off += (n - off) / 64 * 64
+    }
     while off + 64 <= n {
       var t: int = 0
       while t < 16 {
@@ -798,6 +908,17 @@ export class Sha1 {
     while self.buffered > 0 and off < n {
       self.feedByte(__cstr_byte_at(p, off) as uint32)
       off += 1
+    }
+    if off + 64 <= n
+      and compressBlocks32(
+        hashKindSha1,
+        self.h,
+        5,
+        sha256KRaw,
+        __cstr_offset(p, off),
+        (n - off) / 64,
+      ) {
+      off += (n - off) / 64 * 64
     }
     while off + 64 <= n {
       var t: int = 0
@@ -1020,6 +1141,16 @@ export class Sha512 {
       self.feedByte(__cstr_byte_at(p, off) as uint64)
       off += 1
     }
+    if off + 128 <= n
+      and compressBlocks64(
+        hashKindSha512,
+        self.h,
+        sha512KRaw,
+        __cstr_offset(p, off),
+        (n - off) / 128,
+      ) {
+      off += (n - off) / 128 * 128
+    }
     while off + 128 <= n {
       var t: int = 0
       while t < 16 {
@@ -1213,6 +1344,9 @@ export func hmacSha1(key: str, message: str) -> str {
 export func crc32(text: str) -> int {
   let p: cstr = text.cstr()
   let n: int = text.len()
+  if __str_rt_is_native() {
+    return __hash_rt_crc32(0xffffffff, p, n) ^ 0xffffffff
+  }
   var crc: uint32 = 0xffffffff
   var i: int = 0
   while i < n {

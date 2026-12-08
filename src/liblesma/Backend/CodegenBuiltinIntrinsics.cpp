@@ -55,6 +55,8 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   StrRtJoin,
   StrRtConcat,
   StrRtNew,
+  HashRtBlocks,
+  HashRtCrc32,
   StrRtToLower,
   StrRtToUpper,
   StrRtIsDigit,
@@ -114,6 +116,8 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__str_rt_join", BuiltinIntrinsicKind::StrRtJoin},
       {"__str_rt_concat", BuiltinIntrinsicKind::StrRtConcat},
       {"__str_rt_new", BuiltinIntrinsicKind::StrRtNew},
+      {"__hash_rt_blocks", BuiltinIntrinsicKind::HashRtBlocks},
+      {"__hash_rt_crc32", BuiltinIntrinsicKind::HashRtCrc32},
       {"__str_rt_tolower", BuiltinIntrinsicKind::StrRtToLower},
       {"__str_rt_toupper", BuiltinIntrinsicKind::StrRtToUpper},
       {"__str_rt_is_digit", BuiltinIntrinsicKind::StrRtIsDigit},
@@ -427,6 +431,32 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto out = std::make_unique<Value>("", strClass, res);
     out->setArcOwnedValue(true);
     return out;
+  }
+  case BuiltinIntrinsicKind::HashRtBlocks: {
+    // Whole blocks of a digest on the CPU's SHA instructions; false (nothing done) where the
+    // runtime or the CPU has none, and the stdlib's own compression function runs.
+    expectArgs(5U, "__hash_rt_blocks expects (int, cstr, cstr, cstr, int)");
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", boolTy, builder->getInt1(false));
+    }
+    auto rtFn = runtimeFunction("__lesma_rt_hash_blocks", builder->getInt8Ty(),
+                                {builder->getInt64Ty(), builder->getPtrTy(), builder->getPtrTy(),
+                                 builder->getPtrTy(), builder->getInt64Ty()});
+    llvm::Value* done = builder->CreateCall(
+        rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3], paramsLLVM[4]});
+    return std::make_unique<Value>("", boolTy, builder->CreateICmpNE(done, builder->getInt8(0)));
+  }
+  case BuiltinIntrinsicKind::HashRtCrc32: {
+    expectArgs(3U, "__hash_rt_crc32 expects (int, cstr, int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-1));
+    }
+    auto rtFn = runtimeFunction("__lesma_rt_crc32", builder->getInt64Ty(),
+                                {builder->getInt64Ty(), builder->getPtrTy(), builder->getInt64Ty()});
+    return std::make_unique<Value>(
+        "", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2]}));
   }
   case BuiltinIntrinsicKind::StrRtNew: {
     // A str holding a copy of `len` bytes: object and bytes in one block (the runtime's slab for
