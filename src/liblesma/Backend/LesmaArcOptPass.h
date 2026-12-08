@@ -1,5 +1,8 @@
 #pragma once
 
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/IR/Instructions.h>
 #include <llvm/IR/PassManager.h>
 
 namespace lesma {
@@ -9,11 +12,23 @@ namespace lesma {
 /// 1. Inlines trivial `__lesma_arc_release_storage_*` wrappers and promotes locals to SSA.
 /// 2. Eliminates redundant same-block `__lesma_arc_retain(p)` + `__lesma_arc_release(p)` pairs
 ///    when no intervening instruction can release an object or mutate refcounts.
-/// 3. Elides loop-carried retain/release traffic on read-only `for v in list` loops where the
-///    owning container is unmodified and the loop variable is only released after loop exit.
+/// 3. Moves the retain/release of reference variables assigned in a loop to the loop's exits
+///    when nothing in the loop can release an object (see borrowLoopCarriedReferences).
 class LesmaArcCallOptPass : public llvm::PassInfoMixin<LesmaArcCallOptPass> {
 public:
   auto run(llvm::Module& mod, llvm::ModuleAnalysisManager& mam) -> llvm::PreservedAnalyses;
+
+private:
+  /// Whether running \p inst can lower no object's reference count (so it frees none).
+  auto instructionCannotRelease(const llvm::Instruction& inst, unsigned depth) -> bool;
+  auto functionCannotRelease(const llvm::Function& fn, unsigned depth) -> bool;
+  static auto isHarmlessExternCall(const llvm::CallBase& call) -> bool;
+  /// Whether \p value is, on every path, something \p loop loaded or \p variable itself.
+  static auto isBorrowedInLoop(llvm::Value* value, const llvm::PHINode* variable,
+                               const llvm::Loop& loop) -> bool;
+  auto borrowLoopCarriedReferences(llvm::Function& fn) -> bool;
+
+  llvm::DenseMap<const llvm::Function*, bool> cannotRelease;
 };
 
 /// Post-O3 LLVM optimization pass for Lesma ARC objects:

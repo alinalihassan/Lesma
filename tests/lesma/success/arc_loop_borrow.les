@@ -1,0 +1,145 @@
+// Reference variables assigned in loops: the optimizer moves their retain/release out of loops
+// that release nothing. Every object must still be destroyed exactly once, however a loop is
+// left.
+var live: int = 0
+var destroyed: int = 0
+
+class Node {
+  var value: int
+  var weight: float
+
+  func new(value: int) {
+    self.value = value
+    self.weight = 1.0
+    live += 1
+  }
+
+  func deinit() {
+    live -= 1
+    destroyed += 1
+  }
+}
+
+func make(n: int) -> list<Node> {
+  var nodes: list<Node> = []
+  var i: int = 0
+  while i < n {
+    nodes.push(Node(i))
+    i += 1
+  }
+  return nodes
+}
+
+func sumNested(nodes: list<Node>) -> int {
+  var total: int = 0
+  var i: int = 0
+  while i < nodes.len() {
+    let a = nodes[i]
+    var j: int = i + 1
+    while j < nodes.len() {
+      let b = nodes[j]
+      a.weight += b.weight
+      b.value += 1
+      total += a.value + b.value
+      j += 1
+    }
+    i += 1
+  }
+  return total
+}
+
+func firstAbove(nodes: list<Node>, limit: int) -> Node? {
+  var i: int = 0
+  while i < nodes.len() {
+    let n = nodes[i]
+    if n.value > limit {
+      return n
+    }
+    i += 1
+  }
+  return null
+}
+
+func lastBefore(nodes: list<Node>, stop: int) -> int {
+  var last = Node(-1)
+  var i: int = 0
+  while i < nodes.len() {
+    if i == stop {
+      break
+    }
+    last = nodes[i]
+    i += 1
+  }
+  return last.value
+}
+
+func skipOdd(nodes: list<Node>) -> int {
+  var total: int = 0
+  var i: int = 0
+  var keep = Node(100)
+  while i < nodes.len() {
+    i += 1
+    if i % 2 == 1 {
+      continue
+    }
+    keep = nodes[i - 1]
+    total += keep.value
+  }
+  return total + keep.value
+}
+
+func forEach(nodes: list<Node>) -> float {
+  var total: float = 0.0
+  for n in nodes {
+    n.weight = n.weight * 2.0
+    total += n.weight
+  }
+  for n in nodes {
+    for m in nodes {
+      total += n.weight - m.weight
+    }
+  }
+  return total
+}
+
+func zeroTrips(nodes: list<Node>) -> int {
+  var held = Node(7)
+  var i: int = nodes.len()
+  while i < nodes.len() {
+    held = nodes[i]
+    i += 1
+  }
+  return held.value
+}
+
+func check(cond: bool, code: int) {
+  if not cond {
+    print(code)
+    exit(code)
+  }
+}
+
+func run() {
+  let nodes = make(6)
+  check(live == 6, 1)
+  check(sumNested(nodes) == 130, 2)
+  check(live == 6, 3)
+  let found = firstAbove(nodes, 3)
+  check(found is not null, 4)
+  check(firstAbove(nodes, 100) is null, 5)
+  check(live == 6, 6)
+  check(lastBefore(nodes, 3) == 4, 7)
+  check(lastBefore(nodes, 0) == -1, 8)
+  check(lastBefore([], 0) == -1, 9)
+  check(live == 6, 10)
+  check(skipOdd(nodes) == 28, 11)
+  check(skipOdd([]) == 100, 12)
+  check(live == 6, 13)
+  check(forEach(nodes) > 0.0, 14)
+  check(zeroTrips(nodes) == 7, 15)
+  check(live == 6, 16)
+}
+
+run()
+check(live == 0, 20)
+check(destroyed == 12, 21)
