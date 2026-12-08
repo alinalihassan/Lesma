@@ -175,8 +175,72 @@ auto Codegen::spillToSlot(llvm::Value* value, llvm::Type* type, const std::strin
   return slot;
 }
 
+auto Codegen::isNonNullPointerRepresentation(lesma::Type* type) -> bool {
+  // Objects (`str` and `dict` included) and lists are references that always point at a live
+  // allocation. Raw pointers (`cstr`, `*int8`) may be null, closures are pairs, enums, tuples,
+  // trait values and `any` are stored inline.
+  return type != nullptr && (type->isOneOf({BaseType::TY_CLASS, BaseType::TY_ARRAY}) ||
+                             (type->is(BaseType::TY_PTR) && type->getElementType() != nullptr &&
+                              type->getElementType()->is(BaseType::TY_CLASS)));
+}
+
+auto Codegen::nullablePointerUnionMember(lesma::Type* type) -> lesma::Type* {
+  if (type == nullptr || !type->is(BaseType::TY_UNION)) {
+    return nullptr;
+  }
+  const auto& members = type->getUnionMembers();
+  if (members.size() != 2U || members[0] == nullptr || members[1] == nullptr) {
+    return nullptr;
+  }
+  bool const firstIsNull = members[0]->is(BaseType::TY_NULL);
+  if (firstIsNull == members[1]->is(BaseType::TY_NULL)) {
+    return nullptr;
+  }
+  lesma::Type* member = firstIsNull ? members[1] : members[0];
+  // `T?` in generic code takes the layout of the specialization being emitted.
+  lesma::Type* concrete =
+      member->is(BaseType::TY_GENERIC) ? substituteCurrentGenerics(member) : member;
+  return isNonNullPointerRepresentation(concrete) ? member : nullptr;
+}
+
+auto Codegen::getNullablePointerUnionLlvmType() -> llvm::StructType* {
+  llvm::Type* pointerTy = builder->getPtrTy();
+  return llvm::StructType::get(theModule->getContext(), llvm::ArrayRef<llvm::Type*>(pointerTy));
+}
+
+auto Codegen::taggedUnionLlvmType(lesma::Type* unionTy) -> llvm::StructType* {
+  llvm::SmallVector<llvm::Type*, 16> payloadTypes;
+  for (Type* member : unionTy->getUnionMembers()) {
+    payloadTypes.push_back(getStoredAggregateFieldLlvmType(member));
+  }
+  auto [tagTy, payloadTy] = taggedUnionLayout(unionTy->getUnionMembers().size(), payloadTypes);
+  return llvm::StructType::get(theModule->getContext(), {tagTy, payloadTy});
+}
+
+auto Codegen::emitNullablePointerUnionTag(lesma::Type* unionTy, llvm::Value* pointer,
+                                          const llvm::Twine& name) -> llvm::Value* {
+  unsigned const nullIndex = unionNullMemberIndex(unionTy).value_or(1U);
+  llvm::Type* tagTy = builder->getInt8Ty();
+  return builder->CreateSelect(builder->CreateIsNull(pointer, name + ".isnull"),
+                               llvm::ConstantInt::get(tagTy, nullIndex),
+                               llvm::ConstantInt::get(tagTy, 1U - nullIndex), name);
+}
+
+auto Codegen::emitUnionTagFromValue(lesma::Type* unionTy, llvm::Value* aggregate,
+                                    const llvm::Twine& name) -> llvm::Value* {
+  if (nullablePointerUnionMember(unionTy) != nullptr) {
+    return emitNullablePointerUnionTag(
+        unionTy, builder->CreateExtractValue(aggregate, {0U}, name + ".ptr"), name);
+  }
+  return builder->CreateExtractValue(aggregate, {0U}, name);
+}
+
 auto Codegen::emitTagLoad(lesma::Type* taggedTy, llvm::Value* slot, const llvm::Twine& name)
     -> llvm::Value* {
+  if (nullablePointerUnionMember(taggedTy) != nullptr) {
+    return emitNullablePointerUnionTag(
+        taggedTy, builder->CreateLoad(builder->getPtrTy(), slot, name + ".ptr"), name);
+  }
   auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(taggedTy));
   return builder->CreateLoad(st->getElementType(0U),
                              builder->CreateStructGEP(st, slot, 0U, name + ".ptr"), name);
@@ -203,6 +267,10 @@ auto Codegen::coerceToStorageType(llvm::Value* value, llvm::Type* storedTy, bool
 
 auto Codegen::emitUnionPayloadLoadFromSlot(llvm::Value* unionAllocaPtr, lesma::Type* unionTy,
                                            lesma::Type* memberTy) -> llvm::Value* {
+  if (nullablePointerUnionMember(unionTy) != nullptr) {
+    // The pointer is the payload of either member (`null` is the null pointer).
+    return builder->CreateLoad(builder->getPtrTy(), unionAllocaPtr, "union.payload");
+  }
   auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(unionTy));
   llvm::Type* memLt = getStoredAggregateFieldLlvmType(memberTy);
   llvm::Value* payloadPtr = builder->CreateStructGEP(st, unionAllocaPtr, 1U, "union.payload.ptr");
@@ -675,7 +743,7 @@ auto Codegen::materializeNarrowedUnionValue(lesma::Value* value, lesma::Type* na
     return memberValue(narrowedType);
   }
   auto* parentFn = builder->GetInsertBlock()->getParent();
-  auto* narrowedStructTy = llvm::cast<llvm::StructType>(narrowedType->getLlvmType());
+  llvm::Type* narrowedStructTy = getOrCreateLlvmType(narrowedType);
   auto* narrowedSlot = createAllocaInEntry(parentFn, narrowedStructTy, tempName + ".slot");
   llvm::Value* tagVal = emitTagLoad(unionTy, storage, tempName + ".tag");
   auto* invalidBlock = createBlock(tempName + ".invalid", parentFn);
@@ -711,29 +779,43 @@ auto Codegen::emitUnionWrapValueToSlot(llvm::SMRange /*span*/, lesma::Value* val
                                        lesma::Type* unionTy, unsigned variantIndex,
                                        llvm::Value* destSlot, bool retainBorrowedPayload)
     -> std::unique_ptr<lesma::Value> {
-  auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(unionTy));
+  llvm::Type* unionLlvmTy = getOrCreateLlvmType(unionTy);
   getOrCreateLlvmType(val->getType());
-  llvm::Value* tagPtr = builder->CreateStructGEP(st, destSlot, 0U, "union.tag.ptr");
-  builder->CreateStore(llvm::ConstantInt::get(st->getElementType(0U), variantIndex), tagPtr);
-  llvm::Value* payPtr = builder->CreateStructGEP(st, destSlot, 1U, "union.pay.ptr");
-  llvm::Type* storedTy = getStoredAggregateFieldLlvmType(val->getType());
-  llvm::Value* raw = val->getLlvmValue();
-  if (storedTy == getFuncValuePairLlvmType()) {
-    raw = emitClosurePairValue(raw); // a function member is stored as its closure pair
+  llvm::Value* v = nullptr;
+  if (nullablePointerUnionMember(unionTy) != nullptr) {
+    // `{ptr}`: the object itself, or null for the `null` member.
+    const auto& members = unionTy->getUnionMembers();
+    bool const isNullMember =
+        variantIndex < members.size() && members[variantIndex]->is(BaseType::TY_NULL);
+    v = isNullMember ? llvm::ConstantPointerNull::get(builder->getPtrTy()) : val->getLlvmValue();
+    if (v == nullptr || !v->getType()->isPointerTy()) {
+      throw CodegenError({}, "Internal error: nullable pointer union payload is not a pointer");
+    }
+    builder->CreateStore(v, destSlot);
+  } else {
+    auto* st = llvm::cast<llvm::StructType>(unionLlvmTy);
+    llvm::Value* tagPtr = builder->CreateStructGEP(st, destSlot, 0U, "union.tag.ptr");
+    builder->CreateStore(llvm::ConstantInt::get(st->getElementType(0U), variantIndex), tagPtr);
+    llvm::Value* payPtr = builder->CreateStructGEP(st, destSlot, 1U, "union.pay.ptr");
+    llvm::Type* storedTy = getStoredAggregateFieldLlvmType(val->getType());
+    llvm::Value* raw = val->getLlvmValue();
+    if (storedTy == getFuncValuePairLlvmType()) {
+      raw = emitClosurePairValue(raw); // a function member is stored as its closure pair
+    }
+    v = coerceToStorageType(raw, storedTy, /*isSigned=*/true, "union.pay");
+    if (v == nullptr) {
+      throw CodegenError({}, "Internal error: union payload store type mismatch");
+    }
+    builder->CreateStore(v, payPtr);
   }
-  llvm::Value* v = coerceToStorageType(raw, storedTy, /*isSigned=*/true, "union.pay");
-  if (v == nullptr) {
-    throw CodegenError({}, "Internal error: union payload store type mismatch");
-  }
-  builder->CreateStore(v, payPtr);
   bool ownsWrappedPayload = val->getArcOwnedValue();
   if (retainBorrowedPayload && !ownsWrappedPayload &&
       TypeUtils::containsArcManagedValue(val->getType())) {
     emitRetainLoadedValue(val->getType(), v, false);
     ownsWrappedPayload = true;
   }
-  auto out =
-      std::make_unique<lesma::Value>("", unionTy, builder->CreateLoad(st, destSlot, "union.val"));
+  auto out = std::make_unique<lesma::Value>(
+      "", unionTy, builder->CreateLoad(unionLlvmTy, destSlot, "union.val"));
   out->setArcOwnedValue(ownsWrappedPayload);
   return out;
 }
@@ -1012,7 +1094,7 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
     return std::make_unique<Value>("", canonicalTargetType, phi);
   }
   if (targetType->is(BaseType::TY_UNION)) {
-    auto* unionStructTy = llvm::cast<llvm::StructType>(getOrCreateLlvmType(targetType));
+    llvm::Type* unionStructTy = getOrCreateLlvmType(targetType);
     auto* unionSlot = createAllocaInEntry(parentFn, unionStructTy, "any.union.slot");
     llvm::BasicBlock* failBlock = createBlock("any.unbox.fail", parentFn);
     llvm::BasicBlock* mergeBlock = createBlock("any.unbox.merge", parentFn);
@@ -1042,7 +1124,11 @@ auto Codegen::emitUnboxFromAny(llvm::SMRange span, lesma::Value* value, lesma::T
 
     builder->SetInsertPoint(mergeBlock);
     llvm::Value* unionValue = builder->CreateLoad(unionStructTy, unionSlot, "any.union.value");
-    return std::make_unique<Value>("", targetType, unionValue);
+    auto out = std::make_unique<Value>("", targetType, unionValue);
+    // Each arm retained the payload it wrapped (the box keeps its own reference): the union owns
+    // it. Without this, `let u = boxed as Node | null` retained it once more and leaked it.
+    out->setArcOwnedValue(TypeUtils::containsArcManagedValue(targetType));
+    return out;
   }
 
   llvm::Value* typeMatch = emitAnyTypeInfoMatches(typeInfo, targetType, "any.is");
@@ -1302,8 +1388,8 @@ auto Codegen::castToUnion(std::unique_ptr<lesma::Value>& result, llvm::SMRange s
       destIdxPerFrom.push_back(*dest);
     }
     if (!fromMembers.empty() && destIdxPerFrom.size() == fromMembers.size()) {
-      auto* fromSt = llvm::cast<llvm::StructType>(getOrCreateLlvmType(fromType));
-      auto* destSt = llvm::cast<llvm::StructType>(getOrCreateLlvmType(type));
+      llvm::Type* fromSt = getOrCreateLlvmType(fromType);
+      llvm::Type* destSt = getOrCreateLlvmType(type);
       llvm::Value* agg = val->getLlvmValue();
       llvm::Function* func = builder->GetInsertBlock()->getParent();
       llvm::AllocaInst* srcSlot = createAllocaInEntry(func, fromSt, "union.widen.src");
@@ -1312,7 +1398,7 @@ auto Codegen::castToUnion(std::unique_ptr<lesma::Value>& result, llvm::SMRange s
       llvm::BasicBlock* mergeBB = createBlock("union.widen.merge", func);
       llvm::BasicBlock* defaultBB = createBlock("union.widen.badtag", func);
 
-      llvm::Value* tagVal = builder->CreateExtractValue(agg, {0U}, "union.widen.tag");
+      llvm::Value* tagVal = emitUnionTagFromValue(fromType, agg, "union.widen.tag");
       auto* sw =
           builder->CreateSwitch(tagVal, defaultBB, static_cast<unsigned>(fromMembers.size()));
       std::vector<std::pair<llvm::Value*, llvm::BasicBlock*>> phiIncomings;

@@ -1,0 +1,142 @@
+// `T?` takes the layout of each specialization (a pointer for an object, tagged for an int);
+// optional base-class variables dispatch to overrides; an object held only by an optional field is
+// destroyed with its owner; classes with and without a vtable slot work side by side.
+func check(ok: bool, code: int) {
+  if not ok {
+    print("failed: ${code}")
+    exit(code)
+  }
+}
+
+class Cell<T> {
+  var value: T?
+
+  func new(value: T?) {
+    self.value = value
+  }
+
+  func orElse(fallback: T) -> T {
+    return self.value ?? fallback
+  }
+
+  func isEmpty() -> bool {
+    return self.value is null
+  }
+}
+
+func firstOf<T>(items: list<T>) -> T? {
+  if items.len() == 0 {
+    return null
+  }
+  return items[0]
+}
+
+class Point {
+  var x: int
+}
+
+let intCell = Cell<int>(4)
+check(intCell.orElse(0) == 4, 1)
+let emptyInt = Cell<int>(null)
+check(emptyInt.isEmpty() and emptyInt.orElse(7) == 7, 2)
+let pointCell = Cell<Point>(Point(3))
+check(pointCell.orElse(Point(0)).x == 3, 3)
+let emptyPoint = Cell<Point>(null)
+check(emptyPoint.isEmpty() and emptyPoint.orElse(Point(9)).x == 9, 4)
+let strCell = Cell<str>("s")
+check(strCell.orElse("") == "s", 5)
+check(firstOf([5, 6]) == 5, 6)
+check(firstOf<int>([]) is null, 7)
+let p = firstOf([Point(8)])
+check(p is not null, 8)
+if p is Point {
+  check(p.x == 8, 9)
+}
+check(firstOf<Point>([]) is null, 10)
+let zero: int? = 0
+check(zero is not null and zero == 0, 11)
+
+// Optional function values (closure pairs, not pointers)
+var callback: (func(int) -> int)? = null
+check(callback is null, 12)
+let offset = 10
+callback = func(n: int) -> int {
+  return n + offset
+}
+if callback is func(int) -> int {
+  check(callback(1) == 11, 13)
+}
+
+// Virtual calls through an optional of the base class
+class Shape {
+  func area() -> int {
+    return 0
+  }
+}
+
+class Square : Shape {
+  var side: int
+
+  func new(side: int) {
+    self.side = side
+  }
+
+  overload func area() -> int {
+    return self.side * self.side
+  }
+}
+
+func areaOf(shape: Shape?) -> int {
+  if shape is null {
+    return -1
+  }
+  return shape.area()
+}
+
+let square: Shape = Square(3)
+check(areaOf(square) == 9, 14)
+var maybeShape: Shape? = null
+maybeShape = square
+check(areaOf(maybeShape) == 9, 23)
+check(areaOf(Shape()) == 0, 15)
+check(areaOf(null) == -1, 16)
+let small: Shape = Square(2)
+var shapes: list<Shape?> = [small, null, Shape()]
+var areas = 0
+for s in shapes {
+  areas += areaOf(s)
+}
+check(areas == 4 - 1 + 0, 17)
+
+// An object held only by an optional field is destroyed with its owner
+var destroyed = 0
+
+class Resource {
+  var id: int
+
+  func deinit() {
+    destroyed += self.id
+  }
+}
+
+class Owner {
+  var resource: Resource?
+  var next: Owner?
+}
+
+func makeOwners() {
+  let first = Owner(Resource(1), null)
+  let second = Owner(Resource(10), first)
+  check(second.next is not null, 18)
+  let empty = Owner(null, second)
+  check(empty.resource is null, 19)
+}
+
+makeOwners()
+check(destroyed == 11, 20)
+var holder = Owner(Resource(100), null)
+holder.resource = null
+check(destroyed == 111, 21)
+holder.resource = Resource(1000)
+holder = Owner(null, null)
+check(destroyed == 1111, 22)

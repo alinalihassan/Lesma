@@ -277,6 +277,24 @@ void Typechecker::markClassHasDerivedClass(Type* superType) {
   }
 }
 
+void Typechecker::markClassesWithoutVtableSlot(const Compound* ast) {
+  // Only top-level declarations: a class is exported or not there. Generic classes keep the slot
+  // (their specializations are laid out in whichever module instantiates them).
+  for (const Statement* statement : ast->getChildren()) {
+    const auto* classNode = llvm::dyn_cast_if_present<Class>(statement);
+    if (classNode == nullptr || classNode->isExported() || !classNode->getGenericParams().empty() ||
+        classNode->getBaseType() != nullptr || classNode->getResolvedSymbol() == nullptr) {
+      continue;
+    }
+    Type* classType = classNode->getResolvedSymbol()->getType();
+    if (classType != nullptr && classType->is(BaseType::TY_CLASS) &&
+        classType->getClassSuperclass() == nullptr && !classType->getClassHasDerivedClass() &&
+        classType->getGenericParams().empty() && classType->getLlvmType() == nullptr) {
+      classType->setClassWithoutVtableSlot(true);
+    }
+  }
+}
+
 void Typechecker::diagnoseUnusedNonExportedClassMembers(const Class* classNode) {
   if (warningDiagnostics == nullptr || declarationPass || classNode == nullptr) {
     return;

@@ -560,7 +560,8 @@ auto Codegen::getOrEmitClassVtableGlobal(lesma::Type* classTy, const Class* astN
 }
 
 auto Codegen::emitInitClassVtablePointer(lesma::Type* classTy, llvm::Value* objectPtr) -> void {
-  if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS) || objectPtr == nullptr) {
+  if (classTy == nullptr || !classTy->is(BaseType::TY_CLASS) || objectPtr == nullptr ||
+      classTy->isClassWithoutVtableSlot()) {
     return;
   }
   auto* st = llvm::cast<llvm::StructType>(getOrCreateLlvmType(classTy));

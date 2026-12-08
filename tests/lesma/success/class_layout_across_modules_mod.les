@@ -1,0 +1,83 @@
+// Imported by class_layout_across_modules.les: a class only this module can see (laid out without
+// a vtable slot) and exported classes (with one), all holding optionals.
+class Link {
+  var value: int
+  var next: Link?
+}
+
+export class Chain {
+  var head: Link?
+  var label: str?
+
+  func new() {
+    self.head = null
+    self.label = null
+  }
+
+  func push(value: int) {
+    self.head = Link(value, self.head)
+  }
+
+  func total() -> int {
+    return Chain.sumFrom(self.head)
+  }
+
+  static func sumFrom(link: Link?) -> int {
+    if link is null {
+      return 0
+    }
+    return link.value + Chain.sumFrom(link.next)
+  }
+
+  func first() -> Link? {
+    return self.head
+  }
+}
+
+export func valueOf(link: Link?) -> int {
+  if link is null {
+    return -1
+  }
+  return link.value
+}
+
+export class Animal {
+  var name: str
+  var friend: Animal?
+
+  func new(name: str) {
+    self.name = name
+    self.friend = null
+  }
+
+  func sound() -> str {
+    return "..."
+  }
+
+  func describe() -> str {
+    let friend = self.friend
+    var suffix = ""
+    if friend is not null {
+      suffix = " with ${friend.name}"
+    }
+    return "${self.name} says ${self.sound()}${suffix}"
+  }
+}
+
+export func pet(name: str) -> Animal {
+  return Animal(name)
+}
+
+export func soundOf(animal: Animal?) -> str {
+  if animal is null {
+    return "silence"
+  }
+  return animal.sound()
+}
+
+let chain = Chain()
+chain.push(1)
+chain.push(2)
+if chain.total() != 3 or valueOf(chain.first()) != 2 {
+  exit(1)
+}

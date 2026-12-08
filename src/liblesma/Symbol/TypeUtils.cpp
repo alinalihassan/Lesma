@@ -41,7 +41,10 @@ auto findEnumVariant(const Type* enumType, const std::string& variantName) -> co
 }
 
 auto classDataFieldStructIndex(Type* classTy, unsigned logicalIndex) -> unsigned {
-  return classTy != nullptr && classTy->is(BaseType::TY_CLASS) ? logicalIndex + 1U : logicalIndex;
+  return classTy != nullptr && classTy->is(BaseType::TY_CLASS) &&
+                 !classTy->isClassWithoutVtableSlot()
+             ? logicalIndex + 1U
+             : logicalIndex;
 }
 
 auto findTypeInFields(Type* structType, const std::string& field) -> Type* {

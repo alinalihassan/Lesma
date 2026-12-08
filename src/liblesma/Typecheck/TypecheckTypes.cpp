@@ -217,6 +217,7 @@ auto Typechecker::materializeImportedNominalType(Type* type) -> Type* {
     copy->setClassSuperclass(materializeImportedType(type->getClassSuperclass()));
     copy->setClassVtableMethodOrder(type->getClassVtableMethodOrder());
     copy->setClassHasDerivedClass(type->getClassHasDerivedClass());
+    copy->setClassWithoutVtableSlot(type->isClassWithoutVtableSlot());
   }
   if (auto tmplIt = specializedTypeToTemplate.find(type);
       tmplIt != specializedTypeToTemplate.end()) {
@@ -678,6 +679,7 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
   aliasStub->setImplTraitTypeArgs(resolvedType->getImplTraitTypeArgs());
   aliasStub->setClassSuperclass(resolvedType->getClassSuperclass());
   aliasStub->setClassHasDerivedClass(resolvedType->getClassHasDerivedClass());
+  aliasStub->setClassWithoutVtableSlot(resolvedType->isClassWithoutVtableSlot());
   aliasStub->setBuiltinStringClass(resolvedType->isBuiltinStringClass());
   aliasStub->setClassVtableMethodOrder(resolvedType->getClassVtableMethodOrder());
   copyMembersInto(aliasStub, resolvedType, [](Type* type) -> Type* { return type; });
