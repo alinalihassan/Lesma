@@ -2395,7 +2395,7 @@ auto Parser::parseReExport(Token const* exportToken) -> std::unique_ptr<Statemen
   do {
     Token const* nameToken = consume(TokenType::IDENTIFIER, "Expected a name to export");
     ImportedNameBinding binding{
-        .name = nameToken->str(), .alias = {}, .nameSpan = nameToken->span};
+        .name = nameToken->str(), .alias = {}, .nameSpan = nameToken->span, .aliasSpan = {}};
     span = llvm::SMRange{span.Start, nameToken->span.End};
     if (advanceIfMatchAny<TokenType::AS>()) {
       Token const* aliasToken = consume(TokenType::IDENTIFIER, "Expected the exported name");
