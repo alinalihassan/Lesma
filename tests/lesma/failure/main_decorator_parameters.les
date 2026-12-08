@@ -1,0 +1,5 @@
+// A `@main` function takes no parameters: the arguments are `args()`.
+@main
+func run(arguments: list<str>) -> int {
+  return arguments.len()
+}

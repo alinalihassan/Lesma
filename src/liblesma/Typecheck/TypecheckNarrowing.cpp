@@ -35,7 +35,8 @@ auto Typechecker::isSupportedUnionMemberType(Type* t) -> bool {
   return t != nullptr &&
          (t->isFloatingPoint() ||
           t->isOneOf({BaseType::TY_INT, BaseType::TY_BOOL, BaseType::TY_CLASS, BaseType::TY_ENUM,
-                      BaseType::TY_ANY, BaseType::TY_NULL, BaseType::TY_TRAIT_EXISTENTIAL}));
+                      BaseType::TY_ANY, BaseType::TY_NULL, BaseType::TY_TRAIT_EXISTENTIAL,
+                      BaseType::TY_FUNCTION}));
 }
 
 auto Typechecker::lookupUnionNarrowedType(const UnionNarrowingStableKey& key) const -> Type* {
@@ -116,6 +117,158 @@ void Typechecker::invalidateUnionNarrowingForSymbol(Value* sym) {
   }
 }
 
+auto Typechecker::flattenedUnionNarrowing() const -> UnionNarrowingMap {
+  UnionNarrowingMap flat;
+  for (const auto& frame : unionNarrowingStack) {
+    for (const auto& [key, type] : frame) {
+      flat[key] = type;
+    }
+  }
+  return flat;
+}
+
+auto Typechecker::narrowAfterAssignment(const std::string& name, Value* sym, TokenType assignOp,
+                                        Type* valueType) -> void {
+  Type* storage = sym != nullptr ? sym->getType() : nullptr;
+  if (storage == nullptr || !storage->is(BaseType::TY_UNION) || unionNarrowingStack.empty() ||
+      (sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
+       sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER)) {
+    return;
+  }
+  // Only a function's own locals and parameters: a module variable may be changed by any call,
+  // and a variable a lambda assigns (it lives in a shared box) by calling that lambda.
+  if ((rootScope != nullptr && rootScope->lookup(name) == sym) ||
+      sym->getCaptureOrigin()->needsSharedBox()) {
+    return;
+  }
+  Type* narrowed = nullptr;
+  if (assignOp == TokenType::NULL_COALESCE_EQUAL) {
+    // `x ??= v`: `x` held a value, or now holds `v`.
+    narrowed = narrowUnionByExcludingMembers(storage, {types.primitive(BaseType::TY_NULL)});
+  } else if (assignOp == TokenType::EQUAL && valueType != nullptr) {
+    Type* value = classPointeeOrSelf(valueType);
+    for (Type* member : storage->getUnionMembers()) {
+      if (member != nullptr && !member->is(BaseType::TY_NULL) && member->isEqual(value)) {
+        narrowed = member;
+        break;
+      }
+    }
+  }
+  if (narrowed != nullptr && !narrowed->isEqual(storage)) {
+    unionNarrowingStack.back()[unionNarrowingStableKeyForSymbol(sym)] = narrowed;
+  }
+}
+
+auto Typechecker::narrowingWhenIfIsSkipped(std::unique_ptr<lesma::Value>& result, const If* node)
+    -> std::optional<UnionNarrowingMap> {
+  std::vector<Expression*> const conds = node->getConds();
+  if (!conds.empty() && llvm::isa_and_present<Else>(conds.back())) {
+    return std::nullopt;
+  }
+  UnionNarrowingMap skipped = flattenedUnionNarrowing();
+  for (Expression* cond : conds) {
+    UnionNarrowingMap assumed;
+    collectUnionNarrowingForConditionAssumption(result, cond, false, assumed);
+    for (auto& [key, type] : assumed) {
+      skipped[key] = type;
+    }
+  }
+  return skipped;
+}
+
+auto Typechecker::mergeNarrowingAfterIf(const std::vector<UnionNarrowingMap>& fallThroughStates)
+    -> UnionNarrowingMap {
+  UnionNarrowingMap merged;
+  if (fallThroughStates.empty()) {
+    return merged; // nothing falls through
+  }
+  // Only plain variables: a field or element may be changed through another reference.
+  for (const auto& [key, type] : fallThroughStates.front()) {
+    if (!key.accessPath.empty() || type == nullptr) {
+      continue;
+    }
+    if (std::ranges::all_of(fallThroughStates, [&](const UnionNarrowingMap& state) {
+          auto it = state.find(key);
+          return it != state.end() && it->second != nullptr && it->second->isEqual(type);
+        })) {
+      merged[key] = type;
+    }
+  }
+  return merged;
+}
+
+auto Typechecker::applyNarrowingAfterIf(UnionNarrowingMap& frame) -> void {
+  if (!narrowingAfterIf.has_value()) {
+    return;
+  }
+  for (auto& [key, type] : *narrowingAfterIf) {
+    frame[key] = type;
+  }
+  narrowingAfterIf.reset();
+}
+
+auto Typechecker::forgetNarrowingAssignedInLoop(const Compound* body) -> void {
+  if (body == nullptr) {
+    return;
+  }
+  std::vector<Value*> roots;
+  collectAssignedRoots(body->getChildren(), roots);
+  for (Value* root : roots) {
+    invalidateUnionNarrowingForSymbol(root);
+  }
+}
+
+auto Typechecker::collectAssignedRoots(const std::vector<Statement*>& statements,
+                                       std::vector<Value*>& roots) -> void {
+  for (Statement* stmt : statements) {
+    collectAssignedRoots(stmt, roots);
+  }
+}
+
+auto Typechecker::collectAssignedRoots(const AST* node, std::vector<Value*>& roots) -> void {
+  if (node == nullptr) {
+    return;
+  }
+  // A name not in scope yet is declared in the body itself: nothing outside it is narrowed.
+  auto rootOf = [&](Expression* target) -> void {
+    if (Value* root = rootStorageSymbolForAssignmentLhs(target); root != nullptr) {
+      roots.push_back(root);
+    }
+  };
+  if (const auto* assign = llvm::dyn_cast<Assignment>(node)) {
+    for (Expression* target : assign->getTargets()) {
+      rootOf(target);
+    }
+    collectAssignedRoots(assign->getRightHandSide(), roots);
+  } else if (const auto* comp = llvm::dyn_cast<Compound>(node)) {
+    collectAssignedRoots(comp->getChildren(), roots);
+  } else if (const auto* ifStmt = llvm::dyn_cast<If>(node)) {
+    for (Compound* block : ifStmt->getBlocks()) {
+      collectAssignedRoots(block, roots);
+    }
+  } else if (const auto* loop = llvm::dyn_cast<While>(node)) {
+    collectAssignedRoots(loop->getBlock(), roots);
+  } else if (const auto* forIn = llvm::dyn_cast<ForIn>(node)) {
+    collectAssignedRoots(forIn->getBlock(), roots);
+  } else if (const auto* exprStmt = llvm::dyn_cast<ExpressionStatement>(node)) {
+    collectAssignedRoots(exprStmt->getExpression(), roots);
+  } else if (const auto* decl = llvm::dyn_cast<VarDecl>(node)) {
+    collectAssignedRoots(decl->getValue(), roots);
+  } else if (const auto* ret = llvm::dyn_cast<Return>(node)) {
+    collectAssignedRoots(ret->getValue(), roots);
+  } else if (const auto* defer = llvm::dyn_cast<Defer>(node)) {
+    collectAssignedRoots(defer->getStatement(), roots);
+  } else if (const auto* match = llvm::dyn_cast<MatchExpr>(node)) {
+    for (const MatchArm& arm : match->getArms()) {
+      collectAssignedRoots(arm.body.get(), roots);
+    }
+  } else if (const auto* block = llvm::dyn_cast<BlockExpr>(node)) {
+    collectAssignedRoots(block->getBody(), roots);
+  } else if (const auto* lambda = llvm::dyn_cast<LambdaExpr>(node)) {
+    collectAssignedRoots(lambda->getBlockBody(), roots);
+  }
+}
+
 auto Typechecker::isStableSubscriptNarrowingIndex(const Expression* expr) const -> bool {
   auto const* lit = llvm::dyn_cast_if_present<Literal>(expr);
   return lit != nullptr && lit->getType() != TokenType::IDENTIFIER;
@@ -127,7 +280,7 @@ auto Typechecker::rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value* {
       return nullptr;
     }
     Value* resolved = lit->getResolvedSymbol();
-    return resolved != nullptr ? resolved : scope->lookup(lit->getValue());
+    return resolved != nullptr ? resolved : scope->lookupValue(lit->getValue());
   }
   if (auto* dot = llvm::dyn_cast_if_present<DotOp>(lhs)) {
     return rootStorageSymbolForAssignmentLhs(dot->getLeft());
@@ -273,7 +426,7 @@ auto Typechecker::tryGetUnionNarrowingKey(const Expression* expr) const
     }
     Value* root = lit->getResolvedSymbol();
     if (root == nullptr) {
-      root = scope->lookup(lit->getValue());
+      root = scope->lookupValue(lit->getValue());
     }
     return root != nullptr ? std::optional(unionNarrowingStableKeyForSymbol(root)) : std::nullopt;
   }

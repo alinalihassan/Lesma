@@ -1,0 +1,96 @@
+export enum Kind {
+  Flag
+  Option
+  Positional
+  Rest
+}
+
+// One flag, option or positional of a command. The methods refine it and return it, so they chain.
+export class Param {
+  let kind: Kind
+  let name: str
+  let short: str
+  let help: str
+  var fallback: str? = null
+  var allowed: list<str> = []
+  var isInteger = false
+  var isRequired = false
+
+  // The value used when none is given.
+  func default(value: str) -> Param {
+    self.fallback = value
+    self.isRequired = false
+    return self
+  }
+
+  func required() -> Param {
+    self.isRequired = true
+    return self
+  }
+
+  // The value must be one of these.
+  func choices(values: list<str>) -> Param {
+    self.allowed = values
+    return self
+  }
+
+  // The value must be a whole number.
+  func integer() -> Param {
+    self.isInteger = true
+    return self
+  }
+
+  func isNamed() -> bool {
+    return self.kind == Kind.Flag or self.kind == Kind.Option
+  }
+
+  // How the parameter is written in errors.
+  func label() -> str {
+    if self.isNamed() {
+      return "option `--${self.name}`"
+    }
+    return "argument <${self.name}>"
+  }
+
+  // How the parameter is written in help.
+  func spelling() -> str {
+    if self.kind == Kind.Positional {
+      return "<${self.name}>"
+    }
+    if self.kind == Kind.Rest {
+      return "[${self.name}...]"
+    }
+    var text = "    --${self.name}"
+    if not self.short.isEmpty() {
+      text = "-${self.short}, --${self.name}"
+    }
+    if self.kind == Kind.Option {
+      text = text + " <${self.name}>"
+    }
+    return text
+  }
+
+  // The help text with the constraints spelled out.
+  func describe() -> str {
+    var text = self.help
+    if not self.allowed.isEmpty() {
+      text = text + " (one of: ${", ".join(self.allowed)})"
+    }
+    let fallback = self.fallback
+    if fallback != null {
+      text = text + " [default: ${fallback}]"
+    }
+    return text
+  }
+
+  // What is wrong with `value` for this parameter, or null.
+  func check(value: str) -> str? {
+    if self.isInteger and value.parseInt() == null {
+      return "${self.label()} needs a whole number, not `${value}`"
+    }
+    if not self.allowed.isEmpty() and not self.allowed.contains(value) {
+      return "${self.label()} must be one of ${", ".join(self.allowed)}, not `${value}`"
+    }
+    return null
+  }
+}

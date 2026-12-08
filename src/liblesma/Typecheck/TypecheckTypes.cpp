@@ -302,7 +302,10 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
   case BaseType::TY_TRAIT_EXISTENTIAL:
     copy = cacheType(std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr));
     copy->setDisplayName(type->getDisplayName());
+    copy->setDeclarationSpan(type->getDeclarationSpan());
+    copy->setDeclarationFilePath(type->getDeclarationFilePath());
     importedTypeCopies[type] = copy;
+    registerTraitOfType(copy);
     if (auto envIt = specializedTraitExistentialEnv.find(type);
         envIt != specializedTraitExistentialEnv.end()) {
       auto envCopy = materializeImportedEnv(envIt->second);

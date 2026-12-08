@@ -238,9 +238,8 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
       if (sym == nullptr || sym->getType() != qualifiedSym->getType()) {
         sym = qualifiedSym;
       }
-      if (typ != nullptr && typ != qualifiedSym->getType()) {
-        typ = qualifiedSym->getType();
-      }
+      // Its type too (a trait the module declares is no class or struct of this scope).
+      typ = qualifiedSym->getType();
     }
     if (typ == nullptr && sym == nullptr && node->getResolvedSymbol() != nullptr) {
       // A generic class instantiated here names a class of its own module that this module did

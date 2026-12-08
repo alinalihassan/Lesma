@@ -1,0 +1,16 @@
+// An async `@main` function without a result is awaited before the program ends.
+import thread
+
+@main
+async func run() {
+  let tasks = [thread.spawn(func() -> int {
+          return 1
+        }), thread.spawn(func() -> int {
+          return 2
+        })]
+  var sum = 0
+  for task in tasks {
+    sum += await task
+  }
+  print("sum ${sum}")
+}

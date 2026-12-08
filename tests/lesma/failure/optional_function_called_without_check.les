@@ -1,0 +1,3 @@
+// An optional function must be checked for null before it is called.
+var handler: (func(int) -> int)? = null
+print(handler(1))

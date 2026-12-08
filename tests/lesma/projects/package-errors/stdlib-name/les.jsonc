@@ -1,0 +1,1 @@
+{ "name": "stdlib-name", "version": "0.1.0", "dependencies": { "math": { "path": "../../packages/utils" } } }

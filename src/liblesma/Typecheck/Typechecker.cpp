@@ -692,6 +692,7 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
       } else if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
         fillUnionNarrowingForFollowingStatements(
             result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
+        applyNarrowingAfterIf(unionNarrowingStack[followingStatementNarrowingIndex]);
       }
       precededByTerminator = isControlFlowTerminator(elem);
       continue;
@@ -704,6 +705,7 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
     if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
       fillUnionNarrowingForFollowingStatements(
           result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
+      applyNarrowingAfterIf(unionNarrowingStack[followingStatementNarrowingIndex]);
     }
     precededByTerminator = isControlFlowTerminator(elem);
   }
@@ -720,8 +722,12 @@ auto Typechecker::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
       if (auto* ifStmt = llvm::dyn_cast_if_present<If>(elem)) {
         fillUnionNarrowingForFollowingStatements(
             result, ifStmt, unionNarrowingStack[followingStatementNarrowingIndex]);
+        applyNarrowingAfterIf(unionNarrowingStack[followingStatementNarrowingIndex]);
       }
     }
+  }
+  if (node == narrowingCaptureBlock && narrowingCapture != nullptr) {
+    *narrowingCapture = flattenedUnionNarrowing();
   }
   unionNarrowingStack.pop_back();
   return result;
@@ -773,6 +779,9 @@ auto Typechecker::tryTopLevelStatementBeforeDeclarations(std::unique_ptr<lesma::
 auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   std::vector<Literal*> const names = node->getVarLiterals();
+  for (Literal* name : names) {
+    rejectModuleVariableNamedLikeOwnType(name->getValue(), name->getSpan());
+  }
   if (names.size() > 1U) {
     Type* declTupleType = nullptr;
     if (node->getType() != nullptr) {
@@ -850,8 +859,9 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
         }
         throw TypeCheckError(node->getSpan(),
                              "Variable initializer type {} is not assignable "
-                             "to declared type {}",
-                             initType->toString(), declType->toString());
+                             "to declared type {}{}",
+                             initType->toString(), declType->toString(),
+                             optionalFunctionHint(initType, declType));
       }
     } else {
       declType = initType;
@@ -954,25 +964,45 @@ auto Typechecker::visit(const If* node) -> std::unique_ptr<lesma::Value> {
     checkCondition(cond);
   }
   std::vector<Compound*> const blocks = node->getBlocks();
+  // What holds after the `if`: what every branch that falls through leaves narrowed (see
+  // mergeNarrowingAfterIf). Each branch's state is taken where its block ends; the path that
+  // skips every branch is known now, before the branches change anything.
+  narrowingAfterIf.reset();
+  std::optional<UnionNarrowingMap> const skipped = narrowingWhenIfIsSkipped(result, node);
+  std::vector<UnionNarrowingMap> fallThroughStates;
+  llvm::SaveAndRestore<const Compound*> const savedCaptureBlock(narrowingCaptureBlock, nullptr);
+  llvm::SaveAndRestore<UnionNarrowingMap*> const savedCapture(narrowingCapture, nullptr);
   for (unsigned bi = 0; bi < blocks.size(); ++bi) {
-    std::unordered_map<UnionNarrowingStableKey, Type*, UnionNarrowingStableKeyHash,
-                       UnionNarrowingStableKeyEq>
-        narrowMap;
+    UnionNarrowingMap narrowMap;
     fillUnionNarrowingForIfBlock(result, node, bi, narrowMap);
     bool const pushedNarrowing = !narrowMap.empty();
     if (pushedNarrowing) {
       unionNarrowingStack.push_back(std::move(narrowMap));
     }
+    UnionNarrowingMap endState;
+    narrowingCaptureBlock = blocks[bi];
+    narrowingCapture = &endState;
     visitBranchBody(result, blocks[bi], "if/else branch");
+    narrowingCaptureBlock = nullptr;
+    narrowingCapture = nullptr;
     if (pushedNarrowing) {
       unionNarrowingStack.pop_back();
     }
+    if (blocks[bi] != nullptr && !statementsAlwaysExit(blocks[bi]->getChildren())) {
+      fallThroughStates.push_back(std::move(endState));
+    }
   }
+  if (skipped.has_value()) {
+    fallThroughStates.push_back(*skipped);
+  }
+  narrowingAfterIf = mergeNarrowingAfterIf(fallThroughStates);
   return result;
 }
 
 auto Typechecker::visit(const While* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
+  // The condition and the body run again after the body: what it assigns is not narrowed here.
+  forgetNarrowingAssignedInLoop(node->getBlock());
   checkCondition(node->getCond());
   visitBranchBody(result, node->getBlock(), "while body");
   return result;
@@ -1064,6 +1094,7 @@ auto Typechecker::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
   }
 
   warnIfEmptyCompoundBody(node->getBlock(), "for-in body");
+  forgetNarrowingAssignedInLoop(node->getBlock());
   result = node->getBlock()->accept(*this);
   checkUnusedBindingsInScope(child);
   return result;
@@ -1218,8 +1249,9 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     if (defaultType != nullptr && !isLosslesslyAssignableTo(defaultType, paramType)) {
       reportSignatureError(
           TypeCheckError(param->defaultVal->getSpan(),
-                         "Default value type {} is not assignable to parameter type {}",
-                         defaultType->toString(), paramType->toString()));
+                         "Default value type {} is not assignable to parameter type {}{}",
+                         defaultType->toString(), paramType->toString(),
+                         optionalFunctionHint(defaultType, paramType)));
     }
     paramTypes.push_back(paramType);
     paramFields.push_back(parameterField(param, paramType));
@@ -1365,8 +1397,9 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Va
     Type* paramType = typeAsPtrIfClassForOverload(nominalParamType);
     if (param->defaultVal != nullptr && !isLosslesslyAssignableTo(result->getType(), paramType)) {
       throw TypeCheckError(param->defaultVal->getSpan(),
-                           "Default value type {} is not assignable to parameter type {}",
-                           result->getType()->toString(), paramType->toString());
+                           "Default value type {} is not assignable to parameter type {}{}",
+                           result->getType()->toString(), paramType->toString(),
+                           optionalFunctionHint(result->getType(), paramType));
     }
     paramTypes.push_back(paramType);
     paramFields.push_back(parameterField(param, paramType));
@@ -1488,9 +1521,9 @@ void Typechecker::checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result
     throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
                          NAMEOF_ENUM(assignOp));
   } else if (!isLosslesslyAssignableTo(rhsType, targetType)) {
-    throw TypeCheckError(node->getSpan(), "Cannot assign type {} {} {}",
+    throw TypeCheckError(node->getSpan(), "Cannot assign type {} {} {}{}",
                          rhsType != nullptr ? rhsType->toString() : "void", target.description,
-                         targetType->toString());
+                         targetType->toString(), optionalFunctionHint(rhsType, targetType));
   }
 }
 
@@ -1538,7 +1571,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
   std::optional<TokenType> binaryOp = compoundToBinaryOp(assignOp);
 
   if (auto* lit = llvm::dyn_cast_if_present<Literal>(lhs)) {
-    Value* sym = scope->lookup(lit->getValue());
+    Value* sym = scope->lookupValue(lit->getValue());
     if (sym == nullptr) {
       throw TypeCheckError(node->getSpan(), "Variable not found: {}", lit->getValue());
     }
@@ -1564,6 +1597,8 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
                               .compoundDescription = "variable of type",
                               .variableName = lit->getValue()});
     invalidateUnionNarrowingForSymbol(sym);
+    narrowAfterAssignment(lit->getValue(), sym, assignOp, result != nullptr ? result->getType()
+                                                                            : nullptr);
     return result;
   }
   if (auto* dotLhs = llvm::dyn_cast_if_present<DotOp>(lhs)) {
@@ -1599,7 +1634,7 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
   }
   if (auto* subscript = llvm::dyn_cast_if_present<SubscriptOp>(lhs)) {
     if (auto* baseLit = llvm::dyn_cast_if_present<Literal>(subscript->getLeft())) {
-      Value* sym = scope->lookup(baseLit->getValue());
+      Value* sym = scope->lookupValue(baseLit->getValue());
       if (bindingForbidsContentMutation(sym)) {
         throw TypeCheckError(node->getSpan(), "Cannot assign through immutable variable {}",
                              baseLit->getValue());
@@ -1765,8 +1800,9 @@ auto Typechecker::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
   }
   visitExprWithExpectedType(result, node->getValue(), expected);
   if (!isLosslesslyAssignableTo(result->getType(), expected)) {
-    throw TypeCheckError(node->getSpan(), "Return type does not match: expected {}, got {}",
-                         expected->toString(), result->getType()->toString());
+    throw TypeCheckError(node->getSpan(), "Return type does not match: expected {}, got {}{}",
+                         expected->toString(), result->getType()->toString(),
+                         optionalFunctionHint(result->getType(), expected));
   }
   return result;
 }
@@ -1782,8 +1818,30 @@ auto Typechecker::visit(const UnimplementedStatement* node) -> std::unique_ptr<l
 
 auto Typechecker::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> {
   auto value = node->getExpression()->accept(*this);
+  if (node->isProgramResult()) {
+    checkProgramResult(node, value.get());
+    return value;
+  }
   noteUnusedResult(node);
   return value;
+}
+
+auto Typechecker::checkProgramResult(const ExpressionStatement* node, const lesma::Value* value)
+    -> void {
+  // A module's top-level code runs when it is imported, so only the program's own file can say
+  // where the program starts. A sub-typechecker for an import has no registry of its own.
+  if (ownedProgramImports == nullptr) {
+    throw TypeCheckError(node->getSpan(),
+                         "`@main` marks where the program starts, so it belongs in the program's "
+                         "own file, not in an imported module");
+  }
+  Type* type = value != nullptr ? value->getType() : nullptr;
+  if (type != nullptr && !type->isOneOf({BaseType::TY_INT, BaseType::TY_VOID})) {
+    throw TypeCheckError(node->getSpan(),
+                         "A `@main` function returns the program's exit code, an `int`, or "
+                         "nothing; this one returns `{}`",
+                         callDiagnosticTypeName(type));
+  }
 }
 
 auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
@@ -1827,8 +1885,9 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
       paramType = typeAsPtrIfClassForOverload(result->getType());
     } else if (!isLosslesslyAssignableTo(result->getType(), paramType)) {
       throw TypeCheckError(param->defaultVal->getSpan(),
-                           "Default value type {} is not assignable to parameter type {}",
-                           result->getType()->toString(), paramType->toString());
+                           "Default value type {} is not assignable to parameter type {}{}",
+                           result->getType()->toString(), paramType->toString(),
+                           optionalFunctionHint(result->getType(), paramType));
     }
     paramTypes.push_back(paramType);
     auto field =
@@ -2744,7 +2803,8 @@ auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
 
 auto Typechecker::visitIdentifier(const Literal* node) -> std::unique_ptr<lesma::Value> {
   const std::string& name = node->getValue();
-  Value* sym = scope->lookup(name);
+  // A variable named like a type is the value here; the type stays usable in type positions.
+  Value* sym = scope->lookupValue(name);
   if (sym == nullptr) {
     throw TypeCheckError(node->getSpan(), "Unknown name: {}", name);
   }

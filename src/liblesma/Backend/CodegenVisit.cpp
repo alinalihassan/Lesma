@@ -179,8 +179,13 @@ auto Codegen::bindFunctionParameters(llvm::Function* f, lesma::Value* value, llv
     param->setName(paramName);
 
     Value* existingParam = findScopeSymbol(paramName, false);
+    // A function argument arrives as a pointer to its closure pair: that is the parameter's
+    // storage. A specialization's `T` parameter bound to a function type too.
     if (field->type != nullptr && field->type->is(BaseType::TY_FUNCTION) &&
-        existingParam != nullptr && existingParam->getStoresFuncValuePair()) {
+        existingParam != nullptr &&
+        (existingParam->getStoresFuncValuePair() ||
+         (retypeExisting && param->getType()->isPointerTy()))) {
+      existingParam->setStoresFuncValuePair(true);
       if (retypeExisting) {
         existingParam->setType(field->type);
       }
@@ -702,7 +707,8 @@ auto Codegen::bindModuleVariableStorage(Value* variable, const VarDecl* node,
                                         const std::string& name, llvm::Type* storageLlvmTy)
     -> llvm::GlobalVariable* {
   std::string const mangled = MangleUtils::getGlobalVariableSymbolName(
-      filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name);
+      filename.empty() ? std::string() : normalizeResolvedFilesystemPath(filename), name,
+      packageGraph());
   llvm::GlobalVariable* gv = theModule->getGlobalVariable(mangled, true);
   if (gv == nullptr) {
     gv = new llvm::GlobalVariable(*theModule, storageLlvmTy, false,
@@ -1623,6 +1629,10 @@ auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::V
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   result = node->getExpression()->accept(*this);
+  if (node->isProgramResult()) {
+    storeProgramExitCode(result.get());
+    return makeVoidValue();
+  }
   releaseDiscardedCallResult(result, node->getExpression());
   if (expressionCallsStdlibBaseLesExit(node->getExpression()) && currentFunction != nullptr) {
     isReturn = true;
@@ -1643,12 +1653,70 @@ auto Codegen::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::V
   return makeVoidValue();
 }
 
+auto Codegen::storeProgramExitCode(const lesma::Value* value) -> void {
+  // The `@main` function's result; `main` returns it after the end-of-program work.
+  if (value == nullptr || value->getType() == nullptr || !value->getType()->is(BaseType::TY_INT)) {
+    return;
+  }
+  if (programExitCode == nullptr) {
+    programExitCode = createAllocaInEntry(builder->GetInsertBlock()->getParent(),
+                                          builder->getInt64Ty(), "program.exit.code");
+    emitEntryNullInit(programExitCode, builder->getInt64Ty());
+  }
+  builder->CreateStore(value->getLlvmValue(), programExitCode);
+}
+
 auto Codegen::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
-  compileModule(node->getSpan(), node->getFilePath(), node->isStd(), node->getAlias(),
-                node->getImportAll(), node->getImportScope(), node->getImportedNames());
+  // The typechecker resolved what the import names (a dependency, the stdlib or a file).
+  if (node->getResolvedPath().empty()) {
+    throw CodegenError(node->getSpan(), "Import of `{}` was not resolved", node->getTarget());
+  }
+  compileModule(node->getSpan(), node->getResolvedPath(), node->getAlias(), node->getImportAll(),
+                node->getImportScope(), node->getImportedNames());
   return result;
+}
+
+auto Codegen::visit(const ReExport* node) -> std::unique_ptr<lesma::Value> {
+  // The imports above put the names in this module's scope (exposeImportedSymbols); exported,
+  // the modules importing this one see them as its own (same mangled names, same types).
+  for (const ImportedNameBinding& binding : node->getNames()) {
+    for (Value* symbol : scope->getSymbols()) {
+      // A class's methods (its constructor too) go with it.
+      if (symbol != nullptr && symbol->getType() != nullptr &&
+          symbol->getType()->is(BaseType::TY_FUNCTION) &&
+          MangleUtils::isMethod(symbol->getMangledName()) &&
+          methodClassName(symbol->getMangledName()) == binding.name) {
+        symbol->setExported(true);
+        continue;
+      }
+      if (symbol == nullptr || symbol->getName() != binding.name ||
+          symbol->getCategory() == ValueCategory::MODULE_SYMBOL) {
+        continue;
+      }
+      // A variable is exported as the symbol exposeImportedSymbols bound to the declaring
+      // module's global; the typechecker's alias of it (exported for the typechecker, no storage)
+      // must not be exposed to importers too.
+      if (symbol->getDeclarationKind() == ValueDeclarationKind::VARIABLE &&
+          symbol->getLlvmValue() == nullptr) {
+        symbol->setExported(false);
+        continue;
+      }
+      if (binding.alias.empty()) {
+        symbol->setExported(true);
+        continue;
+      }
+      auto renamed = std::make_unique<Value>(*symbol);
+      renamed->renameAsReExport(binding.alias);
+      renamed->setExported(true);
+      if (renamed->getCategory() == ValueCategory::TYPE_SYMBOL && renamed->getType() != nullptr) {
+        scope->insertTypeRef(binding.alias, renamed->getType());
+      }
+      scope->insertSymbol(std::move(renamed));
+    }
+  }
+  return nullptr;
 }
 
 auto Codegen::visit(const TypeAlias* /*node*/) -> std::unique_ptr<lesma::Value> {
@@ -1890,7 +1958,10 @@ auto Codegen::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
                                    ? builder->getPtrTy()
                                : retType->is(BaseType::TY_FUNCTION) ? getFuncValuePairLlvmType()
                                                                     : retType->getLlvmType();
-  std::string const lambdaName = resolved->getName();
+  // An import's private functions become hidden externals (compileModule), so the name carries
+  // the module's prefix: two imported modules each have a `__lambda_0`.
+  std::string const lambdaName =
+      alias.empty() ? resolved->getName() : fmt::format("{}:{}", alias, resolved->getName());
   llvm::FunctionType* llvmFnType = FunctionType::get(llvmReturnType, paramLLVMTypes, false);
   Function* f =
       Function::Create(llvmFnType, llvm::GlobalValue::PrivateLinkage, lambdaName, *theModule);

@@ -1,0 +1,28 @@
+import os
+
+// The suite runs every test with stdin from /dev/null and stdout into a pipe or /dev/null.
+if os.isTerminal(os.Stream.Stdin) {
+  exit(1)
+}
+// false under the suite (true when run in a terminal by hand)
+print(os.isTerminal(os.Stream.Stdout))
+
+// NO_COLOR wins over everything; CLICOLOR_FORCE and FORCE_COLOR force colors on.
+os.setEnv("NO_COLOR", "1")
+os.setEnv("CLICOLOR_FORCE", "1")
+if os.useColor(os.Stream.Stdout) or os.useColor(os.Stream.Stderr) {
+  exit(2)
+}
+os.setEnv("NO_COLOR", "")
+if not os.useColor(os.Stream.Stdin) {
+  exit(3)
+}
+os.setEnv("CLICOLOR_FORCE", "0")
+os.unsetEnv("FORCE_COLOR")
+if os.useColor(os.Stream.Stdin) {
+  exit(4)
+}
+os.setEnv("FORCE_COLOR", "true")
+if not os.useColor(os.Stream.Stdin) {
+  exit(5)
+}

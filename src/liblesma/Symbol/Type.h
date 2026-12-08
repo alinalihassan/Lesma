@@ -343,17 +343,36 @@ public:
   }
 
   [[nodiscard]] auto toString() const -> std::string {
+    if (baseType == BaseType::TY_FUNCTION) {
+      // As written in source: `func(int, str) -> bool`, `func()` without a result. Objects are
+      // passed by pointer, which the source does not spell (`func(str)`, not `func(*str)`).
+      auto spelled = [](Type const* type) -> Type const* {
+        return type != nullptr && type->is(BaseType::TY_PTR) && type->elementType != nullptr &&
+                       type->elementType->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})
+                   ? type->elementType
+                   : type;
+      };
+      std::string result =
+          "func(" +
+          joinTypeNames(fields, ", ",
+                        [&](const auto& field) -> Type const* { return spelled(field->type); }) +
+          ")";
+      if (returnType != nullptr && !returnType->is(BaseType::TY_VOID)) {
+        result += " -> " + spelled(returnType)->toString();
+      }
+      return result;
+    }
     std::string result = baseName();
     if (elementType != nullptr && baseType != BaseType::TY_PTR) {
       result += "<" + elementType->toString() + ">";
     }
     if (!fields.empty() &&
         !isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TUPLE, BaseType::TY_UNION})) {
-      result += baseType == BaseType::TY_FUNCTION ? " ( " : " { ";
+      result += " { ";
       for (const auto& field : fields) {
         result += field->name + ": " + field->type->toString() + "; ";
       }
-      result += baseType == BaseType::TY_FUNCTION ? ")" : "}";
+      result += '}';
     }
     if (returnType != nullptr) {
       result += " -> " + returnType->toString();
@@ -578,10 +597,18 @@ private:
           nonNullMember = member;
         }
         if (sawNullMember && nonNullMember != nullptr) {
-          return nonNullMember->toString() + "?";
+          return nonNullMember->is(BaseType::TY_FUNCTION) ? "(" + nonNullMember->toString() + ")?"
+                                                          : nonNullMember->toString() + "?";
         }
       }
-      return joinTypeNames(unionMembers, " | ", [](Type* member) -> Type* { return member; });
+      std::string joined;
+      for (Type* member : unionMembers) {
+        std::string const name = member != nullptr ? member->toString() : "?";
+        joined +=
+            (joined.empty() ? "" : " | ") +
+            (member != nullptr && member->is(BaseType::TY_FUNCTION) ? "(" + name + ")" : name);
+      }
+      return joined;
     }
     }
     return {};

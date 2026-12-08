@@ -1,10 +1,16 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -27,6 +33,8 @@ class FuncCall;
 enum class LogType : std::uint8_t { ERROR, WARNING, DEBUG, SUCCESS, CLEAR };
 enum class CliCommand : std::uint8_t { Run, Compile, Fmt, BuildStdlibObjects, Lsp };
 
+class PackageGraph;
+
 struct CLIOptions {
   CliCommand command = CliCommand::Run;
   std::string file;
@@ -42,6 +50,8 @@ struct CLIOptions {
   bool emitDebugInfo = false;
   /** When true, do not print compiler warnings to stderr. */
   bool suppressWarnings = false;
+  /** `--dependency-warnings`: also print warnings in other packages' files. */
+  bool dependencyWarnings = false;
   /** Emit debug-only ARC live-object diagnostics in generated code. */
   bool arcDebug = false;
   /** Emit verbose ARC retain/release/alloc/free trace lines in generated code. */
@@ -54,6 +64,8 @@ struct CLIOptions {
   std::vector<std::string> programArgs;
   /** `--target wasm`: build for WebAssembly instead of the host; empty: the host. */
   std::string target;
+  /** `run`/`compile` in a project (or of a file inside one): its packages. */
+  std::shared_ptr<const PackageGraph> packages;
 };
 
 /** Smallest event (microseconds) a `--time-trace` keeps; Lesma's programs compile in
@@ -83,27 +95,70 @@ public:
   }
 };
 
+/** `--color`: whether the compiler's output (diagnostics, log prefixes) is colored. */
+enum class ColorChoice : std::uint8_t { Auto, Always, Never };
+
+/**
+ * Whether the compiler colors what it prints to a stream (stdout or stderr). `Auto` (the default)
+ * colors only when that stream is a terminal, unless `NO_COLOR` is set (any non-empty value: no
+ * color) or `CLICOLOR_FORCE` / `FORCE_COLOR` are (non-empty and not `0`: color). `--color`
+ * overrides all of them. The compiler built for the web (`__EMSCRIPTEN__`) has no terminal, and
+ * the playground turns its escapes into colors, so there `Auto` colors unless `NO_COLOR` is set.
+ */
+class TerminalColor {
+public:
+  /** Set by `--color` before anything is printed. */
+  static auto choose(ColorChoice choice) -> void;
+  /** `auto`, `always` or `never`; nullopt for anything else. */
+  [[nodiscard]] static auto parseChoice(std::string_view text) -> std::optional<ColorChoice>;
+  /** Whether what goes to \p stream (stdout or stderr) is colored. */
+  [[nodiscard]] static auto enabled(std::FILE* stream) -> bool;
+  /** \p style when \p stream is colored, else the empty style (which prints no escape codes). */
+  [[nodiscard]] static auto style(std::FILE* stream, fmt::text_style style) -> fmt::text_style {
+    return enabled(stream) ? style : fmt::text_style{};
+  }
+
+private:
+  /** Per stream (stdout, stderr): -1 until decided, then 0 or 1. */
+  static inline std::array<std::atomic<int>, 2> decisions{-1, -1};
+  static inline std::atomic<ColorChoice> choice{ColorChoice::Auto};
+  [[nodiscard]] static auto decide(int fd) -> bool;
+  /** An environment variable that is set to something other than empty or `0`. */
+  [[nodiscard]] static auto envFlagSet(const char* name) -> bool;
+};
+
+/** Where a message of kind \p typ goes: errors and warnings (diagnostics) to stderr, as C, Rust
+ *  and Swift compilers do, so a `lesma run` program's stdout is its own; the rest (`-d`, `-t`,
+ *  help) to stdout. */
+[[nodiscard]] inline auto streamFor(LogType typ) -> std::FILE* {
+  return typ == LogType::ERROR || typ == LogType::WARNING ? stderr : stdout;
+}
+
 // Format strings are checked at compile time; pass dynamic text as an argument ("{}", text).
 template <typename... Args>
 void print(LogType typ, fmt::format_string<const Args&...> formatStr, const Args&... args) {
+  std::FILE* out = streamFor(typ);
+  auto bold = [out](fmt::color color) -> fmt::text_style {
+    return TerminalColor::style(out, fg(color) | fmt::emphasis::bold);
+  };
   switch (typ) {
   case LogType::ERROR:
-    fmt::print(fg(fmt::color::red) | fmt::emphasis::bold, "[-] Error: ");
+    fmt::print(out, bold(fmt::color::red), "[-] Error: ");
     break;
   case LogType::WARNING:
-    fmt::print(fg(fmt::color::yellow) | fmt::emphasis::bold, "[!] Warning: ");
+    fmt::print(out, bold(fmt::color::yellow), "[!] Warning: ");
     break;
   case LogType::DEBUG:
-    fmt::print(fg(fmt::color::medium_purple) | fmt::emphasis::bold, "[?] Debug: ");
+    fmt::print(out, bold(fmt::color::medium_purple), "[?] Debug: ");
     break;
   case LogType::SUCCESS:
-    fmt::print(fg(fmt::color::forest_green) | fmt::emphasis::bold, "[+] Success: ");
+    fmt::print(out, bold(fmt::color::forest_green), "[+] Success: ");
     break;
   case LogType::CLEAR:
     /* no prefix */
     break;
   }
-  fmt::print(formatStr, args...);
+  fmt::print(out, formatStr, args...);
 }
 
 template <typename... Args>
@@ -127,6 +182,9 @@ private:
 
   struct ActiveScope {
     double nestedElapsedMs = 0;
+    std::string phase;
+    std::optional<std::string> detailLabel;
+    std::chrono::steady_clock::time_point start;
   };
 
   double total = 0;
@@ -177,7 +235,12 @@ private:
       -> decltype(auto) {
     llvm::TimeTraceScope const traceScope(phase, detailLabel != nullptr ? *detailLabel : "");
     auto start = std::chrono::steady_clock::now();
-    activeScopes.push_back(ActiveScope{});
+    activeScopes.push_back(ActiveScope{
+        .nestedElapsedMs = 0,
+        .phase = phase,
+        .detailLabel = detailLabel != nullptr ? std::optional(*detailLabel) : std::nullopt,
+        .start = start,
+    });
     if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
       std::forward<F>(func)();
       finishMeasurement(phase, detailLabel, start);
@@ -202,6 +265,18 @@ public:
   auto measureFile(const std::string& phase, const std::string& fileLabel, F&& func)
       -> decltype(auto) {
     return measureImpl(phase, &fileLabel, std::forward<F>(func));
+  }
+
+  /** Ends the measurements still running, as if each returned now, innermost first: the process
+   *  is exiting inside them (a program run by the JIT called `exit`). Their `--time-trace` events
+   *  end too. */
+  auto finishOpenMeasurements() -> void {
+    while (!activeScopes.empty()) {
+      ActiveScope const scope = activeScopes.back();
+      finishMeasurement(scope.phase, scope.detailLabel ? &*scope.detailLabel : nullptr,
+                        scope.start);
+      llvm::timeTraceProfilerEnd(); // no-op without a profiler on this thread
+    }
   }
 
   auto printReport() const -> void {

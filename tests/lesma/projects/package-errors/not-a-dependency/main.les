@@ -1,0 +1,4 @@
+// The standard library has no submodules.
+import math.trig
+
+print(1)

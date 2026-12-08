@@ -1,0 +1,9 @@
+// One declaration reached through two modules is no conflict.
+from "reexport/shapes.les" import *
+from "reexport/api.les" import *
+from "reexport/shapes.les" import Param as P1
+from "reexport/api.les" import Param as P2
+
+let a: P1 = P2("same")
+print(a.label())
+print(Param("x").label())

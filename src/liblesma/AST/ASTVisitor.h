@@ -25,6 +25,7 @@ class Continue;
 class Return;
 class Defer;
 class UnimplementedStatement;
+class ReExport;
 class Expression;
 class Literal;
 class StringInterpolation;
@@ -56,6 +57,7 @@ public:
   virtual auto visit(const Statement* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const Compound* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const Import* node) -> std::unique_ptr<Value> = 0;
+  virtual auto visit(const ReExport* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const TypeAlias* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const Enum* node) -> std::unique_ptr<Value> = 0;
   virtual auto visit(const Class* node) -> std::unique_ptr<Value> = 0;

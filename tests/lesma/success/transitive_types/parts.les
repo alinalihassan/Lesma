@@ -1,0 +1,14 @@
+// The middle of the chain: a class whose method returns a class of gears.les.
+from "gears.les" import Gear
+
+export class Part {
+  var size: int
+
+  func new(size: int) {
+    self.size = size
+  }
+
+  func gear() -> Gear {
+    return Gear(self.size + 1)
+  }
+}

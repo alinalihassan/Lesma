@@ -55,6 +55,14 @@ private:
   auto scanStringChunk(bool inTemplate) -> std::unique_ptr<Token>;
   enum class StringScanStep { Continue, ClosedQuote, StartInterpolation };
   auto scanStringContentUnit(std::string& acc) -> StringScanStep;
+  auto scanHexByteEscape(llvm::SMLoc backslashLoc, std::string& acc) -> void;
+  auto scanUnicodeEscape(llvm::SMLoc backslashLoc, std::string& acc) -> void;
+  static auto hexDigitValue(char c) -> unsigned;
+  static auto appendUtf8(uint32_t codePoint, std::string& out) -> void;
+  static constexpr int MAX_UNICODE_ESCAPE_DIGITS = 6;
+  static constexpr uint32_t SURROGATE_FIRST = 0xD800U;
+  static constexpr uint32_t SURROGATE_LAST = 0xDFFFU;
+  static constexpr uint32_t MAX_UNICODE_SCALAR = 0x10FFFFU;
   auto scanLineComment() -> std::unique_ptr<Token>;
   auto scanBlockComment() -> std::unique_ptr<Token>;
   auto advanceWithNewlineTracking() -> char;

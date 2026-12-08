@@ -2,6 +2,7 @@
 // Run a Lesma WebAssembly module in Node: `node tools/wasm/run.mjs app.wasm [arguments...]`.
 // Needs a Node with 64-bit WebAssembly memories (Node 24+).
 import fs from 'node:fs';
+import tty from 'node:tty';
 import { runProgram } from './runtime.mjs';
 
 const [file, ...programArgs] = process.argv.slice(2);
@@ -42,6 +43,7 @@ const { exitCode, trap } = await runProgram(fs.readFileSync(file), {
   args: [file, ...programArgs],
   stdout: (chunk) => fs.writeSync(1, chunk),
   stderr: (chunk) => fs.writeSync(2, chunk),
+  isTerminal: (fd) => tty.isatty(fd),
   stdin: (max) => {
     const buffer = Buffer.alloc(max);
     try {

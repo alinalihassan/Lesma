@@ -282,7 +282,8 @@ void Typechecker::diagnoseUnusedNonExportedClassMembers(const Class* classNode) 
     return;
   }
   for (VarDecl* field : classNode->getFields()) {
-    if (field->isExported()) {
+    // A field of an exported class is part of the module's interface, as its methods are.
+    if (field->isExported() || classNode->isExported()) {
       continue;
     }
     Value* vs = field->getResolvedSymbol();
@@ -698,8 +699,9 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
           if (!isLosslesslyAssignableTo(initType, fieldType)) {
             throw TypeCheckError(
                 field->getSpan(),
-                "Class field initializer type {} is not assignable to declared type {}",
-                initType->toString(), fieldType->toString());
+                "Class field initializer type {} is not assignable to declared type {}{}",
+                initType->toString(), fieldType->toString(),
+                optionalFunctionHint(initType, fieldType));
           }
         } else {
           fieldType = initType;
@@ -829,6 +831,8 @@ auto Typechecker::declareTraitType(const TraitDecl* node) -> void {
   }
   auto traitType = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
   traitType->setDisplayName(traitName);
+  traitType->setDeclarationSpan(node->getNameSpan());
+  traitType->setDeclarationFilePath(mainFilePath);
   auto traitSym = makeSymbol(traitName, traitType.get(), ValueCategory::TYPE_SYMBOL,
                              ValueDeclarationKind::TRAIT, node->getNameSpan());
   traitSym->setExported(node->isExported());

@@ -1,7 +1,9 @@
 #include "LspAnalysisGraph.h"
 
+#include <cstdio>
 #include <filesystem>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -13,11 +15,26 @@
 #include "WorkspaceLesFiles.h"
 
 #include "liblesma/AST/AST.h"
+#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Driver/Driver.h"
+#include "liblesma/Driver/PackageGraph.h"
+#include "liblesma/Driver/ProjectManifest.h"
+#include "liblesma/Package/ProjectPackages.h"
 #include "liblesma/Symbol/Value.h"
 
 namespace lesma::lsp_srv {
 namespace {
+
+/** What packageGraphForFile last failed with, per source file. */
+struct ManifestProblems {
+  std::mutex mutex;
+  std::unordered_map<std::string, std::string> byFile;
+  std::unordered_set<std::string> logged;
+};
+auto manifestProblems() -> ManifestProblems& {
+  static ManifestProblems problems;
+  return problems;
+}
 
 using DependencySet = std::unordered_set<std::string>;
 
@@ -106,12 +123,20 @@ auto resolveImportAbsolutePath(const AnalysisView& analysis, const lesma::Import
   if (importNode == nullptr) {
     return {};
   }
-  if (importNode->isStd() || analysis.mainFilePath == nullptr || analysis.mainFilePath->empty()) {
-    return importNode->getFilePath();
+  // The typechecker records what the import resolved to (a dependency, the stdlib or a file).
+  if (!importNode->getResolvedPath().empty()) {
+    return normalizePath(importNode->getResolvedPath());
+  }
+  if (importNode->isModuleName()) {
+    return importNode->isDotted() ? std::string()
+                                  : lesma::Stdlib::modulePath(importNode->getTarget() + ".les");
+  }
+  if (analysis.mainFilePath == nullptr || analysis.mainFilePath->empty()) {
+    return importNode->getTarget();
   }
   std::filesystem::path const baseDir =
       std::filesystem::absolute(std::filesystem::path(*analysis.mainFilePath)).parent_path();
-  return normalizePath((baseDir / importNode->getFilePath()).string());
+  return normalizePath((baseDir / importNode->getTarget()).string());
 }
 
 auto getLazyImportedAnalysis(const std::string& path)
@@ -240,6 +265,7 @@ auto getLazyImportedAnalysis(const std::string& path)
       .timer = false,
       .implicitFilePath = "",
   });
+  options->packages = packageGraphForFile(normalized);
   AnalysisResult analyzed = lesma::analyze(std::move(options));
   AnalysisView view = makeAnalysisView(analyzed);
   if (!isUsableAnalysis(view)) {
@@ -380,6 +406,41 @@ auto normalizePath(const std::string& path) -> std::string {
   }
   normalized = fsPath.lexically_normal();
   return normalized.make_preferred().string();
+}
+
+auto packageGraphForFile(const std::string& sourceFile)
+    -> std::shared_ptr<const lesma::PackageGraph> {
+  if (sourceFile.empty()) {
+    return nullptr;
+  }
+  auto& problems = manifestProblems();
+  try {
+    std::shared_ptr<const lesma::PackageGraph> graph =
+        lesma::ProjectPackages::graphForEditor(sourceFile);
+    std::lock_guard<std::mutex> const lock(problems.mutex);
+    problems.byFile.erase(sourceFile);
+    return graph;
+  } catch (const lesma::ProjectManifestError& e) {
+    // The file is still analyzed (its dependencies' imports fail); the problem is shown on it and
+    // logged once (stderr is the editor's log of the server).
+    std::lock_guard<std::mutex> const lock(problems.mutex);
+    std::string const message = e.what();
+    problems.byFile.insert_or_assign(sourceFile, message);
+    if (problems.logged.insert(message).second) {
+      std::fprintf(stderr, "lesma lsp: %s\n", message.c_str());
+    }
+    return nullptr;
+  }
+}
+
+auto projectManifestProblem(const std::string& sourceFile) -> std::optional<std::string> {
+  auto& problems = manifestProblems();
+  std::lock_guard<std::mutex> const lock(problems.mutex);
+  auto it = problems.byFile.find(sourceFile);
+  if (it == problems.byFile.end()) {
+    return std::nullopt;
+  }
+  return it->second;
 }
 
 auto invalidateLazyImportedAnalysesAffectedBy(const std::string& path) -> void {

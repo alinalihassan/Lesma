@@ -40,6 +40,7 @@ enum class ASTKind : std::uint8_t {
   Compound,
   Enum,
   Import,
+  ReExport,
   TypeAlias,
   VarDecl,
   If,
@@ -370,6 +371,7 @@ public:
 class StringInterpolation
     : public Node<StringInterpolation, Expression, ASTKind::StringInterpolation> {
   std::vector<std::string> chunks;
+  std::vector<std::string> writtenChunks;
   std::vector<std::unique_ptr<Expression>> exprs;
   /** Same as Literal STRING: null => cstr, else boxed stdlib str. */
   mutable Type* resolvedStrClassType = nullptr;
@@ -385,6 +387,14 @@ public:
   }
 
   [[nodiscard]] auto getChunks() const -> const std::vector<std::string>& { return chunks; }
+  /** Each chunk as written in the source, escapes included (empty if unknown); the formatter
+   * keeps this spelling. */
+  [[nodiscard]] auto getWrittenChunks() const -> const std::vector<std::string>& {
+    return writtenChunks;
+  }
+  auto setWrittenChunks(std::vector<std::string> written) -> void {
+    writtenChunks = std::move(written);
+  }
   [[nodiscard]] auto getExprs() const -> NodeList<Expression> { return exprs; }
   [[nodiscard]] auto getResolvedStrClassType() const -> Type* { return resolvedStrClassType; }
   auto setResolvedStrClassType(Type* t) const -> void { resolvedStrClassType = t; }
@@ -626,24 +636,43 @@ struct ImportedNameBinding {
   llvm::SMRange aliasSpan;
 };
 
+/** `import "path.les"`, `import name`, `import pkg.export` (each `as alias`), or `from ... import
+ *  names`. The parser keeps what is written; the typechecker decides which file a name means (a
+ *  dependency of the importing file's package, else the standard library) and records it. */
 class Import : public Node<Import, Statement, ASTKind::Import> {
-  std::string filePath;
+  std::string target;
   std::string alias;
   llvm::SMRange aliasSpan;
   std::vector<ImportedNameBinding> importedNames;
-  bool std;
+  bool moduleName;
   bool importAll;
   bool importToScope;
+  /** The imported file (absolute), set by the typechecker. */
+  mutable std::string resolvedPath;
 
 public:
-  Import(llvm::SMRange loc, std::string filePath, std::string alias, llvm::SMRange aliasSpan,
-         bool std, bool importAll, bool importToScope,
+  Import(llvm::SMRange loc, std::string target, std::string alias, llvm::SMRange aliasSpan,
+         bool moduleName, bool importAll, bool importToScope,
          std::vector<ImportedNameBinding> importedNames)
-      : Node(loc), filePath(std::move(filePath)), alias(std::move(alias)), aliasSpan(aliasSpan),
-        importedNames(std::move(importedNames)), std(std), importAll(importAll),
+      : Node(loc), target(std::move(target)), alias(std::move(alias)), aliasSpan(aliasSpan),
+        importedNames(std::move(importedNames)), moduleName(moduleName), importAll(importAll),
         importToScope(importToScope) {};
 
-  [[nodiscard]] auto getFilePath() const -> std::string { return filePath; }
+  /** As written: the file path of `import "x.les"`, or the name of `import x` / `import x.y`. */
+  [[nodiscard]] auto getTarget() const -> const std::string& { return target; }
+  /** `import name` or `import name.export` rather than a quoted file path. */
+  [[nodiscard]] auto isModuleName() const -> bool { return moduleName; }
+  /** `import pkg.export`: a dependency's export. */
+  [[nodiscard]] auto isDotted() const -> bool { return moduleName && target.contains('.'); }
+  /** The name before the dot (the whole name when there is none). */
+  [[nodiscard]] auto getPackageName() const -> std::string {
+    return target.substr(0, target.find('.'));
+  }
+  /** The name after the dot; empty when there is none. */
+  [[nodiscard]] auto getExportName() const -> std::string {
+    size_t const dot = target.find('.');
+    return dot == std::string::npos ? std::string() : target.substr(dot + 1);
+  }
   [[nodiscard]] auto getAlias() const -> std::string { return alias; }
   [[nodiscard]] auto getAliasSpan() const -> llvm::SMRange { return aliasSpan; }
   [[nodiscard]] auto getImportAll() const -> bool { return importAll; }
@@ -651,12 +680,38 @@ public:
   [[nodiscard]] auto getImportedNames() const -> const std::vector<ImportedNameBinding>& {
     return importedNames;
   }
-  [[nodiscard]] auto isStd() const -> bool { return std; }
+  /** The imported file (absolute); empty until the typechecker resolved it. */
+  [[nodiscard]] auto getResolvedPath() const -> const std::string& { return resolvedPath; }
+  auto setResolvedPath(std::string path) const -> void { resolvedPath = std::move(path); }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
     return fmt::format("{}: {} as {} from {}\n", treeLabel(srcMgr, prefix, isTail, "Import"),
-                       filePath, alias, std ? "std" : "file");
+                       target, alias, moduleName ? "module" : "file");
+  }
+};
+
+/** `export Name, Other as Alias`: names already in scope (imported) become part of this module's
+ *  interface, as if declared here. The typechecker checks each one names an import. */
+class ReExport : public Node<ReExport, Statement, ASTKind::ReExport> {
+  /** `name` is what is in scope, `alias` (when not empty) the name importers see. */
+  std::vector<ImportedNameBinding> names;
+
+public:
+  ReExport(llvm::SMRange loc, std::vector<ImportedNameBinding> names)
+      : Node(loc), names(std::move(names)) {}
+
+  [[nodiscard]] auto getNames() const -> const std::vector<ImportedNameBinding>& { return names; }
+
+  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
+      -> std::string override {
+    std::vector<std::string> spelled;
+    for (const ImportedNameBinding& binding : names) {
+      spelled.push_back(binding.alias.empty() ? binding.name
+                                              : binding.name + " as " + binding.alias);
+    }
+    return fmt::format("{}: {}\n", treeLabel(srcMgr, prefix, isTail, "ReExport"),
+                       llvm::join(spelled, ", "));
   }
 };
 
@@ -1305,12 +1360,17 @@ public:
 class ExpressionStatement
     : public Node<ExpressionStatement, Statement, ASTKind::ExpressionStatement> {
   std::unique_ptr<Expression> expr;
+  bool programResult = false;
 
 public:
   ExpressionStatement(llvm::SMRange loc, std::unique_ptr<Expression> expr)
       : Node(loc), expr(std::move(expr)) {}
 
   [[nodiscard]] auto getExpression() const -> Expression* { return expr.get(); }
+  /** The call of the `@main` function the parser adds at the end of the program: its value (an
+   * `int`, or none) is the program's exit code. */
+  [[nodiscard]] auto isProgramResult() const -> bool { return programResult; }
+  auto markProgramResult() -> void { programResult = true; }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {

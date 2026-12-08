@@ -1,0 +1,3 @@
+// An optional function holds only functions of its own signature.
+var handler: (func(int) -> int)? = null
+handler = func(s: str) -> int => s.len()

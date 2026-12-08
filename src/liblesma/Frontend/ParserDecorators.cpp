@@ -60,7 +60,7 @@ auto Parser::takeDecorators() -> std::vector<Decorator> {
 
 auto Parser::isBuiltinDecorator(std::string_view name) -> bool {
   return name == "deprecated" || name == "mustUse" || name == "inline" || name == "noinline" ||
-         name == "derive";
+         name == "derive" || name == "main";
 }
 
 auto Parser::decoratorMessage(const Decorator& decorator) -> std::string {
@@ -128,6 +128,18 @@ auto Parser::takeBuiltinDecorators(std::vector<Decorator>& decorators, Decorator
       }
       continue;
     }
+    if (name == "main") {
+      // Not an attribute of the function: the parser calls it at the end of the program.
+      if (target != DecoratorTarget::FUNCTION) {
+        error(decorator.span, "`@main` is for a function at the top level of the program");
+      }
+      if (decorator.hasArgumentList) {
+        error(decorator.span, "`@main` takes no arguments");
+      }
+      entryPointSpan = decorator.span;
+      ++entryPointCount;
+      continue;
+    }
     if (!onFunction) {
       error(decorator.span, fmt::format("`@{}` is for functions and methods", name));
     }
@@ -153,6 +165,31 @@ auto Parser::takeBuiltinDecorators(std::vector<Decorator>& decorators, Decorator
     return nullptr;
   }
   return std::make_shared<const DeclarationAttributes>(std::move(attributes));
+}
+
+auto Parser::noteEntryPoint(const Statement* statement) -> void {
+  if (statement == nullptr || statement != entryPointDecl) {
+    error(entryPointSpan, "`@main` is for a function at the top level of the program");
+  }
+  if (entryPointCall != nullptr) {
+    error(entryPointSpan, "A program has one `@main` function");
+  }
+  // run()            the program's exit code is its result (an int), or 0
+  // run().join()     for an async one, as a top-level `await run()`
+  const auto* decl = llvm::cast<FuncDecl>(statement);
+  llvm::SMRange const at = decl->getNameSpan();
+  std::unique_ptr<Expression> call =
+      std::make_unique<FuncCall>(at, decl->getName(), std::vector<std::unique_ptr<TypeExpr>>{},
+                                 std::vector<std::unique_ptr<Expression>>{});
+  if (entryPointIsAsync) {
+    auto join = std::make_unique<FuncCall>(at, "join", std::vector<std::unique_ptr<TypeExpr>>{},
+                                           std::vector<std::unique_ptr<Expression>>{});
+    join->markFromAsyncSyntax();
+    call = std::make_unique<DotOp>(at, std::move(call), TokenType::DOT, std::move(join));
+  }
+  auto statementOfCall = std::make_unique<ExpressionStatement>(at, std::move(call));
+  statementOfCall->markProgramResult();
+  entryPointCall = std::move(statementOfCall);
 }
 
 auto Parser::identifier(llvm::SMRange span, std::string name) -> std::unique_ptr<Expression> {

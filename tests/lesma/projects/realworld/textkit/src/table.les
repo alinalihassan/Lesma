@@ -1,0 +1,48 @@
+// Rows of cells printed in aligned columns.
+export class Table {
+  var rows: list<list<str>> = []
+  var gap = 2
+
+  func row(cells: list<str>) -> Table {
+    self.rows.push(cells)
+    return self
+  }
+
+  func isEmpty() -> bool {
+    return self.rows.isEmpty()
+  }
+
+  func widths() -> list<int> {
+    var out: list<int> = []
+    for cells in self.rows {
+      for i in range(cells.len()) {
+        if i >= out.len() {
+          out.push(0)
+        }
+        if cells[i].len() > out[i] {
+          out[i] = cells[i].len()
+        }
+      }
+    }
+    return out
+  }
+
+  // Each row on a line, every column but the last padded to its widest cell.
+  func render(prefix: str) -> str {
+    let widths = self.widths()
+    let out = StringBuilder()
+    for cells in self.rows {
+      var line = prefix
+      for i in range(cells.len()) {
+        if i + 1 < cells.len() {
+          line = line + cells[i].padEnd(widths[i] + self.gap, " ")
+        } else {
+          line = line + cells[i]
+        }
+      }
+      out.append(line.trimEnd())
+      out.append("\n")
+    }
+    return out.str()
+  }
+}

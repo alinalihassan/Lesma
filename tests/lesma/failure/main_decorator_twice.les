@@ -1,0 +1,6 @@
+// A program has one `@main` function.
+@main
+func first() {}
+
+@main
+func second() {}

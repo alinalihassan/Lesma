@@ -1,0 +1,14 @@
+// A `@main` function without a result (sync or async) ends the program with exit code 0; other
+// decorators still wrap it.
+func announced(f: func()) -> func() {
+  return func() {
+    print("starting")
+    f()
+  }
+}
+
+@main
+@announced
+func run() {
+  print("running")
+}

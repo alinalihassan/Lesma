@@ -1,0 +1,12 @@
+// Creating a lambda that assigns the variable ends the narrowing an earlier assignment made.
+func f() -> int {
+  var v: str? = null
+  v = "a"
+  let reset = func() {
+    v = null
+  }
+  reset()
+  return v.len()
+}
+
+print(f())

@@ -1,0 +1,37 @@
+// `\xHH` is one byte, `\u{...}` a Unicode scalar value written as UTF-8, `\e` the escape byte and
+// `\0` a NUL byte, in plain and interpolated strings.
+func check(ok: bool, what: str) {
+  if not ok {
+    print("FAIL: ${what}")
+    exit(1)
+  }
+}
+
+let bold = "\x1b[1m"
+check(bold.len() == 4, "\\x1b is one byte")
+check(bold.byteAt(0) == 27, "\\x1b is 27")
+check(bold == "\e[1m", "\\e is \\x1b")
+check("\x1B" == "\e", "upper-case hex digits")
+check("\x41\x7a" == "Az", "\\x41 and \\x7a")
+check("\xff".len() == 1, "\\xff is one byte")
+check("\xff".byteAt(0) == 255, "\\xff is 255")
+
+check("\u{41}" == "A", "\\u{41}")
+check("\u{e9}" == "é", "two-byte UTF-8")
+check("\u{20AC}" == "€", "three-byte UTF-8")
+check("\u{1F600}" == "😀", "four-byte UTF-8")
+check("\u{1F600}".len() == 4, "four bytes")
+check("\u{10FFFF}".len() == 4, "the largest code point")
+check("\u{000041}" == "A", "six digits")
+
+let zero = "a\0b"
+check(zero.len() == 3, "\\0 is one byte")
+check(zero.byteAt(1) == 0, "\\0 is 0")
+
+let n = 7
+let mixed = "\e[${n}m\x41\u{42}${n}\0"
+check(mixed == "\x1b[7mAB7\0", "escapes in interpolated strings")
+check(mixed.len() == 8, "interpolated length")
+
+// Printing a string with a NUL byte writes every byte.
+print("a\0b \u{1F600} \x41")

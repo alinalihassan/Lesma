@@ -1,0 +1,52 @@
+// Values reached through members of an imported class (methods, fields, static methods, payloads,
+// trait requirements) whose classes are declared in modules this file never imports.
+import "transitive_types/kit.les" as k
+
+func check(ok: bool, code: int) {
+  if not ok {
+    exit(code)
+  }
+}
+
+let c = k.app()
+check(c.opt().bump().n == 1, 1)
+let c2 = k.Kit()
+check(c2.opt().bump().bump().n == 2, 2)
+check(c.first.bump().n == 2, 3)
+check(c.ps[0].add(1) == 2, 4)
+
+// A method's result's method: Kit.part() -> Part (parts.les) -> Gear (gears.les).
+check(c.part(3).gear().turn() == 8, 5)
+let gear = c.part(4).gear()
+check(gear.turn() == 10, 6)
+
+// Containers, optionals and tuples returned by methods.
+check(c.all()[1].bump().n == 3, 7)
+var total = 0
+for p in c.all() {
+  total += p.add(10)
+}
+check(total == 23, 8)
+let m = c.maybe(3)
+if m != null {
+  check(m.bump().n == 4, 9)
+} else {
+  exit(10)
+}
+check(c.maybe(-1) == null, 11)
+check(c.pair()[0].bump().n == 6, 12)
+check(c.named()["x"].bump().n == 7, 13)
+
+// A static method, a generic class's method, an enum payload and a trait requirement.
+check(k.Kit.fresh(4).bump().n == 5, 15)
+check(k.Holder<int>(1).p().bump().n == 8, 16)
+match k.slot(true) {
+  Full(p) => {
+    check(p.bump().n == 10, 17)
+  }
+  Empty => {
+    exit(18)
+  }
+}
+check(k.maker().make().bump().n == 9, 19)
+print("members ok")

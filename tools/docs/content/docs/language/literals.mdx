@@ -109,8 +109,10 @@ String literals use double quotes and may span several lines; the line breaks be
 | `\e` | escape (for terminal colors) |
 | `\b` | backspace |
 | `\0` | NUL byte |
+| `\xHH` | the byte with hex value `HH`: exactly two hex digits (`\x1b`) |
+| `\u{H...}` | the Unicode character with that code point, 1 to 6 hex digits, written as UTF-8 (`\u{e9}` is `é`, `\u{1F600}` is `😀`) |
 
-Any other character after a backslash is an error ("Unknown escape sequence"). Source files are UTF-8, so you can write non-ASCII text in a literal directly.
+Any other character after a backslash is an error ("Unknown escape sequence"), and so is `\x` without two hex digits or a `\u{...}` that is not a Unicode character (a surrogate such as `\u{D800}`, or above `\u{10FFFF}`). Source files are UTF-8, so you can write non-ASCII text in a literal directly. `lesma fmt` keeps escapes as you wrote them.
 
 ```les
 print("name:\tLesma")
@@ -118,6 +120,7 @@ print("She said \"hi\"")
 print("C:\\temp")
 print("two
 lines")
+print("caf\u{e9} \x41\x42")
 ```
 
 ```text
@@ -126,6 +129,7 @@ She said "hi"
 C:\temp
 two
 lines
+café AB
 ```
 
 ### Interpolation

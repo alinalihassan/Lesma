@@ -1,0 +1,32 @@
+// A type parameter bound to a function type, in `T?` and in generic classes.
+func double(x: int) -> int {
+  return x * 2
+}
+
+func makeAdder(base: int) -> func(int) -> int {
+  return func(x: int) -> int => x + base
+}
+
+func firstOr<T>(value: T?, fallback: T) -> T {
+  return value ?? fallback
+}
+
+class Box<T> {
+  var item: T? = null
+
+  func get(fallback: T) -> T {
+    let i = self.item
+    if i != null {
+      return i
+    }
+    return fallback
+  }
+}
+let g = firstOr<func(int) -> int>(null, double)
+print(g(9))
+let g2 = firstOr<func(int) -> int>(makeAdder(1), double)
+print(g2(9))
+let b = Box<func(int) -> int>()
+print(b.get(double)(5))
+b.item = makeAdder(100)
+print(b.get(double)(5))

@@ -1,0 +1,84 @@
+// The module the test program imports: its classes' members (not its functions) hand out values
+// of classes declared in modules the program never imports.
+from "shapes.les" import P
+from "parts.les" import Part
+
+export class Kit {
+  var first: P = P.make(1)
+  var ps: list<P> = []
+
+  func opt() -> P {
+    let p = P()
+    self.ps.push(p)
+    return p
+  }
+
+  func all() -> list<P> {
+    return [P.make(1), P.make(2)]
+  }
+
+  func maybe(n: int) -> P? {
+    if n < 0 {
+      return null
+    }
+    return P.make(n)
+  }
+
+  func pair() -> (P, int) {
+    return (P.make(5), 1)
+  }
+
+  func named() -> dict<str, P> {
+    return {"x": P.make(6)}
+  }
+
+  func part(n: int) -> Part {
+    return Part(n)
+  }
+
+  static func fresh(n: int) -> P {
+    return P.make(n)
+  }
+}
+
+export class Holder<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func p() -> P {
+    return P.make(7)
+  }
+}
+
+export enum Slot {
+  Full(P)
+  Empty
+}
+
+export trait Maker {
+  func make() -> P
+}
+
+export class Factory impl Maker {
+  func make() -> P {
+    return P.make(8)
+  }
+}
+
+export func app() -> Kit {
+  return Kit()
+}
+
+export func slot(full: bool) -> Slot {
+  if full {
+    return Slot.Full(P.make(9))
+  }
+  return Slot.Empty
+}
+
+export func maker() -> Maker {
+  return Factory()
+}

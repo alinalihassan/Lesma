@@ -1,0 +1,105 @@
+import fs
+from json import Json, JsonValue
+
+export class Item {
+  let id: int
+  let text: str
+  let priority: int
+  var done: bool
+
+  func toJson() -> JsonValue {
+    let out: dict<str, JsonValue> = {
+      "id": self.id,
+      "text": self.text,
+      "priority": self.priority,
+      "done": self.done,
+    }
+    return out
+  }
+}
+
+func intOf(value: JsonValue?, fallback: int) -> int {
+  if value is int {
+    return value
+  }
+  return fallback
+}
+
+// The list, kept as a JSON file.
+export class Store {
+  let path: str
+  var items: list<Item> = []
+
+  func new(path: str) {
+    self.path = path
+  }
+
+  // Reads the file; a missing one is an empty list. Returns what is wrong with it, or null.
+  func load() -> str? {
+    if not fs.exists(self.path) {
+      return null
+    }
+    return match Json.readArray(self.path) {
+      Err(error) => "${self.path}: ${error}"
+      Ok(entries) => {
+        for entry in entries {
+          if entry is dict<str, JsonValue> {
+            let text = entry.get("text")
+            let done = entry.get("done")
+            if text is str and done is bool {
+              self.items.push(
+                Item(intOf(entry.get("id"), 0), text, intOf(entry.get("priority"), 2), done)
+              )
+            }
+          }
+        }
+        null
+      }
+    }
+  }
+
+  func save() -> bool {
+    let entries: list<JsonValue> = self.items.map(func(item: Item) => item.toJson())
+    return match Json.write(self.path, entries, 2) {
+      Ok(_) => true
+      Err(_) => false
+    }
+  }
+
+  func add(text: str, priority: int) -> Item {
+    var id = 1
+    for item in self.items {
+      if item.id >= id {
+        id = item.id + 1
+      }
+    }
+    let item = Item(id, text, priority, false)
+    self.items.push(item)
+    return item
+  }
+
+  func find(id: int) -> Item? {
+    return self.items.find(func(item: Item) => item.id == id)
+  }
+
+  func remove(id: int) -> bool {
+    let item = self.find(id)
+    if item == null {
+      return false
+    }
+    return self.items.remove(item)
+  }
+
+  // Open items first, then by priority, then in the order they were added.
+  func sorted() -> list<Item> {
+    return self.items.sorted(func(a: Item, b: Item) -> bool {
+      if a.done != b.done {
+        return b.done
+      }
+      if a.priority != b.priority {
+        return a.priority < b.priority
+      }
+      return a.id < b.id
+    })
+  }
+}

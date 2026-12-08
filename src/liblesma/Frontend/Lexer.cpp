@@ -342,22 +342,127 @@ auto Lexer::scanStringContentUnit(std::string& acc) -> StringScanStep {
     return StringScanStep::Continue;
   }
 
+  llvm::SMLoc const backslashLoc = loc;
   advance();
   if (isAtEnd()) {
     lexError(currentSpan(), "Unterminated string.");
     return StringScanStep::ClosedQuote;
+  }
+  if (peek() == 'x') {
+    scanHexByteEscape(backslashLoc, acc);
+    return StringScanStep::Continue;
+  }
+  if (peek() == 'u') {
+    scanUnicodeEscape(backslashLoc, acc);
+    return StringScanStep::Continue;
   }
 
   // std::array's iterator is a pointer only in some standard libraries.
   // NOLINTNEXTLINE(readability-qualified-auto)
   const auto escape = std::ranges::find(STRING_ESCAPES, peek(), &std::pair<char, char>::first);
   if (escape == std::end(STRING_ESCAPES)) {
-    lexError(currentSpan(), "Unknown escape sequence.");
-  } else {
-    acc.push_back(escape->second);
+    std::string const written = peek() == '\n' ? std::string("a line break")
+                                                : fmt::format("`\\{}`", peek());
+    advance();
+    lexError(llvm::SMRange{backslashLoc, loc},
+             fmt::format("Unknown escape sequence {}: the escapes are \\n \\r \\t \\b \\0 \\e "
+                         "\\\" \\' \\\\ \\$, \\xHH and \\u{{H...}}",
+                         written));
+    return StringScanStep::Continue;
   }
+  acc.push_back(escape->second);
   advance();
   return StringScanStep::Continue;
+}
+
+// `\xHH`: exactly two hex digits, one byte. The lexer stands after the backslash.
+auto Lexer::scanHexByteEscape(llvm::SMLoc backslashLoc, std::string& acc) -> void {
+  advance();
+  unsigned value = 0;
+  int digits = 0;
+  while (digits < 2 && isHexDigit(peek())) {
+    value = (value * 16U) + hexDigitValue(advance());
+    ++digits;
+  }
+  if (digits < 2) {
+    lexError(llvm::SMRange{backslashLoc, loc},
+             "Invalid escape sequence: `\\x` takes exactly two hex digits (`\\x1b`)");
+    return;
+  }
+  acc.push_back(static_cast<char>(value));
+}
+
+// `\u{H...}`: 1 to 6 hex digits naming a Unicode scalar value, written as UTF-8. The lexer stands
+// after the backslash.
+auto Lexer::scanUnicodeEscape(llvm::SMLoc backslashLoc, std::string& acc) -> void {
+  advance();
+  if (peek() != '{') {
+    lexError(llvm::SMRange{backslashLoc, loc},
+             "Invalid escape sequence: `\\u` takes hex digits in braces (`\\u{1F600}`)");
+    return;
+  }
+  advance();
+  uint32_t value = 0;
+  int digits = 0;
+  while (isHexDigit(peek())) {
+    if (digits < MAX_UNICODE_ESCAPE_DIGITS) {
+      value = (value * 16U) + hexDigitValue(peek());
+    }
+    advance();
+    ++digits;
+  }
+  if (peek() != '}') {
+    lexError(llvm::SMRange{backslashLoc, loc},
+             "Invalid escape sequence: `\\u{` must be followed by hex digits and `}`");
+    return;
+  }
+  advance();
+  llvm::SMRange const span{backslashLoc, loc};
+  if (digits == 0 || digits > MAX_UNICODE_ESCAPE_DIGITS) {
+    lexError(span, "Invalid escape sequence: `\\u{...}` takes 1 to 6 hex digits");
+    return;
+  }
+  if (value >= SURROGATE_FIRST && value <= SURROGATE_LAST) {
+    lexError(span, fmt::format("Invalid escape sequence: U+{:04X} is a surrogate, not a Unicode "
+                               "scalar value",
+                               value));
+    return;
+  }
+  if (value > MAX_UNICODE_SCALAR) {
+    lexError(span, fmt::format("Invalid escape sequence: U+{:X} is above U+10FFFF, the largest "
+                               "Unicode code point",
+                               value));
+    return;
+  }
+  appendUtf8(value, acc);
+}
+
+auto Lexer::hexDigitValue(char c) -> unsigned {
+  if (isDigit(c)) {
+    return static_cast<unsigned>(c - '0');
+  }
+  if (c >= 'a' && c <= 'f') {
+    return static_cast<unsigned>(c - 'a') + 10U;
+  }
+  return static_cast<unsigned>(c - 'A') + 10U;
+}
+
+auto Lexer::appendUtf8(uint32_t codePoint, std::string& out) -> void {
+  if (codePoint < 0x80U) {
+    out.push_back(static_cast<char>(codePoint));
+  } else if (codePoint < 0x800U) {
+    out.push_back(static_cast<char>(0xC0U | (codePoint >> 6U)));
+    out.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+  } else if (codePoint < 0x10000U) {
+    out.push_back(static_cast<char>(0xE0U | (codePoint >> 12U)));
+    out.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+  } else {
+    out.push_back(static_cast<char>(0xF0U | (codePoint >> 18U)));
+    out.push_back(static_cast<char>(0x80U | ((codePoint >> 12U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+    out.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
+  }
 }
 
 // The text of a string up to its closing quote or the next `${`: a whole STRING (from the opening
