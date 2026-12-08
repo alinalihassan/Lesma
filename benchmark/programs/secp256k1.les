@@ -1,0 +1,139 @@
+from bigint import BigInt
+
+func hex(s: str) -> BigInt {
+  return BigInt.parse(s, 16) ?? BigInt(0)
+}
+
+let zero = BigInt(0)
+let one = BigInt(1)
+let curveP = hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f")
+let curveN = hex("fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141")
+let curveGx = hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+let curveGy = hex("483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8")
+let curveBeta = hex("7ae96a2b657c07106e64479eac3434e99cf0497512f58995c1396c28719501ee")
+let pow2to128 = one << 128
+let endoA1 = hex("3086d221a7d46bcde86c90e49284eb15")
+let endoB1 = -hex("e4437ed6010e88286f547fa90abfe4c3")
+let endoA2 = hex("114ca50f7a8e2f3f657c1108d9d44cfd8")
+
+func modP(a: BigInt) -> BigInt {
+  return a.mod(curveP)
+}
+
+func divNearest(a: BigInt, b: BigInt) -> BigInt {
+  return (a + (b >> 1)) / b
+}
+
+class Point {
+  var x: BigInt
+  var y: BigInt
+}
+
+class JacobianPoint {
+  var x: BigInt
+  var y: BigInt
+  var z: BigInt
+
+  func toAffine() -> Point {
+    let invZ = self.z.modInverse(curveP) ?? zero
+    let invZ2 = invZ * invZ
+    return Point(modP(self.x * invZ2), modP(self.y * invZ * invZ2))
+  }
+
+  func negate() -> JacobianPoint {
+    return JacobianPoint(self.x, modP(-self.y), self.z)
+  }
+
+  func double() -> JacobianPoint {
+    let a = modP(self.x * self.x)
+    let b = modP(self.y * self.y)
+    let c = modP(b * b)
+    let xb = self.x + b
+    let d = modP((modP(xb * xb) - a - c) * 2)
+    let e = modP(a * 3)
+    let f = modP(e * e)
+    let x3 = modP(f - d * 2)
+    let y3 = modP(e * (d - x3) - c * 8)
+    let z3 = modP(self.y * self.z * 2)
+    return JacobianPoint(x3, y3, z3)
+  }
+
+  func add(other: JacobianPoint) -> JacobianPoint {
+    if self.z.isZero() {
+      return other
+    }
+    if other.z.isZero() {
+      return self
+    }
+    let z1z1 = modP(self.z * self.z)
+    let z2z2 = modP(other.z * other.z)
+    let u1 = modP(self.x * z2z2)
+    let u2 = modP(other.x * z1z1)
+    let s1 = modP(self.y * other.z * z2z2)
+    let s2 = modP(other.y * self.z * z1z1)
+    let h = modP(u2 - u1)
+    let r = modP(s2 - s1)
+    if h.isZero() {
+      if r.isZero() {
+        return self.double()
+      }
+      return JacobianPoint(zero, one, zero)
+    }
+    let hh = modP(h * h)
+    let hhh = modP(h * hh)
+    let v = modP(u1 * hh)
+    let x3 = modP(r * r - hhh - v * 2)
+    let y3 = modP(r * (v - x3) - s1 * hhh)
+    let z3 = modP(self.z * other.z * h)
+    return JacobianPoint(x3, y3, z3)
+  }
+
+  func multiply(scalar: BigInt) -> JacobianPoint {
+    let c1 = divNearest(endoA1 * scalar, curveN)
+    let c2 = divNearest((-endoB1) * scalar, curveN)
+    var k1 = (scalar - c1 * endoA1 - c2 * endoA2).mod(curveN)
+    var k2 = (zero - c1 * endoB1 - c2 * endoA1).mod(curveN)
+    let k1neg = k1 > pow2to128
+    let k2neg = k2 > pow2to128
+    if k1neg {
+      k1 = curveN - k1
+    }
+    if k2neg {
+      k2 = curveN - k2
+    }
+    var k1p = JacobianPoint(zero, one, zero)
+    var k2p = JacobianPoint(zero, one, zero)
+    var d = self
+    while not k1.isZero() or not k2.isZero() {
+      if k1.isOdd() {
+        k1p = k1p.add(d)
+      }
+      if k2.isOdd() {
+        k2p = k2p.add(d)
+      }
+      d = d.double()
+      k1 = k1 >> 1
+      k2 = k2 >> 1
+    }
+    if k1neg {
+      k1p = k1p.negate()
+    }
+    if k2neg {
+      k2p = k2p.negate()
+    }
+    k2p = JacobianPoint(modP(k2p.x * curveBeta), k2p.y, k2p.z)
+    return k1p.add(k2p)
+  }
+}
+
+let privateKey = hex("2DEE927079283C3C4FCA3EF970FF4D38B64592E3FE0AB0DAD9132D70B5BC7693")
+let argv = args()
+var n = 1
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 1
+}
+var point = Point(curveGx, curveGy)
+for i in range(n) {
+  point = JacobianPoint(point.x, point.y, one).multiply(privateKey).toAffine()
+}
+print("${point.x.toHex()},${point.y.toHex()}")

@@ -1,0 +1,133 @@
+import math
+
+func extern printf(fmt: cstr, ...) -> int32
+
+let solarMass = 4.0 * math.pi * math.pi
+let daysPerYear = 365.24
+
+class Body {
+  var x: float
+  var y: float
+  var z: float
+  var vx: float
+  var vy: float
+  var vz: float
+  var mass: float
+}
+
+func offsetMomentum(bodies: list<Body>) {
+  var px = 0.0
+  var py = 0.0
+  var pz = 0.0
+  for b in bodies {
+    px += b.vx * b.mass
+    py += b.vy * b.mass
+    pz += b.vz * b.mass
+  }
+  let sun = bodies[0]
+  sun.vx = -px / solarMass
+  sun.vy = -py / solarMass
+  sun.vz = -pz / solarMass
+}
+
+func energy(bodies: list<Body>) -> float {
+  var e = 0.0
+  let n = bodies.len()
+  for i in range(n) {
+    let b = bodies[i]
+    e += 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)
+    for j in range(i + 1, n) {
+      let b2 = bodies[j]
+      let dx = b.x - b2.x
+      let dy = b.y - b2.y
+      let dz = b.z - b2.z
+      e -= b.mass * b2.mass / math.sqrt(dx * dx + dy * dy + dz * dz)
+    }
+  }
+  return e
+}
+
+func advance(bodies: list<Body>, dt: float) {
+  let n = bodies.len()
+  var i = 0
+  while i < n {
+    let b = bodies[i]
+    var vx = b.vx
+    var vy = b.vy
+    var vz = b.vz
+    var j = i + 1
+    while j < n {
+      let b2 = bodies[j]
+      let dx = b.x - b2.x
+      let dy = b.y - b2.y
+      let dz = b.z - b2.z
+      let dSquared = dx * dx + dy * dy + dz * dz
+      let mag = dt / (dSquared * math.sqrt(dSquared))
+      vx -= dx * b2.mass * mag
+      vy -= dy * b2.mass * mag
+      vz -= dz * b2.mass * mag
+      b2.vx += dx * b.mass * mag
+      b2.vy += dy * b.mass * mag
+      b2.vz += dz * b.mass * mag
+      j += 1
+    }
+    b.vx = vx
+    b.vy = vy
+    b.vz = vz
+    b.x += dt * vx
+    b.y += dt * vy
+    b.z += dt * vz
+    i += 1
+  }
+}
+
+let argv = args()
+var n = 1000
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 1000
+}
+var bodies = [
+  Body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, solarMass),
+  Body(
+    4.84143144246472090e+00,
+    -1.16032004402742839e+00,
+    -1.03622044471123109e-01,
+    1.66007664274403694e-03 * daysPerYear,
+    7.69901118419740425e-03 * daysPerYear,
+    -6.90460016972063023e-05 * daysPerYear,
+    9.54791938424326609e-04 * solarMass
+  ),
+  Body(
+    8.34336671824457987e+00,
+    4.12479856412430479e+00,
+    -4.03523417114321381e-01,
+    -2.76742510726862411e-03 * daysPerYear,
+    4.99852801234917238e-03 * daysPerYear,
+    2.30417297573763929e-05 * daysPerYear,
+    2.85885980666130812e-04 * solarMass
+  ),
+  Body(
+    1.28943695621391310e+01,
+    -1.51111514016986312e+01,
+    -2.23307578892655734e-01,
+    2.96460137564761618e-03 * daysPerYear,
+    2.37847173959480950e-03 * daysPerYear,
+    -2.96589568540237556e-05 * daysPerYear,
+    4.36624404335156298e-05 * solarMass
+  ),
+  Body(
+    1.53796971148509165e+01,
+    -2.59193146099879641e+01,
+    1.79258772950371181e-01,
+    2.68067772490389322e-03 * daysPerYear,
+    1.62824170038242295e-03 * daysPerYear,
+    -9.51592254519715870e-05 * daysPerYear,
+    5.15138902046611451e-05 * solarMass
+  )
+]
+offsetMomentum(bodies)
+printf("%.9f\n".cstr(), energy(bodies))
+for i in range(n) {
+  advance(bodies, 0.01)
+}
+printf("%.9f\n".cstr(), energy(bodies))

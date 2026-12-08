@@ -1,0 +1,99 @@
+class Node {
+  var hash: int? = null
+
+  func calHash() {
+  }
+
+  func check() -> bool {
+    return false
+  }
+
+  func hasHash() -> bool {
+    return self.hash is not null
+  }
+
+  func getHash() -> int {
+    return self.hash ?? -1
+  }
+}
+
+class Leaf : Node {
+  var value: int
+
+  func new(value: int) {
+    super.new()
+    self.value = value
+  }
+
+  overload func calHash() {
+    if self.hash is null {
+      self.hash = self.value
+    }
+  }
+
+  overload func check() -> bool {
+    return self.hasHash()
+  }
+}
+
+class Branch : Node {
+  var left: Node
+  var right: Node
+
+  func new(left: Node, right: Node) {
+    super.new()
+    self.left = left
+    self.right = right
+  }
+
+  overload func calHash() {
+    if self.hash is null {
+      self.left.calHash()
+      self.right.calHash()
+      self.hash = self.left.getHash() + self.right.getHash()
+    }
+  }
+
+  overload func check() -> bool {
+    if self.hasHash() {
+      return self.left.check() and self.right.check()
+    }
+    return false
+  }
+}
+
+func make(depth: int) -> Node {
+  if depth <= 0 {
+    return Leaf(1)
+  }
+  return Branch(make(depth - 1), make(depth - 1))
+}
+
+let minDepth = 4
+let argv = args()
+var maxDepth = 5
+if argv.len() > 0 {
+  maxDepth = argv[0].parseInt() ?? 5
+}
+if minDepth + 2 > maxDepth {
+  maxDepth = minDepth + 2
+}
+let stretchDepth = maxDepth + 1
+let stretch = make(stretchDepth)
+stretch.calHash()
+print("stretch tree of depth ${stretchDepth}\t root hash: ${stretch.getHash()} check: ${stretch.check()}")
+let longLived = make(maxDepth)
+var depth = minDepth
+while depth <= maxDepth {
+  let iterations = 1 << (maxDepth - depth + minDepth)
+  var sum = 0
+  for i in range(iterations) {
+    let tree = make(depth)
+    tree.calHash()
+    sum += tree.getHash()
+  }
+  print("${iterations}\t trees of depth ${depth}\t root hash sum: ${sum}")
+  depth += 2
+}
+longLived.calHash()
+print("long lived tree of depth ${maxDepth}\t root hash: ${longLived.getHash()} check: ${longLived.check()}")

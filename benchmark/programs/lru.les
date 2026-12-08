@@ -1,0 +1,62 @@
+class Lcg {
+  var seed: int
+
+  func next() -> int {
+    self.seed = (1103515245 * self.seed + 12345) % 2147483648
+    return self.seed
+  }
+}
+
+class LRU {
+  var size: int
+  var entries: dict<int, int> = {}
+
+  func new(size: int) {
+    self.size = size
+  }
+
+  func get(key: int) -> int? {
+    let v = self.entries.remove(key)
+    if v is not null {
+      self.entries[key] = v
+    }
+    return v
+  }
+
+  func put(key: int, value: int) {
+    if self.entries.remove(key) is null and self.entries.len() == self.size {
+      let oldest = self.entries.firstKey()
+      if oldest is not null {
+        self.entries.remove(oldest)
+      }
+    }
+    self.entries[key] = value
+  }
+}
+
+let argv = args()
+var size = 100
+var n = 10000
+if argv.len() > 0 {
+  size = argv[0].parseInt() ?? 100
+}
+if argv.len() > 1 {
+  n = argv[1].parseInt() ?? 10000
+}
+let mod = size * 10
+let rng0 = Lcg(0)
+let rng1 = Lcg(1)
+var hit = 0
+var missed = 0
+let lru = LRU(size)
+for i in range(n) {
+  let n0 = rng0.next() % mod
+  lru.put(n0, n0)
+  let n1 = rng1.next() % mod
+  if lru.get(n1) is null {
+    missed += 1
+  } else {
+    hit += 1
+  }
+}
+print("${hit}\n${missed}")

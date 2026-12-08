@@ -1,0 +1,60 @@
+import math
+from bigint import BigInt
+
+func sumTerms(a: int, b: int) -> (BigInt, BigInt) {
+  if b == a + 1 {
+    return (BigInt(1), BigInt(b))
+  }
+  let mid = (a + b) / 2
+  let pLeft, qLeft = sumTerms(a, mid)
+  let pRight, qRight = sumTerms(mid, b)
+  return (pLeft * qRight + pRight, qLeft * qRight)
+}
+
+func testK(n: int, k: int) -> bool {
+  if k < 0 {
+    return false
+  }
+  let kf = k as float
+  let lnFactorial = kf * (math.log(kf) - 1.0) + 0.5 * math.log(math.pi * 2.0)
+  return lnFactorial / math.log(10.0) >= (n + 50) as float
+}
+
+func binarySearch(n: int) -> int {
+  var a = 0
+  var b = 1
+  while not testK(n, b) {
+    a = b
+    b *= 2
+  }
+  while b - a > 1 {
+    let m = (a + b) / 2
+    if testK(n, m) {
+      b = m
+    } else {
+      a = m
+    }
+  }
+  return b
+}
+
+let argv = args()
+var n = 27
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 27
+}
+let k = binarySearch(n)
+let p, q = sumTerms(0, k - 1)
+let answer = (p + q) * BigInt(10).pow(n - 1) / q
+let digits = answer.str()
+var out = StringBuilder()
+var i = 0
+while i < n {
+  if i + 10 <= n {
+    out.append("${digits.slice(i, i + 10)}\t:${i + 10}\n")
+  } else {
+    out.append("${digits.slice(i, n).padEnd(10, " ")}\t:${n}\n")
+  }
+  i += 10
+}
+print(out.str().trimEnd())

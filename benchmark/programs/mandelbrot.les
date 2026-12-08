@@ -1,0 +1,93 @@
+from hash import Md5
+
+func zeros(n: int) -> list<float> {
+  var out: list<float> = []
+  for i in range(n) {
+    out.push(0.0)
+  }
+  return out
+}
+
+class Lanes {
+  var zr: list<float> = zeros(8)
+  var zi: list<float> = zeros(8)
+  var tr: list<float> = zeros(8)
+  var ti: list<float> = zeros(8)
+  var absz: list<float> = zeros(8)
+}
+
+func mbrot8(w: Lanes, xloc: list<float>, base: int, ci: float) -> uint8 {
+  var zr = w.zr
+  var zi = w.zi
+  var tr = w.tr
+  var ti = w.ti
+  var absz = w.absz
+  var k = 0
+  while k < 8 {
+    zr[k] = 0.0
+    zi[k] = 0.0
+    tr[k] = 0.0
+    ti[k] = 0.0
+    k += 1
+  }
+  var outer = 0
+  while outer < 10 {
+    var inner = 0
+    while inner < 5 {
+      k = 0
+      while k < 8 {
+        zi[k] = (zr[k] + zr[k]) * zi[k] + ci
+        zr[k] = tr[k] - ti[k] + xloc[base + k]
+        tr[k] = zr[k] * zr[k]
+        ti[k] = zi[k] * zi[k]
+        k += 1
+      }
+      inner += 1
+    }
+    var terminate = true
+    k = 0
+    while k < 8 {
+      absz[k] = tr[k] + ti[k]
+      if absz[k] <= 4.0 {
+        terminate = false
+      }
+      k += 1
+    }
+    if terminate {
+      return 0 as uint8
+    }
+    outer += 1
+  }
+  var accu = 0
+  k = 0
+  while k < 8 {
+    if absz[k] <= 4.0 {
+      accu = accu | (0x80 >> k)
+    }
+    k += 1
+  }
+  return accu as uint8
+}
+
+let argv = args()
+var size = 200
+if argv.len() > 0 {
+  size = argv[0].parseInt() ?? 200
+}
+size = (size + 7) / 8 * 8
+let chunkSize = size / 8
+let inv = 2.0 / size as float
+var xloc: list<float> = []
+for i in range(size) {
+  xloc.push(i as float * inv - 1.5)
+}
+print("P4\n${size} ${size}")
+var pixels: list<uint8> = []
+let lanes = Lanes()
+for y in range(size) {
+  let ci = y as float * inv - 1.0
+  for x in range(chunkSize) {
+    pixels.push(mbrot8(lanes, xloc, x * 8, ci))
+  }
+}
+print(Md5().updateBytes(pixels).hexDigest())
