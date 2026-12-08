@@ -6,3 +6,4 @@ stdlib_fs_files  # creates and lists directories; the WebAssembly host keeps fil
 stdlib_os  # runs shell commands; WebAssembly has no processes
 stdlib_net_tcp  # sockets and fork; WebAssembly has neither
 stdlib_requests_local  # sockets, fork and libcurl (a C library: func extern "curl")
+stdlib_http_server  # serves over sockets and calls it with libcurl (func extern "curl")
