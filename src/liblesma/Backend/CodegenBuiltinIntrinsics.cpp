@@ -28,6 +28,8 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   BufferZeroed,
   BufferReserve,
   BufferSetLen,
+  BufferTakeUnchecked,
+  BufferMoveUnchecked,
   BufferGetUnchecked,
   BufferInitUnchecked,
   BufferSetUnchecked,
@@ -89,6 +91,8 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__buffer_zeroed", BuiltinIntrinsicKind::BufferZeroed},
       {"__buffer_reserve", BuiltinIntrinsicKind::BufferReserve},
       {"__buffer_set_len", BuiltinIntrinsicKind::BufferSetLen},
+      {"__buffer_take_unchecked", BuiltinIntrinsicKind::BufferTakeUnchecked},
+      {"__buffer_move_unchecked", BuiltinIntrinsicKind::BufferMoveUnchecked},
       {"__buffer_get_unchecked", BuiltinIntrinsicKind::BufferGetUnchecked},
       {"__buffer_init_unchecked", BuiltinIntrinsicKind::BufferInitUnchecked},
       {"__buffer_set_unchecked", BuiltinIntrinsicKind::BufferSetUnchecked},
@@ -640,24 +644,13 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* intTy = types.integer(64, true, builder->getInt64Ty());
     llvm::Value* ctrlData = emitListDataPtr(paramTypes[0], paramsLLVM[0]);
     llvm::Value* h2Byte = builder->CreateTrunc(paramsLLVM[2], i8, "swiss.h2.i8");
-    if (!targetIsWasm()) {
-      auto rtFn = runtimeFunction("__lesma_rt_swiss_match_pair", builder->getInt64Ty(),
-                                  {builder->getPtrTy(), builder->getInt64Ty(), i8});
-      if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
-          fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
-        fn->addFnAttr(llvm::Attribute::NoUnwind);
-        fn->addFnAttr(llvm::Attribute::WillReturn);
-        fn->setOnlyReadsMemory();
-        fn->setOnlyAccessesArgMemory();
-      }
-      return std::make_unique<Value>(
-          "", intTy, builder->CreateCall(rtFn, {ctrlData, paramsLLVM[1], h2Byte}, "swiss.pair"));
-    }
-    // Portable inline <16 x i8> vector match for WASM.
+    // Inline <16 x i8> vector match (cmeq / pcmpeqb plus a bit mask), so that a dict's probe
+    // loop compiles into its caller: a runtime call per lookup cost more than the probe.
     auto* vecTy = llvm::FixedVectorType::get(i8, 16);
     llvm::Value* groupPtr = builder->CreateInBoundsGEP(i8, ctrlData, paramsLLVM[1], "swiss.grp");
     llvm::LoadInst* v = builder->CreateLoad(vecTy, groupPtr, "swiss.v");
     v->setAlignment(llvm::Align(1));
+    v->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     llvm::Value* splatH2 = builder->CreateVectorSplat(16, h2Byte);
     llvm::Value* splatEmpty = builder->CreateVectorSplat(16, builder->getInt8(0x80));
     llvm::Value* tagMask = builder->CreateZExt(
@@ -696,25 +689,8 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     constexpr int64_t FALLBACK_SENTINEL = -9223372036854775807LL;
     lesma::Type* keyTy = paramTypes[2]->getElementType();
     if (!targetIsWasm() && keyTy != nullptr) {
-      if (keyTy->is(BaseType::TY_INT) && keyTy->isSigned() && keyTy->getIntWidth() == 64U) {
-        auto rtFn = runtimeFunction("__lesma_rt_swiss_find_i64", builder->getInt64Ty(),
-                                    {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
-                                     builder->getInt64Ty(), builder->getInt64Ty()});
-        if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
-            fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
-          fn->addFnAttr(llvm::Attribute::NoUnwind);
-          fn->addFnAttr(llvm::Attribute::WillReturn);
-          fn->setOnlyReadsMemory();
-          fn->setOnlyAccessesArgMemory();
-        }
-        return std::make_unique<Value>(
-            "", intTy,
-            builder->CreateCall(rtFn, {emitListDataPtr(paramTypes[0], paramsLLVM[0]),
-                                       emitListDataPtr(paramTypes[1], paramsLLVM[1]),
-                                       emitListDataPtr(paramTypes[2], paramsLLVM[2]),
-                                       paramsLLVM[3], paramsLLVM[4]},
-                                "swiss.find.i64"));
-      }
+      // Integer keys take the stdlib's inline probe loop (see SwissMatch): the hash is a few
+      // instructions, and a call per lookup cost more than the probe.
       if (isStrBoxLesmaType(keyTy)) {
         auto rtFn = runtimeFunction("__lesma_rt_swiss_find_str", builder->getInt64Ty(),
                                     {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
@@ -774,6 +750,8 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   }
   case BuiltinIntrinsicKind::BufferReserve:
   case BuiltinIntrinsicKind::BufferSetLen:
+  case BuiltinIntrinsicKind::BufferTakeUnchecked:
+  case BuiltinIntrinsicKind::BufferMoveUnchecked:
   case BuiltinIntrinsicKind::BufferGetUnchecked:
   case BuiltinIntrinsicKind::BufferInitUnchecked:
   case BuiltinIntrinsicKind::BufferSetUnchecked:
@@ -811,6 +789,33 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   case BuiltinIntrinsicKind::BufferSetLen: {
     expectArgs(2U, "__buffer_set_len expects buffer and length");
     emitStoreListLength(listType, listHandle, paramsLLVM[1]);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::BufferTakeUnchecked: {
+    // Moves the element out: the caller owns it, and the slot is left holding stale bits that
+    // nothing may read or release again (dict's removed entries).
+    expectArgs(2U, "__buffer_take_unchecked expects buffer and index");
+    auto* elementPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[1]);
+    auto* elemLoad = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
+    elemLoad->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    auto element = std::make_unique<Value>("", listType->getElementType(), elemLoad);
+    if (TypeUtils::isFunctionType(listType->getElementType())) {
+      element->setStoresFuncValuePair(true);
+      element->setCategory(ValueCategory::DIRECT_VALUE);
+    }
+    element->setArcOwnedValue(TypeUtils::containsArcManagedValue(listType->getElementType()));
+    return element;
+  }
+  case BuiltinIntrinsicKind::BufferMoveUnchecked: {
+    // Copies element src over element dst without counting references: dst must hold stale
+    // bits (taken or moved away), and src is stale afterwards.
+    expectArgs(3U, "__buffer_move_unchecked expects buffer, destination and source");
+    auto* srcPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[2]);
+    auto* elemLoad = builder->CreateLoad(getListStoredElementType(listType), srcPtr);
+    elemLoad->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    auto* dstPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[1]);
+    auto* elemStore = builder->CreateStore(elemLoad, dstPtr);
+    elemStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferGetUnchecked: {
@@ -1157,12 +1162,16 @@ auto Codegen::emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Valu
   case HashKeyKind::None:
     return builder->getInt64(0);
   }
-  // splitmix64 finalizer: spreads small integer keys over the table's low bits.
-  bits = builder->CreateXor(bits, builder->CreateLShr(bits, 30));
-  bits = builder->CreateMul(bits, builder->getInt64(0xbf58476d1ce4e5b9ULL));
-  bits = builder->CreateXor(bits, builder->CreateLShr(bits, 27));
-  bits = builder->CreateMul(bits, builder->getInt64(0x94d049bb133111ebULL));
-  return builder->CreateXor(bits, builder->CreateLShr(bits, 31), "hash");
+  // wyhash's folded multiply by the golden ratio (high xor low half of the 128-bit product):
+  // spreads integer keys over both the table's low bits and the 7 tag bits at the top, in three
+  // instructions (mul, umulh, eor). The runtime's swissIntHash must stay the same.
+  auto* i128 = builder->getInt128Ty();
+  llvm::Value* prod = builder->CreateMul(
+      builder->CreateZExt(bits, i128),
+      llvm::ConstantInt::get(i128, 0x9e3779b97f4a7c15ULL), "hash.mum");
+  llvm::Value* low = builder->CreateTrunc(prod, builder->getInt64Ty());
+  llvm::Value* high = builder->CreateTrunc(builder->CreateLShr(prod, 64), builder->getInt64Ty());
+  return builder->CreateXor(low, high, "hash");
 }
 
 auto Codegen::targetPlatformValue(const std::string& declarationFile, const std::string& name,

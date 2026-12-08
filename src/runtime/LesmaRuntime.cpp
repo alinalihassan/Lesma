@@ -1273,12 +1273,11 @@ auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void {
 constexpr uint8_t SWISS_EMPTY = 0x80U;
 constexpr int64_t SWISS_GROUP_WIDTH = 16;
 
-inline auto swissSplitmix64(uint64_t x) noexcept -> uint64_t {
-  x ^= x >> 30U;
-  x *= 0xbf58476d1ce4e5b9ULL;
-  x ^= x >> 27U;
-  x *= 0x94d049bb133111ebULL;
-  return x ^ (x >> 31U);
+// The hash of an integer key, as `__hash` computes it inline (Codegen::emitHashValue): the high
+// and low halves of its 128-bit product with the golden ratio, xored (wyhash's "mum").
+inline auto swissIntHash(uint64_t x) noexcept -> uint64_t {
+  const __uint128_t prod = static_cast<__uint128_t>(x) * 0x9e3779b97f4a7c15ULL;
+  return static_cast<uint64_t>(prod) ^ static_cast<uint64_t>(prod >> 64U);
 }
 
 inline auto wyMix(uint64_t a, uint64_t b) noexcept -> uint64_t {
@@ -1388,55 +1387,9 @@ auto __lesma_rt_hash_bytes(const char* data, int64_t len) noexcept -> int64_t {
   return static_cast<int64_t>(hashBytesFast(data, len));
 }
 
-auto __lesma_rt_swiss_match(const uint8_t* ctrl, uint8_t tag) noexcept -> uint32_t {
-  const hn::FixedTag<uint8_t, 16> d;
-  const auto v = hn::LoadU(d, ctrl);
-  return swissMask16(d, hn::Eq(v, hn::Set(d, tag)));
-}
-
-auto __lesma_rt_swiss_match_pair(const uint8_t* ctrl, int64_t pos, uint8_t h2) noexcept -> int64_t {
-  const hn::FixedTag<uint8_t, 16> d;
-  const auto v = hn::LoadU(d, ctrl + pos);
-  const uint32_t tagMask = swissMask16(d, hn::Eq(v, hn::Set(d, h2)));
-  const uint32_t emptyMask = swissMask16(d, hn::Eq(v, hn::Set(d, SWISS_EMPTY)));
-  return static_cast<int64_t>(tagMask | (emptyMask << 16U));
-}
-
 auto __lesma_rt_swiss_init(void* ctrlBuf, void* slotsBuf, int64_t cap) noexcept -> void {
   swissResetBuffers(static_cast<LesmaBufferPayload*>(ctrlBuf),
                     static_cast<LesmaBufferPayload*>(slotsBuf), cap);
-}
-
-auto __lesma_rt_swiss_find_i64(const uint8_t* ctrl, const int32_t* slots, const int64_t* keys,
-                               int64_t slotMask, int64_t key) noexcept -> int64_t {
-  const uint64_t hash = swissSplitmix64(static_cast<uint64_t>(key));
-  const uint8_t h2 = static_cast<uint8_t>((hash >> 57U) & 0x7FU);
-  const hn::FixedTag<uint8_t, 16> d;
-  const auto vH2 = hn::Set(d, h2);
-  const auto vEmpty = hn::Set(d, SWISS_EMPTY);
-  int64_t pos = static_cast<int64_t>(hash) & slotMask;
-  int64_t step = 0;
-  for (;;) {
-    const auto v = hn::LoadU(d, ctrl + pos);
-    uint32_t matchMask = swissMask16(d, hn::Eq(v, vH2));
-    while (matchMask != 0U) {
-      const unsigned bit = static_cast<unsigned>(__builtin_ctz(matchMask));
-      const int64_t slot = (pos + static_cast<int64_t>(bit)) & slotMask;
-      const int32_t entry = slots[slot];
-      if (__builtin_expect(keys[entry] == key, 1)) {
-        return static_cast<int64_t>(entry);
-      }
-      matchMask &= matchMask - 1U;
-    }
-    const intptr_t emptyLane = hn::FindFirstTrue(d, hn::Eq(v, vEmpty));
-    if (__builtin_expect(emptyLane >= 0, 1)) {
-      const int64_t emptySlot = (pos + static_cast<int64_t>(emptyLane)) & slotMask;
-      const int64_t encoded = (emptySlot << 7) | static_cast<int64_t>(h2);
-      return -(encoded + 1);
-    }
-    step += SWISS_GROUP_WIDTH;
-    pos = (pos + step) & slotMask;
-  }
 }
 
 auto __lesma_rt_swiss_find_str(const uint8_t* ctrl, const int32_t* slots,
@@ -1487,7 +1440,7 @@ auto __lesma_rt_swiss_rebuild_i64(void* ctrlBuf, void* slotsBuf, const int64_t* 
   auto* slots = static_cast<int32_t*>(sb->data);
   const int64_t slotMask = cap - 1;
   for (int64_t i = 0; i < n; ++i) {
-    swissInsertUnique(ctrl, slots, slotMask, swissSplitmix64(static_cast<uint64_t>(keys[i])),
+    swissInsertUnique(ctrl, slots, slotMask, swissIntHash(static_cast<uint64_t>(keys[i])),
                       static_cast<int32_t>(i));
   }
 }

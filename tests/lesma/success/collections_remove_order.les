@@ -1,0 +1,55 @@
+// Set, Counter and DefaultDict remove in O(1) through dict.remove and keep insertion order.
+from collections import Set, Counter, DefaultDict
+
+func check(ok: bool, code: int) {
+  if not ok {
+    print("failed check ${code}")
+    exit(code)
+  }
+}
+
+let s = Set<int>()
+for i in range(100) {
+  s.add(i)
+}
+for i in range(100) {
+  if i % 4 != 0 {
+    check(s.remove(i), 1)
+  }
+}
+check(not s.remove(1) and s.len() == 25 and s.contains(96) and not s.contains(97), 2)
+check(s.add(1) and not s.add(1), 3)
+var order: list<int> = []
+for x in s {
+  order.push(x)
+  s.remove(x)
+}
+check(order.len() == 26 and order[0] == 0 and order[24] == 96 and order[25] == 1, 4)
+check(s.isEmpty() and s.toList().len() == 0, 5)
+let a = Set<str>(["x", "y", "z"])
+a.remove("y")
+check(a == Set<str>(["z", "x"]) and a.toList() == ["x", "z"], 6)
+
+let c = Counter<str>()
+for word in ["a", "b", "a", "c", "b", "a"] {
+  c.add(word)
+}
+check(c.remove("b") == 2 and c.remove("b") == 0 and c.len() == 2, 7)
+c.add("b")
+check(c.keys() == ["a", "c", "b"] and c.get("a") == 3 and c.total() == 5, 8)
+var counted: list<str> = []
+for word in c {
+  counted.push(word)
+}
+check(counted == ["a", "c", "b"], 9)
+
+let d = DefaultDict<int, list<int>>(func() -> list<int> => [])
+for i in range(30) {
+  var bucket = d[i % 10]
+  bucket.push(i)
+}
+for i in range(0, 10, 2) {
+  check((d.remove(i) ?? []).len() == 3, 10)
+}
+check(d.len() == 5 and d.keys() == [1, 3, 5, 7, 9] and d[3] == [3, 13, 23], 11)
+check(d[0].len() == 0 and d.keys() == [1, 3, 5, 7, 9, 0], 12)

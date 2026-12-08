@@ -1,0 +1,153 @@
+// dict.remove keeps insertion order, frees the removed value at once and leaves the dict usable
+// through compaction; loops see the keys the dict had when they started.
+var freed = 0
+
+class Tracked {
+  var id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+
+  func deinit() {
+    freed += 1
+  }
+}
+
+func check(ok: bool, code: int) {
+  if not ok {
+    print("failed check ${code}")
+    exit(code)
+  }
+}
+
+// Order after removals and re-insertions, with and without a hash index.
+for size in [5, 40, 1000] {
+  var d: dict<int, int> = {}
+  for i in range(size) {
+    d[i] = i * 10
+  }
+  for i in range(size) {
+    if i % 3 == 1 {
+      check(d.remove(i) ?? -1 == i * 10, 1)
+    }
+  }
+  check(d.remove(1) is null, 2)
+  d[1] = 7
+  var expected: list<int> = []
+  for i in range(size) {
+    if i % 3 != 1 {
+      expected.push(i)
+    }
+  }
+  expected.push(1)
+  check(d.keys() == expected, 3)
+  check(d.len() == expected.len(), 4)
+  var seen: list<int> = []
+  for k in d {
+    seen.push(k)
+  }
+  check(seen == expected, 5)
+  check(d.firstKey() ?? -1 == 0, 6)
+  check(d[1] == 7 and d.getOr(4, -1) == -1 and d.has(3) and not d.has(4), 7)
+  var values: list<int> = []
+  for item in d.items() {
+    check(d[item[0]] == item[1], 8)
+    values.push(item[1])
+  }
+  check(values == d.values(), 9)
+}
+
+// Removing every key one at a time, oldest first, through compactions.
+var big: dict<str, int> = {}
+for i in range(500) {
+  big["k${i}"] = i
+}
+var n = 0
+while not big.isEmpty() {
+  let first = big.firstKey() ?? ""
+  check(first == "k${n}", 10)
+  check(big.remove(first) ?? -1 == n, 11)
+  n += 1
+  if n % 50 == 0 and n < 500 {
+    check(big.len() == 500 - n and big.has("k${n}") and not big.has("k${n - 1}"), 12)
+  }
+}
+check(n == 500 and big.firstKey() is null and big.keys().len() == 0, 13)
+big["again"] = 1
+check(big.len() == 1 and big["again"] == 1, 14)
+
+// A loop sees the keys present when it started: removed ones still, added ones not.
+var loop: dict<int, int> = {}
+for i in range(20) {
+  loop[i] = i
+}
+loop.remove(0)
+var visited: list<int> = []
+for k in loop {
+  visited.push(k)
+  if k == 1 {
+    for j in range(2, 18) {
+      loop.remove(j)
+    }
+    loop[100] = 100
+  }
+}
+var want: list<int> = []
+for i in range(1, 20) {
+  want.push(i)
+}
+check(visited == want, 15)
+check(loop.keys() == [1, 18, 19, 100], 16)
+// Removing the key being visited.
+for k in loop {
+  loop.remove(k)
+}
+check(loop.isEmpty(), 17)
+
+// Equality, copy and text ignore removed entries.
+var a: dict<int, str> = {}
+var b: dict<int, str> = {}
+for i in range(30) {
+  a[i] = "v${i}"
+  if i % 2 == 0 {
+    b[i] = "v${i}"
+  }
+}
+for i in range(30) {
+  if i % 2 == 1 {
+    a.remove(i)
+  }
+}
+check(a == b and a.copy() == b and a.copy().keys() == b.keys(), 18)
+check(a.str() == b.str(), 19)
+a.remove(28)
+check(a != b and a.len() == 14, 20)
+var small: dict<str, int> = {"x": 1, "y": 2, "z": 3}
+small.remove("y")
+check(small.str() == "{\"x\": 1, \"z\": 3}", 21)
+
+// Removed values are released when removed; the rest with the dict.
+var objects: dict<int, Tracked> = {}
+for i in range(64) {
+  objects[i] = Tracked(i)
+}
+for i in range(10) {
+  objects.remove(i * 2)
+}
+check(freed == 10, 22)
+objects.clear()
+check(freed == 64 and objects.isEmpty(), 23)
+func fill() {
+  var local: dict<int, Tracked> = {}
+  for i in range(40) {
+    local[i] = Tracked(i)
+  }
+  for i in range(5) {
+    local.remove(i)
+  }
+  check(local[39].id == 39, 24)
+}
+freed = 0
+fill()
+check(freed == 40, 25)
