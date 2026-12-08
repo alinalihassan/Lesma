@@ -1203,6 +1203,21 @@ protected:
   };
   /// Arguments and receivers retained for the calls being lowered, innermost call last.
   std::vector<HeldArgument> heldArguments;
+  /// While converting a call's argument to its parameter type (see
+  /// convertArgumentForBorrowingParameter): a value wrapped into a union shares the argument's
+  /// references instead of retaining them.
+  bool borrowUnionWrapPayloads = false;
+  /// Stack slots that hold a reference of their own, released when their frame ends
+  /// (registerArcOwnedSlot).
+  llvm::SmallPtrSet<llvm::AllocaInst*, 32> arcOwnedSlotSet;
+  /** \p arg converted to \p paramType for a parameter, which borrows it. A plain value wrapped
+   *  into a union parameter (`Node(left, right)` with `left: Node?` fields) is the same reference
+   *  retagged: the argument keeps it alive for the call (an owned one is released after it), so
+   *  the union needs no reference of its own, and retaining it only to release it after the call
+   *  cost two count updates per argument. Other conversions are unchanged. */
+  auto convertArgumentForBorrowingParameter(std::unique_ptr<lesma::Value>& result,
+                                            llvm::SMRange span, lesma::Value* arg,
+                                            lesma::Type* paramType) -> std::unique_ptr<lesma::Value>;
   auto evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                              std::vector<std::unique_ptr<lesma::Value>>& storage,
                              std::vector<lesma::Value*>& argsOut) -> void;

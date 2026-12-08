@@ -742,7 +742,8 @@ auto Codegen::emitUnionWrapValue(llvm::SMRange span, lesma::Value* val, lesma::T
                                  unsigned variantIndex) -> std::unique_ptr<lesma::Value> {
   llvm::AllocaInst* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(),
                                                getOrCreateLlvmType(unionTy), "union.wrap.slot");
-  return emitUnionWrapValueToSlot(span, val, unionTy, variantIndex, slot);
+  return emitUnionWrapValueToSlot(span, val, unionTy, variantIndex, slot,
+                                  /*retainBorrowedPayload=*/!borrowUnionWrapPayloads);
 }
 
 auto Codegen::getOrCreateAnyTypeInfoGlobal(lesma::Type* type) -> llvm::GlobalVariable* {

@@ -740,6 +740,9 @@ auto Codegen::registerArcOwnedSlot(llvm::Value* slot, lesma::Type* type, bool st
     emitEntryNullInit(alloca, alloca->getAllocatedType());
   }
   frame.push_back(ArcTrackedSlot{slot, type, storesFuncValuePair});
+  if (auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(slot)) {
+    arcOwnedSlotSet.insert(alloca);
+  }
 }
 
 auto Codegen::registerArcObjectPointerSlot(llvm::AllocaInst* slot) -> void {
