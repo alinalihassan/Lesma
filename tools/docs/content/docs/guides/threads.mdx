@@ -281,13 +281,16 @@ for line in lines {
 await producer
 ```
 
+Pass a capacity (`Channel<T>(capacity)`) to bound the queue so senders wait while it is full (capacity `0` waits for a receiver on every send). Inside an `async` function, `await ch.send(value)`, `await ch.recv()` and `for value in ch` suspend the task without holding a worker thread; outside an `async` function they wait holding the thread.
+
 | Method | What it does |
 | --- | --- |
-| `Channel<T>()` | Creates an empty channel |
-| `send(value)` | Queues a value; does nothing once the channel is closed |
-| `recv()` | Waits for the next value; `null` once the channel is closed and empty |
+| `Channel<T>()` | Creates an unbounded channel |
+| `Channel<T>(capacity)` | Creates a channel holding at most `capacity` buffered values |
+| `send(value)` / `await ch.send(value)` | Sends a value, waiting if bounded and full; returns `false` if closed |
+| `recv()` / `await ch.recv()` | Receives the next value, waiting if empty; `null` once closed and drained |
 | `len()` | Number of values waiting |
-| `close()` | Stops accepting values and wakes every waiting receiver |
+| `close()` | Stops accepting values and wakes waiting receivers and senders |
 
 ## See also
 

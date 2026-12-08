@@ -898,6 +898,7 @@ class ForIn : public Node<ForIn, Statement, ASTKind::ForIn> {
   mutable SymbolTable* bodyScope = nullptr;
   /** Set by the typechecker: `for k, v in d` over a dict visits `d.items()`. */
   mutable bool dictEntries = false;
+  mutable bool awaitableNext = false;
 
 public:
   ForIn(llvm::SMRange loc, std::unique_ptr<Literal> var, std::unique_ptr<Expression> iterable,
@@ -921,6 +922,10 @@ public:
   auto setBodyScope(SymbolTable* scope) const -> void { bodyScope = scope; }
   [[nodiscard]] auto iteratesDictEntries() const -> bool { return dictEntries; }
   auto setIteratesDictEntries(bool value) const -> void { dictEntries = value; }
+  /** The iterator's `next()` is awaitable (`__await_next`, a `Channel`): in an async function
+   *  each iteration suspends instead of blocking (Codegen::emitAwaitOperation). */
+  [[nodiscard]] auto awaitsNext() const -> bool { return awaitableNext; }
+  auto setAwaitsNext(bool value) const -> void { awaitableNext = value; }
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
@@ -1272,6 +1277,10 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
    *  `getVal` on a `Box<int>`), for the LSP; null when the callee is not generic or no index is
    *  built. */
   mutable Type* instantiatedCalleeType = nullptr;
+  /** `await recv.name(args)` in an async function, where the receiver's class implements the
+   *  operation as an awaitable one (`__await_<name>` and `__await_<name>_result`): set by the
+   *  typechecker, lowered to a suspension point by codegen (Codegen::emitAwaitOperation). */
+  mutable bool awaitsOperation = false;
 
 public:
   FuncCall(llvm::SMRange loc, std::string name,
@@ -1281,6 +1290,8 @@ public:
         arguments(std::move(arguments)) {}
   [[nodiscard]] auto isFromAsyncSyntax() const -> bool { return fromAsyncSyntax; }
   auto markFromAsyncSyntax() -> void { fromAsyncSyntax = true; }
+  [[nodiscard]] auto isAwaitedOperation() const -> bool { return awaitsOperation; }
+  auto setAwaitedOperation(bool value) const -> void { awaitsOperation = value; }
   [[nodiscard]] auto spreadsLastArgument() const -> bool { return spreadsLast; }
   auto markSpreadsLastArgument() -> void { spreadsLast = true; }
   /** The last argument is the list of a variadic parameter: spread by the call (`f(xs...)`), or

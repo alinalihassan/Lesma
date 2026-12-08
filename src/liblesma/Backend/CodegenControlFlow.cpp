@@ -414,7 +414,11 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
                                        builder->getInt64(1));
     builder->CreateStore(nextIdx, indexPtr);
   } else {
-    auto nextValue = callMethodByName(result, node->getSpan(), iteratorValue.get(), "next");
+    // `for v in ch` in an async function suspends for each value (a channel's `__await_next`).
+    auto nextValue =
+        node->awaitsNext() && coroutine.has_value() && coroutine->handle != nullptr
+            ? emitAwaitOperation(node->getSpan(), iteratorValue.get(), "next", {})
+            : callMethodByName(result, node->getSpan(), iteratorValue.get(), "next");
     if (nextValue == nullptr || nextValue->getType() == nullptr) {
       throw CodegenError(node->getSpan(), "For-in iterator next() produced no value");
     }

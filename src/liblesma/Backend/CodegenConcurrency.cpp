@@ -350,6 +350,56 @@ auto Codegen::emitCoroutineAwait(llvm::SMRange span, lesma::Value* task, llvm::V
   return value;
 }
 
+auto Codegen::emitAwaitOperation(llvm::SMRange span, lesma::Value* receiver,
+                                 const std::string& operation,
+                                 const std::vector<lesma::Value*>& args)
+    -> std::unique_ptr<lesma::Value> {
+  if (!coroutine.has_value() || coroutine->handle == nullptr) {
+    throw CodegenError(span, "Internal error: await outside an async function");
+  }
+  // Both calls borrow the receiver; a temporary one is released below, once.
+  lesma::Value target(*receiver);
+  target.setArcOwnedValue(false);
+  llvm::Function* fn = builder->GetInsertBlock()->getParent();
+  llvm::Type* i64 = builder->getInt64Ty();
+  // In the coroutine's frame, as every alloca whose address escapes.
+  llvm::AllocaInst* word = createAllocaInEntry(fn, i64, "await.word");
+  builder->CreateStore(builder->getInt64(0), word);
+  auto wordValue = std::make_unique<Value>("", types.integer(64, true, i64),
+                                           builder->CreatePtrToInt(word, i64, "await.word.addr"));
+  wordValue->setCategory(ValueCategory::DIRECT_VALUE);
+  // Saved before the operation hands out the handle: another worker may resume the coroutine
+  // before this thread reaches the suspend.
+  llvm::Value* save = builder->CreateIntrinsic(llvm::Intrinsic::coro_save, {}, {coroutine->handle});
+  auto handle = coroutineHandleValue();
+  std::vector<lesma::Value*> startArgs{handle.get(), wordValue.get()};
+  startArgs.insert(startArgs.end(), args.begin(), args.end());
+  std::unique_ptr<lesma::Value> scratch;
+  auto waits = callMethodByName(scratch, span, &target, "__await_" + operation, startArgs);
+  auto* suspend = llvm::BasicBlock::Create(theModule->getContext(), "await.op.suspend", fn);
+  auto* ready = llvm::BasicBlock::Create(theModule->getContext(), "await.op.ready", fn);
+  builder->CreateCondBr(waits->getLlvmValue(), suspend, ready);
+  builder->SetInsertPoint(suspend);
+  emitCoroutineSuspend(save);
+  builder->CreateBr(ready);
+  builder->SetInsertPoint(ready);
+  auto value =
+      callMethodByName(scratch, span, &target, "__await_" + operation + "_result", {wordValue.get()});
+  releaseOwnedTemporary(receiver);
+  return value;
+}
+
+void Codegen::emitAwaitedMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                                    lesma::Value* receiver, const FuncCall* method) {
+  auto args = evaluateCallArgs(result, method);
+  setDebugLoc(node->getSpan());
+  result = emitAwaitOperation(node->getSpan(), receiver, method->getName(), args.values);
+  // The operation took its own references to what it keeps (a sent value).
+  for (lesma::Value* arg : args.values) {
+    releaseOwnedTemporary(arg);
+  }
+}
+
 auto Codegen::emitCoroutineReturn(llvm::SMRange span, lesma::Value* task, llvm::Value* taskPtr)
     -> void {
   lesma::Value receiver("", task->getType(), taskPtr);
