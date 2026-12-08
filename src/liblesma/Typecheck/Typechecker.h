@@ -416,6 +416,20 @@ class Typechecker final : public ASTVisitor {
    *  whole, to a function value whose parameters end with it. */
   auto checkPackForwarding(const FuncCall* node, Type* funcType, const std::vector<Type*>& argTypes)
       -> void;
+  /** Checks \p call with \p check (the visit of the call, or of the `a.f(...)` it is the right
+   *  side of), first as written, where no variadic function (`f(xs: T...)`) takes it. When that
+   *  fails and the lookups turned away a variadic function, the arguments its variadic parameter
+   *  would take are gathered into a list literal (FuncCall::gatherVariadicArguments) and the call
+   *  checked again, as if written `f(a, [1, 2]...)`, which is what codegen then sees. */
+  auto
+  checkCallGatheringVariadicArguments(const FuncCall* call,
+                                      llvm::function_ref<std::unique_ptr<lesma::Value>()> check)
+      -> std::unique_ptr<lesma::Value>;
+  /** `f(xs...)` given to a function with neither a variadic parameter nor a pack is an error;
+   *  one given to a pack function value is marked as forwarding the pack. */
+  auto checkSpreadReachesVariadicParameter(const FuncCall* call) -> void;
+  auto visitFuncCallResolvingCallee(const FuncCall* node) -> std::unique_ptr<lesma::Value>;
+  auto visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>;
   auto materializeImportedType(Type* type) -> Type*;
   auto materializeImportedNominalType(Type* type) -> Type*;
   auto materializeImportedEnv(const std::unordered_map<std::string, Type*>& env)
@@ -635,6 +649,14 @@ class Typechecker final : public ASTVisitor {
   /** \p type as a call diagnostic shows it: a class without its pointer, a function type as
    *  `func(int) -> str`. */
   [[nodiscard]] static auto callDiagnosticTypeName(Type* type) -> std::string;
+  /** Why a variadic function (its \p formals without a receiver, the last one variadic with
+   *  elements of type \p element) does not take \p argTypes, given one by one. */
+  [[nodiscard]] static auto
+  describeVariadicCallMismatch(const std::string& name, const std::vector<Field*>& formals,
+                               Type* element, const std::vector<Type*>& argTypes,
+                               const std::vector<std::string>& displayedArgTypes) -> std::string;
+  /** The element type `T` of a variadic function's last parameter (`xs: T...`), else null. */
+  [[nodiscard]] static auto variadicElementType(Type* fnType) -> Type*;
   /** `name(a: int, b: str = ...)`, for diagnostics. */
   [[nodiscard]] static auto describeCallSignature(const std::string& name, Type* fnType)
       -> std::string;

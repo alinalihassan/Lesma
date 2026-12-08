@@ -1,0 +1,6 @@
+// Too few arguments for the parameters before the variadic one.
+func join(separator: str, parts: str...) -> str {
+  return separator
+}
+
+print(join())

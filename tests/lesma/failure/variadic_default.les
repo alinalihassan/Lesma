@@ -1,0 +1,6 @@
+// A variadic parameter has no default: without arguments it is an empty list.
+func f(values: int... = [1]) -> int {
+  return values.len()
+}
+
+print(f())

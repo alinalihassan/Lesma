@@ -5,7 +5,7 @@ import os
 if join("a", "b") != "a/b" or join("a/", "b") != "a/b" or join("a", "/b") != "a/b" {
   exit(1)
 }
-if join("", "b") != "b" or join("a", "") != "a" or join(["a", "b", "c.txt"]) != "a/b/c.txt" {
+if join("", "b") != "b" or join("a", "") != "a" or join("a", "b", "c.txt") != "a/b/c.txt" {
   exit(2)
 }
 if basename("/a/b.txt") != "b.txt" or basename("b.txt") != "b.txt" or basename("/a/b/") != "b" {
@@ -47,10 +47,11 @@ if join("/", "/b") != "/b"
   or join("a", "b/") != "a/b/" {
   exit(14)
 }
-if join(["/srv", "/www/", "index.html"]) != "/srv/www/index.html" or join(["a", "", "b"]) != "a/b" {
+if join("/srv", "/www/", "index.html") != "/srv/www/index.html" or join("a", "", "b") != "a/b" {
   exit(15)
 }
 let none: list<str> = []
-if join(none) != "" or join(["/"]) != "/" or join(["", "x"]) != "x" {
+let parts = ["a", "b", "c"]
+if join(none...) != "" or join("/") != "/" or join() != "" or join(parts...) != "a/b/c" {
   exit(16)
 }

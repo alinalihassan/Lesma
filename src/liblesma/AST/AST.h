@@ -884,13 +884,16 @@ public:
   std::string name;
   llvm::SMRange nameSpan;
   std::unique_ptr<TypeExpr> type;
-  bool optional;
+  /** `xs: T...`: the last parameter of a named function, which gathers the call's remaining
+   *  arguments into a list. The parser wrote `type` as `list<T>`; the function is called with
+   *  the elements one by one, or with a list spread (`f(items...)`). */
+  bool variadic;
   std::unique_ptr<Expression> defaultVal;
   mutable Value* resolvedSymbol = nullptr;
 
   Parameter(std::string name, llvm::SMRange nameSpan, std::unique_ptr<TypeExpr> type = nullptr,
-            bool optional = false, std::unique_ptr<Expression> defaultVal = nullptr)
-      : name(std::move(name)), nameSpan(nameSpan), type(std::move(type)), optional(optional),
+            bool variadic = false, std::unique_ptr<Expression> defaultVal = nullptr)
+      : name(std::move(name)), nameSpan(nameSpan), type(std::move(type)), variadic(variadic),
         defaultVal(std::move(defaultVal)) {}
 
   Parameter(const Parameter&) = delete;
@@ -908,7 +911,8 @@ public:
     std::string out;
     for (const auto& param : params) {
       out += (out.empty() ? "" : ", ") + param->name + ": " +
-             (param->type != nullptr ? param->type->toString(srcMgr, prefix, isTail) : "?");
+             (param->type != nullptr ? param->type->toString(srcMgr, prefix, isTail) : "?") +
+             (param->variadic ? "..." : "");
       if (withDefaults && param->defaultVal != nullptr) {
         out += "= " + param->defaultVal->toString(srcMgr, prefix, isTail);
       }
@@ -993,6 +997,10 @@ public:
   [[nodiscard]] auto isCoroutine() const -> bool { return coroutine; }
   auto markCoroutine() -> void { coroutine = true; }
   [[nodiscard]] auto getVarArgs() const -> bool { return varargs; }
+  /** The last parameter is variadic (`xs: T...`, see Parameter::variadic). */
+  [[nodiscard]] auto takesVariadic() const -> bool {
+    return !parameters.empty() && parameters.back()->variadic;
+  }
   [[nodiscard]] auto isExported() const -> bool { return exported; }
   /** Symbol for this declaration (set by typechecker; used by LSP for overload resolution). */
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
@@ -1176,7 +1184,14 @@ public:
 class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
   std::string name;
   std::vector<std::unique_ptr<TypeExpr>> explicitTypeArgs;
-  std::vector<std::unique_ptr<Expression>> arguments;
+  /** Mutable for the typechecker only: gatherVariadicArguments rewrites the call. */
+  mutable std::vector<std::unique_ptr<Expression>> arguments;
+  /** The typechecker gathered the arguments of a variadic parameter into the last argument, a
+   *  list literal (gatherVariadicArguments). */
+  mutable bool gathersVariadic = false;
+  /** The typechecker found the `...` of this call forwarding a pack (`f(args...)` for
+   *  `f: func(A...) -> R`), not spreading a list. */
+  mutable bool forwardsPack = false;
   mutable Value* resolvedSymbol = nullptr;
   /** When true, codegen calls the base implementation (from `super.method(...)`). */
   mutable bool superDispatch = false;
@@ -1184,7 +1199,8 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
    *  the `join()` of a top-level `await`, or a coroutine intrinsic, which such a call may name
    *  outside the standard library. */
   bool fromAsyncSyntax = false;
-  /** `f(a, args...)`: the last argument is a pack, whose values are passed one by one. */
+  /** `f(a, args...)`: the last argument is a pack, whose values are passed one by one, or a list
+   *  given to a variadic parameter (`f(a, items...)` for `f(a: A, xs: T...)`). */
   bool spreadsLast = false;
   /** `obj.f(x)` where `f` is a field holding a function (not a method): call its value. */
   mutable bool callsFieldValue = false;
@@ -1212,6 +1228,18 @@ public:
   auto markFromAsyncSyntax() -> void { fromAsyncSyntax = true; }
   [[nodiscard]] auto spreadsLastArgument() const -> bool { return spreadsLast; }
   auto markSpreadsLastArgument() -> void { spreadsLast = true; }
+  /** The last argument is the list of a variadic parameter: spread by the call (`f(xs...)`), or
+   *  gathered by the typechecker (`f(1, 2)` checked as `f([1, 2]...)`). */
+  [[nodiscard]] auto passesVariadicList() const -> bool {
+    return (spreadsLast && !forwardsPack) || gathersVariadic;
+  }
+  auto markForwardsPack() const -> void { forwardsPack = true; }
+  [[nodiscard]] auto gathersVariadicArguments() const -> bool { return gathersVariadic; }
+  /** `f(a, 1, 2)` for `f(a: A, xs: int...)`: the arguments from \p first on become one list
+   *  literal, the call's last argument (an empty one for none), so the rest of the compiler sees
+   *  a call that passes the list. Undone by scatterVariadicArguments. */
+  auto gatherVariadicArguments(size_t first) const -> void;
+  auto scatterVariadicArguments() const -> void;
 
   [[nodiscard]] auto getName() const -> std::string { return name; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
@@ -1609,6 +1637,31 @@ public:
     return "[" + joinInline(elements, srcMgr, prefix, isTail) + "]";
   }
 };
+
+inline auto FuncCall::gatherVariadicArguments(size_t first) const -> void {
+  std::vector<std::unique_ptr<Expression>> elements;
+  for (size_t i = first; i < arguments.size(); ++i) {
+    elements.push_back(std::move(arguments[i]));
+  }
+  arguments.resize(first);
+  llvm::SMRange const listSpan =
+      elements.empty() ? llvm::SMRange{getEnd(), getEnd()}
+                       : llvm::SMRange{elements.front()->getStart(), elements.back()->getEnd()};
+  arguments.push_back(std::make_unique<ListLiteral>(listSpan, std::move(elements)));
+  gathersVariadic = true;
+}
+inline auto FuncCall::scatterVariadicArguments() const -> void {
+  if (!gathersVariadic) {
+    return;
+  }
+  auto* list = llvm::cast<ListLiteral>(arguments.back().get());
+  std::vector<std::unique_ptr<Expression>> elements = list->takeElements();
+  arguments.pop_back();
+  for (auto& element : elements) {
+    arguments.push_back(std::move(element));
+  }
+  gathersVariadic = false;
+}
 
 class DictLiteral : public Node<DictLiteral, Expression, ASTKind::DictLiteral> {
   std::vector<std::unique_ptr<Expression>> keys;

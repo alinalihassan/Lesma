@@ -1,0 +1,7 @@
+// `...` spreads a list into a variadic parameter; `one` has none.
+func one(value: list<int>) -> int {
+  return value.len()
+}
+
+let numbers = [1, 2]
+print(one(numbers...))

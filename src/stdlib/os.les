@@ -292,9 +292,10 @@ export func run(command: str) -> ProcessResult {
 
 /**
  * Runs a program with arguments (each quoted for the shell) and captures its output:
- * `os.run(["ls", "-l", dir])`.
+ * `os.run("ls", "-l", dir)`, or `os.run(argv...)` for a list. A single argument is a shell
+ * command (the overload above).
  */
-export func run(argv: list<str>) -> ProcessResult {
+export func run(argv: str...) -> ProcessResult {
   var quoted: list<str> = []
   for arg in argv {
     quoted.push(quote(arg))

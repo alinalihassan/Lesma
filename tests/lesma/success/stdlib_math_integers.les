@@ -16,3 +16,6 @@ if factorial(0) != 1 or factorial(1) != 1 or factorial(5) != 120 or factorial(-1
 if factorial(20) != 2432902008176640000 {
   exit(5)
 }
+if gcd(12, 18, 8) != 2 or gcd(12, 18, 0) != 6 or lcm(4, 6, 10) != 60 or lcm(2, 3, 0) != 0 {
+  exit(6)
+}

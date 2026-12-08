@@ -249,8 +249,8 @@ auto Parser::lowerDecoratedFunction(std::unique_ptr<FuncDecl> original,
     }
     wrapperParameters.push_back(
         std::make_unique<Parameter>(parameter->name, parameter->nameSpan, parameter->type->clone(),
-                                    parameter->optional, std::move(parameter->defaultVal)));
-    parameter->optional = false;
+                                    parameter->variadic, std::move(parameter->defaultVal)));
+    parameter->variadic = false;
     signature.push_back(parameter->type->clone());
     forwarded.push_back(identifier(at, parameter->name));
     if (isMethod) {

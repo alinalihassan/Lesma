@@ -1211,6 +1211,7 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   lesma::Type* loweredType =
       cacheLoweredFunctionType(funcType, std::move(signature.fields), returnType,
                                node->getGenericParamDecls(), node->getVarArgs());
+  loweredType->setVariadic(node->takesVariadic());
   std::unique_ptr<Value> newSymbol;
   Value* funcSymbol = existingFunc;
   if (funcSymbol == nullptr) {

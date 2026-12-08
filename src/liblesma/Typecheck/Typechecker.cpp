@@ -1191,6 +1191,14 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     if (param->type != nullptr) {
       nominalParamType = typeOrAnyOnError(param->type.get());
     }
+    if (Type* element = param->variadic ? getStdListElementType(nominalParamType) : nullptr;
+        element != nullptr && element->is(BaseType::TY_GENERIC) && element->isPack()) {
+      reportSignatureError(TypeCheckError(
+          param->type->getSpan(),
+          "A pack parameter (`{}: {}...`) is only allowed on a lambda; a named function takes "
+          "the pack's values as a function value (`f: func({}...) -> R`)",
+          param->name, element->getGenericName(), element->getGenericName()));
+    }
     Type* defaultType = nullptr;
     // With the type written out, the default is checked in the definition pass, when everything
     // the file declares later (`s: Shape = Shape(2)` before `class Shape`) is known.
@@ -1227,6 +1235,7 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(returnType);
   funcType->setVarArgs(node->getVarArgs());
+  funcType->setVariadic(node->takesVariadic());
   Type* funcTypePtr = cacheType(std::move(funcType));
   setGenericSignature(funcTypePtr, node->getGenericParamDecls());
   SymbolTable* insertScope =

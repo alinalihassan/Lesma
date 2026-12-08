@@ -150,6 +150,7 @@ A quoted path is relative to the importing file; a bare name is a standard libra
 | `let name = value`, `var name: T = value` | a constant, a variable |
 | `func name(p: T) -> R { ... }` | a function |
 | `async func name(...) -> R { ... }` | an async function |
+| `func name(p: T, rest: T...)` | a function taking any number of `T`s after `p` ([variadic](/docs/language/functions#variadic-parameters)); `name(1, 2, 3)`, `name(1, xs...)` |
 | `func name<A..., R>(f: func(A...) -> R)` | a generic function over any parameters ([packs](/docs/language/traits-generics#packs)) |
 | `func extern name(p: T) -> R` | a C function |
 | `class Name { ... }` | a class |

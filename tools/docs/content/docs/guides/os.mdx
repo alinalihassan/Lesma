@@ -55,8 +55,8 @@ if result.ok() {
     print("git failed with exit code ${result.code}")
 }
 
-// A list of arguments is quoted for you, so spaces and quotes are safe:
-let listing = os.run(["ls", "-l", "My Documents"])
+// A program and its arguments are quoted for you, so spaces and quotes are safe:
+let listing = os.run("ls", "-l", "My Documents")
 print(listing.ok())
 ```
 

@@ -130,7 +130,12 @@ class Type : public DeclarationSite {
   std::vector<std::unique_ptr<Field>> fields;
   /** For TY_CLASS: static `let`/`var` (not part of instance layout). */
   std::vector<std::unique_ptr<Field>> staticFields;
+  /** C's variable arguments (`func extern printf(format: cstr, ...)`). */
   bool varArgs = false;
+  /** For TY_FUNCTION: the last parameter is variadic (`xs: T...`), a `list<T>` that a call fills
+   *  with its remaining arguments (see SymbolTable::VariadicCall). Not part of the type's
+   *  identity: a variable of type `func(list<T>)` may hold the function. */
+  bool variadic = false;
   bool signedInt = true;
   /** For TY_INT when LLVM type is not yet set: 0 means default width (64). */
   std::uint16_t intWidth = 0;
@@ -200,6 +205,7 @@ public:
     return genericParams;
   }
   [[nodiscard]] auto isVarArgs() const -> bool { return varArgs; }
+  [[nodiscard]] auto isVariadic() const -> bool { return variadic; }
   [[nodiscard]] auto isSigned() const -> bool { return signedInt; }
   /** Resolved integer width for TY_INT (defaults to 64 for plain `int`). */
   [[nodiscard]] auto getIntWidth() const -> unsigned {
@@ -293,6 +299,7 @@ public:
     classVtableMethodOrder = std::move(order);
   }
   auto setVarArgs(bool value) -> void { varArgs = value; }
+  auto setVariadic(bool value) -> void { variadic = value; }
   auto addField(std::unique_ptr<Field> field) -> void { fields.push_back(std::move(field)); }
   auto addStaticField(std::unique_ptr<Field> field) -> void {
     staticFields.push_back(std::move(field));

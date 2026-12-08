@@ -26,8 +26,12 @@ let failed = os.run("echo out; echo err 1>&2; exit 3")
 if failed.code != 3 or failed.output != "out\n" or failed.ok() {
   exit(7)
 }
-let quoted = os.run(["printf", "%s|", "a b", "it's", "\$HOME", ""])
+let quoted = os.run("printf", "%s|", "a b", "it's", "\$HOME", "")
 if quoted.output != "a b|it's|\$HOME||" {
+  exit(8)
+}
+let argv = ["printf", "%s-", "x", "y z"]
+if os.run(argv...).output != "x-y z-" {
   exit(8)
 }
 if os.quote("plain-file.txt") != "plain-file.txt" or os.quote("a b") != "'a b'" {

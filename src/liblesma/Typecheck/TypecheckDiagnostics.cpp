@@ -316,6 +316,16 @@ auto Typechecker::callDiagnosticTypeName(Type* type) -> std::string {
       ret == nullptr || ret->is(BaseType::TY_VOID) ? "" : " -> " + callDiagnosticTypeName(ret));
 }
 
+auto Typechecker::variadicElementType(Type* fnType) -> Type* {
+  if (fnType == nullptr || !fnType->isVariadic() || fnType->getFieldCount() == 0U) {
+    return nullptr;
+  }
+  Type* list = classPointeeOrSelf(fnType->getField(fnType->getFieldCount() - 1U)->type);
+  return list != nullptr && list->getSpecializationArgs().size() == 1U
+             ? list->getSpecializationArgs().front()
+             : nullptr;
+}
+
 auto Typechecker::describeCallSignature(const std::string& name, Type* fnType) -> std::string {
   std::string out = name + "(";
   bool first = true;
@@ -328,6 +338,12 @@ auto Typechecker::describeCallSignature(const std::string& name, Type* fnType) -
       out += ", ";
     }
     first = false;
+    if (Type* element = field == fnType->getFields().back() && fnType->isVariadic()
+                            ? variadicElementType(fnType)
+                            : nullptr) {
+      out += fmt::format("{}: {}...", field->name, callDiagnosticTypeName(element));
+      continue;
+    }
     out += fmt::format("{}: {}", field->name, callDiagnosticTypeName(field->type));
     if (field->defaultValue != nullptr) {
       out += " = ...";
@@ -359,6 +375,10 @@ auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObje
   if (takesSelf) {
     formals.erase(formals.begin());
   }
+  if (Type* element = variadicElementType(fnType)) {
+    return describeVariadicCallMismatch(candidate->getName(), formals, element, argTypes,
+                                        displayedArgTypes);
+  }
   size_t const required = static_cast<size_t>(
       llvm::count_if(formals, [](const Field* field) { return field->defaultValue == nullptr; }));
   if (argTypes.size() < required || (argTypes.size() > formals.size() && !fnType->isVarArgs())) {
@@ -375,6 +395,54 @@ auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObje
       return fmt::format("argument {} ({}) is {}, expected {}", i + 1, formals[i]->name,
                          displayedArgTypes[i], callDiagnosticTypeName(formals[i]->type));
     }
+  }
+  return "the arguments do not satisfy its type parameters' bounds";
+}
+
+auto Typechecker::describeVariadicCallMismatch(const std::string& name,
+                                               const std::vector<Field*>& formals, Type* element,
+                                               const std::vector<Type*>& argTypes,
+                                               const std::vector<std::string>& displayedArgTypes)
+    -> std::string {
+  size_t const fixed = formals.size() - 1U;
+  size_t const required = static_cast<size_t>(
+      llvm::count_if(llvm::ArrayRef(formals).drop_back(),
+                     [](const Field* field) { return field->defaultValue == nullptr; }));
+  if (argTypes.size() < required) {
+    return fmt::format("takes at least {} argument{}, got {}", required, required == 1U ? "" : "s",
+                       argTypes.size());
+  }
+  std::unordered_map<std::string, Type*> bindings;
+  for (size_t i = 0; i < argTypes.size(); ++i) {
+    bool const gathered = i >= fixed;
+    Type* formal = gathered ? element : formals[i]->type;
+    if (SymbolTable::matchGenericParameter(formal, argTypes[i], bindings,
+                                           FunctionLookupKind::VALUE)) {
+      continue;
+    }
+    // `T` already bound by an earlier argument is shown as that type: `expected int (T)`.
+    std::string expected = callDiagnosticTypeName(formal);
+    if (auto bound = formal->is(BaseType::TY_GENERIC) ? bindings.find(formal->getGenericName())
+                                                      : bindings.end();
+        bound != bindings.end() && bound->second != nullptr) {
+      expected = fmt::format("{} ({})", callDiagnosticTypeName(bound->second), expected);
+    }
+    std::string mismatch =
+        fmt::format("argument {} ({}) is {}, expected {}", i + 1, formals[std::min(i, fixed)]->name,
+                    displayedArgTypes[i], expected);
+    // `f(items)` for `f(xs: int...)`: the list itself, which the call must spread.
+    std::unordered_map<std::string, Type*> asList = bindings;
+    if (gathered && i + 1U == argTypes.size() &&
+        SymbolTable::matchGenericParameter(formals.back()->type, argTypes[i], asList,
+                                           FunctionLookupKind::VALUE)) {
+      mismatch += "; to pass a list's elements, spread it (`items...`)";
+    }
+    return mismatch;
+  }
+  // `f()` for `f<T>(xs: T...)`: nothing says what T is.
+  if (element->is(BaseType::TY_GENERIC) && !bindings.contains(element->getGenericName())) {
+    return fmt::format("no argument says what `{0}` is: name it (`{1}<int>(...)`)",
+                       element->getGenericName(), name);
   }
   return "the arguments do not satisfy its type parameters' bounds";
 }
@@ -411,9 +479,9 @@ auto Typechecker::noMatchingCallError(const FuncCall* call, bool calledOnObject,
   // `f<int>(x)` for an `f` with another number of type parameters, before its arguments.
   size_t const typeArgCount = call->getExplicitTypeArgs().size();
   auto mismatch = [&](const Value* candidate) -> std::string {
-    if (call->spreadsLastArgument() && !candidate->getType()->endsInPackSpread()) {
-      return "`...` forwards a pack to a function value whose parameters end with it "
-             "(`f: func(A...) -> R`)";
+    if (call->spreadsLastArgument() && !candidate->getType()->endsInPackSpread() &&
+        !candidate->getType()->isVariadic()) {
+      return "it has no variadic parameter (`xs: T...`) for `...` to spread a list into";
     }
     if (!call->spreadsLastArgument() && candidate->getType()->endsInPackSpread()) {
       return fmt::format("it takes the pack `{}`: forward one with `...` (`{}(args...)`)",

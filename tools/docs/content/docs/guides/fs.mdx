@@ -11,7 +11,7 @@ failure by returning `false` or `null`, so a missing file never stops the progra
 ```les
 import fs
 
-let config = fs.join(["build", "out", "config.txt"])
+let config = fs.join("build", "out", "config.txt")
 fs.mkdirs(fs.dirname(config))                // like mkdir -p
 fs.writeText(config, "mode=debug\n")
 fs.appendText(config, "verbose=true\n")
@@ -79,7 +79,7 @@ Path helpers only look at the text; they never touch the disk.
 
 | Function | Example |
 | --- | --- |
-| `join(a, b)`, `join([parts])` | `join("a", "b.txt")` is `"a/b.txt"` |
+| `join(parts...)` | `join("a", "b", "c.txt")` is `"a/b/c.txt"`; spread a list with `join(parts...)` |
 | `basename(p)`, `dirname(p)` | `"b.txt"`, `"a"` for `"a/b.txt"` |
 | `extension(p)`, `stem(p)` | `".gz"`, `"b.tar"` for `"b.tar.gz"` |
 | `normalize(p)` | `"a/./b/../c"` becomes `"a/c"` |

@@ -1956,12 +1956,16 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
   ParameterListParseResult result;
   consume(TokenType::LEFT_PAREN);
   bool takesPack = false;
+  bool takesVariadic = false;
   parseCommaList(TokenType::RIGHT_PAREN, [&] {
     if (result.varargs) {
       error(peek(), "Varargs should be the last parameter");
     }
     if (takesPack) {
       error(peek(), "A pack parameter (`args: A...`) is the last parameter");
+    }
+    if (takesVariadic) {
+      error(peek(), "A variadic parameter (`xs: T...`) is the last parameter");
     }
     if (allowVarargsEllipsis && advanceIfMatchAny<TokenType::ELLIPSIS>()) {
       result.varargs = true;
@@ -1973,14 +1977,28 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
     if (advanceIfMatchAny<TokenType::COLON>()) {
       type = parseType();
       if (advanceIfMatchAny<TokenType::ELLIPSIS>()) {
-        // `args: A...`: the rest of the arguments, as one value of the pack's tuple type.
-        if (!allowPack) {
-          error(previous(), "A pack parameter (`args: A...`) is only allowed on a lambda");
+        Token* ellipsis = previous();
+        if (allowPack) {
+          // `args: A...` on a lambda: the rest of the arguments, as one value of the pack's
+          // tuple type.
+          type->markSpread();
+          takesPack = true;
+        } else if (allowVarargsEllipsis) {
+          error(ellipsis, "An extern function takes C's variable arguments as a bare `...`");
+        } else {
+          // `xs: T...`: the rest of the arguments, gathered into a `list<T>`.
+          takesVariadic = true;
+          std::string listName = "list<" + type->getName() + ">";
+          llvm::SMRange const listSpan{type->getStart(), ellipsis->getEnd()};
+          std::vector<std::unique_ptr<TypeExpr>> element;
+          element.push_back(std::move(type));
+          type = std::make_unique<TypeExpr>(listSpan, std::move(listName), TokenType::CUSTOM_TYPE,
+                                            std::move(element));
         }
-        type->markSpread();
-        takesPack = true;
         if (check(TokenType::EQUAL)) {
-          error(peek(), "A pack parameter has no default value");
+          error(peek(), takesPack ? "A pack parameter has no default value"
+                                  : "A variadic parameter has no default value: without "
+                                    "arguments it is an empty list");
         }
       }
     }
@@ -1992,8 +2010,9 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
       throw ParserError(paramIdent->span, "{} should have either a type, a value or both specified",
                         paramIdent->lexeme);
     }
-    result.parameters.push_back(std::make_unique<Parameter>(
-        paramIdent->lexeme, paramIdent->span, std::move(type), false, std::move(defaultVal)));
+    result.parameters.push_back(std::make_unique<Parameter>(paramIdent->lexeme, paramIdent->span,
+                                                            std::move(type), takesVariadic,
+                                                            std::move(defaultVal)));
   });
   consume(TokenType::RIGHT_PAREN);
   return result;
@@ -2101,6 +2120,9 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
 
   auto [parameters, varargs] = parseParameterList(externFunc);
 
+  if (overloadGlyphSpan.isValid() && !parameters.empty() && parameters.back()->variadic) {
+    error(parameters.back()->nameSpan, "An operator takes no variadic parameter");
+  }
   if (pendingOverloadOperatorToken.has_value()) {
     const TokenType opKind = *pendingOverloadOperatorToken;
     bool const unary = parameters.empty();

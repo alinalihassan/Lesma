@@ -952,7 +952,13 @@ private:
     std::vector<Doc> docsOut;
     for (const Parameter* parameter : parameters) {
       std::vector<Doc> parts{docText(parameter->name)};
-      if (parameter->type != nullptr) {
+      if (parameter->variadic && parameter->type != nullptr &&
+          parameter->type->getTypeArgs().size() == 1U) {
+        // `xs: T...`, which the parser holds as `list<T>`.
+        parts.push_back(docText(": "));
+        parts.push_back(formatType(parameter->type->getTypeArgs()[0]));
+        parts.push_back(docText("..."));
+      } else if (parameter->type != nullptr) {
         parts.push_back(docText(": "));
         parts.push_back(formatType(parameter->type.get()));
       }

@@ -37,6 +37,18 @@ auto getTypeName(Type* type, SymbolTable* rootScope) -> std::string {
   return "";
 }
 
+auto formatParameterTypeName(Type* functionType, size_t index, SymbolTable* rootScope)
+    -> std::string {
+  Type* parameter = functionType->getField(index)->type;
+  // A variadic parameter, a `list<T>`, is declared `T...`.
+  Type* list = pointee(parameter);
+  if (functionType->isVariadic() && index + 1U == functionType->getFieldCount() &&
+      list != nullptr && list->getSpecializationArgs().size() == 1U) {
+    return formatTypeName(list->getSpecializationArgs().front(), rootScope) + "...";
+  }
+  return formatTypeName(parameter, rootScope);
+}
+
 auto formatTypeName(Type* type, SymbolTable* rootScope) -> std::string {
   if (type == nullptr) {
     return "?";
@@ -48,10 +60,11 @@ auto formatTypeName(Type* type, SymbolTable* rootScope) -> std::string {
     bool const takesSelf = !fields.empty() && fields[0] != nullptr && fields[0]->name == "self";
     bool first = true;
     for (size_t i = takesSelf ? 1U : 0U; i < fields.size(); ++i) {
-      if (fields[i] != nullptr && fields[i]->type != nullptr) {
-        out += (first ? "" : ", ") + formatTypeName(fields[i]->type, rootScope);
-        first = false;
+      if (fields[i] == nullptr || fields[i]->type == nullptr) {
+        continue;
       }
+      out += (first ? "" : ", ") + formatParameterTypeName(type, i, rootScope);
+      first = false;
     }
     if (type->isVarArgs()) {
       out += first ? "..." : ", ...";
