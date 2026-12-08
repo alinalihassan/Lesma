@@ -99,6 +99,11 @@ auto Typechecker::visitExprWithExpectedType(std::unique_ptr<lesma::Value>& resul
   // `let r: float = 2`: a number literal takes the floating-point type it is used as.
   if (const Literal* number = numericLiteralOf(node)) {
     number->setFloatLiteralType(floatTypeForNumericLiteral(expected));
+    // `return 0` for a `uint8`, `let level: uint8? = 3`: an integer literal takes the integer
+    // type it is used as (checked to fit below).
+    number->setIntegerLiteralType(number->getFloatLiteralType() == nullptr
+                                      ? sizedIntegerTypeForLiteral(number, expected)
+                                      : nullptr);
   }
   expectedTypes.push_back(expected);
   result = node->accept(*this);
@@ -110,7 +115,8 @@ auto Typechecker::visitExprWithExpectedType(std::unique_ptr<lesma::Value>& resul
 }
 
 auto Typechecker::checkIntegerLiteralFits(const Expression* node, Type* expected) -> void {
-  // `let b: uint8 = 300` would silently keep the low bits.
+  // `let b: uint8 = 300` would silently keep the low bits (`let b: uint8? = 300` too).
+  expected = integerTypeForLiteral(expected);
   if (expected == nullptr || !expected->is(BaseType::TY_INT)) {
     return;
   }
@@ -1708,7 +1714,20 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
       throw TypeCheckError(node->getSpan(), "Unsupported assignment operator: {}",
                            NAMEOF_ENUM(assignOp));
     } else {
-      setterFound = hasSetter((result = rhs->accept(*this))->getType());
+      // `counts["a"] = 2` for a `dict<str, uint8>`: a number literal takes the element type, which
+      // is what `[]` returns when the type has one.
+      Type* elementType = nullptr;
+      if (numericLiteralOf(rhs) != nullptr) {
+        try {
+          elementType = resolveMethodReturnType(baseType,
+                                                std::string{OperatorUtils::SUBSCRIPT_GET_NAME},
+                                                {indexType}, node->getSpan());
+        } catch (const TypeCheckError&) {
+          elementType = nullptr;
+        }
+      }
+      visitExprWithExpectedType(result, rhs, elementType);
+      setterFound = hasSetter(result->getType());
     }
     if (!setterFound) {
       throw TypeCheckError(node->getSpan(), "Operator []= not found for assignment target");
@@ -2773,6 +2792,9 @@ auto Typechecker::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
   case TokenType::INTEGER: {
     if (Type* floatType = node->getFloatLiteralType()) {
       return std::make_unique<Value>(floatType);
+    }
+    if (Type* integerType = node->getIntegerLiteralType()) {
+      return std::make_unique<Value>(integerType);
     }
     // A literal is an `int` unless its value only fits in 64 unsigned bits (`0xcbf29ce484222325`):
     // then it is a `uint64` with exactly those bits.

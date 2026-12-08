@@ -541,6 +541,17 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
     result = cast(result, node->getSpan(), result.get(), declaredReturnType);
     actualType = result != nullptr ? result->getType() : actualType;
   }
+  // A number of another width or kind the typechecker accepted (`return 0` for a `uint8`,
+  // `return x + 1`): converted as a store into a variable of the declared type would be.
+  auto isNumber = [](lesma::Type* type) -> bool {
+    return type != nullptr &&
+           type->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32});
+  };
+  if (isNumber(declaredReturnType) && isNumber(actualType) &&
+      !actualType->isEqual(declaredReturnType)) {
+    result = cast(result, node->getSpan(), result.get(), declaredReturnType);
+    actualType = result->getType();
+  }
   if (result != nullptr && result->getStoresFuncValuePair() && result->getLlvmValue() != nullptr) {
     llvm::Value* toRet = result->getLlvmValue();
     if (result->getCategory() == ValueCategory::ADDRESSABLE_STORAGE) {

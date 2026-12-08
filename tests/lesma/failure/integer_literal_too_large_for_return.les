@@ -1,0 +1,4 @@
+func level() -> int8 {
+  return 128
+}
+print(level())

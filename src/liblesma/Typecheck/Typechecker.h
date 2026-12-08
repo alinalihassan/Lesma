@@ -737,6 +737,14 @@ class Typechecker final : public ASTVisitor {
   /** The floating-point type a numeric literal takes where \p expected is wanted (`float`,
    *  `float32`, or one of those made nullable); null when it keeps its own type. */
   [[nodiscard]] auto floatTypeForNumericLiteral(Type* expected) -> Type*;
+  /** The integer type an integer literal takes where \p expected is wanted: \p expected itself
+   *  when it is an integer type, the integer member of a union that has exactly one
+   *  (`uint8?`); null otherwise. */
+  [[nodiscard]] static auto integerTypeForLiteral(Type* expected) -> Type*;
+  /** integerTypeForLiteral for an integer literal, when that is a type other than the `int` the
+   *  literal has on its own; null otherwise. */
+  [[nodiscard]] static auto sizedIntegerTypeForLiteral(const Literal* literal, Type* expected)
+      -> Type*;
   /** Retypes the list, dict and integer literal arguments of \p call by the parameters of the
    *  first candidate they fit; returns whether one did (\p argTypes then holds the new types). */
   auto retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result, const FuncCall* call,

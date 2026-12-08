@@ -1486,8 +1486,17 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     // Above INT64_MAX a literal is a `uint64` (see the typechecker); the bits are the same.
     bool const isSigned = !integerLiteralNeedsUnsigned64(node->getValue());
     auto* type = types.integer(64, isSigned, builder->getInt64Ty());
+    // A sized integer where one is expected (`return 0` for a `uint8`): the typechecker checked
+    // that the value fits.
+    if (Type* sized = node->getIntegerLiteralType(); sized != nullptr && sized->getIntWidth() > 0U) {
+      type = types.integer(sized->getIntWidth(), sized->isSigned(),
+                           builder->getIntNTy(sized->getIntWidth()));
+    }
     if (auto bits = parseLesmaIntegerLiteralBits(node->getValue())) {
-      result = std::make_unique<Value>("", type, ConstantInt::get(builder->getInt64Ty(), *bits));
+      result = std::make_unique<Value>(
+          "", type,
+          ConstantInt::get(builder->getIntNTy(type->getIntWidth()), *bits, /*IsSigned=*/false,
+                           /*ImplicitTrunc=*/true));
     } else {
       throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
     }

@@ -1196,6 +1196,23 @@ auto Codegen::cast(std::unique_ptr<lesma::Value>& result, llvm::SMRange span, le
     }
   }
   if (type->is(BaseType::TY_UNION)) {
+    // An integer of another width (`let level: uint8? = 3`, as `let level: uint8 = 3`): converted
+    // to the union's integer member first, when it has exactly one.
+    std::unique_ptr<lesma::Value> narrowed;
+    if (fromType->is(BaseType::TY_INT) && !unionVariantIndexOf(type, fromType).has_value()) {
+      lesma::Type* integerMember = nullptr;
+      unsigned integerMembers = 0;
+      for (lesma::Type* member : type->getUnionMembers()) {
+        if (member != nullptr && member->is(BaseType::TY_INT)) {
+          integerMember = member;
+          ++integerMembers;
+        }
+      }
+      if (integerMembers == 1U) {
+        narrowed = CodegenTypeUtils::cast(span, val, integerMember, builder.get());
+        val = narrowed.get();
+      }
+    }
     if (auto wrapped = castToUnion(result, span, val, type); wrapped != nullptr) {
       return wrapped;
     }

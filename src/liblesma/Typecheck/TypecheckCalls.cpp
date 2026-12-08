@@ -1212,6 +1212,8 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
     // Number literals that take a floating-point parameter's type, marked once this candidate is
     // the one chosen.
     std::vector<std::pair<const Literal*, Type*>> floatLiterals;
+    // Integer literals that take a sized integer parameter's type, likewise.
+    std::vector<std::pair<const Literal*, Type*>> integerLiterals;
     bool fits = true;
     for (size_t i : literalArgs) {
       Type* formal = formals[argTypesOffset + i]->type;
@@ -1235,12 +1237,13 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
           continue;
         }
         // `f(5)` with `f(b: uint8)`: the literal takes the parameter's integer type if it fits.
-        if (number->getType() != TokenType::INTEGER || !formal->is(BaseType::TY_INT)) {
+        Type* integerType = integerTypeForLiteral(formal);
+        if (number->getType() != TokenType::INTEGER || integerType == nullptr) {
           fits = false;
           break;
         }
         try {
-          checkIntegerLiteralFits(args[i], formal);
+          checkIntegerLiteralFits(args[i], integerType);
         } catch (const TypeCheckError& error) {
           if (!literalRangeError.has_value()) {
             literalRangeError = error;
@@ -1248,7 +1251,8 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
           fits = false;
           break;
         }
-        retyped[argTypesOffset + i] = formal;
+        integerLiterals.emplace_back(number, sizedIntegerTypeForLiteral(number, integerType));
+        retyped[argTypesOffset + i] = integerType;
         continue;
       }
       try {
@@ -1262,6 +1266,9 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
     if (fits) {
       for (auto [literal, floatType] : floatLiterals) {
         literal->setFloatLiteralType(floatType);
+      }
+      for (auto [literal, integerType] : integerLiterals) {
+        literal->setIntegerLiteralType(integerType);
       }
       argTypes = std::move(retyped);
       return true;
@@ -1317,6 +1324,38 @@ auto Typechecker::floatTypeForNumericLiteral(Type* expected) -> Type* {
   return payload != nullptr && payload->isOneOf({BaseType::TY_FLOAT, BaseType::TY_FLOAT32})
              ? payload
              : nullptr;
+}
+
+auto Typechecker::integerTypeForLiteral(Type* expected) -> Type* {
+  if (expected == nullptr || expected->is(BaseType::TY_INT)) {
+    return expected;
+  }
+  if (!expected->is(BaseType::TY_UNION)) {
+    return nullptr;
+  }
+  // `let level: uint8? = 3`, `int32 | str`: the union's integer member, when it has one.
+  Type* integer = nullptr;
+  for (Type* member : expected->getUnionMembers()) {
+    if (member != nullptr && member->is(BaseType::TY_INT)) {
+      if (integer != nullptr) {
+        return nullptr;
+      }
+      integer = member;
+    }
+  }
+  return integer;
+}
+
+auto Typechecker::sizedIntegerTypeForLiteral(const Literal* literal, Type* expected) -> Type* {
+  if (literal == nullptr || literal->getType() != TokenType::INTEGER) {
+    return nullptr;
+  }
+  Type* integer = integerTypeForLiteral(expected);
+  // A plain `int` is what the literal is anyway (or a `uint64`, when only that holds it).
+  if (integer == nullptr || (integer->getIntWidth() == 64U && integer->isSigned())) {
+    return nullptr;
+  }
+  return integer;
 }
 
 auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {

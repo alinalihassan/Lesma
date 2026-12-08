@@ -340,6 +340,9 @@ class Literal : public Node<Literal, Expression, ASTKind::Literal> {
   /** If non-null for INTEGER/DOUBLE literals: the floating-point type (`float`, `float32`) the
    * literal takes from where it is used (`area(2)` for `area(r: float)`). */
   mutable Type* floatLiteralType = nullptr;
+  /** If non-null for INTEGER literals: the integer type the literal takes from where it is used
+   * (`return 0` in a function returning `uint8`, `let level: uint8? = 3`). */
+  mutable Type* integerLiteralType = nullptr;
 
 public:
   Literal(llvm::SMRange loc, std::string value, TokenType type)
@@ -353,6 +356,8 @@ public:
   auto setResolvedStrClassType(Type* t) const -> void { resolvedStrClassType = t; }
   [[nodiscard]] auto getFloatLiteralType() const -> Type* { return floatLiteralType; }
   auto setFloatLiteralType(Type* t) const -> void { floatLiteralType = t; }
+  [[nodiscard]] auto getIntegerLiteralType() const -> Type* { return integerLiteralType; }
+  auto setIntegerLiteralType(Type* t) const -> void { integerLiteralType = t; }
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
