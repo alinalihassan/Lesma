@@ -871,6 +871,8 @@ protected:
    *  libraries (wasmLibrarySignature) and, where only widths differ, call it through a wrapper
    *  that converts the arguments and the result (a variadic function: at each call). */
   static auto adaptExternsToWasmLibraries(llvm::Module& mod) -> void;
+  /** Turns calls of C's `fma` (`math.fma`) into LLVM's fused multiply-add intrinsic. */
+  static auto useFusedMultiplyAddInstruction(llvm::Module& mod) -> void;
   /** The wasm parameter and result types of the function \p name as the runtime libraries
    *  (wasmRuntimeDir) define it; null when they do not. Results are kept for the process. */
   [[nodiscard]] static auto wasmLibrarySignature(llvm::StringRef name)

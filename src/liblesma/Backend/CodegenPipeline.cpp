@@ -1752,7 +1752,35 @@ auto Codegen::markOdrDefinitions(llvm::Module& mod) -> void {
   }
 }
 
+auto Codegen::useFusedMultiplyAddInstruction(llvm::Module& mod) -> void {
+  // C's fma, `math.fma`: LLVM knows its meaning only as the intrinsic, which is one instruction
+  // where the CPU has it and this same library call where it has not.
+  llvm::Function* fma = mod.getFunction("fma");
+  llvm::Type* doubleTy = llvm::Type::getDoubleTy(mod.getContext());
+  if (fma == nullptr || !fma->isDeclaration() ||
+      fma->getFunctionType() !=
+          llvm::FunctionType::get(doubleTy, {doubleTy, doubleTy, doubleTy}, false)) {
+    return;
+  }
+  llvm::Function* intrinsic =
+      llvm::Intrinsic::getOrInsertDeclaration(&mod, llvm::Intrinsic::fma, {doubleTy});
+  for (llvm::User* user : llvm::make_early_inc_range(fma->users())) {
+    if (auto* call = llvm::dyn_cast<llvm::CallInst>(user);
+        call != nullptr && call->getCalledFunction() == fma) {
+      call->setCalledFunction(intrinsic);
+      call->setAttributes(intrinsic->getAttributes());
+    }
+  }
+  if (fma->use_empty()) {
+    fma->eraseFromParent();
+  }
+}
+
 auto Codegen::prepareProgramModules() -> void {
+  useFusedMultiplyAddInstruction(*theModule);
+  for (auto& mod : linkedImports) {
+    useFusedMultiplyAddInstruction(*mod);
+  }
   if (targetMachine->getTargetTriple().isWasm()) {
     // Before the modules are linked or import each other's bodies: all of them then declare a C
     // function with the type its library gives it.
