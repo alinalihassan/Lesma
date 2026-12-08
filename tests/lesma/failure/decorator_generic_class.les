@@ -1,0 +1,9 @@
+// A generic class is not one type a decorator could be called with.
+func registered<T>() {}
+
+@registered
+class Box<T> {
+  var value: T
+}
+
+print(Box<int>(1).value)

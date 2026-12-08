@@ -320,6 +320,10 @@ auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDec
       method->getName() == "deinit") {
     return true;
   }
+  // A decorated method's body is called by what its decorators returned.
+  if (method->getName().starts_with(Parser::UNDECORATED_PREFIX)) {
+    return true;
+  }
   for (const std::string& traitName : classNode->getImplTraitNames()) {
     if (auto it = traitMethodSignatures.find(traitName);
         it != traitMethodSignatures.end() && it->second.contains(method->getName())) {
@@ -375,6 +379,7 @@ auto Typechecker::declareEnumStub(const Enum* node, SymbolTable* outerScope) -> 
   auto enumSymbol = makeSymbol(node->getIdentifier(), enumTypePtr, ValueCategory::TYPE_SYMBOL,
                                ValueDeclarationKind::ENUM, node->getNameSpan());
   enumSymbol->setExported(node->isExported());
+  enumSymbol->setAttributes(node->getAttributes());
   outerScope->insertSymbol(std::move(enumSymbol));
   node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
   return enumTypePtr;
@@ -599,6 +604,7 @@ auto Typechecker::declareClassStub(const Class* node, SymbolTable* outerScope) -
   auto classSymbol = makeSymbol(node->getIdentifier(), classTypePtr, ValueCategory::TYPE_SYMBOL,
                                 ValueDeclarationKind::CLASS, node->getNameSpan());
   classSymbol->setExported(node->isExported());
+  classSymbol->setAttributes(node->getAttributes());
   outerScope->insertSymbol(std::move(classSymbol));
   node->setResolvedSymbol(outerScope->lookupStruct(node->getIdentifier()));
   return classTypePtr;

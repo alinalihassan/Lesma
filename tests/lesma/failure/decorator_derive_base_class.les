@@ -1,0 +1,16 @@
+// A subclass does not know its base class fields while parsing: no `@derive`.
+class Shape {
+  var name: str
+}
+
+@derive(Eq)
+class Circle : Shape {
+  var radius: int
+
+  func new(radius: int) {
+    super.new("circle")
+    self.radius = radius
+  }
+}
+
+print(Circle(1) == Circle(1))

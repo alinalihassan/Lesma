@@ -9,6 +9,7 @@
     "enums",
     "tuples",
     "traits-generics",
+    "decorators",
     "modules",
     "ffi",
     "comments",

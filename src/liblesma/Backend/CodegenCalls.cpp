@@ -495,6 +495,25 @@ auto Codegen::evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const
     storage.push_back(std::move(result));
     argsOut.push_back(storage.back().get());
   }
+  if (call->spreadsLastArgument() && !argsOut.empty()) {
+    // `f(args...)`: the pack's tuple is passed one element per parameter (borrowed, as the
+    // pack's own parameters were).
+    lesma::Value* pack = argsOut.back();
+    argsOut.pop_back();
+    lesma::Type* tuple = pack->getType();
+    if (tuple == nullptr || !tuple->is(BaseType::TY_TUPLE)) {
+      throw CodegenError(call->getSpan(), "`...` forwards a pack, not a {}",
+                         tuple != nullptr ? tuple->toString() : "value");
+    }
+    llvm::Value* aggregate = pack->getLlvmValue();
+    for (size_t i = 0; i < tuple->getFieldCount(); ++i) {
+      lesma::Type* elementType = tuple->getField(i)->type;
+      llvm::Value* element =
+          builder->CreateExtractValue(aggregate, static_cast<unsigned>(i), "pack.element");
+      storage.push_back(std::make_unique<Value>("", elementType, element));
+      argsOut.push_back(storage.back().get());
+    }
+  }
 }
 
 auto Codegen::evaluateCallExplicitTypeArgs(std::unique_ptr<lesma::Value>& result,

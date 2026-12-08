@@ -1,0 +1,11 @@
+// `func(S, A...)` needs the object first: a function without parameters has none.
+func timed<S, A..., R>(f: func(S, A...) -> R) -> func(S, A...) -> R {
+  return f
+}
+
+@timed
+func now() -> int {
+  return 1
+}
+
+print(now())

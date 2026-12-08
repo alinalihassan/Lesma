@@ -23,6 +23,7 @@
 #include "nameof.hpp"
 
 #include "liblesma/AST/ASTVisitor.h"
+#include "liblesma/Common/DeclarationAttributes.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Symbol/Value.h"
 #include "liblesma/Token/TokenType.h"
@@ -296,6 +297,40 @@ public:
   }
 };
 
+/** `@name` / `@name(arguments)` before a function, method, class or enum. */
+struct Decorator {
+  llvm::SMRange span;
+  /** `retry`, or `m.retry` for a function of an imported module. */
+  std::string name;
+  llvm::SMRange nameSpan;
+  std::vector<std::unique_ptr<Expression>> arguments;
+  /** Written with parentheses (`@name()`). */
+  bool hasArgumentList = false;
+};
+
+/** A declaration that takes decorators (FuncDecl, Class, Enum). */
+class Decorated {
+  /** As written. Only the formatter's parse keeps them (Parser::parseWithTrivia): otherwise the
+   *  built-in ones become \c attributes and the others calls (Parser::lowerDecoratedFunction). */
+  std::vector<Decorator> decorators;
+  std::shared_ptr<const DeclarationAttributes> attributes;
+  llvm::SMLoc declarationStart;
+
+public:
+  /** Where the declaration itself starts, after its decorators (`export`, `func`, `class`). */
+  [[nodiscard]] auto getDeclarationStart() const -> llvm::SMLoc { return declarationStart; }
+  auto setDeclarationStart(llvm::SMLoc start) -> void { declarationStart = start; }
+  [[nodiscard]] auto getDecorators() const -> const std::vector<Decorator>& { return decorators; }
+  auto setDecorators(std::vector<Decorator> list) -> void { decorators = std::move(list); }
+  /** Null when no built-in decorator applies. */
+  [[nodiscard]] auto getAttributes() const -> const std::shared_ptr<const DeclarationAttributes>& {
+    return attributes;
+  }
+  auto setAttributes(std::shared_ptr<const DeclarationAttributes> value) -> void {
+    attributes = std::move(value);
+  }
+};
+
 class Literal : public Node<Literal, Expression, ASTKind::Literal> {
   std::string value;
   TokenType type;
@@ -418,6 +453,8 @@ class TypeExpr : public Node<TypeExpr, Expression, ASTKind::TypeExpr> {
   // Function fields
   std::vector<std::unique_ptr<TypeExpr>> params;
   std::unique_ptr<TypeExpr> ret;
+  /** `A...` as the last parameter of a function type or a lambda: the pack's types, spread. */
+  bool spread = false;
 
 public:
   TypeExpr(llvm::SMRange loc, std::string name, TokenType type)
@@ -449,6 +486,24 @@ public:
                                       std::move(arms), std::unique_ptr<TypeExpr>(nullptr));
   }
 
+  /** A copy of the type as written (unresolved), for a parser that needs it twice. */
+  [[nodiscard]] auto clone() const -> std::unique_ptr<TypeExpr> {
+    auto copy = std::make_unique<TypeExpr>(getSpan(), name, type);
+    copy->spread = spread;
+    if (elementType != nullptr) {
+      copy->elementType = elementType->clone();
+    }
+    for (const auto& arg : typeArgs) {
+      copy->typeArgs.push_back(arg->clone());
+    }
+    for (const auto& param : params) {
+      copy->params.push_back(param->clone());
+    }
+    if (ret != nullptr) {
+      copy->ret = ret->clone();
+    }
+    return copy;
+  }
   [[nodiscard]] auto getName() const -> std::string { return name; }
   /** Hands over the type arguments (`int` of `Pair<int>`), for a parser that rebuilds the type. */
   auto takeTypeArgs() -> std::vector<std::unique_ptr<TypeExpr>> { return std::move(typeArgs); }
@@ -467,6 +522,8 @@ public:
     return name.substr(0, angle);
   }
   [[nodiscard]] auto getType() const -> TokenType { return type; }
+  [[nodiscard]] auto isSpread() const -> bool { return spread; }
+  auto markSpread() -> void { spread = true; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getElementType() const -> TypeExpr* { return elementType.get(); }
@@ -476,7 +533,7 @@ public:
 
   auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
       -> std::string override {
-    return name;
+    return spread ? name + "..." : name;
   }
 };
 
@@ -487,6 +544,8 @@ struct GenericParamDecl {
   std::vector<std::string> traitBounds;
   /** Spans for each name in `traitBounds` (same order). */
   std::vector<llvm::SMRange> traitBoundSpans;
+  /** `A...`: a pack, which stands for the types of any number of parameters (a tuple type). */
+  bool isPack = false;
 };
 
 /** `T`, `U` of `<T: A, U>`. */
@@ -513,7 +572,7 @@ struct EnumValueDecl {
   [[nodiscard]] auto getPayloadTypes() const -> NodeList<TypeExpr> { return payloadTypes; }
 };
 
-class Enum : public Node<Enum, Statement, ASTKind::Enum> {
+class Enum : public Node<Enum, Statement, ASTKind::Enum>, public Decorated {
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;
@@ -698,6 +757,9 @@ class VarDecl : public Node<VarDecl, Statement, ASTKind::VarDecl> {
   mutable std::vector<Value*> resolvedSymbols;
   /** The names of `for k, v in xs` (ForIn::getDestructure). */
   bool loopNames = false;
+  /** The hidden variable holding what a function's decorators returned
+   *  (Parser::lowerDecoratedFunction). */
+  bool decoratedFunction = false;
 
 public:
   VarDecl(llvm::SMRange loc, std::vector<std::unique_ptr<Literal>> vars,
@@ -727,6 +789,8 @@ public:
   [[nodiscard]] auto getIsStatic() const -> bool { return isStatic; }
   [[nodiscard]] auto declaresLoopNames() const -> bool { return loopNames; }
   auto setDeclaresLoopNames() -> void { loopNames = true; }
+  [[nodiscard]] auto holdsDecoratedFunction() const -> bool { return decoratedFunction; }
+  auto setHoldsDecoratedFunction() -> void { decoratedFunction = true; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* {
     if (resolvedSymbols.empty()) {
       return nullptr;
@@ -909,7 +973,7 @@ public:
   }
 };
 
-class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl> {
+class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl>, public Decorated {
   std::string name;
   llvm::SMRange nameSpan;
   /** Span of overload tokens only (`+`, `[]`, …), excluding the `operator` keyword; invalid if N/A.
@@ -950,6 +1014,15 @@ public:
         isStatic(methodStatic) {}
 
   [[nodiscard]] auto getName() const -> std::string { return name; }
+  /** The parser turning a decorated function into the hidden one its decorators are given
+   *  (Parser::lowerDecoratedFunction): the declared name, `export`, `private` and `overload`
+   *  belong to the function that takes its place. */
+  auto markDecoratedImplementation(std::string hiddenName) -> void {
+    name = std::move(hiddenName);
+    exported = false;
+    isPrivate = false;
+    declaresOverload = false;
+  }
   [[nodiscard]] auto getNameSpan() const -> llvm::SMRange { return nameSpan; }
   [[nodiscard]] auto getIsPrivate() const -> bool { return isPrivate; }
   [[nodiscard]] auto getDeclaresOverload() const -> bool { return declaresOverload; }
@@ -1167,6 +1240,8 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
    *  the `join()` of a top-level `await`, or a coroutine intrinsic, which such a call may name
    *  outside the standard library. */
   bool fromAsyncSyntax = false;
+  /** `f(a, args...)`: the last argument is a pack, whose values are passed one by one. */
+  bool spreadsLast = false;
   /** `obj.f(x)` where `f` is a field holding a function (not a method): call its value. */
   mutable bool callsFieldValue = false;
   /** `f(x)` where `f` is an optional function narrowed to its function type (`if f is null
@@ -1191,6 +1266,8 @@ public:
         arguments(std::move(arguments)) {}
   [[nodiscard]] auto isFromAsyncSyntax() const -> bool { return fromAsyncSyntax; }
   auto markFromAsyncSyntax() -> void { fromAsyncSyntax = true; }
+  [[nodiscard]] auto spreadsLastArgument() const -> bool { return spreadsLast; }
+  auto markSpreadsLastArgument() -> void { spreadsLast = true; }
 
   [[nodiscard]] auto getName() const -> std::string { return name; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
@@ -1232,7 +1309,8 @@ public:
 
   auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
       -> std::string override {
-    return name + "(" + joinInline(arguments, srcMgr, prefix, isTail) + ")";
+    return name + "(" + joinInline(arguments, srcMgr, prefix, isTail) +
+           (spreadsLast ? "...)" : ")");
   }
 };
 
@@ -1742,7 +1820,7 @@ public:
   }
 };
 
-class Class : public Node<Class, Statement, ASTKind::Class> {
+class Class : public Node<Class, Statement, ASTKind::Class>, public Decorated {
   std::string identifier;
   llvm::SMRange nameSpan;
   std::vector<GenericParamDecl> genericParams;

@@ -1,0 +1,8 @@
+// An enum already compares with `==` and prints its values.
+@derive(Eq)
+enum Color {
+  Red
+  Green
+}
+
+print(Color.Red == Color.Green)

@@ -17,6 +17,7 @@
 #include <llvm/Support/Casting.h>
 
 #include "liblesma/Symbol/Type.h"
+#include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
 
 using namespace lesma;
@@ -247,10 +248,53 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
     return matchFields();
   }
   if (formalTy->is(BaseType::TY_FUNCTION)) {
-    return formalTy->functionGenericSignatureEqual(argTy) && matchFields() &&
-           match(formalTy->getReturnType(), argTy->getReturnType());
+    if (!formalTy->functionGenericSignatureEqual(argTy) ||
+        !match(formalTy->getReturnType(), argTy->getReturnType())) {
+      return false;
+    }
+    if (formalTy->endsInPackSpread() && !argTy->endsInPackSpread()) {
+      return SymbolTable::matchPackFunctionParameters(formalTy, argTy, genericBindings, lookupKind,
+                                                      activePairs);
+    }
+    return matchFields();
   }
   return formalTy->isEqual(argTy);
+}
+
+auto SymbolTable::matchPackFunctionParameters(
+    Type* formalTy, Type* argTy, std::unordered_map<std::string, Type*>& genericBindings,
+    FunctionLookupKind lookupKind, ActivePairs& activePairs) -> bool {
+  std::vector<Field*> const formals = formalTy->getFields();
+  std::vector<Field*> const actuals = argTy->getFields();
+  size_t const fixed = formals.size() - 1U;
+  if (actuals.size() < fixed) {
+    return false;
+  }
+  for (size_t i = 0; i < fixed; ++i) {
+    if (!SymbolTable::matchGenericParameter(formals[i]->type, actuals[i]->type, genericBindings,
+                                            lookupKind, activePairs)) {
+      return false;
+    }
+  }
+  std::vector<Type*> rest;
+  for (size_t i = fixed; i < actuals.size(); ++i) {
+    rest.push_back(actuals[i]->type);
+  }
+  Type* tuple = SymbolTable::scratchPackTuple(rest);
+  std::string const& pack = formals.back()->type->getGenericName();
+  auto [bound, inserted] = genericBindings.try_emplace(pack, tuple);
+  return inserted || bound->second->isEqual(tuple);
+}
+
+auto SymbolTable::scratchPackTuple(const std::vector<Type*>& parameterTypes) -> Type* {
+  thread_local std::vector<std::pair<std::vector<Type*>, std::unique_ptr<Type>>> tuples;
+  for (const auto& [elements, tuple] : tuples) {
+    if (elements == parameterTypes) {
+      return tuple.get();
+    }
+  }
+  tuples.emplace_back(parameterTypes, TypeUtils::makePackTuple(parameterTypes));
+  return tuples.back().second.get();
 }
 
 auto SymbolTable::matchGenericSpecialization(

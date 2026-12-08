@@ -1,0 +1,6 @@
+// A function value taking a pack is called by forwarding one, not with values.
+func wrap<A..., R>(f: func(A...) -> R) -> R {
+  return f(1, 2)
+}
+
+print(wrap(func(x: int, y: int) => x + y))

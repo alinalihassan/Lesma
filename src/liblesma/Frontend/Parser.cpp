@@ -116,6 +116,19 @@ private:
     return std::nullopt;
   }
 
+  [[nodiscard]] static auto asDecorated(const Statement* statement) -> const Decorated* {
+    if (const auto* function = llvm::dyn_cast<FuncDecl>(statement)) {
+      return function;
+    }
+    if (const auto* classNode = llvm::dyn_cast<Class>(statement)) {
+      return classNode;
+    }
+    if (const auto* enumNode = llvm::dyn_cast<Enum>(statement)) {
+      return enumNode;
+    }
+    return nullptr;
+  }
+
   auto attachCompound(Compound* node, unsigned baselineLine) -> void {
     attachStatementList(node->getChildren(), node, baselineLine);
   }
@@ -203,6 +216,16 @@ private:
     unsigned previousEndLine = baselineLine;
     for (Statement* statement : statements) {
       LeadingTriviaBlock block = collectLeadingTrivia(previousEndLine, startLine(statement));
+      // Comments among a declaration's decorators are kept, above them.
+      if (const Decorated* decorated = asDecorated(statement);
+          decorated != nullptr && !decorated->getDecorators().empty()) {
+        LeadingTriviaBlock among = collectLeadingTrivia(
+            startLine(statement), lineOf(srcMgr, decorated->getDeclarationStart()));
+        for (CommentTrivia& comment : among.comments) {
+          comment.blankLinesBefore = 0U;
+          block.comments.push_back(std::move(comment));
+        }
+      }
       statement->setExtraBlankLinesBefore(block.extraBlankLinesBefore);
       statement->setLeadingComments(std::move(block.comments));
       statement->setExtraBlankLinesAfterLeadingComments(block.extraBlankLinesAfterComments);
@@ -540,10 +563,11 @@ auto Parser::recoverFromParserError(const ParserError& err) -> void {
     throw; // not collecting diagnostics: the error the caller caught ends the parse
   }
   pushParserDiagnostic(err.getSpan(), std::string(err.what()));
+  pendingDecorators.clear();
   synchronizeToNextLine();
 }
 
-auto Parser::parseGenericParamList() -> std::vector<GenericParamDecl> {
+auto Parser::parseGenericParamList(bool allowPack) -> std::vector<GenericParamDecl> {
   std::vector<GenericParamDecl> genericParams;
   if (!advanceIfMatchAny<TokenType::LESS>()) {
     return genericParams;
@@ -552,6 +576,20 @@ auto Parser::parseGenericParamList() -> std::vector<GenericParamDecl> {
     auto* name = consume(TokenType::IDENTIFIER);
     GenericParamDecl param{
         .name = name->lexeme, .span = name->span, .traitBounds = {}, .traitBoundSpans = {}};
+    if (advanceIfMatchAny<TokenType::ELLIPSIS>()) {
+      // `A...`: a pack (see GenericParamDecl::isPack).
+      param.isPack = true;
+      param.span = llvm::SMRange{name->getStart(), previous()->getEnd()};
+      if (!allowPack) {
+        error(param.span, "Only a named function takes a pack (`A...`)");
+      }
+      if (std::ranges::any_of(genericParams, &GenericParamDecl::isPack)) {
+        error(param.span, "A function has at most one pack (`A...`)");
+      }
+      if (check(TokenType::COLON)) {
+        error(peek(), "A pack (`A...`) takes no trait bound");
+      }
+    }
     if (advanceIfMatchAny<TokenType::COLON>()) {
       do {
         auto* bound = consume(TokenType::IDENTIFIER);
@@ -606,6 +644,9 @@ auto Parser::joinTypeNames(const std::vector<std::unique_ptr<TypeExpr>>& types,
   for (const auto& type : types) {
     names += (names.empty() ? "" : separator);
     names += type->getName();
+    if (type->isSpread()) {
+      names += "...";
+    }
   }
   return names;
 }
@@ -696,6 +737,17 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
         break;
       }
       params.push_back(parseType());
+      if (advanceIfMatchAny<TokenType::ELLIPSIS>()) {
+        // `func(S, A...) -> R`: the types of a pack, spread (only last).
+        params.back()->markSpread();
+        skipNewlines();
+        advanceIfMatchAny<TokenType::COMMA>();
+        skipNewlines();
+        if (!check(TokenType::RIGHT_PAREN)) {
+          error(previous(), "A pack (`A...`) is the last parameter of a function type");
+        }
+        break;
+      }
       skipNewlines();
       if (!advanceIfMatchAny<TokenType::COMMA>()) {
         break;
@@ -805,6 +857,9 @@ auto Parser::parseTypePrimaryAt(unsigned long& off, unsigned short& pendingTypeA
       if (!parseTypeAt(off, pendingTypeArgClosers)) {
         return false;
       }
+      if (check(TokenType::ELLIPSIS, off)) {
+        off++;
+      }
     } while (check(TokenType::COMMA, off));
     if (!check(TokenType::RIGHT_PAREN, off)) {
       return false;
@@ -895,9 +950,26 @@ auto Parser::parseValueTypeExpr() -> std::unique_ptr<Expression> {
   return makeTypeWithArgs(token->getStart(), token->lexeme, std::move(typeArgs));
 }
 
+auto Parser::parseCallArguments(bool& spread) -> std::vector<std::unique_ptr<Expression>> {
+  std::vector<std::unique_ptr<Expression>> exprs;
+  parseCommaList(TokenType::RIGHT_PAREN, [&] {
+    if (spread) {
+      error(peek(), "A pack (`args...`) is the last argument");
+    }
+    exprs.push_back(parseExpression());
+    spread = advanceIfMatchAny<TokenType::ELLIPSIS>();
+  });
+  return exprs;
+}
+
 auto Parser::parseExpressionList(TokenType close) -> std::vector<std::unique_ptr<Expression>> {
   std::vector<std::unique_ptr<Expression>> exprs;
-  parseCommaList(close, [&] { exprs.push_back(parseExpression()); });
+  parseCommaList(close, [&] {
+    exprs.push_back(parseExpression());
+    if (check(TokenType::ELLIPSIS)) {
+      error(peek(), "`...` forwards a pack, as the last argument of a call");
+    }
+  });
   return exprs;
 }
 
@@ -915,11 +987,17 @@ auto Parser::parseFunctionCall() -> std::unique_ptr<Expression> {
   }
 
   consume(TokenType::LEFT_PAREN);
-  auto params = parseExpressionList(TokenType::RIGHT_PAREN);
+  bool spread = false;
+  auto params = parseCallArguments(spread);
   auto* paren = consume(TokenType::RIGHT_PAREN);
 
-  return std::make_unique<FuncCall>(llvm::SMRange{token->getStart(), paren->span.End},
-                                    token->lexeme, std::move(explicitTypeArgs), std::move(params));
+  auto call =
+      std::make_unique<FuncCall>(llvm::SMRange{token->getStart(), paren->span.End}, token->lexeme,
+                                 std::move(explicitTypeArgs), std::move(params));
+  if (spread) {
+    call->markSpreadsLastArgument();
+  }
+  return call;
 }
 
 auto Parser::parseListLiteral() -> std::unique_ptr<Expression> {
@@ -1139,7 +1217,7 @@ auto Parser::parseLambda() -> std::unique_ptr<Expression> {
     --functionDepth;
   });
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
-  std::vector<std::unique_ptr<Parameter>> parameters = parseParameterList(false).parameters;
+  std::vector<std::unique_ptr<Parameter>> parameters = parseParameterList(false, true).parameters;
 
   std::unique_ptr<TypeExpr> returnType;
   if (advanceIfMatchAny<TokenType::ARROW>()) {
@@ -1237,12 +1315,16 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
     if (check(TokenType::LEFT_PAREN)) {
       llvm::SMLoc const argsStart = peek()->getStart();
       consume(TokenType::LEFT_PAREN);
-      auto args = parseExpressionList(TokenType::RIGHT_PAREN);
+      bool spread = false;
+      auto args = parseCallArguments(spread);
       auto* paren = consume(TokenType::RIGHT_PAREN);
       auto call =
           std::make_unique<FuncCall>(llvm::SMRange{argsStart, paren->getEnd()},
                                      fmt::format("__call_expr_{}", callExpressionCount++),
                                      std::vector<std::unique_ptr<TypeExpr>>{}, std::move(args));
+      if (spread) {
+        call->markSpreadsLastArgument();
+      }
       llvm::SMRange const span{left->getStart(), paren->getEnd()};
       left = std::make_unique<CallExpr>(span, std::move(left), std::move(call));
       continue;
@@ -1753,6 +1835,16 @@ auto Parser::parseDefer() -> std::unique_ptr<Statement> {
 auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   skipNewlines();
 
+  if (check(TokenType::AT)) {
+    Token* atSign = peek();
+    pendingDecorators = parseDecorators();
+    if (!isTopLevel ||
+        !(checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT>() ||
+          atFunctionDeclaration())) {
+      error(atSign, "Decorators go before a function, a method, a class or an enum");
+    }
+  }
+
   if ((checkAny<TokenType::FUNC, TokenType::IMPORT, TokenType::CLASS, TokenType::ENUM,
                 TokenType::TYPE, TokenType::TRAIT, TokenType::EXPORT>() ||
        atFunctionDeclaration()) &&
@@ -1876,12 +1968,17 @@ auto Parser::parseBlock(std::unique_ptr<Expression>* tailExpr) -> std::unique_pt
                                     std::move(statements));
 }
 
-auto Parser::parseParameterList(bool allowVarargsEllipsis) -> ParameterListParseResult {
+auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
+    -> ParameterListParseResult {
   ParameterListParseResult result;
   consume(TokenType::LEFT_PAREN);
+  bool takesPack = false;
   parseCommaList(TokenType::RIGHT_PAREN, [&] {
     if (result.varargs) {
       error(peek(), "Varargs should be the last parameter");
+    }
+    if (takesPack) {
+      error(peek(), "A pack parameter (`args: A...`) is the last parameter");
     }
     if (allowVarargsEllipsis && advanceIfMatchAny<TokenType::ELLIPSIS>()) {
       result.varargs = true;
@@ -1892,6 +1989,17 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis) -> ParameterListParse
     auto* paramIdent = consume(TokenType::IDENTIFIER);
     if (advanceIfMatchAny<TokenType::COLON>()) {
       type = parseType();
+      if (advanceIfMatchAny<TokenType::ELLIPSIS>()) {
+        // `args: A...`: the rest of the arguments, as one value of the pack's tuple type.
+        if (!allowPack) {
+          error(previous(), "A pack parameter (`args: A...`) is only allowed on a lambda");
+        }
+        type->markSpread();
+        takesPack = true;
+        if (check(TokenType::EQUAL)) {
+          error(peek(), "A pack parameter has no default value");
+        }
+      }
     }
     if (advanceIfMatchAny<TokenType::EQUAL>()) {
       skipNewlines();
@@ -1917,7 +2025,14 @@ auto Parser::parseReturnTypeOrVoid() -> std::unique_ptr<TypeExpr> {
 
 auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInheritanceOverload,
                                       bool methodIsStatic) -> std::unique_ptr<Statement> {
+  std::vector<Decorator> decorators = takeDecorators();
   auto loc = isExported ? previous()->span : peek()->span;
+  llvm::SMLoc const declarationStart = loc.Start;
+  if (!decorators.empty()) {
+    loc.Start = decorators.front().span.Start;
+  }
+  // The class or enum the function is a method of (the body below is parsed outside it).
+  std::string const ownerType = inClass || inEnum ? enclosingTypeName : std::string{};
   if (methodIsStatic && !inClass && !inEnum) {
     error(peek(), "`static func` is only allowed inside class or enum bodies");
   }
@@ -1947,6 +2062,9 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   }
   if (externFunc && (inClass || inEnum)) {
     error(previous(), "Extern functions are not allowed in class or enum definitions.");
+  }
+  if (externFunc && !decorators.empty()) {
+    error(decorators.front().span, "An extern function takes no decorators");
   }
 
   std::string functionName;
@@ -1996,7 +2114,7 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     functionName = nameTok->lexeme;
     functionNameSpan = nameTok->span;
   }
-  std::vector<GenericParamDecl> genericParams = parseGenericParamList();
+  std::vector<GenericParamDecl> genericParams = parseGenericParamList(true);
 
   auto [parameters, varargs] = parseParameterList(externFunc);
 
@@ -2085,15 +2203,31 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
       false, funcExported, methodIsPrivate, declaresInheritanceOverload, methodIsStatic);
   if (skipBody) {
     decl->markBodySkipped();
-    return decl;
-  }
-  if (asyncFunc && keepSourceSyntax) {
+  } else if (asyncFunc && keepSourceSyntax) {
     decl->markAsync();
-  }
-  if (lowerAsync) {
+  } else if (lowerAsync) {
     decl->markCoroutine();
   }
-  return decl;
+  if (keepSourceSyntax) {
+    decl->setDecorators(std::move(decorators));
+    decl->setDeclarationStart(declarationStart);
+    return decl;
+  }
+  if (decorators.empty()) {
+    return decl;
+  }
+  bool const returnsValue = asyncFunc || decl->getReturnType()->getType() != TokenType::VOID_TYPE;
+  auto attributes = takeBuiltinDecorators(
+      decorators, ownerType.empty() ? DecoratorTarget::FUNCTION : DecoratorTarget::METHOD,
+      returnsValue, nullptr);
+  if (asyncFunc && attributes != nullptr && attributes->inlineHint != InlineHint::NONE) {
+    error(loc, "An async function cannot be `@inline` or `@noinline`");
+  }
+  decl->setAttributes(std::move(attributes));
+  if (decorators.empty()) {
+    return decl;
+  }
+  return lowerDecoratedFunction(std::move(decl), std::move(decorators), ownerType);
 }
 
 auto Parser::atFunctionDeclaration() -> bool {
@@ -2192,6 +2326,13 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
       !atFunctionDeclaration()) {
     error(peek(), "Can only export functions, classes, enums, traits, type aliases, variables, "
                   "and names already in scope (`export Name`)");
+  }
+
+  if (!pendingDecorators.empty() &&
+      !(checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM>() ||
+        atFunctionDeclaration())) {
+    error(pendingDecorators.front().span,
+          "Decorators go before a function, a method, a class or an enum");
   }
 
   isExported = true;
@@ -2305,10 +2446,16 @@ auto Parser::parseTypeAlias() -> std::unique_ptr<Statement> {
 }
 
 auto Parser::parseClass() -> std::unique_ptr<Statement> {
+  std::vector<Decorator> decorators = takeDecorators();
   auto loc = peek()->span;
+  llvm::SMLoc const declarationStart = loc.Start;
+  if (!decorators.empty()) {
+    loc.Start = decorators.front().span.Start;
+  }
   consume(TokenType::CLASS);
 
   auto* token = consume(TokenType::IDENTIFIER);
+  enclosingTypeName = token->lexeme;
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
   std::unique_ptr<TypeExpr> baseType;
   llvm::SMRange baseTypeSpan;
@@ -2357,7 +2504,8 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
   while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
     try {
       if (checkAny<TokenType::PRIVATE, TokenType::OVERLOAD, TokenType::STATIC, TokenType::LET,
-                   TokenType::VAR, TokenType::FUNC, TokenType::ASYNC>()) {
+                   TokenType::VAR, TokenType::FUNC, TokenType::ASYNC, TokenType::AT>()) {
+        std::vector<Decorator> memberDecorators = parseDecorators();
         bool memberPrivate = false;
         bool inheritanceOverload = false;
         bool memberStatic = false;
@@ -2393,13 +2541,23 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
           if (inheritanceOverload) {
             error(peek(), "`overload` is not valid on class fields");
           }
+          if (!memberDecorators.empty()) {
+            error(memberDecorators.front().span, "A field takes no decorators");
+          }
           for (auto& field : parseClassFields(memberPrivate, memberStatic)) {
             fields.push_back(std::move(field));
           }
         } else if (atFunctionDeclaration()) {
           // Never an extern declaration: those are rejected inside a class.
+          pendingDecorators = std::move(memberDecorators);
           methods.push_back(llvm::cast<FuncDecl>(
               parseFunctionDeclaration(memberPrivate, inheritanceOverload, memberStatic)));
+          for (auto& method : trailingMethods) {
+            methods.push_back(std::move(method));
+          }
+          trailingMethods.clear();
+        } else if (!memberDecorators.empty()) {
+          error(peek(), "Expected a method after its decorators");
         } else {
           error(peek(), "Expected field or method after `private` / `overload` / `static`");
         }
@@ -2414,10 +2572,31 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
   inGenericTypeBody = savedInGenericTypeBody;
 
   auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
-  return std::make_unique<Class>(
+  std::shared_ptr<const DeclarationAttributes> attributes;
+  if (!keepSourceSyntax && !decorators.empty()) {
+    DerivedTraits derived;
+    attributes = takeBuiltinDecorators(decorators, DecoratorTarget::CLASS, false, &derived);
+    if ((derived.eq || derived.display) && baseType != nullptr) {
+      error(derived.eq ? derived.eqSpan : derived.displaySpan,
+            "`@derive` is for a class without a base class");
+    }
+    deriveClassMethods(derived, token->lexeme, genericParams, fields, methods);
+    if (derived.display && std::ranges::find(implTraitNames, "Display") == implTraitNames.end()) {
+      implTraitNames.emplace_back("Display");
+      implTraitSpans.push_back(derived.displaySpan);
+      implTraitTypeArgs.emplace_back();
+    }
+    lowerTypeDecorators(std::move(decorators), token->lexeme, token->span, !genericParams.empty());
+    decorators.clear();
+  }
+  auto declaration = std::make_unique<Class>(
       llvm::SMRange{loc.Start, endLoc}, token->lexeme, token->span, std::move(genericParams),
       std::move(implTraitNames), std::move(implTraitSpans), std::move(implTraitTypeArgs),
       std::move(baseType), baseTypeSpan, std::move(fields), std::move(methods), isExported);
+  declaration->setDecorators(std::move(decorators));
+  declaration->setDeclarationStart(declarationStart);
+  declaration->setAttributes(std::move(attributes));
+  return declaration;
 }
 
 auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
@@ -2476,10 +2655,16 @@ auto Parser::parseTrait() -> std::unique_ptr<Statement> {
 }
 
 auto Parser::parseEnum() -> std::unique_ptr<Statement> {
+  std::vector<Decorator> decorators = takeDecorators();
   auto loc = peek()->span;
+  llvm::SMLoc const declarationStart = loc.Start;
+  if (!decorators.empty()) {
+    loc.Start = decorators.front().span.Start;
+  }
   consume(TokenType::ENUM);
 
   auto* token = consume(TokenType::IDENTIFIER);
+  enclosingTypeName = token->lexeme;
   std::vector<GenericParamDecl> genericParams = parseGenericParamList();
   skipNewlines();
   consume(TokenType::LEFT_BRACE);
@@ -2496,11 +2681,21 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
       if (checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
         break;
       }
+      if (check(TokenType::AT)) {
+        pendingDecorators = parseDecorators();
+        if (!check(TokenType::STATIC) && !check(TokenType::FUNC)) {
+          error(peek(), "Expected a method after its decorators");
+        }
+      }
       if (check(TokenType::STATIC) || check(TokenType::FUNC)) {
         bool const methodStatic = advanceIfMatchAny<TokenType::STATIC>();
         // Never an extern declaration: those are rejected inside an enum.
         methods.push_back(
             llvm::cast<FuncDecl>(parseFunctionDeclaration(false, false, methodStatic)));
+        for (auto& method : trailingMethods) {
+          methods.push_back(std::move(method));
+        }
+        trailingMethods.clear();
         continue;
       }
       auto* valueToken = consume(TokenType::IDENTIFIER);
@@ -2524,9 +2719,19 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
   inGenericTypeBody = savedInGenericTypeBody;
 
   auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
-  return std::make_unique<Enum>(llvm::SMRange{loc.Start, endLoc}, token->lexeme, token->span,
-                                std::move(genericParams), std::move(values), std::move(methods),
-                                isExported);
+  std::shared_ptr<const DeclarationAttributes> attributes;
+  if (!keepSourceSyntax && !decorators.empty()) {
+    attributes = takeBuiltinDecorators(decorators, DecoratorTarget::ENUM, false, nullptr);
+    lowerTypeDecorators(std::move(decorators), token->lexeme, token->span, !genericParams.empty());
+    decorators.clear();
+  }
+  auto declaration = std::make_unique<Enum>(llvm::SMRange{loc.Start, endLoc}, token->lexeme,
+                                            token->span, std::move(genericParams),
+                                            std::move(values), std::move(methods), isExported);
+  declaration->setDecorators(std::move(decorators));
+  declaration->setDeclarationStart(declarationStart);
+  declaration->setAttributes(std::move(attributes));
+  return declaration;
 }
 
 auto Parser::parseCompound() -> std::unique_ptr<Compound> {
@@ -2545,6 +2750,11 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
         advance();
       }
     }
+    // What a decorated declaration adds after itself (see lowerDecoratedFunction).
+    for (auto& trailing : trailingStatements) {
+      statements.push_back(std::move(trailing));
+    }
+    trailingStatements.clear();
   }
   if (usesAsync) {
     // Async functions start threads through the `thread` module, under a name of its own.

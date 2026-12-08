@@ -91,6 +91,17 @@ auto Codegen::builtinTypeSpec(TokenType token) -> std::optional<BuiltinTypeSpec>
 
 auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
+  if (node->isSpread()) {
+    // `A...`: the tuple the pack is bound to in a specialization (FUNC_TYPE takes its
+    // elements), else the spread itself.
+    if (auto bound = currentGenericTypes.find(node->getLookupName());
+        bound != currentGenericTypes.end() && bound->second != nullptr &&
+        bound->second->is(BaseType::TY_TUPLE)) {
+      getOrCreateLlvmType(bound->second);
+      return std::make_unique<Value>(bound->second);
+    }
+    return std::make_unique<Value>(cacheType(TypeUtils::makePackSpread(node->getLookupName())));
+  }
   // Primitive types are interned, so they outlive `result`: setReturnType and similar store raw
   // Type* pointers.
   if (auto builtin = builtinTypeSpec(node->getType()); builtin.has_value()) {
@@ -118,6 +129,15 @@ auto Codegen::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
     std::vector<llvm::Type*> paramLLVMTypes;
     for (auto* paramType : node->getParams()) {
       result = paramType->accept(*this);
+      if (paramType->isSpread() && result->getType()->is(BaseType::TY_TUPLE)) {
+        for (lesma::Type* packParam : packParameterTypes(result->getType())) {
+          paramLLVMTypes.push_back(getValueLlvmType(packParam));
+          paramTypes.push_back(packParam);
+          fields.push_back(
+              std::make_unique<Field>(TypeUtils::packParameterName("", fields.size()), packParam));
+        }
+        continue;
+      }
       // Class parameters are passed by pointer (Typechecker FUNC_TYPE does the same).
       lesma::Type* paramTy = wrapNominalReturnAsPointer(result->getType());
       paramLLVMTypes.push_back(getValueLlvmType(paramTy));

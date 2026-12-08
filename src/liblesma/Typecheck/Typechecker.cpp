@@ -851,6 +851,12 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
     Type* initType = result->getType();
     if (declType != nullptr) {
       if (!isLosslesslyAssignableTo(initType, declType)) {
+        if (node->holdsDecoratedFunction()) {
+          throw TypeCheckError(node->getSpan(),
+                               "A decorator returns a function of the type it is given: {} "
+                               "here, not {}",
+                               callDiagnosticTypeName(declType), callDiagnosticTypeName(initType));
+        }
         throw TypeCheckError(node->getSpan(),
                              "Variable initializer type {} is not assignable "
                              "to declared type {}{}",
@@ -1124,7 +1130,9 @@ auto Typechecker::enterGenericParamScope(const std::vector<GenericParamDecl>& ge
     -> SymbolTable* {
   scope = scope->createChildBlock();
   for (const GenericParamDecl& param : genericParams) {
-    currentGenericTypes[param.name] = cacheType(std::make_unique<Type>(param.name));
+    auto placeholder = std::make_unique<Type>(param.name);
+    placeholder->setPack(param.isPack);
+    currentGenericTypes[param.name] = cacheType(std::move(placeholder));
   }
   insertGenericParamSymbols(scope, genericParams, currentGenericTypes, mainFilePath);
   return scope;
@@ -1288,6 +1296,7 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
       funcSymbol->setMemberDeclaredInClass(memberOwner);
     }
     funcSymbol->setStaticMethod(node->getIsStatic());
+    funcSymbol->setAttributes(node->getAttributes());
     funcSymbol->setDeclarationSpan(node->getNameSpan());
     funcSymbol->setDeclarationFilePath(mainFilePath);
     node->setResolvedSymbol(funcSymbol);
@@ -1808,7 +1817,9 @@ auto Typechecker::visit(const UnimplementedStatement* node) -> std::unique_ptr<l
 }
 
 auto Typechecker::visit(const ExpressionStatement* node) -> std::unique_ptr<lesma::Value> {
-  return node->getExpression()->accept(*this);
+  auto value = node->getExpression()->accept(*this);
+  noteUnusedResult(node);
+  return value;
 }
 
 auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value> {
@@ -1832,6 +1843,13 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
     if (param->type != nullptr) {
       result = param->type->accept(*this);
       paramType = typeAsPtrIfClassForOverload(result->getType());
+    }
+    if (paramType != nullptr && paramType->isPackSpread()) {
+      // `args: A...`: the lambda takes the pack's parameters; in its body `args` is their tuple.
+      auto pack = currentGenericTypes.find(paramType->getGenericName());
+      paramTypes.push_back(pack != currentGenericTypes.end() ? pack->second : paramType);
+      paramFields.push_back(std::make_unique<Field>(param->name, paramType));
+      continue;
     }
     if (param->defaultVal == nullptr) {
       paramTypes.push_back(paramType);
@@ -2794,6 +2812,7 @@ auto Typechecker::visitIdentifier(const Literal* node) -> std::unique_ptr<lesma:
   checkLambdaSelfReferenceUse(sym, name, node->getSpan());
   Value* resolved = lambdaCaptureShadowFor(sym, name, node->getSpan());
   markValueRead(sym);
+  noteDeprecatedUse(node->getSpan(), sym);
   node->setResolvedSymbol(resolved != nullptr ? resolved : sym);
   auto result = std::make_unique<Value>(resolved != nullptr ? *resolved : *sym);
   if (Type* narrowed = lookupUnionNarrowedType(node)) {

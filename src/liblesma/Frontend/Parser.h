@@ -80,6 +80,14 @@ public:
   static constexpr std::string_view PARALLEL_VALUE_PREFIX = "__value";
   /** The variable holding an async function's task. */
   static constexpr std::string_view ASYNC_TASK_NAME = "__task";
+  /** What the hidden name of a decorated function's own body starts with. */
+  static constexpr std::string_view UNDECORATED_PREFIX = "__undecorated_";
+  /** What the hidden name of the variable holding what its decorators returned starts with. */
+  static constexpr std::string_view DECORATED_PREFIX = "__decorated_";
+  /** The prelude function a decorated function calls when its decorators have not run yet. */
+  static constexpr std::string_view DECORATORS_NOT_RUN_NAME = "__decoratorsNotRun";
+  /** The prelude function `@derive(Display)` writes a field with (strings quoted). */
+  static constexpr std::string_view DISPLAY_ELEMENT_NAME = "__display_element";
 
 private:
   auto peek() -> Token* { return tokens[index]; }
@@ -154,6 +162,17 @@ private:
   /** Declarations split off the statement just parsed (`var a, b: int`), which the statement
    *  loops add after it. */
   std::vector<std::unique_ptr<VarDecl>> splitDeclarations;
+  /** The decorators just parsed, which the declaration after them takes (takeDecorators). */
+  std::vector<Decorator> pendingDecorators;
+  /** Statements a declaration adds after itself (a decorated function's hidden function and the
+   *  variable holding what its decorators returned), which the statement loops add after it. */
+  std::vector<std::unique_ptr<Statement>> trailingStatements;
+  /** Methods a decorated method adds to its class or enum (its hidden implementation). */
+  std::vector<std::unique_ptr<FuncDecl>> trailingMethods;
+  /** Decorated functions so far: each one's hidden names end in its number. */
+  unsigned decoratedFunctionCount = 0;
+  /** The class or enum whose members are being parsed. */
+  std::string enclosingTypeName;
   /** Function bodies (declarations and lambdas) the parser is inside. */
   unsigned functionDepth = 0;
   /** Directly inside the body of an `async func` (not a lambda in it): `await` suspends. */
@@ -212,20 +231,72 @@ private:
   };
   /// Parses `(` … `)`. When `allowVarargsEllipsis` is true, `...` is accepted as a trailing
   /// varargs marker.
-  auto parseParameterList(bool allowVarargsEllipsis) -> ParameterListParseResult;
+  /// With \p allowPack (a lambda), the last parameter may be a pack: `args: A...`.
+  auto parseParameterList(bool allowVarargsEllipsis, bool allowPack = false)
+      -> ParameterListParseResult;
   /** `-> T`, or a `void` type (at the token before) when there is no arrow. */
   auto parseReturnTypeOrVoid() -> std::unique_ptr<TypeExpr>;
 
   auto parseFunctionDeclaration(bool methodIsPrivate = false,
                                 bool declaresInheritanceOverload = false,
                                 bool methodIsStatic = false) -> std::unique_ptr<Statement>;
+
+  // Decorators (ParserDecorators.cpp).
+  enum class DecoratorTarget : std::uint8_t { FUNCTION, METHOD, CLASS, ENUM };
+  /** What `@derive(...)` asks for, and where each name is written. */
+  struct DerivedTraits {
+    bool eq = false;
+    bool display = false;
+    llvm::SMRange eqSpan;
+    llvm::SMRange displaySpan;
+  };
+  /** `@name`, `@m.name(arguments)`, ...: the decorators before a declaration, one per line or on
+   *  its line. */
+  auto parseDecorators() -> std::vector<Decorator>;
+  /** The decorators of the declaration being parsed. */
+  auto takeDecorators() -> std::vector<Decorator>;
+  [[nodiscard]] static auto isBuiltinDecorator(std::string_view name) -> bool;
+  /** The message of `@deprecated("...")` / `@mustUse("...")`: one optional string literal. */
+  auto decoratorMessage(const Decorator& decorator) -> std::string;
+  /** Removes the built-in decorators from \p decorators and returns what they say (null when
+   *  there is none); `@derive`'s names go to \p derived. What is left are functions to call. */
+  auto takeBuiltinDecorators(std::vector<Decorator>& decorators, DecoratorTarget target,
+                             bool returnsValue, DerivedTraits* derived)
+      -> std::shared_ptr<const DeclarationAttributes>;
+  /** `name(first, arguments...)` (`m.name(...)` for a module's function), with \p typeArgs. */
+  auto decoratorCall(Decorator& decorator, std::unique_ptr<Expression> first,
+                     std::vector<std::unique_ptr<TypeExpr>> typeArgs)
+      -> std::unique_ptr<Expression>;
+  /** `@a @b(x) func f(p: P) -> R { body }` is
+   *    func f(p: P) -> R { return __decorated_f_0(p) }       (returned; checks they have run)
+   *    func __undecorated_f_0(p: P) -> R { body }
+   *    let __decorated_f_0: func(P) -> R = a(b(__undecorated_f_0, x))
+   *  the last two added after the declaration (a method's hidden one to its class, and its
+   *  decorators get a function taking the object first). */
+  auto lowerDecoratedFunction(std::unique_ptr<FuncDecl> original, std::vector<Decorator> decorators,
+                              const std::string& ownerType) -> std::unique_ptr<FuncDecl>;
+  /** `@a("x") class C` / `enum C`: `a<C>("x")` after the declaration. */
+  auto lowerTypeDecorators(std::vector<Decorator> decorators, const std::string& typeName,
+                           llvm::SMRange nameSpan, bool isGeneric) -> void;
+  /** The methods `@derive(Eq, Display)` gives a class: `==` and `str()` over its fields. */
+  auto deriveClassMethods(const DerivedTraits& derived, const std::string& className,
+                          const std::vector<GenericParamDecl>& genericParams,
+                          const std::vector<std::unique_ptr<VarDecl>>& fields,
+                          std::vector<std::unique_ptr<FuncDecl>>& methods) -> void;
+  [[nodiscard]] static auto identifier(llvm::SMRange span, std::string name)
+      -> std::unique_ptr<Expression>;
+  /** `object.field` */
+  [[nodiscard]] static auto fieldOf(llvm::SMRange span, std::string object, std::string field)
+      -> std::unique_ptr<Expression>;
+
   auto parseExport() -> std::unique_ptr<Statement>;
   auto parseReExport(Token const* exportToken) -> std::unique_ptr<Statement>;
   auto parseImport() -> std::unique_ptr<Statement>;
   auto parseTypeAlias() -> std::unique_ptr<Statement>;
   auto parseClass() -> std::unique_ptr<Statement>;
   auto parseTrait() -> std::unique_ptr<Statement>;
-  auto parseGenericParamList() -> std::vector<GenericParamDecl>;
+  /** `<T, U: Bound>`; with \p allowPack (a named function) also a pack `A...`. */
+  auto parseGenericParamList(bool allowPack = false) -> std::vector<GenericParamDecl>;
   auto parseIgnoredTypeArgList() -> void;
   auto parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl>;
   auto parseEnum() -> std::unique_ptr<Statement>;
@@ -287,6 +358,8 @@ private:
   auto parseStringInterpolation() -> std::unique_ptr<Expression>;
   auto parseLambda() -> std::unique_ptr<Expression>;
   auto parseFunctionCall() -> std::unique_ptr<Expression>;
+  /** A call's arguments, up to (not including) `)`; \p spread when the last one is `args...`. */
+  auto parseCallArguments(bool& spread) -> std::vector<std::unique_ptr<Expression>>;
   /** Comma-separated expressions up to (not including) \p close. */
   auto parseExpressionList(TokenType close) -> std::vector<std::unique_ptr<Expression>>;
   auto parseListLiteral() -> std::unique_ptr<Expression>;

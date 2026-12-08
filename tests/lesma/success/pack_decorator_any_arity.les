@@ -1,0 +1,89 @@
+// One decorator with a pack (`A...`) fits functions of any parameters and any result.
+var log: list<str> = []
+
+func announced<A..., R>(f: func(A...) -> R, label: str) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    log.push(label)
+    return f(args...)
+  }
+}
+
+@announced("now")
+func now() -> int {
+  return 7
+}
+
+@announced("one")
+func one(text: str) -> str {
+  return text + "!"
+}
+
+@announced("sum")
+func sum(a: int, b: int, c: int = 10) -> int {
+  return a + b + c
+}
+
+@announced("pair")
+func pair(a: int, b: str) -> (int, str) {
+  return (a, b)
+}
+
+@announced("hello")
+func hello(name: str) {
+  log.push("hello ${name}")
+}
+
+@announced("int")
+func describe(value: int) -> str {
+  return "int ${value}"
+}
+
+@announced("str")
+func describe(value: str) -> str {
+  return "str ${value}"
+}
+
+@announced("apply")
+func apply(f: func(int) -> int, x: int) -> int {
+  return f(x)
+}
+
+@announced("later")
+async func later(x: int) -> int {
+  return x * 2
+}
+
+if now() != 7 or one("a") != "a!" or sum(1, 2) != 13 or sum(1, 2, 3) != 6 {
+  exit(1)
+}
+let n, s = pair(1, "x")
+if n != 1 or s != "x" {
+  exit(2)
+}
+hello("Ada")
+if describe(1) != "int 1" or describe("b") != "str b" {
+  exit(3)
+}
+if apply(func(v: int) => v + 1, 4) != 5 {
+  exit(4)
+}
+if await later(3) != 6 {
+  exit(5)
+}
+let want = [
+  "now",
+  "one",
+  "sum",
+  "sum",
+  "pair",
+  "hello",
+  "hello Ada",
+  "int",
+  "str",
+  "apply",
+  "later",
+]
+if log != want {
+  print(log)
+  exit(6)
+}

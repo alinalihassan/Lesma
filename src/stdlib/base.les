@@ -1699,14 +1699,25 @@ export func print<T: Display>(value: T) {
   print(value.str())
 }
 
-/** An element's text in `list.str()` and `dict.str()`: a string quoted, `"` and `\` escaped. */
-func __display_element(text: str) -> str {
+/**
+ * An element's text in `list.str()` and `dict.str()`, and a field's in the `str()` that
+ * `@derive(Display)` writes (hence exported): a string quoted, `"` and `\` escaped.
+ */
+export func __display_element(text: str) -> str {
   return text.__quoted()
 }
 
-/** An element's text in `list.str()` and `dict.str()`: as string interpolation writes it. */
-func __display_element<T>(value: T) -> str {
+/** Any other element's or field's text: as string interpolation writes it. */
+export func __display_element<T>(value: T) -> str {
   return "${value}"
+}
+
+/**
+ * What a function with decorators calls when the program has not reached its declaration yet:
+ * its decorators run there, so there is nothing to call before.
+ */
+export func __decoratorsNotRun(name: str) {
+  runtimeError("${name} was called before its decorators ran: they run where it is declared")
 }
 
 /**

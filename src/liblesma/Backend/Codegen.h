@@ -1316,6 +1316,10 @@ protected:
   /** Name, spill and bind \p f's arguments; \p params name those from \p firstParamArg on.
    *  \p retypeExisting gives a typecheck symbol the lowered parameter type. \p leadingArgs:
    *  arguments before the first field's (a closure environment). */
+  /** `args: A...` in a lambda of a specialization: its trailing parameters \p packArgs, gathered
+   *  into the tuple the pack is bound to, which the body knows as `args`. */
+  auto bindLambdaPackParameter(llvm::Function* f, llvm::SMRange span, const Field* packField,
+                               const std::vector<llvm::Argument*>& packArgs) -> void;
   auto bindFunctionParameters(llvm::Function* f, lesma::Value* value, llvm::SMRange declSpan,
                               const std::vector<Parameter*>& params, unsigned firstParamArg,
                               bool retypeExisting, unsigned leadingArgs = 0U) -> void;
@@ -1758,6 +1762,11 @@ protected:
   [[nodiscard]] auto classTypeDeclaresIterable(lesma::Type* classTy) const -> bool;
 
   // Cache a type to keep it alive - returns raw pointer to the cached type
+  /** The parameter types a function takes for a pack bound to \p tuple (objects as `*C`). */
+  auto packParameterTypes(lesma::Type* tuple) -> std::vector<lesma::Type*> {
+    return TypeUtils::packParameterTypes(
+        tuple, [this](lesma::Type* cls) { return types.pointerTo(cls, builder->getPtrTy()); });
+  }
   auto cacheType(std::unique_ptr<lesma::Type> type) -> lesma::Type* {
     typeCache.push_back(std::move(type));
     return typeCache.back().get();

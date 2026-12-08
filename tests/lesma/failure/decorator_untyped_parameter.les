@@ -1,0 +1,11 @@
+// The decorators need the function's type, so its parameters are typed.
+func same(f: func(int) -> int) -> func(int) -> int {
+  return f
+}
+
+@same
+func plusOne(n = 1) -> int {
+  return n + 1
+}
+
+print(plusOne())

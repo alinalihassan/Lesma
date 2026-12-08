@@ -1,0 +1,7 @@
+// `@inline` takes no arguments.
+@inline(true)
+func one() -> int {
+  return 1
+}
+
+print(one())

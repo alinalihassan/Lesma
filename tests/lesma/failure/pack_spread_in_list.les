@@ -1,0 +1,8 @@
+// `...` only ends the arguments of a call.
+func wrap<A..., R>(f: func(A...) -> R) -> func(A...) -> list<int> {
+  return func(args: A...) -> list<int> {
+    return [args...]
+  }
+}
+
+print(wrap(func(x: int) => x)(1))

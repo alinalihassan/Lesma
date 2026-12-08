@@ -1,0 +1,7 @@
+// Only `Eq` and `Display` are derived.
+@derive(Hash)
+class Point {
+  var x: int
+}
+
+print(Point(1).x)

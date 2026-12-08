@@ -1,0 +1,16 @@
+// A method's decorator is given a function that takes the object first.
+func logged(f: func(int) -> int) -> func(int) -> int {
+  return f
+}
+
+class Counter {
+  var count = 0
+
+  @logged
+  func add(n: int) -> int {
+    self.count += n
+    return self.count
+  }
+}
+
+print(Counter().add(1))

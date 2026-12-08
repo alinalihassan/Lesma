@@ -1,0 +1,6 @@
+// A pack is the last parameter of a function type.
+func wrap<A..., R>(f: func(A..., int) -> R) -> int {
+  return 1
+}
+
+print(wrap(func(x: int) => x))

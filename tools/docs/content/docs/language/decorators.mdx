@@ -1,0 +1,356 @@
+---
+title: Decorators
+description: Put `@name` above a function, method, class or enum to wrap it in your own function, register it, or tell the compiler something about it.
+---
+
+A decorator is a line starting with `@` above a declaration. This page covers the two kinds: your own functions, which wrap or register what they decorate, and the built-in ones (`@deprecated`, `@mustUse`, `@inline`, `@noinline`, `@derive`), which tell the compiler something about it.
+
+## Decorating a function
+
+A function decorator is an ordinary function. It takes the function declared under it and returns the function that is called in its place:
+
+```les
+func logged(f: func(int, int) -> int) -> func(int, int) -> int {
+  return func(a: int, b: int) -> int {
+    let result = f(a, b)
+    print("called with ${a} and ${b}: ${result}")
+    return result
+  }
+}
+
+@logged
+func add(a: int, b: int) -> int {
+  return a + b
+}
+
+print(add(2, 3))
+```
+
+```text
+called with 2 and 3: 5
+5
+```
+
+A decorator returns a function of the type it was given, so `add` is still a `func(int, int) -> int` for everyone who calls it. Returning another type is an error at the decorator:
+
+```text
+A decorator returns a function of the type it is given: func(int) -> int here, not func(int) -> str
+```
+
+### One decorator for every function
+
+`logged` only fits functions of two `int`s. To write one that fits any function, make it generic over the function's parameters with a [pack](/docs/language/traits-generics#packs): `A...` stands for any number of parameter types, and `R` for any result (`void` too).
+
+```les
+func announced<A..., R>(f: func(A...) -> R, label: str) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    print("-- ${label} --")
+    return f(args...)
+  }
+}
+
+@announced("add")
+func add(a: int, b: int) -> int {
+  return a + b
+}
+
+@announced("greet")
+func greet(name: str) {
+  print("Hello, ${name}!")
+}
+
+@announced("answer")
+func answer() -> int {
+  return 42
+}
+
+print(add(2, 3))
+greet("Ada")
+print(answer())
+```
+
+```text
+-- add --
+5
+-- greet --
+Hello, Ada!
+-- answer --
+42
+```
+
+`args: A...` takes the arguments of a call, whatever they are, and `f(args...)` passes them on. Inside the wrapper, `args` is one value: a [tuple](/docs/language/tuples) of the arguments, so it can be kept, compared or used as a key. Calls the function makes to itself go through the decorator too, which is what makes this cache work:
+
+```les
+func memoize<A..., R>(f: func(A...) -> R) -> func(A...) -> R {
+  var cache: dict<A, R> = {}
+  return func(args: A...) -> R {
+    if not cache.has(args) {
+      cache[args] = f(args...)
+    }
+    return cache[args]
+  }
+}
+
+@memoize
+func fib(n: int) -> int {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+@memoize
+func paths(rows: int, cols: int) -> int {
+  if rows == 0 or cols == 0 {
+    return 1
+  }
+  return paths(rows - 1, cols) + paths(rows, cols - 1)
+}
+
+print(fib(80))
+print(paths(16, 16))
+```
+
+```text
+23416728348467685
+601080390
+```
+
+### Arguments and stacking
+
+A decorator can take arguments: they follow the function, so `@repeated(2)` calls `repeated(cheer, 2)`. Several decorators stack, one per line, and the one nearest the declaration is applied first:
+
+```les
+func repeated(f: func(str), times: int) -> func(str) {
+  return func(name: str) {
+    for i in range(times) {
+      f(name)
+    }
+  }
+}
+
+func announced<A..., R>(f: func(A...) -> R, label: str) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    print("-- ${label} --")
+    return f(args...)
+  }
+}
+
+@announced("cheer")
+@repeated(2)
+func cheer(name: str) {
+  print("Go, ${name}!")
+}
+
+cheer("Ada")
+```
+
+```text
+-- cheer --
+Go, Ada!
+Go, Ada!
+```
+
+A decorator from another module is written with the module's name (`@tools.logged`), and a method of an object works the same way (`@router.get("/users")` calls `router.get(listUsers, "/users")`).
+
+### When decorators run
+
+Decorators run once, when the program reaches the declaration, in the order of the file. Their arguments are evaluated then, so they can use the variables declared above. Calling a decorated function from code that runs before its declaration stops the program:
+
+```text
+double was called before its decorators ran: they run where it is declared
+```
+
+Functions of an imported module are decorated before the importing file starts.
+
+### Methods
+
+A method's decorator is given a function that takes the object first, then the method's parameters: `func(S, A...) -> R` fits every method. A `static` method has no object, so its decorators see only the parameters, as a function's do.
+
+```les
+func timed<S, A..., R>(f: func(S, A...) -> R, label: str) -> func(S, A...) -> R {
+  return func(object: S, args: A...) -> R {
+    print("-> ${label}")
+    let result = f(object, args...)
+    print("<- ${label}")
+    return result
+  }
+}
+
+class Account {
+  var balance: int
+
+  @timed("deposit")
+  func deposit(amount: int) -> int {
+    self.balance += amount
+    return self.balance
+  }
+}
+
+print(Account(10).deposit(5))
+```
+
+```text
+-> deposit
+<- deposit
+15
+```
+
+## Decorating a class or an enum
+
+A class or enum decorator is a function with one type parameter. It is called once, where the type is declared, with the type as its type argument: `@command("greet")` above `class Greet` calls `command<Greet>("greet")`. With a [trait bound](/docs/language/traits-generics#bounds), the decorator can require what the class provides and call its static methods, which makes registering plugins, commands or handlers one line each:
+
+```les
+trait Command {
+  static func run(arguments: list<str>) -> int
+}
+
+var commands: dict<str, func(list<str>) -> int> = {}
+
+func command<T: Command>(name: str) {
+  commands[name] = func(arguments: list<str>) => T.run(arguments)
+}
+
+@command("greet")
+class Greet impl Command {
+  static func run(arguments: list<str>) -> int {
+    print("Hello, ${arguments[0]}!")
+    return 0
+  }
+}
+
+@command("count")
+class Count impl Command {
+  static func run(arguments: list<str>) -> int {
+    print(arguments.len())
+    return 0
+  }
+}
+
+print(commands.keys())
+commands["greet"](["Ada"])
+```
+
+```text
+["greet", "count"]
+Hello, Ada!
+```
+
+The type itself is not changed: a decorator cannot add fields or methods to it.
+
+## Built-in decorators
+
+These are known to the compiler. Nothing is called when the program runs.
+
+| Decorator | On | Effect |
+| --- | --- | --- |
+| `@deprecated`, `@deprecated("message")` | functions, methods, classes, enums | every use is a warning, with the message |
+| `@mustUse`, `@mustUse("message")` | functions and methods that return a value | calling it without using the result is a warning |
+| `@inline` | functions, methods | calls are replaced by the function's body |
+| `@noinline` | functions, methods | calls are never replaced by the body |
+| `@derive(Eq, Display)` | classes | writes `==` and `!=`, and `str()`, from the fields |
+
+Their names are reserved for decorators: `@inline` is always the built-in one, also when the file has a function called `inline`.
+
+### `@deprecated` and `@mustUse`
+
+```les nocheck
+@deprecated("use area instead")
+func size(width: int, height: int) -> int {
+  return width * height
+}
+
+@mustUse("the area is the result; nothing is changed")
+func area(width: int, height: int) -> int {
+  return width * height
+}
+
+print(size(2, 3))
+area(2, 3)
+let _ = area(2, 3)
+```
+
+```text
+Warning: 'size' is deprecated: use area instead
+Warning: The result of 'area' is not used: the area is the result; nothing is changed
+6
+```
+
+Both are warnings, so the program still runs. Assign the result to `_` to say you do not need it. A deprecated declaration can use itself without a warning: a recursive function, or a class's methods naming the class.
+
+### `@inline` and `@noinline`
+
+The compiler decides by itself which calls to replace by the function's body. These two override it for one function: `@inline` for a small function on a hot path, `@noinline` to keep a rarely used one out of its callers.
+
+```les
+@inline
+func square(x: float) -> float {
+  return x * x
+}
+
+@noinline
+func report(total: float) {
+  print("total: ${total}")
+}
+
+var total = 0.0
+for i in range(4) {
+  total += square(i as float)
+}
+report(total)
+```
+
+```text
+total: 14
+```
+
+### `@derive`
+
+`@derive` writes methods a class would otherwise spell out field by field:
+
+- `Eq` gives the class `==` and `!=`: two objects are equal when all their fields are. Without it, `==` on objects asks whether they are the same object.
+- `Display` gives it `str()` and `impl Display`, so the object prints as its name and fields.
+
+```les
+@derive(Eq, Display)
+class Point {
+  var x: int
+  var y: int
+}
+
+@derive(Eq, Display)
+class Player {
+  var name: str
+  var position: Point
+}
+
+let a = Player("Ada", Point(1, 2))
+let b = Player("Ada", Point(1, 2))
+
+print(a)
+print(a == b)
+print(a != Player("Alan", Point(1, 2)))
+print([Point(0, 0), Point(3, 4)].contains(Point(3, 4)))
+```
+
+```text
+Player(name: "Ada", position: Point(x: 1, y: 2))
+true
+true
+true
+```
+
+Static fields are left out. A class that defines `==` or `str()` itself cannot derive it too, and a class with a base class cannot use `@derive`. Enums need neither: they already compare by value and print their variants.
+
+## Rules
+
+- Decorators go directly before `func`, `class` or `enum` (before `export`, and before `private`, `static` or `overload` on a method), one per line or on the same line.
+- Variables, fields, traits and `extern` functions take no decorators.
+- Generic functions, generic classes and enums, constructors, `deinit` and operators take only the built-in ones.
+- The parameters of a function with your own decorators need their types written out.
+
+## See also
+
+- [Functions](/docs/language/functions): function types, lambdas and closures, which decorators are made of.
+- [Traits and Generics](/docs/language/traits-generics): generic functions, trait bounds and `Display`.
+- [Classes](/docs/language/classes): methods, static members and operators.

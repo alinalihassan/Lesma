@@ -335,7 +335,8 @@ auto formatHoverContent(Value* value, SymbolTable* rootScope, Type* typeDisplayO
   }
   case ValueCategory::TYPE_SYMBOL:
     if (type != nullptr && type->is(BaseType::TY_GENERIC)) {
-      return "type parameter `" + name + "`";
+      return type->isPack() ? "type parameter pack `" + name + "...`"
+                            : "type parameter `" + name + "`";
     }
     if (value->getDeclarationKind() == ValueDeclarationKind::TYPE) {
       return "type `" + name + "` = `" + (type != nullptr ? type->toString() : "?") + "`";

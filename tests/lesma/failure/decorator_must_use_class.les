@@ -1,0 +1,7 @@
+// `@mustUse` is for functions and methods.
+@mustUse
+class Box {
+  var value = 1
+}
+
+print(Box().value)

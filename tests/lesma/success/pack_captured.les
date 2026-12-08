@@ -1,0 +1,40 @@
+// A pack holding objects and lists, kept in a variable, captured by closures that outlive the
+// call, and forwarded from there.
+class Item {
+  var name: str
+}
+
+func announced<A..., R>(f: func(A...) -> R, label: str) -> func(A...) -> R {
+  return func(args: A...) -> R {
+    let kept = args
+    let later = func() -> R {
+      return f(kept...)
+    }
+    return later()
+  }
+}
+
+@announced("join")
+func join(item: Item, parts: list<str>, sep: str) -> str {
+  return item.name + ":" + sep.join(parts)
+}
+
+func makeCaller<A..., R>(f: func(A...) -> R) -> func(A...) -> func() -> R {
+  return func(args: A...) -> func() -> R {
+    return func() -> R {
+      return f(args...)
+    }
+  }
+}
+
+func greet(item: Item, punctuation: str) -> str {
+  return "hi " + item.name + punctuation
+}
+
+if join(Item("a"), ["x", "y"], "-") != "a:x-y" {
+  exit(1)
+}
+let deferred = makeCaller(greet)(Item("b"), "!")
+if deferred() != "hi b!" {
+  exit(2)
+}

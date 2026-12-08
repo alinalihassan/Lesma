@@ -110,6 +110,8 @@ auto Lexer::scanOne(bool continuation) -> std::unique_ptr<Token> {
     return makeToken(matchAndAdvance('=') ? TokenType::AMPERSAND_EQUAL : TokenType::AMPERSAND);
   case '~':
     return makeToken(TokenType::TILDE);
+  case '@':
+    return makeToken(TokenType::AT);
   case '!':
     return makeToken(matchAndAdvance('=') ? TokenType::BANG_EQUAL : TokenType::BANG);
   case '=':

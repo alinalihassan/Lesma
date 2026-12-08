@@ -1,0 +1,21 @@
+// Pack decorators of another module, stacked with one of this module.
+import "pack_module_mod.les" as tools
+from "pack_module_mod.les" import traced, area
+
+@tools.traced("outer")
+@tools.doubled
+@traced("inner")
+func volume(w: int, h: int, d: int) -> int {
+  return w * h * d
+}
+
+if area(2, 3) != 6 or tools.area(1, 1) != 1 {
+  exit(1)
+}
+if volume(1, 2, 3) != 12 {
+  exit(2)
+}
+if tools.log != ["inside", "inside", "outer", "inner"] {
+  print(tools.log)
+  exit(3)
+}

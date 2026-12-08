@@ -1883,7 +1883,7 @@ let z = 3
 
 TEST(AnalysisParseRecoveryTests, CollectsMultipleLexerDiagnostics) {
   constexpr auto source = R"(let x = 1
-@
+$
 let y = 2
 `
 let z = 3

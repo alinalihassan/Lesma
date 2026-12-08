@@ -216,6 +216,45 @@ A generic function is compiled separately for each set of types it is called wit
 works for any type that has `>`. Calling it with a type that does not (a class without
 `operator >`) is a compile error at the use of `>`.
 
+### Packs
+
+A type parameter written `A...` is a pack: it stands for the parameter types of a function,
+however many there are. It lets one generic function take and return functions of any shape, which
+is what [decorators](/docs/language/decorators#one-decorator-for-every-function) need. It is
+written in three places:
+
+| Written | Meaning |
+| --- | --- |
+| `func f<A..., R>(...)` | declares the pack `A` (at most one, on a named function) |
+| `func(A...) -> R`, `func(S, A...) -> R` | a function taking the pack's types, last |
+| `func(args: A...) -> R { ... }` | a lambda taking them; in its body `args` is their tuple |
+| `g(args...)` | passes them on, to a function value taking `A...` |
+
+The pack is inferred from the function passed in: for `add(a: int, b: str)` it is `(int, str)`, for
+a function without parameters `()`. Written without `...`, `A` is that tuple, a type like any other:
+
+```les
+func callCounter<A..., R>(f: func(A...) -> R) -> func(A...) -> R {
+  var seen: list<A> = []
+  return func(args: A...) -> R {
+    seen.push(args)
+    print("call ${seen.len()}")
+    return f(args...)
+  }
+}
+
+let area = callCounter(func(w: int, h: int) => w * h)
+print(area(2, 3))
+print(area(4, 5))
+```
+
+```text
+call 1
+6
+call 2
+20
+```
+
 ## Generic classes
 
 A class takes type parameters the same way and uses them in its fields and methods:

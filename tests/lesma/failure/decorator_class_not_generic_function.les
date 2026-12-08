@@ -1,0 +1,11 @@
+// A class decorator is a function with a type parameter.
+func registered(name: str) {
+  print(name)
+}
+
+@registered("a")
+class Box {
+  var value = 1
+}
+
+print(Box().value)
