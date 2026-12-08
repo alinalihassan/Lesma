@@ -196,7 +196,7 @@ auto GitHubSource::versionsFromRefs(const std::vector<GitRef>& refs) -> std::vec
 
 auto GitHubSource::versions(const PackageId& package) -> std::vector<TaggedVersion> {
   {
-    std::scoped_lock const lock(cacheMutex);
+    std::lock_guard<std::mutex> const lock(cacheMutex);
     if (auto it = versionCache.find(package); it != versionCache.end()) {
       return it->second;
     }
@@ -226,7 +226,7 @@ auto GitHubSource::versions(const PackageId& package) -> std::vector<TaggedVersi
                                                       std::to_string(status));
   }
   std::vector<TaggedVersion> found = versionsFromRefs(parseRefAdvertisement(answer.second));
-  std::scoped_lock const lock(cacheMutex);
+  std::lock_guard<std::mutex> const lock(cacheMutex);
   versionCache[package] = found;
   return found;
 }

@@ -317,14 +317,14 @@ public:
     }
 
     auto route(const std::string& path, Route response) -> void {
-      std::lock_guard const lock(mutex);
+      std::lock_guard<std::mutex> const lock(mutex);
       routes[path] = std::move(response);
     }
     [[nodiscard]] auto url(std::string_view path) const -> std::string {
       return "http://127.0.0.1:" + std::to_string(port) + std::string(path);
     }
     [[nodiscard]] auto requests() -> std::vector<std::string> {
-      std::lock_guard const lock(mutex);
+      std::lock_guard<std::mutex> const lock(mutex);
       return received;
     }
 
@@ -353,7 +353,7 @@ public:
         path = path.substr(0, path.find('?'));
         Route response{.status = 404, .headers = {}, .body = "not found"};
         {
-          std::lock_guard const lock(mutex);
+          std::lock_guard<std::mutex> const lock(mutex);
           received.push_back(request);
           if (auto it = routes.find(path); it != routes.end()) {
             response = it->second;

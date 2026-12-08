@@ -19,18 +19,18 @@ struct StoredPackage {
   PackageId package;
   SemVer version;
   /** `<root>/<owner>/<repo>@<version>`: the package's files, read-only. */
-  std::filesystem::path directory;
+  std::filesystem::path directory{};
   /** ContentHash of the directory, as computed when it was extracted. */
-  std::string contentHash;
+  std::string contentHash{};
   /** The commit it was downloaded from; empty if the store does not know it. */
-  std::string commit;
+  std::string commit{};
   /** The tag that named the version, when it was found by listing the tags; else empty. */
-  std::string tag;
+  std::string tag{};
   /** Whether this call downloaded it. */
   bool downloaded = false;
   /** When downloaded: archive entries that were not extracted (symbolic and hard links, devices),
    *  for a warning; the package's files never include them. */
-  std::vector<std::string> skipped;
+  std::vector<std::string> skipped{};
 };
 
 /** The global package store: every package version any project uses, downloaded once, shared,
@@ -64,10 +64,10 @@ public:
     /** The commit to download (a lockfile's). Without one the tags are listed to find the
      *  version's commit. Archives are always downloaded by commit, so a tag moved between
      *  listing and downloading cannot change what is extracted. */
-    std::string commit;
+    std::string commit{};
     /** The content hash the package must have (a lockfile's); a stored or downloaded package
      *  with another hash is an error (PackageErrorKind::Integrity) that names both hashes. */
-    std::optional<std::string> expectedHash;
+    std::optional<std::string> expectedHash{};
     /** Never use the network: a package that is not in the store is an error
      *  (PackageErrorKind::Offline) naming what is missing. */
     bool offline = false;

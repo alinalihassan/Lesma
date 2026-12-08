@@ -213,7 +213,9 @@ ok=0
 import json, sys
 events = json.load(open(sys.argv[1]))["traceEvents"]
 names = {e.get("name") for e in events}
-sys.exit(0 if {"Typecheck", "Execution"} <= names else 1)' "${WORK}/trace.json" && ok=1
+# An event shorter than the trace granularity (20 us) is only counted in its total: a run that
+# prints a line into a pipe and exits can be that short (aarch64 Linux), so the totals are checked.
+sys.exit(0 if {"Total Typecheck", "Total Execution"} <= names else 1)' "${WORK}/trace.json" && ok=1
 report "--time-trace is written when the program calls exit (exit ${code})" "${ok}" "${out}"
 expect "--time-passes reports when the program calls exit" 3 "Pass execution timing report" \
   "${WORK}" env LESMA_NO_CACHE=1 "${LESMA}" run --release --time-passes exits.les
