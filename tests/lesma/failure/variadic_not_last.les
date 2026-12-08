@@ -1,0 +1,6 @@
+// A variadic parameter is the last one.
+func f(values: int..., last: int) -> int {
+  return last
+}
+
+print(f(1, 2))

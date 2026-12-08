@@ -606,13 +606,16 @@ auto collectCallableCandidates(SymbolTable* scope, const std::string& name, Type
         }
         paramOffset = 1U;
       }
-      if (typedArgs.size() > fields.size() - paramOffset && !sym->getType()->isVarArgs()) {
+      // A variadic parameter (`xs: T...`) takes any number of arguments, of its element type.
+      bool const variadic = sym->getType()->isVariadic();
+      if (typedArgs.size() > fields.size() - paramOffset && !sym->getType()->isVarArgs() &&
+          !variadic) {
         continue;
       }
       bool matches = true;
       for (size_t i = 0; i < typedArgs.size() && matches; ++i) {
-        if (paramOffset + i >= fields.size()) {
-          matches = sym->getType()->isVarArgs();
+        if (paramOffset + i >= fields.size() - (variadic ? 1U : 0U)) {
+          matches = sym->getType()->isVarArgs() || variadic;
           break;
         }
         Type* expected = fields[paramOffset + i]->type;
@@ -984,7 +987,7 @@ auto signatureHelpForCall(AnalysisResult& result, const AnalysisView& analysis, 
         continue;
       }
       std::string paramLabel =
-          fields[i]->name + ": " + formatTypeName(fields[i]->type, analysis.rootScope);
+          fields[i]->name + ": " + formatParameterTypeName(fnType, i, analysis.rootScope);
       sig.label += (sig.parameters->empty() ? "" : ", ") + paramLabel;
       ::lsp::ParameterInformation paramInfo;
       paramInfo.label = std::move(paramLabel);
@@ -995,7 +998,12 @@ auto signatureHelpForCall(AnalysisResult& result, const AnalysisView& analysis, 
         returnType != nullptr && !returnType->is(BaseType::TY_VOID)) {
       sig.label += " -> " + formatTypeName(returnType, analysis.rootScope);
     }
-    sig.activeParameter = ::lsp::Opt<unsigned>(activeParam);
+    // Every argument from a variadic parameter's on is that parameter's.
+    unsigned active = activeParam;
+    if (fnType->isVariadic() && fields.size() > candidate.paramOffset) {
+      active = std::min(active, static_cast<unsigned>(fields.size() - candidate.paramOffset - 1U));
+    }
+    sig.activeParameter = ::lsp::Opt<unsigned>(active);
     help.signatures.push_back(std::move(sig));
   }
   return help.signatures.empty() ? std::nullopt : std::optional(std::move(help));

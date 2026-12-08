@@ -1,0 +1,3 @@
+// A lambda has no variadic parameter (`args: A...` there is a pack).
+let f = func(values: int...) -> int => 1
+print(f(1))

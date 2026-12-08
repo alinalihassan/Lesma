@@ -392,10 +392,11 @@ export func join(base: str, part: str) -> str {
 }
 
 /**
- * Joins several path parts the same way, left to right: `fs.join(["a", "b", "c.txt"])` is
- * "a/b/c.txt" and `fs.join(["/srv", "/www/"])` is "/srv/www/".
+ * Joins any number of path parts the same way, left to right: `fs.join("a", "b", "c.txt")` is
+ * "a/b/c.txt" and `fs.join("/srv", "/www/")` is "/srv/www/". Spread a list of parts:
+ * `fs.join(parts...)`.
  */
-export func join(parts: list<str>) -> str {
+export func join(parts: str...) -> str {
   var out: str = ""
   for part in parts {
     out = join(out, part)

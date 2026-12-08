@@ -458,6 +458,7 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
     funcType->setGenericParamTraitBounds(
         std::vector<std::vector<std::string>>(t->getGenericParamTraitBounds()));
     funcType->setVarArgs(t->isVarArgs());
+    funcType->setVariadic(t->isVariadic());
     return cacheType(std::move(funcType));
   }
   if (t->is(BaseType::TY_TUPLE)) {
@@ -904,6 +905,7 @@ auto Codegen::specializeFunction(
   auto linkage = node->isExported() ? Function::ExternalLinkage : Function::PrivateLinkage;
   auto func = makeSpecializedFunctionSymbol(node->getName(), mangledName, std::move(fields),
                                             returnType, node->getVarArgs(), linkage);
+  func->getType()->setVariadic(node->takesVariadic());
   if (templateSym != nullptr) {
     func->setDeclarationKind(templateSym->getDeclarationKind());
     func->setBodyScope(templateSym->getBodyScope());

@@ -1,0 +1,6 @@
+// Each argument of a variadic parameter has its element type.
+func count(values: int...) -> int {
+  return values.len()
+}
+
+print(count(1, "two"))

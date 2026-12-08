@@ -257,6 +257,8 @@ auto Codegen::callThroughBinding(std::unique_ptr<lesma::Value>& result, const Fu
 auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  // The overload the typechecker chose: a variadic one only for a call that passes the list.
+  SymbolTable::VariadicCall const resolving(node->getName(), node->passesVariadicList());
   if (Type* narrowed = node->getNarrowedCalleeType(); narrowed != nullptr) {
     // The optional function narrowed to its function (Typechecker): bound under its own name.
     Value* holder = scope->lookup(node->getName());
@@ -495,16 +497,14 @@ auto Codegen::evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const
     storage.push_back(std::move(result));
     argsOut.push_back(storage.back().get());
   }
-  if (call->spreadsLastArgument() && !argsOut.empty()) {
+  // `f(xs...)` for a variadic parameter passes the list as it is.
+  if (call->spreadsLastArgument() && !argsOut.empty() && argsOut.back()->getType() != nullptr &&
+      argsOut.back()->getType()->is(BaseType::TY_TUPLE)) {
     // `f(args...)`: the pack's tuple is passed one element per parameter (borrowed, as the
     // pack's own parameters were).
     lesma::Value* pack = argsOut.back();
     argsOut.pop_back();
     lesma::Type* tuple = pack->getType();
-    if (tuple == nullptr || !tuple->is(BaseType::TY_TUPLE)) {
-      throw CodegenError(call->getSpan(), "`...` forwards a pack, not a {}",
-                         tuple != nullptr ? tuple->toString() : "value");
-    }
     llvm::Value* aggregate = pack->getLlvmValue();
     for (size_t i = 0; i < tuple->getFieldCount(); ++i) {
       lesma::Type* elementType = tuple->getField(i)->type;
@@ -770,7 +770,9 @@ auto Codegen::callNamedFunction(
     for (auto* candidate : symbol == nullptr ? scope->getSymbols() : std::vector<Value*>{}) {
       if (candidate == nullptr || candidate->getName() != functionName ||
           !candidate->getType()->is(BaseType::TY_FUNCTION) ||
-          candidate->getLlvmValue() == nullptr) {
+          candidate->getLlvmValue() == nullptr ||
+          !SymbolTable::variadicCallAdmits(&functionName, candidate->getType(), 0,
+                                           localParamTypes.size(), FunctionLookupKind::VALUE)) {
         continue;
       }
       SignatureMatch const match =

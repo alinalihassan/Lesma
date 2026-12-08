@@ -1,0 +1,6 @@
+// Nothing says what T is.
+func f<T>(values: T...) -> int {
+  return values.len()
+}
+
+print(f())

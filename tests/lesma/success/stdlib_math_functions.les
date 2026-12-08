@@ -83,6 +83,16 @@ if math.min(3, -4) != -4
 if math.min(math.nan, 1.0) != 1.0 or math.max(math.nan, 1.0) != 1.0 {
   exit(23)
 }
+// Two or more arguments: a list's elements are spread with `...`.
+let readings = [3, 11, -2]
+if math.min(4, 1, 7) != 1
+  or math.max(4, 1, 7, 9) != 9
+  or math.min(2.5, -1.0, 0.5) != -1.0
+  or math.max(math.nan, 1.0, 3.0) != 3.0
+  or math.max(0, 1, readings...) != 11
+  or math.min(0, 1, readings...) != -2 {
+  exit(23)
+}
 if math.clamp(15, 0, 10) != 10 or math.clamp(-3, 0, 10) != 0 or math.clamp(4, 0, 10) != 4 {
   exit(24)
 }

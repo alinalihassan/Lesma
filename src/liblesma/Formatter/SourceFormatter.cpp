@@ -507,11 +507,14 @@ private:
     return true;
   }
 
-  /** An operand of an infix operator. A cast keeps its parentheses, which the parser does not need
-   *  (`(n as int) % 3`): languages disagree on how tightly `as` binds. */
+  /** An operand of an infix operator. A cast written in parentheses keeps them, which the parser
+   *  does not need (`(n as int) % 3`): languages disagree on how tightly `as` binds. One written
+   *  without them is left so (`n as int % 3`). */
   [[nodiscard]] auto formatInfixOperand(const Expression* operand, Precedence level,
                                         bool typeFollows) -> Doc {
-    return formatExpression(operand, llvm::isa<CastOp>(operand) ? Precedence::Primary : level,
+    const auto* cast = llvm::dyn_cast<CastOp>(operand);
+    return formatExpression(operand,
+                            cast != nullptr && cast->isParenthesized() ? Precedence::Primary : level,
                             typeFollows);
   }
 
@@ -966,7 +969,13 @@ private:
     std::vector<Doc> docsOut;
     for (const Parameter* parameter : parameters) {
       std::vector<Doc> parts{docText(parameter->name)};
-      if (parameter->type != nullptr) {
+      if (parameter->variadic && parameter->type != nullptr &&
+          parameter->type->getTypeArgs().size() == 1U) {
+        // `xs: T...`, which the parser holds as `list<T>`.
+        parts.push_back(docText(": "));
+        parts.push_back(formatType(parameter->type->getTypeArgs()[0]));
+        parts.push_back(docText("..."));
+      } else if (parameter->type != nullptr) {
         parts.push_back(docText(": "));
         parts.push_back(formatType(parameter->type.get()));
       }

@@ -239,7 +239,8 @@ private:
   };
   /// Parses `(` … `)`. When `allowVarargsEllipsis` is true, `...` is accepted as a trailing
   /// varargs marker.
-  /// With \p allowPack (a lambda), the last parameter may be a pack: `args: A...`.
+  /// With \p allowPack (a lambda), the last parameter may be a pack: `args: A...`; otherwise
+  /// (a named function, not an extern) it may be variadic: `xs: T...` (Parameter::variadic).
   auto parseParameterList(bool allowVarargsEllipsis, bool allowPack = false)
       -> ParameterListParseResult;
   /** `-> T`, or a `void` type (at the token before) when there is no arrow. */

@@ -911,6 +911,7 @@ auto Typechecker::buildMethodFunctionType(std::unique_ptr<lesma::Value>& result,
   result = decl->getReturnType()->accept(*this);
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(wrapReturnTypeIfNominal(result->getType()));
+  funcType->setVariadic(decl->takesVariadic());
   return cacheType(std::move(funcType));
 }
 

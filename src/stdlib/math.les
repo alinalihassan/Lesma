@@ -254,6 +254,42 @@ export func max(a: float, b: float) -> float {
   return a
 }
 
+/** Returns the smallest of its arguments: `min(4, 1, 7)` is 1. */
+export func min(a: int, b: int, rest: int...) -> int {
+  var smallest = min(a, b)
+  for value in rest {
+    smallest = min(smallest, value)
+  }
+  return smallest
+}
+
+/** Returns the smallest of its arguments (nan only when the last one is). */
+export func min(a: float, b: float, rest: float...) -> float {
+  var smallest = min(a, b)
+  for value in rest {
+    smallest = min(smallest, value)
+  }
+  return smallest
+}
+
+/** Returns the largest of its arguments: `max(4, 1, 7)` is 7. */
+export func max(a: int, b: int, rest: int...) -> int {
+  var largest = max(a, b)
+  for value in rest {
+    largest = max(largest, value)
+  }
+  return largest
+}
+
+/** Returns the largest of its arguments (nan only when the last one is). */
+export func max(a: float, b: float, rest: float...) -> float {
+  var largest = max(a, b)
+  for value in rest {
+    largest = max(largest, value)
+  }
+  return largest
+}
+
 /** Returns value limited to the range [low, high]. */
 export func clamp(value: int, low: int, high: int) -> int {
   if value < low {
@@ -354,6 +390,24 @@ export func lcm(a: int, b: int) -> int {
     return 0
   }
   return llabs(a / gcd(a, b) * b)
+}
+
+/** Returns the greatest common divisor of all its arguments: `gcd(12, 18, 8)` is 2. */
+export func gcd(a: int, b: int, rest: int...) -> int {
+  var divisor = gcd(a, b)
+  for value in rest {
+    divisor = gcd(divisor, value)
+  }
+  return divisor
+}
+
+/** Returns the least common multiple of all its arguments: `lcm(4, 6, 10)` is 60. */
+export func lcm(a: int, b: int, rest: int...) -> int {
+  var multiple = lcm(a, b)
+  for value in rest {
+    multiple = lcm(multiple, value)
+  }
+  return multiple
 }
 
 /**
