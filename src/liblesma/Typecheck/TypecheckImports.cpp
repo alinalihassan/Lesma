@@ -364,6 +364,7 @@ auto Typechecker::registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>
       continue;
     }
     traitRegistry[tr->getIdentifier()] = tr;
+    importedTraitScopes[tr] = imported->rootScope.get();
     auto& signatures = traitMethodSignatures[tr->getIdentifier()];
     signatures.clear();
     // Resolved by the module itself: its requirements may name types only it imports. The

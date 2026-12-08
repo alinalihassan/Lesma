@@ -6,6 +6,8 @@
 // are): the parser writes those calls, so the typechecker and codegen see ordinary code.
 
 #include <algorithm>
+#include <functional>
+#include <unordered_map>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -15,12 +17,15 @@
 #include <vector>
 
 #include <llvm/Support/Casting.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/SMLoc.h>
 
 #include "Parser.h"
 #include <fmt/format.h>
 
 #include "liblesma/AST/AST.h"
+#include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Common/DeclarationAttributes.h"
 #include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Token/Token.h"
@@ -209,7 +214,7 @@ auto Parser::takeBuiltinDecorators(std::vector<Decorator>& decorators, Decorator
         error(decorator.span, "`@derive` is for classes");
       }
       if (decorator.arguments.empty()) {
-        error(decorator.span, "`@derive` takes what to derive: `Eq`, `Display`");
+        error(decorator.span, "`@derive` takes what to derive: `Eq`, `Display`, `Json`");
       }
       for (const auto& argument : decorator.arguments) {
         const auto* what = llvm::dyn_cast<Literal>(argument.get());
@@ -217,15 +222,18 @@ auto Parser::takeBuiltinDecorators(std::vector<Decorator>& decorators, Decorator
             what != nullptr && what->getType() == TokenType::IDENTIFIER ? what->getValue() : "";
         bool* flag = trait == "Eq"        ? &derived->eq
                      : trait == "Display" ? &derived->display
+                     : trait == "Json"    ? &derived->json
                                           : nullptr;
         if (flag == nullptr) {
-          error(argument->getSpan(), "`@derive` takes `Eq` and `Display`");
+          error(argument->getSpan(), "`@derive` takes `Eq`, `Display` and `Json`");
         }
         if (*flag) {
           error(argument->getSpan(), fmt::format("Duplicate `{}`", trait));
         }
         *flag = true;
-        (trait == "Eq" ? derived->eqSpan : derived->displaySpan) = argument->getSpan();
+        (trait == "Eq"        ? derived->eqSpan
+         : trait == "Display" ? derived->displaySpan
+                              : derived->jsonSpan) = argument->getSpan();
       }
       continue;
     }
@@ -607,4 +615,341 @@ auto Parser::deriveClassMethods(const DerivedTraits& derived, const std::string&
     }
     addMethod(span, "str", {}, "str", TokenType::CUSTOM_TYPE, std::move(text));
   }
+}
+
+auto Parser::isJsonScalarTypeName(const std::string& name) -> bool {
+  return name == "str" || name == "int" || name == "float" || name == "bool";
+}
+
+auto Parser::isJsonStrType(const TypeExpr* type) -> bool {
+  return type->getType() == TokenType::STRING_TYPE ||
+         (type->getType() == TokenType::CUSTOM_TYPE && type->getName() == "str");
+}
+
+auto Parser::deriveJsonMethods(llvm::SMRange span, const std::string& className,
+                               const std::vector<std::unique_ptr<VarDecl>>& fields,
+                               std::vector<std::unique_ptr<FuncDecl>>& methods) -> void {
+  for (const auto& method : methods) {
+    if (method->getName() == "toJson" || method->getName() == "fromJson") {
+      error(span, fmt::format("Class {} defines `{}` itself: it cannot derive `Json` too",
+                              className, method->getName()));
+      return;
+    }
+  }
+  if (diagnosticSpanSrcMgr == nullptr) {
+    return; // nothing to read the written methods from (no unit parses without one)
+  }
+  std::string const alias{JSON_MODULE_ALIAS};
+  std::string const error = alias + ".JsonError";
+  std::string const jsonValue = alias + ".JsonValue";
+  // Containers and optionals get a static method of their own each (`__encode0(items)`,
+  // `__decode0(value, path)`), with every type written out: the code stays free of generic
+  // calls.
+  std::string helpers;
+  std::unordered_map<std::string, std::string> encoders;
+  std::unordered_map<std::string, std::string> decoders;
+  unsigned helperCount = 0;
+  auto result = [&](const std::string& type) { return fmt::format("Result<{}, {}>", type, error); };
+
+  // The expression for `value` (of `type`) as a JsonValue, or nullopt.
+  std::function<std::optional<std::string>(const TypeExpr*, const std::string&)> encode;
+  // A Result<type, JsonError> for the Json `value` at `path`, or nullopt.
+  std::function<std::optional<std::string>(const TypeExpr*, const std::string&,
+                                           const std::string&)>
+      decode;
+
+  // What a container or optional of `type` needs: its element type (and whether it is a
+  // dict); nullopt for any other type.
+  struct Shape {
+    const TypeExpr* element;
+    std::string_view kind;
+  };
+  auto shapeOf = [](const TypeExpr* type) -> std::optional<Shape> {
+    if (type->getType() == TokenType::UNION_TYPE) {
+      const auto params = type->getParams();
+      if (params.size() == 2U && params[1]->getType() == TokenType::NIL) {
+        return Shape{params[0], "optional"};
+      }
+      return std::nullopt;
+    }
+    if (type->getType() != TokenType::CUSTOM_TYPE) {
+      return std::nullopt;
+    }
+    const auto args = type->getTypeArgs();
+    if (type->getLookupName() == "list" && args.size() == 1U) {
+      return Shape{args[0], "list"};
+    }
+    if (type->getLookupName() == "dict" && args.size() == 2U && isJsonStrType(args[0])) {
+      return Shape{args[1], "dict"};
+    }
+    return std::nullopt;
+  };
+  auto scalarName = [](const TypeExpr* type) -> std::string {
+    switch (type->getType()) {
+    case TokenType::INT_TYPE:
+      return "int";
+    case TokenType::FLOAT_TYPE:
+      return "float";
+    case TokenType::STRING_TYPE:
+      return "str";
+    case TokenType::BOOL_TYPE:
+      return "bool";
+    case TokenType::CUSTOM_TYPE:
+      return type->getTypeArgs().empty() && isJsonScalarTypeName(type->getLookupName())
+                 ? type->getLookupName()
+                 : "";
+    default:
+      return "";
+    }
+  };
+
+  encode = [&](const TypeExpr* type, const std::string& value) -> std::optional<std::string> {
+    if (!scalarName(type).empty()) {
+      return value;
+    }
+    std::string const typeName = type->getName();
+    if (std::optional<Shape> shape = shapeOf(type)) {
+      auto known = encoders.find(typeName);
+      if (known == encoders.end()) {
+        std::string const helper = fmt::format("__encode{}", helperCount++);
+        known = encoders.emplace(typeName, helper).first;
+        std::string body;
+        if (shape->kind == "optional") {
+          std::optional<std::string> inner = encode(shape->element, "__value");
+          if (!inner.has_value()) {
+            return std::nullopt;
+          }
+          body = fmt::format("    if __value is null {{\n      return null\n    }}\n    return {}\n",
+                             *inner);
+        } else if (shape->kind == "list") {
+          std::optional<std::string> inner = encode(shape->element, "__item");
+          if (!inner.has_value()) {
+            return std::nullopt;
+          }
+          body = fmt::format("    var __out: list<{0}> = []\n    for __item in __value {{\n"
+                             "      __out.push({1})\n    }}\n    return __out\n",
+                             jsonValue, *inner);
+        } else {
+          std::optional<std::string> inner = encode(shape->element, "__item");
+          if (!inner.has_value()) {
+            return std::nullopt;
+          }
+          body = fmt::format("    var __out: dict<str, {0}> = {{}}\n    let __keys = __value.keys()\n"
+                             "    let __values = __value.values()\n    var __i = 0\n"
+                             "    while __i < __keys.len() {{\n      let __item = __values[__i]\n"
+                             "      __out[__keys[__i]] = {1}\n      __i += 1\n    }}\n    return __out\n",
+                             jsonValue, *inner);
+        }
+        helpers += fmt::format("\n  private static func {}(__value: {}) -> {} {{\n{}  }}\n",
+                               known->second, typeName, jsonValue, body);
+      }
+      return fmt::format("{}.{}({})", className, known->second, value);
+    }
+    if (type->getType() != TokenType::CUSTOM_TYPE || !type->getTypeArgs().empty()) {
+      return std::nullopt;
+    }
+    std::string const name = type->getLookupName();
+    if (name == "JsonValue" || name.ends_with(".JsonValue")) {
+      return value;
+    }
+    if (name == "Json" || name.ends_with(".Json")) {
+      return value + ".value";
+    }
+    // A class or enum that converts itself (`@derive(Json)`, or `impl JsonConvertible`).
+    return value + ".toJson().value";
+  };
+
+  decode = [&](const TypeExpr* type, const std::string& value,
+               const std::string& path) -> std::optional<std::string> {
+    if (std::string const scalar = scalarName(type); !scalar.empty()) {
+      std::string const function = scalar == "str"   ? "decodeStr"
+                                   : scalar == "int" ? "decodeInt"
+                                   : scalar == "float"
+                                       ? "decodeFloat"
+                                       : "decodeBool";
+      return fmt::format("{}.{}({}, {})", alias, function, value, path);
+    }
+    std::string const typeName = type->getName();
+    if (std::optional<Shape> shape = shapeOf(type)) {
+      auto known = decoders.find(typeName);
+      if (known == decoders.end()) {
+        std::string const helper = fmt::format("__decode{}", helperCount++);
+        known = decoders.emplace(typeName, helper).first;
+        std::string const elementType = shape->element->getName();
+        // Each element: decoded, a failure returned, else taken.
+        auto step = [&](const std::string& itemPath,
+                        const std::string& store) -> std::optional<std::string> {
+          std::optional<std::string> inner = decode(shape->element, "__item", itemPath);
+          if (!inner.has_value()) {
+            return std::nullopt;
+          }
+          return fmt::format("      let __decoded = {0}\n      if {1}.__failed<{2}>(__decoded) {{\n"
+                             "        return {1}.__failure<{3}, {2}>(__decoded)\n      }}\n"
+                             "      {4}\n",
+                             *inner, alias, elementType, typeName,
+                             fmt::format(fmt::runtime(store),
+                                         fmt::format("{}.__take<{}>(__decoded)", alias, elementType)));
+        };
+        std::string body;
+        if (shape->kind == "optional") {
+          std::optional<std::string> inner = decode(shape->element, "__value", "__path");
+          if (!inner.has_value()) {
+            return std::nullopt;
+          }
+          body = fmt::format("    if __value.isNull() {{\n      return {0}.Ok(null)\n    }}\n"
+                             "    let __decoded = {1}\n    if {2}.__failed<{3}>(__decoded) {{\n"
+                             "      return {2}.__failure<{4}, {3}>(__decoded)\n    }}\n"
+                             "    return {0}.Ok({2}.__take<{3}>(__decoded))\n",
+                             result(typeName), *inner, alias, elementType, typeName);
+        } else if (shape->kind == "list") {
+          std::optional<std::string> each =
+              step("\"${__path}[${__i}]\"", "__out.push({})\n      __i += 1");
+          if (!each.has_value()) {
+            return std::nullopt;
+          }
+          body = fmt::format("    if not __value.isArray() {{\n      return {0}.Err({1}.typeError("
+                             "__value, __path, \"an array\"))\n    }}\n    var __out: {2} = []\n"
+                             "    var __i = 0\n    for __item in __value.asList() {{\n{3}    }}\n"
+                             "    return {0}.Ok(__out)\n",
+                             result(typeName), alias, typeName, *each);
+        } else {
+          std::optional<std::string> each = step(alias + ".memberPath(__path, __key)", "__out[__key] = {}");
+          if (!each.has_value()) {
+            return std::nullopt;
+          }
+          body = fmt::format("    if not __value.isObject() {{\n      return {0}.Err({1}.typeError("
+                             "__value, __path, \"an object\"))\n    }}\n    var __out: {2} = {{}}\n"
+                             "    for __key in __value.keys() {{\n      let __item = __value[__key]\n{3}"
+                             "    }}\n    return {0}.Ok(__out)\n",
+                             result(typeName), alias, typeName, *each);
+        }
+        helpers += fmt::format("\n  private static func {}(__value: {}.Json, __path: str) -> {} {{\n{}  }}\n",
+                               known->second, alias, result(typeName), body);
+      }
+      return fmt::format("{}.{}({}, {})", className, known->second, value, path);
+    }
+    if (type->getType() != TokenType::CUSTOM_TYPE || !type->getTypeArgs().empty()) {
+      return std::nullopt;
+    }
+    std::string const name = type->getLookupName();
+    if (name == "JsonValue" || name.ends_with(".JsonValue")) {
+      return fmt::format("{}.decodeValue({}, {})", alias, value, path);
+    }
+    if (name == "Json" || name.ends_with(".Json")) {
+      return fmt::format("{}.decodeJson({}, {})", alias, value, path);
+    }
+    return fmt::format("{}.decodeObject<{}>({}, {})", alias, typeName, value, path);
+  };
+
+  bool const hasConstructor = std::ranges::any_of(
+      methods, [](const std::unique_ptr<FuncDecl>& method) { return method->getName() == "new"; });
+  std::string encodeLines;
+  std::string decodeLines;
+  std::string constructorParameters;
+  std::string constructorBody;
+  std::string constructorArguments;
+  std::string memberwiseParameters;
+  std::string memberwiseBody;
+  unsigned index = 0;
+  for (const auto& field : fields) {
+    if (field->getIsStatic()) {
+      continue;
+    }
+    std::string const name = field->getIdentifier()->getValue();
+    const TypeExpr* type = field->getType();
+    if (type == nullptr) {
+      Parser::error(field->getSpan(),
+                    fmt::format("`@derive(Json)` needs the type of field `{}` written", name));
+      return;
+    }
+    std::string const key = fmt::format("\"{}\"", name);
+    std::optional<std::string> encoded = encode(type, "self." + name);
+    std::optional<std::string> decoded = decode(type, fmt::format("__value[{}]", key), key);
+    if (!encoded.has_value() || !decoded.has_value()) {
+      Parser::error(type->getSpan(),
+                    fmt::format("`@derive(Json)` cannot convert field `{}` of type {}: use bool, "
+                                "int, float, str, Json, a class that converts itself, and list, "
+                                "dict<str, ...> and optionals of them",
+                                name, type->getName()));
+      return;
+    }
+    std::string const typeName = type->getName();
+    encodeLines += fmt::format("    __out[{}] = {}\n", key, *encoded);
+    std::string const decodedName = fmt::format("__f{}", index);
+    // A field with a default keeps it when the object does not have the key.
+    bool const hasDefault = field->getValue() != nullptr;
+    std::string const present = fmt::format("__has{}", index);
+    if (hasDefault) {
+      decodeLines += fmt::format("    let {} = __value.has({})\n", present, key);
+    }
+    decodeLines += fmt::format("    let {} = {}\n", decodedName, *decoded);
+    decodeLines += fmt::format(
+        "    if {}{}.__failed<{}>({}) {{\n      return {}.__failure<{}, {}>({})\n    }}\n",
+        hasDefault ? present + " and " : "", alias, typeName, decodedName, alias, className,
+        typeName, decodedName);
+    if (hasDefault) {
+      constructorParameters += fmt::format(", {}: bool", present);
+      constructorArguments += ", " + present;
+      constructorBody += fmt::format("    if {} {{\n      self.{} = {}.__take<{}>({})\n    }}\n",
+                                     present, name, alias, typeName, decodedName);
+    } else {
+      constructorBody +=
+          fmt::format("    self.{} = {}.__take<{}>({})\n", name, alias, typeName, decodedName);
+      memberwiseParameters +=
+          fmt::format("{}{}: {}", memberwiseParameters.empty() ? "" : ", ", name, typeName);
+      memberwiseBody += fmt::format("    self.{} = {}\n", name, name);
+    }
+    constructorParameters += fmt::format(", {}: {}", decodedName, result(typeName));
+    constructorArguments += ", " + decodedName;
+    ++index;
+  }
+
+  std::string source = fmt::format(R"(class __DerivedJson {{
+  func toJson() -> {0}.Json {{
+    var __out: dict<str, {0}.JsonValue> = {{}}
+{1}    return {0}.Json(__out)
+  }}
+
+  static func fromJson(__value: {0}.Json) -> Result<{2}, {0}.JsonError> {{
+    if not __value.isObject() {{
+      return {0}.__notObject<{2}>(__value)
+    }}
+{3}    return {0}.__success<{2}>({2}({0}.__JsonFields(){4}))
+  }}
+
+  private func new(__fields: {0}.__JsonFields{5}) {{
+{6}  }}
+{7})",
+                                   alias, encodeLines, className, decodeLines,
+                                   constructorArguments, constructorParameters, constructorBody,
+                                   helpers);
+  if (!hasConstructor) {
+    // A class without a constructor is given the memberwise one; with the one above it would
+    // not be.
+    source += fmt::format("\n  func new({}) {{\n{}  }}\n", memberwiseParameters, memberwiseBody);
+  }
+  source += "}\n";
+
+  auto buffer = llvm::MemoryBuffer::getMemBufferCopy(
+      source, fmt::format("<@derive(Json) of {}>", className));
+  unsigned const bufferId = diagnosticSpanSrcMgr->AddNewSourceBuffer(std::move(buffer), span.Start);
+  Lexer lexer(diagnosticSpanSrcMgr);
+  lexer.setSkipComments(true);
+  lexer.scanAll();
+  Parser written(lexer.tokensView(), true, diagnosticsOut, diagnosticSpanSrcMgr, bufferId,
+                 fmt::format("<@derive(Json) of {}>", className));
+  written.parse();
+  Compound* tree = written.getAst();
+  auto* derived = tree != nullptr && !tree->getChildren().empty()
+                      ? llvm::dyn_cast<Class>(tree->getChildren()[0])
+                      : nullptr;
+  if (derived == nullptr) {
+    Parser::error(span, "`@derive(Json)` could not write its methods");
+    return;
+  }
+  for (auto& method : derived->takeMethods()) {
+    method->markWrittenByDerive();
+    methods.push_back(std::move(method));
+  }
+  usesJsonDerive = true;
 }

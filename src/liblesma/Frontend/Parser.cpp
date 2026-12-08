@@ -2631,11 +2631,28 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
   if (!keepSourceSyntax && !decorators.empty()) {
     DerivedTraits derived;
     attributes = takeBuiltinDecorators(decorators, DecoratorTarget::CLASS, false, &derived);
-    if ((derived.eq || derived.display) && baseType != nullptr) {
-      error(derived.eq ? derived.eqSpan : derived.displaySpan,
+    if ((derived.eq || derived.display || derived.json) && baseType != nullptr) {
+      error(derived.eq        ? derived.eqSpan
+            : derived.display ? derived.displaySpan
+                              : derived.jsonSpan,
             "`@derive` is for a class without a base class");
     }
     deriveClassMethods(derived, token->str(), genericParams, fields, methods);
+    if (derived.json) {
+      if (!genericParams.empty()) {
+        error(derived.jsonSpan, "`@derive(Json)` is for a class without type parameters");
+      } else {
+        deriveJsonMethods(derived.jsonSpan, token->str(), fields, methods);
+        if (std::ranges::find(implTraitNames, "JsonConvertible") == implTraitNames.end()) {
+          implTraitNames.emplace_back("JsonConvertible");
+          implTraitSpans.push_back(derived.jsonSpan);
+          std::vector<std::unique_ptr<TypeExpr>> args;
+          args.push_back(
+              std::make_unique<TypeExpr>(derived.jsonSpan, token->str(), TokenType::CUSTOM_TYPE));
+          implTraitTypeArgs.push_back(std::move(args));
+        }
+      }
+    }
     if (derived.display && std::ranges::find(implTraitNames, "Display") == implTraitNames.end()) {
       implTraitNames.emplace_back("Display");
       implTraitSpans.push_back(derived.displaySpan);
@@ -2834,6 +2851,33 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
                       std::make_unique<Import>(at, "test", std::string{TEST_MODULE_ALIAS},
                                                llvm::SMRange(), true, true, false,
                                                std::vector<ImportedNameBinding>{}));
+  }
+  if (usesJsonDerive) {
+    // `@derive(Json)` writes code that uses the `json` module under a name of its own, and
+    // `impl JsonConvertible` (a trait is named as it is declared).
+    llvm::SMRange const at{statements.front()->getStart(), statements.front()->getStart()};
+    statements.insert(statements.begin(),
+                      std::make_unique<Import>(at, "json", std::string{JSON_MODULE_ALIAS},
+                                               llvm::SMRange(), true, true, false,
+                                               std::vector<ImportedNameBinding>{}));
+    // Unless the unit imports the trait itself (then that import is the one used).
+    bool const importsTrait = std::ranges::any_of(statements, [](const auto& statement) {
+      const auto* import = llvm::dyn_cast_if_present<Import>(statement.get());
+      return import != nullptr && import->getTarget() == "json" &&
+             std::ranges::any_of(import->getImportedNames(), [](const ImportedNameBinding& name) {
+               return name.alias == "JsonConvertible";
+             });
+    });
+    if (!importsTrait) {
+      std::vector<ImportedNameBinding> trait;
+      trait.push_back(ImportedNameBinding{.name = "JsonConvertible",
+                                          .alias = "JsonConvertible",
+                                          .nameSpan = at,
+                                          .aliasSpan = at});
+      statements.insert(statements.begin(),
+                        std::make_unique<Import>(at, "json", "", llvm::SMRange(), true, false, true,
+                                                 std::move(trait)));
+    }
   }
   if (usesAsync) {
     // Async functions start threads through the `thread` module, under a name of its own.

@@ -1251,7 +1251,13 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
       continue;
     }
     std::vector<Field*> const formals = fnType->getFields();
-    if (formals.size() != argTypesOffset + args.size()) {
+    // Parameters the call leaves out must have defaults (`encode({"a": 1})` for
+    // `encode(value: JsonValue, indent: int = 0)`).
+    if (formals.size() < argTypesOffset + args.size() ||
+        !std::all_of(formals.begin() + static_cast<std::ptrdiff_t>(argTypesOffset + args.size()),
+                     formals.end(), [](const Field* formal) {
+                       return formal != nullptr && formal->defaultValue != nullptr;
+                     })) {
       continue;
     }
     // A generic function's parameters are known from the type arguments the call names
@@ -1351,6 +1357,11 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   // has no type of its own reports why here.
   if (literalRangeError.has_value() && candidatesWithArity == 1) {
     throw *literalRangeError;
+  }
+  if (candidatesWithArity == 0U) {
+    // Nothing of this name takes these arguments: `Q([1, "x"])` names a class, whose
+    // constructors are tried next, with the literal still to be typed by their parameters.
+    return false;
   }
   for (size_t i : literalArgs) {
     if (numericLiteralOf(args[i]) == nullptr) {

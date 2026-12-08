@@ -194,6 +194,9 @@ class Typechecker final : public ASTVisitor {
 
   /** Registered traits (name → AST) for impl checks and existential method lookup. */
   std::unordered_map<std::string, const TraitDecl*> traitRegistry;
+  /** The root scope of the module that declares an imported trait: its requirements name types
+   *  of that module, which the module implementing the trait need not import. */
+  std::unordered_map<const TraitDecl*, SymbolTable*> importedTraitScopes;
   std::unordered_map<std::string, const TypeAlias*> typeAliasRegistry;
   std::unordered_set<std::string> typeAliasesResolving;
   std::unordered_set<std::string> recursiveTypeAliases;
