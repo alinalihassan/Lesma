@@ -110,4 +110,4 @@ remove.run(func(m: cli.Matches) -> int {
   })
 })
 
-return app.main(args())
+exit(app.main(args()))

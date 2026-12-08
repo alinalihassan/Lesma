@@ -485,12 +485,6 @@ auto Codegen::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
       }
       setDebugLoc(elem->getSpan());
     }
-    if (llvm::BasicBlock* current = builder->GetInsertBlock();
-        current != nullptr && current->hasTerminator()) {
-      // After a `return`, `break` or `continue` (the typechecker warned): unreachable code, still
-      // emitted (a declaration below a top-level `return` is still needed) into a block of its own.
-      builder->SetInsertPoint(createBlock("unreachable", current->getParent()));
-    }
     size_t const temporaries = statementTemporaryMark();
     result = elem->accept(*this);
     finishStatementTemporaries(temporaries, elem);

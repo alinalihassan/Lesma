@@ -398,8 +398,7 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
   if (builder->GetInsertBlock()->getParent() == topLevelFunc) {
-    emitTopLevelReturn(node);
-    return result;
+    throw CodegenError(node->getSpan(), "Return statements are not allowed at top-level");
   }
   isReturn = true;
   if (builder->GetInsertBlock()->hasTerminator()) {
@@ -525,46 +524,6 @@ auto Codegen::finishReturnTemporaries(size_t mark, lesma::Type* returnType) -> v
   } else {
     releaseStatementTemporaries(mark);
   }
-}
-
-auto Codegen::emitTopLevelReturn(const Return* node) -> void {
-  if (!isMain) {
-    throw CodegenError(node->getSpan(), "`return` at the top level of an imported module");
-  }
-  isReturn = true;
-  if (builder->GetInsertBlock()->hasTerminator()) {
-    return;
-  }
-  // The exit code goes to a slot `main` returns from its end, which every path reaches: there the
-  // program's end runs as when the top-level code finishes (finishTopLevel).
-  llvm::AllocaInst* slot = topLevelExitCodeSlot();
-  if (node->getValue() != nullptr) {
-    size_t const temporaries = statementTemporaryMark();
-    auto code = node->getValue()->accept(*this);
-    builder->CreateStore(builder->CreateSExtOrTrunc(code->getLlvmValue(), builder->getInt64Ty(),
-                                                    "exit.code"),
-                         slot);
-    releaseStatementTemporaries(temporaries);
-  }
-  flushDeferredFramesForReturn();
-  builder->CreateBr(topLevelEndBlock());
-}
-
-auto Codegen::topLevelExitCodeSlot() -> llvm::AllocaInst* {
-  if (topLevelExitCode == nullptr) {
-    llvm::IRBuilder<> entry(&topLevelFunc->getEntryBlock(), topLevelFunc->getEntryBlock().begin());
-    topLevelExitCode = entry.CreateAlloca(builder->getInt64Ty(), nullptr, "exit.code.slot");
-    entry.CreateStore(builder->getInt64(0), topLevelExitCode);
-  }
-  return topLevelExitCode;
-}
-
-auto Codegen::topLevelEndBlock() -> llvm::BasicBlock* {
-  if (topLevelEnd == nullptr) {
-    topLevelEnd =
-        llvm::BasicBlock::Create(theModule->getContext(), "top.level.return", topLevelFunc);
-  }
-  return topLevelEnd;
 }
 
 auto Codegen::emitReturnExitCleanups() -> void {

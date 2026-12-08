@@ -1516,9 +1516,8 @@ auto Codegen::run() -> void {
   llvm::SMRange const topLevelSpan =
       parser->getAst() != nullptr ? parser->getAst()->getSpan() : llvm::SMRange();
   auto savedIp = builder->saveIP();
-  // A top-level `return` already branches to the end block: it goes last.
-  llvm::BasicBlock* finalBlock = topLevelEndBlock();
-  finalBlock->moveAfter(&topLevelFunc->back());
+  auto* finalBlock =
+      llvm::BasicBlock::Create(theModule->getContext(), "top.level.return", topLevelFunc);
   for (llvm::BasicBlock& block : *topLevelFunc) {
     if (&block != finalBlock && !block.hasTerminator()) {
       builder->SetInsertPoint(&block);
@@ -1558,11 +1557,7 @@ auto Codegen::run() -> void {
     builder->CreateBr(returnBlock);
     builder->SetInsertPoint(returnBlock);
   }
-  // 0, or what a top-level `return` stored (the exit status is its low 8 bits, as with `exit`).
-  builder->CreateRet(topLevelExitCode != nullptr
-                         ? static_cast<llvm::Value*>(builder->CreateLoad(
-                               builder->getInt64Ty(), topLevelExitCode, "exit.code"))
-                         : ConstantInt::getSigned(builder->getInt64Ty(), 0));
+  builder->CreateRet(ConstantInt::getSigned(builder->getInt64Ty(), 0));
   popArcOwnedSlotFrame(false);
 
   finalizeDebugMetadata();
