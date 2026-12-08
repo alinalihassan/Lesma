@@ -1,0 +1,3 @@
+// A malformed escape is an error inside an interpolated string too.
+let n = 1
+print("${n}\x1")

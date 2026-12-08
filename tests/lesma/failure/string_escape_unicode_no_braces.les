@@ -1,0 +1,2 @@
+// A malformed escape is an error that points at it: `\u` takes its digits in braces.
+print("\u41")

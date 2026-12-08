@@ -1,0 +1,5 @@
+import helper
+
+export func f() -> int {
+  return helper.g()
+}

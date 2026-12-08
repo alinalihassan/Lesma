@@ -1,0 +1,39 @@
+// The module the names come from.
+export enum Kind {
+  Flag
+  Option
+}
+
+export trait Named {
+  func label() -> str
+}
+
+export class Param impl Named {
+  let name: str
+  var kind = Kind.Flag
+
+  func label() -> str {
+    return "--${self.name}"
+  }
+
+  static func flag(name: str) -> Param {
+    return Param(name)
+  }
+}
+
+export type Names = list<str>
+
+export func wrap(text: str) -> str {
+  return "[${text}]"
+}
+
+export func wrap(n: int) -> str {
+  return "[${n}]"
+}
+
+export func first<T>(items: list<T>) -> T {
+  return items[0]
+}
+
+export var counter = 0
+export let version = "1.0"

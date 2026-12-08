@@ -1,0 +1,8 @@
+export func one() -> int {
+  return 1
+}
+
+@main
+func run() -> int {
+  return 0
+}

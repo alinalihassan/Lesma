@@ -257,6 +257,36 @@ print(applyTwice(double, 5))
 20
 ```
 
+### Optional functions
+
+A function that may be missing, such as a callback nobody set, has an optional function type. Write the function type in parentheses: `(func(int) -> int)?`. Without them, `func(int) -> int?` is a function that returns an `int?`. Like any optional, check it for `null` before you call it:
+
+```les
+class Button {
+  let label: str
+  var onClick: (func(str) -> int)? = null
+
+  func click() -> int {
+    if self.onClick == null {
+      return 0
+    }
+    return self.onClick(self.label)
+  }
+}
+
+let ok = Button("OK")
+print(ok.click())
+ok.onClick = func(label: str) -> int => label.len()
+print(ok.click())
+```
+
+```text
+0
+2
+```
+
+A function type can be a member of any union (`int | (func() -> int)`), and a type parameter can stand for a function type (`Box<func(int) -> int>`).
+
 ## Lambdas
 
 A lambda is a function written as an expression, without a name. It starts with `func` and a parameter list like a declaration, followed by either `=> expression` or a block:

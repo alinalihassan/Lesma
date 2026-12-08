@@ -1,7 +1,9 @@
 #include "MangleUtils.h"
 
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/Support/Casting.h>
@@ -13,6 +15,7 @@
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Symbol/Type.h"
 
 namespace lesma::MangleUtils {
@@ -120,34 +123,52 @@ auto isMethod(const std::string& mangledName) -> bool {
   return mangledName.find("::") != std::string::npos;
 }
 
+auto portableModulePath(const std::string& modulePathNormalized, const PackageGraph* packages)
+    -> std::string {
+  if (packages != nullptr) {
+    if (std::optional<std::string> registryPath =
+            packages->registryModulePath(modulePathNormalized)) {
+      return std::move(*registryPath);
+    }
+  }
+  return Stdlib::portablePath(modulePathNormalized);
+}
+
 /** \p modulePathNormalized as module symbols name it (`<stdin>` for a program without a file). */
-static auto symbolModulePath(const std::string& modulePathNormalized) -> std::string {
+static auto symbolModulePath(const std::string& modulePathNormalized, const PackageGraph* packages)
+    -> std::string {
   return modulePathNormalized.empty() ? std::string("<stdin>")
-                                      : Stdlib::portablePath(modulePathNormalized);
+                                      : portableModulePath(modulePathNormalized, packages);
 }
 
 auto getGlobalVariableSymbolName(const std::string& modulePathNormalized,
-                                 const std::string& variableName) -> std::string {
+                                 const std::string& variableName, const PackageGraph* packages)
+    -> std::string {
   unsigned long long const h =
-      stableHash64(symbolModulePath(modulePathNormalized) + '\0' + variableName);
+      stableHash64(symbolModulePath(modulePathNormalized, packages) + '\0' + variableName);
   return fmt::format("__lesma_g_{:x}_{}", h, variableName);
 }
 
-auto getModuleSymbolPrefix(const std::string& modulePathNormalized) -> std::string {
+auto getModuleSymbolPrefix(const std::string& modulePathNormalized, const PackageGraph* packages)
+    -> std::string {
   std::string const stem = llvm::sys::path::stem(modulePathNormalized).str();
   if (Stdlib::contains(modulePathNormalized)) {
     return stem;
   }
   return fmt::format(
       "{}#{:08x}", stem,
-      static_cast<unsigned>(stableHash64(Stdlib::portablePath(modulePathNormalized))));
+      static_cast<unsigned>(stableHash64(portableModulePath(modulePathNormalized, packages))));
 }
 
-auto getImportedModuleInitSymbolName(const std::string& modulePathNormalized) -> std::string {
-  return fmt::format("__lesma_mod_init_{:x}", stableHash64(symbolModulePath(modulePathNormalized)));
+auto getImportedModuleInitSymbolName(const std::string& modulePathNormalized,
+                                     const PackageGraph* packages) -> std::string {
+  return fmt::format("__lesma_mod_init_{:x}",
+                     stableHash64(symbolModulePath(modulePathNormalized, packages)));
 }
 
-auto getImportedModuleFiniSymbolName(const std::string& modulePathNormalized) -> std::string {
-  return fmt::format("__lesma_mod_fini_{:x}", stableHash64(symbolModulePath(modulePathNormalized)));
+auto getImportedModuleFiniSymbolName(const std::string& modulePathNormalized,
+                                     const PackageGraph* packages) -> std::string {
+  return fmt::format("__lesma_mod_fini_{:x}",
+                     stableHash64(symbolModulePath(modulePathNormalized, packages)));
 }
 } // namespace lesma::MangleUtils

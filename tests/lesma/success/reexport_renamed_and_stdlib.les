@@ -1,0 +1,16 @@
+// Re-exports of a standard library class, and names renamed with `as`.
+import "reexport/stdlib_api.les" as lib
+from "reexport/stdlib_api.les" import Option, OptionKind
+
+let parsed = lib.Json.parse("[1, 2]")
+match parsed {
+  Ok(root) => print("ok")
+  Err(e) => print("err")
+}
+let o = Option("renamed")
+print(o.label())
+o.kind = OptionKind.Option
+print(o.kind == OptionKind.Option)
+let o2 = lib.Option.flag("f")
+print(o2.label())
+print(lib.bracket("b"))

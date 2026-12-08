@@ -1,0 +1,20 @@
+// A third level: a test program imports this, which imports api.les, which imports shapes.les.
+import "api.les"
+
+export func make(n: int) -> api.Holder {
+  let h = api.Holder()
+  h.p = api.makeAt(n)
+  return h
+}
+
+export func point(n: int) -> int {
+  return api.makeAt(n).bump().add(1)
+}
+
+export func items(n: int) -> list<int> {
+  var out: list<int> = []
+  for p in api.many(n) {
+    out.push(p.bump().n)
+  }
+  return out
+}

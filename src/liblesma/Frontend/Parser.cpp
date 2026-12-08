@@ -16,7 +16,6 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/OperatorUtils.h"
-#include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Token/Token.h"
 #include "liblesma/Token/TokenType.h"
@@ -1250,19 +1249,37 @@ auto Parser::parseStringInterpolation() -> std::unique_ptr<Expression> {
   auto* chunk0 = consume(TokenType::STRING_TEMPLATE_CHUNK);
   std::vector<std::string> chunks;
   chunks.push_back(chunk0->lexeme);
+  // The source text of each chunk: from after the opening quote (or the `}`) to the next `${` (or
+  // the closing quote).
+  std::vector<std::string> written;
+  bool writtenKnown = chunk0->span.isValid();
+  const char* chunkStart = writtenKnown ? chunk0->span.Start.getPointer() + 1 : nullptr;
   llvm::SMRange span = chunk0->span;
   std::vector<std::unique_ptr<Expression>> exprs;
   while (check(TokenType::STRING_TEMPLATE_EXPR_START)) {
-    consume(TokenType::STRING_TEMPLATE_EXPR_START);
+    auto* exprStart = consume(TokenType::STRING_TEMPLATE_EXPR_START);
+    writtenKnown = writtenKnown && exprStart->span.isValid();
+    if (writtenKnown) {
+      written.emplace_back(chunkStart, exprStart->span.Start.getPointer());
+    }
     std::unique_ptr<Expression> expr = parseExpression();
     consume(TokenType::STRING_TEMPLATE_EXPR_END);
     exprs.push_back(std::move(expr));
     auto* tail = consume(TokenType::STRING_TEMPLATE_CHUNK,
                          "Expected string text after } in interpolated string");
     chunks.push_back(tail->lexeme);
+    writtenKnown = writtenKnown && tail->span.isValid();
+    chunkStart = writtenKnown ? tail->span.Start.getPointer() : nullptr;
     span = llvm::SMRange{span.Start, tail->span.End};
   }
-  return std::make_unique<StringInterpolation>(span, std::move(chunks), std::move(exprs));
+  auto interpolation =
+      std::make_unique<StringInterpolation>(span, std::move(chunks), std::move(exprs));
+  // The last chunk ends at the closing quote, unless the string is unterminated.
+  if (writtenKnown && span.End.getPointer() > chunkStart && span.End.getPointer()[-1] == '"') {
+    written.emplace_back(chunkStart, span.End.getPointer() - 1);
+    interpolation->setWrittenChunks(std::move(written));
+  }
+  return interpolation;
 }
 
 auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
@@ -2202,17 +2219,33 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   std::optional<TestDeclaration> const test =
       takeTestDecorator(decorators, *decl, !ownerType.empty(), asyncFunc);
   bool const returnsValue = asyncFunc || decl->getReturnType()->getType() != TokenType::VOID_TYPE;
+  unsigned const entryPointsBefore = entryPointCount;
   auto attributes = takeBuiltinDecorators(
       decorators, ownerType.empty() ? DecoratorTarget::FUNCTION : DecoratorTarget::METHOD,
       returnsValue, nullptr);
   if (asyncFunc && attributes != nullptr && attributes->inlineHint != InlineHint::NONE) {
     error(loc, "An async function cannot be `@inline` or `@noinline`");
   }
+  bool const isEntryPoint = entryPointCount != entryPointsBefore;
+  if (isEntryPoint && !decl->getParameters().empty()) {
+    error(entryPointSpan,
+          "A `@main` function takes no parameters: the program's arguments are `args()`");
+  }
+  if (isEntryPoint && !decl->getGenericParamDecls().empty()) {
+    error(entryPointSpan, "A `@main` function cannot be generic");
+  }
   decl->setAttributes(std::move(attributes));
   if (!decorators.empty()) {
     decl = lowerDecoratedFunction(std::move(decl), std::move(decorators), ownerType);
   }
+  if (isEntryPoint) {
+    entryPointDecl = decl.get();
+    entryPointIsAsync = asyncFunc;
+  }
   if (test.has_value()) {
+    if (isEntryPoint) {
+      error(test->span, "A test cannot be the program's `@main` function");
+    }
     registerTest(*test, *decl, asyncFunc);
   }
   return decl;
@@ -2297,7 +2330,7 @@ auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType
 }
 
 auto Parser::parseExport() -> std::unique_ptr<Statement> {
-  consume(TokenType::EXPORT);
+  Token const* exportToken = consume(TokenType::EXPORT);
 
   if (inClass) {
     error(peek(), "Cannot export class members");
@@ -2305,10 +2338,15 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
 
   skipNewlines();
 
+  // `export Name, Other as Alias`: names already in scope.
+  if (check(TokenType::IDENTIFIER) && !atFunctionDeclaration()) {
+    return parseReExport(exportToken);
+  }
   if (!checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::TRAIT,
                 TokenType::TYPE, TokenType::LET, TokenType::VAR>() &&
       !atFunctionDeclaration()) {
-    error(peek(), "Can only export functions, classes, enums, traits, type aliases, and variables");
+    error(peek(), "Can only export functions, classes, enums, traits, type aliases, variables, "
+                  "and names already in scope (`export Name`)");
   }
 
   if (!pendingDecorators.empty() &&
@@ -2324,6 +2362,25 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
   return statement;
 }
 
+auto Parser::parseReExport(Token const* exportToken) -> std::unique_ptr<Statement> {
+  std::vector<ImportedNameBinding> names;
+  llvm::SMRange span = exportToken->span;
+  do {
+    Token const* nameToken = consume(TokenType::IDENTIFIER, "Expected a name to export");
+    ImportedNameBinding binding{
+        .name = nameToken->lexeme, .alias = {}, .nameSpan = nameToken->span};
+    span = llvm::SMRange{span.Start, nameToken->span.End};
+    if (advanceIfMatchAny<TokenType::AS>()) {
+      Token const* aliasToken = consume(TokenType::IDENTIFIER, "Expected the exported name");
+      binding.alias = aliasToken->lexeme;
+      binding.aliasSpan = aliasToken->span;
+      span = llvm::SMRange{span.Start, aliasToken->span.End};
+    }
+    names.push_back(std::move(binding));
+  } while (advanceIfMatchAny<TokenType::COMMA>());
+  return std::make_unique<ReExport>(span, std::move(names));
+}
+
 auto Parser::parseImport() -> std::unique_ptr<Statement> {
   auto loc = peek()->span;
   bool const selectiveImport = advanceIfMatchAny<TokenType::FROM>();
@@ -2331,15 +2388,26 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
     consume(TokenType::IMPORT);
   }
 
+  // `"path.les"`, or a name: a dependency or a stdlib module (the typechecker decides which),
+  // or `pkg.export`, an export of a dependency.
   Token* token = peek();
-  std::string filepath;
+  std::string target;
+  llvm::SMRange nameSpan = token->span;
   if (advanceIfMatchAny<TokenType::STRING>()) {
-    filepath = token->lexeme;
+    target = token->lexeme;
   } else if (advanceIfMatchAny<TokenType::IDENTIFIER>()) {
-    filepath = Stdlib::modulePath(token->lexeme + ".les");
+    target = token->lexeme;
+    if (advanceIfMatchAny<TokenType::DOT>()) {
+      Token const* exportToken =
+          consume(TokenType::IDENTIFIER, "Expected the name of a package export after '.'");
+      target += "." + exportToken->lexeme;
+      nameSpan = exportToken->span;
+      if (peek()->type == TokenType::DOT) {
+        error(peek(), "Imports name a package export with one dot (`import pkg.export`)");
+      }
+    }
   } else {
-    error(token, "Imports must be either strings for files or identifiers for "
-                 "standard library");
+    error(token, "Imports must be either strings for files or names of modules");
   }
 
   // `x` or `x as y`: the local name and where it is written.
@@ -2350,14 +2418,15 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
       aliasSpan = aliasToken->span;
     }
   };
-  bool const isStd = token->type == TokenType::IDENTIFIER;
+  bool const isModuleName = token->type == TokenType::IDENTIFIER;
   std::string alias;
   llvm::SMRange aliasSpan;
   bool importAll = true;
   std::vector<ImportedNameBinding> importedNames;
   if (!selectiveImport) {
-    alias = getBasename(token->lexeme);
-    aliasSpan = isStd ? token->span : llvm::SMRange();
+    // `import pkg.export` binds `export`; `import "dir/m.les"` binds `m`.
+    alias = isModuleName ? target.substr(target.rfind('.') + 1) : getBasename(token->lexeme);
+    aliasSpan = isModuleName ? nameSpan : llvm::SMRange();
     parseAlias(alias, aliasSpan);
   } else {
     consume(TokenType::IMPORT);
@@ -2380,8 +2449,9 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
   // which belong to the next statement (the formatter dropped them).
   auto endLoc = previous()->getEnd();
   consumeNewline();
-  return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, filepath, alias, aliasSpan,
-                                  isStd, importAll, selectiveImport, std::move(importedNames));
+  return std::make_unique<Import>(llvm::SMRange{loc.Start, endLoc}, target, alias, aliasSpan,
+                                  isModuleName, importAll, selectiveImport,
+                                  std::move(importedNames));
 }
 
 auto Parser::parseTypeAlias() -> std::unique_ptr<Statement> {
@@ -2695,7 +2765,12 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
       break;
     }
     try {
+      unsigned const entryPointsBefore = entryPointCount;
+      std::size_t const parsed = statements.size();
       appendStatement(statements, parseStatement(true));
+      if (entryPointCount != entryPointsBefore) {
+        noteEntryPoint(statements.size() > parsed ? statements[parsed].get() : nullptr);
+      }
     } catch (const ParserError& err) {
       recoverFromParserError(err);
       if (peek()->type == TokenType::RIGHT_BRACE) {
@@ -2708,6 +2783,11 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
     }
     trailingStatements.clear();
   }
+  if (entryPointCall != nullptr && !testMode) {
+    // After all top-level code: the `@main` function runs once the program's modules are set up.
+    // `lesma test` runs the tests instead.
+    statements.push_back(std::move(entryPointCall));
+  }
   if (testMode) {
     // `lesma test`: the tests the top-level code registered run once it is done, through the
     // `test` module, under a name of its own.
@@ -2718,17 +2798,17 @@ auto Parser::parseCompound() -> std::unique_ptr<Compound> {
                 std::make_unique<FuncCall>(at, "__run", std::vector<std::unique_ptr<TypeExpr>>{},
                                            std::vector<std::unique_ptr<Expression>>{}))));
     statements.insert(statements.begin(),
-                      std::make_unique<Import>(
-                          at, Stdlib::modulePath("test.les"), std::string{TEST_MODULE_ALIAS},
-                          llvm::SMRange(), true, true, false, std::vector<ImportedNameBinding>{}));
+                      std::make_unique<Import>(at, "test", std::string{TEST_MODULE_ALIAS},
+                                               llvm::SMRange(), true, true, false,
+                                               std::vector<ImportedNameBinding>{}));
   }
   if (usesAsync) {
     // Async functions start threads through the `thread` module, under a name of its own.
     llvm::SMRange const at{statements.front()->getStart(), statements.front()->getStart()};
     statements.insert(statements.begin(),
-                      std::make_unique<Import>(
-                          at, Stdlib::modulePath("thread.les"), std::string{ASYNC_MODULE_ALIAS},
-                          llvm::SMRange(), true, true, false, std::vector<ImportedNameBinding>{}));
+                      std::make_unique<Import>(at, "thread", std::string{ASYNC_MODULE_ALIAS},
+                                               llvm::SMRange(), true, true, false,
+                                               std::vector<ImportedNameBinding>{}));
   }
   if (statements.empty()) {
     return std::make_unique<Compound>(peek()->span, std::move(statements));

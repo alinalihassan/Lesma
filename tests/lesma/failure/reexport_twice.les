@@ -1,0 +1,5 @@
+// Exporting a name twice is an error.
+from "../success/reexport/shapes.les" import Param
+
+export Param
+export Param

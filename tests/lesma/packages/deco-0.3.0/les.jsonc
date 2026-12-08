@@ -1,0 +1,6 @@
+{
+  "name": "deco",
+  "version": "0.3.0",
+  "lib": "lib.les",
+  "dependencies": { "greet": "lesma-test/greet@1.1.0" }
+}

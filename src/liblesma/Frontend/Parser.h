@@ -172,6 +172,14 @@ private:
   /** Statements a declaration adds after itself (a decorated function's hidden function and the
    *  variable holding what its decorators returned), which the statement loops add after it. */
   std::vector<std::unique_ptr<Statement>> trailingStatements;
+  /** `@main`: the decorator's span, the declaration it marked (as returned to the statement
+   * parser), whether it is async, how many were seen, and the call of it that parseCompound
+   * appends to the program (see noteEntryPoint). */
+  llvm::SMRange entryPointSpan;
+  const Statement* entryPointDecl = nullptr;
+  bool entryPointIsAsync = false;
+  unsigned entryPointCount = 0;
+  std::unique_ptr<Statement> entryPointCall;
   /** Methods a decorated method adds to its class or enum (its hidden implementation). */
   std::vector<std::unique_ptr<FuncDecl>> trailingMethods;
   /** Decorated functions so far: each one's hidden names end in its number. */
@@ -283,6 +291,9 @@ private:
   auto decoratorMessage(const Decorator& decorator) -> std::string;
   /** Removes the built-in decorators from \p decorators and returns what they say (null when
    *  there is none); `@derive`'s names go to \p derived. What is left are functions to call. */
+  /** Called for a top-level statement during which `@main` was seen: checks it marked that
+   * statement (a top-level function) and builds the call that ends the program. */
+  auto noteEntryPoint(const Statement* statement) -> void;
   auto takeBuiltinDecorators(std::vector<Decorator>& decorators, DecoratorTarget target,
                              bool returnsValue, DerivedTraits* derived)
       -> std::shared_ptr<const DeclarationAttributes>;
@@ -313,6 +324,7 @@ private:
       -> std::unique_ptr<Expression>;
 
   auto parseExport() -> std::unique_ptr<Statement>;
+  auto parseReExport(Token const* exportToken) -> std::unique_ptr<Statement>;
   auto parseImport() -> std::unique_ptr<Statement>;
   auto parseTypeAlias() -> std::unique_ptr<Statement>;
   auto parseClass() -> std::unique_ptr<Statement>;

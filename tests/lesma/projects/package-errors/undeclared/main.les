@@ -1,0 +1,4 @@
+// `shapes` depends on `utils`, but this project does not: it cannot import it.
+import utils
+
+print(utils.bump())

@@ -1,0 +1,23 @@
+import utils
+import utils.text
+import shapes.geometry as geo
+import inner
+from shapes import Box, twice, describe
+from utils.text import shout as loud
+
+// `shapes` bumps the shared counter once, then the app: one `utils` module for both.
+let first = describe(Box(3))
+let second = utils.bump()
+print(first)
+print(second)
+
+// A generic class and a generic function from a package, instantiated here.
+let names = Box("lesma")
+print(names.get())
+print(twice(21))
+print(twice(" ab"))
+
+print(text.shout("dotted"))
+print(loud("aliased"))
+print(geo.area(3, 4))
+print(inner.secret())

@@ -1,0 +1,13 @@
+// The body assigns `null`, so at the loop head (second pass) the variable may be null.
+func f(n: int) -> int {
+  var v: str? = null
+  v = "a"
+  var total = 0
+  while total < n {
+    total = total + v.len()
+    v = null
+  }
+  return total
+}
+
+print(f(3))

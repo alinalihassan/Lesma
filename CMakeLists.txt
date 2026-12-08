@@ -278,8 +278,23 @@ set(COMMON_SOURCES
   src/liblesma/Symbol/TypeUtils.cpp
   src/liblesma/Driver/Driver.cpp
   src/liblesma/Driver/FormatCommand.cpp
+  src/liblesma/Driver/ManifestEditor.cpp
+  src/liblesma/Driver/PackageGraph.cpp
   src/liblesma/Driver/ProjectManifest.cpp
   src/liblesma/Driver/TestRunner.cpp
+  )
+# The package manager's library (src/liblesma/Package): versions, downloads, the store, resolution.
+list(APPEND COMMON_SOURCES
+  src/liblesma/Package/Archive.cpp
+  src/liblesma/Package/ContentHash.cpp
+  src/liblesma/Package/GitHubSource.cpp
+  src/liblesma/Package/HttpClient.cpp
+  src/liblesma/Package/Lockfile.cpp
+  src/liblesma/Package/PackageId.cpp
+  src/liblesma/Package/PackageResolver.cpp
+  src/liblesma/Package/PackageStore.cpp
+  src/liblesma/Package/ProjectPackages.cpp
+  src/liblesma/Package/SemVer.cpp
   )
 
 
@@ -336,6 +351,16 @@ add_custom_command(
   VERBATIM)
 add_library(${LIB_NAME} ${COMMON_SOURCES} ${EMBEDDED_STDLIB_CPP})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
+# Package archives are .tar.gz: zlib, static from vcpkg (libgit2 links it already). Not in the
+# compiler for the web, which cannot download packages.
+if (NOT EMSCRIPTEN)
+  find_package(ZLIB REQUIRED)
+  # The library files, not ZLIB::ZLIB: libgit2 names the same file, and the two spellings made
+  # the linker warn about a duplicate library.
+  target_link_libraries(${LIB_NAME} ${ZLIB_LIBRARIES})
+  set_property(SOURCE ${SRC_DIR}/liblesma/Package/Archive.cpp APPEND PROPERTY
+    COMPILE_DEFINITIONS "LESMA_HAS_ZLIB=1")
+endif ()
 # A compiler run from this build tree prefers this checkout's src/stdlib (see Stdlib::resolve):
 # stdlib edits apply without a rebuild and worktrees stay separate.
 set_property(SOURCE ${SRC_DIR}/liblesma/Common/Stdlib.cpp APPEND PROPERTY
@@ -484,7 +509,7 @@ if (LESMA_BUILD_TESTS)
   find_package(GTest CONFIG REQUIRED)
 
   set(TESTS_NAME tests)
-  set(TEST_SOURCES tests/test.cpp)
+  set(TEST_SOURCES tests/test.cpp tests/package_tests.cpp tests/lockfile_tests.cpp)
 
   add_executable(${TESTS_NAME} ${TEST_SOURCES})
   target_link_libraries(${TESTS_NAME} PRIVATE ${LIB_NAME} GTest::gmock GTest::gtest_main)
@@ -525,6 +550,10 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_project ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_project.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # `lesma test`: finding @test functions, running them, and reporting failures and crashes.
     add_test(test_lesma_test_command ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_test_command.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    # The CLI around a program: dependency warnings, colors, reports of programs that call exit.
+    add_test(test_lesma_cli ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_cli.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
+    # The package manager against a file:// mirror of tests/lesma/packages (no network).
+    add_test(test_lesma_packages ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_packages.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     # run_tests.sh's watchdog stops tests that hang (forked children included) and the suite ends.
     add_test(test_lesma_watchdog ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_watchdog.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     if (LESMA_BUILD_LSP)

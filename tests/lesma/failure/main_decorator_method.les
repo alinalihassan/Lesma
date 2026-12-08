@@ -1,0 +1,7 @@
+// `@main` is for a top-level function, not a method.
+class App {
+  @main
+  static func run() -> int {
+    return 0
+  }
+}

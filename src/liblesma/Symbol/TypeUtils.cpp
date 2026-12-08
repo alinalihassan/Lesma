@@ -190,7 +190,7 @@ auto specializationArgKey(Type* t, std::unordered_set<Type const*>& active) -> s
   if (t->is(BaseType::TY_PTR)) {
     key = "*" + specializationArgKey(t->getElementType(), active);
   } else if (t->is(BaseType::TY_FUNCTION)) {
-    // toString() is just "Function"; list<func(int) -> int> is not list<func(str) -> str>.
+    // Spelled from the specialization keys of its parts, like the other compound types.
     key = "func(" + join(fieldTypes(t), ", ") + ") -> " +
           specializationArgKey(t->getReturnType(), active);
   } else if (t->is(BaseType::TY_TUPLE)) {
@@ -269,7 +269,9 @@ auto canonicalizeUnionMembers(std::vector<Type*> arms)
   unique.reserve(named.size());
   std::string displayName;
   for (const auto& [name, member] : named) {
-    displayName += (unique.empty() ? "" : " | ") + name;
+    // `(func(int) -> int) | null`: unparenthesized, the `| null` would read as the result's.
+    displayName += (unique.empty() ? "" : " | ") +
+                   (member->is(BaseType::TY_FUNCTION) ? "(" + name + ")" : name);
     unique.push_back(member);
   }
   return {std::move(unique), std::move(displayName)};

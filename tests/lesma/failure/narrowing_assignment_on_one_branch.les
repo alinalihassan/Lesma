@@ -1,0 +1,10 @@
+// Assigned on only one path through the `if`: afterwards the variable may still be null.
+func f(c: bool) -> int {
+  var v: str? = null
+  if c {
+    v = "a"
+  }
+  return v.len()
+}
+
+print(f(true))

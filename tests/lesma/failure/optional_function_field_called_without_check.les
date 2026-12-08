@@ -1,0 +1,7 @@
+// An optional function field must be checked for null before it is called.
+class Hook {
+  var run: (func(int) -> int)? = null
+}
+
+let hook = Hook()
+print(hook.run(1))

@@ -160,6 +160,14 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
       return true;
     };
     auto matchSomeMember = [&](Type* arg) -> bool {
+      // `null` is the union's own `null` member: it binds no type parameter (`T?` with `null`
+      // leaves `T` to the other arguments).
+      if (arg->is(BaseType::TY_NULL) &&
+          llvm::any_of(formalTy->getUnionMembers(), [](Type* member) -> bool {
+            return member != nullptr && member->is(BaseType::TY_NULL);
+          })) {
+        return true;
+      }
       Type* pointee = arg->is(BaseType::TY_PTR) ? arg->getElementType() : nullptr;
       return llvm::any_of(formalTy->getUnionMembers(), [&](Type* member) -> bool {
         return (member != nullptr && member->is(BaseType::TY_CLASS) && pointee != nullptr &&
@@ -725,6 +733,28 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
   return parent->lookup(name);
 }
 
+auto SymbolTable::lookupValue(const std::string& name) -> Value* {
+  // The innermost table naming it decides, as in lookup; there a variable or parameter named
+  // like a type (`let list = ...`, the prelude's `list` in the same module scope) is the value.
+  for (SymbolTable* table = this; table != nullptr; table = table->parent) {
+    bool named = false;
+    for (Value* const v : table->symbolsNamed(name)) {
+      if (!SymbolTable::isReachableByBareName(v)) {
+        continue;
+      }
+      named = true;
+      if (v->getDeclarationKind() == ValueDeclarationKind::VARIABLE ||
+          v->getDeclarationKind() == ValueDeclarationKind::PARAMETER) {
+        return v;
+      }
+    }
+    if (named) {
+      return table->lookup(name);
+    }
+  }
+  return nullptr;
+}
+
 auto SymbolTable::isImportModuleSymbol(const Value* symbol) -> bool {
   return symbol->getCategory() == ValueCategory::MODULE_SYMBOL && symbol->getType() != nullptr &&
          symbol->getType()->is(BaseType::TY_IMPORT);
@@ -762,7 +792,9 @@ auto SymbolTable::lookupStruct(const std::string& name) -> Value* {
         (!stTy->getDisplayName().empty() && stTy->getDisplayName() == name)) {
       return sym.get();
     }
-    if (sym->getName() == name) {
+    // By name, only a type: a variable `list` holding an object is not the class `list`.
+    if (sym->getName() == name && sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
+        sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER) {
       if (stTy->getLlvmType() != nullptr) {
         return sym.get();
       }

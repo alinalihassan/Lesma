@@ -15,6 +15,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/Stdlib.h"
+#include "liblesma/Common/Utils.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/SymbolTable.h"
@@ -192,8 +193,16 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
     if (!isImportStub(v)) {
       continue;
     }
-    if (v->isUsed() || importedVariableRead.contains(v->getName() + "\n" +
-                                                     v->getType()->getDeclarationFilePath())) {
+    // A re-exported variable is read where it is declared (canonicalImportSource).
+    auto source = importedNameToSource.find(v->getName());
+    bool const readThroughSource =
+        source != importedNameToSource.end() &&
+        (importedVariableRead.contains(v->getName() + "\n" + source->second.first) ||
+         importedVariableRead.contains(v->getName() + "\n" +
+                                       normalizeResolvedFilesystemPath(source->second.first)));
+    if (v->isUsed() || readThroughSource ||
+        importedVariableRead.contains(v->getName() + "\n" +
+                                      v->getType()->getDeclarationFilePath())) {
       usedImportSpans.insert(spanKey(v->getDeclarationSpan()));
     }
     std::string const moduleName =
@@ -231,13 +240,36 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
   }
 }
 
+auto Typechecker::rejectModuleVariableNamedLikeOwnType(const std::string& name,
+                                                       llvm::SMRange span) -> void {
+  // A variable shadows a type in expressions (`let list = ...; list.push(1)`). A module variable
+  // is in scope in the whole module, so one named like a type the module itself declares would
+  // hide that type's constructor and static methods everywhere, its own methods included.
+  if (scope == nullptr || scope != rootScope.get()) {
+    return;
+  }
+  Value* type = rootScope->lookupStruct(name);
+  if (type == nullptr || type->getCategory() != ValueCategory::TYPE_SYMBOL ||
+      type->getType() == nullptr || type->getType()->getDeclarationFilePath() != mainFilePath) {
+    return;
+  }
+  throw TypeCheckError(span,
+                       "A module variable cannot be named `{}`, like the type this module "
+                       "declares: it would hide the type's constructor and static methods in the "
+                       "whole module. Rename the variable (or declare it inside a function, where "
+                       "it shadows the type only there)",
+                       name);
+}
+
 void Typechecker::warnShadowingFromEnclosing(const std::string& name, llvm::SMRange span) {
   if (warningDiagnostics == nullptr || declarationPass || scope == nullptr ||
       scope->getParent() == nullptr || !span.isValid()) {
     return;
   }
   Value* outer = scope->getParent()->lookup(name);
-  if (outer == nullptr) {
+  // A variable named like a type (`let list = ...`) shadows it only in expressions: the type
+  // stays usable in type positions.
+  if (outer == nullptr || outer->getCategory() == ValueCategory::TYPE_SYMBOL) {
     return;
   }
   bool const outerIsImport = outer->getCategory() == ValueCategory::MODULE_SYMBOL &&
@@ -296,6 +328,35 @@ void Typechecker::warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to
   }
   emitWarning(span, fmt::format("Implicit conversion from {} to {} may lose precision",
                                 from->toString(), to->toString()));
+}
+
+auto Typechecker::optionalFunctionHint(Type* from, Type* to) -> std::string {
+  if (from == nullptr || to == nullptr || !from->is(BaseType::TY_NULL) ||
+      !to->is(BaseType::TY_FUNCTION)) {
+    return "";
+  }
+  Type* ret = to->getReturnType();
+  if (ret == nullptr || !ret->is(BaseType::TY_UNION) ||
+      std::ranges::none_of(ret->getUnionMembers(), [](Type* member) -> bool {
+        return member != nullptr && member->is(BaseType::TY_NULL);
+      })) {
+    return "";
+  }
+  std::vector<std::string> params;
+  for (Field* field : to->getFields()) {
+    params.push_back(field->type != nullptr ? field->type->toString() : "?");
+  }
+  std::vector<std::string> results;
+  for (Type* member : ret->getUnionMembers()) {
+    if (member != nullptr && !member->is(BaseType::TY_NULL)) {
+      results.push_back(member->toString());
+    }
+  }
+  std::string const function =
+      fmt::format("func({}) -> {}", llvm::join(params, ", "), llvm::join(results, " | "));
+  return fmt::format(" (`{}?` is a function whose result is optional; an optional function is "
+                     "written in parentheses: `({})?`)",
+                     function, function);
 }
 
 auto Typechecker::callDiagnosticTypeName(Type* type) -> std::string {

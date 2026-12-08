@@ -1,0 +1,74 @@
+// Wraps `text` at spaces into lines of at most `width` bytes; a longer word gets a line of its own.
+export func wrap(text: str, width: int) -> list<str> {
+  var lines: list<str> = []
+  var line = ""
+  for word in text.split(" ") {
+    if word.isEmpty() {
+      continue
+    }
+    if line.isEmpty() {
+      line = word
+    } else if line.len() + 1 + word.len() <= width {
+      line = line + " " + word
+    } else {
+      lines.push(line)
+      line = word
+    }
+  }
+  if not line.isEmpty() {
+    lines.push(line)
+  }
+  return lines
+}
+
+// Prefixes every line of `text` with `prefix`.
+export func indent(text: str, prefix: str) -> str {
+  return "\n".join(text.lines().map(func(line: str) => prefix + line))
+}
+
+func min3(a: int, b: int, c: int) -> int {
+  var m = a
+  if b < m {
+    m = b
+  }
+  if c < m {
+    m = c
+  }
+  return m
+}
+
+// Levenshtein distance: how many single-byte edits turn `a` into `b`.
+export func distance(a: str, b: str) -> int {
+  let n = a.len()
+  let m = b.len()
+  var previous: list<int> = []
+  for j in range(m + 1) {
+    previous.push(j)
+  }
+  for i in range(1, n + 1) {
+    var current: list<int> = [i]
+    for j in range(1, m + 1) {
+      var cost = 1
+      if a.byteAt(i - 1) == b.byteAt(j - 1) {
+        cost = 0
+      }
+      current.push(min3(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost))
+    }
+    previous = current
+  }
+  return previous[m]
+}
+
+// The candidate nearest to `word`, when it is near enough to be a likely typo.
+export func closest(word: str, candidates: list<str>) -> str? {
+  var best: str? = null
+  var bestDistance = word.len() / 2 + 1
+  for candidate in candidates {
+    let d = distance(word, candidate)
+    if d < bestDistance {
+      bestDistance = d
+      best = candidate
+    }
+  }
+  return best
+}

@@ -35,6 +35,7 @@
 #include "liblesma/Common/Utils.h"
 #include "liblesma/Driver/AnalysisResult.h"
 #include "liblesma/Driver/Driver.h"
+#include "liblesma/Driver/PackageGraph.h"
 #include "liblesma/Formatter/SourceFormatter.h"
 #include "liblesma/Symbol/SymbolTable.h"
 #include "liblesma/Symbol/Type.h"
@@ -71,6 +72,7 @@ public:
         .timer = false,
         .implicitFilePath = docStore.getAnalyzeMainFilePath(uri).value_or(""),
     });
+    options->packages = packageGraphForFile(options->implicitFilePath);
     Entry& entry = cache[key];
     entry = Entry{.content = content, .version = version, .result = analyze(std::move(options))};
     return entry.result;
@@ -261,6 +263,11 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
   AnalysisResult& result = analysisCache.getOrAnalyze(uri, docStore, content, version);
   std::string const primaryNorm = path ? normalizePath(*path) : std::string{};
 
+  // The edited file's warnings are always shown; another package's warnings are its author's
+  // business (as the CLI hides them), so they are not published as if they were the user's.
+  const PackageGraph* packages = result.packages.get();
+  const Package* primaryPackage =
+      packages != nullptr ? packages->packageContaining(result.mainFilePath) : nullptr;
   std::vector<::lsp::Diagnostic> primaryDiags;
   std::unordered_map<std::string, std::vector<::lsp::Diagnostic>> otherDiags;
   for (const auto& d : result.diagnostics) {
@@ -271,6 +278,12 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
     std::string const dNorm =
         normalizePath(!displayPath.empty() ? displayPath : result.mainFilePath);
     bool const inOtherFile = !primaryNorm.empty() && !dNorm.empty() && dNorm != primaryNorm;
+    if (inOtherFile && packages != nullptr && d.severity == AnalysisDiagnosticSeverity::Warning) {
+      const Package* package = packages->packageContaining(dNorm);
+      if (package != nullptr && package != primaryPackage) {
+        continue;
+      }
+    }
     std::vector<::lsp::Diagnostic>& diags = inOtherFile ? otherDiags[dNorm] : primaryDiags;
     diags.push_back(::lsp::Diagnostic{
         .range = smRangeToLspRange(mgr, bufId, d.span),
@@ -278,6 +291,19 @@ auto runAnalyzeAndPublish(const ::lsp::DocumentUri& uri, const DocumentStore& do
         .severity = ::lsp::Opt<::lsp::DiagnosticSeverityEnum>(
             d.severity == AnalysisDiagnosticSeverity::Warning ? ::lsp::DiagnosticSeverity::Warning
                                                               : ::lsp::DiagnosticSeverity::Error),
+    });
+  }
+
+  // An invalid les.jsonc leaves the file without its project: say so on the file.
+  if (std::optional<std::string> problem =
+          projectManifestProblem(docStore.getAnalyzeMainFilePath(uri).value_or(""))) {
+    primaryDiags.push_back(::lsp::Diagnostic{
+        .range =
+            ::lsp::Range{.start = {.line = 0, .character = 0}, .end = {.line = 0, .character = 0}},
+        .message = "the project's les.jsonc cannot be used, so its dependencies cannot be "
+                   "imported: " +
+                   *problem,
+        .severity = ::lsp::Opt<::lsp::DiagnosticSeverityEnum>(::lsp::DiagnosticSeverity::Error),
     });
   }
 
@@ -1135,6 +1161,26 @@ auto resolveImportedSymbol(AnalysisResult& result, const AnalysisView& analysis,
   }
   if (resolved == nullptr) {
     return std::nullopt;
+  }
+  // A name the module re-exports (`export Name`) is declared where it was imported from.
+  if (const auto& [sourcePath, sourceName] = resolved->getReExportSource();
+      !sourcePath.empty() && normalizePath(sourcePath) != normalizePath(modulePath)) {
+    if (std::optional<ResolvedSymbol> original =
+            resolveImportedSymbol(result, analysis, sourcePath, sourceName, offset, id)) {
+      return original;
+    }
+  }
+  if (resolved->getCategory() == ValueCategory::MODULE_SYMBOL &&
+      target->importedNameToSource != nullptr) {
+    if (auto it = target->importedNameToSource->find(symbolName);
+        it != target->importedNameToSource->end() &&
+        normalizePath(it->second.first) != normalizePath(modulePath)) {
+      if (std::optional<ResolvedSymbol> original =
+              resolveImportedSymbol(result, analysis, it->second.first, it->second.second, offset,
+                                    id)) {
+        return original;
+      }
+    }
   }
   return ResolvedSymbol{.value = resolved, .owner = *target};
 }

@@ -1,0 +1,32 @@
+// ANSI styles for terminal output: on when stdout is a terminal and NO_COLOR is unset (see
+// os.useColor); `enabled = false` turns them all off.
+import os
+
+export var enabled = os.useColor(os.Stream.Stdout)
+
+func paint(code: str, text: str) -> str {
+  if not enabled {
+    return text
+  }
+  return "\e[${code}m${text}\e[0m"
+}
+
+export func bold(text: str) -> str {
+  return paint("1", text)
+}
+
+export func dim(text: str) -> str {
+  return paint("2", text)
+}
+
+export func red(text: str) -> str {
+  return paint("31", text)
+}
+
+export func green(text: str) -> str {
+  return paint("32", text)
+}
+
+export func yellow(text: str) -> str {
+  return paint("33", text)
+}

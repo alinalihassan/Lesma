@@ -1,0 +1,4 @@
+// A file of another package is not imported by path.
+import "../../packages/utils/src/internal.les"
+
+print(internal.step())

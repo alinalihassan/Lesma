@@ -83,7 +83,7 @@ auto lesma::Codegen::makeResolvedCallableKey(const lesma::Value* symbol) -> std:
   // As makeCallableSignatureKey of the parameters after a method's `self`. A free function's
   // first parameter counts: without it `print<T>(value: T)` and `print<T>(value: T?)` shared a
   // key, so a call of one instantiated the other.
-  std::string key = symbol->getName();
+  std::string key = symbol->getDeclaredName();
   std::vector<lesma::Field*> const fields = callableType->getFields();
   size_t const first =
       !fields.empty() && fields.front() != nullptr && fields.front()->name == "self" ? 1U : 0U;
@@ -152,14 +152,14 @@ auto Codegen::callClassComparisonOverload(std::unique_ptr<lesma::Value>& result,
   std::vector<llvm::Value*> paramsLLVM;
   appendCallableArgument(left, paramTypes, paramsLLVM);
   appendCallableArgument(right, paramTypes, paramsLLVM);
-  if (scope->lookupFunction(std::string{*operatorName}, paramTypes) != nullptr) {
+  if (declaresOperatorFor(std::string{*operatorName}, paramTypes)) {
     return callMethodByName(result, node->getSpan(), left, std::string{*operatorName}, {right});
   }
   // A class with `==` but no `!=` of its own: `a != b` is `not (a == b)`, as the typechecker
   // decided (typecheckBinaryOpResult).
   auto const equalName = OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL);
   if (node->getOperator() != TokenType::BANG_EQUAL || !equalName.has_value() ||
-      scope->lookupFunction(std::string{*equalName}, paramTypes) == nullptr) {
+      !declaresOperatorFor(std::string{*equalName}, paramTypes)) {
     return nullptr;
   }
   auto equal = callMethodByName(result, node->getSpan(), left, std::string{*equalName}, {right});
@@ -315,6 +315,10 @@ void Codegen::emitFunctionFieldCall(std::unique_ptr<lesma::Value>& result, const
   }
   auto field = emitClassInstanceDataField(cls, receiver->getLlvmValue(), call->getName(),
                                           call->getSpan(), true);
+  if (Type* narrowed = call->getNarrowedCalleeType(); narrowed != nullptr) {
+    // An optional function field the typechecker narrowed to its function.
+    field = materializeNarrowedUnionValue(field.get(), narrowed, call->getName() + ".narrowed");
+  }
   auto binding = std::make_unique<Value>(call->getName(), field->getType(), field->getLlvmValue());
   binding->setClosureCalleeUsesEnvParameter(field->getClosureCalleeUsesEnvParameter());
   result = callThroughBinding(result, call, std::move(binding));

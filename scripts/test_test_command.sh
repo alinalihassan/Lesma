@@ -178,6 +178,23 @@ expect "-t that matches nothing" 1 "${WORK}/project" "${LESMA}" test -t nothing-
   'No test name contains "nothing-like-this"'
 expect "--release" 0 "${WORK}/project" "${LESMA}" test --release -t pass src/failing.les -- " 2 pass"
 expect "-j 1" 1 "${WORK}/project" "${LESMA}" test -j 1 --timeout 300 -- " 8 fail" " 1 error"
+# A program's @main is not called under `lesma test`: its tests run after the top-level code.
+mkdir -p "${WORK}/program"
+cat >"${WORK}/program/app.les" <<'EOF2'
+from test import expect
+
+@main
+func run() -> int {
+  print("main ran")
+  return 3
+}
+
+@test
+func runsWithoutMain() {
+  expect(1 + 1).toBe(2)
+}
+EOF2
+expect "@main is not called" 0 "${WORK}/program" "${LESMA}" test -- "✓ runsWithoutMain" "!main ran"
 expect "no tests" 1 "${WORK}/empty" "${LESMA}" test -- "No tests found"
 expect "a path that is not there" 1 "${WORK}" "${LESMA}" test missing -- "missing: no such file"
 

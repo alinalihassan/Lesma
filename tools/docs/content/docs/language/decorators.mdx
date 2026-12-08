@@ -249,6 +249,7 @@ These are known to the compiler. Nothing is called when the program runs.
 | `@inline` | functions, methods | calls are replaced by the function's body |
 | `@noinline` | functions, methods | calls are never replaced by the body |
 | `@derive(Eq, Display)` | classes | writes `==` and `!=`, and `str()`, from the fields |
+| `@main` | a function at the top level of the program's file | runs it after the top-level code; its result is the exit code |
 | `@test`, `@test("name")`, `@test.skip`, `@test.todo` | functions | a test, which `lesma test` runs (see [Testing](/docs/tooling/testing)) |
 
 Their names are reserved for decorators: `@inline` is always the built-in one, also when the file has a function called `inline`.
@@ -342,6 +343,53 @@ true
 ```
 
 Static fields are left out. A class that defines `==` or `str()` itself cannot derive it too, and a class with a base class cannot use `@derive`. Enums need neither: they already compare by value and print their variants.
+
+### `@main`
+
+`@main` marks the function a program starts in. The program first runs its top-level code, wherever the function is in the file, then calls the function. If it returns an `int`, that is the program's exit code; if it returns nothing, the code is 0.
+
+```les
+var greeting = ""
+
+@main
+func run() -> int {
+  let names = ["Ada", "Alan"]
+  for name in names {
+    print("${greeting}, ${name}")
+  }
+  return 0
+}
+
+greeting = "Hello"
+```
+
+```text
+Hello, Ada
+Hello, Alan
+```
+
+Unlike `exit(code)`, which ends the program on the spot, returning from `@main` ends it the usual way, as if the code had reached the end of the file.
+
+An `async` function can be `@main` too. The program waits for it, as for `await run()` at the top level, and its result is the exit code:
+
+```les
+async func fetchCount() -> int {
+  return 3
+}
+
+@main
+async func run() -> int {
+  let count = await fetchCount()
+  print("${count} items")
+  return 0
+}
+```
+
+```text
+3 items
+```
+
+A program has one `@main` function, in the file it starts from: an imported module cannot have one. It takes no parameters (the program's arguments are `args()`), is not generic, and returns an `int` or nothing.
 
 ## Rules
 

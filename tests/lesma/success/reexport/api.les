@@ -1,0 +1,11 @@
+// A public module made of names from another file.
+from "shapes.les" import Param, Kind, Named, Names, wrap, first, counter, version
+
+export Param, Kind, Named, Names
+export wrap, first as head
+export counter, version
+
+export func bump() -> int {
+  counter += 1
+  return counter
+}

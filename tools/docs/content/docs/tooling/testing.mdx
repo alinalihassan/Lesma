@@ -157,7 +157,7 @@ To run only some tests, give `-t` part of their names: `lesma test -t cart` runs
 
 Tests can live in files of their own (such as `cart.test.les` beside `cart.les`) or in the file they test. `lesma run` and `lesma compile` check their code but never run them, so a program can keep its tests next to its code.
 
-`lesma test` runs a file's top-level code before its tests, as `lesma run` would, and the tests can use what it sets up. Keep the tests of a program that does its work at the top level (reads input, starts a server) in a file of their own that imports what it tests.
+`lesma test` runs a file's top-level code before its tests, as `lesma run` would, and the tests can use what it sets up. It does not call the file's [`@main`](/docs/language/decorators#main) function, so a program that does its work there can keep its tests in the same file. Keep the tests of a program that does its work at the top level (reads input, starts a server) in a file of their own that imports what it tests.
 
 A test is a function at the top level of a file: not a method, and not generic. It returns nothing; an `async func` test is run to its end.
 

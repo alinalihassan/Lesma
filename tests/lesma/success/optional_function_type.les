@@ -1,0 +1,92 @@
+// An optional function `(func(int) -> int)?`: null by default, assigned, narrowed by `!= null` /
+// `is null`, `??` with a lambda, as a parameter, field, list element and return value.
+func double(x: int) -> int {
+  return x * 2
+}
+
+func apply(x: int, f: (func(int) -> int)? = null) -> int {
+  if f == null {
+    return x
+  }
+  return f(x)
+}
+
+func pick(n: int) -> (func(int) -> int)? {
+  if n > 0 {
+    let base = n
+    return func(x: int) -> int => x + base
+  }
+  return null
+}
+
+class Handler {
+  var action: (func(str) -> str)? = null
+
+  func run(text: str) -> str {
+    let a = self.action
+    if a is null {
+      return "none"
+    }
+    return a(text)
+  }
+}
+
+func makeAdder(base: int) -> func(int) -> int {
+  return func(x: int) -> int => x + base
+}
+
+var h: (func(int) -> int)? = null
+print(h == null)
+h = double
+print(h != null)
+if h != null {
+  print(h(4))
+}
+let suffix = "!"
+let fb = h ?? (func(x: int) -> int => x)
+print(fb(5))
+let k: (func(int) -> int)? = null
+let fb2 = k ?? (func(x: int) -> int => x + 100)
+print(fb2(5))
+print(apply(3))
+print(apply(3, double))
+print(apply(3, makeAdder(10)))
+let p = pick(5)
+if p != null {
+  print(p(1))
+}
+print(pick(0) == null)
+
+let handler = Handler()
+print(handler.run("a"))
+handler.action = func(t: str) -> str => t + suffix
+print(handler.run("hi"))
+handler.action = null
+print(handler.run("b"))
+
+var fs: list<(func() -> int)?> = []
+fs.push(null)
+let c = 7
+fs.push(func() -> int => c)
+for f in fs {
+  if f == null {
+    print("null")
+  } else {
+    print(f())
+  }
+}
+
+// A field narrowed by `!= null` and called through the object.
+class Hook {
+  var run: (func(int) -> int)? = null
+}
+
+let hook = Hook()
+if hook.run == null {
+  print("no hook")
+}
+let offset = 1000
+hook.run = func(x: int) -> int => x + offset
+if hook.run != null {
+  print(hook.run(1))
+}

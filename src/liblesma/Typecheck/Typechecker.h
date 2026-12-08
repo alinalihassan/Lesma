@@ -34,9 +34,10 @@ class Timer;
 class TypeAlias;
 class TypeCheckError;
 
-/** Callback to resolve import *: (filepath, isStd, mainFilePath) -> exported names or failure. */
-using GetExportsFn =
-    std::function<ExportDiscoveryResult(const std::string&, bool, const std::string&)>;
+class PackageGraph;
+
+/** Callback to resolve import *: (absolute path of the module) -> exported names or failure. */
+using GetExportsFn = std::function<ExportDiscoveryResult(const std::string&)>;
 
 /** Concrete return type plus callee and substitution map for generic trait bound checks. */
 struct ResolvedMethodCallInfo {
@@ -184,6 +185,12 @@ class Typechecker final : public ASTVisitor {
   std::vector<Type*> expectedTypes;
   /** Per `if` branch: stable storage identity → narrowed type for `is` / `is not` on unions. */
   std::vector<UnionNarrowingMap> unionNarrowingStack;
+  /** The `if` branch whose narrowing at its end visit(Compound) copies into narrowingCapture. */
+  const Compound* narrowingCaptureBlock = nullptr;
+  UnionNarrowingMap* narrowingCapture = nullptr;
+  /** What the last `if` checked leaves narrowed for the statements after it (mergeNarrowingAfterIf),
+   * applied by the enclosing block after fillUnionNarrowingForFollowingStatements. */
+  std::optional<UnionNarrowingMap> narrowingAfterIf;
 
   /** Registered traits (name → AST) for impl checks and existential method lookup. */
   std::unordered_map<std::string, const TraitDecl*> traitRegistry;
@@ -214,6 +221,8 @@ class Typechecker final : public ASTVisitor {
   ImportAliasMap importAliasToPath;
   /** Named import/local binding -> (absolute path, exported name). */
   ImportedNameSourceMap importedNameToSource;
+  /** The names `export Name` statements of this module made part of its interface. */
+  std::unordered_set<std::string> reExportedNames;
   /** Cache of fully analyzed imported modules for import-aware symbol resolution: the modules
    *  this one imports (directly or via the implicit stdlib). */
   std::unordered_map<std::string, std::shared_ptr<ImportedModuleAnalysis>> importedModuleCache;
@@ -267,6 +276,17 @@ class Typechecker final : public ASTVisitor {
   void markImportNameStubUsedForQualifiedAccess(const std::string& modulePath,
                                                 const std::string& exportedName);
   void checkUnusedBindingsInScope(SymbolTable* blockScope);
+  /** `export Name as Alias`: the module's interface gains exported copies of what \p name names
+   * in the module it was imported from (same types and declaration sites). */
+  auto reExportImportedName(const ImportedNameBinding& binding) -> void;
+  /** (module, name) imported, or, for a name that module re-exports, where it is declared. */
+  auto canonicalImportSource(std::pair<std::string, std::string> source)
+      -> std::pair<std::string, std::string>;
+  static constexpr int MAX_RE_EXPORT_CHAIN = 64;
+  /** The call of the `@main` function: in the program's own file, with an `int` result or none. */
+  auto checkProgramResult(const ExpressionStatement* node, const lesma::Value* value) -> void;
+  /** A module variable may not share its name with a type the module declares. */
+  auto rejectModuleVariableNamedLikeOwnType(const std::string& name, llvm::SMRange span) -> void;
   void warnShadowingFromEnclosing(const std::string& name, llvm::SMRange span);
   [[nodiscard]] static auto tryGetLiteralBool(const Expression* e, bool& outValue) -> bool;
   void warnIfTrivialBoolCondition(const Expression* cond);
@@ -294,12 +314,27 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto methodIsCalledImplicitly(const Class* classNode, const FuncDecl* method) const
       -> bool;
 
-  /** Resolve absolute path for an import (same logic as Driver getExportsFromFile). */
-  [[nodiscard]] auto resolveImportPath(const std::string& filepath, bool isStd) const
-      -> std::string;
+  /** The program's packages (null without a project): `import name` looks in the dependencies of
+   *  the package that owns this unit's file before the stdlib. */
+  std::shared_ptr<const PackageGraph> packageGraph;
+  /** The file \p node imports (absolute, lexically normal), recorded on the node; nullopt, with
+   *  the error reported, when it names nothing that can be imported from this unit. */
+  auto resolveImport(const Import* node) -> std::optional<std::string>;
+  /** `import name` (not a dependency): the stdlib module, or the error for a name that is none. */
+  auto resolveStdlibImport(const Import* node) -> std::optional<std::string>;
   /** Typecheck an imported file and return its root scope (cached). Returns nullptr if path unknown
    * or typecheck fails. */
   auto getOrTypecheckImport(const std::string& absolutePath) -> SymbolTable*;
+  /** Makes the module declaring a type that reached this unit through another import one whose
+   *  scope this unit's lookups search (its methods are symbols of that scope), when the program
+   *  has already analyzed it. Its names do not become visible to the unit's code. Answers
+   *  whether the unit now has the module's analysis. */
+  auto adoptDeclaringModule(const std::string& declarationFilePath) -> bool;
+  /** Adopts every module \p module reached (its imports and their closure), as above. */
+  auto adoptImportsOf(const ImportedModuleAnalysis& module) -> void;
+  /** Registers the requirements of the trait \p traitType (an existential) from the module that
+   *  declares it, when this unit has not: a value of it can arrive from anywhere. */
+  auto registerTraitOfType(Type* traitType) -> void;
 
   void loadImplicitStdModule(const std::string& moduleFilename);
   /** If \p exportedName is an exported variable in the module at \p resolvedPath, insert a
@@ -459,6 +494,13 @@ class Typechecker final : public ASTVisitor {
   /** True when \p from can flow to \p to without precision loss. */
   auto isLosslesslyAssignableTo(Type* from, Type* to) -> bool;
   [[nodiscard]] static auto isSupportedUnionMemberType(Type* t) -> bool;
+  /** For `null` given where a function returning an optional is expected (`func() -> int?`):
+   * how an optional function is written. Empty otherwise. */
+  [[nodiscard]] static auto optionalFunctionHint(Type* from, Type* to) -> std::string;
+  /** Throws for a call of a union holding a function (`f(x)` with `f: (func(int) -> int)?`) that
+   * was not narrowed to the function. */
+  static auto rejectCallOfUnnarrowedFunctionUnion(llvm::SMRange span, const std::string& name,
+                                                  Type* unionType) -> void;
   [[nodiscard]] auto lookupUnionNarrowedType(const UnionNarrowingStableKey& key) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(Value* sym) const -> Type*;
   [[nodiscard]] auto lookupUnionNarrowedType(const Expression* expr) const -> Type*;
@@ -505,6 +547,28 @@ class Typechecker final : public ASTVisitor {
                                           Type* unionTy, std::vector<Type*>& excluded);
   /** Drop narrowing rooted at \p sym from every active frame (e.g. after assignment through it). */
   void invalidateUnionNarrowingForSymbol(Value* sym);
+  /** Every narrowing in force (inner frames win). */
+  [[nodiscard]] auto flattenedUnionNarrowing() const -> UnionNarrowingMap;
+  /** `x = value` with `x` a local union (`str?`, `int | str`): from here `x` has the member
+   * `value` has (`x ??= v`: the non-null members). */
+  auto narrowAfterAssignment(const std::string& name, Value* sym, TokenType assignOp,
+                             Type* valueType) -> void;
+  /** Without `else`: the narrowing in force when every condition is false (none otherwise). */
+  auto narrowingWhenIfIsSkipped(std::unique_ptr<lesma::Value>& result, const If* node)
+      -> std::optional<UnionNarrowingMap>;
+  /** After an `if`: the variables every path that falls through leaves narrowed to one type. */
+  [[nodiscard]] static auto
+  mergeNarrowingAfterIf(const std::vector<UnionNarrowingMap>& fallThroughStates)
+      -> UnionNarrowingMap;
+  /** Adds what the `if` just checked leaves narrowed to \p frame (the enclosing block's). */
+  auto applyNarrowingAfterIf(UnionNarrowingMap& frame) -> void;
+  /** A loop's head is reached again after its body: nothing the body assigns stays narrowed. */
+  auto forgetNarrowingAssignedInLoop(const Compound* body) -> void;
+  /** The variables an assignment in \p statements (nested blocks, `match` arms and lambdas
+   * included) stores into, as far as they are in scope here. */
+  auto collectAssignedRoots(const std::vector<Statement*>& statements, std::vector<Value*>& roots)
+      -> void;
+  auto collectAssignedRoots(const AST* node, std::vector<Value*>& roots) -> void;
   /** Outermost identifier-like storage for an assignment LHS (for invalidating narrowing on `a.b`
    *  or `a[i]`). */
   [[nodiscard]] auto rootStorageSymbolForAssignmentLhs(Expression* lhs) -> Value*;
@@ -933,6 +997,10 @@ public:
   auto setBuildImportIndexes(bool enabled) -> void { buildImportIndexes = enabled; }
   /** See \c skipStdlibFunctionBodies. */
   auto setSkipStdlibFunctionBodies(bool enabled) -> void { skipStdlibFunctionBodies = enabled; }
+  /** See \c packageGraph; imported modules' typecheckers get the same graph. */
+  auto setPackageGraph(std::shared_ptr<const PackageGraph> graph) -> void {
+    packageGraph = std::move(graph);
+  }
   /** Every module analyzed for this program (including nested and implicit imports). */
   auto takeProgramImports() -> std::unique_ptr<ProgramImportRegistry> {
     programImports = nullptr;
@@ -948,6 +1016,7 @@ public:
   auto visit(const While* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const ForIn* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Import* node) -> std::unique_ptr<lesma::Value> override;
+  auto visit(const ReExport* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Enum* node) -> std::unique_ptr<lesma::Value> override;
   auto visit(const Class* node) -> std::unique_ptr<lesma::Value> override;

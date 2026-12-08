@@ -1,0 +1,2 @@
+// `func(int) -> int?` is a function returning `int?`, not an optional function: `null` is not one.
+var handler: func(int) -> int? = null
