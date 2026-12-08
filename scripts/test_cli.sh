@@ -236,6 +236,21 @@ expect "a compiled @main program exits with its result" 0 "" "${WORK}" \
   "${LESMA}" compile main_code.les -o main_code
 expect "the executable's exit code" 3 "" "${WORK}" ./main_code
 
+# --- The object cache is hit on a second build --------------------------------------------------
+# A program's module must be the same IR every time: functions copied in from the stdlib's IR
+# for inlining once declared what they use in pointer order, so the second build missed.
+printf 'import thread\nlet t = thread.spawn(func() -> int { return 2 })\nprint(t.join())\n' \
+  >"${WORK}/cached.les"
+CACHE="${WORK}/object-cache"
+(cd "${WORK}" && LESMA_CACHE_DIR="${CACHE}" "${LESMA}" run --release cached.les >/dev/null 2>&1)
+first=$(ls "${CACHE}" 2>/dev/null | sort)
+(cd "${WORK}" && LESMA_CACHE_DIR="${CACHE}" "${LESMA}" run --release cached.les >/dev/null 2>&1)
+second=$(ls "${CACHE}" 2>/dev/null | sort)
+ok=0
+[ -n "${first}" ] && [ "${first}" = "${second}" ] && ok=1
+report "a second --release build of the same program reuses its objects" "${ok}" \
+  "first: ${first}"$'\n'"second: ${second}"
+
 if [ "${fail_count}" -ne 0 ]; then
   echo "${fail_count} CLI test(s) failed"
   exit 1

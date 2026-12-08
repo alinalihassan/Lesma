@@ -1898,10 +1898,14 @@ auto Codegen::importDefinitionInto(llvm::Function& srcFn, llvm::Function& destFn
   llvm::Module& dest = *destFn.getParent();
   llvm::SmallPtrSet<const llvm::GlobalValue*, 16> referenced;
   collectReferencedGlobals(srcFn, referenced);
+  // By name: a pointer set's order differs from run to run, and the declarations made below
+  // follow it, so the program's IR (and its object-cache key) would differ every run.
+  std::vector<const llvm::GlobalValue*> inNameOrder(referenced.begin(), referenced.end());
+  std::ranges::sort(inNameOrder, {}, [](const llvm::GlobalValue* gv) { return gv->getName(); });
   llvm::ValueToValueMapTy vmap;
   // Map every global the body uses into the program first; give up on anything that cannot be
   // referenced from another module (local functions, non-constant local data, aliases).
-  for (const llvm::GlobalValue* gv : referenced) {
+  for (const llvm::GlobalValue* gv : inNameOrder) {
     if (const auto* fn = llvm::dyn_cast<llvm::Function>(gv)) {
       if (fn->hasLocalLinkage()) {
         return false;
