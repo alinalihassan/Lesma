@@ -22,6 +22,8 @@ namespace lesma {
 enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   CstrByteAt,
   CstrByteSet,
+  CstrWordAt,
+  CstrWordSet,
   StrSlice,
   CstrOffset,
   BufferNew,
@@ -91,6 +93,8 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
   static const std::unordered_map<std::string_view, BuiltinIntrinsicKind> kTable = {
       {"__cstr_byte_at", BuiltinIntrinsicKind::CstrByteAt},
       {"__cstr_byte_set", BuiltinIntrinsicKind::CstrByteSet},
+      {"__cstr_word_at", BuiltinIntrinsicKind::CstrWordAt},
+      {"__cstr_word_set", BuiltinIntrinsicKind::CstrWordSet},
       {"__str_slice", BuiltinIntrinsicKind::StrSlice},
       {"__cstr_offset", BuiltinIntrinsicKind::CstrOffset},
       {"__buffer_new", BuiltinIntrinsicKind::BufferNew},
@@ -300,6 +304,20 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
       v = builder->CreateTrunc(v, i8);
     }
     builder->CreateStore(v, gep);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::CstrWordAt: {
+    // The index-th 64-bit word at a raw pointer (the bigint module's limbs).
+    expectArgs(2U, "__cstr_word_at expects cstr and index");
+    auto* i64 = builder->getInt64Ty();
+    auto* gep = builder->CreateInBoundsGEP(i64, paramsLLVM[0], paramsLLVM[1], "cstr.word.ptr");
+    return std::make_unique<Value>("", types.integer(64, false, i64), builder->CreateLoad(i64, gep));
+  }
+  case BuiltinIntrinsicKind::CstrWordSet: {
+    expectArgs(3U, "__cstr_word_set expects cstr, index, and uint64");
+    auto* i64 = builder->getInt64Ty();
+    auto* gep = builder->CreateInBoundsGEP(i64, paramsLLVM[0], paramsLLVM[1], "cstr.word.set.ptr");
+    builder->CreateStore(paramsLLVM[2], gep);
     return makeVoidValue();
   }
   case BuiltinIntrinsicKind::StrSlice: {

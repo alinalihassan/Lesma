@@ -1,0 +1,1684 @@
+// Arbitrary-precision integers: `BigInt`.
+//
+// A BigInt is immutable: a sign and a magnitude of 64-bit limbs (least significant first) in a
+// malloc'd block. The arithmetic on magnitudes is done by the runtime's kernels
+// (src/runtime/LesmaBigInt.cpp: Karatsuba multiplication, divide-and-conquer division and
+// decimal conversion); targets without the runtime (WebAssembly) use the schoolbook versions
+// below (`fb...`), which compute the same results more slowly.
+func extern malloc(size: int) -> *int8
+
+func extern free(ptr: cstr)
+
+func extern memcpy(dst: cstr, src: cstr, n: int) -> cstr
+
+func extern dprintf(fd: int, fmt: cstr, ...) -> int32
+
+func extern exit(code: int)
+
+func extern ldexp(x: float, exp: int32) -> float
+
+func extern __lesma_rt_bn_alloc(limbs: int) -> cstr
+
+func extern __lesma_rt_bn_free(block: cstr)
+
+func extern __lesma_rt_bn_cmp(a: cstr, an: int, b: cstr, bn: int) -> int
+
+func extern __lesma_rt_bn_add(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int
+
+func extern __lesma_rt_bn_sub(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int
+
+func extern __lesma_rt_bn_add_1(r: cstr, a: cstr, an: int, v: uint64) -> int
+
+func extern __lesma_rt_bn_sub_1(r: cstr, a: cstr, an: int, v: uint64) -> int
+
+func extern __lesma_rt_bn_mul(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int
+
+func extern __lesma_rt_bn_mul_1(r: cstr, a: cstr, an: int, m: uint64, addend: uint64) -> int
+
+func extern __lesma_rt_bn_divmod(q: cstr, r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int
+
+func extern __lesma_rt_bn_divrem_1(q: cstr, a: cstr, an: int, d: uint64) -> uint64
+
+func extern __lesma_rt_bn_shl(r: cstr, a: cstr, an: int, bits: int) -> int
+
+func extern __lesma_rt_bn_shr(r: cstr, a: cstr, an: int, bits: int) -> int
+
+func extern __lesma_rt_bn_to_text(out: cstr, a: cstr, an: int, base: int) -> int
+
+func extern __lesma_rt_bn_from_text(r: cstr, s: cstr, n: int, base: int) -> int
+
+let DIGIT_CHARS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+let MASK32: uint64 = 0xffffffff
+
+let NULL_LIMBS: cstr = 0 as cstr
+
+// Stops the program with a message on stderr, as a failed list bounds check does.
+func fail(message: str) {
+  dprintf(2, "%s\n", message.cstr())
+  exit(1)
+}
+
+// A block for count limbs, freed by freeLimbs (the runtime recycles small ones).
+func allocLimbs(count: int) -> cstr {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_alloc(count)
+  }
+  var n = count
+  if n < 1 {
+    n = 1
+  }
+  return malloc(n * 8) as cstr
+}
+
+func freeLimbs(block: cstr) {
+  if __str_rt_is_native() {
+    __lesma_rt_bn_free(block)
+    return
+  }
+  free(block)
+}
+
+// The length of the n limbs at p without zero limbs on top.
+func normalizedLength(p: cstr, n: int) -> int {
+  var k = n
+  while k > 0 and __cstr_word_at(p, k - 1) == 0 {
+    k -= 1
+  }
+  return k
+}
+
+func countLeadingZeros(v: uint64) -> int {
+  if v == 0 {
+    return 64
+  }
+  var n = 0
+  var x = v
+  while x & 0x8000000000000000 == 0 {
+    x = x << 1
+    n += 1
+  }
+  return n
+}
+
+func countTrailingZeros(v: uint64) -> int {
+  if v == 0 {
+    return 64
+  }
+  var n = 0
+  var x = v
+  while x & 1 == 0 {
+    x = x >> 1
+    n += 1
+  }
+  return n
+}
+
+// The magnitude of an int, as an unsigned limb (int.min included).
+func magnitudeOf(v: int) -> uint64 {
+  if v < 0 {
+    return 0 as uint64 - v as uint64
+  }
+  return v as uint64
+}
+
+// The value of one digit character in base 2..36, or -1.
+func digitValue(b: uint8) -> int {
+  let c = b as int
+  if c >= 48 and c <= 57 {
+    return c - 48
+  }
+  if c >= 97 and c <= 122 {
+    return c - 87
+  }
+  if c >= 65 and c <= 90 {
+    return c - 55
+  }
+  return -1
+}
+
+// Kernels on magnitudes (see LesmaRuntime.h): each writes its result into r, which the caller
+// sized, and returns the result's length.
+
+func kCmp(a: cstr, an: int, b: cstr, bn: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_cmp(a, an, b, bn)
+  }
+  return fbCmp(a, an, b, bn)
+}
+
+// r = a + b (r: max(an, bn) + 1 limbs).
+func kAdd(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_add(r, a, an, b, bn)
+  }
+  return fbAdd(r, a, an, b, bn)
+}
+
+// r = a - b with a >= b (r: an limbs).
+func kSub(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_sub(r, a, an, b, bn)
+  }
+  return fbSub(r, a, an, b, bn)
+}
+
+// r = a + v (r: an + 1 limbs).
+func kAdd1(r: cstr, a: cstr, an: int, v: uint64) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_add_1(r, a, an, v)
+  }
+  return fbAdd1(r, a, an, v)
+}
+
+// r = a - v with a >= v (r: an limbs).
+func kSub1(r: cstr, a: cstr, an: int, v: uint64) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_sub_1(r, a, an, v)
+  }
+  return fbSub1(r, a, an, v)
+}
+
+// r = a * b (r: an + bn limbs, neither operand).
+func kMul(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_mul(r, a, an, b, bn)
+  }
+  return fbMul(r, a, an, b, bn)
+}
+
+// r = a * m + addend (r: an + 1 limbs; may be a).
+func kMul1(r: cstr, a: cstr, an: int, m: uint64, addend: uint64) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_mul_1(r, a, an, m, addend)
+  }
+  return fbMul1(r, a, an, m, addend)
+}
+
+// q = a / b, r = a % b, an >= bn >= 1 (q: an - bn + 1 limbs, r: bn; either may be null). Returns
+// the quotient's length; the remainder is not normalized.
+func kDivMod(q: cstr, r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_divmod(q, r, a, an, b, bn)
+  }
+  return fbDivMod(q, r, a, an, b, bn)
+}
+
+// q = a / d (q: an limbs; may be a), d != 0; returns the remainder.
+func kDivRem1(q: cstr, a: cstr, an: int, d: uint64) -> uint64 {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_divrem_1(q, a, an, d)
+  }
+  return fbDivRem1(q, a, an, d)
+}
+
+// r = a << bits (r: an + bits / 64 + 1 limbs).
+func kShl(r: cstr, a: cstr, an: int, bits: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_shl(r, a, an, bits)
+  }
+  return fbShl(r, a, an, bits)
+}
+
+// r = a >> bits (r: an limbs).
+func kShr(r: cstr, a: cstr, an: int, bits: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_shr(r, a, an, bits)
+  }
+  return fbShr(r, a, an, bits)
+}
+
+// Whether the kernels convert text in this base (10 and the powers of two); other bases, and
+// targets without the runtime, go a word of digits at a time.
+func hasTextKernel(base: int) -> bool {
+  if __str_rt_is_native() {
+    return base == 10 or base & base - 1 == 0
+  }
+  return false
+}
+
+// The digits of a in a base hasTextKernel accepts, into out (64 per limb); returns their count.
+func kToText(out: cstr, a: cstr, an: int, base: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_to_text(out, a, an, base)
+  }
+  return 0
+}
+
+// The value of n digits (checked) in a base hasTextKernel accepts into r (n / 19 + 3 limbs, plus
+// n * bits per digit / 64); returns its length.
+func kFromText(r: cstr, s: cstr, n: int, base: int) -> int {
+  if __str_rt_is_native() {
+    return __lesma_rt_bn_from_text(r, s, n, base)
+  }
+  return 0
+}
+
+// The schoolbook kernels for targets without the runtime.
+
+func fbCmp(a: cstr, an: int, b: cstr, bn: int) -> int {
+  if an != bn {
+    if an < bn {
+      return -1
+    }
+    return 1
+  }
+  var i = an - 1
+  while i >= 0 {
+    let x = __cstr_word_at(a, i)
+    let y = __cstr_word_at(b, i)
+    if x != y {
+      if x < y {
+        return -1
+      }
+      return 1
+    }
+    i -= 1
+  }
+  return 0
+}
+
+func fbAdd(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  if an < bn {
+    return fbAdd(r, b, bn, a, an)
+  }
+  var carry: uint64 = 0
+  var i = 0
+  while i < an {
+    let x = __cstr_word_at(a, i)
+    var s = x + carry
+    var c: uint64 = 0
+    if s < x {
+      c = 1
+    }
+    if i < bn {
+      let t = s + __cstr_word_at(b, i)
+      if t < s {
+        c = 1
+      }
+      s = t
+    }
+    __cstr_word_set(r, i, s)
+    carry = c
+    i += 1
+  }
+  __cstr_word_set(r, an, carry)
+  if carry != 0 {
+    return an + 1
+  }
+  return an
+}
+
+func fbSub(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  var borrow: uint64 = 0
+  var i = 0
+  while i < an {
+    let x = __cstr_word_at(a, i)
+    var y: uint64 = 0
+    if i < bn {
+      y = __cstr_word_at(b, i)
+    }
+    let d = x - y - borrow
+    if x < y or x == y and borrow == 1 {
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    __cstr_word_set(r, i, d)
+    i += 1
+  }
+  return normalizedLength(r, an)
+}
+
+func fbAdd1(r: cstr, a: cstr, an: int, v: uint64) -> int {
+  var carry = v
+  var i = 0
+  while i < an {
+    let x = __cstr_word_at(a, i)
+    let s = x + carry
+    if s < x {
+      carry = 1
+    } else {
+      carry = 0
+    }
+    __cstr_word_set(r, i, s)
+    i += 1
+  }
+  __cstr_word_set(r, an, carry)
+  return normalizedLength(r, an + 1)
+}
+
+func fbSub1(r: cstr, a: cstr, an: int, v: uint64) -> int {
+  var borrow = v
+  var i = 0
+  while i < an {
+    let x = __cstr_word_at(a, i)
+    __cstr_word_set(r, i, x - borrow)
+    if x < borrow {
+      borrow = 1
+    } else {
+      borrow = 0
+    }
+    i += 1
+  }
+  return normalizedLength(r, an)
+}
+
+// The 128-bit product of two limbs as (high, low).
+func mulWide(a: uint64, b: uint64) -> (uint64, uint64) {
+  let a0 = a & MASK32
+  let a1 = a >> 32
+  let b0 = b & MASK32
+  let b1 = b >> 32
+  let p00 = a0 * b0
+  let p01 = a0 * b1
+  let p10 = a1 * b0
+  let p11 = a1 * b1
+  let mid = (p00 >> 32) + (p01 & MASK32) + (p10 & MASK32)
+  let lo = mid << 32 | p00 & MASK32
+  let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+  return (hi, lo)
+}
+
+func fbMul1(r: cstr, a: cstr, an: int, m: uint64, addend: uint64) -> int {
+  var carry = addend
+  var i = 0
+  while i < an {
+    var hi, lo = mulWide(__cstr_word_at(a, i), m)
+    let s = lo + carry
+    if s < lo {
+      hi += 1
+    }
+    __cstr_word_set(r, i, s)
+    carry = hi
+    i += 1
+  }
+  __cstr_word_set(r, an, carry)
+  return normalizedLength(r, an + 1)
+}
+
+func fbMul(r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  if an == 0 or bn == 0 {
+    return 0
+  }
+  var k = 0
+  while k < an + bn {
+    __cstr_word_set(r, k, 0)
+    k += 1
+  }
+  var j = 0
+  while j < bn {
+    let m = __cstr_word_at(b, j)
+    var carry: uint64 = 0
+    var i = 0
+    while i < an {
+      var hi, lo = mulWide(__cstr_word_at(a, i), m)
+      var s = lo + carry
+      if s < lo {
+        hi += 1
+      }
+      let t = __cstr_word_at(r, i + j)
+      let u = s + t
+      if u < s {
+        hi += 1
+      }
+      __cstr_word_set(r, i + j, u)
+      carry = hi
+      i += 1
+    }
+    __cstr_word_set(r, an + j, carry)
+    j += 1
+  }
+  return normalizedLength(r, an + bn)
+}
+
+// The n limbs at p as 32-bit digits (two per limb), least significant first, plus `extra` zeros.
+func toDigits32(p: cstr, n: int, extra: int) -> list<uint64> {
+  var out: list<uint64> = []
+  var i = 0
+  while i < n {
+    let w = __cstr_word_at(p, i)
+    out.push(w & MASK32)
+    out.push(w >> 32)
+    i += 1
+  }
+  var k = 0
+  while k < extra {
+    out.push(0)
+    k += 1
+  }
+  return out
+}
+
+// Writes `limbs` limbs at p from 32-bit digits (missing digits are zero).
+func fromDigits32(p: cstr, limbs: int, digits: list<uint64>) {
+  var i = 0
+  while i < limbs {
+    var lo: uint64 = 0
+    var hi: uint64 = 0
+    if 2 * i < digits.len() {
+      lo = digits[2 * i]
+    }
+    if 2 * i + 1 < digits.len() {
+      hi = digits[2 * i + 1]
+    }
+    __cstr_word_set(p, i, hi << 32 | lo)
+    i += 1
+  }
+}
+
+// Knuth's algorithm D on 32-bit digits (Hacker's Delight's divmnu).
+func fbDivMod(q: cstr, r: cstr, a: cstr, an: int, b: cstr, bn: int) -> int {
+  let qLimbs = an - bn + 1
+  var u = toDigits32(a, an, 1)
+  var v = toDigits32(b, bn, 0)
+  var n = v.len()
+  while n > 0 and v[n - 1] == 0 {
+    n -= 1
+  }
+  var m = u.len() - 1
+  while m > 0 and u[m - 1] == 0 {
+    m -= 1
+  }
+  var quotient: list<uint64> = []
+  var k = 0
+  while k <= m {
+    quotient.push(0)
+    k += 1
+  }
+  if n == 1 {
+    let d = v[0]
+    var rem: uint64 = 0
+    var j = m - 1
+    while j >= 0 {
+      let cur = rem << 32 | u[j]
+      quotient[j] = cur / d
+      rem = cur % d
+      j -= 1
+    }
+    if q as int != 0 {
+      fromDigits32(q, qLimbs, quotient)
+    }
+    if r as int != 0 {
+      fromDigits32(r, bn, [rem])
+    }
+    return normalizedLength(q, qLimbs)
+  }
+  if m < n {
+    if q as int != 0 {
+      fromDigits32(q, qLimbs, [])
+    }
+    if r as int != 0 {
+      fromDigits32(r, bn, u)
+    }
+    return 0
+  }
+  // Normalize so the divisor's top digit has its top bit set.
+  let s = (countLeadingZeros(v[n - 1]) - 32) as uint64
+  var vn: list<uint64> = []
+  var i = 0
+  while i < n {
+    var x = v[i] << s & MASK32
+    if i > 0 and s > 0 {
+      x = x | v[i - 1] >> 32 as uint64 - s
+    }
+    vn.push(x)
+    i += 1
+  }
+  var un: list<uint64> = []
+  i = 0
+  while i <= m {
+    var x = u[i] << s & MASK32
+    if i > 0 and s > 0 {
+      x = x | u[i - 1] >> 32 as uint64 - s
+    }
+    un.push(x)
+    i += 1
+  }
+  let base: uint64 = 0x100000000
+  var j = m - n
+  while j >= 0 {
+    let num = un[j + n] << 32 | un[j + n - 1]
+    var qhat = num / vn[n - 1]
+    var rhat = num - qhat * vn[n - 1]
+    while qhat >= base or qhat * vn[n - 2] > rhat << 32 | un[j + n - 2] {
+      qhat -= 1
+      rhat += vn[n - 1]
+      if rhat >= base {
+        break
+      }
+    }
+    // Multiply and subtract, with a signed borrow.
+    var borrow: int = 0
+    i = 0
+    while i < n {
+      let p = qhat * vn[i]
+      let t = un[i + j] as int - borrow - (p & MASK32) as int
+      un[i + j] = t as uint64 & MASK32
+      borrow = (p >> 32) as int - (t >> 32)
+      i += 1
+    }
+    let t = un[j + n] as int - borrow
+    un[j + n] = t as uint64 & MASK32
+    if t < 0 {
+      qhat -= 1
+      var carry: uint64 = 0
+      i = 0
+      while i < n {
+        let sum = un[i + j] + vn[i] + carry
+        un[i + j] = sum & MASK32
+        carry = sum >> 32
+        i += 1
+      }
+      un[j + n] = un[j + n] + carry & MASK32
+    }
+    quotient[j] = qhat
+    j -= 1
+  }
+  if q as int != 0 {
+    fromDigits32(q, qLimbs, quotient)
+  }
+  if r as int != 0 {
+    var rem: list<uint64> = []
+    i = 0
+    while i < n {
+      var x = un[i] >> s
+      if s > 0 and i + 1 <= m {
+        x = x | un[i + 1] << 32 as uint64 - s & MASK32
+      }
+      rem.push(x)
+      i += 1
+    }
+    fromDigits32(r, bn, rem)
+  }
+  if q as int == 0 {
+    return 0
+  }
+  return normalizedLength(q, qLimbs)
+}
+
+func fbDivRem1(q: cstr, a: cstr, an: int, d: uint64) -> uint64 {
+  if d <= MASK32 {
+    var rem: uint64 = 0
+    var i = an - 1
+    while i >= 0 {
+      let w = __cstr_word_at(a, i)
+      let hiPart = rem << 32 | w >> 32
+      let qh = hiPart / d
+      rem = hiPart % d
+      let loPart = rem << 32 | w & MASK32
+      let ql = loPart / d
+      rem = loPart % d
+      __cstr_word_set(q, i, qh << 32 | ql)
+      i -= 1
+    }
+    return rem
+  }
+  let divisor = allocLimbs(1)
+  __cstr_word_set(divisor, 0, d)
+  let r = allocLimbs(1)
+  if an == 0 {
+    freeLimbs(divisor)
+    freeLimbs(r)
+    return 0
+  }
+  fbDivMod(q, r, a, an, divisor, 1)
+  let rem = __cstr_word_at(r, 0)
+  freeLimbs(divisor)
+  freeLimbs(r)
+  return rem
+}
+
+func fbShl(r: cstr, a: cstr, an: int, bits: int) -> int {
+  if an == 0 {
+    return 0
+  }
+  let limbs = bits / 64
+  let cnt = (bits % 64) as uint64
+  var i = 0
+  while i < limbs {
+    __cstr_word_set(r, i, 0)
+    i += 1
+  }
+  var carry: uint64 = 0
+  i = 0
+  while i < an {
+    let w = __cstr_word_at(a, i)
+    if cnt == 0 {
+      __cstr_word_set(r, i + limbs, w)
+    } else {
+      __cstr_word_set(r, i + limbs, w << cnt | carry)
+      carry = w >> 64 as uint64 - cnt
+    }
+    i += 1
+  }
+  __cstr_word_set(r, an + limbs, carry)
+  return normalizedLength(r, an + limbs + 1)
+}
+
+func fbShr(r: cstr, a: cstr, an: int, bits: int) -> int {
+  let limbs = bits / 64
+  if limbs >= an {
+    return 0
+  }
+  let cnt = (bits % 64) as uint64
+  let rn = an - limbs
+  var i = 0
+  while i < rn {
+    let w = __cstr_word_at(a, i + limbs)
+    if cnt == 0 {
+      __cstr_word_set(r, i, w)
+    } else {
+      var x = w >> cnt
+      if i + 1 < rn {
+        x = x | __cstr_word_at(a, i + limbs + 1) << 64 as uint64 - cnt
+      }
+      __cstr_word_set(r, i, x)
+    }
+    i += 1
+  }
+  return normalizedLength(r, rn)
+}
+
+/**
+ * An integer of any size. Arithmetic never overflows: results grow as needed.
+ *
+ * A `BigInt` never changes after it is made; every operation returns a new one. Division and
+ * remainder truncate toward zero, as `int`'s do (`mod` gives the remainder that takes the
+ * divisor's sign); `>>` rounds toward negative infinity and the bitwise operators work on the
+ * two's complement, as for `int`.
+ */
+export class BigInt impl Display {
+  // The magnitude's limb count; negative for a negative number, 0 for zero.
+  private var size: int
+  // The magnitude's address: 64-bit limbs, least significant first, malloc'd (0 for a new zero).
+  // An int, not a cstr: a class with a raw pointer field may borrow memory it does not own, so
+  // temporaries that computed one would be kept alive; a BigInt owns its limbs.
+  private var address: int
+
+  /** The value of an `int`. */
+  func new(value: int) {
+    if value == 0 {
+      self.size = 0
+      self.address = 0
+      return
+    }
+    self.address = allocLimbs(1) as int
+    __cstr_word_set(self.limbs(), 0, magnitudeOf(value))
+    if value < 0 {
+      self.size = -1
+    } else {
+      self.size = 1
+    }
+  }
+
+  func deinit() {
+    freeLimbs(self.limbs())
+  }
+
+  private func limbs() -> cstr {
+    return self.address as cstr
+  }
+
+  // A number whose limbs the caller fills in, with room for `capacity` of them.
+  private static func withCapacity(capacity: int) -> BigInt {
+    let r = BigInt(0)
+    r.address = allocLimbs(capacity) as int
+    return r
+  }
+
+  // The number of one limb's magnitude.
+  private static func ofLimb(v: uint64, negative: bool) -> BigInt {
+    let r = BigInt(0)
+    if v == 0 {
+      return r
+    }
+    r.address = allocLimbs(1) as int
+    __cstr_word_set(r.limbs(), 0, v)
+    r.setLength(1, negative)
+    return r
+  }
+
+  private func setLength(n: int, negative: bool) {
+    if negative {
+      self.size = -n
+    } else {
+      self.size = n
+    }
+  }
+
+  // The magnitude's limb count.
+  private func len() -> int {
+    if self.size < 0 {
+      return -self.size
+    }
+    return self.size
+  }
+
+  private func limb(i: int) -> uint64 {
+    return __cstr_word_at(self.limbs(), i)
+  }
+
+  /**
+   * Parses decimal text: an optional sign and at least one digit, with surrounding whitespace
+   * allowed. Anything else gives null.
+   */
+  static func parse(text: str) -> BigInt? {
+    return BigInt.parse(text, 10)
+  }
+
+  /**
+   * Parses text in a base from 2 to 36: an optional sign and at least one digit (letters for the
+   * digits from 10, in either case), with surrounding whitespace allowed. Anything else, or a
+   * base out of range, gives null.
+   */
+  static func parse(text: str, base: int) -> BigInt? {
+    if base < 2 or base > 36 {
+      return null
+    }
+    let t = text.trim()
+    let p = t.cstr()
+    let n = t.len()
+    var start = 0
+    var negative = false
+    if n > 0 {
+      let first = __cstr_byte_at(p, 0)
+      if first == 45 as uint8 or first == 43 as uint8 {
+        negative = first == 45 as uint8
+        start = 1
+      }
+    }
+    if start >= n {
+      return null
+    }
+    var i = start
+    while i < n {
+      let d = digitValue(__cstr_byte_at(p, i))
+      if d < 0 or d >= base {
+        return null
+      }
+      i += 1
+    }
+    // Leading zeros cost the kernels nothing but limbs.
+    while start + 1 < n and __cstr_byte_at(p, start) == 48 as uint8 {
+      start += 1
+    }
+    let digits = n - start
+    let at = __cstr_offset(p, start)
+    var r: BigInt = BigInt(0)
+    if hasTextKernel(base) {
+      r = BigInt.withCapacity(digits / 19 + 3 + digits * countTrailingZeros(base as uint64) / 64)
+      r.size = kFromText(r.limbs(), at, digits, base)
+    } else {
+      r = BigInt.parseDigits(at, digits, base)
+    }
+    if negative {
+      r.size = -r.size
+    }
+    return r
+  }
+
+  // The magnitude of n digits (already checked) in any base, a word of digits at a time.
+  private static func parseDigits(p: cstr, n: int, base: int) -> BigInt {
+    let r = BigInt.withCapacity(n / 8 + 2)
+    var rn = 0
+    // As many digits per step as keep base^k below 2^32 (fallback kernels divide by it too).
+    var perStep = 1
+    var stepScale: uint64 = base as uint64
+    while stepScale * (base as uint64) <= MASK32 {
+      stepScale = stepScale * base as uint64
+      perStep += 1
+    }
+    var i = 0
+    while i < n {
+      var count = perStep
+      if n - i < count {
+        count = n - i
+      }
+      var chunk: uint64 = 0
+      var scale: uint64 = 1
+      var k = 0
+      while k < count {
+        chunk = chunk * base as uint64 + digitValue(__cstr_byte_at(p, i + k)) as uint64
+        scale = scale * base as uint64
+        k += 1
+      }
+      rn = kMul1(r.limbs(), r.limbs(), rn, scale, chunk)
+      i += count
+    }
+    r.size = rn
+    return r
+  }
+
+  /** Decimal text, with a `-` for a negative number. */
+  func str() -> str {
+    return self.toString(10)
+  }
+
+  /** Lowercase hexadecimal text, with a `-` for a negative number (no `0x`). */
+  func toHex() -> str {
+    return self.toString(16)
+  }
+
+  /**
+   * Text in a base from 2 to 36 (lowercase letters for the digits from 10), with a `-` for a
+   * negative number. A base out of range stops the program.
+   */
+  func toString(base: int) -> str {
+    if base < 2 or base > 36 {
+      fail("BigInt.toString: base ${base} is not between 2 and 36")
+    }
+    let n = self.len()
+    if n == 0 {
+      return "0"
+    }
+    if hasTextKernel(base) {
+      let buf = malloc(n * 64 + 2) as cstr
+      var at = 0
+      if self.size < 0 {
+        __cstr_byte_set(buf, 0, 45 as uint8)
+        at = 1
+      }
+      let count = kToText(__cstr_offset(buf, at), self.limbs(), n, base)
+      let text = str(buf, at + count)
+      free(buf)
+      return text
+    }
+    return self.formatDigits(base)
+  }
+
+  // Text in any base, a word of digits at a time from the bottom.
+  private func formatDigits(base: int) -> str {
+    var n = self.len()
+    let work = allocLimbs(n)
+    memcpy(work, self.limbs(), n * 8)
+    var perStep = 1
+    var stepScale: uint64 = base as uint64
+    while stepScale * (base as uint64) <= MASK32 {
+      stepScale = stepScale * base as uint64
+      perStep += 1
+    }
+    // Digits are produced least significant first, then reversed.
+    var reversed: list<uint8> = []
+    while n > 0 {
+      var rem = kDivRem1(work, work, n, stepScale)
+      n = normalizedLength(work, n)
+      var k = 0
+      while k < perStep and (n > 0 or rem != 0) {
+        let d = (rem % base as uint64) as int
+        reversed.push(__cstr_byte_at(DIGIT_CHARS.cstr(), d))
+        rem = rem / base as uint64
+        k += 1
+      }
+    }
+    freeLimbs(work)
+    let total = reversed.len()
+    var at = 0
+    if self.size < 0 {
+      at = 1
+    }
+    let buf = malloc(total + at + 1) as cstr
+    if at == 1 {
+      __cstr_byte_set(buf, 0, 45 as uint8)
+    }
+    var i = 0
+    while i < total {
+      __cstr_byte_set(buf, at + i, reversed[total - 1 - i])
+      i += 1
+    }
+    let text = str(buf, total + at)
+    free(buf)
+    return text
+  }
+
+  /** The value as an `int`, or null when it does not fit in 64 bits. */
+  func toInt() -> int? {
+    let n = self.len()
+    if n == 0 {
+      return 0
+    }
+    if n > 1 {
+      return null
+    }
+    let v = self.limb(0)
+    if self.size > 0 {
+      if v > 0x7fffffffffffffff {
+        return null
+      }
+      return v as int
+    }
+    if v > 0x8000000000000000 {
+      return null
+    }
+    return 0 - v as int
+  }
+
+  /**
+   * The nearest `float` (ties to even); infinity when the value is beyond the largest float.
+   */
+  func toFloat() -> float {
+    let n = self.len()
+    if n == 0 {
+      return 0.0
+    }
+    let bits = self.bitLength()
+    var value = 0.0
+    if bits <= 64 {
+      value = self.limb(0) as float
+    } else {
+      // The top 64 bits, with every bit below them folded into the lowest one so the conversion
+      // rounds as the whole number would.
+      let shift = bits - 64
+      let limbIndex = shift / 64
+      let offset = (shift % 64) as uint64
+      var top = self.limb(limbIndex) >> offset
+      if offset > 0 {
+        top = top | self.limb(limbIndex + 1) << 64 as uint64 - offset
+      }
+      var sticky = offset > 0 and self.limb(limbIndex) << 64 as uint64 - offset != 0
+      var i = 0
+      while not sticky and i < limbIndex {
+        sticky = self.limb(i) != 0
+        i += 1
+      }
+      if sticky {
+        top = top | 1
+      }
+      value = ldexp(top as float, shift as int32)
+    }
+    if self.size < 0 {
+      return -value
+    }
+    return value
+  }
+
+  /** Whether the value is zero. */
+  func isZero() -> bool {
+    return self.size == 0
+  }
+
+  /** Whether the value is below zero. */
+  func isNegative() -> bool {
+    return self.size < 0
+  }
+
+  /** -1, 0 or 1, as the value is negative, zero or positive. */
+  func sign() -> int {
+    if self.size < 0 {
+      return -1
+    }
+    if self.size > 0 {
+      return 1
+    }
+    return 0
+  }
+
+  /** Whether the value is odd. */
+  func isOdd() -> bool {
+    return self.size != 0 and self.limb(0) & 1 == 1
+  }
+
+  /** Whether the value is even. */
+  func isEven() -> bool {
+    return not self.isOdd()
+  }
+
+  /** The value without its sign. */
+  func abs() -> BigInt {
+    if self.size >= 0 {
+      return self
+    }
+    return -self
+  }
+
+  /**
+   * The number of bits of the magnitude, without leading zeros: 0 for zero, 8 for 255 and -255.
+   */
+  func bitLength() -> int {
+    let n = self.len()
+    if n == 0 {
+      return 0
+    }
+    return n * 64 - countLeadingZeros(self.limb(n - 1))
+  }
+
+  /**
+   * Whether bit `index` (0 is the lowest) is set in the two's complement of the value, as for
+   * `int`: a negative number has every bit set above its magnitude.
+   */
+  func testBit(index: int) -> bool {
+    if index < 0 {
+      fail("BigInt.testBit: negative bit index ${index}")
+    }
+    let n = self.len()
+    let li = index / 64
+    let bit = (index % 64) as uint64
+    var magnitudeBit = false
+    if li < n {
+      magnitudeBit = self.limb(li) >> bit & 1 == 1
+    }
+    if self.size >= 0 {
+      return magnitudeBit
+    }
+    // -m in two's complement is ~(m - 1): below m's lowest set bit the bits are 0, that bit is 1
+    // and above it they are m's, inverted.
+    var low = 0
+    while self.limb(low) == 0 {
+      low += 1
+    }
+    let lowest = low * 64 + countTrailingZeros(self.limb(low))
+    if index < lowest {
+      return false
+    }
+    if index == lowest {
+      return true
+    }
+    return not magnitudeBit
+  }
+
+  // Comparison.
+
+  /** -1, 0 or 1, as the value is below, equal to or above `other`. */
+  func compare(other: BigInt) -> int {
+    let a = self.size
+    let b = other.size
+    if (a < 0) != (b < 0) or a == 0 or b == 0 {
+      if a < b {
+        return -1
+      }
+      if a > b {
+        return 1
+      }
+      return 0
+    }
+    let c = kCmp(self.limbs(), self.len(), other.limbs(), other.len())
+    if a < 0 {
+      return -c
+    }
+    return c
+  }
+
+  /** -1, 0 or 1, as the value is below, equal to or above `other`. */
+  func compare(other: int) -> int {
+    let negative = other < 0
+    if self.size == 0 or (self.size < 0) != negative {
+      let s = self.sign()
+      var o = 0
+      if other > 0 {
+        o = 1
+      } else if other < 0 {
+        o = -1
+      }
+      if s < o {
+        return -1
+      }
+      if s > o {
+        return 1
+      }
+      return 0
+    }
+    var c = 1
+    if self.len() == 1 {
+      let v = self.limb(0)
+      let m = magnitudeOf(other)
+      if v < m {
+        c = -1
+      } else if v == m {
+        c = 0
+      }
+    }
+    if negative {
+      return -c
+    }
+    return c
+  }
+
+  func operator ==(other: BigInt) -> bool {
+    return self.compare(other) == 0
+  }
+
+  func operator ==(other: int) -> bool {
+    return self.compare(other) == 0
+  }
+
+  func operator <(other: BigInt) -> bool {
+    return self.compare(other) < 0
+  }
+
+  func operator <(other: int) -> bool {
+    return self.compare(other) < 0
+  }
+
+  func operator <=(other: BigInt) -> bool {
+    return self.compare(other) <= 0
+  }
+
+  func operator <=(other: int) -> bool {
+    return self.compare(other) <= 0
+  }
+
+  func operator >(other: BigInt) -> bool {
+    return self.compare(other) > 0
+  }
+
+  func operator >(other: int) -> bool {
+    return self.compare(other) > 0
+  }
+
+  func operator >=(other: BigInt) -> bool {
+    return self.compare(other) >= 0
+  }
+
+  func operator >=(other: int) -> bool {
+    return self.compare(other) >= 0
+  }
+
+  // Addition and subtraction.
+
+  // (|a| + |b|), negated when `negative`.
+  private static func addMagnitudes(a: BigInt, b: BigInt, negative: bool) -> BigInt {
+    let an = a.len()
+    let bn = b.len()
+    var cap = an
+    if bn > cap {
+      cap = bn
+    }
+    let r = BigInt.withCapacity(cap + 1)
+    r.setLength(kAdd(r.limbs(), a.limbs(), an, b.limbs(), bn), negative)
+    return r
+  }
+
+  // (|a| - |b|), negated when `negative`.
+  private static func subMagnitudes(a: BigInt, b: BigInt, negative: bool) -> BigInt {
+    let an = a.len()
+    let bn = b.len()
+    let c = kCmp(a.limbs(), an, b.limbs(), bn)
+    if c == 0 {
+      return BigInt(0)
+    }
+    if c > 0 {
+      let r = BigInt.withCapacity(an)
+      r.setLength(kSub(r.limbs(), a.limbs(), an, b.limbs(), bn), negative)
+      return r
+    }
+    let r = BigInt.withCapacity(bn)
+    r.setLength(kSub(r.limbs(), b.limbs(), bn, a.limbs(), an), not negative)
+    return r
+  }
+
+  // The value plus m (a magnitude), or minus it when `negative`.
+  private func addLimb(m: uint64, negative: bool) -> BigInt {
+    if m == 0 {
+      return self
+    }
+    let n = self.len()
+    if n == 0 {
+      return BigInt.ofLimb(m, negative)
+    }
+    let selfNegative = self.size < 0
+    if selfNegative == negative {
+      let r = BigInt.withCapacity(n + 1)
+      r.setLength(kAdd1(r.limbs(), self.limbs(), n, m), selfNegative)
+      return r
+    }
+    let v = self.limb(0)
+    if n > 1 or v > m {
+      let r = BigInt.withCapacity(n)
+      r.setLength(kSub1(r.limbs(), self.limbs(), n, m), selfNegative)
+      return r
+    }
+    return BigInt.ofLimb(m - v, negative)
+  }
+
+  func operator +(other: BigInt) -> BigInt {
+    if other.size == 0 {
+      return self
+    }
+    if self.size == 0 {
+      return other
+    }
+    if (self.size < 0) == (other.size < 0) {
+      return BigInt.addMagnitudes(self, other, self.size < 0)
+    }
+    return BigInt.subMagnitudes(self, other, self.size < 0)
+  }
+
+  func operator +(other: int) -> BigInt {
+    return self.addLimb(magnitudeOf(other), other < 0)
+  }
+
+  func operator -(other: BigInt) -> BigInt {
+    if other.size == 0 {
+      return self
+    }
+    if self.size == 0 {
+      return -other
+    }
+    if (self.size < 0) != (other.size < 0) {
+      return BigInt.addMagnitudes(self, other, self.size < 0)
+    }
+    return BigInt.subMagnitudes(self, other, self.size < 0)
+  }
+
+  func operator -(other: int) -> BigInt {
+    return self.addLimb(magnitudeOf(other), other >= 0)
+  }
+
+  func operator -() -> BigInt {
+    let n = self.len()
+    if n == 0 {
+      return self
+    }
+    let r = BigInt.withCapacity(n)
+    memcpy(r.limbs(), self.limbs(), n * 8)
+    r.size = -self.size
+    return r
+  }
+
+  // Multiplication.
+
+  func operator *(other: BigInt) -> BigInt {
+    let an = self.len()
+    let bn = other.len()
+    if an == 0 or bn == 0 {
+      return BigInt(0)
+    }
+    let r = BigInt.withCapacity(an + bn)
+    r
+      .setLength(
+        kMul(r.limbs(), self.limbs(), an, other.limbs(), bn),
+        (self.size < 0) != (other.size < 0),
+      )
+    return r
+  }
+
+  func operator *(other: int) -> BigInt {
+    let n = self.len()
+    if n == 0 or other == 0 {
+      return BigInt(0)
+    }
+    let r = BigInt.withCapacity(n + 1)
+    r
+      .setLength(
+        kMul1(r.limbs(), self.limbs(), n, magnitudeOf(other), 0),
+        (self.size < 0) != (other < 0),
+      )
+    return r
+  }
+
+  /** The value raised to a power (`exponent` >= 0). */
+  func operator **(exponent: int) -> BigInt {
+    return self.pow(exponent)
+  }
+
+  /**
+   * The value raised to a power, by repeated squaring. A negative exponent stops the program.
+   */
+  func pow(exponent: int) -> BigInt {
+    if exponent < 0 {
+      fail("BigInt.pow: negative exponent ${exponent}")
+    }
+    if exponent == 0 {
+      return BigInt(1)
+    }
+    let n = self.len()
+    if n == 0 {
+      return self
+    }
+    // Powers of two cost only a shift: take them out of the base (10^k is 5^k << k).
+    var low = 0
+    while self.limb(low) == 0 {
+      low += 1
+    }
+    let twos = low * 64 + countTrailingZeros(self.limb(low))
+    var base = self.abs() >> twos
+    var result = BigInt(1)
+    var e = exponent
+    while true {
+      if e & 1 == 1 {
+        result = result * base
+      }
+      e = e >> 1
+      if e == 0 {
+        break
+      }
+      base = base * base
+    }
+    if twos > 0 {
+      result = result << twos * exponent
+    }
+    if self.size < 0 and exponent & 1 == 1 {
+      return -result
+    }
+    return result
+  }
+
+  // Division.
+
+  // |self| / |other| and |self| % |other| with the signs of truncating division; either half is
+  // skipped (left zero) when not wanted.
+  private func divide(other: BigInt, wantQuotient: bool, wantRemainder: bool) -> (BigInt, BigInt) {
+    let an = self.len()
+    let bn = other.len()
+    if bn == 0 {
+      fail("BigInt: division by zero")
+    }
+    if an < bn {
+      return (BigInt(0), self)
+    }
+    var q = BigInt(0)
+    var r = BigInt(0)
+    var qp = NULL_LIMBS
+    var rp = NULL_LIMBS
+    if wantQuotient {
+      q = BigInt.withCapacity(an - bn + 1)
+      qp = q.limbs()
+    }
+    if wantRemainder {
+      r = BigInt.withCapacity(bn)
+      rp = r.limbs()
+    }
+    let qn = kDivMod(qp, rp, self.limbs(), an, other.limbs(), bn)
+    if wantQuotient {
+      q.setLength(qn, (self.size < 0) != (other.size < 0))
+    }
+    if wantRemainder {
+      r.setLength(normalizedLength(rp, bn), self.size < 0)
+    }
+    return (q, r)
+  }
+
+  // Division by a one-limb magnitude d (nonzero): quotient and remainder, truncating.
+  private func divideLimb(d: uint64, divisorNegative: bool) -> (BigInt, uint64) {
+    let n = self.len()
+    if n == 0 {
+      return (self, 0)
+    }
+    let q = BigInt.withCapacity(n)
+    let rem = kDivRem1(q.limbs(), self.limbs(), n, d)
+    q.setLength(normalizedLength(q.limbs(), n), (self.size < 0) != divisorNegative)
+    return (q, rem)
+  }
+
+  /**
+   * The quotient and the remainder of truncating division: `q * other + r` is the value and `r`
+   * has the value's sign. Dividing by zero stops the program.
+   */
+  func divMod(other: BigInt) -> (BigInt, BigInt) {
+    return self.divide(other, true, true)
+  }
+
+  /** Truncating division, as `int`'s `/`. Dividing by zero stops the program. */
+  func operator /(other: BigInt) -> BigInt {
+    let q, _ = self.divide(other, true, false)
+    return q
+  }
+
+  func operator /(other: int) -> BigInt {
+    if other == 0 {
+      fail("BigInt: division by zero")
+    }
+    let q, _ = self.divideLimb(magnitudeOf(other), other < 0)
+    return q
+  }
+
+  /** The remainder of truncating division: it has the value's sign, as `int`'s `%`. */
+  func operator %(other: BigInt) -> BigInt {
+    let _, r = self.divide(other, false, true)
+    return r
+  }
+
+  func operator %(other: int) -> BigInt {
+    if other == 0 {
+      fail("BigInt: division by zero")
+    }
+    let _, rem = self.divideLimb(magnitudeOf(other), other < 0)
+    return BigInt.ofLimb(rem, self.size < 0)
+  }
+
+  /**
+   * The remainder of floor division: from 0 up to `modulus` for a positive modulus (from
+   * `modulus` up to 0 for a negative one), whatever the value's sign. What modular arithmetic
+   * wants.
+   */
+  func mod(modulus: BigInt) -> BigInt {
+    let r = self % modulus
+    if r.size != 0 and (r.size < 0) != (modulus.size < 0) {
+      return r + modulus
+    }
+    return r
+  }
+
+  /**
+   * The value to the power `exponent` (>= 0), modulo `modulus` (nonzero), as `mod` gives it.
+   */
+  func modPow(exponent: BigInt, modulus: BigInt) -> BigInt {
+    if exponent.size < 0 {
+      fail("BigInt.modPow: negative exponent")
+    }
+    if modulus.size == 0 {
+      fail("BigInt: division by zero")
+    }
+    var result = BigInt(1).mod(modulus)
+    let base = self.mod(modulus)
+    var i = exponent.bitLength() - 1
+    while i >= 0 {
+      result = (result * result).mod(modulus)
+      if exponent.testBit(i) {
+        result = (result * base).mod(modulus)
+      }
+      i -= 1
+    }
+    return result
+  }
+
+  /** The greatest common divisor of the two magnitudes (0 when both are zero). */
+  func gcd(other: BigInt) -> BigInt {
+    var a = self.abs()
+    var b = other.abs()
+    while b.size != 0 {
+      let r = a % b
+      a = b
+      b = r
+    }
+    return a
+  }
+
+  /**
+   * The number x from 0 up to |modulus| with `value * x` congruent to 1, or null when there is
+   * none (the two share a factor).
+   */
+  func modInverse(modulus: BigInt) -> BigInt? {
+    let m = modulus.abs()
+    if m.size == 0 {
+      fail("BigInt: division by zero")
+    }
+    var a = self.mod(m)
+    var b = m
+    var x = BigInt(0)
+    var y = BigInt(1)
+    // Invariant: x * self = b and y * self = a (mod m).
+    while a.size != 0 {
+      let q, r = b.divMod(a)
+      let next = x - q * y
+      b = a
+      a = r
+      x = y
+      y = next
+    }
+    if b != 1 {
+      return null
+    }
+    return x.mod(m)
+  }
+
+  /** The integer square root: the largest r with r * r <= the value (>= 0). */
+  func sqrt() -> BigInt {
+    if self.size < 0 {
+      fail("BigInt.sqrt: negative value")
+    }
+    if self.size == 0 {
+      return self
+    }
+    // Newton's iteration from above: x = 2^ceil(bits / 2) >= sqrt.
+    var x = BigInt(1) << (self.bitLength() + 1) / 2
+    while true {
+      let y = x + self / x >> 1
+      if y >= x {
+        return x
+      }
+      x = y
+    }
+    return x
+  }
+
+  // Shifts.
+
+  /** The value times 2^bits (a negative count shifts right). */
+  func operator <<(bits: int) -> BigInt {
+    if bits < 0 {
+      return self >> -bits
+    }
+    let n = self.len()
+    if n == 0 or bits == 0 {
+      return self
+    }
+    let r = BigInt.withCapacity(n + bits / 64 + 1)
+    r.setLength(kShl(r.limbs(), self.limbs(), n, bits), self.size < 0)
+    return r
+  }
+
+  /**
+   * The value divided by 2^bits, rounded toward negative infinity as `int`'s `>>` (a negative
+   * count shifts left).
+   */
+  func operator >>(bits: int) -> BigInt {
+    if bits < 0 {
+      return self << -bits
+    }
+    let n = self.len()
+    if n == 0 or bits == 0 {
+      return self
+    }
+    let r = BigInt.withCapacity(n)
+    let rn = kShr(r.limbs(), self.limbs(), n, bits)
+    if self.size > 0 {
+      r.size = rn
+      return r
+    }
+    r.size = -rn
+    // Rounding toward negative infinity: one more when a bit shifted out was set.
+    if self.lowBitsSet(bits) {
+      return r - 1
+    }
+    return r
+  }
+
+  // Whether any of the magnitude's lowest `bits` bits is set.
+  private func lowBitsSet(bits: int) -> bool {
+    let n = self.len()
+    let whole = bits / 64
+    var i = 0
+    while i < whole and i < n {
+      if self.limb(i) != 0 {
+        return true
+      }
+      i += 1
+    }
+    let rest = (bits % 64) as uint64
+    if whole < n and rest > 0 {
+      return self.limb(whole) << 64 as uint64 - rest != 0
+    }
+    return false
+  }
+
+  // Bitwise operators, on the two's complement.
+
+  // The value's two's complement in n limbs (enough for the sign bit), malloc'd.
+  private func twosComplement(n: int) -> cstr {
+    let p = allocLimbs(n)
+    let m = self.len()
+    var i = 0
+    while i < n {
+      if i < m {
+        __cstr_word_set(p, i, self.limb(i))
+      } else {
+        __cstr_word_set(p, i, 0)
+      }
+      i += 1
+    }
+    if self.size < 0 {
+      BigInt.negateWords(p, n)
+    }
+    return p
+  }
+
+  // p = -p over n limbs (two's complement).
+  private static func negateWords(p: cstr, n: int) {
+    var carry: uint64 = 1
+    var i = 0
+    while i < n {
+      let w = (0xffffffffffffffff ^ __cstr_word_at(p, i)) + carry
+      if carry == 1 and w != 0 {
+        carry = 0
+      }
+      __cstr_word_set(p, i, w)
+      i += 1
+    }
+  }
+
+  // The number whose two's complement is the n limbs at p (taken over).
+  private static func fromTwosComplement(p: cstr, n: int) -> BigInt {
+    let negative = __cstr_word_at(p, n - 1) >> 63 == 1
+    if negative {
+      BigInt.negateWords(p, n)
+    }
+    let r = BigInt(0)
+    r.address = p as int
+    r.setLength(normalizedLength(p, n), negative)
+    return r
+  }
+
+  // op: 0 and, 1 or, 2 xor.
+  private func bitwise(other: BigInt, op: int) -> BigInt {
+    var n = self.len()
+    if other.len() > n {
+      n = other.len()
+    }
+    n += 1
+    let a = self.twosComplement(n)
+    let b = other.twosComplement(n)
+    var i = 0
+    while i < n {
+      let x = __cstr_word_at(a, i)
+      let y = __cstr_word_at(b, i)
+      if op == 0 {
+        __cstr_word_set(a, i, x & y)
+      } else if op == 1 {
+        __cstr_word_set(a, i, x | y)
+      } else {
+        __cstr_word_set(a, i, x ^ y)
+      }
+      i += 1
+    }
+    freeLimbs(b)
+    return BigInt.fromTwosComplement(a, n)
+  }
+
+  func operator &(other: BigInt) -> BigInt {
+    return self.bitwise(other, 0)
+  }
+
+  func operator |(other: BigInt) -> BigInt {
+    return self.bitwise(other, 1)
+  }
+
+  func operator ^(other: BigInt) -> BigInt {
+    return self.bitwise(other, 2)
+  }
+
+  /** The bitwise complement, `-value - 1`, as for `int`. */
+  func operator ~() -> BigInt {
+    return -self - 1
+  }
+}

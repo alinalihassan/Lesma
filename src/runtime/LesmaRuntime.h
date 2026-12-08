@@ -103,7 +103,6 @@ auto __lesma_rt_swiss_rebuild_i64(void* ctrlBuf, void* slotsBuf, const int64_t* 
 auto __lesma_rt_swiss_rebuild_str(void* ctrlBuf, void* slotsBuf, const void* const* keyStrs,
                                   int64_t n, int64_t cap) noexcept -> void;
 
-<<<<<<< HEAD
 // --- JSON kernels ---
 // The index of the first quote, backslash or control character at or after `pos`, else `len`.
 auto __lesma_rt_json_scan(const char* s, int64_t len, int64_t pos) noexcept -> int64_t;
@@ -118,8 +117,6 @@ enum : int64_t {
 auto __lesma_rt_json_number(const char* s, int64_t len, int64_t pos, double* outFloat,
                             int64_t* outInt) noexcept -> int64_t;
 
-||||||| 9f363cb3
-=======
 // --- The regex module's matcher (LesmaRegex.cpp) ---
 // Compiles regex.les's program (code: 4 ints per instruction, classes: 5 ints each, code-point
 // ranges) into a matcher; capSlots is the number of capture slots (2 per group, group 0 too).
@@ -138,5 +135,36 @@ auto __lesma_rt_regex_replace(void* re, const char* text, int64_t n, const char*
                               const int64_t* parts, int64_t partsLen, int64_t limit, int64_t* caps,
                               void* destroyFn) noexcept -> void*;
 
->>>>>>> t3/fast-regex
+// --- Arbitrary-precision integer kernels (LesmaBigInt.cpp, the stdlib's `bigint` module) ---
+// Magnitudes are 64-bit limbs, least significant first, normalized (no zero top limb); each
+// function writes its result into r (sized by the caller) and returns the result's length.
+// A block for `limbs` limbs (recycled per thread when small), freed by __lesma_rt_bn_free only.
+auto __lesma_rt_bn_alloc(int64_t limbs) noexcept -> uint64_t*;
+void __lesma_rt_bn_free(uint64_t* block) noexcept;
+auto __lesma_rt_bn_cmp(const uint64_t* a, int64_t an, const uint64_t* b, int64_t bn) noexcept
+    -> int64_t;
+auto __lesma_rt_bn_add(uint64_t* r, const uint64_t* a, int64_t an, const uint64_t* b,
+                       int64_t bn) noexcept -> int64_t;
+auto __lesma_rt_bn_sub(uint64_t* r, const uint64_t* a, int64_t an, const uint64_t* b,
+                       int64_t bn) noexcept -> int64_t;
+auto __lesma_rt_bn_add_1(uint64_t* r, const uint64_t* a, int64_t an, uint64_t v) noexcept
+    -> int64_t;
+auto __lesma_rt_bn_sub_1(uint64_t* r, const uint64_t* a, int64_t an, uint64_t v) noexcept
+    -> int64_t;
+auto __lesma_rt_bn_mul(uint64_t* r, const uint64_t* a, int64_t an, const uint64_t* b,
+                       int64_t bn) noexcept -> int64_t;
+auto __lesma_rt_bn_mul_1(uint64_t* r, const uint64_t* a, int64_t an, uint64_t m,
+                         uint64_t addend) noexcept -> int64_t;
+auto __lesma_rt_bn_divmod(uint64_t* q, uint64_t* r, const uint64_t* a, int64_t an,
+                          const uint64_t* b, int64_t bn) noexcept -> int64_t;
+auto __lesma_rt_bn_divrem_1(uint64_t* q, const uint64_t* a, int64_t an, uint64_t d) noexcept
+    -> uint64_t;
+auto __lesma_rt_bn_shl(uint64_t* r, const uint64_t* a, int64_t an, int64_t bits) noexcept
+    -> int64_t;
+auto __lesma_rt_bn_shr(uint64_t* r, const uint64_t* a, int64_t an, int64_t bits) noexcept
+    -> int64_t;
+auto __lesma_rt_bn_to_text(char* out, const uint64_t* a, int64_t an, int64_t base) noexcept
+    -> int64_t;
+auto __lesma_rt_bn_from_text(uint64_t* r, const char* s, int64_t n, int64_t base) noexcept
+    -> int64_t;
 } // extern "C"

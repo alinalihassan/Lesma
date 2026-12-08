@@ -298,43 +298,20 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__swiss_init" || functionName == "__swiss_match" ||
          functionName == "__swiss_set_slot" || functionName == "__swiss_find_fast" ||
          functionName == "__swiss_rebuild_fast" || functionName == "__swiss_ctz" ||
-<<<<<<< HEAD
-         functionName == "__swiss_hash_h2" ||
-         functionName == "__buffer_sort_numeric" || functionName == "__buffer_find_numeric" ||
-         functionName == "__buffer_count_numeric" || functionName == "__cstr_byte_at" ||
-         functionName == "__cstr_byte_set" || functionName == "__str_slice" ||
-         functionName == "__cstr_offset" || functionName == "__str_rt_is_native" ||
-         functionName == "__str_rt_find" || functionName == "__str_rt_count" ||
-         functionName == "__str_rt_split" || functionName == "__str_rt_join" ||
-         functionName == "__str_rt_concat" || functionName == "__str_rt_new" ||
-         functionName == "__hash_rt_blocks" || functionName == "__hash_rt_crc32" ||
-         functionName == "__json_rt_scan" || functionName == "__json_rt_number" ||
-         functionName == "__float_text" || functionName == "__int_text" ||
-         functionName == "__str_rt_tolower" ||
-||||||| 9f363cb3
-         functionName == "__swiss_hash_h2" ||
-         functionName == "__buffer_sort_numeric" || functionName == "__buffer_find_numeric" ||
-         functionName == "__buffer_count_numeric" || functionName == "__cstr_byte_at" ||
-         functionName == "__cstr_byte_set" || functionName == "__str_slice" ||
-         functionName == "__cstr_offset" || functionName == "__str_rt_is_native" ||
-         functionName == "__str_rt_find" || functionName == "__str_rt_count" ||
-         functionName == "__str_rt_split" || functionName == "__str_rt_join" ||
-         functionName == "__str_rt_concat" || functionName == "__str_rt_new" ||
-         functionName == "__hash_rt_blocks" || functionName == "__hash_rt_crc32" ||
-         functionName == "__str_rt_tolower" ||
-=======
          functionName == "__swiss_hash_h2" || functionName == "__buffer_sort_numeric" ||
          functionName == "__buffer_find_numeric" || functionName == "__buffer_count_numeric" ||
          functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
+         functionName == "__cstr_word_at" || functionName == "__cstr_word_set" ||
          functionName == "__str_slice" || functionName == "__cstr_offset" ||
          functionName == "__str_rt_is_native" || functionName == "__str_rt_find" ||
          functionName == "__str_rt_count" || functionName == "__str_rt_split" ||
          functionName == "__str_rt_join" || functionName == "__str_rt_concat" ||
          functionName == "__str_rt_new" || functionName == "__hash_rt_blocks" ||
-         functionName == "__hash_rt_crc32" || functionName == "__regex_rt_new" ||
+         functionName == "__hash_rt_crc32" || functionName == "__json_rt_scan" ||
+         functionName == "__json_rt_number" || functionName == "__float_text" ||
+         functionName == "__int_text" || functionName == "__regex_rt_new" ||
          functionName == "__regex_rt_free" || functionName == "__regex_rt_exec" ||
          functionName == "__regex_rt_replace" || functionName == "__str_rt_tolower" ||
->>>>>>> t3/fast-regex
          functionName == "__str_rt_toupper" || functionName == "__str_rt_is_digit" ||
          functionName == "__str_rt_is_alpha" || functionName == "__str_rt_is_alnum" ||
          functionName == "__str_rt_is_space" || functionName == "__hash" ||
@@ -501,6 +478,19 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
             "__cstr_byte_set value must be int8 or uint8");
     return yield(voidType);
   }
+  if (name == "__cstr_word_at") {
+    require(argTypes.size() == 2U, "__cstr_word_at expects cstr and index");
+    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT),
+            "__cstr_word_at requires (cstr, int)");
+    return yield(types.integer(64, false));
+  }
+  if (name == "__cstr_word_set") {
+    require(argTypes.size() == 3U, "__cstr_word_set expects cstr, index, and value");
+    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT) &&
+                argIs(2, BaseType::TY_INT) && argTypes[2]->getIntWidth() == 64,
+            "__cstr_word_set requires (cstr, int, uint64)");
+    return yield(voidType);
+  }
   if (name == "__str_slice") {
     require(argTypes.size() == 3U, "__str_slice expects cstr, start, and length");
     require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT) &&
@@ -550,7 +540,6 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
     require(argTypes.size() == 3U, "__hash_rt_crc32 expects (int, cstr, int)");
     return yield(types.integer(64, true));
   }
-<<<<<<< HEAD
   if (name == "__json_rt_scan") {
     require(argTypes.size() == 3U, "__json_rt_scan expects (cstr, int, int)");
     return yield(types.integer(64, true));
@@ -563,8 +552,6 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
     require(argTypes.size() == 2U, "{} expects (cstr, number)", name);
     return yield(types.integer(64, true));
   }
-||||||| 9f363cb3
-=======
   if (name == "__regex_rt_new") {
     require(argTypes.size() == 4U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
                 argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT),
@@ -593,7 +580,6 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
             "captures)");
     return yield(getStdStrType(span));
   }
->>>>>>> t3/fast-regex
   if (name == "__str_rt_new") {
     require(argTypes.size() == 2U, "__str_rt_new expects (cstr, int)");
     return yield(getStdStrType(span));
