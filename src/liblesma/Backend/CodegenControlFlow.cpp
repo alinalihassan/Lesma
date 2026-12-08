@@ -434,7 +434,7 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     if (llvm::isa<llvm::PointerType>(nextAgg->getType())) {
       nextAgg = builder->CreateLoad(getOrCreateLlvmType(nextType), nextAgg, "for.next.load");
     }
-    llvm::Value* tagVal = builder->CreateExtractValue(nextAgg, {0U}, "for.next.tag");
+    llvm::Value* tagVal = emitUnionTagFromValue(nextType, nextAgg, "for.next.tag");
     llvm::Value* hasValue =
         builder->CreateICmpNE(tagVal, llvm::ConstantInt::get(tagVal->getType(), *nullIndex));
     builder->CreateCondBr(hasValue, bLoop, bEnd);

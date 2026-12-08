@@ -799,6 +799,21 @@ protected:
   [[nodiscard]] static auto unionNullMemberIndex(lesma::Type* unionTy) -> std::optional<unsigned>;
   /** \p value if it is already an address, else an entry-block slot of \p type holding it. */
   auto spillToSlot(llvm::Value* value, llvm::Type* type, const std::string& name) -> llvm::Value*;
+  /** The non-null member of a union stored as a nullable pointer (`T?` with T an object, a
+   *  `str` or a list: `{ptr}`, null meaning `null`), else null. See "Value layout" in AGENTS.md. */
+  [[nodiscard]] auto nullablePointerUnionMember(lesma::Type* type) -> lesma::Type*;
+  /** Whether values of \p type are pointers that are never null (objects, lists). */
+  [[nodiscard]] static auto isNonNullPointerRepresentation(lesma::Type* type) -> bool;
+  /** `{ptr}`: the LLVM type of every nullable-pointer union. */
+  [[nodiscard]] auto getNullablePointerUnionLlvmType() -> llvm::StructType*;
+  /** `{tag, payload}` for \p unionTy, computed from its members as they lower now. */
+  [[nodiscard]] auto taggedUnionLlvmType(lesma::Type* unionTy) -> llvm::StructType*;
+  /** The member index of the nullable-pointer union \p unionTy that \p pointer stands for. */
+  auto emitNullablePointerUnionTag(lesma::Type* unionTy, llvm::Value* pointer,
+                                   const llvm::Twine& name) -> llvm::Value*;
+  /** The member index (tag) of the union value \p aggregate, in either layout. */
+  auto emitUnionTagFromValue(lesma::Type* unionTy, llvm::Value* aggregate, const llvm::Twine& name)
+      -> llvm::Value*;
   /** The tag of the union or enum stored at \p slot, named \p name (its address `name.ptr`). */
   auto emitTagLoad(lesma::Type* taggedTy, llvm::Value* slot, const llvm::Twine& name)
       -> llvm::Value*;

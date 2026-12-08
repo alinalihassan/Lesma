@@ -416,10 +416,14 @@ auto Codegen::emitArcLoadedValue(lesma::Type* type, llvm::Value* value, bool rel
     if (!hasArcPayload) {
       return;
     }
+    if (!isEnum && nullablePointerUnionMember(type) != nullptr) {
+      emitArcRefcount(builder->CreateExtractValue(value, {0U}, "arc.optional.object"), release);
+      return;
+    }
     std::string const kind = isEnum ? "arc.enum" : "arc.union";
     std::string const stem = kind + (release ? ".release" : ".retain");
-    auto* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(), type->getLlvmType(),
-                                     stem + ".slot");
+    auto* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(),
+                                     getOrCreateLlvmType(type), stem + ".slot");
     builder->CreateStore(value, slot);
     llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, kind + ".tag");
     emitForEachArcPayloadWithTagDispatch(type, slot, tagVal, stem, forPayload);

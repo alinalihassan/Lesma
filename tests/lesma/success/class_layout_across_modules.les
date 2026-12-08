@@ -1,0 +1,52 @@
+// Objects of another module's classes (with and without a vtable slot) and their optionals, and a
+// subclass declared here of a class declared there: calls on either side reach the override.
+from "class_layout_across_modules_mod.les" import Chain, Animal, pet, soundOf, valueOf
+
+func check(ok: bool, code: int) {
+  if not ok {
+    print("failed: ${code}")
+    exit(code)
+  }
+}
+
+class Dog : Animal {
+  func new(name: str) {
+    self.name = name
+    self.friend = null
+  }
+
+  overload func sound() -> str {
+    return "woof"
+  }
+}
+
+let chain = Chain()
+check(chain.total() == 0 and valueOf(chain.first()) == -1, 1)
+for i in range(1, 5) {
+  chain.push(i)
+}
+check(chain.total() == 10, 2)
+check(valueOf(chain.first()) == 4, 3)
+chain.label = "four"
+check(chain.label == "four", 4)
+
+let cat = pet("cat")
+let dog: Animal = Dog("rex")
+cat.friend = dog
+check(cat.describe() == "cat says ... with rex", 5)
+check(dog.describe() == "rex says woof", 6)
+check(soundOf(dog) == "woof", 7)
+check(soundOf(cat) == "...", 8)
+check(soundOf(null) == "silence", 9)
+let friend = cat.friend
+check(friend is not null and soundOf(friend) == "woof", 10)
+
+// Fields of the other module's private class, read and written here
+let head = chain.first()
+if head is not null {
+  check(head.value == 4, 11)
+  let second = head.next
+  head.value = 40
+  check(second is not null and valueOf(second) == 3, 12)
+}
+check(chain.total() == 46, 13)

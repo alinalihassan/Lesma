@@ -106,6 +106,11 @@ class Type : public DeclarationSite {
   /** True once another class declares this type as its base (needs vtable dispatch via base ptr).
    */
   bool classHasDerivedClass = false;
+  /** For TY_CLASS: objects have no vtable slot, since nothing can dispatch on them virtually: a
+   *  non-generic class without a superclass or subclass that its module does not export (no
+   *  other module can subclass it). Set when its module is checked
+   *  (Typechecker::markClassesWithoutVtableSlot), copied with the type. */
+  bool classWithoutVtableSlot = false;
   /** Marks the stdlib `str` class type so callers do not rely on display-name string checks. */
   bool builtinStringClass = false;
   /** TY_GENERIC: a pack (`A` of `<A...>`), which stands for a tuple of types. */
@@ -290,6 +295,8 @@ public:
   auto setClassSuperclass(Type* super) -> void { classSuperclass = super; }
   [[nodiscard]] auto getClassHasDerivedClass() const -> bool { return classHasDerivedClass; }
   auto setClassHasDerivedClass(bool value) -> void { classHasDerivedClass = value; }
+  [[nodiscard]] auto isClassWithoutVtableSlot() const -> bool { return classWithoutVtableSlot; }
+  auto setClassWithoutVtableSlot(bool value) -> void { classWithoutVtableSlot = value; }
   [[nodiscard]] auto isBuiltinStringClass() const -> bool { return builtinStringClass; }
   auto setBuiltinStringClass(bool value) -> void { builtinStringClass = value; }
   [[nodiscard]] auto getClassVtableMethodOrder() const -> const std::vector<std::string>& {

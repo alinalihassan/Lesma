@@ -592,6 +592,7 @@ auto Typechecker::run(const Compound* ast) -> void {
     blockScope->unhideSymbol(symbol);
   }
   hiddenBlockSymbols.clear();
+  markClassesWithoutVtableSlot(ast);
   // A stdlib module whose bodies the shipped objects supply was checked when those were built.
   if (!(skipStdlibFunctionBodies && mainFileIsStdlib())) {
     for (const DefiniteAssignment::Error& error : DefiniteAssignment::check(ast)) {

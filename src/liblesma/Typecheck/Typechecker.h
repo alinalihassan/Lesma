@@ -294,6 +294,10 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] static auto isLossyImplicitConversion(Type* from, Type* to) -> bool;
   void warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to);
   void diagnoseUnusedNonExportedClassMembers(const Class* classNode);
+  /** Drops the vtable slot of this module's classes that nothing can dispatch on virtually (see
+   *  Type::isClassWithoutVtableSlot). Runs once the module is checked, before any importer copies
+   *  its types and before any layout is lowered. */
+  static void markClassesWithoutVtableSlot(const Compound* ast);
   /** Rejects an integer literal (or its negation) checked against a narrower \p expected type. */
   auto checkIntegerLiteralFits(const Expression* node, Type* expected) -> void;
   /** Marks \p superType, and every copy of it imported here, as having a subclass. */

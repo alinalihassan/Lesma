@@ -1428,9 +1428,9 @@ auto Codegen::emitOptionalIsNullTag(llvm::SMRange span, lesma::Type* optionalTyp
   }
   getOrCreateLlvmType(optionalType);
   if (value->getType()->isPointerTy()) {
-    value = builder->CreateLoad(optionalType->getLlvmType(), value, loadName);
+    value = builder->CreateLoad(getOrCreateLlvmType(optionalType), value, loadName);
   }
-  llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, tagName);
+  llvm::Value* tagVal = emitUnionTagFromValue(optionalType, value, tagName);
   return builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagVal->getType(), *nullIndex));
 }
 
