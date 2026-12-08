@@ -23,6 +23,11 @@
 
 ---
 
+> [!WARNING]
+> Lesma is under active development. The language, the standard library and the command line
+> change often, and releases regularly include breaking changes. Check the
+> [release notes](https://github.com/alinalihassan/Lesma/releases) before you update.
+
 Lesma has classes, enums with data, traits, generics, optionals and `async`/`await`, with every type
 checked before the program runs. A file runs from its first line, `lesma run` compiles it in memory
 and runs it at once, and `lesma compile --release` turns the same file into an optimized executable
