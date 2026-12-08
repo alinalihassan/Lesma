@@ -1856,9 +1856,14 @@ auto Codegen::prepareProgramModules() -> void {
     if (!hasUsedExternalDeclOrOdr) {
       return;
     }
-    for (auto& [_, entry] : programState->stdlibObjects) {
-      if (entry.hasOptimizedIr && entry.optimizedIr == nullptr) {
-        entry.optimizedIr = readStdlibIr(entry.path);
+    // Load shipped stdlib IR in deterministic `linkedImports` order: reading bitcode into the
+    // shared LLVMContext interns struct types in read order, so iterating `stdlibObjects`
+    // (an unordered_map keyed by Module*) would vary the program's bitcode and object-cache key.
+    for (const auto& mod : linkedImports) {
+      auto it = programState->stdlibObjects.find(mod.get());
+      if (it != programState->stdlibObjects.end() && it->second.hasOptimizedIr &&
+          it->second.optimizedIr == nullptr) {
+        it->second.optimizedIr = readStdlibIr(it->second.path);
       }
     }
   };
@@ -2130,9 +2135,12 @@ auto Codegen::importInlinableDefinitionsIntoImports() -> void {
   if (compiled.empty() || linkedImports.size() < 2) {
     return;
   }
-  for (auto& [_, entry] : programState->stdlibObjects) {
-    if (entry.hasOptimizedIr && entry.optimizedIr == nullptr && !entry.objects.empty()) {
-      entry.optimizedIr = readStdlibIr(entry.path);
+  // Load shipped stdlib IR in deterministic `linkedImports` order (see ensureShippedIrLoaded).
+  for (const auto& mod : linkedImports) {
+    auto it = programState->stdlibObjects.find(mod.get());
+    if (it != programState->stdlibObjects.end() && it->second.hasOptimizedIr &&
+        it->second.optimizedIr == nullptr && !it->second.objects.empty()) {
+      it->second.optimizedIr = readStdlibIr(it->second.path);
     }
   }
   for (llvm::Module* mod : compiled) {
