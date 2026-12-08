@@ -432,7 +432,8 @@ auto TestRunner::describeExit(int status) -> std::string {
 
 auto TestRunner::finish(Child& child) -> void {
   TestFile& file = files[child.file];
-  int const status = child.exitStatus.value_or(0);
+  // Not const: macOS's wait macros cast `&status` to `int *` (-Wcast-qual on a const one).
+  int status = child.exitStatus.value_or(0);
   appendOutput(file, child.output);
   if (child.inTest) {
     std::string const reason =
