@@ -2,7 +2,8 @@
 // `Request` for everything else. Built on libcurl (HTTP/1.1, HTTP/2, HTTPS, redirects,
 // compression, proxies from the environment), which macOS ships and Linux distributions install
 // with curl.
-from json import Json, JsonValue, JsonErr, JsonRoot
+import json
+from json import Json, JsonValue, JsonError, JsonConvertible
 import url
 
 func extern "curl" curl_easy_init() -> *int8
@@ -142,6 +143,10 @@ func parseHeaders(raw: str) -> dict<str, str> {
  * An HTTP response: the status, headers and body text. A request that never got a response
  * (bad URL, no network, timeout) has `status` 0 and its reason in `error`.
  */
+func parseJson(text: str) -> Result<Json, JsonError> {
+  return json.parse(text)
+}
+
 export class Response impl Display {
   /** HTTP status code, e.g. 200 or 404; 0 when no response arrived. */
   var status: int
@@ -171,12 +176,19 @@ export class Response impl Display {
     return self.headers.get(name.toLower())
   }
 
-  /**
-   * The body parsed as a JSON object or array (`Json.parse<User>(response.text)` decodes it into
-   * a class of your own instead).
-   */
-  func json() -> Result<JsonRoot, JsonErr> {
-    return Json.parse(self.text)
+  /** The body parsed as JSON. */
+  func json() -> Result<Json, JsonError> {
+    return json.parse(self.text)
+  }
+
+  /** The body decoded into `T` (a `@derive(Json)` class). */
+  overload func json<T: JsonConvertible>() -> Result<T, JsonError> {
+    // Through a function of this module: generic code is compiled where it is used, where the
+    // `json` import is not.
+    return match parseJson(self.text) {
+      Ok(doc) => T.fromJson(doc)
+      Err(err) => Result<T, JsonError>.Err(err)
+    }
   }
 
   /** "<Response [200]>", or "<Response [error: ...]>" when no response arrived. */
@@ -275,22 +287,19 @@ export class Request {
     return self
   }
 
-  /** Sends a JSON object as the body, with `Content-Type: application/json`. */
-  func json(value: dict<str, JsonValue>) -> Request {
-    let encoded = match Json.stringify(value) {
-      Ok(text) => text
-      Err(_) => "null"
-    }
-    return self.body(encoded).header("Content-Type", "application/json")
+  /** Sends `value` as the body, with `Content-Type: application/json`. */
+  func json(value: Json) -> Request {
+    return self.body(value.str()).header("Content-Type", "application/json")
   }
 
-  /** Sends a JSON array as the body, with `Content-Type: application/json`. */
-  func json(value: list<JsonValue>) -> Request {
-    let encoded = match Json.stringify(value) {
-      Ok(text) => text
-      Err(_) => "null"
-    }
-    return self.body(encoded).header("Content-Type", "application/json")
+  /** Sends a literal as the body: `.json({"name": "Ada"})`. */
+  func json(value: JsonValue) -> Request {
+    return self.body(json.encode(value)).header("Content-Type", "application/json")
+  }
+
+  /** Sends a `@derive(Json)` object as the body. */
+  func json<T: JsonConvertible>(value: T) -> Request {
+    return self.body(value.toJson().str()).header("Content-Type", "application/json")
   }
 
   /** Sends fields form-encoded (`a=1&b=two+words`), as an HTML form does. */
@@ -586,8 +595,8 @@ export class Session {
     return self.send(self.request("POST", target).body(body))
   }
 
-  /** Sends a POST request with a JSON object body. */
-  func postJson(target: str, value: dict<str, JsonValue>) -> Response {
+  /** Sends a POST request with a JSON body. */
+  func postJson(target: str, value: JsonValue) -> Response {
     return self.send(self.request("POST", target).json(value))
   }
 
@@ -645,8 +654,8 @@ export func post(target: str, body: str, headers: dict<str, str>) -> Response {
   return Request("POST", target).body(body).headers(headers).send()
 }
 
-/** Sends a POST request with a JSON object body. */
-export func postJson(target: str, value: dict<str, JsonValue>) -> Response {
+/** Sends a POST request with a JSON body. */
+export func postJson(target: str, value: JsonValue) -> Response {
   return Request("POST", target).json(value).send()
 }
 

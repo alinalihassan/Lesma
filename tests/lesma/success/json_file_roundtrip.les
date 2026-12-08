@@ -1,64 +1,63 @@
-from json import Json, JsonValue
+// Writing JSON files and reading them back, as values and as classes.
+import json
+from json import Json
+
+@derive(Json)
+class Settings {
+  var theme: str
+  var fontSize: int = 12
+}
 
 func runRoundtrip() -> int {
   let path: str = "tests/lesma/success/json_file_roundtrip_${random(0, 2000000000)}_${random(0, 2000000000)}.json"
   defer file(path).delete()
 
-  var payload: dict<str, JsonValue> = {}
-  payload["name"] = "Lesma"
-  payload["enabled"] = true
-  payload["count"] = 4
-  var values: list<JsonValue> = []
-  values.push(1)
-  values.push("two")
-  values.push(null)
-  payload["values"] = values
-
-  let writeResult = Json.write(path, payload)
-  if (match writeResult {
-    Result.Ok(value) => value
-    Result.Err(_) => false
-  }) == false {
+  let payload = Json({"name": "Lesma", "enabled": true, "count": 4, "values": [1, "two", null]})
+  if json.writeFile(path, payload) is not null {
     return 1
   }
-
-  let readResult = Json.read(path)
-  let loadedRootOpt = readResult.unwrap()
-  if loadedRootOpt is null {
-    return 2
-  }
-  let loadedRoot = loadedRootOpt
-  if loadedRoot is not dict<str, JsonValue> {
-    return 2
-  }
-  let loaded = loadedRoot as dict<str, JsonValue>
-
-  if loaded["name"] is not str or loaded["name"] as str != "Lesma" {
+  let loaded = json.readFile(path).unwrapOr(Json())
+  if loaded["name"].asStr() != "Lesma" or loaded["enabled"].asBool() != true {
     return 3
   }
-  if loaded["enabled"] is not bool or loaded["enabled"] as bool != true {
-    return 4
-  }
-  if loaded["count"] is not int or loaded["count"] as int != 4 {
+  if loaded["count"].asInt() != 4 or loaded["values"].len() != 3 {
     return 5
   }
-  if loaded["values"] is not list<JsonValue> {
-    return 6
-  }
-  let readValues = loaded["values"] as list<JsonValue>
-  if readValues[0] is not int or readValues[0] as int != 1 {
+  if loaded["values"][1].asStr() != "two" or not loaded["values"][2].isNull() {
     return 7
   }
-  if readValues[1] is not str or readValues[1] as str != "two" {
+  if json.writeFile(path, {"theme": "dark"}, 2) is not null {
     return 8
   }
-  if readValues[2] is not null {
-    return 9
+  match json.decodeFile<Settings>(path) {
+    Ok(settings) => {
+      if settings.theme != "dark" or settings.fontSize != 12 {
+        return 9
+      }
+      if json.writeFile(path, settings) is not null {
+        return 10
+      }
+    }
+    Err(_) => {
+      return 11
+    }
   }
-
+  if file(path).text() ?? "" != "{\"theme\":\"dark\",\"fontSize\":12}" {
+    return 12
+  }
+  match json.readFile("tests/lesma/success/no_such_file.json") {
+    Ok(_) => {
+      return 13
+    }
+    Err(err) => {
+      if err.str() != "cannot read 'tests/lesma/success/no_such_file.json'" {
+        return 14
+      }
+    }
+  }
   file(path).delete()
   if file(path).text() is not null {
-    return 10
+    return 15
   }
   return 0
 }

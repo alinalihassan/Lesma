@@ -107,6 +107,8 @@ public:
   static constexpr std::string_view ASYNC_MODULE_ALIAS = "__async";
   /** The alias the `test` module has in the main unit of a `lesma test` program. */
   static constexpr std::string_view TEST_MODULE_ALIAS = "__test";
+  /** The name a unit with `@derive(Json)` imports the `json` module under. */
+  static constexpr std::string_view JSON_MODULE_ALIAS = "__json";
   /** The hidden loop variable of `for k, v in xs`, which the names take apart. */
   static constexpr std::string_view FOR_ITEM_NAME = "__for_item";
   /** The hidden names `a, b = b, a` holds its values in (`__value0`, ...). */
@@ -230,6 +232,8 @@ private:
   bool usesAsync = false;
   /** See setTestMode. */
   bool testMode = false;
+  /** A class has `@derive(Json)`: the unit imports `json` (see parseCompound). */
+  bool usesJsonDerive = false;
   /** Calls of expressions so far (CallExpr): each one's FuncCall gets a unique name. */
   unsigned callExpressionCount = 0;
   /** Parsing the members of a generic class or enum (their bodies are never skipped). */
@@ -297,8 +301,10 @@ private:
   struct DerivedTraits {
     bool eq = false;
     bool display = false;
+    bool json = false;
     llvm::SMRange eqSpan;
     llvm::SMRange displaySpan;
+    llvm::SMRange jsonSpan;
   };
   /** `@name`, `@m.name(arguments)`, ...: the decorators before a declaration, one per line or on
    *  its line. */
@@ -352,6 +358,16 @@ private:
                           const std::vector<GenericParamDecl>& genericParams,
                           const std::vector<std::unique_ptr<VarDecl>>& fields,
                           std::vector<std::unique_ptr<FuncDecl>>& methods) -> void;
+  /** The methods `@derive(Json)` gives a class: `toJson()`, `static fromJson(value)`, and the
+   *  constructor `fromJson` builds it with (plus the memberwise one, when the class has no
+   *  constructor, since a class with one is not given that). They are written as Lesma source,
+   *  in a buffer of their own, and parsed. */
+  auto deriveJsonMethods(llvm::SMRange span, const std::string& className,
+                         const std::vector<std::unique_ptr<VarDecl>>& fields,
+                         std::vector<std::unique_ptr<FuncDecl>>& methods) -> void;
+  /** `str`, `int`, `float`, `bool` written as names (the parser makes `str` a named type). */
+  static auto isJsonScalarTypeName(const std::string& name) -> bool;
+  static auto isJsonStrType(const TypeExpr* type) -> bool;
   [[nodiscard]] static auto identifier(llvm::SMRange span, std::string name)
       -> std::unique_ptr<Expression>;
   /** `object.field` */

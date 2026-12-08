@@ -1,6 +1,6 @@
 // A method is reached through its type or a value of it: its bare name is free for variables and
 // functions of the module.
-import json
+import datetime
 
 enum Shape {
   Circle(float)
@@ -91,7 +91,6 @@ if divide(9, 3).unwrapOr(-1) != 3 or divide(9, 0).unwrapOr(-1) != -1 {
 }
 
 // A module's static methods are its types' members, not module functions.
-match json.Json.parse("[1, 2]") {
-  Result.Ok(root) => print("parsed")
-  Result.Err(err) => exit(1)
+if datetime.Duration.zero().totalNanos() != 0 {
+  exit(1)
 }

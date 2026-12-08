@@ -38,7 +38,7 @@ Every call returns a **`Response`**; nothing throws. Check it the way you would 
 | `url` | the final URL after redirects |
 | `error` | why there is no response (DNS failure, refused connection, timeout, TLS), else `null` |
 | `elapsed` | seconds the request took |
-| `json()` | the body parsed as JSON (`Result<JsonRoot, JsonErr>`) |
+| `json()` | the body parsed as JSON (`Result<Json, JsonError>`); `json<T>()` decodes it into a `@derive(Json)` class |
 
 The other verbs work the same way: `requests.post(url, body)`, `requests.put`, `requests.patch`,
 `requests.delete(url)`, `requests.head(url)`, and `requests.get(url, headers)` /
@@ -49,15 +49,10 @@ The other verbs work the same way: `requests.post(url, body)`, `requests.put`, `
 ```les nocheck
 import requests
 from requests import Request
-from json import JsonValue
 
-var user: dict<str, JsonValue> = {}
-user["name"] = "Ada"
-user["admin"] = false
-
-let created = requests.postJson("https://httpbin.org/post", user)
+let created = requests.postJson("https://httpbin.org/post", {"name": "Ada", "admin": false})
 match created.json() {
-    Ok(body) => print("parsed the reply")
+    Ok(body) => print(body["json"]["name"].asStr() ?? "")
     Err(err) => print(err)
 }
 
@@ -67,8 +62,8 @@ let login = Request("POST", "https://httpbin.org/post")
 ```
 
 `postJson` sends `Content-Type: application/json`; `.form(fields)` encodes the fields as
-`application/x-www-form-urlencoded`. To decode a reply into your own type, use
-`Json.parse<User>(response.text)` with a [`Serializable`](/docs/guides/json) class.
+`application/x-www-form-urlencoded`. To decode a reply into your own type, give the class
+[`@derive(Json)`](/docs/guides/json#your-own-classes) and call `response.json<User>()`.
 
 ## Full control with `Request`
 

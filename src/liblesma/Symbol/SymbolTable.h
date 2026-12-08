@@ -137,6 +137,8 @@ public:
   [[nodiscard]] static auto
   traitBoundsCanHold(Type* functionType, const std::unordered_map<std::string, Type*>& bindings)
       -> bool;
+  /** Whether \p classType or one of its superclasses lists \p trait in its `impl` clause. */
+  static auto classOrSuperclassDeclaresTrait(Type* classType, const std::string& trait) -> bool;
   auto lookupStruct(const std::string& name) -> Value*;
   auto lookupType(const std::string& symbolName) -> Type*;
   auto insertSymbol(std::unique_ptr<Value> symbol) -> void;

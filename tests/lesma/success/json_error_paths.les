@@ -1,25 +1,76 @@
-from json import Json
+// What goes wrong, and where: text that is not JSON gives a line and column; a value that does
+// not fit a class gives the path to it.
+import json
 
-let badParse = Json.parse("{\"name\": true,}")
-if (match badParse {
-  Result.Err(err) => err.str().contains("byte")
-  Result.Ok(_) => false
-}) == false {
-  exit(1)
+@derive(Json)
+class Owner {
+  var name: str
 }
 
-let badRoot = Json.parse("true")
-if (match badRoot {
-  Result.Err(err) => err.str() == "JSON root is not an object or array"
-  Result.Ok(_) => false
-}) == false {
-  exit(2)
+@derive(Json)
+class Repo {
+  var stars: int
+  var tags: list<str>
+  var owner: Owner
 }
 
-let goodArray = Json.parse("[1, 2, 3]")
-if (match goodArray {
-  Result.Ok(_) => true
-  Result.Err(_) => false
-}) == false {
-  exit(3)
+func parseError(text: str) -> str {
+  return match json.parse(text) {
+    Ok(_) => "ok"
+    Err(err) => err.str()
+  }
+}
+
+func decodeError(text: str) -> str {
+  return match json.decode<Repo>(text) {
+    Ok(_) => "ok"
+    Err(err) => err.str()
+  }
+}
+
+let parseCases = [
+  ("{\"name\": true,}", "line 1, column 15: trailing comma in object"),
+  ("[1, 2", "line 1, column 6: unterminated array"),
+  ("{\n  \"a\": 1\n  \"b\": 2\n}", "line 3, column 3: expected ',' or '}'"),
+  ("[01]", "line 1, column 2: invalid leading zero"),
+  ("[1] [2]", "line 1, column 5: unexpected text after the JSON value"),
+  ("", "line 1, column 1: unexpected end of input"),
+  ("true", "ok"),
+  ("[1, 2, 3]", "ok"),
+]
+var code = 1
+for case in parseCases {
+  let got = parseError(case[0])
+  if got != case[1] {
+    print("parse ${case[0]}: ${got}")
+    exit(code)
+  }
+  code += 1
+}
+
+let decodeCases = [
+  ("{\"tags\": [], \"owner\": {\"name\": \"a\"}}", "stars: is missing"),
+  (
+    "{\"stars\": \"5\", \"tags\": [], \"owner\": {\"name\": \"a\"}}",
+    "stars: expected an integer, found a string",
+  ),
+  (
+    "{\"stars\": 5, \"tags\": [\"a\", 2], \"owner\": {\"name\": \"a\"}}",
+    "tags[1]: expected a string, found a number",
+  ),
+  ("{\"stars\": 5, \"tags\": [], \"owner\": {}}", "owner.name: is missing"),
+  (
+    "{\"stars\": 5, \"tags\": {}, \"owner\": {\"name\": \"a\"}}",
+    "tags: expected an array, found an object",
+  ),
+  ("[]", "expected an object, found an array"),
+  ("{\"stars\": 5, \"tags\": [], \"owner\": {\"name\": \"a\"}}", "ok"),
+]
+for case in decodeCases {
+  let got = decodeError(case[0])
+  if got != case[1] {
+    print("decode ${case[0]}: ${got}")
+    exit(code)
+  }
+  code += 1
 }

@@ -339,7 +339,7 @@ auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDec
     return true;
   }
   // A decorated method's body is called by what its decorators returned.
-  if (method->getName().starts_with(Parser::UNDECORATED_PREFIX)) {
+  if (method->getName().starts_with(Parser::UNDECORATED_PREFIX) || method->isWrittenByDerive()) {
     return true;
   }
   for (const std::string& traitName : classNode->getImplTraitNames()) {
@@ -1085,12 +1085,23 @@ auto Typechecker::checkTraitImplementation(std::unique_ptr<lesma::Value>& result
                                            SymbolTable* methodInsertScope) -> void {
   forEachImplementedTrait(result, classNode, true, [&](const TraitDecl* trait) -> void {
     const std::string& traitName = trait->getIdentifier();
+    // `from json import JsonConvertible`: its requirements say `Json`, which this module may
+    // not import.
+    auto ownScope = importedTraitScopes.find(trait);
+    SymbolTable* requirementScope = ownScope != importedTraitScopes.end() ? ownScope->second : scope;
     for (FuncDecl* req : trait->getRequirements()) {
-      Type* expected = buildMethodFunctionType(result, req, classType);
+      Type* expected = nullptr;
       Type* selfPtr = typeAsPtrIfClassForOverload(classType);
-      std::vector<Type*> lookupArgs = traitRequirementParamLookupTypes(result, selfPtr, req);
-      Value* methodSym = methodInsertScope->lookupFunction(req->getName(), lookupArgs,
-                                                           FunctionLookupKind::OVERLOAD_IDENTITY);
+      std::vector<Type*> lookupArgs;
+      {
+        llvm::SaveAndRestore<SymbolTable*> const inTraitModule(scope, requirementScope);
+        expected = buildMethodFunctionType(result, req, classType);
+        lookupArgs = traitRequirementParamLookupTypes(result, selfPtr, req);
+      }
+      // This class's own: a static requirement (`fromJson(value: Json)`) has no `self` that
+      // would tell two classes' methods apart.
+      Value* methodSym = methodInsertScope->lookupFunction(
+          req->getName(), lookupArgs, FunctionLookupKind::OVERLOAD_IDENTITY, nullptr, classType);
       if (methodSym == nullptr && req->getBody() != nullptr) {
         registerTraitDefaultMethodSymbol(result, methodInsertScope, classType, req);
         methodSym = methodInsertScope->lookupFunction(req->getName(), lookupArgs,

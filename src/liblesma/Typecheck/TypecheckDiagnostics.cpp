@@ -266,6 +266,11 @@ void Typechecker::warnShadowingFromEnclosing(const std::string& name, llvm::SMRa
       scope->getParent() == nullptr || !span.isValid()) {
     return;
   }
+  // Names the compiler writes (`__task`, the code `@derive(Json)` writes) shadow nothing a
+  // program meant.
+  if (name.starts_with("__")) {
+    return;
+  }
   Value* outer = scope->getParent()->lookup(name);
   // A variable named like a type (`let list = ...`) shadows it only in expressions: the type
   // stays usable in type positions.

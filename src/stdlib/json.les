@@ -1,21 +1,594 @@
-export class JsonErr impl Display {
-  private var message: str
+// JSON: parse text into `Json` values and read them without checks at every step, build and
+// write JSON, and convert classes with `@derive(Json)`.
+//
+//   import json
+//   from json import Json
+//
+//   match json.parse("{\"owner\": {\"name\": \"Ada\"}, \"stars\": 42}") {
+//     Ok(doc) => print(doc["owner"]["name"].asStr() ?? "nobody")
+//     Err(err) => print(err)
+//   }
+//   print(Json({"name": "Ada", "tags": ["x", "y"]}))
+
+/** What a JSON value holds: the types JSON has, as Lesma values. */
+export type JsonValue = null | bool | int | float | str | list<JsonValue> | dict<str, JsonValue>
+
+/** Why text is not JSON, or why a value does not have the shape a class needs. */
+export class JsonError impl Display {
+  /** What is wrong, e.g. "expected ',' or '}'" or "expected a string, found a number". */
+  var message: str
+  /** Where in the value: `owner.name`, `tags[2]`; empty for the value itself or for the text. */
+  var path: str = ""
+  /** For text that is not JSON: the line and column (from 1) where it went wrong, else 0. */
+  var line: int = 0
+  var column: int = 0
 
   func new(message: str) {
     self.message = message
   }
 
   func str() -> str {
+    if self.line > 0 {
+      return "line ${self.line}, column ${self.column}: ${self.message}"
+    }
+    if self.path != "" {
+      return "${self.path}: ${self.message}"
+    }
     return self.message
   }
 }
 
-export type JsonValue = null | bool | int | float | str | list<JsonValue> | dict<str, JsonValue>
-export type JsonRoot = dict<str, JsonValue> | list<JsonValue>
+/**
+ * A JSON value. Reading it never fails: `doc["a"]["b"]` is a missing value when there is no such
+ * key, and `asStr()`, `asInt()`, ... give `null` when the value is something else.
+ */
+export class Json impl Display {
+  /** The value itself. */
+  var value: JsonValue
+  private var missing: bool = false
 
-export trait Serializable<T> {
-  static func decode(value: JsonValue) -> Result<T, JsonErr>
-  func encode() -> Result<JsonValue, JsonErr>
+  func new(value: JsonValue = null) {
+    self.value = value
+  }
+
+  private static func absent() -> Json {
+    let out = Json(null)
+    out.missing = true
+    return out
+  }
+
+  /** The member `key` of an object; a missing value when there is none or this is no object. */
+  func operator [](key: str) -> Json {
+    let v = self.value
+    if v is dict<str, JsonValue> {
+      let found = v.get(key)
+      if v.has(key) {
+        return Json(found)
+      }
+    }
+    return Json.absent()
+  }
+
+  /** The element `index` of an array; a missing value when there is none. */
+  overload func operator [](index: int) -> Json {
+    let v = self.value
+    if v is list<JsonValue> {
+      if index >= 0 and index < v.len() {
+        return Json(v[index])
+      }
+    }
+    return Json.absent()
+  }
+
+  /** Sets the member `key`; a null (or missing) value becomes an object first. */
+  func operator []=(key: str, item: JsonValue) {
+    let v = self.value
+    if v is dict<str, JsonValue> {
+      var members: dict<str, JsonValue> = v
+      members[key] = item
+      return
+    }
+    if v is null {
+      var members: dict<str, JsonValue> = {}
+      members[key] = item
+      self.value = members
+      self.missing = false
+    }
+  }
+
+  /** Appends to an array; a null (or missing) value becomes an array first. */
+  func push(item: JsonValue) {
+    let v = self.value
+    if v is list<JsonValue> {
+      var items: list<JsonValue> = v
+      items.push(item)
+      return
+    }
+    if v is null {
+      let items: list<JsonValue> = [item]
+      self.value = items
+      self.missing = false
+    }
+  }
+
+  /** The string, or null for any other value. */
+  func asStr() -> str? {
+    let v = self.value
+    if v is str {
+      return v
+    }
+    return null
+  }
+
+  /** The number, if it is an integer. */
+  func asInt() -> int? {
+    let v = self.value
+    if v is int {
+      return v
+    }
+    return null
+  }
+
+  /** The number, integer or not. */
+  func asFloat() -> float? {
+    let v = self.value
+    if v is float {
+      return v
+    }
+    if v is int {
+      return v as float
+    }
+    return null
+  }
+
+  /** The boolean, or null for any other value. */
+  func asBool() -> bool? {
+    let v = self.value
+    if v is bool {
+      return v
+    }
+    return null
+  }
+
+  /** The elements of an array; empty for any other value. */
+  func asList() -> list<Json> {
+    var out: list<Json> = []
+    let v = self.value
+    if v is list<JsonValue> {
+      for item in v {
+        out.push(Json(item))
+      }
+    }
+    return out
+  }
+
+  /** The members of an object; empty for any other value. */
+  func asDict() -> dict<str, Json> {
+    var out: dict<str, Json> = {}
+    let v = self.value
+    if v is dict<str, JsonValue> {
+      let keys = v.keys()
+      let values = v.values()
+      var i = 0
+      while i < keys.len() {
+        out[keys[i]] = Json(values[i])
+        i += 1
+      }
+    }
+    return out
+  }
+
+  /** Whether this is an object with the member `key`. */
+  func has(key: str) -> bool {
+    let v = self.value
+    if v is dict<str, JsonValue> {
+      return v.has(key)
+    }
+    return false
+  }
+
+  /** The member names of an object, in order; empty for any other value. */
+  func keys() -> list<str> {
+    let v = self.value
+    if v is dict<str, JsonValue> {
+      return v.keys()
+    }
+    let none: list<str> = []
+    return none
+  }
+
+  /** The number of elements of an array or members of an object; 0 for any other value. */
+  func len() -> int {
+    let v = self.value
+    if v is list<JsonValue> {
+      return v.len()
+    }
+    if v is dict<str, JsonValue> {
+      return v.len()
+    }
+    return 0
+  }
+
+  /** Whether this is `null`, or missing. */
+  func isNull() -> bool {
+    return self.value is null
+  }
+
+  /** Whether the key or index this value was read with was not there. */
+  func isMissing() -> bool {
+    return self.missing
+  }
+
+  func isObject() -> bool {
+    return self.value is dict<str, JsonValue>
+  }
+
+  func isArray() -> bool {
+    return self.value is list<JsonValue>
+  }
+
+  /** What the value is, as errors say it: "a string", "an object", "null", ... */
+  func kind() -> str {
+    if self.missing {
+      return "nothing"
+    }
+    let v = self.value
+    if v is str {
+      return "a string"
+    }
+    if v is int or v is float {
+      return "a number"
+    }
+    if v is bool {
+      return "a boolean"
+    }
+    if v is list<JsonValue> {
+      return "an array"
+    }
+    if v is dict<str, JsonValue> {
+      return "an object"
+    }
+    return "null"
+  }
+
+  /** The JSON text, on one line. */
+  func str() -> str {
+    return writeJson(self.value, 0)
+  }
+
+  /** The JSON text, one value per line, indented by `indent` spaces per level. */
+  func pretty(indent: int = 2) -> str {
+    return writeJson(self.value, indent)
+  }
+
+  func operator ==(other: Json) -> bool {
+    return self.str() == other.str()
+  }
+}
+
+/**
+ * A class that converts to and from JSON. `@derive(Json)` writes both methods; write them yourself
+ * for a type with another shape (`decodeStr`, `decodeList`, ... help with the fields).
+ */
+export trait JsonConvertible<T> {
+  static func fromJson(value: Json) -> Result<T, JsonError>
+  func toJson() -> Json
+}
+
+/** Parses JSON text: an object, an array, or any other value. */
+export func parse(text: str) -> Result<Json, JsonError> {
+  let parser = JsonParser(text)
+  let value = parser.parseDocument()
+  let error = parser.error()
+  if error is not null {
+    return Result<Json, JsonError>.Err(error)
+  }
+  return Result<Json, JsonError>.Ok(Json(value))
+}
+
+/** Parses JSON text into a `T` (a `@derive(Json)` class, or one that implements `JsonConvertible`). */
+export func decode<T: JsonConvertible>(text: str) -> Result<T, JsonError> {
+  return match parse(text) {
+    Ok(doc) => T.fromJson(doc)
+    Err(err) => Result<T, JsonError>.Err(err)
+  }
+}
+
+/** The JSON text of `value`; `indent` > 0 puts one value per line. */
+export func encode(value: Json, indent: int = 0) -> str {
+  return writeJson(value.value, indent)
+}
+
+/** The JSON text of `value`; `indent` > 0 puts one value per line. */
+export func encode(value: JsonValue, indent: int = 0) -> str {
+  return writeJson(value, indent)
+}
+
+/** The JSON text of a `@derive(Json)` class (or a `JsonConvertible`). */
+export func encode<T: JsonConvertible>(value: T, indent: int = 0) -> str {
+  return writeJson(value.toJson().value, indent)
+}
+
+/** Reads and parses a JSON file. */
+export func readFile(path: str) -> Result<Json, JsonError> {
+  let text = file(path).text()
+  if text is str {
+    return parse(text)
+  }
+  return Result<Json, JsonError>.Err(JsonError("cannot read '${path}'"))
+}
+
+/** Reads a JSON file into a `T` (a `@derive(Json)` class, or one that implements `JsonConvertible`). */
+export func decodeFile<T: JsonConvertible>(path: str) -> Result<T, JsonError> {
+  let text = file(path).text()
+  if text is not str {
+    return Result<T, JsonError>.Err(JsonError("cannot read '${path}'"))
+  }
+  return match parse(text) {
+    Ok(doc) => T.fromJson(doc)
+    Err(err) => Result<T, JsonError>.Err(err)
+  }
+}
+
+/** Writes `value` to a file as JSON; the error, or null once written. */
+export func writeFile(path: str, value: Json, indent: int = 0) -> JsonError? {
+  return writeText(path, writeJson(value.value, indent))
+}
+
+export func writeFile(path: str, value: JsonValue, indent: int = 0) -> JsonError? {
+  return writeText(path, writeJson(value, indent))
+}
+
+export func writeFile<T: JsonConvertible>(path: str, value: T, indent: int = 0) -> JsonError? {
+  return writeText(path, writeJson(value.toJson().value, indent))
+}
+
+func writeText(path: str, text: str) -> JsonError? {
+  file.write(path, text)
+  if file(path).text() is str {
+    return null
+  }
+  return JsonError("cannot write '${path}'")
+}
+
+func writeJson(value: JsonValue, indent: int) -> str {
+  let writer = JsonWriter(indent)
+  writer.writeValue(value, 0)
+  return writer.finish()
+}
+
+// Decoding values, for `fromJson`: `@derive(Json)` calls these, and they help with a
+// `fromJson` written by hand. `path` is where the value is (`owner.name`), for errors.
+
+/** The error for `value` at `path`, which is not what it should be (`"a string"`). */
+export func typeError(value: Json, path: str, expected: str) -> JsonError {
+  var message = "expected ${expected}, found ${value.kind()}"
+  if value.isMissing() {
+    message = "is missing"
+  }
+  let err = JsonError(message)
+  err.path = path
+  return err
+}
+
+export func decodeStr(value: Json, path: str) -> Result<str, JsonError> {
+  let v = value.value
+  if v is str {
+    return Result<str, JsonError>.Ok(v)
+  }
+  return Result<str, JsonError>.Err(typeError(value, path, "a string"))
+}
+
+export func decodeInt(value: Json, path: str) -> Result<int, JsonError> {
+  let v = value.value
+  if v is int {
+    return Result<int, JsonError>.Ok(v)
+  }
+  return Result<int, JsonError>.Err(typeError(value, path, "an integer"))
+}
+
+export func decodeFloat(value: Json, path: str) -> Result<float, JsonError> {
+  let v = value.value
+  if v is float {
+    return Result<float, JsonError>.Ok(v)
+  }
+  if v is int {
+    return Result<float, JsonError>.Ok(v as float)
+  }
+  return Result<float, JsonError>.Err(typeError(value, path, "a number"))
+}
+
+export func decodeBool(value: Json, path: str) -> Result<bool, JsonError> {
+  let v = value.value
+  if v is bool {
+    return Result<bool, JsonError>.Ok(v)
+  }
+  return Result<bool, JsonError>.Err(typeError(value, path, "a boolean"))
+}
+
+/** Any value (a `Json` field): only a missing one is an error. */
+export func decodeJson(value: Json, path: str) -> Result<Json, JsonError> {
+  if value.isMissing() {
+    return Result<Json, JsonError>.Err(typeError(value, path, "a value"))
+  }
+  return Result<Json, JsonError>.Ok(Json(value.value))
+}
+
+/** Any value (a `JsonValue` field): only a missing one is an error. */
+export func decodeValue(value: Json, path: str) -> Result<JsonValue, JsonError> {
+  if value.isMissing() {
+    return Result<JsonValue, JsonError>.Err(typeError(value, path, "a value"))
+  }
+  return Result<JsonValue, JsonError>.Ok(value.value)
+}
+
+/** A `JsonConvertible` class, with its errors placed under `path`. */
+export func decodeObject<T: JsonConvertible>(value: Json, path: str) -> Result<T, JsonError> {
+  if not value.isObject() {
+    return Result<T, JsonError>.Err(typeError(value, path, "an object"))
+  }
+  return match T.fromJson(value) {
+    Ok(decoded) => Result<T, JsonError>.Ok(decoded)
+    Err(err) => Result<T, JsonError>.Err(underPath(err, path))
+  }
+}
+
+/** An array whose elements `item` decodes (it gets each element and its path). */
+export func decodeList<T>(
+  value: Json,
+  path: str,
+  item: func(Json, str) -> Result<T, JsonError>,
+) -> Result<list<T>, JsonError> {
+  let v = value.value
+  if v is not list<JsonValue> {
+    return Result<list<T>, JsonError>.Err(typeError(value, path, "an array"))
+  }
+  var out: list<T> = []
+  var i = 0
+  for element in v {
+    match item(Json(element), "${path}[${i}]") {
+      Ok(x) => out.push(x)
+      Err(err) => {
+        return Result<list<T>, JsonError>.Err(err)
+      }
+    }
+    i += 1
+  }
+  return Result<list<T>, JsonError>.Ok(out)
+}
+
+/** An object whose member values `item` decodes. */
+export func decodeDict<T>(
+  value: Json,
+  path: str,
+  item: func(Json, str) -> Result<T, JsonError>,
+) -> Result<dict<str, T>, JsonError> {
+  let v = value.value
+  if v is not dict<str, JsonValue> {
+    return Result<dict<str, T>, JsonError>.Err(typeError(value, path, "an object"))
+  }
+  var out: dict<str, T> = {}
+  let keys = v.keys()
+  let values = v.values()
+  var i = 0
+  while i < keys.len() {
+    let key = keys[i]
+    match item(Json(values[i]), memberPath(path, key)) {
+      Ok(x) => {
+        out[key] = x
+      }
+      Err(err) => {
+        return Result<dict<str, T>, JsonError>.Err(err)
+      }
+    }
+    i += 1
+  }
+  return Result<dict<str, T>, JsonError>.Ok(out)
+}
+
+/** `null` (or a missing value) as null, anything else as `item` decodes it. */
+export func decodeOptional<T>(
+  value: Json,
+  path: str,
+  item: func(Json, str) -> Result<T, JsonError>,
+) -> Result<T?, JsonError> {
+  if value.isNull() {
+    return Result<T?, JsonError>.Ok(null)
+  }
+  return match item(value, path) {
+    Ok(x) => Result<T?, JsonError>.Ok(x)
+    Err(err) => Result<T?, JsonError>.Err(err)
+  }
+}
+
+/** The path of member `key` under `path` (`owner` + `name` is `owner.name`). */
+export func memberPath(path: str, key: str) -> str {
+  if path == "" {
+    return key
+  }
+  return "${path}.${key}"
+}
+
+func underPath(err: JsonError, path: str) -> JsonError {
+  if path == "" {
+    return err
+  }
+  if err.path == "" {
+    err.path = path
+  } else if err.path.startsWith("[") {
+    err.path = path + err.path
+  } else {
+    err.path = "${path}.${err.path}"
+  }
+  return err
+}
+
+// Encoding values, for `toJson`.
+
+export func encodeList<T>(items: list<T>, item: func(T) -> JsonValue) -> JsonValue {
+  var out: list<JsonValue> = []
+  for x in items {
+    out.push(item(x))
+  }
+  return out
+}
+
+export func encodeDict<T>(items: dict<str, T>, item: func(T) -> JsonValue) -> JsonValue {
+  var out: dict<str, JsonValue> = {}
+  let keys = items.keys()
+  let values = items.values()
+  var i = 0
+  while i < keys.len() {
+    out[keys[i]] = item(values[i])
+    i += 1
+  }
+  return out
+}
+
+export func encodeOptional<T>(value: T?, item: func(T) -> JsonValue) -> JsonValue {
+  if value is null {
+    return null
+  }
+  return item(value)
+}
+
+// What `@derive(Json)` writes calls these; they are not for programs.
+
+/** The first argument of the constructor `@derive(Json)` adds. */
+export class __JsonFields {
+  func new() {}
+}
+
+export func __failed<T>(decoded: Result<T, JsonError>) -> bool {
+  return match decoded {
+    Ok(_) => false
+    Err(_) => true
+  }
+}
+
+export func __failure<C, T>(decoded: Result<T, JsonError>) -> Result<C, JsonError> {
+  return match decoded {
+    Ok(_) => Result<C, JsonError>.Err(JsonError("no error"))
+    Err(err) => Result<C, JsonError>.Err(err)
+  }
+}
+
+export func __take<T>(decoded: Result<T, JsonError>) -> T {
+  return match decoded {
+    Ok(x) => x
+    Err(err) => {
+      print("internal error: a decoded JSON field failed: ${err}")
+      exit(70)
+    }
+  }
+}
+
+export func __success<C>(value: C) -> Result<C, JsonError> {
+  return Result<C, JsonError>.Ok(value)
+}
+
+export func __notObject<C>(value: Json) -> Result<C, JsonError> {
+  return Result<C, JsonError>.Err(typeError(value, "", "an object"))
 }
 
 func extern malloc(size: int) -> cstr
@@ -26,266 +599,65 @@ func extern free(ptr: cstr)
 
 func extern memcpy(dest: cstr, src: cstr, n: int) -> cstr
 
-export class Json impl Display {
+// The parser: bytes in, `JsonValue`s out. It reads bytes, never one-character strings, since
+// every structural character of JSON is ASCII, and returns values directly: the first error goes
+// in a field (`failed`) and every step checks it after the steps it called.
+class JsonParser {
   private var source: str
-  // The source's bytes (it keeps them alive) and their count: the parser reads bytes, never
-  // one-character strings, since every structural character of JSON is ASCII.
   private var bytes: cstr
   private var length: int = 0
   private var index: int = 0
-  // The first error met: the parser returns values, not a Result per value, and every step
-  // checks `failed` after the steps it called.
   private var failed: bool = false
   private var failure: str = ""
+  private var failedAt: int = 0
 
-  private func new(text: str) {
+  func new(text: str) {
     self.source = text
     self.bytes = text.cstr()
     self.length = text.len()
     self.index = 0
   }
 
-  private static func objectErr(err: JsonErr) -> Result<dict<str, JsonValue>, JsonErr> {
-    let out: Result<dict<str, JsonValue>, JsonErr> = Result<dict<str, JsonValue>, JsonErr>.Err(err)
-    return out
-  }
-
-  private static func rootErr(err: JsonErr) -> Result<JsonRoot, JsonErr> {
-    let out: Result<JsonRoot, JsonErr> = Result<JsonRoot, JsonErr>.Err(err)
-    return out
-  }
-
-  private static func parseValueText(text: str) -> Result<JsonValue, JsonErr> {
-    let json = Json(text)
-    let value = json.parseValue()
-    if json.failed {
-      return Result<JsonValue, JsonErr>.Err(JsonErr(json.failure))
+  // The whole text as one value, with nothing after it but whitespace.
+  func parseDocument() -> JsonValue {
+    let value = self.parseValue()
+    if self.failed {
+      return null
     }
-    json.skipWhitespace()
-    if json.isAtEnd() {
-      return Result.Ok(value)
+    self.skipWhitespace()
+    if not self.isAtEnd() {
+      self.failAt(self.index, "unexpected text after the JSON value")
     }
-    return Result.Err(JsonErr("Unexpected trailing JSON at byte ${json.index}"))
+    return value
   }
 
-  static func parse(text: str) -> Result<JsonRoot, JsonErr> {
-    let parsed = Json.parseValueText(text)
-    let value = match parsed {
-      Result.Ok(parsedValue) => parsedValue
-      Result.Err(err) => {
-        return Json.rootErr(err)
+  // The first error, with its line and column, or null.
+  func error() -> JsonError? {
+    if not self.failed {
+      return null
+    }
+    let err = JsonError(self.failure)
+    var line = 1
+    var lineStart = 0
+    var i = 0
+    while i < self.failedAt and i < self.length {
+      if self.byteAt(i) == 10 {
+        line += 1
+        lineStart = i + 1
       }
+      i += 1
     }
-    if value is dict<str, JsonValue> {
-      return Result.Ok(value)
-    }
-    if value is list<JsonValue> {
-      return Result.Ok(value)
-    }
-    return Result.Err(JsonErr("JSON root is not an object or array"))
+    err.line = line
+    err.column = self.failedAt - lineStart + 1
+    return err
   }
 
-  static func parse<T: Serializable>(text: str) -> Result<T, JsonErr> {
-    let parsed = Json.parseValueText(text)
-    let value = match parsed {
-      Result.Ok(parsedValue) => parsedValue
-      Result.Err(err) => {
-        return Result<T, JsonErr>.Err(err)
-      }
+  private func failAt(at: int, message: str) {
+    if not self.failed {
+      self.failed = true
+      self.failure = message
+      self.failedAt = at
     }
-    return T.decode(value)
-  }
-
-  static func parseObject(text: str) -> Result<dict<str, JsonValue>, JsonErr> {
-    let parsed = Json.parseValueText(text)
-    let value = match parsed {
-      Result.Ok(parsedValue) => parsedValue
-      Result.Err(err) => {
-        return Json.objectErr(err)
-      }
-    }
-    if value is dict<str, JsonValue> {
-      return Result.Ok(value as dict<str, JsonValue>)
-    }
-    return Result.Err(JsonErr("JSON root is not an object"))
-  }
-
-  static func parseArray(text: str) -> Result<list<JsonValue>, JsonErr> {
-    let parsed = Json.parseValueText(text)
-    let value = match parsed {
-      Result.Ok(parsedValue) => parsedValue
-      Result.Err(err) => {
-        return Result<list<JsonValue>, JsonErr>.Err(err)
-      }
-    }
-    if value is list<JsonValue> {
-      return Result.Ok(value as list<JsonValue>)
-    }
-    return Result.Err(JsonErr("JSON root is not an array"))
-  }
-
-  static func stringify(value: dict<str, JsonValue>, indent: int = 0) -> Result<str, JsonErr> {
-    let writer = JsonWriter(indent)
-    writer.writeObject(value, 0)
-    return writer.finish()
-  }
-
-  static func stringify(value: list<JsonValue>, indent: int = 0) -> Result<str, JsonErr> {
-    let writer = JsonWriter(indent)
-    writer.writeArray(value, 0)
-    return writer.finish()
-  }
-
-  static func stringify(value: JsonRoot, indent: int = 0) -> Result<str, JsonErr> {
-    return Json.written(value as JsonValue, indent)
-  }
-
-  // The text of \p value (generic code, which is compiled in the module that uses it, calls this
-  // instead of the module's private writer).
-  private static func written(value: JsonValue, indent: int) -> Result<str, JsonErr> {
-    let writer = JsonWriter(indent)
-    writer.writeValue(value, 0)
-    return writer.finish()
-  }
-
-  static func stringify<T: Serializable>(value: T, indent: int = 0) -> Result<str, JsonErr> {
-    let encoded = match value.encode() {
-      Result.Ok(encodedValue) => encodedValue
-      Result.Err(err) => {
-        return Result<str, JsonErr>.Err(err)
-      }
-    }
-    return Json.written(encoded, indent)
-  }
-
-  static func read(path: str) -> Result<JsonRoot, JsonErr> {
-    let text = file(path).text()
-    if text is str {
-      return Json.parse(text as str)
-    }
-    return Result<JsonRoot, JsonErr>.Err(JsonErr("Unable to read JSON file '${path}'"))
-  }
-
-  static func read<T: Serializable>(path: str) -> Result<T, JsonErr> {
-    let text = file(path).text()
-    if text is str {
-      let parsed = Json.parseValueText(text as str)
-      let value = match parsed {
-        Result.Ok(parsedValue) => parsedValue
-        Result.Err(err) => {
-          return Result<T, JsonErr>.Err(err)
-        }
-      }
-      return T.decode(value)
-    }
-    return Result<T, JsonErr>.Err(JsonErr("Unable to read JSON file '${path}'"))
-  }
-
-  static func readObject(path: str) -> Result<dict<str, JsonValue>, JsonErr> {
-    let raw = Json.read(path)
-    let value = match raw {
-      Result.Ok(parsedValue) => parsedValue
-      Result.Err(err) => {
-        return Json.objectErr(err)
-      }
-    }
-    if value is dict<str, JsonValue> {
-      return Result.Ok(value as dict<str, JsonValue>)
-    }
-    return Result.Err(JsonErr("JSON root is not an object"))
-  }
-
-  static func readArray(path: str) -> Result<list<JsonValue>, JsonErr> {
-    let raw = Json.read(path)
-    let value = match raw {
-      Result.Ok(parsedValue) => parsedValue
-      Result.Err(err) => {
-        return Result<list<JsonValue>, JsonErr>.Err(err)
-      }
-    }
-    if value is list<JsonValue> {
-      return Result.Ok(value as list<JsonValue>)
-    }
-    return Result.Err(JsonErr("JSON root is not an array"))
-  }
-
-  static func write(
-    path: str,
-    value: dict<str, JsonValue>,
-    indent: int = 0,
-  ) -> Result<bool, JsonErr> {
-    let textResult = Json.stringify(value, indent)
-    let text = match textResult {
-      Result.Ok(encodedText) => encodedText
-      Result.Err(err) => {
-        return Result<bool, JsonErr>.Err(err)
-      }
-    }
-    file.write(path, text)
-    if file(path).text() is str {
-      return Result.Ok(true)
-    }
-    return Result.Err(JsonErr("Unable to write JSON file '${path}'"))
-  }
-
-  static func write(path: str, value: list<JsonValue>, indent: int = 0) -> Result<bool, JsonErr> {
-    let textResult = Json.stringify(value, indent)
-    let text = match textResult {
-      Result.Ok(encodedText) => encodedText
-      Result.Err(err) => {
-        return Result<bool, JsonErr>.Err(err)
-      }
-    }
-    file.write(path, text)
-    if file(path).text() is str {
-      return Result.Ok(true)
-    }
-    return Result.Err(JsonErr("Unable to write JSON file '${path}'"))
-  }
-
-  static func write(path: str, value: JsonRoot, indent: int = 0) -> Result<bool, JsonErr> {
-    let textResult = Json.stringify(value, indent)
-    let text = match textResult {
-      Result.Ok(encodedText) => encodedText
-      Result.Err(err) => {
-        return Result<bool, JsonErr>.Err(err)
-      }
-    }
-    file.write(path, text)
-    if file(path).text() is str {
-      return Result.Ok(true)
-    }
-    return Result.Err(JsonErr("Unable to write JSON file '${path}'"))
-  }
-
-  static func write<T: Serializable>(
-    path: str,
-    value: T,
-    indent: int = 0,
-  ) -> Result<bool, JsonErr> {
-    let encodedResult = value.encode()
-    let encoded = match encodedResult {
-      Result.Ok(encodedValue) => encodedValue
-      Result.Err(err) => {
-        return Result<bool, JsonErr>.Err(err)
-      }
-    }
-    let textResult = Json.written(encoded, indent)
-    let text = match textResult {
-      Result.Ok(encodedText) => encodedText
-      Result.Err(err) => {
-        return Result<bool, JsonErr>.Err(err)
-      }
-    }
-    file.write(path, text)
-    if file(path).text() is str {
-      return Result.Ok(true)
-    }
-    return Result.Err(JsonErr("Unable to write JSON file '${path}'"))
-  }
-
-  func str() -> str {
-    return self.source
   }
 
   private func isAtEnd() -> bool {
@@ -303,13 +675,6 @@ export class Json impl Display {
       return -1
     }
     return __cstr_byte_at(self.bytes, self.index) as int
-  }
-
-  private func fail(message: str) {
-    if not self.failed {
-      self.failed = true
-      self.failure = message
-    }
   }
 
   private func skipWhitespace() {
@@ -374,7 +739,7 @@ export class Json impl Display {
       return self.parseString()
     }
     if b < 0 {
-      self.fail("Unexpected end of JSON at byte ${self.index}")
+      self.failAt(self.index, "unexpected end of input")
       return null
     }
     if b == 116 {
@@ -385,7 +750,7 @@ export class Json impl Display {
     }
     if b == 110 {
       if not self.atWord("null") {
-        self.fail("Invalid token at byte ${self.index}")
+        self.failAt(self.index, "invalid token")
         return null
       }
       self.index += 4
@@ -396,7 +761,7 @@ export class Json impl Display {
 
   private func parseWord(word: str, value: bool) -> JsonValue {
     if not self.atWord(word) {
-      self.fail("Invalid token at byte ${self.index}")
+      self.failAt(self.index, "invalid token")
       return null
     }
     self.index += word.len()
@@ -416,11 +781,11 @@ export class Json impl Display {
       self.skipWhitespace()
       let first = self.cur()
       if first < 0 {
-        self.fail("Unterminated object at byte ${self.index}")
+        self.failAt(self.index, "unterminated object")
         return object
       }
       if first != 34 {
-        self.fail("Expected object key at byte ${self.index}")
+        self.failAt(self.index, "expected object key")
         return object
       }
       let key = self.parseString()
@@ -429,7 +794,7 @@ export class Json impl Display {
       }
       self.skipWhitespace()
       if self.cur() != 58 {
-        self.fail("Expected ':' at byte ${self.index}")
+        self.failAt(self.index, "expected ':'")
         return object
       }
       self.index += 1
@@ -441,7 +806,7 @@ export class Json impl Display {
       self.skipWhitespace()
       let end = self.cur()
       if end < 0 {
-        self.fail("Unterminated object at byte ${self.index}")
+        self.failAt(self.index, "unterminated object")
         return object
       }
       self.index += 1
@@ -449,12 +814,12 @@ export class Json impl Display {
         return object
       }
       if end != 44 {
-        self.fail("Expected ',' or '}' at byte ${self.index - 1}")
+        self.failAt(self.index - 1, "expected ',' or '}'")
         return object
       }
       self.skipWhitespace()
       if self.cur() == 125 {
-        self.fail("Trailing comma in object at byte ${self.index}")
+        self.failAt(self.index, "trailing comma in object")
         return object
       }
     }
@@ -479,7 +844,7 @@ export class Json impl Display {
       self.skipWhitespace()
       let end = self.cur()
       if end < 0 {
-        self.fail("Unterminated array at byte ${self.index}")
+        self.failAt(self.index, "unterminated array")
         return items
       }
       self.index += 1
@@ -487,12 +852,12 @@ export class Json impl Display {
         return items
       }
       if end != 44 {
-        self.fail("Expected ',' or ']' at byte ${self.index - 1}")
+        self.failAt(self.index - 1, "expected ',' or ']'")
         return items
       }
       self.skipWhitespace()
       if self.cur() == 93 {
-        self.fail("Trailing comma in array at byte ${self.index}")
+        self.failAt(self.index, "trailing comma in array")
         return items
       }
     }
@@ -506,7 +871,7 @@ export class Json impl Display {
     let end = self.scan(start)
     self.index = end
     if end >= self.length {
-      self.fail("Unterminated string at byte ${end}")
+      self.failAt(end, "unterminated string")
       return ""
     }
     let byte = self.byteAt(end)
@@ -517,7 +882,7 @@ export class Json impl Display {
     if byte == 92 {
       return self.parseEscapedString(start)
     }
-    self.fail("Unescaped control character in string at byte ${end}")
+    self.failAt(end, "unescaped control character in string")
     return ""
   }
 
@@ -531,7 +896,7 @@ export class Json impl Display {
       let at = self.scan(self.index)
       self.index = at
       if at >= self.length {
-        self.fail("Unterminated string at byte ${at}")
+        self.failAt(at, "unterminated string")
         return ""
       }
       let byte = self.byteAt(at)
@@ -541,14 +906,14 @@ export class Json impl Display {
         return out.str()
       }
       if byte < 32 {
-        self.fail("Unescaped control character in string at byte ${at}")
+        self.failAt(at, "unescaped control character in string")
         return ""
       }
       out.append(self.source.slice(start, at))
       let escapeAt = at
       self.index = at + 1
       if self.isAtEnd() {
-        self.fail("Unterminated escape at byte ${self.index}")
+        self.failAt(self.index, "unterminated escape")
         return ""
       }
       let escape = self.cur()
@@ -574,10 +939,10 @@ export class Json impl Display {
         if self.failed {
           return ""
         }
-        out.append(Json.utf8(code))
+        out.append(JsonParser.utf8(code))
       } else {
         let shown = self.source.slice(self.index - 1, self.index)
-        self.fail("Invalid escape '\\${shown}' at byte ${escapeAt}")
+        self.failAt(escapeAt, "invalid escape '\\${shown}'")
         return ""
       }
       start = self.index
@@ -591,7 +956,7 @@ export class Json impl Display {
   private func parseUnicodeEscape(escapeAt: int) -> int {
     let first = self.hexQuad()
     if first < 0 {
-      self.fail("Invalid \\u escape at byte ${escapeAt}")
+      self.failAt(escapeAt, "invalid \\u escape")
       return 0
     }
     var code = first
@@ -676,19 +1041,19 @@ export class Json impl Display {
       return self.parseNumberText()
     }
     if read == -2 {
-      self.fail("Invalid leading zero at byte ${start}")
+      self.failAt(start, "invalid leading zero")
     } else if read == -3 {
-      self.fail("Invalid float at byte ${start}")
+      self.failAt(start, "invalid float")
     } else if read == -4 {
-      self.fail("Invalid exponent at byte ${start}")
+      self.failAt(start, "invalid exponent")
     } else {
-      self.fail("Invalid number at byte ${start}")
+      self.failAt(start, "invalid number")
     }
     return null
   }
 
   private func skipDigits() {
-    while Json.isDigit(self.cur()) {
+    while JsonParser.isDigit(self.cur()) {
       self.index += 1
     }
   }
@@ -702,7 +1067,7 @@ export class Json impl Display {
       negative = true
       self.index += 1
       if self.isAtEnd() {
-        self.fail("Invalid number at byte ${start}")
+        self.failAt(start, "invalid number")
         return null
       }
     }
@@ -710,13 +1075,13 @@ export class Json impl Display {
     let digitsStart = self.index
     if self.cur() == 48 {
       self.index += 1
-      if Json.isDigit(self.cur()) {
-        self.fail("Invalid leading zero at byte ${start}")
+      if JsonParser.isDigit(self.cur()) {
+        self.failAt(start, "invalid leading zero")
         return null
       }
     } else {
-      if not Json.isDigit(self.cur()) {
-        self.fail("Invalid number at byte ${start}")
+      if not JsonParser.isDigit(self.cur()) {
+        self.failAt(start, "invalid number")
         return null
       }
       self.skipDigits()
@@ -726,8 +1091,8 @@ export class Json impl Display {
     if self.cur() == 46 {
       isFloat = true
       self.index += 1
-      if not Json.isDigit(self.cur()) {
-        self.fail("Invalid float at byte ${start}")
+      if not JsonParser.isDigit(self.cur()) {
+        self.failAt(start, "invalid float")
         return null
       }
       self.skipDigits()
@@ -741,8 +1106,8 @@ export class Json impl Display {
       if sign == 43 or sign == 45 {
         self.index += 1
       }
-      if not Json.isDigit(self.cur()) {
-        self.fail("Invalid exponent at byte ${start}")
+      if not JsonParser.isDigit(self.cur()) {
+        self.failAt(start, "invalid exponent")
         return null
       }
       self.skipDigits()
@@ -787,8 +1152,6 @@ class JsonWriter {
   private var capacity: int = 0
   // Spaces per nesting level; 0 writes everything on one line.
   private var indent: int = 0
-  private var failed: bool = false
-  private var failure: str = ""
 
   func new(indent: int) {
     self.indent = indent
@@ -800,12 +1163,9 @@ class JsonWriter {
     free(self.data)
   }
 
-  // The text written, or the first error.
-  func finish() -> Result<str, JsonErr> {
-    if self.failed {
-      return Result<str, JsonErr>.Err(JsonErr(self.failure))
-    }
-    return Result.Ok(str(self.data, self.length))
+  // The text written.
+  func finish() -> str {
+    return str(self.data, self.length)
   }
 
   // Room for \p n more bytes.
@@ -885,12 +1245,10 @@ class JsonWriter {
   }
 
   private func writeFloat(number: float) {
-    // nan and the infinities have no JSON spelling (`x - x` is nan for both).
+    // nan and the infinities have no JSON spelling (`x - x` is nan for both): they are written
+    // as null, as JavaScript's JSON.stringify does.
     if number - number != 0.0 {
-      if not self.failed {
-        self.failed = true
-        self.failure = "Cannot write ${number} as JSON"
-      }
+      self.text("null")
       return
     }
     // The same text as "${number}": the shortest that reads back as the same float.
@@ -986,9 +1344,6 @@ class JsonWriter {
       }
       self.newline(depth + 1)
       self.writeValue(values[i], depth + 1)
-      if self.failed {
-        return
-      }
       i += 1
     }
     self.newline(depth)
@@ -1018,9 +1373,6 @@ class JsonWriter {
         self.byte(32)
       }
       self.writeValue(vals[i], depth + 1)
-      if self.failed {
-        return
-      }
       i += 1
     }
     self.newline(depth)

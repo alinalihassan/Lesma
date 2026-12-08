@@ -228,6 +228,15 @@ auto Codegen::emitLambdaBody(std::unique_ptr<lesma::Value>& result, const Lambda
   if (node->isExpressionBody()) {
     size_t const temporaries = statementTemporaryMark();
     result = node->getExpressionBody()->accept(*this);
+    // As `return` converts: `func(e: str) -> JsonValue => e` returns the union, not the `str`.
+    if (result != nullptr && result->getType() != nullptr && retType != nullptr &&
+        !result->getType()->isEqual(retType) &&
+        (retType->isOneOf({BaseType::TY_UNION, BaseType::TY_TRAIT_EXISTENTIAL}) ||
+         (retType->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32}) &&
+          result->getType()->isOneOf(
+              {BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32})))) {
+      result = cast(result, node->getSpan(), result.get(), retType);
+    }
     llvm::Value* rv = result != nullptr ? result->getLlvmValue() : nullptr;
     finishReturnTemporaries(temporaries, retType);
     flushDeferredFramesForReturn();

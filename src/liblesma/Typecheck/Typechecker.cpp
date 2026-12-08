@@ -106,8 +106,12 @@ auto Typechecker::visitExprWithExpectedType(std::unique_ptr<lesma::Value>& resul
                                       : nullptr);
   }
   expectedTypes.push_back(expected);
-  result = node->accept(*this);
-  expectedTypes.pop_back();
+  {
+    // Popped when the check throws too: overload resolution tries an argument against several
+    // parameter types, and a type left behind became what the next `match` was expected to give.
+    llvm::scope_exit const popExpected([this] { expectedTypes.pop_back(); });
+    result = node->accept(*this);
+  }
   checkIntegerLiteralFits(node, expected);
   if (result != nullptr) {
     warnIfLossyConversion(node->getSpan(), result->getType(), expected);
@@ -1728,7 +1732,38 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
           elementType = nullptr;
         }
       }
-      visitExprWithExpectedType(result, rhs, elementType);
+      // `doc["tags"] = ["a", 1]` with `operator []=(key: str, item: JsonValue)`: a list or dict
+      // literal takes a setter's value type when it fits none as written.
+      bool typed = false;
+      if (llvm::isa_and_present<ListLiteral, DictLiteral>(rhs)) {
+        try {
+          visitExprWithExpectedType(result, rhs, elementType);
+          typed = hasSetter(result->getType());
+        } catch (const TypeCheckError&) {
+          typed = false;
+        }
+        Type* receiver = templateOrSelf(pointeeOrSelf(baseType));
+        for (Value* setter :
+             typed ? std::vector<Value*>{}
+                   : methodsNamed(std::string{OperatorUtils::SUBSCRIPT_SET_NAME}, receiver)) {
+          std::vector<Field*> const params = setter->getType()->getFields();
+          if (params.size() != 3U || params[2]->type == nullptr) {
+            continue;
+          }
+          try {
+            visitExprWithExpectedType(result, rhs, params[2]->type);
+          } catch (const TypeCheckError&) {
+            continue;
+          }
+          if (hasSetter(result->getType())) {
+            typed = true;
+            break;
+          }
+        }
+      }
+      if (!typed) {
+        visitExprWithExpectedType(result, rhs, elementType);
+      }
       setterFound = hasSetter(result->getType());
     }
     if (!setterFound) {
@@ -2256,7 +2291,11 @@ auto Typechecker::checkMatchValuePattern(std::unique_ptr<lesma::Value>& result,
 
 auto Typechecker::visit(const MatchExpr* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
-  Type* scrutineeType = (result = node->getScrutinee()->accept(*this))->getType();
+  // What the match is expected to give says nothing about what it matches on: in
+  // `return match parse(t) { ... }` of a function returning `Result<T, E>`, the call was
+  // specialized as a `Result<T, E>` too, so `Ok(doc)` bound `doc` as a `T`.
+  visitExprWithExpectedType(result, node->getScrutinee(), nullptr);
+  Type* scrutineeType = result->getType();
   if (scrutineeType == nullptr) {
     throw TypeCheckError(node->getSpan(), "match requires a scrutinee with a known type");
   }

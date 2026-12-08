@@ -2,7 +2,7 @@
 // compiled in this program, still reaches the prelude's helper that quotes each string.
 import json
 
-let parsed = match json.Json.parse("[1]") {
+let parsed = match json.parse("[1]") {
   Ok(_) => true
   Err(_) => false
 }

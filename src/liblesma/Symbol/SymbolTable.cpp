@@ -700,8 +700,31 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
                          BaseType::TY_ENUM, BaseType::TY_TUPLE})) {
       return false;
     }
+    // A class that does not declare the trait cannot hold it either: `encode({"a": 1})` would
+    // pick `encode<T: JsonConvertible>(value: T)` with `T = dict<str, int>` over
+    // `encode(value: JsonValue)`, which takes the literal. `Display` is also answered by what a
+    // list's or dict's elements are (the typechecker decides it).
+    if (bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
+        !llvm::all_of(bounds[i], [bound](const std::string& trait) {
+          return trait == "Display" || classOrSuperclassDeclaresTrait(bound, trait);
+        })) {
+      return false;
+    }
   }
   return true;
+}
+
+auto SymbolTable::classOrSuperclassDeclaresTrait(Type* classType, const std::string& trait)
+    -> bool {
+  for (Type* cls = classType; cls != nullptr; cls = cls->getClassSuperclass()) {
+    Type* declared =
+        cls->getSpecializationTemplate() != nullptr ? cls->getSpecializationTemplate() : cls;
+    if (llvm::is_contained(declared->getImplTraitNames(), trait) ||
+        llvm::is_contained(cls->getImplTraitNames(), trait)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 auto SymbolTable::lookupSuperClassMethod(

@@ -2,7 +2,8 @@
 // exponent, else float; ints that do not fit are clamped), the error for each malformed input,
 // escapes and invalid UTF-8 in strings, duplicate keys, empty containers, deep nesting and indented
 // output. Long strings cross the runtime's 16-byte scanning blocks.
-from json import Json, JsonValue
+import json
+from json import JsonValue
 
 var failures = 0
 
@@ -16,10 +17,11 @@ func check(got: str, want: str) {
 // A one-line summary of what the array in \p text parses to: its text written back and a letter
 // per element for its type, or the error.
 func parsed(text: str) -> str {
-  return match Json.parseArray(text) {
-    Result.Ok(values) => {
+  return match json.parse(text) {
+    Result.Ok(doc) => {
       var kinds = ""
-      for value in values {
+      for item in doc.asList() {
+        let value = item.value
         if value is int {
           kinds += "i"
         } else if value is float {
@@ -36,7 +38,7 @@ func parsed(text: str) -> str {
           kinds += "d"
         }
       }
-      "${Json.stringify(values).unwrapOr("?")} ${kinds}"
+      "${doc} ${kinds}"
     }
     Result.Err(err) => "error: ${err}"
   }
@@ -66,37 +68,38 @@ check(
   parsed("[-9223372036854775808, -9223372036854775809, -99999999999999999999]"),
   "[-9223372036854775808,-9223372036854775808,-9223372036854775808] iii",
 )
-// 1e400 reads as infinity, which has no JSON spelling.
-match Json.parseArray("[1e400]") {
-  Result.Ok(values) => check("${Json.stringify(values)}", "Err(Cannot write inf as JSON)")
-  Result.Err(err) => check("${err}", "parsed")
-}
-check(parsed("[-]"), "error: Invalid number at byte 1")
-check(parsed("[01]"), "error: Invalid leading zero at byte 1")
-check(parsed("[-01]"), "error: Invalid leading zero at byte 1")
-check(parsed("[1.]"), "error: Invalid float at byte 1")
-check(parsed("[1.e5]"), "error: Invalid float at byte 1")
-check(parsed("[1e]"), "error: Invalid exponent at byte 1")
-check(parsed("[1e+]"), "error: Invalid exponent at byte 1")
-check(parsed("[.5]"), "error: Invalid number at byte 1")
-check(parsed("[+1]"), "error: Invalid number at byte 1")
-check(parsed("[0x10]"), "error: Expected ',' or ']' at byte 2")
-check(parsed("[-"), "error: Invalid number at byte 1")
+// 1e400 reads as infinity, which has no JSON spelling: it is written as null.
+check(parsed("[1e400]"), "[null] f")
+check(parsed("[-]"), "error: line 1, column 2: invalid number")
+check(parsed("[01]"), "error: line 1, column 2: invalid leading zero")
+check(parsed("[-01]"), "error: line 1, column 2: invalid leading zero")
+check(parsed("[1.]"), "error: line 1, column 2: invalid float")
+check(parsed("[1.e5]"), "error: line 1, column 2: invalid float")
+check(parsed("[1e]"), "error: line 1, column 2: invalid exponent")
+check(parsed("[1e+]"), "error: line 1, column 2: invalid exponent")
+check(parsed("[.5]"), "error: line 1, column 2: invalid number")
+check(parsed("[+1]"), "error: line 1, column 2: invalid number")
+check(parsed("[0x10]"), "error: line 1, column 3: expected ',' or ']'")
+check(parsed("[-"), "error: line 1, column 2: invalid number")
+
+// Any value may be the whole text.
+check(objectError("42"), "parsed")
+check(objectError("\"text\""), "parsed")
 
 // Structure.
 check(parsed("[]"), "[] ")
 check(parsed("[[[], {}], {\"a\": []}]"), "[[[],{}],{\"a\":[]}] ld")
 check(parsed(" [ 1 ,\n\t2 ] \r\n"), "[1,2] ii")
 check(parsed("[true, false, null]"), "[true,false,null] bbn")
-check(parsed("[tru]"), "error: Invalid token at byte 1")
-check(parsed("[nul]"), "error: Invalid token at byte 1")
-check(parsed("[1"), "error: Unterminated array at byte 2")
-check(parsed("[1,"), "error: Unexpected end of JSON at byte 3")
-check(parsed("[1,]"), "error: Trailing comma in array at byte 3")
-check(parsed("[1 2]"), "error: Expected ',' or ']' at byte 3")
-check(parsed("[1] x"), "error: Unexpected trailing JSON at byte 4")
-check(parsed("[1]]"), "error: Unexpected trailing JSON at byte 3")
-check(parsed(""), "error: Unexpected end of JSON at byte 0")
+check(parsed("[tru]"), "error: line 1, column 2: invalid token")
+check(parsed("[nul]"), "error: line 1, column 2: invalid token")
+check(parsed("[1"), "error: line 1, column 3: unterminated array")
+check(parsed("[1,"), "error: line 1, column 4: unexpected end of input")
+check(parsed("[1,]"), "error: line 1, column 4: trailing comma in array")
+check(parsed("[1 2]"), "error: line 1, column 4: expected ',' or ']'")
+check(parsed("[1] x"), "error: line 1, column 5: unexpected text after the JSON value")
+check(parsed("[1]]"), "error: line 1, column 4: unexpected text after the JSON value")
+check(parsed(""), "error: line 1, column 1: unexpected end of input")
 
 // Strings: escapes, surrogates, control characters, invalid UTF-8 (kept as it is).
 let replacement = "${chr(0xEF)}${chr(0xBF)}${chr(0xBD)}"
@@ -108,17 +111,20 @@ check(
   parsed("[\"abcdefghijklmnopqrstuvwxyz0123456789\\\"tail\\\\end\\n\"]"),
   "[\"abcdefghijklmnopqrstuvwxyz0123456789\\\"tail\\\\end\\n\"] s",
 )
-check(parsed("[\"a\\u00\"]"), "error: Invalid \\u escape at byte 3")
-check(parsed("[\"abc"), "error: Unterminated string at byte 5")
-check(parsed("[\"abc\\"), "error: Unterminated escape at byte 6")
+check(parsed("[\"a\\u00\"]"), "error: line 1, column 4: invalid \\u escape")
+check(parsed("[\"abc"), "error: line 1, column 6: unterminated string")
+check(parsed("[\"abc\\"), "error: line 1, column 7: unterminated escape")
 check(
   parsed("[\"abcdefghijklmnopqrstuvwxyz0123456789 unterminated"),
-  "error: Unterminated string at byte 51",
+  "error: line 1, column 52: unterminated string",
 )
-check(parsed("[\"0123456789abcdef0123456789abcdef\\q\"]"), "error: Invalid escape '\\q' at byte 34")
+check(
+  parsed("[\"0123456789abcdef0123456789abcdef\\q\"]"),
+  "error: line 1, column 35: invalid escape '\\q'",
+)
 check(
   parsed("[\"0123456789abcdef0123\tinside\"]"),
-  "error: Unescaped control character in string at byte 22",
+  "error: line 1, column 23: unescaped control character in string",
 )
 let invalidUtf8 = "${chr(0xff)}${chr(0xfe)} not UTF-8 ${chr(0xc3)}"
 check(parsed("[\"${invalidUtf8}\"]"), "[\"${invalidUtf8}\"] s")
@@ -126,28 +132,28 @@ let long: list<JsonValue> = [
   "0123456789abcdef0123456789\"abcdef\\0123456789${chr(1)}abcdef0123456789",
 ]
 check(
-  Json.stringify(long).unwrapOr("?"),
+  json.encode(long),
   "[\"0123456789abcdef0123456789\\\"abcdef\\\\0123456789\\u0001abcdef0123456789\"]",
 )
 
 // Objects: a repeated key keeps its first place and its last value.
-match Json.parseObject("{\"a\": 1, \"b\": 2, \"a\": 3}") {
-  Result.Ok(object) => check(Json.stringify(object).unwrapOr("?"), "{\"a\":3,\"b\":2}")
+match json.parse("{\"a\": 1, \"b\": 2, \"a\": 3}") {
+  Result.Ok(object) => check(object.str(), "{\"a\":3,\"b\":2}")
   Result.Err(err) => check("${err}", "parsed")
 }
 func objectError(text: str) -> str {
-  return match Json.parseObject(text) {
+  return match json.parse(text) {
     Result.Ok(_) => "parsed"
     Result.Err(err) => "${err}"
   }
 }
-check(objectError("{\"a\" 1}"), "Expected ':' at byte 5")
-check(objectError("{\"a\": 1,}"), "Trailing comma in object at byte 8")
-check(objectError("{1: 2}"), "Expected object key at byte 1")
-check(objectError("{\"a\": 1"), "Unterminated object at byte 7")
-check(objectError("{\"a\": 1 \"b\": 2}"), "Expected ',' or '}' at byte 8")
-check(objectError("{"), "Unterminated object at byte 1")
-check(objectError("[]"), "JSON root is not an object")
+check(objectError("{\"a\" 1}"), "line 1, column 6: expected ':'")
+check(objectError("{\"a\": 1,}"), "line 1, column 9: trailing comma in object")
+check(objectError("{1: 2}"), "line 1, column 2: expected object key")
+check(objectError("{\"a\": 1"), "line 1, column 8: unterminated object")
+check(objectError("{\"a\": 1 \"b\": 2}"), "line 1, column 9: expected ',' or '}'")
+check(objectError("{"), "line 1, column 2: unterminated object")
+check(objectError("[]"), "parsed")
 
 // Deep nesting.
 var deep = ""
@@ -158,33 +164,30 @@ deep += "1"
 for i in range(400) {
   deep += "]"
 }
-match Json.parseArray(deep) {
-  Result.Ok(values) => check(Json.stringify(values).unwrapOr("?"), deep)
+match json.parse(deep) {
+  Result.Ok(values) => check(values.str(), deep)
   Result.Err(err) => check("${err}", "parsed")
 }
 
 // Writing: float text, ints at the ends of the range, indentation with empty containers.
 let floats: list<JsonValue> = [0.0, -0.0, 1.5, 1e21, 1e-7, 123456.789, 1e16, 1e15, 0.0001, 5e-324]
-check(
-  Json.stringify(floats).unwrapOr("?"),
-  "[0,-0,1.5,1e+21,1e-07,123456.789,1e+16,1000000000000000,0.0001,5e-324]",
-)
+check(json.encode(floats), "[0,-0,1.5,1e+21,1e-07,123456.789,1e+16,1000000000000000,0.0001,5e-324]")
 let ints: list<JsonValue> = [0, -1, 9223372036854775807, -9223372036854775807 - 1]
-check(Json.stringify(ints).unwrapOr("?"), "[0,-1,9223372036854775807,-9223372036854775808]")
+check(json.encode(ints), "[0,-1,9223372036854775807,-9223372036854775808]")
 let mixed: dict<str, JsonValue> = {
   "list": [1, 2.5, "x", null, true, false, [], {}],
   "obj": {"k": "v"},
 }
 check(
-  Json.stringify(mixed, 2).unwrapOr("?"),
+  json.encode(mixed, 2),
   "{\n  \"list\": [\n    1,\n    2.5,\n    \"x\",\n    null,\n    true,\n    false,\n    [],\n    {}\n  ],\n  \"obj\": {\n    \"k\": \"v\"\n  }\n}",
 )
 check(
-  Json.stringify(mixed, -1).unwrapOr("?"),
+  json.encode(mixed, -1),
   "{\"list\":[1,2.5,\"x\",null,true,false,[],{}],\"obj\":{\"k\":\"v\"}}",
 )
 let empty: dict<str, JsonValue> = {}
-check(Json.stringify(empty, 2).unwrapOr("?"), "{}")
+check(json.encode(empty, 2), "{}")
 
 if failures > 0 {
   exit(1)

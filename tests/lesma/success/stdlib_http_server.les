@@ -4,36 +4,12 @@ import http
 import net
 import requests
 from http import App, Context, Response
-from json import JsonErr, JsonValue, Serializable
+from json import Json
 
-class Todo impl Serializable<Todo> {
+@derive(Json)
+class Todo {
   var id: int
   var title: str
-
-  func new(id: int, title: str) {
-    self.id = id
-    self.title = title
-  }
-
-  func encode() -> Result<JsonValue, JsonErr> {
-    var obj: dict<str, JsonValue> = {}
-    obj["id"] = self.id
-    obj["title"] = self.title
-    return Result<JsonValue, JsonErr>.Ok(obj)
-  }
-
-  static func decode(value: JsonValue) -> Result<Todo, JsonErr> {
-    if value is not dict<str, JsonValue> {
-      return Result<Todo, JsonErr>.Err(JsonErr("expected object"))
-    }
-    let obj = value as dict<str, JsonValue>
-    let idVal = obj.get("id")
-    let titleVal = obj.get("title")
-    if idVal is int and titleVal is str {
-      return Result<Todo, JsonErr>.Ok(Todo(idVal as int, titleVal as str))
-    }
-    return Result<Todo, JsonErr>.Err(JsonErr("invalid todo"))
-  }
 }
 
 // 1. In-process Hono-style routing, middleware, basePath, sub-app mounting, CORS, JSON.
@@ -74,11 +50,7 @@ app.get("/users/:id", func(c: Context) -> Response {
       if reqId is str {
         rid = reqId as str
       }
-      var payload: dict<str, JsonValue> = {}
-      payload["id"] = id
-      payload["page"] = page
-      payload["reqId"] = rid
-      return c.json(payload)
+      return c.json({"id": id, "page": page, "reqId": rid})
     })
 
 app.get("/orgs/:org/repos/:repo", func(c: Context) -> Response {
@@ -89,8 +61,7 @@ app.get("/orgs/:org/repos/:repo", func(c: Context) -> Response {
 app.get("/files/*", func(c: Context) -> Response => c.text("file:" + c.req.wildcard()))
 
 app.post("/todos", func(c: Context) -> Response {
-      let decoded = c.req.jsonAs<Todo>()
-      return match decoded {
+      return match c.req.json<Todo>() {
         Ok(todo) => c.json(Todo(todo.id + 1, todo.title + "!"), 201)
         Err(err) => c.text("bad json: ${err}", 400)
       }

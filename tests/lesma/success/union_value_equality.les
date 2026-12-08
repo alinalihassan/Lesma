@@ -1,6 +1,6 @@
 // `==` / `!=` on two values of a union type: equal when both hold the same member type and those
 // values are equal; lists, dicts and classes without `==` compare by identity.
-from json import Json, JsonValue
+from json import JsonValue
 
 type Scalar = int | str | float | null
 

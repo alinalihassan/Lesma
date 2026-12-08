@@ -1,0 +1,12 @@
+// A class that writes `toJson` itself cannot derive it too.
+import json
+from json import Json
+
+@derive(Json)
+class Named {
+  var name: str
+
+  func toJson() -> Json {
+    return Json(self.name)
+  }
+}

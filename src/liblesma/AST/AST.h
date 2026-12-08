@@ -1005,6 +1005,8 @@ class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl>, public Dec
   bool bodySkipped = false;
   /** Declared `async func`, as the formatter's parse keeps it. */
   bool asyncFunc = false;
+  /** A method `@derive(...)` wrote (not warned about when unused). */
+  bool writtenByDerive = false;
   /** An `async func` after Parser::lowerAsyncBody: a function returning its task, emitted as a
    *  coroutine (Codegen::emitCoroutineBegin). */
   bool coroutine = false;
@@ -1058,6 +1060,8 @@ public:
   [[nodiscard]] auto isBodySkipped() const -> bool { return bodySkipped; }
   auto markBodySkipped() -> void { bodySkipped = true; }
   [[nodiscard]] auto isAsync() const -> bool { return asyncFunc; }
+  [[nodiscard]] auto isWrittenByDerive() const -> bool { return writtenByDerive; }
+  auto markWrittenByDerive() -> void { writtenByDerive = true; }
   auto markAsync() -> void { asyncFunc = true; }
   [[nodiscard]] auto isCoroutine() const -> bool { return coroutine; }
   auto markCoroutine() -> void { coroutine = true; }
@@ -1951,6 +1955,8 @@ public:
   [[nodiscard]] auto getBaseType() const -> TypeExpr* { return baseType.get(); }
   [[nodiscard]] auto getBaseTypeSpan() const -> llvm::SMRange { return baseTypeSpan; }
   [[nodiscard]] auto getFields() const -> NodeList<VarDecl> { return fields; }
+  /** Hands over the methods (a parser that parsed them to put into another class). */
+  auto takeMethods() -> std::vector<std::unique_ptr<FuncDecl>> { return std::move(methods); }
   [[nodiscard]] auto getMethods() const -> NodeList<FuncDecl> { return methods; }
   [[nodiscard]] auto isExported() const -> bool { return exported; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
