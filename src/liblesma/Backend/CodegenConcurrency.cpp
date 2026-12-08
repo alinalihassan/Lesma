@@ -216,9 +216,8 @@ auto Codegen::classDeinitSymbol(lesma::Type* cls) -> lesma::Value* {
   const Class* ast = nullptr;
   if (auto it = codegenClassAstByType.find(cls); it != codegenClassAstByType.end()) {
     ast = it->second;
-  } else if (auto dit = codegenClassAstByDisplayName.find(cls->getDisplayName());
-             dit != codegenClassAstByDisplayName.end()) {
-    ast = dit->second;
+  } else {
+    ast = findClassAstByDisplayName(cls);
   }
   if (ast == nullptr || !ast->getGenericParams().empty()) {
     return nullptr;
@@ -227,6 +226,24 @@ auto Codegen::classDeinitSymbol(lesma::Type* cls) -> lesma::Value* {
     if (method->getName() == "deinit" && !method->getIsStatic() &&
         method->getParameters().empty()) {
       return method->getResolvedSymbol();
+    }
+  }
+  return nullptr;
+}
+
+auto Codegen::classAstDeclares(const Class* ast, lesma::Type* cls) -> bool {
+  // Every module's source is in the program's one SourceMgr, so a declaration's location
+  // identifies it (a specialization keeps its template's).
+  llvm::SMRange const declared = cls->getDeclarationSpan();
+  return !declared.isValid() || !ast->getNameSpan().isValid() ||
+         declared.Start == ast->getNameSpan().Start;
+}
+
+auto Codegen::findClassAstByDisplayName(lesma::Type* cls) const -> const Class* {
+  auto [first, last] = codegenClassAstByDisplayName.equal_range(cls->getDisplayName());
+  for (auto it = first; it != last; ++it) {
+    if (classAstDeclares(it->second, cls)) {
+      return it->second;
     }
   }
   return nullptr;

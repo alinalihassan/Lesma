@@ -1,0 +1,37 @@
+// Assigning through a field of a field (`a.core.n = 5`, `xs[0].p.name = ...`) stores into the
+// inner object: its receiver is read, only the last member is the target. The store used to go
+// into the outer object's slot that holds the inner one.
+class Point {
+  var n: int = 0
+  var name: str = "a"
+}
+
+class Holder {
+  var p: Point = Point()
+  var ps: list<Point> = [Point(), Point()]
+  var flag: bool = false
+
+  func update() {
+    self.p.n = 4
+    self.p.name = "set"
+    self.ps[0].n += 2
+  }
+}
+
+let h = Holder()
+h.update()
+h.p.n += 3
+h.ps[1].n = 7
+h.ps[1].name += "z"
+let hs: list<Holder> = [Holder()]
+hs[0].p.n = 9
+hs[0].p.name = "deep"
+if h.p.n != 7 or h.p.name != "set" {
+  exit(1)
+}
+if h.ps[0].n != 2 or h.ps[1].n != 7 or h.ps[1].name != "az" {
+  exit(2)
+}
+if hs[0].p.n != 9 or hs[0].p.name != "deep" or hs[0].flag {
+  exit(3)
+}

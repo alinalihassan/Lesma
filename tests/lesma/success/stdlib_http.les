@@ -1,0 +1,223 @@
+// Tests the Hono-inspired `http` stdlib in process: routing (static, :params, * wildcards),
+// middleware chains, basePath, sub-app mounting, CORS, JSON and cookies through `app.request`.
+// stdlib_http_server.les serves the same app over TCP.
+import http
+from http import App, Context, Response
+from json import Json, JsonErr, JsonValue, Serializable
+
+class Todo impl Serializable<Todo> {
+  var id: int
+  var title: str
+
+  func new(id: int, title: str) {
+    self.id = id
+    self.title = title
+  }
+
+  func encode() -> Result<JsonValue, JsonErr> {
+    var obj: dict<str, JsonValue> = {}
+    obj["id"] = self.id
+    obj["title"] = self.title
+    return Result<JsonValue, JsonErr>.Ok(obj)
+  }
+
+  static func decode(value: JsonValue) -> Result<Todo, JsonErr> {
+    if value is not dict<str, JsonValue> {
+      return Result<Todo, JsonErr>.Err(JsonErr("expected object"))
+    }
+    let obj = value as dict<str, JsonValue>
+    let idVal = obj.get("id")
+    let titleVal = obj.get("title")
+    if idVal is int and titleVal is str {
+      return Result<Todo, JsonErr>.Ok(Todo(idVal as int, titleVal as str))
+    }
+    return Result<Todo, JsonErr>.Err(JsonErr("invalid todo"))
+  }
+}
+
+// 1. In-process Hono-style routing, middleware, basePath, sub-app mounting, CORS, JSON.
+let app = App()
+
+var trace: list<str> = []
+
+app.use(func(c: Context, next: func() -> Response) -> Response {
+      trace.push("global-before")
+      c.header("X-Powered-By", "Lesma")
+      c.set("requestId", "req-123")
+      let res = next()
+      res.header("X-After", "yes")
+      trace.push("global-after")
+      return res
+    })
+
+app.use("/api/*", func(c: Context, next: func() -> Response) -> Response {
+      trace.push("api-before")
+      if c.req.header("x-block") ?? "" == "1" {
+        return c.text("Forbidden", 403)
+      }
+      c.header("X-Api-Version", "1")
+      let res = next()
+      trace.push("api-after")
+      return res
+    })
+
+app.get("/", func(c: Context) -> Response => c.text("Hello, Lesma!"))
+
+app.get("/html", func(c: Context) -> Response => c.html("<h1>Hi</h1>"))
+
+app.get("/users/:id", func(c: Context) -> Response {
+      let id = c.req.param("id") ?? ""
+      let page = c.req.query("page") ?? "1"
+      let reqId = c.get("requestId")
+      var rid = ""
+      if reqId is str {
+        rid = reqId as str
+      }
+      var payload: dict<str, JsonValue> = {}
+      payload["id"] = id
+      payload["page"] = page
+      payload["reqId"] = rid
+      return c.json(payload)
+    })
+
+app.get("/orgs/:org/repos/:repo", func(c: Context) -> Response {
+      let ps = c.req.params()
+      return c.text("${ps.getOr("org", "")}/${ps.getOr("repo", "")}")
+    })
+
+app.get("/files/*", func(c: Context) -> Response => c.text("file:" + c.req.wildcard()))
+
+app.post("/todos", func(c: Context) -> Response {
+      let decoded = c.req.jsonAs<Todo>()
+      return match decoded {
+        Ok(todo) => c.json(Todo(todo.id + 1, todo.title + "!"), 201)
+        Err(err) => c.text("bad json: ${err}", 400)
+      }
+    })
+
+app.get("/cookies", func(c: Context) -> Response {
+      let sid = c.req.cookie("sid") ?? "-"
+      let theme = c.req.cookie("theme") ?? "-"
+      return c.text("${sid}|${theme}")
+    })
+
+app.get("/redirect", func(c: Context) -> Response => c.redirect("/"))
+
+app.put("/echo", func(c: Context) -> Response => c.text(c.req.method + ":" + c.req.text()))
+app.patch("/echo", func(c: Context) -> Response => c.text(c.req.method + ":" + c.req.text()))
+app.delete("/echo", func(c: Context) -> Response => c.text(c.req.method + ":" + c.req.text()))
+
+app.all("/any", func(c: Context) -> Response => c.text("any:" + c.req.method))
+
+// basePath shares the same router.
+let api = app.basePath("/api")
+api.get("/health", func(c: Context) -> Response => c.text("ok"))
+api
+  .get(
+    "/items/:itemId",
+    func(c: Context) -> Response => c.text("item:" + (c.req.param("itemId") ?? "")),
+  )
+
+// Sub-app mounted via route().
+let admin = App()
+admin.use(http.cors("https://example.com"))
+admin.get("/stats", func(c: Context) -> Response => c.jsonRaw("{\"uptime\":42}"))
+app.route("/admin", admin)
+
+app.notFound(func(c: Context) -> Response => c.text("nope:" + c.req.path, 404))
+
+// Verify in-process requests.
+let r1 = app.request("/")
+if r1.status != 200
+  or r1.body != "Hello, Lesma!"
+  or r1.getHeader("x-powered-by") ?? "" != "Lesma"
+  or r1.getHeader("x-after") ?? "" != "yes" {
+  exit(1)
+}
+if trace.len() != 2 or trace[0] != "global-before" or trace[1] != "global-after" {
+  exit(2)
+}
+
+let rHtml = app.request("/html")
+if rHtml.status != 200
+  or rHtml.body != "<h1>Hi</h1>"
+  or not rHtml.contentType.startsWith("text/html") {
+  exit(3)
+}
+
+let rUser = app.request("/users/42?page=7")
+if rUser.status != 200 or not rUser.contentType.startsWith("application/json") {
+  exit(4)
+}
+match Json.parseObject(rUser.body) {
+  Ok(obj) => {
+    if obj["id"] is not str or obj["id"] != "42" {
+      exit(5)
+    }
+    if obj["page"] is not str or obj["page"] != "7" {
+      exit(6)
+    }
+    if obj["reqId"] is not str or obj["reqId"] != "req-123" {
+      exit(7)
+    }
+  }
+  Err(_) => exit(8)
+}
+
+let rRepo = app.request("/orgs/lesma/repos/compiler")
+if rRepo.status != 200 or rRepo.body != "lesma/compiler" {
+  exit(9)
+}
+
+let rFile = app.request("/files/a/b/c.txt")
+if rFile.status != 200 or rFile.body != "file:a/b/c.txt" {
+  exit(10)
+}
+
+let rTodo = app.request("/todos", "POST", "{\"id\":10,\"title\":\"ship\"}")
+if rTodo.status != 201 or rTodo.body != "{\"id\":11,\"title\":\"ship!\"}" {
+  exit(11)
+}
+
+let rCookie = app.request("/cookies", "GET", "", {"Cookie": "sid=abc; theme=dark"})
+if rCookie.status != 200 or rCookie.body != "abc|dark" {
+  exit(12)
+}
+
+let rApi = app.request("/api/health")
+if rApi.status != 200 or rApi.body != "ok" or rApi.getHeader("x-api-version") ?? "" != "1" {
+  exit(13)
+}
+
+let rBlocked = app.request("/api/health", "GET", "", {"X-Block": "1"})
+if rBlocked.status != 403 or rBlocked.body != "Forbidden" {
+  exit(14)
+}
+
+let rApiItem = app.request("/api/items/99")
+if rApiItem.status != 200 or rApiItem.body != "item:99" {
+  exit(15)
+}
+
+let rAdmin = app.request("/admin/stats")
+if rAdmin.status != 200
+  or rAdmin.body != "{\"uptime\":42}"
+  or rAdmin.getHeader("access-control-allow-origin") ?? "" != "https://example.com" {
+  exit(16)
+}
+
+let rCorsPre = app.request("/admin/stats", "OPTIONS")
+if rCorsPre.status != 204
+  or rCorsPre.getHeader("access-control-allow-origin") ?? "" != "https://example.com" {
+  exit(17)
+}
+
+let rNf = app.request("/does-not-exist")
+if rNf.status != 404 or rNf.body != "nope:/does-not-exist" {
+  exit(18)
+}
+
+let rAny = app.request("/any", "DELETE")
+if rAny.status != 200 or rAny.body != "any:DELETE" {
+  exit(19)
+}

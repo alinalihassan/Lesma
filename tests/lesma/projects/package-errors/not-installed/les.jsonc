@@ -1,1 +1,1 @@
-{ "name": "not-installed", "version": "0.1.0", "dependencies": { "http": "alin/http@1.4.0" } }
+{ "name": "not-installed", "version": "0.1.0", "dependencies": { "httpx": "alin/httpx@1.4.0" } }

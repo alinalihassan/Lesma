@@ -1,0 +1,28 @@
+// An optional parameter may default to `null` (or to a value of its member type) whatever
+// its layout: the constant is converted to the parameter's type where it is passed. A tagged
+// optional such as `int?` was rejected ("Declared parameter type and default value do not match").
+class Box {
+  var n: int = 1
+
+  func get(k: int? = null, name: str? = null, f: float? = null) -> str {
+    return "${k ?? -1} ${name ?? "-"} ${f ?? 0.5}"
+  }
+}
+
+func f(p: int? = null) -> int {
+  return p ?? 7
+}
+
+func g(level: uint8? = 3, on: bool? = null) -> str {
+  return "${level ?? 0} ${on ?? false}"
+}
+if f() != 7 or f(3) != 3 {
+  exit(1)
+}
+if g() != "3 false" or g(5, true) != "5 true" {
+  exit(2)
+}
+let b = Box()
+if b.get() != "-1 - 0.5" or b.get(2, "x", 1.5) != "2 x 1.5" {
+  exit(3)
+}

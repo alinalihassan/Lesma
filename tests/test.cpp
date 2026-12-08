@@ -2400,7 +2400,7 @@ TEST_F(ProjectManifestTest, ParsesLibExportsAndDependencies) {
   "lib": "src/lib.les",
   "exports": { "router": "src/router.les", "json_io": "./io/json.les" },
   "dependencies": {
-    "http": "alin/http@1.4.0",
+    "httpx": "alin/httpx@1.4.0",
     "utils": { "path": "../utils/" },
     "abs": { "path": "/opt/abs" },
   },
@@ -2415,19 +2415,19 @@ TEST_F(ProjectManifestTest, ParsesLibExportsAndDependencies) {
   // Sorted by name, devDependencies last.
   ASSERT_EQ(manifest.dependencies.size(), 4U);
   EXPECT_EQ(manifest.dependencies[0].name, "abs");
-  EXPECT_EQ(manifest.dependencies[1].name, "http");
+  EXPECT_EQ(manifest.dependencies[1].name, "httpx");
   EXPECT_EQ(manifest.dependencies[2].name, "utils");
   EXPECT_EQ(manifest.dependencies[3].name, "check");
   EXPECT_TRUE(manifest.dependencies[3].dev);
   EXPECT_FALSE(manifest.dependencies[1].dev);
 
-  const DependencySpec* http = manifest.findDependency("http", false);
-  ASSERT_NE(http, nullptr);
-  ASSERT_FALSE(http->isPath());
-  EXPECT_EQ(http->github().package.owner(), "alin");
-  EXPECT_EQ(http->github().package.repo(), "http");
-  EXPECT_EQ(http->github().minimum, *SemVer::parse("1.4.0"));
-  EXPECT_EQ(http->describe(), "alin/http@1.4.0");
+  const DependencySpec* httpx = manifest.findDependency("httpx", false);
+  ASSERT_NE(httpx, nullptr);
+  ASSERT_FALSE(httpx->isPath());
+  EXPECT_EQ(httpx->github().package.owner(), "alin");
+  EXPECT_EQ(httpx->github().package.repo(), "httpx");
+  EXPECT_EQ(httpx->github().minimum, *SemVer::parse("1.4.0"));
+  EXPECT_EQ(httpx->describe(), "alin/httpx@1.4.0");
 
   const DependencySpec* utils = manifest.findDependency("utils", false);
   ASSERT_NE(utils, nullptr);
@@ -2449,10 +2449,10 @@ TEST_F(ProjectManifestTest, RejectsInvalidDependencies) {
     return parseError(R"({"name": "a", "version": "0.1.0", "dependencies": {")" + key +
                       "\": " + spec + "}}");
   };
-  EXPECT_EQ(withDependency("http", R"("alin/http@1.4.0")"), "");
+  EXPECT_EQ(withDependency("httpx", R"("alin/httpx@1.4.0")"), "");
   // The key is the name files import, so it must be an identifier and not a stdlib module.
   for (const char* key : {"my-lib", "1lib", "a.b", "", "if", "import"}) {
-    EXPECT_NE(withDependency(key, R"("alin/http@1.4.0")"), "") << key;
+    EXPECT_NE(withDependency(key, R"("alin/httpx@1.4.0")"), "") << key;
   }
   EXPECT_EQ(withDependency("math", R"({"path": "../math"})"),
             "/p/les.jsonc: dependency \"math\": `math` is a standard library module; give the "
@@ -2460,17 +2460,17 @@ TEST_F(ProjectManifestTest, RejectsInvalidDependencies) {
   EXPECT_NE(withDependency("base", R"({"path": "../base"})"), "");
   // A minimum version: no ranges or operators.
   for (const char* spec :
-       {R"("alin/http@^1.4.0")", R"("alin/http@~1.4.0")", R"("alin/http@>=1.4.0")",
-        R"("alin/http@1.x")", R"("alin/http@*")", R"("alin/http@1.4.0 || 2.0.0")",
-        R"("alin/http@v1.4.0")", R"("alin/http@")"}) {
-    std::string const error = withDependency("http", spec);
+       {R"("alin/httpx@^1.4.0")", R"("alin/httpx@~1.4.0")", R"("alin/httpx@>=1.4.0")",
+        R"("alin/httpx@1.x")", R"("alin/httpx@*")", R"("alin/httpx@1.4.0 || 2.0.0")",
+        R"("alin/httpx@v1.4.0")", R"("alin/httpx@")"}) {
+    std::string const error = withDependency("httpx", spec);
     EXPECT_NE(error.find("a version is a minimum"), std::string::npos) << spec << ": " << error;
   }
   for (const char* spec :
-       {R"("alin/http")", R"("http@1.0.0")", R"("/http@1.0.0")", R"("alin/@1.0.0")",
-        R"("-alin/http@1.0.0")", R"("al in/http@1.0.0")", R"("alin/http@1.0")", R"(1)",
+       {R"("alin/httpx")", R"("httpx@1.0.0")", R"("/httpx@1.0.0")", R"("alin/@1.0.0")",
+        R"("-alin/httpx@1.0.0")", R"("al in/httpx@1.0.0")", R"("alin/httpx@1.0")", R"(1)",
         R"({"path": 1})", R"({"path": ""})", R"({"path": "x", "other": 1})", R"({"git": "x"})"}) {
-    EXPECT_NE(withDependency("http", spec), "") << spec;
+    EXPECT_NE(withDependency("httpx", spec), "") << spec;
   }
   EXPECT_NE(parseError(R"({"name": "a", "version": "0.1.0", "dependencies": {"x": "a/b@1.0.0"},
                           "devDependencies": {"x": "a/b@1.0.0"}})"),
@@ -2579,7 +2579,7 @@ TEST_F(PackageGraphTest, FollowsPathDependenciesOnce) {
 }
 
 TEST_F(PackageGraphTest, ResolvesImportsThroughTheImportersManifest) {
-  package("app", R"("dependencies": {"web": {"path": "../web"}, "http": "alin/http@1.4.0"})");
+  package("app", R"("dependencies": {"web": {"path": "../web"}, "httpx": "alin/httpx@1.4.0"})");
   package("web",
           R"("exports": {"router": "router.les"}, "dependencies": {"util": {"path": "../util"}})");
   write(root / "web" / "router.les", "");
@@ -2601,10 +2601,10 @@ TEST_F(PackageGraphTest, ResolvesImportsThroughTheImportersManifest) {
   EXPECT_EQ(graph->resolveNamedImport((root / "web" / "lib.les").string(), "util", "").kind,
             Kind::Module);
   EXPECT_EQ(graph->resolveNamedImport(main, "math", "").kind, Kind::NotADependency);
-  auto http = graph->resolveNamedImport(main, "http", "");
-  EXPECT_EQ(http.kind, Kind::Error);
-  EXPECT_EQ(http.error,
-            "Dependency `http` (alin/http@1.4.0) is not installed; run `lesma install`");
+  auto httpx = graph->resolveNamedImport(main, "httpx", "");
+  EXPECT_EQ(httpx.kind, Kind::Error);
+  EXPECT_EQ(httpx.error,
+            "Dependency `httpx` (alin/httpx@1.4.0) is not installed; run `lesma install`");
 
   // Path imports stay inside their package.
   EXPECT_EQ(graph->checkPathImport(main, (root / "app" / "src" / "x.les").string(), "src/x.les"),
@@ -2634,8 +2634,8 @@ TEST_F(PackageGraphTest, ReportsDependenciesThatCannotBeLoaded) {
 }
 
 TEST_F(PackageGraphTest, GitHubDependenciesComeFromTheResolver) {
-  package("app", R"("dependencies": {"http": "alin/http@1.4.0"})");
-  package("store/alin/http", R"("dependencies": {"urls": "alin/urls@0.3.0"})");
+  package("app", R"("dependencies": {"httpx": "alin/httpx@1.4.0"})");
+  package("store/alin/httpx", R"("dependencies": {"urls": "alin/urls@0.3.0"})");
   package("store/alin/urls", "");
   std::vector<std::string> asked;
   auto resolver = [&](const Requirement& dependency,
@@ -2646,20 +2646,21 @@ TEST_F(PackageGraphTest, GitHubDependenciesComeFromTheResolver) {
         .identity = RegistryIdentity{.package = dependency.package, .version = dependency.minimum}};
   };
   auto graph = PackageGraph::load(root / "app" / "les.jsonc", resolver);
-  EXPECT_EQ(asked, (std::vector<std::string>{"app -> alin/http@1.4.0", "http -> alin/urls@0.3.0"}));
-  const Package* http = graph->root().findDependency("http")->package;
-  ASSERT_NE(http, nullptr);
-  ASSERT_TRUE(http->registry.has_value());
-  EXPECT_EQ(http->describe(), "http 1.4.0 (alin/http)");
-  EXPECT_NE(http->findDependency("urls")->package, nullptr);
+  EXPECT_EQ(asked,
+            (std::vector<std::string>{"app -> alin/httpx@1.4.0", "httpx -> alin/urls@0.3.0"}));
+  const Package* httpx = graph->root().findDependency("httpx")->package;
+  ASSERT_NE(httpx, nullptr);
+  ASSERT_TRUE(httpx->registry.has_value());
+  EXPECT_EQ(httpx->describe(), "httpx 1.4.0 (alin/httpx)");
+  EXPECT_NE(httpx->findDependency("urls")->package, nullptr);
 
   // A package from GitHub is self-contained: a path dependency would name a directory of its
   // author's machine.
-  package("store/alin/http", R"("dependencies": {"util": {"path": "../../../util"}})");
+  package("store/alin/httpx", R"("dependencies": {"util": {"path": "../../../util"}})");
   package("util", "");
   std::string const error =
       failure([&]() { (void) PackageGraph::load(root / "app" / "les.jsonc", resolver); });
-  EXPECT_NE(error.find("http 1.4.0 (alin/http) is a package from GitHub, which may not have path "
+  EXPECT_NE(error.find("httpx 1.4.0 (alin/httpx) is a package from GitHub, which may not have path "
                        "dependencies"),
             std::string::npos)
       << error;

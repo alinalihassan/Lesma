@@ -1,0 +1,16 @@
+// `Node` with the same name and fields as right.les's (class_same_name_two_modules.les).
+export var freed = 0
+
+export class Node {
+  var n: int = 1
+
+  func new() {}
+
+  func get(k: str) -> int {
+    return self.n + k.len()
+  }
+
+  func deinit() {
+    freed += 1
+  }
+}

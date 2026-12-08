@@ -1,0 +1,36 @@
+// `var local: dict<int, Tracked> = {}` allocates a dict specialization before anything else has
+// emitted it: its destroy function must still call the dict's `deinit`, which keeps the values
+// `remove` took out from being released a second time with the buffer.
+var freed = 0
+
+class Tracked {
+  var id: int
+
+  func new(id: int) {
+    self.id = id
+  }
+
+  func deinit() {
+    freed += 1
+  }
+}
+
+for i in range(64) {}
+
+func fill() {
+  var local: dict<int, Tracked> = {}
+  for i in range(40) {
+    local[i] = Tracked(i)
+  }
+  for i in range(5) {
+    local.remove(i)
+  }
+  if freed != 5 or local.len() != 35 {
+    exit(1)
+  }
+}
+
+fill()
+if freed != 40 {
+  exit(2)
+}

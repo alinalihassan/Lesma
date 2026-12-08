@@ -1,0 +1,16 @@
+// A class whose generic methods are called with explicit type arguments from another module
+// (generic_method_explicit_type_args_imported.les).
+export class Bag {
+  var n: int = 2
+
+  func new() {}
+
+  func make<T>() -> list<T> {
+    let out: list<T> = []
+    return out
+  }
+
+  func sized<T>() -> int {
+    return self.n
+  }
+}

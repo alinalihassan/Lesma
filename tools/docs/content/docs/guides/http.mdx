@@ -1,0 +1,189 @@
+---
+title: HTTP Server
+description: |
+  Serve HTTP with the http module: routes with parameters and wildcards, middleware, JSON,
+  cookies, sub-apps, and tests that call your app without opening a socket.
+---
+
+`http` is a web framework and HTTP/1.1 server in the style of [Hono](https://hono.dev): you
+register handlers on an `App`, each handler gets a `Context` and returns a `Response`.
+
+```les nocheck
+from http import App, Context, Response
+
+let app = App()
+app.get("/", func(c: Context) -> Response => c.text("Hello!"))
+app.get("/users/:id", func(c: Context) -> Response => c.text("user ${c.req.param("id") ?? ""}"))
+app.serve(3000)
+```
+
+`app.serve(port, host, workers)` blocks while the server runs. It keeps connections alive and
+answers pipelined requests in order. `workers` is the number of event-loop threads (`0` for one
+per CPU core). `serve` and `start` work on macOS and Linux.
+
+## Calling your app in tests
+
+`app.request(path, method, body, headers)` runs a request through the routes and middleware
+without a socket, so handlers can be tested like functions:
+
+```les
+from http import App, Context, Response
+
+let app = App()
+app.get("/hello/:name", func(c: Context) -> Response => c.text("Hello, ${c.req.param("name") ?? ""}"))
+
+let res = app.request("/hello/Ada")
+print(res.status)   // 200
+print(res.body)     // Hello, Ada
+```
+
+`app.fetch(req)` does the same with a `Request` you build yourself.
+
+## Routes
+
+| Method | Registers |
+| --- | --- |
+| `get`, `post`, `put`, `patch`, `delete`, `head`, `options` | a route for that method |
+| `all(path, handler)` | a route for every method |
+| `on(method, path, handler)` | a route for any method name |
+| `notFound(handler)` | the handler for requests no route matches (default: `404 Not Found`) |
+
+Paths may contain parameters and a trailing wildcard:
+
+| Pattern | Matches | Read with |
+| --- | --- | --- |
+| `/about` | exactly `/about` | |
+| `/users/:id` | `/users/42` | `c.req.param("id")`, `c.req.params()` |
+| `/files/*` | `/files/a/b.txt` | `c.req.wildcard()` (`"a/b.txt"`) |
+
+A `HEAD` request is answered by the `GET` route when there is no `HEAD` route, without a body.
+
+## The request
+
+`c.req` is the `Request`:
+
+| Member | Meaning |
+| --- | --- |
+| `method`, `path`, `url`, `rawQuery` | `"GET"`, `"/users/42"`, `"/users/42?page=2"`, `"page=2"` |
+| `param(name)`, `params()` | route parameters |
+| `query(name)`, `queries()` | decoded query parameters |
+| `header(name)`, `headers()` | headers, case-insensitive (`headers()` has lowercase names) |
+| `cookie(name)`, `cookies()` | cookies from the `Cookie` header |
+| `text()`, `bytes()` | the body |
+| `json()` | the body parsed as JSON (`Result<JsonRoot, JsonErr>`) |
+| `jsonAs<T>()` | the body decoded into a `Serializable` class |
+
+## Responses
+
+The `Context` builds responses, adding the headers and status set on it:
+
+```les
+from http import App, Context, Response
+from json import JsonValue
+
+let app = App()
+app.get("/user", func(c: Context) -> Response {
+  var user: dict<str, JsonValue> = {}
+  user["name"] = "Ada"
+  c.header("Cache-Control", "no-store")
+  return c.json(user)
+})
+app.get("/old", func(c: Context) -> Response => c.redirect("/user", 301))
+
+let res = app.request("/user")
+print(res.body)                                // {"name":"Ada"}
+print(res.getHeader("cache-control") ?? "")    // no-store
+print(app.request("/old").status)              // 301
+```
+
+| Method | Response |
+| --- | --- |
+| `c.text(body, status)` | `text/plain` |
+| `c.html(body, status)` | `text/html` |
+| `c.json(value, status)` | JSON from a `dict<str, JsonValue>`, a `list<JsonValue>`, a `JsonRoot` or a `Serializable` |
+| `c.jsonRaw(body, status)` | an already-encoded JSON string |
+| `c.body(data, status, contentType)`, `c.bytes(data, status, contentType)` | any content type |
+| `c.redirect(location, status)` | a redirect (302 unless given) |
+| `c.notFound()` | `404 Not Found` |
+
+`c.status(code)` sets the status these use when they are not given one. A `Response` can also be
+built directly (`Response.text("hi", 201)`), and `res.header(name, value)`,
+`res.appendHeader(name, value)` (for repeated headers such as `Set-Cookie`) and
+`res.setStatus(code)` change it.
+
+## Middleware
+
+A middleware gets the context and `next`, which runs the rest of the chain and returns its
+response. It can change the request's context before, the response after, or answer by itself:
+
+```les
+from http import App, Context, Response
+
+let app = App()
+app.use(func(c: Context, next: func() -> Response) -> Response {
+  let res = next()
+  res.header("X-Powered-By", "Lesma")
+  return res
+})
+app.use("/admin/*", func(c: Context, next: func() -> Response) -> Response {
+  if c.req.header("authorization") is null {
+    return c.text("Unauthorized", 401)
+  }
+  return next()
+})
+app.get("/admin/stats", func(c: Context) -> Response => c.text("ok"))
+
+print(app.request("/admin/stats").status)    // 401
+```
+
+Middleware runs in the order it was added, for the paths its pattern matches (`*` or none for
+every path). `c.set(key, value)` stores a value for the handlers after it, read back with
+`c.get(key)` (an `any?`). `http.cors(origin)` is a ready-made middleware that adds the CORS
+headers and answers preflight `OPTIONS` requests.
+
+## Larger apps
+
+`app.basePath("/api")` returns a view of the app whose routes and middleware are under `/api`.
+`app.route("/admin", adminApp)` mounts another `App`'s routes and middleware under a prefix, so
+each part of a program can build its own:
+
+```les
+from http import App, Context, Response
+
+func usersApp() -> App {
+  let users = App()
+  users.get("/", func(c: Context) -> Response => c.text("all users"))
+  users.get("/:id", func(c: Context) -> Response => c.text("user ${c.req.param("id") ?? ""}"))
+  return users
+}
+
+let app = App()
+app.route("/users", usersApp())
+print(app.request("/users/7").body)    // user 7
+```
+
+`app.maxBodySize(bytes)` limits request bodies (10 MiB by default); a larger one is answered with
+`413 Payload Too Large`.
+
+## Running in the background
+
+`app.start(port, host, workers)` starts the server on other threads and returns a `Server`
+(`Result<Server, HttpError>`), for programs that do other work, or tests that call the server
+over the network. Without a port it listens on a free one, which `server.port()` gives:
+
+```les nocheck
+import requests
+from http import App, Context, Response
+
+let app = App()
+app.get("/", func(c: Context) -> Response => c.text("Hi"))
+
+match app.start() {
+  Ok(server) => {
+    let res = requests.get("http://127.0.0.1:${server.port()}/")
+    print(res.text)    // Hi
+    server.stop()
+  }
+  Err(err) => print("could not start: ${err}")
+}
+```

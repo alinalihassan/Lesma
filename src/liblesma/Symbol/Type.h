@@ -153,6 +153,9 @@ class Type : public DeclarationSite {
    *  parameters. Lets overload matching unify `list<T>` with `list<int>` without a registry. */
   Type* specializationTemplate = nullptr;
   std::vector<Type*> specializationArgs;
+  /** A class's or enum's name in mangled symbols (`MangleUtils::getTypeMangledName`), made once:
+   *  its declared name qualified by its module. */
+  std::string mangledNominalName;
 
 public:
   explicit Type(BaseType baseType, llvm::Type* llvmType = nullptr, Type* elementType = nullptr)
@@ -336,6 +339,10 @@ public:
     specializationArgs = std::move(args);
   }
   auto setUnionMembers(std::vector<Type*> members) -> void { unionMembers = std::move(members); }
+  [[nodiscard]] auto getMangledNominalName() const -> const std::string& {
+    return mangledNominalName;
+  }
+  auto setMangledNominalName(std::string name) -> void { mangledNominalName = std::move(name); }
 
   auto isEqual(Type* rhs) const -> bool {
     if (rhs == this) {
@@ -428,6 +435,12 @@ private:
    *  require matching non-empty displayName before structural comparison so distinct nominal types
    *  are not equated by shape alone. */
   auto nominalEqual(Type const* rhs, ActivePairs& active) const -> bool {
+    // Classes declared in different files are different types, even with the same name and
+    // fields (`a.Foo` and `b.Foo`: a call on a `b.Foo` resolved to `a.Foo`'s method).
+    if (!declarationFilePath.empty() && !rhs->declarationFilePath.empty() &&
+        declarationFilePath != rhs->declarationFilePath) {
+      return false;
+    }
     const bool sameName = displayName == rhs->displayName && !displayName.empty();
     if (llvmType != nullptr && rhs->llvmType != nullptr) {
       if (llvmType == rhs->llvmType) {

@@ -1,0 +1,38 @@
+// The Lesma side of benchmark/http/run.sh: the routes of bun-http-framework-benchmark, as
+// hono/server.ts serves them.
+//
+//   lesma compile --release -o build/http-bench benchmark/http/server.les
+//   build/http-bench 3000 1     # port, event-loop workers (0: one per CPU)
+from http import App, Context, Response
+
+func intArg(index: int, fallback: int) -> int {
+  let argv = args()
+  if argv.len() > index {
+    return argv[index].parseInt() ?? fallback
+  }
+  return fallback
+}
+
+let port = intArg(0, 3000)
+let workers = intArg(1, 1)
+
+let app = App()
+app.get("/", func(c: Context) -> Response => c.text("Hi"))
+app.get("/id/:id", func(c: Context) -> Response {
+      c.header("x-powered-by", "benchmark")
+      return c.text("${c.req.param("id") ?? ""} ${c.req.query("name") ?? ""}")
+    })
+app.post("/json", func(c: Context) -> Response {
+      return match c.req.json() {
+        Ok(body) => c.json(body)
+        Err(_) => c.text("bad json", 400)
+      }
+    })
+
+match app.serve(port, "127.0.0.1", workers) {
+  Ok(_) => exit(0)
+  Err(err) => {
+    print("server failed: ${err}")
+    exit(1)
+  }
+}

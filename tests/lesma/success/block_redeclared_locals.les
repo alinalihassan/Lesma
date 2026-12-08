@@ -1,0 +1,42 @@
+// Sibling blocks of one function declare locals of the same names, one holding an object and one
+// a function: each declaration gets a slot of its own type, and the early `return`s release
+// every slot. The rebound slots were typed as the class's struct, and a re-declared function
+// local was a second symbol no lookup found, so the call read an empty closure.
+class Ctx {
+  var n: int = 1
+}
+
+class Mark {
+  var idx: int = 0
+}
+
+class Core {
+  var handlers: list<func(Ctx) -> int> = []
+
+  func go(k: int) -> int {
+    if k < 2 {
+      if k == 0 {
+        let h = self.handlers[0]
+        let c = Ctx()
+        return h(c)
+      }
+      let m = Mark()
+      let c = Ctx()
+      if k == 1 {
+        let h = self.handlers[1]
+        return h(c) + m.idx
+      }
+      return 7
+    }
+    let m = Mark()
+    let c = Ctx()
+    return m.idx + c.n
+  }
+}
+
+let core = Core()
+core.handlers.push(func(c: Ctx) -> int => c.n + 41)
+core.handlers.push(func(c: Ctx) -> int => c.n + 9)
+if core.go(0) != 42 or core.go(1) != 10 or core.go(2) != 1 {
+  exit(1)
+}

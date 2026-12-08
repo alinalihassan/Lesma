@@ -1,0 +1,14 @@
+// A generic method of an imported class called with explicit type arguments (`bag.make<int>()`)
+// is specialized as a method: it takes `self`. It was specialized without it, and the call
+// passed one argument more than the function had.
+from "imported_generic_method/bag.les" import Bag
+
+let bag = Bag()
+var made = bag.make<int>()
+made.push(3)
+if made.len() != 1 or made[0] != 3 {
+  exit(1)
+}
+if bag.sized<str>() != 2 {
+  exit(2)
+}

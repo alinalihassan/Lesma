@@ -211,7 +211,7 @@ TEST_F(ManifestEditorTest, InsertsInSortedPositionKeepingComments) {
   "version": "0.1.0",
   "dependencies": {
     // HTTP client
-    "http": "alin/http@1.4.0",
+    "httpx": "alin/httpx@1.4.0",
     /* JSON */ "jsonx": "alin/json@0.2.0",
   },
 }
@@ -223,7 +223,7 @@ TEST_F(ManifestEditorTest, InsertsInSortedPositionKeepingComments) {
   "dependencies": {
     "abc": "x/abc@1.0.0",
     // HTTP client
-    "http": "alin/http@1.4.0",
+    "httpx": "alin/httpx@1.4.0",
     /* JSON */ "jsonx": "alin/json@0.2.0",
   },
 }
@@ -235,15 +235,15 @@ TEST_F(ManifestEditorTest, InsertsInSortedPositionKeepingComments) {
   "version": "0.1.0",
   "dependencies": {
     // HTTP client
-    "http": "alin/http@1.4.0",
+    "httpx": "alin/httpx@1.4.0",
     /* JSON */ "jsonx": "alin/json@0.2.0",
     "zed": { "path": "../zed" },
   },
 }
 )");
   // An existing key: only its value changes.
-  EXPECT_EQ(set(text, "http", R"("alin/http@2.0.0")"),
-            std::string(text).replace(text.find("alin/http@1.4.0"), 15, "alin/http@2.0.0"));
+  EXPECT_EQ(set(text, "httpx", R"("alin/httpx@2.0.0")"),
+            std::string(text).replace(text.find("alin/httpx@1.4.0"), 16, "alin/httpx@2.0.0"));
 }
 
 TEST_F(ManifestEditorTest, AppendsWhenUnsortedAndAddsCommas) {
@@ -258,14 +258,14 @@ TEST_F(ManifestEditorTest, AppendsWhenUnsortedAndAddsCommas) {
 
 TEST_F(ManifestEditorTest, CreatesMissingAndFillsEmptySections) {
   std::string const absent = "{\n    \"name\": \"a\",\n    \"version\": \"0.1.0\" // v\n}\n";
-  EXPECT_EQ(set(absent, "http", R"("alin/http@1.4.0")"),
+  EXPECT_EQ(set(absent, "httpx", R"("alin/httpx@1.4.0")"),
             "{\n    \"name\": \"a\",\n    \"version\": \"0.1.0\", // v\n    \"dependencies\": {\n"
-            "        \"http\": \"alin/http@1.4.0\"\n    }\n}\n");
+            "        \"httpx\": \"alin/httpx@1.4.0\"\n    }\n}\n");
   std::string const empty =
       "{\n  \"name\": \"a\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {}\n}\n";
-  EXPECT_EQ(set(empty, "http", R"("alin/http@1.4.0")"),
+  EXPECT_EQ(set(empty, "httpx", R"("alin/httpx@1.4.0")"),
             "{\n  \"name\": \"a\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {\n    "
-            "\"http\": \"alin/http@1.4.0\"\n  }\n}\n");
+            "\"httpx\": \"alin/httpx@1.4.0\"\n  }\n}\n");
   EXPECT_EQ(set(empty, "t", R"("a/t@1.0.0")", "devDependencies"),
             "{\n  \"name\": \"a\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {},\n  "
             "\"devDependencies\": {\n    \"t\": \"a/t@1.0.0\"\n  }\n}\n");

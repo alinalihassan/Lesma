@@ -511,6 +511,8 @@ auto Codegen::visit(const Compound* node) -> std::unique_ptr<lesma::Value> {
     rebinding.symbol->setType(rebinding.type);
     rebinding.symbol->setMutable(rebinding.isMutable);
     rebinding.symbol->setStoredInBox(rebinding.storedInBox);
+    rebinding.symbol->setStoresFuncValuePair(rebinding.storesPair);
+    rebinding.symbol->setClosureCalleeUsesEnvParameter(rebinding.closureUsesEnvParameter);
     blockRebindings.pop_back();
   }
   return result;
@@ -957,16 +959,21 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
 
   getOrCreateLlvmType(type);
   llvm::Function* parentFct = builder->GetInsertBlock()->getParent();
-  llvm::Type* const storageLlvmTy = getValueLlvmType(type);
   type = classAsPointerType(type);
-  bool const reboundExisting = existing != nullptr &&
-                               existing->getCategory() == ValueCategory::ADDRESSABLE_STORAGE &&
-                               !existing->getStoresFuncValuePair();
+  bool const reboundExisting =
+      existing != nullptr && existing->getCategory() == ValueCategory::ADDRESSABLE_STORAGE;
+  // As the typechecker's local symbols: a variable holding a function stores its closure pair.
+  bool const storesPair = reboundExisting && type->is(BaseType::TY_FUNCTION);
+  // The slot holds what the first declaration's would (a class as its pointer, a function as
+  // its pair): its storage was typed `%C`, so the release at an early `return` read a whole
+  // struct as the object pointer.
+  llvm::Type* const storageLlvmTy =
+      storesPair ? getFuncValuePairLlvmType() : llvmStorageTypeForVarSlot(type, nullptr);
   bool const boxed = reboundExisting && declaresSharedBoxVariable(node, 0, nullptr);
   llvm::AllocaInst* slot = nullptr;
   llvm::Value* ptr = nullptr;
   if (boxed) {
-    ptr = emitSharedVariableBox(storageLlvmTy, type, false, name, node->getSpan());
+    ptr = emitSharedVariableBox(storageLlvmTy, type, storesPair, name, node->getSpan());
   } else {
     slot = createAllocaInEntry(parentFct, storageLlvmTy, name);
     emitEntryNullInit(slot, storageLlvmTy);
@@ -977,14 +984,18 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
     // scope): name lookups find the first symbol, so point it at the new storage until this
     // block ends (visit(Compound) restores it). A second symbol would never be found.
     blockRebindings.push_back({existing, existing->getLlvmValue(), existing->getType(),
-                               existing->getMutability(), existing->isStoredInBox()});
+                               existing->getMutability(), existing->isStoredInBox(),
+                               existing->getStoresFuncValuePair(),
+                               existing->getClosureCalleeUsesEnvParameter()});
     existing->setLlvmValue(ptr);
     existing->setType(type);
     existing->setMutable(node->getMutability());
     existing->setStoredInBox(boxed);
+    existing->setStoresFuncValuePair(storesPair);
+    existing->setClosureCalleeUsesEnvParameter(false);
     if (!boxed) {
-      registerArcOwnedSlot(ptr, type, false);
-      releaseLoopSlotBeforeReinit(ptr, type, false);
+      registerArcOwnedSlot(ptr, type, storesPair);
+      releaseLoopSlotBeforeReinit(ptr, type, storesPair);
     }
   } else {
     auto symbol = std::make_unique<Value>(
@@ -999,9 +1010,18 @@ auto Codegen::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
 
   llvm::Instruction* st = nullptr;
   if (node->getValue() != nullptr) {
-    st = emitSimpleClassPtrOrCastStore(result, node->getSpan(), ptr, val, type, false, false);
+    st = emitSimpleClassPtrOrCastStore(result, node->getSpan(), ptr, val, type, false, storesPair);
+    if (storesPair && val->getStoresFuncValuePair() && val->getClosureCalleeUsesEnvParameter()) {
+      existing->setClosureCalleeUsesEnvParameter(true);
+    } else if (auto* le = llvm::dyn_cast_if_present<LambdaExpr>(node->getValue());
+               storesPair && le != nullptr && le->getResolvedSymbol() != nullptr) {
+      existing->setClosureCalleeUsesEnvParameter(
+          le->getResolvedSymbol()->getClosureCalleeUsesEnvParameter());
+    } else if (storesPair && llvm::isa_and_present<FuncCall>(node->getValue())) {
+      existing->setClosureCalleeUsesEnvParameter(true);
+    }
   } else {
-    builder->CreateStore(llvm::Constant::getNullValue(type->getLlvmType()), ptr);
+    builder->CreateStore(llvm::Constant::getNullValue(storageLlvmTy), ptr);
   }
   if (slot != nullptr) {
     emitAutoVarDebugDeclare(slot, name, node->getSpan(), st);
@@ -1343,12 +1363,12 @@ auto Codegen::lowerParameterField(std::unique_ptr<lesma::Value>& result, llvm::S
   }
   // A class parameter takes a pointer to the object.
   paramType = classAsPointerType(paramType);
-  if (defaultValResult && !paramType->isEqual(defaultValResult->getType())) {
-    throw CodegenError(span, "Declared parameter type and default value do not match for {}",
-                       param->name);
-  }
+  // A constant of another type than the parameter's (`p: int? = null`, which the typechecker
+  // accepted) is converted where it is passed, like the defaults evaluated there.
+  bool const convertAtCall =
+      defaultValResult != nullptr && !paramType->isEqual(defaultValResult->getType());
   getOrCreateLlvmType(paramType);
-  if (deferDefault) {
+  if (deferDefault || convertAtCall) {
     auto field =
         std::make_unique<Field>(param->name, paramType, std::make_unique<Value>("", paramType));
     field->defaultExpression = param->defaultVal.get();

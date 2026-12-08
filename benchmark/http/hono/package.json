@@ -1,0 +1,8 @@
+{
+  "name": "lesma-http-bench-hono",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "hono": "5.0.0"
+  }
+}

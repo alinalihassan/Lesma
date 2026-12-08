@@ -1,0 +1,231 @@
+// The `http` stdlib's HTTP/1.1 server over real sockets: keep-alive, pipelining, chunked bodies,
+// HEAD, and `requests` as the client (stdlib_http.les tests the same app in process).
+import http
+import net
+import requests
+from http import App, Context, Response
+from json import JsonErr, JsonValue, Serializable
+
+class Todo impl Serializable<Todo> {
+  var id: int
+  var title: str
+
+  func new(id: int, title: str) {
+    self.id = id
+    self.title = title
+  }
+
+  func encode() -> Result<JsonValue, JsonErr> {
+    var obj: dict<str, JsonValue> = {}
+    obj["id"] = self.id
+    obj["title"] = self.title
+    return Result<JsonValue, JsonErr>.Ok(obj)
+  }
+
+  static func decode(value: JsonValue) -> Result<Todo, JsonErr> {
+    if value is not dict<str, JsonValue> {
+      return Result<Todo, JsonErr>.Err(JsonErr("expected object"))
+    }
+    let obj = value as dict<str, JsonValue>
+    let idVal = obj.get("id")
+    let titleVal = obj.get("title")
+    if idVal is int and titleVal is str {
+      return Result<Todo, JsonErr>.Ok(Todo(idVal as int, titleVal as str))
+    }
+    return Result<Todo, JsonErr>.Err(JsonErr("invalid todo"))
+  }
+}
+
+// 1. In-process Hono-style routing, middleware, basePath, sub-app mounting, CORS, JSON.
+let app = App()
+
+var trace: list<str> = []
+
+app.use(func(c: Context, next: func() -> Response) -> Response {
+      trace.push("global-before")
+      c.header("X-Powered-By", "Lesma")
+      c.set("requestId", "req-123")
+      let res = next()
+      res.header("X-After", "yes")
+      trace.push("global-after")
+      return res
+    })
+
+app.use("/api/*", func(c: Context, next: func() -> Response) -> Response {
+      trace.push("api-before")
+      if c.req.header("x-block") ?? "" == "1" {
+        return c.text("Forbidden", 403)
+      }
+      c.header("X-Api-Version", "1")
+      let res = next()
+      trace.push("api-after")
+      return res
+    })
+
+app.get("/", func(c: Context) -> Response => c.text("Hello, Lesma!"))
+
+app.get("/html", func(c: Context) -> Response => c.html("<h1>Hi</h1>"))
+
+app.get("/users/:id", func(c: Context) -> Response {
+      let id = c.req.param("id") ?? ""
+      let page = c.req.query("page") ?? "1"
+      let reqId = c.get("requestId")
+      var rid = ""
+      if reqId is str {
+        rid = reqId as str
+      }
+      var payload: dict<str, JsonValue> = {}
+      payload["id"] = id
+      payload["page"] = page
+      payload["reqId"] = rid
+      return c.json(payload)
+    })
+
+app.get("/orgs/:org/repos/:repo", func(c: Context) -> Response {
+      let ps = c.req.params()
+      return c.text("${ps.getOr("org", "")}/${ps.getOr("repo", "")}")
+    })
+
+app.get("/files/*", func(c: Context) -> Response => c.text("file:" + c.req.wildcard()))
+
+app.post("/todos", func(c: Context) -> Response {
+      let decoded = c.req.jsonAs<Todo>()
+      return match decoded {
+        Ok(todo) => c.json(Todo(todo.id + 1, todo.title + "!"), 201)
+        Err(err) => c.text("bad json: ${err}", 400)
+      }
+    })
+
+app.get("/cookies", func(c: Context) -> Response {
+      let sid = c.req.cookie("sid") ?? "-"
+      let theme = c.req.cookie("theme") ?? "-"
+      return c.text("${sid}|${theme}")
+    })
+
+app.get("/redirect", func(c: Context) -> Response => c.redirect("/"))
+
+app.put("/echo", func(c: Context) -> Response => c.text(c.req.method + ":" + c.req.text()))
+app.patch("/echo", func(c: Context) -> Response => c.text(c.req.method + ":" + c.req.text()))
+app.delete("/echo", func(c: Context) -> Response => c.text(c.req.method + ":" + c.req.text()))
+
+app.all("/any", func(c: Context) -> Response => c.text("any:" + c.req.method))
+
+// basePath shares the same router.
+let api = app.basePath("/api")
+api.get("/health", func(c: Context) -> Response => c.text("ok"))
+api
+  .get(
+    "/items/:itemId",
+    func(c: Context) -> Response => c.text("item:" + (c.req.param("itemId") ?? "")),
+  )
+
+// Sub-app mounted via route().
+let admin = App()
+admin.use(http.cors("https://example.com"))
+admin.get("/stats", func(c: Context) -> Response => c.jsonRaw("{\"uptime\":42}"))
+app.route("/admin", admin)
+
+app.notFound(func(c: Context) -> Response => c.text("nope:" + c.req.path, 404))
+
+// 2. Live HTTP/1.1 TCP server tests (real sockets, keep-alive, pipelining, chunked, HEAD, requests).
+let started = app.start()
+let server = started.unwrap()
+if server is null {
+  exit(20)
+}
+let port = server.port()
+if port <= 0 or not server.isRunning() {
+  server.stop()
+  exit(21)
+}
+let base = "http://127.0.0.1:${port}"
+
+let liveGet = requests.get(base + "/")
+if liveGet.status != 200
+  or liveGet.text != "Hello, Lesma!"
+  or liveGet.header("x-powered-by") ?? "" != "Lesma" {
+  server.stop()
+  exit(22)
+}
+
+let liveParam = requests.get(base + "/users/77?page=3")
+if liveParam.status != 200
+  or not liveParam.text.contains("\"id\":\"77\"")
+  or not liveParam.text.contains("\"page\":\"3\"") {
+  server.stop()
+  exit(23)
+}
+
+let livePost = requests.post(base + "/todos", "{\"id\":5,\"title\":\"fast\"}")
+if livePost.status != 201 or livePost.text != "{\"id\":6,\"title\":\"fast!\"}" {
+  server.stop()
+  exit(24)
+}
+
+let livePut = requests.put(base + "/echo", "updated")
+let livePatch = requests.patch(base + "/echo", "patched")
+let liveDel = requests.delete(base + "/echo")
+if livePut.text != "PUT:updated" or livePatch.text != "PATCH:patched" or liveDel.text != "DELETE:" {
+  server.stop()
+  exit(25)
+}
+
+let liveHead = requests.head(base + "/")
+if liveHead.status != 200 or liveHead.text != "" {
+  server.stop()
+  exit(26)
+}
+
+let liveNf = requests.get(base + "/missing")
+if liveNf.status != 404 or liveNf.text != "nope:/missing" {
+  server.stop()
+  exit(27)
+}
+
+// 3. Test HTTP/1.1 keep-alive + pipelining + chunked body over a raw TcpStream.
+let connected = net.connect("127.0.0.1", port, 5.0)
+let conn = connected.unwrap()
+if conn is null {
+  server.stop()
+  exit(28)
+}
+// Send two pipelined requests on the same keep-alive connection.
+conn
+  .write(
+    "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+      + "GET /api/items/55 HTTP/1.1\r\nHost: localhost\r\n\r\n",
+  )
+var rawResp = ""
+while not rawResp.contains("item:55") {
+  let piece = conn.read(4096) ?? ""
+  if piece == "" {
+    break
+  }
+  rawResp = rawResp + piece
+}
+if not rawResp.contains("Hello, Lesma!") or not rawResp.contains("item:55") {
+  conn.close()
+  server.stop()
+  exit(29)
+}
+
+// Send a chunked POST on the SAME persistent connection, then close.
+conn
+  .write(
+    "POST /todos HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+      + "7\r\n{\"id\":1\r\n"
+      + "12\r\n,\"title\":\"chunks\"}\r\n"
+      + "0\r\n\r\n",
+  )
+let chunkResp = conn.readAll()
+conn.close()
+if not chunkResp.contains("201 Created")
+  or not chunkResp.contains("{\"id\":2,\"title\":\"chunks!\"}") {
+  server.stop()
+  exit(30)
+}
+
+server.stop()
+if server.isRunning() {
+  exit(31)
+}
