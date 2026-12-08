@@ -1,0 +1,11 @@
+// Decorators run where the function is declared: calling it earlier stops the program.
+print(square(3))
+
+func same(f: func(int) -> int) -> func(int) -> int {
+  return f
+}
+
+@same
+func square(n: int) -> int {
+  return n * n
+}

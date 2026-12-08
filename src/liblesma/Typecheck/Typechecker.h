@@ -248,6 +248,11 @@ class Typechecker final : public ASTVisitor {
   void appendSemanticDiagnostic(llvm::SMRange span, std::string message,
                                 AnalysisDiagnosticSeverity severity);
   void emitWarning(llvm::SMRange span, std::string message);
+  /** Warns when \p symbol (a function, method, class or enum) is `@deprecated`, unless the use
+   *  is inside that declaration itself. */
+  auto noteDeprecatedUse(llvm::SMRange span, const Value* symbol) -> void;
+  /** Warns when the statement is a call of a `@mustUse` function: its result is dropped. */
+  auto noteUnusedResult(const ExpressionStatement* node) -> void;
   void recoverFromTypeError(const TypeCheckError& err);
   /** A top-level `let`/`var` or expression statement: in the declaration pass it may use a
    *  function or class declared further down, so it is retried once everything is declared. */
@@ -402,6 +407,15 @@ class Typechecker final : public ASTVisitor {
                             ActiveTypePairs& activePairs) -> void;
 
   auto cacheType(std::unique_ptr<Type> type) -> Type*;
+  /** `A...` (TypeExpr::isSpread): the spread of a pack in scope, or the tuple it is bound to. */
+  auto resolvePackSpread(std::unique_ptr<lesma::Value>& result, const TypeExpr* node) -> Type*;
+  /** A function type's parameters for a pack bound to \p tuple: one per element. */
+  auto appendPackParameters(std::vector<std::unique_ptr<Field>>& fields, Type* tuple,
+                            const std::string& packName) -> void;
+  /** A call that forwards a pack (`f(args...)`), or calls a function taking one: the pack goes
+   *  whole, to a function value whose parameters end with it. */
+  auto checkPackForwarding(const FuncCall* node, Type* funcType, const std::vector<Type*>& argTypes)
+      -> void;
   auto materializeImportedType(Type* type) -> Type*;
   auto materializeImportedNominalType(Type* type) -> Type*;
   auto materializeImportedEnv(const std::unordered_map<std::string, Type*>& env)

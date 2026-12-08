@@ -1,0 +1,51 @@
+// A class or enum decorator is a function with one type parameter: it is called with the
+// class as the type argument, where the class is declared.
+trait Command {
+  static func run(arguments: list<str>) -> int
+}
+
+var commands: dict<str, func(list<str>) -> int> = {}
+var seen: list<str> = []
+
+func command<T: Command>(name: str) {
+  commands[name] = func(arguments: list<str>) => T.run(arguments)
+}
+
+func noted<T>(label: str) {
+  seen.push(label)
+}
+
+func counted<T>() {
+  seen.push("counted")
+}
+
+@command("count")
+class Count impl Command {
+  static func run(arguments: list<str>) -> int {
+    return arguments.len()
+  }
+}
+
+// The nearest one first.
+@noted("outer")
+@noted("inner")
+@counted
+class Plain {
+  var value = 1
+}
+
+@noted("enum")
+enum Color {
+  Red
+  Green
+}
+
+if commands["count"](["a", "b"]) != 2 {
+  exit(1)
+}
+if seen != ["counted", "inner", "outer", "enum"] {
+  exit(2)
+}
+if Plain().value != 1 or Color.Red == Color.Green {
+  exit(3)
+}

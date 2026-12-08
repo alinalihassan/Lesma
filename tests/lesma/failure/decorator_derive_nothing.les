@@ -1,0 +1,7 @@
+// `@derive` names what to derive.
+@derive
+class Point {
+  var x: int
+}
+
+print(Point(1).x)

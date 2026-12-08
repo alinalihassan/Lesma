@@ -1,0 +1,77 @@
+// `@derive(Eq, Display)` writes a class's `==`, `!=` and `str()` from its fields.
+@derive(Eq, Display)
+class Point {
+  var x: int
+  var y: int
+}
+
+@derive(Display, Eq)
+class Line {
+  var start: Point
+  var end: Point
+  var label: str = "line"
+  static var count = 0
+}
+
+@derive(Eq)
+class Empty {}
+
+@derive(Display)
+class Unit {}
+
+@derive(Eq, Display)
+class Pair<A, B> {
+  var first: A
+  var second: B
+}
+
+// The class may declare Display itself, and other traits.
+trait Named {
+  func name() -> str
+}
+
+@derive(Display)
+class Tag impl Named, Display {
+  var text: str
+  private var weight = 1.5
+
+  func name() -> str {
+    return self.text
+  }
+}
+
+let a = Point(1, 2)
+if a != Point(1, 2) or a == Point(2, 1) or not (a == Point(1, 2)) {
+  exit(1)
+}
+if "${a}" != "Point(x: 1, y: 2)" {
+  exit(2)
+}
+let line = Line(a, Point(3, 4))
+if line.str() != "Line(start: Point(x: 1, y: 2), end: Point(x: 3, y: 4), label: \"line\")" {
+  exit(3)
+}
+if line != Line(Point(1, 2), Point(3, 4)) or line == Line(a, a) {
+  exit(4)
+}
+if Empty() != Empty() or "${Unit()}" != "Unit()" {
+  exit(5)
+}
+let pair = Pair<int, str>(1, "one")
+if pair != Pair<int, str>(1, "one") or pair == Pair<int, str>(1, "two") {
+  exit(6)
+}
+if "${pair}" != "Pair(first: 1, second: \"one\")" {
+  exit(7)
+}
+// Derived equality is what lists and dicts use.
+let points = [Point(0, 0), Point(1, 1)]
+if not points.contains(Point(1, 1)) or points.contains(Point(2, 2)) {
+  exit(8)
+}
+if "${points}" != "[Point(x: 0, y: 0), Point(x: 1, y: 1)]" {
+  exit(9)
+}
+if "${Tag("a")}" != "Tag(text: \"a\", weight: 1.5)" or Tag("b").name() != "b" {
+  exit(10)
+}

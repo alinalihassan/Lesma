@@ -1,0 +1,5 @@
+// A declaration with decorators is a top-level one.
+if true {
+  @inline
+  print(1)
+}

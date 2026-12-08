@@ -1,0 +1,15 @@
+// A constructor takes only the built-in decorators.
+func logged(f: func(Box, int)) -> func(Box, int) {
+  return f
+}
+
+class Box {
+  var value: int
+
+  @logged
+  func new(value: int) {
+    self.value = value
+  }
+}
+
+print(Box(1).value)

@@ -1,0 +1,7 @@
+// A decorator that is not built in is a function, which must exist.
+@cached
+func square(n: int) -> int {
+  return n * n
+}
+
+print(square(2))

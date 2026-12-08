@@ -1,0 +1,5 @@
+// An extern function is declared, not defined: there is nothing to decorate.
+@deprecated
+func extern abs(n: int32) -> int32
+
+print(abs(-1))

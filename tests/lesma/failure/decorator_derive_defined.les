@@ -1,0 +1,11 @@
+// A class that writes `==` itself cannot derive it too.
+@derive(Eq)
+class Point {
+  var x: int
+
+  func operator ==(rhs: Point) -> bool {
+    return true
+  }
+}
+
+print(Point(1) == Point(2))

@@ -1,0 +1,6 @@
+// A function has at most one pack.
+func wrap<A..., B..., R>(f: func(A...) -> R) -> int {
+  return 1
+}
+
+print(wrap(func(x: int) => x))

@@ -183,6 +183,15 @@ private:
   /** `formalCls` is a specialization whose type arguments mention generic parameters (`list<T>`)
    *  and `argCls` specializes the same template: unify the arguments pairwise. Empty when the pair
    *  is not of that shape. */
+  /** A function argument for a function type ending in a pack (`func(S, A...) -> R`): the
+   *  fixed parameters pairwise, then the rest binds the pack to their tuple. */
+  [[nodiscard]] static auto
+  matchPackFunctionParameters(Type* formalTy, Type* argTy,
+                              std::unordered_map<std::string, Type*>& genericBindings,
+                              FunctionLookupKind lookupKind, ActivePairs& activePairs) -> bool;
+  /** A pack's tuple for overload matching only (the bindings of a match are discarded), owned by
+   *  this thread and shared by equal element lists. */
+  [[nodiscard]] static auto scratchPackTuple(const std::vector<Type*>& parameterTypes) -> Type*;
   [[nodiscard]] static auto matchGenericSpecialization(
       Type* formalCls, Type* argCls, std::unordered_map<std::string, Type*>& genericBindings,
       FunctionLookupKind lookupKind, ActivePairs& activePairs) -> std::optional<bool>;

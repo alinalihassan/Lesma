@@ -3,6 +3,9 @@
   "name": "Lesma",
   "patterns": [
     {
+      "include": "#decorators"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -31,6 +34,22 @@
     }
   ],
   "repository": {
+    "decorators": {
+      "patterns": [
+        {
+          "comment": "@name, @module.name before a function, method, class or enum",
+          "match": "(@)\\s*([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.decorator.lesma"
+            },
+            "2": {
+              "name": "entity.name.function.decorator.lesma"
+            }
+          }
+        }
+      ]
+    },
     "keywords": {
       "patterns": [
         {

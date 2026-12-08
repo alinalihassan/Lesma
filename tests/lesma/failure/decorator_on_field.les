@@ -1,0 +1,7 @@
+// A field takes no decorators.
+class Box {
+  @deprecated
+  var value = 1
+}
+
+print(Box().value)

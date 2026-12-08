@@ -111,6 +111,12 @@ auto Typechecker::bindExplicitTypeArgs(std::unique_ptr<lesma::Value>& result, co
   if (typeArgs.empty()) {
     return false;
   }
+  if (!genericIsClass && TypeUtils::mentionsPack(generic)) {
+    throw TypeCheckError(span,
+                         "{} takes a pack (`A...`): its type arguments are inferred from "
+                         "the arguments, not written",
+                         call->getName());
+  }
   std::vector<Type*> explicitTypes;
   explicitTypes.reserve(typeArgs.size());
   for (TypeExpr* typeArg : typeArgs) {
@@ -1638,6 +1644,15 @@ auto Typechecker::functionWithSignatureErrorsNamed(const std::vector<Value*>& ca
 auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   const std::string& name = node->getName();
+  // Once the call is resolved: a `@deprecated` function, or the constructor of such a class.
+  llvm::scope_exit const noteDeprecated([this, node, &name] {
+    const Value* callee = node->getResolvedSymbol();
+    if (callee != nullptr && callee->getName() == "new" &&
+        callee->getMemberDeclaredInClass() != nullptr) {
+      callee = scope->lookupStruct(name);
+    }
+    noteDeprecatedUse(node->getSpan(), callee);
+  });
   node->clearGenericBindingEnv();
   node->setInstantiatedCalleeType(nullptr);
   node->setContextualEnumMonomorph(nullptr);
@@ -1652,6 +1667,7 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
     if (Type* narrowed = lookupUnionNarrowedType(holder);
         narrowed != nullptr && narrowed->is(BaseType::TY_FUNCTION)) {
       markValueRead(holder);
+      noteModuleVariableUse(name, holder);
       result = visitCallOfFunctionValue(name, narrowed, node);
       node->setNarrowedCalleeType(narrowed);
       return result;
@@ -1693,6 +1709,9 @@ auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
     markValueRead(callee);
     callee = shadow;
   }
+  // A function calling a closure held by a top-level variable uses the variable (it then lives
+  // in module storage).
+  noteModuleVariableUse(name, callee);
   node->setResolvedSymbol(callee);
   markPrivateFunctionsCalledFromGenericCode(name);
   if (Type* monomorph = expectedEnumSpecialization(callee->getType()->getReturnType())) {
@@ -1716,6 +1735,7 @@ void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& 
                                                  SymbolTable* importedScope,
                                                  std::vector<Type*> argTypes) {
   Type* funcType = callee->getType();
+  checkPackForwarding(node, funcType, argTypes);
   const std::vector<Field*> fields = funcType->getFields();
   llvm::SMRange const span = node->getSpan();
   bool const isConstructor = callee->getName() == "new";
@@ -1775,6 +1795,33 @@ void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& 
   }
   recordInstantiatedCalleeType(node, isConstructor ? nullptr : funcType, bindings);
   verifyGenericTraitBounds(callee, bindings, span);
+}
+
+auto Typechecker::checkPackForwarding(const FuncCall* node, Type* funcType,
+                                      const std::vector<Type*>& argTypes) -> void {
+  bool const takesPack = funcType != nullptr && funcType->endsInPackSpread();
+  if (!node->spreadsLastArgument()) {
+    if (takesPack) {
+      throw TypeCheckError(
+          node->getSpan(), "{} takes the pack `{}`: forward one with `...` (`{}(args...)`)",
+          node->getName(), funcType->getFields().back()->type->toString(), node->getName());
+    }
+    return;
+  }
+  Type* last = argTypes.empty() ? nullptr : argTypes.back();
+  if (!takesPack) {
+    throw TypeCheckError(node->getSpan(),
+                         "`...` forwards a pack to a function value whose parameters end with "
+                         "it (`f: func(A...) -> R`)");
+  }
+  std::string const& pack = funcType->getFields().back()->type->getGenericName();
+  if (last == nullptr || !last->is(BaseType::TY_GENERIC) || last->isPackSpread() ||
+      last->getGenericName() != pack || argTypes.size() != funcType->getFieldCount()) {
+    throw TypeCheckError(node->getArguments().back()->getSpan(),
+                         "`...` forwards the pack `{0}`: the last argument must be a parameter "
+                         "declared `args: {0}...`",
+                         pack);
+  }
 }
 
 void Typechecker::retypeCallArgumentsWithExpectedParams(
@@ -2047,6 +2094,12 @@ auto Typechecker::isAwaitableType(Type* type) -> bool {
 auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   node->setLspFlowSensitiveType(nullptr);
   std::unique_ptr<lesma::Value> result;
+  // `object.method(...)`, `m.f(...)`: once the call is resolved.
+  llvm::scope_exit const noteDeprecated([this, node] {
+    if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
+      noteDeprecatedUse(call->getSpan(), call->getResolvedSymbol());
+    }
+  });
   if (llvm::isa_and_present<SuperExpr>(node->getLeft())) {
     typecheckDotOpSuperDispatch(result, node);
     return result;

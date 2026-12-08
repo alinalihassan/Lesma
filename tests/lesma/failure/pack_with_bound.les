@@ -1,0 +1,10 @@
+// A pack takes no trait bound.
+trait Named {
+  func name() -> str
+}
+
+func wrap<A...: Named, R>(f: func(A...) -> R) -> int {
+  return 1
+}
+
+print(wrap(func(x: int) => x))

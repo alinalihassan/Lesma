@@ -245,6 +245,7 @@ set(COMMON_SOURCES
   src/liblesma/Formatter/SourceFormatter.cpp
   src/liblesma/Frontend/Lexer.cpp
   src/liblesma/Frontend/Parser.cpp
+  src/liblesma/Frontend/ParserDecorators.cpp
   src/liblesma/Token/Token.cpp
   src/liblesma/Typecheck/AnalysisIndex.cpp
   src/liblesma/Typecheck/DefiniteAssignment.cpp

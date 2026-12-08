@@ -1,11 +1,14 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include <llvm/ADT/STLFunctionalExtras.h>
 
 namespace lesma {
 struct Field;
@@ -71,5 +74,23 @@ auto recordSpecialization(Type* specialized, Type* classTemplate,
  *  members and display name; otherwise return \c std::nullopt. */
 [[nodiscard]] auto computeOptionalPayloadMembers(Type* type)
     -> std::optional<OptionalPayloadMembers>;
+
+// Packs (`<A...>`, see Type::isPack): a pack is bound to the tuple of the parameter types it
+// stands for, and a function type ending in `A...` takes the tuple's elements as parameters.
+/** The tuple a pack is bound to, for \p parameterTypes as a function type holds them (an object
+ *  is its class here, as in any tuple, not the `*C` it is passed as). The caller owns it. */
+[[nodiscard]] auto makePackTuple(const std::vector<Type*>& parameterTypes) -> std::unique_ptr<Type>;
+/** The parameter types of a function ending in \p pack's spread, once bound to \p tuple:
+ *  its elements, with objects passed as `*C` (\p pointerTo makes that type). */
+[[nodiscard]] auto packParameterTypes(Type* tuple, llvm::function_ref<Type*(Type*)> pointerTo)
+    -> std::vector<Type*>;
+/** The name of a function type's parameter \p index taken from the pack parameter \p packName
+ *  (`args.0`): never a name a program can write. */
+[[nodiscard]] auto packParameterName(const std::string& packName, size_t index) -> std::string;
+/** Whether \p type names a pack (in a function type's parameters or result, a tuple, a pointer,
+ *  a list or a union; nominal types are not entered). */
+[[nodiscard]] auto mentionsPack(Type const* type) -> bool;
+/** `A...` (Type::isPackSpread) for pack \p name. The caller owns it. */
+[[nodiscard]] auto makePackSpread(const std::string& name) -> std::unique_ptr<Type>;
 } // namespace TypeUtils
 } // namespace lesma

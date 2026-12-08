@@ -1,0 +1,6 @@
+// Only a named function takes a pack.
+class Box<A...> {
+  var size: int
+}
+
+print(Box(1).size)

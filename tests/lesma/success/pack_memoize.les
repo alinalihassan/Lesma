@@ -1,0 +1,29 @@
+// `A` without `...` is the tuple of the arguments: it can key a cache.
+var calls = 0
+
+func memoize<A..., R>(f: func(A...) -> R) -> func(A...) -> R {
+  var cache: dict<A, R> = {}
+  return func(args: A...) -> R {
+    if not cache.has(args) {
+      cache[args] = f(args...)
+    }
+    return cache[args]
+  }
+}
+
+@memoize
+func paths(rows: int, cols: int) -> int {
+  calls += 1
+  if rows == 0 or cols == 0 {
+    return 1
+  }
+  return paths(rows - 1, cols) + paths(rows, cols - 1)
+}
+
+if paths(16, 16) != 601080390 {
+  exit(1)
+}
+if calls != 17 * 17 - 1 {
+  print(calls)
+  exit(2)
+}

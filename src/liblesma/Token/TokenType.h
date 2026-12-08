@@ -36,6 +36,8 @@ enum class TokenType : std::uint8_t {
   PIPE,
   QUESTION,
   NULL_COALESCE,
+  /** `@`, before a decorator's name. */
+  AT,
 
   // One or two character tokens.
   BANG,

@@ -1,0 +1,7 @@
+// `@mustUse` needs a result.
+@mustUse
+func log(text: str) {
+  print(text)
+}
+
+log("a")

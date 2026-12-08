@@ -1,0 +1,11 @@
+// A generic function has no single function to hand to a decorator.
+func logged(f: func(int) -> int) -> func(int) -> int {
+  return f
+}
+
+@logged
+func same<T>(value: T) -> T {
+  return value
+}
+
+print(same(1))

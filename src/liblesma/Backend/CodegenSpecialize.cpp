@@ -433,6 +433,21 @@ auto Codegen::substituteTypeForSpecializationEnv(Type* t,
     // Class parameters and results are passed by pointer (`func(T) -> T` with T = V is
     // `func(*V) -> *V`), as in Typechecker::substituteInType.
     for (Field* field : t->getFields()) {
+      if (field->type != nullptr && field->type->isPackSpread()) {
+        // `func(A...) -> R` with A = `(int, str)`: `func(int, str) -> R`.
+        if (auto bound = env.find(field->type->getGenericName());
+            bound != env.end() && bound->second != nullptr &&
+            bound->second->is(BaseType::TY_TUPLE)) {
+          size_t index = 0;
+          for (Type* packParam : packParameterTypes(bound->second)) {
+            fields.push_back(std::make_unique<Field>(
+                TypeUtils::packParameterName(field->name, index++), packParam));
+          }
+          continue;
+        }
+        fields.push_back(std::make_unique<Field>(field->name, field->type));
+        continue;
+      }
       Type* paramType = substituteTypeForSpecializationEnv(field->type, env, active);
       fields.push_back(std::make_unique<Field>(field->name, wrapNominalReturnAsPointer(paramType)));
     }
@@ -687,6 +702,29 @@ auto Codegen::bindGenericsFromTypePair(std::unique_ptr<lesma::Value>& result,
     }
     auto declParams = declared->getParams();
     auto actualFields = actual->getFields();
+    if (!declParams.empty() && declParams.back()->isSpread() && !actual->endsInPackSpread()) {
+      // `func(S, A...) -> R` for `func(*Account, int) -> int`: S, then A = `(int)`.
+      size_t const fixed = declParams.size() - 1U;
+      if (actualFields.size() < fixed) {
+        conflict();
+        return;
+      }
+      std::vector<lesma::Type*> rest;
+      for (size_t i = 0; i < actualFields.size(); ++i) {
+        if (i < fixed) {
+          bindGenericsFromTypePair(result, declParams[i], actualFields[i]->type, genericNameSet,
+                                   env, bindingConflict);
+        } else {
+          rest.push_back(actualFields[i]->type);
+        }
+      }
+      lesma::Type* tuple = cacheType(TypeUtils::makePackTuple(rest));
+      if (auto [it, inserted] = env.try_emplace(declParams.back()->getLookupName(), tuple);
+          !inserted && !it->second->isEqual(tuple)) {
+        conflict();
+      }
+      return;
+    }
     for (size_t i = 0; i < declParams.size() && i < actualFields.size(); ++i) {
       bindGenericsFromTypePair(result, declParams[i], actualFields[i]->type, genericNameSet, env,
                                bindingConflict);
