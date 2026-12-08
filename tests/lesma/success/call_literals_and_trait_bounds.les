@@ -1,0 +1,121 @@
+// Overload resolution and literal typing fixed with the json rewrite:
+// - a literal argument takes a parameter's type also when later parameters have defaults, and a
+//   constructor's parameter type (`Box([1, "x"])`);
+// - a generic overload whose trait bound the argument's type does not declare is not chosen;
+// - `[]=` gives a list or dict literal its value parameter's type;
+// - a `match` subject is not checked against what the match is expected to give;
+// - an expression-bodied lambda converts its value to the declared result type.
+type Value = null | int | str | list<Value> | dict<str, Value>
+
+trait Named<T> {
+  func name() -> str
+}
+
+class Thing impl Named<Thing> {
+  func new() {}
+
+  func name() -> str {
+    return "thing"
+  }
+}
+
+class Box {
+  var value: Value
+
+  func new(value: Value = null) {
+    self.value = value
+  }
+
+  func operator []=(key: str, item: Value) {
+    let v = self.value
+    if v is dict<str, Value> {
+      var members: dict<str, Value> = v
+      members[key] = item
+    }
+  }
+}
+
+func describe(value: Value, prefix: str = "") -> str {
+  return "${prefix}value${size(value) * 0}"
+}
+
+func describe<T: Named>(value: T, prefix: str = "") -> str {
+  return prefix + value.name()
+}
+
+func size(value: Value) -> int {
+  if value is list<Value> {
+    return value.len()
+  }
+  if value is dict<str, Value> {
+    return value.len()
+  }
+  return 0
+}
+
+if describe([1, "x"]) != "value0" or describe({"a": 1}, "> ") != "> value0" {
+  exit(1)
+}
+if describe(Thing()) != "thing" {
+  exit(2)
+}
+let box = Box([1, "x", null])
+if size(box.value) != 3 {
+  exit(3)
+}
+var bag = Box({"a": 1})
+bag["list"] = [1, "two"]
+bag["dict"] = {"k": "v", "n": 2}
+if size(bag.value) != 3 {
+  exit(4)
+}
+
+func parse(text: str) -> Result<str, int> {
+  if text == "" {
+    return Result<str, int>.Err(1)
+  }
+  return Result<str, int>.Ok(text)
+}
+
+trait Decodable<T> {
+  static func decode(text: str) -> Result<T, int>
+}
+
+class Word impl Decodable<Word> {
+  var text: str
+
+  func new(text: str) {
+    self.text = text
+  }
+
+  static func decode(text: str) -> Result<Word, int> {
+    return Result<Word, int>.Ok(Word(text))
+  }
+}
+
+func decodeAs<T: Decodable>(text: str) -> Result<T, int> {
+  // The subject is a `Result<str, int>`, not the `Result<T, int>` this function returns.
+  return match parse(text) {
+    Ok(checked) => T.decode(checked)
+    Err(code) => Result<T, int>.Err(code)
+  }
+}
+
+match decodeAs<Word>("hi") {
+  Ok(word) => {
+    if word.text != "hi" {
+      exit(5)
+    }
+  }
+  Err(_) => exit(6)
+}
+
+let wrap: func(str) -> Value = func(text: str) -> Value => text
+let wrapped = wrap("x")
+if wrapped is not str or wrapped != "x" {
+  exit(7)
+}
+let widen: func(int32) -> int = func(n: int32) -> int => n
+if widen(2) != 2 {
+  exit(8)
+}

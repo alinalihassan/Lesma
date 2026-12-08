@@ -2,10 +2,9 @@
 import "reexport/stdlib_api.les" as lib
 from "reexport/stdlib_api.les" import Option, OptionKind
 
-let parsed = lib.Json.parse("[1, 2]")
-match parsed {
-  Ok(root) => print("ok")
-  Err(e) => print("err")
+let doc = lib.Json("text")
+if doc.asStr() != "text" or doc.str() != "\"text\"" {
+  exit(1)
 }
 let o = Option("renamed")
 print(o.label())

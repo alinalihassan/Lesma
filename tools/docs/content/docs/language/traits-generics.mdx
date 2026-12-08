@@ -5,7 +5,7 @@ description: Traits and impl, generic functions and classes, trait bounds, and t
 
 A trait names a set of methods that several classes provide, so code can work with any of them.
 Generics let one function or class work with many types. This page covers both, how they combine
-through bounds, and the built-in traits (`Display`, `Iterable`, `Iterator`, `Serializable`) that
+through bounds, and the built-in traits (`Display`, `Iterable`, `Iterator`, `JsonConvertible`) that
 plug your classes into string interpolation, `for` loops and JSON.
 
 ## Traits
@@ -369,15 +369,15 @@ Error: Type Dog does not declare impl Named
 
 ## Built-in traits
 
-The prelude declares these traits, available without an import (except `Serializable`, which comes
-from the `json` module):
+The prelude declares these traits, available without an import (except `JsonConvertible`, which
+comes from the `json` module):
 
 | Trait | Methods | What it enables |
 |-------|---------|-----------------|
 | `Display` | `func str() -> str` | `print(x)`, `"${x}"`, and printing lists of `x` |
 | `Iterable<T>` | `func iter() -> Iterator<T>` | `for item in x` |
 | `Iterator<T>` | `func next() -> T?` | Produces the values of a `for` loop, `null` at the end |
-| `Serializable<T>` (`json`) | `static func decode(value: JsonValue) -> Result<T, JsonErr>`, `func encode() -> Result<JsonValue, JsonErr>` | `Json.parse<T>`, `Json.stringify`, `Json.read<T>`, `Json.write` |
+| `JsonConvertible<T>` (`json`) | `static func fromJson(value: Json) -> Result<T, JsonError>`, `func toJson() -> Json` | `json.decode<T>`, `json.encode`, `json.decodeFile<T>`, `json.writeFile` |
 
 ### Display
 
@@ -463,41 +463,42 @@ for song in p {
 }
 ```
 
-### Serializable
+### JsonConvertible
 
-The [`json` module](/docs/guides/json) reads and writes classes that implement `Serializable<T>`:
-`decode` builds an object from a parsed JSON value and `encode` turns one into a JSON value.
+The [`json` module](/docs/guides/json) reads and writes classes that implement
+`JsonConvertible<T>`: `fromJson` builds an object from a JSON value and `toJson` turns one into a
+JSON value. `@derive(Json)` writes both from the fields; implement them yourself for another shape:
 
 ```les
-from json import Json, JsonErr, JsonValue, Serializable
+import json
+from json import Json, JsonConvertible, JsonError
 
-class User impl Serializable<User> {
+// A user is written as "name:age".
+class User impl JsonConvertible<User> {
   var name: str
   var age: int
 
-  static func decode(value: JsonValue) -> Result<User, JsonErr> {
-    if value is not dict<str, JsonValue> {
-      return Err(JsonErr("expected an object"))
-    }
-    let name = value["name"]
-    let age = value["age"]
-    if name is not str or age is not int {
-      return Err(JsonErr("expected name and age"))
-    }
-    return Ok(User(name, age))
+  func new(name: str, age: int) {
+    self.name = name
+    self.age = age
   }
 
-  func encode() -> Result<JsonValue, JsonErr> {
-    return Ok({"name": self.name, "age": self.age})
+  static func fromJson(value: Json) -> Result<User, JsonError> {
+    let parts = (value.asStr() ?? "").split(":")
+    if parts.len() != 2 {
+      return Result<User, JsonError>.Err(JsonError("expected \"name:age\""))
+    }
+    return Result<User, JsonError>.Ok(User(parts[0], parts[1].parseInt() ?? 0))
+  }
+
+  func toJson() -> Json {
+    return Json("${self.name}:${self.age}")
   }
 }
 
-match Json.stringify(User("Ada", 36)) {
-  Ok(text) => print(text)
-  Err(e) => print("error: ${e}")
-}
+print(json.encode([User("Ada", 36).toJson().value]))
 
-match Json.parse<User>("{\"name\": \"Alan\", \"age\": 41}") {
+match json.decode<User>("\"Alan:41\"") {
   Ok(user) => print("${user.name} is ${user.age}")
   Err(e) => print("error: ${e}")
 }

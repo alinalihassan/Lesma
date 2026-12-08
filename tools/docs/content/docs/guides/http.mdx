@@ -70,8 +70,8 @@ A `HEAD` request is answered by the `GET` route when there is no `HEAD` route, w
 | `header(name)`, `headers()` | headers, case-insensitive (`headers()` has lowercase names) |
 | `cookie(name)`, `cookies()` | cookies from the `Cookie` header |
 | `text()`, `bytes()` | the body |
-| `json()` | the body parsed as JSON (`Result<JsonRoot, JsonErr>`) |
-| `jsonAs<T>()` | the body decoded into a `Serializable` class |
+| `json()` | the body parsed as JSON (`Result<Json, JsonError>`) |
+| `json<T>()` | the body decoded into a `@derive(Json)` class (`Result<T, JsonError>`) |
 
 ## Responses
 
@@ -79,20 +79,30 @@ The `Context` builds responses, adding the headers and status set on it:
 
 ```les
 from http import App, Context, Response
-from json import JsonValue
+
+@derive(Json)
+class User {
+  var name: str
+  var admin: bool = false
+}
 
 let app = App()
 app.get("/user", func(c: Context) -> Response {
-  var user: dict<str, JsonValue> = {}
-  user["name"] = "Ada"
   c.header("Cache-Control", "no-store")
-  return c.json(user)
+  return c.json({"name": "Ada", "roles": ["admin"]})
+})
+app.post("/users", func(c: Context) -> Response {
+  return match c.req.json<User>() {
+    Ok(user) => c.json(user, 201)
+    Err(err) => c.text("bad request: ${err}", 400)
+  }
 })
 app.get("/old", func(c: Context) -> Response => c.redirect("/user", 301))
 
 let res = app.request("/user")
-print(res.body)                                // {"name":"Ada"}
+print(res.body)                                // {"name":"Ada","roles":["admin"]}
 print(res.getHeader("cache-control") ?? "")    // no-store
+print(app.request("/users", "POST", "{\"name\": \"Grace\"}").body)    // {"name":"Grace","admin":false}
 print(app.request("/old").status)              // 301
 ```
 
@@ -100,7 +110,7 @@ print(app.request("/old").status)              // 301
 | --- | --- |
 | `c.text(body, status)` | `text/plain` |
 | `c.html(body, status)` | `text/html` |
-| `c.json(value, status)` | JSON from a `dict<str, JsonValue>`, a `list<JsonValue>`, a `JsonRoot` or a `Serializable` |
+| `c.json(value, status)` | JSON from a literal (`c.json({"ok": true})`), a `Json`, or a `@derive(Json)` object |
 | `c.jsonRaw(body, status)` | an already-encoded JSON string |
 | `c.body(data, status, contentType)`, `c.bytes(data, status, contentType)` | any content type |
 | `c.redirect(location, status)` | a redirect (302 unless given) |

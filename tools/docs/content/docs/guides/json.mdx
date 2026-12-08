@@ -1,299 +1,208 @@
 ---
 title: JSON
-description: Parse JSON text, read values out of it, build and write JSON, and convert your own classes with Serializable.
+description: Parse JSON and read values out of it, build and write JSON, and convert your own classes with @derive(Json).
 ---
 
-The `json` module reads and writes JSON. This page shows how to parse text into Lesma values, get typed values back out of them, produce JSON text, read and write JSON files, and convert your own classes to and from JSON.
+The `json` module reads and writes JSON. This page covers parsing text and reading what you need from it, building and writing JSON, and turning your own classes into JSON and back.
 
-Import the names you use from the module:
+## Parsing and reading
+
+`json.parse(text)` gives you a `Json` value. Index it with `[key]` and `[index]`, then ask for the type you expect with `asStr()`, `asInt()`, `asFloat()` or `asBool()`:
 
 ```les
+import json
+
+let text = "{\"name\": \"Lesma\", \"stars\": 42, \"owner\": {\"login\": \"ada\"}, \"tags\": [\"llvm\", \"compiler\"]}"
+
+match json.parse(text) {
+  Ok(repo) => {
+    print(repo["name"].asStr() ?? "unnamed")
+    print(repo["stars"].asInt() ?? 0)
+    print(repo["owner"]["login"].asStr() ?? "nobody")
+    for tag in repo["tags"].asList() {
+      print(tag.asStr() ?? "")
+    }
+    print(repo["license"]["name"].asStr() ?? "no license")
+  }
+  Err(err) => print(err)
+}
+```
+
+Reading never ends the program. A missing key, an index past the end, or a value of another type gives `null` at the end of the chain, so `?? fallback` covers every way the input can differ from what you expect.
+
+| Method | Gives |
+| --- | --- |
+| `value[key]`, `value[index]` | the member or element; a missing value when there is none |
+| `asStr()`, `asInt()`, `asFloat()`, `asBool()` | the value, or `null` when it is something else (`asFloat()` accepts integers too) |
+| `asList()` | the elements of an array as `list<Json>`; empty for anything else |
+| `asDict()` | the members of an object as `dict<str, Json>`; empty for anything else |
+| `keys()`, `has(key)`, `len()` | an object's member names, whether it has one, and the size of an array or object |
+| `isNull()`, `isMissing()`, `isObject()`, `isArray()` | what the value is (`isMissing()`: the key or index was not there) |
+| `value` | the value itself, a `JsonValue` |
+
+A JSON object keeps its keys in order, an integer without a fraction or exponent is an `int` and any other number a `float`. The text may be any JSON value, not only an object or an array.
+
+## Errors
+
+When the text is not JSON, `json.parse` gives a `JsonError` that says what is wrong and where:
+
+```les
+import json
+
+for text in ["{\"a\": 1,}", "[1, 2", "{\n  \"a\": tru\n}"] {
+  match json.parse(text) {
+    Ok(_) => print("ok")
+    Err(err) => print(err)
+  }
+}
+```
+
+A `JsonError` has its `message`, plus the `line` and `column` for text that is not JSON, or the `path` for a value that does not fit a class (see below).
+
+## Building and writing JSON
+
+`Json(...)` takes a literal of any JSON shape. `print` writes it on one line, `pretty()` with each value on its own line, and `json.encode(value)` gives the text:
+
+```les
+import json
 from json import Json
 
-match Json.parse("[1, 2, 3]") {
-  Result.Ok(_) => print("valid JSON")
-  Result.Err(err) => print(err)
-}
+var user = Json({"name": "Ada", "tags": ["admin", 1], "active": true, "manager": null})
+user["team"] = "compilers"
+print(user)
+print(user.pretty())
+print(json.encode([1, 2.5, "three"]))
 ```
 
-## How JSON values look in Lesma
+`value[key] = x` sets a member and `push(x)` appends to an array; a `Json()` without a value becomes the object or array you use it as. Strings are escaped as JSON needs (`\n`, `\"`, `\u0001`), a float is written as the shortest text that reads back as the same number, and `nan` and the infinities, which JSON cannot spell, are written as `null`.
 
-A parsed JSON value is a `JsonValue`, a union of the types JSON can hold:
+`JsonValue` is the type of what a `Json` holds: `null | bool | int | float | str | list<JsonValue> | dict<str, JsonValue>`. A function that takes a `JsonValue`, like `json.encode` or the HTTP modules' `json(...)`, takes a literal directly.
 
-```les nocheck
-type JsonValue = null | bool | int | float | str | list<JsonValue> | dict<str, JsonValue>
-```
+## Your own classes
 
-A JSON object becomes a `dict<str, JsonValue>`, an array a `list<JsonValue>`, a number an `int` when it has no fraction or exponent and a `float` otherwise. An integer outside the `int` range becomes the nearest `int` (the largest or the smallest), and a float is the nearest one to the number written. To use a value, check its type with `is`; inside the `if`, the compiler treats it as that type.
-
-Every operation that can fail returns a `Result`: `Result.Ok(value)` on success, `Result.Err(err)` with a `JsonErr` otherwise. A `JsonErr` prints as its message. Handle both with `match`, or use `unwrapOr(fallback)` when a default value will do.
-
-## Parsing
-
-`Json.parseObject(text)` parses text whose top level is an object and gives you a `dict<str, JsonValue>`. Read the fields with `get`, which returns `null` for a missing key, and check each one's type:
+Put `@derive(Json)` on a class to convert it. `json.decode<T>(text)` checks the text has every field with the right type, and `json.encode(value)` writes it:
 
 ```les
-from json import Json, JsonValue
+import json
 
-let text = "{\"name\": \"Lesma\", \"stars\": 42, \"tags\": [\"llvm\", \"compiler\"]}"
+@derive(Json)
+class Owner {
+  var login: str
+}
 
-match Json.parseObject(text) {
-  Result.Ok(project) => {
-    let name = project.get("name")
-    if name is str {
-      print("name: ${name}")
-    }
-    let stars = project.get("stars")
-    if stars is int {
-      print("stars after one more: ${stars + 1}")
-    }
-    let tags = project.get("tags")
-    if tags is list<JsonValue> {
-      for tag in tags {
-        if tag is str {
-          print("tag: ${tag}")
-        }
-      }
-    }
-    print(project.has("license"))
+@derive(Json)
+class Repo {
+  var name: str
+  var stars: int
+  var owner: Owner
+  var tags: list<str>
+  var license: str? = null
+  var archived: bool = false
+}
+
+let text = "{\"name\": \"lesma\", \"stars\": 42, \"owner\": {\"login\": \"ada\"}, \"tags\": [\"llvm\"]}"
+match json.decode<Repo>(text) {
+  Ok(repo) => {
+    print("${repo.name} by ${repo.owner.login}, ${repo.stars} stars")
+    print(json.encode(repo))
   }
-  Result.Err(err) => print("invalid JSON: ${err}")
+  Err(err) => print(err)
+}
+
+match json.decode<Repo>("{\"name\": \"lesma\", \"stars\": \"many\", \"owner\": {}, \"tags\": []}") {
+  Ok(_) => print("decoded")
+  Err(err) => print(err)
 }
 ```
 
-<Callout type="warn">
-Indexing a dict with a key it does not have, `project["license"]`, ends the program with `Key not found in dict`. Read fields of parsed JSON with `get`, `getOr` or `has`, since the input decides which keys exist.
-</Callout>
+A key may be missing when its field has a default value (the field keeps it) or an optional type (it is `null`). An error names the first field that does not fit, with its path: `owner.login`, `tags[2]`.
 
-`Json.parseArray(text)` does the same for a top-level array and gives you a `list<JsonValue>`. `Json.parse(text)` accepts either and returns a `JsonRoot` (an object or an array) for you to check:
+Fields can be `bool`, `int`, `float`, `str`, another `@derive(Json)` class, `Json` or `JsonValue` (taken as they are), and `list<T>`, `dict<str, T>` and `T?` of those. A class with `@derive(Json)` still gets its usual constructor: `Owner("ada")` above.
+
+To give a class another JSON shape, implement `JsonConvertible<T>` yourself with a static `fromJson` and a `toJson`, and it works with `json.decode` and `json.encode` the same way:
 
 ```les
-from json import Json, JsonValue
+import json
+from json import Json, JsonConvertible, JsonError
 
-match Json.parseArray("[3, 1.5, \"x\", null]") {
-  Result.Ok(items) => {
-    for item in items {
-      if item is int {
-        print("int ${item}")
-      } else if item is float {
-        print("float ${item}")
-      } else if item is str {
-        print("string ${item}")
-      } else if item is null {
-        print("null")
-      }
-    }
+// A point is written as [x, y].
+class Point impl JsonConvertible<Point> {
+  var x: int
+  var y: int
+
+  func new(x: int, y: int) {
+    self.x = x
+    self.y = y
   }
-  Result.Err(err) => print(err)
+
+  static func fromJson(value: Json) -> Result<Point, JsonError> {
+    let x = value[0].asInt()
+    let y = value[1].asInt()
+    if x is null or y is null {
+      return Result<Point, JsonError>.Err(JsonError("a point is [x, y]"))
+    }
+    return Result<Point, JsonError>.Ok(Point(x, y))
+  }
+
+  func toJson() -> Json {
+    return Json([self.x, self.y])
+  }
 }
 
-match Json.parse("{\"ok\": true}") {
-  Result.Ok(root) => {
-    if root is dict<str, JsonValue> {
-      print("an object with ${root.len()} key")
-    } else {
-      print("an array")
-    }
-  }
-  Result.Err(err) => print(err)
+print(json.encode(Point(3, 4)))
+match json.decode<Point>("[1, 2]") {
+  Ok(point) => print(point.x + point.y)
+  Err(err) => print(err)
 }
 ```
 
-Strings may use every JSON escape. `\uXXXX` becomes the character's UTF-8 bytes, and a surrogate pair such as `\ud83d\ude00` is one character:
+## Files
 
 ```les
+import json
 from json import Json
 
-match Json.parseArray("[\"caf\\u00e9\", \"\\ud83d\\ude00\", \"tab\\tstop\"]") {
-  Result.Ok(items) => {
-    for item in items {
-      if item is str {
-        print(item)
-      }
-    }
-  }
-  Result.Err(err) => print(err)
-}
-```
-
-A surrogate without its other half becomes `�` (U+FFFD), since it has no UTF-8 form. `\u0000` reads as a 0 byte, and writing a string turns a 0 byte back into `\u0000`.
-
-## Parse errors
-
-Invalid input gives a `JsonErr` that says what was wrong and at which byte:
-
-```les
-from json import Json
-
-let inputs = ["{\"a\": 1,}", "[1, 2", "[01]", "true", "{\"a\": 1}"]
-for text in inputs {
-  match Json.parse(text) {
-    Result.Ok(_) => print("ok")
-    Result.Err(err) => print(err)
-  }
-}
-match Json.parseArray("{}") {
-  Result.Ok(_) => print("ok")
-  Result.Err(err) => print(err)
-}
-```
-
-The top level must be an object or an array: a bare `true` or `42` is rejected.
-
-## Producing JSON
-
-Build a `dict<str, JsonValue>` or a `list<JsonValue>` and pass it to `Json.stringify`, which returns the JSON text. Write the type on the variable, so the literal's values are stored as `JsonValue`s; values can be nested literals:
-
-```les
-from json import Json, JsonValue
-
-let project: dict<str, JsonValue> = {
-  "name": "Lesma",
-  "stars": 42,
-  "ratio": 0.5,
-  "active": true,
-  "license": null,
-  "tags": ["llvm", "compiler"],
-  "owner": {"name": "Ada"},
+@derive(Json)
+class Settings {
+  var theme: str
+  var fontSize: int = 14
 }
 
-match Json.stringify(project) {
-  Result.Ok(text) => print(text)
-  Result.Err(err) => print(err)
+let error = json.writeFile("settings.json", Settings("dark"), 2)
+if error is not null {
+  print(error)
 }
-```
-
-Keys keep their insertion order, and the output is compact, with no spaces or line breaks. Quotes, backslashes and control characters inside strings are escaped (`\n`, `\t`, `\u001b`); other characters are written as they are. A float is written as the shortest text that reads back as the same number, so `3.14159265` stays `3.14159265`. `nan` and the infinities have no JSON spelling: writing one gives an error.
-
-Pass a number of spaces as a second argument to put each value on its own line, indented by its depth:
-
-```les
-from json import Json, JsonValue
-
-let config: dict<str, JsonValue> = {"name": "demo", "ports": [8080, 8081], "debug": false}
-print(Json.stringify(config, 2).unwrapOr("{}"))
-```
-
-`Json.write(path, value, indent)` takes the same argument.
-
-To build JSON step by step, start from an empty dict and assign the fields:
-
-```les
-from json import Json, JsonValue
-
-var scores: list<JsonValue> = []
-for score in [90, 85, 77] {
-  scores.push(score)
+match json.decodeFile<Settings>("settings.json") {
+  Ok(settings) => print("${settings.theme} ${settings.fontSize}")
+  Err(err) => print(err)
 }
-
-var report: dict<str, JsonValue> = {}
-report["student"] = "Alan"
-report["scores"] = scores
-print(Json.stringify(report).unwrapOr("{}"))
-```
-
-## Reading and writing JSON files
-
-`Json.write(path, value)` stringifies a value and writes it to a file. `Json.read(path)`, `Json.readObject(path)` and `Json.readArray(path)` read a file and parse it, like their `parse` counterparts. A file that cannot be read gives an error:
-
-```les
-from json import Json, JsonValue
-
-let settings: dict<str, JsonValue> = {"theme": "dark", "fontSize": 14}
-match Json.write("settings.json", settings) {
-  Result.Ok(_) => print("saved")
-  Result.Err(err) => print(err)
+match json.readFile("missing.json") {
+  Ok(_) => print("found")
+  Err(err) => print(err)
 }
-
-match Json.readObject("settings.json") {
-  Result.Ok(loaded) => {
-    let size = loaded.get("fontSize")
-    if size is int {
-      print("font size: ${size}")
-    }
-  }
-  Result.Err(err) => print(err)
-}
-
-match Json.read("missing.json") {
-  Result.Ok(_) => print("found")
-  Result.Err(err) => print(err)
-}
-
 file("settings.json").delete()
 ```
 
-## Converting your own classes
-
-Checking every field by hand gets repetitive. Implement the `Serializable<T>` trait on a class to put that code in one place: a static `decode` that builds the class from a `JsonValue`, and an `encode` that turns it back into one. The class then works with `Json.parse<T>`, `Json.stringify`, `Json.read<T>` and `Json.write`:
-
-```les
-from json import Json, JsonErr, JsonValue, Serializable
-
-class User impl Serializable<User> {
-  var name: str
-  var age: int
-
-  func new(name: str, age: int) {
-    self.name = name
-    self.age = age
-  }
-
-  static func decode(value: JsonValue) -> Result<User, JsonErr> {
-    if value is not dict<str, JsonValue> {
-      return Result.Err(JsonErr("a user is an object"))
-    }
-    let name = value.get("name")
-    let age = value.get("age")
-    if name is not str or age is not int {
-      return Result.Err(JsonErr("a user needs a name and an age"))
-    }
-    return Result.Ok(User(name, age))
-  }
-
-  func encode() -> Result<JsonValue, JsonErr> {
-    let out: dict<str, JsonValue> = {"name": self.name, "age": self.age}
-    return Result.Ok(out)
-  }
-}
-
-match Json.parse<User>("{\"name\": \"Ada\", \"age\": 36}") {
-  Result.Ok(user) => print("${user.name} is ${user.age}")
-  Result.Err(err) => print(err)
-}
-
-match Json.parse<User>("{\"name\": \"Ada\"}") {
-  Result.Ok(user) => print(user.name)
-  Result.Err(err) => print(err)
-}
-
-print(Json.stringify(User("Alan", 41)).unwrapOr("error"))
-```
-
-`JsonErr(message)` creates an error with your own message, which is what callers see when decoding fails.
+`json.writeFile` returns the error, or `null` once the file is written.
 
 ## API summary
 
 | Function | Result |
 | --- | --- |
-| `Json.parse(text)` | `Result<JsonRoot, JsonErr>`: an object or array |
-| `Json.parseObject(text)` | `Result<dict<str, JsonValue>, JsonErr>` |
-| `Json.parseArray(text)` | `Result<list<JsonValue>, JsonErr>` |
-| `Json.parse<T>(text)` | `Result<T, JsonErr>` through `T.decode` |
-| `Json.stringify(value)` | `Result<str, JsonErr>` for a dict, a list, a `JsonRoot` or a `Serializable` |
-| `Json.stringify(value, indent)` | The same, one value per line, indented by `indent` spaces per level |
-| `Json.read(path)`, `Json.readObject(path)`, `Json.readArray(path)`, `Json.read<T>(path)` | Like the `parse` functions, reading the text from a file |
-| `Json.write(path, value)`, `Json.write(path, value, indent)` | `Result<bool, JsonErr>`: stringifies `value` and writes it to `path` |
+| `json.parse(text)` | `Result<Json, JsonError>` |
+| `json.decode<T>(text)` | `Result<T, JsonError>` for a `@derive(Json)` (or `JsonConvertible`) class |
+| `json.encode(value, indent)` | `str`, for a `Json`, a `JsonValue` or a class; `indent` > 0 puts one value per line |
+| `json.readFile(path)`, `json.decodeFile<T>(path)` | like `parse` and `decode`, from a file |
+| `json.writeFile(path, value, indent)` | `JsonError?`: `null` once written |
 
 | Type | What it is |
 | --- | --- |
+| `Json` | A JSON value to read, change and write |
 | `JsonValue` | `null \| bool \| int \| float \| str \| list<JsonValue> \| dict<str, JsonValue>` |
-| `JsonRoot` | `dict<str, JsonValue> \| list<JsonValue>` |
-| `JsonErr` | An error message; `JsonErr(message)` creates one |
-| `Serializable<T>` | Trait with `static func decode(value: JsonValue) -> Result<T, JsonErr>` and `func encode() -> Result<JsonValue, JsonErr>` |
+| `JsonError` | `message`, and `line`/`column` or `path` |
+| `JsonConvertible<T>` | `static func fromJson(value: Json) -> Result<T, JsonError>` and `func toJson() -> Json` |
 
 ## See also
 
-- [Lists and Dicts](/docs/guides/collections) for `get`, `has` and the other methods you use on parsed objects.
-- [Enums](/docs/language/enums) for `Result` and `match`.
-- [Files](/docs/guides/working-with-files) for reading and writing plain text.
+- [HTTP Server](/docs/guides/http) and [HTTP Requests](/docs/guides/requests) for JSON in requests and responses.
+- [Decorators](/docs/language/decorators) for `@derive`.

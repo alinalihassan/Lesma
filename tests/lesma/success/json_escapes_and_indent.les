@@ -1,6 +1,7 @@
 // Every JSON string escape parses (\uXXXX and surrogate pairs to UTF-8, \b, \f); writing escapes
-// control characters, keeps other UTF-8, writes floats in full and rejects nan and infinity;
+// control characters, keeps other UTF-8, writes floats in full, and nan and infinity as null;
 // `indent` puts each value on its own line.
+import json
 from json import Json, JsonValue
 
 func check(got: str, want: str, code: int) {
@@ -11,40 +12,21 @@ func check(got: str, want: str, code: int) {
 }
 
 func firstString(text: str, code: int) -> str {
-  let items = match Json.parseArray(text) {
-    Result.Ok(parsed) => parsed
+  return match json.parse(text) {
+    Result.Ok(parsed) => parsed[0].asStr() ?? "<not a string>"
     Result.Err(err) => {
       print("check ${code} failed: ${err}")
       exit(code)
-      return ""
     }
   }
-  let item = items[0]
-  if item is str {
-    return item
-  }
-  exit(code)
-  return ""
 }
 
 func parseError(text: str, code: int) -> str {
-  return match Json.parseArray(text) {
+  return match json.parse(text) {
     Result.Ok(_) => {
       exit(code)
-      return ""
     }
     Result.Err(err) => "${err}"
-  }
-}
-
-func written(value: list<JsonValue>, code: int) -> str {
-  return match Json.stringify(value) {
-    Result.Ok(text) => text
-    Result.Err(err) => {
-      print("check ${code} failed: ${err}")
-      exit(code)
-      return ""
-    }
   }
 }
 
@@ -58,34 +40,26 @@ if face.len() != 4 or face.byteAt(0) != 0xF0 or face.byteAt(3) != 0x80 {
 check(firstString("[\"\\ud800x\"]", 7), "${chr(0xEF)}${chr(0xBF)}${chr(0xBD)}x", 8)
 check(firstString("[\"a\\bb\\fc\\/\"]", 9), "a${chr(8)}b${chr(12)}c/", 10)
 check(firstString("[\"\\u0041\\\"\\\\\"]", 11), "A\"\\", 12)
-check(parseError("[\"\\x\"]", 13), "Invalid escape '\\x' at byte 2", 14)
-check(parseError("[\"\\u12G4\"]", 15), "Invalid \\u escape at byte 2", 16)
+check(parseError("[\"\\x\"]", 13), "line 1, column 3: invalid escape '\\x'", 14)
+check(parseError("[\"\\u12G4\"]", 15), "line 1, column 3: invalid \\u escape", 16)
 let nul = firstString("[\"a\\u0000b\"]", 17)
 if nul.len() != 3 or nul.byteAt(1) != 0 or nul != "a\0b" {
   exit(18)
 }
-check(parseError("[\"a\nb\"]", 19), "Unescaped control character in string at byte 3", 20)
+check(parseError("[\"a\nb\"]", 19), "line 1, column 4: unescaped control character in string", 20)
 
 let texts: list<JsonValue> = ["${chr(1)}\t\n\"\\${chr(8)}${chr(12)}${chr(31)}", cafe, face]
-let encoded = written(texts, 21)
+let encoded = json.encode(texts)
 check(encoded, "[\"\\u0001\\t\\n\\\"\\\\\\b\\f\\u001f\",\"café\",\"${face}\"]", 22)
-match Json.parseArray(encoded) {
-  Result.Ok(back) => check(written(back, 23), encoded, 24)
+match json.parse(encoded) {
+  Result.Ok(back) => check(back.str(), encoded, 24)
   Result.Err(_) => exit(25)
 }
 
 let numbers: list<JsonValue> = [3.14159265, 0.1 + 0.2, 1e-7, 2.0, 1e300]
-check(written(numbers, 26), "[3.14159265,0.30000000000000004,1e-07,2,1e+300]", 27)
-let notFinite: list<JsonValue> = [1.0 / 0.0]
-match Json.stringify(notFinite) {
-  Result.Ok(_) => exit(28)
-  Result.Err(err) => check("${err}", "Cannot write inf as JSON", 29)
-}
-let notANumber: list<JsonValue> = [0.0 / 0.0]
-match Json.stringify(notANumber) {
-  Result.Ok(_) => exit(30)
-  Result.Err(err) => check("${err}", "Cannot write nan as JSON", 31)
-}
+check(json.encode(numbers), "[3.14159265,0.30000000000000004,1e-07,2,1e+300]", 27)
+let notFinite: list<JsonValue> = [1.0 / 0.0, 0.0 / 0.0, -1.0 / 0.0]
+check(json.encode(notFinite), "[null,null,null]", 29)
 
 let doc: dict<str, JsonValue> = {
   "name": "Ada",
@@ -95,14 +69,14 @@ let doc: dict<str, JsonValue> = {
   "inner": {"ok": true},
 }
 check(
-  Json.stringify(doc, 2).unwrapOr("?"),
+  json.encode(doc, 2),
   "{\n  \"name\": \"Ada\",\n  \"tags\": [\n    \"a\",\n    1\n  ],\n  \"empty\": [],\n  \"none\": {},\n  \"inner\": {\n    \"ok\": true\n  }\n}",
   32,
 )
 check(
-  Json.stringify(doc).unwrapOr("?"),
+  Json(doc).str(),
   "{\"name\":\"Ada\",\"tags\":[\"a\",1],\"empty\":[],\"none\":{},\"inner\":{\"ok\":true}}",
   33,
 )
 let flat: list<JsonValue> = [1, [2]]
-check(Json.stringify(flat, 1).unwrapOr("?"), "[\n 1,\n [\n  2\n ]\n]", 34)
+check(Json(flat).pretty(1), "[\n 1,\n [\n  2\n ]\n]", 34)

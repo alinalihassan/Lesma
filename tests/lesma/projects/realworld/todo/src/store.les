@@ -1,28 +1,13 @@
 import fs
-from json import Json, JsonValue
+import json
+from json import Json
 
+@derive(Json)
 export class Item {
   let id: int
   let text: str
   let priority: int
   var done: bool
-
-  func toJson() -> JsonValue {
-    let out: dict<str, JsonValue> = {
-      "id": self.id,
-      "text": self.text,
-      "priority": self.priority,
-      "done": self.done,
-    }
-    return out
-  }
-}
-
-func intOf(value: JsonValue?, fallback: int) -> int {
-  if value is int {
-    return value
-  }
-  return fallback
 }
 
 // The list, kept as a JSON file.
@@ -39,18 +24,14 @@ export class Store {
     if not fs.exists(self.path) {
       return null
     }
-    return match Json.readArray(self.path) {
+    return match json.readFile(self.path) {
       Err(error) => "${self.path}: ${error}"
       Ok(entries) => {
-        for entry in entries {
-          if entry is dict<str, JsonValue> {
-            let text = entry.get("text")
-            let done = entry.get("done")
-            if text is str and done is bool {
-              self.items.push(
-                Item(intOf(entry.get("id"), 0), text, intOf(entry.get("priority"), 2), done)
-              )
-            }
+        // An entry that is not an item is skipped.
+        for entry in entries.asList() {
+          let item = Item.fromJson(entry).unwrap()
+          if item is not null {
+            self.items.push(item)
           }
         }
         null
@@ -59,11 +40,11 @@ export class Store {
   }
 
   func save() -> bool {
-    let entries: list<JsonValue> = self.items.map(func(item: Item) => item.toJson())
-    return match Json.write(self.path, entries, 2) {
-      Ok(_) => true
-      Err(_) => false
+    var entries = Json([])
+    for item in self.items {
+      entries.push(item.toJson().value)
     }
+    return json.writeFile(self.path, entries, 2) is null
   }
 
   func add(text: str, priority: int) -> Item {
@@ -93,13 +74,13 @@ export class Store {
   // Open items first, then by priority, then in the order they were added.
   func sorted() -> list<Item> {
     return self.items.sorted(func(a: Item, b: Item) -> bool {
-      if a.done != b.done {
-        return b.done
-      }
-      if a.priority != b.priority {
-        return a.priority < b.priority
-      }
-      return a.id < b.id
-    })
+          if a.done != b.done {
+            return b.done
+          }
+          if a.priority != b.priority {
+            return a.priority < b.priority
+          }
+          return a.id < b.id
+        })
   }
 }

@@ -1,0 +1,12 @@
+// A field of a class type is converted by that class, which must derive Json too (or implement
+// JsonConvertible).
+class Plain {
+  var n: int = 1
+}
+
+@derive(Json)
+class Holder {
+  var plain: Plain
+}
+
+print(Holder(Plain()).toJson())

@@ -20,7 +20,8 @@ from platform import OS, Arch
 import thread
 from thread import AtomicInt, Task
 import url
-from json import Json, JsonValue, JsonRoot, JsonErr, Serializable
+import json
+from json import Json, JsonValue, JsonError, JsonConvertible
 
 func extern malloc(size: int) -> *int8
 
@@ -461,6 +462,10 @@ export class HttpError impl Display {
  * An incoming HTTP request (`c.req`). Headers and query parameters are parsed lazily so routes
  * that do not inspect them pay no allocation cost.
  */
+func parseJson(text: str) -> Result<Json, JsonError> {
+  return json.parse(text)
+}
+
 export class Request {
   /** HTTP method in uppercase, e.g. `"GET"`, `"POST"`. */
   var method: str
@@ -780,17 +785,18 @@ export class Request {
     return out
   }
 
-  /** Parses the request body as JSON (`dict<str, JsonValue>` or `list<JsonValue>`). */
-  func json() -> Result<JsonRoot, JsonErr> {
-    return Json.parse(self.bodyText)
+  /** The request body parsed as JSON. */
+  func json() -> Result<Json, JsonError> {
+    return json.parse(self.bodyText)
   }
 
-  /** Parses the request body as JSON into a `Serializable` class. */
-  func jsonAs<T: Serializable>() -> Result<T, JsonErr> {
-    let parsed = Json.parse(self.text())
-    return match parsed {
-      Ok(root) => T.decode(root as JsonValue)
-      Err(err) => Result<T, JsonErr>.Err(err)
+  /** The request body decoded into `T` (a `@derive(Json)` class). */
+  overload func json<T: JsonConvertible>() -> Result<T, JsonError> {
+    // Through a function of this module: generic code is compiled where it is used, where the
+    // `json` import is not.
+    return match parseJson(self.bodyText) {
+      Ok(doc) => T.fromJson(doc)
+      Err(err) => Result<T, JsonError>.Err(err)
     }
   }
 }
@@ -928,44 +934,19 @@ export class Response impl Display {
     return Response(body, status, "application/json; charset=utf-8")
   }
 
-  static func json(value: dict<str, JsonValue>, status: int = 200) -> Response {
-    let encoded = Json.stringify(value)
-    return match encoded {
-      Ok(text) => Response(text, status, "application/json; charset=utf-8")
-      Err(err) => Response("{\"error\":\"${err}\"}", 500, "application/json; charset=utf-8")
-    }
+  /** An `application/json` response with `value`'s text. */
+  static func json(value: Json, status: int = 200) -> Response {
+    return Response(value.str(), status, "application/json; charset=utf-8")
   }
 
-  static func json(value: list<JsonValue>, status: int = 200) -> Response {
-    let encoded = Json.stringify(value)
-    return match encoded {
-      Ok(text) => Response(text, status, "application/json; charset=utf-8")
-      Err(err) => Response("{\"error\":\"${err}\"}", 500, "application/json; charset=utf-8")
-    }
+  /** An `application/json` response from a literal: `Response.json({"ok": true})`. */
+  static func json(value: JsonValue, status: int = 200) -> Response {
+    return Response(json.encode(value), status, "application/json; charset=utf-8")
   }
 
-  static func json(value: JsonRoot, status: int = 200) -> Response {
-    let encoded = Json.stringify(value)
-    return match encoded {
-      Ok(text) => Response(text, status, "application/json; charset=utf-8")
-      Err(err) => Response("{\"error\":\"${err}\"}", 500, "application/json; charset=utf-8")
-    }
-  }
-
-  static func json<T: Serializable>(value: T, status: int = 200) -> Response {
-    let encoded = match value.encode() {
-      Ok(v) => v
-      Err(err) => {
-        return Response.jsonRaw("{\"error\":\"${err}\"}", 500)
-      }
-    }
-    if encoded is dict<str, JsonValue> {
-      return Response.json(encoded as dict<str, JsonValue>, status)
-    }
-    if encoded is list<JsonValue> {
-      return Response.json(encoded as list<JsonValue>, status)
-    }
-    return Response.jsonRaw("null", status)
+  /** An `application/json` response with a `@derive(Json)` object. */
+  static func json<T: JsonConvertible>(value: T, status: int = 200) -> Response {
+    return Response(value.toJson().str(), status, "application/json; charset=utf-8")
   }
 
   static func redirect(location: str, status: int = 302) -> Response {
@@ -1106,36 +1087,26 @@ export class Context {
     return self.applyHeaders(Response.jsonRaw(body, self.resolveStatus(status)))
   }
 
-  /** Returns an `application/json; charset=utf-8` response from a JSON object. */
-  func json(value: dict<str, JsonValue>, status: int = 0) -> Response {
+  /** Returns an `application/json; charset=utf-8` response with `value`'s text. */
+  func json(value: Json, status: int = 0) -> Response {
     return self.applyHeaders(Response.json(value, self.resolveStatus(status)))
   }
 
-  /** Returns an `application/json; charset=utf-8` response from a JSON array. */
-  func json(value: list<JsonValue>, status: int = 0) -> Response {
+  /** Returns an `application/json; charset=utf-8` response from a literal: `c.json({"ok": true})`. */
+  func json(value: JsonValue, status: int = 0) -> Response {
     return self.applyHeaders(Response.json(value, self.resolveStatus(status)))
   }
 
-  /** Returns an `application/json; charset=utf-8` response from a `JsonRoot`. */
-  func json(value: JsonRoot, status: int = 0) -> Response {
-    return self.applyHeaders(Response.json(value, self.resolveStatus(status)))
-  }
-
-  /** Returns an `application/json; charset=utf-8` response from any `Serializable` value. */
-  func json<T: Serializable>(value: T, status: int = 0) -> Response {
-    let encoded = match value.encode() {
-      Ok(v) => v
-      Err(err) => {
-        return self.jsonRaw("{\"error\":\"${err}\"}", 500)
-      }
-    }
-    if encoded is dict<str, JsonValue> {
-      return self.json(encoded as dict<str, JsonValue>, status)
-    }
-    if encoded is list<JsonValue> {
-      return self.json(encoded as list<JsonValue>, status)
-    }
-    return self.jsonRaw("null", status)
+  /** Returns an `application/json; charset=utf-8` response with a `@derive(Json)` object. */
+  func json<T: JsonConvertible>(value: T, status: int = 0) -> Response {
+    return self
+      .applyHeaders(
+        Response(
+          value.toJson().str(),
+          self.resolveStatus(status),
+          "application/json; charset=utf-8",
+        ),
+      )
   }
 
   /** Returns a response with an arbitrary body and `Content-Type`. */

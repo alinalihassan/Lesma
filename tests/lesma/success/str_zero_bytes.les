@@ -1,6 +1,7 @@
 // A `str` holds any bytes, 0 bytes included: its length is stored, not found by looking for a 0.
 import base64
 import url
+import json
 from json import Json, JsonValue
 
 func check(ok: bool, code: int) {
@@ -91,18 +92,11 @@ check(back.len() == 4 and back == "x\0y\0", 34)
 
 // JSON writes a 0 byte as \u0000 and reads it back.
 let values: list<JsonValue> = [ab]
-let written = match Json.stringify(values) {
-  Result.Ok(text) => text
-  Result.Err(_) => ""
-}
+let written = json.encode(values)
 check(written == "[\"a\\u0000b\"]", 35)
-let reparsed: list<JsonValue> = match Json.parseArray(written) {
-  Result.Ok(items) => items
-  Result.Err(_) => []
-}
+let reparsed = json.parse(written).unwrapOr(Json())
 check(reparsed.len() == 1, 36)
-let first = reparsed[0]
-check(first is str and first == ab, 37)
+check(reparsed[0].asStr() == ab, 37)
 
 // Base64 and URL decoding return every byte.
 check(base64.encode(ab) == "YQBi" and base64.decode("YQBi") == ab, 39)

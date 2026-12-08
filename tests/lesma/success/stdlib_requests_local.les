@@ -5,7 +5,6 @@ import fs
 import os
 from net import TcpListener, TcpStream
 from requests import Request, Session, Response
-from json import JsonValue
 
 func extern fork() -> int32
 
@@ -211,10 +210,7 @@ if posted.header("x-content-type") ?? "" != "text/plain" {
   exit(5)
 }
 
-var item: dict<str, JsonValue> = {}
-item["name"] = "lesma"
-item["count"] = 2
-let sentJson = requests.postJson(base + "/echo", item)
+let sentJson = requests.postJson(base + "/echo", {"name": "lesma", "count": 2})
 if sentJson.text != "{\"name\":\"lesma\",\"count\":2}"
   or sentJson.header("x-content-type") ?? "" != "application/json" {
   exit(6)
@@ -226,13 +222,12 @@ if form.text != "q=a+b&x=1%262"
   exit(7)
 }
 
-let json = requests.get(base + "/json").json()
-match json {
-  Ok(root) => {
-    if root is not dict<str, JsonValue> {
+match requests.get(base + "/json").json() {
+  Ok(doc) => {
+    if not doc.isObject() {
       exit(8)
     }
-    if root["name"] is not str or root["name"] != "Lesma" {
+    if doc["name"].asStr() != "Lesma" {
       exit(9)
     }
   }

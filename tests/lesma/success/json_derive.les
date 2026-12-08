@@ -1,0 +1,141 @@
+// `@derive(Json)`: every field shape it converts, defaults and optionals when a key is missing,
+// a class with its own constructor, the memberwise constructor of one without, and round trips.
+import json
+from json import Json, JsonValue
+
+@derive(Json)
+class Point {
+  var x: int
+  var y: int
+}
+
+@derive(Json)
+class Shape {
+  var name: str
+  var points: list<Point>
+  var grid: list<list<int>>
+  var groups: dict<str, list<Point>>
+  var scale: float = 1.0
+  var visible: bool = true
+  var label: str? = null
+  var anchor: Point? = null
+  var tags: list<str>? = null
+  var extra: Json = Json()
+  var raw: JsonValue = null
+}
+
+// A class with a constructor of its own keeps it; decoding does not need it.
+@derive(Json)
+class Account {
+  var id: int
+  var owner: str
+
+  func new(owner: str) {
+    self.id = owner.len()
+    self.owner = owner.toUpper()
+  }
+}
+
+let text = "{\"name\": \"tri\", \"points\": [{\"x\": 0, \"y\": 0}, {\"x\": 3, \"y\": 4}], \"grid\": [[1, 2], [3]], \"groups\": {\"a\": [{\"x\": 1, \"y\": 1}]}, \"label\": null, \"anchor\": {\"x\": 9, \"y\": 9}, \"extra\": {\"any\": [true]}, \"raw\": [1, \"r\"]}"
+let shape = match json.decode<Shape>(text) {
+  Ok(decoded) => decoded
+  Err(err) => {
+    print(err)
+    exit(1)
+  }
+}
+if shape.name != "tri" or shape.points.len() != 2 or shape.points[1].y != 4 {
+  exit(2)
+}
+if shape.grid[0][1] != 2 or shape.grid[1].len() != 1 or shape.groups["a"][0].x != 1 {
+  exit(3)
+}
+// Missing keys: defaults are kept, optionals are null.
+if shape.scale != 1.0 or not shape.visible or shape.label is not null or shape.tags is not null {
+  exit(4)
+}
+let anchor = shape.anchor
+if anchor is null or anchor.x != 9 {
+  exit(5)
+}
+if shape.extra["any"][0].asBool() != true {
+  exit(6)
+}
+let raw = shape.raw
+if raw is not list<JsonValue> or raw.len() != 2 {
+  exit(7)
+}
+
+// Round trip: encoding and decoding again gives the same JSON.
+let again = json.decode<Shape>(json.encode(shape)).unwrap()
+if again is null or json.encode(again) != json.encode(shape) {
+  exit(8)
+}
+let expected = "{\"name\":\"tri\",\"points\":[{\"x\":0,\"y\":0},{\"x\":3,\"y\":4}],\"grid\":[[1,2],[3]],\"groups\":{\"a\":[{\"x\":1,\"y\":1}]},\"scale\":1,\"visible\":true,\"label\":null,\"anchor\":{\"x\":9,\"y\":9},\"tags\":null,\"extra\":{\"any\":[true]},\"raw\":[1,\"r\"]}"
+if json.encode(shape) != expected {
+  print(json.encode(shape))
+  exit(9)
+}
+
+// Present values replace the defaults.
+let styled = json
+  .decode<Shape>(
+    "{\"name\": \"s\", \"points\": [], \"grid\": [], \"groups\": {}, \"scale\": 2, \"visible\": false, \"label\": \"L\", \"tags\": [\"a\"]}",
+  )
+  .unwrap()
+if styled is null or styled.scale != 2.0 or styled.visible or styled.label != "L" {
+  exit(10)
+}
+let tags = styled.tags
+if tags is null or tags[0] != "a" {
+  exit(11)
+}
+
+// The memberwise constructor of a class without one, and toJson().
+let p = Point(5, 6)
+if p.toJson()["y"].asInt() != 6 {
+  exit(12)
+}
+
+let account = Account("ada")
+if account.id != 3 or account.owner != "ADA" {
+  exit(13)
+}
+let stored = json.decode<Account>("{\"id\": 7, \"owner\": \"grace\"}").unwrap()
+if stored is null or stored.id != 7 or stored.owner != "grace" {
+  exit(14)
+}
+
+// A list of objects decodes element by element, with the path in errors.
+match json
+  .decode<Shape>("{\"name\": \"x\", \"points\": [{\"x\": 1}], \"grid\": [], \"groups\": {}}") {
+  Ok(_) => exit(15)
+  Err(err) => {
+    if err.str() != "points[0].y: is missing" {
+      print(err)
+      exit(16)
+    }
+  }
+}
+match json
+  .decode<Shape>("{\"name\": \"x\", \"points\": [], \"grid\": [[1, \"2\"]], \"groups\": {}}") {
+  Ok(_) => exit(17)
+  Err(err) => {
+    if err.str() != "grid[0][1]: expected an integer, found a string" {
+      print(err)
+      exit(18)
+    }
+  }
+}
+match json
+  .decode<Shape>(
+    "{\"name\": \"x\", \"points\": [], \"grid\": [], \"groups\": {\"g\": [{\"x\": 1, \"y\": null}]}}",
+  ) {
+  Ok(_) => exit(19)
+  Err(err) => {
+    if err.str() != "groups.g[0].y: expected an integer, found null" {
+      print(err)
+      exit(20)
+    }
+  }
+}

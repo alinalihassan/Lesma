@@ -1,0 +1,5 @@
+// `@derive(Json)` is for a class without type parameters.
+@derive(Json)
+class Box<T> {
+  var value: T
+}

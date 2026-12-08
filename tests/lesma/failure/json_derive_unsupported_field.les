@@ -1,0 +1,5 @@
+// `@derive(Json)` converts the types JSON has: a tuple is not one of them.
+@derive(Json)
+class Pair {
+  var both: (int, str)
+}
