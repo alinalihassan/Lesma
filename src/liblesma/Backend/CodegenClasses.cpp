@@ -203,9 +203,8 @@ auto Codegen::declareSynthesizedClassConstructor(const Class* astNode, lesma::Ty
         return formalType == nullptr ? actualType == nullptr
                                      : actualType != nullptr && formalType->isEqual(actualType);
       };
-      for (auto* candidate : scope->getSymbols()) {
-        if (candidate != nullptr && candidate->getName() == "new" &&
-            candidate->getType()->is(BaseType::TY_FUNCTION) &&
+      for (auto* candidate : scope->allSymbolsNamed("new")) {
+        if (candidate != nullptr && candidate->getType()->is(BaseType::TY_FUNCTION) &&
             candidate->getLlvmValue() == nullptr &&
             std::ranges::equal(candidate->getType()->getFields(), paramTypes, sameParameter)) {
           ctor = candidate;
@@ -371,7 +370,7 @@ auto Codegen::defineSynthesizedClassConstructor(std::unique_ptr<lesma::Value>& r
 
   llvm::DIFile* declFile = moduleDiFile;
   unsigned declLine = 1U;
-  if (astNode->getNameSpan().isValid() && astNode->getNameSpan().Start.isValid()) {
+  if (emitDebugInfo && astNode->getNameSpan().isValid() && astNode->getNameSpan().Start.isValid()) {
     unsigned const bid = sourceManager->FindBufferContainingLoc(astNode->getNameSpan().Start);
     if (bid != 0U) {
       declFile = getOrCreateDiFileForBuffer(bid);
@@ -380,12 +379,8 @@ auto Codegen::defineSynthesizedClassConstructor(std::unique_ptr<lesma::Value>& r
   }
 
   auto lookupInCurrentScope = [this](const std::string& name) -> Value* {
-    for (auto* symbol : scope->getSymbols()) {
-      if (symbol->getName() == name) {
-        return symbol;
-      }
-    }
-    return nullptr;
+    auto candidates = scope->allSymbolsNamed(name);
+    return candidates.empty() ? nullptr : candidates.front();
   };
 
   int fieldIndex = 0;

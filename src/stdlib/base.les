@@ -301,9 +301,13 @@ export class list<T> impl Iterable<T> {
     var out: list<U> = []
     var i: int = 0
     let n = self.len()
-    while i < n {
-      __buffer_push(out.storage, f(self[i]))
-      i += 1
+    if n > 0 {
+      __buffer_reserve(out.storage, n)
+      while i < n {
+        __buffer_init_unchecked(out.storage, i, f(__buffer_get_unchecked(self.storage, i)))
+        i += 1
+      }
+      __buffer_set_len(out.storage, n)
     }
     return out
   }
@@ -311,11 +315,18 @@ export class list<T> impl Iterable<T> {
     var out: list<T> = []
     var i: int = 0
     let n = self.len()
-    while i < n {
-      if pred(self[i]) {
-        __buffer_push(out.storage, self[i])
+    if n > 0 {
+      __buffer_reserve(out.storage, n)
+      var outLen: int = 0
+      while i < n {
+        let v = __buffer_get_unchecked(self.storage, i)
+        if pred(v) {
+          __buffer_init_unchecked(out.storage, outLen, v)
+          outLen += 1
+        }
+        i += 1
       }
-      i += 1
+      __buffer_set_len(out.storage, outLen)
     }
     return out
   }
@@ -324,7 +335,7 @@ export class list<T> impl Iterable<T> {
     var i: int = 0
     let n = self.len()
     while i < n {
-      acc = f(acc, self[i])
+      acc = f(acc, __buffer_get_unchecked(self.storage, i))
       i += 1
     }
     return acc
@@ -430,6 +441,13 @@ export class list<T> impl Iterable<T> {
     return self.indexOf(value) is not null
   }
   func indexOf(value: T) -> int? {
+    let fastIdx = __buffer_find_numeric(self.storage, value)
+    if fastIdx >= 0 {
+      return fastIdx
+    }
+    if fastIdx == -1 {
+      return null
+    }
     var i: int = 0
     let n = self.len()
     while i < n {
@@ -450,6 +468,10 @@ export class list<T> impl Iterable<T> {
     return true
   }
   func count(value: T) -> int {
+    let fastCount = __buffer_count_numeric(self.storage, value)
+    if fastCount >= 0 {
+      return fastCount
+    }
     var total: int = 0
     var i: int = 0
     let n = self.len()
@@ -504,10 +526,13 @@ export class list<T> impl Iterable<T> {
       i += 1
     }
   }
-  // Stable ascending sort by `<` (bottom-up merge sort, O(n log n)).
+  // Stable ascending sort by `<` (Highway SIMD radix sort for int/float; bottom-up merge sort).
   func sort() {
     let n = self.len()
     if n < 2 {
+      return
+    }
+    if __buffer_sort_numeric(self.storage) {
       return
     }
     var src: __buffer<T> = self.storage
@@ -659,12 +684,7 @@ export class dict<K, V> impl Iterable<K> {
     while cap < n * 2 {
       cap = cap * 2
     }
-    var table: __buffer<int> = __buffer_new<int>()
-    var c: int = 0
-    while c < cap {
-      __buffer_push(table, 0)
-      c += 1
-    }
+    var table: __buffer<int> = __buffer_zeroed<int>(cap)
     self.slots = table
     self.slotMask = cap - 1
     var i: int = 0
@@ -850,6 +870,9 @@ func __str_copy_bytes(p: cstr, n: int) -> cstr {
 // The offset of the first occurrence of the needleLen bytes at needle in the hayLen bytes at hay
 // (0 for an empty needle), or -1. Byte counts, not C strings: either may hold 0 bytes.
 func __str_find(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int {
+  if __str_rt_is_native() {
+    return __str_rt_find(hay, hayLen, needle, needleLen)
+  }
   let at = memmem(hay, hayLen, needle, needleLen)
   if at == 0 {
     return -1
@@ -935,6 +958,9 @@ export class str impl Iterable<uint8> {
     __cstr_byte_set(self.storage, index, __cstr_byte_at(value.storage, 0))
   }
   func operator +(rhs: str) -> str {
+    if __str_rt_is_native() {
+      return __str_rt_concat(self.storage, self.length, rhs.storage, rhs.length)
+    }
     let n = self.length + rhs.length
     var buf: cstr = malloc(n + 1) as cstr
     memcpy(buf, self.storage, self.length)
@@ -1020,6 +1046,10 @@ export class str impl Iterable<uint8> {
   // Empty separator: one str per code unit. Otherwise splits on each non-overlapping occurrence.
   func split(sep: str) -> list<str> {
     var parts: list<str> = list<str>()
+    if __str_rt_is_native()
+      and __str_rt_split(self.storage, self.length, sep.storage, sep.length, parts.storage) {
+      return parts
+    }
     let n: int = self.length
     let m: int = sep.length
     if m == 0 {
@@ -1045,6 +1075,9 @@ export class str impl Iterable<uint8> {
   // Separator is self (e.g. ",".join(parts)). Empty list -> "". One allocation: appending piece
   // by piece copied the whole result on every step (quadratic).
   func join(parts: list<str>) -> str {
+    if __str_rt_is_native() {
+      return __str_rt_join(parts.storage, self.storage, self.length)
+    }
     let pl: int = parts.len()
     if pl == 0 {
       return str.empty()
@@ -1103,6 +1136,9 @@ export class str impl Iterable<uint8> {
 
   // ASCII A–Z / a–z only; other bytes unchanged (not full Unicode case mapping).
   func toLower() -> str {
+    if __str_rt_is_native() {
+      return __str_rt_tolower(self.storage, self.length)
+    }
     let n: int = self.length
     var buf: cstr = malloc(n + 1) as cstr
     var i: int = 0
@@ -1118,6 +1154,9 @@ export class str impl Iterable<uint8> {
     return str(buf, n, true)
   }
   func toUpper() -> str {
+    if __str_rt_is_native() {
+      return __str_rt_toupper(self.storage, self.length)
+    }
     let n: int = self.length
     var buf: cstr = malloc(n + 1) as cstr
     var i: int = 0
@@ -1245,6 +1284,9 @@ export class str impl Iterable<uint8> {
   }
   // Non-overlapping occurrences of sub (0 for an empty sub).
   func count(sub: str) -> int {
+    if __str_rt_is_native() {
+      return __str_rt_count(self.storage, self.length, sub.storage, sub.length)
+    }
     let m = sub.length
     if m == 0 {
       return 0
@@ -1335,6 +1377,9 @@ export class str impl Iterable<uint8> {
   }
   // ASCII classification: true when the string is non-empty and every byte matches.
   func isDigit() -> bool {
+    if __str_rt_is_native() {
+      return __str_rt_is_digit(self.storage, self.length)
+    }
     let n = self.length
     var i: int = 0
     while i < n {
@@ -1347,6 +1392,9 @@ export class str impl Iterable<uint8> {
     return n > 0
   }
   func isAlpha() -> bool {
+    if __str_rt_is_native() {
+      return __str_rt_is_alpha(self.storage, self.length)
+    }
     let n = self.length
     var i: int = 0
     while i < n {
@@ -1359,6 +1407,9 @@ export class str impl Iterable<uint8> {
     return n > 0
   }
   func isAlnum() -> bool {
+    if __str_rt_is_native() {
+      return __str_rt_is_alnum(self.storage, self.length)
+    }
     let n = self.length
     var i: int = 0
     while i < n {
@@ -1373,6 +1424,9 @@ export class str impl Iterable<uint8> {
     return n > 0
   }
   func isSpace() -> bool {
+    if __str_rt_is_native() {
+      return __str_rt_is_space(self.storage, self.length)
+    }
     let n = self.length
     var i: int = 0
     while i < n {

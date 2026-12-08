@@ -136,23 +136,23 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
       keepSources();
       return result;
     }
+    const bool dumpLexer = (options->debug & Debug::LEXER) != Debug::NONE;
     Driver::maybeTimedFile(phaseTimer, "Lexing", result.mainFilePath, [&]() -> void {
       lexer = std::make_unique<Lexer>(srcMgr, &result.diagnostics, result.mainFilePath);
+      lexer->setSkipComments(!dumpLexer);
       lexer->scanAll();
-      if ((options->debug & Debug::LEXER) != Debug::NONE) {
+      if (dumpLexer) {
         lesma::print(LogType::DEBUG, "Lexer tokens:\n");
-        for (Token* tok : lexer->getTokens()) {
-          if (tok != nullptr) {
-            lesma::print(LogType::CLEAR, "  {}\n", tok->dump(srcMgr));
-          }
+        for (const Token& tok : lexer->tokensView()) {
+          lesma::print(LogType::CLEAR, "  {}\n", tok.dump(srcMgr));
         }
         // stdout is often fully buffered when not a TTY; LLVM's IR print can flush earlier.
         std::fflush(stdout);
       }
     });
     Driver::maybeTimedFile(phaseTimer, "Parsing", result.mainFilePath, [&]() -> void {
-      parser = std::make_unique<Parser>(lexer->getTokens(), &result.diagnostics, srcMgr,
-                                        mainBufferId, result.mainFilePath);
+      parser = std::make_unique<Parser>(lexer->tokensView(), !dumpLexer, &result.diagnostics,
+                                        srcMgr, mainBufferId, result.mainFilePath);
       parser->setTestMode(options->testMode);
       parser->parse();
       if ((options->debug & Debug::AST) != Debug::NONE) {

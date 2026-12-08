@@ -73,14 +73,14 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
   importedScopes = &program->importedScopes;
   importedSpecializationStates = &program->importedSpecializationStates;
   sharedStructTypes = &program->structTypes;
-  targetMachine = initializeTargetMachine();
-  theModule = initializeModule();
-  if (jit) {
-    if (program->jit == nullptr) {
-      program->jit = initializeJit();
-    }
-    theJit = program->jit.get();
+  if (program->targetMachine == nullptr) {
+    program->targetMachine = initializeTargetMachine();
   }
+  targetMachine = program->targetMachine.get();
+  theModule = initializeModule();
+  // LLJIT is initialized lazily inside prepareJit() so compiles, AOT builds, and benchmarks that
+  // never execute JIT code pay zero JIT setup cost.
+  theJit = program->jit.get();
 
   builder = std::make_unique<IRBuilder<>>(theModule->getContext());
   this->parser = std::move(parser);
@@ -126,11 +126,11 @@ Codegen::Codegen(std::unique_ptr<Parser> parser, std::shared_ptr<SourceMgr> srcM
 }
 
 auto Codegen::findScopeSymbol(const std::string& name, bool skipImports) -> Value* {
-  for (Value* symbol : scope->getSymbols()) {
+  for (Value* symbol : scope->allSymbolsNamed(name)) {
     // A module scope also names what its imports export (the prelude's `list.len` makes a
     // `len` import symbol): `let len = 3` declares a variable, not that. Nor is a method
     // (`Shape.area`) what a bare name declares.
-    if (symbol->getName() == name && SymbolTable::isReachableByBareName(symbol) &&
+    if (SymbolTable::isReachableByBareName(symbol) &&
         (!skipImports || symbol->getType() == nullptr ||
          !symbol->getType()->is(BaseType::TY_IMPORT))) {
       return symbol;
@@ -161,7 +161,7 @@ auto Codegen::bindFunctionParameters(llvm::Function* f, lesma::Value* value, llv
                                      bool retypeExisting, unsigned leadingArgs) -> void {
   llvm::DIFile* declFile = moduleDiFile;
   unsigned declLine = 1U;
-  if (declSpan.isValid() && declSpan.Start.isValid()) {
+  if (emitDebugInfo && declSpan.isValid() && declSpan.Start.isValid()) {
     unsigned const bid = sourceManager->FindBufferContainingLoc(declSpan.Start);
     if (bid != 0U) {
       declFile = getOrCreateDiFileForBuffer(bid);
@@ -1154,10 +1154,9 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     existingFunc = nullptr;
   }
   if (existingFunc == nullptr) {
-    for (auto* candidate : scope->getSymbols()) {
-      if (candidate != nullptr && candidate->getName() == node->getName() &&
-          candidate->getType()->is(BaseType::TY_FUNCTION) && candidate->getLlvmValue() == nullptr &&
-          !declaredByAnotherOwner(candidate) &&
+    for (auto* candidate : scope->allSymbolsNamed(node->getName())) {
+      if (candidate != nullptr && candidate->getType()->is(BaseType::TY_FUNCTION) &&
+          candidate->getLlvmValue() == nullptr && !declaredByAnotherOwner(candidate) &&
           matchSignature(candidate->getType()->getFields(), paramTypes, false) ==
               SignatureMatch::EXACT) {
         existingFunc = candidate;

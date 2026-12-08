@@ -70,9 +70,16 @@
 #include <llvm/Transforms/Scalar/ADCE.h>
 #include <llvm/Transforms/Scalar/DeadStoreElimination.h>
 #include <llvm/Transforms/Scalar/GVN.h>
+#include <llvm/Transforms/Scalar/IndVarSimplify.h>
+#include <llvm/Transforms/Scalar/InstSimplifyPass.h>
+#include <llvm/Transforms/Scalar/LoopDeletion.h>
 #include <llvm/Transforms/Scalar/LoopPassManager.h>
 #include <llvm/Transforms/Scalar/LoopUnrollPass.h>
 #include <llvm/Transforms/Scalar/SROA.h>
+#include <llvm/Transforms/Scalar/SimplifyCFG.h>
+#include <llvm/Transforms/Utils/LCSSA.h>
+#include <llvm/Transforms/Utils/LoopSimplify.h>
+#include <llvm/Transforms/InstCombine/InstCombine.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/Mem2Reg.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
@@ -99,9 +106,13 @@ LLD_HAS_DRIVER(wasm)
 #include "liblesma/AST/AST.h"
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
+#include "liblesma/Backend/LesmaArcOptPass.h"
 #include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
+#if !defined(__EMSCRIPTEN__)
+#include "runtime/LesmaRuntime.h"
+#endif
 
 using namespace lesma;
 using namespace llvm;
@@ -381,11 +392,45 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   // the compiler's static destructors while it is still running (they double-free on Linux,
   // which mimalloc's checks catch). Flush the program's output and leave as main() does.
   auto& session = jit->getExecutionSession();
-  if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(
-          {{session.intern(jit->mangle("exit")),
-            {llvm::orc::ExecutorAddr::fromPtr(&Codegen::exitFromJitProgram),
-             llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable}}}))) {
-    throw CodegenError({}, "Couldn't define the JIT's exit:\n" + llvm::toString(std::move(err)));
+  llvm::orc::SymbolMap runtimeSymbols;
+  runtimeSymbols[session.intern(jit->mangle("exit"))] = {
+      llvm::orc::ExecutorAddr::fromPtr(&Codegen::exitFromJitProgram),
+      llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
+#if !defined(__EMSCRIPTEN__)
+  auto registerRt = [&](const char* name, auto* fnPtr) {
+    runtimeSymbols[session.intern(jit->mangle(name))] = {
+        llvm::orc::ExecutorAddr::fromPtr(fnPtr),
+        llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
+  };
+  registerRt("__lesma_rt_enable_mt", &__lesma_rt_enable_mt);
+  registerRt("__lesma_rt_i64_to_chars", &__lesma_rt_i64_to_chars);
+  registerRt("__lesma_rt_u64_to_chars", &__lesma_rt_u64_to_chars);
+  registerRt("__lesma_rt_str_new", &__lesma_rt_str_new);
+  registerRt("__lesma_rt_str_concat2", &__lesma_rt_str_concat2);
+  registerRt("__lesma_rt_str_from_i64", &__lesma_rt_str_from_i64);
+  registerRt("__lesma_rt_str_lit_i64", &__lesma_rt_str_lit_i64);
+  registerRt("__lesma_rt_str_join", &__lesma_rt_str_join);
+  registerRt("__lesma_rt_str_find_byte", &__lesma_rt_str_find_byte);
+  registerRt("__lesma_rt_str_find", &__lesma_rt_str_find);
+  registerRt("__lesma_rt_str_count", &__lesma_rt_str_count);
+  registerRt("__lesma_rt_str_split_into_buf", &__lesma_rt_str_split_into_buf);
+  registerRt("__lesma_rt_str_tolower", &__lesma_rt_str_tolower);
+  registerRt("__lesma_rt_str_toupper", &__lesma_rt_str_toupper);
+  registerRt("__lesma_rt_str_trim_start_idx", &__lesma_rt_str_trim_start_idx);
+  registerRt("__lesma_rt_str_trim_end_len", &__lesma_rt_str_trim_end_len);
+  registerRt("__lesma_rt_str_is_digit", &__lesma_rt_str_is_digit);
+  registerRt("__lesma_rt_str_is_alpha", &__lesma_rt_str_is_alpha);
+  registerRt("__lesma_rt_str_is_alnum", &__lesma_rt_str_is_alnum);
+  registerRt("__lesma_rt_str_is_space", &__lesma_rt_str_is_space);
+  registerRt("__lesma_rt_find_i64", &__lesma_rt_find_i64);
+  registerRt("__lesma_rt_count_i64", &__lesma_rt_count_i64);
+  registerRt("__lesma_rt_sort_i64", &__lesma_rt_sort_i64);
+  registerRt("__lesma_rt_sort_f64", &__lesma_rt_sort_f64);
+  registerRt("__lesma_rt_swiss_match", &__lesma_rt_swiss_match);
+#endif
+  if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(std::move(runtimeSymbols)))) {
+    throw CodegenError({}, "Couldn't define the JIT's runtime symbols:\n" +
+                               llvm::toString(std::move(err)));
   }
 
   return jit;
@@ -821,6 +866,42 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
                                     ? pb.buildO0DefaultPipeline(llvm::OptimizationLevel::O0)
                                     : pb.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O3);
   mpm.run(mod, mam);
+
+  if (!debugCoroutines && profile == BuildProfile::Release) {
+    // Run Lesma's ARC devirtualization + escape analysis / heap-to-stack promotion pass.
+    // Only if it rewrites allocations/destructors do we run a cleanup pass so promoted stack slots
+    // scalarize into pure CPU registers (LoopUnroll -> SROA -> InstCombine -> IndVarSimplify).
+    LesmaArcOptPass arcPass;
+    if (!arcPass.run(mod, mam).areAllPreserved()) {
+      mam.invalidate(mod, llvm::PreservedAnalyses::none());
+      llvm::FunctionPassManager fpm;
+      fpm.addPass(llvm::SimplifyCFGPass());
+      fpm.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
+      fpm.addPass(llvm::InstCombinePass());
+      fpm.addPass(llvm::DSEPass());
+      fpm.addPass(llvm::LoopSimplifyPass());
+      fpm.addPass(llvm::LCSSAPass());
+      fpm.addPass(llvm::LoopUnrollPass(
+          llvm::LoopUnrollOptions(3).setPartial(true).setRuntime(true).setPeeling(true)));
+      fpm.addPass(llvm::SimplifyCFGPass());
+      fpm.addPass(llvm::InstCombinePass());
+      fpm.addPass(llvm::SROAPass(llvm::SROAOptions::ModifyCFG));
+      fpm.addPass(llvm::InstCombinePass());
+      fpm.addPass(llvm::GVNPass());
+      fpm.addPass(llvm::DSEPass());
+      fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::IndVarSimplifyPass()));
+      fpm.addPass(llvm::InstCombinePass());
+      fpm.addPass(llvm::SimplifyCFGPass());
+      fpm.addPass(llvm::DSEPass());
+      fpm.addPass(llvm::createFunctionToLoopPassAdaptor(llvm::LoopDeletionPass()));
+      fpm.addPass(llvm::ADCEPass());
+      fpm.addPass(llvm::SimplifyCFGPass());
+      llvm::ModulePassManager postMpm;
+      postMpm.addPass(llvm::createModuleToFunctionPassAdaptor(std::move(fpm)));
+      postMpm.addPass(llvm::GlobalDCEPass());
+      postMpm.run(mod, mam);
+    }
+  }
 }
 
 auto Codegen::writeFile(const std::string& path, llvm::StringRef contents) -> void {
@@ -998,9 +1079,24 @@ auto Codegen::darwinSystemStub(const std::vector<std::unique_ptr<llvm::MemoryBuf
   }
   // Lazy binding (without chained fixups) goes through dyld_stub_binder.
   undefined.insert("dyld_stub_binder");
+  bool usesLesmaRt = false;
+  for (const std::string& name : undefined) {
+    if (name.starts_with("___lesma_rt_") || name.starts_with("__lesma_rt_")) {
+      usesLesmaRt = true;
+      break;
+    }
+  }
+  if (usesLesmaRt) {
+    // Ensure libc symbols used by `liblesma_rt.a` are present in the synthetic libSystem stub even
+    // when the user program's own object files did not reference them directly.
+    for (const char* sym : {"_malloc", "_free", "_memcpy", "_memcmp", "_memset", "_bzero"}) {
+      undefined.insert(sym);
+    }
+  }
   std::vector<std::string> exported;
   for (const std::string& name : undefined) {
-    if (!defined.contains(name) && !otherLibrarySymbols.contains(name)) {
+    if (!defined.contains(name) && !otherLibrarySymbols.contains(name) &&
+        !name.starts_with("___lesma_rt_") && !name.starts_with("__lesma_rt_")) {
       exported.push_back(name);
     }
   }
@@ -1209,6 +1305,16 @@ void Codegen::linkObjectFileWithLld(const std::string& objFilename) {
   for (const auto& obj : objectFiles) {
     args.push_back(obj.c_str());
   }
+  // Link our Highway SIMD runtime archive (dead-stripped so unused kernels add zero bytes).
+  std::string lesmaRtArchive;
+  if (!runtimeLibraryDir().empty()) {
+    std::filesystem::path const rtPath = std::filesystem::path(runtimeLibraryDir()) / "liblesma_rt.a";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(rtPath, ec)) {
+      lesmaRtArchive = rtPath.string();
+      args.push_back(lesmaRtArchive.c_str());
+    }
+  }
   // C libraries the program's `func extern "lib"` declarations name: on macOS the stubs made for
   // them (darwinLibraryStub), elsewhere the library itself (findExternLibrary).
   std::vector<std::string> libraryArgs;
@@ -1313,6 +1419,12 @@ auto Codegen::runLld(const std::vector<const char*>& args) -> int {
 }
 
 auto Codegen::prepareJit(std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects) -> void {
+  if (theJit == nullptr) {
+    if (programState->jit == nullptr) {
+      programState->jit = initializeJit();
+    }
+    theJit = programState->jit.get();
+  }
   // Each object is added with only the symbols some object references (plus `main`) as its
   // interface: the stdlib's shipped objects define every function and generic instantiation
   // any program might use, and JITLink then drops what this program cannot reach instead of
@@ -1616,6 +1728,36 @@ auto Codegen::prepareProgramModules() -> void {
   // debug builds where nothing is optimized, one linked module is faster: dead-code elimination
   // drops the imports' code the program does not use before anything is compiled.
   bool const perModule = profile == BuildProfile::Release && objectCacheDir().has_value();
+  // Drop unused declarations first (imported stdlib modules expose ~150+ declarations, most of
+  // which small programs never call) so neither dropDefinitionsImportsProvide nor
+  // importInlinableDefinitions wastes work scanning or reading shipped bitcode for dead symbols.
+  for (llvm::Function& fn : llvm::make_early_inc_range(*theModule)) {
+    if (fn.isDeclaration() && fn.use_empty()) {
+      fn.eraseFromParent();
+    }
+  }
+  bool const hasUsedExternalDeclOrOdr = llvm::any_of(*theModule, [](const llvm::Function& fn) {
+    if (fn.isIntrinsic()) {
+      return false;
+    }
+    if (fn.isDeclaration()) {
+      return !fn.use_empty();
+    }
+    llvm::StringRef const name = fn.getName();
+    return name.starts_with("__lesma_arc_") || name.contains('|');
+  }) || llvm::any_of(theModule->globals(), [](const llvm::GlobalVariable& gv) {
+    return !gv.isDeclaration() && gv.hasLinkOnceODRLinkage();
+  });
+  auto ensureShippedIrLoaded = [&]() -> void {
+    if (!hasUsedExternalDeclOrOdr) {
+      return;
+    }
+    for (auto& [_, entry] : programState->stdlibObjects) {
+      if (entry.hasOptimizedIr && entry.optimizedIr == nullptr) {
+        entry.optimizedIr = readStdlibIr(entry.path);
+      }
+    }
+  };
   if (!perModule) {
     markOdrDefinitions(*theModule);
     llvm::Linker linker(*theModule);
@@ -1632,10 +1774,12 @@ auto Codegen::prepareProgramModules() -> void {
       }
     }
     linkedImports = std::move(separate);
-    if (!linkedImports.empty()) {
+    if (!linkedImports.empty() && hasUsedExternalDeclOrOdr) {
+      ensureShippedIrLoaded();
       dropDefinitionsImportsProvide();
     }
-  } else {
+  } else if (hasUsedExternalDeclOrOdr) {
+    ensureShippedIrLoaded();
     dropDefinitionsImportsProvide();
   }
   defineArcThreadsActiveFlag();
@@ -1652,20 +1796,33 @@ auto Codegen::prepareProgramModules() -> void {
   bool const shippedStdlibIr =
       llvm::any_of(programState->stdlibObjects,
                    [](const auto& entry) -> bool { return entry.second.optimizedIr != nullptr; });
-  if ((perModule || shippedStdlibIr) && !emitDebugInfo) {
+  if ((perModule || shippedStdlibIr) && !emitDebugInfo && hasUsedExternalDeclOrOdr) {
     importInlinableDefinitions();
     annotateShippedDeclarations();
     // Cloning across modules adds an (empty) llvm.dbg.cu, which reads back from bitcode as
     // malformed debug info and prints a warning; there is no debug info without -g anyway.
     llvm::StripDebugInfo(*theModule);
   }
-  llvm::ModuleAnalysisManager mam;
-  llvm::PassBuilder pb(&*targetMachine);
-  pb.registerModuleAnalyses(mam);
-  llvm::ModulePassManager mpm;
-  mpm.addPass(llvm::GlobalDCEPass());
-  mpm.addPass(llvm::StripDeadPrototypesPass());
-  mpm.run(*theModule, mam);
+  bool const hasUnusedInternalDefs = llvm::any_of(*theModule, [](const llvm::Function& fn) {
+    return !fn.isDeclaration() && fn.hasLocalLinkage() && fn.use_empty();
+  }) || llvm::any_of(theModule->globals(), [](const llvm::GlobalVariable& gv) {
+    return !gv.isDeclaration() && gv.hasLocalLinkage() && gv.use_empty();
+  });
+  if (hasUnusedInternalDefs) {
+    llvm::ModuleAnalysisManager mam;
+    llvm::PassBuilder pb(targetMachine);
+    pb.registerModuleAnalyses(mam);
+    llvm::ModulePassManager mpm;
+    mpm.addPass(llvm::GlobalDCEPass());
+    mpm.addPass(llvm::StripDeadPrototypesPass());
+    mpm.run(*theModule, mam);
+  } else {
+    for (llvm::Function& fn : llvm::make_early_inc_range(*theModule)) {
+      if (fn.isDeclaration() && fn.use_empty()) {
+        fn.eraseFromParent();
+      }
+    }
+  }
   if (targetMachine->getTargetTriple().isWasm()) {
     // What the C runtime calls for a `main` that takes arguments (clang names it so too), with
     // C's `int` result: WebAssembly checks the signature.
@@ -1809,7 +1966,7 @@ auto Codegen::annotateShippedDeclarations() -> void {
     }
   }
   for (llvm::Function& decl : *theModule) {
-    if (!decl.isDeclaration() || decl.isIntrinsic()) {
+    if (!decl.isDeclaration() || decl.isIntrinsic() || decl.use_empty()) {
       continue;
     }
     for (llvm::Module* mod : shipped) {
@@ -1861,7 +2018,7 @@ auto Codegen::importInlinableDefinitions() -> void {
     bool importedAny = false;
     std::vector<llvm::Function*> declarations;
     for (llvm::Function& fn : dest) {
-      if (fn.isDeclaration() && !fn.isIntrinsic()) {
+      if (fn.isDeclaration() && !fn.isIntrinsic() && !fn.use_empty()) {
         declarations.push_back(&fn);
       }
     }

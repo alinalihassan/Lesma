@@ -145,6 +145,8 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
   }
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
   llvm::TargetOptions opt;
+  // Fuse a * b + c into hardware FMA (matches clang's default on macOS/AArch64).
+  opt.AllowFPOpFusion = llvm::FPOpFusion::Fast;
   // Lets the ELF and wasm linkers' --gc-sections drop unused functions (Mach-O already splits
   // per symbol).
   if (!triple.isOSDarwin()) {
@@ -737,7 +739,7 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
       job.mod->print(llvm::outs(), nullptr);
       llvm::outs().flush();
       for (auto& obj :
-           codegenModule(*job.mod, level, /*allowSplit=*/false, job.label, targetMachine.get())) {
+           codegenModule(*job.mod, level, /*allowSplit=*/false, job.label, targetMachine)) {
         objects.push_back(std::move(obj));
       }
     }
@@ -828,7 +830,7 @@ auto Codegen::buildObjects(BuildProfile profile, bool dumpIr)
             return codegenModule(*job.mod, level,
                                  /*allowSplit=*/job.validIr && job.split &&
                                      profile != BuildProfile::Debug,
-                                 job.label, targetMachine.get());
+                                 job.label, targetMachine);
           });
     };
     std::vector<ModuleJob*> parallel;

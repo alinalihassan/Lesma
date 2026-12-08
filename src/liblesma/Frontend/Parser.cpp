@@ -41,12 +41,13 @@ class Parser::TriviaAttacher {
 public:
   // Resolves comment lines once: every statement queries the comments around it, and scanning
   // all tokens per query made parsing quadratic (most of the parse time for the stdlib).
-  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token*>& commentTokens)
+  TriviaAttacher(llvm::SourceMgr* srcMgr, const std::vector<Token>& commentTokens)
       : srcMgr(srcMgr) {
-    for (Token* token : commentTokens) {
-      comments.push_back(CommentLines{.token = token,
-                                      .startLine = lineOf(srcMgr, token->span),
-                                      .endLine = lineOf(srcMgr, token->span, true)});
+    comments.reserve(commentTokens.size());
+    for (const Token& token : commentTokens) {
+      comments.push_back(CommentLines{.token = &token,
+                                      .startLine = lineOf(srcMgr, token.span),
+                                      .endLine = lineOf(srcMgr, token.span, true)});
     }
   }
 
@@ -54,7 +55,7 @@ public:
 
 private:
   struct CommentLines {
-    Token* token = nullptr;
+    const Token* token = nullptr;
     unsigned startLine = 0;
     unsigned endLine = 0;
   };
@@ -88,7 +89,7 @@ private:
         block.extraBlankLinesBefore = blankLinesBefore;
       }
       block.comments.push_back(CommentTrivia{
-          .text = it->token->lexeme,
+          .text = it->token->str(),
           .span = it->token->span,
           .blankLinesBefore = block.comments.empty() ? 0U : blankLinesBefore,
       });
@@ -110,7 +111,7 @@ private:
          it != comments.end() && it->startLine == targetLine; ++it) {
       if (it->token->getStart().getPointer() > endPtr) {
         return CommentTrivia{
-            .text = it->token->lexeme, .span = it->token->span, .blankLinesBefore = 0U};
+            .text = it->token->str(), .span = it->token->span, .blankLinesBefore = 0U};
       }
     }
     return std::nullopt;
@@ -433,7 +434,7 @@ auto Parser::checkAssignmentOperator(unsigned long pos) -> bool {
                   TokenType::NULL_COALESCE_EQUAL>(pos);
 }
 
-auto Parser::consume(TokenType type) -> Token* {
+auto Parser::consume(TokenType type) -> const Token* {
   if (check(type)) {
     return advance();
   }
@@ -442,7 +443,7 @@ auto Parser::consume(TokenType type) -> Token* {
                     ", found: " + std::string{NAMEOF_ENUM(peek()->type)});
 }
 
-auto Parser::consume(TokenType type, llvm::StringRef errorMessage) -> Token* {
+auto Parser::consume(TokenType type, llvm::StringRef errorMessage) -> const Token* {
   if (check(type)) {
     return advance();
   }
@@ -482,7 +483,7 @@ auto Parser::consumeTypeArgClose(unsigned long& off, unsigned short& pendingType
   return true;
 }
 
-auto Parser::consumeNewline() -> Token* {
+auto Parser::consumeNewline() -> const Token* {
   if (check(TokenType::NEWLINE) || peek()->type == TokenType::EOF_TOKEN) {
     return advance();
   }
@@ -511,7 +512,7 @@ auto Parser::consumeIndentedContinuationNewlines(llvm::SMLoc anchorLoc) -> void 
   };
   unsigned const anchorColumn = columnOf(anchorLoc);
   while (check(TokenType::NEWLINE)) {
-    Token* nextToken = peek(1);
+    const Token* nextToken = peek(1);
     if (nextToken->type == TokenType::NEWLINE || nextToken->type == TokenType::RIGHT_BRACE ||
         nextToken->type == TokenType::EOF_TOKEN ||
         columnOf(nextToken->getStart()) <= anchorColumn) {
@@ -527,7 +528,7 @@ auto Parser::skipNewlines() -> void {
   }
 }
 
-auto Parser::error(Token* token, const std::string& errorMessage) -> void {
+auto Parser::error(const Token* token, const std::string& errorMessage) -> void {
   throw ParserError(token->span, "{}", errorMessage);
 }
 
@@ -575,7 +576,7 @@ auto Parser::parseGenericParamList(bool allowPack) -> std::vector<GenericParamDe
   parseCommaList(TokenType::GREATER, [&] {
     auto* name = consume(TokenType::IDENTIFIER);
     GenericParamDecl param{
-        .name = name->lexeme, .span = name->span, .traitBounds = {}, .traitBoundSpans = {}};
+        .name = name->str(), .span = name->span, .traitBounds = {}, .traitBoundSpans = {}};
     if (advanceIfMatchAny<TokenType::ELLIPSIS>()) {
       // `A...`: a pack (see GenericParamDecl::isPack).
       param.isPack = true;
@@ -593,7 +594,7 @@ auto Parser::parseGenericParamList(bool allowPack) -> std::vector<GenericParamDe
     if (advanceIfMatchAny<TokenType::COLON>()) {
       do {
         auto* bound = consume(TokenType::IDENTIFIER);
-        param.traitBounds.push_back(bound->lexeme);
+        param.traitBounds.push_back(bound->str());
         param.traitBoundSpans.push_back(bound->span);
         parseIgnoredTypeArgList();
       } while (advanceIfMatchAny<TokenType::AMPERSAND>());
@@ -724,7 +725,7 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
   }
   if (checkBuiltinType(0)) {
     advance();
-    std::string displayName = type->type == TokenType::NIL ? "null" : type->lexeme;
+    std::string displayName = type->type == TokenType::NIL ? std::string("null") : type->str();
     return wrapOptionalType(
         std::make_unique<TypeExpr>(type->span, std::move(displayName), type->type));
   }
@@ -753,8 +754,8 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
         break;
       }
     }
-    Token* closeParen = consume(TokenType::RIGHT_PAREN);
-    std::string lexeme = type->lexeme + " (" + joinTypeNames(params, ", ") + ")";
+    const Token* closeParen = consume(TokenType::RIGHT_PAREN);
+    std::string lexeme = type->str() + " (" + joinTypeNames(params, ", ") + ")";
 
     std::unique_ptr<TypeExpr> ret;
     if (advanceIfMatchAny<TokenType::ARROW>()) {
@@ -775,10 +776,11 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
   }
   if (advanceIfMatchAny<TokenType::IDENTIFIER>()) {
     // `module.Type`: a type exported by an imported module, named through its alias.
-    std::string qualifiedName = type->lexeme;
+    std::string qualifiedName = type->str();
     while (check(TokenType::DOT) && check(TokenType::IDENTIFIER, 1)) {
       advance();
-      qualifiedName += "." + advance()->lexeme;
+      qualifiedName += ".";
+      qualifiedName += advance()->lexeme;
     }
     if (check(TokenType::LESS)) {
       return wrapOptionalType(
@@ -945,9 +947,9 @@ auto Parser::parseValueTypeExpr() -> std::unique_ptr<Expression> {
     typeArgs = parseAngleBracketTypeArgList();
   }
   if (typeArgs.empty()) {
-    return std::make_unique<TypeExpr>(token->span, token->lexeme, TokenType::CUSTOM_TYPE);
+    return std::make_unique<TypeExpr>(token->span, token->str(), TokenType::CUSTOM_TYPE);
   }
-  return makeTypeWithArgs(token->getStart(), token->lexeme, std::move(typeArgs));
+  return makeTypeWithArgs(token->getStart(), token->str(), std::move(typeArgs));
 }
 
 auto Parser::parseCallArguments(bool& spread) -> std::vector<std::unique_ptr<Expression>> {
@@ -992,7 +994,7 @@ auto Parser::parseFunctionCall() -> std::unique_ptr<Expression> {
   auto* paren = consume(TokenType::RIGHT_PAREN);
 
   auto call =
-      std::make_unique<FuncCall>(llvm::SMRange{token->getStart(), paren->span.End}, token->lexeme,
+      std::make_unique<FuncCall>(llvm::SMRange{token->getStart(), paren->span.End}, token->str(),
                                  std::move(explicitTypeArgs), std::move(params));
   if (spread) {
     call->markSpreadsLastArgument();
@@ -1088,7 +1090,7 @@ auto Parser::parseMatchPattern() -> MatchPattern {
     parseCommaList(TokenType::RIGHT_PAREN, [&] {
       auto* binding =
           consume(TokenType::IDENTIFIER, "Expected identifier or '_' in match pattern payload");
-      pattern.bindings.push_back(binding->lexeme);
+      pattern.bindings.push_back(binding->str());
       pattern.bindingSpans.push_back(binding->span);
     });
     auto* rightParen = consume(TokenType::RIGHT_PAREN);
@@ -1156,7 +1158,7 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
   case TokenType::DOUBLE:
   case TokenType::NIL: {
     auto* token = advance();
-    return std::make_unique<Literal>(token->span, token->lexeme, token->type);
+    return std::make_unique<Literal>(token->span, token->str(), token->type);
   }
   case TokenType::STRING_TYPE:
   case TokenType::IDENTIFIER: {
@@ -1170,7 +1172,7 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
     auto* token = advance();
     TokenType const litType =
         token->type == TokenType::STRING_TYPE ? TokenType::IDENTIFIER : token->type;
-    return std::make_unique<Literal>(token->span, token->lexeme, litType);
+    return std::make_unique<Literal>(token->span, token->str(), litType);
   }
   case TokenType::LEFT_PAREN: {
     auto* left = consume(TokenType::LEFT_PAREN);
@@ -1198,7 +1200,7 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
   case TokenType::TRUE_:
   case TokenType::FALSE_: {
     auto* token = advance();
-    return std::make_unique<Literal>(token->span, token->lexeme, TokenType::BOOL);
+    return std::make_unique<Literal>(token->span, token->str(), TokenType::BOOL);
   }
   case TokenType::SUPER:
     return std::make_unique<SuperExpr>(advance()->span);
@@ -1251,7 +1253,7 @@ auto Parser::parseLambda() -> std::unique_ptr<Expression> {
 auto Parser::parseStringInterpolation() -> std::unique_ptr<Expression> {
   auto* chunk0 = consume(TokenType::STRING_TEMPLATE_CHUNK);
   std::vector<std::string> chunks;
-  chunks.push_back(chunk0->lexeme);
+  chunks.push_back(chunk0->str());
   // The source text of each chunk: from after the opening quote (or the `}`) to the next `${` (or
   // the closing quote).
   std::vector<std::string> written;
@@ -1270,7 +1272,7 @@ auto Parser::parseStringInterpolation() -> std::unique_ptr<Expression> {
     exprs.push_back(std::move(expr));
     auto* tail = consume(TokenType::STRING_TEMPLATE_CHUNK,
                          "Expected string text after } in interpolated string");
-    chunks.push_back(tail->lexeme);
+    chunks.push_back(tail->str());
     writtenKnown = writtenKnown && tail->span.isValid();
     chunkStart = writtenKnown ? tail->span.Start.getPointer() : nullptr;
     span = llvm::SMRange{span.Start, tail->span.End};
@@ -1486,11 +1488,11 @@ auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::uniqu
   Token const* startTok = isMutable ? consume(TokenType::VAR) : advance();
   std::vector<std::unique_ptr<Literal>> vars;
   auto* firstId = consume(TokenType::IDENTIFIER);
-  vars.push_back(std::make_unique<Literal>(firstId->span, firstId->lexeme, firstId->type));
+  vars.push_back(std::make_unique<Literal>(firstId->span, firstId->str(), firstId->type));
   while (advanceIfMatchAny<TokenType::COMMA>()) {
     skipNewlines();
     auto* nextId = consume(TokenType::IDENTIFIER);
-    vars.push_back(std::make_unique<Literal>(nextId->span, nextId->lexeme, nextId->type));
+    vars.push_back(std::make_unique<Literal>(nextId->span, nextId->str(), nextId->type));
   }
   std::unique_ptr<TypeExpr> type;
   if (advanceIfMatchAny<TokenType::COLON>()) {
@@ -1570,7 +1572,7 @@ auto Parser::splitDeclaration(std::unique_ptr<VarDecl> declaration, size_t declS
   if (decl.getType() != nullptr && tuple == nullptr) {
     char const* const typeStart = decl.getType()->getStart().getPointer();
     typeIndex = declStart;
-    while (typeIndex < tokens.size() && tokens[typeIndex]->getStart().getPointer() != typeStart) {
+    while (typeIndex < tokenCount && tokenData[typeIndex].getStart().getPointer() != typeStart) {
       ++typeIndex;
     }
   }
@@ -1684,7 +1686,7 @@ auto Parser::parseFor() -> std::unique_ptr<Statement> {
   do {
     auto* identifier = consume(TokenType::IDENTIFIER);
     names.push_back(
-        std::make_unique<Literal>(identifier->span, identifier->lexeme, identifier->type));
+        std::make_unique<Literal>(identifier->span, identifier->str(), identifier->type));
   } while (advanceIfMatchAny<TokenType::COMMA>());
   consume(TokenType::IN);
   skipNewlines();
@@ -1839,7 +1841,7 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   skipNewlines();
 
   if (check(TokenType::AT)) {
-    Token* atSign = peek();
+    const Token* atSign = peek();
     pendingDecorators = parseDecorators();
     if (!isTopLevel ||
         !(checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT>() ||
@@ -1912,13 +1914,13 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
   return std::make_unique<ExpressionStatement>(expr->getSpan(), std::move(expr));
 }
 
-auto Parser::skipBlock() -> Token* {
+auto Parser::skipBlock() -> const Token* {
   skipNewlines();
   consume(TokenType::LEFT_BRACE);
   // `${...}` in strings has its own token types, so braces balance.
   unsigned depth = 1;
   while (!check(TokenType::EOF_TOKEN)) {
-    Token* tok = advance();
+    const Token* tok = advance();
     if (tok->type == TokenType::LEFT_BRACE) {
       ++depth;
     } else if (tok->type == TokenType::RIGHT_BRACE && --depth == 0U) {
@@ -1997,7 +1999,7 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
     if (advanceIfMatchAny<TokenType::COLON>()) {
       type = parseType();
       if (advanceIfMatchAny<TokenType::ELLIPSIS>()) {
-        Token* ellipsis = previous();
+        const Token* ellipsis = previous();
         if (allowPack) {
           // `args: A...` on a lambda: the rest of the arguments, as one value of the pack's
           // tuple type.
@@ -2030,7 +2032,7 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
       throw ParserError(paramIdent->span, "{} should have either a type, a value or both specified",
                         paramIdent->lexeme);
     }
-    result.parameters.push_back(std::make_unique<Parameter>(paramIdent->lexeme, paramIdent->span,
+    result.parameters.push_back(std::make_unique<Parameter>(paramIdent->str(), paramIdent->span,
                                                             std::move(type), takesVariadic,
                                                             std::move(defaultVal)));
   });
@@ -2070,8 +2072,8 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     externFunc = true;
     // `func extern "curl" curl_easy_init()`: the library that defines the function.
     if (check(TokenType::STRING)) {
-      Token* libraryTok = consume(TokenType::STRING);
-      externLibrary = libraryTok->lexeme;
+      const Token* libraryTok = consume(TokenType::STRING);
+      externLibrary = libraryTok->str();
       if (externLibrary.empty()) {
         error(libraryTok, "Expected a library name after `extern`");
       }
@@ -2118,7 +2120,7 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
         functionName = std::string{OperatorUtils::SUBSCRIPT_SET_NAME};
       }
     } else {
-      Token* opToken = advance();
+      const Token* opToken = advance();
       if (!OperatorUtils::isOverloadableDeclarationToken(opToken->type)) {
         error(opToken,
               fmt::format("Unsupported operator declaration token {}", NAMEOF_ENUM(opToken->type)));
@@ -2132,8 +2134,8 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     if (!checkAny<TokenType::IDENTIFIER, TokenType::STRING_TYPE>()) {
       error(peek(), "Expected function name");
     }
-    Token* nameTok = advance();
-    functionName = nameTok->lexeme;
+    const Token* nameTok = advance();
+    functionName = nameTok->str();
     functionNameSpan = nameTok->span;
   }
   std::vector<GenericParamDecl> genericParams = parseGenericParamList(true);
@@ -2393,7 +2395,7 @@ auto Parser::parseReExport(Token const* exportToken) -> std::unique_ptr<Statemen
   do {
     Token const* nameToken = consume(TokenType::IDENTIFIER, "Expected a name to export");
     ImportedNameBinding binding{
-        .name = nameToken->lexeme, .alias = {}, .nameSpan = nameToken->span};
+        .name = nameToken->str(), .alias = {}, .nameSpan = nameToken->span};
     span = llvm::SMRange{span.Start, nameToken->span.End};
     if (advanceIfMatchAny<TokenType::AS>()) {
       Token const* aliasToken = consume(TokenType::IDENTIFIER, "Expected the exported name");
@@ -2415,17 +2417,18 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
 
   // `"path.les"`, or a name: a dependency or a stdlib module (the typechecker decides which),
   // or `pkg.export`, an export of a dependency.
-  Token* token = peek();
+  const Token* token = peek();
   std::string target;
   llvm::SMRange nameSpan = token->span;
   if (advanceIfMatchAny<TokenType::STRING>()) {
-    target = token->lexeme;
+    target = token->str();
   } else if (advanceIfMatchAny<TokenType::IDENTIFIER>()) {
-    target = token->lexeme;
+    target = token->str();
     if (advanceIfMatchAny<TokenType::DOT>()) {
       Token const* exportToken =
           consume(TokenType::IDENTIFIER, "Expected the name of a package export after '.'");
-      target += "." + exportToken->lexeme;
+      target += ".";
+      target += exportToken->lexeme;
       nameSpan = exportToken->span;
       if (peek()->type == TokenType::DOT) {
         error(peek(), "Imports name a package export with one dot (`import pkg.export`)");
@@ -2450,7 +2453,7 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
   std::vector<ImportedNameBinding> importedNames;
   if (!selectiveImport) {
     // `import pkg.export` binds `export`; `import "dir/m.les"` binds `m`.
-    alias = isModuleName ? target.substr(target.rfind('.') + 1) : getBasename(token->lexeme);
+    alias = isModuleName ? target.substr(target.rfind('.') + 1) : getBasename(token->str());
     aliasSpan = isModuleName ? nameSpan : llvm::SMRange();
     parseAlias(alias, aliasSpan);
   } else {
@@ -2458,8 +2461,8 @@ auto Parser::parseImport() -> std::unique_ptr<Statement> {
     importAll = advanceIfMatchAny<TokenType::STAR>();
     while (!importAll) {
       Token const* identToken = consume(TokenType::IDENTIFIER);
-      ImportedNameBinding binding{.name = identToken->lexeme,
-                                  .alias = identToken->lexeme,
+      ImportedNameBinding binding{.name = identToken->str(),
+                                  .alias = identToken->str(),
                                   .nameSpan = identToken->span,
                                   .aliasSpan = identToken->span};
       parseAlias(binding.alias, binding.aliasSpan);
@@ -2488,7 +2491,7 @@ auto Parser::parseTypeAlias() -> std::unique_ptr<Statement> {
   auto aliasedType = parseType();
   consumeNewlineOrBlockEnd();
   return std::make_unique<TypeAlias>(llvm::SMRange{loc.Start, aliasedType->getEnd()},
-                                     nameTok->lexeme, nameTok->span, std::move(aliasedType),
+                                     nameTok->str(), nameTok->span, std::move(aliasedType),
                                      isExported);
 }
 
@@ -2531,7 +2534,7 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
         }
         consumeTypeArgClose("Expected '>' after trait type arguments");
       }
-      implTraitNames.push_back(traitName->lexeme);
+      implTraitNames.push_back(traitName->str());
       implTraitSpans.push_back(traitName->span);
       implTraitTypeArgs.push_back(std::move(traitArgs));
       if (!advanceIfMatchAny<TokenType::COMMA>()) {
@@ -2627,17 +2630,17 @@ auto Parser::parseClass() -> std::unique_ptr<Statement> {
       error(derived.eq ? derived.eqSpan : derived.displaySpan,
             "`@derive` is for a class without a base class");
     }
-    deriveClassMethods(derived, token->lexeme, genericParams, fields, methods);
+    deriveClassMethods(derived, token->str(), genericParams, fields, methods);
     if (derived.display && std::ranges::find(implTraitNames, "Display") == implTraitNames.end()) {
       implTraitNames.emplace_back("Display");
       implTraitSpans.push_back(derived.displaySpan);
       implTraitTypeArgs.emplace_back();
     }
-    lowerTypeDecorators(std::move(decorators), token->lexeme, token->span, !genericParams.empty());
+    lowerTypeDecorators(std::move(decorators), token->str(), token->span, !genericParams.empty());
     decorators.clear();
   }
   auto declaration = std::make_unique<Class>(
-      llvm::SMRange{loc.Start, endLoc}, token->lexeme, token->span, std::move(genericParams),
+      llvm::SMRange{loc.Start, endLoc}, token->str(), token->span, std::move(genericParams),
       std::move(implTraitNames), std::move(implTraitSpans), std::move(implTraitTypeArgs),
       std::move(baseType), baseTypeSpan, std::move(fields), std::move(methods), isExported);
   declaration->setDecorators(std::move(decorators));
@@ -2668,7 +2671,7 @@ auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
     funcEndLoc = body->getEnd();
   }
   return std::make_unique<FuncDecl>(
-      llvm::SMRange{loc.Start, funcEndLoc}, identifier->lexeme, identifier->span, llvm::SMRange{},
+      llvm::SMRange{loc.Start, funcEndLoc}, identifier->str(), identifier->span, llvm::SMRange{},
       std::vector<GenericParamDecl>{}, std::move(returnType), std::move(parameters),
       std::move(body), false, false, false, false, methodStatic);
 }
@@ -2696,7 +2699,7 @@ auto Parser::parseTrait() -> std::unique_ptr<Statement> {
     }
   }
   auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
-  return std::make_unique<TraitDecl>(llvm::SMRange{loc.Start, endLoc}, nameTok->lexeme,
+  return std::make_unique<TraitDecl>(llvm::SMRange{loc.Start, endLoc}, nameTok->str(),
                                      nameTok->span, std::move(genericParams),
                                      std::move(requirements), isExported);
 }
@@ -2753,7 +2756,7 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
         valueEnd = consume(TokenType::RIGHT_PAREN)->getEnd();
       }
       values.push_back(EnumValueDecl{
-          .name = valueToken->lexeme,
+          .name = valueToken->str(),
           .span = llvm::SMRange{valueToken->getStart(), valueEnd},
           .payloadTypes = std::move(payloadTypes),
       });
@@ -2769,10 +2772,10 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
   std::shared_ptr<const DeclarationAttributes> attributes;
   if (!keepSourceSyntax && !decorators.empty()) {
     attributes = takeBuiltinDecorators(decorators, DecoratorTarget::ENUM, false, nullptr);
-    lowerTypeDecorators(std::move(decorators), token->lexeme, token->span, !genericParams.empty());
+    lowerTypeDecorators(std::move(decorators), token->str(), token->span, !genericParams.empty());
     decorators.clear();
   }
-  auto declaration = std::make_unique<Enum>(llvm::SMRange{loc.Start, endLoc}, token->lexeme,
+  auto declaration = std::make_unique<Enum>(llvm::SMRange{loc.Start, endLoc}, token->str(),
                                             token->span, std::move(genericParams),
                                             std::move(values), std::move(methods), isExported);
   declaration->setDecorators(std::move(decorators));

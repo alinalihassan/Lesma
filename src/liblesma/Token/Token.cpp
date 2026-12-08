@@ -1,9 +1,9 @@
 #include "Token.h"
 
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 #include <llvm/Support/SourceMgr.h>
 
@@ -22,80 +22,285 @@ auto Token::dump(const std::shared_ptr<llvm::SourceMgr>& srcMgr) const -> std::s
                      lexeme, startLine, endLine, startCol, endCol);
 }
 
-static const std::unordered_map<std::string_view, TokenType> KEYWORDS = {
-    // Keywords
-    {"and", TokenType::AND},
-    {"class", TokenType::CLASS},
-    {"enum", TokenType::ENUM},
-    {"else", TokenType::ELSE},
-    {"false", TokenType::FALSE_},
-    {"for", TokenType::FOR},
-    {"defer", TokenType::DEFER},
-    {"async", TokenType::ASYNC},
-    {"await", TokenType::AWAIT},
-    {"func", TokenType::FUNC},
-    {"if", TokenType::IF},
-    {"not", TokenType::NOT},
-    {"null", TokenType::NIL},
-    {"or", TokenType::OR},
-    {"operator", TokenType::OPERATOR},
-    {"return", TokenType::RETURN},
-    {"true", TokenType::TRUE_},
-    {"var", TokenType::VAR},
-    {"let", TokenType::LET},
-    {"while", TokenType::WHILE},
-    {"break", TokenType::BREAK},
-    {"continue", TokenType::CONTINUE},
-    {"super", TokenType::SUPER},
-    {"extern", TokenType::EXTERN},
-    {"export", TokenType::EXPORT},
-    {"as", TokenType::AS},
-    {"is", TokenType::IS},
-    {"in", TokenType::IN},
-    {"import", TokenType::IMPORT},
-    {"match", TokenType::MATCH},
-    {"from", TokenType::FROM},
-    {"trait", TokenType::TRAIT},
-    {"type", TokenType::TYPE},
-    {"impl", TokenType::IMPL},
-    {"private", TokenType::PRIVATE},
-    {"overload", TokenType::OVERLOAD},
-    {"static", TokenType::STATIC},
-    // Type keywords
-    {"int", TokenType::INT_TYPE},
-    {"int64", TokenType::INT_TYPE},
-    {"int8", TokenType::INT8_TYPE},
-    {"int16", TokenType::INT16_TYPE},
-    {"int32", TokenType::INT32_TYPE},
-    {"uint", TokenType::UINT_TYPE},
-    {"uint64", TokenType::UINT_TYPE},
-    {"uint8", TokenType::UINT8_TYPE},
-    {"uint16", TokenType::UINT16_TYPE},
-    {"uint32", TokenType::UINT32_TYPE},
-    {"float", TokenType::FLOAT_TYPE},
-    {"float64", TokenType::FLOAT_TYPE},
-    {"float32", TokenType::FLOAT32_TYPE},
-    {"cstr", TokenType::STRING_TYPE},
-    {"bool", TokenType::BOOL_TYPE},
-    {"void", TokenType::VOID_TYPE},
-    {"any", TokenType::ANY_TYPE},
-};
-
-auto Token::getIdentifierType(const std::string& identifier, Token* lastTok) -> TokenType {
-  // Multi-word keywords first (check lastTok is not null)
-  if (lastTok != nullptr) {
-    if (identifier == "if" && lastTok->type == TokenType::ELSE) {
-      return TokenType::ELSE_IF;
+auto Token::getIdentifierType(std::string_view id, TokenType lastTokType) noexcept -> TokenType {
+  // Fast length-switched keyword dispatch: zero hashing, zero heap allocation.
+  const size_t len = id.size();
+  const char* s = id.data();
+  switch (len) {
+  case 2:
+    switch (s[0]) {
+    case 'a':
+      if (s[1] == 's') {
+        return TokenType::AS;
+      }
+      return TokenType::IDENTIFIER;
+    case 'i':
+      if (s[1] == 'f') {
+        return lastTokType == TokenType::ELSE ? TokenType::ELSE_IF : TokenType::IF;
+      }
+      if (s[1] == 'n') {
+        return TokenType::IN;
+      }
+      if (s[1] == 's') {
+        return TokenType::IS;
+      }
+      return TokenType::IDENTIFIER;
+    case 'o':
+      if (s[1] == 'r') {
+        return TokenType::OR;
+      }
+      return TokenType::IDENTIFIER;
+    default:
+      return TokenType::IDENTIFIER;
     }
-    if (identifier == "not" && lastTok->type == TokenType::IS) {
-      return TokenType::IS_NOT;
+  case 3:
+    switch (s[0]) {
+    case 'a':
+      if (id == "and") {
+        return TokenType::AND;
+      }
+      if (id == "any") {
+        return TokenType::ANY_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'f':
+      if (id == "for") {
+        return TokenType::FOR;
+      }
+      return TokenType::IDENTIFIER;
+    case 'i':
+      if (id == "int") {
+        return TokenType::INT_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'l':
+      if (id == "let") {
+        return TokenType::LET;
+      }
+      return TokenType::IDENTIFIER;
+    case 'n':
+      if (id == "not") {
+        return lastTokType == TokenType::IS ? TokenType::IS_NOT : TokenType::NOT;
+      }
+      return TokenType::IDENTIFIER;
+    case 'v':
+      if (id == "var") {
+        return TokenType::VAR;
+      }
+      return TokenType::IDENTIFIER;
+    default:
+      return TokenType::IDENTIFIER;
     }
+  case 4:
+    switch (s[0]) {
+    case 'b':
+      if (id == "bool") {
+        return TokenType::BOOL_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'c':
+      if (id == "cstr") {
+        return TokenType::STRING_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'e':
+      if (id == "else") {
+        return TokenType::ELSE;
+      }
+      if (id == "enum") {
+        return TokenType::ENUM;
+      }
+      return TokenType::IDENTIFIER;
+    case 'f':
+      if (id == "func") {
+        return TokenType::FUNC;
+      }
+      if (id == "from") {
+        return TokenType::FROM;
+      }
+      return TokenType::IDENTIFIER;
+    case 'i':
+      if (id == "impl") {
+        return TokenType::IMPL;
+      }
+      if (id == "int8") {
+        return TokenType::INT8_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'n':
+      if (id == "null") {
+        return TokenType::NIL;
+      }
+      return TokenType::IDENTIFIER;
+    case 't':
+      if (id == "true") {
+        return TokenType::TRUE_;
+      }
+      if (id == "type") {
+        return TokenType::TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'u':
+      if (id == "uint") {
+        return TokenType::UINT_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'v':
+      if (id == "void") {
+        return TokenType::VOID_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    default:
+      return TokenType::IDENTIFIER;
+    }
+  case 5:
+    switch (s[0]) {
+    case 'a':
+      if (id == "async") {
+        return TokenType::ASYNC;
+      }
+      if (id == "await") {
+        return TokenType::AWAIT;
+      }
+      return TokenType::IDENTIFIER;
+    case 'b':
+      if (id == "break") {
+        return TokenType::BREAK;
+      }
+      return TokenType::IDENTIFIER;
+    case 'c':
+      if (id == "class") {
+        return TokenType::CLASS;
+      }
+      return TokenType::IDENTIFIER;
+    case 'd':
+      if (id == "defer") {
+        return TokenType::DEFER;
+      }
+      return TokenType::IDENTIFIER;
+    case 'f':
+      if (id == "false") {
+        return TokenType::FALSE_;
+      }
+      if (id == "float") {
+        return TokenType::FLOAT_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'i':
+      if (id == "int16") {
+        return TokenType::INT16_TYPE;
+      }
+      if (id == "int32") {
+        return TokenType::INT32_TYPE;
+      }
+      if (id == "int64") {
+        return TokenType::INT_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'm':
+      if (id == "match") {
+        return TokenType::MATCH;
+      }
+      return TokenType::IDENTIFIER;
+    case 's':
+      if (id == "super") {
+        return TokenType::SUPER;
+      }
+      return TokenType::IDENTIFIER;
+    case 't':
+      if (id == "trait") {
+        return TokenType::TRAIT;
+      }
+      return TokenType::IDENTIFIER;
+    case 'u':
+      if (id == "uint8") {
+        return TokenType::UINT8_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'w':
+      if (id == "while") {
+        return TokenType::WHILE;
+      }
+      return TokenType::IDENTIFIER;
+    default:
+      return TokenType::IDENTIFIER;
+    }
+  case 6:
+    switch (s[0]) {
+    case 'e':
+      if (id == "extern") {
+        return TokenType::EXTERN;
+      }
+      if (id == "export") {
+        return TokenType::EXPORT;
+      }
+      return TokenType::IDENTIFIER;
+    case 'i':
+      if (id == "import") {
+        return TokenType::IMPORT;
+      }
+      return TokenType::IDENTIFIER;
+    case 'r':
+      if (id == "return") {
+        return TokenType::RETURN;
+      }
+      return TokenType::IDENTIFIER;
+    case 's':
+      if (id == "static") {
+        return TokenType::STATIC;
+      }
+      return TokenType::IDENTIFIER;
+    case 'u':
+      if (id == "uint16") {
+        return TokenType::UINT16_TYPE;
+      }
+      if (id == "uint32") {
+        return TokenType::UINT32_TYPE;
+      }
+      if (id == "uint64") {
+        return TokenType::UINT_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    default:
+      return TokenType::IDENTIFIER;
+    }
+  case 7:
+    switch (s[0]) {
+    case 'f':
+      if (id == "float32") {
+        return TokenType::FLOAT32_TYPE;
+      }
+      if (id == "float64") {
+        return TokenType::FLOAT_TYPE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'p':
+      if (id == "private") {
+        return TokenType::PRIVATE;
+      }
+      return TokenType::IDENTIFIER;
+    default:
+      return TokenType::IDENTIFIER;
+    }
+  case 8:
+    switch (s[0]) {
+    case 'c':
+      if (id == "continue") {
+        return TokenType::CONTINUE;
+      }
+      return TokenType::IDENTIFIER;
+    case 'o':
+      if (id == "operator") {
+        return TokenType::OPERATOR;
+      }
+      if (id == "overload") {
+        return TokenType::OVERLOAD;
+      }
+      return TokenType::IDENTIFIER;
+    default:
+      return TokenType::IDENTIFIER;
+    }
+  default:
+    return TokenType::IDENTIFIER;
   }
-
-  auto it = KEYWORDS.find(identifier);
-  if (it != KEYWORDS.end()) {
-    return it->second;
-  }
-
-  return TokenType::IDENTIFIER;
 }

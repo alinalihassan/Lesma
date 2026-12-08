@@ -188,7 +188,7 @@ auto Typechecker::lambdaCaptureShadowFor(Value* sym, const std::string& name, ll
     return nullptr;
   }
   SymbolTable* foundScope = scope;
-  while (foundScope != nullptr && !llvm::is_contained(foundScope->getSymbols(), sym)) {
+  while (foundScope != nullptr && !foundScope->containsSymbol(sym)) {
     foundScope = foundScope->getParent();
   }
   if (foundScope == nullptr || foundScope->getParent() == nullptr) {

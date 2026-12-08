@@ -767,22 +767,23 @@ auto Codegen::callNamedFunction(
     }
     // An exact match wins; one that only fits through an `any` parameter is the fallback.
     Value* anyFallback = nullptr;
-    for (auto* candidate : symbol == nullptr ? scope->getSymbols() : std::vector<Value*>{}) {
-      if (candidate == nullptr || candidate->getName() != functionName ||
-          !candidate->getType()->is(BaseType::TY_FUNCTION) ||
-          candidate->getLlvmValue() == nullptr ||
-          !SymbolTable::variadicCallAdmits(&functionName, candidate->getType(), 0,
-                                           localParamTypes.size(), FunctionLookupKind::VALUE)) {
-        continue;
-      }
-      SignatureMatch const match =
-          matchSignature(candidate->getType()->getFields(), localParamTypes, true);
-      if (match == SignatureMatch::EXACT) {
-        symbol = candidate;
-        break;
-      }
-      if (match == SignatureMatch::VIA_ANY && anyFallback == nullptr) {
-        anyFallback = candidate;
+    if (symbol == nullptr) {
+      for (auto* candidate : scope->allSymbolsNamed(functionName)) {
+        if (candidate == nullptr || !candidate->getType()->is(BaseType::TY_FUNCTION) ||
+            candidate->getLlvmValue() == nullptr ||
+            !SymbolTable::variadicCallAdmits(&functionName, candidate->getType(), 0,
+                                             localParamTypes.size(), FunctionLookupKind::VALUE)) {
+          continue;
+        }
+        SignatureMatch const match =
+            matchSignature(candidate->getType()->getFields(), localParamTypes, true);
+        if (match == SignatureMatch::EXACT) {
+          symbol = candidate;
+          break;
+        }
+        if (match == SignatureMatch::VIA_ANY && anyFallback == nullptr) {
+          anyFallback = candidate;
+        }
       }
     }
     if (symbol == nullptr) {

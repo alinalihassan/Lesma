@@ -206,8 +206,10 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   std::shared_ptr<llvm::SourceMgr> srcMgr = programSourceMgr;
   unsigned const bufferId = srcMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
   auto lexer = std::make_unique<Lexer>(srcMgr);
+  lexer->setSkipComments(true);
   measured("Lexing", [&]() { lexer->scanAll(); });
-  auto parser = std::make_unique<Parser>(lexer->getTokens(), nullptr, srcMgr, bufferId, normPath);
+  auto parser =
+      std::make_unique<Parser>(lexer->tokensView(), true, nullptr, srcMgr, bufferId, normPath);
   // The bodies this unit does not check (see skipStdlibFunctionBodies) need not be parsed.
   parser->setSkipFunctionBodies(skipStdlibFunctionBodies && Stdlib::contains(normPath));
   measured("Parsing", [&]() { parser->parse(); });

@@ -80,6 +80,9 @@ auto Codegen::emitThreadSpawn(llvm::Value* closure) -> llvm::Value* {
   auto* flagStore = builder->CreateStore(builder->getInt8(1), getOrCreateArcThreadsActiveFlag());
   flagStore->setAtomic(llvm::AtomicOrdering::Monotonic);
   flagStore->setAlignment(llvm::Align(1));
+  if (!targetIsWasm()) {
+    builder->CreateCall(runtimeFunction("__lesma_rt_enable_mt", builder->getVoidTy(), {}));
+  }
 
   llvm::Type* ptrTy = builder->getPtrTy();
   llvm::Type* i32 = builder->getInt32Ty();

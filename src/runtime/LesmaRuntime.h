@@ -1,0 +1,70 @@
+#pragma once
+
+#include <cstdint>
+
+extern "C" {
+
+/// Matches Lesma's ARC header layout (`{ i64 refCount, ptr destroyFn }`) immediately before payload.
+struct LesmaArcHeader {
+  int64_t refCount;
+  void (*destroyFn)(void*);
+};
+
+/// Matches Lesma's `str` class payload layout (`{ ptr vtable, ptr storage, i64 length }`).
+struct LesmaStrPayload {
+  void* vtable;
+  char* storage;
+  int64_t length;
+};
+
+/// Matches Lesma's `__buffer<T>` payload layout (`{ ptr data, i64 length, i64 capacity }`).
+struct LesmaBufferPayload {
+  void* data;
+  int64_t length;
+  int64_t capacity;
+};
+
+// --- Multithreading notification for lock-free runtime pools ---
+auto __lesma_rt_enable_mt() noexcept -> void;
+
+// --- Fast integer formatting ---
+auto __lesma_rt_i64_to_chars(char* buf, int64_t value) noexcept -> int64_t;
+auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t;
+
+// --- Single-allocation inline `str` constructors ---
+auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t bLen,
+                            void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
+                            void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_join(const void* const* strPtrs, int64_t count, const char* sep, int64_t sepLen,
+                         void* destroyFn) noexcept -> void*;
+
+// --- Google Highway SIMD string kernels ---
+auto __lesma_rt_str_find_byte(const char* hay, int64_t hayLen, uint8_t needle) noexcept -> int64_t;
+auto __lesma_rt_str_find(const char* hay, int64_t hayLen, const char* needle,
+                         int64_t needleLen) noexcept -> int64_t;
+auto __lesma_rt_str_count(const char* hay, int64_t hayLen, const char* needle,
+                          int64_t needleLen) noexcept -> int64_t;
+auto __lesma_rt_str_split_into_buf(const char* hay, int64_t hayLen, const char* sep, int64_t sepLen,
+                                   void* strDestroyFn, void* bufPayload) noexcept -> int64_t;
+auto __lesma_rt_str_tolower(const char* src, int64_t len, void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_toupper(const char* src, int64_t len, void* destroyFn) noexcept -> void*;
+auto __lesma_rt_str_trim_start_idx(const char* s, int64_t len) noexcept -> int64_t;
+auto __lesma_rt_str_trim_end_len(const char* s, int64_t len) noexcept -> int64_t;
+auto __lesma_rt_str_is_digit(const char* s, int64_t len) noexcept -> uint8_t;
+auto __lesma_rt_str_is_alpha(const char* s, int64_t len) noexcept -> uint8_t;
+auto __lesma_rt_str_is_alnum(const char* s, int64_t len) noexcept -> uint8_t;
+auto __lesma_rt_str_is_space(const char* s, int64_t len) noexcept -> uint8_t;
+
+// --- Google Highway SIMD numeric list kernels ---
+auto __lesma_rt_find_i64(const int64_t* data, int64_t len, int64_t needle) noexcept -> int64_t;
+auto __lesma_rt_count_i64(const int64_t* data, int64_t len, int64_t needle) noexcept -> int64_t;
+auto __lesma_rt_sort_i64(int64_t* data, int64_t len) noexcept -> void;
+auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void;
+
+// --- Google Highway SIMD SwissTable group match ---
+auto __lesma_rt_swiss_match(const uint8_t* ctrl, uint8_t tag) noexcept -> uint32_t;
+
+} // extern "C"

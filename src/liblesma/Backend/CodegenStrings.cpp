@@ -540,6 +540,25 @@ auto Codegen::emitBoxedStrWithCstrField(llvm::SMRange span, llvm::Value* nulTerm
         runtimeFunction(codegen::runtime::STRLEN, builder->getInt64Ty(), {builder->getPtrTy()}),
         {nulTerminatedPtr}, "ip.str.len");
   }
+  if (!isOwnedMallocCstrBuffer(nulTerminatedPtr) && !targetIsWasm()) {
+    llvm::Value* destroyArg = getRuntimeStrDestroyArg(strClass);
+    auto rtNew = runtimeFunction("__lesma_rt_str_new", builder->getPtrTy(),
+                                 {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtNew.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
+                           llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+    }
+    llvm::Value* boxed =
+        builder->CreateCall(rtNew, {nulTerminatedPtr, length, destroyArg}, "ip.str.inline");
+    emitArcDebugDelta(1, boxed, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, boxed);
+    out->setArcOwnedValue(true);
+    return out;
+  }
   llvm::Value* ownedCstr = nulTerminatedPtr;
   if (!isOwnedMallocCstrBuffer(nulTerminatedPtr)) {
     // The bytes and the 0 after them.
@@ -865,6 +884,48 @@ auto Codegen::emitInterpolationValueToBoxedStr(llvm::SMRange span,
     releaseOwnedTemporary(value.get());
     return text;
   }
+  if (valueTy->is(BaseType::TY_INT) && !targetIsWasm()) {
+    bool const isSigned = valueTy->isSigned();
+    llvm::Value* i64v =
+        builder->CreateIntCast(value->getLlvmValue(), builder->getInt64Ty(), isSigned, "ip.i64");
+    llvm::Value* destroyArg = getRuntimeStrDestroyArg(strClass);
+    llvm::Value* boxed = nullptr;
+    if (isSigned) {
+      auto rtFn = runtimeFunction("__lesma_rt_str_from_i64", builder->getPtrTy(),
+                                  {builder->getInt64Ty(), builder->getPtrTy()});
+      if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+          fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        fn->addFnAttr(llvm::Attribute::WillReturn);
+        fn->addRetAttr(llvm::Attribute::NoAlias);
+        fn->setMemoryEffects(llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+      }
+      boxed = builder->CreateCall(rtFn, {i64v, destroyArg}, "ip.str.i64");
+    } else {
+      llvm::AllocaInst* tmpBuf = createAllocaInEntry(
+          builder->GetInsertBlock()->getParent(), llvm::ArrayType::get(builder->getInt8Ty(), 32),
+          "ip.u64.buf");
+      auto rtFmt = runtimeFunction("__lesma_rt_u64_to_chars", builder->getInt64Ty(),
+                                   {builder->getPtrTy(), builder->getInt64Ty()});
+      llvm::Value* numLen = builder->CreateCall(rtFmt, {tmpBuf, i64v}, "ip.u64.len");
+      auto rtNew =
+          runtimeFunction("__lesma_rt_str_new", builder->getPtrTy(),
+                          {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy()});
+      if (auto* fn = llvm::dyn_cast<llvm::Function>(rtNew.getCallee());
+          fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+        fn->addFnAttr(llvm::Attribute::NoUnwind);
+        fn->addFnAttr(llvm::Attribute::WillReturn);
+        fn->addRetAttr(llvm::Attribute::NoAlias);
+        fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
+                             llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+      }
+      boxed = builder->CreateCall(rtNew, {tmpBuf, numLen, destroyArg}, "ip.str.u64");
+    }
+    emitArcDebugDelta(1, boxed, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, boxed);
+    out->setArcOwnedValue(true);
+    return out;
+  }
   llvm::Value* c = emitInterpolationValueToCstr(span, value.get(), valueTy);
   return emitBoxedStrWithCstrField(span, c, strClass);
 }
@@ -880,8 +941,73 @@ auto Codegen::visit(const StringInterpolation* node) -> std::unique_ptr<lesma::V
   lesma::Type* strClass = node->getResolvedStrClassType();
   std::unique_ptr<lesma::Value> result;
   if (strClass != nullptr && strClass->is(BaseType::TY_CLASS)) {
-    std::unique_ptr<Value> acc = emitBoxedStrLiteralText(node->getSpan(), chunks[0], strClass);
+    // Fast path for the common `"prefix${intExpr}"` / `"${intExpr}"` shape: one single-allocation
+    // inline str call (no snprintf, no strlen, no intermediate str objects, no empty tail concat).
+    if (!targetIsWasm() && exprs.size() == 1U && chunks[1].empty()) {
+      lesma::Type* exprTy = specializeInterpolatedType(exprTys[0]);
+      if (exprTy != nullptr && exprTy->is(BaseType::TY_INT) && exprTy->isSigned()) {
+        std::unique_ptr<Value> rhs = exprs[0]->accept(*this);
+        setDebugLoc(node->getSpan());
+        llvm::Value* i64v =
+            builder->CreateIntCast(rhs->getLlvmValue(), builder->getInt64Ty(), true, "ip.i64");
+        llvm::Value* destroyArg = getRuntimeStrDestroyArg(strClass);
+        llvm::Value* boxed = nullptr;
+        if (chunks[0].empty()) {
+          auto rtFn = runtimeFunction("__lesma_rt_str_from_i64", builder->getPtrTy(),
+                                      {builder->getInt64Ty(), builder->getPtrTy()});
+          if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+              fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+            fn->addFnAttr(llvm::Attribute::NoUnwind);
+            fn->addFnAttr(llvm::Attribute::WillReturn);
+            fn->addRetAttr(llvm::Attribute::NoAlias);
+            fn->setMemoryEffects(
+                llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+          }
+          boxed = builder->CreateCall(rtFn, {i64v, destroyArg}, "ip.str.i64");
+        } else {
+          auto rtFn = runtimeFunction(
+              "__lesma_rt_str_lit_i64", builder->getPtrTy(),
+              {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty(),
+               builder->getPtrTy()});
+          if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+              fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+            fn->addFnAttr(llvm::Attribute::NoUnwind);
+            fn->addFnAttr(llvm::Attribute::WillReturn);
+            fn->addRetAttr(llvm::Attribute::NoAlias);
+            fn->setMemoryEffects(
+                llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
+                llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+          }
+          boxed = builder->CreateCall(
+              rtFn,
+              {builder->CreateGlobalString(chunks[0]), builder->getInt64(chunks[0].size()), i64v,
+               destroyArg},
+              "ip.str.lit_i64");
+        }
+        emitArcDebugDelta(1, boxed, "[arc] alloc");
+        auto out = std::make_unique<Value>("", strClass, boxed);
+        out->setArcOwnedValue(true);
+        return out;
+      }
+    }
+
     std::string const opPlus = std::string{*OperatorUtils::getBinaryOperatorName(TokenType::PLUS)};
+    std::unique_ptr<Value> acc;
+    if (!chunks[0].empty()) {
+      acc = emitBoxedStrLiteralText(node->getSpan(), chunks[0], strClass);
+    }
+    auto appendPart = [&](std::unique_ptr<Value> part) -> void {
+      if (acc == nullptr) {
+        if (!part->getArcOwnedValue()) {
+          emitRetainLoadedValue(part->getType(), part->getLlvmValue());
+          part->setArcOwnedValue(true);
+        }
+        acc = std::move(part);
+        return;
+      }
+      setDebugLoc(node->getSpan());
+      acc = callMethodByName(result, node->getSpan(), acc.get(), opPlus, {part.get()});
+    };
     for (size_t i = 0; i < exprs.size(); ++i) {
       lesma::Type* exprTy = specializeInterpolatedType(exprTys[i]);
       std::unique_ptr<Value> rhs = exprs[i]->accept(*this);
@@ -889,12 +1015,13 @@ auto Codegen::visit(const StringInterpolation* node) -> std::unique_ptr<lesma::V
       if (!isStrBoxLesmaType(exprTy)) {
         rhs = emitInterpolationValueToBoxedStr(node->getSpan(), std::move(rhs), exprTy, strClass);
       }
-      setDebugLoc(node->getSpan());
-      acc = callMethodByName(result, node->getSpan(), acc.get(), opPlus, {rhs.get()});
-      std::unique_ptr<Value> tail =
-          emitBoxedStrLiteralText(node->getSpan(), chunks[i + 1], strClass);
-      setDebugLoc(node->getSpan());
-      acc = callMethodByName(result, node->getSpan(), acc.get(), opPlus, {tail.get()});
+      appendPart(std::move(rhs));
+      if (!chunks[i + 1].empty()) {
+        appendPart(emitBoxedStrLiteralText(node->getSpan(), chunks[i + 1], strClass));
+      }
+    }
+    if (acc == nullptr) {
+      acc = emitBoxedStrLiteralText(node->getSpan(), "", strClass);
     }
     return acc;
   }

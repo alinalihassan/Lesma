@@ -25,6 +25,10 @@
     {
       "name": "zlib",
       "platform": "!emscripten"
+    },
+    {
+      "name": "highway",
+      "platform": "!emscripten"
     }
   ],
   "features": {

@@ -24,6 +24,7 @@ protected:
 
   auto lex() const -> std::shared_ptr<Lexer> {
     auto lexer = std::make_shared<Lexer>(srcMgr);
+    lexer->setSkipComments(true);
     lexer->scanAll();
     return lexer;
   }
@@ -39,7 +40,7 @@ protected:
   }
 
   auto parse() const -> std::unique_ptr<Parser> {
-    auto parser = std::make_unique<Parser>(lexer->getTokens());
+    auto parser = std::make_unique<Parser>(lexer->tokensView(), true);
     parser->parse();
     return parser;
   }

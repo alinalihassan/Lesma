@@ -152,14 +152,31 @@ public:
   auto createChildBlock() -> SymbolTable*;
   auto getParent() -> SymbolTable*;
 
-  // Returns raw pointers for non-owning access
-  [[nodiscard]] auto getSymbols() -> std::vector<Value*> {
-    std::vector<Value*> result;
-    result.reserve(symbols.size());
-    for (const auto& val : symbols) {
-      result.push_back(val.get());
+  // Returns raw pointers for non-owning access (zero-allocation view).
+  [[nodiscard]] auto getSymbols() const noexcept -> const std::vector<Value*>& {
+    return rawSymbols;
+  }
+
+  /** O(1) lookup of all visible symbols with the given name in this scope only. */
+  [[nodiscard]] auto symbolsNamed(const std::string& name) const -> llvm::ArrayRef<Value*> {
+    auto it = symbolsByName.find(name);
+    return it == symbolsByName.end() ? llvm::ArrayRef<Value*>{}
+                                     : llvm::ArrayRef<Value*>(it->second);
+  }
+
+  /** O(1) lookup of ALL symbols (including hidden, strictly in insertion order) with \p name. */
+  [[nodiscard]] auto allSymbolsNamed(const std::string& name) const -> llvm::ArrayRef<Value*> {
+    auto it = allSymbolsByName.find(name);
+    return it == allSymbolsByName.end() ? llvm::ArrayRef<Value*>{}
+                                        : llvm::ArrayRef<Value*>(it->second);
+  }
+
+  /** O(1) membership test for \p sym in this scope. */
+  [[nodiscard]] auto containsSymbol(const Value* sym) const -> bool {
+    if (sym == nullptr) {
+      return false;
     }
-    return result;
+    return llvm::is_contained(allSymbolsNamed(sym->getName()), sym);
   }
 
   /** Move owning entries from \c types into \p dest and record non-owning \c typeRefs so
@@ -269,12 +286,9 @@ private:
    *  equal keys in library-specific order (libstdc++ differs from libc++), which made Linux
    *  resolve `self` to a stale slot. */
   std::vector<std::unique_ptr<Value>> symbols;
+  std::vector<Value*> rawSymbols;
   std::unordered_map<std::string, llvm::SmallVector<Value*, 1>> symbolsByName;
-  [[nodiscard]] auto symbolsNamed(const std::string& name) const -> llvm::ArrayRef<Value*> {
-    auto it = symbolsByName.find(name);
-    return it == symbolsByName.end() ? llvm::ArrayRef<Value*>{}
-                                     : llvm::ArrayRef<Value*>(it->second);
-  }
+  std::unordered_map<std::string, llvm::SmallVector<Value*, 1>> allSymbolsByName;
   // Non-owning references to imported Types (must outlive this SymbolTable)
   std::unordered_map<std::string, Type*> typeRefs;
   /** Child scopes last so they are destroyed before this table's types/symbols. Nothing looks a
