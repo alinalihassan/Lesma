@@ -99,7 +99,7 @@ They follow C's math library for values outside their domain: `sqrt(-1.0)` is `n
 
 ## More functions
 
-`math` also has the constants `tau` (2π), `inf` and `nan`; `cbrt`, `hypot(x, y)`, `log2`, `log(x, base)`, `exp2`, `expm1(x)` (`exp(x) - 1`) and `log1p(x)` (`log(1 + x)`), the last two accurate for `x` near zero; `fmod(x, y)`, the floating-point remainder; `atan2(y, x)`, the hyperbolic `sinh`, `cosh`, `tanh` and their inverses `asinh`, `acosh`, `atanh`; and `degrees` and `radians` to convert angles. `pow(int, int)` computes an exact integer power.
+`math` also has the constants `tau` (2π), `inf` and `nan`; `cbrt`, `hypot(x, y)`, `log2`, `log(x, base)`, `exp2`, `expm1(x)` (`exp(x) - 1`) and `log1p(x)` (`log(1 + x)`), the last two accurate for `x` near zero; `fmod(x, y)`, the floating-point remainder; `fma(x, y, z)`, which is `x * y + z` rounded once instead of after each step; `atan2(y, x)`, the hyperbolic `sinh`, `cosh`, `tanh` and their inverses `asinh`, `acosh`, `atanh`; and `degrees` and `radians` to convert angles. `pow(int, int)` computes an exact integer power.
 
 ```les
 import math
@@ -184,6 +184,7 @@ two values. `median` sorts a copy and leaves its argument alone.
 | `isNan(x)`, `isInf(x)`, `isFinite(x)`, `isClose(a, b)` | Classifying and comparing floats |
 | `gcd(a, b, ...)`, `lcm(a, b, ...)`, `factorial(n)` | Integer number theory |
 | `sum`, `mean`, `median`, `variance`, `stdev`, `min`, `max` of a list | Statistics over `list<int>` or `list<float>` |
+| `fma(x, y, z)` | `x * y + z` rounded once (fused multiply-add) |
 | `tau`, `inf`, `nan` | More `float` constants |
 
 ## See also

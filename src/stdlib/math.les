@@ -218,6 +218,12 @@ export func extern hypot(x: float, y: float) -> float
 /** Returns the remainder of x / y with the sign of x (C's fmod). */
 export func extern fmod(x: float, y: float) -> float
 
+/**
+ * Returns x * y + z computed as one operation and rounded once ("fused multiply-add"), where
+ * `x * y + z` rounds the product and then the sum (C's fma).
+ */
+export func extern fma(x: float, y: float, z: float) -> float
+
 // ---------------------------------------------------------------------------------------------
 // Comparisons and classification
 // ---------------------------------------------------------------------------------------------

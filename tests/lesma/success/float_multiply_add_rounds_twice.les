@@ -4,6 +4,8 @@
 // The operands are parsed at run time, so the compiler cannot fold the arithmetic; the result is
 // compared as text, so it cannot rewrite the comparison either; and the product has no other use
 // (a shared product is never fused).
+import math
+
 let a = "0.1".parseFloat() ?? 0.0
 let b = "10.0".parseFloat() ?? 0.0
 let c = "-1.0".parseFloat() ?? 0.0
@@ -11,5 +13,12 @@ let c = "-1.0".parseFloat() ?? 0.0
 let sum = "${a * b + c}"
 if sum != "0" {
   print(sum)
+  exit(1)
+}
+
+// math.fma is the fused operation, for code that asks for it.
+let fused = "${math.fma(a, b, c)}"
+if fused != "5.551115123125783e-17" {
+  print(fused)
   exit(1)
 }
