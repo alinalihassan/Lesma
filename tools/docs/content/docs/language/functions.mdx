@@ -18,11 +18,6 @@ print(add(2, 3))
 print(add(add(1, 2), 10))
 ```
 
-```text
-5
-13
-```
-
 A function that returns nothing leaves out the `->` part (or writes `-> void`):
 
 ```les
@@ -31,10 +26,6 @@ func greet(name: str) {
 }
 
 greet("Ada")
-```
-
-```text
-Hello, Ada!
 ```
 
 Functions are declared at the top level of a file. They can be called from anywhere in the file, including code above the declaration, so you can order a file top-down. A named function cannot be declared inside another function ("Statement not allowed inside a block"); use a [lambda](#lambdas) for a local helper.
@@ -57,10 +48,6 @@ addDefaults(settings)
 print(settings.keys())
 ```
 
-```text
-["lang", "theme"]
-```
-
 An argument must have the parameter's type. A number literal takes the parameter's type when it fits: `5` for a `uint8`, `3` for a `float` (it is `3.0`), `0.5` for a `float32`. A variable is not converted: pass an `int` variable to a `float` parameter with `as float`.
 
 ```les
@@ -69,10 +56,6 @@ func area(radius: float) -> float {
 }
 
 print(area(3))
-```
-
-```text
-31.5
 ```
 
 When no function accepts the arguments, the error lists each candidate and why it does not fit:
@@ -95,13 +78,6 @@ func greet(name: str, greeting: str = "Hello", times: int = 1) {
 greet("Ada")
 greet("Ada", "Welcome")
 greet("Ada", "Hi", 2)
-```
-
-```text
-Hello, Ada!
-Welcome, Ada!
-Hi, Ada!
-Hi, Ada!
 ```
 
 A default is evaluated again at every call that uses it, so a default list or object is never shared between calls. Methods and constructors take defaults the same way.
@@ -131,10 +107,6 @@ let smallest, largest = minMax([3, 9, 1, 4])
 print("min ${smallest}, max ${largest}")
 ```
 
-```text
-min 1, max 9
-```
-
 To signal that there may be no result, return an optional (`-> int?`) or a `Result` ([Enums](/docs/language/enums)).
 
 ## Overloading
@@ -157,12 +129,6 @@ func describe(values: list<int>) -> str {
 print(describe(42))
 print(describe("hi"))
 print(describe([1, 2, 3]))
-```
-
-```text
-the number 42
-the text "hi"
-3 numbers
 ```
 
 Overloads must differ in their parameters; two functions that differ only in their return type are not allowed. Different integer types count as different parameter types, so `f(x: int)` and `f(x: uint64)` are separate overloads. The prelude's `print` is overloaded this way for every built-in type.
@@ -197,11 +163,6 @@ print(fib(20))
 print(isEven(10))
 ```
 
-```text
-6765
-true
-```
-
 Each call uses stack space, so very deep recursion (hundreds of thousands of calls) can overflow the stack; write those as loops.
 
 ## Generic functions
@@ -219,11 +180,6 @@ func firstOr<T>(items: list<T>, fallback: T) -> T {
 let empty: list<str> = []
 print(firstOr([3, 4], 0))
 print(firstOr(empty, "none"))
-```
-
-```text
-3
-none
 ```
 
 [Traits and Generics](/docs/language/traits-generics) covers type parameters, explicit type arguments and trait bounds.
@@ -253,10 +209,6 @@ func applyTwice(f: func(int) -> int, x: int) -> int {
 print(applyTwice(double, 5))
 ```
 
-```text
-20
-```
-
 ## Lambdas
 
 A lambda is a function written as an expression, without a name. It starts with `func` and a parameter list like a declaration, followed by either `=> expression` or a block:
@@ -272,11 +224,6 @@ report("square", square(7))
 report("sum", add(2, 3))
 ```
 
-```text
-square: 49
-sum: 5
-```
-
 - With `=>`, the body is a single expression and the return type is inferred from it, unless you write `-> Type` before the `=>`.
 - With a block, the return type is written as for a named function, and without one the lambda returns nothing. `return` inside the block returns from the lambda.
 
@@ -287,11 +234,6 @@ let greet = func(name: str, greeting: str = "Hello") => "${greeting}, ${name}!"
 
 print(greet("Ada"))
 print(greet("Ada", "Welcome"))
-```
-
-```text
-Hello, Ada!
-Welcome, Ada!
 ```
 
 A default belongs to the lambda, not to its type: a parameter of type `func(str, str) -> str` must be called with both arguments, whatever lambda it holds.
@@ -309,13 +251,6 @@ let words = ["pear", "fig", "banana"]
 print(words.sorted(func(a: str, b: str) => a.len() < b.len()))
 ```
 
-```text
-[50, 20, 80, 10]
-[2, 8]
-16
-["fig", "pear", "banana"]
-```
-
 Any expression whose value is a function can be called: a variable, an element of a list or dict, a field, or the result of another call.
 
 ```les
@@ -327,12 +262,6 @@ let operations: dict<str, func(int, int) -> int> = {
 print(operations["add"](3, 4))
 print(operations["mul"](3, 4))
 print((func() => 41)() + 1)
-```
-
-```text
-7
-12
-42
 ```
 
 ## Closures
@@ -358,12 +287,6 @@ func shared() {
 shared()
 ```
 
-```text
-15
-50
-2
-```
-
 A lambda can assign to the variables it captures, which makes it a simple way to keep state:
 
 ```les
@@ -379,10 +302,6 @@ let next = makeCounter()
 next()
 next()
 print(next())
-```
-
-```text
-3
 ```
 
 Each pass of a loop declares the variables of its body again, so a lambda made in a loop keeps the variables of its own pass:
@@ -401,12 +320,6 @@ print(steps[0]())
 print(steps[2]())
 ```
 
-```text
-1
-2
-21
-```
-
 Top-level variables are shared the same way: a lambda reads and writes the variable itself, like a named function does.
 
 A lambda declared with `let` can call itself by that name, for recursion. It needs its return type written out:
@@ -420,10 +333,6 @@ let factorial = func(n: int) -> int {
 }
 
 print(factorial(5))
-```
-
-```text
-120
 ```
 
 With `var` it is an error ("Variable 'f' is used in its own initial value"): the variable has no value until the lambda exists, and could be given another one later.
@@ -444,10 +353,6 @@ async func total(values: list<int>) -> int {
 let first = total([1, 2, 3])
 let second = total([4, 5, 6])
 print(await first + await second)
-```
-
-```text
-21
 ```
 
 `await` is allowed inside an `async func` and at the top level of a program; anywhere else it is a compile error. Methods can be `async` too; constructors, operators, lambdas and `extern` functions cannot. [Threads and Async](/docs/guides/threads) covers tasks, sharing data between them and async file access.

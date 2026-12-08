@@ -21,16 +21,6 @@ let byte: uint8 = 200
 print(byte)
 ```
 
-```text
-text
-42
-2.5
-true
-[1, 2, 3]
-null
-200
-```
-
 `print` always ends the line. To print several values on one line, put them in one string with interpolation:
 
 ```les
@@ -38,11 +28,6 @@ let name = "Ada"
 let year = 1843
 print("${name} published her notes in ${year}.")
 print("Two years later it was ${year + 2}.")
-```
-
-```text
-Ada published her notes in 1843.
-Two years later it was 1845.
 ```
 
 To print an empty line, use `print("")`.
@@ -59,11 +44,7 @@ if setting.parseInt() is null {
 print("done")
 ```
 
-```text
-done
-```
-
-The `done` above is standard output; `invalid port: 80a` goes to standard error. `eprint` takes a `str`; use interpolation for other values.
+`done` goes to standard output and `invalid port: 80a` to standard error. `eprint` takes a `str`; use interpolation for other values.
 
 ## Printing your own types
 
@@ -90,12 +71,6 @@ print("p is ${p}")
 print([Point(0, 0), p])
 ```
 
-```text
-(3, 4)
-p is (3, 4)
-[(0, 0), (3, 4)]
-```
-
 Printing a class that does not implement `Display` is a compile error.
 
 ## Formatting numbers
@@ -109,15 +84,6 @@ print(0.1 + 0.2)
 print(1234567.0)
 print(10.0 / 4.0)
 print(10 / 4)
-```
-
-```text
-3.14159265
-2
-0.30000000000000004
-1234567
-2.5
-2
 ```
 
 `0.1 + 0.2` is not exactly `0.3`: neither number has an exact binary representation, and the printed text shows the sum that was actually computed. The last line is `2` because dividing two integers gives an integer.
@@ -135,11 +101,6 @@ print(twoDecimals(3.14159))
 print(twoDecimals(19.999))
 ```
 
-```text
-3.14
-20
-```
-
 ## Lining up columns
 
 `padStart` and `padEnd` pad a string to a width, which lines up a table. Pad numbers on the left so their digits line up:
@@ -151,13 +112,6 @@ for i in range(items.len()) {
   print(items[i].padEnd(12, " ") + "${counts[i]}".padStart(5, " "))
 }
 print("-".repeat(17))
-```
-
-```text
-apples         12
-kiwis           7
-watermelons   104
------------------
 ```
 
 See [Strings](/docs/guides/strings) for these and the other `str` methods.
@@ -248,10 +202,6 @@ if port is null {
 print("listening on port ${port}")
 exit(0)
 print("never printed")
-```
-
-```text
-listening on port 8080
 ```
 
 ## See also

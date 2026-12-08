@@ -45,10 +45,6 @@ func totalArea(shapes: list<HasArea>) -> float {
 print(totalArea([Circle(1.0), Square(2.0)]))
 ```
 
-```text
-7.14159
-```
-
 A trait can be used as a type, as `list<HasArea>` is here or in `let s: HasArea = Square(3.0)`:
 the value can be any class that implements the trait, and calls (`s.area()`) go to that class's
 method. Anywhere a trait value is expected (a parameter, a function's result, a field, a list
@@ -98,11 +94,6 @@ class Pirate impl Greeter {
 
 print(English().greet())
 print(Pirate().greet())
-```
-
-```text
-Hello, world!
-Ahoy, matey!
 ```
 
 ### Several traits, and a base class
@@ -187,12 +178,6 @@ print(largest("pear", "apple"))
 print(largest<float>(1.5, 0.5))
 ```
 
-```text
-7
-pear
-1.5
-```
-
 Inference also works through generic types and function types:
 
 ```les
@@ -206,10 +191,6 @@ func apply<T, U>(xs: list<T>, f: func(T) -> U) -> list<U> {
 
 let labels = apply([1, 2, 3], func(x: int) -> str => "#${x}")
 print(labels)
-```
-
-```text
-["#1", "#2", "#3"]
 ```
 
 A generic function is compiled separately for each set of types it is called with, so `largest`
@@ -248,13 +229,6 @@ print(area(2, 3))
 print(area(4, 5))
 ```
 
-```text
-call 1
-6
-call 2
-20
-```
-
 ## Generic classes
 
 A class takes type parameters the same way and uses them in its fields and methods:
@@ -286,12 +260,6 @@ let numbers = Stack<int>()
 print(numbers.pop() ?? -1)
 ```
 
-```text
-2
-b
--1
-```
-
 The type arguments are inferred from the constructor's arguments when it has some
 (`Pair("a", 2)` is a `Pair<str, int>`), and written out otherwise (`Stack<str>()`). Static methods of
 a generic class are called with the type arguments on the class name: `Cell<int>.count()`.
@@ -316,11 +284,6 @@ ticks.push(tick())
 ticks.push(tick())
 print(ticks.items.len())
 print(tick() == tick())
-```
-
-```text
-2
-true
 ```
 
 A generic class can inherit from another, passing its parameters on:
@@ -397,11 +360,6 @@ for v in parseAll<Version>(["1.2", "bad", "3.4"]) {
 }
 ```
 
-```text
-1.2
-3.4
-```
-
 Only classes implement traits, so a bounded parameter accepts only classes. Passing a class that
 does not declare the trait is reported at the call:
 
@@ -443,12 +401,6 @@ print("Total: ${price}")
 print([Money(5), Money(250)])
 ```
 
-```text
-19.99 EUR
-Total: 19.99 EUR
-[0.05 EUR, 2.50 EUR]
-```
-
 Without `impl Display`, interpolating an object is an error
 (`Unsupported type in string interpolation`), even if the class has a `str()` method.
 
@@ -482,12 +434,6 @@ class CountdownIter impl Iterator<int> {
 for n in Countdown(3) {
   print(n)
 }
-```
-
-```text
-3
-2
-1
 ```
 
 Each loop gets a fresh iterator from `iter()`, so the same `Countdown` can be looped over again, or
@@ -555,11 +501,6 @@ match Json.parse<User>("{\"name\": \"Alan\", \"age\": 41}") {
   Ok(user) => print("${user.name} is ${user.age}")
   Err(e) => print("error: ${e}")
 }
-```
-
-```text
-{"name":"Ada","age":36}
-Alan is 41
 ```
 
 ## See also

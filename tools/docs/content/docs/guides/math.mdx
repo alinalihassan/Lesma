@@ -15,11 +15,6 @@ print(abs(-4))
 print(math.floor(2.7))
 ```
 
-```text
-4
-2
-```
-
 ## Absolute value
 
 `abs` works on both integers and floats, and returns the same type it was given:
@@ -32,12 +27,6 @@ print(abs(7))
 print(abs(-0.25))
 ```
 
-```text
-12
-7
-0.25
-```
-
 ## Minimum and maximum
 
 `min` and `max` take two integers or two floats and return the smaller or larger one, with the same type:
@@ -48,12 +37,6 @@ import math
 print(math.min(3, 8))
 print(math.max(3, 8))
 print(math.max(-0.5, -2.0))
-```
-
-```text
-3
-8
--0.5
 ```
 
 ## Rounding
@@ -69,13 +52,6 @@ for x in values {
 }
 ```
 
-```text
-2.5: floor 2, ceil 3, trunc 2, round 3
--2.5: floor -3, ceil -2, trunc -2, round -3
-3.7: floor 3, ceil 4, trunc 3, round 4
--3.7: floor -4, ceil -3, trunc -3, round -4
-```
-
 These functions take a `float`. A number literal becomes one (`ceil(3)` is `ceil(3.0)`), but an `int` variable is not converted for you: convert it with `as float`, and turn a rounded float back into an `int` with `as int`:
 
 ```les
@@ -85,10 +61,6 @@ let items = 17
 let perPage = 5
 let pages = ceil(items as float / perPage as float) as int
 print("${items} items fill ${pages} pages")
-```
-
-```text
-17 items fill 4 pages
 ```
 
 ## Trigonometry
@@ -104,13 +76,6 @@ print(math.pi)
 print(math.sin(radians))
 print(math.cos(0.0))
 print(math.atan(1.0) * 4.0)
-```
-
-```text
-3.141592653589793
-0.49999999999999994
-1
-3.141592653589793
 ```
 
 `math.pi` and `math.e` are `float` constants, printed in full like any `float`. `sin(30°)` comes out a hair under `0.5` because π, and so the angle in radians, has no exact `float` value.
@@ -130,15 +95,6 @@ print(math.log(math.e))
 print(math.log10(1000.0))
 ```
 
-```text
-1.4142135623730951
-1024
-2
-2.718281828459045
-1
-3
-```
-
 They follow C's math library for values outside their domain: `sqrt(-1.0)` is `nan` and `log(0.0)` is `-inf`, not an error.
 
 ## More functions
@@ -152,13 +108,6 @@ print(math.cbrt(-27.0))
 print(math.hypot(3.0, 4.0))
 print(math.pow(2, 10))
 print(math.degrees(math.atan2(1.0, 1.0)))
-```
-
-```text
--3
-5
-1024
-45
 ```
 
 ## Comparing and classifying

@@ -16,10 +16,6 @@ match Json.parse("[1, 2, 3]") {
 }
 ```
 
-```text
-valid JSON
-```
-
 ## How JSON values look in Lesma
 
 A parsed JSON value is a `JsonValue`, a union of the types JSON can hold:
@@ -65,14 +61,6 @@ match Json.parseObject(text) {
 }
 ```
 
-```text
-name: Lesma
-stars after one more: 43
-tag: llvm
-tag: compiler
-false
-```
-
 <Callout type="warn">
 Indexing a dict with a key it does not have, `project["license"]`, ends the program with `Key not found in dict`. Read fields of parsed JSON with `get`, `getOr` or `has`, since the input decides which keys exist.
 </Callout>
@@ -111,14 +99,6 @@ match Json.parse("{\"ok\": true}") {
 }
 ```
 
-```text
-int 3
-float 1.5
-string x
-null
-an object with 1 key
-```
-
 Strings may use every JSON escape. `\uXXXX` becomes the character's UTF-8 bytes, and a surrogate pair such as `\ud83d\ude00` is one character:
 
 ```les
@@ -134,12 +114,6 @@ match Json.parseArray("[\"caf\\u00e9\", \"\\ud83d\\ude00\", \"tab\\tstop\"]") {
   }
   Result.Err(err) => print(err)
 }
-```
-
-```text
-café
-😀
-tab	stop
 ```
 
 A surrogate without its other half becomes `�` (U+FFFD), since it has no UTF-8 form. `\u0000` reads as a 0 byte, and writing a string turns a 0 byte back into `\u0000`.
@@ -162,15 +136,6 @@ match Json.parseArray("{}") {
   Result.Ok(_) => print("ok")
   Result.Err(err) => print(err)
 }
-```
-
-```text
-Trailing comma in object at byte 8
-Unterminated array at byte 5
-Invalid leading zero at byte 1
-JSON root is not an object or array
-ok
-JSON root is not an array
 ```
 
 The top level must be an object or an array: a bare `true` or `42` is rejected.
@@ -198,10 +163,6 @@ match Json.stringify(project) {
 }
 ```
 
-```text
-{"name":"Lesma","stars":42,"ratio":0.5,"active":true,"license":null,"tags":["llvm","compiler"],"owner":{"name":"Ada"}}
-```
-
 Keys keep their insertion order, and the output is compact, with no spaces or line breaks. Quotes, backslashes and control characters inside strings are escaped (`\n`, `\t`, `\u001b`); other characters are written as they are. A float is written as the shortest text that reads back as the same number, so `3.14159265` stays `3.14159265`. `nan` and the infinities have no JSON spelling: writing one gives an error.
 
 Pass a number of spaces as a second argument to put each value on its own line, indented by its depth:
@@ -211,17 +172,6 @@ from json import Json, JsonValue
 
 let config: dict<str, JsonValue> = {"name": "demo", "ports": [8080, 8081], "debug": false}
 print(Json.stringify(config, 2).unwrapOr("{}"))
-```
-
-```text
-{
-  "name": "demo",
-  "ports": [
-    8080,
-    8081
-  ],
-  "debug": false
-}
 ```
 
 `Json.write(path, value, indent)` takes the same argument.
@@ -240,10 +190,6 @@ var report: dict<str, JsonValue> = {}
 report["student"] = "Alan"
 report["scores"] = scores
 print(Json.stringify(report).unwrapOr("{}"))
-```
-
-```text
-{"student":"Alan","scores":[90,85,77]}
 ```
 
 ## Reading and writing JSON files
@@ -275,12 +221,6 @@ match Json.read("missing.json") {
 }
 
 file("settings.json").delete()
-```
-
-```text
-saved
-font size: 14
-Unable to read JSON file 'missing.json'
 ```
 
 ## Converting your own classes
@@ -328,12 +268,6 @@ match Json.parse<User>("{\"name\": \"Ada\"}") {
 }
 
 print(Json.stringify(User("Alan", 41)).unwrapOr("error"))
-```
-
-```text
-Ada is 36
-a user needs a name and an age
-{"name":"Alan","age":41}
 ```
 
 `JsonErr(message)` creates an error with your own message, which is what callers see when decoding fails.

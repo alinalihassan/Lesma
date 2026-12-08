@@ -26,9 +26,6 @@ If you want automatic formatting on save, use the standard VS Code setting:
 - global: `"editor.formatOnSave": true`
 - Lesma-only: `"[lesma]": { "editor.formatOnSave": true }`
 
-Language features only apply to `.les` files. For C++ development in the
-compiler itself, use `clangd` or another C++ extension.
-
 ## Building
 
 Run all commands from `tools/vscode`:

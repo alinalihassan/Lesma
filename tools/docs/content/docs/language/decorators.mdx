@@ -26,11 +26,6 @@ func add(a: int, b: int) -> int {
 print(add(2, 3))
 ```
 
-```text
-called with 2 and 3: 5
-5
-```
-
 A decorator returns a function of the type it was given, so `add` is still a `func(int, int) -> int` for everyone who calls it. Returning another type is an error at the decorator:
 
 ```text
@@ -69,15 +64,6 @@ greet("Ada")
 print(answer())
 ```
 
-```text
--- add --
-5
--- greet --
-Hello, Ada!
--- answer --
-42
-```
-
 `args: A...` takes the arguments of a call, whatever they are, and `f(args...)` passes them on. Inside the wrapper, `args` is one value: a [tuple](/docs/language/tuples) of the arguments, so it can be kept, compared or used as a key. Calls the function makes to itself go through the decorator too, which is what makes this cache work:
 
 ```les
@@ -111,11 +97,6 @@ print(fib(80))
 print(paths(16, 16))
 ```
 
-```text
-23416728348467685
-601080390
-```
-
 ### Arguments and stacking
 
 A decorator can take arguments: they follow the function, so `@repeated(2)` calls `repeated(cheer, 2)`. Several decorators stack, one per line, and the one nearest the declaration is applied first:
@@ -143,12 +124,6 @@ func cheer(name: str) {
 }
 
 cheer("Ada")
-```
-
-```text
--- cheer --
-Go, Ada!
-Go, Ada!
 ```
 
 A decorator from another module is written with the module's name (`@tools.logged`), and a method of an object works the same way (`@router.get("/users")` calls `router.get(listUsers, "/users")`).
@@ -190,12 +165,6 @@ class Account {
 print(Account(10).deposit(5))
 ```
 
-```text
--> deposit
-<- deposit
-15
-```
-
 ## Decorating a class or an enum
 
 A class or enum decorator is a function with one type parameter. It is called once, where the type is declared, with the type as its type argument: `@command("greet")` above `class Greet` calls `command<Greet>("greet")`. With a [trait bound](/docs/language/traits-generics#bounds), the decorator can require what the class provides and call its static methods, which makes registering plugins, commands or handlers one line each:
@@ -229,11 +198,6 @@ class Count impl Command {
 
 print(commands.keys())
 commands["greet"](["Ada"])
-```
-
-```text
-["greet", "count"]
-Hello, Ada!
 ```
 
 The type itself is not changed: a decorator cannot add fields or methods to it.
@@ -300,10 +264,6 @@ for i in range(4) {
 report(total)
 ```
 
-```text
-total: 14
-```
-
 ### `@derive`
 
 `@derive` writes methods a class would otherwise spell out field by field:
@@ -331,13 +291,6 @@ print(a)
 print(a == b)
 print(a != Player("Alan", Point(1, 2)))
 print([Point(0, 0), Point(3, 4)].contains(Point(3, 4)))
-```
-
-```text
-Player(name: "Ada", position: Point(x: 1, y: 2))
-true
-true
-true
 ```
 
 Static fields are left out. A class that defines `==` or `str()` itself cannot derive it too, and a class with a base class cannot use `@derive`. Enums need neither: they already compare by value and print their variants.

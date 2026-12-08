@@ -19,10 +19,6 @@ count = count + 1
 print("${greeting}, count is ${count}")
 ```
 
-```text
-Hello, count is 2
-```
-
 Prefer `let`, and reach for `var` when the value really has to change: a reader then knows that a `let` keeps the value it was given. Assigning to a `let` is a compile error:
 
 ```les nocheck
@@ -51,10 +47,6 @@ for p in primes {
 print(squares)
 ```
 
-```text
-[4, 9, 25]
-```
-
 Objects of your own classes are different: `let` fixes which object the name refers to, but you can still assign to the object's `var` fields. See [Classes](/docs/language/classes).
 
 ## Type inference and annotations
@@ -69,10 +61,6 @@ var scores: list<int> = [] // an empty list needs its element type
 
 scores.push(90)
 print("${inferred} ${ratio} ${name} ${scores}")
-```
-
-```text
-42 0.75 Lesma [90]
 ```
 
 An annotation is needed when the value alone does not say enough: an empty list or dict, `null` for an [optional](/docs/language/types#optionals-and-null), or a number of a sized type such as `uint8`. Assigning a value of another type later is an error:
@@ -100,10 +88,6 @@ if count == 1 {
   label = "items"
 }
 print("${count} ${label}")
-```
-
-```text
-3 items
 ```
 
 The compiler checks that the variable has a value before every use, on every path that reaches
@@ -148,10 +132,6 @@ let name, age = ("Ada", 36)
 print("${name} is ${age}")
 ```
 
-```text
-Ada is 36
-```
-
 This works with any expression that produces a tuple, such as a function returning `(int, str)`. See [Tuples](/docs/language/tuples).
 
 Without a value, several names share the type written after them: `var low, high: int` declares
@@ -162,10 +142,6 @@ var low, high: int
 low = 1
 high = 10
 print("${low}..${high}")
-```
-
-```text
-1..10
 ```
 
 Class fields can be declared together the same way, by type or from a tuple
@@ -187,11 +163,6 @@ if total > 10 {
 print(total)
 ```
 
-```text
-large
-12
-```
-
 Declaring a name that already exists **shadows** it: the new declaration hides the old one until the end of the block, and it may even have a different type. When the block ends, the outer name is visible again:
 
 ```les
@@ -203,11 +174,6 @@ if value > 5 {
 }
 
 print("outside: ${value}")
-```
-
-```text
-inside: ten
-outside: 10
 ```
 
 ## Top-level variables and constants
@@ -227,12 +193,6 @@ while not tryOnce() {
   print("attempt ${attempts} failed")
 }
 print("done after ${attempts} attempts")
-```
-
-```text
-attempt 1 failed
-attempt 2 failed
-done after 3 attempts
 ```
 
 Put `export` in front of a top-level `let` or `var` to make it visible to other files ([Modules](/docs/language/modules)). Constants that belong to a class can be `static` fields ([Classes](/docs/language/classes)).
@@ -256,11 +216,6 @@ print(n)
 var nickname: str? = null
 nickname ??= "anonymous" // assigns only when the left side is null
 print(nickname)
-```
-
-```text
-9
-anonymous
 ```
 
 | Operator | Meaning |
