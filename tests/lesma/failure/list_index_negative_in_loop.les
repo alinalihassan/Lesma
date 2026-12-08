@@ -1,0 +1,7 @@
+// An index that becomes negative at run time must stop the program, not read before the data.
+var xs = [1, 2, 3, 4]
+var sum = 0
+for i in range(3, -2, -1) {
+  sum += xs[i]
+}
+print(sum)

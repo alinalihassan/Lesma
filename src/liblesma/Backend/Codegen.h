@@ -447,6 +447,7 @@ private:
   llvm::StructType* arcHeaderLlvmType = nullptr;
   llvm::MDNode* tbaaListHeaderTag = nullptr;
   llvm::MDNode* tbaaListElemTag = nullptr;
+  llvm::MDNode* tbaaListStorageTag = nullptr;
   llvm::MDNode* tbaaArcHeaderTag = nullptr;
   llvm::Function* arcDebugDeltaFn = nullptr;
   llvm::Function* arcDebugReportFn = nullptr;
@@ -1780,9 +1781,15 @@ protected:
                               llvm::Value* index) -> llvm::Value*;
   auto emitListElementPointerUnchecked(lesma::Type* listType, llvm::Value* listHandle,
                                        llvm::Value* index) -> llvm::Value*;
+  auto getTbaaScalarTag(llvm::MDNode*& cache, llvm::StringRef typeName) -> llvm::MDNode*;
   auto getTbaaListHeaderTag() -> llvm::MDNode*;
   auto getTbaaListElemTag() -> llvm::MDNode*;
+  auto getTbaaListStorageTag() -> llvm::MDNode*;
   auto getTbaaArcHeaderTag() -> llvm::MDNode*;
+  /** Bytes of a `__buffer<T>` header: data pointer, length, capacity. */
+  static constexpr uint64_t LIST_HEADER_BYTES = 24U;
+  /** Load the `__buffer<T>` header out of a `list<T>`-like object (see the definition). */
+  auto emitLoadListStorage(lesma::Type* listClassType, llvm::Value* listObject) -> llvm::Value*;
   auto getOrCreateListGrowHelper() -> llvm::Function*;
   auto getRuntimeStrDestroyArg(lesma::Type* strClass) -> llvm::Value*;
   auto emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,
