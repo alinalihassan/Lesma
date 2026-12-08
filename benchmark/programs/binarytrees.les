@@ -1,0 +1,44 @@
+class Node {
+  var left: Node?
+  var right: Node?
+
+  func check() -> int {
+    let l = self.left
+    let r = self.right
+    if l is null or r is null {
+      return 1
+    }
+    return 1 + l.check() + r.check()
+  }
+}
+
+func bottomUp(depth: int) -> Node {
+  if depth <= 0 {
+    return Node(null, null)
+  }
+  return Node(bottomUp(depth - 1), bottomUp(depth - 1))
+}
+
+let minDepth = 4
+let argv = args()
+var maxDepth = 5
+if argv.len() > 0 {
+  maxDepth = argv[0].parseInt() ?? 5
+}
+if minDepth + 2 > maxDepth {
+  maxDepth = minDepth + 2
+}
+let stretchDepth = maxDepth + 1
+print("stretch tree of depth ${stretchDepth}\t check: ${bottomUp(stretchDepth).check()}")
+let longLived = bottomUp(maxDepth)
+var depth = minDepth
+while depth <= maxDepth {
+  let iterations = 1 << (maxDepth - depth + minDepth)
+  var check = 0
+  for i in range(iterations) {
+    check += bottomUp(depth).check()
+  }
+  print("${iterations}\t trees of depth ${depth}\t check: ${check}")
+  depth += 2
+}
+print("long lived tree of depth ${maxDepth}\t check: ${longLived.check()}")

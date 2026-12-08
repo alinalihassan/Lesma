@@ -1,0 +1,76 @@
+func fannkuch(n: int) -> (int, int) {
+  var perm: list<int> = []
+  var perm1: list<int> = []
+  var count: list<int> = []
+  for i in range(n) {
+    perm.push(0)
+    perm1.push(i)
+    count.push(0)
+  }
+  var maxFlips = 0
+  var permCount = 0
+  var checksum = 0
+  var r = n
+  while true {
+    while r != 1 {
+      count[r - 1] = r
+      r -= 1
+    }
+    var c = 0
+    while c < n {
+      perm[c] = perm1[c]
+      c += 1
+    }
+    var flips = 0
+    while true {
+      let k = perm[0]
+      if k == 0 {
+        break
+      }
+      let k2 = (k + 1) >> 1
+      var i = 0
+      while i < k2 {
+        let t = perm[i]
+        perm[i] = perm[k - i]
+        perm[k - i] = t
+        i += 1
+      }
+      flips += 1
+    }
+    if flips > maxFlips {
+      maxFlips = flips
+    }
+    if permCount % 2 == 0 {
+      checksum += flips
+    } else {
+      checksum -= flips
+    }
+    while true {
+      if r == n {
+        return (checksum, maxFlips)
+      }
+      let perm0 = perm1[0]
+      var i = 0
+      while i < r {
+        perm1[i] = perm1[i + 1]
+        i += 1
+      }
+      perm1[r] = perm0
+      count[r] -= 1
+      if count[r] > 0 {
+        break
+      }
+      r += 1
+    }
+    permCount += 1
+  }
+  return (checksum, maxFlips)
+}
+
+let argv = args()
+var n = 7
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 7
+}
+let checksum, maxFlips = fannkuch(n)
+print("${checksum}\nPfannkuchen(${n}) = ${maxFlips}")

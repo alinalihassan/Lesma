@@ -1,0 +1,3 @@
+// The literal must fit the integer type inside the optional.
+let level: uint8? = 300
+print(level ?? 0)

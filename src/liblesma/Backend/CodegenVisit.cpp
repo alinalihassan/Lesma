@@ -1218,11 +1218,30 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     f->addFnAttr(llvm::Attribute::Cold);
     f->addFnAttr(llvm::Attribute::NoReturn);
   }
-  if (returnType != nullptr &&
-      returnType->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_BOOL}) &&
-      !funcType->getReturnType()->isVoidTy()) {
-    f->addRetAttr(llvm::Attribute::NoUndef);
+  if (returnType != nullptr && !funcType->getReturnType()->isVoidTy()) {
+    if (returnType->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_BOOL})) {
+      f->addRetAttr(llvm::Attribute::NoUndef);
+    } else if (funcType->getReturnType()->isPointerTy() &&
+               node->getReturnType()->getType() != TokenType::PTR_TYPE) {
+      lesma::Type* retClsTy =
+          returnType->is(BaseType::TY_PTR) ? returnType->getElementType() : returnType;
+      if (retClsTy != nullptr && retClsTy->is(BaseType::TY_CLASS)) {
+        f->addRetAttr(llvm::Attribute::NonNull);
+        f->addRetAttr(llvm::Attribute::NoUndef);
+        f->addRetAttr(llvm::Attribute::getWithAlignment(theModule->getContext(), llvm::Align(8)));
+        if (llvm::Type* clsLlvm = getOrCreateLlvmType(retClsTy);
+            clsLlvm != nullptr && clsLlvm->isSized()) {
+          uint64_t const sz = theModule->getDataLayout().getTypeAllocSize(clsLlvm).getFixedValue();
+          if (sz > 0U) {
+            f->addRetAttr(
+                llvm::Attribute::getWithDereferenceableBytes(theModule->getContext(), sz));
+          }
+        }
+      }
+    }
   }
+  bool const hasSelfParam = selfSymbol != nullptr && !node->getIsStatic();
+  const auto& astParams = node->getParameters();
   for (unsigned pi = 0U; pi < signature.fields.size() && pi < f->arg_size(); ++pi) {
     lesma::Type* pty = signature.fields[pi] != nullptr ? signature.fields[pi]->type : nullptr;
     if (pty == nullptr) {
@@ -1230,19 +1249,31 @@ auto Codegen::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     }
     if (pty->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_BOOL})) {
       f->addParamAttr(pi, llvm::Attribute::NoUndef);
-    } else if (pi == 0U && selfSymbol != nullptr && f->getArg(0)->getType()->isPointerTy()) {
-      lesma::Type* clsTy = pty->is(BaseType::TY_PTR) ? pty->getElementType() : pty;
-      if (clsTy != nullptr && clsTy->is(BaseType::TY_CLASS)) {
-        f->addParamAttr(0U, llvm::Attribute::NonNull);
-        f->addParamAttr(0U, llvm::Attribute::NoUndef);
-        f->addParamAttr(0U, llvm::Attribute::getWithAlignment(theModule->getContext(),
-                                                              llvm::Align(8)));
-        if (llvm::Type* clsLlvm = getOrCreateLlvmType(clsTy);
-            clsLlvm != nullptr && clsLlvm->isSized()) {
-          uint64_t const sz = theModule->getDataLayout().getTypeAllocSize(clsLlvm).getFixedValue();
-          if (sz > 0U) {
-            f->addParamAttr(
-                0U, llvm::Attribute::getWithDereferenceableBytes(theModule->getContext(), sz));
+    } else if (f->getArg(pi)->getType()->isPointerTy()) {
+      bool isExplicitRawPtr = false;
+      if (!(hasSelfParam && pi == 0U)) {
+        size_t const astIdx = hasSelfParam ? static_cast<size_t>(pi - 1U) : static_cast<size_t>(pi);
+        if (astIdx < astParams.size() && astParams[astIdx] != nullptr &&
+            astParams[astIdx]->type != nullptr &&
+            astParams[astIdx]->type->getType() == TokenType::PTR_TYPE) {
+          isExplicitRawPtr = true;
+        }
+      }
+      if (!isExplicitRawPtr) {
+        lesma::Type* clsTy = pty->is(BaseType::TY_PTR) ? pty->getElementType() : pty;
+        if (clsTy != nullptr && clsTy->is(BaseType::TY_CLASS)) {
+          f->addParamAttr(pi, llvm::Attribute::NonNull);
+          f->addParamAttr(pi, llvm::Attribute::NoUndef);
+          f->addParamAttr(pi, llvm::Attribute::getWithAlignment(theModule->getContext(),
+                                                                llvm::Align(8)));
+          if (llvm::Type* clsLlvm = getOrCreateLlvmType(clsTy);
+              clsLlvm != nullptr && clsLlvm->isSized()) {
+            uint64_t const sz =
+                theModule->getDataLayout().getTypeAllocSize(clsLlvm).getFixedValue();
+            if (sz > 0U) {
+              f->addParamAttr(
+                  pi, llvm::Attribute::getWithDereferenceableBytes(theModule->getContext(), sz));
+            }
           }
         }
       }
@@ -1428,9 +1459,9 @@ auto Codegen::emitOptionalIsNullTag(llvm::SMRange span, lesma::Type* optionalTyp
   }
   getOrCreateLlvmType(optionalType);
   if (value->getType()->isPointerTy()) {
-    value = builder->CreateLoad(optionalType->getLlvmType(), value, loadName);
+    value = builder->CreateLoad(getOrCreateLlvmType(optionalType), value, loadName);
   }
-  llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, tagName);
+  llvm::Value* tagVal = emitUnionTagFromValue(optionalType, value, tagName);
   return builder->CreateICmpEQ(tagVal, llvm::ConstantInt::get(tagVal->getType(), *nullIndex));
 }
 

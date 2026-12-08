@@ -1,0 +1,75 @@
+// An integer literal takes the sized integer type it is used as, wherever a value of that type
+// is expected.
+func zero() -> uint8 {
+  return 0
+}
+
+func negative() -> int8 {
+  return -128
+}
+
+func pick(flag: bool) -> uint32 {
+  if flag {
+    return 4000000000
+  }
+  return 0
+}
+
+func next(x: uint8) -> uint8 {
+  return x + 1
+}
+
+func maybe(flag: bool) -> uint16? {
+  if flag {
+    return 65535
+  }
+  return null
+}
+
+func orZero(level: uint8?) -> uint8 {
+  return level ?? 0
+}
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+check(zero() == 0, "return 0 as uint8")
+check(negative() == -128, "return -128 as int8")
+check(pick(true) == 4000000000, "return in a branch")
+check(next(255) == 0, "a uint8 sum wraps when returned")
+check(maybe(true) ?? 0 == 65535, "literal into an optional result")
+check(maybe(false) is null, "null result")
+check(orZero(7) == 7, "literal for an optional parameter")
+
+let block = func() -> uint16 {
+  return 9
+}
+check(block() == 9, "return in a lambda")
+
+let level: uint8? = 3
+check(level ?? 0 == 3, "optional variable")
+var later: int32? = null
+later = -5
+check(later ?? 0 == -5, "assignment to an optional")
+let either: uint8 | str = 200
+check(either is uint8, "union with one integer member")
+
+var levels: list<uint8?> = []
+levels.push(3)
+levels.push(null)
+check(levels.len() == 2 and levels[0] ?? 0 == 3, "list of optionals")
+
+var counts: dict<str, uint8> = {}
+counts["a"] = 2
+counts["a"] += 1
+check(counts["a"] == 3, "dict element")
+var ratios: dict<str, float32> = {}
+ratios["half"] = 2
+check(ratios["half"] == 2.0, "number literal as a float32 element")
+var slots: dict<int, uint16?> = {}
+slots[1] = 7
+check(slots[1] ?? 0 == 7, "optional dict element")

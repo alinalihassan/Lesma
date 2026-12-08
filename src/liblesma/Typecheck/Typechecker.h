@@ -294,6 +294,10 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] static auto isLossyImplicitConversion(Type* from, Type* to) -> bool;
   void warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to);
   void diagnoseUnusedNonExportedClassMembers(const Class* classNode);
+  /** Drops the vtable slot of this module's classes that nothing can dispatch on virtually (see
+   *  Type::isClassWithoutVtableSlot). Runs once the module is checked, before any importer copies
+   *  its types and before any layout is lowered. */
+  static void markClassesWithoutVtableSlot(const Compound* ast);
   /** Rejects an integer literal (or its negation) checked against a narrower \p expected type. */
   auto checkIntegerLiteralFits(const Expression* node, Type* expected) -> void;
   /** Marks \p superType, and every copy of it imported here, as having a subclass. */
@@ -635,6 +639,13 @@ class Typechecker final : public ASTVisitor {
   [[nodiscard]] auto isListIntrinsicName(const std::string& functionName) const -> bool;
   /** Whether `await` accepts a value of \p type. */
   [[nodiscard]] static auto isAwaitableType(Type* type) -> bool;
+  /** Whether \p receiver's class implements \p operation as an awaitable operation. */
+  auto hasAwaitableOperation(Type* receiver, const std::string& operation, llvm::SMRange span)
+      -> bool;
+  /** `await recv.op(args)` on an awaitable operation: marks the call for codegen. */
+  auto markAwaitedOperation(const FuncCall* await) -> bool;
+  /** `await recv.op(args)` at the top level (the parser's `recv.op(args).join()`). */
+  auto awaitsOperationAtTopLevel(const DotOp* join) -> bool;
   /** The `thread` module's intrinsics: `__thread_*`, `__atomic_*`, `__cpu_count`. */
   auto visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result, const FuncCall* node,
                                      const std::vector<Type*>& argTypes) -> bool;
@@ -737,6 +748,14 @@ class Typechecker final : public ASTVisitor {
   /** The floating-point type a numeric literal takes where \p expected is wanted (`float`,
    *  `float32`, or one of those made nullable); null when it keeps its own type. */
   [[nodiscard]] auto floatTypeForNumericLiteral(Type* expected) -> Type*;
+  /** The integer type an integer literal takes where \p expected is wanted: \p expected itself
+   *  when it is an integer type, the integer member of a union that has exactly one
+   *  (`uint8?`); null otherwise. */
+  [[nodiscard]] static auto integerTypeForLiteral(Type* expected) -> Type*;
+  /** integerTypeForLiteral for an integer literal, when that is a type other than the `int` the
+   *  literal has on its own; null otherwise. */
+  [[nodiscard]] static auto sizedIntegerTypeForLiteral(const Literal* literal, Type* expected)
+      -> Type*;
   /** Retypes the list, dict and integer literal arguments of \p call by the parameters of the
    *  first candidate they fit; returns whether one did (\p argTypes then holds the new types). */
   auto retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result, const FuncCall* call,

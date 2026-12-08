@@ -1,0 +1,21 @@
+// A method called in the loop replaces the field's list with a shorter one.
+class Holder {
+  var items: list<float> = [1.0, 2.0, 3.0, 4.0]
+
+  func shrink() {
+    self.items = [0.0]
+  }
+}
+
+func total(h: Holder) -> float {
+  var sum = 0.0
+  var k = 0
+  while k < 4 {
+    sum += h.items[k]
+    h.shrink()
+    k += 1
+  }
+  return sum
+}
+
+print(total(Holder()))

@@ -18,14 +18,30 @@ export trait Serializable<T> {
   func encode() -> Result<JsonValue, JsonErr>
 }
 
+func extern malloc(size: int) -> cstr
+
+func extern realloc(ptr: cstr, size: int) -> cstr
+
+func extern free(ptr: cstr)
+
+func extern memcpy(dest: cstr, src: cstr, n: int) -> cstr
+
 export class Json impl Display {
   private var source: str
+  // The source's bytes (it keeps them alive) and their count: the parser reads bytes, never
+  // one-character strings, since every structural character of JSON is ASCII.
+  private var bytes: cstr
+  private var length: int = 0
   private var index: int = 0
-  // Spaces per nesting level when writing; 0 writes everything on one line.
-  private var indent: int = 0
+  // The first error met: the parser returns values, not a Result per value, and every step
+  // checks `failed` after the steps it called.
+  private var failed: bool = false
+  private var failure: str = ""
 
   private func new(text: str) {
     self.source = text
+    self.bytes = text.cstr()
+    self.length = text.len()
     self.index = 0
   }
 
@@ -41,13 +57,9 @@ export class Json impl Display {
 
   private static func parseValueText(text: str) -> Result<JsonValue, JsonErr> {
     let json = Json(text)
-    json.skipWhitespace()
-    let valueResult = json.parseValue()
-    let value = match valueResult {
-      Result.Ok(parsedValue) => parsedValue
-      Result.Err(err) => {
-        return Result<JsonValue, JsonErr>.Err(err)
-      }
+    let value = json.parseValue()
+    if json.failed {
+      return Result<JsonValue, JsonErr>.Err(JsonErr(json.failure))
     }
     json.skipWhitespace()
     if json.isAtEnd() {
@@ -112,174 +124,28 @@ export class Json impl Display {
     return Result.Err(JsonErr("JSON root is not an array"))
   }
 
-  private func stringifyValue(value: JsonValue, depth: int) -> Result<str, JsonErr> {
-    if value is null {
-      return Result.Ok("null")
-    }
-    if value is bool {
-      if value as bool {
-        return Result.Ok("true")
-      }
-      return Result.Ok("false")
-    }
-    if value is int {
-      return Result.Ok("${value as int}")
-    }
-    if value is float {
-      let number = value as float
-      // nan and the infinities have no JSON spelling (`x - x` is nan for both).
-      if number - number != 0.0 {
-        return Result.Err(JsonErr("Cannot write ${number} as JSON"))
-      }
-      return Result.Ok("${number}")
-    }
-    if value is str {
-      return self.stringifyString(value as str)
-    }
-    if value is list<JsonValue> {
-      return self.stringifyArray(value as list<JsonValue>, depth)
-    }
-    if value is dict<str, JsonValue> {
-      return self.stringifyObject(value as dict<str, JsonValue>, depth)
-    }
-    return Result.Err(JsonErr("Unsupported JSON value"))
-  }
-
-  private func stringifyString(value: str) -> Result<str, JsonErr> {
-    // Runs of plain bytes are copied whole; quotes, backslashes and control characters are
-    // escaped. Other UTF-8 is valid JSON as it is.
-    let out = StringBuilder().append("\"")
-    let n = value.len()
-    var start: int = 0
-    var i: int = 0
-    while i < n {
-      let byte = value.byteAt(i)
-      if byte == 34 or byte == 92 or byte < 32 {
-        out.append(value.slice(start, i))
-        out.append(Json.escapeFor(byte))
-        start = i + 1
-      }
-      i += 1
-    }
-    out.append(value.slice(start, n))
-    return Result.Ok(out.append("\"").str())
-  }
-
-  // The escape JSON writes for a quote, a backslash or a control character.
-  private static func escapeFor(byte: int) -> str {
-    if byte == 34 {
-      return "\\\""
-    }
-    if byte == 92 {
-      return "\\\\"
-    }
-    if byte == 8 {
-      return "\\b"
-    }
-    if byte == 12 {
-      return "\\f"
-    }
-    if byte == 10 {
-      return "\\n"
-    }
-    if byte == 13 {
-      return "\\r"
-    }
-    if byte == 9 {
-      return "\\t"
-    }
-    let digits = "0123456789abcdef"
-    return "\\u00" + digits[byte / 16] + digits[byte % 16]
-  }
-
-  // A line break and the indentation for \p depth, when writing indented output.
-  private func newline(depth: int) -> str {
-    if self.indent <= 0 {
-      return ""
-    }
-    return "\n" + " ".repeat(self.indent * depth)
-  }
-
-  private func stringifyArray(values: list<JsonValue>, depth: int) -> Result<str, JsonErr> {
-    if values.len() == 0 {
-      return Result.Ok("[]")
-    }
-    let out = StringBuilder().append("[")
-    var i: int = 0
-    while i < values.len() {
-      if i > 0 {
-        out.append(",")
-      }
-      out.append(self.newline(depth + 1))
-      let item: JsonValue = values[i]
-      let itemResult = self.stringifyValue(item, depth + 1)
-      let itemText = match itemResult {
-        Result.Ok(value) => value
-        Result.Err(err) => {
-          return Result<str, JsonErr>.Err(err)
-        }
-      }
-      out.append(itemText)
-      i += 1
-    }
-    return Result.Ok(out.append(self.newline(depth)).append("]").str())
-  }
-
-  private func stringifyObject(values: dict<str, JsonValue>, depth: int) -> Result<str, JsonErr> {
-    let keys = values.keys()
-    if keys.len() == 0 {
-      return Result.Ok("{}")
-    }
-    let vals = values.values()
-    var colon = ":"
-    if self.indent > 0 {
-      colon = ": "
-    }
-    let out = StringBuilder().append("{")
-    var i: int = 0
-    while i < keys.len() {
-      if i > 0 {
-        out.append(",")
-      }
-      out.append(self.newline(depth + 1))
-      let keyResult = self.stringifyString(keys[i])
-      let keyText = match keyResult {
-        Result.Ok(value) => value
-        Result.Err(err) => {
-          return Result<str, JsonErr>.Err(err)
-        }
-      }
-      let item: JsonValue = vals[i]
-      let valueResult = self.stringifyValue(item, depth + 1)
-      let valueText = match valueResult {
-        Result.Ok(value) => value
-        Result.Err(err) => {
-          return Result<str, JsonErr>.Err(err)
-        }
-      }
-      out.append(keyText).append(colon).append(valueText)
-      i += 1
-    }
-    return Result.Ok(out.append(self.newline(depth)).append("}").str())
-  }
-
-  // A writer: \p indent spaces per nesting level, or 0 for everything on one line.
-  private static func writer(indent: int) -> Json {
-    let json = Json("")
-    json.indent = indent
-    return json
-  }
-
   static func stringify(value: dict<str, JsonValue>, indent: int = 0) -> Result<str, JsonErr> {
-    return Json.writer(indent).stringifyObject(value, 0)
+    let writer = JsonWriter(indent)
+    writer.writeObject(value, 0)
+    return writer.finish()
   }
 
   static func stringify(value: list<JsonValue>, indent: int = 0) -> Result<str, JsonErr> {
-    return Json.writer(indent).stringifyArray(value, 0)
+    let writer = JsonWriter(indent)
+    writer.writeArray(value, 0)
+    return writer.finish()
   }
 
   static func stringify(value: JsonRoot, indent: int = 0) -> Result<str, JsonErr> {
-    return Json.writer(indent).stringifyValue(value as JsonValue, 0)
+    return Json.written(value as JsonValue, indent)
+  }
+
+  // The text of \p value (generic code, which is compiled in the module that uses it, calls this
+  // instead of the module's private writer).
+  private static func written(value: JsonValue, indent: int) -> Result<str, JsonErr> {
+    let writer = JsonWriter(indent)
+    writer.writeValue(value, 0)
+    return writer.finish()
   }
 
   static func stringify<T: Serializable>(value: T, indent: int = 0) -> Result<str, JsonErr> {
@@ -289,7 +155,7 @@ export class Json impl Display {
         return Result<str, JsonErr>.Err(err)
       }
     }
-    return Json.writer(indent).stringifyValue(encoded, 0)
+    return Json.written(encoded, indent)
   }
 
   static func read(path: str) -> Result<JsonRoot, JsonErr> {
@@ -404,7 +270,7 @@ export class Json impl Display {
         return Result<bool, JsonErr>.Err(err)
       }
     }
-    let textResult = Json.writer(indent).stringifyValue(encoded, 0)
+    let textResult = Json.written(encoded, indent)
     let text = match textResult {
       Result.Ok(encodedText) => encodedText
       Result.Err(err) => {
@@ -423,18 +289,33 @@ export class Json impl Display {
   }
 
   private func isAtEnd() -> bool {
-    return self.index >= self.source.len()
+    return self.index >= self.length
   }
 
-  // The byte at the cursor, or -1 at the end. The parser reads bytes, never one-character
-  // strings: every structural character of JSON is ASCII.
+  // The byte at \p at, which is inside the source.
+  private func byteAt(at: int) -> int {
+    return __cstr_byte_at(self.bytes, at) as int
+  }
+
+  // The byte at the cursor, or -1 at the end.
   private func cur() -> int {
-    return self.source.byteAt(self.index)
+    if self.index >= self.length {
+      return -1
+    }
+    return __cstr_byte_at(self.bytes, self.index) as int
+  }
+
+  private func fail(message: str) {
+    if not self.failed {
+      self.failed = true
+      self.failure = message
+    }
   }
 
   private func skipWhitespace() {
+    // The source ends in a 0 byte, which is not whitespace.
     while true {
-      let b = self.source.byteAt(self.index)
+      let b = __cstr_byte_at(self.bytes, self.index) as int
       if b == 32 or b == 10 or b == 13 or b == 9 {
         self.index += 1
       } else {
@@ -450,12 +331,12 @@ export class Json impl Display {
   // Whether the bytes at the cursor are \p word.
   private func atWord(word: str) -> bool {
     let n = word.len()
-    if self.index + n > self.source.len() {
+    if self.index + n > self.length {
       return false
     }
     var i: int = 0
     while i < n {
-      if self.source.byteAt(self.index + i) != word.byteAt(i) {
+      if self.byteAt(self.index + i) != word.byteAt(i) {
         return false
       }
       i += 1
@@ -463,213 +344,212 @@ export class Json impl Display {
     return true
   }
 
-  private func parseValue() -> Result<JsonValue, JsonErr> {
+  // The first quote, backslash or control character at or after \p begin, else the length.
+  private func scan(begin: int) -> int {
+    let found = __json_rt_scan(self.bytes, self.length, begin)
+    if found >= 0 {
+      return found
+    }
+    var i = begin
+    while i < self.length {
+      let b = self.byteAt(i)
+      if b == 34 or b == 92 or b < 32 {
+        return i
+      }
+      i += 1
+    }
+    return self.length
+  }
+
+  private func parseValue() -> JsonValue {
     self.skipWhitespace()
     let b = self.cur()
-    if b < 0 {
-      return Result.Err(JsonErr("Unexpected end of JSON at byte ${self.index}"))
+    if b == 91 {
+      return self.parseArray()
     }
     if b == 123 {
-      return self.parseObjectValue()
-    }
-    if b == 91 {
-      return self.parseArrayValue()
+      return self.parseObject()
     }
     if b == 34 {
-      let stringResult = self.parseString()
-      return match stringResult {
-        Result.Ok(value) => {
-          var raw: JsonValue = null
-          raw = value
-          Result.Ok(raw)
-        }
-        Result.Err(err) => Result.Err(err)
-      }
+      return self.parseString()
+    }
+    if b < 0 {
+      self.fail("Unexpected end of JSON at byte ${self.index}")
+      return null
     }
     if b == 116 {
-      return self.parseTrue()
+      return self.parseWord("true", true)
     }
     if b == 102 {
-      return self.parseFalse()
+      return self.parseWord("false", false)
     }
     if b == 110 {
-      return self.parseNull()
+      if not self.atWord("null") {
+        self.fail("Invalid token at byte ${self.index}")
+        return null
+      }
+      self.index += 4
+      return null
     }
     return self.parseNumber()
   }
 
-  private func parseObjectValue() -> Result<JsonValue, JsonErr> {
-    let objectResult = self.parseObjectRaw()
-    return match objectResult {
-      Result.Ok(value) => {
-        var raw: JsonValue = null
-        raw = value
-        Result.Ok(raw)
-      }
-      Result.Err(err) => Result.Err(err)
+  private func parseWord(word: str, value: bool) -> JsonValue {
+    if not self.atWord(word) {
+      self.fail("Invalid token at byte ${self.index}")
+      return null
     }
+    self.index += word.len()
+    return value
   }
 
-  private func parseArrayValue() -> Result<JsonValue, JsonErr> {
-    let arrayResult = self.parseArrayRaw()
-    return match arrayResult {
-      Result.Ok(value) => {
-        var raw: JsonValue = null
-        raw = value
-        Result.Ok(raw)
-      }
-      Result.Err(err) => Result.Err(err)
-    }
-  }
-
-  private func parseObjectRaw() -> Result<dict<str, JsonValue>, JsonErr> {
+  private func parseObject() -> dict<str, JsonValue> {
     var object: dict<str, JsonValue> = {}
     self.index += 1
     self.skipWhitespace()
     if self.cur() == 125 {
       self.index += 1
-      return Result.Ok(object)
+      return object
     }
 
     while true {
       self.skipWhitespace()
       let first = self.cur()
       if first < 0 {
-        return Result.Err(JsonErr("Unterminated object at byte ${self.index}"))
+        self.fail("Unterminated object at byte ${self.index}")
+        return object
       }
       if first != 34 {
-        return Result.Err(JsonErr("Expected object key at byte ${self.index}"))
+        self.fail("Expected object key at byte ${self.index}")
+        return object
       }
-      let keyResult = self.parseString()
-      let key = match keyResult {
-        Result.Ok(value) => value
-        Result.Err(err) => {
-          return Json.objectErr(err)
-        }
+      let key = self.parseString()
+      if self.failed {
+        return object
       }
       self.skipWhitespace()
       if self.cur() != 58 {
-        return Result.Err(JsonErr("Expected ':' at byte ${self.index}"))
+        self.fail("Expected ':' at byte ${self.index}")
+        return object
       }
       self.index += 1
-      let valueResult = self.parseValue()
-      let value = match valueResult {
-        Result.Ok(parsedValue) => parsedValue
-        Result.Err(err) => {
-          return Json.objectErr(err)
-        }
+      let value = self.parseValue()
+      if self.failed {
+        return object
       }
       object[key] = value
       self.skipWhitespace()
       let end = self.cur()
       if end < 0 {
-        return Result.Err(JsonErr("Unterminated object at byte ${self.index}"))
+        self.fail("Unterminated object at byte ${self.index}")
+        return object
       }
       self.index += 1
       if end == 125 {
-        return Result.Ok(object)
+        return object
       }
       if end != 44 {
-        return Result.Err(JsonErr("Expected ',' or '}' at byte ${self.index - 1}"))
+        self.fail("Expected ',' or '}' at byte ${self.index - 1}")
+        return object
       }
       self.skipWhitespace()
       if self.cur() == 125 {
-        return Result.Err(JsonErr("Trailing comma in object at byte ${self.index}"))
+        self.fail("Trailing comma in object at byte ${self.index}")
+        return object
       }
     }
-
-    return Result.Err(JsonErr("Unterminated object at byte ${self.index}"))
+    return object
   }
 
-  private func parseArrayRaw() -> Result<list<JsonValue>, JsonErr> {
+  private func parseArray() -> list<JsonValue> {
     var items: list<JsonValue> = []
     self.index += 1
     self.skipWhitespace()
     if self.cur() == 93 {
       self.index += 1
-      return Result.Ok(items)
+      return items
     }
 
     while true {
-      let valueResult = self.parseValue()
-      let value = match valueResult {
-        Result.Ok(parsedValue) => parsedValue
-        Result.Err(err) => {
-          return Result<list<JsonValue>, JsonErr>.Err(err)
-        }
+      let value = self.parseValue()
+      if self.failed {
+        return items
       }
       items.push(value)
       self.skipWhitespace()
       let end = self.cur()
       if end < 0 {
-        return Result.Err(JsonErr("Unterminated array at byte ${self.index}"))
+        self.fail("Unterminated array at byte ${self.index}")
+        return items
       }
       self.index += 1
       if end == 93 {
-        return Result.Ok(items)
+        return items
       }
       if end != 44 {
-        return Result.Err(JsonErr("Expected ',' or ']' at byte ${self.index - 1}"))
+        self.fail("Expected ',' or ']' at byte ${self.index - 1}")
+        return items
       }
       self.skipWhitespace()
       if self.cur() == 93 {
-        return Result.Err(JsonErr("Trailing comma in array at byte ${self.index}"))
+        self.fail("Trailing comma in array at byte ${self.index}")
+        return items
       }
     }
-
-    return Result.Err(JsonErr("Unterminated array at byte ${self.index}"))
+    return items
   }
 
-  private func parseString() -> Result<str, JsonErr> {
+  private func parseString() -> str {
     // A string without escapes (nearly all of them) is one slice of the source.
     self.index += 1
     let start = self.index
-    while true {
-      let byte = self.source.byteAt(self.index)
-      if byte == 34 {
-        let text = self.source.slice(start, self.index)
-        self.index += 1
-        return Result.Ok(text)
-      }
-      if byte == 92 {
-        return self.parseEscapedString(start)
-      }
-      if byte < 32 {
-        if byte < 0 {
-          return Result.Err(JsonErr("Unterminated string at byte ${self.index}"))
-        }
-        return Result.Err(JsonErr("Unescaped control character in string at byte ${self.index}"))
-      }
-      self.index += 1
+    let end = self.scan(start)
+    self.index = end
+    if end >= self.length {
+      self.fail("Unterminated string at byte ${end}")
+      return ""
     }
-    return Result.Err(JsonErr("Unterminated string at byte ${self.index}"))
+    let byte = self.byteAt(end)
+    if byte == 34 {
+      self.index = end + 1
+      return self.source.slice(start, end)
+    }
+    if byte == 92 {
+      return self.parseEscapedString(start)
+    }
+    self.fail("Unescaped control character in string at byte ${end}")
+    return ""
   }
 
   // The rest of a string that began at \p begin and whose first escape is at the cursor. Runs of
   // plain bytes are copied whole; escapes are decoded, `\uXXXX` (and a surrogate pair of them) to
   // the character's UTF-8 bytes.
-  private func parseEscapedString(begin: int) -> Result<str, JsonErr> {
+  private func parseEscapedString(begin: int) -> str {
     let out = StringBuilder()
     var start = begin
-    while not self.isAtEnd() {
-      let byte = self.source.byteAt(self.index)
+    while true {
+      let at = self.scan(self.index)
+      self.index = at
+      if at >= self.length {
+        self.fail("Unterminated string at byte ${at}")
+        return ""
+      }
+      let byte = self.byteAt(at)
       if byte == 34 {
-        out.append(self.source.slice(start, self.index))
-        self.index += 1
-        return Result.Ok(out.str())
+        out.append(self.source.slice(start, at))
+        self.index = at + 1
+        return out.str()
       }
       if byte < 32 {
-        return Result.Err(JsonErr("Unescaped control character in string at byte ${self.index}"))
+        self.fail("Unescaped control character in string at byte ${at}")
+        return ""
       }
-      if byte != 92 {
-        self.index += 1
-        continue
-      }
-      out.append(self.source.slice(start, self.index))
-      let escapeAt = self.index
-      self.index += 1
+      out.append(self.source.slice(start, at))
+      let escapeAt = at
+      self.index = at + 1
       if self.isAtEnd() {
-        return Result.Err(JsonErr("Unterminated escape at byte ${self.index}"))
+        self.fail("Unterminated escape at byte ${self.index}")
+        return ""
       }
       let escape = self.cur()
       self.index += 1
@@ -690,30 +570,29 @@ export class Json impl Display {
       } else if escape == 102 {
         out.append(chr(12))
       } else if escape == 117 {
-        let decoded = self.parseUnicodeEscape(escapeAt)
-        let text = match decoded {
-          Result.Ok(value) => value
-          Result.Err(err) => {
-            return Result<str, JsonErr>.Err(err)
-          }
+        let code = self.parseUnicodeEscape(escapeAt)
+        if self.failed {
+          return ""
         }
-        out.append(text)
+        out.append(Json.utf8(code))
       } else {
         let shown = self.source.slice(self.index - 1, self.index)
-        return Result.Err(JsonErr("Invalid escape '\\${shown}' at byte ${escapeAt}"))
+        self.fail("Invalid escape '\\${shown}' at byte ${escapeAt}")
+        return ""
       }
       start = self.index
     }
-    return Result.Err(JsonErr("Unterminated string at byte ${self.index}"))
+    return ""
   }
 
-  // The UTF-8 text of the `\uXXXX` escape at \p escapeAt, whose "\u" has been read: a high
+  // The code point of the `\uXXXX` escape at \p escapeAt, whose "\u" has been read: a high
   // surrogate followed by `\u` and a low one is one character. A surrogate without its other
   // half is U+FFFD, the replacement character, as it cannot be UTF-8.
-  private func parseUnicodeEscape(escapeAt: int) -> Result<str, JsonErr> {
+  private func parseUnicodeEscape(escapeAt: int) -> int {
     let first = self.hexQuad()
     if first < 0 {
-      return Result.Err(JsonErr("Invalid \\u escape at byte ${escapeAt}"))
+      self.fail("Invalid \\u escape at byte ${escapeAt}")
+      return 0
     }
     var code = first
     if first >= 0xD800 and first <= 0xDBFF {
@@ -732,18 +611,18 @@ export class Json impl Display {
     } else if first >= 0xDC00 and first <= 0xDFFF {
       code = 0xFFFD
     }
-    return Result.Ok(Json.utf8(code))
+    return code
   }
 
   // The value of the four hex digits at the cursor, which moves past them; -1 if they are not.
   private func hexQuad() -> int {
-    if self.index + 4 > self.source.len() {
+    if self.index + 4 > self.length {
       return -1
     }
     var value: int = 0
     var i: int = 0
     while i < 4 {
-      let byte = self.source.byteAt(self.index + i)
+      let byte = self.byteAt(self.index + i)
       var digit: int = -1
       if byte >= 48 and byte <= 57 {
         digit = byte - 48
@@ -779,33 +658,33 @@ export class Json impl Display {
       + chr(0x80 + code % 64)
   }
 
-  private func parseTrue() -> Result<JsonValue, JsonErr> {
-    if not self.atWord("true") {
-      return Result.Err(JsonErr("Invalid token at byte ${self.index}"))
+  private func parseNumber() -> JsonValue {
+    // The runtime checks and reads a number in one pass (correctly rounded, as strtod);
+    // WebAssembly has no runtime and reads it below.
+    let start = self.index
+    var real: float = 0.0
+    var whole: int = 0
+    let read = __json_rt_number(self.bytes, self.length, start, &real, &whole)
+    if read >= 0 {
+      self.index = read / 2
+      if read % 2 == 1 {
+        return real
+      }
+      return whole
     }
-    self.index += 4
-    var raw: JsonValue = null
-    raw = true
-    return Result.Ok(raw)
-  }
-
-  private func parseFalse() -> Result<JsonValue, JsonErr> {
-    if not self.atWord("false") {
-      return Result.Err(JsonErr("Invalid token at byte ${self.index}"))
+    if read == -100 {
+      return self.parseNumberText()
     }
-    self.index += 5
-    var raw: JsonValue = null
-    raw = false
-    return Result.Ok(raw)
-  }
-
-  private func parseNull() -> Result<JsonValue, JsonErr> {
-    if not self.atWord("null") {
-      return Result.Err(JsonErr("Invalid token at byte ${self.index}"))
+    if read == -2 {
+      self.fail("Invalid leading zero at byte ${start}")
+    } else if read == -3 {
+      self.fail("Invalid float at byte ${start}")
+    } else if read == -4 {
+      self.fail("Invalid exponent at byte ${start}")
+    } else {
+      self.fail("Invalid number at byte ${start}")
     }
-    self.index += 4
-    var raw: JsonValue = null
-    return Result.Ok(raw)
+    return null
   }
 
   private func skipDigits() {
@@ -814,7 +693,7 @@ export class Json impl Display {
     }
   }
 
-  private func parseNumber() -> Result<JsonValue, JsonErr> {
+  private func parseNumberText() -> JsonValue {
     let start = self.index
     var isFloat: bool = false
     var negative: bool = false
@@ -823,7 +702,8 @@ export class Json impl Display {
       negative = true
       self.index += 1
       if self.isAtEnd() {
-        return Result.Err(JsonErr("Invalid number at byte ${start}"))
+        self.fail("Invalid number at byte ${start}")
+        return null
       }
     }
 
@@ -831,11 +711,13 @@ export class Json impl Display {
     if self.cur() == 48 {
       self.index += 1
       if Json.isDigit(self.cur()) {
-        return Result.Err(JsonErr("Invalid leading zero at byte ${start}"))
+        self.fail("Invalid leading zero at byte ${start}")
+        return null
       }
     } else {
       if not Json.isDigit(self.cur()) {
-        return Result.Err(JsonErr("Invalid number at byte ${start}"))
+        self.fail("Invalid number at byte ${start}")
+        return null
       }
       self.skipDigits()
     }
@@ -845,7 +727,8 @@ export class Json impl Display {
       isFloat = true
       self.index += 1
       if not Json.isDigit(self.cur()) {
-        return Result.Err(JsonErr("Invalid float at byte ${start}"))
+        self.fail("Invalid float at byte ${start}")
+        return null
       }
       self.skipDigits()
     }
@@ -859,29 +742,288 @@ export class Json impl Display {
         self.index += 1
       }
       if not Json.isDigit(self.cur()) {
-        return Result.Err(JsonErr("Invalid exponent at byte ${start}"))
+        self.fail("Invalid exponent at byte ${start}")
+        return null
       }
       self.skipDigits()
     }
 
-    var raw: JsonValue = null
     if isFloat {
-      raw = self.source.substring(start, self.index - start).toFloat()
-    } else if digitsEnd - digitsStart <= 18 {
-      // Up to 18 digits cannot overflow an int: no text is needed.
-      var number: int = 0
-      var i: int = digitsStart
-      while i < digitsEnd {
-        number = number * 10 + (self.source.byteAt(i) - 48)
-        i += 1
-      }
-      if negative {
-        number = 0 - number
-      }
-      raw = number
-    } else {
-      raw = self.source.substring(start, self.index - start).toInt()
+      return self.source.substring(start, self.index - start).toFloat()
     }
-    return Result.Ok(raw)
+    // Accumulated as a negative number, which reaches the smallest int; an int that does not
+    // fit is clamped, as the runtime (and strtoll) does.
+    let smallest = -9223372036854775807 - 1
+    var number: int = 0
+    var clamped = false
+    var i: int = digitsStart
+    while i < digitsEnd {
+      let digit = self.byteAt(i) - 48
+      if number < (smallest + digit) / 10 {
+        clamped = true
+        break
+      }
+      number = number * 10 - digit
+      i += 1
+    }
+    if negative {
+      if clamped {
+        return smallest
+      }
+      return number
+    }
+    if clamped or number == smallest {
+      return 9223372036854775807
+    }
+    return 0 - number
+  }
+}
+
+// JSON text being written: one buffer that grows, so every value is written where it ends up
+// instead of becoming a string its container copies again.
+class JsonWriter {
+  private var data: cstr
+  private var length: int = 0
+  private var capacity: int = 0
+  // Spaces per nesting level; 0 writes everything on one line.
+  private var indent: int = 0
+  private var failed: bool = false
+  private var failure: str = ""
+
+  func new(indent: int) {
+    self.indent = indent
+    self.capacity = 256
+    self.data = malloc(self.capacity)
+  }
+
+  func deinit() {
+    free(self.data)
+  }
+
+  // The text written, or the first error.
+  func finish() -> Result<str, JsonErr> {
+    if self.failed {
+      return Result<str, JsonErr>.Err(JsonErr(self.failure))
+    }
+    return Result.Ok(str(self.data, self.length))
+  }
+
+  // Room for \p n more bytes.
+  private func reserve(n: int) {
+    let needed = self.length + n
+    if needed > self.capacity {
+      var grown = self.capacity * 2
+      if grown < needed {
+        grown = needed
+      }
+      self.data = realloc(self.data, grown)
+      self.capacity = grown
+    }
+  }
+
+  private func byte(b: int) {
+    self.reserve(1)
+    __cstr_byte_set(self.data, self.length, b as uint8)
+    self.length += 1
+  }
+
+  private func bytes(source: cstr, n: int) {
+    if n > 0 {
+      self.reserve(n)
+      memcpy(__cstr_offset(self.data, self.length), source, n)
+      self.length += n
+    }
+  }
+
+  private func text(value: str) {
+    self.bytes(value.cstr(), value.len())
+  }
+
+  func writeValue(value: JsonValue, depth: int) {
+    if value is float {
+      self.writeFloat(value as float)
+    } else if value is list<JsonValue> {
+      self.writeArray(value as list<JsonValue>, depth)
+    } else if value is dict<str, JsonValue> {
+      self.writeObject(value as dict<str, JsonValue>, depth)
+    } else if value is str {
+      self.writeString(value as str)
+    } else if value is int {
+      self.writeInt(value as int)
+    } else if value is bool {
+      if value as bool {
+        self.reserve(4)
+        self.byte(116)
+        self.byte(114)
+        self.byte(117)
+        self.byte(101)
+      } else {
+        self.reserve(5)
+        self.byte(102)
+        self.byte(97)
+        self.byte(108)
+        self.byte(115)
+        self.byte(101)
+      }
+    } else {
+      self.reserve(4)
+      self.byte(110)
+      self.byte(117)
+      self.byte(108)
+      self.byte(108)
+    }
+  }
+
+  private func writeInt(number: int) {
+    self.reserve(24)
+    let written = __int_text(__cstr_offset(self.data, self.length), number)
+    if written >= 0 {
+      self.length += written
+      return
+    }
+    self.text("${number}")
+  }
+
+  private func writeFloat(number: float) {
+    // nan and the infinities have no JSON spelling (`x - x` is nan for both).
+    if number - number != 0.0 {
+      if not self.failed {
+        self.failed = true
+        self.failure = "Cannot write ${number} as JSON"
+      }
+      return
+    }
+    // The same text as "${number}": the shortest that reads back as the same float.
+    self.reserve(32)
+    self.length += __float_text(__cstr_offset(self.data, self.length), number)
+  }
+
+  private func writeString(value: str) {
+    // Runs of plain bytes are copied whole; quotes, backslashes and control characters are
+    // escaped. Other UTF-8 is valid JSON as it is.
+    let p = value.cstr()
+    let n = value.len()
+    self.reserve(n + 2)
+    self.byte(34)
+    var start: int = 0
+    while start < n {
+      var at = __json_rt_scan(p, n, start)
+      if at < 0 {
+        at = start
+        while at < n {
+          let b = __cstr_byte_at(p, at) as int
+          if b == 34 or b == 92 or b < 32 {
+            break
+          }
+          at += 1
+        }
+      }
+      self.bytes(__cstr_offset(p, start), at - start)
+      if at >= n {
+        break
+      }
+      self.text(JsonWriter.escapeFor(__cstr_byte_at(p, at) as int))
+      start = at + 1
+    }
+    self.byte(34)
+  }
+
+  // The escape JSON writes for a quote, a backslash or a control character.
+  private static func escapeFor(byte: int) -> str {
+    if byte == 34 {
+      return "\\\""
+    }
+    if byte == 92 {
+      return "\\\\"
+    }
+    if byte == 8 {
+      return "\\b"
+    }
+    if byte == 12 {
+      return "\\f"
+    }
+    if byte == 10 {
+      return "\\n"
+    }
+    if byte == 13 {
+      return "\\r"
+    }
+    if byte == 9 {
+      return "\\t"
+    }
+    let digits = "0123456789abcdef"
+    return "\\u00" + digits[byte / 16] + digits[byte % 16]
+  }
+
+  // A line break and the indentation for \p depth, when writing indented output.
+  private func newline(depth: int) {
+    if self.indent <= 0 {
+      return
+    }
+    let n = self.indent * depth
+    self.reserve(n + 1)
+    self.byte(10)
+    var i: int = 0
+    while i < n {
+      self.byte(32)
+      i += 1
+    }
+  }
+
+  func writeArray(values: list<JsonValue>, depth: int) {
+    let n = values.len()
+    if n == 0 {
+      self.reserve(2)
+      self.byte(91)
+      self.byte(93)
+      return
+    }
+    self.byte(91)
+    var i: int = 0
+    while i < n {
+      if i > 0 {
+        self.byte(44)
+      }
+      self.newline(depth + 1)
+      self.writeValue(values[i], depth + 1)
+      if self.failed {
+        return
+      }
+      i += 1
+    }
+    self.newline(depth)
+    self.byte(93)
+  }
+
+  func writeObject(values: dict<str, JsonValue>, depth: int) {
+    let keys = values.keys()
+    let n = keys.len()
+    if n == 0 {
+      self.reserve(2)
+      self.byte(123)
+      self.byte(125)
+      return
+    }
+    let vals = values.values()
+    self.byte(123)
+    var i: int = 0
+    while i < n {
+      if i > 0 {
+        self.byte(44)
+      }
+      self.newline(depth + 1)
+      self.writeString(keys[i])
+      self.byte(58)
+      if self.indent > 0 {
+        self.byte(32)
+      }
+      self.writeValue(vals[i], depth + 1)
+      if self.failed {
+        return
+      }
+      i += 1
+    }
+    self.newline(depth)
+    self.byte(125)
   }
 }

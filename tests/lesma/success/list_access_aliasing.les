@@ -1,0 +1,138 @@
+// List element access in loops stays correct when the compiler keeps a list's header, data
+// pointer and length in registers: through other names for the same list, a field changed by a
+// method, lists of lists, closures, and lists that grow or shrink inside the loop.
+
+func check(ok: bool, what: str) {
+  if not ok {
+    print("FAILED: ${what}")
+    exit(1)
+  }
+}
+
+// Two names for one list: a store through one is seen by a load through the other.
+func twoNames(a: list<float>, b: list<float>) -> float {
+  var sum = 0.0
+  var k = 0
+  while k < a.len() {
+    a[k] = a[k] + 1.0
+    sum += b[k]
+    k += 1
+  }
+  return sum
+}
+
+class Holder {
+  var items: list<int> = [1, 2, 3]
+
+  func grow() {
+    self.items.push(self.items.len() + 1)
+  }
+
+  func replace() {
+    self.items = [10, 20, 30, 40, 50, 60]
+  }
+}
+
+// The loop reads a field's list while a method pushes to it (reallocating its data) or
+// replaces it.
+func fieldChangedByMethod(h: Holder) -> int {
+  var total = 0
+  var i = 0
+  while i < 6 {
+    if i < h.items.len() {
+      total += h.items[i]
+    }
+    h.grow()
+    i += 1
+  }
+  return total
+}
+
+func fieldReplacedByMethod(h: Holder) -> int {
+  var total = 0
+  for i in range(4) {
+    total += h.items[i % h.items.len()]
+    h.replace()
+  }
+  return total
+}
+
+// A list of lists, where two rows are the same list.
+func rows(grid: list<list<float>>) -> float {
+  var sum = 0.0
+  for r in range(grid.len()) {
+    var cells = grid[r]
+    for c in range(cells.len()) {
+      cells[c] = cells[c] * 2.0
+      sum += grid[0][c]
+    }
+  }
+  return sum
+}
+
+// Growing the list being indexed: every push may move its data.
+func pushWhileIndexing() -> int {
+  var xs = [1]
+  var i = 0
+  var sum = 0
+  while i < 100 {
+    xs.push(xs[i] + 1)
+    sum += xs[xs.len() - 1]
+    i += 1
+  }
+  return sum
+}
+
+// Shrinking it: the length read by the loop condition changes inside the body.
+func popWhileIndexing() -> int {
+  var xs: list<int> = list.filled(10, 3)
+  var i = 0
+  var sum = 0
+  while i < xs.len() {
+    sum += xs[i]
+    xs.pop()
+    i += 1
+  }
+  return sum
+}
+
+// A list captured by a closure that changes it, called in the loop.
+func sharedWithClosure() -> int {
+  var xs = [1, 2, 3, 4]
+  let bump = func(j: int) {
+    xs[j] = xs[j] * 10
+  }
+  var sum = 0
+  for j in range(xs.len()) {
+    bump(j)
+    sum += xs[j]
+  }
+  return sum
+}
+
+// A list's element and the list itself changed through a for-in loop over it.
+func forInWhileWriting() -> float {
+  var xs = list.filled(4, 1.0)
+  var sum = 0.0
+  var i = 0
+  for x in xs {
+    xs[(i + 1) % 4] = x + 1.0
+    sum += x
+    i += 1
+  }
+  return sum
+}
+
+let shared = [1.0, 2.0, 3.0]
+check(twoNames(shared, shared) == 9.0, "two names")
+check(shared[2] == 4.0, "two names, stored")
+check(fieldChangedByMethod(Holder()) == 1 + 2 + 3 + 4 + 5 + 6, "field grown by a method")
+check(fieldReplacedByMethod(Holder()) == 1 + 20 + 30 + 40, "field replaced by a method")
+let row = [1.0, 2.0]
+check(rows([row, row, [5.0]]) == 2.0 + 4.0 + 4.0 + 8.0 + 4.0, "list of lists")
+check(row[0] == 4.0 and row[1] == 8.0, "list of lists, stored")
+check(pushWhileIndexing() == 5150, "push while indexing")
+check(popWhileIndexing() == 15, "pop while indexing")
+check(sharedWithClosure() == 100, "shared with a closure")
+check(forInWhileWriting() == 1.0 + 2.0 + 3.0 + 4.0, "for-in while writing")
+print("ok")

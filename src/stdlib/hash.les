@@ -33,6 +33,8 @@ let hexDigits: str = "0123456789abcdef"
 let hashKindSha1: int = 1
 let hashKindSha256: int = 2
 let hashKindSha512: int = 3
+// MD5 has no instructions; the runtime has it in C on every native target.
+let hashKindMd5: int = 4
 
 // A malloc'd copy of the first count words, each in the machine's byte order (least significant
 // byte first on every target), which is how the runtime reads a state or a table of constants.
@@ -1025,6 +1027,10 @@ export class Md5 {
     while self.buffered > 0 and off < n {
       self.feedByte(__cstr_byte_at(p, off) as uint32)
       off += 1
+    }
+    if off + 64 <= n
+      and compressBlocks32(hashKindMd5, self.h, 4, p, __cstr_offset(p, off), (n - off) / 64) {
+      off += (n - off) / 64 * 64
     }
     while off + 64 <= n {
       var t: int = 0

@@ -1,0 +1,64 @@
+---
+title: Big Integers
+description: Arbitrary-precision integers with arithmetic, modular exponentiation, roots, shifts, and base conversion.
+---
+
+The `bigint` module provides `BigInt`, a signed integer whose size grows as needed instead of wrapping at 64 bits.
+
+```les
+from bigint import BigInt
+
+let huge = BigInt(2) ** 128 - 1
+print(huge)
+print(huge.toHex())
+```
+
+## Creating and parsing
+
+Construct a `BigInt` from an `int`, or parse text with `BigInt.parse`:
+
+```les
+from bigint import BigInt
+
+let a = BigInt(42)
+let b = BigInt.parse("123456789012345678901234567890") ?? BigInt(0)
+let c = BigInt.parse("deadbeef", 16) ?? BigInt(0)
+print("${a} ${b} ${c}")
+```
+
+`BigInt.parse(text)` accepts decimal digits with an optional `+` or `-` sign and surrounding whitespace. `BigInt.parse(text, base)` accepts any base from 2 to 36. Invalid input returns `null`.
+
+Convert back to text with `str()` (or string interpolation), `toHex()`, or `toString(base)`, and to machine numbers with `toInt()` (which returns `null` if the value does not fit in a signed 64-bit `int`) or `toFloat()`:
+
+```les
+from bigint import BigInt
+
+let n = BigInt(255)
+print("${n.toString(2)} ${n.toHex()} ${n.toInt() ?? -1}")
+```
+
+## Arithmetic and modular operations
+
+`BigInt` supports `+`, `-`, `*`, `/`, `%`, unary `-`, `**`, comparisons (`==`, `<`, `<=`, `>`, `>=`), shifts (`<<`, `>>`), and bitwise operators (`&`, `|`, `^`, `~`). Most operators also accept a plain `int` on the right-hand side.
+
+`/` and `%` truncate toward zero, matching `int`. For modular arithmetic where remainders stay in `[0, modulus)`, use `mod`, `modPow`, `modInverse`, and `gcd`:
+
+```les
+from bigint import BigInt
+
+let base = BigInt(7)
+let exp = BigInt(128)
+let m = BigInt(1000000007)
+print(base.modPow(exp, m))
+print(BigInt(48).gcd(BigInt(18)))
+print(BigInt(3).modInverse(BigInt(11)))
+```
+
+`divMod(other)` returns both quotient and remainder as a tuple `(q, r)`, and `sqrt()` returns the integer square root:
+
+```les
+from bigint import BigInt
+
+let q, r = BigInt(100).divMod(BigInt(7))
+print("q=${q} r=${r} sqrt=${BigInt(10000).sqrt()}")
+```

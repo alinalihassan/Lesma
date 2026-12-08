@@ -447,6 +447,7 @@ private:
   llvm::StructType* arcHeaderLlvmType = nullptr;
   llvm::MDNode* tbaaListHeaderTag = nullptr;
   llvm::MDNode* tbaaListElemTag = nullptr;
+  llvm::MDNode* tbaaListStorageTag = nullptr;
   llvm::MDNode* tbaaArcHeaderTag = nullptr;
   llvm::Function* arcDebugDeltaFn = nullptr;
   llvm::Function* arcDebugReportFn = nullptr;
@@ -799,6 +800,21 @@ protected:
   [[nodiscard]] static auto unionNullMemberIndex(lesma::Type* unionTy) -> std::optional<unsigned>;
   /** \p value if it is already an address, else an entry-block slot of \p type holding it. */
   auto spillToSlot(llvm::Value* value, llvm::Type* type, const std::string& name) -> llvm::Value*;
+  /** The non-null member of a union stored as a nullable pointer (`T?` with T an object, a
+   *  `str` or a list: `{ptr}`, null meaning `null`), else null. See "Value layout" in AGENTS.md. */
+  [[nodiscard]] auto nullablePointerUnionMember(lesma::Type* type) -> lesma::Type*;
+  /** Whether values of \p type are pointers that are never null (objects, lists). */
+  [[nodiscard]] static auto isNonNullPointerRepresentation(lesma::Type* type) -> bool;
+  /** `{ptr}`: the LLVM type of every nullable-pointer union. */
+  [[nodiscard]] auto getNullablePointerUnionLlvmType() -> llvm::StructType*;
+  /** `{tag, payload}` for \p unionTy, computed from its members as they lower now. */
+  [[nodiscard]] auto taggedUnionLlvmType(lesma::Type* unionTy) -> llvm::StructType*;
+  /** The member index of the nullable-pointer union \p unionTy that \p pointer stands for. */
+  auto emitNullablePointerUnionTag(lesma::Type* unionTy, llvm::Value* pointer,
+                                   const llvm::Twine& name) -> llvm::Value*;
+  /** The member index (tag) of the union value \p aggregate, in either layout. */
+  auto emitUnionTagFromValue(lesma::Type* unionTy, llvm::Value* aggregate, const llvm::Twine& name)
+      -> llvm::Value*;
   /** The tag of the union or enum stored at \p slot, named \p name (its address `name.ptr`). */
   auto emitTagLoad(lesma::Type* taggedTy, llvm::Value* slot, const llvm::Twine& name)
       -> llvm::Value*;
@@ -871,6 +887,8 @@ protected:
    *  libraries (wasmLibrarySignature) and, where only widths differ, call it through a wrapper
    *  that converts the arguments and the result (a variadic function: at each call). */
   static auto adaptExternsToWasmLibraries(llvm::Module& mod) -> void;
+  /** Turns calls of C's `fma` (`math.fma`) into LLVM's fused multiply-add intrinsic. */
+  static auto useFusedMultiplyAddInstruction(llvm::Module& mod) -> void;
   /** The wasm parameter and result types of the function \p name as the runtime libraries
    *  (wasmRuntimeDir) define it; null when they do not. Results are kept for the process. */
   [[nodiscard]] static auto wasmLibrarySignature(llvm::StringRef name)
@@ -1203,6 +1221,21 @@ protected:
   };
   /// Arguments and receivers retained for the calls being lowered, innermost call last.
   std::vector<HeldArgument> heldArguments;
+  /// While converting a call's argument to its parameter type (see
+  /// convertArgumentForBorrowingParameter): a value wrapped into a union shares the argument's
+  /// references instead of retaining them.
+  bool borrowUnionWrapPayloads = false;
+  /// Stack slots that hold a reference of their own, released when their frame ends
+  /// (registerArcOwnedSlot).
+  llvm::SmallPtrSet<llvm::AllocaInst*, 32> arcOwnedSlotSet;
+  /** \p arg converted to \p paramType for a parameter, which borrows it. A plain value wrapped
+   *  into a union parameter (`Node(left, right)` with `left: Node?` fields) is the same reference
+   *  retagged: the argument keeps it alive for the call (an owned one is released after it), so
+   *  the union needs no reference of its own, and retaining it only to release it after the call
+   *  cost two count updates per argument. Other conversions are unchanged. */
+  auto convertArgumentForBorrowingParameter(std::unique_ptr<lesma::Value>& result,
+                                            llvm::SMRange span, lesma::Value* arg,
+                                            lesma::Type* paramType) -> std::unique_ptr<lesma::Value>;
   auto evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                              std::vector<std::unique_ptr<lesma::Value>>& storage,
                              std::vector<lesma::Value*>& argsOut) -> void;
@@ -1694,6 +1727,16 @@ protected:
    *  unless the task is already done; the value is the task's `__result()`. */
   auto emitCoroutineAwait(llvm::SMRange span, lesma::Value* task, llvm::Value* taskPtr)
       -> std::unique_ptr<lesma::Value>;
+  /** `await recv.op(args)` on an awaitable operation (a channel's `send`/`recv`, and `next` for
+   *  `for v in ch`), in an async function: `recv.__await_<op>(handle, word, args...)` starts the
+   *  operation and says whether to suspend; whoever completes it sets the word (a slot in the
+   *  coroutine's frame) and resumes the coroutine; `recv.__await_<op>_result(word)` is the
+   *  value. No allocation per operation, unlike awaiting a task. */
+  auto emitAwaitOperation(llvm::SMRange span, lesma::Value* receiver, const std::string& operation,
+                          const std::vector<lesma::Value*>& args) -> std::unique_ptr<lesma::Value>;
+  /** `recv.op(args)` marked `isAwaitedOperation` (FuncCall), in an async function. */
+  void emitAwaitedMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
+                             lesma::Value* receiver, const FuncCall* method);
   /** `coro.suspend` after \p save: execution continues in a new block when a worker resumes. */
   auto emitCoroutineSuspend(llvm::Value* save) -> void;
   /** A `return` of the task \p taskPtr (typed as \p task) in an `async func`, after the
@@ -1778,9 +1821,15 @@ protected:
                               llvm::Value* index) -> llvm::Value*;
   auto emitListElementPointerUnchecked(lesma::Type* listType, llvm::Value* listHandle,
                                        llvm::Value* index) -> llvm::Value*;
+  auto getTbaaScalarTag(llvm::MDNode*& cache, llvm::StringRef typeName) -> llvm::MDNode*;
   auto getTbaaListHeaderTag() -> llvm::MDNode*;
   auto getTbaaListElemTag() -> llvm::MDNode*;
+  auto getTbaaListStorageTag() -> llvm::MDNode*;
   auto getTbaaArcHeaderTag() -> llvm::MDNode*;
+  /** Bytes of a `__buffer<T>` header: data pointer, length, capacity. */
+  static constexpr uint64_t LIST_HEADER_BYTES = 24U;
+  /** Load the `__buffer<T>` header out of a `list<T>`-like object (see the definition). */
+  auto emitLoadListStorage(lesma::Type* listClassType, llvm::Value* listObject) -> llvm::Value*;
   auto getOrCreateListGrowHelper() -> llvm::Function*;
   auto getRuntimeStrDestroyArg(lesma::Type* strClass) -> llvm::Value*;
   auto emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,

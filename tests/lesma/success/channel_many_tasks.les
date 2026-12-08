@@ -1,0 +1,84 @@
+// Many producers and consumers on one bounded channel, some of them async tasks (which suspend)
+// and some closures run with `spawn` (whose `send`/`recv` hold their thread), all at once.
+import thread
+from thread import AtomicInt, Channel, Task
+
+async func produce(ch: Channel<int>, first: int, count: int) {
+  for i in range(first, first + count) {
+    await ch.send(i)
+  }
+}
+
+async func consume(ch: Channel<int>, total: AtomicInt, received: AtomicInt) {
+  for v in ch {
+    total.add(v)
+    received.add(1)
+  }
+}
+
+let ch = Channel<int>(4)
+let total = AtomicInt(0)
+let received = AtomicInt(0)
+var producers: list<Task<void>> = []
+var consumers: list<Task<void>> = []
+// 8 async producers and 4 blocking ones, 1000 values each: 0 .. 11999.
+for p in range(8) {
+  producers.push(produce(ch, p * 1000, 1000))
+}
+for p in range(8, 12) {
+  producers.push(thread.spawn(func() {
+            for i in range(p * 1000, p * 1000 + 1000) {
+              ch.send(i)
+            }
+          }))
+}
+// 6 async consumers and 2 blocking ones.
+for _ in range(6) {
+  consumers.push(consume(ch, total, received))
+}
+for _ in range(2) {
+  consumers.push(thread.spawn(func() {
+            // Not an async function: each `recv` holds the thread.
+            for v in ch {
+              total.add(v)
+              received.add(1)
+            }
+          }))
+}
+for p in producers {
+  await p
+}
+ch.close()
+for c in consumers {
+  await c
+}
+if received.load() != 12000 {
+  print("received ${received.load()}")
+  exit(1)
+}
+if total.load() != 11999 * 12000 / 2 {
+  print("total ${total.load()}")
+  exit(2)
+}
+// The main thread receives from a channel async tasks send on, and the other way round.
+async func echo(input: Channel<str>, out: Channel<str>) {
+  for text in input {
+    await out.send(text + "!")
+  }
+  out.close()
+}
+
+let requests = Channel<str>(1)
+let replies = Channel<str>(1)
+let server = echo(requests, replies)
+for word in ["a", "b", "c"] {
+  requests.send(word)
+  if replies.recv() != word + "!" {
+    exit(3)
+  }
+}
+requests.close()
+if replies.recv() is not null {
+  exit(4)
+}
+await server

@@ -1,0 +1,58 @@
+from bigint import BigInt
+
+var numer = BigInt(1)
+var accum = BigInt(0)
+var denom = BigInt(1)
+
+func nextTerm(start: int) -> int {
+  var k = start
+  while true {
+    k += 1
+    let y2 = k * 2 + 1
+    accum = (accum + (numer << 1)) * y2
+    denom = denom * y2
+    numer = numer * k
+    if accum > numer {
+      return k
+    }
+  }
+  return k
+}
+
+func extractDigit(nth: int) -> int {
+  return ((numer * nth + accum) / denom).toInt() ?? 0
+}
+
+func eliminateDigit(d: int) {
+  accum = (accum - denom * d) * 10
+  numer = numer * 10
+}
+
+let argv = args()
+var n = 27
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 27
+}
+var out = StringBuilder()
+var line = ""
+var k = 0
+for i in range(1, n + 1) {
+  var d = 0
+  while true {
+    k = nextTerm(k)
+    d = extractDigit(3)
+    if d == extractDigit(4) {
+      break
+    }
+  }
+  line = line + "${d}"
+  if line.len() == 10 {
+    out.append("${line}\t:${i}\n")
+    line = ""
+  }
+  eliminateDigit(d)
+}
+if line.len() > 0 {
+  out.append("${line.padEnd(10, " ")}\t:${n}\n")
+}
+print(out.str().trimEnd())

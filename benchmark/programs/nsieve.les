@@ -1,0 +1,31 @@
+func extern printf(fmt: cstr, ...) -> int32
+
+func nsieve(n: int) {
+  var flags: list<bool> = []
+  for i in range(n) {
+    flags.push(false)
+  }
+  var count = 0
+  var i = 2
+  while i < n {
+    if not flags[i] {
+      count += 1
+      var j = i << 1
+      while j < n {
+        flags[j] = true
+        j += i
+      }
+    }
+    i += 1
+  }
+  printf("Primes up to %8d %8d\n".cstr(), n as int32, count as int32)
+}
+
+let argv = args()
+var n = 4
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 4
+}
+for i in range(3) {
+  nsieve(10000 << (n - i))
+}

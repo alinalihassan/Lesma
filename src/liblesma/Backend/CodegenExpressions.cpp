@@ -548,7 +548,10 @@ auto Codegen::emitBinaryOpOnValues(const BinaryOp* node, std::unique_ptr<lesma::
       if (auto tupleCmp = emitTupleEquality(node, left.get(), right.get())) {
         return tupleCmp;
       }
-      if (lty->is(BaseType::TY_PTR) && rty->is(BaseType::TY_INT)) {
+      // A raw pointer against an address. Not an object: its class's `==` taking an int, if any,
+      // is found below (`big == 1` compared the object's address with 1).
+      if (lty->is(BaseType::TY_PTR) && rty->is(BaseType::TY_INT) &&
+          (lty->getElementType() == nullptr || !lty->getElementType()->is(BaseType::TY_CLASS))) {
         llvm::Value* lv = builder->CreatePtrToInt(left->getLlvmValue(), builder->getInt64Ty());
         return makeBoolCompareResult(builder->CreateICmp(identity, lv, right->getLlvmValue()));
       }
@@ -863,6 +866,11 @@ auto Codegen::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
   std::optional<SymbolTable::VariadicCall> resolving;
   if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
     resolving.emplace(call->getName(), call->passesVariadicList());
+  }
+  if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+      call != nullptr && call->isFromAsyncSyntax() && call->isAwaitedOperation()) {
+    // `await ch.recv()` at the top level: the operation, which waits by itself.
+    return node->getLeft()->accept(*this);
   }
   if (llvm::isa_and_present<SuperExpr>(node->getLeft())) {
     lowerDotOpSuperMethodCall(result, node);
@@ -1486,8 +1494,17 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     // Above INT64_MAX a literal is a `uint64` (see the typechecker); the bits are the same.
     bool const isSigned = !integerLiteralNeedsUnsigned64(node->getValue());
     auto* type = types.integer(64, isSigned, builder->getInt64Ty());
+    // A sized integer where one is expected (`return 0` for a `uint8`): the typechecker checked
+    // that the value fits.
+    if (Type* sized = node->getIntegerLiteralType(); sized != nullptr && sized->getIntWidth() > 0U) {
+      type = types.integer(sized->getIntWidth(), sized->isSigned(),
+                           builder->getIntNTy(sized->getIntWidth()));
+    }
     if (auto bits = parseLesmaIntegerLiteralBits(node->getValue())) {
-      result = std::make_unique<Value>("", type, ConstantInt::get(builder->getInt64Ty(), *bits));
+      result = std::make_unique<Value>(
+          "", type,
+          ConstantInt::get(builder->getIntNTy(type->getIntWidth()), *bits, /*IsSigned=*/false,
+                           /*ImplicitTrunc=*/true));
     } else {
       throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
     }

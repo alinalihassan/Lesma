@@ -146,6 +146,7 @@ find_package(fmt CONFIG REQUIRED)
 find_package(nameof CONFIG REQUIRED)
 if (NOT EMSCRIPTEN)
   find_package(hwy CONFIG REQUIRED)
+  find_package(FastFloat CONFIG REQUIRED)
 endif ()
 find_path(PLF_NANOTIMER_INCLUDE_DIRS "plf_nanotimer.h")
 
@@ -272,6 +273,7 @@ set(COMMON_SOURCES
   src/liblesma/Backend/CodegenPipeline.cpp
   src/liblesma/Backend/CodegenObjects.cpp
   src/liblesma/Backend/LesmaArcOptPass.cpp
+  src/liblesma/Backend/LesmaLoopBoundsPass.cpp
   src/liblesma/Backend/CodegenBufferHelpers.cpp
   src/liblesma/Backend/CodegenTypesTraits.cpp
   src/liblesma/Backend/CodegenSpecialize.cpp
@@ -359,8 +361,8 @@ add_custom_command(
 if (NOT EMSCRIPTEN)
   # Highway-accelerated Lesma runtime library (pure C-ABI, no C++ exceptions/RTTI, linked into both
   # the JIT compiler process and AOT-compiled executables via lesma-runtime/liblesma_rt.a).
-  add_library(lesma_rt STATIC src/runtime/LesmaRuntime.cpp)
-  target_link_libraries(lesma_rt PRIVATE hwy::hwy fmt::fmt-header-only)
+  add_library(lesma_rt STATIC src/runtime/LesmaRuntime.cpp src/runtime/LesmaRegex.cpp src/runtime/LesmaBigInt.cpp)
+  target_link_libraries(lesma_rt PRIVATE hwy::hwy fmt::fmt-header-only FastFloat::fast_float)
   target_compile_options(lesma_rt PRIVATE -O3 -fno-exceptions -fno-rtti -fno-stack-protector -fno-sanitize=all)
   set_target_properties(lesma_rt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lesma-runtime")
   # Programs link the runtime and the C library, nothing else: a C++ runtime symbol in it (a

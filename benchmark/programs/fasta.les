@@ -1,0 +1,122 @@
+func extern write(fd: int32, data: *int8, n: int) -> int
+
+func extern malloc(size: int) -> *int8
+
+// Standard output through one 64 KB buffer: `print` takes a str, and building a str per line
+// would measure the allocator.
+class Out {
+  var buffer: *int8 = malloc(65536)
+  var used: int = 0
+
+  func byte(b: int) {
+    if self.used == 65536 {
+      self.flush()
+    }
+    *((self.buffer as int + self.used) as *uint8) = b as uint8
+    self.used += 1
+  }
+
+  func text(s: str) {
+    for b in s {
+      self.byte(b as int)
+    }
+  }
+
+  func flush() {
+    write(1, self.buffer, self.used)
+    self.used = 0
+  }
+}
+
+let lineLength = 60
+let im = 139968
+var seed = 42
+
+func nextRandom() -> int {
+  seed = (seed * 3877 + 29573) % im
+  return seed
+}
+
+func repeatAndWrap(out: Out, sequence: str, count: int) {
+  let n = sequence.len()
+  var padded: list<int> = []
+  for i in range(n + lineLength) {
+    padded.push(sequence.byteAt(i % n))
+  }
+  var off = 0
+  var idx = 0
+  while idx < count {
+    var length = count - idx
+    if length > lineLength {
+      length = lineLength
+    }
+    var i = 0
+    while i < length {
+      out.byte(padded[off + i])
+      i += 1
+    }
+    out.byte(10)
+    off += length
+    if off > n {
+      off -= n
+    }
+    idx += length
+  }
+}
+
+func generateAndWrap(out: Out, letters: str, probs: list<float>, count: int) {
+  var cumulative: list<float> = []
+  var total = 0.0
+  for p in probs {
+    total += p
+    cumulative.push(total * im as float)
+  }
+  var codes: list<int> = []
+  for b in letters {
+    codes.push(b as int)
+  }
+  let kinds = cumulative.len()
+  var idx = 0
+  while idx < count {
+    var length = count - idx
+    if length > lineLength {
+      length = lineLength
+    }
+    var col = 0
+    while col < length {
+      let r = nextRandom() as float
+      var c = 0
+      var k = 0
+      while k < kinds {
+        if cumulative[k] <= r {
+          c += 1
+        }
+        k += 1
+      }
+      out.byte(codes[c])
+      col += 1
+    }
+    out.byte(10)
+    idx += length
+  }
+}
+
+let argv = args()
+var n = 1000
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 1000
+}
+let out = Out()
+let alu = "GGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGATCACCTGAGGTC" + "AGGAGTTCGAGACCAGCCTGGCCAACATGGTGAAACCCCGTCTCTACTAAAAATACAAAAATTAGCCGGGCG" + "TGGTGGCGCGCGCCTGTAATCCCAGCTACTCGGGAGGCTGAGGCAGGAGAATCGCTTGAACCCGGGAGGCGG" + "AGGTTGCAGTGAGCCGAGATCGCGCCACTGCACTCCAGCCTGGGCGACAGAGCGAGACTCCGTCTCAAAAA"
+out.text(">ONE Homo sapiens alu\n")
+repeatAndWrap(out, alu, 2 * n)
+out.text(">TWO IUB ambiguity codes\n")
+generateAndWrap(
+  out,
+  "acgtBDHKMNRSVWY",
+  [0.27, 0.12, 0.12, 0.27, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02],
+  3 * n
+)
+out.text(">THREE Homo sapiens frequency\n")
+generateAndWrap(out, "acgt", [0.3029549426680, 0.1979883004921, 0.1975473066391, 0.3015094502008], 5 * n)
+out.flush()

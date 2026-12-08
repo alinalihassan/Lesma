@@ -245,12 +245,7 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
       auto fields = listType->getFields();
       if (!fields.empty() && fields.front()->type != nullptr &&
           fields.front()->type->is(BaseType::TY_ARRAY)) {
-        unsigned const bufIdx = TypeUtils::classDataFieldStructIndex(listType, 0U);
-        auto* storagePtr =
-            builder->CreateStructGEP(cast<llvm::StructType>(getOrCreateLlvmType(listType)),
-                                     iterable->getLlvmValue(), bufIdx, "list.storage.ptr");
-        listHandle = builder->CreateLoad(getOrCreateLlvmType(fields.front()->type), storagePtr,
-                                         "list.storage");
+        listHandle = emitLoadListStorage(listType, iterable->getLlvmValue());
         listType = fields.front()->type;
       }
     }
@@ -414,7 +409,11 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
                                        builder->getInt64(1));
     builder->CreateStore(nextIdx, indexPtr);
   } else {
-    auto nextValue = callMethodByName(result, node->getSpan(), iteratorValue.get(), "next");
+    // `for v in ch` in an async function suspends for each value (a channel's `__await_next`).
+    auto nextValue =
+        node->awaitsNext() && coroutine.has_value() && coroutine->handle != nullptr
+            ? emitAwaitOperation(node->getSpan(), iteratorValue.get(), "next", {})
+            : callMethodByName(result, node->getSpan(), iteratorValue.get(), "next");
     if (nextValue == nullptr || nextValue->getType() == nullptr) {
       throw CodegenError(node->getSpan(), "For-in iterator next() produced no value");
     }
@@ -434,7 +433,7 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     if (llvm::isa<llvm::PointerType>(nextAgg->getType())) {
       nextAgg = builder->CreateLoad(getOrCreateLlvmType(nextType), nextAgg, "for.next.load");
     }
-    llvm::Value* tagVal = builder->CreateExtractValue(nextAgg, {0U}, "for.next.tag");
+    llvm::Value* tagVal = emitUnionTagFromValue(nextType, nextAgg, "for.next.tag");
     llvm::Value* hasValue =
         builder->CreateICmpNE(tagVal, llvm::ConstantInt::get(tagVal->getType(), *nullIndex));
     builder->CreateCondBr(hasValue, bLoop, bEnd);
@@ -540,6 +539,17 @@ auto Codegen::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
       actualType != nullptr && !actualType->isEqual(declaredReturnType)) {
     result = cast(result, node->getSpan(), result.get(), declaredReturnType);
     actualType = result != nullptr ? result->getType() : actualType;
+  }
+  // A number of another width or kind the typechecker accepted (`return 0` for a `uint8`,
+  // `return x + 1`): converted as a store into a variable of the declared type would be.
+  auto isNumber = [](lesma::Type* type) -> bool {
+    return type != nullptr &&
+           type->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32});
+  };
+  if (isNumber(declaredReturnType) && isNumber(actualType) &&
+      !actualType->isEqual(declaredReturnType)) {
+    result = cast(result, node->getSpan(), result.get(), declaredReturnType);
+    actualType = result->getType();
   }
   if (result != nullptr && result->getStoresFuncValuePair() && result->getLlvmValue() != nullptr) {
     llvm::Value* toRet = result->getLlvmValue();

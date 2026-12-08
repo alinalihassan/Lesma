@@ -22,12 +22,16 @@ namespace lesma {
 enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   CstrByteAt,
   CstrByteSet,
+  CstrWordAt,
+  CstrWordSet,
   StrSlice,
   CstrOffset,
   BufferNew,
   BufferZeroed,
   BufferReserve,
   BufferSetLen,
+  BufferTakeUnchecked,
+  BufferMoveUnchecked,
   BufferGetUnchecked,
   BufferInitUnchecked,
   BufferSetUnchecked,
@@ -57,6 +61,14 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   StrRtNew,
   HashRtBlocks,
   HashRtCrc32,
+  JsonRtScan,
+  JsonRtNumber,
+  FloatText,
+  IntText,
+  RegexRtNew,
+  RegexRtFree,
+  RegexRtExec,
+  RegexRtReplace,
   StrRtToLower,
   StrRtToUpper,
   StrRtIsDigit,
@@ -83,12 +95,16 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
   static const std::unordered_map<std::string_view, BuiltinIntrinsicKind> kTable = {
       {"__cstr_byte_at", BuiltinIntrinsicKind::CstrByteAt},
       {"__cstr_byte_set", BuiltinIntrinsicKind::CstrByteSet},
+      {"__cstr_word_at", BuiltinIntrinsicKind::CstrWordAt},
+      {"__cstr_word_set", BuiltinIntrinsicKind::CstrWordSet},
       {"__str_slice", BuiltinIntrinsicKind::StrSlice},
       {"__cstr_offset", BuiltinIntrinsicKind::CstrOffset},
       {"__buffer_new", BuiltinIntrinsicKind::BufferNew},
       {"__buffer_zeroed", BuiltinIntrinsicKind::BufferZeroed},
       {"__buffer_reserve", BuiltinIntrinsicKind::BufferReserve},
       {"__buffer_set_len", BuiltinIntrinsicKind::BufferSetLen},
+      {"__buffer_take_unchecked", BuiltinIntrinsicKind::BufferTakeUnchecked},
+      {"__buffer_move_unchecked", BuiltinIntrinsicKind::BufferMoveUnchecked},
       {"__buffer_get_unchecked", BuiltinIntrinsicKind::BufferGetUnchecked},
       {"__buffer_init_unchecked", BuiltinIntrinsicKind::BufferInitUnchecked},
       {"__buffer_set_unchecked", BuiltinIntrinsicKind::BufferSetUnchecked},
@@ -118,6 +134,14 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__str_rt_new", BuiltinIntrinsicKind::StrRtNew},
       {"__hash_rt_blocks", BuiltinIntrinsicKind::HashRtBlocks},
       {"__hash_rt_crc32", BuiltinIntrinsicKind::HashRtCrc32},
+      {"__json_rt_scan", BuiltinIntrinsicKind::JsonRtScan},
+      {"__json_rt_number", BuiltinIntrinsicKind::JsonRtNumber},
+      {"__float_text", BuiltinIntrinsicKind::FloatText},
+      {"__int_text", BuiltinIntrinsicKind::IntText},
+      {"__regex_rt_new", BuiltinIntrinsicKind::RegexRtNew},
+      {"__regex_rt_free", BuiltinIntrinsicKind::RegexRtFree},
+      {"__regex_rt_exec", BuiltinIntrinsicKind::RegexRtExec},
+      {"__regex_rt_replace", BuiltinIntrinsicKind::RegexRtReplace},
       {"__str_rt_tolower", BuiltinIntrinsicKind::StrRtToLower},
       {"__str_rt_toupper", BuiltinIntrinsicKind::StrRtToUpper},
       {"__str_rt_is_digit", BuiltinIntrinsicKind::StrRtIsDigit},
@@ -284,6 +308,20 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
       v = builder->CreateTrunc(v, i8);
     }
     builder->CreateStore(v, gep);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::CstrWordAt: {
+    // The index-th 64-bit word at a raw pointer (the bigint module's limbs).
+    expectArgs(2U, "__cstr_word_at expects cstr and index");
+    auto* i64 = builder->getInt64Ty();
+    auto* gep = builder->CreateInBoundsGEP(i64, paramsLLVM[0], paramsLLVM[1], "cstr.word.ptr");
+    return std::make_unique<Value>("", types.integer(64, false, i64), builder->CreateLoad(i64, gep));
+  }
+  case BuiltinIntrinsicKind::CstrWordSet: {
+    expectArgs(3U, "__cstr_word_set expects cstr, index, and uint64");
+    auto* i64 = builder->getInt64Ty();
+    auto* gep = builder->CreateInBoundsGEP(i64, paramsLLVM[0], paramsLLVM[1], "cstr.word.set.ptr");
+    builder->CreateStore(paramsLLVM[2], gep);
     return makeVoidValue();
   }
   case BuiltinIntrinsicKind::StrSlice: {
@@ -457,6 +495,159 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                                 {builder->getInt64Ty(), builder->getPtrTy(), builder->getInt64Ty()});
     return std::make_unique<Value>(
         "", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2]}));
+  }
+  case BuiltinIntrinsicKind::JsonRtScan: {
+    // The first byte a JSON string cannot hold as it is, at or after the position; -1 where
+    // there is no runtime (the json module then scans in Lesma).
+    expectArgs(3U, "__json_rt_scan expects (cstr, int, int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-1));
+    }
+    auto rtFn =
+        runtimeFunction("__lesma_rt_json_scan", builder->getInt64Ty(),
+                        {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref));
+    }
+    return std::make_unique<Value>(
+        "", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2]}));
+  }
+  case BuiltinIntrinsicKind::JsonRtNumber: {
+    // The JSON number at the position (see __lesma_rt_json_number); -100 where there is no
+    // runtime (the json module then reads it in Lesma).
+    expectArgs(5U, "__json_rt_number expects (cstr, int, int, *float, *int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-100));
+    }
+    auto rtFn = runtimeFunction("__lesma_rt_json_number", builder->getInt64Ty(),
+                                {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty(),
+                                 builder->getPtrTy(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::ModRef));
+    }
+    return std::make_unique<Value>(
+        "", intTy,
+        builder->CreateCall(
+            rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3], paramsLLVM[4]}));
+  }
+  case BuiltinIntrinsicKind::FloatText: {
+    // Writes the text "${x}" gives a float into the FLOAT_TEXT_BUFFER_SIZE bytes at `out`, with a
+    // 0 after it, and is its length: what a writer needs to put the text in place.
+    expectArgs(2U, "__float_text expects (cstr, float)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    llvm::Value* x = paramsLLVM[1];
+    if (x->getType()->isFloatTy()) {
+      x = builder->CreateFPExt(x, builder->getDoubleTy());
+    }
+    if (!targetIsWasm()) {
+      auto rtFn = runtimeFunction("__lesma_rt_float_text_len", builder->getInt64Ty(),
+                                  {builder->getPtrTy(), builder->getDoubleTy()});
+      return std::make_unique<Value>("", intTy, builder->CreateCall(rtFn, {paramsLLVM[0], x}));
+    }
+    builder->CreateCall(getOrCreateFloatTextFunction(false), {paramsLLVM[0], x});
+    llvm::FunctionCallee strlenFn = theModule->getOrInsertFunction(
+        "strlen", llvm::FunctionType::get(builder->getInt64Ty(), {builder->getPtrTy()}, false));
+    return std::make_unique<Value>("", intTy, builder->CreateCall(strlenFn, {paramsLLVM[0]}));
+  }
+  case BuiltinIntrinsicKind::IntText: {
+    // Writes the decimal text of an int at `out` (at most 20 bytes, no 0 after it) and is its
+    // length; -1 where there is no runtime.
+    expectArgs(2U, "__int_text expects (cstr, int)");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-1));
+    }
+    auto rtFn = runtimeFunction("__lesma_rt_i64_to_chars", builder->getInt64Ty(),
+                                {builder->getPtrTy(), builder->getInt64Ty()});
+    return std::make_unique<Value>("", intTy,
+                                   builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1]}));
+  }
+  case BuiltinIntrinsicKind::RegexRtNew: {
+    // regex.les's compiled program handed to the runtime's matcher (LesmaRegex.cpp); null on
+    // WebAssembly, where the module runs its own VM.
+    expectArgs(4U, "__regex_rt_new expects (code, classes, ranges, capture slots)");
+    if (targetIsWasm()) {
+      return cstrValue(llvm::ConstantPointerNull::get(builder->getPtrTy()));
+    }
+    auto* i64 = builder->getInt64Ty();
+    auto* ptr = builder->getPtrTy();
+    auto rtFn = runtimeFunction("__lesma_rt_regex_new", ptr, {ptr, i64, ptr, i64, ptr, i64, i64});
+    std::vector<llvm::Value*> args;
+    for (size_t i = 0; i < 3U; ++i) {
+      args.push_back(emitListDataPtr(paramTypes[i], paramsLLVM[i]));
+      args.push_back(emitListLength(paramTypes[i], paramsLLVM[i]));
+    }
+    args.push_back(paramsLLVM[3]);
+    return cstrValue(builder->CreateCall(rtFn, args));
+  }
+  case BuiltinIntrinsicKind::RegexRtFree: {
+    expectArgs(1U, "__regex_rt_free expects a matcher");
+    if (!targetIsWasm()) {
+      auto rtFn =
+          runtimeFunction("__lesma_rt_regex_free", builder->getVoidTy(), {builder->getPtrTy()});
+      builder->CreateCall(rtFn, {paramsLLVM[0]});
+    }
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::RegexRtExec: {
+    expectArgs(6U, "__regex_rt_exec expects (matcher, text, length, start, mode, captures)");
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", boolTy, builder->getInt1(false));
+    }
+    auto* i64 = builder->getInt64Ty();
+    auto* ptr = builder->getPtrTy();
+    auto rtFn = runtimeFunction("__lesma_rt_regex_exec", builder->getInt8Ty(),
+                                {ptr, ptr, i64, i64, i64, ptr});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+    }
+    llvm::Value* found =
+        builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3],
+                                   paramsLLVM[4], emitListDataPtr(paramTypes[5], paramsLLVM[5])});
+    return std::make_unique<Value>("", boolTy, builder->CreateICmpNE(found, builder->getInt8(0)));
+  }
+  case BuiltinIntrinsicKind::RegexRtReplace: {
+    expectArgs(7U, "__regex_rt_replace expects (matcher, text, length, template, parts, limit, "
+                   "captures)");
+    lesma::Type* strClass = resolveBuiltinStrClass();
+    getOrCreateLlvmType(strClass);
+    if (targetIsWasm()) {
+      auto out = std::make_unique<Value>("", strClass,
+                                         llvm::ConstantPointerNull::get(builder->getPtrTy()));
+      out->setArcOwnedValue(true);
+      return out;
+    }
+    auto* i64 = builder->getInt64Ty();
+    auto* ptr = builder->getPtrTy();
+    llvm::Value* strDestroyArg = getRuntimeStrDestroyArg(strClass);
+    auto rtFn = runtimeFunction("__lesma_rt_regex_replace", ptr,
+                                {ptr, ptr, i64, ptr, ptr, i64, i64, ptr, ptr});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+    }
+    llvm::Value* res =
+        builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3],
+                                   emitListDataPtr(paramTypes[4], paramsLLVM[4]),
+                                   emitListLength(paramTypes[4], paramsLLVM[4]), paramsLLVM[5],
+                                   emitListDataPtr(paramTypes[6], paramsLLVM[6]), strDestroyArg});
+    emitArcDebugDelta(1, res, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, res);
+    out->setArcOwnedValue(true);
+    return out;
   }
   case BuiltinIntrinsicKind::StrRtNew: {
     // A str holding a copy of `len` bytes: object and bytes in one block (the runtime's slab for
@@ -640,24 +831,13 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* intTy = types.integer(64, true, builder->getInt64Ty());
     llvm::Value* ctrlData = emitListDataPtr(paramTypes[0], paramsLLVM[0]);
     llvm::Value* h2Byte = builder->CreateTrunc(paramsLLVM[2], i8, "swiss.h2.i8");
-    if (!targetIsWasm()) {
-      auto rtFn = runtimeFunction("__lesma_rt_swiss_match_pair", builder->getInt64Ty(),
-                                  {builder->getPtrTy(), builder->getInt64Ty(), i8});
-      if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
-          fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
-        fn->addFnAttr(llvm::Attribute::NoUnwind);
-        fn->addFnAttr(llvm::Attribute::WillReturn);
-        fn->setOnlyReadsMemory();
-        fn->setOnlyAccessesArgMemory();
-      }
-      return std::make_unique<Value>(
-          "", intTy, builder->CreateCall(rtFn, {ctrlData, paramsLLVM[1], h2Byte}, "swiss.pair"));
-    }
-    // Portable inline <16 x i8> vector match for WASM.
+    // Inline <16 x i8> vector match (cmeq / pcmpeqb plus a bit mask), so that a dict's probe
+    // loop compiles into its caller: a runtime call per lookup cost more than the probe.
     auto* vecTy = llvm::FixedVectorType::get(i8, 16);
     llvm::Value* groupPtr = builder->CreateInBoundsGEP(i8, ctrlData, paramsLLVM[1], "swiss.grp");
     llvm::LoadInst* v = builder->CreateLoad(vecTy, groupPtr, "swiss.v");
     v->setAlignment(llvm::Align(1));
+    v->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     llvm::Value* splatH2 = builder->CreateVectorSplat(16, h2Byte);
     llvm::Value* splatEmpty = builder->CreateVectorSplat(16, builder->getInt8(0x80));
     llvm::Value* tagMask = builder->CreateZExt(
@@ -696,25 +876,8 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     constexpr int64_t FALLBACK_SENTINEL = -9223372036854775807LL;
     lesma::Type* keyTy = paramTypes[2]->getElementType();
     if (!targetIsWasm() && keyTy != nullptr) {
-      if (keyTy->is(BaseType::TY_INT) && keyTy->isSigned() && keyTy->getIntWidth() == 64U) {
-        auto rtFn = runtimeFunction("__lesma_rt_swiss_find_i64", builder->getInt64Ty(),
-                                    {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
-                                     builder->getInt64Ty(), builder->getInt64Ty()});
-        if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
-            fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
-          fn->addFnAttr(llvm::Attribute::NoUnwind);
-          fn->addFnAttr(llvm::Attribute::WillReturn);
-          fn->setOnlyReadsMemory();
-          fn->setOnlyAccessesArgMemory();
-        }
-        return std::make_unique<Value>(
-            "", intTy,
-            builder->CreateCall(rtFn, {emitListDataPtr(paramTypes[0], paramsLLVM[0]),
-                                       emitListDataPtr(paramTypes[1], paramsLLVM[1]),
-                                       emitListDataPtr(paramTypes[2], paramsLLVM[2]),
-                                       paramsLLVM[3], paramsLLVM[4]},
-                                "swiss.find.i64"));
-      }
+      // Integer keys take the stdlib's inline probe loop (see SwissMatch): the hash is a few
+      // instructions, and a call per lookup cost more than the probe.
       if (isStrBoxLesmaType(keyTy)) {
         auto rtFn = runtimeFunction("__lesma_rt_swiss_find_str", builder->getInt64Ty(),
                                     {builder->getPtrTy(), builder->getPtrTy(), builder->getPtrTy(),
@@ -774,6 +937,8 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   }
   case BuiltinIntrinsicKind::BufferReserve:
   case BuiltinIntrinsicKind::BufferSetLen:
+  case BuiltinIntrinsicKind::BufferTakeUnchecked:
+  case BuiltinIntrinsicKind::BufferMoveUnchecked:
   case BuiltinIntrinsicKind::BufferGetUnchecked:
   case BuiltinIntrinsicKind::BufferInitUnchecked:
   case BuiltinIntrinsicKind::BufferSetUnchecked:
@@ -811,6 +976,33 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   case BuiltinIntrinsicKind::BufferSetLen: {
     expectArgs(2U, "__buffer_set_len expects buffer and length");
     emitStoreListLength(listType, listHandle, paramsLLVM[1]);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::BufferTakeUnchecked: {
+    // Moves the element out: the caller owns it, and the slot is left holding stale bits that
+    // nothing may read or release again (dict's removed entries).
+    expectArgs(2U, "__buffer_take_unchecked expects buffer and index");
+    auto* elementPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[1]);
+    auto* elemLoad = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
+    elemLoad->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    auto element = std::make_unique<Value>("", listType->getElementType(), elemLoad);
+    if (TypeUtils::isFunctionType(listType->getElementType())) {
+      element->setStoresFuncValuePair(true);
+      element->setCategory(ValueCategory::DIRECT_VALUE);
+    }
+    element->setArcOwnedValue(TypeUtils::containsArcManagedValue(listType->getElementType()));
+    return element;
+  }
+  case BuiltinIntrinsicKind::BufferMoveUnchecked: {
+    // Copies element src over element dst without counting references: dst must hold stale
+    // bits (taken or moved away), and src is stale afterwards.
+    expectArgs(3U, "__buffer_move_unchecked expects buffer, destination and source");
+    auto* srcPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[2]);
+    auto* elemLoad = builder->CreateLoad(getListStoredElementType(listType), srcPtr);
+    elemLoad->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    auto* dstPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[1]);
+    auto* elemStore = builder->CreateStore(elemLoad, dstPtr);
+    elemStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     return makeVoidValue();
   }
   case BuiltinIntrinsicKind::BufferGetUnchecked: {
@@ -1157,12 +1349,16 @@ auto Codegen::emitHashValue(lesma::Type* type, llvm::Value* value) -> llvm::Valu
   case HashKeyKind::None:
     return builder->getInt64(0);
   }
-  // splitmix64 finalizer: spreads small integer keys over the table's low bits.
-  bits = builder->CreateXor(bits, builder->CreateLShr(bits, 30));
-  bits = builder->CreateMul(bits, builder->getInt64(0xbf58476d1ce4e5b9ULL));
-  bits = builder->CreateXor(bits, builder->CreateLShr(bits, 27));
-  bits = builder->CreateMul(bits, builder->getInt64(0x94d049bb133111ebULL));
-  return builder->CreateXor(bits, builder->CreateLShr(bits, 31), "hash");
+  // wyhash's folded multiply by the golden ratio (high xor low half of the 128-bit product):
+  // spreads integer keys over both the table's low bits and the 7 tag bits at the top, in three
+  // instructions (mul, umulh, eor). The runtime's swissIntHash must stay the same.
+  auto* i128 = builder->getInt128Ty();
+  llvm::Value* prod = builder->CreateMul(
+      builder->CreateZExt(bits, i128),
+      llvm::ConstantInt::get(i128, 0x9e3779b97f4a7c15ULL), "hash.mum");
+  llvm::Value* low = builder->CreateTrunc(prod, builder->getInt64Ty());
+  llvm::Value* high = builder->CreateTrunc(builder->CreateLShr(prod, 64), builder->getInt64Ty());
+  return builder->CreateXor(low, high, "hash");
 }
 
 auto Codegen::targetPlatformValue(const std::string& declarationFile, const std::string& name,

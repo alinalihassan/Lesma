@@ -1,0 +1,174 @@
+// Optionals of objects, strings and lists are stored as one pointer (null for `null`): fields,
+// locals, parameters, results, list and dict elements, tuples, generic code, narrowing, `match`,
+// equality, text, `any` and widening into larger unions all see the same values as before.
+func check(ok: bool, code: int) {
+  if not ok {
+    print("failed: ${code}")
+    exit(code)
+  }
+}
+
+class Node {
+  var value: int
+  var left: Node?
+  var right: Node?
+  var label: str?
+  var items: list<int>?
+  var counts: dict<str, int>?
+
+  func new(value: int) {
+    self.value = value
+    self.left = null
+    self.right = null
+    self.label = null
+    self.items = null
+    self.counts = null
+  }
+
+  func sum() -> int {
+    var sum = self.value
+    let l = self.left
+    if l is not null {
+      sum += l.sum()
+    }
+    let r = self.right
+    if r != null {
+      sum += r.sum()
+    }
+    return sum
+  }
+}
+
+func tree(depth: int) -> Node {
+  let n = Node(depth)
+  if depth > 0 {
+    n.left = tree(depth - 1)
+    n.right = tree(depth - 1)
+  }
+  return n
+}
+
+func find(nodes: list<Node>, value: int) -> Node? {
+  for n in nodes {
+    if n.value == value {
+      return n
+    }
+  }
+  return null
+}
+
+func valueOr(n: Node?, fallback: int) -> int {
+  if n is null {
+    return fallback
+  }
+  return n.value
+}
+
+func labelLength(s: str?) -> int {
+  return (s ?? "").len()
+}
+
+// Fields
+let root = tree(3)
+check(root.sum() == 3 + 2 * 2 + 4 * 1, 1)
+check(root.label is null, 2)
+root.label = "root"
+check(root.label == "root", 3)
+check(labelLength(root.label) == 4, 4)
+root.items = [1, 2, 3]
+check((root.items ?? []).len() == 3, 5)
+root.counts = {"a": 1}
+let counts = root.counts
+if counts is dict<str, int> {
+  check(counts["a"] == 1, 6)
+} else {
+  check(false, 7)
+}
+root.left = null
+check(root.sum() == 3 + 2 + 1 + 1, 8)
+
+// Locals, parameters, results
+let nodes = [Node(1), Node(2), Node(3)]
+check(valueOr(find(nodes, 2), -1) == 2, 9)
+check(valueOr(find(nodes, 9), -1) == -1, 10)
+var maybe: Node? = null
+maybe ??= Node(5)
+check(valueOr(maybe, 0) == 5, 11)
+maybe ??= Node(6)
+check(valueOr(maybe, 0) == 5, 12)
+let present = maybe ?? Node(7)
+check(present.value == 5, 13)
+
+// Elements of lists and dicts, tuples
+var slots: list<Node?> = [Node(1), null, Node(3)]
+check(slots.len() == 3, 14)
+check(slots[1] is null, 15)
+check(valueOr(slots[2], 0) == 3, 16)
+slots[1] = Node(2)
+var total = 0
+for slot in slots {
+  total += valueOr(slot, 100)
+}
+check(total == 6, 17)
+slots.removeAt(0)
+check(slots.len() == 2 and valueOr(slots[0], 0) == 2, 18)
+var byName: dict<str, Node?> = {"a": Node(1), "b": null}
+check(byName["b"] is null, 19)
+check(valueOr(byName["a"], 0) == 1, 20)
+byName["b"] = Node(9)
+check(valueOr(byName["b"], 0) == 9, 21)
+let pair: (Node?, str?) = (null, "x")
+check(pair[0] is null, 22)
+check(pair[1] == "x", 23)
+let strs: list<str?> = ["a", null, "c"]
+check("${strs}" == "[a, null, c]", 24)
+
+// Equality: strings by content, objects by identity
+let s1: str? = "abc"
+let s2: str? = "ab" + "c"
+let s3: str? = null
+check(s1 == s2, 25)
+check(s1 != s3, 26)
+check(s3 == null, 27)
+let n1: Node? = nodes[0]
+let n2: Node? = nodes[0]
+let n3: Node? = Node(1)
+check(n1 == n2, 28)
+check(n1 != n3, 29)
+
+// Text
+let noText: str? = null
+check("${noText}" == "null", 30)
+check("${s1}" == "abc", 31)
+let noList: list<int>? = null
+let someList: list<int>? = [1, 2]
+check("${noList}" == "null", 32)
+check("${someList}" == "[1, 2]", 33)
+
+// match
+func describe(s: str?) -> str {
+  return match s {
+    null => "none"
+    "a" => "letter a"
+    _ => "other"
+  }
+}
+check(describe(null) == "none", 34)
+check(describe("a") == "letter a", 35)
+check(describe("b") == "other", 36)
+
+// Widening into a larger union, and `any`
+let wide: Node | int | null = find(nodes, 3)
+if wide is Node {
+  check(wide.value == 3, 37)
+} else {
+  check(false, 38)
+}
+let wideNull: Node | int | null = find(nodes, 42)
+check(wideNull is null, 39)
+let boxed: any = nodes[1]
+let unboxed = boxed as Node?
+check(valueOr(unboxed, 0) == 2, 40)
+let boxedNull: any = 5
+let unboxedOther = boxedNull as Node | int | null
+check(unboxedOther == 5, 41)

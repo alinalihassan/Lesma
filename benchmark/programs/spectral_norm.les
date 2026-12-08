@@ -1,0 +1,72 @@
+import math
+
+func extern printf(fmt: cstr, ...) -> int32
+
+func evalA(i: int, j: int) -> int {
+  return (i + j) * (i + j + 1) / 2 + i + 1
+}
+
+func times(v: list<float>, u: list<float>) {
+  let n = v.len()
+  let m = u.len()
+  var i = 0
+  while i < n {
+    var a = 0.0
+    var j = 0
+    while j < m {
+      a += u[j] / evalA(i, j) as float
+      j += 1
+    }
+    v[i] = a
+    i += 1
+  }
+}
+
+func timesTrans(v: list<float>, u: list<float>) {
+  let n = v.len()
+  let m = u.len()
+  var i = 0
+  while i < n {
+    var a = 0.0
+    var j = 0
+    while j < m {
+      a += u[j] / evalA(j, i) as float
+      j += 1
+    }
+    v[i] = a
+    i += 1
+  }
+}
+
+func filled(n: int, value: float) -> list<float> {
+  var out: list<float> = []
+  for i in range(n) {
+    out.push(value)
+  }
+  return out
+}
+
+func aTimesTransp(v: list<float>, u: list<float>) {
+  var x = filled(u.len(), 0.0)
+  times(x, u)
+  timesTrans(v, x)
+}
+
+let argv = args()
+var n = 100
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 100
+}
+var u = filled(n, 1.0)
+var v = filled(n, 1.0)
+for i in range(10) {
+  aTimesTransp(v, u)
+  aTimesTransp(u, v)
+}
+var vBv = 0.0
+var vv = 0.0
+for i in range(n) {
+  vBv += u[i] * v[i]
+  vv += v[i] * v[i]
+}
+printf("%.9f\n".cstr(), math.sqrt(vBv / vv))

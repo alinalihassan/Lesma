@@ -10,6 +10,7 @@
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Analysis/ValueTracking.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DebugLoc.h>
@@ -272,6 +273,16 @@ auto Codegen::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
         result, node,
         std::make_unique<Value>(node->getName(), narrowed, function->getLlvmValue()));
   }
+  if (node->isFromAsyncSyntax() && node->getName() == "__coro_await" &&
+      node->getArguments().size() == 1U) {
+    // `await ch.recv()`: the method call suspends by itself (emitAwaitedMethodCall).
+    if (auto const* dot = llvm::dyn_cast_if_present<DotOp>(node->getArguments().front())) {
+      if (auto const* op = llvm::dyn_cast_if_present<FuncCall>(dot->getRight());
+          op != nullptr && op->isAwaitedOperation()) {
+        return dot->accept(*this);
+      }
+    }
+  }
   return genFuncCall(result, node, {});
 }
 
@@ -309,6 +320,10 @@ void Codegen::emitClassInstanceMethodCall(std::unique_ptr<lesma::Value>& result,
                                 isBuiltinListBuiltinMethodName(method->getName());
     if (!loweredInPlace) {
       holdArgumentReadFromSharedStorage(receiver);
+    }
+    if (method->isAwaitedOperation() && coroutine.has_value() && coroutine->handle != nullptr) {
+      emitAwaitedMethodCall(result, node, receiver, method);
+      return;
     }
     emitMethodCall(result, node, receiver, method);
   }
@@ -555,10 +570,37 @@ auto Codegen::holdArgumentReadFromSharedStorage(lesma::Value* value) -> void {
   if (llvm::isa<llvm::AllocaInst>(from)) {
     return; // the caller's own local or parameter slot
   }
+  // A part of a slot that holds its own reference (the payload of a union local, `l.check()`
+  // for `let l: Node? = ...` narrowed): the callee cannot reach the slot. A temporary copy of a
+  // field's union is no such slot: it shares the field's reference.
+  if (auto* slot = llvm::dyn_cast<llvm::AllocaInst>(llvm::getUnderlyingObject(from));
+      slot != nullptr && arcOwnedSlotSet.contains(slot)) {
+    return;
+  }
   bool const isPair =
       value->getType()->is(BaseType::TY_FUNCTION) && value->getStoresFuncValuePair();
   emitRetainLoadedValue(value->getType(), load, isPair);
   heldArguments.push_back({.type = value->getType(), .value = load, .isPair = isPair});
+}
+
+auto Codegen::convertArgumentForBorrowingParameter(std::unique_ptr<lesma::Value>& result,
+                                                   llvm::SMRange span, lesma::Value* arg,
+                                                   lesma::Type* paramType)
+    -> std::unique_ptr<lesma::Value> {
+  lesma::Type* argType = arg->getType();
+  // Only a value that becomes one arm of the union: a union or tuple argument is converted
+  // member by member, into storage of its own.
+  bool const retagsArgument = paramType != nullptr && paramType->is(BaseType::TY_UNION) &&
+                              argType != nullptr && !arg->getArcOwnedValue() &&
+                              !argType->isOneOf({BaseType::TY_UNION, BaseType::TY_TUPLE});
+  if (!retagsArgument) {
+    return cast(result, span, arg, paramType);
+  }
+  bool const saved = borrowUnionWrapPayloads;
+  borrowUnionWrapPayloads = true;
+  auto converted = cast(result, span, arg, paramType);
+  borrowUnionWrapPayloads = saved;
+  return converted;
 }
 
 auto Codegen::releaseArgumentsHeldSince(size_t mark) -> void {
@@ -998,7 +1040,8 @@ auto Codegen::callNamedFunction(
       (calleeFields.size() == localParamsLLVM.size() || variadicCall)) {
     for (size_t i = 0; i < calleeFields.size(); ++i) {
       Value holder("", localParamTypes[i], localParamsLLVM[i]);
-      auto casted = cast(result, span, &holder, calleeFields[i]->type);
+      auto casted =
+          convertArgumentForBorrowingParameter(result, span, &holder, calleeFields[i]->type);
       callParamsLLVM[i] = casted->getLlvmValue();
       if (casted->getLlvmValue() != localParamsLLVM[i] && casted->getArcOwnedValue()) {
         convertedTemps.push_back(std::move(casted));
@@ -1201,11 +1244,7 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
       }
       listClassType = receiverType;
       bufferType = receiverType->getFields().front()->type;
-      unsigned const bufIdx = TypeUtils::classDataFieldStructIndex(listClassType, 0U);
-      auto* storagePtr = builder->CreateStructGEP(
-          getOrCreateLlvmType(listClassType), receiver->getLlvmValue(), bufIdx, "list.storage.ptr");
-      bufferHandle =
-          builder->CreateLoad(getOrCreateLlvmType(bufferType), storagePtr, "list.storage");
+      bufferHandle = emitLoadListStorage(listClassType, receiver->getLlvmValue());
     }
   }
   if (bufferType == nullptr || bufferHandle == nullptr) {
@@ -1232,7 +1271,9 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
     auto* elementPtr =
         builder->CreateGEP(getListStoredElementType(bufferType),
                            emitListDataPtr(bufferType, bufferHandle), length, "list.push.ptr");
-    builder->CreateStore(emitStoredElementValue(result, span, args[0], elementType), elementPtr);
+    auto* elementStore = builder->CreateStore(
+        emitStoredElementValue(result, span, args[0], elementType), elementPtr);
+    elementStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     emitStoreListLength(bufferType, bufferHandle, nextLength);
     return makeVoidValue();
   }
@@ -1272,6 +1313,7 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
         builder->CreateGEP(getListStoredElementType(bufferType),
                            emitListDataPtr(bufferType, bufferHandle), newLength, "list.pop.ptr");
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
+    poppedValue->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     emitStoreListLength(bufferType, bufferHandle, newLength);
     Value popped("", elementType, poppedValue);
     if (TypeUtils::isFunctionType(elementType)) {
@@ -1319,15 +1361,18 @@ auto Codegen::callListMethodByName(std::unique_ptr<lesma::Value>& result, llvm::
     auto* elementPtr =
         emitListElementPointer(span, bufferType, bufferHandle, args[0]->getLlvmValue());
     if (isGet) {
-      return std::make_unique<Value>(
-          "", elementType, builder->CreateLoad(getListStoredElementType(bufferType), elementPtr));
+      auto* element = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
+      element->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+      return std::make_unique<Value>("", elementType, element);
     }
     llvm::Value* storedElement = emitStoredElementValue(result, span, args[1], elementType);
     if (arcElements) {
       auto* oldElement = builder->CreateLoad(getListStoredElementType(bufferType), elementPtr);
+      oldElement->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
       emitReleaseLoadedValue(elementType, oldElement, false);
     }
-    builder->CreateStore(storedElement, elementPtr);
+    auto* elementStore = builder->CreateStore(storedElement, elementPtr);
+    elementStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     return makeVoidValue();
   }
 

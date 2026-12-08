@@ -1,0 +1,44 @@
+from thread import Channel
+
+async func generate(out: Channel<int>) {
+  var i = 2
+  while await out.send(i) {
+    i += 1
+  }
+}
+
+async func filter(input: Channel<int>, out: Channel<int>, prime: int) {
+  while true {
+    let v = await input.recv()
+    if v is null {
+      out.close()
+      return
+    }
+    if v % prime != 0 {
+      if not await out.send(v) {
+        return
+      }
+    }
+  }
+}
+
+let argv = args()
+var n = 100
+if argv.len() > 0 {
+  n = argv[0].parseInt() ?? 100
+}
+var out = StringBuilder()
+var ch = Channel<int>(1)
+generate(ch)
+for i in range(n) {
+  let prime = ch.recv() ?? 0
+  out.append("${prime}\n")
+  if i >= n - 1 {
+    break
+  }
+  let next = Channel<int>(1)
+  filter(ch, next, prime)
+  ch = next
+}
+print(out.str().trimEnd())
+exit(0)

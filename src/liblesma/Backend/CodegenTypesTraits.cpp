@@ -546,12 +546,24 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
     if (mem.empty()) {
       throw CodegenError(type->getDeclarationSpan(), "Internal error: union type has no members");
     }
-    llvm::SmallVector<llvm::Type*, 16> payloadTypes;
-    for (Type* m : mem) {
-      payloadTypes.push_back(getStoredAggregateFieldLlvmType(m));
+    // A union over a type parameter (`T?` in generic code) has the layout of the specialization
+    // being emitted, which differs between `T = Node` (a pointer) and `T = int` (tagged): never
+    // cached on the shared type.
+    if (typeContainsUnboundGeneric(type)) {
+      lesma::Type* concrete = substituteCurrentGenerics(type);
+      if (concrete != type && !typeContainsUnboundGeneric(concrete)) {
+        return getOrCreateLlvmType(concrete);
+      }
+      return taggedUnionLlvmType(type);
     }
-    auto [tagTy, payloadTy] = taggedUnionLayout(mem.size(), payloadTypes);
-    type->setLlvmType(llvm::StructType::get(theModule->getContext(), {tagTy, payloadTy}));
+    if (nullablePointerUnionMember(type) != nullptr) {
+      for (Type* member : mem) {
+        getOrCreateLlvmType(member); // mangled names of the union need its members' types
+      }
+      type->setLlvmType(getNullablePointerUnionLlvmType());
+      break;
+    }
+    type->setLlvmType(taggedUnionLlvmType(type));
     break;
   }
   case BaseType::TY_CLASS: {
@@ -561,11 +573,13 @@ auto Codegen::getOrCreateLlvmType(lesma::Type* type) -> llvm::Type* {
     llvm::StructType* st = getOrCreateDeclaredStruct(type, reused);
     type->setLlvmType(st);
     std::vector<llvm::Type*> elementTypes;
-    elementTypes.push_back(builder->getPtrTy());
+    if (!type->isClassWithoutVtableSlot()) {
+      elementTypes.push_back(builder->getPtrTy());
+    }
     for (auto* f : type->getFields()) {
       elementTypes.push_back(getStoredAggregateFieldLlvmType(f->type));
     }
-    if (elementTypes.size() == 1U) {
+    if (elementTypes.size() == (type->isClassWithoutVtableSlot() ? 0U : 1U)) {
       elementTypes.push_back(builder->getInt8Ty());
     }
     if (!reused) {
@@ -594,6 +608,9 @@ auto Codegen::getOrCreateUnionTagLlvmType(lesma::Type* unionTy) -> llvm::Type* {
   if (unionTy == nullptr || !unionTy->is(BaseType::TY_UNION)) {
     llvm::SMRange const span = unionTy != nullptr ? unionTy->getDeclarationSpan() : llvm::SMRange{};
     throw CodegenError(span, "Internal error: getOrCreateUnionTagLlvmType expects a union type");
+  }
+  if (nullablePointerUnionMember(unionTy) != nullptr) {
+    return builder->getInt8Ty(); // what emitTagLoad computes from the pointer
   }
   return llvm::cast<llvm::StructType>(getOrCreateLlvmType(unionTy))->getElementType(0U);
 }

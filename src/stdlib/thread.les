@@ -18,6 +18,9 @@
 // thread instead: they run when something waits for a task (`join()`, a top-level `await`), for
 // a `Condition`, or asks `isDone()`. Waiting for something no queued task will ever do stops the
 // program with an error instead of hanging.
+import platform
+from platform import OS
+
 func extern free(ptr: *int8)
 
 // The attribute arguments are always null, passed as 0 (both are a zero in an integer register on
@@ -42,17 +45,48 @@ func extern pthread_cond_signal(cond: *int8) -> int32
 
 func extern pthread_cond_broadcast(cond: *int8) -> int32
 
-// The pool of worker threads and its run queue. One lock guards the queue and every task's
-// state. Workers start on demand, up to one per processor that is not blocked: a worker that
-// waits (for a task at the top of a non-async call chain, on a `Condition`, inside `blocking`)
-// is replaced while it does, so waiting never leaves runnable tasks without a thread.
+func extern pthread_mutexattr_init(attr: *int8) -> int32
+
+func extern pthread_mutexattr_destroy(attr: *int8) -> int32
+
+func extern pthread_mutexattr_setpolicy_np(attr: *int8, policy: int32) -> int32
+
+func extern pthread_key_create(key: *int8, destructor: int) -> int32
+
+func extern pthread_getspecific(key: int) -> *int8
+
+func extern pthread_setspecific(key: int, value: *int8) -> int32
+
+// Per-worker local queue: a 1-slot LIFO handoff (`runNext`) plus a FIFO overflow buffer, guarded
+// by its own mutex so coroutine handoffs on a worker do not contend on the global scheduler lock.
+class WorkerQueue {
+  var lock: *int8
+  var runNext: int = 0
+  var coroutines: list<int> = []
+  var head: int = 0
+  var streak: int = 0
+  var taken: bool = false
+
+  func new() {
+    self.lock = calloc(1, 64)
+    pthread_mutex_init(self.lock, 0)
+  }
+}
+
+// The pool of worker threads and its run queues. Each worker owns a `WorkerQueue` so a hand-off
+// from one task to the next stays on the same thread without touching the global lock; idle
+// workers steal from other workers' queues or pull from the shared queue. Workers start on demand,
+// up to one per processor that is not blocked: a worker that waits (for a task at the top of a
+// non-async call chain, on a `Condition`, inside `blocking`, in a channel's `send`/`recv` outside
+// `await`) is replaced while it does, so waiting never leaves runnable tasks without a thread.
 class Scheduler {
   static var started: bool = false
-  // The pthread mutex that guards the scheduler.
+  // The pthread mutex that guards the shared queue and worker lifecycle.
   static var lock: *int8
   // Signalled when work is queued; idle workers wait on it.
   static var ready: *int8
-  // Broadcast when a task finishes while some thread waits in `join()`.
+  // Broadcast when a task finishes while some thread waits in `join()`, when a thread waiting on
+  // a channel is woken, and when a worker exits at the end of the program.
   static var finished: *int8
   // Suspended coroutines to resume, and closures to call (`spawn`), oldest first.
   static var coroutines: list<int> = []
@@ -62,14 +96,29 @@ class Scheduler {
   static var target: int = 1
   static var workers: int = 0
   static var idle: int = 0
+  // Workers woken (or started) to look for work that have not found any yet, and wake-ups sent
+  // that no worker has taken yet: at most one of either at a time (as Go's spinning threads), so
+  // a burst of queued coroutines wakes one worker, which wakes the next once it finds work.
+  static var searching: int = 0
+  static var pendingWakes: int = 0
   static var blocked: int = 0
   static var joiners: int = 0
   // No worker threads: whoever waits runs the queued tasks itself (see runQueued).
   static var cooperative: bool = false
-  // Threads running a task (a coroutine or a closure) right now.
-  static var busy: int = 0
+  // Atomic counters (8-byte cells allocated in `start()`) so channel parks/wakes and local worker
+  // handoffs do not need the global lock.
+  static var busyCell: *int8
+  static var parkedCell: *int8
+  static var localWorkCell: *int8
+  static var idleCell: *int8
+  static var searchingCell: *int8
+  static var stoppingCell: *int8
   // Set when the program ends (stopForExit): workers stop taking work and exit.
   static var stopping: bool = false
+  // The pthread key whose value on a worker thread is its index + 1 (see currentWorker).
+  static var workerKey: *int8
+  // Fixed-size list of per-worker queues (length = `target`, never resized after `start()`).
+  static var queues: list<WorkerQueue> = []
 
   // The first call comes from the program's main thread, before any worker exists.
   static func start() {
@@ -81,11 +130,37 @@ class Scheduler {
     Scheduler.lock = calloc(1, 64)
     Scheduler.ready = calloc(1, 64)
     Scheduler.finished = calloc(1, 64)
-    pthread_mutex_init(Scheduler.lock, 0)
+    Scheduler.busyCell = calloc(1, 8)
+    Scheduler.parkedCell = calloc(1, 8)
+    Scheduler.localWorkCell = calloc(1, 8)
+    Scheduler.idleCell = calloc(1, 8)
+    Scheduler.searchingCell = calloc(1, 8)
+    Scheduler.stoppingCell = calloc(1, 8)
+    if platform.os == OS.MacOS {
+      // macOS's mutexes hand the lock to the next waiter on every contended unlock (the
+      // "fairshare" policy), a context switch each time; "first fit" lets the running thread take
+      // it again, as glibc's mutexes do.
+      let attr = calloc(1, 64)
+      pthread_mutexattr_init(attr)
+      pthread_mutexattr_setpolicy_np(attr, 3)
+      pthread_mutex_init(Scheduler.lock, attr as int)
+      pthread_mutexattr_destroy(attr)
+      free(attr)
+    } else {
+      pthread_mutex_init(Scheduler.lock, 0)
+    }
     pthread_cond_init(Scheduler.ready, 0)
     pthread_cond_init(Scheduler.finished, 0)
     Scheduler.target = __cpu_count()
     Scheduler.cooperative = Scheduler.target == 0
+    if not Scheduler.cooperative {
+      // pthread_key_t is 8 bytes on macOS and 4 on Linux (the rest of the cell stays 0).
+      Scheduler.workerKey = calloc(1, 8)
+      pthread_key_create(Scheduler.workerKey, 0)
+      for _ in range(0, Scheduler.target) {
+        Scheduler.queues.push(WorkerQueue())
+      }
+    }
     __thread_at_exit(stopWorkersAtExit)
   }
   static func acquire() {
@@ -94,30 +169,150 @@ class Scheduler {
   static func release() {
     pthread_mutex_unlock(Scheduler.lock)
   }
-  static func hasWork() -> bool {
+  static func hasGlobalWork() -> bool {
     return Scheduler.coroutineHead < Scheduler.coroutines.len()
       or Scheduler.closureHead < Scheduler.closures.len()
+  }
+  static func hasWork() -> bool {
+    return Scheduler.hasGlobalWork() or __atomic_load(Scheduler.localWorkCell) > 0
+  }
+  // The index of the worker this thread is, or -1 (the main thread, a `thread` of the program,
+  // or a temporary stand-in worker).
+  static func currentWorker() -> int {
+    if Scheduler.cooperative {
+      return -1
+    }
+    return (pthread_getspecific(__atomic_load(Scheduler.workerKey)) as int) - 1
+  }
+  // With the lock held: a new worker takes a free queue slot if one is available.
+  static func enterWorker() -> int {
+    var w = 0
+    let n = Scheduler.queues.len()
+    while w < n and Scheduler.queues[w].taken {
+      w += 1
+    }
+    if w == n {
+      return -1
+    }
+    let q = Scheduler.queues[w]
+    q.taken = true
+    pthread_setspecific(__atomic_load(Scheduler.workerKey), (w + 1) as *int8)
+    return w
+  }
+  // With the lock held: a worker exits, moving any local work to the shared queue.
+  static func leaveWorker(w: int) {
+    if w < 0 {
+      return
+    }
+    Scheduler.flushLocal(w)
+    let q = Scheduler.queues[w]
+    q.taken = false
+    pthread_setspecific(__atomic_load(Scheduler.workerKey), 0 as *int8)
+  }
+  // With the global lock held: move worker `w`'s local coroutines to the shared queue.
+  static func flushLocal(w: int) {
+    let q = Scheduler.queues[w]
+    pthread_mutex_lock(q.lock)
+    var moved = 0
+    if q.runNext != 0 {
+      Scheduler.coroutines.push(q.runNext)
+      q.runNext = 0
+      moved += 1
+    }
+    while q.head < q.coroutines.len() {
+      Scheduler.coroutines.push(q.coroutines[q.head])
+      q.head += 1
+      moved += 1
+    }
+    if q.coroutines.len() > 0 {
+      q.coroutines.clear()
+      q.head = 0
+    }
+    q.streak = 0
+    if moved > 0 {
+      __atomic_add(Scheduler.localWorkCell, 0 - moved)
+    }
+    pthread_mutex_unlock(q.lock)
+    if moved > 0 {
+      Scheduler.dispatch()
+    }
   }
   // With the lock held: hand queued work to an idle worker, or start one.
   static func dispatch() {
     if Scheduler.cooperative or Scheduler.stopping {
       return
     }
+    if Scheduler.searching + Scheduler.pendingWakes > 0 {
+      // That worker takes this work, or wakes another for it.
+      return
+    }
     if Scheduler.idle > 0 {
+      Scheduler.pendingWakes += 1
+      __atomic_add(Scheduler.searchingCell, 1)
       pthread_cond_signal(Scheduler.ready)
     } else if Scheduler.workers - Scheduler.blocked < Scheduler.target {
       Scheduler.workers += 1
+      Scheduler.searching += 1
+      __atomic_add(Scheduler.searchingCell, 1)
       __thread_detach(__thread_spawn(func() {
             Scheduler.work()
           }))
     }
   }
-  static func resume(coroutine: int) {
-    Scheduler.start()
+  // Without the global lock held: `coroutine` may run again. On a worker it stays in that worker's
+  // local queue without touching the global lock unless another worker can help.
+  static func wakeLocal(coroutine: int) {
+    let w = Scheduler.currentWorker()
+    if w >= 0 {
+      let q = Scheduler.queues[w]
+      pthread_mutex_lock(q.lock)
+      let previous = q.runNext
+      q.runNext = coroutine
+      if previous != 0 {
+        q.coroutines.push(previous)
+      }
+      __atomic_add(Scheduler.localWorkCell, 1)
+      let hasExtra = previous != 0
+      pthread_mutex_unlock(q.lock)
+      if hasExtra
+        and __atomic_load(Scheduler.searchingCell) == 0
+        and (__atomic_load(Scheduler.idleCell) > 0 or Scheduler.workers < Scheduler.target) {
+        Scheduler.acquire()
+        Scheduler.dispatch()
+        Scheduler.release()
+      }
+      return
+    }
     Scheduler.acquire()
     Scheduler.coroutines.push(coroutine)
     Scheduler.dispatch()
     Scheduler.release()
+  }
+  // With the global lock held: `coroutine` may run again (used by TaskState.wake).
+  static func wake(coroutine: int) {
+    let w = Scheduler.currentWorker()
+    if w >= 0 {
+      let q = Scheduler.queues[w]
+      pthread_mutex_lock(q.lock)
+      let previous = q.runNext
+      q.runNext = coroutine
+      if previous != 0 {
+        q.coroutines.push(previous)
+      }
+      __atomic_add(Scheduler.localWorkCell, 1)
+      let hasExtra = previous != 0
+      pthread_mutex_unlock(q.lock)
+      if hasExtra {
+        Scheduler.dispatch()
+      }
+      return
+    }
+    Scheduler.coroutines.push(coroutine)
+    Scheduler.dispatch()
+  }
+  static func resume(coroutine: int) {
+    Scheduler.start()
+    Scheduler.wakeLocal(coroutine)
   }
   static func run(body: func()) {
     Scheduler.start()
@@ -136,21 +331,89 @@ class Scheduler {
       Scheduler.closures.clear()
       Scheduler.closureHead = 0
     }
-    Scheduler.busy += 1
+    __atomic_add(Scheduler.busyCell, 1)
     Scheduler.release()
     body()
-    Scheduler.busy -= 1
+    __atomic_add(Scheduler.busyCell, -1)
   }
-  // With the lock held: this thread is about to wait, so another may take its place.
+  // With the lock held: this thread is about to wait, so another may take its place. What it
+  // would have run next goes to the others: it may be what ends the wait.
   static func enterBlocking() {
     Scheduler.blocked += 1
+    let w = Scheduler.currentWorker()
+    if w >= 0 {
+      Scheduler.flushLocal(w)
+    }
     if Scheduler.hasWork() {
       Scheduler.dispatch()
     }
   }
-  // With the lock held, and held again on return: runs the oldest queued coroutine or closure
-  // on this thread. False when nothing is queued.
-  static func runQueued() -> bool {
+  // Without the global lock held: pops one coroutine from worker `w`'s local queue (0 if empty).
+  static func popLocal(w: int) -> int {
+    let q = Scheduler.queues[w]
+    pthread_mutex_lock(q.lock)
+    var coroutine = 0
+    let queued = q.head < q.coroutines.len()
+    if q.runNext != 0 and (not queued or q.streak < 32) {
+      coroutine = q.runNext
+      q.runNext = 0
+      q.streak += 1
+    } else if queued {
+      q.streak = 0
+      coroutine = q.coroutines[q.head]
+      q.head += 1
+      if q.head == q.coroutines.len() {
+        q.coroutines.clear()
+        q.head = 0
+      }
+    } else if q.runNext != 0 {
+      q.streak = 0
+      coroutine = q.runNext
+      q.runNext = 0
+    }
+    if coroutine != 0 {
+      __atomic_add(Scheduler.localWorkCell, -1)
+    }
+    pthread_mutex_unlock(q.lock)
+    return coroutine
+  }
+  // Without the global lock held: tries to steal one coroutine from another worker's local queue.
+  static func stealLocal(selfIdx: int) -> int {
+    let n = Scheduler.queues.len()
+    if n <= 1 or __atomic_load(Scheduler.localWorkCell) == 0 {
+      return 0
+    }
+    var step = 1
+    while step < n {
+      var idx = selfIdx + step
+      if idx >= n {
+        idx -= n
+      }
+      let other = Scheduler.queues[idx]
+      if pthread_mutex_trylock(other.lock) == 0 {
+        var stolen = 0
+        if other.head < other.coroutines.len() {
+          stolen = other.coroutines[other.head]
+          other.head += 1
+          if other.head == other.coroutines.len() {
+            other.coroutines.clear()
+            other.head = 0
+          }
+        }
+        if stolen != 0 {
+          __atomic_add(Scheduler.localWorkCell, -1)
+        }
+        pthread_mutex_unlock(other.lock)
+        if stolen != 0 {
+          return stolen
+        }
+      }
+      step += 1
+    }
+    return 0
+  }
+  // With the global lock held: takes one coroutine from the shared queue (0 if empty).
+  static func takeGlobalCoroutine() -> int {
     if Scheduler.coroutineHead < Scheduler.coroutines.len() {
       let coroutine = Scheduler.coroutines[Scheduler.coroutineHead]
       Scheduler.coroutineHead += 1
@@ -158,12 +421,20 @@ class Scheduler {
         Scheduler.coroutines.clear()
         Scheduler.coroutineHead = 0
       }
-      Scheduler.busy += 1
+      return coroutine
+    }
+    return 0
+  }
+  // With the lock held, and held again on return: runs a queued coroutine or closure on this
+  // thread. False when nothing is queued. Used by cooperative mode and stand-in workers.
+  static func runQueued() -> bool {
+    let coroutine = Scheduler.takeGlobalCoroutine()
+    if coroutine != 0 {
+      __atomic_add(Scheduler.busyCell, 1)
       Scheduler.release()
-      // Runs until the coroutine suspends in an `await` or returns.
       __coro_resume(coroutine)
       Scheduler.acquire()
-      Scheduler.busy -= 1
+      __atomic_add(Scheduler.busyCell, -1)
       return true
     }
     if Scheduler.closureHead < Scheduler.closures.len() {
@@ -181,43 +452,236 @@ class Scheduler {
       exit(1)
     }
   }
+  // Without the global lock held: this thread (not a coroutine) waits until the word at `word` is
+  // no longer 0 (see Channel).
+  static func waitForWord(word: int, what: str) {
+    let cell = word as *int8
+    if __atomic_load(cell) != 0 {
+      return
+    }
+    Scheduler.acquire()
+    if __atomic_load(cell) == 0 {
+      Scheduler.enterBlocking()
+      Scheduler.joiners += 1
+      while __atomic_load(cell) == 0 {
+        if Scheduler.cooperative {
+          Scheduler.takeTurn(what)
+        } else {
+          pthread_cond_wait(Scheduler.finished, Scheduler.lock)
+        }
+      }
+      Scheduler.joiners -= 1
+      Scheduler.blocked -= 1
+    }
+    Scheduler.release()
+  }
+  // Without the global lock held: ends the wait of a coroutine (`handle`) or of a thread (handle 0)
+  // by setting its word to `how`.
+  static func wakeWaiter(handle: int, word: int, how: int) {
+    if handle == 0 {
+      Scheduler.acquire()
+      __atomic_store(word as *int8, how)
+      pthread_cond_broadcast(Scheduler.finished)
+      Scheduler.release()
+    } else {
+      __atomic_store(word as *int8, how)
+      __atomic_add(Scheduler.parkedCell, -1)
+      Scheduler.wakeLocal(handle)
+    }
+  }
   static func work() {
     Scheduler.acquire()
+    let w = Scheduler.enterWorker()
+    // Started by dispatch to look for work (see `searching`).
+    var searching = true
     while true {
       if Scheduler.stopping {
         Scheduler.workers -= 1
-        // stopForExit waits for this.
         pthread_cond_broadcast(Scheduler.finished)
         break
-      } else if Scheduler.runQueued() {
-        // Ran a task.
+      }
+      // 1. Check global queue first if we already hold the lock, else pop from local queue.
+      var coro = 0
+      var ranClosure = false
+      if w >= 0 {
+        coro = Scheduler.popLocal(w)
+      }
+      if coro == 0 {
+        coro = Scheduler.takeGlobalCoroutine()
+      }
+      if coro == 0 and Scheduler.closureHead < Scheduler.closures.len() {
+        if searching {
+          searching = false
+          Scheduler.searching -= 1
+          __atomic_add(Scheduler.searchingCell, -1)
+          if Scheduler.hasWork() {
+            Scheduler.dispatch()
+          }
+        }
+        Scheduler.runClosure()
+        ranClosure = true
+      }
+      if ranClosure {
+        continue
+      }
+      if coro == 0 and w >= 0 {
+        // Release global lock while trying to steal from other workers.
+        Scheduler.release()
+        coro = Scheduler.stealLocal(w)
+        if coro == 0 {
+          Scheduler.acquire()
+          if Scheduler.stopping {
+            Scheduler.workers -= 1
+            pthread_cond_broadcast(Scheduler.finished)
+            break
+          }
+          coro = Scheduler.popLocal(w)
+          if coro == 0 {
+            coro = Scheduler.takeGlobalCoroutine()
+          }
+          if coro == 0 and Scheduler.closureHead < Scheduler.closures.len() {
+            continue
+          }
+        } else {
+          // Stole work without holding the global lock!
+          if searching {
+            Scheduler.acquire()
+            searching = false
+            Scheduler.searching -= 1
+            __atomic_add(Scheduler.searchingCell, -1)
+            if Scheduler.hasWork() {
+              Scheduler.dispatch()
+            }
+            Scheduler.release()
+          }
+          // Run stolen coroutine and stay in lock-free local loop while local work exists!
+          __atomic_add(Scheduler.busyCell, 1)
+          while coro != 0 {
+            __coro_resume(coro)
+            if __atomic_load(Scheduler.stoppingCell) != 0 {
+              break
+            }
+            coro = Scheduler.popLocal(w)
+          }
+          __atomic_add(Scheduler.busyCell, -1)
+          Scheduler.acquire()
+          continue
+        }
+      }
+      if coro != 0 {
+        if searching {
+          searching = false
+          Scheduler.searching -= 1
+          __atomic_add(Scheduler.searchingCell, -1)
+          if Scheduler.hasWork() {
+            Scheduler.dispatch()
+          }
+        }
+        __atomic_add(Scheduler.busyCell, 1)
+        Scheduler.release()
+        // Hot path: run coroutines from our own local queue without re-acquiring the global lock!
+        while coro != 0 {
+          __coro_resume(coro)
+          if __atomic_load(Scheduler.stoppingCell) != 0 {
+            break
+          }
+          if w >= 0 {
+            coro = Scheduler.popLocal(w)
+          } else {
+            coro = 0
+          }
+        }
+        __atomic_add(Scheduler.busyCell, -1)
+        Scheduler.acquire()
       } else if Scheduler.workers - Scheduler.blocked > Scheduler.target {
         // The worker this one stood in for is running again.
         Scheduler.workers -= 1
         break
       } else {
+        let wasSearching = searching
+        if searching {
+          searching = false
+          Scheduler.searching -= 1
+          __atomic_add(Scheduler.searchingCell, -1)
+        }
+        // After dropping `searching` (seq-cst atomic), do one final check for work published
+        // while we were still counted as searching so a wakeup can never be lost.
+        if Scheduler.hasGlobalWork() {
+          continue
+        }
+        if wasSearching and w >= 0 and __atomic_load(Scheduler.localWorkCell) > 0 {
+          Scheduler.release()
+          let stolen = Scheduler.stealLocal(w)
+          if stolen != 0 {
+            if Scheduler.hasWork() {
+              Scheduler.acquire()
+              Scheduler.dispatch()
+              Scheduler.release()
+            }
+            __atomic_add(Scheduler.busyCell, 1)
+            var cur = stolen
+            while cur != 0 {
+              __coro_resume(cur)
+              if __atomic_load(Scheduler.stoppingCell) != 0 {
+                break
+              }
+              cur = Scheduler.popLocal(w)
+            }
+            __atomic_add(Scheduler.busyCell, -1)
+            Scheduler.acquire()
+            continue
+          }
+          Scheduler.acquire()
+          if Scheduler.stopping {
+            Scheduler.workers -= 1
+            pthread_cond_broadcast(Scheduler.finished)
+            break
+          }
+          if Scheduler.hasGlobalWork() {
+            continue
+          }
+        }
         Scheduler.idle += 1
+        __atomic_add(Scheduler.idleCell, 1)
         pthread_cond_wait(Scheduler.ready, Scheduler.lock)
         Scheduler.idle -= 1
+        __atomic_add(Scheduler.idleCell, -1)
+        if Scheduler.pendingWakes > 0 {
+          Scheduler.pendingWakes -= 1
+          Scheduler.searching += 1
+          searching = true
+        }
       }
     }
+    if searching {
+      Scheduler.searching -= 1
+      __atomic_add(Scheduler.searchingCell, -1)
+    }
+    Scheduler.leaveWorker(w)
     Scheduler.release()
   }
   // When the program ends, on its main thread: stops the workers that wait for work or have not
-  // started yet, and waits until they have. True when no task runs any more, so the program may
-  // release its module variables; false while one still does (the program ends without waiting
-  // for it, and leaves the variables it may use alone).
+  // started yet, and waits until they have. True when no task runs, is queued or is suspended
+  // any more, so the program may release its module variables; false otherwise (the program
+  // ends without waiting for those tasks, never resumes the suspended ones, and leaves the
+  // variables they may use alone).
   static func stopForExit() -> bool {
-    if not Scheduler.started or Scheduler.cooperative {
+    if not Scheduler.started {
       return true
+    }
+    if Scheduler.cooperative {
+      return __atomic_load(Scheduler.parkedCell) == 0 and not Scheduler.hasWork()
     }
     Scheduler.acquire()
     Scheduler.stopping = true
+    __atomic_store(Scheduler.stoppingCell, 1)
     pthread_cond_broadcast(Scheduler.ready)
-    while Scheduler.workers > Scheduler.busy {
+    while Scheduler.workers > __atomic_load(Scheduler.busyCell) {
       pthread_cond_wait(Scheduler.finished, Scheduler.lock)
     }
-    let quiet = Scheduler.busy == 0
+    let quiet = __atomic_load(Scheduler.busyCell) == 0
+      and __atomic_load(Scheduler.parkedCell) == 0
+      and not Scheduler.hasWork()
     Scheduler.release()
     return quiet
   }
@@ -226,6 +690,32 @@ class Scheduler {
 // What the program calls when it ends (see __thread_at_exit).
 func stopWorkersAtExit() -> bool {
   return Scheduler.stopForExit()
+}
+
+func startScheduler() {
+  Scheduler.start()
+}
+
+func wakeWaiter(handle: int, word: int, how: int) {
+  Scheduler.wakeWaiter(handle, word, how)
+}
+
+func parkWaiter(handle: int) {
+  if handle != 0 {
+    __atomic_add(Scheduler.parkedCell, 1)
+  }
+}
+
+func waitForWord(word: int, what: str) {
+  Scheduler.waitForWord(word, what)
+}
+
+func storeWord(word: int, how: int) {
+  __atomic_store(word as *int8, how)
+}
+
+func loadWord(word: int) -> int {
+  return __atomic_load(word as *int8)
 }
 
 // What every `Task<T>` delegates to: whether it is done and what waits for it. Not generic, so
@@ -278,6 +768,7 @@ class TaskState {
       return false
     }
     self.waiters.push(coroutine)
+    __atomic_add(Scheduler.parkedCell, 1)
     Scheduler.release()
     return true
   }
@@ -286,8 +777,8 @@ class TaskState {
     Scheduler.acquire()
     self.finished = true
     for coroutine in self.waiters {
-      Scheduler.coroutines.push(coroutine)
-      Scheduler.dispatch()
+      __atomic_add(Scheduler.parkedCell, -1)
+      Scheduler.wake(coroutine)
     }
     self.waiters.clear()
     if Scheduler.joiners > 0 {
@@ -563,51 +1054,81 @@ export class AtomicInt {
 }
 
 /**
- * Queue for handing values from one thread to another. `recv()` waits for a value and returns
- * null once the channel is closed and empty; `for value in channel` receives until then.
+ * Queue for handing values from one task to another. A channel made with a capacity
+ * (`Channel<int>(1)`) holds at most that many values: `send` waits while it is full, and a
+ * capacity of 0 makes every `send` wait for a receiver. `Channel<T>()` holds any number.
+ *
+ * Inside an async function, `await ch.send(v)` and `await ch.recv()` suspend the task instead of
+ * its thread, and `for value in ch` does the same for each value. Elsewhere `send` and `recv`
+ * wait holding the thread. `recv()` returns null once the channel is closed and empty, and `send`
+ * returns false when the channel is closed (the value is dropped).
  */
 export class Channel<T> impl Iterable<T>, Iterator<T> {
-  private var items: list<T>
-  private var head: int
-  private var closed: bool
-  private var lock: Mutex
-  private var ready: Condition
+  // Per-channel lock so operations on distinct channels never contend on the global scheduler lock.
+  private var mu: Mutex = Mutex()
+  // Values sent and not yet received. The first `reserved` of them are promised to receivers
+  // that were woken for them (or found them waiting) and are about to take them; they do not
+  // count against the capacity, as a direct hand-off from sender to receiver would not.
+  private var items: list<T> = []
+  private var head: int = 0
+  private var reserved: int = 0
+  // -1: no limit.
+  private var capacity: int = -1
+  private var closed: bool = false
+  // Waiting receivers and senders, oldest first: pairs of a coroutine handle (0 for a thread)
+  // and the address of the word that tells it why it was woken (1: done, 2: closed), with the
+  // value each sender waits to deliver.
+  private var receivers: list<int> = []
+  private var receiverHead: int = 0
+  private var senders: list<int> = []
+  private var senderHead: int = 0
+  private var pending: list<T> = []
 
+  /** A channel that holds any number of values: `send` never waits. */
   func new() {
-    self.items = []
-    self.head = 0
-    self.closed = false
-    self.lock = Mutex()
-    self.ready = Condition()
+    startScheduler()
+    self.capacity = -1
   }
-  /** Queues `value` and wakes a receiver. Sending on a closed channel is a no-op. */
-  func send(value: T) {
-    self.lock.lock()
-    if not self.closed {
-      self.items.push(value)
-      self.ready.signal()
+  /** A channel that holds at most `capacity` values (0: `send` waits for a receiver). */
+  func new(capacity: int) {
+    startScheduler()
+    self.capacity = capacity
+    if capacity < 0 {
+      self.capacity = 0
     }
-    self.lock.unlock()
+  }
+  /**
+   * Sends `value`, waiting while the channel is full; false (and the value dropped) when the
+   * channel is closed.
+   */
+  func send(value: T) -> bool {
+    var word = 0
+    let cell = &word as int
+    self.mu.lock()
+    let waits, wakeH, wakeW = self.beginSend(0, cell, value)
+    self.mu.unlock()
+    if wakeW != 0 {
+      wakeWaiter(wakeH, wakeW, 1)
+    }
+    if waits {
+      waitForWord(cell, "room in a channel")
+    }
+    return loadWord(cell) == 1
   }
   /** Next value, waiting for one if the channel is empty; null when closed and drained. */
   func recv() -> T? {
-    self.lock.lock()
-    while self.head >= self.items.len() and not self.closed {
-      self.ready.wait(self.lock)
+    var word = 0
+    let cell = &word as int
+    self.mu.lock()
+    let waits, wakeH, wakeW = self.beginRecv(0, cell)
+    self.mu.unlock()
+    if wakeW != 0 {
+      wakeWaiter(wakeH, wakeW, 1)
     }
-    if self.head >= self.items.len() {
-      self.lock.unlock()
-      return null
+    if waits {
+      waitForWord(cell, "a value from a channel")
     }
-    let value = self.items[self.head]
-    self.head += 1
-    if self.head == self.items.len() {
-      // Drained: drop the consumed prefix so a long-lived channel does not grow forever.
-      self.items.clear()
-      self.head = 0
-    }
-    self.lock.unlock()
-    return value
+    return self.finishRecvUnlocked(cell)
   }
   func iter() -> Channel<T> {
     return self
@@ -617,16 +1138,186 @@ export class Channel<T> impl Iterable<T>, Iterator<T> {
   }
   /** Number of values waiting to be received. */
   func len() -> int {
-    self.lock.lock()
-    let n = self.items.len() - self.head
-    self.lock.unlock()
+    self.mu.lock()
+    let n = self.items.len() - self.head - self.reserved
+    self.mu.unlock()
     return n
   }
-  /** Stops accepting values and wakes every waiting receiver. */
+  /**
+   * Stops accepting values. Waiting receivers get null once the values already sent are taken,
+   * and waiting senders get false.
+   */
   func close() {
-    self.lock.lock()
-    self.closed = true
-    self.ready.broadcast()
-    self.lock.unlock()
+    var toWake: list<int> = []
+    self.mu.lock()
+    if not self.closed {
+      self.closed = true
+      while self.receiverHead < self.receivers.len() {
+        toWake.push(self.receivers[self.receiverHead])
+        toWake.push(self.receivers[self.receiverHead + 1])
+        self.receiverHead += 2
+      }
+      self.receivers.clear()
+      self.receiverHead = 0
+      while self.senderHead < self.senders.len() {
+        toWake.push(self.senders[self.senderHead])
+        toWake.push(self.senders[self.senderHead + 1])
+        self.senderHead += 2
+      }
+      self.senders.clear()
+      self.senderHead = 0
+      self.pending.clear()
+    }
+    self.mu.unlock()
+    var i = 0
+    while i < toWake.len() {
+      wakeWaiter(toWake[i], toWake[i + 1], 2)
+      i += 2
+    }
+  }
+  // The compiler's side of `await ch.send(v)`, `await ch.recv()` and `for v in ch` in an async
+  // function (see Codegen::emitAwaitOperation): start the operation for the coroutine `handle`,
+  // true when it must suspend until something sets the word at `word`, then finish it.
+  func __await_send(handle: int, word: int, value: T) -> bool {
+    self.mu.lock()
+    let waits, wakeH, wakeW = self.beginSend(handle, word, value)
+    self.mu.unlock()
+    if wakeW != 0 {
+      wakeWaiter(wakeH, wakeW, 1)
+    }
+    return waits
+  }
+  func __await_send_result(word: int) -> bool {
+    return loadWord(word) == 1
+  }
+  func __await_recv(handle: int, word: int) -> bool {
+    self.mu.lock()
+    let waits, wakeH, wakeW = self.beginRecv(handle, word)
+    self.mu.unlock()
+    if wakeW != 0 {
+      wakeWaiter(wakeH, wakeW, 1)
+    }
+    return waits
+  }
+  func __await_recv_result(word: int) -> T? {
+    return self.finishRecvUnlocked(word)
+  }
+  func __await_next(handle: int, word: int) -> bool {
+    return self.__await_recv(handle, word)
+  }
+  func __await_next_result(word: int) -> T? {
+    return self.__await_recv_result(word)
+  }
+  // With `self.mu` held from here on. Whether a value may be buffered now.
+  private func hasRoom() -> bool {
+    return self.capacity < 0 or self.items.len() - self.head - self.reserved < self.capacity
+  }
+  // Starts a send: hands the value to the oldest waiting receiver, else buffers it, else queues
+  // the sender. Returns (mustWait, wokenHandle, wokenWord).
+  private func beginSend(handle: int, word: int, value: T) -> (bool, int, int) {
+    if self.closed {
+      storeWord(word, 2)
+      return (false, 0, 0)
+    }
+    if self.receiverHead < self.receivers.len() {
+      self.items.push(value)
+      self.reserved += 1
+      let receiver = self.receivers[self.receiverHead]
+      let receiverWord = self.receivers[self.receiverHead + 1]
+      self.receiverHead += 2
+      if self.receiverHead == self.receivers.len() {
+        self.receivers.clear()
+        self.receiverHead = 0
+      }
+      storeWord(word, 1)
+      return (false, receiver, receiverWord)
+    }
+    if self.hasRoom() {
+      self.items.push(value)
+      storeWord(word, 1)
+      return (false, 0, 0)
+    }
+    self.senders.push(handle)
+    self.senders.push(word)
+    self.pending.push(value)
+    parkWaiter(handle)
+    return (true, 0, 0)
+  }
+  // Starts a receive: reserves a buffered value, else takes the oldest waiting sender's, else
+  // queues the receiver. Returns (mustWait, wokenHandle, wokenWord).
+  private func beginRecv(handle: int, word: int) -> (bool, int, int) {
+    if self.items.len() - self.head - self.reserved > 0 {
+      self.reserved += 1
+      storeWord(word, 1)
+      return (false, 0, 0)
+    }
+    if self.senderHead < self.senders.len() {
+      // Only with a capacity of 0 (or a full buffer whose values are all reserved).
+      let wakeH, wakeW = self.takeSender()
+      self.reserved += 1
+      storeWord(word, 1)
+      return (false, wakeH, wakeW)
+    }
+    if self.closed {
+      storeWord(word, 2)
+      return (false, 0, 0)
+    }
+    self.receivers.push(handle)
+    self.receivers.push(word)
+    parkWaiter(handle)
+    return (true, 0, 0)
+  }
+  // Moves the oldest waiting sender's value into the buffer and returns (senderHandle, senderWord)
+  // to wake after releasing `self.mu`.
+  private func takeSender() -> (int, int) {
+    let sender = self.senders[self.senderHead]
+    let senderWord = self.senders[self.senderHead + 1]
+    self.items.push(self.pending[self.senderHead / 2])
+    self.senderHead += 2
+    if self.senderHead == self.senders.len() {
+      self.senders.clear()
+      self.pending.clear()
+      self.senderHead = 0
+    }
+    return (sender, senderWord)
+  }
+  // Takes the value a receiver reserved (word 1), then lets waiting senders fill the room it
+  // made; null for a receiver woken by `close` (word 2).
+  private func finishRecvUnlocked(word: int) -> T? {
+    if loadWord(word) != 1 {
+      return null
+    }
+    self.mu.lock()
+    let value = self.items[self.head]
+    self.head += 1
+    self.reserved -= 1
+    if self.head == self.items.len() {
+      // Drained: drop the consumed prefix so a long-lived channel does not grow forever.
+      self.items.clear()
+      self.head = 0
+    }
+    var wakeH = 0
+    var wakeW = 0
+    var moreWakes: list<int> = []
+    if self.senderHead < self.senders.len() and self.hasRoom() {
+      let h, w = self.takeSender()
+      wakeH = h
+      wakeW = w
+      while self.senderHead < self.senders.len() and self.hasRoom() {
+        let h2, w2 = self.takeSender()
+        moreWakes.push(h2)
+        moreWakes.push(w2)
+      }
+    }
+    self.mu.unlock()
+    if wakeW != 0 {
+      wakeWaiter(wakeH, wakeW, 1)
+    }
+    var i = 0
+    while i < moreWakes.len() {
+      wakeWaiter(moreWakes[i], moreWakes[i + 1], 1)
+      i += 2
+    }
+    return value
   }
 }

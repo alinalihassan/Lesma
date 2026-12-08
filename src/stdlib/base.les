@@ -220,6 +220,23 @@ export class list<T> impl Iterable<T> {
   func new(initial: __buffer<T>) {
     self.storage = initial
   }
+  /**
+   * A list of `count` copies of `value` (`list.filled(8, 0.0)`); empty when `count` is not
+   * positive. Allocates once, unlike pushing the elements one by one.
+   */
+  static func filled(count: int, value: T) -> list<T> {
+    var out: list<T> = []
+    if count > 0 {
+      __buffer_reserve(out.storage, count)
+      var i: int = 0
+      while i < count {
+        __buffer_init_unchecked(out.storage, i, value)
+        i += 1
+      }
+      __buffer_set_len(out.storage, count)
+    }
+    return out
+  }
   func iter() -> list_iter<T> {
     return list_iter<T>(self.storage)
   }
@@ -625,55 +642,152 @@ export class list<T> impl Iterable<T> {
   }
 }
 
-// Parallel key/value buffers in insertion order. Field order keys then vals matches dict literal
-// codegen. Lookups use a hash index once the dict holds 8 entries and the key type is
-// hashable (`__hashable`); smaller dicts, and keys without a hash consistent with `==`, are
-// scanned linearly.
+/**
+ * Iterator returned by dict.iter(): the keys the dict had when the loop started, in insertion
+ * order, including those the loop removes and none of those it adds.
+ */
+export class dict_iter<K> impl Iterator<K> {
+  // The dict's key buffer (or, for a dict without a hash index, a copy of it). A dict never
+  // changes the keys below `end` in place: removing marks them (removedAt) and compacting
+  // gives the dict a new buffer.
+  private var keys: __buffer<K>
+  // The dict's removal stamps for keys (0: present); unused when since < 0.
+  private var removedAt: __buffer<int>
+  private var scan: int
+  private var end: int
+  // The dict's removal count when the loop started: keys removed after it are still visited.
+  private var since: int
+
+  func new(keys: __buffer<K>, removedAt: __buffer<int>, start: int, since: int) {
+    self.keys = keys
+    self.removedAt = removedAt
+    self.scan = start
+    self.end = __buffer_len(keys)
+    self.since = since
+  }
+  func next() -> K? {
+    while self.scan < self.end {
+      let i = self.scan
+      self.scan += 1
+      if self.since < 0 {
+        return __buffer_get_unchecked(self.keys, i)
+      }
+      let stamp = __buffer_get_unchecked(self.removedAt, i)
+      if stamp == 0 or stamp > self.since {
+        return __buffer_get_unchecked(self.keys, i)
+      }
+    }
+    return null
+  }
+}
+
+// Entries live in parallel key/value buffers in insertion order. Field order keys then vals
+// matches dict literal codegen, which leaves every other field zero (null buffers, no index).
+// Lookups use a hash index once the dict holds 8 entries and the key type is hashable
+// (`__hashable`); smaller dicts, and keys without a hash consistent with `==`, are scanned
+// linearly and remove by shifting the later entries down.
+//
+// An indexed dict removes in O(1), as CPython's compact dict does: the entry stays in the
+// buffers as a tombstone (its value is released at once, its key when the dict is compacted, so
+// a running `for` loop can still visit it), its index slot is marked deleted, and the buffers
+// are compacted once tombstones are half of them, or when the index would have to grow.
 /**
  * Associative container backed by parallel key and value buffers.
  */
 export class dict<K, V> impl Iterable<K> {
   var keyBuf: __buffer<K>
   var valBuf: __buffer<V>
-  // SwissTable open-addressing index: 16-byte SIMD control groups (0x80 = empty, 0x00..0x7F = H2)
-  // paired with 32-bit dense entry indices. slotMask == 0 means no index yet (dict literals are
-  // laid out by codegen and start zero-initialized with ctrl/slots null and slotMask == 0).
+  // SwissTable open-addressing index: 16-byte SIMD control groups (0x80 = empty, 0xFE = deleted,
+  // 0x00..0x7F = H2) paired with 32-bit entry indices. slotMask == 0 means no index yet (and
+  // ctrl/slots may be null). Every entry, removed ones included, holds one non-empty control
+  // byte until the index is rebuilt, so the load factor is measured on the buffers' length.
   private var ctrl: __buffer<uint8>
   private var slots: __buffer<int32>
   private var slotMask: int = 0
+  // Removed entries still in the buffers (only with an index). Their value slots hold stale
+  // bits, taken out by remove(): nothing may read, copy or release them.
+  private var dead: int = 0
+  // Per entry, 0 while present, else the value of `removals` that removed it. Kept (and
+  // `tracked`) from the first removal or the first loop over the indexed dict until the next
+  // compaction, which starts new buffers.
+  private var removedAt: __buffer<int>
+  private var tracked: bool = false
+  private var removals: int = 0
+  // No entry before head is present (a hint for firstKey and loops).
+  private var head: int = 0
+  // The last lookup of an indexed dict, so that `d[k] = d.getOr(k, 0) + 1` and
+  // `if not d.has(k) { d[k] = v }` probe the index once: the entry it found (checked again
+  // before use), or the key it did not find and the free slot it ended at, valid while
+  // missValid == version + 1. `version` counts the changes to the index.
+  private var lastHit: int = 0
+  private var missKey: __buffer<K>
+  private var missSlot: int = 0
+  private var missValid: int = 0
+  private var version: int = 0
 
   func new() {
     self.keyBuf = __buffer_new<K>()
     self.valBuf = __buffer_new<V>()
-    self.ctrl = __buffer_new<uint8>()
-    self.slots = __buffer_new<int32>()
+  }
+  // Stale value slots must not be released with the buffer.
+  func deinit() {
+    if self.dead > 0 {
+      self.packValues()
+    }
   }
   func len() -> int {
-    return __buffer_len(self.keyBuf)
+    return __buffer_len(self.keyBuf) - self.dead
+  }
+  // Whether the entry at i is present (not removed).
+  private func present(i: int) -> bool {
+    return self.dead == 0 or __buffer_get_unchecked(self.removedAt, i) == 0
   }
   // Entry index of key, or -1.
   private func find(key: K) -> int {
-    let n = self.len()
-    if self.slotMask == 0 {
-      if n < 8 or not __hashable(key) {
-        var i: int = 0
-        while i < n {
-          if __buffer_get_unchecked(self.keyBuf, i) == key {
-            return i
-          }
-          i += 1
+    let n = __buffer_len(self.keyBuf)
+    var found: int = -1
+    if self.slotMask == 0 and (n < 8 or not __hashable(key)) {
+      var i: int = 0
+      while i < n {
+        if __buffer_get_unchecked(self.keyBuf, i) == key {
+          found = i
+          break
         }
-        return -1
+        i += 1
       }
-      self.rebuildIndex(n)
-    }
-    let fast = __swiss_find_fast(self.ctrl, self.slots, self.keyBuf, self.slotMask, key)
-    if fast != -9223372036854775807 {
-      if fast >= 0 {
-        return fast
+    } else {
+      if self.slotMask == 0 {
+        self.rebuildIndex(n, n)
       }
-      return -1
+      found = __swiss_find_fast(self.ctrl, self.slots, self.keyBuf, self.slotMask, key)
+      if found == -9223372036854775807 {
+        found = self.findSlot(key)
+        if found >= 0 {
+          found = __buffer_get_unchecked(self.slots, found) as int
+        }
+      }
     }
+    if found >= 0 {
+      self.lastHit = found
+      return found
+    }
+    self.rememberMiss(key, 0 - found - 1)
+    return -1
+  }
+  @noinline
+  private func rememberMiss(key: K, slot: int) {
+    if self.missValid == 0 {
+      self.missKey = __buffer_new<K>()
+      __buffer_push(self.missKey, key)
+    } else {
+      __buffer_set_unchecked(self.missKey, 0, key)
+    }
+    self.missSlot = slot
+    self.missValid = self.version + 1
+  }
+  // Index slot holding key, else -(m + 1) where m = (free slot << 7) | h2, the encoding of
+  // __swiss_find_fast's misses (the dict has an index).
+  private func findSlot(key: K) -> int {
     let h = __hash(key)
     let h2 = __swiss_hash_h2(h)
     var pos: int = h & self.slotMask
@@ -682,26 +796,28 @@ export class dict<K, V> impl Iterable<K> {
       let pair = __swiss_match(self.ctrl, pos, h2)
       var matchMask: int = pair & 65535
       while matchMask != 0 {
-        let bit = __swiss_ctz(matchMask)
-        let slot = pos + bit & self.slotMask
+        let slot = pos + __swiss_ctz(matchMask) & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
-          return entry
+          return slot
         }
         matchMask = matchMask & matchMask - 1
       }
-      if pair >> 16 != 0 {
-        return -1
+      let emptyMask = pair >> 16
+      if emptyMask != 0 {
+        let free = pos + __swiss_ctz(emptyMask) & self.slotMask
+        return 0 - (free << 7 | h2) - 1
       }
       step += 16
       pos = pos + step & self.slotMask
     }
     return -1
   }
-  private func rebuildIndex(n: int) {
+  // Indexes the first n entries (all present) in a table with room for `room` entries.
+  private func rebuildIndex(n: int, room: int) {
     // Keep the load factor at most 7/8 (SwissTable standard).
     var cap: int = 16
-    while cap * 7 < n * 8 {
+    while cap * 7 < room * 8 {
       cap = cap * 2
     }
     if self.slotMask == 0 {
@@ -709,6 +825,7 @@ export class dict<K, V> impl Iterable<K> {
       self.slots = __buffer_new<int32>()
     }
     self.slotMask = cap - 1
+    self.version += 1
     if __swiss_rebuild_fast(self.ctrl, self.slots, self.keyBuf, n, cap) {
       return
     }
@@ -736,6 +853,77 @@ export class dict<K, V> impl Iterable<K> {
       pos = pos + step & self.slotMask
     }
   }
+  // Appends an entry to an indexed dict whose free index slot for it is emptySlot.
+  private func append(key: K, value: V, emptySlot: int, h2: int) {
+    let n = __buffer_len(self.keyBuf)
+    __buffer_push(self.keyBuf, key)
+    __buffer_push(self.valBuf, value)
+    if self.tracked {
+      __buffer_push(self.removedAt, 0)
+    }
+    self.version += 1
+    let newLen = n + 1
+    if newLen * 8 <= (self.slotMask + 1) * 7 {
+      __swiss_set_slot(self.ctrl, self.slots, self.slotMask, emptySlot, h2, n)
+      return
+    }
+    if self.dead == 0 {
+      self.rebuildIndex(newLen, newLen)
+      return
+    }
+    self.compact()
+    // Grow as well when the entries left would fill more than half the table, so that a
+    // dict alternating removals and insertions near the limit does not compact every time.
+    let live = __buffer_len(self.keyBuf)
+    if live * 16 > (self.slotMask + 1) * 7 {
+      self.rebuildIndex(live, live * 2)
+    } else {
+      self.rebuildIndex(live, live)
+    }
+  }
+  // Moves the present values to the front of valBuf, in order, and cuts the rest (stale)
+  // without releasing it. Keys and the index are left as they are.
+  private func packValues() {
+    let n = __buffer_len(self.keyBuf)
+    var w: int = 0
+    var i: int = 0
+    while i < n {
+      if __buffer_get_unchecked(self.removedAt, i) == 0 {
+        if w != i {
+          __buffer_move_unchecked(self.valBuf, w, i)
+        }
+        w += 1
+      }
+      i += 1
+    }
+    __buffer_set_len(self.valBuf, w)
+  }
+  // Drops the removed entries: values move down in place, present keys go to a new buffer (a
+  // running loop may still read the old one). The caller rebuilds the index.
+  private func compact() {
+    let n = __buffer_len(self.keyBuf)
+    let keys = __buffer_new<K>()
+    __buffer_reserve(keys, n - self.dead)
+    var i: int = 0
+    while i < n {
+      if __buffer_get_unchecked(self.removedAt, i) == 0 {
+        __buffer_push(keys, __buffer_get_unchecked(self.keyBuf, i))
+      }
+      i += 1
+    }
+    self.packValues()
+    self.keyBuf = keys
+    self.dead = 0
+    self.tracked = false
+    self.head = 0
+  }
+  // Starts recording removals for the current buffers.
+  private func track() {
+    if not self.tracked {
+      self.removedAt = __buffer_zeroed<int>(__buffer_len(self.keyBuf))
+      self.tracked = true
+    }
+  }
   func has(key: K) -> bool {
     return self.find(key) >= 0
   }
@@ -747,7 +935,23 @@ export class dict<K, V> impl Iterable<K> {
     return __buffer_get_unchecked(self.valBuf, i)
   }
   func set(key: K, value: V) {
-    let n = self.len()
+    let n = __buffer_len(self.keyBuf)
+    let hit = self.lastHit
+    if hit < n and self.present(hit) and __buffer_get_unchecked(self.keyBuf, hit) == key {
+      __buffer_set_unchecked(self.valBuf, hit, value)
+      return
+    }
+    if self.missValid == self.version + 1 and __buffer_get_unchecked(self.missKey, 0) == key {
+      if self.slotMask != 0 {
+        self.append(key, value, self.missSlot >> 7, self.missSlot & 127)
+        return
+      }
+      // Missed by a linear scan: the dict has not changed since.
+      __buffer_push(self.keyBuf, key)
+      __buffer_push(self.valBuf, value)
+      self.version += 1
+      return
+    }
     if self.slotMask == 0 {
       if n < 8 or not __hashable(key) {
         var i: int = 0
@@ -760,27 +964,20 @@ export class dict<K, V> impl Iterable<K> {
         }
         __buffer_push(self.keyBuf, key)
         __buffer_push(self.valBuf, value)
+        self.version += 1
         return
       }
-      self.rebuildIndex(n)
+      self.rebuildIndex(n, n)
     }
     let fast = __swiss_find_fast(self.ctrl, self.slots, self.keyBuf, self.slotMask, key)
     if fast != -9223372036854775807 {
       if fast >= 0 {
+        self.lastHit = fast
         __buffer_set_unchecked(self.valBuf, fast, value)
         return
       }
       let enc = 0 - fast - 1
-      let h2 = enc & 127
-      let emptySlot = enc >> 7
-      __buffer_push(self.keyBuf, key)
-      __buffer_push(self.valBuf, value)
-      let newLen = n + 1
-      if newLen * 8 > (self.slotMask + 1) * 7 {
-        self.rebuildIndex(newLen)
-      } else {
-        __swiss_set_slot(self.ctrl, self.slots, self.slotMask, emptySlot, h2, n)
-      }
+      self.append(key, value, enc >> 7, enc & 127)
       return
     }
     let h = __hash(key)
@@ -792,10 +989,10 @@ export class dict<K, V> impl Iterable<K> {
       let pair = __swiss_match(self.ctrl, pos, h2)
       var matchMask: int = pair & 65535
       while matchMask != 0 {
-        let bit = __swiss_ctz(matchMask)
-        let slot = pos + bit & self.slotMask
+        let slot = pos + __swiss_ctz(matchMask) & self.slotMask
         let entry = __buffer_get_unchecked(self.slots, slot) as int
         if __buffer_get_unchecked(self.keyBuf, entry) == key {
+          self.lastHit = entry
           __buffer_set_unchecked(self.valBuf, entry, value)
           return
         }
@@ -809,14 +1006,7 @@ export class dict<K, V> impl Iterable<K> {
       step += 16
       pos = pos + step & self.slotMask
     }
-    __buffer_push(self.keyBuf, key)
-    __buffer_push(self.valBuf, value)
-    let newLen = n + 1
-    if newLen * 8 > (self.slotMask + 1) * 7 {
-      self.rebuildIndex(newLen)
-    } else {
-      __swiss_set_slot(self.ctrl, self.slots, self.slotMask, emptySlot, h2, n)
-    }
+    self.append(key, value, emptySlot, h2)
   }
   func operator [](key: K) -> V {
     let i = self.find(key)
@@ -837,15 +1027,19 @@ export class dict<K, V> impl Iterable<K> {
    * type's `==`). Insertion order does not matter.
    */
   func operator ==(rhs: dict<K, V>) -> bool {
-    let n = self.len()
-    if n != rhs.len() {
+    if self.len() != rhs.len() {
       return false
     }
+    let n = __buffer_len(self.keyBuf)
     var i: int = 0
     while i < n {
-      let at = rhs.find(__buffer_get(self.keyBuf, i))
-      if at < 0 or not (__buffer_get(self.valBuf, i) == __buffer_get(rhs.valBuf, at)) {
-        return false
+      if self.present(i) {
+        let at = rhs.find(__buffer_get_unchecked(self.keyBuf, i))
+        if at < 0
+          or not (__buffer_get_unchecked(self.valBuf, i)
+            == __buffer_get_unchecked(rhs.valBuf, at)) {
+          return false
+        }
       }
       i += 1
     }
@@ -861,61 +1055,151 @@ export class dict<K, V> impl Iterable<K> {
     if i < 0 {
       return fallback
     }
-    return __buffer_get(self.valBuf, i)
+    return __buffer_get_unchecked(self.valBuf, i)
   }
   // Keys and values in insertion order (copies: changing the dict does not change them).
   func keys() -> list<K> {
     var out: list<K> = []
-    out.storage = __buffer_copy(self.keyBuf)
+    if self.dead == 0 {
+      out.storage = __buffer_copy(self.keyBuf)
+      return out
+    }
+    let n = __buffer_len(self.keyBuf)
+    __buffer_reserve(out.storage, n - self.dead)
+    var i: int = self.head
+    while i < n {
+      if __buffer_get_unchecked(self.removedAt, i) == 0 {
+        __buffer_push(out.storage, __buffer_get_unchecked(self.keyBuf, i))
+      }
+      i += 1
+    }
     return out
   }
   func values() -> list<V> {
     var out: list<V> = []
-    out.storage = __buffer_copy(self.valBuf)
+    if self.dead == 0 {
+      out.storage = __buffer_copy(self.valBuf)
+      return out
+    }
+    let n = __buffer_len(self.keyBuf)
+    __buffer_reserve(out.storage, n - self.dead)
+    var i: int = self.head
+    while i < n {
+      if __buffer_get_unchecked(self.removedAt, i) == 0 {
+        __buffer_push(out.storage, __buffer_get_unchecked(self.valBuf, i))
+      }
+      i += 1
+    }
     return out
   }
   // (key, value) pairs in insertion order (a copy, like keys()).
   func items() -> list<(K, V)> {
     var out: list<(K, V)> = []
-    let n = self.len()
-    var i: int = 0
+    let n = __buffer_len(self.keyBuf)
+    __buffer_reserve(out.storage, n - self.dead)
+    var i: int = self.head
     while i < n {
-      out.push((__buffer_get(self.keyBuf, i), __buffer_get(self.valBuf, i)))
+      if self.present(i) {
+        out.push((__buffer_get_unchecked(self.keyBuf, i), __buffer_get_unchecked(self.valBuf, i)))
+      }
       i += 1
     }
     return out
   }
-  // `for key in d` visits the keys in insertion order (a snapshot: the loop may change d).
-  func iter() -> list_iter<K> {
-    return self.keys().iter()
+  // Moves head to the first present entry and returns it (the buffers' length when none is).
+  private func skipRemoved() -> int {
+    if self.dead > 0 {
+      let n = __buffer_len(self.keyBuf)
+      while self.head < n and __buffer_get_unchecked(self.removedAt, self.head) != 0 {
+        self.head += 1
+      }
+    }
+    return self.head
   }
-  // Removes key and returns its value (null when absent). Later entries keep their order.
-  func remove(key: K) -> V? {
-    let i = self.find(key)
-    if i < 0 {
+  /**
+   * `for key in d` visits the keys in insertion order: those d had when the loop started, so
+   * the loop may add and remove keys. Starting a loop copies nothing.
+   */
+  func iter() -> dict_iter<K> {
+    if self.slotMask == 0 {
+      return dict_iter<K>(__buffer_copy(self.keyBuf), self.removedAt, 0, -1)
+    }
+    self.track()
+    return dict_iter<K>(self.keyBuf, self.removedAt, self.skipRemoved(), self.removals)
+  }
+  /** The first key in insertion order (the oldest), or null when the dict is empty. */
+  func firstKey() -> K? {
+    let i = self.skipRemoved()
+    if i >= __buffer_len(self.keyBuf) {
       return null
     }
-    let removed = __buffer_get(self.valBuf, i)
-    let n = self.len()
+    return __buffer_get_unchecked(self.keyBuf, i)
+  }
+  // Removes key and returns its value (null when absent). The other entries keep their order.
+  func remove(key: K) -> V? {
+    if self.slotMask == 0 {
+      let n = __buffer_len(self.keyBuf)
+      var i: int = 0
+      while i < n {
+        if __buffer_get_unchecked(self.keyBuf, i) == key {
+          return self.removeShifting(i)
+        }
+        i += 1
+      }
+      return null
+    }
+    let slot = self.findSlot(key)
+    if slot < 0 {
+      return null
+    }
+    return self.removeIndexed(slot)
+  }
+  // Removes entry i of a dict without an index, moving the later entries down.
+  private func removeShifting(i: int) -> V {
+    let n = __buffer_len(self.keyBuf)
+    let removed = __buffer_get_unchecked(self.valBuf, i)
     var j: int = i
     while j < n - 1 {
-      __buffer_set(self.keyBuf, j, __buffer_get(self.keyBuf, j + 1))
-      __buffer_set(self.valBuf, j, __buffer_get(self.valBuf, j + 1))
+      __buffer_set_unchecked(self.keyBuf, j, __buffer_get_unchecked(self.keyBuf, j + 1))
+      __buffer_set_unchecked(self.valBuf, j, __buffer_get_unchecked(self.valBuf, j + 1))
       j += 1
     }
     __buffer_pop(self.keyBuf)
     __buffer_pop(self.valBuf)
-    if self.slotMask != 0 {
-      self.rebuildIndex(n - 1)
+    self.version += 1
+    return removed
+  }
+  // Removes the entry at index slot `slot`, leaving a tombstone.
+  private func removeIndexed(slot: int) -> V {
+    let n = __buffer_len(self.keyBuf)
+    let entry = __buffer_get_unchecked(self.slots, slot) as int
+    // Deleted, not empty: probes for other keys may have passed this slot.
+    __swiss_set_slot(self.ctrl, self.slots, self.slotMask, slot, 254, entry)
+    self.track()
+    self.removals += 1
+    __buffer_set_unchecked(self.removedAt, entry, self.removals)
+    self.dead += 1
+    self.version += 1
+    let removed = __buffer_take_unchecked(self.valBuf, entry)
+    if self.dead * 2 > n and n >= 16 {
+      self.compact()
+      let live = __buffer_len(self.keyBuf)
+      self.rebuildIndex(live, live)
     }
     return removed
   }
   func clear() {
-    __buffer_clear(self.keyBuf)
+    if self.dead > 0 {
+      self.packValues()
+    }
+    // A new key buffer: a running loop may still read the old one.
+    self.keyBuf = __buffer_new<K>()
     __buffer_clear(self.valBuf)
-    self.ctrl = __buffer_new<uint8>()
-    self.slots = __buffer_new<int32>()
     self.slotMask = 0
+    self.dead = 0
+    self.tracked = false
+    self.head = 0
+    self.version += 1
   }
   /**
    * The dict as text, as `print` writes it: `{"a": 1, "b": 2}`, in insertion order, with strings
@@ -925,15 +1209,19 @@ export class dict<K, V> impl Iterable<K> {
   func str() -> str {
     let out = StringBuilder()
     out.append("{")
-    let n = self.len()
+    let n = __buffer_len(self.keyBuf)
+    var first = true
     var i = 0
     while i < n {
-      if i > 0 {
-        out.append(", ")
+      if self.present(i) {
+        if not first {
+          out.append(", ")
+        }
+        first = false
+        out.append(__display_element(__buffer_get_unchecked(self.keyBuf, i)))
+        out.append(": ")
+        out.append(__display_element(__buffer_get_unchecked(self.valBuf, i)))
       }
-      out.append(__display_element(__buffer_get(self.keyBuf, i)))
-      out.append(": ")
-      out.append(__display_element(__buffer_get(self.valBuf, i)))
       i += 1
     }
     out.append("}")
@@ -941,10 +1229,12 @@ export class dict<K, V> impl Iterable<K> {
   }
   func copy() -> dict<K, V> {
     var out: dict<K, V> = dict<K, V>()
+    let n = __buffer_len(self.keyBuf)
     var i: int = 0
-    let n = self.len()
     while i < n {
-      out.set(__buffer_get(self.keyBuf, i), __buffer_get(self.valBuf, i))
+      if self.present(i) {
+        out.set(__buffer_get_unchecked(self.keyBuf, i), __buffer_get_unchecked(self.valBuf, i))
+      }
       i += 1
     }
     return out

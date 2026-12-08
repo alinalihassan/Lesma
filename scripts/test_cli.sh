@@ -236,6 +236,22 @@ expect "a compiled @main program exits with its result" 0 "" "${WORK}" \
   "${LESMA}" compile main_code.les -o main_code
 expect "the executable's exit code" 3 "" "${WORK}" ./main_code
 
+# --- A list index out of range stops the program, also when optimized ------------------------
+# Release builds keep list headers in registers and fold bounds checks into loop conditions: the
+# checks that remain must still report.
+printf 'var xs = [1, 2, 3, 4]\nvar sum = 0\nfor i in range(3, -2, -1) {\n  sum += xs[i]\n}\nprint(sum)\n' \
+  >"${WORK}/negative_index.les"
+printf 'var xs = [1.0, 2.0]\nvar i = 0\nwhile i <= xs.len() {\n  xs[i] = 0.5\n  i += 1\n}\n' \
+  >"${WORK}/index_is_len.les"
+for program in negative_index index_is_len; do
+  expect "${program}: the run stops with the message" 1 "Index out of range" "${WORK}" \
+    "${LESMA}" run --release "${program}.les"
+  expect "${program}: compiled with --release" 0 "" "${WORK}" \
+    "${LESMA}" compile --release "${program}.les" -o "${program}"
+  expect "${program}: the executable stops with the message" 1 "Index out of range" "${WORK}" \
+    "./${program}"
+done
+
 # --- The object cache is hit on a second build --------------------------------------------------
 # A program's module must be the same IR every time: functions copied in from the stdlib's IR
 # for inlining once declared what they use in pointer order, so the second build missed.

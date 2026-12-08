@@ -1,0 +1,157 @@
+// Bounded channels: `await ch.send(v)` suspends while the channel is full, `await ch.recv()`
+// while it is empty, and `close` ends both waits with a defined result.
+from thread import AtomicInt, Channel
+
+async func idle() {}
+
+// Gives other tasks turns until `check` holds (false if it never does).
+async func eventually(check: func() -> bool) -> bool {
+  for _ in range(200000) {
+    if check() {
+      return true
+    }
+    await idle()
+  }
+  return false
+}
+
+async func produce(ch: Channel<int>, count: int, attempts: AtomicInt) {
+  for i in range(count) {
+    attempts.add(1)
+    await ch.send(i)
+  }
+}
+
+// A capacity of 2: the producer gets two values ahead of the consumer and waits in its third
+// send; values arrive in the order they were sent.
+async func boundedInOrder() -> bool {
+  let ch = Channel<int>(2)
+  let attempts = AtomicInt(0)
+  let producer = produce(ch, 5, attempts)
+  if not await eventually(func() -> bool => attempts.load() == 3 and ch.len() == 2) {
+    return false
+  }
+  await idle()
+  if attempts.load() != 3 or ch.len() != 2 or producer.isDone() {
+    return false
+  }
+  var got: list<int> = []
+  for _ in range(5) {
+    got.push(await ch.recv() ?? -1)
+  }
+  await producer
+  return got == [0, 1, 2, 3, 4] and ch.len() == 0
+}
+
+// Receivers wait on an empty channel; each value goes to one of them.
+async func receiveOne(ch: Channel<str>) -> str {
+  return await ch.recv() ?? "closed"
+}
+
+async func receiversWait() -> bool {
+  let ch = Channel<str>(1)
+  let a = receiveOne(ch)
+  let b = receiveOne(ch)
+  await idle()
+  await ch.send("x")
+  await ch.send("y")
+  let first = await a
+  let second = await b
+  return first == "x" and second == "y" or first == "y" and second == "x"
+}
+
+async func sendOne(ch: Channel<int>, v: int) -> bool {
+  return await ch.send(v)
+}
+
+// `close` wakes waiting receivers with null and waiting senders with false; values sent before
+// it are still received.
+async func closeWakesEveryone() -> bool {
+  let closed = Channel<str>(1)
+  let r = receiveOne(closed)
+  await idle()
+  closed.close()
+  if await r != "closed" {
+    return false
+  }
+  let ch = Channel<int>(1)
+  let s1 = sendOne(ch, 1)
+  let s2 = sendOne(ch, 2)
+  // One of them fills the slot; the other waits (or finds the channel closed).
+  if not await eventually(func() -> bool => ch.len() == 1) {
+    return false
+  }
+  ch.close()
+  let delivered1 = await s1
+  let delivered2 = await s2
+  if delivered1 == delivered2 {
+    return false
+  }
+  let expected = 2
+  if delivered1 {
+    if await ch.recv() != 1 {
+      return false
+    }
+  } else if await ch.recv() != expected {
+    return false
+  }
+  if await ch.recv() is not null {
+    return false
+  }
+  // Sending on a closed channel fails at once.
+  return not await ch.send(3)
+}
+
+// A capacity of 0: each send waits for a receiver.
+async func rendezvous() -> bool {
+  let ch = Channel<int>(0)
+  let r = sendOne(ch, 7)
+  await idle()
+  if ch.len() != 0 {
+    return false
+  }
+  if await ch.recv() != 7 {
+    return false
+  }
+  return await r
+}
+
+// `for v in ch` suspends for each value and ends when the channel is closed and drained.
+async func drain(ch: Channel<int>) -> int {
+  var total = 0
+  for v in ch {
+    total += v
+  }
+  return total
+}
+
+async func iterate() -> bool {
+  let ch = Channel<int>(1)
+  let total = drain(ch)
+  for i in range(1, 101) {
+    await ch.send(i)
+  }
+  ch.close()
+  return await total == 5050
+}
+
+if not await boundedInOrder() {
+  exit(1)
+}
+if not await receiversWait() {
+  exit(3)
+}
+if not await closeWakesEveryone() {
+  exit(4)
+}
+if not await rendezvous() {
+  exit(5)
+}
+if not await iterate() {
+  exit(6)
+}
+// At the top level, `await ch.recv()` and `await ch.send(v)` wait holding the thread.
+let top = Channel<int>(1)
+if not await top.send(5) or await top.recv() != 5 {
+  exit(7)
+}

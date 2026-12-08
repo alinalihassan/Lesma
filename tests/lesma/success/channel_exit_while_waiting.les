@@ -1,0 +1,26 @@
+// The program ends when its top-level code does, also while async tasks are suspended on a
+// channel forever (a value nobody sends, room nobody makes). They are never resumed: their
+// frames and what they hold are not freed, and `--arc-debug` does not count objects, since
+// those tasks still use some.
+from thread import Channel
+
+let names = ["a", "b"]
+
+async func receive(ch: Channel<str>) -> str {
+  return "${names[0]}${await ch.recv() ?? "none"}"
+}
+
+async func send(ch: Channel<str>, text: str) -> bool {
+  return await ch.send(text)
+}
+
+let empty = Channel<str>(1)
+let full = Channel<str>(1)
+let waiting = receive(empty)
+full.send("x")
+let blocked = send(full, "y")
+send(Channel<str>(0), "z")
+if waiting.isDone() or blocked.isDone() {
+  exit(1)
+}
+print("done")

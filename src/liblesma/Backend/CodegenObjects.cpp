@@ -145,8 +145,11 @@ auto Codegen::createHostTargetMachine(llvm::CodeGenOptLevel level)
   }
   const auto& [cpu, features] = hostTargetCpuAndFeatures();
   llvm::TargetOptions opt;
-  // Fuse a * b + c into hardware FMA (matches clang's default on macOS/AArch64).
-  opt.AllowFPOpFusion = llvm::FPOpFusion::Fast;
+  // a * b + c is a multiplication and an addition, each rounded, as in Rust, Zig and Swift:
+  // fused into one FMA instruction it rounds once, so a release build (the optimizing instruction
+  // selector fuses, the debug one does not) and a target with FMA computed other values than
+  // a debug build and a target without.
+  opt.AllowFPOpFusion = llvm::FPOpFusion::Standard;
   // Lets the ELF and wasm linkers' --gc-sections drop unused functions (Mach-O already splits
   // per symbol).
   if (!triple.isOSDarwin()) {

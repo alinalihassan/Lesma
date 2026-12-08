@@ -416,10 +416,14 @@ auto Codegen::emitArcLoadedValue(lesma::Type* type, llvm::Value* value, bool rel
     if (!hasArcPayload) {
       return;
     }
+    if (!isEnum && nullablePointerUnionMember(type) != nullptr) {
+      emitArcRefcount(builder->CreateExtractValue(value, {0U}, "arc.optional.object"), release);
+      return;
+    }
     std::string const kind = isEnum ? "arc.enum" : "arc.union";
     std::string const stem = kind + (release ? ".release" : ".retain");
-    auto* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(), type->getLlvmType(),
-                                     stem + ".slot");
+    auto* slot = createAllocaInEntry(builder->GetInsertBlock()->getParent(),
+                                     getOrCreateLlvmType(type), stem + ".slot");
     builder->CreateStore(value, slot);
     llvm::Value* tagVal = builder->CreateExtractValue(value, {0U}, kind + ".tag");
     emitForEachArcPayloadWithTagDispatch(type, slot, tagVal, stem, forPayload);
@@ -740,6 +744,9 @@ auto Codegen::registerArcOwnedSlot(llvm::Value* slot, lesma::Type* type, bool st
     emitEntryNullInit(alloca, alloca->getAllocatedType());
   }
   frame.push_back(ArcTrackedSlot{slot, type, storesFuncValuePair});
+  if (auto* alloca = llvm::dyn_cast<llvm::AllocaInst>(slot)) {
+    arcOwnedSlotSet.insert(alloca);
+  }
 }
 
 auto Codegen::registerArcObjectPointerSlot(llvm::AllocaInst* slot) -> void {
@@ -1220,34 +1227,52 @@ auto Codegen::emitCallPendingModuleInits() -> void {
   builder->restoreIP(savedIp);
 }
 
-auto Codegen::getTbaaListHeaderTag() -> llvm::MDNode* {
-  if (tbaaListHeaderTag == nullptr) {
+auto Codegen::getTbaaScalarTag(llvm::MDNode*& cache, llvm::StringRef typeName) -> llvm::MDNode* {
+  // One root for every Lesma access type: tags under it never alias each other, and accesses
+  // without a tag (raw pointers, `any`, C memory, plain class fields) alias all of them.
+  if (cache == nullptr) {
     llvm::MDBuilder mdb(theModule->getContext());
     llvm::MDNode* root = mdb.createTBAARoot("lesma.tbaa");
-    llvm::MDNode* node = mdb.createTBAAScalarTypeNode("lesma.list.header", root);
-    tbaaListHeaderTag = mdb.createTBAAStructTagNode(node, node, 0);
+    llvm::MDNode* node = mdb.createTBAAScalarTypeNode(typeName, root);
+    cache = mdb.createTBAAStructTagNode(node, node, 0);
   }
-  return tbaaListHeaderTag;
+  return cache;
+}
+
+auto Codegen::getTbaaListHeaderTag() -> llvm::MDNode* {
+  return getTbaaScalarTag(tbaaListHeaderTag, "lesma.list.header");
 }
 
 auto Codegen::getTbaaListElemTag() -> llvm::MDNode* {
-  if (tbaaListElemTag == nullptr) {
-    llvm::MDBuilder mdb(theModule->getContext());
-    llvm::MDNode* root = mdb.createTBAARoot("lesma.tbaa");
-    llvm::MDNode* node = mdb.createTBAAScalarTypeNode("lesma.list.elem", root);
-    tbaaListElemTag = mdb.createTBAAStructTagNode(node, node, 0);
-  }
-  return tbaaListElemTag;
+  return getTbaaScalarTag(tbaaListElemTag, "lesma.list.elem");
+}
+
+auto Codegen::getTbaaListStorageTag() -> llvm::MDNode* {
+  return getTbaaScalarTag(tbaaListStorageTag, "lesma.list.storage");
 }
 
 auto Codegen::getTbaaArcHeaderTag() -> llvm::MDNode* {
-  if (tbaaArcHeaderTag == nullptr) {
-    llvm::MDBuilder mdb(theModule->getContext());
-    llvm::MDNode* root = mdb.createTBAARoot("lesma.tbaa");
-    llvm::MDNode* node = mdb.createTBAAScalarTypeNode("lesma.arc.header", root);
-    tbaaArcHeaderTag = mdb.createTBAAStructTagNode(node, node, 0);
-  }
-  return tbaaArcHeaderTag;
+  return getTbaaScalarTag(tbaaArcHeaderTag, "lesma.arc.header");
+}
+
+auto Codegen::emitLoadListStorage(lesma::Type* listClassType, llvm::Value* listObject)
+    -> llvm::Value* {
+  // A `list<T>` object's one field, the `__buffer<T>` header, set by every constructor before the
+  // object is used: never null and always a whole header. Only these loads carry the storage
+  // tag; the prelude's own `self.storage` reads and writes have none, so they order with them.
+  unsigned const bufIdx = TypeUtils::classDataFieldStructIndex(listClassType, 0U);
+  auto* storagePtr = builder->CreateStructGEP(getOrCreateLlvmType(listClassType), listObject,
+                                              bufIdx, "list.storage.ptr");
+  auto* load = builder->CreateLoad(builder->getPtrTy(), storagePtr, "list.storage");
+  llvm::LLVMContext& ctx = theModule->getContext();
+  load->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListStorageTag());
+  load->setMetadata(llvm::LLVMContext::MD_nonnull, llvm::MDNode::get(ctx, {}));
+  load->setMetadata(llvm::LLVMContext::MD_noundef, llvm::MDNode::get(ctx, {}));
+  auto* headerBytes = llvm::ConstantAsMetadata::get(builder->getInt64(LIST_HEADER_BYTES));
+  load->setMetadata(llvm::LLVMContext::MD_dereferenceable, llvm::MDNode::get(ctx, {headerBytes}));
+  auto* headerAlign = llvm::ConstantAsMetadata::get(builder->getInt64(8));
+  load->setMetadata(llvm::LLVMContext::MD_align, llvm::MDNode::get(ctx, {headerAlign}));
+  return load;
 }
 
 auto Codegen::getRuntimeStrDestroyArg(lesma::Type* strClass) -> llvm::Value* {
@@ -1323,6 +1348,11 @@ auto Codegen::emitListLength(lesma::Type* listType, llvm::Value* listHandle) -> 
   auto* lenPtr = builder->CreateStructGEP(structType, listHandle, 1, "list.len.ptr");
   auto* ld = builder->CreateLoad(builder->getInt64Ty(), lenPtr, "list.len");
   ld->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+  // A length is a count of allocated elements, never negative: with this the bounds check's
+  // `index <u length` and a loop's `index <s length` are one fact to LLVM.
+  llvm::MDBuilder mdb(theModule->getContext());
+  ld->setMetadata(llvm::LLVMContext::MD_range,
+                  mdb.createRange(llvm::APInt(64, 0), llvm::APInt::getSignedMaxValue(64)));
   return ld;
 }
 
@@ -1393,6 +1423,10 @@ auto Codegen::emitListElementPointer(llvm::SMRange /*span*/, lesma::Type* listTy
   auto* okBlock = createBlock("list.bounds.ok", parentFunction);
   auto* failBlock = createBlock("list.bounds.fail", parentFunction);
   auto* length = emitListLength(listType, listHandle);
+  // Read the data pointer beside the length, before the check: the header is always there, so
+  // the load needs no speculation (LLVM drops a speculated load's TBAA tag, and an untagged load
+  // of the data pointer may alias every element store, which keeps it inside loops).
+  auto* dataPtr = emitListDataPtr(listType, listHandle);
   auto* inRange = builder->CreateICmpULT(index, length);
   auto* br = builder->CreateCondBr(inRange, okBlock, failBlock);
   llvm::MDBuilder mdb(theModule->getContext());
@@ -1404,7 +1438,8 @@ auto Codegen::emitListElementPointer(llvm::SMRange /*span*/, lesma::Type* listTy
   builder->CreateUnreachable();
 
   builder->SetInsertPoint(okBlock);
-  return emitListElementPointerUnchecked(listType, listHandle, index);
+  return builder->CreateInBoundsGEP(getListStoredElementType(listType), dataPtr, index,
+                                    "list.elem.ptr");
 }
 
 auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,

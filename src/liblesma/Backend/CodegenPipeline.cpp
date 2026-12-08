@@ -108,6 +108,7 @@ LLD_HAS_DRIVER(wasm)
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/CodegenRuntimeNames.h"
 #include "liblesma/Backend/LesmaArcOptPass.h"
+#include "liblesma/Backend/LesmaLoopBoundsPass.h"
 #include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
@@ -410,6 +411,9 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_str_concat2", &__lesma_rt_str_concat2);
   registerRt("__lesma_rt_str_from_i64", &__lesma_rt_str_from_i64);
   registerRt("__lesma_rt_float_text", &__lesma_rt_float_text);
+  registerRt("__lesma_rt_float_text_len", &__lesma_rt_float_text_len);
+  registerRt("__lesma_rt_json_scan", &__lesma_rt_json_scan);
+  registerRt("__lesma_rt_json_number", &__lesma_rt_json_number);
   registerRt("__lesma_rt_hash_blocks", &__lesma_rt_hash_blocks);
   registerRt("__lesma_rt_crc32", &__lesma_rt_crc32);
   registerRt("__lesma_rt_float32_text", &__lesma_rt_float32_text);
@@ -428,18 +432,34 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_str_is_alpha", &__lesma_rt_str_is_alpha);
   registerRt("__lesma_rt_str_is_alnum", &__lesma_rt_str_is_alnum);
   registerRt("__lesma_rt_str_is_space", &__lesma_rt_str_is_space);
+  registerRt("__lesma_rt_bn_alloc", &__lesma_rt_bn_alloc);
+  registerRt("__lesma_rt_bn_free", &__lesma_rt_bn_free);
+  registerRt("__lesma_rt_bn_cmp", &__lesma_rt_bn_cmp);
+  registerRt("__lesma_rt_bn_add", &__lesma_rt_bn_add);
+  registerRt("__lesma_rt_bn_sub", &__lesma_rt_bn_sub);
+  registerRt("__lesma_rt_bn_add_1", &__lesma_rt_bn_add_1);
+  registerRt("__lesma_rt_bn_sub_1", &__lesma_rt_bn_sub_1);
+  registerRt("__lesma_rt_bn_mul", &__lesma_rt_bn_mul);
+  registerRt("__lesma_rt_bn_mul_1", &__lesma_rt_bn_mul_1);
+  registerRt("__lesma_rt_bn_divmod", &__lesma_rt_bn_divmod);
+  registerRt("__lesma_rt_bn_divrem_1", &__lesma_rt_bn_divrem_1);
+  registerRt("__lesma_rt_bn_shl", &__lesma_rt_bn_shl);
+  registerRt("__lesma_rt_bn_shr", &__lesma_rt_bn_shr);
+  registerRt("__lesma_rt_bn_to_text", &__lesma_rt_bn_to_text);
+  registerRt("__lesma_rt_bn_from_text", &__lesma_rt_bn_from_text);
   registerRt("__lesma_rt_find_i64", &__lesma_rt_find_i64);
   registerRt("__lesma_rt_count_i64", &__lesma_rt_count_i64);
   registerRt("__lesma_rt_sort_i64", &__lesma_rt_sort_i64);
   registerRt("__lesma_rt_sort_f64", &__lesma_rt_sort_f64);
   registerRt("__lesma_rt_hash_bytes", &__lesma_rt_hash_bytes);
-  registerRt("__lesma_rt_swiss_match", &__lesma_rt_swiss_match);
-  registerRt("__lesma_rt_swiss_match_pair", &__lesma_rt_swiss_match_pair);
   registerRt("__lesma_rt_swiss_init", &__lesma_rt_swiss_init);
-  registerRt("__lesma_rt_swiss_find_i64", &__lesma_rt_swiss_find_i64);
   registerRt("__lesma_rt_swiss_find_str", &__lesma_rt_swiss_find_str);
   registerRt("__lesma_rt_swiss_rebuild_i64", &__lesma_rt_swiss_rebuild_i64);
   registerRt("__lesma_rt_swiss_rebuild_str", &__lesma_rt_swiss_rebuild_str);
+  registerRt("__lesma_rt_regex_new", &__lesma_rt_regex_new);
+  registerRt("__lesma_rt_regex_free", &__lesma_rt_regex_free);
+  registerRt("__lesma_rt_regex_exec", &__lesma_rt_regex_exec);
+  registerRt("__lesma_rt_regex_replace", &__lesma_rt_regex_replace);
 #endif
   if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(std::move(runtimeSymbols)))) {
     throw CodegenError({}, "Couldn't define the JIT's runtime symbols:\n" +
@@ -873,6 +893,16 @@ auto Codegen::runOptimizationPipeline(llvm::Module& mod, llvm::TargetMachine& tm
   pb.registerFunctionAnalyses(fam);
   pb.registerLoopAnalyses(lam);
   pb.crossRegisterProxies(lam, fam, cgam, mam);
+  if (!debugCoroutines && profile == BuildProfile::Release) {
+    pb.registerLateLoopOptimizationsEPCallback(
+        [](llvm::LoopPassManager& lpm, llvm::OptimizationLevel /*level*/) {
+          lpm.addPass(LesmaLoopBoundsPass());
+        });
+    pb.registerVectorizerStartEPCallback(
+        [](llvm::FunctionPassManager& fpm, llvm::OptimizationLevel /*level*/) {
+          fpm.addPass(LesmaClearDeferredUnrollPass());
+        });
+  }
   // LLVM's standard pipeline: function simplification and CGSCC inlining (including the stdlib
   // functions imported available_externally), then loop and vectorization passes.
   if (!debugCoroutines && profile == BuildProfile::Release) {
@@ -1710,7 +1740,7 @@ auto Codegen::run() -> void {
     builder->SetInsertPoint(busyBlock);
     if (emitArcDebug) {
       emitPrintf({builder->CreateGlobalString(
-          "[arc] live objects: not counted (tasks were still running)\n", "arc.debug.busy")});
+          "[arc] live objects: not counted (tasks were still running or waiting)\n", "arc.debug.busy")});
     }
     builder->CreateBr(returnBlock);
     builder->SetInsertPoint(returnBlock);
@@ -1752,7 +1782,35 @@ auto Codegen::markOdrDefinitions(llvm::Module& mod) -> void {
   }
 }
 
+auto Codegen::useFusedMultiplyAddInstruction(llvm::Module& mod) -> void {
+  // C's fma, `math.fma`: LLVM knows its meaning only as the intrinsic, which is one instruction
+  // where the CPU has it and this same library call where it has not.
+  llvm::Function* fma = mod.getFunction("fma");
+  llvm::Type* doubleTy = llvm::Type::getDoubleTy(mod.getContext());
+  if (fma == nullptr || !fma->isDeclaration() ||
+      fma->getFunctionType() !=
+          llvm::FunctionType::get(doubleTy, {doubleTy, doubleTy, doubleTy}, false)) {
+    return;
+  }
+  llvm::Function* intrinsic =
+      llvm::Intrinsic::getOrInsertDeclaration(&mod, llvm::Intrinsic::fma, {doubleTy});
+  for (llvm::User* user : llvm::make_early_inc_range(fma->users())) {
+    if (auto* call = llvm::dyn_cast<llvm::CallInst>(user);
+        call != nullptr && call->getCalledFunction() == fma) {
+      call->setCalledFunction(intrinsic);
+      call->setAttributes(intrinsic->getAttributes());
+    }
+  }
+  if (fma->use_empty()) {
+    fma->eraseFromParent();
+  }
+}
+
 auto Codegen::prepareProgramModules() -> void {
+  useFusedMultiplyAddInstruction(*theModule);
+  for (auto& mod : linkedImports) {
+    useFusedMultiplyAddInstruction(*mod);
+  }
   if (targetMachine->getTargetTriple().isWasm()) {
     // Before the modules are linked or import each other's bodies: all of them then declare a C
     // function with the type its library gives it.
@@ -1798,9 +1856,14 @@ auto Codegen::prepareProgramModules() -> void {
     if (!hasUsedExternalDeclOrOdr) {
       return;
     }
-    for (auto& [_, entry] : programState->stdlibObjects) {
-      if (entry.hasOptimizedIr && entry.optimizedIr == nullptr) {
-        entry.optimizedIr = readStdlibIr(entry.path);
+    // Load shipped stdlib IR in deterministic `linkedImports` order: reading bitcode into the
+    // shared LLVMContext interns struct types in read order, so iterating `stdlibObjects`
+    // (an unordered_map keyed by Module*) would vary the program's bitcode and object-cache key.
+    for (const auto& mod : linkedImports) {
+      auto it = programState->stdlibObjects.find(mod.get());
+      if (it != programState->stdlibObjects.end() && it->second.hasOptimizedIr &&
+          it->second.optimizedIr == nullptr) {
+        it->second.optimizedIr = readStdlibIr(it->second.path);
       }
     }
   };
@@ -2072,9 +2135,12 @@ auto Codegen::importInlinableDefinitionsIntoImports() -> void {
   if (compiled.empty() || linkedImports.size() < 2) {
     return;
   }
-  for (auto& [_, entry] : programState->stdlibObjects) {
-    if (entry.hasOptimizedIr && entry.optimizedIr == nullptr && !entry.objects.empty()) {
-      entry.optimizedIr = readStdlibIr(entry.path);
+  // Load shipped stdlib IR in deterministic `linkedImports` order (see ensureShippedIrLoaded).
+  for (const auto& mod : linkedImports) {
+    auto it = programState->stdlibObjects.find(mod.get());
+    if (it != programState->stdlibObjects.end() && it->second.hasOptimizedIr &&
+        it->second.optimizedIr == nullptr && !it->second.objects.empty()) {
+      it->second.optimizedIr = readStdlibIr(it->second.path);
     }
   }
   for (llvm::Module* mod : compiled) {

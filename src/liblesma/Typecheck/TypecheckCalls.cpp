@@ -294,21 +294,25 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_get" || functionName == "__buffer_set" ||
          functionName == "__buffer_reserve" || functionName == "__buffer_zeroed" ||
          functionName == "__buffer_get_unchecked" || functionName == "__buffer_init_unchecked" ||
-         functionName == "__buffer_set_unchecked" ||
-         functionName == "__buffer_set_len" ||
+         functionName == "__buffer_set_unchecked" || functionName == "__buffer_set_len" ||
+         functionName == "__buffer_take_unchecked" || functionName == "__buffer_move_unchecked" ||
          functionName == "__swiss_init" || functionName == "__swiss_match" ||
          functionName == "__swiss_set_slot" || functionName == "__swiss_find_fast" ||
          functionName == "__swiss_rebuild_fast" || functionName == "__swiss_ctz" ||
-         functionName == "__swiss_hash_h2" ||
-         functionName == "__buffer_sort_numeric" || functionName == "__buffer_find_numeric" ||
-         functionName == "__buffer_count_numeric" || functionName == "__cstr_byte_at" ||
-         functionName == "__cstr_byte_set" || functionName == "__str_slice" ||
-         functionName == "__cstr_offset" || functionName == "__str_rt_is_native" ||
-         functionName == "__str_rt_find" || functionName == "__str_rt_count" ||
-         functionName == "__str_rt_split" || functionName == "__str_rt_join" ||
-         functionName == "__str_rt_concat" || functionName == "__str_rt_new" ||
-         functionName == "__hash_rt_blocks" || functionName == "__hash_rt_crc32" ||
-         functionName == "__str_rt_tolower" ||
+         functionName == "__swiss_hash_h2" || functionName == "__buffer_sort_numeric" ||
+         functionName == "__buffer_find_numeric" || functionName == "__buffer_count_numeric" ||
+         functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
+         functionName == "__cstr_word_at" || functionName == "__cstr_word_set" ||
+         functionName == "__str_slice" || functionName == "__cstr_offset" ||
+         functionName == "__str_rt_is_native" || functionName == "__str_rt_find" ||
+         functionName == "__str_rt_count" || functionName == "__str_rt_split" ||
+         functionName == "__str_rt_join" || functionName == "__str_rt_concat" ||
+         functionName == "__str_rt_new" || functionName == "__hash_rt_blocks" ||
+         functionName == "__hash_rt_crc32" || functionName == "__json_rt_scan" ||
+         functionName == "__json_rt_number" || functionName == "__float_text" ||
+         functionName == "__int_text" || functionName == "__regex_rt_new" ||
+         functionName == "__regex_rt_free" || functionName == "__regex_rt_exec" ||
+         functionName == "__regex_rt_replace" || functionName == "__str_rt_tolower" ||
          functionName == "__str_rt_toupper" || functionName == "__str_rt_is_digit" ||
          functionName == "__str_rt_is_alpha" || functionName == "__str_rt_is_alnum" ||
          functionName == "__str_rt_is_space" || functionName == "__hash" ||
@@ -389,9 +393,15 @@ auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& r
     if (!node->isFromAsyncSyntax()) {
       throw TypeCheckError(node->getSpan(), "{} is reserved for `async` and `await`", name);
     }
+    if (name == "__coro_await" && !isAwaitableType(task) && markAwaitedOperation(node)) {
+      // `await ch.recv()`: the operation's own result.
+      result = std::make_unique<Value>(argTypes[0]);
+      return true;
+    }
     if (!isAwaitableType(task)) {
       throw TypeCheckError(node->getSpan(),
-                           "`await` needs a task (what calling an `async func` returns), got {}",
+                           "`await` needs a task (what calling an `async func` returns) or a "
+                           "channel operation, got {}",
                            task->toString());
     }
     if (name == "__coro_begin") {
@@ -475,6 +485,19 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
             "__cstr_byte_set value must be int8 or uint8");
     return yield(voidType);
   }
+  if (name == "__cstr_word_at") {
+    require(argTypes.size() == 2U, "__cstr_word_at expects cstr and index");
+    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT),
+            "__cstr_word_at requires (cstr, int)");
+    return yield(types.integer(64, false));
+  }
+  if (name == "__cstr_word_set") {
+    require(argTypes.size() == 3U, "__cstr_word_set expects cstr, index, and value");
+    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT) &&
+                argIs(2, BaseType::TY_INT) && argTypes[2]->getIntWidth() == 64,
+            "__cstr_word_set requires (cstr, int, uint64)");
+    return yield(voidType);
+  }
   if (name == "__str_slice") {
     require(argTypes.size() == 3U, "__str_slice expects cstr, start, and length");
     require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT) &&
@@ -523,6 +546,46 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
   if (name == "__hash_rt_crc32") {
     require(argTypes.size() == 3U, "__hash_rt_crc32 expects (int, cstr, int)");
     return yield(types.integer(64, true));
+  }
+  if (name == "__json_rt_scan") {
+    require(argTypes.size() == 3U, "__json_rt_scan expects (cstr, int, int)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__json_rt_number") {
+    require(argTypes.size() == 5U, "__json_rt_number expects (cstr, int, int, *float, *int)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__float_text" || name == "__int_text") {
+    require(argTypes.size() == 2U, "{} expects (cstr, number)", name);
+    return yield(types.integer(64, true));
+  }
+  if (name == "__regex_rt_new") {
+    require(argTypes.size() == 4U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
+                argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT),
+            "__regex_rt_new expects (code, classes, ranges, capture slots)");
+    return yield(cstrType);
+  }
+  if (name == "__regex_rt_free") {
+    require(argTypes.size() == 1U && argIs(0, BaseType::TY_STRING),
+            "__regex_rt_free expects a matcher");
+    return yield(voidType);
+  }
+  if (name == "__regex_rt_exec") {
+    require(argTypes.size() == 6U && argIs(0, BaseType::TY_STRING) &&
+                argIs(1, BaseType::TY_STRING) && argIs(2, BaseType::TY_INT) &&
+                argIs(3, BaseType::TY_INT) && argIs(4, BaseType::TY_INT) &&
+                argIs(5, BaseType::TY_ARRAY),
+            "__regex_rt_exec expects (matcher, text, length, start, mode, captures)");
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
+  if (name == "__regex_rt_replace") {
+    require(argTypes.size() == 7U && argIs(0, BaseType::TY_STRING) &&
+                argIs(1, BaseType::TY_STRING) && argIs(2, BaseType::TY_INT) &&
+                argIs(3, BaseType::TY_STRING) && argIs(4, BaseType::TY_ARRAY) &&
+                argIs(5, BaseType::TY_INT) && argIs(6, BaseType::TY_ARRAY),
+            "__regex_rt_replace expects (matcher, text, length, template, parts, limit, "
+            "captures)");
+    return yield(getStdStrType(span));
   }
   if (name == "__str_rt_new") {
     require(argTypes.size() == 2U, "__str_rt_new expects (cstr, int)");
@@ -597,6 +660,16 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
   if (name == "__buffer_reserve" || name == "__buffer_set_len") {
     require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
             "{} expects (buffer, int)", name);
+    return yield(voidType);
+  }
+  if (name == "__buffer_take_unchecked") {
+    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
+            "__buffer_take_unchecked expects (buffer, int)");
+    return yield(elementType);
+  }
+  if (name == "__buffer_move_unchecked") {
+    require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT) && argIs(2, BaseType::TY_INT),
+            "__buffer_move_unchecked expects (buffer, int, int)");
     return yield(voidType);
   }
   if (name == "__buffer_get_unchecked") {
@@ -1212,6 +1285,8 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
     // Number literals that take a floating-point parameter's type, marked once this candidate is
     // the one chosen.
     std::vector<std::pair<const Literal*, Type*>> floatLiterals;
+    // Integer literals that take a sized integer parameter's type, likewise.
+    std::vector<std::pair<const Literal*, Type*>> integerLiterals;
     bool fits = true;
     for (size_t i : literalArgs) {
       Type* formal = formals[argTypesOffset + i]->type;
@@ -1235,12 +1310,13 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
           continue;
         }
         // `f(5)` with `f(b: uint8)`: the literal takes the parameter's integer type if it fits.
-        if (number->getType() != TokenType::INTEGER || !formal->is(BaseType::TY_INT)) {
+        Type* integerType = integerTypeForLiteral(formal);
+        if (number->getType() != TokenType::INTEGER || integerType == nullptr) {
           fits = false;
           break;
         }
         try {
-          checkIntegerLiteralFits(args[i], formal);
+          checkIntegerLiteralFits(args[i], integerType);
         } catch (const TypeCheckError& error) {
           if (!literalRangeError.has_value()) {
             literalRangeError = error;
@@ -1248,7 +1324,8 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
           fits = false;
           break;
         }
-        retyped[argTypesOffset + i] = formal;
+        integerLiterals.emplace_back(number, sizedIntegerTypeForLiteral(number, integerType));
+        retyped[argTypesOffset + i] = integerType;
         continue;
       }
       try {
@@ -1262,6 +1339,9 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
     if (fits) {
       for (auto [literal, floatType] : floatLiterals) {
         literal->setFloatLiteralType(floatType);
+      }
+      for (auto [literal, integerType] : integerLiterals) {
+        literal->setIntegerLiteralType(integerType);
       }
       argTypes = std::move(retyped);
       return true;
@@ -1317,6 +1397,38 @@ auto Typechecker::floatTypeForNumericLiteral(Type* expected) -> Type* {
   return payload != nullptr && payload->isOneOf({BaseType::TY_FLOAT, BaseType::TY_FLOAT32})
              ? payload
              : nullptr;
+}
+
+auto Typechecker::integerTypeForLiteral(Type* expected) -> Type* {
+  if (expected == nullptr || expected->is(BaseType::TY_INT)) {
+    return expected;
+  }
+  if (!expected->is(BaseType::TY_UNION)) {
+    return nullptr;
+  }
+  // `let level: uint8? = 3`, `int32 | str`: the union's integer member, when it has one.
+  Type* integer = nullptr;
+  for (Type* member : expected->getUnionMembers()) {
+    if (member != nullptr && member->is(BaseType::TY_INT)) {
+      if (integer != nullptr) {
+        return nullptr;
+      }
+      integer = member;
+    }
+  }
+  return integer;
+}
+
+auto Typechecker::sizedIntegerTypeForLiteral(const Literal* literal, Type* expected) -> Type* {
+  if (literal == nullptr || literal->getType() != TokenType::INTEGER) {
+    return nullptr;
+  }
+  Type* integer = integerTypeForLiteral(expected);
+  // A plain `int` is what the literal is anyway (or a `uint64`, when only that holds it).
+  if (integer == nullptr || (integer->getIntWidth() == 64U && integer->isSigned())) {
+    return nullptr;
+  }
+  return integer;
 }
 
 auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {
@@ -2377,6 +2489,52 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::V
   result = std::make_unique<Value>(field->type);
 }
 
+auto Typechecker::hasAwaitableOperation(Type* receiver, const std::string& operation,
+                                        llvm::SMRange span) -> bool {
+  // `__await_<op>(handle, word, args...) -> bool` starts the operation for a coroutine and says
+  // whether it must suspend; `__await_<op>_result(word)` finishes it (see Channel).
+  Type* base = pointeeOrSelf(receiver);
+  if (base == nullptr || !base->is(BaseType::TY_CLASS)) {
+    return false;
+  }
+  Type* word = types.integer(64, true);
+  return resolveMethodReturnType(base, "__await_" + operation + "_result", {word}, span) !=
+         nullptr;
+}
+
+auto Typechecker::markAwaitedOperation(const FuncCall* await) -> bool {
+  // `await recv.op(args)` where the receiver's class implements `op` as an awaitable operation.
+  if (await->getArguments().size() != 1U) {
+    return false;
+  }
+  auto const* dot = llvm::dyn_cast_if_present<DotOp>(await->getArguments().front());
+  auto const* operation =
+      dot != nullptr ? llvm::dyn_cast_if_present<FuncCall>(dot->getRight()) : nullptr;
+  if (operation == nullptr || dot->getOperator() != TokenType::DOT) {
+    return false;
+  }
+  std::unique_ptr<Value> const left = dot->getLeft()->accept(*this);
+  if (left == nullptr ||
+      !hasAwaitableOperation(left->getType(), operation->getName(), await->getSpan())) {
+    return false;
+  }
+  operation->setAwaitedOperation(true);
+  return true;
+}
+
+auto Typechecker::awaitsOperationAtTopLevel(const DotOp* join) -> bool {
+  // The parser's `ch.recv().join()` for `await ch.recv()` outside an async function.
+  auto const* dot = llvm::dyn_cast_if_present<DotOp>(join->getLeft());
+  auto const* operation =
+      dot != nullptr ? llvm::dyn_cast_if_present<FuncCall>(dot->getRight()) : nullptr;
+  if (operation == nullptr || dot->getOperator() != TokenType::DOT) {
+    return false;
+  }
+  std::unique_ptr<Value> const left = dot->getLeft()->accept(*this);
+  return left != nullptr &&
+         hasAwaitableOperation(left->getType(), operation->getName(), join->getSpan());
+}
+
 auto Typechecker::isAwaitableType(Type* type) -> bool {
   // The `thread` module's `Task<T>`.
   if (type == nullptr || !type->is(BaseType::TY_CLASS)) {
@@ -2431,6 +2589,12 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
     throw TypeCheckError(node->getSpan(), "Dot operator on unknown type");
   }
   auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
+  if (fc != nullptr && fc->isFromAsyncSyntax() && !isAwaitableType(pointeeOrSelf(base)) &&
+      awaitsOperationAtTopLevel(node)) {
+    // `await ch.recv()` at the top level: the operation itself, which waits.
+    fc->setAwaitedOperation(true);
+    return result;
+  }
   if (base->is(BaseType::TY_VOID)) {
     if (fc != nullptr) {
       visitCallArgumentsIgnoringResult(fc);
