@@ -443,6 +443,10 @@ auto Codegen::initializeJit() -> std::unique_ptr<LLJIT> {
   registerRt("__lesma_rt_swiss_find_str", &__lesma_rt_swiss_find_str);
   registerRt("__lesma_rt_swiss_rebuild_i64", &__lesma_rt_swiss_rebuild_i64);
   registerRt("__lesma_rt_swiss_rebuild_str", &__lesma_rt_swiss_rebuild_str);
+  registerRt("__lesma_rt_regex_new", &__lesma_rt_regex_new);
+  registerRt("__lesma_rt_regex_free", &__lesma_rt_regex_free);
+  registerRt("__lesma_rt_regex_exec", &__lesma_rt_regex_exec);
+  registerRt("__lesma_rt_regex_replace", &__lesma_rt_regex_replace);
 #endif
   if (llvm::Error err = mainJd.define(llvm::orc::absoluteSymbols(std::move(runtimeSymbols)))) {
     throw CodegenError({}, "Couldn't define the JIT's runtime symbols:\n" +
