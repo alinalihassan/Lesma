@@ -1,0 +1,90 @@
+// A parameter keeps its argument alive even when the callee assigns the module variable, field
+// or list element the argument was read from (the call holds a reference of its own).
+func check(cond: bool, code: int) {
+  if not cond {
+    print(code)
+    exit(code)
+  }
+}
+
+var live: int = 0
+
+class Node {
+  var label: str
+  var next: Node?
+
+  func new(label: str) {
+    self.label = label
+    self.next = null
+    live += 1
+  }
+
+  func deinit() {
+    live -= 1
+  }
+
+  // Replaces the module variable this very object was read from.
+  func replaceCurrent() -> str {
+    current = Node("second".repeat(4))
+    let filler = "f".repeat(60)
+    return self.label + filler.slice(0, 1)
+  }
+}
+
+class Holder {
+  var name: str = "first name of the holder".toUpper()
+  var node: Node = Node("held".repeat(5))
+  var items: list<str> = ["element number zero".toUpper()]
+
+  func rename(old: str) -> str {
+    self.name = "z".repeat(50)
+    let filler = "w".repeat(50)
+    return old + filler.slice(0, 1)
+  }
+
+  func swapNode(old: Node) -> str {
+    self.node = Node("fresh".repeat(5))
+    let filler = Node("filler".repeat(5))
+    return old.label + filler.label.slice(0, 1)
+  }
+
+  func replaceItem(old: str) -> str {
+    self.items[0] = "q".repeat(40)
+    let filler = "r".repeat(40)
+    return old + filler.slice(0, 1)
+  }
+}
+
+var text: str = "module text, long enough".toUpper()
+var current: Node = Node("first".repeat(4))
+
+func overwriteText(p: str) -> str {
+  text = "x".repeat(50)
+  let filler = "y".repeat(50)
+  return p + filler.slice(0, 1)
+}
+
+func appendText(p: str) -> str {
+  text += "!"
+  text = text + "?"
+  return p
+}
+
+func run() {
+  check(overwriteText(text) == "MODULE TEXT, LONG ENOUGHy", 1)
+  check(text == "x".repeat(50), 2)
+  check(appendText(text) == "x".repeat(50), 3)
+  check(text == "x".repeat(50) + "!?", 4)
+  check(current.replaceCurrent() == "first".repeat(4) + "f", 5)
+  check(current.label == "second".repeat(4), 6)
+
+  let holder = Holder()
+  check(holder.rename(holder.name) == "FIRST NAME OF THE HOLDERw", 7)
+  check(holder.swapNode(holder.node) == "held".repeat(5) + "f", 8)
+  check(holder.node.label == "fresh".repeat(5), 9)
+  check(holder.replaceItem(holder.items[0]) == "ELEMENT NUMBER ZEROr", 10)
+  check(holder.items[0] == "q".repeat(40), 11)
+}
+
+run()
+check(live == 1, 20)
