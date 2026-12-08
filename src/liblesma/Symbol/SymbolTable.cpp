@@ -55,7 +55,10 @@ auto Field::setDeclarationSymbol(std::unique_ptr<Value> value) -> void {
 }
 
 auto SymbolTable::insertSymbol(std::unique_ptr<Value> symbol) -> void {
-  symbolsByName[symbol->getName()].push_back(symbol.get());
+  Value* raw = symbol.get();
+  symbolsByName[raw->getName()].push_back(raw);
+  allSymbolsByName[raw->getName()].push_back(raw);
+  rawSymbols.push_back(raw);
   symbols.push_back(std::move(symbol));
 }
 

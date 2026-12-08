@@ -28,8 +28,9 @@ auto discoverExportedTopLevelNames(const std::string& absolutePath) -> ExportDis
   srcMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
   try {
     auto lexer = std::make_unique<Lexer>(srcMgr);
+    lexer->setSkipComments(true);
     lexer->scanAll();
-    auto pars = std::make_unique<Parser>(lexer->getTokens(), nullptr, srcMgr,
+    auto pars = std::make_unique<Parser>(lexer->tokensView(), true, nullptr, srcMgr,
                                          srcMgr->getNumBuffers(), absolutePath);
     pars->parse();
     Compound* ast = pars->getAst();

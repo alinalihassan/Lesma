@@ -40,19 +40,47 @@ class Parser {
   class TriviaAttacher;
 
 public:
+  explicit Parser(const std::vector<Token>& flatTokens, bool commentsAlreadySkipped,
+                  std::vector<AnalysisDiagnostic>* diagnosticSink = nullptr,
+                  std::shared_ptr<llvm::SourceMgr> diagnosticSpanSrcMgr = nullptr,
+                  unsigned diagnosticSpanBufferId = 0, std::string diagnosticSpanDisplayPath = {})
+      : diagnosticsOut(diagnosticSink), diagnosticSpanSrcMgr(std::move(diagnosticSpanSrcMgr)),
+        diagnosticSpanBufferId(diagnosticSpanBufferId),
+        diagnosticSpanDisplayPath(std::move(diagnosticSpanDisplayPath)) {
+    if (commentsAlreadySkipped) {
+      tokenData = flatTokens.data();
+      tokenCount = flatTokens.size();
+    } else {
+      ownedTokens.reserve(flatTokens.size());
+      for (const Token& tok : flatTokens) {
+        if (isCommentToken(tok.type)) {
+          comments.push_back(tok);
+        } else {
+          ownedTokens.push_back(tok);
+        }
+      }
+      tokenData = ownedTokens.data();
+      tokenCount = ownedTokens.size();
+    }
+  }
+
   explicit Parser(std::vector<Token*> tokens,
                   std::vector<AnalysisDiagnostic>* diagnosticSink = nullptr,
                   std::shared_ptr<llvm::SourceMgr> diagnosticSpanSrcMgr = nullptr,
                   unsigned diagnosticSpanBufferId = 0, std::string diagnosticSpanDisplayPath = {})
-      : tokens(std::move(tokens)), diagnosticsOut(diagnosticSink),
-        diagnosticSpanSrcMgr(std::move(diagnosticSpanSrcMgr)),
+      : diagnosticsOut(diagnosticSink), diagnosticSpanSrcMgr(std::move(diagnosticSpanSrcMgr)),
         diagnosticSpanBufferId(diagnosticSpanBufferId),
         diagnosticSpanDisplayPath(std::move(diagnosticSpanDisplayPath)) {
-    // Only parseWithTrivia() reads comments: they are set aside once, so that looking ahead is
-    // an index instead of a scan over the comments in between.
-    auto isComment = [](const Token* token) { return isCommentToken(token->type); };
-    std::ranges::copy_if(this->tokens, std::back_inserter(comments), isComment);
-    std::erase_if(this->tokens, isComment);
+    ownedTokens.reserve(tokens.size());
+    for (const Token* tok : tokens) {
+      if (isCommentToken(tok->type)) {
+        comments.push_back(*tok);
+      } else {
+        ownedTokens.push_back(*tok);
+      }
+    }
+    tokenData = ownedTokens.data();
+    tokenCount = ownedTokens.size();
   }
   ~Parser() = default;
 
@@ -95,24 +123,28 @@ public:
   static constexpr std::string_view DISPLAY_ELEMENT_NAME = "__display_element";
 
 private:
-  auto peek() -> Token* { return tokens[index]; }
+  auto peek() const noexcept -> const Token* { return &tokenData[index]; }
   /** The token \p i ahead; past the end, the last one (EOF). */
-  auto peek(unsigned long i) -> Token* { return tokens[std::min(index + i, tokens.size() - 1U)]; }
-  [[nodiscard]] auto previous() -> Token* { return index > 0U ? tokens[index - 1U] : nullptr; }
+  auto peek(unsigned long i) const noexcept -> const Token* {
+    return &tokenData[std::min(index + i, tokenCount - 1U)];
+  }
+  [[nodiscard]] auto previous() const noexcept -> const Token* {
+    return index > 0U ? &tokenData[index - 1U] : nullptr;
+  }
 
-  auto consume(TokenType type) -> Token*;
-  auto consume(TokenType type, llvm::StringRef errorMessage) -> Token*;
-  auto consumeNewline() -> Token*;
+  auto consume(TokenType type) -> const Token*;
+  auto consume(TokenType type, llvm::StringRef errorMessage) -> const Token*;
+  auto consumeNewline() -> const Token*;
   /** Like `consumeNewline` but allows closing `}` without a newline (last stmt in `{` … `}`). */
   auto consumeNewlineOrBlockEnd() -> void;
   /** Skips newlines while the next line is indented further than \p anchorLoc's column. */
   auto consumeIndentedContinuationNewlines(llvm::SMLoc anchorLoc) -> void;
   auto skipNewlines() -> void;
 
-  auto isAtEnd() -> bool { return peek()->type == TokenType::EOF_TOKEN; }
+  auto isAtEnd() const noexcept -> bool { return peek()->type == TokenType::EOF_TOKEN; }
 
-  auto advance() -> Token* {
-    Token* current = peek();
+  auto advance() noexcept -> const Token* {
+    const Token* current = peek();
     if (!isAtEnd()) {
       index++;
     }
@@ -152,9 +184,11 @@ private:
   template <TokenType type, TokenType... remaining_types>
   auto checkAny(unsigned long pos) -> bool;
 
-  /** The tokens without comments; the last one is EOF. */
-  std::vector<Token*> tokens;
-  std::vector<Token*> comments;
+  /** Flat token view (zero-copy when comments were skipped by Lexer); the last one is EOF. */
+  std::vector<Token> ownedTokens;
+  const Token* tokenData = nullptr;
+  size_t tokenCount = 0;
+  std::vector<Token> comments;
   size_t index = 0;
   unsigned short pendingTypeArgClosers = 0;
   bool inClass = false;
@@ -210,7 +244,7 @@ private:
 
   auto pushParserDiagnostic(llvm::SMRange span, std::string message) -> void;
 
-  [[noreturn]] auto error(Token* token, const std::string& errorMessage) -> void;
+  [[noreturn]] auto error(const Token* token, const std::string& errorMessage) -> void;
   [[noreturn]] auto error(llvm::SMRange span, const std::string& errorMessage) -> void;
   /** Skip tokens until the next newline (or EOF) after a recovered parse error. */
   auto synchronizeToNextLine() -> void;
@@ -238,7 +272,7 @@ private:
    *  the `}` is stored there instead of becoming a statement. */
   auto parseBlock(std::unique_ptr<Expression>* tailExpr = nullptr) -> std::unique_ptr<Compound>;
   /** Consumes a `{ ... }` block without building it; returns the closing brace. */
-  auto skipBlock() -> Token*;
+  auto skipBlock() -> const Token*;
 
   struct ParameterListParseResult {
     std::vector<std::unique_ptr<Parameter>> parameters;

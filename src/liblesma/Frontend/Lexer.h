@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -31,8 +32,8 @@ public:
                  std::vector<AnalysisDiagnostic>* diagnosticSink = nullptr,
                  std::string diagnosticFilePath = {})
       : curBuffer(srcMgr->getMemoryBuffer(srcMgr->getNumBuffers())),
-        beginLoc(llvm::SMLoc::getFromPointer(curBuffer->getBufferStart())),
-        loc(llvm::SMLoc::getFromPointer(curBuffer->getBufferStart())), srcMgr(srcMgr),
+        bufStart(curBuffer->getBufferStart()), bufEnd(curBuffer->getBufferEnd()), ptr(bufStart),
+        tokenStart(bufStart), lineStart(bufStart), srcMgr(srcMgr),
         diagnosticSink(diagnosticSink), diagnosticFilePath(std::move(diagnosticFilePath)) {}
   ~Lexer() = default;
 
@@ -46,114 +47,90 @@ public:
       {'n', '\n'}, {'r', '\r'},   {'t', '\t'},  {'b', '\b'},  {'0', '\0'},
       {'"', '"'},  {'e', '\x1B'}, {'\'', '\''}, {'\\', '\\'}, {'$', '$'}};
 
+  /** When true, line and block comments are skipped without creating comment tokens. */
+  auto setSkipComments(bool skip) noexcept -> void { skipComments = skip; }
+
   auto scanAll() -> void;
   [[nodiscard]] auto getTokens() -> std::vector<Token*>;
+  [[nodiscard]] auto tokensView() const noexcept -> const std::vector<Token>& { return tokens; }
 
 private:
-  auto scanOne(bool continuation = false) -> std::unique_ptr<Token>;
-
-  auto scanStringChunk(bool inTemplate) -> std::unique_ptr<Token>;
-  enum class StringScanStep { Continue, ClosedQuote, StartInterpolation };
-  auto scanStringContentUnit(std::string& acc) -> StringScanStep;
-  auto scanHexByteEscape(llvm::SMLoc backslashLoc, std::string& acc) -> void;
-  auto scanUnicodeEscape(llvm::SMLoc backslashLoc, std::string& acc) -> void;
-  static auto hexDigitValue(char c) -> unsigned;
+  auto scanStringChunk(bool inTemplate) -> void;
+  auto scanHexByteEscape(const char* backslashPtr, std::string& acc) -> void;
+  auto scanUnicodeEscape(const char* backslashPtr, std::string& acc) -> void;
+  static auto hexDigitValue(char c) noexcept -> unsigned;
   static auto appendUtf8(uint32_t codePoint, std::string& out) -> void;
   static constexpr int MAX_UNICODE_ESCAPE_DIGITS = 6;
   static constexpr uint32_t SURROGATE_FIRST = 0xD800U;
   static constexpr uint32_t SURROGATE_LAST = 0xDFFFU;
   static constexpr uint32_t MAX_UNICODE_SCALAR = 0x10FFFFU;
-  auto scanLineComment() -> std::unique_ptr<Token>;
-  auto scanBlockComment() -> std::unique_ptr<Token>;
-  auto advanceWithNewlineTracking() -> char;
 
-  auto matchAndAdvance(char expected) -> bool;
+  auto scanLineComment() -> void;
+  auto scanBlockComment() -> void;
 
-  auto peek(int offset = 0) -> char;
+  static auto isDigit(char c) noexcept -> bool { return c >= '0' && c <= '9'; }
 
-  static auto isDigit(char c) -> bool { return c >= '0' && c <= '9'; }
-
-  static auto isHexDigit(char c) -> bool {
+  static auto isHexDigit(char c) noexcept -> bool {
     return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
   }
 
-  static auto isOctalDigit(char c) -> bool { return c >= '0' && c <= '7'; }
+  static auto isOctalDigit(char c) noexcept -> bool { return c >= '0' && c <= '7'; }
 
-  static auto isAlpha(char c) -> bool {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  static auto isAlpha(char c) noexcept -> bool {
+    const unsigned char u = static_cast<unsigned char>(c);
+    return ((u | 0x20U) >= 'a' && (u | 0x20U) <= 'z') || c == '_';
   }
 
-  static auto isAlphaNumeric(char c) -> bool { return isAlpha(c) || isDigit(c); }
+  auto scanNumber() -> void;
+  auto scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixDigit)(char)) -> void;
+  auto skipDigits(bool (*isRadixDigit)(char), bool& sawUnderscore, bool afterDigit = false) -> bool;
+  auto consumeFraction(bool& sawUnderscore) -> bool;
+  auto consumeExponent(bool& sawUnderscore) -> bool;
 
-  auto addNumToken() -> std::unique_ptr<Token>;
-  /** The rest of a `0b` / `0o` / `0x` literal (the `0` is consumed); \p name is "binary", ... */
-  auto scanRadixLiteral(std::string_view name, char prefix, bool (*isRadixDigit)(char))
-      -> std::unique_ptr<Token>;
-  /** Consumes digits of the radix and the `_` separators between them (reporting misplaced ones);
-   * true if it consumed a digit (or \p afterDigit: the one before was a digit). */
-  auto skipDigits(bool (*isRadixDigit)(char), bool afterDigit = false) -> bool;
-  /** Consumes `.digits` if it follows; true if it did. */
-  auto consumeFraction() -> bool;
-  /** Consumes a float exponent (`e`/`E`, optional sign, digits) if one follows; true if it did. */
-  auto consumeExponent() -> bool;
+  [[nodiscard]] static auto makeSpan(const char* start, const char* end) noexcept -> llvm::SMRange {
+    return llvm::SMRange{llvm::SMLoc::getFromPointer(start), llvm::SMLoc::getFromPointer(end)};
+  }
+  [[nodiscard]] auto currentSpan() const noexcept -> llvm::SMRange {
+    return makeSpan(tokenStart, ptr);
+  }
 
-  auto makeToken(TokenType type) -> std::unique_ptr<Token>;
-  auto makeToken(TokenType type, const std::string& value) -> std::unique_ptr<Token>;
-  /** A numeric literal token: its value is the text without `_` separators. */
-  auto makeNumberToken(TokenType type) -> std::unique_ptr<Token>;
-
-  [[nodiscard]] auto currentSpan() const -> llvm::SMRange { return llvm::SMRange{beginLoc, loc}; }
+  auto emitToken(TokenType type) -> void {
+    tokens.emplace_back(type, std::string_view(tokenStart, static_cast<size_t>(ptr - tokenStart)),
+                        makeSpan(tokenStart, ptr));
+    hadCommentSinceLastToken = false;
+  }
+  auto emitToken(TokenType type, std::string_view lexeme) -> void {
+    tokens.emplace_back(type, lexeme, makeSpan(tokenStart, ptr));
+    hadCommentSinceLastToken = false;
+  }
+  auto emitOwnedToken(TokenType type, std::string&& value) -> void {
+    ownedLexemes.push_back(std::move(value));
+    tokens.emplace_back(type, std::string_view(ownedLexemes.back()), makeSpan(tokenStart, ptr));
+    hadCommentSinceLastToken = false;
+  }
+  auto emitNumberToken(TokenType type, bool sawUnderscore) -> void;
 
   auto lexError(llvm::SMRange span, const std::string& msg) -> void;
-
-  /** Consume until after the next `\n`, or EOF. Updates col. */
   auto skipRestOfPhysicalLine() -> void;
-
-  auto isAtEnd() -> bool { return curPos >= curBuffer->getBufferSize(); }
-
-  // Helper to get pointer at current position for SMLoc (isolates pointer
-  // arithmetic)
-  [[nodiscard]] auto getLocPointer() const -> const char* {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    return curBuffer->getBufferStart() + curPos;
-  }
-
-  // Helper to get character at specific position (isolates array subscript)
-  [[nodiscard]] auto getCharAt(size_t pos) const -> char {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-    return curBuffer->getBufferStart()[pos];
-  }
-
-  auto lastChar() -> char;
-
-  auto advance() -> char;
-
-  auto getLastToken() -> Token*;
-  auto addIdentifierToken() -> std::unique_ptr<Token>;
-
-  /** Returns false if the caller should immediately `return scanOne(continuation)`. */
-  auto handleWhitespace(char c) -> bool;
   auto handleIndentation(bool continuation) -> void;
-  auto fallback() -> void;
 
   const llvm::MemoryBuffer* curBuffer;
-  size_t curPos = 0;
-  unsigned int col = 1;
-  llvm::SMLoc beginLoc;
-  llvm::SMLoc loc;
-  std::vector<std::unique_ptr<Token>> tokens;
+  const char* bufStart;
+  const char* bufEnd;
+  const char* ptr;
+  const char* tokenStart;
+  const char* lineStart;
+
+  std::vector<Token> tokens;
+  std::deque<std::string> ownedLexemes;
   std::shared_ptr<llvm::SourceMgr> srcMgr;
   std::vector<AnalysisDiagnostic>* diagnosticSink = nullptr;
   std::string diagnosticFilePath;
 
   std::optional<char> firstIndentChar;
   int level = 0;
-
-  std::deque<std::unique_ptr<Token>> pendingTokens;
-  /** Nested `${ ... }`; incremented on `${`, decremented on closing `}`. */
   int templateInterpolationDepth = 0;
-  bool resumeTemplateStringChunk = false;
-
-  auto resetTokenBeg() -> void;
+  bool skipComments = false;
+  bool hadCommentSinceLastToken = false;
 };
 } // namespace lesma

@@ -25,6 +25,14 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   StrSlice,
   CstrOffset,
   BufferNew,
+  BufferZeroed,
+  BufferReserve,
+  BufferSetLen,
+  BufferGetUnchecked,
+  BufferInitUnchecked,
+  BufferSortNumeric,
+  BufferFindNumeric,
+  BufferCountNumeric,
   BufferLen,
   BufferCopy,
   BufferClear,
@@ -32,6 +40,18 @@ enum class Codegen::BuiltinIntrinsicKind : std::uint8_t {
   BufferGet,
   BufferSet,
   BufferPop,
+  StrRtIsNative,
+  StrRtFind,
+  StrRtCount,
+  StrRtSplit,
+  StrRtJoin,
+  StrRtConcat,
+  StrRtToLower,
+  StrRtToUpper,
+  StrRtIsDigit,
+  StrRtIsAlpha,
+  StrRtIsAlnum,
+  StrRtIsSpace,
   Hash,
   Hashable,
   ThreadSpawn,
@@ -55,6 +75,14 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__str_slice", BuiltinIntrinsicKind::StrSlice},
       {"__cstr_offset", BuiltinIntrinsicKind::CstrOffset},
       {"__buffer_new", BuiltinIntrinsicKind::BufferNew},
+      {"__buffer_zeroed", BuiltinIntrinsicKind::BufferZeroed},
+      {"__buffer_reserve", BuiltinIntrinsicKind::BufferReserve},
+      {"__buffer_set_len", BuiltinIntrinsicKind::BufferSetLen},
+      {"__buffer_get_unchecked", BuiltinIntrinsicKind::BufferGetUnchecked},
+      {"__buffer_init_unchecked", BuiltinIntrinsicKind::BufferInitUnchecked},
+      {"__buffer_sort_numeric", BuiltinIntrinsicKind::BufferSortNumeric},
+      {"__buffer_find_numeric", BuiltinIntrinsicKind::BufferFindNumeric},
+      {"__buffer_count_numeric", BuiltinIntrinsicKind::BufferCountNumeric},
       {"__buffer_len", BuiltinIntrinsicKind::BufferLen},
       {"__buffer_copy", BuiltinIntrinsicKind::BufferCopy},
       {"__buffer_clear", BuiltinIntrinsicKind::BufferClear},
@@ -62,6 +90,18 @@ auto Codegen::classifyBuiltinIntrinsic(std::string_view name)
       {"__buffer_get", BuiltinIntrinsicKind::BufferGet},
       {"__buffer_set", BuiltinIntrinsicKind::BufferSet},
       {"__buffer_pop", BuiltinIntrinsicKind::BufferPop},
+      {"__str_rt_is_native", BuiltinIntrinsicKind::StrRtIsNative},
+      {"__str_rt_find", BuiltinIntrinsicKind::StrRtFind},
+      {"__str_rt_count", BuiltinIntrinsicKind::StrRtCount},
+      {"__str_rt_split", BuiltinIntrinsicKind::StrRtSplit},
+      {"__str_rt_join", BuiltinIntrinsicKind::StrRtJoin},
+      {"__str_rt_concat", BuiltinIntrinsicKind::StrRtConcat},
+      {"__str_rt_tolower", BuiltinIntrinsicKind::StrRtToLower},
+      {"__str_rt_toupper", BuiltinIntrinsicKind::StrRtToUpper},
+      {"__str_rt_is_digit", BuiltinIntrinsicKind::StrRtIsDigit},
+      {"__str_rt_is_alpha", BuiltinIntrinsicKind::StrRtIsAlpha},
+      {"__str_rt_is_alnum", BuiltinIntrinsicKind::StrRtIsAlnum},
+      {"__str_rt_is_space", BuiltinIntrinsicKind::StrRtIsSpace},
       {"__hash", BuiltinIntrinsicKind::Hash},
       {"__hashable", BuiltinIntrinsicKind::Hashable},
       {"__thread_spawn", BuiltinIntrinsicKind::ThreadSpawn},
@@ -261,6 +301,170 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     auto* out = builder->CreateInBoundsGEP(i8, paramsLLVM[0], paramsLLVM[1], "cstr.off");
     return cstrValue(out);
   }
+  case BuiltinIntrinsicKind::StrRtIsNative:
+    return std::make_unique<Value>("", types.primitive(BaseType::TY_BOOL, builder->getInt1Ty()),
+                                   builder->getInt1(!targetIsWasm()));
+  case BuiltinIntrinsicKind::StrRtFind:
+  case BuiltinIntrinsicKind::StrRtCount: {
+    expectArgs(4U, "str runtime search expects 4 arguments");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", intTy, builder->getInt64(-1));
+    }
+    const char* rtName =
+        kind == BuiltinIntrinsicKind::StrRtFind ? "__lesma_rt_str_find" : "__lesma_rt_str_count";
+    auto rtFn = runtimeFunction(
+        rtName, builder->getInt64Ty(),
+        {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy(), builder->getInt64Ty()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->setOnlyReadsMemory();
+      fn->setOnlyAccessesArgMemory();
+    }
+    return std::make_unique<Value>(
+        "", intTy,
+        builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3]}));
+  }
+  case BuiltinIntrinsicKind::StrRtSplit: {
+    expectArgs(5U, "__str_rt_split expects 5 arguments");
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", boolTy, builder->getInt1(false));
+    }
+    lesma::Type* strClass = resolveBuiltinStrClass();
+    llvm::Value* strDestroyArg = getRuntimeStrDestroyArg(strClass);
+    auto rtFn = runtimeFunction("__lesma_rt_str_split_into_buf", builder->getInt64Ty(),
+                                {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy(),
+                                 builder->getInt64Ty(), builder->getPtrTy(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+    }
+    llvm::Value* allocatedCount = builder->CreateCall(
+        rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3], strDestroyArg,
+               paramsLLVM[4]});
+    if (emitArcDebug) {
+      builder->CreateCall(getOrCreateArcDebugDeltaFunction(), {allocatedCount});
+    }
+    return std::make_unique<Value>("", boolTy, builder->getInt1(true));
+  }
+  case BuiltinIntrinsicKind::StrRtJoin: {
+    expectArgs(3U, "__str_rt_join expects (__buffer<str>, cstr, int)");
+    lesma::Type* strClass = resolveBuiltinStrClass();
+    getOrCreateLlvmType(strClass);
+    if (targetIsWasm()) {
+      auto out = std::make_unique<Value>("", strClass,
+                                         llvm::ConstantPointerNull::get(builder->getPtrTy()));
+      out->setArcOwnedValue(true);
+      return out;
+    }
+    auto* bufType = paramTypes[0];
+    llvm::Value* dataPtr = emitListDataPtr(bufType, paramsLLVM[0]);
+    llvm::Value* count = emitListLength(bufType, paramsLLVM[0]);
+    llvm::Value* strDestroyArg = getRuntimeStrDestroyArg(strClass);
+    auto rtFn = runtimeFunction("__lesma_rt_str_join", builder->getPtrTy(),
+                                {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy(),
+                                 builder->getInt64Ty(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+    }
+    llvm::Value* joined =
+        builder->CreateCall(rtFn, {dataPtr, count, paramsLLVM[1], paramsLLVM[2], strDestroyArg});
+    emitArcDebugDelta(1, joined, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, joined);
+    out->setArcOwnedValue(true);
+    return out;
+  }
+  case BuiltinIntrinsicKind::StrRtConcat: {
+    expectArgs(4U, "__str_rt_concat expects (cstr, int, cstr, int)");
+    lesma::Type* strClass = resolveBuiltinStrClass();
+    getOrCreateLlvmType(strClass);
+    if (targetIsWasm()) {
+      auto out = std::make_unique<Value>("", strClass,
+                                         llvm::ConstantPointerNull::get(builder->getPtrTy()));
+      out->setArcOwnedValue(true);
+      return out;
+    }
+    llvm::Value* strDestroyArg = getRuntimeStrDestroyArg(strClass);
+    auto rtFn = runtimeFunction("__lesma_rt_str_concat2", builder->getPtrTy(),
+                                {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy(),
+                                 builder->getInt64Ty(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
+                           llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+    }
+    llvm::Value* res = builder->CreateCall(
+        rtFn, {paramsLLVM[0], paramsLLVM[1], paramsLLVM[2], paramsLLVM[3], strDestroyArg});
+    emitArcDebugDelta(1, res, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, res);
+    out->setArcOwnedValue(true);
+    return out;
+  }
+  case BuiltinIntrinsicKind::StrRtToLower:
+  case BuiltinIntrinsicKind::StrRtToUpper: {
+    expectArgs(2U, "str case conversion expects (cstr, int)");
+    lesma::Type* strClass = resolveBuiltinStrClass();
+    getOrCreateLlvmType(strClass);
+    if (targetIsWasm()) {
+      auto out = std::make_unique<Value>("", strClass,
+                                         llvm::ConstantPointerNull::get(builder->getPtrTy()));
+      out->setArcOwnedValue(true);
+      return out;
+    }
+    llvm::Value* strDestroyArg = getRuntimeStrDestroyArg(strClass);
+    const char* rtName = kind == BuiltinIntrinsicKind::StrRtToLower ? "__lesma_rt_str_tolower"
+                                                                    : "__lesma_rt_str_toupper";
+    auto rtFn = runtimeFunction(rtName, builder->getPtrTy(),
+                                {builder->getPtrTy(), builder->getInt64Ty(), builder->getPtrTy()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+      fn->setMemoryEffects(llvm::MemoryEffects::argMemOnly(llvm::ModRefInfo::Ref) |
+                           llvm::MemoryEffects::inaccessibleMemOnly(llvm::ModRefInfo::ModRef));
+    }
+    llvm::Value* res = builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1], strDestroyArg});
+    emitArcDebugDelta(1, res, "[arc] alloc");
+    auto out = std::make_unique<Value>("", strClass, res);
+    out->setArcOwnedValue(true);
+    return out;
+  }
+  case BuiltinIntrinsicKind::StrRtIsDigit:
+  case BuiltinIntrinsicKind::StrRtIsAlpha:
+  case BuiltinIntrinsicKind::StrRtIsAlnum:
+  case BuiltinIntrinsicKind::StrRtIsSpace: {
+    expectArgs(2U, "str classifier expects (cstr, int)");
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+    if (targetIsWasm()) {
+      return std::make_unique<Value>("", boolTy, builder->getInt1(false));
+    }
+    const char* rtName = kind == BuiltinIntrinsicKind::StrRtIsDigit   ? "__lesma_rt_str_is_digit"
+                         : kind == BuiltinIntrinsicKind::StrRtIsAlpha ? "__lesma_rt_str_is_alpha"
+                         : kind == BuiltinIntrinsicKind::StrRtIsAlnum ? "__lesma_rt_str_is_alnum"
+                                                                      : "__lesma_rt_str_is_space";
+    auto rtFn = runtimeFunction(rtName, builder->getInt8Ty(),
+                                {builder->getPtrTy(), builder->getInt64Ty()});
+    if (auto* fn = llvm::dyn_cast<llvm::Function>(rtFn.getCallee());
+        fn != nullptr && !fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::WillReturn);
+      fn->setOnlyReadsMemory();
+      fn->setOnlyAccessesArgMemory();
+    }
+    llvm::Value* byteRes = builder->CreateCall(rtFn, {paramsLLVM[0], paramsLLVM[1]});
+    return std::make_unique<Value>("", boolTy, builder->CreateICmpNE(byteRes, builder->getInt8(0)));
+  }
   case BuiltinIntrinsicKind::BufferNew: {
     auto explicitTypeArgs = node->getExplicitTypeArgs();
     if (explicitTypeArgs.size() != 1U) {
@@ -281,6 +485,40 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
     out->setArcOwnedValue(true);
     return out;
   }
+  case BuiltinIntrinsicKind::BufferZeroed: {
+    expectArgs(1U, "__buffer_zeroed<T>(count) expects 1 argument");
+    auto explicitTypeArgs = node->getExplicitTypeArgs();
+    if (explicitTypeArgs.size() != 1U) {
+      throw CodegenError(node->getSpan(), "__buffer_zeroed<T>(n) expects one type argument");
+    }
+    result = explicitTypeArgs.front()->accept(*this);
+    auto* listType =
+        cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, result->getType()));
+    listType->setDisplayName("__buffer");
+    getOrCreateLlvmType(listType);
+    auto* listStructTy = getOrCreateListStructType(listType);
+    auto* headerSize = builder->getInt64(
+        theModule->getDataLayout().getTypeAllocSize(listStructTy).getFixedValue());
+    auto* listHandle =
+        emitArcAlloc(headerSize, getOrCreateArcDestroyFunction(listType), "buffer.zeroed.header");
+    auto* elemSize = builder->getInt64(getListElementAllocSize(getListStoredElementType(listType)));
+    auto callocFn = runtimeFunction("calloc", builder->getPtrTy(),
+                                    {builder->getInt64Ty(), builder->getInt64Ty()});
+    llvm::Value* dataPtr = builder->CreateCall(callocFn, {paramsLLVM[0], elemSize}, "buffer.zeroed");
+    emitStoreListDataPtr(listType, listHandle, dataPtr);
+    emitStoreListLength(listType, listHandle, paramsLLVM[0]);
+    emitStoreListCapacity(listType, listHandle, paramsLLVM[0]);
+    auto out = std::make_unique<Value>("", listType, listHandle);
+    out->setArcOwnedValue(true);
+    return out;
+  }
+  case BuiltinIntrinsicKind::BufferReserve:
+  case BuiltinIntrinsicKind::BufferSetLen:
+  case BuiltinIntrinsicKind::BufferGetUnchecked:
+  case BuiltinIntrinsicKind::BufferInitUnchecked:
+  case BuiltinIntrinsicKind::BufferSortNumeric:
+  case BuiltinIntrinsicKind::BufferFindNumeric:
+  case BuiltinIntrinsicKind::BufferCountNumeric:
   case BuiltinIntrinsicKind::BufferLen:
   case BuiltinIntrinsicKind::BufferCopy:
   case BuiltinIntrinsicKind::BufferClear:
@@ -304,6 +542,87 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   }
 
   switch (kind) {
+  case BuiltinIntrinsicKind::BufferReserve: {
+    expectArgs(2U, "__buffer_reserve expects buffer and capacity");
+    emitListEnsureCapacity(listType, listHandle, paramsLLVM[1]);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::BufferSetLen: {
+    expectArgs(2U, "__buffer_set_len expects buffer and length");
+    emitStoreListLength(listType, listHandle, paramsLLVM[1]);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::BufferGetUnchecked: {
+    expectArgs(2U, "__buffer_get_unchecked expects buffer and index");
+    auto* elementPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[1]);
+    auto* elemLoad = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
+    elemLoad->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    auto element = std::make_unique<Value>("", listType->getElementType(), elemLoad);
+    if (TypeUtils::isFunctionType(listType->getElementType())) {
+      element->setStoresFuncValuePair(true);
+      element->setCategory(ValueCategory::DIRECT_VALUE);
+    }
+    return element;
+  }
+  case BuiltinIntrinsicKind::BufferInitUnchecked: {
+    expectArgs(3U, "__buffer_init_unchecked expects buffer, index, and value");
+    auto* elementPtr = emitListElementPointerUnchecked(listType, listHandle, paramsLLVM[1]);
+    Value setArg = loweredArg(2U);
+    bool elementOwned = false;
+    auto* storedElement = getListStoredElementValue(result, node->getSpan(), &setArg,
+                                                    listType->getElementType(), elementOwned);
+    if (!elementOwned && TypeUtils::containsArcManagedValue(listType->getElementType())) {
+      emitRetainLoadedValue(listType->getElementType(), storedElement,
+                            setArg.getStoresFuncValuePair());
+    }
+    auto* elemStore = builder->CreateStore(storedElement, elementPtr);
+    elemStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    settleStoredArg(2U, elementOwned);
+    return makeVoidValue();
+  }
+  case BuiltinIntrinsicKind::BufferSortNumeric: {
+    auto* boolTy = types.primitive(BaseType::TY_BOOL, builder->getInt1Ty());
+    lesma::Type* elemTy = listType->getElementType();
+    if (!targetIsWasm() && elemTy != nullptr) {
+      if (elemTy->is(BaseType::TY_INT) && elemTy->isSigned() && elemTy->getIntWidth() == 64U) {
+        auto rtFn = runtimeFunction("__lesma_rt_sort_i64", builder->getVoidTy(),
+                                    {builder->getPtrTy(), builder->getInt64Ty()});
+        builder->CreateCall(rtFn, {emitListDataPtr(listType, listHandle),
+                                   emitListLength(listType, listHandle)});
+        return std::make_unique<Value>("", boolTy, builder->getInt1(true));
+      }
+      if (elemTy->is(BaseType::TY_FLOAT)) {
+        auto rtFn = runtimeFunction("__lesma_rt_sort_f64", builder->getVoidTy(),
+                                    {builder->getPtrTy(), builder->getInt64Ty()});
+        builder->CreateCall(rtFn, {emitListDataPtr(listType, listHandle),
+                                   emitListLength(listType, listHandle)});
+        return std::make_unique<Value>("", boolTy, builder->getInt1(true));
+      }
+    }
+    return std::make_unique<Value>("", boolTy, builder->getInt1(false));
+  }
+  case BuiltinIntrinsicKind::BufferFindNumeric:
+  case BuiltinIntrinsicKind::BufferCountNumeric: {
+    expectArgs(2U, "numeric buffer search expects buffer and value");
+    auto* intTy = types.integer(64, true, builder->getInt64Ty());
+    lesma::Type* elemTy = listType->getElementType();
+    if (!targetIsWasm() && elemTy != nullptr && elemTy->is(BaseType::TY_INT) &&
+        elemTy->isSigned() && elemTy->getIntWidth() == 64U) {
+      const char* rtName = kind == BuiltinIntrinsicKind::BufferFindNumeric
+                               ? "__lesma_rt_find_i64"
+                               : "__lesma_rt_count_i64";
+      auto rtFn = runtimeFunction(rtName, builder->getInt64Ty(),
+                                  {builder->getPtrTy(), builder->getInt64Ty(),
+                                   builder->getInt64Ty()});
+      return std::make_unique<Value>(
+          "", intTy,
+          builder->CreateCall(rtFn, {emitListDataPtr(listType, listHandle),
+                                     emitListLength(listType, listHandle), paramsLLVM[1]}));
+    }
+    return std::make_unique<Value>(
+        "", intTy,
+        builder->getInt64(kind == BuiltinIntrinsicKind::BufferFindNumeric ? -2 : -1));
+  }
   case BuiltinIntrinsicKind::BufferLen: {
     auto* lenTy = types.integer(64, true, builder->getInt64Ty());
     return std::make_unique<Value>("", lenTy, emitListLength(listType, listHandle));
@@ -334,7 +653,8 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
       emitRetainLoadedValue(listType->getElementType(), storedElement,
                             pushedArg.getStoresFuncValuePair());
     }
-    builder->CreateStore(storedElement, elementPtr);
+    auto* elemStore = builder->CreateStore(storedElement, elementPtr);
+    elemStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     emitStoreListLength(listType, listHandle, nextLength);
     settleStoredArg(1U, elementOwned);
     return makeVoidValue();
@@ -342,9 +662,9 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
   case BuiltinIntrinsicKind::BufferGet: {
     expectArgs(2U, "__buffer_get expects buffer and index");
     auto* elementPtr = emitListElementPointer(node->getSpan(), listType, listHandle, paramsLLVM[1]);
-    auto element = std::make_unique<Value>(
-        "", listType->getElementType(),
-        builder->CreateLoad(getListStoredElementType(listType), elementPtr));
+    auto* elemLoad = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
+    elemLoad->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
+    auto element = std::make_unique<Value>("", listType->getElementType(), elemLoad);
     if (TypeUtils::isFunctionType(listType->getElementType())) {
       element->setStoresFuncValuePair(true); // the stored closure pair (getListStoredElementType)
       element->setCategory(ValueCategory::DIRECT_VALUE);
@@ -364,10 +684,12 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
                               setArg.getStoresFuncValuePair());
       }
       auto* oldElement = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
+      oldElement->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
       emitReleaseLoadedValue(listType->getElementType(), oldElement,
                              TypeUtils::isFunctionType(listType->getElementType()));
     }
-    builder->CreateStore(storedElement, elementPtr);
+    auto* elemStore = builder->CreateStore(storedElement, elementPtr);
+    elemStore->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     settleStoredArg(2U, elementOwned);
     return makeVoidValue();
   }
@@ -410,6 +732,7 @@ auto Codegen::genListIntrinsicCall(std::unique_ptr<lesma::Value>& result, const 
         builder->CreateGEP(getListStoredElementType(listType),
                            emitListDataPtr(listType, listHandle), newLength, "list.pop.ptr");
     auto* poppedValue = builder->CreateLoad(getListStoredElementType(listType), elementPtr);
+    poppedValue->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
     emitStoreListLength(listType, listHandle, newLength);
     Value popped("", listType->getElementType(), poppedValue);
     if (TypeUtils::isFunctionType(listType->getElementType())) {

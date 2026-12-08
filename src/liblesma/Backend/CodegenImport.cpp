@@ -160,35 +160,27 @@ auto Codegen::exposeImportedSymbols(llvm::SMRange /*span*/, SymbolTable* importe
     }
 
     auto* fTy = llvm::cast<FunctionType>(sym->getType()->getLlvmType());
-    auto name = sym->getName();
-    std::vector<lesma::Type*> paramTypes;
-    for (auto* field : sym->getType()->getFields()) {
-      paramTypes.push_back(field->type);
-    }
-
-    Value* funcSymbol =
-        importedScope->lookupFunction(name, paramTypes, FunctionLookupKind::VALUE, nullptr, nullptr,
-                                      sym->getType()->getGenericParams().size());
-    // The lookup can match another function with this name and parameters (a free `twice(n: int)`
-    // for the static `Vec.twice(n: int)`): describe the symbol being exposed, not that one.
-    if (funcSymbol != nullptr && funcSymbol->getMangledName() != sym->getMangledName()) {
-      funcSymbol = sym;
-    }
     const bool isMethodSym = MangleUtils::isMethod(sym->getMangledName());
     bool methodClassImported = true;
     if (isMethodSym && !importAll && importToScope) {
       methodClassImported =
           findImportedName(importedNames, methodClassName(sym->getMangledName())) != nullptr;
     }
-    if (funcSymbol == nullptr || !funcSymbol->isExported() ||
-        (!importAll && !importedByName &&
-         (!isMethodSym || (importToScope && !methodClassImported)))) {
+    if (!importAll && !importedByName &&
+        (!isMethodSym || (importToScope && !methodClassImported))) {
       continue;
     }
-
-    Value* localSymbol =
-        scope->lookupFunction(localName, paramTypes, FunctionLookupKind::VALUE, nullptr, nullptr,
-                              sym->getType()->getGenericParams().size());
+    Value* funcSymbol = sym;
+    Value* localSymbol = nullptr;
+    if (!scope->symbolsNamed(localName).empty()) {
+      std::vector<lesma::Type*> paramTypes;
+      paramTypes.reserve(sym->getType()->getFields().size());
+      for (auto* field : sym->getType()->getFields()) {
+        paramTypes.push_back(field->type);
+      }
+      localSymbol = scope->lookupFunction(localName, paramTypes, FunctionLookupKind::VALUE, nullptr,
+                                          nullptr, sym->getType()->getGenericParams().size());
+    }
     // Reuse only when we are updating the same mangled symbol; lookupFunction(name, params) alone
     // can match the wrong overload when many symbols share a name (e.g. `new`).
     const bool reuseExistingLocal = localSymbol != nullptr &&
@@ -342,8 +334,9 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath,
       }
     } else {
       auto lexer = std::make_unique<Lexer>(sourceManager);
+      lexer->setSkipComments(true);
       timedFile("Lexing", canonicalPath, [&]() -> void { lexer->scanAll(); });
-      parser = std::make_unique<Parser>(lexer->getTokens(), nullptr, sourceManager, fileId,
+      parser = std::make_unique<Parser>(lexer->tokensView(), true, nullptr, sourceManager, fileId,
                                         canonicalPath);
       timedFile("Parsing", canonicalPath, [&]() -> void { parser->parse(); });
       if (parser->getAst() == nullptr) {
@@ -397,16 +390,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath,
         emitArcTrace, BuildProfile::Debug);
     codegen->declarationsOnly = cachedStdlibObjects.has_value();
     timedFile("Compiling", canonicalPath, [&]() -> void { codegen->run(); });
-    // Read after the module's declarations: the IR's named struct types load into the shared
-    // context, and taken first they would push the module's own types to renamed `X.0` structs,
-    // whose names reach mangled symbols the shipped object does not define.
-    if (cachedStdlibObjects.has_value() && programState->programProfile == BuildProfile::Release) {
-      stdlibIr = readStdlibIr(*stdlibObject);
-      if (stdlibIr == nullptr) {
-        throw CodegenError(span, "Cannot read the stdlib's shipped IR {}",
-                           stdlibIrPath(*stdlibObject));
-      }
-    }
+    bool const hasShippedStdlibIr =
+        cachedStdlibObjects.has_value() && programState->programProfile == BuildProfile::Release;
     ImportedSpecializationState importedState = codegen->captureImportedSpecializationState();
     importedSpecializationStates->at(importIdx) = importedState;
     mergeImportedTraitMetadata(importedState);
@@ -481,7 +466,6 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath,
       }
       codegen->linkedImports.clear();
       linkedImports.push_back(std::move(codegen->theModule));
-      codegen->theModule = codegen->initializeModule();
       // A stdlib module without prebuilt objects is linked into the program like any import,
       // unless its objects are being built.
       if (cachedStdlibObjects.has_value() ||
@@ -491,7 +475,8 @@ auto Codegen::compileModule(llvm::SMRange span, const std::string& filepath,
             .objects = cachedStdlibObjects.has_value()
                            ? std::move(*cachedStdlibObjects)
                            : std::vector<std::unique_ptr<llvm::MemoryBuffer>>{},
-            .optimizedIr = std::move(stdlibIr)};
+            .optimizedIr = std::move(stdlibIr),
+            .hasOptimizedIr = hasShippedStdlibIr};
       }
       if (!moduleInitSymbol.empty() && pendingModuleInits != nullptr) {
         pendingModuleInits->push_back(moduleInitSymbol);

@@ -31,13 +31,14 @@ using namespace lesma;
 auto Parser::parseDecorators() -> std::vector<Decorator> {
   std::vector<Decorator> decorators;
   while (check(TokenType::AT)) {
-    Token* atSign = advance();
-    Token* first = consume(TokenType::IDENTIFIER, "Expected a decorator's name after '@'");
+    const Token* atSign = advance();
+    const Token* first = consume(TokenType::IDENTIFIER, "Expected a decorator's name after '@'");
     Decorator decorator;
-    decorator.name = first->lexeme;
+    decorator.name = first->str();
     while (check(TokenType::DOT) && check(TokenType::IDENTIFIER, 1)) {
       advance();
-      decorator.name += "." + advance()->lexeme;
+      decorator.name += ".";
+      decorator.name += advance()->lexeme;
     }
     decorator.nameSpan = llvm::SMRange{first->getStart(), previous()->getEnd()};
     if (check(TokenType::LEFT_PAREN)) {

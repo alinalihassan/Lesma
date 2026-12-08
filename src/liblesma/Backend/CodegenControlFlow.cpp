@@ -302,8 +302,10 @@ auto Codegen::visit(const ForIn* node) -> std::unique_ptr<lesma::Value> {
     builder->CreateCondBr(builder->CreateICmpSLT(idxVal, lenVal), bLoop, bEnd);
 
     emitForInLoopIteration(parentFct, node, savedScope, forBodyScope, bLoop, bInc, [&] {
-      auto* elemPtr = emitListElementPointer(node->getSpan(), listType, listHandle, idxVal);
+      // `idxVal` is strictly in [0, lenVal) from the loop condition check right above.
+      auto* elemPtr = emitListElementPointerUnchecked(listType, listHandle, idxVal);
       auto* elemVal = builder->CreateLoad(getListStoredElementType(listType), elemPtr);
+      elemVal->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListElemTag());
       if (TypeUtils::containsArcManagedValue(loopVar->getType())) {
         llvm::Type* loopStorageTy = loopVar->getStoresFuncValuePair()
                                         ? static_cast<llvm::Type*>(getFuncValuePairLlvmType())

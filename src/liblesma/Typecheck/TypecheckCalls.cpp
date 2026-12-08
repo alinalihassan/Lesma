@@ -292,16 +292,27 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__buffer_push" || functionName == "__buffer_pop" ||
          functionName == "__buffer_clear" || functionName == "__buffer_copy" ||
          functionName == "__buffer_get" || functionName == "__buffer_set" ||
-         functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
-         functionName == "__str_slice" || functionName == "__cstr_offset" ||
-         functionName == "__hash" || functionName == "__hashable" ||
-         functionName == "__thread_spawn" || functionName == "__thread_join" ||
-         functionName == "__thread_detach" || functionName == "__thread_at_exit" ||
-         functionName == "__cpu_count" || functionName == "__coro_resume" ||
-         functionName == "__coro_begin" || functionName == "__coro_await" ||
-         functionName == "__atomic_load" || functionName == "__atomic_store" ||
-         functionName == "__atomic_add" || functionName == "__atomic_cas" ||
-         functionName == "__caller_location" || functionName == "__describe";
+         functionName == "__buffer_reserve" || functionName == "__buffer_zeroed" ||
+         functionName == "__buffer_get_unchecked" || functionName == "__buffer_init_unchecked" ||
+         functionName == "__buffer_set_len" ||
+         functionName == "__buffer_sort_numeric" || functionName == "__buffer_find_numeric" ||
+         functionName == "__buffer_count_numeric" || functionName == "__cstr_byte_at" ||
+         functionName == "__cstr_byte_set" || functionName == "__str_slice" ||
+         functionName == "__cstr_offset" || functionName == "__str_rt_is_native" ||
+         functionName == "__str_rt_find" || functionName == "__str_rt_count" ||
+         functionName == "__str_rt_split" || functionName == "__str_rt_join" ||
+         functionName == "__str_rt_concat" || functionName == "__str_rt_tolower" ||
+         functionName == "__str_rt_toupper" || functionName == "__str_rt_is_digit" ||
+         functionName == "__str_rt_is_alpha" || functionName == "__str_rt_is_alnum" ||
+         functionName == "__str_rt_is_space" || functionName == "__hash" ||
+         functionName == "__hashable" || functionName == "__thread_spawn" ||
+         functionName == "__thread_join" || functionName == "__thread_detach" ||
+         functionName == "__thread_at_exit" || functionName == "__cpu_count" ||
+         functionName == "__coro_resume" || functionName == "__coro_begin" ||
+         functionName == "__coro_await" || functionName == "__atomic_load" ||
+         functionName == "__atomic_store" || functionName == "__atomic_add" ||
+         functionName == "__atomic_cas" || functionName == "__caller_location" ||
+         functionName == "__describe";
 }
 
 auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result,
@@ -478,15 +489,48 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
             "__cstr_offset requires (cstr, int)");
     return yield(cstrType);
   }
-  if (name == "__buffer_new") {
+  if (name == "__str_rt_is_native") {
+    require(argTypes.empty(), "__str_rt_is_native expects no arguments");
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
+  if (name == "__str_rt_find" || name == "__str_rt_count") {
+    require(argTypes.size() == 4U, "{} expects (cstr, int, cstr, int)", name);
+    return yield(types.integer(64, true));
+  }
+  if (name == "__str_rt_split") {
+    require(argTypes.size() == 5U, "__str_rt_split expects (cstr, int, cstr, int, __buffer<str>)");
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
+  if (name == "__str_rt_join") {
+    require(argTypes.size() == 3U, "__str_rt_join expects (__buffer<str>, cstr, int)");
+    return yield(getStdStrType(span));
+  }
+  if (name == "__str_rt_concat") {
+    require(argTypes.size() == 4U, "__str_rt_concat expects (cstr, int, cstr, int)");
+    return yield(getStdStrType(span));
+  }
+  if (name == "__str_rt_tolower" || name == "__str_rt_toupper") {
+    require(argTypes.size() == 2U, "{} expects (cstr, int)", name);
+    return yield(getStdStrType(span));
+  }
+  if (name == "__str_rt_is_digit" || name == "__str_rt_is_alpha" || name == "__str_rt_is_alnum" ||
+      name == "__str_rt_is_space") {
+    require(argTypes.size() == 2U, "{} expects (cstr, int)", name);
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
+  if (name == "__buffer_new" || name == "__buffer_zeroed") {
     Type* elementType = nullptr;
     if (const std::vector<TypeExpr*> typeArgs = node->getExplicitTypeArgs();
         typeArgs.size() == 1U) {
       elementType = resolveType(result, typeArgs.front());
-    } else if (!argTypes.empty()) {
+    } else if (name == "__buffer_new" && !argTypes.empty()) {
       elementType = argTypes.front();
     }
-    require(elementType != nullptr, "__buffer_new<T> requires an explicit element type");
+    require(elementType != nullptr, "{}<T> requires an explicit element type", name);
+    if (name == "__buffer_zeroed") {
+      require(argTypes.size() == 1U && argIs(0, BaseType::TY_INT),
+              "__buffer_zeroed<T> expects (int)");
+    }
     auto* bufferType = cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, elementType));
     bufferType->setDisplayName("__buffer");
     return yield(bufferType);
@@ -495,6 +539,33 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
               argTypes[0]->getElementType() != nullptr,
           "{} requires __buffer<T> as first argument", name);
   Type* const elementType = argTypes[0]->getElementType();
+  if (name == "__buffer_reserve" || name == "__buffer_set_len") {
+    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
+            "{} expects (buffer, int)", name);
+    return yield(voidType);
+  }
+  if (name == "__buffer_get_unchecked") {
+    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
+            "__buffer_get_unchecked expects (buffer, int)");
+    return yield(elementType);
+  }
+  if (name == "__buffer_init_unchecked") {
+    require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT),
+            "__buffer_init_unchecked expects (buffer, int, value)");
+    if (!isAssignableTo(argTypes[2], elementType)) {
+      throw TypeCheckError(span, "Cannot assign type {} into buffer element type {}",
+                           argTypes[2]->toString(), elementType->toString());
+    }
+    return yield(voidType);
+  }
+  if (name == "__buffer_sort_numeric") {
+    require(argTypes.size() == 1U, "__buffer_sort_numeric expects (buffer)");
+    return yield(types.primitive(BaseType::TY_BOOL));
+  }
+  if (name == "__buffer_find_numeric" || name == "__buffer_count_numeric") {
+    require(argTypes.size() == 2U, "{} expects (buffer, value)", name);
+    return yield(types.integer(64, true));
+  }
   if (name == "__buffer_push") {
     require(argTypes.size() == 2U, "{} expects buffer and value", name);
     if (!isAssignableTo(argTypes[1], elementType)) {

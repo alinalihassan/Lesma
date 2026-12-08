@@ -7,6 +7,7 @@
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalVariable.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/MDBuilder.h>
 #include <llvm/Support/Casting.h>
 
 #include "Codegen.h"
@@ -114,21 +115,47 @@ auto Codegen::runtimeFunction(std::string_view name, llvm::Type* returnType,
 }
 
 auto Codegen::emitMalloc(llvm::Value* size, const llvm::Twine& name) -> llvm::Value* {
-  return builder->CreateCall(
-      runtimeFunction(codegen::runtime::MALLOC, builder->getPtrTy(), {builder->getInt64Ty()}),
-      {size}, name);
+  llvm::FunctionCallee callee =
+      runtimeFunction(codegen::runtime::MALLOC, builder->getPtrTy(), {builder->getInt64Ty()});
+  if (auto* fn = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+    if (!fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::getWithAllocKind(
+          theModule->getContext(), llvm::AllocFnKind::Alloc | llvm::AllocFnKind::Uninitialized));
+      fn->addFnAttr(llvm::Attribute::getWithAllocSizeArgs(theModule->getContext(), 0U, std::nullopt));
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+    }
+  }
+  return builder->CreateCall(callee, {size}, name);
 }
 
 auto Codegen::emitRealloc(llvm::Value* ptr, llvm::Value* size, const llvm::Twine& name)
     -> llvm::Value* {
-  return builder->CreateCall(runtimeFunction(codegen::runtime::REALLOC, builder->getPtrTy(),
-                                             {builder->getPtrTy(), builder->getInt64Ty()}),
-                             {ptr, size}, name);
+  llvm::FunctionCallee callee = runtimeFunction(codegen::runtime::REALLOC, builder->getPtrTy(),
+                                                {builder->getPtrTy(), builder->getInt64Ty()});
+  if (auto* fn = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+    if (!fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(llvm::Attribute::getWithAllocKind(theModule->getContext(),
+                                                      llvm::AllocFnKind::Realloc));
+      fn->addFnAttr(llvm::Attribute::getWithAllocSizeArgs(theModule->getContext(), 1U, std::nullopt));
+      fn->addRetAttr(llvm::Attribute::NoAlias);
+    }
+  }
+  return builder->CreateCall(callee, {ptr, size}, name);
 }
 
 auto Codegen::emitFree(llvm::Value* ptr) -> void {
-  builder->CreateCall(
-      runtimeFunction(codegen::runtime::FREE, builder->getVoidTy(), {builder->getPtrTy()}), {ptr});
+  llvm::FunctionCallee callee =
+      runtimeFunction(codegen::runtime::FREE, builder->getVoidTy(), {builder->getPtrTy()});
+  if (auto* fn = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+    if (!fn->hasFnAttribute(llvm::Attribute::NoUnwind)) {
+      fn->addFnAttr(llvm::Attribute::NoUnwind);
+      fn->addFnAttr(
+          llvm::Attribute::getWithAllocKind(theModule->getContext(), llvm::AllocFnKind::Free));
+    }
+  }
+  builder->CreateCall(callee, {ptr});
 }
 
 auto Codegen::memcpyFunction() -> llvm::FunctionCallee {
@@ -888,8 +915,25 @@ auto Codegen::getOrCreateArcDestroyFunction(lesma::Type* type) -> llvm::Function
                                                          slot, "arc.field.load"));
             } else if (type->isBuiltinStringClass() && fieldTy != nullptr &&
                        fieldTy->is(BaseType::TY_STRING)) {
-              emitFreeUnlessNull(builder->CreateLoad(builder->getPtrTy(), slot, "arc.str.raw"),
-                                 "arc.str.free", "arc.str.free.done");
+              // Single-allocation inline strings store bytes immediately after the str payload
+              // (storage == object + sizeof(str)); only separately malloc'd buffers are freed here.
+              llvm::Value* rawBuf = builder->CreateLoad(builder->getPtrTy(), slot, "arc.str.raw");
+              uint64_t const strPayloadSize =
+                  theModule->getDataLayout().getTypeAllocSize(classTy).getFixedValue();
+              llvm::Value* inlineBuf = builder->CreateInBoundsGEP(
+                  builder->getInt8Ty(), object, builder->getInt64(strPayloadSize),
+                  "arc.str.inline");
+              llvm::Value* isNonNull = builder->CreateIsNotNull(rawBuf);
+              llvm::Value* isSeparate = builder->CreateICmpNE(rawBuf, inlineBuf);
+              llvm::Function* parentFn = builder->GetInsertBlock()->getParent();
+              auto* freeBlock = createBlock("arc.str.free", parentFn);
+              auto* doneBlock = createBlock("arc.str.free.done", parentFn);
+              builder->CreateCondBr(builder->CreateAnd(isNonNull, isSeparate), freeBlock,
+                                    doneBlock);
+              builder->SetInsertPoint(freeBlock);
+              emitFree(rawBuf);
+              builder->CreateBr(doneBlock);
+              builder->SetInsertPoint(doneBlock);
             }
           }
         }
@@ -951,9 +995,14 @@ auto Codegen::emitRuntimeStderrMessage(std::string_view message) -> void {
 }
 
 auto Codegen::emitExit(int code) -> void {
-  builder->CreateCall(
-      runtimeFunction(codegen::runtime::EXIT, builder->getVoidTy(), {builder->getInt64Ty()}),
-      {builder->getInt64(code)});
+  llvm::FunctionCallee callee =
+      runtimeFunction(codegen::runtime::EXIT, builder->getVoidTy(), {builder->getInt64Ty()});
+  if (auto* fn = llvm::dyn_cast<llvm::Function>(callee.getCallee())) {
+    fn->addFnAttr(llvm::Attribute::NoReturn);
+    fn->addFnAttr(llvm::Attribute::NoUnwind);
+    fn->addFnAttr(llvm::Attribute::Cold);
+  }
+  builder->CreateCall(callee, {builder->getInt64(code)});
 }
 
 auto Codegen::emitPrintf(std::initializer_list<llvm::Value*> formatAndArgs) -> void {
@@ -1171,43 +1220,150 @@ auto Codegen::emitCallPendingModuleInits() -> void {
   builder->restoreIP(savedIp);
 }
 
+auto Codegen::getTbaaListHeaderTag() -> llvm::MDNode* {
+  if (tbaaListHeaderTag == nullptr) {
+    llvm::MDBuilder mdb(theModule->getContext());
+    llvm::MDNode* root = mdb.createTBAARoot("lesma.tbaa");
+    llvm::MDNode* node = mdb.createTBAAScalarTypeNode("lesma.list.header", root);
+    tbaaListHeaderTag = mdb.createTBAAStructTagNode(node, node, 0);
+  }
+  return tbaaListHeaderTag;
+}
+
+auto Codegen::getTbaaListElemTag() -> llvm::MDNode* {
+  if (tbaaListElemTag == nullptr) {
+    llvm::MDBuilder mdb(theModule->getContext());
+    llvm::MDNode* root = mdb.createTBAARoot("lesma.tbaa");
+    llvm::MDNode* node = mdb.createTBAAScalarTypeNode("lesma.list.elem", root);
+    tbaaListElemTag = mdb.createTBAAStructTagNode(node, node, 0);
+  }
+  return tbaaListElemTag;
+}
+
+auto Codegen::getTbaaArcHeaderTag() -> llvm::MDNode* {
+  if (tbaaArcHeaderTag == nullptr) {
+    llvm::MDBuilder mdb(theModule->getContext());
+    llvm::MDNode* root = mdb.createTBAARoot("lesma.tbaa");
+    llvm::MDNode* node = mdb.createTBAAScalarTypeNode("lesma.arc.header", root);
+    tbaaArcHeaderTag = mdb.createTBAAStructTagNode(node, node, 0);
+  }
+  return tbaaArcHeaderTag;
+}
+
+auto Codegen::getRuntimeStrDestroyArg(lesma::Type* strClass) -> llvm::Value* {
+  // Pass nullptr when ARC debug/trace is off so `LesmaRuntime` can allocate small inline strings
+  // from its lock-free 64-byte slab pool (with `__lesma_rt_str_destroy_slab`). When ARC debug or
+  // trace is active, pass the module's `__lesma_arc_destroy_(struct_str)` so every alloc/free
+  // updates the module's live-object counter.
+  if (!emitArcDebug && !emitArcTrace) {
+    return llvm::ConstantPointerNull::get(builder->getPtrTy());
+  }
+  getOrCreateLlvmType(strClass);
+  return getOrCreateArcDestroyFunction(strClass);
+}
+
+auto Codegen::getOrCreateListGrowHelper() -> llvm::Function* {
+  constexpr llvm::StringRef NAME = "__lesma_list_grow";
+  if (llvm::Function* existing = theModule->getFunction(NAME)) {
+    return existing;
+  }
+  auto* fnTy = llvm::FunctionType::get(
+      builder->getVoidTy(), {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()},
+      false);
+  auto* fn = llvm::Function::Create(fnTy, llvm::GlobalValue::LinkOnceODRLinkage, NAME, *theModule);
+  fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
+  fn->addFnAttr(llvm::Attribute::NoUnwind);
+  fn->addFnAttr(llvm::Attribute::NoInline);
+  fn->addFnAttr(llvm::Attribute::Cold);
+  return emitHelperBody(fn, /*clearDebugLoc=*/true, [&]() -> void {
+    auto* listStructTy = getOrCreateSharedStruct(
+        "lesma.list.raw", {builder->getPtrTy(), builder->getInt64Ty(), builder->getInt64Ty()});
+    llvm::Value* listHandle = fn->getArg(0);
+    llvm::Value* minCapacity = fn->getArg(1);
+    llvm::Value* elementSize = fn->getArg(2);
+    auto* dataSlot = builder->CreateStructGEP(listStructTy, listHandle, 0, "list.data.slot");
+    auto* capSlot = builder->CreateStructGEP(listStructTy, listHandle, 2, "list.cap.slot");
+    auto* curData = builder->CreateLoad(builder->getPtrTy(), dataSlot, "list.data.cur");
+    curData->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+    auto* capacity = builder->CreateLoad(builder->getInt64Ty(), capSlot, "list.cap.cur");
+    capacity->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+    auto* doubledCap = builder->CreateShl(capacity, builder->getInt64(1), "list.cap.doubled");
+    auto* baseCap = builder->CreateSelect(builder->CreateICmpEQ(capacity, builder->getInt64(0)),
+                                          builder->getInt64(8), doubledCap);
+    auto* newCap = builder->CreateSelect(builder->CreateICmpSGE(baseCap, minCapacity), baseCap,
+                                         minCapacity, "list.cap.new");
+    auto* newBytes = builder->CreateMul(newCap, elementSize, "list.grow.bytes");
+    auto* allocBlock = createBlock("alloc", fn);
+    auto* reallocBlock = createBlock("realloc", fn);
+    auto* storeBlock = createBlock("store", fn);
+    builder->CreateCondBr(builder->CreateIsNull(curData), allocBlock, reallocBlock);
+
+    builder->SetInsertPoint(allocBlock);
+    auto* allocatedData = emitMalloc(newBytes, "list.grow.alloc");
+    builder->CreateBr(storeBlock);
+
+    builder->SetInsertPoint(reallocBlock);
+    auto* reallocatedData = emitRealloc(curData, newBytes, "list.grow.realloc");
+    builder->CreateBr(storeBlock);
+
+    builder->SetInsertPoint(storeBlock);
+    auto* newData = builder->CreatePHI(builder->getPtrTy(), 2, "list.grow.result");
+    newData->addIncoming(allocatedData, allocBlock);
+    newData->addIncoming(reallocatedData, reallocBlock);
+    auto* stData = builder->CreateStore(newData, dataSlot);
+    stData->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+    auto* stCap = builder->CreateStore(newCap, capSlot);
+    stCap->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+    builder->CreateRetVoid();
+  });
+}
+
 auto Codegen::emitListLength(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value* {
   auto* structType = getOrCreateListStructType(listType);
   auto* lenPtr = builder->CreateStructGEP(structType, listHandle, 1, "list.len.ptr");
-  return builder->CreateLoad(builder->getInt64Ty(), lenPtr, "list.len");
+  auto* ld = builder->CreateLoad(builder->getInt64Ty(), lenPtr, "list.len");
+  ld->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+  return ld;
 }
 
 auto Codegen::emitListCapacity(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value* {
   auto* structType = getOrCreateListStructType(listType);
   auto* capPtr = builder->CreateStructGEP(structType, listHandle, 2, "list.cap.ptr");
-  return builder->CreateLoad(builder->getInt64Ty(), capPtr, "list.cap");
+  auto* ld = builder->CreateLoad(builder->getInt64Ty(), capPtr, "list.cap");
+  ld->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+  return ld;
 }
 
 auto Codegen::emitListDataPtr(lesma::Type* listType, llvm::Value* listHandle) -> llvm::Value* {
   auto* structType = getOrCreateListStructType(listType);
   auto* dataPtrPtr = builder->CreateStructGEP(structType, listHandle, 0, "list.data.ptr.ptr");
-  return builder->CreateLoad(builder->getPtrTy(), dataPtrPtr, "list.data.ptr");
+  auto* ld = builder->CreateLoad(builder->getPtrTy(), dataPtrPtr, "list.data.ptr");
+  ld->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
+  return ld;
 }
 
 auto Codegen::emitStoreListDataPtr(lesma::Type* listType, llvm::Value* listHandle,
                                    llvm::Value* dataValue) -> void {
   auto* structType = getOrCreateListStructType(listType);
-  builder->CreateStore(dataValue,
-                       builder->CreateStructGEP(structType, listHandle, 0, "list.data.slot"));
+  auto* st = builder->CreateStore(
+      dataValue, builder->CreateStructGEP(structType, listHandle, 0, "list.data.slot"));
+  st->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
 }
 
 auto Codegen::emitStoreListLength(lesma::Type* listType, llvm::Value* listHandle,
                                   llvm::Value* length) -> void {
   auto* structType = getOrCreateListStructType(listType);
-  builder->CreateStore(length,
-                       builder->CreateStructGEP(structType, listHandle, 1, "list.len.slot"));
+  auto* st = builder->CreateStore(
+      length, builder->CreateStructGEP(structType, listHandle, 1, "list.len.slot"));
+  st->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
 }
 
 auto Codegen::emitStoreListCapacity(lesma::Type* listType, llvm::Value* listHandle,
                                     llvm::Value* capacity) -> void {
   auto* structType = getOrCreateListStructType(listType);
-  builder->CreateStore(capacity,
-                       builder->CreateStructGEP(structType, listHandle, 2, "list.cap.slot"));
+  auto* st = builder->CreateStore(
+      capacity, builder->CreateStructGEP(structType, listHandle, 2, "list.cap.slot"));
+  st->setMetadata(llvm::LLVMContext::MD_tbaa, getTbaaListHeaderTag());
 }
 
 auto Codegen::emitListClear(lesma::Type* listType, llvm::Value* listHandle) -> void {
@@ -1222,16 +1378,23 @@ auto Codegen::emitResetList(lesma::Type* listType, llvm::Value* listHandle) -> v
   emitStoreListCapacity(listType, listHandle, builder->getInt64(0));
 }
 
+auto Codegen::emitListElementPointerUnchecked(lesma::Type* listType, llvm::Value* listHandle,
+                                              llvm::Value* index) -> llvm::Value* {
+  auto* dataPtr = emitListDataPtr(listType, listHandle);
+  return builder->CreateInBoundsGEP(getListStoredElementType(listType), dataPtr, index,
+                                    "list.elem.ptr");
+}
+
 auto Codegen::emitListElementPointer(llvm::SMRange /*span*/, lesma::Type* listType,
                                      llvm::Value* listHandle, llvm::Value* index) -> llvm::Value* {
-  // Bounds check: 0 <= index < length, else a runtime error.
+  // Bounds check: single unsigned comparison (index <u length) checks 0 <= index < length when
+  // length >= 0.
   llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
   auto* okBlock = createBlock("list.bounds.ok", parentFunction);
   auto* failBlock = createBlock("list.bounds.fail", parentFunction);
   auto* length = emitListLength(listType, listHandle);
-  auto* nonNegative = builder->CreateICmpSGE(index, builder->getInt64(0));
-  auto* inRange = builder->CreateICmpSLT(index, length);
-  builder->CreateCondBr(builder->CreateLogicalAnd(nonNegative, inRange), okBlock, failBlock);
+  auto* inRange = builder->CreateICmpULT(index, length);
+  builder->CreateCondBr(inRange, okBlock, failBlock);
 
   builder->SetInsertPoint(failBlock);
   emitRuntimeStderrMessage("Index out of range\n");
@@ -1239,52 +1402,27 @@ auto Codegen::emitListElementPointer(llvm::SMRange /*span*/, lesma::Type* listTy
   builder->CreateUnreachable();
 
   builder->SetInsertPoint(okBlock);
-  auto* dataPtr = emitListDataPtr(listType, listHandle);
-  return builder->CreateGEP(getListStoredElementType(listType), dataPtr, index, "list.elem.ptr");
+  return emitListElementPointerUnchecked(listType, listHandle, index);
 }
 
 auto Codegen::emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,
                                      llvm::Value* minCapacity) -> void {
   llvm::Function* parentFunction = builder->GetInsertBlock()->getParent();
-  auto* currentBlock = builder->GetInsertBlock();
   auto* growBlock = createBlock("list.grow", parentFunction);
   auto* doneBlock = createBlock("list.grow.done", parentFunction);
   auto* capacity = emitListCapacity(listType, listHandle);
-  auto* currentData = emitListDataPtr(listType, listHandle);
-  builder->CreateCondBr(builder->CreateICmpSGE(capacity, minCapacity), doneBlock, growBlock);
+  auto* br = builder->CreateCondBr(builder->CreateICmpSGE(capacity, minCapacity), doneBlock,
+                                   growBlock);
+  llvm::MDBuilder mdb(theModule->getContext());
+  br->setMetadata(llvm::LLVMContext::MD_prof, mdb.createBranchWeights(1000, 1));
 
   builder->SetInsertPoint(growBlock);
-  auto* doubledCap = builder->CreateMul(capacity, builder->getInt64(2), "list.cap.doubled");
-  auto* baseCap = builder->CreateSelect(builder->CreateICmpEQ(capacity, builder->getInt64(0)),
-                                        builder->getInt64(1), doubledCap);
-  auto* newCap = builder->CreateSelect(builder->CreateICmpSGE(baseCap, minCapacity), baseCap,
-                                       minCapacity, "list.cap.new");
   auto* elementSize =
       builder->getInt64(getListElementAllocSize(getListStoredElementType(listType)));
-  auto* newBytes = builder->CreateMul(newCap, elementSize, "list.grow.bytes");
-  auto* allocBlock = createBlock("list.grow.alloc", parentFunction);
-  auto* reallocBlock = createBlock("list.grow.realloc", parentFunction);
-  builder->CreateCondBr(builder->CreateIsNull(currentData), allocBlock, reallocBlock);
-
-  builder->SetInsertPoint(allocBlock);
-  auto* allocatedData = emitMalloc(newBytes, "list.grow.alloc");
-  builder->CreateBr(doneBlock);
-
-  builder->SetInsertPoint(reallocBlock);
-  auto* reallocatedData = emitRealloc(currentData, newBytes, "list.grow.realloc");
+  builder->CreateCall(getOrCreateListGrowHelper(), {listHandle, minCapacity, elementSize});
   builder->CreateBr(doneBlock);
 
   builder->SetInsertPoint(doneBlock);
-  auto* newData = builder->CreatePHI(builder->getPtrTy(), 3, "list.grow.result");
-  auto* finalCapacity = builder->CreatePHI(builder->getInt64Ty(), 3, "list.grow.capacity");
-  newData->addIncoming(currentData, currentBlock);
-  newData->addIncoming(allocatedData, allocBlock);
-  newData->addIncoming(reallocatedData, reallocBlock);
-  finalCapacity->addIncoming(capacity, currentBlock);
-  finalCapacity->addIncoming(newCap, allocBlock);
-  finalCapacity->addIncoming(newCap, reallocBlock);
-  emitStoreListDataPtr(listType, listHandle, newData);
-  emitStoreListCapacity(listType, listHandle, finalCapacity);
 }
 
 auto Codegen::emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Type* listType,

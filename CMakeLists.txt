@@ -144,6 +144,9 @@ endif ()
 # External dependencies
 find_package(fmt CONFIG REQUIRED)
 find_package(nameof CONFIG REQUIRED)
+if (NOT EMSCRIPTEN)
+  find_package(hwy CONFIG REQUIRED)
+endif ()
 find_path(PLF_NANOTIMER_INCLUDE_DIRS "plf_nanotimer.h")
 
 # Directories
@@ -268,6 +271,7 @@ set(COMMON_SOURCES
   src/liblesma/Backend/CodegenImport.cpp
   src/liblesma/Backend/CodegenPipeline.cpp
   src/liblesma/Backend/CodegenObjects.cpp
+  src/liblesma/Backend/LesmaArcOptPass.cpp
   src/liblesma/Backend/CodegenBufferHelpers.cpp
   src/liblesma/Backend/CodegenTypesTraits.cpp
   src/liblesma/Backend/CodegenSpecialize.cpp
@@ -303,6 +307,9 @@ if (LESMA_LLD_SHIM)
   set(COMMON_LIBS ${LLVM_LIBS} fmt::fmt nameof::nameof ${CMAKE_DL_LIBS})
 else ()
   set(COMMON_LIBS ${LLVM_LIBS} ${LLD_LIBS} fmt::fmt nameof::nameof)
+endif ()
+if (NOT EMSCRIPTEN)
+  list(APPEND COMMON_LIBS hwy::hwy)
 endif ()
 set(COMMON_INCLUDE ${PLF_NANOTIMER_INCLUDE_DIRS})
 
@@ -349,8 +356,24 @@ add_custom_command(
   DEPENDS ${STDLIB_SOURCES} ${ROOT_DIR}/cmake/EmbedStdlib.cmake
   COMMENT "Embedding the Lesma stdlib"
   VERBATIM)
+if (NOT EMSCRIPTEN)
+  # Highway-accelerated Lesma runtime library (pure C-ABI, no C++ exceptions/RTTI, linked into both
+  # the JIT compiler process and AOT-compiled executables via lesma-runtime/liblesma_rt.a).
+  add_library(lesma_rt STATIC src/runtime/LesmaRuntime.cpp)
+  target_link_libraries(lesma_rt PRIVATE hwy::hwy)
+  target_compile_options(lesma_rt PRIVATE -O3 -fno-exceptions -fno-rtti -fno-stack-protector -fno-sanitize=all)
+  set_target_properties(lesma_rt PROPERTIES ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lesma-runtime")
+  if (LESMA_BUILD_DIST)
+    install(TARGETS lesma_rt ARCHIVE DESTINATION lib/lesma/runtime)
+  endif ()
+endif ()
+
 add_library(${LIB_NAME} ${COMMON_SOURCES} ${EMBEDDED_STDLIB_CPP})
 target_link_libraries(${LIB_NAME} ${COMMON_LIBS})
+if (NOT EMSCRIPTEN)
+  target_link_libraries(${LIB_NAME} lesma_rt)
+  target_compile_definitions(${LIB_NAME} PUBLIC LESMA_HAS_HIGHWAY=1)
+endif ()
 # Package archives are .tar.gz: zlib, static from vcpkg (libgit2 links it already). Not in the
 # compiler for the web, which cannot download packages.
 if (NOT EMSCRIPTEN)

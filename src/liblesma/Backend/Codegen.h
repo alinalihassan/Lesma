@@ -158,6 +158,7 @@ struct CodegenProgramState {
     context.withContextDo([](LLVMContext* ctx) -> void { ctx->setDiscardValueNames(true); });
   }
   ThreadSafeContext context;
+  std::unique_ptr<llvm::TargetMachine> targetMachine;
   std::unique_ptr<LLJIT> jit;
   /// Mangled per-import init symbols. The JIT runs them from \c prepareJit; compiled executables
   /// call them at the start of the main module's \c main.
@@ -186,6 +187,7 @@ struct CodegenProgramState {
     std::string path;
     std::vector<std::unique_ptr<llvm::MemoryBuffer>> objects;
     std::unique_ptr<llvm::Module> optimizedIr;
+    bool hasOptimizedIr = false;
   };
   std::unordered_map<const llvm::Module*, StdlibObject> stdlibObjects;
   /// Directory of the stdlib's objects, empty when they are not used: set by the main module's
@@ -302,7 +304,7 @@ private:
   LLJIT* theJit = nullptr;
   std::vector<std::string>* pendingModuleInits = nullptr;
   std::vector<std::string>* pendingModuleFinis = nullptr;
-  std::unique_ptr<llvm::TargetMachine> targetMachine;
+  llvm::TargetMachine* targetMachine = nullptr;
   std::unique_ptr<Parser> parser;
   std::shared_ptr<SourceMgr> sourceManager;
   Timer* performanceTimer = nullptr;
@@ -443,6 +445,9 @@ private:
   MainFnTy* mainFuncAddress = nullptr;
   Value* selfSymbol = nullptr;
   llvm::StructType* arcHeaderLlvmType = nullptr;
+  llvm::MDNode* tbaaListHeaderTag = nullptr;
+  llvm::MDNode* tbaaListElemTag = nullptr;
+  llvm::MDNode* tbaaArcHeaderTag = nullptr;
   llvm::Function* arcDebugDeltaFn = nullptr;
   llvm::Function* arcDebugReportFn = nullptr;
   llvm::Function* arcDebugCleanupBeginFn = nullptr;
@@ -1758,6 +1763,13 @@ protected:
   auto emitResetList(lesma::Type* listType, llvm::Value* listHandle) -> void;
   auto emitListElementPointer(llvm::SMRange span, lesma::Type* listType, llvm::Value* listHandle,
                               llvm::Value* index) -> llvm::Value*;
+  auto emitListElementPointerUnchecked(lesma::Type* listType, llvm::Value* listHandle,
+                                       llvm::Value* index) -> llvm::Value*;
+  auto getTbaaListHeaderTag() -> llvm::MDNode*;
+  auto getTbaaListElemTag() -> llvm::MDNode*;
+  auto getTbaaArcHeaderTag() -> llvm::MDNode*;
+  auto getOrCreateListGrowHelper() -> llvm::Function*;
+  auto getRuntimeStrDestroyArg(lesma::Type* strClass) -> llvm::Value*;
   auto emitListEnsureCapacity(lesma::Type* listType, llvm::Value* listHandle,
                               llvm::Value* minCapacity) -> void;
   auto emitListDeepCopy(std::unique_ptr<lesma::Value>& result, lesma::Type* listType,

@@ -1,0 +1,597 @@
+#include "LesmaArcOptPass.h"
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include <llvm/ADT/DenseMap.h>
+#include <llvm/ADT/DenseSet.h>
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Analysis/LoopInfo.h>
+#include <llvm/IR/Constants.h>
+#include <llvm/IR/DataLayout.h>
+#include <llvm/IR/Dominators.h>
+#include <llvm/IR/Function.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Instructions.h>
+#include <llvm/IR/IntrinsicInst.h>
+#include <llvm/IR/MDBuilder.h>
+#include <llvm/IR/Metadata.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Value.h>
+#include <llvm/Support/Casting.h>
+#include <llvm/Transforms/Utils/Cloning.h>
+
+using namespace lesma;
+
+namespace {
+
+constexpr uint64_t MAX_STACK_PROMOTE_BYTES = 4096U;
+constexpr int64_t ARC_HEADER_BYTES = 16;
+constexpr int64_t ARC_DESTROY_FN_OFFSET = 8;
+
+/// Check if \p inst is a call to `malloc(constSize)` and return its byte size.
+auto getConstMallocSize(const llvm::Value* v) -> std::optional<uint64_t> {
+  const auto* cb = llvm::dyn_cast_if_present<llvm::CallBase>(v);
+  if (cb == nullptr) {
+    return std::nullopt;
+  }
+  const llvm::Function* callee = cb->getCalledFunction();
+  if (callee == nullptr || callee->getName() != "malloc" || cb->arg_size() != 1U) {
+    return std::nullopt;
+  }
+  const auto* sizeConst = llvm::dyn_cast<llvm::ConstantInt>(cb->getArgOperand(0));
+  if (sizeConst == nullptr || sizeConst->isNegative() || sizeConst->getZExtValue() == 0U) {
+    return std::nullopt;
+  }
+  return sizeConst->getZExtValue();
+}
+
+/// Check if \p cb is a call to `free(ptr)`.
+auto isFreeCall(const llvm::CallBase* cb) -> bool {
+  if (cb == nullptr) {
+    return false;
+  }
+  const llvm::Function* callee = cb->getCalledFunction();
+  return callee != nullptr && callee->getName() == "free" && cb->arg_size() == 1U;
+}
+
+/// Find the unique constant destructor function stored at offset +8 of a `malloc` raw pointer.
+auto findInstalledDestroyFn(llvm::CallBase* mallocCall, const llvm::DataLayout& dl)
+    -> llvm::Function* {
+  llvm::Function* installed = nullptr;
+  llvm::SmallVector<llvm::Value*, 8> worklist{mallocCall};
+  llvm::SmallPtrSet<llvm::Value*, 16> visited{mallocCall};
+
+  while (!worklist.empty()) {
+    llvm::Value* cur = worklist.pop_back_val();
+    for (llvm::User* u : cur->users()) {
+      if (auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(u)) {
+        if (visited.insert(gep).second) {
+          worklist.push_back(gep);
+        }
+        continue;
+      }
+      if (auto* bc = llvm::dyn_cast<llvm::BitCastInst>(u)) {
+        if (visited.insert(bc).second) {
+          worklist.push_back(bc);
+        }
+        continue;
+      }
+      if (auto* si = llvm::dyn_cast<llvm::StoreInst>(u)) {
+        if (si->getPointerOperand() != cur) {
+          continue;
+        }
+        llvm::APInt offset(64, 0, true);
+        const llvm::Value* base =
+            si->getPointerOperand()->stripAndAccumulateConstantOffsets(dl, offset, true);
+        if (base == mallocCall && offset.getSExtValue() == ARC_DESTROY_FN_OFFSET) {
+          auto* fn = llvm::dyn_cast<llvm::Function>(si->getValueOperand());
+          if (fn == nullptr) {
+            return nullptr; // non-constant destructor stored
+          }
+          if (installed != nullptr && installed != fn) {
+            return nullptr; // conflicting destructors
+          }
+          installed = fn;
+        }
+      }
+    }
+  }
+  return installed;
+}
+
+/// Trace an ARC payload pointer back to its underlying `malloc` roots (each at offset +16).
+auto collectArcMallocRoots(llvm::Value* payload, const llvm::DataLayout& dl,
+                           llvm::SmallVectorImpl<llvm::CallBase*>& outRoots) -> bool {
+  llvm::SmallVector<std::pair<llvm::Value*, int64_t>, 8> worklist{{payload, 0}};
+  llvm::SmallPtrSet<llvm::Value*, 16> visited;
+
+  while (!worklist.empty()) {
+    auto [cur, accOffset] = worklist.pop_back_val();
+    llvm::APInt stepOff(64, 0, true);
+    llvm::Value* stripped = cur->stripAndAccumulateConstantOffsets(dl, stepOff, true);
+    int64_t const totalOff = accOffset + stepOff.getSExtValue();
+
+    if (llvm::isa<llvm::ConstantPointerNull>(stripped) || llvm::isa<llvm::UndefValue>(stripped)) {
+      continue; // null cannot reach destroy block
+    }
+    if (!visited.insert(stripped).second) {
+      continue;
+    }
+    if (auto* cb = llvm::dyn_cast<llvm::CallBase>(stripped)) {
+      if (getConstMallocSize(cb).has_value() && totalOff == ARC_HEADER_BYTES) {
+        outRoots.push_back(cb);
+        continue;
+      }
+      return false;
+    }
+    if (auto* phi = llvm::dyn_cast<llvm::PHINode>(stripped)) {
+      for (llvm::Value* inc : phi->incoming_values()) {
+        worklist.emplace_back(inc, totalOff);
+      }
+      continue;
+    }
+    if (auto* sel = llvm::dyn_cast<llvm::SelectInst>(stripped)) {
+      worklist.emplace_back(sel->getTrueValue(), totalOff);
+      worklist.emplace_back(sel->getFalseValue(), totalOff);
+      continue;
+    }
+    return false;
+  }
+  return !outRoots.empty();
+}
+
+/// Step 1: Devirtualize indirect calls to ARC destructors loaded from `payload - 8`.
+auto devirtualizeArcDestructors(llvm::Function& fn, const llvm::DataLayout& dl) -> bool {
+  bool changed = false;
+  llvm::SmallVector<llvm::CallBase*, 8> directDestroyCalls;
+
+  for (llvm::BasicBlock& bb : fn) {
+    for (llvm::Instruction& inst : bb) {
+      auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst);
+      if (cb == nullptr || !cb->isIndirectCall() || cb->arg_size() != 1U) {
+        continue;
+      }
+      auto* loadFn = llvm::dyn_cast<llvm::LoadInst>(cb->getCalledOperand());
+      if (loadFn == nullptr) {
+        continue;
+      }
+      llvm::Value* payload = cb->getArgOperand(0);
+      llvm::APInt loadOff(64, 0, true);
+      llvm::Value* loadBase =
+          loadFn->getPointerOperand()->stripAndAccumulateConstantOffsets(dl, loadOff, true);
+      llvm::APInt argOff(64, 0, true);
+      llvm::Value* argBase = payload->stripAndAccumulateConstantOffsets(dl, argOff, true);
+      if (loadBase != argBase || (loadOff.getSExtValue() - argOff.getSExtValue()) != -8) {
+        continue;
+      }
+
+      llvm::SmallVector<llvm::CallBase*, 4> roots;
+      if (!collectArcMallocRoots(payload, dl, roots)) {
+        continue;
+      }
+      llvm::Function* commonDestroy = nullptr;
+      bool ok = true;
+      for (llvm::CallBase* root : roots) {
+        llvm::Function* d = findInstalledDestroyFn(root, dl);
+        if (d == nullptr || (commonDestroy != nullptr && commonDestroy != d)) {
+          ok = false;
+          break;
+        }
+        commonDestroy = d;
+      }
+      if (!ok || commonDestroy == nullptr) {
+        continue;
+      }
+      cb->setCalledOperand(commonDestroy);
+      directDestroyCalls.push_back(cb);
+      changed = true;
+    }
+  }
+
+  // Inline trivial direct ARC destructors (e.g. plain classes whose destructor is just `free`).
+  for (llvm::CallBase* cb : directDestroyCalls) {
+    llvm::Function* callee = cb->getCalledFunction();
+    if (callee != nullptr && !callee->isDeclaration() && callee->getInstructionCount() <= 16U) {
+      llvm::InlineFunctionInfo ifi;
+      llvm::InlineFunction(*cb, ifi);
+    }
+  }
+  return changed;
+}
+
+/// Step 2: Promote non-escaping constant-size `malloc`/`free` components (including loop-carried
+/// single-PHI components via ping-pong stack slots) to stack `alloca`s.
+auto promoteNonEscapingAllocs(llvm::Function& fn, const llvm::DataLayout& dl) -> bool {
+  llvm::SmallVector<llvm::CallBase*, 8> allMallocs;
+  for (llvm::BasicBlock& bb : fn) {
+    for (llvm::Instruction& inst : bb) {
+      if (auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst)) {
+        if (auto sz = getConstMallocSize(cb); sz.has_value() && *sz <= MAX_STACK_PROMOTE_BYTES) {
+          allMallocs.push_back(cb);
+        }
+      }
+    }
+  }
+  if (allMallocs.empty()) {
+    return false;
+  }
+
+  llvm::DominatorTree dt(fn);
+  llvm::LoopInfo li(dt);
+
+  bool changed = false;
+  llvm::SmallPtrSet<llvm::CallBase*, 16> processedMallocs;
+
+  for (llvm::CallBase* seed : allMallocs) {
+    if (processedMallocs.contains(seed)) {
+      continue;
+    }
+
+    // Discover the closed connected component of values (mallocs, GEPs, PHIs, Selects) and check
+    // escape conditions simultaneously.
+    llvm::SmallPtrSet<llvm::Value*, 32> compValues;
+    llvm::SmallVector<llvm::Value*, 32> worklist;
+    llvm::SmallPtrSet<llvm::CallBase*, 8> compMallocs;
+    llvm::SmallPtrSet<llvm::CallBase*, 8> compFrees;
+    llvm::SmallPtrSet<llvm::CallInst*, 8> compCalls;
+    llvm::SmallVector<llvm::PHINode*, 4> loopCarriedPhis;
+    llvm::SmallPtrSet<llvm::PHINode*, 8> seenLoopPhis;
+    llvm::DenseMap<llvm::Value*, int64_t> offsetFromRaw;
+
+    auto addValue = [&](llvm::Value* v, int64_t off) -> bool {
+      if (auto it = offsetFromRaw.find(v); it != offsetFromRaw.end()) {
+        return it->second == off; // consistent offset required
+      }
+      offsetFromRaw[v] = off;
+      compValues.insert(v);
+      worklist.push_back(v);
+      return true;
+    };
+
+    addValue(seed, 0);
+    compMallocs.insert(seed);
+    bool escapes = false;
+
+    while (!worklist.empty() && !escapes) {
+      llvm::Value* cur = worklist.pop_back_val();
+      const int64_t curOff = offsetFromRaw[cur];
+
+      for (llvm::Use& use : cur->uses()) {
+        llvm::User* user = use.getUser();
+        if (auto* load = llvm::dyn_cast<llvm::LoadInst>(user)) {
+          if (load->isVolatile() || load->isAtomic()) {
+            escapes = true;
+            break;
+          }
+          continue;
+        }
+        if (auto* store = llvm::dyn_cast<llvm::StoreInst>(user)) {
+          // Only storing INTO the object is safe; storing the object's address elsewhere escapes.
+          if (store->getPointerOperand() != cur || store->getValueOperand() == cur ||
+              store->isVolatile() || store->isAtomic()) {
+            escapes = true;
+            break;
+          }
+          continue;
+        }
+        if (auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
+          if (gep->getPointerOperand() != cur) {
+            escapes = true;
+            break;
+          }
+          llvm::APInt step(64, 0, true);
+          if (!gep->accumulateConstantOffset(dl, step)) {
+            escapes = true;
+            break;
+          }
+          if (!addValue(gep, curOff + step.getSExtValue())) {
+            escapes = true;
+            break;
+          }
+          continue;
+        }
+        if (auto* bc = llvm::dyn_cast<llvm::BitCastInst>(user)) {
+          if (!addValue(bc, curOff)) {
+            escapes = true;
+            break;
+          }
+          continue;
+        }
+        if (auto* icmp = llvm::dyn_cast<llvm::ICmpInst>(user)) {
+          // Pointer comparison (e.g., null check) does not escape.
+          (void) icmp;
+          continue;
+        }
+        if (auto* mem = llvm::dyn_cast<llvm::MemIntrinsic>(user)) {
+          // memset/memcpy/memmove on the object's own memory does not escape its address.
+          // Must clear `tail` when promoting malloc -> alloca, since LLVM's `tail` forbids
+          // accessing caller allocas!
+          compCalls.insert(mem);
+          continue;
+        }
+        if (auto* phi = llvm::dyn_cast<llvm::PHINode>(user)) {
+          if (!addValue(phi, curOff)) {
+            escapes = true;
+            break;
+          }
+          // Pull in all other incoming values of this PHI to ensure the component is closed.
+          for (unsigned i = 0; i < phi->getNumIncomingValues(); ++i) {
+            llvm::Value* inc = phi->getIncomingValue(i);
+            if (llvm::isa<llvm::ConstantPointerNull>(inc) || llvm::isa<llvm::UndefValue>(inc)) {
+              continue;
+            }
+            if (compValues.contains(inc)) {
+              if (offsetFromRaw[inc] != curOff) {
+                escapes = true;
+                break;
+              }
+              continue;
+            }
+            // Strip constant GEP back to root to see if it's another malloc or PHI/Select.
+            llvm::APInt incOff(64, 0, true);
+            llvm::Value* root = inc->stripAndAccumulateConstantOffsets(dl, incOff, true);
+            if (auto sz = getConstMallocSize(root);
+                sz.has_value() && *sz <= MAX_STACK_PROMOTE_BYTES) {
+              auto* mcb = llvm::cast<llvm::CallBase>(root);
+              if (incOff.getSExtValue() != curOff) {
+                escapes = true;
+                break;
+              }
+              compMallocs.insert(mcb);
+              if (!addValue(mcb, 0)) {
+                escapes = true;
+                break;
+              }
+            } else if (llvm::isa<llvm::PHINode>(root) || llvm::isa<llvm::SelectInst>(root)) {
+              if (!addValue(root, curOff - incOff.getSExtValue())) {
+                escapes = true;
+                break;
+              }
+            } else {
+              escapes = true;
+              break;
+            }
+          }
+          if (!escapes && li.isLoopHeader(phi->getParent())) {
+            llvm::Loop* loop = li.getLoopFor(phi->getParent());
+            bool hasBackedge = false;
+            for (unsigned i = 0; i < phi->getNumIncomingValues(); ++i) {
+              if (loop != nullptr && loop->contains(phi->getIncomingBlock(i))) {
+                hasBackedge = true;
+                break;
+              }
+            }
+            if (hasBackedge && seenLoopPhis.insert(phi).second) {
+              loopCarriedPhis.push_back(phi);
+            }
+          }
+          continue;
+        }
+        if (auto* sel = llvm::dyn_cast<llvm::SelectInst>(user)) {
+          if (use.getOperandNo() == 0U) {
+            escapes = true;
+            break;
+          }
+          if (!addValue(sel, curOff)) {
+            escapes = true;
+            break;
+          }
+          for (llvm::Value* arm : {sel->getTrueValue(), sel->getFalseValue()}) {
+            if (llvm::isa<llvm::ConstantPointerNull>(arm) || llvm::isa<llvm::UndefValue>(arm) ||
+                compValues.contains(arm)) {
+              continue;
+            }
+            llvm::APInt armOff(64, 0, true);
+            llvm::Value* root = arm->stripAndAccumulateConstantOffsets(dl, armOff, true);
+            if (auto sz = getConstMallocSize(root);
+                sz.has_value() && *sz <= MAX_STACK_PROMOTE_BYTES &&
+                armOff.getSExtValue() == curOff) {
+              auto* mcb = llvm::cast<llvm::CallBase>(root);
+              compMallocs.insert(mcb);
+              if (!addValue(mcb, 0)) {
+                escapes = true;
+                break;
+              }
+            } else {
+              escapes = true;
+              break;
+            }
+          }
+          continue;
+        }
+        if (auto* cb = llvm::dyn_cast<llvm::CallBase>(user)) {
+          if (isFreeCall(cb) && curOff == 0) {
+            compFrees.insert(cb);
+            continue;
+          }
+          if (auto* intr = llvm::dyn_cast<llvm::IntrinsicInst>(cb)) {
+            if (intr->isLifetimeStartOrEnd()) {
+              compCalls.insert(intr);
+              continue;
+            }
+          }
+          escapes = true;
+          break;
+        }
+        escapes = true;
+        break;
+      }
+    }
+
+    for (llvm::CallBase* m : compMallocs) {
+      processedMallocs.insert(m);
+    }
+    if (escapes || compMallocs.empty()) {
+      continue;
+    }
+
+    // Compute maximum byte size across the component.
+    uint64_t maxSize = 0U;
+    for (llvm::CallBase* m : compMallocs) {
+      maxSize = std::max(maxSize, *getConstMallocSize(m));
+    }
+
+    llvm::BasicBlock& entryBB = fn.getEntryBlock();
+    llvm::IRBuilder<> entryBuilder(&entryBB, entryBB.getFirstInsertionPt());
+    auto* byteArrayTy = llvm::ArrayType::get(entryBuilder.getInt8Ty(), maxSize);
+
+    if (loopCarriedPhis.empty()) {
+      // Case A: Non-loop-carried allocations: promote each malloc directly to a stack alloca.
+      for (llvm::CallInst* ci : compCalls) {
+        ci->setTailCallKind(llvm::CallInst::TCK_None);
+      }
+      for (llvm::CallBase* m : compMallocs) {
+        auto* slot = entryBuilder.CreateAlloca(byteArrayTy, nullptr, "arc.stack");
+        slot->setAlignment(llvm::Align(8));
+        m->replaceAllUsesWith(slot);
+        m->eraseFromParent();
+      }
+      for (llvm::CallBase* f : compFrees) {
+        f->eraseFromParent();
+      }
+      changed = true;
+      continue;
+    }
+
+    if (loopCarriedPhis.size() == 1U) {
+      // Case B: Single loop-carried PHI (e.g. `acc = acc.add(Point(1, 2))`).
+      // Promote using 2 ping-pong stack slots when at most 1 malloc inside the loop feeds the
+      // loop backedge (guarantees at most 2 live objects simultaneously, so zero aliasing!).
+      llvm::PHINode* loopPhi = loopCarriedPhis.front();
+      llvm::Loop* loop = li.getLoopFor(loopPhi->getParent());
+      if (loop == nullptr) {
+        continue;
+      }
+      llvm::SmallVector<llvm::CallBase*, 4> inLoopMallocs;
+      llvm::SmallVector<llvm::CallBase*, 4> outLoopMallocs;
+      for (llvm::CallBase* m : compMallocs) {
+        if (loop->contains(m->getParent())) {
+          inLoopMallocs.push_back(m);
+        } else {
+          outLoopMallocs.push_back(m);
+        }
+      }
+      if (inLoopMallocs.size() != 1U) {
+        continue;
+      }
+      llvm::CallBase* loopMalloc = inLoopMallocs.front();
+      // Verify the loop-carried PHI dominates the loop malloc so we can inspect which slot is
+      // currently live in loopPhi.
+      if (!dt.dominates(loopPhi, loopMalloc)) {
+        continue;
+      }
+
+      for (llvm::CallInst* ci : compCalls) {
+        ci->setTailCallKind(llvm::CallInst::TCK_None);
+      }
+      auto* slot0 = entryBuilder.CreateAlloca(byteArrayTy, nullptr, "arc.pingpong.0");
+      slot0->setAlignment(llvm::Align(8));
+      auto* slot1 = entryBuilder.CreateAlloca(byteArrayTy, nullptr, "arc.pingpong.1");
+      slot1->setAlignment(llvm::Align(8));
+
+      for (llvm::CallBase* m : outLoopMallocs) {
+        m->replaceAllUsesWith(slot0);
+        m->eraseFromParent();
+      }
+
+      // Check whether every backedge of loopPhi comes unconditionally from loopMalloc
+      // (and every entry edge from outside the loop comes from outLoopMallocs / slot0).
+      // When so, slot0 and slot1 alternate strictly every iteration, so an `i1` toggle PHI
+      // (`xor %t, true`) simplifies to a constant after 2x loop unrolling, letting SROA
+      // completely scalarize both stack slots into pure CPU registers!
+      bool strictAlternation = true;
+      for (unsigned i = 0; i < loopPhi->getNumIncomingValues(); ++i) {
+        llvm::BasicBlock* pred = loopPhi->getIncomingBlock(i);
+        llvm::Value* inc = loopPhi->getIncomingValue(i);
+        llvm::APInt off(64, 0, true);
+        llvm::Value* root = inc->stripAndAccumulateConstantOffsets(dl, off, true);
+        if (loop->contains(pred)) {
+          if (root != loopMalloc) {
+            strictAlternation = false;
+            break;
+          }
+        } else {
+          if (root != slot0 && !llvm::isa<llvm::ConstantPointerNull>(root) &&
+              !llvm::isa<llvm::UndefValue>(root)) {
+            strictAlternation = false;
+            break;
+          }
+        }
+      }
+
+      llvm::IRBuilder<> atMalloc(loopMalloc);
+      llvm::Value* nextSlot = nullptr;
+      if (strictAlternation) {
+        auto* i1Ty = llvm::Type::getInt1Ty(fn.getContext());
+        auto* togglePhi = llvm::PHINode::Create(i1Ty, loopPhi->getNumIncomingValues(),
+                                                "arc.pp.toggle", loopPhi->getIterator());
+        llvm::Value* toggleNext = atMalloc.CreateXor(togglePhi, atMalloc.getTrue(),
+                                                     "arc.pp.toggle.next");
+        for (unsigned i = 0; i < loopPhi->getNumIncomingValues(); ++i) {
+          llvm::BasicBlock* pred = loopPhi->getIncomingBlock(i);
+          togglePhi->addIncoming(loop->contains(pred) ? toggleNext
+                                                      : static_cast<llvm::Value*>(atMalloc.getFalse()),
+                                 pred);
+        }
+        nextSlot = atMalloc.CreateSelect(togglePhi, slot0, slot1, "arc.pp.next");
+      } else {
+        const int64_t phiOff = offsetFromRaw[loopPhi];
+        llvm::Value* phiRaw =
+            phiOff == 0 ? static_cast<llvm::Value*>(loopPhi)
+                        : atMalloc.CreateGEP(atMalloc.getInt8Ty(), loopPhi,
+                                             atMalloc.getInt64(-phiOff), "arc.pp.raw");
+        llvm::Value* isSlot0 = atMalloc.CreateICmpEQ(phiRaw, slot0, "arc.pp.is0");
+        nextSlot = atMalloc.CreateSelect(isSlot0, slot1, slot0, "arc.pp.next");
+      }
+      loopMalloc->replaceAllUsesWith(nextSlot);
+      loopMalloc->eraseFromParent();
+
+      for (llvm::CallBase* f : compFrees) {
+        f->eraseFromParent();
+      }
+      // Tag the loop for 2x unrolling so the ping-pong `slot0 <-> slot1` alternation constant-folds
+      // away and LLVM's SROAPass promotes all fields of both slots into pure CPU registers!
+      if (llvm::BasicBlock* latch = loop->getLoopLatch()) {
+        if (llvm::Instruction* term = latch->getTerminator()) {
+          llvm::LLVMContext& ctx = fn.getContext();
+          llvm::MDNode* unrollCount = llvm::MDNode::get(
+              ctx, {llvm::MDString::get(ctx, "llvm.loop.unroll.count"),
+                    llvm::ConstantAsMetadata::get(llvm::ConstantInt::get(
+                        llvm::Type::getInt32Ty(ctx), 2))});
+          llvm::MDNode* tempId = llvm::MDNode::getDistinct(ctx, {});
+          llvm::MDNode* loopId = llvm::MDNode::getDistinct(ctx, {tempId, unrollCount});
+          loopId->replaceOperandWith(0, loopId);
+          term->setMetadata(llvm::LLVMContext::MD_loop, loopId);
+        }
+      }
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+} // namespace
+
+auto LesmaArcOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*mam*/)
+    -> llvm::PreservedAnalyses {
+  const llvm::DataLayout& dl = mod.getDataLayout();
+  bool changed = false;
+
+  for (llvm::Function& fn : mod) {
+    if (fn.isDeclaration()) {
+      continue;
+    }
+    if (devirtualizeArcDestructors(fn, dl)) {
+      changed = true;
+    }
+    if (promoteNonEscapingAllocs(fn, dl)) {
+      changed = true;
+    }
+  }
+
+  return changed ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
+}

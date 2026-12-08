@@ -1,0 +1,834 @@
+#include "LesmaRuntime.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+
+#include <hwy/highway.h>
+
+namespace {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+// 2-digit lookup table for fast integer-to-decimal conversion (~3 ns vs snprintf ~80 ns).
+alignas(64) constexpr char DIGIT_PAIRS[201] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
+inline auto formatU64(char* buf, uint64_t value) noexcept -> int64_t {
+  char tmp[24];
+  char* p = tmp + sizeof(tmp);
+  while (value >= 100U) {
+    const uint64_t q = value / 100U;
+    const uint64_t r = (value - q * 100U) * 2U;
+    value = q;
+    p -= 2;
+    p[0] = DIGIT_PAIRS[r];
+    p[1] = DIGIT_PAIRS[r + 1U];
+  }
+  if (value >= 10U) {
+    const uint64_t r = value * 2U;
+    p -= 2;
+    p[0] = DIGIT_PAIRS[r];
+    p[1] = DIGIT_PAIRS[r + 1U];
+  } else {
+    *--p = static_cast<char>('0' + value);
+  }
+  const int64_t len = static_cast<int64_t>((tmp + sizeof(tmp)) - p);
+  std::memcpy(buf, p, static_cast<size_t>(len));
+  return len;
+}
+
+// Fast 64-byte slab/freelist pool for small inline `str` objects (len <= 23 bytes).
+// Single-threaded fast path uses 2-instruction non-atomic bump/freelist (~3 ns alloc, ~1.5 ns free);
+// once `thread.spawn` invokes `__lesma_rt_enable_mt()`, new allocations fall back to malloc and
+// frees of pre-existing slab strings push atomically onto a lock-free freelist.
+constexpr size_t STR_SLAB_SLOT_BYTES = 64U;
+constexpr size_t STR_SLAB_MAX_INLINE_LEN =
+    STR_SLAB_SLOT_BYTES - sizeof(LesmaArcHeader) - sizeof(LesmaStrPayload) - 1U; // 23 bytes
+constexpr size_t STR_SLAB_SLOTS_PER_CHUNK = 1024U; // 64 KiB per chunk
+
+struct StrSlabChunk {
+  StrSlabChunk* next;
+  // Padding so slot 0 starts at offset 64 (64-byte aligned within the chunk).
+  char pad[STR_SLAB_SLOT_BYTES - sizeof(StrSlabChunk*)];
+  char slots[STR_SLAB_SLOTS_PER_CHUNK * STR_SLAB_SLOT_BYTES];
+};
+
+std::atomic<uint8_t> g_rt_mt{0U};
+StrSlabChunk* g_slab_chunks = nullptr;
+char* g_slab_bump = nullptr;
+char* g_slab_end = nullptr;
+void* g_slab_free_head = nullptr;
+std::atomic<void*> g_slab_mt_free_head{nullptr};
+
+extern "C" void __lesma_rt_str_destroy_slab(void* payload) noexcept {
+  char* raw = static_cast<char*>(payload) - sizeof(LesmaArcHeader);
+  if (__builtin_expect(g_rt_mt.load(std::memory_order_relaxed) == 0U, 1)) {
+    *reinterpret_cast<void**>(raw) = g_slab_free_head;
+    g_slab_free_head = raw;
+  } else {
+    void* head = g_slab_mt_free_head.load(std::memory_order_relaxed);
+    do {
+      *reinterpret_cast<void**>(raw) = head;
+    } while (!g_slab_mt_free_head.compare_exchange_weak(
+        head, raw, std::memory_order_release, std::memory_order_relaxed));
+  }
+}
+
+extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
+  char* raw = static_cast<char*>(payload) - sizeof(LesmaArcHeader);
+  std::free(raw);
+}
+
+inline auto allocSmallStrSlab() noexcept -> char* {
+  if (void* slot = g_slab_free_head; slot != nullptr) {
+    g_slab_free_head = *reinterpret_cast<void**>(slot);
+    return static_cast<char*>(slot);
+  }
+  if (__builtin_expect(g_slab_bump < g_slab_end, 1)) {
+    char* slot = g_slab_bump;
+    g_slab_bump += STR_SLAB_SLOT_BYTES;
+    return slot;
+  }
+  auto* chunk = static_cast<StrSlabChunk*>(std::malloc(sizeof(StrSlabChunk)));
+  chunk->next = g_slab_chunks;
+  g_slab_chunks = chunk;
+  g_slab_bump = chunk->slots + STR_SLAB_SLOT_BYTES;
+  g_slab_end = chunk->slots + sizeof(chunk->slots);
+  return chunk->slots;
+}
+
+inline auto allocInlineStr(int64_t len, void* destroyFn, char*& outBytes) noexcept
+    -> LesmaStrPayload* {
+  const size_t n = len > 0 ? static_cast<size_t>(len) : 0U;
+  char* raw = nullptr;
+  void (*resolvedDestroy)(void*) = reinterpret_cast<void (*)(void*)>(destroyFn);
+  if (destroyFn == nullptr && n <= STR_SLAB_MAX_INLINE_LEN &&
+      __builtin_expect(g_rt_mt.load(std::memory_order_relaxed) == 0U, 1)) {
+    raw = allocSmallStrSlab();
+    resolvedDestroy = &__lesma_rt_str_destroy_slab;
+  } else {
+    const size_t total = sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload) + n + 1U;
+    raw = static_cast<char*>(std::malloc(total));
+    if (resolvedDestroy == nullptr) {
+      resolvedDestroy = &__lesma_rt_str_destroy_heap;
+    }
+  }
+  auto* hdr = reinterpret_cast<LesmaArcHeader*>(raw);
+  hdr->refCount = 1;
+  hdr->destroyFn = resolvedDestroy;
+  auto* payload = reinterpret_cast<LesmaStrPayload*>(raw + sizeof(LesmaArcHeader));
+  char* inlineBuf = raw + sizeof(LesmaArcHeader) + sizeof(LesmaStrPayload);
+  payload->vtable = nullptr;
+  payload->storage = inlineBuf;
+  payload->length = static_cast<int64_t>(n);
+  inlineBuf[n] = '\0';
+  outBytes = inlineBuf;
+  return payload;
+}
+
+inline auto simdFindBytePtr(const char* p, const char* end, uint8_t needle) noexcept
+    -> const char* {
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vNeedle = hn::Set(d, needle);
+  while (static_cast<size_t>(end - p) >= N) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(p));
+    const intptr_t idx = hn::FindFirstTrue(d, hn::Eq(v, vNeedle));
+    if (idx >= 0) {
+      return p + idx;
+    }
+    p += N;
+  }
+  while (p < end) {
+    if (static_cast<uint8_t>(*p) == needle) {
+      return p;
+    }
+    ++p;
+  }
+  return nullptr;
+}
+
+inline auto simdCountByte(const char* p, int64_t len, uint8_t needle) noexcept -> int64_t {
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vNeedle = hn::Set(d, needle);
+  const char* const end = p + len;
+  int64_t total = 0;
+  while (static_cast<size_t>(end - p) >= N) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(p));
+    total += static_cast<int64_t>(hn::CountTrue(d, hn::Eq(v, vNeedle)));
+    p += N;
+  }
+  while (p < end) {
+    if (static_cast<uint8_t>(*p) == needle) {
+      ++total;
+    }
+    ++p;
+  }
+  return total;
+}
+
+inline auto isAsciiWs(uint8_t b) noexcept -> bool {
+  return b == 32U || (b >= 9U && b <= 13U);
+}
+
+// Stable LSD radix sort on uint64_t keys with automatic skipping of constant bytes.
+inline void radixSortU64(uint64_t* data, size_t n) noexcept {
+  if (n < 2U) {
+    return;
+  }
+  if (n <= 32U) {
+    // Stable insertion sort for tiny arrays.
+    for (size_t i = 1U; i < n; ++i) {
+      const uint64_t key = data[i];
+      size_t j = i;
+      while (j > 0U && data[j - 1U] > key) {
+        data[j] = data[j - 1U];
+        --j;
+      }
+      data[j] = key;
+    }
+    return;
+  }
+
+  // Single heap allocation for histograms + scratch buffer (avoids >4 KiB stack frame / chkstk).
+  constexpr size_t HIST_SLOTS = 8U * 256U;
+  auto* scratchMem =
+      static_cast<uint64_t*>(std::malloc((n + HIST_SLOTS + 256U) * sizeof(uint64_t)));
+  if (scratchMem == nullptr) {
+    return;
+  }
+  auto* counts = reinterpret_cast<size_t (*)[256]>(scratchMem);
+  auto* offsets = reinterpret_cast<size_t*>(scratchMem + HIST_SLOTS);
+  uint64_t* scratch = scratchMem + HIST_SLOTS + 256U;
+  std::memset(counts, 0, HIST_SLOTS * sizeof(size_t));
+  bool alreadySorted = true;
+  uint64_t prev = data[0];
+  for (size_t i = 0U; i < n; ++i) {
+    const uint64_t v = data[i];
+    if (v < prev) {
+      alreadySorted = false;
+    }
+    prev = v;
+    counts[0][v & 0xFFU]++;
+    counts[1][(v >> 8U) & 0xFFU]++;
+    counts[2][(v >> 16U) & 0xFFU]++;
+    counts[3][(v >> 24U) & 0xFFU]++;
+    counts[4][(v >> 32U) & 0xFFU]++;
+    counts[5][(v >> 40U) & 0xFFU]++;
+    counts[6][(v >> 48U) & 0xFFU]++;
+    counts[7][(v >> 56U) & 0xFFU]++;
+  }
+  if (alreadySorted) {
+    std::free(scratchMem);
+    return;
+  }
+
+  uint64_t* src = data;
+  uint64_t* dst = scratch;
+  for (unsigned pass = 0U; pass < 8U; ++pass) {
+    const unsigned shift = pass * 8U;
+    const uint8_t sampleByte = static_cast<uint8_t>((src[0] >> shift) & 0xFFU);
+    if (counts[pass][sampleByte] == n) {
+      continue; // All keys share this byte: skip entire pass!
+    }
+    size_t sum = 0U;
+    for (size_t b = 0U; b < 256U; ++b) {
+      offsets[b] = sum;
+      sum += counts[pass][b];
+    }
+    for (size_t i = 0U; i < n; ++i) {
+      const uint64_t v = src[i];
+      dst[offsets[(v >> shift) & 0xFFU]++] = v;
+    }
+    uint64_t* tmp = src;
+    src = dst;
+    dst = tmp;
+  }
+  if (src != data) {
+    std::memcpy(data, src, n * sizeof(uint64_t));
+  }
+  std::free(scratchMem);
+}
+
+} // namespace
+
+extern "C" {
+
+auto __lesma_rt_enable_mt() noexcept -> void {
+  g_rt_mt.store(1U, std::memory_order_release);
+}
+
+auto __lesma_rt_u64_to_chars(char* buf, uint64_t value) noexcept -> int64_t {
+  return formatU64(buf, value);
+}
+
+auto __lesma_rt_i64_to_chars(char* buf, int64_t value) noexcept -> int64_t {
+  if (value >= 0) {
+    return formatU64(buf, static_cast<uint64_t>(value));
+  }
+  buf[0] = '-';
+  // Safe negation even for INT64_MIN.
+  const uint64_t mag = static_cast<uint64_t>(-(value + 1)) + 1ULL;
+  return 1 + formatU64(buf + 1, mag);
+}
+
+auto __lesma_rt_str_new(const char* bytes, int64_t len, void* destroyFn) noexcept -> void* {
+  char* outBytes = nullptr;
+  LesmaStrPayload* s = allocInlineStr(len, destroyFn, outBytes);
+  if (len > 0 && bytes != nullptr) {
+    std::memcpy(outBytes, bytes, static_cast<size_t>(len));
+  }
+  return s;
+}
+
+auto __lesma_rt_str_concat2(const char* a, int64_t aLen, const char* b, int64_t bLen,
+                            void* destroyFn) noexcept -> void* {
+  const int64_t nA = aLen > 0 ? aLen : 0;
+  const int64_t nB = bLen > 0 ? bLen : 0;
+  char* outBytes = nullptr;
+  LesmaStrPayload* s = allocInlineStr(nA + nB, destroyFn, outBytes);
+  if (nA > 0) {
+    std::memcpy(outBytes, a, static_cast<size_t>(nA));
+  }
+  if (nB > 0) {
+    std::memcpy(outBytes + nA, b, static_cast<size_t>(nB));
+  }
+  return s;
+}
+
+auto __lesma_rt_str_from_i64(int64_t value, void* destroyFn) noexcept -> void* {
+  char tmp[32];
+  const int64_t len = __lesma_rt_i64_to_chars(tmp, value);
+  return __lesma_rt_str_new(tmp, len, destroyFn);
+}
+
+auto __lesma_rt_str_lit_i64(const char* lit, int64_t litLen, int64_t value,
+                            void* destroyFn) noexcept -> void* {
+  char numBuf[32];
+  const int64_t numLen = __lesma_rt_i64_to_chars(numBuf, value);
+  const int64_t nLit = litLen > 0 ? litLen : 0;
+  char* outBytes = nullptr;
+  LesmaStrPayload* s = allocInlineStr(nLit + numLen, destroyFn, outBytes);
+  if (nLit > 0) {
+    std::memcpy(outBytes, lit, static_cast<size_t>(nLit));
+  }
+  std::memcpy(outBytes + nLit, numBuf, static_cast<size_t>(numLen));
+  return s;
+}
+
+auto __lesma_rt_str_join(const void* const* strPtrs, int64_t count, const char* sep, int64_t sepLen,
+                         void* destroyFn) noexcept -> void* {
+  if (count <= 0) {
+    return __lesma_rt_str_new("", 0, destroyFn);
+  }
+  const int64_t sLen = sepLen > 0 ? sepLen : 0;
+  int64_t total = sLen * (count - 1);
+  for (int64_t i = 0; i < count; ++i) {
+    const auto* piece = static_cast<const LesmaStrPayload*>(strPtrs[i]);
+    total += piece->length;
+  }
+  char* outBytes = nullptr;
+  LesmaStrPayload* out = allocInlineStr(total, destroyFn, outBytes);
+  char* dst = outBytes;
+  for (int64_t i = 0; i < count; ++i) {
+    if (i > 0 && sLen > 0) {
+      std::memcpy(dst, sep, static_cast<size_t>(sLen));
+      dst += sLen;
+    }
+    const auto* piece = static_cast<const LesmaStrPayload*>(strPtrs[i]);
+    const int64_t pLen = piece->length;
+    if (pLen > 0) {
+      std::memcpy(dst, piece->storage, static_cast<size_t>(pLen));
+      dst += pLen;
+    }
+  }
+  return out;
+}
+
+auto __lesma_rt_str_find_byte(const char* hay, int64_t hayLen, uint8_t needle) noexcept -> int64_t {
+  if (hayLen <= 0) {
+    return -1;
+  }
+  const char* found = simdFindBytePtr(hay, hay + hayLen, needle);
+  return found != nullptr ? static_cast<int64_t>(found - hay) : -1;
+}
+
+auto __lesma_rt_str_find(const char* hay, int64_t hayLen, const char* needle,
+                         int64_t needleLen) noexcept -> int64_t {
+  if (needleLen <= 0) {
+    return 0;
+  }
+  if (needleLen > hayLen) {
+    return -1;
+  }
+  if (needleLen == 1) {
+    return __lesma_rt_str_find_byte(hay, hayLen, static_cast<uint8_t>(needle[0]));
+  }
+
+  // Google Highway SIMD two-byte (first + last byte) vectorized substring search.
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const uint8_t firstByte = static_cast<uint8_t>(needle[0]);
+  const uint8_t lastByte = static_cast<uint8_t>(needle[needleLen - 1]);
+  const auto vFirst = hn::Set(d, firstByte);
+  const auto vLast = hn::Set(d, lastByte);
+  const size_t limit = static_cast<size_t>(hayLen - needleLen + 1);
+  const size_t tailOff = static_cast<size_t>(needleLen - 1);
+  const size_t midLen = static_cast<size_t>(needleLen - 2);
+  size_t i = 0U;
+
+  while (i + N <= limit) {
+    const auto bFirst = hn::LoadU(d, reinterpret_cast<const uint8_t*>(hay + i));
+    const auto bLast = hn::LoadU(d, reinterpret_cast<const uint8_t*>(hay + i + tailOff));
+    auto eq = hn::And(hn::Eq(bFirst, vFirst), hn::Eq(bLast, vLast));
+    if (!hn::AllFalse(d, eq)) {
+      // Check each matching candidate position within this vector.
+      for (size_t lane = 0U; lane < N; ++lane) {
+        if (static_cast<uint8_t>(hay[i + lane]) == firstByte &&
+            static_cast<uint8_t>(hay[i + lane + tailOff]) == lastByte) {
+          if (midLen == 0U || std::memcmp(hay + i + lane + 1U, needle + 1, midLen) == 0) {
+            return static_cast<int64_t>(i + lane);
+          }
+        }
+      }
+    }
+    i += N;
+  }
+
+  for (; i < limit; ++i) {
+    if (static_cast<uint8_t>(hay[i]) == firstByte &&
+        static_cast<uint8_t>(hay[i + tailOff]) == lastByte &&
+        (midLen == 0U || std::memcmp(hay + i + 1U, needle + 1, midLen) == 0)) {
+      return static_cast<int64_t>(i);
+    }
+  }
+  return -1;
+}
+
+auto __lesma_rt_str_count(const char* hay, int64_t hayLen, const char* needle,
+                          int64_t needleLen) noexcept -> int64_t {
+  if (needleLen <= 0 || needleLen > hayLen) {
+    return 0;
+  }
+  if (needleLen == 1) {
+    return simdCountByte(hay, hayLen, static_cast<uint8_t>(needle[0]));
+  }
+  int64_t total = 0;
+  int64_t pos = 0;
+  while (pos <= hayLen - needleLen) {
+    const int64_t rel = __lesma_rt_str_find(hay + pos, hayLen - pos, needle, needleLen);
+    if (rel < 0) {
+      break;
+    }
+    ++total;
+    pos += rel + needleLen;
+  }
+  return total;
+}
+
+auto __lesma_rt_str_split_into_buf(const char* hay, int64_t hayLen, const char* sep, int64_t sepLen,
+                                   void* strDestroyFn, void* bufPayload) noexcept -> int64_t {
+  auto* buf = static_cast<LesmaBufferPayload*>(bufPayload);
+  if (sepLen == 0) {
+    const int64_t count = hayLen > 0 ? hayLen : 0;
+    if (count == 0) {
+      return 0;
+    }
+    auto** arr = static_cast<void**>(std::malloc(static_cast<size_t>(count) * sizeof(void*)));
+    for (int64_t k = 0; k < count; ++k) {
+      arr[k] = __lesma_rt_str_new(hay + k, 1, strDestroyFn);
+    }
+    buf->data = arr;
+    buf->length = count;
+    buf->capacity = count;
+    return count;
+  }
+
+  // Pass 1: exact piece count via Highway SIMD (zero reallocations!).
+  const int64_t seps = __lesma_rt_str_count(hay, hayLen, sep, sepLen);
+  const int64_t count = seps + 1;
+  auto** arr = static_cast<void**>(std::malloc(static_cast<size_t>(count) * sizeof(void*)));
+  int64_t outIdx = 0;
+
+  if (sepLen == 1) {
+    const uint8_t sepByte = static_cast<uint8_t>(sep[0]);
+    const char* cur = hay;
+    const char* const end = hay + hayLen;
+    while (true) {
+      const char* hit = simdFindBytePtr(cur, end, sepByte);
+      if (hit == nullptr) {
+        arr[outIdx++] = __lesma_rt_str_new(cur, static_cast<int64_t>(end - cur), strDestroyFn);
+        break;
+      }
+      arr[outIdx++] = __lesma_rt_str_new(cur, static_cast<int64_t>(hit - cur), strDestroyFn);
+      cur = hit + 1;
+    }
+  } else {
+    int64_t start = 0;
+    while (start <= hayLen) {
+      const int64_t rel = __lesma_rt_str_find(hay + start, hayLen - start, sep, sepLen);
+      if (rel < 0) {
+        arr[outIdx++] = __lesma_rt_str_new(hay + start, hayLen - start, strDestroyFn);
+        break;
+      }
+      arr[outIdx++] = __lesma_rt_str_new(hay + start, rel, strDestroyFn);
+      start += rel + sepLen;
+    }
+  }
+
+  buf->data = arr;
+  buf->length = outIdx;
+  buf->capacity = count;
+  return outIdx;
+}
+
+auto __lesma_rt_str_tolower(const char* src, int64_t len, void* destroyFn) noexcept -> void* {
+  char* dst = nullptr;
+  LesmaStrPayload* s = allocInlineStr(len, destroyFn, dst);
+  if (len <= 0) {
+    return s;
+  }
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vA = hn::Set(d, static_cast<uint8_t>('A'));
+  const auto vZ = hn::Set(d, static_cast<uint8_t>('Z'));
+  const auto vDiff = hn::Set(d, static_cast<uint8_t>(32));
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  while (i + N <= n) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(src + i));
+    const auto isUpper = hn::And(hn::Ge(v, vA), hn::Le(v, vZ));
+    const auto out = hn::IfThenElse(isUpper, hn::Add(v, vDiff), v);
+    hn::StoreU(out, d, reinterpret_cast<uint8_t*>(dst + i));
+    i += N;
+  }
+  for (; i < n; ++i) {
+    uint8_t b = static_cast<uint8_t>(src[i]);
+    if (b >= 'A' && b <= 'Z') {
+      b += 32U;
+    }
+    dst[i] = static_cast<char>(b);
+  }
+  return s;
+}
+
+auto __lesma_rt_str_toupper(const char* src, int64_t len, void* destroyFn) noexcept -> void* {
+  char* dst = nullptr;
+  LesmaStrPayload* s = allocInlineStr(len, destroyFn, dst);
+  if (len <= 0) {
+    return s;
+  }
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto va = hn::Set(d, static_cast<uint8_t>('a'));
+  const auto vz = hn::Set(d, static_cast<uint8_t>('z'));
+  const auto vDiff = hn::Set(d, static_cast<uint8_t>(32));
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  while (i + N <= n) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(src + i));
+    const auto isLower = hn::And(hn::Ge(v, va), hn::Le(v, vz));
+    const auto out = hn::IfThenElse(isLower, hn::Sub(v, vDiff), v);
+    hn::StoreU(out, d, reinterpret_cast<uint8_t*>(dst + i));
+    i += N;
+  }
+  for (; i < n; ++i) {
+    uint8_t b = static_cast<uint8_t>(src[i]);
+    if (b >= 'a' && b <= 'z') {
+      b -= 32U;
+    }
+    dst[i] = static_cast<char>(b);
+  }
+  return s;
+}
+
+auto __lesma_rt_str_trim_start_idx(const char* s, int64_t len) noexcept -> int64_t {
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vSpace = hn::Set(d, static_cast<uint8_t>(32));
+  const auto vTab = hn::Set(d, static_cast<uint8_t>(9));
+  const auto vCr = hn::Set(d, static_cast<uint8_t>(13));
+  size_t i = 0U;
+  const size_t n = len > 0 ? static_cast<size_t>(len) : 0U;
+  while (i + N <= n) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(s + i));
+    const auto ws = hn::Or(hn::Eq(v, vSpace), hn::And(hn::Ge(v, vTab), hn::Le(v, vCr)));
+    const intptr_t first = hn::FindFirstTrue(d, hn::Not(ws));
+    if (first >= 0) {
+      return static_cast<int64_t>(i + static_cast<size_t>(first));
+    }
+    i += N;
+  }
+  while (i < n && isAsciiWs(static_cast<uint8_t>(s[i]))) {
+    ++i;
+  }
+  return static_cast<int64_t>(i);
+}
+
+auto __lesma_rt_str_trim_end_len(const char* s, int64_t len) noexcept -> int64_t {
+  int64_t j = len;
+  while (j > 0 && isAsciiWs(static_cast<uint8_t>(s[j - 1]))) {
+    --j;
+  }
+  return j;
+}
+
+auto __lesma_rt_str_is_digit(const char* s, int64_t len) noexcept -> uint8_t {
+  if (len <= 0) {
+    return 0U;
+  }
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto v0 = hn::Set(d, static_cast<uint8_t>('0'));
+  const auto v9 = hn::Set(d, static_cast<uint8_t>('9'));
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  while (i + N <= n) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(s + i));
+    if (!hn::AllTrue(d, hn::And(hn::Ge(v, v0), hn::Le(v, v9)))) {
+      return 0U;
+    }
+    i += N;
+  }
+  for (; i < n; ++i) {
+    if (s[i] < '0' || s[i] > '9') {
+      return 0U;
+    }
+  }
+  return 1U;
+}
+
+auto __lesma_rt_str_is_alpha(const char* s, int64_t len) noexcept -> uint8_t {
+  if (len <= 0) {
+    return 0U;
+  }
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto va = hn::Set(d, static_cast<uint8_t>('a'));
+  const auto vz = hn::Set(d, static_cast<uint8_t>('z'));
+  const auto vFold = hn::Set(d, static_cast<uint8_t>(0x20));
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  while (i + N <= n) {
+    const auto v = hn::Or(hn::LoadU(d, reinterpret_cast<const uint8_t*>(s + i)), vFold);
+    if (!hn::AllTrue(d, hn::And(hn::Ge(v, va), hn::Le(v, vz)))) {
+      return 0U;
+    }
+    i += N;
+  }
+  for (; i < n; ++i) {
+    const uint8_t c = static_cast<uint8_t>(s[i]) | 0x20U;
+    if (c < 'a' || c > 'z') {
+      return 0U;
+    }
+  }
+  return 1U;
+}
+
+auto __lesma_rt_str_is_alnum(const char* s, int64_t len) noexcept -> uint8_t {
+  if (len <= 0) {
+    return 0U;
+  }
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto v0 = hn::Set(d, static_cast<uint8_t>('0'));
+  const auto v9 = hn::Set(d, static_cast<uint8_t>('9'));
+  const auto va = hn::Set(d, static_cast<uint8_t>('a'));
+  const auto vz = hn::Set(d, static_cast<uint8_t>('z'));
+  const auto vFold = hn::Set(d, static_cast<uint8_t>(0x20));
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  while (i + N <= n) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(s + i));
+    const auto f = hn::Or(v, vFold);
+    const auto ok =
+        hn::Or(hn::And(hn::Ge(v, v0), hn::Le(v, v9)), hn::And(hn::Ge(f, va), hn::Le(f, vz)));
+    if (!hn::AllTrue(d, ok)) {
+      return 0U;
+    }
+    i += N;
+  }
+  for (; i < n; ++i) {
+    const uint8_t c = static_cast<uint8_t>(s[i]);
+    const uint8_t f = c | 0x20U;
+    if (!((c >= '0' && c <= '9') || (f >= 'a' && f <= 'z'))) {
+      return 0U;
+    }
+  }
+  return 1U;
+}
+
+auto __lesma_rt_str_is_space(const char* s, int64_t len) noexcept -> uint8_t {
+  if (len <= 0) {
+    return 0U;
+  }
+  const hn::ScalableTag<uint8_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vSpace = hn::Set(d, static_cast<uint8_t>(32));
+  const auto vTab = hn::Set(d, static_cast<uint8_t>(9));
+  const auto vCr = hn::Set(d, static_cast<uint8_t>(13));
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  while (i + N <= n) {
+    const auto v = hn::LoadU(d, reinterpret_cast<const uint8_t*>(s + i));
+    const auto ws = hn::Or(hn::Eq(v, vSpace), hn::And(hn::Ge(v, vTab), hn::Le(v, vCr)));
+    if (!hn::AllTrue(d, ws)) {
+      return 0U;
+    }
+    i += N;
+  }
+  for (; i < n; ++i) {
+    if (!isAsciiWs(static_cast<uint8_t>(s[i]))) {
+      return 0U;
+    }
+  }
+  return 1U;
+}
+
+auto __lesma_rt_find_i64(const int64_t* data, int64_t len, int64_t needle) noexcept -> int64_t {
+  if (len <= 0) {
+    return -1;
+  }
+  const hn::ScalableTag<int64_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vNeedle = hn::Set(d, needle);
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  const size_t step4 = 4U * N;
+  while (i + step4 <= n) {
+    const auto m0 = hn::Eq(hn::LoadU(d, data + i), vNeedle);
+    const auto m1 = hn::Eq(hn::LoadU(d, data + i + N), vNeedle);
+    const auto m2 = hn::Eq(hn::LoadU(d, data + i + 2U * N), vNeedle);
+    const auto m3 = hn::Eq(hn::LoadU(d, data + i + 3U * N), vNeedle);
+    const auto any = hn::Or(hn::Or(m0, m1), hn::Or(m2, m3));
+    if (__builtin_expect(!hn::AllFalse(d, any), 0)) {
+      if (const intptr_t k = hn::FindFirstTrue(d, m0); k >= 0) {
+        return static_cast<int64_t>(i + static_cast<size_t>(k));
+      }
+      if (const intptr_t k = hn::FindFirstTrue(d, m1); k >= 0) {
+        return static_cast<int64_t>(i + N + static_cast<size_t>(k));
+      }
+      if (const intptr_t k = hn::FindFirstTrue(d, m2); k >= 0) {
+        return static_cast<int64_t>(i + 2U * N + static_cast<size_t>(k));
+      }
+      return static_cast<int64_t>(i + 3U * N + static_cast<size_t>(hn::FindFirstTrue(d, m3)));
+    }
+    i += step4;
+  }
+  while (i + N <= n) {
+    const auto v = hn::LoadU(d, data + i);
+    const intptr_t idx = hn::FindFirstTrue(d, hn::Eq(v, vNeedle));
+    if (idx >= 0) {
+      return static_cast<int64_t>(i + static_cast<size_t>(idx));
+    }
+    i += N;
+  }
+  for (; i < n; ++i) {
+    if (data[i] == needle) {
+      return static_cast<int64_t>(i);
+    }
+  }
+  return -1;
+}
+
+auto __lesma_rt_count_i64(const int64_t* data, int64_t len, int64_t needle) noexcept -> int64_t {
+  if (len <= 0) {
+    return 0;
+  }
+  const hn::ScalableTag<int64_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vNeedle = hn::Set(d, needle);
+  auto acc0 = hn::Zero(d);
+  auto acc1 = hn::Zero(d);
+  auto acc2 = hn::Zero(d);
+  auto acc3 = hn::Zero(d);
+  size_t i = 0U;
+  const size_t n = static_cast<size_t>(len);
+  const size_t step4 = 4U * N;
+  while (i + step4 <= n) {
+    // True mask lanes are all-1s (-1 as int64_t), so subtracting accumulates +1 per match!
+    acc0 = hn::Sub(acc0, hn::VecFromMask(d, hn::Eq(hn::LoadU(d, data + i), vNeedle)));
+    acc1 = hn::Sub(acc1, hn::VecFromMask(d, hn::Eq(hn::LoadU(d, data + i + N), vNeedle)));
+    acc2 = hn::Sub(acc2, hn::VecFromMask(d, hn::Eq(hn::LoadU(d, data + i + 2U * N), vNeedle)));
+    acc3 = hn::Sub(acc3, hn::VecFromMask(d, hn::Eq(hn::LoadU(d, data + i + 3U * N), vNeedle)));
+    i += step4;
+  }
+  auto acc = hn::Add(hn::Add(acc0, acc1), hn::Add(acc2, acc3));
+  while (i + N <= n) {
+    acc = hn::Sub(acc, hn::VecFromMask(d, hn::Eq(hn::LoadU(d, data + i), vNeedle)));
+    i += N;
+  }
+  int64_t total = hn::ReduceSum(d, acc);
+  for (; i < n; ++i) {
+    if (data[i] == needle) {
+      ++total;
+    }
+  }
+  return total;
+}
+
+auto __lesma_rt_sort_i64(int64_t* data, int64_t len) noexcept -> void {
+  if (len < 2) {
+    return;
+  }
+  const size_t n = static_cast<size_t>(len);
+  auto* udata = reinterpret_cast<uint64_t*>(data);
+  // Flip sign bit using Google Highway SIMD so signed order == unsigned order.
+  const hn::ScalableTag<uint64_t> d;
+  const size_t N = hn::Lanes(d);
+  const auto vSign = hn::Set(d, 0x8000000000000000ULL);
+  size_t i = 0U;
+  for (; i + N <= n; i += N) {
+    hn::StoreU(hn::Xor(hn::LoadU(d, udata + i), vSign), d, udata + i);
+  }
+  for (; i < n; ++i) {
+    udata[i] ^= 0x8000000000000000ULL;
+  }
+  radixSortU64(udata, n);
+  i = 0U;
+  for (; i + N <= n; i += N) {
+    hn::StoreU(hn::Xor(hn::LoadU(d, udata + i), vSign), d, udata + i);
+  }
+  for (; i < n; ++i) {
+    udata[i] ^= 0x8000000000000000ULL;
+  }
+}
+
+auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void {
+  if (len < 2) {
+    return;
+  }
+  const size_t n = static_cast<size_t>(len);
+  auto* udata = reinterpret_cast<uint64_t*>(data);
+  // Order-preserving IEEE-754 float64 -> uint64 bijection.
+  for (size_t i = 0U; i < n; ++i) {
+    const uint64_t u = udata[i];
+    const uint64_t mask = (u & 0x8000000000000000ULL) != 0ULL ? ~0ULL : 0x8000000000000000ULL;
+    udata[i] = u ^ mask;
+  }
+  radixSortU64(udata, n);
+  for (size_t i = 0U; i < n; ++i) {
+    const uint64_t u = udata[i];
+    const uint64_t mask = (u & 0x8000000000000000ULL) != 0ULL ? 0x8000000000000000ULL : ~0ULL;
+    udata[i] = u ^ mask;
+  }
+}
+
+auto __lesma_rt_swiss_match(const uint8_t* ctrl, uint8_t tag) noexcept -> uint32_t {
+  const hn::FixedTag<uint8_t, 16> d;
+  const auto v = hn::LoadU(d, ctrl);
+  const auto m = hn::Eq(v, hn::Set(d, tag));
+  uint8_t bits[2] = {0, 0};
+  (void) hn::StoreMaskBits(d, m, bits);
+  return static_cast<uint32_t>(bits[0]) | (static_cast<uint32_t>(bits[1]) << 8U);
+}
+
+} // extern "C"
