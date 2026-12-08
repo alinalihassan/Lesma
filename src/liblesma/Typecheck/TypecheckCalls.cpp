@@ -308,6 +308,8 @@ auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> 
          functionName == "__str_rt_split" || functionName == "__str_rt_join" ||
          functionName == "__str_rt_concat" || functionName == "__str_rt_new" ||
          functionName == "__hash_rt_blocks" || functionName == "__hash_rt_crc32" ||
+         functionName == "__json_rt_scan" || functionName == "__json_rt_number" ||
+         functionName == "__float_text" || functionName == "__int_text" ||
          functionName == "__str_rt_tolower" ||
          functionName == "__str_rt_toupper" || functionName == "__str_rt_is_digit" ||
          functionName == "__str_rt_is_alpha" || functionName == "__str_rt_is_alnum" ||
@@ -522,6 +524,18 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
   }
   if (name == "__hash_rt_crc32") {
     require(argTypes.size() == 3U, "__hash_rt_crc32 expects (int, cstr, int)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__json_rt_scan") {
+    require(argTypes.size() == 3U, "__json_rt_scan expects (cstr, int, int)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__json_rt_number") {
+    require(argTypes.size() == 5U, "__json_rt_number expects (cstr, int, int, *float, *int)");
+    return yield(types.integer(64, true));
+  }
+  if (name == "__float_text" || name == "__int_text") {
+    require(argTypes.size() == 2U, "{} expects (cstr, number)", name);
     return yield(types.integer(64, true));
   }
   if (name == "__str_rt_new") {

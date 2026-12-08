@@ -24,7 +24,7 @@ A parsed JSON value is a `JsonValue`, a union of the types JSON can hold:
 type JsonValue = null | bool | int | float | str | list<JsonValue> | dict<str, JsonValue>
 ```
 
-A JSON object becomes a `dict<str, JsonValue>`, an array a `list<JsonValue>`, a number an `int` when it has no fraction or exponent and a `float` otherwise. To use a value, check its type with `is`; inside the `if`, the compiler treats it as that type.
+A JSON object becomes a `dict<str, JsonValue>`, an array a `list<JsonValue>`, a number an `int` when it has no fraction or exponent and a `float` otherwise. An integer outside the `int` range becomes the nearest `int` (the largest or the smallest), and a float is the nearest one to the number written. To use a value, check its type with `is`; inside the `if`, the compiler treats it as that type.
 
 Every operation that can fail returns a `Result`: `Result.Ok(value)` on success, `Result.Err(err)` with a `JsonErr` otherwise. A `JsonErr` prints as its message. Handle both with `match`, or use `unwrapOr(fallback)` when a default value will do.
 

@@ -26,6 +26,7 @@
 #ifndef FMT_HEADER_ONLY
 #define FMT_HEADER_ONLY 1
 #endif
+#include <fast_float/fast_float.h>
 #include <fmt/format.h>
 #include <hwy/highway.h>
 
@@ -111,12 +112,12 @@ extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
 // back as x, in fixed-point for exponents -4 to 15 and as d.ddde±XX outside; nan, the
 // infinities and the zeros as printf's %g writes them. Codegen::getOrCreateFloatTextFunction
 // is the same layout for targets without this runtime.
-template <typename T> inline void floatText(char* out, T x) noexcept {
+template <typename T>
+inline auto floatText(char* out, T x) noexcept -> int64_t {
   constexpr size_t BUFFER_BYTES = 32U;
   const T magnitude = x < 0 ? -x : x;
   if (!(magnitude < std::numeric_limits<T>::infinity()) || x == 0) {
-    std::snprintf(out, BUFFER_BYTES, "%g", static_cast<double>(x));
-    return;
+    return std::snprintf(out, BUFFER_BYTES, "%g", static_cast<double>(x));
   }
   const auto decimal = fmt::detail::dragonbox::to_decimal(magnitude);
   auto significand = static_cast<uint64_t>(decimal.significand);
@@ -125,25 +126,25 @@ template <typename T> inline void floatText(char* out, T x) noexcept {
     significand /= 10U;
     ++exponent10;
   }
-  char digits[20];
-  int count = 0;
-  for (uint64_t rest = significand; rest != 0U; rest /= 10U) {
-    digits[count++] = static_cast<char>('0' + rest % 10U);
-  }
-  // digits[count - 1] is the first digit; the number is d.ddd x 10^exponent.
+  // The digits, first one first, two at a time (a 17-digit significand took 17 dependent
+  // divisions one by one).
+  char digits[24];
+  const auto count = static_cast<int>(formatU64(digits, significand));
+  // digits[0] is the first digit; the number is d.ddd x 10^exponent.
   const int exponent = exponent10 + count - 1;
-  auto digitAt = [&](int index) -> char { return digits[count - 1 - index]; };
   char* at = out;
   if (x < 0) {
     *at++ = '-';
   }
+  auto copyDigits = [&](int from, int to) -> void {
+    std::memcpy(at, digits + from, static_cast<size_t>(to - from));
+    at += to - from;
+  };
   if (exponent < -4 || exponent >= 16) {
-    *at++ = digitAt(0);
+    *at++ = digits[0];
     if (count > 1) {
       *at++ = '.';
-      for (int i = 1; i < count; ++i) {
-        *at++ = digitAt(i);
-      }
+      copyDigits(1, count);
     }
     *at++ = 'e';
     *at++ = exponent < 0 ? '-' : '+';
@@ -159,22 +160,22 @@ template <typename T> inline void floatText(char* out, T x) noexcept {
     for (int i = 0; i < -exponent - 1; ++i) {
       *at++ = '0';
     }
-    for (int i = 0; i < count; ++i) {
-      *at++ = digitAt(i);
-    }
+    copyDigits(0, count);
   } else {
     const int integerDigits = exponent + 1;
-    for (int i = 0; i < integerDigits; ++i) {
-      *at++ = i < count ? digitAt(i) : '0';
-    }
-    if (count > integerDigits) {
-      *at++ = '.';
-      for (int i = integerDigits; i < count; ++i) {
-        *at++ = digitAt(i);
+    if (count <= integerDigits) {
+      copyDigits(0, count);
+      for (int i = count; i < integerDigits; ++i) {
+        *at++ = '0';
       }
+    } else {
+      copyDigits(0, integerDigits);
+      *at++ = '.';
+      copyDigits(integerDigits, count);
     }
   }
   *at = '\0';
+  return at - out;
 }
 
 // The bytes malloc really gave a block (its size class), or 0 when the C library cannot say.
@@ -591,6 +592,132 @@ inline auto crc32Portable(uint32_t crc, const uint8_t* data, size_t len) noexcep
   return crc;
 }
 
+// MD5's compression function over whole 64-byte blocks, every round written out (RFC 1321):
+// the state stays in registers and the message words are read once per block.
+inline void md5Blocks(uint32_t* state, const uint8_t* data, size_t blocks) noexcept {
+  uint32_t a0 = state[0];
+  uint32_t b0 = state[1];
+  uint32_t c0 = state[2];
+  uint32_t d0 = state[3];
+  for (size_t block = 0U; block < blocks; ++block, data += 64) {
+    uint32_t m[16];
+    for (int i = 0; i < 16; ++i) {
+      m[i] = static_cast<uint32_t>(data[i * 4]) | (static_cast<uint32_t>(data[(i * 4) + 1]) << 8U) |
+             (static_cast<uint32_t>(data[(i * 4) + 2]) << 16U) |
+             (static_cast<uint32_t>(data[(i * 4) + 3]) << 24U);
+    }
+    uint32_t a = a0;
+    uint32_t b = b0;
+    uint32_t c = c0;
+    uint32_t d = d0;
+    auto rotl = [](uint32_t x, int n) -> uint32_t { return (x << n) | (x >> (32 - n)); };
+    // The four round functions, each step with its message word, constant and rotation.
+    auto ff = [&](uint32_t& w, uint32_t x, uint32_t y, uint32_t z, int i, uint32_t k, int s) {
+      w = x + rotl(w + ((x & y) | (~x & z)) + k + m[i], s);
+    };
+    auto gg = [&](uint32_t& w, uint32_t x, uint32_t y, uint32_t z, int i, uint32_t k, int s) {
+      w = x + rotl(w + ((x & z) | (y & ~z)) + k + m[i], s);
+    };
+    auto hh = [&](uint32_t& w, uint32_t x, uint32_t y, uint32_t z, int i, uint32_t k, int s) {
+      w = x + rotl(w + (x ^ y ^ z) + k + m[i], s);
+    };
+    auto ii = [&](uint32_t& w, uint32_t x, uint32_t y, uint32_t z, int i, uint32_t k, int s) {
+      w = x + rotl(w + (y ^ (x | ~z)) + k + m[i], s);
+    };
+    ff(a, b, c, d, 0, 0xd76aa478U, 7);
+    ff(d, a, b, c, 1, 0xe8c7b756U, 12);
+    ff(c, d, a, b, 2, 0x242070dbU, 17);
+    ff(b, c, d, a, 3, 0xc1bdceeeU, 22);
+    ff(a, b, c, d, 4, 0xf57c0fafU, 7);
+    ff(d, a, b, c, 5, 0x4787c62aU, 12);
+    ff(c, d, a, b, 6, 0xa8304613U, 17);
+    ff(b, c, d, a, 7, 0xfd469501U, 22);
+    ff(a, b, c, d, 8, 0x698098d8U, 7);
+    ff(d, a, b, c, 9, 0x8b44f7afU, 12);
+    ff(c, d, a, b, 10, 0xffff5bb1U, 17);
+    ff(b, c, d, a, 11, 0x895cd7beU, 22);
+    ff(a, b, c, d, 12, 0x6b901122U, 7);
+    ff(d, a, b, c, 13, 0xfd987193U, 12);
+    ff(c, d, a, b, 14, 0xa679438eU, 17);
+    ff(b, c, d, a, 15, 0x49b40821U, 22);
+    gg(a, b, c, d, 1, 0xf61e2562U, 5);
+    gg(d, a, b, c, 6, 0xc040b340U, 9);
+    gg(c, d, a, b, 11, 0x265e5a51U, 14);
+    gg(b, c, d, a, 0, 0xe9b6c7aaU, 20);
+    gg(a, b, c, d, 5, 0xd62f105dU, 5);
+    gg(d, a, b, c, 10, 0x02441453U, 9);
+    gg(c, d, a, b, 15, 0xd8a1e681U, 14);
+    gg(b, c, d, a, 4, 0xe7d3fbc8U, 20);
+    gg(a, b, c, d, 9, 0x21e1cde6U, 5);
+    gg(d, a, b, c, 14, 0xc33707d6U, 9);
+    gg(c, d, a, b, 3, 0xf4d50d87U, 14);
+    gg(b, c, d, a, 8, 0x455a14edU, 20);
+    gg(a, b, c, d, 13, 0xa9e3e905U, 5);
+    gg(d, a, b, c, 2, 0xfcefa3f8U, 9);
+    gg(c, d, a, b, 7, 0x676f02d9U, 14);
+    gg(b, c, d, a, 12, 0x8d2a4c8aU, 20);
+    hh(a, b, c, d, 5, 0xfffa3942U, 4);
+    hh(d, a, b, c, 8, 0x8771f681U, 11);
+    hh(c, d, a, b, 11, 0x6d9d6122U, 16);
+    hh(b, c, d, a, 14, 0xfde5380cU, 23);
+    hh(a, b, c, d, 1, 0xa4beea44U, 4);
+    hh(d, a, b, c, 4, 0x4bdecfa9U, 11);
+    hh(c, d, a, b, 7, 0xf6bb4b60U, 16);
+    hh(b, c, d, a, 10, 0xbebfbc70U, 23);
+    hh(a, b, c, d, 13, 0x289b7ec6U, 4);
+    hh(d, a, b, c, 0, 0xeaa127faU, 11);
+    hh(c, d, a, b, 3, 0xd4ef3085U, 16);
+    hh(b, c, d, a, 6, 0x04881d05U, 23);
+    hh(a, b, c, d, 9, 0xd9d4d039U, 4);
+    hh(d, a, b, c, 12, 0xe6db99e5U, 11);
+    hh(c, d, a, b, 15, 0x1fa27cf8U, 16);
+    hh(b, c, d, a, 2, 0xc4ac5665U, 23);
+    ii(a, b, c, d, 0, 0xf4292244U, 6);
+    ii(d, a, b, c, 7, 0x432aff97U, 10);
+    ii(c, d, a, b, 14, 0xab9423a7U, 15);
+    ii(b, c, d, a, 5, 0xfc93a039U, 21);
+    ii(a, b, c, d, 12, 0x655b59c3U, 6);
+    ii(d, a, b, c, 3, 0x8f0ccc92U, 10);
+    ii(c, d, a, b, 10, 0xffeff47dU, 15);
+    ii(b, c, d, a, 1, 0x85845dd1U, 21);
+    ii(a, b, c, d, 8, 0x6fa87e4fU, 6);
+    ii(d, a, b, c, 15, 0xfe2ce6e0U, 10);
+    ii(c, d, a, b, 6, 0xa3014314U, 15);
+    ii(b, c, d, a, 13, 0x4e0811a1U, 21);
+    ii(a, b, c, d, 4, 0xf7537e82U, 6);
+    ii(d, a, b, c, 11, 0xbd3af235U, 10);
+    ii(c, d, a, b, 2, 0x2ad7d2bbU, 15);
+    ii(b, c, d, a, 9, 0xeb86d391U, 21);
+    a0 += a;
+    b0 += b;
+    c0 += c;
+    d0 += d;
+  }
+  state[0] = a0;
+  state[1] = b0;
+  state[2] = c0;
+  state[3] = d0;
+}
+
+// The int of the decimal digits [first, last), negated when `negative`; one too large for an int
+// is clamped, as strtoll does.
+inline auto jsonInteger(const char* first, const char* last, bool negative) noexcept -> int64_t {
+  uint64_t magnitude = 0U;
+  bool overflow = false;
+  for (const char* at = first; at < last; ++at) {
+    const auto digit = static_cast<uint64_t>(*at - '0');
+    overflow = overflow || __builtin_mul_overflow(magnitude, 10U, &magnitude) ||
+               __builtin_add_overflow(magnitude, digit, &magnitude);
+  }
+  constexpr uint64_t MAX_POSITIVE = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  if (negative) {
+    return overflow || magnitude > MAX_POSITIVE + 1U ? std::numeric_limits<int64_t>::min()
+                                                     : static_cast<int64_t>(0U - magnitude);
+  }
+  return overflow || magnitude > MAX_POSITIVE ? std::numeric_limits<int64_t>::max()
+                                              : static_cast<int64_t>(magnitude);
+}
+
 } // namespace
 
 extern "C" {
@@ -703,6 +830,12 @@ auto __lesma_rt_hash_blocks(int64_t kind, void* state, const void* constants, co
   if (blocks <= 0) {
     return 1U;
   }
+  if (kind == LESMA_RT_HASH_MD5) {
+    (void) constants;
+    md5Blocks(static_cast<uint32_t*>(state), reinterpret_cast<const uint8_t*>(data),
+              static_cast<size_t>(blocks));
+    return 1U;
+  }
 #if defined(__aarch64__)
   const ArmHashFeatures cpu = armHashFeatures();
   const auto* bytes = reinterpret_cast<const uint8_t*>(data);
@@ -743,6 +876,10 @@ auto __lesma_rt_crc32(int64_t crc, const char* data, int64_t len) noexcept -> in
 }
 
 auto __lesma_rt_float_text(char* out, double x) noexcept -> void { floatText(out, x); }
+
+auto __lesma_rt_float_text_len(char* out, double x) noexcept -> int64_t {
+  return floatText(out, x);
+}
 
 auto __lesma_rt_float32_text(char* out, double x) noexcept -> void {
   floatText(out, static_cast<float>(x));
@@ -1505,6 +1642,121 @@ auto __lesma_rt_swiss_rebuild_str(void* ctrlBuf, void* slotsBuf, const void* con
     swissInsertUnique(ctrl, slots, slotMask, hashBytesFast(s->storage, s->length),
                       static_cast<int32_t>(i));
   }
+}
+
+// --- JSON kernels (the `json` module) ---
+
+auto __lesma_rt_json_scan(const char* s, int64_t len, int64_t pos) noexcept -> int64_t {
+  // The first byte from `pos` on that a JSON string cannot hold as it is: a quote, a backslash
+  // or a control character. The parser finds where a string ends with it (and whether it has
+  // escapes), the writer which runs of a string it can copy whole.
+  const auto* bytes = reinterpret_cast<const uint8_t*>(s);
+  const auto n = static_cast<size_t>(len > 0 ? len : 0);
+  auto i = static_cast<size_t>(pos > 0 ? pos : 0);
+  const hn::ScalableTag<uint8_t> d;
+  const size_t lanes = hn::Lanes(d);
+  const auto quote = hn::Set(d, static_cast<uint8_t>('"'));
+  const auto backslash = hn::Set(d, static_cast<uint8_t>('\\'));
+  const auto space = hn::Set(d, static_cast<uint8_t>(0x20U));
+  for (; i + lanes <= n; i += lanes) {
+    const auto v = hn::LoadU(d, bytes + i);
+    const auto special = hn::Or(hn::Or(hn::Eq(v, quote), hn::Eq(v, backslash)), hn::Lt(v, space));
+    if (!hn::AllFalse(d, special)) {
+      return static_cast<int64_t>(i + hn::FindKnownFirstTrue(d, special));
+    }
+  }
+  for (; i < n; ++i) {
+    const uint8_t b = bytes[i];
+    if (b == '"' || b == '\\' || b < 0x20U) {
+      return static_cast<int64_t>(i);
+    }
+  }
+  return static_cast<int64_t>(n);
+}
+
+auto __lesma_rt_json_number(const char* s, int64_t len, int64_t pos, double* outFloat,
+                            int64_t* outInt) noexcept -> int64_t {
+  // The JSON number at `pos`. Returns its end times 2, plus 1 for a number with a fraction or
+  // an exponent (a float, in *outFloat; otherwise an int, in *outInt), or a LESMA_RT_JSON_*
+  // error. fast_float reads the number in its JSON mode (the grammar's checks included) in one
+  // pass; only a number it rejects is read again below, to say what is wrong with it.
+  const auto* bytes = reinterpret_cast<const uint8_t*>(s);
+  const auto number =
+      fast_float::parse_number_string<true, char>(s + pos, s + len, fast_float::parse_options());
+  const int64_t end = number.lastmatch - s;
+  const int next = end < len ? static_cast<int>(bytes[end]) : -1;
+  // It stops before an exponent without digits ("1e"): that is an error here, found below.
+  if (number.valid && next != 'e' && next != 'E' && next != '.') {
+    if (number.lastmatch != number.integer.ptr + number.integer.len()) {
+      // Correctly rounded, as strtod (out of range: an infinity or a zero, as strtod).
+      double value = 0.0;
+      auto parsed = number;
+      fast_float::from_chars_advanced(parsed, value);
+      *outFloat = value;
+      return (end * 2) + 1;
+    }
+    *outInt =
+        jsonInteger(number.integer.ptr, number.integer.ptr + number.integer.len(), number.negative);
+    return end * 2;
+  }
+  int64_t i = pos;
+  auto byteAt = [&](int64_t at) -> int { return at < len ? static_cast<int>(bytes[at]) : -1; };
+  auto isDigit = [](int b) -> bool { return b >= '0' && b <= '9'; };
+  const bool negative = byteAt(i) == '-';
+  if (negative) {
+    ++i;
+    if (i >= len) {
+      return LESMA_RT_JSON_BAD_NUMBER;
+    }
+  }
+  const int64_t digitsStart = i;
+  if (byteAt(i) == '0') {
+    ++i;
+    if (isDigit(byteAt(i))) {
+      return LESMA_RT_JSON_LEADING_ZERO;
+    }
+  } else {
+    if (!isDigit(byteAt(i))) {
+      return LESMA_RT_JSON_BAD_NUMBER;
+    }
+    while (isDigit(byteAt(i))) {
+      ++i;
+    }
+  }
+  const int64_t digitsEnd = i;
+  bool isFloat = false;
+  if (byteAt(i) == '.') {
+    isFloat = true;
+    ++i;
+    if (!isDigit(byteAt(i))) {
+      return LESMA_RT_JSON_BAD_FRACTION;
+    }
+    while (isDigit(byteAt(i))) {
+      ++i;
+    }
+  }
+  if (byteAt(i) == 'e' || byteAt(i) == 'E') {
+    isFloat = true;
+    ++i;
+    if (byteAt(i) == '+' || byteAt(i) == '-') {
+      ++i;
+    }
+    if (!isDigit(byteAt(i))) {
+      return LESMA_RT_JSON_BAD_EXPONENT;
+    }
+    while (isDigit(byteAt(i))) {
+      ++i;
+    }
+  }
+  if (isFloat) {
+    // Correctly rounded, as strtod (out of range: an infinity or a zero, as strtod).
+    double value = 0.0;
+    fast_float::from_chars(s + pos, s + i, value);
+    *outFloat = value;
+    return (i * 2) + 1;
+  }
+  *outInt = jsonInteger(s + digitsStart, s + digitsEnd, negative);
+  return i * 2;
 }
 
 } // extern "C"
