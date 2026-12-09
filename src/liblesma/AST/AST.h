@@ -13,14 +13,9 @@
 #include <vector>
 
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
-
-#include "fmt/core.h"
-#include "fmt/format.h"
-#include "nameof.hpp"
 
 #include "liblesma/AST/ASTVisitor.h"
 #include "liblesma/Common/DeclarationAttributes.h"
@@ -100,44 +95,8 @@ public:
   [[nodiscard]] auto getStart() const -> llvm::SMLoc { return loc.Start; }
   [[nodiscard]] auto getEnd() const -> llvm::SMLoc { return loc.End; }
 
-  virtual auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string {
-    return treeLabel(srcMgr, prefix, isTail, "AST") + ":\n";
-  }
-
-protected:
-  /** How a node starts its line of the `-d ast` tree: `<prefix>├──Name[Line(1-2):Col(3-4)]`. */
-  [[nodiscard]] auto treeLabel(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail,
-                               std::string_view name) const -> std::string {
-    auto [startLine, startCol] = srcMgr->getLineAndColumn(loc.Start);
-    auto [endLine, endCol] = srcMgr->getLineAndColumn(loc.End);
-    return fmt::format("{}{}{}[Line({}-{}):Col({}-{})]", prefix, isTail ? "└──" : "├──", name,
-                       startLine, endLine, startCol, endCol);
-  }
-  /** Prefix of the tree lines below a node that was printed with \p prefix. */
-  [[nodiscard]] static auto childPrefix(const std::string& prefix, bool isTail) -> std::string {
-    return prefix + (isTail ? "    " : "│   ");
-  }
-  /** The nodes' one-line text, separated by ", ". */
-  template <typename Nodes>
-  [[nodiscard]] static auto joinInline(const Nodes& nodes, llvm::SourceMgr* srcMgr,
-                                       const std::string& prefix, bool isTail) -> std::string {
-    std::string out;
-    for (size_t i = 0; i < nodes.size(); ++i) {
-      out += (i > 0 ? ", " : "") + nodes[i]->toString(srcMgr, prefix, isTail);
-    }
-    return out;
-  }
-  /** The nodes as consecutive tree lines; the last one is drawn as the tail. */
-  template <typename Nodes>
-  [[nodiscard]] static auto joinTree(const Nodes& nodes, llvm::SourceMgr* srcMgr,
-                                     const std::string& prefix) -> std::string {
-    std::string out;
-    for (size_t i = 0; i < nodes.size(); ++i) {
-      out += nodes[i]->toString(srcMgr, prefix, i + 1 == nodes.size());
-    }
-    return out;
-  }
+  [[nodiscard]] auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
+      -> std::string;
 };
 
 /**
@@ -194,6 +153,9 @@ public:
 private:
   /** Flow-narrowed type within the current branch; also used by LSP hover. */
   mutable Type* lspFlowSensitiveType = nullptr;
+  mutable Type* checkedType = nullptr;
+  mutable Value* operatorMethod = nullptr;
+  mutable bool operatorNegated = false;
   mutable Type* constantIntegerType = nullptr;
   mutable unsigned long long constantIntegerBits = 0;
 
@@ -206,6 +168,21 @@ public:
   [[nodiscard]] auto getLspFlowSensitiveType() const -> Type* { return lspFlowSensitiveType; }
   auto setLspFlowSensitiveType(Type* t) const -> void { lspFlowSensitiveType = t; }
 
+  /** The type the typechecker last gave this expression (for a `TypeExpr`, the type it names).
+   *  Inside a generic declaration it may mention the declaration's type parameters. */
+  [[nodiscard]] auto getCheckedType() const -> Type* { return checkedType; }
+  auto setCheckedType(Type* t) const -> void { checkedType = t; }
+
+  /** For an operator the typechecker resolved to a method (`a + b` on a class, `xs[i]`, `-v`):
+   *  that method, called with the operands; null for a built-in operator. `a != b` resolved to
+   *  the class's `==` is that method with the result negated. */
+  [[nodiscard]] auto getOperatorMethod() const -> Value* { return operatorMethod; }
+  [[nodiscard]] auto isOperatorNegated() const -> bool { return operatorNegated; }
+  auto setOperatorMethod(Value* method, bool negated = false) const -> void {
+    operatorMethod = method;
+    operatorNegated = negated;
+  }
+
   /** Set by the typechecker on an expression of integer literals and operators that is used as
    *  a sized integer (`let mask: uint32 = 1 << 31`, `f(250 + 5)` for a `uint8`): the type, and
    *  the value's bits, which codegen emits as a constant instead of computing the expression. */
@@ -217,31 +194,21 @@ public:
     constantIntegerType = type;
     constantIntegerBits = bits;
   }
-
-protected:
-  /** \p operand as an operand of this expression in the dump: in parentheses when it is itself
-   *  an operator expression, a lambda or a `match`, so the dump shows how expressions nest. */
-  static auto operandToString(const Expression* operand, llvm::SourceMgr* srcMgr,
-                              const std::string& prefix, bool isTail) -> std::string {
-    std::string text = operand->toString(srcMgr, prefix, isTail);
-    switch (operand->getKind()) {
-    case ASTKind::BinaryOp:
-    case ASTKind::IsOp:
-    case ASTKind::CastOp:
-    case ASTKind::UnaryOp:
-    case ASTKind::LambdaExpr:
-    case ASTKind::MatchExpr:
-      return "(" + text + ")";
-    default:
-      return text;
-    }
-  }
 };
 
 struct CommentTrivia {
   std::string text;
   llvm::SMRange span;
   unsigned blankLinesBefore = 0;
+};
+
+struct StatementTrivia {
+  std::vector<CommentTrivia> leadingComments;
+  std::optional<CommentTrivia> trailingComment;
+  unsigned extraBlankLinesBefore = 0;
+  unsigned extraBlankLinesAfterLeadingComments = 0;
+  std::vector<CommentTrivia> trailingDetachedComments;
+  unsigned extraBlankLinesBeforeTrailingDetachedComments = 0;
 };
 
 class Statement : public AST {
@@ -252,13 +219,15 @@ public:
   }
 
 private:
-  std::vector<CommentTrivia> leadingComments;
-  std::optional<CommentTrivia> trailingComment;
-  unsigned extraBlankLinesBefore = 0;
-  unsigned extraBlankLinesAfterLeadingComments = 0;
-  std::vector<CommentTrivia> trailingDetachedComments;
+  std::unique_ptr<StatementTrivia> trivia;
   mutable bool usesLaterDeclarations = false;
-  unsigned extraBlankLinesBeforeTrailingDetachedComments = 0;
+
+  auto ensureTrivia() -> StatementTrivia& {
+    if (!trivia) {
+      trivia = std::make_unique<StatementTrivia>();
+    }
+    return *trivia;
+  }
 
 public:
   explicit Statement(llvm::SMRange loc) : AST(loc) {}
@@ -267,47 +236,63 @@ public:
   }
 
   [[nodiscard]] auto getLeadingComments() const -> const std::vector<CommentTrivia>& {
-    return leadingComments;
+    static const std::vector<CommentTrivia> empty;
+    return trivia ? trivia->leadingComments : empty;
   }
   auto setLeadingComments(std::vector<CommentTrivia> comments) -> void {
-    leadingComments = std::move(comments);
+    if (!comments.empty() || trivia) {
+      ensureTrivia().leadingComments = std::move(comments);
+    }
   }
 
   [[nodiscard]] auto getTrailingComment() const -> const std::optional<CommentTrivia>& {
-    return trailingComment;
+    static const std::optional<CommentTrivia> empty;
+    return trivia ? trivia->trailingComment : empty;
   }
   auto setTrailingComment(std::optional<CommentTrivia> comment) -> void {
-    trailingComment = std::move(comment);
+    if (comment.has_value() || trivia) {
+      ensureTrivia().trailingComment = std::move(comment);
+    }
   }
 
-  [[nodiscard]] auto getExtraBlankLinesBefore() const -> unsigned { return extraBlankLinesBefore; }
-  auto setExtraBlankLinesBefore(unsigned blankLines) -> void { extraBlankLinesBefore = blankLines; }
+  [[nodiscard]] auto getExtraBlankLinesBefore() const -> unsigned {
+    return trivia ? trivia->extraBlankLinesBefore : 0U;
+  }
+  auto setExtraBlankLinesBefore(unsigned blankLines) -> void {
+    if (blankLines != 0U || trivia) {
+      ensureTrivia().extraBlankLinesBefore = blankLines;
+    }
+  }
 
-  /** Set by the typechecker on a top-level statement that uses a function or class declared
-   *  further down the file (`let t = make()` above `func make`): codegen declares those first. */
   [[nodiscard]] auto getUsesLaterDeclarations() const -> bool { return usesLaterDeclarations; }
   auto setUsesLaterDeclarations(bool uses) const -> void { usesLaterDeclarations = uses; }
 
-  /** Blank lines between the leading comments and the statement (after a file header comment). */
   [[nodiscard]] auto getExtraBlankLinesAfterLeadingComments() const -> unsigned {
-    return extraBlankLinesAfterLeadingComments;
+    return trivia ? trivia->extraBlankLinesAfterLeadingComments : 0U;
   }
   auto setExtraBlankLinesAfterLeadingComments(unsigned blankLines) -> void {
-    extraBlankLinesAfterLeadingComments = blankLines;
+    if (blankLines != 0U || trivia) {
+      ensureTrivia().extraBlankLinesAfterLeadingComments = blankLines;
+    }
   }
 
   [[nodiscard]] auto getTrailingDetachedComments() const -> const std::vector<CommentTrivia>& {
-    return trailingDetachedComments;
+    static const std::vector<CommentTrivia> empty;
+    return trivia ? trivia->trailingDetachedComments : empty;
   }
   auto setTrailingDetachedComments(std::vector<CommentTrivia> comments) -> void {
-    trailingDetachedComments = std::move(comments);
+    if (!comments.empty() || trivia) {
+      ensureTrivia().trailingDetachedComments = std::move(comments);
+    }
   }
 
   [[nodiscard]] auto getExtraBlankLinesBeforeTrailingDetachedComments() const -> unsigned {
-    return extraBlankLinesBeforeTrailingDetachedComments;
+    return trivia ? trivia->extraBlankLinesBeforeTrailingDetachedComments : 0U;
   }
   auto setExtraBlankLinesBeforeTrailingDetachedComments(unsigned blankLines) -> void {
-    extraBlankLinesBeforeTrailingDetachedComments = blankLines;
+    if (blankLines != 0U || trivia) {
+      ensureTrivia().extraBlankLinesBeforeTrailingDetachedComments = blankLines;
+    }
   }
 };
 
@@ -372,18 +357,6 @@ public:
   auto setFloatLiteralType(Type* t) const -> void { floatLiteralType = t; }
   [[nodiscard]] auto getIntegerLiteralType() const -> Type* { return integerLiteralType; }
   auto setIntegerLiteralType(Type* t) const -> void { integerLiteralType = t; }
-
-  auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
-      -> std::string override {
-    if (type == TokenType::STRING) {
-      return '"' + value + '"';
-    }
-    if (type == TokenType::NIL || type == TokenType::INTEGER || type == TokenType::DOUBLE ||
-        type == TokenType::IDENTIFIER || type == TokenType::BOOL) {
-      return value;
-    }
-    return "Unknown literal";
-  }
 };
 
 /** Interpolated string: chunks[0] + expr[0] + chunks[1] + ... + chunks[n]. */
@@ -423,20 +396,6 @@ public:
   }
   auto clearInterpolatedExprTypes() const -> void { interpolatedExprTypes.clear(); }
   auto pushInterpolatedExprType(Type* t) const -> void { interpolatedExprTypes.push_back(t); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    std::string inner;
-    for (size_t i = 0; i < exprs.size(); ++i) {
-      inner += chunks[i];
-      inner += "${";
-      inner += exprs[i]->toString(srcMgr, prefix, true);
-      inner += "}";
-    }
-    inner += chunks.back();
-    return fmt::format("{}: \"{}\"\n", treeLabel(srcMgr, prefix, isTail, "StringInterpolation"),
-                       inner);
-  }
 };
 
 class Compound : public Node<Compound, Statement, ASTKind::Compound> {
@@ -451,12 +410,6 @@ public:
   auto addChild(std::unique_ptr<Statement> ast) -> void { children.push_back(std::move(ast)); }
   auto insertChild(size_t at, std::unique_ptr<Statement> ast) -> void {
     children.insert(children.begin() + static_cast<std::ptrdiff_t>(at), std::move(ast));
-  }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return treeLabel(srcMgr, prefix, isTail, "Compound") + ":\n" +
-           joinTree(children, srcMgr, childPrefix(prefix, isTail));
   }
 };
 
@@ -549,11 +502,6 @@ public:
   [[nodiscard]] auto getTypeArgs() const -> NodeList<TypeExpr> { return typeArgs; }
   [[nodiscard]] auto getParams() const -> NodeList<TypeExpr> { return params; }
   [[nodiscard]] auto getReturnType() const -> TypeExpr* { return ret.get(); }
-
-  auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
-      -> std::string override {
-    return spread ? name + "..." : name;
-  }
 };
 
 struct GenericParamDecl {
@@ -640,12 +588,6 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getGenericScope() const -> SymbolTable* { return genericScope; }
   auto setGenericScope(SymbolTable* scopePtr) const -> void { genericScope = scopePtr; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {} with: {}\n", treeLabel(srcMgr, prefix, isTail, "Enum"), identifier,
-                       llvm::join(getValues(), ", "));
-  }
 };
 
 struct ImportedNameBinding {
@@ -702,12 +644,6 @@ public:
   /** The imported file (absolute); empty until the typechecker resolved it. */
   [[nodiscard]] auto getResolvedPath() const -> const std::string& { return resolvedPath; }
   auto setResolvedPath(std::string path) const -> void { resolvedPath = std::move(path); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {} as {} from {}\n", treeLabel(srcMgr, prefix, isTail, "Import"),
-                       target, alias, moduleName ? "module" : "file");
-  }
 };
 
 /** `export Name, Other as Alias`: names already in scope (imported) become part of this module's
@@ -721,17 +657,6 @@ public:
       : Node(loc), names(std::move(names)) {}
 
   [[nodiscard]] auto getNames() const -> const std::vector<ImportedNameBinding>& { return names; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    std::vector<std::string> spelled;
-    for (const ImportedNameBinding& binding : names) {
-      spelled.push_back(binding.alias.empty() ? binding.name
-                                              : binding.name + " as " + binding.alias);
-    }
-    return fmt::format("{}: {}\n", treeLabel(srcMgr, prefix, isTail, "ReExport"),
-                       llvm::join(spelled, ", "));
-  }
 };
 
 class TypeAlias : public Node<TypeAlias, Statement, ASTKind::TypeAlias> {
@@ -753,12 +678,6 @@ public:
   [[nodiscard]] auto isExported() const -> bool { return exported; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
   auto setResolvedSymbol(Value* value) const -> void { resolvedSymbol = value; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {} = {}\n", treeLabel(srcMgr, prefix, isTail, "TypeAlias"), identifier,
-                       aliasedType != nullptr ? aliasedType->getName() : "<missing>");
-  }
 };
 
 class VarDecl : public Node<VarDecl, Statement, ASTKind::VarDecl> {
@@ -824,14 +743,6 @@ public:
   auto setResolvedSymbols(std::vector<Value*> syms) const -> void {
     resolvedSymbols = std::move(syms);
   }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {}{}{}\n", treeLabel(srcMgr, prefix, isTail, "VarDecl"),
-                       joinInline(vars, srcMgr, prefix, isTail),
-                       (type ? ": " + type->toString(srcMgr, prefix, isTail) : ""),
-                       (expr ? " = " + expr->toString(srcMgr, prefix, isTail) : ""));
-  }
 };
 
 class If : public Node<If, Statement, ASTKind::If> {
@@ -873,19 +784,6 @@ public:
     branchLeadingComments[index] = std::move(comments);
     branchExtraBlankLinesBefore[index] = extraBlankLines;
   }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    auto ret = treeLabel(srcMgr, prefix, isTail, "If") + ":\n";
-    const std::string inner = childPrefix(prefix, isTail);
-    for (size_t i = 0; i < conds.size(); i++) {
-      const bool last = i == conds.size() - 1;
-      ret += fmt::format("{}{}Cond: {}\n{}", inner, last ? "└──" : "├──",
-                         conds[i]->toString(srcMgr, inner, last),
-                         blocks[i]->toString(srcMgr, childPrefix(inner, last), true));
-    }
-    return ret;
-  }
 };
 
 class While : public Node<While, Statement, ASTKind::While> {
@@ -898,13 +796,6 @@ public:
 
   [[nodiscard]] auto getCond() const -> Expression* { return cond.get(); }
   [[nodiscard]] auto getBlock() const -> Compound* { return block.get(); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}:\n{}└──Cond: {}\n{}", treeLabel(srcMgr, prefix, isTail, "While"),
-                       childPrefix(prefix, isTail), cond->toString(srcMgr, prefix, true),
-                       block->toString(srcMgr, prefix + (isTail ? "        " : "│       "), true));
-  }
 };
 
 class ForIn : public Node<ForIn, Statement, ASTKind::ForIn> {
@@ -918,6 +809,9 @@ class ForIn : public Node<ForIn, Statement, ASTKind::ForIn> {
   /** Set by the typechecker: `for k, v in d` over a dict visits `d.items()`. */
   mutable bool dictEntries = false;
   mutable bool awaitableNext = false;
+  /** Set by the typechecker: the buffer whose elements the loop visits by index (the iterable
+   *  itself, or the first field of an `Iterable` class); null for a loop over `iter()`/`next()`. */
+  mutable Type* iteratedBuffer = nullptr;
 
 public:
   ForIn(llvm::SMRange loc, std::unique_ptr<Literal> var, std::unique_ptr<Expression> iterable,
@@ -945,17 +839,8 @@ public:
    *  each iteration suspends instead of blocking (Codegen::emitAwaitOperation). */
   [[nodiscard]] auto awaitsNext() const -> bool { return awaitableNext; }
   auto setAwaitsNext(bool value) const -> void { awaitableNext = value; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    std::string names;
-    for (Literal* name : getLoopNames()) {
-      names += (names.empty() ? "" : ", ") + name->toString(srcMgr, prefix, true);
-    }
-    return fmt::format("{}: {} in {}\n{}", treeLabel(srcMgr, prefix, isTail, "ForIn"), names,
-                       iterable->toString(srcMgr, prefix, true),
-                       block->toString(srcMgr, childPrefix(prefix, isTail), true));
-  }
+  [[nodiscard]] auto getIteratedBuffer() const -> Type* { return iteratedBuffer; }
+  auto setIteratedBuffer(Type* buffer) const -> void { iteratedBuffer = buffer; }
 };
 
 class Parameter {
@@ -982,22 +867,6 @@ public:
   ~Parameter() = default;
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
-
-  /** `a: int, b: str= "x"`, as the `-d ast` dump prints a parameter list. */
-  [[nodiscard]] static auto listToString(const std::vector<std::unique_ptr<Parameter>>& params,
-                                         llvm::SourceMgr* srcMgr, const std::string& prefix,
-                                         bool isTail, bool withDefaults) -> std::string {
-    std::string out;
-    for (const auto& param : params) {
-      out += (out.empty() ? "" : ", ") + param->name + ": " +
-             (param->type != nullptr ? param->type->toString(srcMgr, prefix, isTail) : "?") +
-             (param->variadic ? "..." : "");
-      if (withDefaults && param->defaultVal != nullptr) {
-        out += "= " + param->defaultVal->toString(srcMgr, prefix, isTail);
-      }
-    }
-    return out;
-  }
 };
 
 class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl>, public Decorated {
@@ -1090,23 +959,6 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getGenericScope() const -> SymbolTable* { return genericScope; }
   auto setGenericScope(SymbolTable* scopePtr) const -> void { genericScope = scopePtr; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    auto ret = fmt::format("{}: {}({}", treeLabel(srcMgr, prefix, isTail, "FuncDecl"), name,
-                           Parameter::listToString(parameters, srcMgr, prefix, isTail, true));
-    if (!genericParams.empty()) {
-      ret += "[" + llvm::join(getGenericParams(), ", ") + "]";
-    }
-    if (varargs) {
-      ret += ", ...";
-    }
-    ret += ") -> " + returnType->toString(srcMgr, prefix, isTail) + "\n";
-    if (body != nullptr) {
-      ret += body->toString(srcMgr, childPrefix(prefix, isTail), true);
-    }
-    return ret;
-  }
 };
 
 inline Enum::Enum(llvm::SMRange loc, std::string identifier, llvm::SMRange nameSpan,
@@ -1146,12 +998,6 @@ public:
   [[nodiscard]] auto isExported() const -> bool { return exported; }
   [[nodiscard]] auto getResolvedSymbol() const -> Value* { return resolvedSymbol; }
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {}\n{}", treeLabel(srcMgr, prefix, isTail, "Trait"), identifier,
-                       joinTree(requirements, srcMgr, childPrefix(prefix, isTail)));
-  }
 };
 
 class ExternFuncDecl : public Node<ExternFuncDecl, Statement, ASTKind::ExternFuncDecl> {
@@ -1195,13 +1041,6 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getGenericScope() const -> SymbolTable* { return genericScope; }
   auto setGenericScope(SymbolTable* scopePtr) const -> void { genericScope = scopePtr; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {}({}{}) -> {}\n", treeLabel(srcMgr, prefix, isTail, "ExternFuncDecl"),
-                       name, Parameter::listToString(parameters, srcMgr, prefix, isTail, true),
-                       varargs ? ", ..." : "", returnType->toString(srcMgr, prefix, isTail));
-  }
 };
 
 class LambdaExpr : public Node<LambdaExpr, Expression, ASTKind::LambdaExpr> {
@@ -1246,22 +1085,6 @@ public:
     selfName = std::move(name);
     selfNameMutable = isMutable;
   }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    std::string ret =
-        fmt::format("{}: func({})", treeLabel(srcMgr, prefix, isTail, "LambdaExpr"),
-                    Parameter::listToString(parameters, srcMgr, prefix, isTail, false));
-    if (returnType != nullptr) {
-      ret += " -> " + returnType->toString(srcMgr, prefix, isTail);
-    }
-    if (expressionBody != nullptr) {
-      ret += " => " + expressionBody->toString(srcMgr, prefix, true);
-    } else if (blockBody != nullptr) {
-      ret += "\n" + blockBody->toString(srcMgr, childPrefix(prefix, isTail), true);
-    }
-    return ret;
-  }
 };
 
 class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
@@ -1304,6 +1127,9 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
    *  operation as an awaitable one (`__await_<name>` and `__await_<name>_result`): set by the
    *  typechecker, lowered to a suspension point by codegen (Codegen::emitAwaitOperation). */
   mutable bool awaitsOperation = false;
+  /** `value.str()` in an instantiation whose type argument is `Display` without declaring a
+   *  `str` (a tuple, a union, an enum without one): the text interpolation writes. */
+  mutable bool writesStructuralText = false;
 
 public:
   FuncCall(llvm::SMRange loc, std::string name,
@@ -1315,6 +1141,8 @@ public:
   auto markFromAsyncSyntax() -> void { fromAsyncSyntax = true; }
   [[nodiscard]] auto isAwaitedOperation() const -> bool { return awaitsOperation; }
   auto setAwaitedOperation(bool value) const -> void { awaitsOperation = value; }
+  [[nodiscard]] auto isStructuralText() const -> bool { return writesStructuralText; }
+  auto setStructuralText(bool value) const -> void { writesStructuralText = value; }
   [[nodiscard]] auto spreadsLastArgument() const -> bool { return spreadsLast; }
   auto markSpreadsLastArgument() -> void { spreadsLast = true; }
   /** The last argument is the list of a variadic parameter: spread by the call (`f(xs...)`), or
@@ -1323,6 +1151,9 @@ public:
     return (spreadsLast && !forwardsPack) || gathersVariadic;
   }
   auto markForwardsPack() const -> void { forwardsPack = true; }
+  /** `g(args...)` with a pack: in an instantiation, where the pack is a tuple, the call passes
+   *  the tuple's elements one by one. */
+  [[nodiscard]] auto forwardsPackValues() const -> bool { return spreadsLast && forwardsPack; }
   [[nodiscard]] auto gathersVariadicArguments() const -> bool { return gathersVariadic; }
   /** `f(a, 1, 2)` for `f(a: A, xs: int...)`: the arguments from \p first on become one list
    *  literal, the call's last argument (an empty one for none), so the rest of the compiler sees
@@ -1367,23 +1198,12 @@ public:
   auto setInstantiatedCalleeType(Type* type) const -> void { instantiatedCalleeType = type; }
   [[nodiscard]] auto getExplicitTypeArgs() const -> NodeList<TypeExpr> { return explicitTypeArgs; }
   [[nodiscard]] auto getArguments() const -> NodeList<Expression> { return arguments; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return name + "(" + joinInline(arguments, srcMgr, prefix, isTail) +
-           (spreadsLast ? "...)" : ")");
-  }
 };
 
 /** `super` as the left-hand side of `super.method(...)` (constructor or instance method). */
 class SuperExpr : public Node<SuperExpr, Expression, ASTKind::SuperExpr> {
 public:
   using Node::Node;
-
-  auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
-      -> std::string override {
-    return "super";
-  }
 };
 
 class Assignment : public Node<Assignment, Statement, ASTKind::Assignment> {
@@ -1392,8 +1212,13 @@ class Assignment : public Node<Assignment, Statement, ASTKind::Assignment> {
   std::unique_ptr<Expression> rhs;
   /** `a, b = b, a`: hidden names for the values, one per target (see getValueNames). */
   std::vector<std::unique_ptr<Literal>> valueNames;
+  mutable Value* operatorMethod = nullptr;
 
 public:
+  /** `a += b` whose `+` the typechecker resolved to a method (null for a built-in operator). */
+  [[nodiscard]] auto getOperatorMethod() const -> Value* { return operatorMethod; }
+  auto setOperatorMethod(Value* method) const -> void { operatorMethod = method; }
+
   Assignment(llvm::SMRange loc, std::unique_ptr<Expression> lhs, TokenType op,
              std::unique_ptr<Expression> rhs, std::vector<std::unique_ptr<Literal>> valueNames = {})
       : Node(loc), lhs(std::move(lhs)), op(op), rhs(std::move(rhs)),
@@ -1410,13 +1235,6 @@ public:
   [[nodiscard]] auto getTargets() const -> std::vector<Expression*>;
   /** `a, b = b, a` assigns target i from a hidden variable holding value i: these name them. */
   [[nodiscard]] auto getValueNames() const -> NodeList<Literal> { return valueNames; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {} {} {}\n", treeLabel(srcMgr, prefix, isTail, "Assignment"),
-                       lhs->toString(srcMgr, prefix, isTail), NAMEOF_ENUM(op),
-                       rhs->toString(srcMgr, prefix, isTail));
-  }
 };
 
 class ExpressionStatement
@@ -1433,12 +1251,6 @@ public:
    * `int`, or none) is the program's exit code. */
   [[nodiscard]] auto isProgramResult() const -> bool { return programResult; }
   auto markProgramResult() -> void { programResult = true; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {}\n", treeLabel(srcMgr, prefix, isTail, "Expression"),
-                       expr->toString(srcMgr, prefix, isTail));
-  }
 };
 
 class BinaryOp : public Node<BinaryOp, Expression, ASTKind::BinaryOp> {
@@ -1454,13 +1266,6 @@ public:
   [[nodiscard]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] auto getOperator() const -> TokenType { return op; }
   [[nodiscard]] auto getRight() const -> Expression* { return right.get(); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return operandToString(left.get(), srcMgr, prefix, isTail) + " " +
-           std::string{NAMEOF_ENUM(op)} + " " +
-           operandToString(right.get(), srcMgr, prefix, isTail);
-  }
 };
 
 /**
@@ -1482,31 +1287,25 @@ public:
   [[nodiscard]] auto getArguments() const -> NodeList<Expression> { return call->getArguments(); }
   /** Name of the call's FuncCall: unique per call site, never a source identifier. */
   [[nodiscard]] auto bindingName() const -> std::string { return call->getName(); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return "(" + callee->toString(srcMgr, prefix, isTail) + ")(" +
-           joinInline(call->getArguments(), srcMgr, prefix, isTail) + ")";
-  }
 };
 
 class SubscriptOp : public Node<SubscriptOp, Expression, ASTKind::SubscriptOp> {
   std::unique_ptr<Expression> left;
   std::unique_ptr<Expression> index;
+  mutable Value* setterMethod = nullptr;
 
 public:
+  /** As an assignment's target (`a[i] = v`) on a type whose `[]=` is a method: that method
+   *  (null for a `__buffer`, and for the collections whose `[]=` the typechecker knows). */
+  [[nodiscard]] auto getSetterMethod() const -> Value* { return setterMethod; }
+  auto setSetterMethod(Value* method) const -> void { setterMethod = method; }
+
   SubscriptOp(llvm::SMRange loc, std::unique_ptr<Expression> left,
               std::unique_ptr<Expression> index)
       : Node(loc), left(std::move(left)), index(std::move(index)) {}
 
   [[nodiscard]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] auto getIndex() const -> Expression* { return index.get(); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return operandToString(left.get(), srcMgr, prefix, isTail) + "[" +
-           index->toString(srcMgr, prefix, isTail) + "]";
-  }
 };
 
 class IsOp : public Node<IsOp, Expression, ASTKind::IsOp> {
@@ -1526,12 +1325,6 @@ public:
   [[nodiscard]] auto getRight() const -> TypeExpr* { return right.get(); }
   [[nodiscard]] auto getResolvedRhsType() const -> Type* { return resolvedRhsType; }
   auto setResolvedRhsType(Type* t) const -> void { resolvedRhsType = t; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return operandToString(left.get(), srcMgr, prefix, isTail) + " " +
-           std::string{NAMEOF_ENUM(op)} + " " + right->toString(srcMgr, prefix, isTail);
-  }
 };
 
 class CastOp : public Node<CastOp, Expression, ASTKind::CastOp> {
@@ -1548,12 +1341,6 @@ public:
   [[nodiscard]] auto getType() const -> TypeExpr* { return type.get(); }
   [[nodiscard]] auto isParenthesized() const -> bool { return parenthesized; }
   auto markParenthesized() -> void { parenthesized = true; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return operandToString(expr.get(), srcMgr, prefix, isTail) + " as " +
-           type->toString(srcMgr, prefix, isTail);
-  }
 };
 
 enum class MatchPatternKind : std::uint8_t { WILDCARD, ELSE_, VARIANT, VALUE };
@@ -1637,35 +1424,6 @@ public:
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
   [[nodiscard]] auto getUsesEnumDispatch() const -> bool { return usesEnumDispatch; }
   auto setUsesEnumDispatch(bool value) const -> void { usesEnumDispatch = value; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    std::string out = "match " + scrutinee->toString(srcMgr, prefix, isTail) + " { ";
-    for (size_t i = 0; i < arms.size(); ++i) {
-      const MatchArm& arm = arms[i];
-      if (arm.pattern.kind == MatchPatternKind::WILDCARD) {
-        out += "_";
-      } else if (arm.pattern.kind == MatchPatternKind::ELSE_) {
-        out += "else";
-      } else if (arm.pattern.kind == MatchPatternKind::VALUE && arm.pattern.valueExpr != nullptr) {
-        out += arm.pattern.valueExpr->toString(srcMgr, prefix, isTail);
-      } else {
-        if (!arm.pattern.enumName.empty()) {
-          out += arm.pattern.enumName + ".";
-        }
-        out += arm.pattern.variantName;
-        if (!arm.pattern.bindings.empty()) {
-          out += "(" + llvm::join(arm.pattern.bindings, ", ") + ")";
-        }
-      }
-      out += " => " + arm.body->toString(srcMgr, prefix, isTail);
-      if (i + 1U < arms.size()) {
-        out += ", ";
-      }
-    }
-    out += " }";
-    return out;
-  }
 };
 
 class BlockExpr : public Node<BlockExpr, Expression, ASTKind::BlockExpr> {
@@ -1681,15 +1439,6 @@ public:
   [[nodiscard]] auto getTailExpr() const -> Expression* { return tailExpr.get(); }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    std::string out = body != nullptr ? body->toString(srcMgr, prefix, isTail) : "{}";
-    if (tailExpr != nullptr) {
-      out += tailExpr->toString(srcMgr, prefix, isTail);
-    }
-    return out;
-  }
 };
 
 class UnaryOp : public Node<UnaryOp, Expression, ASTKind::UnaryOp> {
@@ -1709,11 +1458,6 @@ public:
     return op == TokenType::MINUS && lit != nullptr && lit->getType() == TokenType::INTEGER &&
            integerLiteralIsInt64MinMagnitude(lit->getValue());
   }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return std::string{NAMEOF_ENUM(op)} + operandToString(expr.get(), srcMgr, prefix, isTail);
-  }
 };
 
 class ListLiteral : public Node<ListLiteral, Expression, ASTKind::ListLiteral> {
@@ -1729,11 +1473,6 @@ public:
   auto takeElements() -> std::vector<std::unique_ptr<Expression>> { return std::move(elements); }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return "[" + joinInline(elements, srcMgr, prefix, isTail) + "]";
-  }
 };
 
 inline auto FuncCall::gatherVariadicArguments(size_t first) const -> void {
@@ -1777,16 +1516,6 @@ public:
   [[nodiscard]] auto getValues() const -> NodeList<Expression> { return values; }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    std::string result = "{";
-    for (size_t i = 0; i < keys.size(); ++i) {
-      result += (i > 0 ? ", " : "") + keys[i]->toString(srcMgr, prefix, isTail) + ": " +
-                values[i]->toString(srcMgr, prefix, isTail);
-    }
-    return result + "}";
-  }
 };
 
 class TupleLiteral : public Node<TupleLiteral, Expression, ASTKind::TupleLiteral> {
@@ -1802,12 +1531,6 @@ public:
   auto takeElements() -> std::vector<std::unique_ptr<Expression>> { return std::move(elements); }
   [[nodiscard]] auto getResolvedType() const -> Type* { return resolvedType; }
   auto setResolvedType(Type* type) const -> void { resolvedType = type; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return "(" + joinInline(elements, srcMgr, prefix, isTail) +
-           (elements.size() == 1U ? ",)" : ")");
-  }
 };
 
 inline auto Assignment::getTargets() const -> std::vector<Expression*> {
@@ -1830,42 +1553,21 @@ public:
   [[nodiscard]] auto getLeft() const -> Expression* { return left.get(); }
   [[nodiscard]] auto getOperator() const -> TokenType { return op; }
   [[nodiscard]] auto getRight() const -> Expression* { return right.get(); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return operandToString(left.get(), srcMgr, prefix, isTail) + "." +
-           right->toString(srcMgr, prefix, isTail);
-  }
 };
 
 class Else : public Node<Else, Expression, ASTKind::Else> {
 public:
   using Node::Node;
-
-  auto toString(llvm::SourceMgr* /*srcMgr*/, const std::string& /*prefix*/, bool /*isTail*/) const
-      -> std::string override {
-    return "Else";
-  }
 };
 
 class Break : public Node<Break, Statement, ASTKind::Break> {
 public:
   using Node::Node;
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return treeLabel(srcMgr, prefix, isTail, "Break") + ":\n";
-  }
 };
 
 class Continue : public Node<Continue, Statement, ASTKind::Continue> {
 public:
   using Node::Node;
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return treeLabel(srcMgr, prefix, isTail, "Continue") + ":\n";
-  }
 };
 
 class Return : public Node<Return, Statement, ASTKind::Return> {
@@ -1876,12 +1578,6 @@ public:
       : Node(loc), value(std::move(value)) {}
 
   [[nodiscard]] auto getValue() const -> Expression* { return value.get(); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {}\n", treeLabel(srcMgr, prefix, isTail, "Return"),
-                       value ? value->toString(srcMgr, prefix, true) : "void");
-  }
 };
 
 class Defer : public Node<Defer, Statement, ASTKind::Defer> {
@@ -1891,12 +1587,6 @@ public:
   Defer(llvm::SMRange loc, std::unique_ptr<Statement> stmt) : Node(loc), stmt(std::move(stmt)) {}
 
   [[nodiscard]] auto getStatement() const -> Statement* { return stmt.get(); }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return treeLabel(srcMgr, prefix, isTail, "Defer") + ":\n" +
-           stmt->toString(srcMgr, childPrefix(prefix, isTail), true);
-  }
 };
 
 class UnimplementedStatement
@@ -1908,11 +1598,6 @@ public:
       : Node(loc), message(std::move(message)) {}
 
   [[nodiscard]] auto getMessage() const -> const std::string& { return message; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    return fmt::format("{}: {}\n", treeLabel(srcMgr, prefix, isTail, "Unimplemented"), message);
-  }
 };
 
 class Class : public Node<Class, Statement, ASTKind::Class>, public Decorated {
@@ -1977,18 +1662,6 @@ public:
   auto setResolvedSymbol(Value* v) const -> void { resolvedSymbol = v; }
   [[nodiscard]] auto getGenericScope() const -> SymbolTable* { return genericScope; }
   auto setGenericScope(SymbolTable* scopePtr) const -> void { genericScope = scopePtr; }
-
-  auto toString(llvm::SourceMgr* srcMgr, const std::string& prefix, bool isTail) const
-      -> std::string override {
-    const std::string inner = childPrefix(prefix, isTail);
-    std::string fieldsStr;
-    for (const auto& field : fields) {
-      // The last member is drawn as the tail: a field only when no method follows.
-      fieldsStr += field->toString(srcMgr, inner, methods.empty() && field == fields.back());
-    }
-    return fmt::format("{}: {}\n{}{}", treeLabel(srcMgr, prefix, isTail, "Class"), identifier,
-                       fieldsStr, joinTree(methods, srcMgr, inner));
-  }
 };
 
 struct NamedSpan {

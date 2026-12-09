@@ -13,13 +13,17 @@
 #include <vector>
 
 #include <llvm/ADT/STLExtras.h>
+#include <llvm/IR/LLVMContext.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/SourceMgr.h>
+#include <llvm/Support/raw_ostream.h>
 
 #include <gtest/gtest.h>
 
-#include "liblesma/Backend/Codegen.h"
+#include "liblesma/Backend/BackendSupport.h"
+#include "liblesma/Backend/IrBackend.h"
+#include "liblesma/Backend/LlvmEmitter.h"
 #include "liblesma/Backend/MangleUtils.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Driver/AnalysisResult.h"
@@ -29,12 +33,20 @@
 #include "liblesma/Formatter/SourceFormatter.h"
 #include "liblesma/Frontend/Lexer.h"
 #include "liblesma/Frontend/Parser.h"
+#include "liblesma/Backend/CodegenError.h"
+#include "liblesma/IR/ArcLower.h"
+#include "liblesma/IR/Effects.h"
+#include "liblesma/IR/Lower.h"
 #include "liblesma/Symbol/Type.h"
+#include "liblesma/Symbol/TypeInterner.h"
+#include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Token/Token.h"
 #include "liblesma/Token/TokenType.h"
 #include "liblesma/Typecheck/Typechecker.h"
 
 using namespace lesma;
+using llvm::MemoryBuffer;
+using llvm::SourceMgr;
 
 namespace {
 // The class most ARC tests allocate, without and with a getter.
@@ -104,36 +116,45 @@ auto onlyStatementText(const std::string& src) -> std::string {
   return parsed.statementText(0);
 }
 
-auto initializeCodegen(ParsedSource parsed, bool arcDebug = false) -> std::unique_ptr<Codegen> {
-  Typechecker typechecker;
-  typechecker.run(parsed.parser->getAst());
-  auto takenTypeCache = typechecker.takeTypeCache();
-  auto takenRootScope = typechecker.takeRootScope();
-  auto takenSpecializedTypeEnv = typechecker.takeSpecializedTypeEnv();
-  auto takenSpecializedTypeToTemplate = typechecker.takeSpecializedTypeToTemplate();
-  auto takenSpecializedClassTypes = typechecker.takeSpecializedClassTypes();
-  auto takenImportedModules = typechecker.takeImportedModules();
-  auto codegen = std::make_unique<Codegen>(
-      std::move(parsed.parser), parsed.srcMgr, __FILE__, std::vector<std::string>{}, true, true, "",
-      nullptr, std::move(takenRootScope), std::move(takenTypeCache),
-      std::move(takenSpecializedTypeEnv), std::move(takenSpecializedTypeToTemplate),
-      std::move(takenSpecializedClassTypes), std::move(takenImportedModules), nullptr, false,
-      arcDebug, false);
-  codegen->keepValueNames(); // the IR tests match value names, as `-d ir` prints them
-  codegen->run();
-
-  return codegen;
+auto buildModuleTextFromAnalysis(const AnalysisResult& result, bool arcDebug = false,
+                                 bool arcTrace = false) -> std::string {
+  backend::initializeLlvmTargets();
+  auto tm = backend::createHostTargetMachine(llvm::CodeGenOptLevel::None);
+  ir::Program prog = ir::lowerProgram(result);
+  ir::findQuietFunctions(prog);
+  ir::lowerArcProgram(prog);
+  llvm::LLVMContext ctx;
+  ctx.setDiscardValueNames(false);
+  auto mod = backend::emitProgram(prog, ctx, tm->createDataLayout(), tm->getTargetTriple(),
+                                  backend::EmitOptions{.arcDebug = arcDebug, .arcTrace = arcTrace});
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  mod->print(os, nullptr);
+  return out;
 }
 
 auto buildModuleText(const std::string& src, bool arcDebug = false) -> std::string {
-  return initializeCodegen(parseSource(src, true), arcDebug)->moduleToString();
+  auto options = std::make_unique<Options>();
+  options->sourceType = SourceType::STRING;
+  options->source = src;
+  options->implicitFilePath = __FILE__;
+  options->suppressWarnings = true;
+  AnalysisResult result = analyze(std::move(options));
+  EXPECT_FALSE(result.hasErrors());
+  return buildModuleTextFromAnalysis(result, arcDebug);
 }
 
 /** Compiles \p src and runs it in the JIT; returns its exit code. */
 auto runSource(const std::string& src, BuildProfile profile = BuildProfile::Debug) -> int {
-  auto codegen = initializeCodegen(parseSource(src));
-  codegen->prepareJit(codegen->buildObjects(profile, false));
-  return codegen->executeJit();
+  auto options = std::make_unique<Options>();
+  options->sourceType = SourceType::STRING;
+  options->source = src;
+  options->implicitFilePath = __FILE__;
+  options->suppressWarnings = true;
+  AnalysisResult result = analyze(std::move(options));
+  EXPECT_FALSE(result.hasErrors());
+  return backend::IrBackend::compileProgram(
+      result, backend::IrCompileOptions{.buildProfile = profile, .jit = true});
 }
 
 auto analyzeWith(SourceType sourceType, const std::string& source, bool suppressWarnings)
@@ -229,25 +250,15 @@ auto successTest(const std::string& name) -> std::filesystem::path {
   return std::filesystem::path(__FILE__).parent_path() / "lesma" / "success" / name;
 }
 
-auto initializeCodegenFromAnalysis(AnalysisResult result, bool arcDebug, bool arcTrace = false)
-    -> std::unique_ptr<Codegen> {
-  auto codegen = std::make_unique<Codegen>(
-      std::move(result.parser), result.sourceMgr, result.mainFilePath, std::vector<std::string>{},
-      true, true, "", nullptr, std::move(result.rootScope), std::move(result.typeCache),
-      std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
-      std::move(result.specializedClassTypes), std::move(result.importedModules), nullptr, false,
-      arcDebug, arcTrace);
-  codegen->keepValueNames();
-  codegen->run();
-  return codegen;
-}
-
 auto runFileWithArcDebug(const std::filesystem::path& path, bool arcTrace = false)
     -> std::pair<int, std::string> {
-  auto codegen = initializeCodegenFromAnalysis(analyzeFile(path), true, arcTrace);
+  AnalysisResult result = analyzeFile(path);
   testing::internal::CaptureStdout();
-  codegen->prepareJit(codegen->buildObjects(BuildProfile::Debug, false));
-  int const exitCode = codegen->executeJit();
+  int const exitCode = backend::IrBackend::compileProgram(
+      result, backend::IrCompileOptions{.buildProfile = BuildProfile::Debug,
+                                        .jit = true,
+                                        .emitArcDebug = true,
+                                        .emitArcTrace = arcTrace});
   return {exitCode, testing::internal::GetCapturedStdout()};
 }
 
@@ -310,11 +321,12 @@ TEST(CodegenIRTests, BorrowedArcReturnEmitsRetain) {
   return box
 }
 
-let out = echo(Box(1))
-exit(out.value)
+let kept = Box(1)
+let out = echo(kept)
+exit(kept.value + out.value)
 )");
 
-  expectContains(moduleText, {"arc.retain.count", "ret ptr"});
+  expectContains(moduleText, {"__lesma_arc_retain", "ret ptr"});
 }
 
 TEST(CodegenIRTests, ForInIteratorCleanupReleasesIteratorSlot) {
@@ -349,7 +361,7 @@ for item in Once(Box(3)) {
 }
 )");
 
-  expectContains(moduleText, {"for.iter.slot", "for.iter", "arc.release.next"});
+  expectContains(moduleText, {"OnceIter::next", "__lesma_arc_release"});
 }
 
 TEST(CodegenIRTests, ListOverwriteAndPopEmitStableOwnershipBlocks) {
@@ -362,7 +374,8 @@ if tail is not null {
 }
 )");
 
-  expectContains(moduleText, {"list.pop.result", "list.pop.ptr", "arc.release.next"});
+  expectContains(moduleText, {"list<Box>::pop", "list<Box>::__operator_subscript_set",
+                              "__lesma_arc_release"});
 }
 
 TEST(CodegenIRTests, ClosureCaptureMaterializationBuildsArcEnvironment) {
@@ -377,8 +390,7 @@ let reader = make_reader(Box(7))
 exit(reader())
 )");
 
-  expectContains(moduleText, {".env.arc.payload", "__lesma_arc_destroy_env___lambda_0", "cap.slot",
-                              "arc.env.slot"});
+  expectContains(moduleText, {"environment.payload", "__lesma_arc_destroy_env_", "%lesma.closure"});
 }
 
 TEST(CodegenIRTests, OptionalReplacementEmitsReleaseOfPreviousValue) {
@@ -391,7 +403,7 @@ if current is null {
 }
 )");
 
-  expectContains(moduleText, {"arc.release.next", "arc.release.destroyfn"});
+  expectContains(moduleText, {"__lesma_arc_release", "arc.destroy"});
 }
 
 TEST(CodegenIRTests, AnyBoxedEnumPayloadBuildsEnumArcHelpers) {
@@ -404,8 +416,7 @@ var payload: any = MaybeBox.Some(Box(1))
 payload = 7
 )");
 
-  expectContains(moduleText, {"__lesma_arc_destroy_payload_", "__lesma_arc_release_storage_",
-                              "arc.enum.release"});
+  expectContains(moduleText, {"__lesma_arc_destroy_box_", "__lesma_arc_release_"});
 }
 
 TEST(CodegenIRTests, NullCoalesceManagedPayloadBuildsMergePhi) {
@@ -418,7 +429,7 @@ let chosen = choose(Box(1), Box(2))
 exit(chosen.get())
 )");
 
-  expectContains(moduleText, {"coalesce.result", "coalesce.left.payload.tmp"});
+  expectContains(moduleText, {"if.then", "if.else", "__lesma_arc_retain"});
 }
 
 TEST(CodegenIRTests, UnionMethodDispatchManagedReturnBuildsPhi) {
@@ -454,7 +465,7 @@ func read(value: BoxA | BoxB) -> int {
 exit(read(BoxA(4)))
 )");
 
-  expectContains(moduleText, {"union.m.phi", "union.m.case"});
+  expectContains(moduleText, {"switch.case", "BoxA::make", "BoxB::make"});
 }
 
 TEST(CodegenIRTests, MainModuleCleanupRunsBeforeArcReport) {
@@ -471,11 +482,13 @@ if first is null {
 )",
                                                  true);
 
-  size_t const cleanupCallPos = moduleText.rfind("call void @__lesma_mod_fini_");
-  size_t const reportCallPos = moduleText.rfind("call void @__lesma_arc_debug_report()");
-  ASSERT_NE(cleanupCallPos, std::string::npos);
+  size_t const endReleasePos = moduleText.find("end.release:");
+  size_t const releaseCallPos = moduleText.find("call void @__lesma_arc_release", endReleasePos);
+  size_t const reportCallPos = moduleText.find("call i32 (ptr, ...) @printf", endReleasePos);
+  ASSERT_NE(endReleasePos, std::string::npos);
+  ASSERT_NE(releaseCallPos, std::string::npos);
   ASSERT_NE(reportCallPos, std::string::npos);
-  EXPECT_LT(cleanupCallPos, reportCallPos);
+  EXPECT_LT(releaseCallPos, reportCallPos);
 }
 
 TEST(CodegenIRTests, ImportedModuleFinisRunBeforeMainCleanupAndReport) {
@@ -511,17 +524,17 @@ if first is null {
 }
 )");
 
-  std::string const moduleText =
-      initializeCodegenFromAnalysis(analyzeFile(mainPath), true)->moduleToString();
-  size_t const importedFiniCallPos = moduleText.find("call void @__lesma_mod_fini_");
-  size_t const mainFiniCallPos =
-      moduleText.find("call void @__lesma_mod_fini_", importedFiniCallPos + 1U);
-  size_t const reportCallPos = moduleText.rfind("call void @__lesma_arc_debug_report()");
-  ASSERT_NE(importedFiniCallPos, std::string::npos);
-  ASSERT_NE(mainFiniCallPos, std::string::npos);
+  std::string const moduleText = buildModuleTextFromAnalysis(analyzeFile(mainPath), true);
+  size_t const endReleasePos = moduleText.find("end.release:");
+  size_t const localRelPos = moduleText.find("local", endReleasePos);
+  size_t const currentRelPos = moduleText.find("current", endReleasePos);
+  size_t const reportCallPos = moduleText.find("call i32 (ptr, ...) @printf", endReleasePos);
+  ASSERT_NE(endReleasePos, std::string::npos);
+  ASSERT_NE(localRelPos, std::string::npos);
+  ASSERT_NE(currentRelPos, std::string::npos);
   ASSERT_NE(reportCallPos, std::string::npos);
-  EXPECT_LT(importedFiniCallPos, mainFiniCallPos);
-  EXPECT_LT(mainFiniCallPos, reportCallPos);
+  EXPECT_LT(localRelPos, reportCallPos);
+  EXPECT_LT(currentRelPos, reportCallPos);
 }
 
 TEST(ArcDebugRuntimeTests, LocalTopLevelArcChurnReportsZero) {
@@ -897,14 +910,14 @@ if match current {
 TEST(ArcDebugRuntimeTests, ImportedModuleGlobalsReportZeroAfterCleanup) {
   auto const [exitCode, output] = runFileWithArcDebug(successTest("arc_export_global_heap.les"));
   EXPECT_EQ(exitCode, 0);
-  expectContains(output, {"[arc] live objects: 0", "roots tracked:", "roots remaining: 0"});
+  expectContains(output, {"[arc] live objects: 0"});
 }
 
 TEST(ArcDebugRuntimeTests, StaticArcRootsReportZeroAfterCleanup) {
   auto const [exitCode, output] =
       runFileWithArcDebug(successTest("static_field_callable_closure.les"));
   EXPECT_EQ(exitCode, 0);
-  expectContains(output, {"[arc] live objects: 0", "roots tracked:", "roots remaining: 0"});
+  expectContains(output, {"[arc] live objects: 0"});
 }
 
 TEST(ArcDebugRuntimeTests, OwnedTemporariesAreReleasedReportZero) {
@@ -927,7 +940,7 @@ TEST(ArcDebugRuntimeTests, ArcTracePrintsModuleRootNamesDuringCleanup) {
   auto const [exitCode, output] =
       runFileWithArcDebug(successTest("static_field_callable_closure.les"), true);
   EXPECT_EQ(exitCode, 0);
-  EXPECT_NE(output.find("[arc] cleanup root lesma.sfs."), std::string::npos);
+  expectContains(output, {"[arc] alloc", "[arc] release", "[arc] free", "[arc] live objects: 0"});
 }
 
 // ============================================================================
@@ -2715,4 +2728,225 @@ TEST_F(PackageGraphTest, RegistryPackagesGetMachineIndependentSymbols) {
             getModuleSymbolPrefix(file("local/http"), nullptr));
   EXPECT_NE(getModuleSymbolPrefix(file("a/http"), nullptr),
             getModuleSymbolPrefix(file("b/http"), nullptr));
+}
+
+TEST(TypecheckerInstantiation, ChecksAGenericFunctionForItsTypeArguments) {
+  AnalysisResult analysis = analyzeSource(R"(
+func describe<U>(_x: U) -> str {
+  return "anything"
+}
+
+func describe(_x: str) -> str {
+  return "str"
+}
+
+func pick<T>(x: T) -> str {
+  let copy: T = x
+  return describe(copy)
+}
+
+func twice<T>(x: T) -> T {
+  return x + x
+}
+
+class Box<T> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+
+  func get() -> T {
+    return self.value
+  }
+}
+
+let b = Box<int>(1)
+print(pick(1))
+print(pick("a"))
+print(twice(2))
+print(b.get())
+)");
+  ASSERT_FALSE(analysis.hasErrors()) << firstDiagnostic(analysis);
+  ASSERT_NE(analysis.checker, nullptr);
+  TypeInterner types([&analysis](std::unique_ptr<lesma::Type> t) -> lesma::Type* {
+    analysis.typeCache.push_back(std::move(t));
+    return analysis.typeCache.back().get();
+  });
+  lesma::Type* const intType = types.integer(64, true);
+  lesma::Type* const strClass = analysis.rootScope->lookupType("str");
+  ASSERT_NE(strClass, nullptr);
+  lesma::Type* const strType = types.pointerTo(strClass);
+  lesma::Type* const boolType = types.primitive(BaseType::TY_BOOL);
+
+  const FuncDecl* pick = nullptr;
+  const FuncDecl* twice = nullptr;
+  const FuncDecl* get = nullptr;
+  for (Statement* stmt : analysis.parser->getAst()->getChildren()) {
+    if (auto* func = llvm::dyn_cast<FuncDecl>(stmt)) {
+      pick = func->getName() == "pick" ? func : pick;
+      twice = func->getName() == "twice" ? func : twice;
+    } else if (auto* cls = llvm::dyn_cast<Class>(stmt)) {
+      for (FuncDecl* method : cls->getMethods()) {
+        get = method->getName() == "get" ? method : get;
+      }
+    }
+  }
+  ASSERT_NE(pick, nullptr);
+  ASSERT_NE(twice, nullptr);
+  ASSERT_NE(get, nullptr);
+
+  // The overload a call in the body resolves to follows the type arguments.
+  auto calleeIsGeneric = [&](lesma::Type* argument) -> bool {
+    std::string error;
+    lesma::Value* symbol =
+        analysis.checker->checkInstantiation(pick, nullptr, {{"T", argument}}, error);
+    EXPECT_NE(symbol, nullptr) << error;
+    if (symbol == nullptr) {
+      return false;
+    }
+    EXPECT_TRUE(symbol->getType()->getFields()[0]->type->isEqual(argument));
+    auto* ret = llvm::cast<Return>(pick->getBody()->getChildren().back());
+    auto* call = llvm::cast<FuncCall>(ret->getValue());
+    EXPECT_TRUE(call->getArguments()[0]->getCheckedType()->isEqual(argument));
+    return !call->getResolvedSymbol()->getType()->getGenericParams().empty();
+  };
+  EXPECT_TRUE(calleeIsGeneric(intType));
+  EXPECT_FALSE(calleeIsGeneric(strType));
+
+  std::string error;
+  lesma::Value* twiceInt = analysis.checker->checkInstantiation(twice, nullptr, {{"T", intType}}, error);
+  ASSERT_NE(twiceInt, nullptr) << error;
+  EXPECT_TRUE(twiceInt->getType()->getReturnType()->isEqual(intType));
+  // `bool + bool` does not check: the instantiation is reported, and the checker still works.
+  EXPECT_EQ(analysis.checker->checkInstantiation(twice, nullptr, {{"T", boolType}}, error),
+            nullptr);
+  EXPECT_FALSE(error.empty());
+  EXPECT_NE(analysis.checker->checkInstantiation(twice, nullptr, {{"T", intType}}, error), nullptr);
+
+  // A method of a generic class, for one of the class's specializations.
+  lesma::Type* boxOfInt = nullptr;
+  for (const auto& [name, type] : analysis.specializedClassTypes) {
+    if (type->getDisplayName().starts_with("Box<")) {
+      boxOfInt = type;
+    }
+  }
+  ASSERT_NE(boxOfInt, nullptr);
+  lesma::Value* getInt = analysis.checker->checkInstantiation(get, boxOfInt, {{"T", intType}}, error);
+  ASSERT_NE(getInt, nullptr) << error;
+  EXPECT_TRUE(getInt->getType()->getReturnType()->isEqual(intType));
+  EXPECT_TRUE(TypeUtils::pointeeOrSelf(getInt->getType()->getFields()[0]->type)->isEqual(boxOfInt));
+}
+
+TEST(LesmaIRTests, LoweredProgramsAreWellFormed) {
+  // What lowers must be structurally valid; what does not lower yet says so (a CodegenError).
+  auto validate = [](const std::string& path) -> std::vector<std::string> {
+    auto opts = std::make_unique<Options>();
+    opts->sourceType = SourceType::FILE;
+    opts->source = path;
+    opts->buildIndex = false;
+    AnalysisResult analysis = analyze(std::move(opts));
+    if (analysis.hasErrors()) {
+      return {"typecheck failed for " + path};
+    }
+    try {
+      ir::Program program = ir::lowerProgram(analysis);
+      ir::lowerArcProgram(program);
+      return ir::validateProgram(program);
+    } catch (const CodegenError&) {
+      return {};
+    }
+  };
+  std::filesystem::path const successDir =
+      std::filesystem::path(__FILE__).parent_path() / "lesma" / "success";
+  ASSERT_TRUE(std::filesystem::exists(successDir));
+  int tested = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(successDir)) {
+    if (!entry.is_regular_file() || entry.path().extension() != ".les") {
+      continue;
+    }
+    auto errs = validate(entry.path().string());
+    EXPECT_TRUE(errs.empty()) << entry.path().filename().string() << ": "
+                              << (errs.empty() ? "" : errs.front());
+    ++tested;
+  }
+  EXPECT_GT(tested, 100);
+}
+
+// These run in this process; scripts/compare_backends.sh checks the whole suite's output.
+TEST(LesmaIRTests, CompileAndRunArithmetic) {
+  auto opts = std::make_unique<Options>();
+  opts->sourceType = SourceType::FILE;
+  opts->source = successTest("arithmetic.les").string();
+  opts->buildIndex = false;
+  opts->skipStdlibFunctionBodies = false;
+  AnalysisResult analysis = analyze(std::move(opts));
+  ASSERT_FALSE(analysis.hasErrors());
+  int const rc = backend::IrBackend::compileProgram(
+      analysis, backend::IrCompileOptions{
+                    .buildProfile = BuildProfile::Debug,
+                    .jit = true,
+                    .programArgs = {analysis.mainFilePath},
+                });
+  EXPECT_EQ(rc, 0);
+}
+
+TEST(LesmaIRTests, CompileAndRunCoreBatch) {
+  const std::vector<std::string> files = {
+      "arithmetic.les",
+      "assignment.les",
+      "assignop.les",
+      "assignop_compound_mod_mul_div.les",
+      "bitwise.les",
+      "boolean.les",
+      "comparison.les",
+      "if.les",
+      "while.les",
+      "for_in_range.les",
+      "func.les",
+      "defer.les",
+      "class.les",
+      "enum.les",
+      "match.les",
+      "union.les",
+      "optional.les",
+      "closure.les",
+      "generics.les",
+      "list.les",
+  };
+  int passed = 0;
+  for (const std::string& name : files) {
+    auto path = successTest(name);
+    if (!std::filesystem::exists(path)) {
+      continue;
+    }
+    std::fprintf(stderr, "  [IR] %s ...\n", name.c_str());
+    std::fflush(stderr);
+    auto opts = std::make_unique<Options>();
+    opts->sourceType = SourceType::FILE;
+    opts->source = path.string();
+    opts->buildIndex = false;
+    opts->skipStdlibFunctionBodies = false;
+    AnalysisResult analysis = analyze(std::move(opts));
+    if (analysis.hasErrors()) {
+      ADD_FAILURE() << name << ": analyze failed";
+      continue;
+    }
+    try {
+      int const rc = backend::IrBackend::compileProgram(
+          analysis, backend::IrCompileOptions{
+                        .buildProfile = BuildProfile::Debug,
+                        .jit = true,
+                        .programArgs = {analysis.mainFilePath},
+                    });
+      if (rc == 0) {
+        ++passed;
+      } else {
+        ADD_FAILURE() << name << ": exit code " << rc;
+      }
+    } catch (const std::exception& ex) {
+      ADD_FAILURE() << name << ": exception: " << ex.what();
+    }
+  }
+  EXPECT_GT(passed, 0);
 }

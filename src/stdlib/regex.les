@@ -31,6 +31,27 @@
 // replace / split never stop inside a multi-byte character. Classes, `\d`, `\w`, `\s`, `\b` and
 // case-insensitivity follow ASCII; other code points only match themselves or a class range
 // that contains them. Bytes that are not valid UTF-8 are matched one at a time.
+func extern __lesma_rt_regex_new(
+  code: cstr,
+  codeLen: int,
+  classData: cstr,
+  classLen: int,
+  ranges: cstr,
+  rangesLen: int,
+  capSlots: int,
+) -> cstr
+
+func extern __lesma_rt_regex_free(re: cstr)
+
+func extern __lesma_rt_regex_exec(
+  re: cstr,
+  text: cstr,
+  n: int,
+  start: int,
+  mode: int,
+  caps: cstr,
+) -> uint8
+
 // The byte at i (0-255). Callers check 0 <= i < length: this skips str.byteAt's bounds check.
 func rxByte(cs: cstr, i: int) -> int {
   return __cstr_byte_at(cs, i) as int
@@ -1147,10 +1168,13 @@ export class Regex impl Display {
     self.memoHi = -1
     self.firstSet = [0, 0, 0, 0]
     if __str_rt_is_native() {
-      self.native = __regex_rt_new(
-        prog.storage,
-        self.classData.storage,
-        self.ranges.storage,
+      self.native = __lesma_rt_regex_new(
+        __buffer_data(prog.storage),
+        __buffer_len(prog.storage),
+        __buffer_data(self.classData.storage),
+        __buffer_len(self.classData.storage),
+        __buffer_data(self.ranges.storage),
+        __buffer_len(self.ranges.storage),
         self.caps.len(),
       )
       return
@@ -1168,7 +1192,9 @@ export class Regex impl Display {
   }
 
   func deinit() {
-    __regex_rt_free(self.native)
+    if __str_rt_is_native() {
+      __lesma_rt_regex_free(self.native)
+    }
   }
 
   // Finds the bytes a match can start with (when it cannot be empty) and whether every match
@@ -1494,7 +1520,15 @@ export class Regex impl Display {
   // from and ending at n (2). On success self.caps holds the match.
   private func exec(cs: cstr, n: int, startAt: int, mode: int) -> bool {
     if __str_rt_is_native() {
-      return __regex_rt_exec(self.native, cs, n, startAt, mode, self.caps.storage)
+      return __lesma_rt_regex_exec(
+        self.native,
+        cs,
+        n,
+        startAt,
+        mode,
+        __buffer_data(self.caps.storage),
+      )
+        != 0 as uint8
     }
     var caps = self.caps
     var j: int = 0
@@ -1519,17 +1553,9 @@ export class Regex impl Display {
     let anchored = mode != 0 or self.anchoredStart
     let fs = self.firstSet
     let useFirst = self.useFirstSet and not anchored
-    let prefix = self.prefix
-    let usePrefix = not anchored and prefix.len() > 0 and __str_rt_is_native()
     var s = startAt
     while s <= n {
-      if usePrefix {
-        let at = __str_rt_find(__cstr_offset(cs, s), n - s, prefix.cstr(), prefix.len())
-        if at < 0 {
-          return false
-        }
-        s += at
-      } else if useFirst {
+      if useFirst {
         while s < n {
           let b = rxByte(cs, s)
           if fs[b >> 6] >> (b & 63) & 1 != 0 {
@@ -1557,7 +1583,8 @@ export class Regex impl Display {
   // scan found.
   private func execNext(cs: cstr, n: int, startAt: int) -> bool {
     if __str_rt_is_native() {
-      return __regex_rt_exec(self.native, cs, n, startAt, 3, self.caps.storage)
+      return __lesma_rt_regex_exec(self.native, cs, n, startAt, 3, __buffer_data(self.caps.storage))
+        != 0 as uint8
     }
     return self.exec(cs, n, startAt, 0)
   }

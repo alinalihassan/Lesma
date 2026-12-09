@@ -217,7 +217,9 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   if (ast == nullptr) {
     return nullptr;
   }
-  Typechecker sub(normPath, getExports, warningDiagnostics, srcMgr, bufferId, phaseTimer);
+  auto subChecker = std::make_shared<Typechecker>(normPath, getExports, warningDiagnostics, srcMgr,
+                                                  bufferId, phaseTimer);
+  Typechecker& sub = *subChecker;
   sub.ownedProgramImports.reset();
   sub.programImports = programImports;
   sub.programSourceMgr = programSourceMgr;
@@ -253,6 +255,8 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   imported->importedNameToSource = sub.takeImportedNameToSource();
   imported->importedModules = sub.takeImportedModules();
   imported->functionBodiesSkipped = sub.skippedFunctionBodies;
+  sub.warningDiagnostics = nullptr; // the importer's list may not outlive this checker
+  imported->checker = std::move(subChecker);
   SymbolTable* scopePtr = imported->rootScope.get();
   (*programImports)[normPath] = imported;
   importedModuleCache[normPath] = imported;
@@ -292,8 +296,7 @@ auto Typechecker::registerTraitOfType(Type* traitType) -> void {
   // declare traits: the one declaring this trait may never have been imported here.
   const std::string& path = declared->getDeclarationFilePath();
   if (adoptDeclaringModule(path)) {
-    std::unique_ptr<lesma::Value> unused;
-    registerTraitsFromImportedModule(unused, path);
+    registerTraitsFromImportedModule(path);
   }
 }
 
@@ -342,8 +345,7 @@ void Typechecker::markImportNameStubUsedForQualifiedAccess(const std::string& mo
   }
 }
 
-auto Typechecker::registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>& result,
-                                                   const std::string& absolutePath) -> void {
+auto Typechecker::registerTraitsFromImportedModule(const std::string& absolutePath) -> void {
   if (absolutePath.empty()) {
     return;
   }
@@ -381,28 +383,27 @@ auto Typechecker::registerTraitsFromImportedModule(std::unique_ptr<lesma::Value>
     }
     if (Type* traitTy = scope->lookupType(tr->getIdentifier())) {
       for (FuncDecl* req : tr->getRequirements()) {
-        signatures[req->getName()].push_back(buildMethodFunctionType(result, req, traitTy));
+        signatures[req->getName()].push_back(buildMethodFunctionType(req, traitTy));
       }
     }
   }
 }
 
-auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
+auto Typechecker::visit(const Import* node) -> void {
   if (!declarationPass) {
-    return result;
+    return;
   }
   // A module that does not exist (or may not be imported from here) is an error at its import,
   // not "void" at every use.
   std::optional<std::string> const resolved = resolveImport(node);
   if (!resolved) {
-    return result;
+    return;
   }
   const std::string& resolvedPath = *resolved;
   auto* importType = cacheType(std::make_unique<Type>(BaseType::TY_IMPORT));
   importType->setDeclarationFilePath(
       node->isModuleName() ? normalizeResolvedFilesystemPath(resolvedPath) : resolvedPath);
-  registerTraitsFromImportedModule(result, importType->getDeclarationFilePath());
+  registerTraitsFromImportedModule(importType->getDeclarationFilePath());
   auto addImportSymbol = [this, &importType](const std::string& name, llvm::SMRange declSpan) {
     if (!name.empty()) {
       auto symbol = std::make_unique<Value>(name, importType);
@@ -429,7 +430,7 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
     if (!discovery.failureMessage.empty()) {
       recoverFromTypeError(
           TypeCheckError(node->getSpan(), "Import * failed: {}", discovery.failureMessage));
-      return result;
+      return;
     }
     for (const std::string& name : discovery.names) {
       // Where the name is declared: one declaration reached through two modules is no conflict.
@@ -451,11 +452,11 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
       insertImportedVariableAlias(sourcePath, sourceName, name);
     }
     addModuleAlias();
-    return result;
+    return;
   }
   if (node->getImportedNames().empty()) {
     addModuleAlias();
-    return result;
+    return;
   }
   // `from m import name`: only what the module exports. A name it declares without `export`
   // is an error here; one it does not declare at all is reported where it is used.
@@ -503,7 +504,6 @@ auto Typechecker::visit(const Import* node) -> std::unique_ptr<lesma::Value> {
     importedNameToSource[localName] = std::make_pair(sourcePath, sourceName);
     insertImportedVariableAlias(sourcePath, sourceName, localName);
   }
-  return result;
 }
 
 auto Typechecker::canonicalImportSource(std::pair<std::string, std::string> source)
@@ -531,9 +531,9 @@ auto Typechecker::canonicalImportSource(std::pair<std::string, std::string> sour
   return source;
 }
 
-auto Typechecker::visit(const ReExport* node) -> std::unique_ptr<lesma::Value> {
+auto Typechecker::visit(const ReExport* node) -> void {
   if (!declarationPass) {
-    return nullptr;
+    return;
   }
   if (currentFunction != nullptr || scope != rootScope.get()) {
     throw TypeCheckError(node->getSpan(), "`export Name` is only allowed at the top level");
@@ -545,7 +545,6 @@ auto Typechecker::visit(const ReExport* node) -> std::unique_ptr<lesma::Value> {
       recoverFromTypeError(err);
     }
   }
-  return nullptr;
 }
 
 auto Typechecker::reExportImportedName(const ImportedNameBinding& binding) -> void {

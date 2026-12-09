@@ -20,6 +20,8 @@
 #include "fmt/format.h"
 #include "nameof.hpp"
 
+#include <llvm/Support/SaveAndRestore.h>
+
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Common/OperatorUtils.h"
@@ -58,10 +60,7 @@ auto Typechecker::isTypeSymbolForCustomTypeName(Value const* sym) -> bool {
   return sym != nullptr && sym->getCategory() == ValueCategory::TYPE_SYMBOL;
 }
 
-auto Typechecker::templateOf(Type* type) const -> Type* {
-  auto it = specializedTypeToTemplate.find(type);
-  return it == specializedTypeToTemplate.end() ? type : it->second;
-}
+auto Typechecker::templateOf(Type* type) const -> Type* { return templateOrSelf(type); }
 
 auto Typechecker::isStdListClassType(Type* type) const -> bool {
   if (type == nullptr) {
@@ -100,23 +99,8 @@ auto Typechecker::getStdListElementType(Type* type) const -> Type* {
 }
 
 auto Typechecker::makeUnionType(std::vector<Type*> arms, const Type* like) -> Type* {
-  auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(arms));
-  // A single arm is the arm type itself, not a tagged singleton union (as
-  // Codegen::substituteTypeForSpecializationEnv; avoids a union layout for one type).
-  if (canonical.size() == 1U) {
-    return canonical.front();
-  }
-  auto unionType = std::make_unique<Type>(BaseType::TY_UNION);
-  unionType->setUnionMembers(std::move(canonical));
-  unionType->setDisplayName(displayName);
-  if (like != nullptr) {
-    if (TypeUtils::isNamedUnion(like)) {
-      unionType->setDisplayName(like->getDisplayName());
-    }
-    unionType->setDeclarationSpan(like->getDeclarationSpan());
-    unionType->setDeclarationFilePath(like->getDeclarationFilePath());
-  }
-  return cacheType(std::move(unionType));
+  return TypeUtils::makeUnionType(std::move(arms), like,
+                                  [this](std::unique_ptr<Type> u) { return cacheType(std::move(u)); });
 }
 
 auto Typechecker::cloneFieldAs(Field* field, Type* type) -> std::unique_ptr<Field> {
@@ -344,8 +328,7 @@ auto Typechecker::cloneImportedField(Field* field) -> std::unique_ptr<Field> {
   return fieldCopy;
 }
 
-auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& result,
-                                              const TypeExpr* node) -> Type* {
+auto Typechecker::tryResolveNonCustomTypeExpr(const TypeExpr* node) -> Type* {
   switch (node->getType()) {
   case TokenType::INT_TYPE:
     return types.integer(64, true);
@@ -378,23 +361,21 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
   case TokenType::NIL:
     return types.primitive(BaseType::TY_NULL);
   case TokenType::PTR_TYPE: {
-    Type* elem = (result = node->getElementType()->accept(*this))->getType();
+    Type* elem = resolveType(node->getElementType());
     return elem->is(BaseType::TY_FUNCTION) ? elem : types.pointerTo(elem);
   }
   case TokenType::FUNC_TYPE: {
-    result = node->getReturnType()->accept(*this);
-    Type* retType = wrapReturnTypeIfNominal(result->getType());
+    Type* retType = wrapReturnTypeIfNominal(resolveType(node->getReturnType()));
     std::vector<std::unique_ptr<Field>> fields;
     for (TypeExpr* param : node->getParams()) {
-      result = param->accept(*this);
-      if (param->isSpread() && result->getType()->is(BaseType::TY_TUPLE)) {
-        appendPackParameters(fields, result->getType(), "");
+      Type* paramType = resolveType(param);
+      if (param->isSpread() && paramType->is(BaseType::TY_TUPLE)) {
+        appendPackParameters(fields, paramType, "");
         continue;
       }
       // Class parameters are passed by pointer, as in a declared function or lambda, so
       // `func(P) -> int` accepts `func(p: P) -> int`.
-      fields.push_back(
-          std::make_unique<Field>(result->getName(), wrapReturnTypeIfNominal(result->getType())));
+      fields.push_back(std::make_unique<Field>("", wrapReturnTypeIfNominal(paramType)));
     }
     auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
     funcType->setReturnType(retType);
@@ -403,7 +384,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
   case TokenType::TUPLE_TYPE: {
     std::vector<std::unique_ptr<Field>> fields;
     for (TypeExpr* param : node->getParams()) {
-      Type* elemTy = (result = param->accept(*this))->getType();
+      Type* elemTy = resolveType(param);
       fields.push_back(std::make_unique<Field>("_" + std::to_string(fields.size()), elemTy));
     }
     auto tup = std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields));
@@ -414,7 +395,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
   case TokenType::UNION_TYPE: {
     std::vector<Type*> flat;
     for (TypeExpr* arm : node->getParams()) {
-      Type* t = resolveType(result, arm);
+      Type* t = resolveType(arm);
       if (t->is(BaseType::TY_UNION)) {
         llvm::append_range(flat, t->getUnionMembers());
       } else {
@@ -437,6 +418,9 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
               "enclosing generic declaration may appear here",
               t->toString());
         }
+      } else if (t->is(BaseType::TY_VOID) && checkingInstantiation) {
+        // `T?` of `list<void>.pop()`: a program cannot write `void?`, but a type argument makes
+        // it of a declaration that is already checked.
       } else if (!isSupportedUnionMemberType(t)) {
         throw TypeCheckError(
             node->getSpan(),
@@ -445,12 +429,11 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
             t->toString());
       }
     }
-    auto [canonicalMembers, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(flat));
-    auto u = std::make_unique<Type>(BaseType::TY_UNION);
-    u->setUnionMembers(std::move(canonicalMembers));
-    u->setDisplayName(displayName);
-    u->setDeclarationSpan(node->getSpan());
-    return cacheType(std::move(u));
+    Type* u = makeUnionType(std::move(flat));
+    if (u != nullptr && u->is(BaseType::TY_UNION)) {
+      u->setDeclarationSpan(node->getSpan());
+    }
+    return u;
   }
   case TokenType::CUSTOM_TYPE:
     return nullptr;
@@ -459,8 +442,7 @@ auto Typechecker::tryResolveNonCustomTypeExpr(std::unique_ptr<lesma::Value>& res
   }
 }
 
-auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
-    -> Type* {
+auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
   const std::string lookupName = node->getLookupName();
   auto notFound = [&]() -> TypeCheckError {
     return TypeCheckError(node->getSpan(),
@@ -475,19 +457,18 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     }
     return genericIt->second;
   }
+  if (auto boundIt = boundTypeParameters.find(lookupName); boundIt != boundTypeParameters.end()) {
+    return boundIt->second;
+  }
   std::vector<Type*> explicitTypeArgs;
   for (TypeExpr* typeArg : node->getTypeArgs()) {
-    result = typeArg->accept(*this);
-    explicitTypeArgs.push_back(result->getType());
+    explicitTypeArgs.push_back(resolveType(typeArg));
   }
   if (lookupName == "__buffer") {
     if (explicitTypeArgs.size() != 1U) {
       throw TypeCheckError(node->getSpan(), "__buffer<T> expects exactly one type argument");
     }
-    auto* bufferType =
-        cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, explicitTypeArgs.front()));
-    bufferType->setDisplayName(node->getName());
-    return bufferType;
+    return types.arrayOf(explicitTypeArgs.front());
   }
   // `module.Type` names a type exported by the module imported as `module`.
   std::string moduleAlias;
@@ -549,7 +530,7 @@ auto Typechecker::resolveCustomTypeExpr(std::unique_ptr<lesma::Value>& result, c
     // An alias that is already resolved, or one declared further down.
     Type* aliasType = sym->getType();
     if (aliasType == nullptr || aliasType->is(BaseType::TY_INVALID)) {
-      aliasType = resolveTypeAlias(result, lookupName, node->getSpan());
+      aliasType = resolveTypeAlias(lookupName, node->getSpan());
     } else if (resolvedFromImport) {
       aliasType = materializeImportedType(aliasType);
     }
@@ -630,8 +611,7 @@ auto Typechecker::resolveQualifiedTypeName(const TypeExpr* node, const std::stri
   markImportNameStubUsedForQualifiedAccess(pathIt->second, memberName);
 }
 
-auto Typechecker::resolveTypeAlias(std::unique_ptr<lesma::Value>& result,
-                                   const std::string& aliasName, llvm::SMRange span) -> Type* {
+auto Typechecker::resolveTypeAlias(const std::string& aliasName, llvm::SMRange span) -> Type* {
   auto aliasIt = typeAliasRegistry.find(aliasName);
   if (aliasIt == typeAliasRegistry.end()) {
     return nullptr;
@@ -649,7 +629,7 @@ auto Typechecker::resolveTypeAlias(std::unique_ptr<lesma::Value>& result,
     return aliasSymbol->getType();
   }
   typeAliasesResolving.insert(aliasName);
-  Type* resolvedType = resolveType(result, aliasIt->second->getAliasedType());
+  Type* resolvedType = resolveType(aliasIt->second->getAliasedType());
   typeAliasesResolving.erase(aliasName);
   if (recursiveTypeAliases.contains(aliasName)) {
     resolvedType = finalizeRecursiveTypeAlias(
@@ -693,6 +673,199 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
   return aliasStub;
 }
 
+auto Typechecker::adoptSpecializations(Type* type, llvm::SmallPtrSetImpl<const Type*>& seen)
+    -> void {
+  if (type == nullptr || !seen.insert(type).second) {
+    return;
+  }
+  if (Type* tmpl = type->getSpecializationTemplate();
+      tmpl != nullptr && !specializedTypeToTemplate.contains(type)) {
+    specializedTypeToTemplate[type] = tmpl;
+    (void) specializationEnvOf(type); // records its type arguments by name
+  }
+  if (type->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) && moduleScopeOf) {
+    const std::string& home = templateOrSelf(type)->getDeclarationFilePath();
+    SymbolTable* const homeScope =
+        home.empty() || home == mainFilePath ? nullptr : moduleScopeOf(home);
+    if (homeScope != nullptr && !llvm::is_contained(typeArgumentScopes, homeScope)) {
+      typeArgumentScopes.push_back(homeScope);
+    }
+  }
+  adoptSpecializations(type->getElementType(), seen);
+  adoptSpecializations(type->getReturnType(), seen);
+  for (Type* argument : type->getSpecializationArgs()) {
+    adoptSpecializations(argument, seen);
+  }
+  if (type->is(BaseType::TY_UNION)) {
+    for (Type* member : type->getUnionMembers()) {
+      adoptSpecializations(member, seen);
+    }
+  }
+  if (type->is(BaseType::TY_ENUM)) {
+    for (const EnumVariant* variant : type->getEnumVariants()) {
+      for (Type* payload : variant->payloadTypes) {
+        adoptSpecializations(payload, seen);
+      }
+    }
+  }
+  if (type->isOneOf({BaseType::TY_CLASS, BaseType::TY_TUPLE, BaseType::TY_FUNCTION})) {
+    for (Field* field : type->getFields()) {
+      adoptSpecializations(field->type, seen);
+    }
+  }
+  if (type->is(BaseType::TY_CLASS)) {
+    adoptSpecializations(type->getClassSuperclass(), seen);
+  }
+}
+
+template <typename Body>
+auto Typechecker::checkWithBoundTypeParameters(
+    Type* owner, bool declaresSelf, llvm::SMRange span,
+    const std::unordered_map<std::string, Type*>& bindings, std::string& error, Body&& body)
+    -> bool {
+  SymbolTable* const outer = moduleScope != nullptr ? moduleScope : rootScope.get();
+  llvm::SaveAndRestore<SymbolTable*> const savedScope(scope, outer->createChildBlock());
+  llvm::SaveAndRestore<decltype(currentGenericTypes)> const savedGenerics(currentGenericTypes, {});
+  llvm::SaveAndRestore<decltype(currentGenericParamTraitBounds)> const savedBounds(
+      currentGenericParamTraitBounds, {});
+  llvm::SaveAndRestore<Type*> const savedClass(currentClassType, nullptr);
+  llvm::SaveAndRestore<Type*> const savedEnum(currentEnumType, nullptr);
+  llvm::SaveAndRestore<SymbolTable*> const savedInsertScope(currentMethodInsertScope, outer);
+  llvm::SaveAndRestore<Value*> const savedFunction(currentFunction, nullptr);
+  llvm::SaveAndRestore<decltype(functionScopeStack)> const savedFunctionScopes(functionScopeStack,
+                                                                               {});
+  llvm::SaveAndRestore<bool> const savedTopLevel(inTopLevel, true);
+  llvm::SaveAndRestore<bool> const savedPass(declarationPass, false);
+  llvm::SaveAndRestore<bool> const savedChecking(checkingInstantiation, true);
+  llvm::SaveAndRestore<decltype(boundTypeParameters)> const savedBound(boundTypeParameters,
+                                                                       bindings);
+  llvm::SaveAndRestore<std::vector<SymbolTable*>> const savedScopes(typeArgumentScopes, {});
+  // Errors of the body are collected here: they say these types do not fit the template, which
+  // only matters if the program calls the instantiation. Its warnings were the template's.
+  std::vector<AnalysisDiagnostic> diagnostics;
+  llvm::SaveAndRestore<std::vector<AnalysisDiagnostic>*> const savedDiagnostics(warningDiagnostics,
+                                                                                &diagnostics);
+  // The types come from the module that uses the instantiation: what they specialize is
+  // recorded for this module's lookups too.
+  llvm::SmallPtrSet<const Type*, 16> adopted;
+  adoptSpecializations(owner, adopted);
+  for (const auto& [name, type] : bindings) {
+    adoptSpecializations(type, adopted);
+  }
+  for (const auto& [name, type] : bindings) {
+    auto bound = std::make_unique<Value>(name, type);
+    bound->setCategory(ValueCategory::TYPE_SYMBOL);
+    bound->setDeclarationKind(ValueDeclarationKind::TYPE);
+    scope->insertSymbol(std::move(bound));
+  }
+  Type* const ownerNominal = pointeeOrSelf(owner);
+  if (ownerNominal != nullptr && ownerNominal->is(BaseType::TY_ENUM)) {
+    currentEnumType = ownerNominal;
+  } else if (ownerNominal != nullptr) {
+    currentClassType = ownerNominal;
+  }
+  if (ownerNominal != nullptr && declaresSelf) {
+    scope->insertSymbol(makeSymbol(
+        "self", currentClassType != nullptr ? types.pointerTo(ownerNominal) : ownerNominal,
+        ValueCategory::ADDRESSABLE_STORAGE, ValueDeclarationKind::PARAMETER, span));
+  }
+  try {
+    body();
+  } catch (const TypeCheckError& err) {
+    instantiating = nullptr;
+    error = err.what();
+    return false;
+  }
+  for (const AnalysisDiagnostic& diagnostic : diagnostics) {
+    if (diagnostic.severity == AnalysisDiagnosticSeverity::Error) {
+      error = diagnostic.message;
+      return false;
+    }
+  }
+  return true;
+}
+
+auto Typechecker::checkInstantiation(const FuncDecl* node, Type* owner,
+                                     const std::unordered_map<std::string, Type*>& bindings,
+                                     std::string& error) -> Value* {
+  FunctionInstantiation instantiation;
+  bool const checked = checkWithBoundTypeParameters(
+      owner, !node->getIsStatic(), node->getNameSpan(), bindings, error, [&] {
+        instantiating = &instantiation;
+        visit(node);
+      });
+  return checked ? instantiation.symbol : nullptr;
+}
+
+auto Typechecker::checkLambdaInstantiation(const LambdaExpr* node,
+                                           const std::unordered_map<std::string, Type*>& bindings,
+                                           std::string& error) -> Value* {
+  auto found = genericLambdaContexts.find(node);
+  if (found == genericLambdaContexts.end()) {
+    error = "the lambda was not checked as a generic one";
+    return nullptr;
+  }
+  GenericLambdaContext const context = found->second; // copied: the check may record others
+  std::unordered_map<std::string, Type*> bound = context.boundTypeParameters;
+  for (const auto& [name, type] : bindings) {
+    bound[name] = type;
+  }
+  llvm::SaveAndRestore<SymbolTable*> const savedScope(scope, context.scope);
+  llvm::SaveAndRestore<Value*> const savedFunction(currentFunction, context.function);
+  llvm::SaveAndRestore<decltype(functionScopeStack)> const savedFunctionScopes(
+      functionScopeStack, context.functionScopes);
+  llvm::SaveAndRestore<decltype(lambdaStack)> const savedLambdas(lambdaStack, context.lambdas);
+  llvm::SaveAndRestore<bool> const savedTopLevel(inTopLevel, context.inTopLevel);
+  llvm::SaveAndRestore<Type*> const savedClass(currentClassType, context.classType);
+  llvm::SaveAndRestore<Type*> const savedEnum(currentEnumType, context.enumType);
+  llvm::SaveAndRestore<decltype(currentGenericTypes)> const savedGenerics(currentGenericTypes,
+                                                                          context.genericTypes);
+  llvm::SaveAndRestore<decltype(currentGenericParamTraitBounds)> const savedBounds(
+      currentGenericParamTraitBounds, context.traitBounds);
+  llvm::SaveAndRestore<decltype(boundTypeParameters)> const savedBound(boundTypeParameters, bound);
+  llvm::SaveAndRestore<bool> const savedPass(declarationPass, false);
+  llvm::SaveAndRestore<bool> const savedChecking(checkingInstantiation, true);
+  llvm::SaveAndRestore<const LambdaExpr*> const savedLambda(instantiatingLambda, node);
+  llvm::SaveAndRestore<std::vector<SymbolTable*>> const savedScopes(typeArgumentScopes, {});
+  std::vector<AnalysisDiagnostic> diagnostics;
+  llvm::SaveAndRestore<std::vector<AnalysisDiagnostic>*> const savedDiagnostics(warningDiagnostics,
+                                                                                &diagnostics);
+  llvm::SmallPtrSet<const Type*, 16> adopted;
+  for (const auto& [name, type] : bound) {
+    adoptSpecializations(type, adopted);
+  }
+  try {
+    (void) evalExpr(node);
+  } catch (const TypeCheckError& err) {
+    error = err.what();
+    return nullptr;
+  }
+  for (const AnalysisDiagnostic& diagnostic : diagnostics) {
+    if (diagnostic.severity == AnalysisDiagnosticSeverity::Error) {
+      error = diagnostic.message;
+      return nullptr;
+    }
+  }
+  return node->getResolvedSymbol();
+}
+
+auto Typechecker::checkFieldDefaults(const Class* node, Type* owner,
+                                     const std::unordered_map<std::string, Type*>& bindings,
+                                     std::string& error) -> bool {
+  Type* const cls = pointeeOrSelf(owner);
+  return checkWithBoundTypeParameters(owner, true, node->getNameSpan(), bindings, error, [&] {
+    for (VarDecl* field : node->getFields()) {
+      if (field->getIsStatic() || field->getValue() == nullptr ||
+          field->getIdentifier() == nullptr) {
+        continue;
+      }
+      Field* const declared = TypeUtils::findFieldInFields(cls, field->getIdentifier()->getValue());
+      (void) visitExprWithExpectedType(field->getValue(),
+                                       declared != nullptr ? declared->type : nullptr);
+    }
+  });
+}
+
 auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env)
     -> Type* {
   ActiveTypes active;
@@ -702,7 +875,7 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
 auto Typechecker::substitutedSpecializationEnv(Type* t,
                                                const std::vector<std::string>& genericParamNames,
                                                const std::unordered_map<std::string, Type*>& env,
-                                               ActiveTypes& active)
+                                               llvm::SmallPtrSetImpl<Type const*>& active)
     -> std::optional<std::unordered_map<std::string, Type*>> {
   const std::unordered_map<std::string, Type*>* ownArgs = nullptr;
   if (specializedTypeToTemplate.contains(t)) {
@@ -727,7 +900,8 @@ auto Typechecker::substitutedSpecializationEnv(Type* t,
 }
 
 auto Typechecker::tryReuseActiveSpecializedNominalType(
-    Type* t, const std::unordered_map<std::string, Type*>& env, ActiveTypes& active) -> Type* {
+    Type* t, const std::unordered_map<std::string, Type*>& env,
+    llvm::SmallPtrSetImpl<Type const*>& active) -> Type* {
   if (t == nullptr || !active.contains(t) || !t->isNominal()) {
     return nullptr;
   }
@@ -746,103 +920,60 @@ auto Typechecker::tryReuseActiveSpecializedNominalType(
 }
 
 auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string, Type*>& env,
-                                   ActiveTypes& active) -> Type* {
-  if (t == nullptr) {
-    return nullptr;
-  }
-  if (Type* reused = tryReuseActiveSpecializedNominalType(t, env, active); reused != nullptr) {
-    return reused;
-  }
-  if (!active.insert(t).second) {
-    return t;
-  }
-  auto const leave = llvm::scope_exit([&]() -> void { active.erase(t); });
-  if (t->is(BaseType::TY_GENERIC)) {
-    auto it = env.find(t->getGenericName());
-    return it != env.end() ? it->second : t;
-  }
-  if (t->is(BaseType::TY_TRAIT_EXISTENTIAL) && t->getSpecializationTemplate() != nullptr) {
-    // `Iterator<T>` inside `class Repeat<T>` is `Iterator<str>` in `Repeat<str>`.
-    std::string const baseName = traitExistentialBaseName(t->getDisplayName());
-    auto trait = traitRegistry.find(baseName);
-    if (trait == traitRegistry.end()) {
-      return t;
-    }
-    std::vector<Type*> args;
-    bool changed = false;
-    for (Type* arg : t->getSpecializationArgs()) {
-      args.push_back(substituteInType(arg, env, active));
-      changed = changed || args.back() != arg;
-    }
-    return changed
-               ? getOrCreateSpecializedTraitExistentialType(t->getSpecializationTemplate(),
-                                                            baseName,
-                                                            trait->second->getGenericParams(), args)
-               : t;
-  }
-  if (t->is(BaseType::TY_PTR) && t->getElementType() != nullptr) {
-    return types.pointerTo(substituteInType(t->getElementType(), env, active));
-  }
-  if (t->is(BaseType::TY_ARRAY) && t->getElementType() != nullptr) {
-    Type* elem = substituteInType(t->getElementType(), env, active);
-    return cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, elem));
-  }
-  if (t->is(BaseType::TY_FUNCTION)) {
-    std::vector<std::unique_ptr<Field>> fields;
-    for (Field* field : t->getFields()) {
-      if (field->type != nullptr && field->type->isPackSpread()) {
-        // `func(A...) -> R` with A bound to `(int, str)` is `func(int, str) -> R`.
-        if (auto bound = env.find(field->type->getGenericName());
-            bound != env.end() && bound->second != nullptr &&
-            bound->second->is(BaseType::TY_TUPLE)) {
-          appendPackParameters(fields, bound->second, field->name);
-          continue;
-        }
-        fields.push_back(std::make_unique<Field>(field->name, field->type));
-        continue;
-      }
-      // Class parameters and results are passed by pointer: `func(T) -> T` with T a class must
-      // say so too, as a function declared with that class does.
-      fields.push_back(std::make_unique<Field>(
-          field->name, wrapReturnTypeIfNominal(substituteInType(field->type, env, active))));
-    }
-    auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(fields));
-    funcType->setReturnType(
-        wrapReturnTypeIfNominal(substituteInType(t->getReturnType(), env, active)));
-    funcType->setGenericParams(t->getGenericParams());
-    funcType->setGenericParamTraitBounds(t->getGenericParamTraitBounds());
-    funcType->setVarArgs(t->isVarArgs());
-    funcType->setVariadic(t->isVariadic());
-    return cacheType(std::move(funcType));
-  }
-  if (t->is(BaseType::TY_TUPLE)) {
-    std::vector<std::unique_ptr<Field>> fields;
-    for (Field* field : t->getFields()) {
-      fields.push_back(
-          std::make_unique<Field>(field->name, substituteInType(field->type, env, active)));
-    }
-    // No display name: the template's (`tuple<K, V>`) names the LLVM struct, so every
-    // specialization would share the first one's layout. toString() spells the fields.
-    return cacheType(std::make_unique<Type>(BaseType::TY_TUPLE, nullptr, std::move(fields)));
-  }
-  if (t->is(BaseType::TY_UNION)) {
-    std::vector<Type*> arms;
-    arms.reserve(t->getUnionMembers().size());
-    for (Type* m : t->getUnionMembers()) {
-      arms.push_back(substituteInType(m, env, active));
-    }
-    return makeUnionType(std::move(arms), t);
-  }
-  if (t->isNominal()) {
-    Type* nominalTemplate = templateOf(t);
-    const auto& genericParamNames = nominalTemplate->getGenericParams();
-    if (!genericParamNames.empty()) {
-      if (auto nominalEnv = substitutedSpecializationEnv(t, genericParamNames, env, active)) {
-        return getOrCreateSpecializedClassType(nominalTemplate, genericParamNames, *nominalEnv);
-      }
-    }
-  }
-  return t;
+                                   llvm::SmallPtrSetImpl<Type const*>& active) -> Type* {
+  return TypeUtils::substituteType(
+      t, env,
+      TypeUtils::TypeSubstituteHooks{
+          .cacheType = [this](std::unique_ptr<Type> ty) { return cacheType(std::move(ty)); },
+          .pointerTo = [this](Type* elem) { return types.pointerTo(elem); },
+          .wrapNominalReturn = [this](Type* ty) { return wrapReturnTypeIfNominal(ty); },
+          .onActiveNominalReuse =
+              [this](Type* ty, const std::unordered_map<std::string, Type*>& subEnv,
+                     llvm::SmallPtrSetImpl<Type const*>& act) {
+                return tryReuseActiveSpecializedNominalType(ty, subEnv, act);
+              },
+          .onTraitExistential =
+              [this](Type* ty, const std::unordered_map<std::string, Type*>& subEnv,
+                     llvm::SmallPtrSetImpl<Type const*>& act) -> Type* {
+            if (ty->getSpecializationTemplate() == nullptr) {
+              return ty;
+            }
+            std::string const baseName = traitExistentialBaseName(ty->getDisplayName());
+            auto trait = traitRegistry.find(baseName);
+            if (trait == traitRegistry.end()) {
+              return ty;
+            }
+            std::vector<Type*> args;
+            bool changed = false;
+            for (Type* arg : ty->getSpecializationArgs()) {
+              args.push_back(substituteInType(arg, subEnv, act));
+              changed = changed || args.back() != arg;
+            }
+            return changed
+                       ? getOrCreateSpecializedTraitExistentialType(
+                             ty->getSpecializationTemplate(), baseName,
+                             trait->second->getGenericParams(), args)
+                       : ty;
+          },
+          .onNominal =
+              [this](Type* ty, const std::unordered_map<std::string, Type*>& subEnv,
+                     llvm::SmallPtrSetImpl<Type const*>& act) -> Type* {
+            Type* nominalTemplate = templateOf(ty);
+            const auto& genericParamNames = nominalTemplate->getGenericParams();
+            if (!genericParamNames.empty()) {
+              if (auto nominalEnv =
+                      substitutedSpecializationEnv(ty, genericParamNames, subEnv, act)) {
+                return getOrCreateSpecializedClassType(nominalTemplate, genericParamNames,
+                                                       *nominalEnv);
+              }
+            }
+            return ty;
+          },
+          .appendPackFields =
+              [this](std::vector<std::unique_ptr<Field>>& fields, Type* tuple,
+                     const std::string& packName) { appendPackParameters(fields, tuple, packName); },
+      },
+      active);
 }
 
 auto Typechecker::typeUsesClassTypeParameter(
@@ -971,17 +1102,35 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
     if (pmem.size() != amem.size()) {
       return;
     }
+    // The members written without a type parameter pair with their equals first; one written
+    // with a type parameter (`T` of `T | null`) binds to a member that is left.
+    auto mentionsParameter = [](Type* member) {
+      return TypeUtils::typeContainsGeneric(member,
+                                            TypeUtils::GenericCheckMode::SpecializationArgsOnly);
+    };
+    std::vector<size_t> order;
+    for (size_t i = 0; i < pmem.size(); ++i) {
+      if (!mentionsParameter(pmem[i])) {
+        order.push_back(i);
+      }
+    }
+    for (size_t i = 0; i < pmem.size(); ++i) {
+      if (mentionsParameter(pmem[i])) {
+        order.push_back(i);
+      }
+    }
     std::vector<bool> used(amem.size(), false);
-    auto tryInfer = [&](auto&& self, size_t fi,
+    auto tryInfer = [&](auto&& self, size_t at,
                         const std::unordered_map<std::string, Type*>& acc) -> bool {
-      if (fi == pmem.size()) {
+      if (at == order.size()) {
         for (const auto& [name, type] : acc) {
           bindInferredGeneric(bindings, name, type, span);
         }
         return true;
       }
+      size_t const fi = order[at];
       for (size_t aj = 0; aj < amem.size(); ++aj) {
-        if (used[aj] || !pmem[fi]->isEqual(amem[aj])) {
+        if (used[aj] || !(pmem[fi]->isEqual(amem[aj]) || mentionsParameter(pmem[fi]))) {
           continue;
         }
         auto probe = acc;
@@ -991,7 +1140,7 @@ auto Typechecker::inferGenericBindings(Type* pattern, Type* actual,
           continue;
         }
         used[aj] = true;
-        if (self(self, fi + 1, probe)) {
+        if (self(self, at + 1, probe)) {
           return true;
         }
         used[aj] = false;
@@ -1299,15 +1448,7 @@ auto Typechecker::getOptionalPayloadType(Type* type) -> Type* {
   if (!payloadMembers.has_value()) {
     return nullptr;
   }
-  auto& canonical = payloadMembers->members;
-  auto& displayName = payloadMembers->displayName;
-  if (canonical.size() == 1U) {
-    return canonical.front();
-  }
-  auto payload = std::make_unique<Type>(BaseType::TY_UNION);
-  payload->setDisplayName(displayName);
-  payload->setUnionMembers(std::move(canonical));
-  return cacheType(std::move(payload));
+  return makeUnionType(std::move(payloadMembers->members));
 }
 
 auto Typechecker::isNullableType(Type* type) -> bool {
@@ -1398,9 +1539,12 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
     Type* fromTrait = traitOf(from);
     return fromTrait != nullptr && fromTrait->getDisplayName() == want;
   }
-  // Void is only assignable to Void
+  // Void is only assignable to Void, and to the `void?` a type argument makes of a `T?`.
   if (from->is(BaseType::TY_VOID)) {
-    return to->is(BaseType::TY_VOID);
+    return to->is(BaseType::TY_VOID) ||
+           (to->is(BaseType::TY_UNION) && llvm::any_of(to->getUnionMembers(), [](Type* member) {
+              return member != nullptr && member->is(BaseType::TY_VOID);
+            }));
   }
   if (to->isOneOf({BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32})) {
     return from->is(BaseType::TY_INT) || from->isFloatingPoint();
@@ -1474,23 +1618,25 @@ auto Typechecker::wrapReturnTypeIfNominal(Type* returnType) -> Type* {
   return returnType;
 }
 
-auto Typechecker::resolveType(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
-    -> Type* {
+auto Typechecker::resolveType(const TypeExpr* node) -> Type* {
+  Type* resolved = nullptr;
   if (node->isSpread()) {
-    return resolvePackSpread(result, node);
+    resolved = resolvePackSpread(node);
+  } else if (Type* nonCustom = tryResolveNonCustomTypeExpr(node)) {
+    resolved = nonCustom;
+  } else {
+    resolved = resolveCustomTypeExpr(node);
+    noteDeprecatedUse(node->getSpan(), node->getResolvedSymbol());
   }
-  if (Type* nonCustom = tryResolveNonCustomTypeExpr(result, node)) {
-    return nonCustom;
+  if (resolved != nullptr) {
+    node->setCheckedType(resolved);
   }
-  Type* type = resolveCustomTypeExpr(result, node);
-  noteDeprecatedUse(node->getSpan(), node->getResolvedSymbol());
-  return type;
+  return resolved;
 }
 
-auto Typechecker::resolvePackSpread(std::unique_ptr<lesma::Value>& result, const TypeExpr* node)
-    -> Type* {
+auto Typechecker::resolvePackSpread(const TypeExpr* node) -> Type* {
   Type* pack = node->getType() == TokenType::CUSTOM_TYPE && node->getTypeArgs().empty()
-                   ? resolveCustomTypeExpr(result, node)
+                   ? resolveCustomTypeExpr(node)
                    : nullptr;
   // A pack bound to its tuple: the function type takes the elements (see FUNC_TYPE).
   if (pack != nullptr && pack->is(BaseType::TY_TUPLE)) {
@@ -1537,14 +1683,12 @@ auto Typechecker::declareTypeAliasStub(const TypeAlias* node) -> void {
   node->setResolvedSymbol(scope->lookup(aliasName));
 }
 
-auto Typechecker::visit(const TypeAlias* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
+auto Typechecker::visit(const TypeAlias* node) -> void {
   const std::string& aliasName = node->getIdentifier();
   if (declarationPass && hoistedTypeDecls.erase(node) == 0U) {
     declareTypeAliasStub(node);
   }
-  std::ignore = resolveTypeAlias(result, aliasName, node->getSpan());
-  return result;
+  std::ignore = resolveTypeAlias(aliasName, node->getSpan());
 }
 
 auto Typechecker::isStdStrClassType(Type* type) const -> bool {
@@ -1576,23 +1720,6 @@ auto Typechecker::getStdStrType(llvm::SMRange span) -> Type* {
     throw TypeCheckError(span, "Stdlib str class not found");
   }
   return strTemplate;
-}
-
-auto Typechecker::visit(const TypeExpr* node) -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
-  Type* type = resolveType(result, node);
-  if (Value* resolvedSym = node->getResolvedSymbol();
-      resolvedSym != nullptr && resolvedSym->getCategory() == ValueCategory::TYPE_SYMBOL) {
-    auto out = std::make_unique<Value>(*resolvedSym);
-    out->setType(type);
-    result = std::move(out);
-    return result;
-  }
-  result = std::make_unique<Value>(type);
-  if (type != nullptr && node->getType() == TokenType::CUSTOM_TYPE) {
-    result->setCategory(ValueCategory::TYPE_SYMBOL);
-  }
-  return result;
 }
 
 } // namespace lesma

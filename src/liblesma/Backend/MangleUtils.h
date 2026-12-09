@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include <llvm/Support/SMLoc.h>
 
@@ -10,6 +11,10 @@ class Type;
 
 namespace MangleUtils {
 auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string;
+auto getFunctionMangledName(llvm::SMRange span, const std::string& funcName,
+                            const std::vector<Type*>& paramTypes,
+                            const std::string& ownerClassName = "",
+                            const std::string& moduleAlias = "") -> std::string;
 auto isMethod(const std::string& mangledName) -> bool;
 /** The path symbols named after a module use, the same wherever the module is installed: a
  *  stdlib module's path under Stdlib::EMBEDDED_ROOT (Stdlib::portablePath), a registry package's

@@ -10,6 +10,18 @@
 //   }
 //   print(Json({"name": "Ada", "tags": ["x", "y"]}))
 
+func extern __lesma_rt_json_scan(s: cstr, len: int, pos: int) -> int
+
+func extern __lesma_rt_json_number(
+  s: cstr,
+  len: int,
+  pos: int,
+  outFloat: *float,
+  outInt: *int,
+) -> int
+
+func extern __lesma_rt_i64_to_chars(buf: cstr, value: int) -> int
+
 /** What a JSON value holds: the types JSON has, as Lesma values. */
 export type JsonValue = null | bool | int | float | str | list<JsonValue> | dict<str, JsonValue>
 
@@ -711,9 +723,8 @@ class JsonParser {
 
   // The first quote, backslash or control character at or after \p begin, else the length.
   private func scan(begin: int) -> int {
-    let found = __json_rt_scan(self.bytes, self.length, begin)
-    if found >= 0 {
-      return found
+    if __str_rt_is_native() {
+      return __lesma_rt_json_scan(self.bytes, self.length, begin)
     }
     var i = begin
     while i < self.length {
@@ -1026,19 +1037,19 @@ class JsonParser {
   private func parseNumber() -> JsonValue {
     // The runtime checks and reads a number in one pass (correctly rounded, as strtod);
     // WebAssembly has no runtime and reads it below.
+    if not __str_rt_is_native() {
+      return self.parseNumberText()
+    }
     let start = self.index
     var real: float = 0.0
     var whole: int = 0
-    let read = __json_rt_number(self.bytes, self.length, start, &real, &whole)
+    let read = __lesma_rt_json_number(self.bytes, self.length, start, &real, &whole)
     if read >= 0 {
       self.index = read / 2
       if read % 2 == 1 {
         return real
       }
       return whole
-    }
-    if read == -100 {
-      return self.parseNumberText()
     }
     if read == -2 {
       self.failAt(start, "invalid leading zero")
@@ -1235,10 +1246,9 @@ class JsonWriter {
   }
 
   private func writeInt(number: int) {
-    self.reserve(24)
-    let written = __int_text(__cstr_offset(self.data, self.length), number)
-    if written >= 0 {
-      self.length += written
+    if __str_rt_is_native() {
+      self.reserve(24)
+      self.length += __lesma_rt_i64_to_chars(__cstr_offset(self.data, self.length), number)
       return
     }
     self.text("${number}")
@@ -1265,9 +1275,10 @@ class JsonWriter {
     self.byte(34)
     var start: int = 0
     while start < n {
-      var at = __json_rt_scan(p, n, start)
-      if at < 0 {
-        at = start
+      var at: int = start
+      if __str_rt_is_native() {
+        at = __lesma_rt_json_scan(p, n, start)
+      } else {
         while at < n {
           let b = __cstr_byte_at(p, at) as int
           if b == 34 or b == 92 or b < 32 {

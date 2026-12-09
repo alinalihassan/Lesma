@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -9,6 +10,7 @@
 #include <vector>
 
 #include <llvm/ADT/STLFunctionalExtras.h>
+#include <llvm/ADT/SmallPtrSet.h>
 
 namespace lesma {
 struct Field;
@@ -97,5 +99,60 @@ auto recordSpecialization(Type* specialized, Type* classTemplate,
 [[nodiscard]] auto isLosslessNumericWidening(Type const* from, Type const* to) -> bool;
 /** `A...` (Type::isPackSpread) for pack \p name. The caller owns it. */
 [[nodiscard]] auto makePackSpread(const std::string& name) -> std::unique_ptr<Type>;
+
+/** Strip one level of `TY_PTR`, returning the pointee or \p t itself. */
+[[nodiscard]] auto pointeeOrSelf(Type* t) -> Type*;
+/** Strip one level of `TY_PTR` when the pointee is a `TY_CLASS`. */
+[[nodiscard]] auto classPointeeOrSelf(Type* t) -> Type*;
+/** True if \p sub is \p base or inherits from \p base. */
+[[nodiscard]] auto isSubclassOf(Type* sub, Type* base) -> bool;
+
+/** Build a canonical union from \p arms (collapsing singletons), copying alias metadata from
+ *  \p like when provided. */
+[[nodiscard]] auto makeUnionType(std::vector<Type*> arms, const Type* like,
+                                 llvm::function_ref<Type*(std::unique_ptr<Type>)> cacheType)
+    -> Type*;
+
+enum class GenericCheckMode : std::uint8_t {
+  /// Check `TY_GENERIC` and nominal `getSpecializationArgs()` (overload matching).
+  SpecializationArgsOnly,
+  /// Check `TY_GENERIC`, class fields, and static fields (codegen unbound-generic check).
+  ClassFields,
+  /// Full concreteness check: `TY_GENERIC`, specialization args / unspecialized generic params,
+  /// superclass, fields, and enum variant payloads.
+  FullConcrete,
+};
+
+/** Whether \p type contains any generic type parameter under \p mode. */
+[[nodiscard]] auto typeContainsGeneric(Type* type, GenericCheckMode mode) -> bool;
+
+/** Callbacks allowing Typechecker and Codegen to share one recursive type-substitution engine. */
+struct TypeSubstituteHooks {
+  llvm::function_ref<Type*(std::unique_ptr<Type>)> cacheType;
+  llvm::function_ref<Type*(Type*)> pointerTo;
+  llvm::function_ref<Type*(Type*)> wrapNominalReturn;
+  /// Optional early exit for recursive nominal types already in `active`.
+  llvm::function_ref<Type*(Type*, const std::unordered_map<std::string, Type*>&,
+                           llvm::SmallPtrSetImpl<Type const*>&)>
+      onActiveNominalReuse;
+  /// Optional handler for `TY_TRAIT_EXISTENTIAL` (nullptr leaves it unchanged).
+  llvm::function_ref<Type*(Type*, const std::unordered_map<std::string, Type*>&,
+                           llvm::SmallPtrSetImpl<Type const*>&)>
+      onTraitExistential;
+  /// Handler for `TY_CLASS` / `TY_ENUM` substitution.
+  llvm::function_ref<Type*(Type*, const std::unordered_map<std::string, Type*>&,
+                           llvm::SmallPtrSetImpl<Type const*>&)>
+      onNominal;
+  /// Preserve `TY_ARRAY` displayName (e.g. "__buffer") on substituted arrays.
+  bool preserveArrayDisplayName = false;
+  /// Optional custom pack-spread field appender (if unset, appends `Field(packParameterName, t)`).
+  llvm::function_ref<void(std::vector<std::unique_ptr<Field>>&, Type*, const std::string&)>
+      appendPackFields;
+};
+
+/** Recursively substitute `TY_GENERIC` parameters in \p t using \p env and \p hooks. */
+[[nodiscard]] auto substituteType(Type* t, const std::unordered_map<std::string, Type*>& env,
+                                  const TypeSubstituteHooks& hooks,
+                                  llvm::SmallPtrSetImpl<Type const*>& active) -> Type*;
 } // namespace TypeUtils
 } // namespace lesma

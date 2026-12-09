@@ -22,8 +22,9 @@
 #include <fmt/format.h>
 
 #include "liblesma/AST/AST.h"
-#include "liblesma/Backend/Codegen.h"
+#include "liblesma/Backend/BackendSupport.h"
 #include "liblesma/Backend/CodegenError.h"
+#include "liblesma/Backend/IrBackend.h"
 #include "liblesma/Common/ExportDiscovery.h"
 #include "liblesma/Common/LesmaError.h"
 #include "liblesma/Common/Stdlib.h"
@@ -169,10 +170,11 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
     return result;
   }
 
-  Typechecker typechecker(
+  auto checker = std::make_shared<Typechecker>(
       result.mainFilePath,
-      [&](const std::string& path) { return discoverExportedTopLevelNames(path); },
+      [](const std::string& path) { return discoverExportedTopLevelNames(path); },
       &result.diagnostics, srcMgr, mainBufferId, phaseTimer);
+  Typechecker& typechecker = *checker;
   typechecker.setBuildImportIndexes(buildIndex);
   typechecker.setSkipStdlibFunctionBodies(options->skipStdlibFunctionBodies);
   typechecker.setPackageGraph(options->packages);
@@ -193,6 +195,8 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
   result.importedNameToSource = typechecker.takeImportedNameToSource();
   result.importedModules = typechecker.takeImportedModules();
   result.programImports = typechecker.takeProgramImports();
+  typechecker.detachFromAnalysis();
+  result.checker = std::move(checker);
   if (buildIndex) {
     result.index =
         buildAnalysisIndex(result.parser != nullptr ? result.parser->getAst() : nullptr,
@@ -205,16 +209,16 @@ auto Driver::selectTarget(const std::string& target) -> bool {
   if (target.empty()) {
     return true;
   }
-  auto platform = Codegen::targetPlatformNamed(target);
+  auto platform = backend::targetPlatformNamed(target);
   if (!platform) {
     lesma::print(LogType::ERROR, "Unknown target '{}' (supported: wasm)\n", target);
     return false;
   }
-  if (!Codegen::supportsWasmTarget()) {
+  if (!backend::supportsWasmTarget()) {
     lesma::print(LogType::ERROR, "This compiler was built without the WebAssembly target\n");
     return false;
   }
-  Codegen::useTargetPlatform(*platform);
+  backend::useTargetPlatform(*platform);
   return true;
 }
 
@@ -222,7 +226,7 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
   if (!selectTarget(options->target)) {
     return 1;
   }
-  if (jit && Codegen::targetIsWasm()) {
+  if (jit && backend::targetIsWasm()) {
     lesma::print(LogType::ERROR,
                  "A WebAssembly program cannot be run by the compiler: build it with `lesma "
                  "compile --target wasm` and run the module (tools/wasm/run.mjs)\n");
@@ -238,12 +242,12 @@ auto Driver::baseCompile(std::unique_ptr<lesma::Options> options, bool jit) -> i
   }
   // A program run by the JIT runs in this process: if it calls `exit`, compileProgram never
   // returns, so what was asked for is reported from the JIT's `exit` instead
-  // (Codegen::exitFromJitProgram). Not earlier, before the program starts: the run's own time
+  // (JitRunner). Not earlier, before the program starts: the run's own time
   // ("Execution", its trace event) belongs in the report.
   bool const reportsSomething = options->timer || !timeTraceFile.empty() || options->timePasses;
   if (jit && reportsSomething) {
     pendingExitReport = ExitReport{.timer = &timer, .timeTraceFile = timeTraceFile};
-    Codegen::setJitExitHook(reportAtExit);
+    backend::JitRunner::setExitHook(reportAtExit);
   }
   int const exitCode = compileProgram(std::move(options), jit, timer);
   pendingExitReport.reset();
@@ -301,7 +305,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   bool const emitArcTrace = options->arcTrace;
   bool const timerEnabled = options->timer;
   std::string const stdlibObjectDir = options->writeStdlibObjectsTo;
-  std::shared_ptr<const PackageGraph> const packages = options->packages;
+  std::string const stdlibObjectModule = options->stdlibObjectModule;
   options->buildIndex = false;
   // The stdlib's shipped objects supply its code: the bodies of its non-generic functions are
   // not checked. If a module has to be compiled from source after all (`import m as other`, or
@@ -309,7 +313,7 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   std::unique_ptr<Options> retryWithBodies;
   if (options->allowSkippingStdlibBodies && stdlibObjectDir.empty() &&
       (debugFlags & Debug::IR) == Debug::NONE &&
-      Codegen::usesStdlibObjects(emitDebugInfo, emitArcDebug)) {
+      backend::usesStdlibObjects(emitDebugInfo, emitArcDebug)) {
     retryWithBodies = std::make_unique<Options>(*options);
     retryWithBodies->allowSkippingStdlibBodies = false;
     options->skipStdlibFunctionBodies = true;
@@ -331,48 +335,26 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   displayWarnings(result);
 
   try {
-    int exitCode = 0;
     BuildProfile const buildProfile =
         (emitArcDebug || emitArcTrace) ? BuildProfile::Debug : requestedProfile;
-    auto codegen = timer.measureFile(
-        "Compiling", result.mainFilePath, [&]() -> std::unique_ptr<lesma::Codegen> {
-          std::vector<std::string> const modules;
-          auto cg = std::make_unique<Codegen>(
-              std::move(result.parser), result.sourceMgr,
-              result.mainFilePath.empty() ? "" : result.mainFilePath, modules, jit, true, "",
-              nullptr, std::move(result.rootScope), std::move(result.typeCache),
-              std::move(result.specializedTypeEnv), std::move(result.specializedTypeToTemplate),
-              std::move(result.specializedClassTypes),
-              result.programImports != nullptr ? std::move(*result.programImports)
-                                               : ProgramImportRegistry{},
-              &timer, emitDebugInfo, emitArcDebug, emitArcTrace, buildProfile);
-          cg->setPackageGraph(packages);
-          if ((debugFlags & Debug::IR) != Debug::NONE) {
-            cg->disableStdlibObjectReuse(); // print every module's IR, stdlib included
-            cg->keepValueNames();
-          }
-          if (!stdlibObjectDir.empty()) {
-            cg->writeStdlibObjectsTo(stdlibObjectDir);
-          }
-          cg->run();
-          return cg;
-        });
-
-    auto objects = codegen->buildObjects(buildProfile, (debugFlags & Debug::IR) != Debug::NONE);
-
     if (!stdlibObjectDir.empty()) {
-      // Only the stdlib's objects (written by buildObjects) were wanted.
-    } else if (!jit) {
-      codegen->writeAndLinkExecutable(outputFilename, std::move(objects));
-    } else {
-      timer.measure("JIT", [&]() -> void { codegen->prepareJit(std::move(objects)); });
-      exitCode = timer.measure("Execution", [&]() -> int { return codegen->executeJit(argv); });
-      // The process exits next: freeing the program's symbol tables, types, IR and JIT, as
-      // destroying the Codegen does, would only cost time (clang's -disable-free). Kept reachable,
-      // so leak checkers do not report it.
-      finishedProgram = codegen.release();
+      backend::IrBackend::buildStdlibObject(result, stdlibObjectModule, stdlibObjectDir,
+                                            buildProfile);
+      return 0;
     }
-    return exitCode;
+    return backend::IrBackend::compileProgram(
+        result,
+        backend::IrCompileOptions{
+            .buildProfile = buildProfile,
+            .jit = jit,
+            .dumpIr = (debugFlags & Debug::IR) != Debug::NONE,
+            .emitDebugInfo = emitDebugInfo,
+            .emitArcDebug = emitArcDebug,
+            .emitArcTrace = emitArcTrace,
+            .output = outputFilename,
+            .programArgs = argv,
+            .timer = &timer,
+        });
   } catch (const StdlibFunctionBodiesNeeded&) {
     if (retryWithBodies == nullptr) {
       lesma::print(LogType::ERROR, "Internal error: stdlib function bodies were not checked\n");
@@ -395,7 +377,7 @@ auto Driver::buildStdlibObjects(const std::string& dir, const std::string& targe
     return 1;
   }
   // The objects ship with the compiler, so they must run on any CPU of the target.
-  Codegen::useBaselineTargetCpu();
+  backend::useBaselineTargetCpu();
   // Objects of earlier builds of the compiler are never used again. (The build makes the host's
   // first; another target's are added to them.)
   std::error_code ec;
@@ -410,17 +392,19 @@ auto Driver::buildStdlibObjects(const std::string& dir, const std::string& targe
   // A module's symbols are named after the module, not after what the importer calls it, so one
   // build serves every import form (`import m`, `import m as x`, `from m import ...`). Every
   // program imports the prelude.
-  std::vector<std::string> programs;
+  std::vector<std::pair<std::string, std::string>> programs;
+  programs.emplace_back("", normalizeResolvedFilesystemPath(Stdlib::preludePath()));
   for (const Stdlib::EmbeddedFile& file : Stdlib::embeddedFiles()) {
     if (file.name == Stdlib::PRELUDE_FILE) {
       continue;
     }
     std::string_view const module = file.name.substr(0, file.name.rfind(".les"));
-    programs.push_back(fmt::format("import {}\n", module));
+    programs.emplace_back(fmt::format("import {}\n", module),
+                          normalizeResolvedFilesystemPath(Stdlib::modulePath(std::string(file.name))));
   }
   int exitCode = 0;
   for (BuildProfile const buildProfile : {BuildProfile::Debug, BuildProfile::Release}) {
-    for (const std::string& program : programs) {
+    for (const auto& [program, modulePath] : programs) {
       Timer timer(false);
       auto options = std::make_unique<Options>();
       options->sourceType = SourceType::STRING;
@@ -428,7 +412,8 @@ auto Driver::buildStdlibObjects(const std::string& dir, const std::string& targe
       options->profile = buildProfile;
       options->suppressWarnings = true;
       options->writeStdlibObjectsTo = dir;
-      exitCode = compileProgram(std::move(options), /*jit=*/!Codegen::targetIsWasm(), timer);
+      options->stdlibObjectModule = modulePath;
+      exitCode = compileProgram(std::move(options), /*jit=*/!backend::targetIsWasm(), timer);
       if (exitCode != 0) {
         break;
       }

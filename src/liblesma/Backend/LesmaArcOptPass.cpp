@@ -449,10 +449,14 @@ auto promoteNonEscapingAllocs(llvm::Function& fn, const llvm::DataLayout& dl) ->
       for (llvm::CallInst* ci : compCalls) {
         ci->setTailCallKind(llvm::CallInst::TCK_None);
       }
+      // Every slot is made before any call goes: the entry block may start with one of them,
+      // which is where the slots are inserted.
       for (llvm::CallBase* m : compMallocs) {
         auto* slot = entryBuilder.CreateAlloca(byteArrayTy, nullptr, "arc.stack");
         slot->setAlignment(llvm::Align(8));
         m->replaceAllUsesWith(slot);
+      }
+      for (llvm::CallBase* m : compMallocs) {
         m->eraseFromParent();
       }
       for (llvm::CallBase* f : compFrees) {
@@ -712,67 +716,9 @@ auto LesmaArcCallOptPass::instructionCannotRelease(const llvm::Instruction& inst
   }
   const llvm::Function* callee = call->getCalledFunction();
   if (callee == nullptr) {
-    return virtualCallCannotRelease(*call, depth);
+    return false;
   }
   return !callee->isIntrinsic() && functionCannotRelease(*callee, depth);
-}
-
-auto LesmaArcCallOptPass::virtualCallCannotRelease(const llvm::CallBase& call, unsigned depth)
-    -> bool {
-  // A method call through the receiver's vtable (Codegen's virtual dispatch):
-  //   %fn = load (gep %vtable, 0, k); select (%fn != null), %fn, @Static::method
-  // If the static type's method is this module's own (local linkage, not an instantiation of a
-  // generic class another module may also make), so are the class and all its subclasses, and
-  // their vtables are this module's: the callee is slot k of one of them, or the static method.
-  // Slot k of every vtable here covers that (more than that, which is only conservative).
-  const auto* select = llvm::dyn_cast<llvm::SelectInst>(call.getCalledOperand());
-  if (select == nullptr) {
-    return false;
-  }
-  const auto* fallback = llvm::dyn_cast<llvm::Function>(select->getFalseValue());
-  const auto* slotLoad = llvm::dyn_cast<llvm::LoadInst>(select->getTrueValue());
-  if (fallback == nullptr || slotLoad == nullptr || fallback->isDeclaration() ||
-      !fallback->hasLocalLinkage() || fallback->getName().contains('|')) {
-    return false;
-  }
-  const auto* slotPtr = llvm::dyn_cast<llvm::GetElementPtrInst>(slotLoad->getPointerOperand());
-  if (slotPtr == nullptr || slotPtr->getNumIndices() != 2U) {
-    return false;
-  }
-  const auto* slotIndex = llvm::dyn_cast<llvm::ConstantInt>(slotPtr->getOperand(2));
-  if (slotIndex == nullptr || !functionCannotRelease(*fallback, depth)) {
-    return false;
-  }
-  uint64_t const slot = slotIndex->getZExtValue();
-  const llvm::Module& mod = *call.getModule();
-  for (const llvm::GlobalVariable& global : mod.globals()) {
-    if (!global.getName().starts_with("lesma.vt.")) {
-      continue;
-    }
-    if (!global.hasInitializer() || !global.isConstant()) {
-      return false;
-    }
-    const llvm::Constant* table = global.getInitializer();
-    if (llvm::isa<llvm::ConstantAggregateZero>(table)) {
-      continue;
-    }
-    const auto* entries = llvm::dyn_cast<llvm::ConstantArray>(table);
-    if (entries == nullptr) {
-      return false;
-    }
-    if (slot >= entries->getNumOperands()) {
-      continue;
-    }
-    const llvm::Constant* entry = entries->getOperand(static_cast<unsigned>(slot));
-    if (entry->isNullValue()) {
-      continue;
-    }
-    const auto* method = llvm::dyn_cast<llvm::Function>(entry->stripPointerCasts());
-    if (method == nullptr || !functionCannotRelease(*method, depth)) {
-      return false;
-    }
-  }
-  return true;
 }
 
 auto LesmaArcCallOptPass::isBorrowedInLoop(llvm::Value* value, const llvm::PHINode* variable,
@@ -1119,290 +1065,6 @@ auto LesmaArcCallOptPass::appendToUniqueStrings(llvm::Function& fn) -> bool {
   return true;
 }
 
-auto LesmaArcCallOptPass::collectBorrowGroups(llvm::Function& fn) -> std::vector<BorrowGroup> {
-  std::vector<BorrowGroup> groups;
-  if (fn.isDeclaration()) {
-    return groups;
-  }
-  auto storageCallOn = [](const llvm::User* user, const llvm::Value* slot,
-                          llvm::StringRef prefix) -> bool {
-    const auto* call = llvm::dyn_cast<llvm::CallBase>(user);
-    const llvm::Function* callee = call != nullptr ? call->getCalledFunction() : nullptr;
-    return callee != nullptr && call->arg_size() == 1U && call->getArgOperand(0) == slot &&
-           callee->getName().starts_with(prefix);
-  };
-  constexpr llvm::StringLiteral RETAIN_STORAGE = "__lesma_arc_retain_storage_";
-  constexpr llvm::StringLiteral RELEASE_STORAGE = "__lesma_arc_release_storage_";
-  // A local's slot: null until its declaration runs, then a value retained right where it is
-  // stored, released by the frame's exits and before the declaration runs again (in a loop).
-  // Anything else that uses the slot's address (an assignment, which releases the old value
-  // itself; `&x`) leaves it alone.
-  for (llvm::Instruction& inst : fn.getEntryBlock()) {
-    auto* slot = llvm::dyn_cast<llvm::AllocaInst>(&inst);
-    if (slot == nullptr) {
-      continue;
-    }
-    BorrowGroup group;
-    bool valid = true;
-    unsigned valueStores = 0U;
-    for (llvm::User* user : slot->users()) {
-      if (auto* store = llvm::dyn_cast<llvm::StoreInst>(user)) {
-        if (store->getPointerOperand() != slot || store->isVolatile() || store->isAtomic()) {
-          valid = false;
-        } else if (const auto* constant = llvm::dyn_cast<llvm::Constant>(store->getValueOperand());
-                   constant == nullptr || !constant->isNullValue()) {
-          llvm::Instruction* next = store->getNextNode();
-          valid = valid && next != nullptr && storageCallOn(next, slot, RETAIN_STORAGE);
-          ++valueStores;
-        }
-      } else if (llvm::isa<llvm::LoadInst>(user)) {
-        continue;
-      } else if (auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
-        valid = valid && gep->getPointerOperand() == slot &&
-                llvm::all_of(gep->users(), [](const llvm::User* gepUser) -> bool {
-                  return llvm::isa<llvm::LoadInst>(gepUser);
-                });
-      } else if (storageCallOn(user, slot, RETAIN_STORAGE)) {
-        group.retains.push_back(llvm::cast<llvm::CallBase>(user));
-      } else if (storageCallOn(user, slot, RELEASE_STORAGE)) {
-        group.releases.push_back(llvm::cast<llvm::CallBase>(user));
-      } else if (const auto* intrinsic = llvm::dyn_cast<llvm::IntrinsicInst>(user);
-                 intrinsic == nullptr || !intrinsic->isLifetimeStartOrEnd()) {
-        valid = false;
-      }
-      if (!valid) {
-        break;
-      }
-    }
-    // Every retain of the slot is the one right after a store of a value.
-    if (valid && !group.retains.empty() && group.retains.size() == valueStores) {
-      groups.push_back(std::move(group));
-    }
-  }
-  // `retain(v)` and the next `release(v)` of its block: an argument held for a call.
-  for (llvm::BasicBlock& bb : fn) {
-    llvm::SmallPtrSet<const llvm::Instruction*, 8> paired;
-    for (llvm::Instruction& inst : bb) {
-      if (!isArcRetainCall(inst)) {
-        continue;
-      }
-      auto* retain = llvm::cast<llvm::CallBase>(&inst);
-      llvm::Value* object = retain->getArgOperand(0)->stripPointerCasts();
-      for (llvm::Instruction* next = retain->getNextNode(); next != nullptr;
-           next = next->getNextNode()) {
-        if (isArcReleaseCall(*next) && !paired.contains(next) &&
-            llvm::cast<llvm::CallBase>(next)->getArgOperand(0)->stripPointerCasts() == object) {
-          paired.insert(next);
-          groups.push_back(
-              BorrowGroup{.retains = {retain}, .releases = {llvm::cast<llvm::CallBase>(next)}});
-          break;
-        }
-      }
-    }
-  }
-  return groups;
-}
-
-auto LesmaArcCallOptPass::isBorrowRegionFree(
-    const BorrowGroup& group, const llvm::SmallPtrSetImpl<const llvm::Instruction*>& removed)
-    -> bool {
-  // Every path from a retain, up to a release of the group: while the group's reference is
-  // held, nothing may lower a count, so whatever holds the object besides (the field, list or
-  // variable it was read from) still does.
-  constexpr unsigned MAX_SCANNED = 4096U;
-  unsigned scanned = 0U;
-  llvm::SmallPtrSet<const llvm::Instruction*, 8> const ends(group.releases.begin(),
-                                                            group.releases.end());
-  llvm::SmallPtrSet<const llvm::Instruction*, 4> const starts(group.retains.begin(),
-                                                              group.retains.end());
-  llvm::SmallPtrSet<const llvm::BasicBlock*, 16> entered;
-  llvm::SmallVector<llvm::BasicBlock::iterator, 16> worklist;
-  for (llvm::CallBase* retain : group.retains) {
-    worklist.push_back(std::next(retain->getIterator()));
-  }
-  while (!worklist.empty()) {
-    llvm::BasicBlock::iterator it = worklist.pop_back_val();
-    llvm::BasicBlock* bb = it->getParent();
-    bool reachedEnd = false;
-    for (; it != bb->end(); ++it) {
-      llvm::Instruction& inst = *it;
-      if (++scanned > MAX_SCANNED) {
-        return false;
-      }
-      if (ends.contains(&inst)) {
-        reachedEnd = true;
-        break;
-      }
-      if (starts.contains(&inst) || removed.contains(&inst)) {
-        continue;
-      }
-      if (llvm::isa<llvm::ReturnInst>(inst)) {
-        return false; // the reference leaves with the function (or stays with nothing to free it)
-      }
-      if (!instructionCannotRelease(inst, 0U)) {
-        return false;
-      }
-    }
-    if (reachedEnd) {
-      continue;
-    }
-    for (llvm::BasicBlock* succ : llvm::successors(bb)) {
-      if (entered.insert(succ).second) {
-        worklist.push_back(succ->begin());
-      }
-    }
-  }
-  return true;
-}
-
-auto LesmaArcCallOptPass::planBorrowRemoval(
-    llvm::Function& fn, const std::vector<BorrowGroup>& groups,
-    llvm::SmallPtrSetImpl<const llvm::Instruction*>& removed) -> bool {
-  removed.clear();
-  llvm::SmallPtrSet<const llvm::Instruction*, 16> groupCalls;
-  for (const BorrowGroup& group : groups) {
-    groupCalls.insert(group.retains.begin(), group.retains.end());
-    groupCalls.insert(group.releases.begin(), group.releases.end());
-  }
-  // Whatever else can release stays, and with it whether the function can.
-  bool releasesOutsideGroups = false;
-  for (const llvm::Instruction& inst : llvm::instructions(fn)) {
-    if (!groupCalls.contains(&inst) && !instructionCannotRelease(inst, 0U)) {
-      releasesOutsideGroups = true;
-      break;
-    }
-  }
-  // A group whose region holds another group's release can go once that one has: nested
-  // locals (`let l = self.left; let r = self.right`), released in reverse at every exit.
-  std::vector<bool> gone(groups.size(), false);
-  constexpr unsigned MAX_ROUNDS = 4U;
-  bool progress = true;
-  for (unsigned round = 0U; progress && round < MAX_ROUNDS; ++round) {
-    progress = false;
-    for (size_t i = 0; i < groups.size(); ++i) {
-      if (gone[i] || !isBorrowRegionFree(groups[i], removed)) {
-        continue;
-      }
-      gone[i] = true;
-      progress = true;
-      removed.insert(groups[i].retains.begin(), groups[i].retains.end());
-      removed.insert(groups[i].releases.begin(), groups[i].releases.end());
-    }
-  }
-  if (releasesOutsideGroups) {
-    return false;
-  }
-  return llvm::all_of(groupCalls, [&](const llvm::Instruction* call) -> bool {
-    return removed.contains(call) || instructionCannotRelease(*call, 0U);
-  });
-}
-
-auto LesmaArcCallOptPass::findNonReleasingFunctions(
-    llvm::Module& mod, llvm::DenseMap<llvm::Function*, std::vector<BorrowGroup>>& groups)
-    -> void {
-  // "May release" is reachability of a release through calls, so the answer is a least fixed
-  // point: start with every function assumed not to release and drop those that do, until
-  // nothing changes. A function that only calls itself and releases nothing else (a recursive
-  // walk over a tree) stays, which assuming the worst on recursion never allowed. What a
-  // function keeps is decided with the same assumptions, so the result holds once every
-  // function's removable groups are removed (removeBorrowGroups).
-  llvm::DenseMap<llvm::Function*, llvm::SmallVector<llvm::Function*, 4>> callers;
-  std::vector<llvm::Function*> indirectCallers;
-  std::vector<llvm::Function*> worklist;
-  llvm::DenseSet<llvm::Function*> queued;
-  for (llvm::Function& fn : mod) {
-    if (fn.isDeclaration()) {
-      continue;
-    }
-    cannotRelease[&fn] = true;
-    worklist.push_back(&fn);
-    queued.insert(&fn);
-    bool callsIndirectly = false;
-    for (llvm::Instruction& inst : llvm::instructions(fn)) {
-      if (auto* call = llvm::dyn_cast<llvm::CallBase>(&inst)) {
-        llvm::Function* callee = call->getCalledFunction();
-        if (callee != nullptr && !callee->isDeclaration() && callee != &fn) {
-          callers[callee].push_back(&fn);
-        }
-        callsIndirectly = callsIndirectly || (callee == nullptr && !call->isInlineAsm());
-      }
-    }
-    if (callsIndirectly) {
-      indirectCallers.push_back(&fn); // reaches methods through vtables
-    }
-  }
-  std::vector<BorrowGroup> const none;
-  llvm::SmallPtrSet<const llvm::Instruction*, 16> removed;
-  // Last in, first out: a function dropped is looked at again through its callers soon after.
-  while (!worklist.empty()) {
-    llvm::Function* fn = worklist.back();
-    worklist.pop_back();
-    queued.erase(fn);
-    if (!cannotRelease[fn]) {
-      continue;
-    }
-    auto found = groups.find(fn);
-    if (planBorrowRemoval(*fn, found != groups.end() ? found->second : none, removed)) {
-      continue;
-    }
-    cannotRelease[fn] = false;
-    for (llvm::Function* caller : callers[fn]) {
-      if (cannotRelease[caller] && queued.insert(caller).second) {
-        worklist.push_back(caller);
-      }
-    }
-    if (fn->hasAddressTaken()) {
-      for (llvm::Function* caller : indirectCallers) {
-        if (cannotRelease[caller] && queued.insert(caller).second) {
-          worklist.push_back(caller);
-        }
-      }
-    }
-  }
-}
-
-auto LesmaArcCallOptPass::removeBorrowGroups(llvm::Module& mod) -> bool {
-  // Swift's guaranteed values and Rust's shared borrows, decided after the fact: a local read
-  // from a field, an element or another variable (`let b = bodies[j]`, `let l = self.left`)
-  // needs no reference of its own while nothing can release an object, since whatever it was
-  // read from keeps its reference meanwhile (changing that place releases its old value, which
-  // is a release). An argument held for a call likewise. Nothing lowers a count in the region,
-  // so no object is freed there and every deinit runs where it did; a copy of the local
-  // (stored, returned, captured) retains as before. Another thread can only drop the place's
-  // reference by writing to it, which without synchronization (a call that can release) is a
-  // data race, as reading it is. Awaiting suspends through intrinsics, which count as
-  // releasing, so no borrow crosses an `await`.
-  llvm::DenseMap<llvm::Function*, std::vector<BorrowGroup>> groups;
-  for (llvm::Function& fn : mod) {
-    if (std::vector<BorrowGroup> found = collectBorrowGroups(fn); !found.empty()) {
-      groups[&fn] = std::move(found);
-    }
-  }
-  findNonReleasingFunctions(mod, groups);
-  bool changed = false;
-  llvm::SmallPtrSet<const llvm::Instruction*, 16> removed;
-  for (llvm::Function& fn : mod) {
-    auto found = groups.find(&fn);
-    if (found == groups.end()) {
-      continue;
-    }
-    planBorrowRemoval(fn, found->second, removed);
-    for (const BorrowGroup& group : found->second) {
-      if (!removed.contains(group.retains.front())) {
-        continue;
-      }
-      for (llvm::CallBase* call : group.retains) {
-        call->eraseFromParent();
-      }
-      for (llvm::CallBase* call : group.releases) {
-        call->eraseFromParent();
-      }
-      changed = true;
-    }
-  }
-  return changed;
-}
-
 auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*mam*/)
     -> llvm::PreservedAnalyses {
   // Only functions that call a retain/release helper have anything to do here.
@@ -1413,13 +1075,8 @@ auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*
     if (fn.isDeclaration() || fn.getName().starts_with("__lesma_arc_")) {
       continue;
     }
-    // Directly or through a variable's `__lesma_arc_{retain,release}_storage_*` wrapper, which
-    // is how most functions do (the wrappers are inlined below).
     bool const usesArc = llvm::any_of(llvm::instructions(fn), [](const llvm::Instruction& inst) {
-      const auto* call = llvm::dyn_cast<llvm::CallBase>(&inst);
-      const llvm::Function* callee = call != nullptr ? call->getCalledFunction() : nullptr;
-      return callee != nullptr && (callee->getName().starts_with("__lesma_arc_retain") ||
-                                   callee->getName().starts_with("__lesma_arc_release"));
+      return isArcRetainCall(inst) || isArcReleaseCall(inst);
     });
     if (usesArc) {
       targetFns.push_back(&fn);
@@ -1429,38 +1086,9 @@ auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*
     return llvm::PreservedAnalyses::all();
   }
 
-  bool changed = removeBorrowGroups(mod);
+  bool changed = false;
   for (llvm::Function* fn : targetFns) {
-    // 1. Inline tiny `__lesma_arc_{retain,release}_storage_*` wrappers inside this function so local ARC
-    //    variable allocas become promotable to SSA registers before O3 inlines retain/release.
-    llvm::SmallVector<llvm::CallBase*, 16> storageCalls;
-    for (llvm::BasicBlock& bb : *fn) {
-      for (llvm::Instruction& inst : bb) {
-        if (auto* cb = llvm::dyn_cast<llvm::CallBase>(&inst)) {
-          llvm::Function* callee = cb->getCalledFunction();
-          if (callee != nullptr && !callee->isDeclaration() &&
-              (callee->getName().starts_with("__lesma_arc_release_storage_") ||
-               callee->getName().starts_with("__lesma_arc_retain_storage_"))) {
-            unsigned count = 0U;
-            for (const llvm::BasicBlock& cbb : *callee) {
-              count += static_cast<unsigned>(cbb.size());
-            }
-            if (count <= 8U) {
-              storageCalls.push_back(cb);
-            }
-          }
-        }
-      }
-    }
-    bool inlinedAny = false;
-    for (llvm::CallBase* cb : storageCalls) {
-      llvm::InlineFunctionInfo ifi;
-      if (llvm::InlineFunction(*cb, ifi).isSuccess()) {
-        inlinedAny = true;
-        changed = true;
-      }
-    }
-    // 2. Promote promotable allocas in this function directly via Mem2Reg (far cheaper than full
+    // 1. Promote promotable allocas in this function directly via Mem2Reg (far cheaper than full
     //    SROA + SimplifyCFG + module analysis invalidation).
     llvm::SmallVector<llvm::AllocaInst*, 16> allocas;
     for (llvm::Instruction& inst : fn->getEntryBlock()) {
@@ -1473,10 +1101,8 @@ auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*
       llvm::DominatorTree dt(*fn);
       llvm::PromoteMemToReg(allocas, dt);
       changed = true;
-    } else if (!inlinedAny) {
-      // Proceed to local pair / loop checks even if no allocas were promoted.
     }
-    // 3. Eliminate redundant retain/release pairs and read-only for-in loop ARC traffic.
+    // 2. Eliminate redundant retain/release pairs and read-only for-in loop ARC traffic.
     if (hasRuntime && appendToUniqueStrings(*fn)) {
       changed = true;
     }
@@ -1490,22 +1116,25 @@ auto LesmaArcCallOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*
   return changed ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
 }
 
+auto LesmaArcOptPass::runOnFunction(llvm::Function& fn, const llvm::DataLayout& dl) -> bool {
+  if (fn.isDeclaration()) {
+    return false;
+  }
+  bool changed = devirtualizeArcDestructors(fn, dl);
+  if (promoteNonEscapingAllocs(fn, dl)) {
+    changed = true;
+  }
+  return changed;
+}
+
 auto LesmaArcOptPass::run(llvm::Module& mod, llvm::ModuleAnalysisManager& /*mam*/)
     -> llvm::PreservedAnalyses {
   const llvm::DataLayout& dl = mod.getDataLayout();
   bool changed = false;
-
   for (llvm::Function& fn : mod) {
-    if (fn.isDeclaration()) {
-      continue;
-    }
-    if (devirtualizeArcDestructors(fn, dl)) {
-      changed = true;
-    }
-    if (promoteNonEscapingAllocs(fn, dl)) {
+    if (runOnFunction(fn, dl)) {
       changed = true;
     }
   }
-
   return changed ? llvm::PreservedAnalyses::none() : llvm::PreservedAnalyses::all();
 }

@@ -10,7 +10,6 @@
 
 #include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/SmallVector.h>
-#include <llvm/IR/DerivedTypes.h>
 #include <llvm/Support/SMLoc.h>
 
 namespace lesma {
@@ -96,7 +95,6 @@ struct EnumVariant : DeclarationSite {
 
 class Type : public DeclarationSite {
   BaseType baseType;
-  llvm::Type* llvmType = nullptr;
 
   // Non-owning references to other Types (owned elsewhere)
   Type* elementType = nullptr;
@@ -158,12 +156,12 @@ class Type : public DeclarationSite {
   std::string mangledNominalName;
 
 public:
-  explicit Type(BaseType baseType, llvm::Type* llvmType = nullptr, Type* elementType = nullptr)
-      : baseType(baseType), llvmType(llvmType), elementType(elementType) {}
+  explicit Type(BaseType baseType, std::nullptr_t = nullptr, Type* elementType = nullptr)
+      : baseType(baseType), elementType(elementType) {}
   explicit Type(std::string genericName)
       : baseType(BaseType::TY_GENERIC), genericName(std::move(genericName)) {}
-  Type(BaseType baseType, llvm::Type* llvmType, std::vector<std::unique_ptr<Field>> fields)
-      : baseType(baseType), llvmType(llvmType), fields(std::move(fields)) {}
+  Type(BaseType baseType, std::nullptr_t, std::vector<std::unique_ptr<Field>> fields)
+      : baseType(baseType), fields(std::move(fields)) {}
 
   ~Type() = default;
   Type(const Type&) = delete;
@@ -196,7 +194,6 @@ public:
   [[nodiscard]] auto getBaseType() const -> BaseType { return baseType; }
   [[nodiscard]] auto getElementType() const -> Type* { return elementType; }
   [[nodiscard]] auto getReturnType() const -> Type* { return returnType; }
-  [[nodiscard]] auto getLlvmType() const -> llvm::Type* { return llvmType; }
   [[nodiscard]] auto getGenericName() const -> const std::string& { return genericName; }
   [[nodiscard]] auto isPack() const -> bool { return pack; }
   auto setPack(bool value) -> void { pack = value; }
@@ -220,9 +217,6 @@ public:
     if (baseType != BaseType::TY_INT) {
       return 0U;
     }
-    if (llvmType != nullptr && llvmType->isIntegerTy()) {
-      return llvmType->getIntegerBitWidth();
-    }
     return intWidth != 0 ? intWidth : 64U;
   }
   auto setIntWidth(std::uint16_t width) -> void { intWidth = width; }
@@ -243,7 +237,6 @@ public:
     return rawPointers(enumVariants);
   }
 
-  auto setLlvmType(llvm::Type* type) -> void { llvmType = type; }
   auto setBaseType(BaseType type) -> void { baseType = type; }
   auto setElementType(Type* type) -> void { elementType = type; }
   auto setReturnType(Type* type) -> void { returnType = type; }
@@ -441,17 +434,7 @@ private:
         declarationFilePath != rhs->declarationFilePath) {
       return false;
     }
-    const bool sameName = displayName == rhs->displayName && !displayName.empty();
-    if (llvmType != nullptr && rhs->llvmType != nullptr) {
-      if (llvmType == rhs->llvmType) {
-        return true;
-      }
-      // With the same name, fall through to structural comparison for semantically identical
-      // specializations materialized through different codegen/import paths.
-      if (!sameName) {
-        return false;
-      }
-    } else if (llvmType == nullptr && rhs->llvmType == nullptr && !sameName) {
+    if (displayName.empty() || displayName != rhs->displayName) {
       return false;
     }
     return genericParams == rhs->genericParams && fieldsEqual(fields, rhs->fields, true, active) &&
@@ -509,13 +492,7 @@ private:
     case BaseType::TY_INT:
       return signedInt == rhs->signedInt && getIntWidth() == rhs->getIntWidth();
     case BaseType::TY_FLOAT:
-    case BaseType::TY_FLOAT32: {
-      llvm::Type* concrete = llvmType != nullptr ? llvmType : rhs->llvmType;
-      if (llvmType == nullptr || rhs->llvmType == nullptr) {
-        return concrete == nullptr || concrete->isFloatingPointTy();
-      }
-      return llvmType == rhs->llvmType && llvmType->isFloatingPointTy();
-    }
+    case BaseType::TY_FLOAT32:
     case BaseType::TY_STRING:
     case BaseType::TY_BOOL:
     case BaseType::TY_ANY:

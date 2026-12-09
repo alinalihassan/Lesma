@@ -245,6 +245,8 @@ set(COMMON_SOURCES
   src/liblesma/Common/Stdlib.cpp
   src/liblesma/Common/ExportDiscovery.cpp
   src/liblesma/Common/IntegerLiteralParse.cpp
+  src/liblesma/AST/ASTPrint.cpp
+  src/liblesma/Formatter/ParserTrivia.cpp
   src/liblesma/Formatter/PrettyDoc.cpp
   src/liblesma/Formatter/SourceFormatter.cpp
   src/liblesma/Frontend/Lexer.cpp
@@ -260,25 +262,20 @@ set(COMMON_SOURCES
   src/liblesma/Typecheck/TypecheckImports.cpp
   src/liblesma/Typecheck/TypecheckNarrowing.cpp
   src/liblesma/Typecheck/TypecheckTypes.cpp
-  src/liblesma/Backend/CodegenVisit.cpp
-  src/liblesma/Backend/CodegenWasm.cpp
-  src/liblesma/Backend/CodegenCalls.cpp
-  src/liblesma/Backend/CodegenClasses.cpp
-  src/liblesma/Backend/CodegenControlFlow.cpp
-  src/liblesma/Backend/CodegenExpressions.cpp
-  src/liblesma/Backend/CodegenStrings.cpp
-  src/liblesma/Backend/CodegenUnions.cpp
-  src/liblesma/Backend/CodegenConcurrency.cpp
-  src/liblesma/Backend/CodegenImport.cpp
-  src/liblesma/Backend/CodegenPipeline.cpp
+  src/liblesma/IR/ArcLower.cpp
+  src/liblesma/IR/Effects.cpp
+  src/liblesma/IR/Lower.cpp
+  src/liblesma/IR/Validate.cpp
+  src/liblesma/Backend/JitRunner.cpp
+  src/liblesma/Backend/Linker.cpp
+  src/liblesma/Backend/IrBackend.cpp
+  src/liblesma/Backend/LlvmEmitter.cpp
+  src/liblesma/Backend/ObjectCache.cpp
+  src/liblesma/Backend/ShippedIr.cpp
+  src/liblesma/Backend/LlvmTypeLayout.cpp
   src/liblesma/Backend/CodegenObjects.cpp
   src/liblesma/Backend/LesmaArcOptPass.cpp
   src/liblesma/Backend/LesmaLoopBoundsPass.cpp
-  src/liblesma/Backend/CodegenBufferHelpers.cpp
-  src/liblesma/Backend/CodegenTypesTraits.cpp
-  src/liblesma/Backend/CodegenSpecialize.cpp
-  src/liblesma/Backend/CodegenBuiltinIntrinsics.cpp
-  src/liblesma/Backend/CodegenTypeUtils.cpp
   src/liblesma/Backend/MangleUtils.cpp
   src/liblesma/Symbol/SymbolTable.cpp
   src/liblesma/Symbol/TypeUtils.cpp

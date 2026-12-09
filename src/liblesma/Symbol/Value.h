@@ -9,8 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include <llvm/IR/Type.h>
-#include <llvm/IR/Value.h>
 #include <llvm/Support/SMLoc.h>
 #include <llvm/Support/raw_ostream.h>
 
@@ -21,6 +19,8 @@
 namespace lesma {
 class SymbolTable;
 class LambdaExpr;
+class FuncDecl;
+class ExternFuncDecl;
 
 enum class SymbolState : std::uint8_t { DECLARED, INITIALIZED };
 enum class ValueCategory : std::uint8_t {
@@ -72,22 +72,13 @@ public:
   // Constructors that take ownership of Type
   explicit Value(std::unique_ptr<Type> type) : ownedType(std::move(type)), type(ownedType.get()) {}
 
-  // `mangledName` starts empty ("not mangled yet"); codegen sets it via setMangledName(). The
-  // constructors used to read the moved-from `name` parameter, which left it empty as well.
   Value(std::string name, std::unique_ptr<Type> type)
       : name(std::move(name)), ownedType(std::move(type)), type(ownedType.get()) {}
-
-  Value(std::string name, std::unique_ptr<Type> type, llvm::Value* value)
-      : name(std::move(name)), ownedType(std::move(type)), type(ownedType.get()), llvmValue(value) {
-  }
 
   // Constructors with non-owning Type reference (existing behavior)
   explicit Value(Type* type) : type(type) {}
 
   Value(std::string name, Type* type) : name(std::move(name)), type(type) {}
-
-  Value(std::string name, Type* type, llvm::Value* value)
-      : name(std::move(name)), type(type), llvmValue(value) {}
 
   // \p state is not recorded: nothing reads it.
   Value(std::string name, Type* type, SymbolState /*state*/) : Value(std::move(name), type) {}
@@ -105,13 +96,22 @@ public:
   [[nodiscard]] auto getDeclaredName() const -> std::string {
     return declaredName.empty() ? name : declaredName;
   }
-  [[nodiscard]] auto getMangledName() const -> std::string { return mangledName; }
-  [[nodiscard]] auto getLlvmValue() const -> llvm::Value* { return llvmValue; }
   [[nodiscard]] auto getMutability() const -> bool { return mutableVar; }
   [[nodiscard]] auto getType() const -> Type* { return type; }
   [[nodiscard]] auto getCategory() const -> ValueCategory { return category; }
   [[nodiscard]] auto getConstructor() const -> lesma::Value* { return constructor; }
   [[nodiscard]] auto getBodyScope() const -> SymbolTable* { return bodyScope; }
+  /** The declaration of a function or method (null for a symbol that is not one, and for an
+   *  instantiation, which Typechecker::checkInstantiation makes from the template's). */
+  [[nodiscard]] auto getFunctionDeclaration() const -> const FuncDecl* {
+    return functionDeclaration;
+  }
+  auto setFunctionDeclaration(const FuncDecl* value) -> void { functionDeclaration = value; }
+  /** The declaration of a C function (`func extern`), else null. */
+  [[nodiscard]] auto getExternDeclaration() const -> const ExternFuncDecl* {
+    return externDeclaration;
+  }
+  auto setExternDeclaration(const ExternFuncDecl* value) -> void { externDeclaration = value; }
   [[nodiscard]] auto getDeclarationKind() const -> ValueDeclarationKind { return declarationKind; }
   /** Opaque pointer to the Class* AST for generic class templates (used when
    *  specializing imported generics). Codegen interprets this as const Class*.
@@ -130,7 +130,6 @@ public:
   auto setLoopVariable(bool value) -> void { loopVariable = value; }
   [[nodiscard]] auto isUsed() const -> bool { return used; }
 
-  auto setLlvmValue(llvm::Value* value) -> void { llvmValue = value; }
   auto setName(const std::string& value) -> void { name = value; }
   /** For a copy a module re-exports (`export Name`): the module it was imported from and its
    * name there; empty otherwise. */
@@ -147,7 +146,6 @@ public:
       name = exported;
     }
   }
-  auto setMangledName(const std::string& value) -> void { mangledName = value; }
   auto setType(Type* value) -> void {
     // Re-setting the owned type must not free it (callers may pass back getType()).
     if (value != ownedType.get()) {
@@ -215,28 +213,12 @@ public:
   /** Captured and reassigned: the enclosing function and every lambda that captures it share one
    *  heap box, so they all see each other's assignments. */
   [[nodiscard]] auto needsSharedBox() const -> bool { return capturedByLambda && reassigned; }
-  /** Codegen: the LLVM value is the payload of an ARC box (the box's own pointer) rather than a
-   *  stack slot; a lambda capturing this symbol captures the box. */
-  [[nodiscard]] auto isStoredInBox() const -> bool { return storedInBox; }
-  auto setStoredInBox(bool v) -> void { storedInBox = v; }
   /** The name a lambda has inside its own body (LambdaExpr::getSelfName): the lambda itself. */
   [[nodiscard]] auto isLambdaSelfReference() const -> bool { return lambdaSelfReference; }
   auto setLambdaSelfReference(bool v) -> void { lambdaSelfReference = v; }
-  /** Function values stored as `{ code*, env* }` (env null when no captures). */
-  [[nodiscard]] auto getStoresFuncValuePair() const -> bool { return storesFuncValuePair; }
-  auto setStoresFuncValuePair(bool v) -> void { storesFuncValuePair = v; }
   /** Variable initialized from a lambda AST; used to specialize generic lambdas at call sites. */
   [[nodiscard]] auto getOriginLambdaExpr() const -> const LambdaExpr* { return originLambdaExpr; }
   auto setOriginLambdaExpr(const LambdaExpr* expr) -> void { originLambdaExpr = expr; }
-  /** True when this SSA value currently owns a +1 ARC reference and may be moved into storage. */
-  [[nodiscard]] auto getArcOwnedValue() const -> bool { return arcOwnedValue; }
-  auto setArcOwnedValue(bool v) -> void { arcOwnedValue = v; }
-
-  /** Indirect call must pass closure env as first argument (lambda with captures). */
-  [[nodiscard]] auto getClosureCalleeUsesEnvParameter() const -> bool {
-    return closureCalleeUsesEnvParameter;
-  }
-  auto setClosureCalleeUsesEnvParameter(bool v) -> void { closureCalleeUsesEnvParameter = v; }
 
   [[nodiscard]] auto isStaticMethod() const -> bool { return staticMethod; }
   auto setStaticMethod(bool v) -> void { staticMethod = v; }
@@ -255,10 +237,8 @@ public:
 
 private:
   std::string name;
-  std::string mangledName;
   OwnedType ownedType;  // Owned Type (when Value creates its own)
   Type* type = nullptr; // The value's type: \c ownedType, or one owned elsewhere
-  llvm::Value* llvmValue = nullptr;
   ValueCategory category = ValueCategory::DIRECT_VALUE;
   // For analysis
   bool used = false;
@@ -274,6 +254,8 @@ private:
   lesma::Value* constructor = nullptr;
   const void* genericClassTemplate = nullptr;
   SymbolTable* bodyScope = nullptr;
+  const FuncDecl* functionDeclaration = nullptr;
+  const ExternFuncDecl* externDeclaration = nullptr;
   ValueDeclarationKind declarationKind = ValueDeclarationKind::UNKNOWN;
   bool privateMember = false;
   Type* memberDeclaredInClass = nullptr;
@@ -281,12 +263,8 @@ private:
   Value* closureSlotOuter = nullptr;
   bool capturedByLambda = false;
   bool reassigned = false;
-  bool storedInBox = false;
   bool lambdaSelfReference = false;
-  bool storesFuncValuePair = false;
   const LambdaExpr* originLambdaExpr = nullptr;
-  bool arcOwnedValue = false;
-  bool closureCalleeUsesEnvParameter = false;
   bool staticMethod = false;
   bool enumVariantConstructor = false;
   /** Top-level variable read or written inside a function (needs module storage). */
