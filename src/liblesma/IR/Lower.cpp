@@ -191,6 +191,11 @@ private:
     return path != options.module && options.isPrebuilt && options.isPrebuilt(path);
   }
 
+  /// Whether an object linked with this one defines the instantiation \p name.
+  auto isShippedInstantiation(const std::string& name) const -> bool {
+    return options.shippedInstantiations != nullptr && options.shippedInstantiations->contains(name);
+  }
+
   /// How a function or variable a module of this object declares is linked. Only a module's own
   /// object is called from other objects: nothing names what the object with `main` defines
   /// (the stdlib's objects never call into a program), so there everything is private, and the
@@ -377,12 +382,13 @@ private:
             span, decl->getName(), parameterTypes(signature),
             ownerNominal != nullptr ? ownerNominal->getDisplayName() : "", mod.prefix) +
         suffix;
-    // A module's own function comes with the module's object; an instantiation is made here.
-    bool const prebuilt = !instantiation && isPrebuilt(mod.path);
+    // A module's own function comes with the module's object; an instantiation is made here,
+    // unless one of those objects has it.
+    bool const prebuilt = instantiation ? isShippedInstantiation(name) : isPrebuilt(mod.path);
     if (auto fid = declareFunction(name, decl->getName(), signature, mod.path, decl->getSpan(),
-                                   instantiation ? instantiatedLinkage()
-                                   : prebuilt    ? Linkage::External
-                                                 : declaredLinkage());
+                                   prebuilt        ? Linkage::External
+                                   : instantiation ? instantiatedLinkage()
+                                                   : declaredLinkage());
         fid && !prebuilt) {
       Function& fn = program.functions[*fid];
       fn.ownerNominal = ownerNominal;

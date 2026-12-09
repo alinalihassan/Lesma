@@ -78,12 +78,12 @@ private:
   static auto importShippedDefinitions(llvm::Module& module,
                                        const std::vector<std::string>& shippedPaths) -> void;
   /// What programs may assume of the functions the object at \p objectPath defines
-  /// (`ir::ShippedEffects`): a file beside it, written when it is built.
-  [[nodiscard]] static auto effectsPath(const std::string& objectPath) -> std::string;
+  /// (`ir::ShippedFacts`): a file beside it, written when it is built.
+  [[nodiscard]] static auto factsPath(const std::string& objectPath) -> std::string;
   /// What is known of the functions of the objects at \p objectPaths.
-  [[nodiscard]] static auto readEffects(const std::vector<std::string>& objectPaths)
-      -> ir::ShippedEffects;
-  static auto writeEffects(const std::string& objectPath, const ir::ShippedEffects& effects)
+  [[nodiscard]] static auto readFacts(const std::vector<std::string>& objectPaths)
+      -> ir::ShippedFacts;
+  static auto writeFacts(const std::string& objectPath, const ir::ShippedFacts& effects)
       -> void;
   /// The LLVM module of \p program, verified.
   [[nodiscard]] static auto emitVerified(const ir::Program& program, llvm::LLVMContext& context,

@@ -15,7 +15,7 @@ namespace {
 /// functions. Every function starts quiet; one that breaks a rule takes its callers with it.
 class QuietFunctionFinder {
 public:
-  QuietFunctionFinder(Program& program, const ShippedEffects& shipped)
+  QuietFunctionFinder(Program& program, const ShippedFacts& shipped)
       : program(program), shipped(shipped) {}
 
   auto run() -> void {
@@ -194,7 +194,7 @@ public:
 
 private:
   Program& program;
-  const ShippedEffects& shipped;
+  const ShippedFacts& shipped;
 
   /// Whether \p fn can trigger a release of any ARC-managed value in its own body.
   static auto mayReleaseAlone(const Function& fn) -> bool {
@@ -357,42 +357,54 @@ auto isQuietExpression(const Program& program, const Function& fn, ExprId id) ->
   return quiet;
 }
 
-auto findQuietFunctions(Program& program, const ShippedEffects& shipped) -> void {
+auto findQuietFunctions(Program& program, const ShippedFacts& shipped) -> void {
   QuietFunctionFinder::devirtualize(program);
   QuietFunctionFinder(program, shipped).run();
 }
 
-auto shippedEffectsOf(const Program& program) -> ShippedEffects {
-  ShippedEffects effects;
+auto shippedFactsOf(const Program& program) -> ShippedFacts {
+  ShippedFacts effects;
   effects.deinitsAreQuiet = program.deinitsAreQuiet;
   for (const Function& fn : program.functions) {
-    if (fn.isQuiet && fn.hasBody() && fn.linkage == Linkage::External) {
+    if (fn.isQuiet && fn.hasBody() && fn.linkage != Linkage::Internal) {
       effects.quietFunctions.insert(fn.mangledName);
     }
   }
   return effects;
 }
 
-auto ShippedEffects::str() const -> std::string {
-  std::vector<std::string_view> names(quietFunctions.begin(), quietFunctions.end());
-  std::ranges::sort(names); // the same file every build
+auto ShippedFacts::str() const -> std::string {
+  // Sorted: the same file every build.
+  auto sorted = [](const std::unordered_set<std::string>& names) {
+    std::vector<std::string_view> out(names.begin(), names.end());
+    std::ranges::sort(out);
+    return out;
+  };
   std::string text = deinitsAreQuiet ? "" : "noisy deinit\n";
-  for (std::string_view name : names) {
+  for (std::string_view name : sorted(quietFunctions)) {
     text += "quiet ";
+    text += name;
+    text += '\n';
+  }
+  for (std::string_view name : sorted(instantiations)) {
+    text += "has ";
     text += name;
     text += '\n';
   }
   return text;
 }
 
-auto ShippedEffects::parse(std::string_view text) -> void {
+auto ShippedFacts::parse(std::string_view text) -> void {
   constexpr std::string_view QUIET = "quiet ";
+  constexpr std::string_view HAS = "has ";
   while (!text.empty()) {
     std::size_t const end = text.find('\n');
     std::string_view const line = text.substr(0, end);
     text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1U);
     if (line.starts_with(QUIET)) {
       quietFunctions.emplace(line.substr(QUIET.size()));
+    } else if (line.starts_with(HAS)) {
+      instantiations.emplace(line.substr(HAS.size()));
     } else if (line == "noisy deinit") {
       deinitsAreQuiet = false;
     }

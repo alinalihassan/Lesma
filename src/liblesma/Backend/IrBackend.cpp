@@ -27,27 +27,27 @@
 
 namespace lesma::backend {
 
-auto IrBackend::effectsPath(const std::string& objectPath) -> std::string {
+auto IrBackend::factsPath(const std::string& objectPath) -> std::string {
   return objectPath + ".fx";
 }
 
-auto IrBackend::readEffects(const std::vector<std::string>& objectPaths) -> ir::ShippedEffects {
-  ir::ShippedEffects effects;
+auto IrBackend::readFacts(const std::vector<std::string>& objectPaths) -> ir::ShippedFacts {
+  ir::ShippedFacts effects;
   for (const std::string& objectPath : objectPaths) {
     // Without the file nothing is known of the object's functions, which is always right.
-    if (auto file = llvm::MemoryBuffer::getFile(effectsPath(objectPath))) {
+    if (auto file = llvm::MemoryBuffer::getFile(factsPath(objectPath))) {
       effects.parse((*file)->getBuffer());
     }
   }
   return effects;
 }
 
-auto IrBackend::writeEffects(const std::string& objectPath, const ir::ShippedEffects& effects)
+auto IrBackend::writeFacts(const std::string& objectPath, const ir::ShippedFacts& effects)
     -> void {
   std::error_code error;
-  llvm::raw_fd_ostream out(effectsPath(objectPath), error);
+  llvm::raw_fd_ostream out(factsPath(objectPath), error);
   if (error) {
-    throw CodegenError({}, "Cannot write {}: {}", effectsPath(objectPath), error.message());
+    throw CodegenError({}, "Cannot write {}: {}", factsPath(objectPath), error.message());
   }
   out << effects.str();
 }
@@ -205,18 +205,19 @@ auto IrBackend::compileProgram(const AnalysisResult& analysis, const IrCompileOp
 
   auto shipped = shippedObjects(analysis, *tm, options);
   ir::LowerOptions lowering;
-  ir::ShippedEffects shippedEffects;
+  ir::ShippedFacts shippedFacts;
   if (shipped) {
     lowering.isPrebuilt = [&shipped](const std::string& path) { return shipped->contains(path); };
     std::vector<std::string> shippedPaths;
     for (const auto& [path, module] : *shipped) {
       shippedPaths.push_back(module.path);
     }
-    shippedEffects = readEffects(shippedPaths);
+    shippedFacts = readFacts(shippedPaths);
+    lowering.shippedInstantiations = &shippedFacts.instantiations;
   }
   ir::Program prog = timer.measureFile("Lowering", analysis.mainFilePath, [&] {
     ir::Program lowered = ir::lowerProgram(analysis, lowering);
-    ir::findQuietFunctions(lowered, shippedEffects);
+    ir::findQuietFunctions(lowered, shippedFacts);
     ir::lowerArcProgram(lowered);
     return lowered;
   });
@@ -345,9 +346,10 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
       }
     }
   }
-  ir::ShippedEffects const otherEffects = readEffects(otherStdlibPaths);
+  ir::ShippedFacts const otherFacts = readFacts(otherStdlibPaths);
+  lowering.shippedInstantiations = &otherFacts.instantiations;
   ir::Program program = ir::lowerProgram(analysis, lowering);
-  ir::findQuietFunctions(program, otherEffects);
+  ir::findQuietFunctions(program, otherFacts);
   ir::lowerArcProgram(program);
 
   llvm::LLVMContext context;
@@ -360,7 +362,17 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
   }
   runOptimizationPipeline(*module, *tm, profile);
   std::string const path = stdlibObjectPath(dir, modulePath, analysis, *tm, profile);
-  writeEffects(path, ir::shippedEffectsOf(program));
+  ir::ShippedFacts facts = ir::shippedFactsOf(program);
+  // An instantiation every use of which was inlined is not in the object any more: only the
+  // ones the optimizer kept are there for programs to call.
+  for (const ir::Function& fn : program.functions) {
+    const llvm::Function* const emitted = module->getFunction(fn.mangledName);
+    if (fn.linkage == ir::Linkage::LinkOnce && fn.hasBody() && emitted != nullptr &&
+        !emitted->isDeclaration() && !emitted->hasAvailableExternallyLinkage()) {
+      facts.instantiations.insert(fn.mangledName);
+    }
+  }
+  writeFacts(path, facts);
   if (profile == BuildProfile::Release) {
     // What programs read small functions from, to inline them.
     std::error_code error;
