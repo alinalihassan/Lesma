@@ -112,7 +112,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ env.WASM_RUNTIME_PREFIX }}
-          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c') }}
+          key: wasm-runtime-${{ hashFiles('tools/llvm/toolchain.env', 'scripts/build-wasm-runtime.sh', 'tools/wasm/syscalls.c', 'tools/wasm/kernels.c') }}
 
       - name: Build the WebAssembly runtime
         if: steps.web.outputs.cache-hit != 'true' && (steps.wasm-runtime.outputs.cache-hit != 'true' || steps.emsdk.outputs.cache-hit != 'true')

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The C runtime of Lesma's WebAssembly programs: Emscripten's libc, allocator and compiler-rt
 # builtins for 64-bit WebAssembly, in the "standalone" flavour whose only link to the host is WASI. `lesma
-# compile --target wasm` links them with its own LLD (Codegen::linkWasmExecutable), so no
+# compile --target wasm` links them with its own LLD (linkWasmExecutable in Backend/Linker.cpp), so no
 # Emscripten is needed to use the compiler, only to build these once.
 #
 #   scripts/build-wasm-runtime.sh            # install emsdk if needed, build and install
@@ -54,8 +54,10 @@ mkdir -p "${PREFIX}/wasm"
 for lib in crt1.o libstandalonewasm-nocatch-memgrow.a libstubs.a libc.a libdlmalloc.a libclang_rt.builtins.a; do
   cp "${SYSROOT_LIB}/${lib}" "${PREFIX}/wasm/${lib}"
 done
-# Lesma's own part of the runtime: files (tools/wasm/syscalls.c).
+# Lesma's own part of the runtime: files (tools/wasm/syscalls.c), and what compiled code calls
+# of the native runtime (tools/wasm/kernels.c).
 emcc -O2 -m64 -c "${REPO_ROOT}/tools/wasm/syscalls.c" -o "${PREFIX}/wasm/lesma-syscalls.o"
+emcc -O2 -m64 -c "${REPO_ROOT}/tools/wasm/kernels.c" -o "${PREFIX}/wasm/lesma-kernels.o"
 # What the C library asks of the host besides WASI: told when the memory has grown (the linker
 # is given this list of symbols that may stay undefined, as imports).
 printf 'emscripten_notify_memory_growth\n' >"${PREFIX}/wasm/host-imports.txt"

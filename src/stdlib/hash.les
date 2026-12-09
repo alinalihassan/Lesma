@@ -7,6 +7,16 @@ func extern malloc(size: int) -> *int8
 
 func extern free(ptr: cstr)
 
+func extern __lesma_rt_hash_blocks(
+  kind: int,
+  state: cstr,
+  constants: cstr,
+  data: cstr,
+  blocks: int,
+) -> uint8
+
+func extern __lesma_rt_crc32(crc: int, data: cstr, len: int) -> int
+
 func makeCrc32Table() -> list<uint32> {
   var table: list<uint32> = []
   var n: int = 0
@@ -81,7 +91,7 @@ func compressBlocks32(
     return false
   }
   let raw = rawWords32(h, words)
-  let done = __hash_rt_blocks(kind, raw, constants, data, blocks)
+  let done = __lesma_rt_hash_blocks(kind, raw, constants, data, blocks) != 0 as uint8
   if done {
     var i: int = 0
     while i < words {
@@ -108,7 +118,7 @@ func compressBlocks64(
     return false
   }
   let raw = rawWords64(h, 8)
-  let done = __hash_rt_blocks(kind, raw, constants, data, blocks)
+  let done = __lesma_rt_hash_blocks(kind, raw, constants, data, blocks) != 0 as uint8
   if done {
     var i: int = 0
     while i < 8 {
@@ -1351,7 +1361,7 @@ export func crc32(text: str) -> int {
   let p: cstr = text.cstr()
   let n: int = text.len()
   if __str_rt_is_native() {
-    return __hash_rt_crc32(0xffffffff, p, n) ^ 0xffffffff
+    return __lesma_rt_crc32(0xffffffff, p, n) ^ 0xffffffff
   }
   var crc: uint32 = 0xffffffff
   var i: int = 0

@@ -14,6 +14,7 @@
 #include "fmt/format.h"
 
 #include "liblesma/AST/AST.h"
+#include "liblesma/Common/Intrinsics.h"
 #include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
@@ -22,26 +23,41 @@
 
 namespace lesma {
 
-auto Typechecker::pointeeOrSelf(Type* t) -> Type* {
-  return t != nullptr && t->is(BaseType::TY_PTR) && t->getElementType() != nullptr
-             ? t->getElementType()
-             : t;
-}
+auto Typechecker::pointeeOrSelf(Type* t) -> Type* { return TypeUtils::pointeeOrSelf(t); }
 
-auto Typechecker::classPointeeOrSelf(Type* t) -> Type* {
-  Type* pointee = pointeeOrSelf(t);
-  return pointee != nullptr && pointee->is(BaseType::TY_CLASS) ? pointee : t;
-}
+auto Typechecker::classPointeeOrSelf(Type* t) -> Type* { return TypeUtils::classPointeeOrSelf(t); }
 
 auto Typechecker::templateOrSelf(Type* t) const -> Type* {
   auto it = specializedTypeToTemplate.find(t);
-  return it != specializedTypeToTemplate.end() ? it->second : t;
+  if (it != specializedTypeToTemplate.end()) {
+    return it->second;
+  }
+  // A specialization another module's check made (reached through checkInstantiation): the type
+  // itself says what it specializes.
+  return t != nullptr && t->getSpecializationTemplate() != nullptr ? t->getSpecializationTemplate()
+                                                                   : t;
 }
 
 auto Typechecker::specializationEnvOf(Type* t) const
     -> const std::unordered_map<std::string, Type*>* {
   auto it = specializedTypeEnv.find(t);
-  return it != specializedTypeEnv.end() ? &it->second : nullptr;
+  if (it != specializedTypeEnv.end()) {
+    return &it->second;
+  }
+  Type* const tmpl = t != nullptr ? t->getSpecializationTemplate() : nullptr;
+  if (tmpl == nullptr) {
+    return nullptr;
+  }
+  const auto& names = tmpl->getGenericParams();
+  const auto& args = t->getSpecializationArgs();
+  if (names.size() != args.size()) {
+    return nullptr;
+  }
+  std::unordered_map<std::string, Type*> env;
+  for (size_t i = 0; i < names.size(); ++i) {
+    env[names[i]] = args[i];
+  }
+  return &specializedTypeEnv.emplace(t, std::move(env)).first->second;
 }
 
 auto Typechecker::expectedShape() const -> Type* { return pointeeOrSelf(currentExpectedType()); }
@@ -80,6 +96,11 @@ auto Typechecker::lookupInImportedModules(Lookup&& lookup) -> Value* {
       return found;
     }
   }
+  for (SymbolTable* home : typeArgumentScopes) {
+    if (Value* found = lookup(*home); found != nullptr) {
+      return found;
+    }
+  }
   return nullptr;
 }
 
@@ -91,6 +112,10 @@ auto Typechecker::methodsNamed(const std::string& name, Type* declaredInClass)
       std::vector<Value*> more = cachedModule->rootScope->functionsNamedInChain(name);
       methods.insert(methods.end(), more.begin(), more.end());
     }
+  }
+  for (SymbolTable* home : typeArgumentScopes) {
+    std::vector<Value*> more = home->functionsNamedInChain(name);
+    methods.insert(methods.end(), more.begin(), more.end());
   }
   std::erase_if(methods, [declaredInClass](Value* candidate) {
     Type* declaredIn = candidate->getMemberDeclaredInClass();
@@ -104,8 +129,7 @@ auto Typechecker::explicitGenericArity(const FuncCall* call) -> std::optional<si
   return count == 0U ? std::nullopt : std::optional<size_t>(count);
 }
 
-auto Typechecker::bindExplicitTypeArgs(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
-                                       Type* generic, llvm::SMRange span,
+auto Typechecker::bindExplicitTypeArgs(const FuncCall* call, Type* generic, llvm::SMRange span,
                                        std::unordered_map<std::string, Type*>& env,
                                        bool genericIsClass) -> bool {
   const std::vector<TypeExpr*> typeArgs = call->getExplicitTypeArgs();
@@ -121,7 +145,7 @@ auto Typechecker::bindExplicitTypeArgs(std::unique_ptr<lesma::Value>& result, co
   std::vector<Type*> explicitTypes;
   explicitTypes.reserve(typeArgs.size());
   for (TypeExpr* typeArg : typeArgs) {
-    explicitTypes.push_back(resolveType(result, typeArg));
+    explicitTypes.push_back(resolveType(typeArg));
   }
   const std::vector<std::string>& genericParamNames = getDeclaredGenericParams(generic);
   if (explicitTypes.size() != genericParamNames.size()) {
@@ -160,15 +184,14 @@ void Typechecker::inferGenericBindingsFromArgs(const std::vector<Field*>& params
 }
 
 auto Typechecker::visitCallOfFunctionValue(const std::string& name, Type* functionType,
-                                           const FuncCall* call) -> std::unique_ptr<lesma::Value> {
+                                           const FuncCall* call) -> ExprResult {
   llvm::SaveAndRestore<SymbolTable*> const outerScope(scope, scope->createChildBlock());
   auto binding = std::make_unique<Value>(name, functionType);
   binding->setCategory(ValueCategory::ADDRESSABLE_STORAGE);
   binding->setDeclarationKind(ValueDeclarationKind::VARIABLE);
-  binding->setStoresFuncValuePair(true);
   binding->setUsed(true);
   scope->insertSymbol(std::move(binding));
-  return visit(call);
+  return evalExpr(call);
 }
 
 auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& methodName,
@@ -178,11 +201,11 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
   if (base == nullptr) {
     return {};
   }
-  // The receiver, then the arguments as overloads take them (classes by pointer).
+  // The receiver, then the arguments as overloads take them (classes by pointer, enums by value).
   auto lookupArgTypes = [this, &argTypes](Type* receiver) -> std::vector<Type*> {
     std::vector<Type*> out;
     out.reserve(argTypes.size() + 1U);
-    out.push_back(types.pointerTo(receiver));
+    out.push_back(receiver->is(BaseType::TY_ENUM) ? receiver : types.pointerTo(receiver));
     for (Type* argType : argTypes) {
       out.push_back(typeAsPtrIfClassForOverload(argType));
     }
@@ -275,8 +298,8 @@ auto Typechecker::isMutableListReceiver(const Expression* expr) -> bool {
   if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER) {
     return true;
   }
-  std::unique_ptr<Value> const left = dot->getLeft()->accept(*this);
-  Type* base = pointeeOrSelf(left != nullptr ? left->getType() : nullptr);
+  ExprResult const left = evalExpr(dot->getLeft());
+  Type* base = pointeeOrSelf(left.type);
   Field* field =
       base != nullptr ? TypeUtils::findFieldInFields(base, rightLit->getValue()) : nullptr;
   Value* decl = field != nullptr ? field->getDeclarationSymbol() : nullptr;
@@ -288,454 +311,155 @@ auto Typechecker::isMutatingListFunction(const std::string& functionName) const 
 }
 
 auto Typechecker::isListIntrinsicName(const std::string& functionName) const -> bool {
-  return functionName == "__buffer_new" || functionName == "__buffer_len" ||
-         functionName == "__buffer_push" || functionName == "__buffer_pop" ||
-         functionName == "__buffer_clear" || functionName == "__buffer_copy" ||
-         functionName == "__buffer_get" || functionName == "__buffer_set" ||
-         functionName == "__buffer_reserve" || functionName == "__buffer_zeroed" ||
-         functionName == "__buffer_get_unchecked" || functionName == "__buffer_init_unchecked" ||
-         functionName == "__buffer_set_unchecked" || functionName == "__buffer_set_len" ||
-         functionName == "__buffer_take_unchecked" || functionName == "__buffer_move_unchecked" ||
-         functionName == "__swiss_init" || functionName == "__swiss_match" ||
-         functionName == "__swiss_set_slot" || functionName == "__swiss_find_fast" ||
-         functionName == "__swiss_rebuild_fast" || functionName == "__swiss_ctz" ||
-         functionName == "__swiss_hash_h2" || functionName == "__buffer_sort_numeric" ||
-         functionName == "__buffer_find_numeric" || functionName == "__buffer_count_numeric" ||
-         functionName == "__cstr_byte_at" || functionName == "__cstr_byte_set" ||
-         functionName == "__cstr_word_at" || functionName == "__cstr_word_set" ||
-         functionName == "__str_slice" || functionName == "__cstr_offset" ||
-         functionName == "__str_rt_is_native" || functionName == "__str_rt_find" ||
-         functionName == "__str_rt_count" || functionName == "__str_rt_split" ||
-         functionName == "__str_rt_join" || functionName == "__str_rt_concat" ||
-         functionName == "__str_rt_new" || functionName == "__hash_rt_blocks" ||
-         functionName == "__hash_rt_crc32" || functionName == "__json_rt_scan" ||
-         functionName == "__json_rt_number" || functionName == "__float_text" ||
-         functionName == "__int_text" || functionName == "__regex_rt_new" ||
-         functionName == "__regex_rt_free" || functionName == "__regex_rt_exec" ||
-         functionName == "__regex_rt_replace" || functionName == "__str_rt_tolower" ||
-         functionName == "__str_rt_toupper" || functionName == "__str_rt_is_digit" ||
-         functionName == "__str_rt_is_alpha" || functionName == "__str_rt_is_alnum" ||
-         functionName == "__str_rt_is_space" || functionName == "__hash" ||
-         functionName == "__hashable" || functionName == "__thread_spawn" ||
-         functionName == "__thread_join" || functionName == "__thread_detach" ||
-         functionName == "__thread_at_exit" || functionName == "__cpu_count" ||
-         functionName == "__coro_resume" || functionName == "__coro_begin" ||
-         functionName == "__coro_await" || functionName == "__atomic_load" ||
-         functionName == "__atomic_store" || functionName == "__atomic_add" ||
-         functionName == "__atomic_cas" || functionName == "__caller_location" ||
-         functionName == "__describe";
+  return lookupIntrinsic(functionName) != nullptr;
 }
 
-auto Typechecker::visitConcurrencyIntrinsicCall(std::unique_ptr<lesma::Value>& result,
-                                                const FuncCall* node,
-                                                const std::vector<Type*>& argTypes) -> bool {
-  std::string const& name = node->getName();
-  auto requireArgs = [&](size_t count) -> void {
-    if (argTypes.size() != count ||
-        std::ranges::any_of(argTypes, [](Type* t) -> bool { return t == nullptr; })) {
-      throw TypeCheckError(node->getSpan(), "{} expects {} argument(s)", name, count);
-    }
-  };
-  auto requireInt = [&](size_t index) -> void {
-    if (!argTypes[index]->is(BaseType::TY_INT)) {
-      throw TypeCheckError(node->getSpan(), "{} argument {} must be int", name, index + 1U);
-    }
-  };
-  if (name == "__caller_location") {
-    // __caller_location() -> str: "path:line:column" of the call; as a parameter's default, of
-    // the call that leaves the argument out (Codegen::emitDefaultArgument).
-    requireArgs(0U);
-    result = std::make_unique<Value>(getStdStrType(node->getSpan()));
-    return true;
+auto Typechecker::visitListIntrinsicCall(const FuncCall* node, const std::vector<Type*>& argTypes)
+    -> std::optional<ExprResult> {
+  const IntrinsicSpec* spec = lookupIntrinsic(node->getName());
+  if (spec == nullptr) {
+    return std::nullopt;
   }
-  if (name == "__describe") {
-    // __describe(value: T) -> str: its text, or `<Type>` when it has none (Codegen).
-    requireArgs(1U);
-    result = std::make_unique<Value>(getStdStrType(node->getSpan()));
-    return true;
-  }
-  if (name == "__cpu_count") {
-    // __cpu_count() -> int: processors online; 0 where a program cannot start threads.
-    requireArgs(0U);
-    result = std::make_unique<Value>(types.integer(64, true));
-    return true;
-  }
-  if (name == "__thread_spawn") {
-    // __thread_spawn(body: func()) -> int: the new thread's handle.
-    requireArgs(1U);
-    Type* fn = argTypes[0];
-    if (!fn->is(BaseType::TY_FUNCTION) || !fn->getFields().empty() ||
-        (fn->getReturnType() != nullptr && !fn->getReturnType()->is(BaseType::TY_VOID))) {
-      throw TypeCheckError(node->getSpan(), "__thread_spawn expects a func() closure");
-    }
-    result = std::make_unique<Value>(types.integer(64, true));
-    return true;
-  }
-  if (name == "__thread_at_exit") {
-    // __thread_at_exit(f: func() -> bool): the program calls f when it ends, before it releases
-    // its module variables, which it does only if f returns true (no task runs any more).
-    requireArgs(1U);
-    Type* fn = argTypes[0];
-    if (!fn->is(BaseType::TY_FUNCTION) || !fn->getFields().empty() ||
-        fn->getReturnType() == nullptr || !fn->getReturnType()->is(BaseType::TY_BOOL)) {
-      throw TypeCheckError(node->getSpan(), "__thread_at_exit expects a func() -> bool");
-    }
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
-    return true;
-  }
-  if (name == "__coro_begin" || name == "__coro_await") {
-    // The parser's lowering of `async func` and of `await` inside one.
-    requireArgs(1U);
-    Type* task = argTypes[0];
-    if (task->is(BaseType::TY_PTR) && task->getElementType() != nullptr) {
-      task = task->getElementType();
-    }
-    if (!node->isFromAsyncSyntax()) {
-      throw TypeCheckError(node->getSpan(), "{} is reserved for `async` and `await`", name);
-    }
-    if (name == "__coro_await" && !isAwaitableType(task) && markAwaitedOperation(node)) {
-      // `await ch.recv()`: the operation's own result.
-      result = std::make_unique<Value>(argTypes[0]);
-      return true;
-    }
-    if (!isAwaitableType(task)) {
-      throw TypeCheckError(node->getSpan(),
-                           "`await` needs a task (what calling an `async func` returns) or a "
-                           "channel operation, got {}",
-                           task->toString());
-    }
-    if (name == "__coro_begin") {
-      result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
-      return true;
-    }
-    Type* awaited = resolveMethodReturnType(argTypes[0], "__result", {}, node->getSpan());
-    result =
-        std::make_unique<Value>(awaited != nullptr ? awaited : types.primitive(BaseType::TY_VOID));
-    return true;
-  }
-  if (name == "__thread_join" || name == "__thread_detach" || name == "__coro_resume") {
-    requireArgs(1U);
-    requireInt(0U);
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
-    return true;
-  }
-  if (!name.starts_with("__atomic_")) {
-    return false;
-  }
-  // __atomic_*(cell: *T, ...) on an 8-byte, 8-aligned cell (e.g. from calloc).
-  size_t const arity = name == "__atomic_load" ? 1U : name == "__atomic_cas" ? 3U : 2U;
-  requireArgs(arity);
-  if (!argTypes[0]->is(BaseType::TY_PTR)) {
-    throw TypeCheckError(node->getSpan(), "{} expects a pointer to an 8-byte cell first", name);
-  }
-  for (size_t i = 1; i < arity; ++i) {
-    requireInt(i);
-  }
-  if (name == "__atomic_store") {
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
-  } else if (name == "__atomic_cas") {
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_BOOL));
-  } else {
-    result = std::make_unique<Value>(types.integer(64, true));
-  }
-  return true;
-}
-
-auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
-                                         const FuncCall* node, const std::vector<Type*>& argTypes)
-    -> bool {
   const std::string& name = node->getName();
-  if (!isListIntrinsicName(name)) {
-    return false;
-  }
   llvm::SMRange const span = node->getSpan();
-  if (!mainFileIsStdlib() && !node->isFromAsyncSyntax()) {
+  if (!mainFileIsStdlib() && !(spec->allowFromAsyncSyntax && node->isFromAsyncSyntax())) {
     throw TypeCheckError(span, "Compiler intrinsic `{}` is only available in the standard library",
                          name);
   }
-  if (visitConcurrencyIntrinsicCall(result, node, argTypes)) {
-    return true;
-  }
-  // Each intrinsic states what it requires of its arguments, then yields its result type.
   auto require = [span](bool holds, std::string_view message, const auto&... args) {
     if (!holds) {
       throw TypeCheckError(span, fmt::format(fmt::runtime(message), args...));
     }
   };
-  auto argIs = [&argTypes](size_t i, BaseType kind) {
-    return argTypes[i] != nullptr && argTypes[i]->is(kind);
-  };
-  auto yield = [&result](Type* type) {
-    result = std::make_unique<Value>(type);
-    return true;
-  };
-  Type* const cstrType = types.primitive(BaseType::TY_STRING);
-  Type* const voidType = types.primitive(BaseType::TY_VOID);
-  if (name == "__cstr_byte_at") {
-    require(argTypes.size() == 2U, "__cstr_byte_at expects exactly two arguments");
-    require(argIs(0, BaseType::TY_STRING), "__cstr_byte_at first argument must be cstr");
-    require(argIs(1, BaseType::TY_INT), "__cstr_byte_at second argument must be int");
-    return yield(types.integer(8, false));
-  }
-  if (name == "__cstr_byte_set") {
-    require(argTypes.size() == 3U, "__cstr_byte_set expects cstr, index, and value");
-    require(argIs(0, BaseType::TY_STRING), "__cstr_byte_set first argument must be cstr");
-    require(argIs(1, BaseType::TY_INT), "__cstr_byte_set index must be int");
-    require(argIs(2, BaseType::TY_INT) && argTypes[2]->getIntWidth() == 8,
-            "__cstr_byte_set value must be int8 or uint8");
-    return yield(voidType);
-  }
-  if (name == "__cstr_word_at") {
-    require(argTypes.size() == 2U, "__cstr_word_at expects cstr and index");
-    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT),
-            "__cstr_word_at requires (cstr, int)");
-    return yield(types.integer(64, false));
-  }
-  if (name == "__cstr_word_set") {
-    require(argTypes.size() == 3U, "__cstr_word_set expects cstr, index, and value");
-    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT) &&
-                argIs(2, BaseType::TY_INT) && argTypes[2]->getIntWidth() == 64,
-            "__cstr_word_set requires (cstr, int, uint64)");
-    return yield(voidType);
-  }
-  if (name == "__str_slice") {
-    require(argTypes.size() == 3U, "__str_slice expects cstr, start, and length");
-    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT) &&
-                argIs(2, BaseType::TY_INT),
-            "__str_slice requires (cstr, int, int)");
-    return yield(cstrType);
-  }
-  if (name == "__hash" || name == "__hashable") {
-    // __hash(v): int hash consistent with `==` for the key types __hashable(v) accepts (integers,
-    // bool, floats, str); __hashable(v) is a compile-time constant for v's type.
-    require(argTypes.size() == 1U && argTypes[0] != nullptr, "{} expects exactly one argument",
-            name);
-    return yield(name == "__hashable" ? types.primitive(BaseType::TY_BOOL)
-                                      : types.integer(64, true));
-  }
-  if (name == "__cstr_offset") {
-    require(argTypes.size() == 2U, "__cstr_offset expects cstr and byte offset");
-    require(argIs(0, BaseType::TY_STRING) && argIs(1, BaseType::TY_INT),
-            "__cstr_offset requires (cstr, int)");
-    return yield(cstrType);
-  }
-  if (name == "__str_rt_is_native") {
-    require(argTypes.empty(), "__str_rt_is_native expects no arguments");
-    return yield(types.primitive(BaseType::TY_BOOL));
-  }
-  if (name == "__str_rt_find" || name == "__str_rt_count") {
-    require(argTypes.size() == 4U, "{} expects (cstr, int, cstr, int)", name);
-    return yield(types.integer(64, true));
-  }
-  if (name == "__str_rt_split") {
-    require(argTypes.size() == 5U, "__str_rt_split expects (cstr, int, cstr, int, __buffer<str>)");
-    return yield(types.primitive(BaseType::TY_BOOL));
-  }
-  if (name == "__str_rt_join") {
-    require(argTypes.size() == 3U, "__str_rt_join expects (__buffer<str>, cstr, int)");
-    return yield(getStdStrType(span));
-  }
-  if (name == "__str_rt_concat") {
-    require(argTypes.size() == 4U, "__str_rt_concat expects (cstr, int, cstr, int)");
-    return yield(getStdStrType(span));
-  }
-  if (name == "__hash_rt_blocks") {
-    require(argTypes.size() == 5U, "__hash_rt_blocks expects (int, cstr, cstr, cstr, int)");
-    return yield(types.primitive(BaseType::TY_BOOL));
-  }
-  if (name == "__hash_rt_crc32") {
-    require(argTypes.size() == 3U, "__hash_rt_crc32 expects (int, cstr, int)");
-    return yield(types.integer(64, true));
-  }
-  if (name == "__json_rt_scan") {
-    require(argTypes.size() == 3U, "__json_rt_scan expects (cstr, int, int)");
-    return yield(types.integer(64, true));
-  }
-  if (name == "__json_rt_number") {
-    require(argTypes.size() == 5U, "__json_rt_number expects (cstr, int, int, *float, *int)");
-    return yield(types.integer(64, true));
-  }
-  if (name == "__float_text" || name == "__int_text") {
-    require(argTypes.size() == 2U, "{} expects (cstr, number)", name);
-    return yield(types.integer(64, true));
-  }
-  if (name == "__regex_rt_new") {
-    require(argTypes.size() == 4U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
-                argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT),
-            "__regex_rt_new expects (code, classes, ranges, capture slots)");
-    return yield(cstrType);
-  }
-  if (name == "__regex_rt_free") {
-    require(argTypes.size() == 1U && argIs(0, BaseType::TY_STRING),
-            "__regex_rt_free expects a matcher");
-    return yield(voidType);
-  }
-  if (name == "__regex_rt_exec") {
-    require(argTypes.size() == 6U && argIs(0, BaseType::TY_STRING) &&
-                argIs(1, BaseType::TY_STRING) && argIs(2, BaseType::TY_INT) &&
-                argIs(3, BaseType::TY_INT) && argIs(4, BaseType::TY_INT) &&
-                argIs(5, BaseType::TY_ARRAY),
-            "__regex_rt_exec expects (matcher, text, length, start, mode, captures)");
-    return yield(types.primitive(BaseType::TY_BOOL));
-  }
-  if (name == "__regex_rt_replace") {
-    require(argTypes.size() == 7U && argIs(0, BaseType::TY_STRING) &&
-                argIs(1, BaseType::TY_STRING) && argIs(2, BaseType::TY_INT) &&
-                argIs(3, BaseType::TY_STRING) && argIs(4, BaseType::TY_ARRAY) &&
-                argIs(5, BaseType::TY_INT) && argIs(6, BaseType::TY_ARRAY),
-            "__regex_rt_replace expects (matcher, text, length, template, parts, limit, "
-            "captures)");
-    return yield(getStdStrType(span));
-  }
-  if (name == "__str_rt_new") {
-    require(argTypes.size() == 2U, "__str_rt_new expects (cstr, int)");
-    return yield(getStdStrType(span));
-  }
-  if (name == "__str_rt_tolower" || name == "__str_rt_toupper") {
-    require(argTypes.size() == 2U, "{} expects (cstr, int)", name);
-    return yield(getStdStrType(span));
-  }
-  if (name == "__str_rt_is_digit" || name == "__str_rt_is_alpha" || name == "__str_rt_is_alnum" ||
-      name == "__str_rt_is_space") {
-    require(argTypes.size() == 2U, "{} expects (cstr, int)", name);
-    return yield(types.primitive(BaseType::TY_BOOL));
-  }
-  if (name == "__swiss_ctz" || name == "__swiss_hash_h2") {
-    require(argTypes.size() == 1U && argIs(0, BaseType::TY_INT), "{} expects (int)", name);
-    return yield(types.integer(64, true));
-  }
-  if (name == "__swiss_init") {
-    require(argTypes.size() == 3U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
-                argIs(2, BaseType::TY_INT),
-            "__swiss_init expects (ctrlBuf, slotsBuf, cap)");
-    return yield(voidType);
-  }
-  if (name == "__swiss_match") {
-    require(argTypes.size() == 3U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_INT) &&
-                argIs(2, BaseType::TY_INT),
-            "__swiss_match expects (ctrlBuf, pos, h2)");
-    return yield(types.integer(64, true));
-  }
-  if (name == "__swiss_set_slot") {
-    require(argTypes.size() == 6U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
-                argIs(2, BaseType::TY_INT) && argIs(3, BaseType::TY_INT) &&
-                argIs(4, BaseType::TY_INT) && argIs(5, BaseType::TY_INT),
-            "__swiss_set_slot expects (ctrlBuf, slotsBuf, slotMask, pos, h2, entryIdx)");
-    return yield(voidType);
-  }
-  if (name == "__swiss_find_fast") {
-    require(argTypes.size() == 5U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
-                argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT),
-            "__swiss_find_fast expects (ctrlBuf, slotsBuf, keyBuf, slotMask, key)");
-    return yield(types.integer(64, true));
-  }
-  if (name == "__swiss_rebuild_fast") {
-    require(argTypes.size() == 5U && argIs(0, BaseType::TY_ARRAY) && argIs(1, BaseType::TY_ARRAY) &&
-                argIs(2, BaseType::TY_ARRAY) && argIs(3, BaseType::TY_INT) &&
-                argIs(4, BaseType::TY_INT),
-            "__swiss_rebuild_fast expects (ctrlBuf, slotsBuf, keyBuf, n, cap)");
-    return yield(types.primitive(BaseType::TY_BOOL));
-  }
-  if (name == "__buffer_new" || name == "__buffer_zeroed") {
+  auto yield = [](Type* type) -> std::optional<ExprResult> { return ExprResult::of(type); };
+
+  // Custom intrinsics with type arguments or syntax-specific rules.
+  if (spec->id == IntrinsicId::BufferNew || spec->id == IntrinsicId::BufferZeroed) {
     Type* elementType = nullptr;
     if (const std::vector<TypeExpr*> typeArgs = node->getExplicitTypeArgs();
         typeArgs.size() == 1U) {
-      elementType = resolveType(result, typeArgs.front());
-    } else if (name == "__buffer_new" && !argTypes.empty()) {
+      elementType = resolveType(typeArgs.front());
+    } else if (spec->id == IntrinsicId::BufferNew && !argTypes.empty()) {
       elementType = argTypes.front();
     }
     require(elementType != nullptr, "{}<T> requires an explicit element type", name);
-    if (name == "__buffer_zeroed") {
-      require(argTypes.size() == 1U && argIs(0, BaseType::TY_INT),
+    if (spec->id == IntrinsicId::BufferZeroed) {
+      require(argTypes.size() == 1U && argTypes[0] != nullptr && argTypes[0]->is(BaseType::TY_INT),
               "__buffer_zeroed<T> expects (int)");
     }
     auto* bufferType = cacheType(std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, elementType));
     bufferType->setDisplayName("__buffer");
     return yield(bufferType);
   }
-  require(!argTypes.empty() && argIs(0, BaseType::TY_ARRAY) &&
-              argTypes[0]->getElementType() != nullptr,
-          "{} requires __buffer<T> as first argument", name);
-  Type* const elementType = argTypes[0]->getElementType();
-  if (name == "__buffer_reserve" || name == "__buffer_set_len") {
-    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT), "{} expects (buffer, int)", name);
-    return yield(voidType);
-  }
-  if (name == "__buffer_take_unchecked") {
-    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
-            "__buffer_take_unchecked expects (buffer, int)");
-    return yield(elementType);
-  }
-  if (name == "__buffer_move_unchecked") {
-    require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT) && argIs(2, BaseType::TY_INT),
-            "__buffer_move_unchecked expects (buffer, int, int)");
-    return yield(voidType);
-  }
-  if (name == "__buffer_get_unchecked") {
-    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
-            "__buffer_get_unchecked expects (buffer, int)");
-    return yield(elementType);
-  }
-  if (name == "__buffer_init_unchecked" || name == "__buffer_set_unchecked") {
-    require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT), "{} expects (buffer, int, value)",
-            name);
-    if (!isAssignableTo(argTypes[2], elementType)) {
-      throw TypeCheckError(span, "Cannot assign type {} into buffer element type {}",
-                           argTypes[2]->toString(), elementType->toString());
+  if (spec->id == IntrinsicId::CoroBegin || spec->id == IntrinsicId::CoroAwait) {
+    require(argTypes.size() == 1U && argTypes[0] != nullptr, "{} expects 1 argument(s)", name);
+    if (!node->isFromAsyncSyntax()) {
+      throw TypeCheckError(span, "{} is reserved for `async` and `await`", name);
     }
-    return yield(voidType);
+    Type* task = pointeeOrSelf(argTypes[0]);
+    if (spec->id == IntrinsicId::CoroAwait && !isAwaitableType(task) && markAwaitedOperation(node)) {
+      return yield(argTypes[0]);
+    }
+    if (!isAwaitableType(task)) {
+      throw TypeCheckError(span,
+                           "`await` needs a task (what calling an `async func` returns) or a "
+                           "channel operation, got {}",
+                           task->toString());
+    }
+    if (spec->id == IntrinsicId::CoroBegin) {
+      return yield(types.primitive(BaseType::TY_VOID));
+    }
+    Type* awaited = resolveMethodReturnType(argTypes[0], "__result", {}, span);
+    return yield(awaited != nullptr ? awaited : types.primitive(BaseType::TY_VOID));
   }
-  if (name == "__buffer_sort_numeric") {
-    require(argTypes.size() == 1U, "__buffer_sort_numeric expects (buffer)");
+
+  // Table-driven arity and parameter type validation.
+  require(argTypes.size() == spec->arity &&
+              std::ranges::all_of(argTypes, [](Type* t) -> bool { return t != nullptr; }),
+          "{} expects {} argument(s)", name, spec->arity);
+  Type* bufferElemType = nullptr;
+  for (size_t i = 0; i < spec->arity; ++i) {
+    Type* argTy = argTypes[i];
+    switch (spec->params[i]) {
+    case IntrinsicParamKind::None:
+    case IntrinsicParamKind::Any:
+      break;
+    case IntrinsicParamKind::Int:
+      require(argTy->is(BaseType::TY_INT), "{} argument {} must be int", name, i + 1U);
+      break;
+    case IntrinsicParamKind::Int8:
+      require(argTy->is(BaseType::TY_INT) && argTy->getIntWidth() == 8U,
+              "{} argument {} must be int8 or uint8", name, i + 1U);
+      break;
+    case IntrinsicParamKind::Int64:
+      require(argTy->is(BaseType::TY_INT) && argTy->getIntWidth() == 64U,
+              "{} argument {} must be 64-bit int", name, i + 1U);
+      break;
+    case IntrinsicParamKind::Cstr:
+      require(argTy->is(BaseType::TY_STRING), "{} argument {} must be cstr", name, i + 1U);
+      break;
+    case IntrinsicParamKind::Ptr:
+      require(argTy->is(BaseType::TY_PTR), "{} argument {} must be a pointer", name, i + 1U);
+      break;
+    case IntrinsicParamKind::Buffer:
+      require(argTy->is(BaseType::TY_ARRAY) && argTy->getElementType() != nullptr,
+              "{} argument {} must be __buffer<T>", name, i + 1U);
+      if (i == 0U) {
+        bufferElemType = argTy->getElementType();
+      }
+      break;
+    case IntrinsicParamKind::BufferElem:
+      require(bufferElemType != nullptr && isAssignableTo(argTy, bufferElemType),
+              "Cannot store type {} into buffer element type {}", argTy->toString(),
+              bufferElemType != nullptr ? bufferElemType->toString() : "unknown");
+      break;
+    case IntrinsicParamKind::FuncVoid:
+      require(argTy->is(BaseType::TY_FUNCTION) && argTy->getFields().empty() &&
+                  (argTy->getReturnType() == nullptr ||
+                   argTy->getReturnType()->is(BaseType::TY_VOID)),
+              "{} expects a func() closure", name);
+      break;
+    case IntrinsicParamKind::FuncBool:
+      require(argTy->is(BaseType::TY_FUNCTION) && argTy->getFields().empty() &&
+                  argTy->getReturnType() != nullptr &&
+                  argTy->getReturnType()->is(BaseType::TY_BOOL),
+              "{} expects a func() -> bool", name);
+      break;
+    }
+  }
+
+  switch (spec->ret) {
+  case IntrinsicReturnKind::Void:
+    return yield(types.primitive(BaseType::TY_VOID));
+  case IntrinsicReturnKind::Bool:
     return yield(types.primitive(BaseType::TY_BOOL));
-  }
-  if (name == "__buffer_find_numeric" || name == "__buffer_count_numeric") {
-    require(argTypes.size() == 2U, "{} expects (buffer, value)", name);
+  case IntrinsicReturnKind::Int64:
     return yield(types.integer(64, true));
-  }
-  if (name == "__buffer_push") {
-    require(argTypes.size() == 2U, "{} expects buffer and value", name);
-    if (!isAssignableTo(argTypes[1], elementType)) {
-      throw TypeCheckError(span, "Cannot push type {} into buffer element type {}",
-                           argTypes[1]->toString(), elementType->toString());
-    }
-    return yield(voidType);
-  }
-  if (name == "__buffer_get") {
-    require(argTypes.size() == 2U, "{} expects buffer and index", name);
-    require(argIs(1, BaseType::TY_INT), "{} index must be int", name);
-    return yield(elementType);
-  }
-  if (name == "__buffer_set") {
-    require(argTypes.size() == 3U, "{} expects buffer, index, and value", name);
-    require(argIs(1, BaseType::TY_INT), "{} index must be int", name);
-    if (!isAssignableTo(argTypes[2], elementType)) {
-      throw TypeCheckError(span, "Cannot assign type {} into buffer element type {}",
-                           argTypes[2]->toString(), elementType->toString());
-    }
-    return yield(voidType);
-  }
-  // __buffer_len, __buffer_copy, __buffer_clear and __buffer_pop take the buffer alone.
-  require(argTypes.size() == 1U, "{} expects exactly one argument", name);
-  if (name == "__buffer_len") {
-    return yield(types.integer(64, true));
-  }
-  if (name == "__buffer_copy") {
+  case IntrinsicReturnKind::UInt8:
+    return yield(types.integer(8, false));
+  case IntrinsicReturnKind::UInt64:
+    return yield(types.integer(64, false));
+  case IntrinsicReturnKind::Cstr:
+    return yield(types.primitive(BaseType::TY_STRING));
+  case IntrinsicReturnKind::Str:
+    return yield(getStdStrType(span));
+  case IntrinsicReturnKind::Buffer:
     return yield(argTypes[0]);
+  case IntrinsicReturnKind::BufferElem:
+    return yield(bufferElemType);
+  case IntrinsicReturnKind::Custom:
+    break;
   }
-  return yield(name == "__buffer_pop" ? elementType : voidType);
+  return std::nullopt;
 }
 
-auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Type* listType,
-                                      const DotOp* node, const FuncCall* call) -> bool {
+auto Typechecker::visitListMethodCall(Type* listType, const DotOp* node, const FuncCall* call)
+    -> std::optional<ExprResult> {
   const std::string& name = call->getName();
   const std::vector<Expression*> args = call->getArguments();
   Type* const elemType = listType->getElementType();
   Type* const voidType = types.primitive(BaseType::TY_VOID);
-  auto yield = [&result](Type* type) {
-    result = std::make_unique<Value>(type);
-    return true;
-  };
+  auto yield = [](Type* type) -> std::optional<ExprResult> { return ExprResult::of(type); };
   auto requireMutableReceiver = [this, node, &name]() {
     if (!isMutableListReceiver(node->getLeft())) {
       throw TypeCheckError(node->getSpan(),
@@ -744,7 +468,7 @@ auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Typ
   };
   // The type of an argument as overloads take it (a class by pointer).
   auto argType = [this, &args](size_t i) {
-    return typeAsPtrIfClassForOverload(args[i]->accept(*this)->getType());
+    return typeAsPtrIfClassForOverload(evalExpr(args[i]).type);
   };
   auto describe = [](Type* type) { return type != nullptr ? type->toString() : "(unknown)"; };
   // Raw __buffer<T> (e.g. dict.keys) is TY_ARRAY; stdlib exposes length via list.len(self), not on
@@ -765,7 +489,7 @@ auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Typ
     }
     requireMutableReceiver();
     if (elemType == nullptr) {
-      return false;
+      return std::nullopt;
     }
     if (isNullableType(elemType)) {
       throw TypeCheckError(call->getSpan(),
@@ -773,15 +497,7 @@ auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Typ
                            "marks an empty list",
                            elemType->toString());
     }
-    std::vector<Type*> members = {elemType, types.primitive(BaseType::TY_NULL)};
-    auto [canonical, displayName] = TypeUtils::canonicalizeUnionMembers(std::move(members));
-    if (canonical.size() == 1U) {
-      return yield(canonical.front());
-    }
-    auto out = std::make_unique<Type>(BaseType::TY_UNION);
-    out->setDisplayName(displayName);
-    out->setUnionMembers(std::move(canonical));
-    return yield(cacheType(std::move(out)));
+    return yield(makeUnionType({elemType, types.primitive(BaseType::TY_NULL)}));
   }
   if (name == "push") {
     if (args.size() != 1U) {
@@ -803,7 +519,7 @@ auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Typ
     if (Type* idxType = argType(0); idxType == nullptr || !idxType->is(BaseType::TY_INT)) {
       throw TypeCheckError(call->getSpan(), "operator [] index must be int");
     }
-    return elemType != nullptr && yield(elemType);
+    return elemType != nullptr ? yield(elemType) : std::nullopt;
   }
   if (name == OperatorUtils::SUBSCRIPT_SET_NAME) {
     if (args.size() != 2U) {
@@ -832,14 +548,14 @@ auto Typechecker::visitListMethodCall(std::unique_ptr<lesma::Value>& result, Typ
   Value* callee =
       importedScope != nullptr ? importedScope->lookupFunction(name, argTypes) : nullptr;
   if (callee == nullptr || !callee->getType()->is(BaseType::TY_FUNCTION)) {
-    return false;
+    return std::nullopt;
   }
 
   call->setResolvedSymbol(callee);
   markValueRead(callee);
   Type* funcType = callee->getType();
   std::unordered_map<std::string, Type*> bindings;
-  if (bindExplicitTypeArgs(result, call, funcType, call->getSpan(), bindings)) {
+  if (bindExplicitTypeArgs(call, funcType, call->getSpan(), bindings)) {
     checkArgsMatchExplicitParams(funcType->getFields(), 0, argTypes, bindings, call->getSpan());
   } else {
     inferGenericBindingsFromArgs(funcType->getFields(), 0, argTypes, bindings, call->getSpan());
@@ -853,22 +569,33 @@ auto Typechecker::typeAsPtrIfClassForOverload(Type* t) -> Type* {
   return t != nullptr && t->is(BaseType::TY_CLASS) ? types.pointerTo(t) : t;
 }
 
-auto Typechecker::overloadArgTypesFromCall(std::unique_ptr<lesma::Value>& result,
-                                           const FuncCall* fc) -> std::vector<Type*> {
+auto Typechecker::overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*> {
   const std::vector<Expression*> args = fc->getArguments();
   std::vector<Type*> argTypes;
   argTypes.reserve(args.size());
+  Type* lastArgType = nullptr;
   for (Expression* arg : args) {
     try {
-      visitExprWithExpectedType(result, arg, nullptr);
-      argTypes.push_back(typeAsPtrIfClassForOverload(result->getType()));
+      lastArgType = visitExprWithExpectedType(arg, nullptr).type;
+      argTypes.push_back(typeAsPtrIfClassForOverload(lastArgType));
     } catch (const TypeCheckError&) {
       // `["a", null]` has no type of its own but fits a `list<str?>` parameter:
       // retypeLiteralArgsForCandidates types it, or reports this error if nothing fits.
       if (!llvm::isa_and_present<ListLiteral, DictLiteral>(arg)) {
         throw;
       }
+      lastArgType = nullptr;
       argTypes.push_back(types.primitive(BaseType::TY_VOID));
+    }
+  }
+  // `g(args...)` in an instantiation: the pack is bound to a tuple, whose elements the call
+  // passes one by one.
+  if (checkingInstantiation && fc->forwardsPackValues() && !argTypes.empty() &&
+      lastArgType != nullptr && lastArgType->is(BaseType::TY_TUPLE)) {
+    argTypes.pop_back();
+    for (Type* element : TypeUtils::packParameterTypes(
+             lastArgType, [this](Type* cls) { return types.pointerTo(cls); })) {
+      argTypes.push_back(element);
     }
   }
   return argTypes;
@@ -1010,13 +737,13 @@ void Typechecker::recordInstantiatedCalleeType(
                                       : nullptr);
 }
 
-void Typechecker::finalizeResolvedMethodCallTyping(
-    std::unique_ptr<lesma::Value>& result, FuncCall* fc, Value* method,
-    std::unordered_map<std::string, Type*>& methodTypeEnv, const std::vector<Type*>& methodArgTypes,
-    llvm::SMRange span, Type* staticReceiverTemplate) {
+auto Typechecker::finalizeResolvedMethodCallTyping(
+    FuncCall* fc, Value* method, std::unordered_map<std::string, Type*>& methodTypeEnv,
+    const std::vector<Type*>& methodArgTypes, llvm::SMRange span, Type* staticReceiverTemplate)
+    -> ExprResult {
   Type* methodType = method->getType();
   const std::vector<Field*> params = methodType->getFields();
-  bool const explicitTypeArgs = bindExplicitTypeArgs(result, fc, methodType, span, methodTypeEnv);
+  bool const explicitTypeArgs = bindExplicitTypeArgs(fc, methodType, span, methodTypeEnv);
   if (explicitTypeArgs) {
     checkArgsMatchExplicitParams(params, 0, methodArgTypes, methodTypeEnv, span);
   }
@@ -1043,11 +770,11 @@ void Typechecker::finalizeResolvedMethodCallTyping(
     fc->setGenericBindingEnv(methodTypeEnv);
   }
   recordInstantiatedCalleeType(fc, methodType, methodTypeEnv);
-  result = std::make_unique<Value>(retType);
+  return ExprResult::of(retType);
 }
 
-void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& result,
-                                              const DotOp* node) {
+auto Typechecker::handleDotOpTyImportReceiver(const ExprResult& left, const DotOp* node)
+    -> ExprResult {
   if (auto* leftLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
       leftLit != nullptr && leftLit->getType() == TokenType::IDENTIFIER) {
     markValueRead(scope->lookup(leftLit->getValue()));
@@ -1056,7 +783,7 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
   auto* idLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
   bool const memberAccess = idLit != nullptr && idLit->getType() == TokenType::IDENTIFIER;
   Type* const voidType = types.primitive(BaseType::TY_VOID);
-  auto pathIt = fc != nullptr || memberAccess ? importAliasToPath.find(result->getName())
+  auto pathIt = fc != nullptr || memberAccess ? importAliasToPath.find(left.name)
                                               : importAliasToPath.end();
   SymbolTable* importScope =
       pathIt != importAliasToPath.end() ? getOrTypecheckImport(pathIt->second) : nullptr;
@@ -1064,8 +791,7 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
     if (fc != nullptr) {
       visitCallArgumentsIgnoringResult(fc);
     }
-    result = std::make_unique<Value>(voidType);
-    return;
+    return ExprResult::of(voidType);
   }
   const std::string& modulePath = pathIt->second;
   if (memberAccess) {
@@ -1082,8 +808,7 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
           member->getType() == nullptr ||
           (!member->getType()->is(BaseType::TY_CLASS) &&
            !member->getType()->is(BaseType::TY_ENUM))) {
-        result = std::make_unique<Value>(voidType);
-        return;
+        return ExprResult::of(voidType);
       }
       if (!member->isExported()) {
         throw TypeCheckError(node->getSpan(), "Type '{}' is not exported by module `{}`",
@@ -1092,23 +817,21 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
     }
     markImportNameStubUsedForQualifiedAccess(modulePath, memberName);
     idLit->setResolvedSymbol(member);
-    auto out = std::make_unique<Value>(*member);
-    out->setType(materializeImportedType(member->getType()));
+    ExprResult out = ExprResult::fromSymbol(member, materializeImportedType(member->getType()));
     if (!exportedVariable) {
-      out->setCategory(ValueCategory::TYPE_SYMBOL);
+      out.category = ValueCategory::TYPE_SYMBOL;
     }
-    result = std::move(out);
-    return;
+    return out;
   }
 
   const std::string& name = fc->getName();
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
   // A module's functions, not its types' methods: `json.parse` is not `json.Json.parse`.
   Value* func = importScope->lookupFreeFunction(name, argTypes);
   // `m.f([1, 2])` with `f(xs: list<uint8>)`: type the literal by f's parameter, as for an
   // unqualified call.
-  if (func == nullptr && retypeLiteralArgsForCandidates(
-                             result, fc, importScope->freeFunctionsNamedInChain(name), argTypes)) {
+  if (func == nullptr &&
+      retypeLiteralArgsForCandidates(fc, importScope->freeFunctionsNamedInChain(name), argTypes)) {
     func = importScope->lookupFreeFunction(name, argTypes);
   }
   if (func == nullptr) {
@@ -1121,8 +844,7 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
     if (symType == nullptr ||
         !symType->isOneOf({BaseType::TY_FUNCTION, BaseType::TY_CLASS, BaseType::TY_ENUM})) {
       visitCallArgumentsIgnoringResult(fc);
-      result = std::make_unique<Value>(voidType);
-      return;
+      return ExprResult::of(voidType);
     }
     if (!sym->isExported()) {
       throw TypeCheckError(fc->getSpan(), "{} '{}' is not exported by module `{}`",
@@ -1132,29 +854,32 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
     if (symType->is(BaseType::TY_CLASS)) {
       fc->setResolvedSymbol(sym);
       Type* classType = materializeImportedType(symType);
+      ExprResult classRes;
       if (!fc->getExplicitTypeArgs().empty()) {
-        finishGenericClassCallWithExplicitTypeArgs(result, fc, classType, argTypes, importScope,
-                                                   false);
-      } else if (!tryFinishGenericClassCallWithInferredTypeArgs(result, fc, classType, argTypes,
-                                                                importScope, false)) {
+        classRes =
+            finishGenericClassCallWithExplicitTypeArgs(fc, classType, argTypes, importScope, false);
+      } else if (auto inferred = tryFinishGenericClassCallWithInferredTypeArgs(
+                     fc, classType, argTypes, importScope, false)) {
+        classRes = std::move(*inferred);
+      } else {
         // `m.Bag("a", "b")` for `new(items: str...)`: checked again with the list.
         if (SymbolTable::VariadicCall::turnedVariadicAway()) {
           throw TypeCheckError(fc->getSpan(), "Constructor not found for {}", name);
         }
-        result = std::make_unique<Value>(materializeImportedType(classType));
+        classRes = ExprResult::of(materializeImportedType(classType));
       }
-    } else if (symType->is(BaseType::TY_ENUM)) {
-      result = std::make_unique<Value>(materializeImportedType(symType));
-    }
-    if (!symType->is(BaseType::TY_FUNCTION)) {
       markImportNameStubUsedForQualifiedAccess(modulePath, name);
-      return;
+      return classRes;
+    }
+    if (symType->is(BaseType::TY_ENUM)) {
+      markImportNameStubUsedForQualifiedAccess(modulePath, name);
+      return ExprResult::of(materializeImportedType(symType));
     }
     // The module has functions of that name, and none takes these arguments: say so here, as for
     // an unqualified call (it used to be found only when code was generated, so an editor showed
     // nothing).
     std::vector<Type*> const givenTypes = argTypes; // the retry below sees string literals as C's
-    if (maybeRetypeCallArgsForStringLiteralOverload(result, fc, argTypes)) {
+    if (maybeRetypeCallArgsForStringLiteralOverload(fc, argTypes)) {
       func = importScope->lookupFreeFunction(name, argTypes);
     }
     if (func == nullptr) {
@@ -1176,23 +901,29 @@ void Typechecker::handleDotOpTyImportReceiver(std::unique_ptr<lesma::Value>& res
   fc->setResolvedSymbol(func);
   Type* funcType = materializeImportedType(func->getType());
   Type* retType = funcType->getReturnType();
-  if (const auto& genericNames = funcType->getGenericParams();
-      !genericNames.empty() && retType != nullptr) {
+  fc->clearGenericBindingEnv();
+  if (const auto& genericNames = funcType->getGenericParams(); !genericNames.empty()) {
     // `mod.f<T>(xs: list<T>) -> T`: bind T from the arguments as for an unqualified call.
     std::unordered_map<std::string, Type*> env;
     const std::vector<TypeExpr*> typeArgs = fc->getExplicitTypeArgs();
     for (size_t i = 0; i < typeArgs.size(); ++i) {
-      Type* typeArg = resolveType(result, typeArgs[i]);
+      Type* typeArg = resolveType(typeArgs[i]);
       if (i < genericNames.size()) {
         env[genericNames[i]] = typeArg;
       }
     }
     if (typeArgs.empty()) {
       inferGenericBindingsFromArgs(funcType->getFields(), 0, argTypes, env, fc->getSpan());
+      if (retType != nullptr && !retType->is(BaseType::TY_VOID)) {
+        inferGenericBindingsFromExpected(retType, expectedShape(), env, fc->getSpan());
+      }
     }
-    retType = wrapReturnTypeIfNominal(substituteInType(retType, env));
+    fc->setGenericBindingEnv(env);
+    if (retType != nullptr) {
+      retType = wrapReturnTypeIfNominal(substituteInType(retType, env));
+    }
   }
-  result = std::make_unique<Value>(retType != nullptr ? retType : voidType);
+  return ExprResult::of(retType != nullptr ? retType : voidType);
 }
 
 void Typechecker::throwNoMatchingModuleFunction(const FuncCall* call, const std::string& module,
@@ -1220,8 +951,7 @@ void Typechecker::throwNoMatchingModuleFunction(const FuncCall* call, const std:
                        call->getName(), module, given, expected);
 }
 
-auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& result,
-                                                 const FuncCall* call,
+auto Typechecker::retypeLiteralArgsForCandidates(const FuncCall* call,
                                                  const std::vector<Value*>& candidates,
                                                  std::vector<Type*>& argTypes,
                                                  const std::unordered_map<std::string, Type*>* env)
@@ -1269,7 +999,7 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
         continue;
       }
       for (size_t i = 0; i < explicitTypeArgs.size(); ++i) {
-        typeArgEnv[generics[i]] = resolveType(result, explicitTypeArgs[i]);
+        typeArgEnv[generics[i]] = resolveType(explicitTypeArgs[i]);
       }
       bool const bound =
           !explicitTypeArgs.empty() ||
@@ -1334,8 +1064,9 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
         retyped[argTypesOffset + i] = integerType;
         continue;
       }
+      ExprResult argRes;
       try {
-        visitExprWithExpectedType(result, args[i], formal);
+        argRes = visitExprWithExpectedType(args[i], formal);
       } catch (const TypeCheckError& error) {
         if (!literalRangeError.has_value() && isConstantIntegerExpression(args[i])) {
           literalRangeError = error; // `f(250 + 6)` with `f(b: uint8)`
@@ -1343,7 +1074,7 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
         fits = false;
         break;
       }
-      retyped[argTypesOffset + i] = typeAsPtrIfClassForOverload(result->getType());
+      retyped[argTypesOffset + i] = typeAsPtrIfClassForOverload(argRes.type);
     }
     if (fits) {
       for (auto [literal, floatType] : floatLiterals) {
@@ -1351,6 +1082,13 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
       }
       for (auto [literal, integerType] : integerLiterals) {
         literal->setIntegerLiteralType(integerType);
+      }
+      // The argument is of the type it took (the literal, and the `-` in front of one).
+      for (size_t i : literalArgs) {
+        if (const Literal* number = numericLiteralOf(args[i])) {
+          number->setCheckedType(retyped[argTypesOffset + i]);
+          args[i]->setCheckedType(retyped[argTypesOffset + i]);
+        }
       }
       argTypes = std::move(retyped);
       return true;
@@ -1368,7 +1106,7 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   }
   for (size_t i : literalArgs) {
     if (numericLiteralOf(args[i]) == nullptr) {
-      visitExprWithExpectedType(result, args[i], nullptr);
+      (void) visitExprWithExpectedType(args[i], nullptr);
     }
   }
   return false;
@@ -1450,8 +1188,7 @@ auto Typechecker::isIntegerLiteral(const Expression* node) -> bool {
   return literal != nullptr && literal->getType() == TokenType::INTEGER;
 }
 
-auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<lesma::Value>& result,
-                                                              const FuncCall* node,
+auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(const FuncCall* node,
                                                               std::vector<Type*>& argTypes)
     -> bool {
   auto stringLiteral = [](Expression* arg) -> Literal* {
@@ -1464,13 +1201,14 @@ auto Typechecker::maybeRetypeCallArgsForStringLiteralOverload(std::unique_ptr<le
   }
   argTypes.clear();
   for (Expression* arg : args) {
+    Type* argType = nullptr;
     if (Literal* lit = stringLiteral(arg)) {
-      visitExprWithExpectedType(result, lit, types.primitive(BaseType::TY_STRING));
+      argType = visitExprWithExpectedType(lit, types.primitive(BaseType::TY_STRING)).type;
       lit->setResolvedStrClassType(nullptr);
     } else {
-      result = arg->accept(*this);
+      argType = evalExpr(arg).type;
     }
-    argTypes.push_back(typeAsPtrIfClassForOverload(result->getType()));
+    argTypes.push_back(typeAsPtrIfClassForOverload(argType));
   }
   return true;
 }
@@ -1489,18 +1227,17 @@ auto Typechecker::materializeForCallSite(Type* t, SymbolTable* importedScope) ->
 
 void Typechecker::visitCallArgumentsIgnoringResult(const FuncCall* fc) {
   for (Expression* arg : fc->getArguments()) {
-    arg->accept(*this);
+    evalExpr(arg);
   }
 }
 
-void Typechecker::tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::Value>& result,
-                                                        const DotOp* node, Type*& base,
-                                                        bool& dotLeftDenotesTypeName) {
+void Typechecker::tryPeelDotReceiverFromNamedImportStub(const ExprResult& left, const DotOp* node,
+                                                        Type*& base, bool& dotLeftDenotesTypeName) {
   // `alias.Type` (a module imported as `alias`) is a type receiver for the enclosing dot too:
   // handleDotOpTyImportReceiver yields it.
   auto* leftLit = llvm::dyn_cast_if_present<Literal>(node->getLeft());
   if (leftLit == nullptr || leftLit->getType() != TokenType::IDENTIFIER ||
-      result->getCategory() != ValueCategory::MODULE_SYMBOL || base == nullptr ||
+      left.category != ValueCategory::MODULE_SYMBOL || base == nullptr ||
       !base->is(BaseType::TY_IMPORT)) {
     return;
   }
@@ -1516,9 +1253,9 @@ void Typechecker::tryPeelDotReceiverFromNamedImportStub(std::unique_ptr<lesma::V
   }
 }
 
-void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& result, Type* unionTy,
-                                              const DotOp* node, FuncCall* fc) {
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+auto Typechecker::typecheckDotUnionMethodCall(Type* unionTy, const DotOp* node, FuncCall* fc)
+    -> ExprResult {
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
   Type* commonRet = nullptr;
   Value* resolvedSymbol = nullptr;
   for (Type* mem : unionTy->getUnionMembers()) {
@@ -1535,7 +1272,7 @@ void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& res
     }
     // `u.get<int>()`: each member's method takes the type arguments, as a call on that member
     // would.
-    if (bindExplicitTypeArgs(result, fc, resolved.method->getType(), node->getSpan(),
+    if (bindExplicitTypeArgs(fc, resolved.method->getType(), node->getSpan(),
                              resolved.traitBoundSubs)) {
       checkArgsMatchExplicitParams(resolved.method->getType()->getFields(), 1U, argTypes,
                                    resolved.traitBoundSubs, node->getSpan());
@@ -1552,11 +1289,10 @@ void Typechecker::typecheckDotUnionMethodCall(std::unique_ptr<lesma::Value>& res
     resolvedSymbol = resolved.method;
   }
   fc->setResolvedSymbol(resolvedSymbol);
-  result = std::make_unique<Value>(commonRet);
+  return ExprResult::of(commonRet);
 }
 
-void Typechecker::typecheckDotUnionFieldAccess(std::unique_ptr<lesma::Value>& result, Type* unionTy,
-                                               const DotOp* node) {
+auto Typechecker::typecheckDotUnionFieldAccess(Type* unionTy, const DotOp* node) -> ExprResult {
   auto* rightLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
   if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER) {
     throw TypeCheckError(node->getSpan(), "Expected field name or method call after dot");
@@ -1592,7 +1328,7 @@ void Typechecker::typecheckDotUnionFieldAccess(std::unique_ptr<lesma::Value>& re
     }
   }
   rightLit->setResolvedSymbol(resolvedSymbol);
-  result = std::make_unique<Value>(commonType);
+  return ExprResult::of(commonType);
 }
 
 auto Typechecker::constructorLookupTypes(Type* classType, const std::vector<Type*>& argTypes)
@@ -1604,15 +1340,15 @@ auto Typechecker::constructorLookupTypes(Type* classType, const std::vector<Type
   return lookupTypes;
 }
 
-void Typechecker::finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<lesma::Value>& result,
-                                                             const FuncCall* callSite,
+auto Typechecker::finishGenericClassCallWithExplicitTypeArgs(const FuncCall* callSite,
                                                              Type* classType,
                                                              const std::vector<Type*>& argTypes,
                                                              SymbolTable* ctorLookupScope,
-                                                             bool markConstructorSymbolRead) {
+                                                             bool markConstructorSymbolRead)
+    -> ExprResult {
   llvm::SMRange const span = callSite->getSpan();
   std::unordered_map<std::string, Type*> env;
-  bindExplicitTypeArgs(result, callSite, classType, span, env, true);
+  bindExplicitTypeArgs(callSite, classType, span, env, true);
   Type* specialized =
       getOrCreateSpecializedClassType(classType, getDeclaredGenericParams(classType), env);
   Value* constructor = nullptr;
@@ -1621,8 +1357,8 @@ void Typechecker::finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<les
     constructor = lookupConstructorForAllocatedClass(ctorLookupScope, lookupTypes, classType);
     // `Bag<uint8>([1, 2])`, `Bag<str>([]...)`: a list or dict literal takes its parameter's type.
     if (constructor == nullptr &&
-        retypeLiteralArgsForCandidates(
-            result, callSite, methodsNamed("new", templateOrSelf(classType)), lookupTypes, &env)) {
+        retypeLiteralArgsForCandidates(callSite, methodsNamed("new", templateOrSelf(classType)),
+                                       lookupTypes, &env)) {
       constructor = lookupConstructorForAllocatedClass(ctorLookupScope, lookupTypes, classType);
     }
     if (constructor == nullptr) {
@@ -1637,8 +1373,8 @@ void Typechecker::finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<les
     for (size_t i = 0; i < args.size() && i < checkedArgTypes.size() && i + 1U < params.size();
          ++i) {
       if (numericLiteralOf(args[i]) != nullptr) {
-        visitExprWithExpectedType(result, args[i], substituteInType(params[i + 1U]->type, env));
-        checkedArgTypes[i] = result->getType();
+        checkedArgTypes[i] =
+            visitExprWithExpectedType(args[i], substituteInType(params[i + 1U]->type, env)).type;
       }
     }
     checkArgsMatchExplicitParams(params, 1, checkedArgTypes, env, span);
@@ -1677,21 +1413,20 @@ void Typechecker::finishGenericClassCallWithExplicitTypeArgs(std::unique_ptr<les
   if (markConstructorSymbolRead) {
     markValueRead(constructor);
   }
-  result = std::make_unique<Value>(specialized);
   callSite->setAllocatedClassMonomorph(specialized);
+  return ExprResult::of(specialized);
 }
 
 auto Typechecker::tryFinishGenericClassCallWithInferredTypeArgs(
-    std::unique_ptr<lesma::Value>& result, const FuncCall* callSite, Type* classType,
-    const std::vector<Type*>& argTypes, SymbolTable* ctorLookupScope,
-    bool markConstructorSymbolRead) -> bool {
+    const FuncCall* callSite, Type* classType, const std::vector<Type*>& argTypes,
+    SymbolTable* ctorLookupScope, bool markConstructorSymbolRead) -> std::optional<ExprResult> {
   if (argTypes.empty()) {
-    return false;
+    return std::nullopt;
   }
   Value* constructor = lookupConstructorForAllocatedClass(
       ctorLookupScope, constructorLookupTypes(classType, argTypes), classType);
   if (constructor == nullptr) {
-    return false;
+    return std::nullopt;
   }
   enforcePrivateMemberReadable(callSite->getSpan(), constructor);
   std::unordered_map<std::string, Type*> env;
@@ -1702,9 +1437,8 @@ auto Typechecker::tryFinishGenericClassCallWithInferredTypeArgs(
   if (markConstructorSymbolRead) {
     markValueRead(constructor);
   }
-  result = std::make_unique<Value>(specialized);
   callSite->setAllocatedClassMonomorph(specialized);
-  return true;
+  return ExprResult::of(specialized);
 }
 
 void Typechecker::mergeInferredGenericBindings(
@@ -1799,12 +1533,11 @@ auto Typechecker::lookupZeroArgConstructorForAllocatedClass(SymbolTable* tab, Ty
   return nullptr;
 }
 
-auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Value>& result,
-                                                     const FuncCall* node,
+auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(const FuncCall* node,
                                                      std::vector<Type*>& argTypes,
                                                      SymbolTable*& importedScope,
                                                      bool& funcCallResolvedViaImportedNameBinding,
-                                                     Value*& callee) -> bool {
+                                                     Value*& callee) -> std::optional<ExprResult> {
   const std::string& name = node->getName();
   llvm::SMRange const span = node->getSpan();
   // The import stub the name is bound to, if any (marked read when the call resolves through it).
@@ -1823,8 +1556,8 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
       sym = importedScope->lookup(importedName);
       callee = importedScope->lookupFreeFunction(importedName, argTypes);
       if (callee == nullptr &&
-          retypeLiteralArgsForCandidates(
-              result, node, importedScope->freeFunctionsNamedInChain(importedName), argTypes)) {
+          retypeLiteralArgsForCandidates(node, importedScope->freeFunctionsNamedInChain(importedName),
+                                         argTypes)) {
         callee = importedScope->lookupFreeFunction(importedName, argTypes);
       }
       funcCallResolvedViaImportedNameBinding = callee != nullptr;
@@ -1837,10 +1570,10 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
     if (symType->is(BaseType::TY_CLASS)) {
       Type* classType = materializeForCallSite(symType, importedScope);
       if (!node->getExplicitTypeArgs().empty()) {
-        finishGenericClassCallWithExplicitTypeArgs(result, node, classType, argTypes, ctorScope,
-                                                   true);
+        ExprResult res =
+            finishGenericClassCallWithExplicitTypeArgs(node, classType, argTypes, ctorScope, true);
         markValueRead(importStub);
-        return true;
+        return res;
       }
       if (node->getArguments().empty()) {
         Value* constructor = lookupZeroArgConstructorForAllocatedClass(ctorScope, classType);
@@ -1850,8 +1583,7 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
         enforcePrivateMemberReadable(span, constructor);
         markValueRead(constructor);
         markValueRead(importStub);
-        result = std::make_unique<Value>(classType);
-        return true;
+        return ExprResult::of(classType);
       }
       if (deferGenericClassInferenceToContextualExpected(classType)) {
         if (Value* ctor = lookupConstructorForAllocatedClass(
@@ -1867,38 +1599,38 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
         // `Point(1, 2)` with `new(x: float, y: float)`: type the literals by the parameters.
         std::vector<Type*> lookupTypes = constructorLookupTypes(classType, argTypes);
         if (lookupConstructorForAllocatedClass(ctorScope, lookupTypes, classType) == nullptr &&
-            retypeLiteralArgsForCandidates(
-                result, node, methodsNamed("new", templateOrSelf(classType)), lookupTypes)) {
+            retypeLiteralArgsForCandidates(node, methodsNamed("new", templateOrSelf(classType)),
+                                           lookupTypes)) {
           argTypes.assign(std::next(lookupTypes.begin()), lookupTypes.end());
         }
       }
-      if (callee == nullptr && tryFinishGenericClassCallWithInferredTypeArgs(
-                                   result, node, classType, argTypes, ctorScope, true)) {
-        markValueRead(importStub);
-        return true;
+      if (callee == nullptr) {
+        if (auto inferred = tryFinishGenericClassCallWithInferredTypeArgs(node, classType, argTypes,
+                                                                          ctorScope, true)) {
+          markValueRead(importStub);
+          return *inferred;
+        }
       }
       // `Particle(4.0)` with `new(speed: float32)`: literal arguments take the parameters' types.
       if (std::vector<Type*> ctorArgTypes = constructorLookupTypes(classType, argTypes);
           callee == nullptr &&
-          retypeLiteralArgsForCandidates(
-              result, node, methodsNamed("new", templateOrSelf(classType)), ctorArgTypes)) {
+          retypeLiteralArgsForCandidates(node, methodsNamed("new", templateOrSelf(classType)),
+                                         ctorArgTypes)) {
         std::vector<Type*> const retyped(std::next(ctorArgTypes.begin()), ctorArgTypes.end());
-        if (tryFinishGenericClassCallWithInferredTypeArgs(result, node, classType, retyped,
-                                                          ctorScope, true)) {
+        if (auto inferred = tryFinishGenericClassCallWithInferredTypeArgs(node, classType, retyped,
+                                                                          ctorScope, true)) {
           markValueRead(importStub);
-          return true;
+          return *inferred;
         }
       }
     } else if (symType->is(BaseType::TY_ENUM)) {
       markValueRead(importStub);
-      result = std::make_unique<Value>(materializeForCallSite(symType, importedScope));
-      return true;
+      return ExprResult::of(materializeForCallSite(symType, importedScope));
     } else if (symType->is(BaseType::TY_IMPORT)) {
-      result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
-      return true;
+      return ExprResult::of(types.primitive(BaseType::TY_VOID));
     }
   }
-  if (callee == nullptr && maybeRetypeCallArgsForStringLiteralOverload(result, node, argTypes)) {
+  if (callee == nullptr && maybeRetypeCallArgsForStringLiteralOverload(node, argTypes)) {
     callee = scope->lookupFreeFunction(name, argTypes, explicitGenericArity(node));
     if (callee == nullptr) {
       Value* classSym = scope->lookupStruct(name);
@@ -1925,15 +1657,14 @@ auto Typechecker::resolveFuncCallCalleeOrEarlyReturn(std::unique_ptr<lesma::Valu
     }
   }
   if (callee != nullptr) {
-    return false;
+    return std::nullopt;
   }
   if (Value* broken =
           functionWithSignatureErrorsNamed(scope->functionsNamedInChain(name), nullptr)) {
     // Its declaration already reported why; don't add "Function not found" for every call.
     node->setResolvedSymbol(broken);
     Type* ret = broken->getType()->getReturnType();
-    result = std::make_unique<Value>(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
-    return true;
+    return ExprResult::of(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
   }
   std::vector<Value*> candidates = scope->functionsNamedInChain(name);
   if (importedScope != nullptr) {
@@ -1974,17 +1705,17 @@ auto Typechecker::functionWithSignatureErrorsNamed(const std::vector<Value*>& ca
   return nullptr;
 }
 
-auto Typechecker::visit(const FuncCall* node) -> std::unique_ptr<lesma::Value> {
+auto Typechecker::visit(const FuncCall* node) -> ExprResult {
   return checkCallGatheringVariadicArguments(
       node, [this, node] { return visitFuncCallResolvingCallee(node); });
 }
 
-auto Typechecker::checkCallGatheringVariadicArguments(
-    const FuncCall* call, llvm::function_ref<std::unique_ptr<lesma::Value>()> check)
-    -> std::unique_ptr<lesma::Value> {
+auto Typechecker::checkCallGatheringVariadicArguments(const FuncCall* call,
+                                                      llvm::function_ref<ExprResult()> check)
+    -> ExprResult {
   if (call->passesVariadicList()) {
     SymbolTable::VariadicCall const resolving(call->getName(), true);
-    std::unique_ptr<lesma::Value> checked = check();
+    ExprResult checked = check();
     checkSpreadReachesVariadicParameter(call);
     return checked;
   }
@@ -2028,7 +1759,8 @@ auto Typechecker::checkSpreadReachesVariadicParameter(const FuncCall* call) -> v
     return;
   }
   if (!call->spreadsLastArgument() || calleeType == nullptr ||
-      !calleeType->is(BaseType::TY_FUNCTION) || calleeType->isVariadic()) {
+      !calleeType->is(BaseType::TY_FUNCTION) || calleeType->isVariadic() ||
+      (checkingInstantiation && call->forwardsPackValues())) {
     return;
   }
   throw TypeCheckError(call->getArguments().back()->getSpan(),
@@ -2037,9 +1769,7 @@ auto Typechecker::checkSpreadReachesVariadicParameter(const FuncCall* call) -> v
                        call->getName());
 }
 
-auto Typechecker::visitFuncCallResolvingCallee(const FuncCall* node)
-    -> std::unique_ptr<lesma::Value> {
-  std::unique_ptr<lesma::Value> result;
+auto Typechecker::visitFuncCallResolvingCallee(const FuncCall* node) -> ExprResult {
   const std::string& name = node->getName();
   // Once the call is resolved: a `@deprecated` function, or the constructor of such a class.
   llvm::scope_exit const noteDeprecated([this, node, &name] {
@@ -2066,38 +1796,40 @@ auto Typechecker::visitFuncCallResolvingCallee(const FuncCall* node)
         narrowed != nullptr && narrowed->is(BaseType::TY_FUNCTION)) {
       markValueRead(holder);
       noteModuleVariableUse(name, holder);
-      result = visitCallOfFunctionValue(name, narrowed, node);
+      ExprResult res = visitCallOfFunctionValue(name, narrowed, node);
       node->setNarrowedCalleeType(narrowed);
-      return result;
+      // The call was checked against a stand-in of the narrowed type: the callee is the variable.
+      node->setResolvedSymbol(holder);
+      return res;
     }
     rejectCallOfUnnarrowedFunctionUnion(node->getSpan(), name, holder->getType());
   }
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, node);
-  if (visitListIntrinsicCall(result, node, argTypes)) {
-    return result;
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(node);
+  if (auto intrinsicRes = visitListIntrinsicCall(node, argTypes)) {
+    return *intrinsicRes;
   }
   if (!node->getExplicitTypeArgs().empty()) {
     if (Value* classSym = scope->lookup(name);
         classSym != nullptr && classSym->getType()->is(BaseType::TY_CLASS)) {
       node->setResolvedSymbol(classSym);
-      finishGenericClassCallWithExplicitTypeArgs(result, node, classSym->getType(), argTypes, scope,
-                                                 true);
-      return result;
+      return finishGenericClassCallWithExplicitTypeArgs(node, classSym->getType(), argTypes, scope,
+                                                        true);
     }
   }
 
   SymbolTable* importedScope = nullptr;
   Value* callee = scope->lookupFreeFunction(name, argTypes, explicitGenericArity(node));
   if (callee == nullptr && !importedNameToSource.contains(name) &&
-      retypeLiteralArgsForCandidates(result, node, scope->freeFunctionsNamedInChain(name),
-                                     argTypes)) {
+      retypeLiteralArgsForCandidates(node, scope->freeFunctionsNamedInChain(name), argTypes)) {
     callee = scope->lookupFreeFunction(name, argTypes, explicitGenericArity(node));
   }
   bool funcCallResolvedViaImportedNameBinding = false;
-  if (callee == nullptr &&
-      resolveFuncCallCalleeOrEarlyReturn(result, node, argTypes, importedScope,
-                                         funcCallResolvedViaImportedNameBinding, callee)) {
-    return result;
+  if (callee == nullptr) {
+    if (auto early = resolveFuncCallCalleeOrEarlyReturn(node, argTypes, importedScope,
+                                                        funcCallResolvedViaImportedNameBinding,
+                                                        callee)) {
+      return *early;
+    }
   }
   if (!callee->getType()->is(BaseType::TY_FUNCTION)) {
     throw TypeCheckError(node->getSpan(), "Not a function: {}", name);
@@ -2125,14 +1857,12 @@ auto Typechecker::visitFuncCallResolvingCallee(const FuncCall* node)
     }
   }
 
-  completeOrdinaryFuncCallTyping(result, node, callee, importedScope, argTypes);
-  return result;
+  return completeOrdinaryFuncCallTyping(node, callee, importedScope, argTypes);
 }
 
-void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& result,
-                                                 const FuncCall* node, Value* callee,
+auto Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* callee,
                                                  SymbolTable* importedScope,
-                                                 std::vector<Type*> argTypes) {
+                                                 std::vector<Type*> argTypes) -> ExprResult {
   Type* funcType = callee->getType();
   checkPackForwarding(node, funcType, argTypes);
   const std::vector<Field*> fields = funcType->getFields();
@@ -2143,9 +1873,9 @@ void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& 
                              ? fields[0]->type->getElementType()
                              : nullptr;
   std::unordered_map<std::string, Type*> bindings;
-  bool const explicitTypeArgs = bindExplicitTypeArgs(result, node, funcType, span, bindings);
+  bool const explicitTypeArgs = bindExplicitTypeArgs(node, funcType, span, bindings);
   if (explicitTypeArgs) {
-    retypeCallArgumentsWithExpectedParams(result, node, funcType, bindings, argTypes);
+    retypeCallArgumentsWithExpectedParams(node, funcType, bindings, argTypes);
     checkArgsMatchExplicitParams(fields, 0, argTypes, bindings, span);
   } else {
     // What the context expects of the constructed class or the return value binds type
@@ -2159,12 +1889,13 @@ void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& 
     if (shape != nullptr && pattern != nullptr) {
       std::unordered_map<std::string, Type*> hinted;
       inferGenericBindingsFromExpected(pattern, shape, hinted, span);
-      retypeCallArgumentsWithExpectedParams(result, node, funcType, hinted, argTypes);
+      retypeCallArgumentsWithExpectedParams(node, funcType, hinted, argTypes);
     }
     size_t const firstParam = !fields.empty() && fields[0]->name == "self" ? 1U : 0U;
     inferGenericBindingsFromArgs(fields, firstParam, argTypes, bindings, span);
     inferGenericBindingsFromExpected(pattern, shape, bindings, span);
   }
+  ExprResult out;
   if (allocatedClass != nullptr) {
     Type* valueType = nullptr;
     if (explicitTypeArgs) {
@@ -2180,25 +1911,29 @@ void Typechecker::completeOrdinaryFuncCallTyping(std::unique_ptr<lesma::Value>& 
       valueType = getOrCreateSpecializedClassType(
           allocatedClass, getDeclaredGenericParams(allocatedClass), bindings);
     }
-    result = std::make_unique<Value>(valueType);
+    out = ExprResult::of(valueType);
     node->setAllocatedClassMonomorph(valueType);
   } else {
     Type* retType = substituteInType(funcType->getReturnType(), bindings);
     if (Type* monomorph = explicitTypeArgs ? nullptr : expectedEnumSpecialization(retType)) {
       retType = monomorph;
     }
-    result = std::make_unique<Value>(materializeForCallSite(retType, importedScope));
+    out = ExprResult::of(materializeForCallSite(retType, importedScope));
   }
   if (!isConstructor && !funcType->getGenericParams().empty()) {
     node->setGenericBindingEnv(bindings);
   }
   recordInstantiatedCalleeType(node, isConstructor ? nullptr : funcType, bindings);
   verifyGenericTraitBounds(callee, bindings, span);
+  return out;
 }
 
 auto Typechecker::checkPackForwarding(const FuncCall* node, Type* funcType,
                                       const std::vector<Type*>& argTypes) -> void {
   bool const takesPack = funcType != nullptr && funcType->endsInPackSpread();
+  if (checkingInstantiation && node->forwardsPackValues() && !takesPack) {
+    return; // the pack's values were passed one by one (overloadArgTypesFromCall)
+  }
   if (!node->spreadsLastArgument()) {
     if (takesPack) {
       throw TypeCheckError(
@@ -2228,7 +1963,7 @@ auto Typechecker::checkPackForwarding(const FuncCall* node, Type* funcType,
 }
 
 void Typechecker::retypeCallArgumentsWithExpectedParams(
-    std::unique_ptr<lesma::Value>& result, const FuncCall* node, Type* funcType,
+    const FuncCall* node, Type* funcType,
     const std::unordered_map<std::string, Type*>& genericBindings, std::vector<Type*>& argTypes) {
   if (genericBindings.empty()) {
     return;
@@ -2239,8 +1974,8 @@ void Typechecker::retypeCallArgumentsWithExpectedParams(
   for (size_t i = 0; i < args.size() && firstParam + i < fields.size(); ++i) {
     Type* expectedParamType =
         classPointeeOrSelf(substituteInType(fields[firstParam + i]->type, genericBindings));
-    visitExprWithExpectedType(result, args[i], expectedParamType);
-    Type* argType = typeAsPtrIfClassForOverload(result->getType());
+    Type* argType =
+        typeAsPtrIfClassForOverload(visitExprWithExpectedType(args[i], expectedParamType).type);
     if (i < argTypes.size()) {
       argTypes[i] = argType;
     } else {
@@ -2249,8 +1984,7 @@ void Typechecker::retypeCallArgumentsWithExpectedParams(
   }
 }
 
-void Typechecker::typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& result,
-                                              const DotOp* node) {
+auto Typechecker::typecheckDotOpSuperDispatch(const DotOp* node) -> ExprResult {
   rejectExplicitDeinitCall(node);
   if (currentClassType == nullptr || currentClassType->getClassSuperclass() == nullptr) {
     throw TypeCheckError(node->getSpan(),
@@ -2261,7 +1995,7 @@ void Typechecker::typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& res
     throw TypeCheckError(node->getSpan(), "`super` must be used in a call: super.method(...)");
   }
   Type* superTy = currentClassType->getClassSuperclass();
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
   // `super.method(...)` (`super.new(...)` too) passes the receiver itself (as codegen does), so
   // the lookup sees it as the first argument. The older `super.new(self, ...)` passed it.
   if (fc->passesSelfToSuperConstructor()) {
@@ -2289,11 +2023,11 @@ void Typechecker::typecheckDotOpSuperDispatch(std::unique_ptr<lesma::Value>& res
   if (superSeed != nullptr) {
     methodTypeEnv = *superSeed;
   }
-  finalizeResolvedMethodCallTyping(result, fc, method, methodTypeEnv, argTypes, node->getSpan());
+  return finalizeResolvedMethodCallTyping(fc, method, methodTypeEnv, argTypes, node->getSpan());
 }
 
-void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result, const DotOp* node,
-                                           FuncCall* fc, Type* base, bool dotLeftDenotesTypeName) {
+auto Typechecker::typecheckDotOpMethodCall(const DotOp* node, FuncCall* fc, Type* base,
+                                           bool dotLeftDenotesTypeName) -> ExprResult {
   const std::string& name = fc->getName();
   llvm::SMRange const span = node->getSpan();
   if (isStdListClassType(base)) {
@@ -2308,7 +2042,7 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
                            elemType->toString());
     }
   }
-  std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+  std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
   Type* receiverForLookup = templateOrSelf(base);
   bool const typeNameReceiver =
       dotLeftDenotesTypeName && receiverForLookup->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM});
@@ -2366,8 +2100,8 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
   }
   // `obj.f([1, 2])` with `f(xs: list<uint8>)`: type the literal by the method's parameter.
   if (method == nullptr &&
-      retypeLiteralArgsForCandidates(result, fc, methodsNamed(name, receiverForLookup),
-                                     methodArgTypes, &methodTypeEnv)) {
+      retypeLiteralArgsForCandidates(fc, methodsNamed(name, receiverForLookup), methodArgTypes,
+                                     &methodTypeEnv)) {
     method = lookupFunctionInScopeThenImportedModuleCaches(name, methodArgTypes,
                                                            requiredDeclaredInClass, genericArity);
     if (method == nullptr && !typeNameReceiver && !methodTypeEnv.empty()) {
@@ -2387,9 +2121,9 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
       markValueRead(field->getDeclarationSymbol());
     }
     if (fieldType != nullptr && fieldType->is(BaseType::TY_FUNCTION)) {
-      result = visitCallOfFunctionValue(name, fieldType, fc);
+      ExprResult res = visitCallOfFunctionValue(name, fieldType, fc);
       fc->setCallsFieldValue(true);
-      return;
+      return res;
     }
     // An optional function field narrowed to its function (`if obj.f != null { obj.f(x) }`).
     if (fieldType != nullptr && fieldType->is(BaseType::TY_UNION)) {
@@ -2397,10 +2131,10 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
         key->accessPath += "." + name;
         if (Type* narrowed = lookupUnionNarrowedType(*key);
             narrowed != nullptr && narrowed->is(BaseType::TY_FUNCTION)) {
-          result = visitCallOfFunctionValue(name, narrowed, fc);
+          ExprResult res = visitCallOfFunctionValue(name, narrowed, fc);
           fc->setCallsFieldValue(true);
           fc->setNarrowedCalleeType(narrowed);
-          return;
+          return res;
         }
       }
       rejectCallOfUnnarrowedFunctionUnion(span, name, fieldType);
@@ -2412,8 +2146,7 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
       // Its declaration already reported why.
       fc->setResolvedSymbol(broken);
       Type* ret = broken->getType()->getReturnType();
-      result = std::make_unique<Value>(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
-      return;
+      return ExprResult::of(ret != nullptr ? ret : types.primitive(BaseType::TY_VOID));
     }
     std::vector<Value*> candidates;
     for (Type* cls = receiverForLookup; cls != nullptr;
@@ -2429,7 +2162,7 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
   // On a specialized receiver (`Set<uint8>`), a literal argument the lookup accepted as
   // `list<int>` for `list<uint8>` must still be built as the parameter's type.
   if (!typeNameReceiver && !methodTypeEnv.empty()) {
-    (void) retypeLiteralArgsForCandidates(result, fc, {method}, methodArgTypes, &methodTypeEnv);
+    (void) retypeLiteralArgsForCandidates(fc, {method}, methodArgTypes, &methodTypeEnv);
   }
   if (staticCall && !method->isStaticMethod()) {
     throw TypeCheckError(span,
@@ -2440,16 +2173,14 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
   fc->setResolvedSymbol(method);
   enforcePrivateMemberReadable(span, method);
   markValueRead(method);
-  finalizeResolvedMethodCallTyping(result, fc, method, methodTypeEnv, methodArgTypes, span,
-                                   staticCall ? receiverForLookup : nullptr);
+  return finalizeResolvedMethodCallTyping(fc, method, methodTypeEnv, methodArgTypes, span,
+                                          staticCall ? receiverForLookup : nullptr);
 }
 
-void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::Value>& result,
-                                                        const DotOp* node, Type* base,
-                                                        bool dotLeftDenotesTypeName) {
+auto Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type* base,
+                                                        bool dotLeftDenotesTypeName) -> ExprResult {
   if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
-    typecheckDotOpMethodCall(result, node, fc, base, dotLeftDenotesTypeName);
-    return;
+    return typecheckDotOpMethodCall(node, fc, base, dotLeftDenotesTypeName);
   }
   auto* rightLit = llvm::dyn_cast_if_present<Literal>(node->getRight());
   if (rightLit == nullptr || rightLit->getType() != TokenType::IDENTIFIER) {
@@ -2480,8 +2211,7 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::V
         enumResultType = shape;
       }
     }
-    result = std::make_unique<Value>(enumResultType);
-    return;
+    return ExprResult::of(enumResultType);
   }
   bool const onClassName = base->is(BaseType::TY_CLASS) && dotLeftDenotesTypeName;
   Field* staticPart = onClassName ? TypeUtils::findStaticFieldInClass(base, memberName) : nullptr;
@@ -2501,7 +2231,7 @@ void Typechecker::typecheckDotOpClassOrEnumMemberAccess(std::unique_ptr<lesma::V
     enforcePrivateMemberReadable(node->getSpan(), decl);
     markValueRead(decl);
   }
-  result = std::make_unique<Value>(field->type);
+  return ExprResult::of(field->type);
 }
 
 auto Typechecker::hasAwaitableOperation(Type* receiver, const std::string& operation,
@@ -2527,9 +2257,9 @@ auto Typechecker::markAwaitedOperation(const FuncCall* await) -> bool {
   if (operation == nullptr || dot->getOperator() != TokenType::DOT) {
     return false;
   }
-  std::unique_ptr<Value> const left = dot->getLeft()->accept(*this);
-  if (left == nullptr ||
-      !hasAwaitableOperation(left->getType(), operation->getName(), await->getSpan())) {
+  ExprResult const left = evalExpr(dot->getLeft());
+  if (!left.valid() ||
+      !hasAwaitableOperation(left.type, operation->getName(), await->getSpan())) {
     return false;
   }
   operation->setAwaitedOperation(true);
@@ -2544,9 +2274,8 @@ auto Typechecker::awaitsOperationAtTopLevel(const DotOp* join) -> bool {
   if (operation == nullptr || dot->getOperator() != TokenType::DOT) {
     return false;
   }
-  std::unique_ptr<Value> const left = dot->getLeft()->accept(*this);
-  return left != nullptr &&
-         hasAwaitableOperation(left->getType(), operation->getName(), join->getSpan());
+  ExprResult const left = evalExpr(dot->getLeft());
+  return left.valid() && hasAwaitableOperation(left.type, operation->getName(), join->getSpan());
 }
 
 auto Typechecker::isAwaitableType(Type* type) -> bool {
@@ -2562,16 +2291,15 @@ auto Typechecker::isAwaitableType(Type* type) -> bool {
   return declaredIn.empty() || Stdlib::contains(declaredIn);
 }
 
-auto Typechecker::visit(const DotOp* node) -> std::unique_ptr<lesma::Value> {
+auto Typechecker::visit(const DotOp* node) -> ExprResult {
   if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
     return checkCallGatheringVariadicArguments(call, [this, node] { return visitDotOp(node); });
   }
   return visitDotOp(node);
 }
 
-auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value> {
+auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
   node->setLspFlowSensitiveType(nullptr);
-  std::unique_ptr<lesma::Value> result;
   // `object.method(...)`, `m.f(...)`: once the call is resolved.
   llvm::scope_exit const noteDeprecated([this, node] {
     if (const auto* call = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
@@ -2579,26 +2307,25 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
     }
   });
   if (llvm::isa_and_present<SuperExpr>(node->getLeft())) {
-    typecheckDotOpSuperDispatch(result, node);
-    return result;
+    return typecheckDotOpSuperDispatch(node);
   }
   // The result read through flow narrowing of this member (`if a.b is int`).
-  auto narrowed = [this, node, &result]() {
-    if (Type* narrowedType = result != nullptr ? lookupUnionNarrowedType(node) : nullptr) {
-      result->setType(narrowedType);
+  auto narrowed = [this, node](ExprResult res) -> ExprResult {
+    if (Type* narrowedType = res.valid() ? lookupUnionNarrowedType(node) : nullptr) {
+      res.type = narrowedType;
       node->setLspFlowSensitiveType(narrowedType);
     }
-    return std::move(result);
+    return res;
   };
 
   // The expected type is the member's (`return words.map(...).reduce(..., 0).str()` in a function
   // returning `str`), not the receiver's: it must not bind the receiver's generics.
   expectedTypes.push_back(nullptr);
-  result = node->getLeft()->accept(*this);
+  ExprResult left = evalExpr(node->getLeft());
   expectedTypes.pop_back();
-  bool dotLeftDenotesTypeName = result->getCategory() == ValueCategory::TYPE_SYMBOL;
-  Type* base = result->getType();
-  tryPeelDotReceiverFromNamedImportStub(result, node, base, dotLeftDenotesTypeName);
+  bool dotLeftDenotesTypeName = left.category == ValueCategory::TYPE_SYMBOL;
+  Type* base = left.type;
+  tryPeelDotReceiverFromNamedImportStub(left, node, base, dotLeftDenotesTypeName);
   if (base == nullptr) {
     throw TypeCheckError(node->getSpan(), "Dot operator on unknown type");
   }
@@ -2607,18 +2334,16 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
       awaitsOperationAtTopLevel(node)) {
     // `await ch.recv()` at the top level: the operation itself, which waits.
     fc->setAwaitedOperation(true);
-    return result;
+    return left;
   }
   if (base->is(BaseType::TY_VOID)) {
     if (fc != nullptr) {
       visitCallArgumentsIgnoringResult(fc);
     }
-    result = std::make_unique<Value>(types.primitive(BaseType::TY_VOID));
-    return result;
+    return ExprResult::of(types.primitive(BaseType::TY_VOID));
   }
   if (base->is(BaseType::TY_IMPORT)) {
-    handleDotOpTyImportReceiver(result, node);
-    return result;
+    return handleDotOpTyImportReceiver(left, node);
   }
   rejectExplicitDeinitCall(node);
   base = pointeeOrSelf(base);
@@ -2626,7 +2351,7 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
     if (fc == nullptr) {
       throw TypeCheckError(node->getSpan(), "Expected method call after dot on trait value");
     }
-    std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+    std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
     registerTraitOfType(base);
     Type* retType = resolveMethodReturnType(base, fc->getName(), argTypes, node->getSpan());
     if (retType == nullptr) {
@@ -2634,28 +2359,40 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
                            base->getDisplayName());
     }
     fc->setResolvedSymbol(nullptr);
-    result = std::make_unique<Value>(retType);
-    return narrowed();
+    return narrowed(ExprResult::of(retType));
+  }
+  if (fc != nullptr) {
+    fc->setStructuralText(false);
+    // `value.str()` where this instantiation's `T: Display` is a tuple, a union or an enum
+    // without a `str` of its own: its text, as interpolation writes it.
+    if (checkingInstantiation && !dotLeftDenotesTypeName && fc->getName() == "str" &&
+        fc->getArguments().empty() &&
+        (base->isOneOf({BaseType::TY_TUPLE, BaseType::TY_UNION}) ||
+         (base->is(BaseType::TY_ENUM) &&
+          resolveMethodWithTraitEnv(base, "str", {}, node->getSpan()).method == nullptr)) &&
+        isAllowedStringInterpolationExprType(base)) {
+      fc->setStructuralText(true);
+      fc->setResolvedSymbol(nullptr);
+      return narrowed(ExprResult::of(getStdStrType(node->getSpan())));
+    }
   }
   if (base->is(BaseType::TY_UNION)) {
-    if (fc == nullptr) {
-      typecheckDotUnionFieldAccess(result, base, node);
-    } else {
-      typecheckDotUnionMethodCall(result, base, node, fc);
-    }
-    return narrowed();
+    return narrowed(fc == nullptr ? typecheckDotUnionFieldAccess(base, node)
+                                  : typecheckDotUnionMethodCall(base, node, fc));
   }
   if (base->is(BaseType::TY_ARRAY)) {
-    if (fc == nullptr || !visitListMethodCall(result, base, node, fc)) {
-      throw TypeCheckError(node->getSpan(), "Expected supported list method after dot");
+    if (fc != nullptr) {
+      if (auto listRes = visitListMethodCall(base, node, fc)) {
+        return narrowed(std::move(*listRes));
+      }
     }
-    return narrowed();
+    throw TypeCheckError(node->getSpan(), "Expected supported list method after dot");
   }
   if (base->is(BaseType::TY_GENERIC) && fc != nullptr) {
     const std::string& gname = base->getGenericName();
     if (auto bit = currentGenericParamTraitBounds.find(gname);
         bit != currentGenericParamTraitBounds.end()) {
-      std::vector<Type*> argTypes = overloadArgTypesFromCall(result, fc);
+      std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
       for (const std::string& traitName : bit->second) {
         const std::vector<Type*>* overloads = traitMethodOverloads(traitName, fc->getName());
         if (overloads == nullptr) {
@@ -2667,8 +2404,7 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
                                 ? selectBestFunctionTypeMatch(*overloads, argTypes)
                                 : selectBestFunctionTypeMatchTail(*overloads, argTypes)) {
           fc->setResolvedSymbol(nullptr);
-          result = std::make_unique<Value>(matched->getReturnType());
-          return narrowed();
+          return narrowed(ExprResult::of(matched->getReturnType()));
         }
       }
       if (dotLeftDenotesTypeName) {
@@ -2689,17 +2425,14 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
     // The declared type is what the value is checked against, and what a literal in it takes
     // its type from (not the function's own return type, the task).
     Type* declared = base->getSpecializationArgs().front();
-    std::unique_ptr<lesma::Value> returned;
-    visitExprWithExpectedType(returned, stored->getArguments().front(), declared);
-    Type* actual = returned != nullptr ? returned->getType() : nullptr;
+    Type* actual = visitExprWithExpectedType(stored->getArguments().front(), declared).type;
     if (declared != nullptr && actual != nullptr && !isAssignableTo(actual, declared)) {
       throw TypeCheckError(stored->getSpan(), "Return type does not match: expected {}, got {}",
                            declared->toString(), actual->toString());
     }
     expectedTypes.push_back(declared);
     llvm::scope_exit restoreExpected([this] { expectedTypes.pop_back(); });
-    typecheckDotOpClassOrEnumMemberAccess(result, node, base, dotLeftDenotesTypeName);
-    return narrowed();
+    return narrowed(typecheckDotOpClassOrEnumMemberAccess(node, base, dotLeftDenotesTypeName));
   }
   if (auto const* awaited = llvm::dyn_cast_if_present<FuncCall>(node->getRight());
       awaited != nullptr && awaited->isFromAsyncSyntax() && !isAwaitableType(base)) {
@@ -2711,8 +2444,7 @@ auto Typechecker::visitDotOp(const DotOp* node) -> std::unique_ptr<lesma::Value>
     throw TypeCheckError(node->getSpan(), "Dot operator requires class or enum type, got {}",
                          base->toString());
   }
-  typecheckDotOpClassOrEnumMemberAccess(result, node, base, dotLeftDenotesTypeName);
-  return narrowed();
+  return narrowed(typecheckDotOpClassOrEnumMemberAccess(node, base, dotLeftDenotesTypeName));
 }
 
 void Typechecker::rejectExplicitDeinitCall(const DotOp* node) {
@@ -2726,15 +2458,14 @@ void Typechecker::rejectExplicitDeinitCall(const DotOp* node) {
   }
 }
 
-auto Typechecker::visit(const SuperExpr* node) -> std::unique_ptr<lesma::Value> {
+auto Typechecker::visit(const SuperExpr* node) -> ExprResult {
   throw TypeCheckError(node->getSpan(), "`super` must be used as super.method(...)");
 }
 
-auto Typechecker::visit(const CallExpr* node) -> std::unique_ptr<lesma::Value> {
+auto Typechecker::visit(const CallExpr* node) -> ExprResult {
   // The callee's value, bound under the call's own name, then the call checked as one of that
   // function variable (codegen binds and calls it the same way).
-  std::unique_ptr<lesma::Value> const callee = node->getCallee()->accept(*this);
-  Type* calleeType = callee != nullptr ? callee->getType() : nullptr;
+  Type* calleeType = evalExpr(node->getCallee()).type;
   if (calleeType == nullptr || !calleeType->is(BaseType::TY_FUNCTION)) {
     throw TypeCheckError(node->getCallee()->getSpan(), "Cannot call a value of type {}",
                          calleeType != nullptr ? calleeType->toString() : "unknown");

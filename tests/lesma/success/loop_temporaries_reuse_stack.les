@@ -1,0 +1,30 @@
+// A value built in a loop (a union wrapped around a number, the digits of a number) uses the
+// same stack slot on every pass: slots made where they are used would add up until the
+// function returns, and a long loop overflowed the stack.
+func pick(i: int) -> int? {
+  if i % 2 == 0 {
+    return i
+  }
+  return null
+}
+
+var total = 0
+var count: uint64 = 0
+var i = 0
+while i < 1500000 {
+  let v: int? = i
+  if v != null {
+    total += v
+  }
+  total += pick(i) ?? 1
+  count += 1 as uint64
+  if i % 1000 == 0 {
+    let text = "${count}:${1.5}:n${i}"
+    total += text.len()
+  }
+  i += 1
+}
+if total != 1687499277774 {
+  print(total)
+  exit(1)
+}

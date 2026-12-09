@@ -7,8 +7,6 @@
 #include <unordered_map>
 #include <utility>
 
-#include <llvm/IR/Type.h>
-
 #include "liblesma/Symbol/Type.h"
 
 namespace lesma {
@@ -34,22 +32,21 @@ public:
   auto operator=(TypeInterner&&) -> TypeInterner& = delete;
   ~TypeInterner() = default;
 
-  /** \p kind is one of TY_BOOL, TY_VOID, TY_STRING, TY_NULL, TY_FLOAT, TY_FLOAT32, TY_ANY.
-   *  \p llvmType may be null (typechecker); codegen fills it in on first lowering. */
-  auto primitive(BaseType kind, llvm::Type* llvmType = nullptr) -> Type* {
+  /** \p kind is one of TY_BOOL, TY_VOID, TY_STRING, TY_NULL, TY_FLOAT, TY_FLOAT32, TY_ANY. */
+  auto primitive(BaseType kind) -> Type* {
     Type*& slot = primitives.at(static_cast<std::size_t>(kind));
     if (slot == nullptr) {
-      slot = cache(std::make_unique<Type>(kind, llvmType));
+      slot = cache(std::make_unique<Type>(kind));
     }
     return slot;
   }
 
   /** Integer type of \p width bits (0 = default 64), signed unless \p isSigned is false. */
-  auto integer(std::uint16_t width, bool isSigned, llvm::Type* llvmType = nullptr) -> Type* {
+  auto integer(std::uint16_t width, bool isSigned) -> Type* {
     auto const key = static_cast<std::uint32_t>(width) << 1U | (isSigned ? 1U : 0U);
     auto [it, inserted] = integers.try_emplace(key, nullptr);
     if (inserted) {
-      auto type = std::make_unique<Type>(BaseType::TY_INT, llvmType);
+      auto type = std::make_unique<Type>(BaseType::TY_INT);
       type->setIntWidth(width);
       type->setSigned(isSigned);
       it->second = cache(std::move(type));
@@ -58,10 +55,21 @@ public:
   }
 
   /** `*element` (also how class values are passed: a pointer to the class type). */
-  auto pointerTo(Type* element, llvm::Type* llvmPtrType = nullptr) -> Type* {
+  auto pointerTo(Type* element) -> Type* {
     auto [it, inserted] = pointers.try_emplace(element, nullptr);
     if (inserted) {
-      it->second = cache(std::make_unique<Type>(BaseType::TY_PTR, llvmPtrType, element));
+      it->second = cache(std::make_unique<Type>(BaseType::TY_PTR, nullptr, element));
+    }
+    return it->second;
+  }
+
+  /** `__buffer<element>` (`TY_ARRAY`). */
+  auto arrayOf(Type* element) -> Type* {
+    auto [it, inserted] = arrays.try_emplace(element, nullptr);
+    if (inserted) {
+      auto arr = std::make_unique<Type>(BaseType::TY_ARRAY, nullptr, element);
+      arr->setDisplayName("__buffer");
+      it->second = cache(std::move(arr));
     }
     return it->second;
   }
@@ -71,6 +79,7 @@ public:
     primitives.fill(nullptr);
     integers.clear();
     pointers.clear();
+    arrays.clear();
   }
 
 private:
@@ -78,6 +87,7 @@ private:
   std::array<Type*, static_cast<std::size_t>(BaseType::TY_UNION) + 1U> primitives{};
   std::unordered_map<std::uint32_t, Type*> integers;
   std::unordered_map<const Type*, Type*> pointers;
+  std::unordered_map<const Type*, Type*> arrays;
 };
 
 } // namespace lesma

@@ -141,6 +141,11 @@ public:
   static auto classOrSuperclassDeclaresTrait(Type* classType, const std::string& trait) -> bool;
   auto lookupStruct(const std::string& name) -> Value*;
   auto lookupType(const std::string& symbolName) -> Type*;
+  /** Whether \p symbol was inserted into this table itself (not a parent or a child). */
+  [[nodiscard]] auto declares(const Value* symbol) const -> bool {
+    auto it = allSymbolsByName.find(symbol->getName());
+    return it != allSymbolsByName.end() && llvm::is_contained(it->second, symbol);
+  }
   auto insertSymbol(std::unique_ptr<Value> symbol) -> void;
   /** The symbols named \p name in this scope that lookups see (a copy: hiding changes it). */
   [[nodiscard]] auto visibleSymbolsNamed(const std::string& name) const -> std::vector<Value*>;
@@ -182,25 +187,8 @@ public:
   }
 
   /** Move owning entries from \c types into \p dest and record non-owning \c typeRefs so
-   * \c lookupType still works after ownership is unified elsewhere (e.g. Driver/Codegen). */
+   * \c lookupType still works after ownership is unified elsewhere. */
   auto releaseOwnedTypesInto(std::vector<std::unique_ptr<Type>>& dest) -> void;
-
-  /** Deep-clone this scope and nested child scopes under \p newParent for generic specialization
-   *  codegen. Fills \p oldToNew with template table pointer → clone pointer. Clears LLVM handles
-   *  on cloned \c Value entries. Does not deep-copy owned \c Type objects; preserves local type
-   *  bindings by reusing the same \c Type* pointers in the clone's lookup maps. */
-  [[nodiscard]] auto
-  cloneSubtreeForCodegen(SymbolTable* newParent,
-                         std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
-      -> std::unique_ptr<SymbolTable>;
-
-  /** Take ownership of a subtree produced by \c cloneSubtreeForCodegen, as a child scope. */
-  auto attachClonedChild(std::unique_ptr<SymbolTable> child) -> SymbolTable*;
-
-  /** Remap \c Value::bodyScope on this tree when it points at a template table listed in \p
-   * oldToNew. */
-  auto remapValueBodyScopesForCodegenClone(
-      std::unordered_map<SymbolTable*, SymbolTable*> const& oldToNew) -> void;
 
   /** The best-matching overload among \p candidateFunctionTypes for \p argTypes (same rules as
    *  lookupFunction), or nullptr. Formal parameters before \p firstFormal are ignored; skipping

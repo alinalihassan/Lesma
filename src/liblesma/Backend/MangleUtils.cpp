@@ -5,8 +5,7 @@
 #include <string_view>
 #include <utility>
 
-#include <llvm/IR/DerivedTypes.h>
-#include <llvm/Support/Casting.h>
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/SMLoc.h>
 
@@ -41,11 +40,8 @@ static auto stableHash64(std::string_view data) -> unsigned long long {
  *  `dict<str, JsonValue>` when a union member reached it first, while a module's shipped object
  *  and the programs calling it must agree on every symbol. The module keeps `http`'s and
  *  `requests`' `Request` apart (their destroy helpers are `weak_odr`). */
-static auto getNominalMangledName(Type* type, llvm::StructType* structTy) -> std::string {
-  std::string name = type->getDisplayName();
-  if (name.empty()) {
-    name = structTy->getName().str();
-  }
+static auto getNominalMangledName(Type* type) -> std::string {
+  std::string const& name = type->getDisplayName();
   Type* declaredBy =
       type->getSpecializationTemplate() != nullptr ? type->getSpecializationTemplate() : type;
   std::string const& file = declaredBy->getDeclarationFilePath().empty()
@@ -58,21 +54,20 @@ static auto getNominalMangledName(Type* type, llvm::StructType* structTy) -> std
 }
 
 auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
+  if (type == nullptr) {
+    throw CodegenError(span, "Null type found during mangling");
+  }
   if (type->is(BaseType::TY_GENERIC)) {
     return "(gen_" + type->getGenericName() + ")";
   }
   if (type->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     return "(exist_" + type->getDisplayName() + ")";
   }
-  auto* llvmTy = type->getLlvmType();
-  if (llvmTy == nullptr) {
-    throw CodegenError(span, "Type has no LLVM type for mangling: {}", type->toString());
-  }
   switch (type->getBaseType()) {
   case BaseType::TY_BOOL:
     return "b";
   case BaseType::TY_INT: {
-    unsigned const width = llvmTy->getIntegerBitWidth();
+    unsigned const width = type->getIntWidth();
     if (!type->isSigned()) {
       // Signed and unsigned overloads (`print(int)`, `print(uint64)`) need different symbols:
       // modules call each other's functions by name.
@@ -109,13 +104,10 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
     return "(func_" + paramStr + ")";
   }
   if (type->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM})) {
-    if (auto* structTy = llvm::dyn_cast<llvm::StructType>(llvmTy)) {
-      if (type->getMangledNominalName().empty()) {
-        type->setMangledNominalName(getNominalMangledName(type, structTy));
-      }
-      return type->getMangledNominalName();
+    if (type->getMangledNominalName().empty()) {
+      type->setMangledNominalName(getNominalMangledName(type));
     }
-    throw CodegenError(span, "Class/Enum type does not have LLVM struct type");
+    return type->getMangledNominalName();
   }
   if (type->is(BaseType::TY_TUPLE)) {
     std::string s = "tup_";
@@ -144,6 +136,21 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
   }
 
   throw CodegenError(span, "Unknown type found during mangling");
+}
+
+auto getFunctionMangledName(llvm::SMRange span, const std::string& funcName,
+                            const std::vector<Type*>& paramTypes,
+                            const std::string& ownerClassName, const std::string& moduleAlias)
+    -> std::string {
+  std::string name = (moduleAlias.empty() ? "" : "&" + moduleAlias + "=>") +
+                     (!ownerClassName.empty() ? ownerClassName + "::" + funcName + ":"
+                                              : "." + funcName + ":");
+  llvm::ListSeparator separator(",");
+  for (Type* paramType : paramTypes) {
+    name += separator;
+    name += getTypeMangledName(span, paramType);
+  }
+  return name;
 }
 
 auto isMethod(const std::string& mangledName) -> bool {

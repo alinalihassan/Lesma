@@ -56,6 +56,20 @@ func extern remove(path: cstr) -> int32
 
 func extern rename(old_path: cstr, new_path: cstr) -> int32
 
+// Native runtime string kernels (src/runtime/LesmaRuntime.cpp); called only inside
+// `if __str_rt_is_native()` so WebAssembly builds drop the references.
+func extern __lesma_rt_str_find(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int
+
+func extern __lesma_rt_str_count(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int
+
+func extern __lesma_rt_str_is_digit(s: cstr, len: int) -> uint8
+
+func extern __lesma_rt_str_is_alpha(s: cstr, len: int) -> uint8
+
+func extern __lesma_rt_str_is_alnum(s: cstr, len: int) -> uint8
+
+func extern __lesma_rt_str_is_space(s: cstr, len: int) -> uint8
+
 // ASCII whitespace only (TAB, LF, VT, FF, CR, SPACE). uint8 avoids signed-byte pitfalls with UTF-8.
 func __str_byte_is_ascii_whitespace(b: uint8) -> bool {
   return b == 9 as uint8
@@ -1253,7 +1267,7 @@ func __str_copy_bytes(p: cstr, n: int) -> cstr {
 // (0 for an empty needle), or -1. Byte counts, not C strings: either may hold 0 bytes.
 func __str_find(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> int {
   if __str_rt_is_native() {
-    return __str_rt_find(hay, hayLen, needle, needleLen)
+    return __lesma_rt_str_find(hay, hayLen, needle, needleLen)
   }
   let at = memmem(hay, hayLen, needle, needleLen)
   if at == 0 {
@@ -1674,7 +1688,7 @@ export class str impl Iterable<uint8> {
   // Non-overlapping occurrences of sub (0 for an empty sub).
   func count(sub: str) -> int {
     if __str_rt_is_native() {
-      return __str_rt_count(self.storage, self.length, sub.storage, sub.length)
+      return __lesma_rt_str_count(self.storage, self.length, sub.storage, sub.length)
     }
     let m = sub.length
     if m == 0 {
@@ -1767,7 +1781,7 @@ export class str impl Iterable<uint8> {
   // ASCII classification: true when the string is non-empty and every byte matches.
   func isDigit() -> bool {
     if __str_rt_is_native() {
-      return __str_rt_is_digit(self.storage, self.length)
+      return __lesma_rt_str_is_digit(self.storage, self.length) != 0 as uint8
     }
     let n = self.length
     var i: int = 0
@@ -1782,7 +1796,7 @@ export class str impl Iterable<uint8> {
   }
   func isAlpha() -> bool {
     if __str_rt_is_native() {
-      return __str_rt_is_alpha(self.storage, self.length)
+      return __lesma_rt_str_is_alpha(self.storage, self.length) != 0 as uint8
     }
     let n = self.length
     var i: int = 0
@@ -1797,7 +1811,7 @@ export class str impl Iterable<uint8> {
   }
   func isAlnum() -> bool {
     if __str_rt_is_native() {
-      return __str_rt_is_alnum(self.storage, self.length)
+      return __lesma_rt_str_is_alnum(self.storage, self.length) != 0 as uint8
     }
     let n = self.length
     var i: int = 0
@@ -1814,7 +1828,7 @@ export class str impl Iterable<uint8> {
   }
   func isSpace() -> bool {
     if __str_rt_is_native() {
-      return __str_rt_is_space(self.storage, self.length)
+      return __lesma_rt_str_is_space(self.storage, self.length) != 0 as uint8
     }
     let n = self.length
     var i: int = 0

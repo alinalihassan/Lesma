@@ -1193,7 +1193,7 @@ auto resolveImportedSymbol(AnalysisResult& result, const AnalysisView& analysis,
   return ResolvedSymbol{.value = resolved, .owner = *target};
 }
 
-/** `__buffer<T>` dot calls (the set of Codegen::isBuiltinListBuiltinMethodName) share semantics
+/** `__buffer<T>` dot calls (the buffer intrinsics) share semantics
  * with `export class list` in stdlib/base.les. */
 auto findBuiltinBufferListMethodInStdlib(AnalysisResult& result, const std::string& methodName)
     -> std::optional<ResolvedSymbol> {

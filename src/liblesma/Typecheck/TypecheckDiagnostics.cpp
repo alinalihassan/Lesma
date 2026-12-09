@@ -120,7 +120,7 @@ void Typechecker::recoverFromTypeError(const TypeCheckError& err) {
   if (warningDiagnostics == nullptr || deferringTopLevelStatement) {
     throw err;
   }
-  if (mainFileIsStdlib()) {
+  if (mainFileIsStdlib() && !checkingInstantiation) {
     throw TypeCheckError(err.getSpan(), std::string(err.what()));
   }
   // A function whose decorators did not compile has no decorated function to call: the error

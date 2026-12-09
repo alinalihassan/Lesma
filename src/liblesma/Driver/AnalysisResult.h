@@ -20,7 +20,11 @@
 
 namespace lesma {
 class Compound;
+class Expression;
+class Statement;
 class Timer;
+class TypeExpr;
+class Typechecker;
 
 struct IndexedDeclarationIdentity {
   std::string filePath;
@@ -94,11 +98,12 @@ struct ImportedModuleAnalysis {
    *  as its own typecheck resolved them: an importer could not resolve the types they name. */
   std::unordered_map<std::string, std::unordered_map<std::string, std::vector<Type*>>>
       traitMethodSignatures;
-  /** Set once codegen has taken the AST and scope out of this analysis. */
-  bool consumedByCodegen = false;
-  /** Non-generic function bodies were left unchecked (Typechecker::skipStdlibFunctionBodies):
-   *  codegen can only generate declarations for this module. */
+  /** Non-generic function bodies were left unchecked (Typechecker::skipBodiesOf):
+   *  lowering can only generate declarations for this module. */
   bool functionBodiesSkipped = false;
+  /** The module's typechecker, kept so lowering can have its generic functions checked for the
+   *  type arguments the program uses (Typechecker::checkInstantiation). */
+  std::shared_ptr<Typechecker> checker;
 };
 
 /** Every module analyzed for one program, by normalized path. Shared by all typecheckers of the
@@ -143,6 +148,8 @@ struct AnalysisResult {
   /** Every module analyzed for the program (nested and implicit imports too); codegen reuses
    *  these instead of typechecking imports again. */
   std::unique_ptr<ProgramImportRegistry> programImports;
+  /** The main module's typechecker (see ImportedModuleAnalysis::checker). */
+  std::shared_ptr<Typechecker> checker;
 
   [[nodiscard]] auto hasErrors() const -> bool {
     return std::ranges::any_of(diagnostics, [](const AnalysisDiagnostic& d) {

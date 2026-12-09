@@ -164,3 +164,76 @@ auto __lesma_rt_bn_to_text(char* out, const uint64_t* a, int64_t an, int64_t bas
 auto __lesma_rt_bn_from_text(uint64_t* r, const char* s, int64_t n, int64_t base) noexcept
     -> int64_t;
 } // extern "C"
+
+/// Memory/throw effect class of a Lesma runtime symbol, used by Codegen to attach LLVM attributes
+/// uniformly to both `func extern __lesma_rt_*` declarations and compiler-synthesized calls.
+enum class LesmaRuntimeEffect : uint8_t {
+  Plain,        // NoUnwind, WillReturn
+  ReadArgMem,   // NoUnwind, WillReturn, argMemOnly(Ref)
+  ReadOnly,     // NoUnwind, WillReturn, onlyReadsMemory
+  ModRefArgMem, // NoUnwind, WillReturn, argMemOnly(ModRef)
+  Alloc,             // NoUnwind, WillReturn, NoAlias return
+  AllocInaccessible, // NoUnwind, WillReturn, NoAlias return, inaccessibleMemOnly(ModRef)
+  AllocArgRead,      // NoUnwind, WillReturn, NoAlias return, argMemOnly(Ref) | inaccessibleMemOnly(ModRef)
+};
+
+/// Single source of truth for every exported runtime C symbol and its LLVM effect class.
+/// Drives both JIT symbol registration (`CodegenPipeline.cpp`) and LLVM function attribute
+/// attachment (`CodegenBufferHelpers.cpp` / `CodegenVisit.cpp`).
+#define LESMA_RUNTIME_SYMBOLS(X)                                                                   \
+  X(__lesma_rt_enable_mt, Plain)                                                                   \
+  X(__lesma_rt_i64_to_chars, ModRefArgMem)                                                         \
+  X(__lesma_rt_u64_to_chars, ModRefArgMem)                                                         \
+  X(__lesma_rt_str_new, AllocArgRead)                                                              \
+  X(__lesma_rt_str_concat2, AllocArgRead)                                                          \
+  X(__lesma_rt_str_from_i64, AllocInaccessible)                                                    \
+  X(__lesma_rt_float_text, ModRefArgMem)                                                           \
+  X(__lesma_rt_float_text_len, ModRefArgMem)                                                       \
+  X(__lesma_rt_json_scan, ReadArgMem)                                                              \
+  X(__lesma_rt_json_number, ModRefArgMem)                                                          \
+  X(__lesma_rt_hash_blocks, Plain)                                                                 \
+  X(__lesma_rt_crc32, Plain)                                                                       \
+  X(__lesma_rt_float32_text, ModRefArgMem)                                                         \
+  X(__lesma_rt_str_append_unique, Plain)                                                           \
+  X(__lesma_rt_str_lit_i64, AllocArgRead)                                                          \
+  X(__lesma_rt_str_join, Alloc)                                                                    \
+  X(__lesma_rt_str_find_byte, ReadArgMem)                                                          \
+  X(__lesma_rt_str_find, ReadArgMem)                                                               \
+  X(__lesma_rt_str_count, ReadArgMem)                                                              \
+  X(__lesma_rt_str_split_into_buf, Plain)                                                          \
+  X(__lesma_rt_str_tolower, AllocArgRead)                                                          \
+  X(__lesma_rt_str_toupper, AllocArgRead)                                                          \
+  X(__lesma_rt_str_trim_start_idx, ReadArgMem)                                                     \
+  X(__lesma_rt_str_trim_end_len, ReadArgMem)                                                       \
+  X(__lesma_rt_str_is_digit, ReadArgMem)                                                           \
+  X(__lesma_rt_str_is_alpha, ReadArgMem)                                                           \
+  X(__lesma_rt_str_is_alnum, ReadArgMem)                                                           \
+  X(__lesma_rt_str_is_space, ReadArgMem)                                                           \
+  X(__lesma_rt_bn_alloc, Plain)                                                                    \
+  X(__lesma_rt_bn_free, Plain)                                                                     \
+  X(__lesma_rt_bn_cmp, ReadArgMem)                                                                 \
+  X(__lesma_rt_bn_add, Plain)                                                                      \
+  X(__lesma_rt_bn_sub, Plain)                                                                      \
+  X(__lesma_rt_bn_add_1, Plain)                                                                    \
+  X(__lesma_rt_bn_sub_1, Plain)                                                                    \
+  X(__lesma_rt_bn_mul, Plain)                                                                      \
+  X(__lesma_rt_bn_mul_1, Plain)                                                                    \
+  X(__lesma_rt_bn_divmod, Plain)                                                                   \
+  X(__lesma_rt_bn_divrem_1, Plain)                                                                 \
+  X(__lesma_rt_bn_shl, Plain)                                                                      \
+  X(__lesma_rt_bn_shr, Plain)                                                                      \
+  X(__lesma_rt_bn_to_text, Plain)                                                                  \
+  X(__lesma_rt_bn_from_text, Plain)                                                                \
+  X(__lesma_rt_find_i64, ReadArgMem)                                                               \
+  X(__lesma_rt_count_i64, ReadArgMem)                                                              \
+  X(__lesma_rt_sort_i64, ModRefArgMem)                                                             \
+  X(__lesma_rt_sort_f64, ModRefArgMem)                                                             \
+  X(__lesma_rt_hash_bytes, ReadArgMem)                                                             \
+  X(__lesma_rt_swiss_init, Plain)                                                                  \
+  X(__lesma_rt_swiss_find_str, ReadOnly)                                                           \
+  X(__lesma_rt_swiss_rebuild_i64, Plain)                                                           \
+  X(__lesma_rt_swiss_rebuild_str, Plain)                                                           \
+  X(__lesma_rt_regex_new, Plain)                                                                   \
+  X(__lesma_rt_regex_free, Plain)                                                                  \
+  X(__lesma_rt_regex_exec, Plain)                                                                  \
+  X(__lesma_rt_regex_replace, Alloc)

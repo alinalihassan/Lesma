@@ -1,8 +1,10 @@
 // The fs module reads and writes files as tasks.
 import fs
+import os
 import thread
 
-let path = "lesma_fs_async_test.txt"
+// Named after the process: the suite runs this test in several runs at once.
+let path = "lesma_fs_async_test.${os.pid()}.txt"
 if not await fs.write(path, "hello") {
   exit(1)
 }

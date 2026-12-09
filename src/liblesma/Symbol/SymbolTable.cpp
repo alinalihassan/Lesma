@@ -12,9 +12,6 @@
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/SmallPtrSet.h>
-#include <llvm/IR/DerivedTypes.h>
-#include <llvm/IR/Type.h>
-#include <llvm/Support/Casting.h>
 
 #include "liblesma/Symbol/Type.h"
 #include "liblesma/Symbol/TypeUtils.h"
@@ -333,12 +330,7 @@ auto SymbolTable::rankVectorBetter(llvm::ArrayRef<int> ranksA, llvm::ArrayRef<in
 }
 
 auto SymbolTable::isSubclassOf(Type* cls, Type* base) -> bool {
-  for (Type* t = cls; t != nullptr; t = t->getClassSuperclass()) {
-    if (t->isEqual(base)) {
-      return true;
-    }
-  }
-  return false;
+  return TypeUtils::isSubclassOf(cls, base);
 }
 
 auto SymbolTable::superCallSelfPointerMatches(Type* formalTy, Type* argTy, Type* staticSuperType)
@@ -365,38 +357,7 @@ auto SymbolTable::receiverClassTypeForMethodFn(Type* fnTy) -> Type* {
 }
 
 auto SymbolTable::typeContainsGeneric(Type* type) -> bool {
-  // Unions, tuples and specialization arguments can be recursive (a JSON value union holding
-  // `list<JSON>`), so track the types being visited.
-  llvm::SmallPtrSet<Type*, 8> active;
-  auto containsGeneric = [&active](auto&& self, Type* cur) -> bool {
-    if (cur == nullptr) {
-      return false;
-    }
-    if (cur->is(BaseType::TY_GENERIC)) {
-      return true;
-    }
-    if (!active.insert(cur).second) {
-      return false;
-    }
-    auto anyType = [&](const std::vector<Type*>& members) -> bool {
-      return llvm::any_of(members, [&](Type* member) -> bool { return self(self, member); });
-    };
-    bool found = false;
-    if (cur->isOneOf({BaseType::TY_PTR, BaseType::TY_ARRAY})) {
-      found = self(self, cur->getElementType());
-    } else if (cur->isOneOf({BaseType::TY_FUNCTION, BaseType::TY_TUPLE})) {
-      found = llvm::any_of(cur->getFields(),
-                           [&](Field* field) -> bool { return self(self, field->type); }) ||
-              self(self, cur->getReturnType());
-    } else if (cur->is(BaseType::TY_UNION)) {
-      found = anyType(cur->getUnionMembers());
-    } else if (cur->isNominal()) {
-      found = anyType(cur->getSpecializationArgs());
-    }
-    active.erase(cur);
-    return found;
-  };
-  return containsGeneric(containsGeneric, type);
+  return TypeUtils::typeContainsGeneric(type, TypeUtils::GenericCheckMode::SpecializationArgsOnly);
 }
 
 auto SymbolTable::rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> int {
@@ -654,8 +615,6 @@ auto SymbolTable::lookupFunctionMatching(
         // A call without a type name (`make(1)`) means the free function, not a static method
         // with the same parameters (`R.make(v: int)`), wherever either was declared.
         candidateWins = bestCandidate->isStaticMethod();
-      } else if (sym->getLlvmValue() != nullptr && bestCandidate->getLlvmValue() == nullptr) {
-        candidateWins = true;
       } else if (!requiredGenericArity.has_value()) {
         candidateWins =
             funcTy->getGenericParams().size() < bestCandidate->getType()->getGenericParams().size();
@@ -768,10 +727,7 @@ auto SymbolTable::lookupSuperClassMethod(
                                    candidateRanks)) {
       continue;
     }
-    // Of equally ranked overloads, the one codegen has already lowered wins.
-    if (bestCandidate == nullptr || SymbolTable::rankVectorBetter(candidateRanks, bestRanks) ||
-        (candidateRanks == bestRanks && sym->getLlvmValue() != nullptr &&
-         bestCandidate->getLlvmValue() == nullptr)) {
+    if (bestCandidate == nullptr || SymbolTable::rankVectorBetter(candidateRanks, bestRanks)) {
       bestRanks = std::move(candidateRanks);
       bestCandidate = sym;
     }
@@ -791,31 +747,21 @@ auto SymbolTable::lookupSuperClassMethod(
  * Check if a symbol exists in the current or any parent scope and return it if
  * possible. When multiple symbols share the same name (e.g. overloaded
  * functions), one match is returned; use lookupFunction for overload
- * resolution. When typecheck stubs and codegen definitions coexist (same name),
- * prefer the definition (getLlvmValue() != nullptr).
+ * resolution.
  */
 auto SymbolTable::lookup(const std::string& name) -> Value* {
   Value* typeNominal = nullptr;
   Value* importStub = nullptr;
   Value* fallback = nullptr;
-  Value* loweredMethod = nullptr;
   for (Value* const v : symbolsNamed(name)) {
     // A method is reached through its type or a value of it, never by its bare name: `area` is
     // not `Shape.area`, and a lowered `StringBuilder.str` must not hide the type `str`.
     if (!SymbolTable::isReachableByBareName(v)) {
       continue;
     }
-    if (v->getLlvmValue() != nullptr) {
-      // An enum variant's constructor does not hide a variable or function of the same name.
-      if (v->getDeclarationKind() != ValueDeclarationKind::METHOD) {
-        return v; // Prefer symbol that has LLVM value (from codegen)
-      }
-      if (loweredMethod == nullptr) {
-        loweredMethod = v;
-      }
-    } else if (v->getCategory() == ValueCategory::TYPE_SYMBOL && v->getType() != nullptr &&
-               v->getType()->isOneOf(
-                   {BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TRAIT_EXISTENTIAL})) {
+    if (v->getCategory() == ValueCategory::TYPE_SYMBOL && v->getType() != nullptr &&
+        v->getType()->isOneOf(
+            {BaseType::TY_CLASS, BaseType::TY_ENUM, BaseType::TY_TRAIT_EXISTENTIAL})) {
       typeNominal = v;
     } else if (SymbolTable::isImportModuleSymbol(v)) {
       importStub = v;
@@ -830,9 +776,6 @@ auto SymbolTable::lookup(const std::string& name) -> Value* {
   if (importStub != nullptr && fallback != nullptr &&
       fallback->getDeclarationKind() == ValueDeclarationKind::VARIABLE) {
     return fallback;
-  }
-  if (loweredMethod != nullptr) {
-    return loweredMethod;
   }
   if (importStub != nullptr && fallback != nullptr && fallback->getType() != nullptr &&
       !fallback->getType()->is(BaseType::TY_IMPORT) &&
@@ -887,10 +830,6 @@ auto SymbolTable::lookupImportModuleSymbol(const std::string& name) -> Value* {
 
 auto SymbolTable::lookupShallow(const std::string& name) -> Value* {
   auto const named = symbolsNamed(name);
-  auto lowered = llvm::find_if(named, [](Value* v) { return v->getLlvmValue() != nullptr; });
-  if (lowered != named.end()) {
-    return *lowered;
-  }
   return named.empty() ? nullptr : named.front();
 }
 
@@ -901,20 +840,12 @@ auto SymbolTable::lookupStruct(const std::string& name) -> Value* {
     if (!stTy->isNominal()) {
       continue;
     }
-    auto* st = llvm::dyn_cast_if_present<llvm::StructType>(stTy->getLlvmType());
-    // Specialized generics and imports: LLVM struct name may not match Lesma display spelling;
-    // symbols may also have no LLVM StructType yet (imported / not yet codegen'd).
-    if ((st != nullptr && st->hasName() && st->getName() == name) ||
-        (!stTy->getDisplayName().empty() && stTy->getDisplayName() == name)) {
+    if (!stTy->getDisplayName().empty() && stTy->getDisplayName() == name) {
       return sym.get();
     }
     // By name, only a type: a variable `list` holding an object is not the class `list`.
     if (sym->getName() == name && sym->getDeclarationKind() != ValueDeclarationKind::VARIABLE &&
         sym->getDeclarationKind() != ValueDeclarationKind::PARAMETER) {
-      if (stTy->getLlvmType() != nullptr) {
-        return sym.get();
-      }
-      // Typechecker inserts class/enum symbols by name with no LLVM type yet
       nameFallback = sym.get();
     }
   }
@@ -951,48 +882,7 @@ auto SymbolTable::releaseOwnedTypesInto(std::vector<std::unique_ptr<Type>>& dest
 }
 
 auto SymbolTable::createChildBlock() -> SymbolTable* {
-  return attachClonedChild(std::make_unique<SymbolTable>(this));
+  return children.emplace_back(std::make_unique<SymbolTable>(this)).get();
 }
 
 auto SymbolTable::getParent() -> SymbolTable* { return parent; }
-
-auto SymbolTable::cloneSubtreeForCodegen(SymbolTable* newParent,
-                                         std::unordered_map<SymbolTable*, SymbolTable*>& oldToNew)
-    -> std::unique_ptr<SymbolTable> {
-  auto owned = std::make_unique<SymbolTable>(newParent);
-  SymbolTable* dst = owned.get();
-  oldToNew[this] = dst;
-
-  for (const auto& sym : symbols) {
-    auto c = std::make_unique<Value>(*sym);
-    c->setLlvmValue(nullptr);
-    dst->insertSymbol(std::move(c));
-  }
-  for (const auto& [k, t] : types) {
-    dst->insertTypeRef(k, t.get());
-  }
-  for (const auto& [k, t] : typeRefs) {
-    dst->insertTypeRef(k, t);
-  }
-  dst->children.reserve(children.size());
-  for (const auto& child : children) {
-    dst->children.push_back(child->cloneSubtreeForCodegen(dst, oldToNew));
-  }
-  return owned;
-}
-
-auto SymbolTable::attachClonedChild(std::unique_ptr<SymbolTable> child) -> SymbolTable* {
-  return children.emplace_back(std::move(child)).get();
-}
-
-auto SymbolTable::remapValueBodyScopesForCodegenClone(
-    std::unordered_map<SymbolTable*, SymbolTable*> const& oldToNew) -> void {
-  for (const auto& sym : symbols) {
-    if (auto it = oldToNew.find(sym->getBodyScope()); it != oldToNew.end()) {
-      sym->setBodyScope(it->second);
-    }
-  }
-  for (auto& child : children) {
-    child->remapValueBodyScopesForCodegenClone(oldToNew);
-  }
-}
