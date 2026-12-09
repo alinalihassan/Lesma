@@ -1,8 +1,10 @@
 #include "liblesma/Backend/IrBackend.h"
 
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <tuple>
+#include <unordered_map>
 
 #include <fmt/format.h>
 
@@ -18,6 +20,7 @@
 #include "liblesma/Backend/BackendSupport.h"
 #include "liblesma/Backend/CodegenError.h"
 #include "liblesma/Backend/LlvmEmitter.h"
+#include "liblesma/Backend/MangleUtils.h"
 #include "liblesma/Backend/ShippedIr.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
@@ -44,12 +47,9 @@ auto IrBackend::readFacts(const std::vector<std::string>& objectPaths) -> ir::Sh
 
 auto IrBackend::writeFacts(const std::string& objectPath, const ir::ShippedFacts& effects)
     -> void {
-  std::error_code error;
-  llvm::raw_fd_ostream out(factsPath(objectPath), error);
-  if (error) {
-    throw CodegenError({}, "Cannot write {}: {}", factsPath(objectPath), error.message());
+  if (!ObjectCache::writeFile(factsPath(objectPath), effects.str())) {
+    throw CodegenError({}, "Cannot write {}", factsPath(objectPath));
   }
-  out << effects.str();
 }
 
 auto IrBackend::stdlibObjectPath(const std::string& dir, const std::string& modulePath,
@@ -90,6 +90,105 @@ auto IrBackend::stdlibObjectPath(const std::string& dir, const std::string& modu
       llvm::Triple::getOSTypeName(triple.getOS()), triple.getEnvironmentName(),
       profile == BuildProfile::Release ? "release" : "debug");
   return fmt::format("{}/{}.objs", dir, hash128Hex(config));
+}
+
+auto IrBackend::moduleObjectPath(const std::string& dir, const std::string& modulePath,
+                                 const AnalysisResult& analysis,
+                                 const llvm::TargetMachine& machine, BuildProfile profile)
+    -> std::string {
+  // By full path: a module's symbols are named after it (two `util.les` of two directories are
+  // two modules), and so are those of the modules it imports, which its object calls.
+  std::map<std::string, std::uint64_t> sources{{modulePath, Stdlib::sourceHash(modulePath)}};
+  std::vector<const ImportedModuleAnalysis*> pending{analysis.programImports->at(modulePath).get()};
+  while (!pending.empty()) {
+    const ImportedModuleAnalysis* const module = pending.back();
+    pending.pop_back();
+    for (const auto& [path, nested] : module->importedModules) {
+      if (sources.emplace(path, Stdlib::sourceHash(path)).second && nested != nullptr) {
+        pending.push_back(nested.get());
+      }
+    }
+  }
+  std::string identity;
+  for (const auto& [path, hash] : sources) {
+    identity += fmt::format("{}:{:016x};", path, hash);
+  }
+  const llvm::Triple& triple = machine.getTargetTriple();
+  std::string const config = fmt::format(
+      "lesma-module-object-v1|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(), identity,
+      modulePath, MangleUtils::getModuleSymbolPrefix(modulePath, analysis.packages.get()),
+      triple.getArchName(), triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
+      triple.getEnvironmentName(), profile == BuildProfile::Release ? "release" : "debug");
+  return fmt::format("{}/modules/{}.objs", dir, hash128Hex(config));
+}
+
+auto IrBackend::ownModulesInOrder(const AnalysisResult& analysis)
+    -> std::optional<std::vector<std::string>> {
+  std::vector<std::string> order;
+  std::unordered_map<std::string, bool> done; // false while its imports are being visited
+  bool acyclic = true;
+  auto visit = [&](auto&& self, const std::string& path) -> void {
+    if (auto seen = done.find(path); seen != done.end()) {
+      acyclic = acyclic && seen->second;
+      return;
+    }
+    if (path == analysis.mainFilePath) {
+      acyclic = false; // the program's own file, imported back: it is not an object of its own
+      return;
+    }
+    done[path] = false;
+    auto found = analysis.programImports->find(path);
+    if (found != analysis.programImports->end() && found->second != nullptr) {
+      for (const auto& [imported, nested] : found->second->importedModules) {
+        if (!Stdlib::contains(imported)) {
+          self(self, imported);
+        }
+      }
+    }
+    done[path] = true;
+    order.push_back(path);
+  };
+  // In one order every run.
+  for (const auto& [path, module] : std::map<std::string, std::shared_ptr<ImportedModuleAnalysis>>(
+           analysis.programImports->begin(), analysis.programImports->end())) {
+    if (module != nullptr && !Stdlib::contains(path)) {
+      visit(visit, path);
+    }
+  }
+  if (!acyclic) {
+    return std::nullopt;
+  }
+  return order;
+}
+
+auto IrBackend::addOwnModuleObjects(const AnalysisResult& analysis,
+                                    const llvm::TargetMachine& machine, BuildProfile profile,
+                                    std::map<std::string, ShippedModule>& objects) -> void {
+  auto const cacheDir = objectCacheDir();
+  if (!cacheDir.has_value()) {
+    return;
+  }
+  auto const order = ownModulesInOrder(analysis);
+  if (!order.has_value()) {
+    return; // modules that import each other: one object, as without the cache
+  }
+  for (const std::string& modulePath : *order) {
+    std::string objectPath = moduleObjectPath(*cacheDir, modulePath, analysis, machine, profile);
+    auto cached = ObjectCache::read(objectPath);
+    if (!cached) {
+      // Its imports are objects already: everything before it in the order.
+      std::vector<std::string> dependencies;
+      for (const auto& [path, built] : objects) {
+        dependencies.push_back(built.path);
+      }
+      cached = buildModuleObject(
+          analysis, modulePath, dependencies,
+          [&objects](const std::string& path) { return objects.contains(path); }, objectPath,
+          profile);
+    }
+    objects.emplace(modulePath,
+                    ShippedModule{.path = std::move(objectPath), .objects = std::move(*cached)});
+  }
 }
 
 auto IrBackend::shippedObjects(const AnalysisResult& analysis, const llvm::TargetMachine& machine,
@@ -204,6 +303,12 @@ auto IrBackend::compileProgram(const AnalysisResult& analysis, const IrCompileOp
   Timer& timer = options.timer != nullptr ? *options.timer : scratch;
 
   auto shipped = shippedObjects(analysis, *tm, options);
+  if (shipped) {
+    // The program's own imports are objects of their own too, kept in the object cache: editing
+    // the program compiles only its file again.
+    timer.measure("Modules",
+                  [&] { addOwnModuleObjects(analysis, *tm, options.buildProfile, *shipped); });
+  }
   ir::LowerOptions lowering;
   ir::ShippedFacts shippedFacts;
   if (shipped) {
@@ -333,9 +438,6 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
                                         ? llvm::CodeGenOptLevel::Aggressive
                                         : llvm::CodeGenOptLevel::None);
   // Every other stdlib module has an object of its own.
-  ir::LowerOptions lowering;
-  lowering.isPrebuilt = [](const std::string& path) { return Stdlib::contains(path); };
-  lowering.module = modulePath;
   std::vector<std::string> otherStdlibPaths;
   if (analysis.programImports != nullptr) {
     for (const auto& [path, imported] :
@@ -346,10 +448,28 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
       }
     }
   }
-  ir::ShippedFacts const otherFacts = readFacts(otherStdlibPaths);
-  lowering.shippedInstantiations = &otherFacts.instantiations;
+  std::ignore = buildModuleObject(
+      analysis, modulePath, otherStdlibPaths,
+      [](const std::string& path) { return Stdlib::contains(path); },
+      stdlibObjectPath(dir, modulePath, analysis, *tm, profile), profile);
+}
+
+auto IrBackend::buildModuleObject(const AnalysisResult& analysis, const std::string& modulePath,
+                                  const std::vector<std::string>& dependencies,
+                                  const std::function<bool(const std::string&)>& isPrebuilt,
+                                  const std::string& objectPath, BuildProfile profile)
+    -> ObjectCache::Objects {
+  // For the baseline CPU when it ships, as the program's own objects are for this one.
+  auto tm = createHostTargetMachine(profile == BuildProfile::Release
+                                        ? llvm::CodeGenOptLevel::Aggressive
+                                        : llvm::CodeGenOptLevel::None);
+  ir::LowerOptions lowering;
+  lowering.isPrebuilt = isPrebuilt;
+  lowering.module = modulePath;
+  ir::ShippedFacts const dependencyFacts = readFacts(dependencies);
+  lowering.shippedInstantiations = &dependencyFacts.instantiations;
   ir::Program program = ir::lowerProgram(analysis, lowering);
-  ir::findQuietFunctions(program, otherFacts);
+  ir::findQuietFunctions(program, dependencyFacts);
   ir::lowerArcProgram(program);
 
   llvm::LLVMContext context;
@@ -357,11 +477,10 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
   if (targetIsWasm()) {
     adaptExternsToWasmLibraries(*module);
   }
-  if (profile == BuildProfile::Release && !otherStdlibPaths.empty()) {
-    importShippedDefinitions(*module, otherStdlibPaths);
+  if (profile == BuildProfile::Release && !dependencies.empty()) {
+    importShippedDefinitions(*module, dependencies);
   }
   runOptimizationPipeline(*module, *tm, profile);
-  std::string const path = stdlibObjectPath(dir, modulePath, analysis, *tm, profile);
   ir::ShippedFacts facts = ir::shippedFactsOf(program);
   // An instantiation every use of which was inlined is not in the object any more: only the
   // ones the optimizer kept are there for programs to call.
@@ -372,21 +491,24 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
       facts.instantiations.insert(fn.mangledName);
     }
   }
-  writeFacts(path, facts);
+  // What goes beside the object first: whoever finds the object finds them whole.
+  writeFacts(objectPath, facts);
   if (profile == BuildProfile::Release) {
     // What programs read small functions from, to inline them.
-    std::error_code error;
-    llvm::raw_fd_ostream out(stdlibIrPath(path), error);
-    if (error) {
-      throw CodegenError({}, "Cannot write {}: {}", stdlibIrPath(path), error.message());
-    }
+    llvm::SmallVector<char, 0> bitcode;
+    llvm::raw_svector_ostream out(bitcode);
     llvm::WriteBitcodeToFile(*module, out);
+    if (!ObjectCache::writeFile(stdlibIrPath(objectPath),
+                                llvm::StringRef(bitcode.data(), bitcode.size()))) {
+      throw CodegenError({}, "Cannot write {}", stdlibIrPath(objectPath));
+    }
   }
   ObjectCache::Objects objects;
   objects.push_back(emitObjectBuffer(*module, *tm));
-  if (!ObjectCache::write(path, objects)) {
-    throw CodegenError({}, "Cannot write {}", path);
+  if (!ObjectCache::write(objectPath, objects)) {
+    throw CodegenError({}, "Cannot write {}", objectPath);
   }
+  return objects;
 }
 
 } // namespace lesma::backend

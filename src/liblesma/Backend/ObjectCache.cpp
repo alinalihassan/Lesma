@@ -67,7 +67,9 @@ auto ObjectCache::read(const std::string& path) -> std::optional<Objects> {
   return data.empty() ? std::optional<Objects>(std::move(objects)) : std::nullopt;
 }
 
-auto ObjectCache::write(const std::string& path, const Objects& objects) -> bool {
+auto ObjectCache::writeThroughTemporary(const std::string& path,
+                                        llvm::function_ref<void(llvm::raw_ostream&)> fill)
+    -> bool {
   std::string const dir = llvm::sys::path::parent_path(path).str();
   if (llvm::sys::fs::create_directories(dir)) {
     return false;
@@ -79,17 +81,7 @@ auto ObjectCache::write(const std::string& path, const Objects& objects) -> bool
   }
   {
     llvm::raw_fd_ostream out(fd, /*shouldClose=*/true);
-    auto writeU64 = [&out](std::uint64_t value) -> void {
-      out.write(reinterpret_cast<const char*>(&value), sizeof(value));
-    };
-    out.write(MAGIC, sizeof(MAGIC));
-    writeU64(objects.size());
-    for (const auto& object : objects) {
-      writeU64(object->getBufferSize());
-    }
-    for (const auto& object : objects) {
-      out << object->getBuffer();
-    }
+    fill(out);
     if (out.has_error()) {
       out.clear_error();
       std::ignore = llvm::sys::fs::remove(tempPath);
@@ -101,6 +93,26 @@ auto ObjectCache::write(const std::string& path, const Objects& objects) -> bool
     return false;
   }
   return true;
+}
+
+auto ObjectCache::write(const std::string& path, const Objects& objects) -> bool {
+  return writeThroughTemporary(path, [&objects](llvm::raw_ostream& out) {
+    auto writeU64 = [&out](std::uint64_t value) -> void {
+      out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+    };
+    out.write(MAGIC, sizeof(MAGIC));
+    writeU64(objects.size());
+    for (const auto& object : objects) {
+      writeU64(object->getBufferSize());
+    }
+    for (const auto& object : objects) {
+      out << object->getBuffer();
+    }
+  });
+}
+
+auto ObjectCache::writeFile(const std::string& path, llvm::StringRef contents) -> bool {
+  return writeThroughTemporary(path, [contents](llvm::raw_ostream& out) { out << contents; });
 }
 
 } // namespace lesma::backend
