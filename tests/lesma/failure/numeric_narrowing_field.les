@@ -1,0 +1,8 @@
+class Pixel {
+  var red: uint8 = 0
+}
+
+let pixel = Pixel()
+let n = 300
+pixel.red = n
+print(pixel.red)

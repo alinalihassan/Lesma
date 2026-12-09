@@ -1,0 +1,6 @@
+func show(b: uint8) {
+  print(b)
+}
+
+let n = 300
+show(n)

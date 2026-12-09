@@ -194,6 +194,8 @@ public:
 private:
   /** Flow-narrowed type within the current branch; also used by LSP hover. */
   mutable Type* lspFlowSensitiveType = nullptr;
+  mutable Type* constantIntegerType = nullptr;
+  mutable unsigned long long constantIntegerBits = 0;
 
 public:
   explicit Expression(llvm::SMRange loc) : AST(loc) {}
@@ -203,6 +205,18 @@ public:
 
   [[nodiscard]] auto getLspFlowSensitiveType() const -> Type* { return lspFlowSensitiveType; }
   auto setLspFlowSensitiveType(Type* t) const -> void { lspFlowSensitiveType = t; }
+
+  /** Set by the typechecker on an expression of integer literals and operators that is used as
+   *  a sized integer (`let mask: uint32 = 1 << 31`, `f(250 + 5)` for a `uint8`): the type, and
+   *  the value's bits, which codegen emits as a constant instead of computing the expression. */
+  [[nodiscard]] auto getConstantIntegerType() const -> Type* { return constantIntegerType; }
+  [[nodiscard]] auto getConstantIntegerBits() const -> unsigned long long {
+    return constantIntegerBits;
+  }
+  auto setConstantInteger(Type* type, unsigned long long bits) const -> void {
+    constantIntegerType = type;
+    constantIntegerBits = bits;
+  }
 
 protected:
   /** \p operand as an operand of this expression in the dump: in parentheses when it is itself

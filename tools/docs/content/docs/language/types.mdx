@@ -43,9 +43,10 @@ print("${count} ${ratio} ${level} ${offset}")
 A few rules worth knowing:
 
 - Integer division truncates toward zero: `7 / 2` is `3`, and `-7 / 2` is `-3`.
-- Combining an integer and a float in arithmetic gives a float (`7 / 2.0` is `3.5`). Combining two integer types gives the wider one, and an integer literal counts as an `int`.
+- Combining an integer and a float in arithmetic gives a float (`7 / 2.0` is `3.5`). Combining two integer types gives the wider one when it holds every value of the other (`uint8` with `int`); a pair where neither does (`int` with `uint64`, `int8` with `uint8`) is an error until you convert one with `as`.
 - Integers wrap around on overflow, like C's fixed-size integers: an `int8` holding `127` plus `int8` `1` is `-128`.
-- An integer literal must fit its type: `let b: uint8 = 256` is rejected with "Integer literal 256 does not fit in uint8".
+- An integer literal takes the sized type it is used as: where one is expected (`let b: uint8 = 5`, an argument, a `return`) and next to a sized integer in arithmetic or a comparison, so `b + 1` is a `uint8`. An expression of integer literals only does the same, and only its value has to fit (`let mask: uint32 = 1 << 31`, `let half: uint8 = 300 / 2`).
+- An integer literal must fit its type: `let b: uint8 = 256` is rejected with "Integer literal 256 does not fit in uint8", and so are `b + 300`, `b == -1` and `let c: uint8 = 200 + 100` ("Integer constant 300 does not fit in uint8").
 - A float literal is a `float32` where one is expected (`let s: float32 = 0.1`, an argument, a list element) and next to a `float32` in arithmetic or a comparison (`s * 2.0`), rounded to the nearest `float32`. A `float` value needs `as float32`.
 - `print` writes a float as the shortest text that reads back as the same number: `1.0 / 3.0` prints as `0.3333333333333333`, `100.0` as `100`.
 
@@ -353,15 +354,30 @@ An alias can refer to itself, which is how recursive data is described: `type Js
 
 ## Converting with `as`
 
-Lesma does not convert between numeric types on its own when you assign: assigning an `int` variable to a `float` one is an error. Convert explicitly with `as`:
+A number converts on its own only when no value can be lost: to a wider integer of the same kind (`int8` to `int`, `uint8` to `uint32`), from an unsigned integer to a wider signed one (`uint8` to `int`), and from `float32` to `float`. That holds wherever a value is stored or passed: variables, assignments, arguments, results, fields and list elements.
+
+```les
+func describe(n: int) -> str {
+  return "got ${n}"
+}
+
+let level: uint8 = 200
+let total: int = level
+print(total)
+print(describe(level))
+```
+
+Every other conversion is an error until you write it with `as`: to a narrower integer, from a signed integer to an unsigned one, and between integers and floats.
 
 ```les nocheck
-let count = 7
+let count = 300
+let level: uint8 = count
 let half: float = count / 2
 ```
 
 ```text
-Error: Variable initializer type int is not assignable to declared type float
+Error: Variable initializer type int is not assignable to declared type uint8 (a number converts on its own only when no value is lost: write `as uint8`)
+Error: Variable initializer type int is not assignable to declared type float (a number converts on its own only when no value is lost: write `as float`)
 ```
 
 ```les

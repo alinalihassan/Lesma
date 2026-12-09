@@ -363,6 +363,22 @@ auto mentionsPack(Type const* type) -> bool {
   }
 }
 
+auto isLosslessNumericWidening(Type const* from, Type const* to) -> bool {
+  if (from == nullptr || to == nullptr) {
+    return false;
+  }
+  if (from->is(BaseType::TY_FLOAT32)) {
+    return to->is(BaseType::TY_FLOAT);
+  }
+  if (!from->is(BaseType::TY_INT) || !to->is(BaseType::TY_INT)) {
+    return false;
+  }
+  if (from->isSigned() == to->isSigned()) {
+    return to->getIntWidth() > from->getIntWidth();
+  }
+  return to->isSigned() && to->getIntWidth() > from->getIntWidth();
+}
+
 auto makePackSpread(const std::string& name) -> std::unique_ptr<Type> {
   auto spread = std::make_unique<Type>(name);
   spread->setPack(true);

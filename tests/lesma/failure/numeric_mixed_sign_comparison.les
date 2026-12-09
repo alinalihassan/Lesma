@@ -1,0 +1,4 @@
+// Neither `uint64` nor `int` holds every value of the other.
+let a: uint64 = 1
+let b = -1
+print(a > b)

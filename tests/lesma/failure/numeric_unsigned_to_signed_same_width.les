@@ -1,0 +1,3 @@
+let big: uint32 = 4000000000
+let n: int32 = big
+print(n)

@@ -1,0 +1,93 @@
+// A number converts on its own only when every value of its type is a value of the target type:
+// to a wider integer of the same signedness, from an unsigned integer to a wider signed one, and
+// from float32 to float. Stores and calls follow the same rule.
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+class Counter {
+  var total: int = 0
+
+  func add(n: int) {
+    self.total += n
+  }
+
+  static func startingAt(n: int32) -> Counter {
+    let counter = Counter()
+    counter.add(n)
+    return counter
+  }
+}
+
+func widen(n: int8) -> int {
+  return n
+}
+
+func orMinusOne(n: int?) -> int {
+  return n ?? -1
+}
+
+func double(x: float) -> float {
+  return x * 2.0
+}
+
+func plus(x: int, y: int = 3) -> int {
+  return x + y
+}
+
+func describe(n: int) -> str {
+  return "int"
+}
+
+func describe(n: uint8) -> str {
+  return "uint8"
+}
+
+func describe<T>(n: T) -> str {
+  return "generic"
+}
+
+let byte: uint8 = 200
+let small: int16 = -5
+let half: float32 = 1.5
+
+// Stores.
+let wide: int = byte
+check(wide == 200, "uint8 to int")
+let signedWide: int = small
+check(signedWide == -5, "int16 to int keeps the sign")
+let unsignedWide: uint32 = byte
+check(unsignedWide == 200, "uint8 to uint32")
+let double64: float = half
+check(double64 == 1.5, "float32 to float")
+let maybe: int? = byte
+check(maybe == 200, "uint8 to int?")
+var total: int = 1
+total += byte
+check(total == 201, "compound assignment of a narrower integer")
+let mixed: list<int> = [byte, small]
+check(mixed[0] == 200 and mixed[1] == -5, "list elements")
+
+// Calls: functions, methods, static methods, lambdas, defaults, optional parameters.
+let counter = Counter.startingAt(small)
+counter.add(byte)
+check(counter.total == 195, "methods")
+check(widen(-128) == -128, "result widens with its sign")
+check(orMinusOne(byte) == 200, "optional parameter")
+check(double(half) == 3.0, "float32 argument for a float")
+check(plus(small) == -2, "defaulted parameter after a widened one")
+let increment = func(x: int) -> int => x + 1
+check(increment(byte) == 201, "function value")
+
+// An overload taking the argument's own type wins, then a generic one, then a widening one.
+let word: uint16 = 1
+check(describe(byte) == "uint8", "exact overload")
+check(describe(word) == "generic", "generic overload before widening")
+
+// Operators take the wider type when one operand's type holds every value of the other's.
+check(byte + wide == 400, "uint8 + int")
+check(byte > small, "uint8 compared with int16")
+check(small < byte, "int16 compared with uint8")

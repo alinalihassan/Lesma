@@ -90,6 +90,11 @@ auto recordSpecialization(Type* specialized, Type* classTemplate,
 /** Whether \p type names a pack (in a function type's parameters or result, a tuple, a pointer,
  *  a list or a union; nominal types are not entered). */
 [[nodiscard]] auto mentionsPack(Type const* type) -> bool;
+/** Whether every value of numeric type \p from is a value of the different numeric type \p to,
+ *  which is when a number converts without `as`: an integer to a wider one of the same
+ *  signedness, an unsigned integer to a wider signed one (`uint8` to `int`), `float32` to
+ *  `float`. Never signed to unsigned, and never between integers and floats. */
+[[nodiscard]] auto isLosslessNumericWidening(Type const* from, Type const* to) -> bool;
 /** `A...` (Type::isPackSpread) for pack \p name. The caller owns it. */
 [[nodiscard]] auto makePackSpread(const std::string& name) -> std::unique_ptr<Type>;
 } // namespace TypeUtils

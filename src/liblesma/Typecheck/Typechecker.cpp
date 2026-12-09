@@ -20,9 +20,9 @@
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/TypeCheckError.h"
 #include "liblesma/Common/Utils.h"
-#include "liblesma/Typecheck/DefiniteAssignment.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Token/TokenType.h"
+#include "liblesma/Typecheck/DefiniteAssignment.h"
 
 namespace lesma {
 
@@ -105,6 +105,7 @@ auto Typechecker::visitExprWithExpectedType(std::unique_ptr<lesma::Value>& resul
                                       ? sizedIntegerTypeForLiteral(number, expected)
                                       : nullptr);
   }
+  typeConstantIntegerExpression(node, expected);
   expectedTypes.push_back(expected);
   {
     // Popped when the check throws too: overload resolution tries an argument against several
@@ -116,6 +117,120 @@ auto Typechecker::visitExprWithExpectedType(std::unique_ptr<lesma::Value>& resul
   if (result != nullptr) {
     warnIfLossyConversion(node->getSpan(), result->getType(), expected);
   }
+}
+
+auto Typechecker::constantIntegerValue(const Expression* node) -> std::optional<ConstantInteger> {
+  // Far beyond any integer type, and far below what the arithmetic here can overflow.
+  constexpr ConstantInteger LIMIT = static_cast<ConstantInteger>(1) << 100U;
+  std::optional<ConstantInteger> value;
+  if (const auto* literal = llvm::dyn_cast_if_present<Literal>(node)) {
+    std::optional<unsigned long long> const bits =
+        literal->getType() == TokenType::INTEGER ? parseLesmaIntegerLiteralBits(literal->getValue())
+                                                 : std::nullopt;
+    value = bits.has_value() ? std::optional(static_cast<ConstantInteger>(*bits)) : std::nullopt;
+  } else if (const auto* unary = llvm::dyn_cast_if_present<UnaryOp>(node)) {
+    std::optional<ConstantInteger> const operand =
+        unary->getOperator() == TokenType::MINUS ? constantIntegerValue(unary->getExpression())
+                                                 : std::nullopt;
+    value = operand.has_value() ? std::optional(-*operand) : std::nullopt;
+  } else if (const auto* binary = llvm::dyn_cast_if_present<BinaryOp>(node)) {
+    std::optional<ConstantInteger> const left = constantIntegerValue(binary->getLeft());
+    std::optional<ConstantInteger> const right =
+        left.has_value() ? constantIntegerValue(binary->getRight()) : std::nullopt;
+    if (!right.has_value()) {
+      return std::nullopt;
+    }
+    ConstantInteger const a = *left;
+    ConstantInteger const b = *right;
+    // Bitwise operators and shifts only on values every integer type reads the same way.
+    bool const bitwise = a >= 0 && b >= 0;
+    bool const shift = bitwise && b < 64;
+    switch (binary->getOperator()) {
+    case TokenType::PLUS:
+      value = a + b;
+      break;
+    case TokenType::MINUS:
+      value = a - b;
+      break;
+    case TokenType::STAR:
+      value = a * b;
+      break;
+    case TokenType::SLASH:
+      value = b != 0 ? std::optional(a / b) : std::nullopt;
+      break;
+    case TokenType::MOD:
+      value = b != 0 ? std::optional(a % b) : std::nullopt;
+      break;
+    case TokenType::AMPERSAND:
+      value = bitwise ? std::optional(a & b) : std::nullopt;
+      break;
+    case TokenType::PIPE:
+      value = bitwise ? std::optional(a | b) : std::nullopt;
+      break;
+    case TokenType::XOR:
+      value = bitwise ? std::optional(a ^ b) : std::nullopt;
+      break;
+    case TokenType::SHIFT_LEFT:
+      value = shift ? std::optional(a << static_cast<unsigned>(b)) : std::nullopt;
+      break;
+    case TokenType::SHIFT_RIGHT:
+      value = shift ? std::optional(a >> static_cast<unsigned>(b)) : std::nullopt;
+      break;
+    default:
+      break;
+    }
+  }
+  return value.has_value() && *value < LIMIT && *value > -LIMIT ? value : std::nullopt;
+}
+
+auto Typechecker::constantIntegerFits(ConstantInteger value, const Type* integer) -> bool {
+  unsigned const width = integer->getIntWidth();
+  if (width == 0U || width > 64U) {
+    return false;
+  }
+  if (!integer->isSigned()) {
+    return value >= 0 && value < (static_cast<ConstantInteger>(1) << width);
+  }
+  ConstantInteger const limit = static_cast<ConstantInteger>(1) << (width - 1U);
+  return value >= -limit && value < limit;
+}
+
+auto Typechecker::isConstantIntegerExpression(const Expression* node) -> bool {
+  // A literal alone (negated or not) has rules of its own (checkIntegerLiteralFits).
+  return numericLiteralOf(node) == nullptr && llvm::isa_and_present<BinaryOp, UnaryOp>(node) &&
+         constantIntegerValue(node).has_value();
+}
+
+auto Typechecker::typeConstantIntegerExpression(const Expression* node, Type* expected) -> void {
+  if (numericLiteralOf(node) != nullptr || !llvm::isa_and_present<BinaryOp, UnaryOp>(node)) {
+    return;
+  }
+  // `let mask: uint32 = 1 << 31`, `f(250 + 5)` for a `uint8`, `let half: uint8 = 300 / 2`: an
+  // expression of integer literals only, used as a sized integer, is that type's constant with
+  // the expression's value. Its own arithmetic is not done in that type, where a step might not
+  // fit although the value does. Anywhere else it is `int` arithmetic, as written.
+  node->setConstantInteger(nullptr, 0);
+  Type* integer =
+      floatTypeForNumericLiteral(expected) == nullptr ? integerTypeForLiteral(expected) : nullptr;
+  if (integer == nullptr || !integer->is(BaseType::TY_INT) ||
+      integer->isEqual(types.integer(64, true))) {
+    return;
+  }
+  std::optional<ConstantInteger> const value = constantIntegerValue(node);
+  if (!value.has_value()) {
+    return;
+  }
+  if (!constantIntegerFits(*value, integer)) {
+    // `let b: uint8 = 200 + 100` says what does not fit, as `let b: uint8 = 300` does.
+    constexpr ConstantInteger PRINTABLE = static_cast<ConstantInteger>(1) << 63U;
+    if (*value >= PRINTABLE || *value < -PRINTABLE) {
+      throw TypeCheckError(node->getSpan(), "Integer constant does not fit in {}",
+                           integer->toString());
+    }
+    throw TypeCheckError(node->getSpan(), "Integer constant {} does not fit in {}",
+                         static_cast<long long>(*value), integer->toString());
+  }
+  node->setConstantInteger(integer, static_cast<unsigned long long>(*value));
 }
 
 auto Typechecker::checkIntegerLiteralFits(const Expression* node, Type* expected) -> void {
@@ -313,9 +428,56 @@ auto Typechecker::typecheckTupleComparison(TokenType op, Type* leftTy, Type* rig
   return types.primitive(BaseType::TY_BOOL);
 }
 
+auto Typechecker::adaptIntegerLiteralOperand(TokenType op, const Expression* leftNode,
+                                             std::unique_ptr<lesma::Value>& left,
+                                             const Expression* rightNode,
+                                             std::unique_ptr<lesma::Value>& right) -> void {
+  // A shift's count is an integer of its own, whatever is shifted.
+  if (op == TokenType::SHIFT_LEFT || op == TokenType::SHIFT_RIGHT || op == TokenType::AND ||
+      op == TokenType::OR || op == TokenType::NULL_COALESCE) {
+    return;
+  }
+  // `b + 1`, `b == 0`, `255 - b`, `b & (1 << 4) - 1` with `b: uint8`: the literal or constant
+  // expression is a `uint8` too (and must fit), so the result stays one. Two of them are typed
+  // by what the whole expression is used as (typeConstantIntegerExpression).
+  auto adapt = [&](const Expression* constantNode, std::unique_ptr<lesma::Value>& constant,
+                   const Expression* otherNode, const std::unique_ptr<lesma::Value>& other) {
+    // Beside another constant only a literal adapts (`0x8000000000000000 >> 63 != 1`, whose
+    // left side is a `uint64`).
+    bool const literal = isIntegerLiteral(constantNode);
+    bool const otherIsConstant = isConstantIntegerExpression(otherNode);
+    if (!(literal || (isConstantIntegerExpression(constantNode) && !otherIsConstant)) ||
+        numericLiteralOf(otherNode) != nullptr || other == nullptr || other->getType() == nullptr ||
+        !other->getType()->is(BaseType::TY_INT)) {
+      return;
+    }
+    visitExprWithExpectedType(constant, constantNode, other->getType());
+  };
+  adapt(rightNode, right, leftNode, left);
+  adapt(leftNode, left, rightNode, right);
+}
+
+auto Typechecker::rejectMixedIntegerOperands(TokenType op, Type* leftTy, Type* rightTy,
+                                             llvm::SMRange span) -> void {
+  if (!leftTy->is(BaseType::TY_INT) || !rightTy->is(BaseType::TY_INT) || leftTy->isEqual(rightTy) ||
+      TypeUtils::isLosslessNumericWidening(leftTy, rightTy) ||
+      TypeUtils::isLosslessNumericWidening(rightTy, leftTy)) {
+    return;
+  }
+  // `int` and `uint64`, `int8` and `uint8`: neither type holds every value of the other, so
+  // whichever one the operation ran in would misread some operands (`1 > -1` was false).
+  throw TypeCheckError(span,
+                       "Operator {} cannot mix {} and {}: neither type holds every value of the "
+                       "other. Convert one operand with `as`",
+                       NAMEOF_ENUM(op), leftTy->toString(), rightTy->toString());
+}
+
 auto Typechecker::typecheckBinaryOpResult(TokenType op, Type* leftTy, Type* rightTy,
                                           llvm::SMRange span) -> Type* {
   bool hasGeneric = leftTy->is(BaseType::TY_GENERIC) || rightTy->is(BaseType::TY_GENERIC);
+  if (op != TokenType::SHIFT_LEFT && op != TokenType::SHIFT_RIGHT) {
+    rejectMixedIntegerOperands(op, leftTy, rightTy, span);
+  }
   Type* unified = getExtendedType(leftTy, rightTy);
   auto tryOverload = [this, op, leftTy, rightTy, span]() -> Type* {
     auto operatorName = OperatorUtils::getBinaryOperatorName(op);
@@ -872,7 +1034,7 @@ auto Typechecker::visit(const VarDecl* node) -> std::unique_ptr<lesma::Value> {
                              "Variable initializer type {} is not assignable "
                              "to declared type {}{}",
                              initType->toString(), declType->toString(),
-                             optionalFunctionHint(initType, declType));
+                             notAssignableHint(initType, declType));
       }
     } else {
       declType = initType;
@@ -1267,11 +1429,10 @@ auto Typechecker::visit(const FuncDecl* node) -> std::unique_ptr<lesma::Value> {
     }
     Type* paramType = typeAsPtrIfClassForOverload(nominalParamType);
     if (defaultType != nullptr && !isLosslesslyAssignableTo(defaultType, paramType)) {
-      reportSignatureError(
-          TypeCheckError(param->defaultVal->getSpan(),
-                         "Default value type {} is not assignable to parameter type {}{}",
-                         defaultType->toString(), paramType->toString(),
-                         optionalFunctionHint(defaultType, paramType)));
+      reportSignatureError(TypeCheckError(
+          param->defaultVal->getSpan(),
+          "Default value type {} is not assignable to parameter type {}{}", defaultType->toString(),
+          paramType->toString(), notAssignableHint(defaultType, paramType)));
     }
     paramTypes.push_back(paramType);
     paramFields.push_back(parameterField(param, paramType));
@@ -1420,7 +1581,7 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> std::unique_ptr<lesma::Va
       throw TypeCheckError(param->defaultVal->getSpan(),
                            "Default value type {} is not assignable to parameter type {}{}",
                            result->getType()->toString(), paramType->toString(),
-                           optionalFunctionHint(result->getType(), paramType));
+                           notAssignableHint(result->getType(), paramType));
     }
     paramTypes.push_back(paramType);
     paramFields.push_back(parameterField(param, paramType));
@@ -1544,7 +1705,7 @@ void Typechecker::checkAssignmentToStorage(std::unique_ptr<lesma::Value>& result
   } else if (!isLosslesslyAssignableTo(rhsType, targetType)) {
     throw TypeCheckError(node->getSpan(), "Cannot assign type {} {} {}{}",
                          rhsType != nullptr ? rhsType->toString() : "void", target.description,
-                         targetType->toString(), optionalFunctionHint(rhsType, targetType));
+                         targetType->toString(), notAssignableHint(rhsType, targetType));
   }
 }
 
@@ -1618,8 +1779,8 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
                               .compoundDescription = "variable of type",
                               .variableName = lit->getValue()});
     invalidateUnionNarrowingForSymbol(sym);
-    narrowAfterAssignment(lit->getValue(), sym, assignOp, result != nullptr ? result->getType()
-                                                                            : nullptr);
+    narrowAfterAssignment(lit->getValue(), sym, assignOp,
+                          result != nullptr ? result->getType() : nullptr);
     return result;
   }
   if (auto* dotLhs = llvm::dyn_cast_if_present<DotOp>(lhs)) {
@@ -1725,9 +1886,9 @@ auto Typechecker::checkAssignment(const Assignment* node, Expression* lhs, const
       Type* elementType = nullptr;
       if (numericLiteralOf(rhs) != nullptr) {
         try {
-          elementType = resolveMethodReturnType(baseType,
-                                                std::string{OperatorUtils::SUBSCRIPT_GET_NAME},
-                                                {indexType}, node->getSpan());
+          elementType =
+              resolveMethodReturnType(baseType, std::string{OperatorUtils::SUBSCRIPT_GET_NAME},
+                                      {indexType}, node->getSpan());
         } catch (const TypeCheckError&) {
           elementType = nullptr;
         }
@@ -1867,7 +2028,7 @@ auto Typechecker::visit(const Return* node) -> std::unique_ptr<lesma::Value> {
   if (!isLosslesslyAssignableTo(result->getType(), expected)) {
     throw TypeCheckError(node->getSpan(), "Return type does not match: expected {}, got {}{}",
                          expected->toString(), result->getType()->toString(),
-                         optionalFunctionHint(result->getType(), expected));
+                         notAssignableHint(result->getType(), expected));
   }
   return result;
 }
@@ -1952,7 +2113,7 @@ auto Typechecker::visit(const LambdaExpr* node) -> std::unique_ptr<lesma::Value>
       throw TypeCheckError(param->defaultVal->getSpan(),
                            "Default value type {} is not assignable to parameter type {}{}",
                            result->getType()->toString(), paramType->toString(),
-                           optionalFunctionHint(result->getType(), paramType));
+                           notAssignableHint(result->getType(), paramType));
     }
     paramTypes.push_back(paramType);
     auto field =
@@ -2068,6 +2229,9 @@ auto Typechecker::collectionLiteralComparedWith(TokenType op, Type* leftType,
 }
 
 auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
+  if (Type* constant = node->getConstantIntegerType()) {
+    return std::make_unique<Value>(constant);
+  }
   TokenType const op = node->getOperator();
   std::unique_ptr<lesma::Value> result;
   std::unique_ptr<Value> left = node->getLeft()->accept(*this);
@@ -2126,6 +2290,7 @@ auto Typechecker::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
     asFloat32(node->getLeft(), left);
     asFloat32(node->getRight(), right);
   }
+  adaptIntegerLiteralOperand(op, node->getLeft(), left, node->getRight(), right);
   Type* leftTypeForCheck = left->getType();
   Type* rightTypeForCheck = right->getType();
   // `x == null` where flow narrowing proved `x` not null: checked against `x`'s nullable storage
@@ -2514,6 +2679,9 @@ auto Typechecker::visit(const BlockExpr* node) -> std::unique_ptr<lesma::Value> 
 }
 
 auto Typechecker::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
+  if (Type* constant = node->getConstantIntegerType()) {
+    return std::make_unique<Value>(constant);
+  }
   Type* operand = node->getExpression()->accept(*this)->getType();
   // The operator's result when \p operandFits, else a user-defined unary operator's.
   auto builtinOrOverload = [this, node, operand](bool operandFits, Type* builtinResult,

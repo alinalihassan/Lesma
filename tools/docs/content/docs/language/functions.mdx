@@ -48,7 +48,7 @@ addDefaults(settings)
 print(settings.keys())
 ```
 
-An argument must have the parameter's type. A number literal takes the parameter's type when it fits: `5` for a `uint8`, `3` for a `float` (it is `3.0`), `0.5` for a `float32`. A variable is not converted: pass an `int` variable to a `float` parameter with `as float`.
+An argument must have the parameter's type, or a numeric type that [widens to it without loss](/docs/language/types#converting-with-as): a `uint8` variable for an `int` parameter, a `float32` for a `float`. A number literal takes the parameter's type when it fits: `5` for a `uint8`, `3` for a `float` (it is `3.0`), `0.5` for a `float32`; one that does not fit (`1000` for an `int8`) is an error. Anything else is not converted: pass an `int` variable to a `float` or a `uint8` parameter with `as`.
 
 ```les
 func area(radius: float) -> float {

@@ -1,0 +1,5 @@
+// `b += n` would store an `int` result into a `uint8`.
+var b: uint8 = 250
+let n = 10
+b += n
+print(b)

@@ -188,8 +188,9 @@ class Typechecker final : public ASTVisitor {
   /** The `if` branch whose narrowing at its end visit(Compound) copies into narrowingCapture. */
   const Compound* narrowingCaptureBlock = nullptr;
   UnionNarrowingMap* narrowingCapture = nullptr;
-  /** What the last `if` checked leaves narrowed for the statements after it (mergeNarrowingAfterIf),
-   * applied by the enclosing block after fillUnionNarrowingForFollowingStatements. */
+  /** What the last `if` checked leaves narrowed for the statements after it
+   * (mergeNarrowingAfterIf), applied by the enclosing block after
+   * fillUnionNarrowingForFollowingStatements. */
   std::optional<UnionNarrowingMap> narrowingAfterIf;
 
   /** Registered traits (name → AST) for impl checks and existential method lookup. */
@@ -493,6 +494,24 @@ class Typechecker final : public ASTVisitor {
   auto resolveType(std::unique_ptr<lesma::Value>& result, const TypeExpr* node) -> Type*;
   /** Returns the unified type for binary ops, or nullptr if incompatible. */
   auto getExtendedType(Type* left, Type* right) -> Type*;
+  using ConstantInteger = __int128;
+  /** The value of an expression made of integer literals and operators only (`+ - * / %`,
+   *  bitwise operators and shifts of non-negative values, negation), else nothing. */
+  static auto constantIntegerValue(const Expression* node) -> std::optional<ConstantInteger>;
+  [[nodiscard]] static auto constantIntegerFits(ConstantInteger value, const Type* integer) -> bool;
+  /** Whether \p node is such an expression with at least one operator beyond a literal's sign. */
+  static auto isConstantIntegerExpression(const Expression* node) -> bool;
+  /** Makes such an expression a constant of the sized integer type \p expected asks for
+   *  (Expression::setConstantInteger), and throws when its value is not one of that type's. */
+  auto typeConstantIntegerExpression(const Expression* node, Type* expected) -> void;
+  /** Gives an integer literal or constant integer expression that is an operand of a binary
+   *  operator the other operand's integer type (`b + 1` with `b: uint8`), checked to fit. */
+  auto adaptIntegerLiteralOperand(TokenType op, const Expression* leftNode,
+                                  std::unique_ptr<lesma::Value>& left, const Expression* rightNode,
+                                  std::unique_ptr<lesma::Value>& right) -> void;
+  /** Throws for integer operands neither of which widens to the other without loss. */
+  static auto rejectMixedIntegerOperands(TokenType op, Type* leftTy, Type* rightTy,
+                                         llvm::SMRange span) -> void;
   /** Widen two types for a common supertype (nominal generics, assignability, recursive class
    *  args). Used by \c getExtendedType after primitive rules. */
   auto unifyTypesForExtendedType(Type* a, Type* b, bool allowIncompatibleUnionLub = false) -> Type*;
@@ -515,9 +534,10 @@ class Typechecker final : public ASTVisitor {
   /** True when \p from can flow to \p to without precision loss. */
   auto isLosslesslyAssignableTo(Type* from, Type* to) -> bool;
   [[nodiscard]] static auto isSupportedUnionMemberType(Type* t) -> bool;
-  /** For `null` given where a function returning an optional is expected (`func() -> int?`):
-   * how an optional function is written. Empty otherwise. */
-  [[nodiscard]] static auto optionalFunctionHint(Type* from, Type* to) -> std::string;
+  /** What to do about a value that is not assignable, appended to the error: `as T` for a number
+   *  of another numeric type, and for `null` given where a function returning an optional is
+   *  expected (`func() -> int?`), how an optional function is written. Empty otherwise. */
+  [[nodiscard]] static auto notAssignableHint(Type* from, Type* to) -> std::string;
   /** Throws for a call of a union holding a function (`f(x)` with `f: (func(int) -> int)?`) that
    * was not narrowed to the function. */
   static auto rejectCallOfUnnarrowedFunctionUnion(llvm::SMRange span, const std::string& name,
@@ -702,8 +722,8 @@ class Typechecker final : public ASTVisitor {
                                     llvm::SMRange span);
   /** Checks \p call as a call of a function variable \p name of \p functionType, bound in a
    *  child scope (a narrowed variable, a field holding a function, a called expression). */
-  auto visitCallOfFunctionValue(const std::string& name, Type* functionType,
-                                const FuncCall* call) -> std::unique_ptr<lesma::Value>;
+  auto visitCallOfFunctionValue(const std::string& name, Type* functionType, const FuncCall* call)
+      -> std::unique_ptr<lesma::Value>;
   /** `new` lookup types for building \p classType from \p argTypes: the receiver, then them. */
   [[nodiscard]] auto constructorLookupTypes(Type* classType, const std::vector<Type*>& argTypes)
       -> std::vector<Type*>;

@@ -719,7 +719,7 @@ auto Typechecker::visit(const Class* node) -> std::unique_ptr<lesma::Value> {
                 field->getSpan(),
                 "Class field initializer type {} is not assignable to declared type {}{}",
                 initType->toString(), fieldType->toString(),
-                optionalFunctionHint(initType, fieldType));
+                notAssignableHint(initType, fieldType));
           }
         } else {
           fieldType = initType;
@@ -1088,7 +1088,8 @@ auto Typechecker::checkTraitImplementation(std::unique_ptr<lesma::Value>& result
     // `from json import JsonConvertible`: its requirements say `Json`, which this module may
     // not import.
     auto ownScope = importedTraitScopes.find(trait);
-    SymbolTable* requirementScope = ownScope != importedTraitScopes.end() ? ownScope->second : scope;
+    SymbolTable* requirementScope =
+        ownScope != importedTraitScopes.end() ? ownScope->second : scope;
     for (FuncDecl* req : trait->getRequirements()) {
       Type* expected = nullptr;
       Type* selfPtr = typeAsPtrIfClassForOverload(classType);

@@ -1419,9 +1419,12 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
                               });
   }
   if (to->is(BaseType::TY_UNION)) {
+    // A number becomes a member only as it would be stored in a variable of that member's type
+    // (`let level: uint8? = n` with an `int` is as lossy as `let level: uint8 = n`).
     auto fitsSomeMember = [this, to](Type* source) -> bool {
-      return llvm::any_of(to->getUnionMembers(),
-                          [&](Type* member) -> bool { return isAssignableTo(source, member); });
+      return llvm::any_of(to->getUnionMembers(), [&](Type* member) -> bool {
+        return isAssignableTo(source, member) && !isLossyImplicitConversion(source, member);
+      });
     };
     return from->is(BaseType::TY_UNION) ? llvm::all_of(from->getUnionMembers(), fitsSomeMember)
                                         : fitsSomeMember(from);

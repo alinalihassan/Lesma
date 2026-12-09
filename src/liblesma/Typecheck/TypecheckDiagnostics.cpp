@@ -15,10 +15,11 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/Stdlib.h"
-#include "liblesma/Common/Utils.h"
 #include "liblesma/Common/TypeCheckError.h"
+#include "liblesma/Common/Utils.h"
 #include "liblesma/Frontend/Parser.h"
 #include "liblesma/Symbol/SymbolTable.h"
+#include "liblesma/Symbol/TypeUtils.h"
 
 namespace lesma {
 
@@ -240,8 +241,8 @@ void Typechecker::checkUnusedBindingsInScope(SymbolTable* blockScope) {
   }
 }
 
-auto Typechecker::rejectModuleVariableNamedLikeOwnType(const std::string& name,
-                                                       llvm::SMRange span) -> void {
+auto Typechecker::rejectModuleVariableNamedLikeOwnType(const std::string& name, llvm::SMRange span)
+    -> void {
   // A variable shadows a type in expressions (`let list = ...; list.push(1)`). A module variable
   // is in scope in the whole module, so one named like a type the module itself declares would
   // hide that type's constructor and static methods everywhere, its own methods included.
@@ -323,6 +324,10 @@ auto Typechecker::isLossyImplicitConversion(Type* from, Type* to) -> bool {
     return from->is(BaseType::TY_INT) ||
            (to->is(BaseType::TY_FLOAT32) && from->is(BaseType::TY_FLOAT));
   }
+  if (to->is(BaseType::TY_INT) && from->is(BaseType::TY_INT)) {
+    // `let b: uint8 = n` with an `int` would keep the low bits; `let n: int = b` loses nothing.
+    return !TypeUtils::isLosslessNumericWidening(from, to);
+  }
   return to->is(BaseType::TY_INT) && from->isFloatingPoint();
 }
 
@@ -335,7 +340,15 @@ void Typechecker::warnIfLossyConversion(llvm::SMRange span, Type* from, Type* to
                                 from->toString(), to->toString()));
 }
 
-auto Typechecker::optionalFunctionHint(Type* from, Type* to) -> std::string {
+auto Typechecker::notAssignableHint(Type* from, Type* to) -> std::string {
+  // `let b: uint8 = n` with an `int`: numbers convert on their own only without loss.
+  auto isNumber = [](Type* type) -> bool {
+    return type != nullptr && (type->is(BaseType::TY_INT) || type->isFloatingPoint());
+  };
+  if (isNumber(from) && isNumber(to)) {
+    return fmt::format(" (a number converts on its own only when no value is lost: write `as {}`)",
+                       to->toString());
+  }
   if (from == nullptr || to == nullptr || !from->is(BaseType::TY_NULL) ||
       !to->is(BaseType::TY_FUNCTION)) {
     return "";
