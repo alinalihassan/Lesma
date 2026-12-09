@@ -476,6 +476,7 @@ auto linkWasmExecutable(const LinkRequest& req) -> void {
   }
   std::string const crt1 = (std::filesystem::path(runtime) / "crt1.o").string();
   std::string const syscalls = (std::filesystem::path(runtime) / "lesma-syscalls.o").string();
+  std::string const kernels = (std::filesystem::path(runtime) / "lesma-kernels.o").string();
   std::string const libraryPath = "-L" + runtime;
   std::string const hostImports =
       "--allow-undefined-file=" + (std::filesystem::path(runtime) / "host-imports.txt").string();
@@ -492,6 +493,7 @@ auto linkWasmExecutable(const LinkRequest& req) -> void {
     args.push_back(object.c_str());
   }
   args.push_back(syscalls.c_str());
+  args.push_back(kernels.c_str());
   args.push_back(hostImports.c_str());
   args.push_back(libraryPath.c_str());
   std::vector<std::string> libraries;

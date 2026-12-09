@@ -83,6 +83,12 @@ auto LlvmTypeLayout::attachFieldTbaa(llvm::Instruction* inst, Type* fieldType) -
   inst->setMetadata(llvm::LLVMContext::MD_tbaa, isBuffer ? tbaaStorage : tbaaField);
 }
 
+auto LlvmTypeLayout::entryAlloca(llvm::Type* type) -> llvm::AllocaInst* {
+  llvm::BasicBlock& entry = builder.GetInsertBlock()->getParent()->getEntryBlock();
+  llvm::IRBuilder<> atEntry(&entry, entry.getFirstInsertionPt());
+  return atEntry.CreateAlloca(type);
+}
+
 auto LlvmTypeLayout::dereferenceableBytes(Type* type) -> std::uint64_t {
   if (type == nullptr) {
     return 0U;
@@ -958,7 +964,6 @@ auto LlvmTypeLayout::getOrCreateStrLiteralFn(Type* strClass) -> llvm::Function* 
                         builder.CreateInBoundsGEP(builder.getInt8Ty(), inlineBytes, len));
     builder.CreateStore(inlineBytes, builder.CreateStructGEP(st, payload, offset));
     builder.CreateStore(len, builder.CreateStructGEP(st, payload, offset + 1U));
-    builder.CreateStore(len, builder.CreateStructGEP(st, payload, offset + 2U));
     builder.CreateRet(payload);
     builder.restoreIP(saved);
     return fn;

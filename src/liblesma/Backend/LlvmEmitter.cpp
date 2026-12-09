@@ -388,7 +388,11 @@ private:
     auto* type = llvm::FunctionType::get(layout.getValueType(fn.returnType), params, fn.isVarArgs);
     llvm::GlobalValue::LinkageTypes const linkage =
         isMain || !fn.hasBody() ? llvm::GlobalValue::ExternalLinkage : linkageOf(fn.linkage);
-    auto* function = llvm::Function::Create(type, linkage, fn.mangledName, llvmMod.get());
+    // WebAssembly checks a call's signature, and the C runtime there calls a `main` that takes
+    // arguments by this name (clang names it so too).
+    auto* function = llvm::Function::Create(
+        type, linkage, isMain && targetIsWasm() ? "__main_argc_argv" : fn.mangledName,
+        llvmMod.get());
     if (!isMain) {
       hideShared(function);
     }
@@ -1403,9 +1407,6 @@ private:
           {args[0], args[1], args[2], args[3], bufferData(4), bufferLength(4), args[5],
            bufferData(6), strDestroy(resTy)}));
     case IntrinsicId::FloatText: {
-      if (targetIsWasm()) {
-        notImplemented(span, "float text on WebAssembly");
-      }
       llvm::Value* const x = args[1]->getType()->isFloatTy()
                                  ? builder.CreateFPExt(args[1], builder.getDoubleTy())
                                  : args[1];
@@ -1472,9 +1473,6 @@ private:
     case IntrinsicId::SwissHashH2:
       return builder.CreateAnd(builder.CreateLShr(args[0], 57), builder.getInt64(0x7F));
     case IntrinsicId::SwissInit:
-      if (targetIsWasm()) {
-        notImplemented(span, "the hash index on WebAssembly");
-      }
       builder.CreateCall(
           layout.runtimeFunc("__lesma_rt_swiss_init", builder.getVoidTy(), {ptr, ptr, i64}),
           {args[0], args[1], args[2]});
@@ -1659,8 +1657,8 @@ private:
       builder.CreateCall(layout.runtimeFunc("__lesma_rt_enable_mt", builder.getVoidTy(), {}));
     }
     // pthread_attr_t is 64 bytes on macOS and 56 on Linux; pthread_t fits in 8 bytes on both.
-    auto* attributes = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 128));
-    auto* handle = builder.CreateAlloca(i64);
+    auto* attributes = layout.entryAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 128));
+    auto* handle = layout.entryAlloca(i64);
     builder.CreateCall(layout.runtimeFunc("pthread_attr_init", i32, {ptr}), {attributes});
     // Secondary threads get 512KB stacks on macOS by default; give them the main thread's 8MB.
     builder.CreateCall(layout.runtimeFunc("pthread_attr_setstacksize", i32, {ptr, i64}),
@@ -1716,9 +1714,6 @@ private:
       break;
     }
     case HashKind::String: {
-      if (targetIsWasm()) {
-        notImplemented(span, "hashing a str on WebAssembly");
-      }
       llvm::Value* const storage =
           builder.CreateLoad(builder.getPtrTy(), fieldAddress(value, type, 0U));
       llvm::Value* const length = builder.CreateLoad(i64, fieldAddress(value, type, 1U));
@@ -1850,7 +1845,7 @@ private:
     };
     /// Runs \p body for each index below \p count.
     auto forEachIndex = [&](llvm::Value* count, auto&& body) {
-      auto* index = builder.CreateAlloca(builder.getInt64Ty());
+      auto* index = layout.entryAlloca(builder.getInt64Ty());
       builder.CreateStore(builder.getInt64(0), index);
       auto* cond = newBlock("each.cond");
       auto* step = newBlock("each.body");
@@ -1967,7 +1962,7 @@ private:
   /// A value of the tagged aggregate \p type (a union or an enum) with \p tag, holding \p payload
   /// (null for a member without a value).
   auto makeTagged(llvm::StructType* type, std::uint64_t tag, llvm::Value* payload) -> llvm::Value* {
-    auto* slot = builder.CreateAlloca(type);
+    auto* slot = layout.entryAlloca(type);
     builder.CreateStore(llvm::Constant::getNullValue(type), slot);
     builder.CreateStore(llvm::ConstantInt::get(type->getElementType(0U), tag),
                         builder.CreateStructGEP(type, slot, 0U));
@@ -1980,7 +1975,7 @@ private:
   /// The payload of the tagged aggregate \p value, read as a \p payloadType.
   auto taggedPayload(llvm::Value* value, llvm::Type* payloadType) -> llvm::Value* {
     auto* type = llvm::cast<llvm::StructType>(value->getType());
-    auto* slot = builder.CreateAlloca(type);
+    auto* slot = layout.entryAlloca(type);
     builder.CreateStore(value, slot);
     return builder.CreateLoad(payloadType, builder.CreateStructGEP(type, slot, 1U));
   }
@@ -2417,20 +2412,23 @@ private:
     if (!prefix.empty() && type->is(BaseType::TY_INT)) {
       llvm::Value* const i64Val = builder.CreateIntCast(value, i64, type->isSigned());
       if (targetIsWasm()) {
-        auto* buf = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), prefix.size() + 32U));
+        auto* buf = layout.entryAlloca(llvm::ArrayType::get(builder.getInt8Ty(), prefix.size() + 32U));
         auto snprintfFn = layout.runtimeFunc("snprintf", builder.getInt32Ty(), {ptr, i64, ptr}, true);
+        // The prefix is copied by its length: a literal may hold 0 bytes.
+        llvm::Value* const after =
+            builder.CreateInBoundsGEP(builder.getInt8Ty(), buf, builder.getInt64(prefix.size()));
+        builder.CreateMemCpy(buf, llvm::MaybeAlign(1U), builder.CreateGlobalString(prefix),
+                             llvm::MaybeAlign(1U), builder.getInt64(prefix.size()));
         builder.CreateCall(snprintfFn,
-                           {buf, builder.getInt64(prefix.size() + 32U),
-                            builder.CreateGlobalString("%s%lld"),
-                            builder.CreateGlobalString(prefix), i64Val});
-        return newStr(buf, lengthOf(buf));
+                           {after, builder.getInt64(32), builder.CreateGlobalString("%lld"), i64Val});
+        return newStr(buf, builder.CreateAdd(builder.getInt64(prefix.size()), lengthOf(after)));
       }
       return built(builder.CreateCall(
           layout.runtimeFunc("__lesma_rt_str_lit_i64", ptr, {ptr, i64, i64, ptr}),
           {builder.CreateGlobalString(prefix), builder.getInt64(prefix.size()), i64Val, destroy}));
     }
     if (type->is(BaseType::TY_INT) && !type->isSigned() && type->getIntWidth() == 64U) {
-      auto* digits = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 32));
+      auto* digits = layout.entryAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 32));
       if (targetIsWasm()) {
         auto snprintfFn = layout.runtimeFunc("snprintf", builder.getInt32Ty(), {ptr, i64, ptr}, true);
         builder.CreateCall(snprintfFn, {digits, builder.getInt64(32),
@@ -2444,7 +2442,7 @@ private:
     if (type->is(BaseType::TY_INT)) {
       llvm::Value* const i64Val = builder.CreateIntCast(value, i64, type->isSigned());
       if (targetIsWasm()) {
-        auto* digits = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 32));
+        auto* digits = layout.entryAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 32));
         auto snprintfFn = layout.runtimeFunc("snprintf", builder.getInt32Ty(), {ptr, i64, ptr}, true);
         builder.CreateCall(snprintfFn, {digits, builder.getInt64(32),
                                         builder.CreateGlobalString("%lld"), i64Val});
@@ -2459,19 +2457,7 @@ private:
                     builder.CreateSelect(value, builder.getInt64(4), builder.getInt64(5)));
     }
     if (type->isFloatingPoint()) {
-      auto* buffer = builder.CreateAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 64));
-      if (targetIsWasm()) {
-        auto snprintfFn = layout.runtimeFunc("snprintf", builder.getInt32Ty(), {ptr, i64, ptr}, true);
-        llvm::Value* const asDouble =
-            type->is(BaseType::TY_FLOAT32) ? builder.CreateFPExt(value, builder.getDoubleTy())
-                                           : value;
-        builder.CreateCall(snprintfFn,
-                           {buffer, builder.getInt64(64),
-                            builder.CreateGlobalString(type->is(BaseType::TY_FLOAT32) ? "%.9g"
-                                                                                      : "%.17g"),
-                            asDouble});
-        return newStr(buffer, lengthOf(buffer));
-      }
+      auto* buffer = layout.entryAlloca(llvm::ArrayType::get(builder.getInt8Ty(), 64));
       if (type->is(BaseType::TY_FLOAT32)) {
         // The shortest digits that read back as this float32, which are fewer than its double's.
         builder.CreateCall(layout.runtimeFunc("__lesma_rt_float32_text", builder.getVoidTy(),

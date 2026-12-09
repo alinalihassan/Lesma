@@ -97,6 +97,11 @@ public:
     deinitsOf = std::move(lookup);
   }
 
+  /** A stack slot of the function being emitted, made in its entry block wherever the code that
+   *  needs it is: a slot made where it is used is made again on every pass of a loop, and the
+   *  stack only shrinks when the function returns. */
+  [[nodiscard]] auto entryAlloca(llvm::Type* type) -> llvm::AllocaInst*;
+
   // TBAA metadata helpers
   auto attachListHeaderTbaa(llvm::Instruction* inst) -> void;
   auto attachListElemTbaa(llvm::Instruction* inst) -> void;

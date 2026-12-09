@@ -2947,6 +2947,12 @@ private:
       if (intrinsic->id == IntrinsicId::CallerLocation) {
         return lowerCallerLocation(result, span);
       }
+      if (intrinsic->id == IntrinsicId::StrRtIsNative) {
+        // Known while compiling, like `platform.os`: the stdlib's `if __str_rt_is_native()`
+        // lowers only the branch its target takes, so a WebAssembly program never names the
+        // native runtime's functions (it has no such runtime to link).
+        return makeExpr(boolType(), span, ConstBool{!backend::targetTriple().isWasm()});
+      }
       if (intrinsic->id == IntrinsicId::ThreadSpawn) {
         program.startsThreads = true;
       }
