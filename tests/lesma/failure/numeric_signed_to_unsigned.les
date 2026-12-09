@@ -1,0 +1,4 @@
+// A negative number has no unsigned value, whatever the width.
+let n = -1
+let big: uint64 = n
+print(big)

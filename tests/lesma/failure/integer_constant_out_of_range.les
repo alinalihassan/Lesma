@@ -1,0 +1,2 @@
+let b: uint8 = 200 + 100
+print(b)

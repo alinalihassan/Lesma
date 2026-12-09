@@ -1,0 +1,3 @@
+let a: uint8 = 3
+let b: int8 = -3
+print(a + b)

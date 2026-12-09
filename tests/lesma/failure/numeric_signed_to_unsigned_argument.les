@@ -1,0 +1,6 @@
+func show(b: uint16) {
+  print(b)
+}
+
+let n: int8 = -1
+show(n)

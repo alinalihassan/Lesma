@@ -1,0 +1,5 @@
+func low(n: int) -> uint8 {
+  return n
+}
+
+print(low(300))

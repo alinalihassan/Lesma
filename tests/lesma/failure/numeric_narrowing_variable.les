@@ -1,0 +1,4 @@
+// An `int` does not become a `uint8` on its own: it would keep only the low bits.
+let n = 300
+let b: uint8 = n
+print(b)

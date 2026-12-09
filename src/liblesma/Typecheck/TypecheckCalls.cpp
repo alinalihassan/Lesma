@@ -658,8 +658,7 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
           "{} requires __buffer<T> as first argument", name);
   Type* const elementType = argTypes[0]->getElementType();
   if (name == "__buffer_reserve" || name == "__buffer_set_len") {
-    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT),
-            "{} expects (buffer, int)", name);
+    require(argTypes.size() == 2U && argIs(1, BaseType::TY_INT), "{} expects (buffer, int)", name);
     return yield(voidType);
   }
   if (name == "__buffer_take_unchecked") {
@@ -678,8 +677,8 @@ auto Typechecker::visitListIntrinsicCall(std::unique_ptr<lesma::Value>& result,
     return yield(elementType);
   }
   if (name == "__buffer_init_unchecked" || name == "__buffer_set_unchecked") {
-    require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT),
-            "{} expects (buffer, int, value)", name);
+    require(argTypes.size() == 3U && argIs(1, BaseType::TY_INT), "{} expects (buffer, int, value)",
+            name);
     if (!isAssignableTo(argTypes[2], elementType)) {
       throw TypeCheckError(span, "Cannot assign type {} into buffer element type {}",
                            argTypes[2]->toString(), elementType->toString());
@@ -1230,8 +1229,9 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
   const std::vector<Expression*> args = call->getArguments();
   std::vector<size_t> literalArgs;
   for (size_t i = 0; i < args.size(); ++i) {
+    // `f(250 + 5)`: a constant integer expression takes the parameter's type like a literal.
     if (llvm::isa_and_present<ListLiteral, DictLiteral>(args[i]) ||
-        numericLiteralOf(args[i]) != nullptr) {
+        numericLiteralOf(args[i]) != nullptr || isConstantIntegerExpression(args[i])) {
       literalArgs.push_back(i);
     }
   }
@@ -1336,7 +1336,10 @@ auto Typechecker::retypeLiteralArgsForCandidates(std::unique_ptr<lesma::Value>& 
       }
       try {
         visitExprWithExpectedType(result, args[i], formal);
-      } catch (const TypeCheckError&) {
+      } catch (const TypeCheckError& error) {
+        if (!literalRangeError.has_value() && isConstantIntegerExpression(args[i])) {
+          literalRangeError = error; // `f(250 + 6)` with `f(b: uint8)`
+        }
         fits = false;
         break;
       }
@@ -2399,7 +2402,8 @@ void Typechecker::typecheckDotOpMethodCall(std::unique_ptr<lesma::Value>& result
           fc->setNarrowedCalleeType(narrowed);
           return;
         }
-      }      rejectCallOfUnnarrowedFunctionUnion(span, name, fieldType);
+      }
+      rejectCallOfUnnarrowedFunctionUnion(span, name, fieldType);
     }
   }
   if (method == nullptr) {
@@ -2509,8 +2513,7 @@ auto Typechecker::hasAwaitableOperation(Type* receiver, const std::string& opera
     return false;
   }
   Type* word = types.integer(64, true);
-  return resolveMethodReturnType(base, "__await_" + operation + "_result", {word}, span) !=
-         nullptr;
+  return resolveMethodReturnType(base, "__await_" + operation + "_result", {word}, span) != nullptr;
 }
 
 auto Typechecker::markAwaitedOperation(const FuncCall* await) -> bool {

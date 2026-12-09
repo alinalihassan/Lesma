@@ -1,0 +1,2 @@
+let b: uint8 = 3
+print(b == -1)

@@ -1,0 +1,6 @@
+func show(x: float32) {
+  print(x)
+}
+
+let x = 1.5
+show(x)

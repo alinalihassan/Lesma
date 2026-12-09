@@ -294,9 +294,25 @@ auto Codegen::comparesByReference(lesma::Type* finalType, lesma::Value* left, le
   }
   return classDerivesFrom(l, r) || classDerivesFrom(r, l);
 }
+auto Codegen::constantIntegerExpression(const Expression* node) -> std::unique_ptr<lesma::Value> {
+  // An expression of integer literals used as a sized integer: the typechecker computed it.
+  Type* sized = node->getConstantIntegerType();
+  if (sized == nullptr || sized->getIntWidth() == 0U) {
+    return nullptr;
+  }
+  auto* llvmType = builder->getIntNTy(sized->getIntWidth());
+  return std::make_unique<Value>("",
+                                 types.integer(sized->getIntWidth(), sized->isSigned(), llvmType),
+                                 ConstantInt::get(llvmType, node->getConstantIntegerBits(),
+                                                  /*IsSigned=*/false, /*ImplicitTrunc=*/true));
+}
+
 auto Codegen::visit(const BinaryOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  if (auto constant = constantIntegerExpression(node)) {
+    return constant;
+  }
   auto left = node->getLeft()->accept(*this);
   if (node->getOperator() == TokenType::NULL_COALESCE) {
     lesma::Type* optionalType = left != nullptr ? left->getType() : nullptr;
@@ -1210,6 +1226,9 @@ auto Codegen::addressOfScalarVariable(const Expression* expr) -> std::unique_ptr
 auto Codegen::visit(const UnaryOp* node) -> std::unique_ptr<lesma::Value> {
   std::unique_ptr<lesma::Value> result;
   setDebugLoc(node->getSpan());
+  if (auto constant = constantIntegerExpression(node)) {
+    return constant;
+  }
   TokenType const op = node->getOperator();
   if (op == TokenType::AMPERSAND) {
     if (auto address = addressOfScalarVariable(node->getExpression())) {
@@ -1510,15 +1529,16 @@ auto Codegen::visit(const Literal* node) -> std::unique_ptr<lesma::Value> {
     auto* type = types.integer(64, isSigned, builder->getInt64Ty());
     // A sized integer where one is expected (`return 0` for a `uint8`): the typechecker checked
     // that the value fits.
-    if (Type* sized = node->getIntegerLiteralType(); sized != nullptr && sized->getIntWidth() > 0U) {
+    if (Type* sized = node->getIntegerLiteralType();
+        sized != nullptr && sized->getIntWidth() > 0U) {
       type = types.integer(sized->getIntWidth(), sized->isSigned(),
                            builder->getIntNTy(sized->getIntWidth()));
     }
     if (auto bits = parseLesmaIntegerLiteralBits(node->getValue())) {
-      result = std::make_unique<Value>(
-          "", type,
-          ConstantInt::get(builder->getIntNTy(type->getIntWidth()), *bits, /*IsSigned=*/false,
-                           /*ImplicitTrunc=*/true));
+      result = std::make_unique<Value>("", type,
+                                       ConstantInt::get(builder->getIntNTy(type->getIntWidth()),
+                                                        *bits, /*IsSigned=*/false,
+                                                        /*ImplicitTrunc=*/true));
     } else {
       throw CodegenError(node->getSpan(), "Invalid integer literal {}", node->getValue());
     }

@@ -1,0 +1,3 @@
+let n = 300
+let bytes: list<uint8> = [n]
+print(bytes[0])

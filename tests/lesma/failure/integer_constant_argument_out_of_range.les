@@ -1,0 +1,5 @@
+func byte(b: int8) -> int {
+  return b
+}
+
+print(byte(100 + 28))

@@ -1,0 +1,4 @@
+let n = 300
+var b: uint8 = 0
+b = n
+print(b)

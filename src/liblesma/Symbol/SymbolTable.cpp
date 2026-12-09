@@ -522,7 +522,19 @@ auto SymbolTable::rankOverload(Type* functionType, size_t firstFormal,
         SymbolTable::superCallSelfPointerMatches(formal->type, argTy, staticSuperclassType);
     if (!isSuperSelf &&
         !SymbolTable::matchGenericParameter(formal->type, argTy, genericBindings, lookupKind)) {
-      return false;
+      // `f(b)` with `b: uint8` for `f(n: int)` or `f(n: int?)`: the call converts the argument,
+      // as `let n: int? = b` does.
+      auto widensTo = [argTy](Type* target) -> bool {
+        return TypeUtils::isLosslessNumericWidening(argTy, target);
+      };
+      if (lookupKind == FunctionLookupKind::OVERLOAD_IDENTITY ||
+          !(formal->type->is(BaseType::TY_UNION)
+                ? llvm::any_of(formal->type->getUnionMembers(), widensTo)
+                : widensTo(formal->type))) {
+        return false;
+      }
+      ranks.push_back(SymbolTable::RANK_NUMERIC_WIDENING);
+      continue;
     }
     ranks.push_back(SymbolTable::rankForMatchedOverloadParam(formal->type, argTy));
   }

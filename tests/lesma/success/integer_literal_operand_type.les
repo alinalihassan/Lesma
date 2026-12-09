@@ -1,0 +1,61 @@
+// An integer literal beside a sized integer is of that integer's type, and an expression of
+// integer literals only is computed in the type it is used as.
+func check(ok: bool, what: str) {
+  if not ok {
+    print("failed: ${what}")
+    exit(1)
+  }
+}
+
+func byte(b: uint8) -> uint8 {
+  return b
+}
+
+func signedByte(b: int8) -> int {
+  return b
+}
+
+let b: uint8 = 200
+let next: uint8 = b + 1
+check(next == 201, "b + 1 stays a uint8")
+let wrapped = b + 100
+check(wrapped == 44, "uint8 arithmetic wraps")
+let flipped: uint8 = 255 - b
+check(flipped == 55, "literal on the left")
+check(b == 200 and b != 0 and b > 199, "comparisons with literals")
+var mask: uint32 = 0xff00
+mask = mask & 0x0f00
+check(mask == 0x0f00, "bitwise literal")
+
+// Constant expressions.
+let top: uint32 = 1 << 31
+check(top == 2147483648, "1 << 31 as a uint32")
+let almost: uint8 = 255 - 1
+check(almost == 254, "255 - 1 as a uint8")
+let low: int8 = -(100 + 27)
+check(low == -127, "negated constant")
+check(byte(250 + 5) == 255, "constant argument")
+check(signedByte(20) == 20, "literal argument")
+check(signedByte(-128) == -128, "negative literal argument")
+check(signedByte(-100 - 28) == -128, "negative constant argument")
+
+// A constant is computed before it takes its type, so a step that does not fit is fine when
+// the value does.
+let lowest: int8 = -(100 + 28)
+check(lowest == -128, "-(100 + 28) as an int8")
+let half: uint8 = 300 / 2
+check(half == 150, "300 / 2 as a uint8")
+let highest: uint64 = 1 << 63
+check(highest == 9223372036854775808, "1 << 63 as a uint64")
+check(b & (1 << 4) - 1 == 8, "constant beside a uint8")
+check(b + (20 + 30) == 250, "constant sum beside a uint8")
+let maybe: uint8? = 2 * 100
+check(maybe == 200, "constant for an optional")
+let bytes: list<uint8> = [1 + 1, 255 - 0]
+check(bytes[0] == 2 and bytes[1] == 255, "constant list elements")
+var counter: uint8 = 1
+counter = 2 * 3
+counter += 2 * 3
+check(counter == 12, "constant assigned and added")
+let plain = 1 << 40
+check(plain == 1099511627776, "a constant used as nothing in particular is an int")

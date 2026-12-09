@@ -928,6 +928,9 @@ protected:
       -> std::unique_ptr<lesma::Value>;
   /** The i1 "is null" test of an optional value (a tagged union with a null arm). */
   auto emitOptionalIsNull(lesma::Value* optional) -> llvm::Value*;
+  /** The constant the typechecker computed for an expression of integer literals used as a
+   *  sized integer (Expression::getConstantIntegerType), else null. */
+  auto constantIntegerExpression(const Expression* node) -> std::unique_ptr<lesma::Value>;
   /** `and` / `or` after \p left is lowered: branch to the right operand only when needed. */
   auto emitShortCircuitLogical(const BinaryOp* node, lesma::Value* left)
       -> std::unique_ptr<lesma::Value>;
@@ -1237,7 +1240,8 @@ protected:
    *  cost two count updates per argument. Other conversions are unchanged. */
   auto convertArgumentForBorrowingParameter(std::unique_ptr<lesma::Value>& result,
                                             llvm::SMRange span, lesma::Value* arg,
-                                            lesma::Type* paramType) -> std::unique_ptr<lesma::Value>;
+                                            lesma::Type* paramType)
+      -> std::unique_ptr<lesma::Value>;
   auto evaluateCallArgValues(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
                              std::vector<std::unique_ptr<lesma::Value>>& storage,
                              std::vector<lesma::Value*>& argsOut) -> void;
@@ -1310,8 +1314,7 @@ protected:
   auto makeCallResult(lesma::Type* returnType, llvm::Value* value) -> std::unique_ptr<lesma::Value>;
   /** Call \p call through \p binding, a function value bound under its name in a child scope. */
   auto callThroughBinding(std::unique_ptr<lesma::Value>& result, const FuncCall* call,
-                          std::unique_ptr<lesma::Value> binding)
-      -> std::unique_ptr<lesma::Value>;
+                          std::unique_ptr<lesma::Value> binding) -> std::unique_ptr<lesma::Value>;
   /** True for methods lowered via buffer unwrapping (list-like class layout). */
   [[nodiscard]] auto isBuiltinListBuiltinMethodName(const std::string& methodName) const -> bool;
   /** True when class layout matches stdlib list (single __buffer field; not dict keys+vals). */

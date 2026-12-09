@@ -1,0 +1,3 @@
+// The literal is a `uint8` beside one, and 300 is not.
+let b: uint8 = 3
+print(b + 300)
