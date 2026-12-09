@@ -795,8 +795,8 @@ auto Typechecker::run(const Compound* ast) -> void {
   }
   hiddenBlockSymbols.clear();
   markClassesWithoutVtableSlot(ast);
-  // A stdlib module whose bodies the shipped objects supply was checked when those were built.
-  if (!(skipStdlibFunctionBodies && mainFileIsStdlib())) {
+  // A module whose bodies an object supplies was checked when that object was built.
+  if (!skipsOwnBodies) {
     for (const DefiniteAssignment::Error& error : DefiniteAssignment::check(ast)) {
       recoverFromTypeError(TypeCheckError(error.span, "{}", error.message));
     }
@@ -1730,12 +1730,11 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
     for (const auto& p : node->getGenericParamDecls()) {
       currentGenericParamTraitBounds[p.name] = p.traitBounds;
     }
-    // A stdlib function whose code comes from the stdlib's shipped objects: its body is
-    // neither generated nor checked (generic code is instantiated by the program, so it is).
+    // A function whose code comes from its module's object: its body is neither generated nor
+    // checked (generic code is instantiated by the program, so it is).
     bool const skipBody =
-        node->isBodySkipped() ||
-        (skipStdlibFunctionBodies && node->getBody() != nullptr && instantiation == nullptr &&
-         currentGenericTypes.empty() && mainFileIsStdlib());
+        node->isBodySkipped() || (skipsOwnBodies && node->getBody() != nullptr &&
+                                  instantiation == nullptr && currentGenericTypes.empty());
     if (skipBody) {
       skippedFunctionBodies = true;
     }

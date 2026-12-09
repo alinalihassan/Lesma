@@ -98,7 +98,7 @@ public:
   [[nodiscard]] auto getAst() -> Compound* { return tree.get(); }
   /** Leave out the bodies of non-generic functions and of methods of non-generic classes and
    *  enums (FuncDecl::isBodySkipped): for stdlib modules whose shipped objects supply that code
-   *  (Typechecker::skipStdlibFunctionBodies). */
+   *  (Typechecker::skipBodiesOf). */
   auto setSkipFunctionBodies(bool skip) -> void { skipFunctionBodies = skip; }
   /** `lesma test`: the unit is the program's main file, and its `@test` functions are registered
    *  with the `test` module, which runs them after the top-level code (see parseCompound). */

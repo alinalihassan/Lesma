@@ -98,7 +98,7 @@ struct ImportedModuleAnalysis {
    *  as its own typecheck resolved them: an importer could not resolve the types they name. */
   std::unordered_map<std::string, std::unordered_map<std::string, std::vector<Type*>>>
       traitMethodSignatures;
-  /** Non-generic function bodies were left unchecked (Typechecker::skipStdlibFunctionBodies):
+  /** Non-generic function bodies were left unchecked (Typechecker::skipBodiesOf):
    *  lowering can only generate declarations for this module. */
   bool functionBodiesSkipped = false;
   /** The module's typechecker, kept so lowering can have its generic functions checked for the

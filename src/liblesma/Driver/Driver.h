@@ -2,10 +2,13 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include <llvm/ADT/StringRef.h>
 
 #include "liblesma/Common/BuildProfile.h"
 
@@ -76,11 +79,11 @@ struct Options {
   std::vector<std::string> programArgs{};
   /** `--target`: empty for the host, or a name backend::targetPlatformNamed knows (`wasm`). */
   std::string target{};
-  /** Leave the stdlib's non-generic function bodies unchecked, since the stdlib's shipped
-   *  objects supply their code (Typechecker::skipStdlibFunctionBodies). compileProgram sets it
-   *  when those objects are used, and clears allowSkippingStdlibBodies if it has to start over. */
-  bool skipStdlibFunctionBodies = false;
-  bool allowSkippingStdlibBodies = true;
+  /** Which imported modules leave their non-generic function bodies unchecked, since an object
+   *  supplies their code (Typechecker::skipBodiesOf). compileProgram sets it when such objects
+   *  are used, and clears allowSkippingBodies if it has to start over. */
+  std::function<bool(const std::string& path, llvm::StringRef source)> skipFunctionBodiesOf{};
+  bool allowSkippingBodies = true;
   /** Run the main file's `@test` functions after its top-level code (Parser::setTestMode): what
    *  `lesma test` runs each test file as. */
   bool testMode = false;

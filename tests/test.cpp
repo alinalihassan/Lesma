@@ -2873,13 +2873,13 @@ TEST(LesmaIRTests, LoweredProgramsAreWellFormed) {
   EXPECT_GT(tested, 100);
 }
 
-// These run in this process; scripts/compare_backends.sh checks the whole suite's output.
+// These run in this process.
 TEST(LesmaIRTests, CompileAndRunArithmetic) {
   auto opts = std::make_unique<Options>();
   opts->sourceType = SourceType::FILE;
   opts->source = successTest("arithmetic.les").string();
   opts->buildIndex = false;
-  opts->skipStdlibFunctionBodies = false;
+  opts->skipFunctionBodiesOf = nullptr;
   AnalysisResult analysis = analyze(std::move(opts));
   ASSERT_FALSE(analysis.hasErrors());
   int const rc = backend::IrBackend::compileProgram(
@@ -2926,7 +2926,7 @@ TEST(LesmaIRTests, CompileAndRunCoreBatch) {
     opts->sourceType = SourceType::FILE;
     opts->source = path.string();
     opts->buildIndex = false;
-    opts->skipStdlibFunctionBodies = false;
+    opts->skipFunctionBodiesOf = nullptr;
     AnalysisResult analysis = analyze(std::move(opts));
     if (analysis.hasErrors()) {
       ADD_FAILURE() << name << ": analyze failed";

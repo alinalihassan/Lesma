@@ -203,6 +203,8 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
     programSourceMgr = diagnosticUnitSourceMgr != nullptr ? diagnosticUnitSourceMgr
                                                           : std::make_shared<llvm::SourceMgr>();
   }
+  // The bodies an object supplies (see skipBodiesOf) are neither parsed nor checked.
+  bool const skipsBodies = skipBodiesOf && skipBodiesOf(normPath, (*buffer)->getBuffer());
   std::shared_ptr<llvm::SourceMgr> srcMgr = programSourceMgr;
   unsigned const bufferId = srcMgr->AddNewSourceBuffer(std::move(*buffer), llvm::SMLoc());
   auto lexer = std::make_unique<Lexer>(srcMgr);
@@ -210,8 +212,7 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   measured("Lexing", [&]() { lexer->scanAll(); });
   auto parser =
       std::make_unique<Parser>(lexer->tokensView(), true, nullptr, srcMgr, bufferId, normPath);
-  // The bodies this unit does not check (see skipStdlibFunctionBodies) need not be parsed.
-  parser->setSkipFunctionBodies(skipStdlibFunctionBodies && Stdlib::contains(normPath));
+  parser->setSkipFunctionBodies(skipsBodies);
   measured("Parsing", [&]() { parser->parse(); });
   Compound* ast = parser->getAst();
   if (ast == nullptr) {
@@ -224,7 +225,8 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   sub.programImports = programImports;
   sub.programSourceMgr = programSourceMgr;
   sub.buildImportIndexes = buildImportIndexes;
-  sub.skipStdlibFunctionBodies = skipStdlibFunctionBodies;
+  sub.skipBodiesOf = skipBodiesOf;
+  sub.skipsOwnBodies = skipsBodies;
   sub.packageGraph = packageGraph;
   measured("Typecheck", [&]() { sub.run(ast); });
   auto imported = std::make_shared<ImportedModuleAnalysis>();

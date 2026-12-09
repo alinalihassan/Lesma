@@ -176,7 +176,7 @@ auto lesma::analyze(std::unique_ptr<Options> options, Timer* phaseTimer) -> Anal
       &result.diagnostics, srcMgr, mainBufferId, phaseTimer);
   Typechecker& typechecker = *checker;
   typechecker.setBuildImportIndexes(buildIndex);
-  typechecker.setSkipStdlibFunctionBodies(options->skipStdlibFunctionBodies);
+  typechecker.setSkipBodiesOf(options->skipFunctionBodiesOf);
   typechecker.setPackageGraph(options->packages);
   try {
     Driver::maybeTimedFile(phaseTimer, "Typecheck", result.mainFilePath,
@@ -307,16 +307,23 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
   std::string const stdlibObjectDir = options->writeStdlibObjectsTo;
   std::string const stdlibObjectModule = options->stdlibObjectModule;
   options->buildIndex = false;
-  // The stdlib's shipped objects supply its code: the bodies of its non-generic functions are
-  // not checked. If a module has to be compiled from source after all (`import m as other`, or
-  // an edited stdlib), the program is compiled again with them checked.
+  BuildProfile const buildProfile =
+      (emitArcDebug || emitArcTrace) ? BuildProfile::Debug : requestedProfile;
+  // Objects supply the code of the stdlib (its shipped objects) and of the program's own imports
+  // compiled before (their cached objects): the bodies of their non-generic functions are not
+  // checked. If a module has to be compiled from source after all (an edited stdlib, a module
+  // whose import changed), the program is analyzed again with every body checked.
   std::unique_ptr<Options> retryWithBodies;
-  if (options->allowSkippingStdlibBodies && stdlibObjectDir.empty() &&
+  if (options->allowSkippingBodies && stdlibObjectDir.empty() &&
       (debugFlags & Debug::IR) == Debug::NONE &&
       backend::usesStdlibObjects(emitDebugInfo, emitArcDebug)) {
     retryWithBodies = std::make_unique<Options>(*options);
-    retryWithBodies->allowSkippingStdlibBodies = false;
-    options->skipStdlibFunctionBodies = true;
+    retryWithBodies->allowSkippingBodies = false;
+    options->skipFunctionBodiesOf = [buildProfile](const std::string& path,
+                                                   llvm::StringRef source) {
+      return Stdlib::contains(path) ||
+             backend::IrBackend::mayHaveModuleObject(path, source, buildProfile);
+    };
   }
 
   auto result = analyze(std::move(options), timerEnabled ? &timer : nullptr);
@@ -332,35 +339,48 @@ auto Driver::compileProgram(std::unique_ptr<lesma::Options> options, bool jit, T
     return 1;
   }
 
+  backend::IrCompileOptions const compileOptions{
+      .buildProfile = buildProfile,
+      .jit = jit,
+      .dumpIr = (debugFlags & Debug::IR) != Debug::NONE,
+      .emitDebugInfo = emitDebugInfo,
+      .emitArcDebug = emitArcDebug,
+      .emitArcTrace = emitArcTrace,
+      .output = outputFilename,
+      .programArgs = argv,
+      .timer = &timer,
+  };
+  auto startOver = [&]() -> int {
+    if (retryWithBodies == nullptr) {
+      lesma::print(LogType::ERROR, "Internal error: function bodies were not checked\n");
+      return 1;
+    }
+    return compileProgram(std::move(retryWithBodies), jit, timer);
+  };
+  // Which objects there are is known before the warnings are shown: a module whose bodies were
+  // not checked shows the warnings saved with its object.
+  std::optional<backend::IrBackend::PrebuiltObjects> prebuilt;
+  if (stdlibObjectDir.empty()) {
+    try {
+      prebuilt = backend::IrBackend::findPrebuiltObjects(result, compileOptions);
+    } catch (const FunctionBodiesNeeded&) {
+      return startOver();
+    }
+    if (prebuilt) {
+      backend::IrBackend::replayModuleWarnings(result, *prebuilt);
+    }
+  }
   displayWarnings(result);
 
   try {
-    BuildProfile const buildProfile =
-        (emitArcDebug || emitArcTrace) ? BuildProfile::Debug : requestedProfile;
     if (!stdlibObjectDir.empty()) {
       backend::IrBackend::buildStdlibObject(result, stdlibObjectModule, stdlibObjectDir,
                                             buildProfile);
       return 0;
     }
-    return backend::IrBackend::compileProgram(
-        result,
-        backend::IrCompileOptions{
-            .buildProfile = buildProfile,
-            .jit = jit,
-            .dumpIr = (debugFlags & Debug::IR) != Debug::NONE,
-            .emitDebugInfo = emitDebugInfo,
-            .emitArcDebug = emitArcDebug,
-            .emitArcTrace = emitArcTrace,
-            .output = outputFilename,
-            .programArgs = argv,
-            .timer = &timer,
-        });
-  } catch (const StdlibFunctionBodiesNeeded&) {
-    if (retryWithBodies == nullptr) {
-      lesma::print(LogType::ERROR, "Internal error: stdlib function bodies were not checked\n");
-      return 1;
-    }
-    return compileProgram(std::move(retryWithBodies), jit, timer);
+    return backend::IrBackend::compileProgram(result, compileOptions, std::move(prebuilt));
+  } catch (const FunctionBodiesNeeded&) {
+    return startOver();
   } catch (const LesmaError& err) {
     if (!err.getSpan().isValid()) {
       lesma::print(LogType::ERROR, "{}", std::string_view(err.what()));

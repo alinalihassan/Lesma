@@ -1,5 +1,6 @@
 #include "liblesma/Backend/IrBackend.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <functional>
 #include <map>
@@ -16,6 +17,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/xxhash.h>
 
 #include "liblesma/Backend/BackendSupport.h"
 #include "liblesma/Backend/CodegenError.h"
@@ -23,6 +25,7 @@
 #include "liblesma/Backend/MangleUtils.h"
 #include "liblesma/Backend/ShippedIr.h"
 #include "liblesma/Common/Stdlib.h"
+#include "liblesma/Driver/AnalysisDiagnostic.h"
 #include "liblesma/Common/Utils.h"
 #include "liblesma/IR/ArcLower.h"
 #include "liblesma/IR/Effects.h"
@@ -115,7 +118,7 @@ auto IrBackend::moduleObjectPath(const std::string& dir, const std::string& modu
   }
   const llvm::Triple& triple = machine.getTargetTriple();
   std::string const config = fmt::format(
-      "lesma-module-object-v1|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(), identity,
+      "lesma-module-object-v2|{}|{}|{}|{}|{}-{}-{}-{}|{}", compilerBuildIdentity(), identity,
       modulePath, MangleUtils::getModuleSymbolPrefix(modulePath, analysis.packages.get()),
       triple.getArchName(), triple.getVendorName(), llvm::Triple::getOSTypeName(triple.getOS()),
       triple.getEnvironmentName(), profile == BuildProfile::Release ? "release" : "debug");
@@ -161,34 +164,214 @@ auto IrBackend::ownModulesInOrder(const AnalysisResult& analysis)
   return order;
 }
 
-auto IrBackend::addOwnModuleObjects(const AnalysisResult& analysis,
-                                    const llvm::TargetMachine& machine, BuildProfile profile,
-                                    std::map<std::string, ShippedModule>& objects) -> void {
+auto IrBackend::moduleSourceMarkerPath(const std::string& dir, const std::string& path,
+                                       std::uint64_t sourceHash, BuildProfile profile)
+    -> std::string {
+  std::string const config = fmt::format(
+      "lesma-module-source-v1|{}|{}|{:016x}|{}|{}", compilerBuildIdentity(), path, sourceHash,
+      targetTriple().str(), profile == BuildProfile::Release ? "release" : "debug");
+  return fmt::format("{}/modules/{}.src", dir, hash128Hex(config));
+}
+
+auto IrBackend::mayHaveModuleObject(const std::string& path, llvm::StringRef source,
+                                    BuildProfile profile) -> bool {
   auto const cacheDir = objectCacheDir();
-  if (!cacheDir.has_value()) {
-    return;
+  return cacheDir.has_value() &&
+         llvm::sys::fs::exists(
+             moduleSourceMarkerPath(*cacheDir, path, llvm::xxh3_64bits(source), profile));
+}
+
+auto IrBackend::warningsPath(const std::string& objectPath) -> std::string {
+  return objectPath + ".warn";
+}
+
+auto IrBackend::writeModuleWarnings(const AnalysisResult& analysis, const std::string& modulePath,
+                                    const std::string& objectPath) -> void {
+  const ImportedModuleAnalysis& module = *analysis.programImports->at(modulePath);
+  llvm::SourceMgr& sources = *module.sourceMgr;
+  const llvm::MemoryBuffer* const buffer = sources.getMemoryBuffer(module.mainBufferId);
+  auto lineAndColumn = [&](llvm::SMLoc loc) -> std::pair<unsigned, unsigned> {
+    if (!loc.isValid()) {
+      return {0U, 0U};
+    }
+    return sources.getLineAndColumn(loc, module.mainBufferId);
+  };
+  // One line each: `line column endLine endColumn message`, the message's `\` and newlines
+  // escaped.
+  std::string text;
+  for (const AnalysisDiagnostic& diagnostic : analysis.diagnostics) {
+    const char* const at = diagnostic.span.Start.getPointer();
+    if (diagnostic.severity != AnalysisDiagnosticSeverity::Warning || at == nullptr ||
+        at < buffer->getBufferStart() || at > buffer->getBufferEnd()) {
+      continue;
+    }
+    auto const [line, column] = lineAndColumn(diagnostic.span.Start);
+    auto const [endLine, endColumn] = lineAndColumn(diagnostic.span.End);
+    text += fmt::format("{} {} {} {} ", line, column, endLine, endColumn);
+    for (char c : diagnostic.message) {
+      text += c == '\\' ? std::string("\\\\") : c == '\n' ? std::string("\\n") : std::string(1, c);
+    }
+    text += '\n';
   }
-  auto const order = ownModulesInOrder(analysis);
+  if (!ObjectCache::writeFile(warningsPath(objectPath), text)) {
+    throw CodegenError({}, "Cannot write {}", warningsPath(objectPath));
+  }
+}
+
+auto IrBackend::replayModuleWarnings(AnalysisResult& analysis, const PrebuiltObjects& prebuilt)
+    -> void {
+  for (const std::string& modulePath : prebuilt.fromCache) {
+    const ImportedModuleAnalysis& module = *analysis.programImports->at(modulePath);
+    const llvm::MemoryBuffer* const buffer =
+        module.sourceMgr->getMemoryBuffer(module.mainBufferId);
+    auto inModule = [buffer](const AnalysisDiagnostic& diagnostic) {
+      const char* const at = diagnostic.span.Start.getPointer();
+      return diagnostic.severity == AnalysisDiagnosticSeverity::Warning && at != nullptr &&
+             at >= buffer->getBufferStart() && at <= buffer->getBufferEnd();
+    };
+    // In the place of the warnings checking the module without its bodies gave.
+    auto& diagnostics = analysis.diagnostics;
+    auto const first = std::ranges::find_if(diagnostics, inModule);
+    std::size_t const at = static_cast<std::size_t>(first - diagnostics.begin());
+    std::erase_if(diagnostics, inModule);
+    std::vector<AnalysisDiagnostic> saved;
+    auto file = llvm::MemoryBuffer::getFile(
+        warningsPath(prebuilt.modules.at(modulePath).path), /*IsText=*/true);
+    llvm::StringRef rest = file ? (*file)->getBuffer() : llvm::StringRef();
+    while (!rest.empty()) {
+      auto [line, after] = rest.split('\n');
+      rest = after;
+      llvm::SmallVector<llvm::StringRef, 5> fields;
+      line.split(fields, ' ', /*MaxSplit=*/4);
+      unsigned numbers[4] = {0, 0, 0, 0};
+      if (fields.size() != 5U) {
+        continue;
+      }
+      bool wellFormed = true;
+      for (std::size_t i = 0; i < 4U; ++i) {
+        wellFormed = wellFormed && !fields[i].getAsInteger(10, numbers[i]);
+      }
+      if (!wellFormed) {
+        continue;
+      }
+      std::string message;
+      for (std::size_t i = 0; i < fields[4].size(); ++i) {
+        if (fields[4][i] == '\\' && i + 1 < fields[4].size()) {
+          message += fields[4][++i] == 'n' ? '\n' : fields[4][i];
+        } else {
+          message += fields[4][i];
+        }
+      }
+      auto locate = [&](unsigned line, unsigned column) {
+        return line == 0U ? llvm::SMLoc()
+                          : module.sourceMgr->FindLocForLineAndColumn(module.mainBufferId, line,
+                                                                      column);
+      };
+      saved.push_back(AnalysisDiagnostic{
+          .message = std::move(message),
+          .span = llvm::SMRange(locate(numbers[0], numbers[1]), locate(numbers[2], numbers[3])),
+          .severity = AnalysisDiagnosticSeverity::Warning,
+          .spanSourceMgr = module.sourceMgr,
+          .spanBufferId = module.mainBufferId,
+          .spanDisplayPath = modulePath,
+      });
+    }
+    diagnostics.insert(diagnostics.begin() +
+                           static_cast<std::ptrdiff_t>(std::min(at, diagnostics.size())),
+                       std::make_move_iterator(saved.begin()), std::make_move_iterator(saved.end()));
+  }
+}
+
+auto IrBackend::findOwnModuleObjects(const AnalysisResult& analysis,
+                                     const llvm::TargetMachine& machine, BuildProfile profile,
+                                     PrebuiltObjects& prebuilt) -> void {
+  auto bodiesSkipped = [&analysis](const std::string& path) {
+    const auto& module = analysis.programImports->at(path);
+    return module != nullptr && module->functionBodiesSkipped;
+  };
+  auto const cacheDir = objectCacheDir();
+  auto const order = cacheDir.has_value() ? ownModulesInOrder(analysis) : std::nullopt;
   if (!order.has_value()) {
-    return; // modules that import each other: one object, as without the cache
+    // No cache, or modules that import each other: one object, which needs every body.
+    for (const auto& [path, module] : *analysis.programImports) {
+      if (!Stdlib::contains(path) && module != nullptr && module->functionBodiesSkipped) {
+        throw FunctionBodiesNeeded();
+      }
+    }
+    return;
   }
   for (const std::string& modulePath : *order) {
     std::string objectPath = moduleObjectPath(*cacheDir, modulePath, analysis, machine, profile);
     auto cached = ObjectCache::read(objectPath);
-    if (!cached) {
-      // Its imports are objects already: everything before it in the order.
-      std::vector<std::string> dependencies;
-      for (const auto& [path, built] : objects) {
-        dependencies.push_back(built.path);
+    // The warnings of a module whose bodies were not checked are the ones saved with its object.
+    bool const usable = cached.has_value() && (!bodiesSkipped(modulePath) ||
+                                               llvm::sys::fs::exists(warningsPath(objectPath)));
+    if (!usable) {
+      if (bodiesSkipped(modulePath)) {
+        throw FunctionBodiesNeeded(); // a module it imports changed
       }
-      cached = buildModuleObject(
-          analysis, modulePath, dependencies,
-          [&objects](const std::string& path) { return objects.contains(path); }, objectPath,
-          profile);
+      prebuilt.toBuild.push_back(modulePath);
+      continue;
     }
-    objects.emplace(modulePath,
-                    ShippedModule{.path = std::move(objectPath), .objects = std::move(*cached)});
+    if (bodiesSkipped(modulePath)) {
+      prebuilt.fromCache.push_back(modulePath);
+    }
+    prebuilt.modules.emplace(modulePath, ShippedModule{.path = std::move(objectPath),
+                                                       .objects = std::move(*cached)});
   }
+}
+
+auto IrBackend::buildOwnModuleObjects(const AnalysisResult& analysis, BuildProfile profile,
+                                      PrebuiltObjects& prebuilt) -> void {
+  if (prebuilt.toBuild.empty()) {
+    return;
+  }
+  auto const cacheDir = objectCacheDir();
+  auto tm = createHostTargetMachine(profile == BuildProfile::Release
+                                        ? llvm::CodeGenOptLevel::Aggressive
+                                        : llvm::CodeGenOptLevel::None);
+  auto& objects = prebuilt.modules;
+  for (const std::string& modulePath : prebuilt.toBuild) {
+    std::string objectPath = moduleObjectPath(*cacheDir, modulePath, analysis, *tm, profile);
+    // Its imports are objects already: they come before it in the order.
+    std::vector<std::string> dependencies;
+    for (const auto& [path, built] : objects) {
+      dependencies.push_back(built.path);
+    }
+    // What goes beside the object is written before it: whoever finds it finds them whole.
+    writeModuleWarnings(analysis, modulePath, objectPath);
+    auto built = buildModuleObject(
+        analysis, modulePath, dependencies,
+        [&objects](const std::string& path) { return objects.contains(path); }, objectPath,
+        profile);
+    // Its source needs no checking next time (unless a module it imports changes).
+    std::ignore = ObjectCache::writeFile(
+        moduleSourceMarkerPath(*cacheDir, modulePath, Stdlib::sourceHash(modulePath), profile),
+        "");
+    objects.emplace(modulePath,
+                    ShippedModule{.path = std::move(objectPath), .objects = std::move(built)});
+  }
+  prebuilt.toBuild.clear();
+}
+
+auto IrBackend::findPrebuiltObjects(const AnalysisResult& analysis,
+                                    const IrCompileOptions& options)
+    -> std::optional<PrebuiltObjects> {
+  initializeLlvmTargets();
+  Timer scratch(/*enabled=*/false);
+  Timer& timer = options.timer != nullptr ? *options.timer : scratch;
+  return timer.measure("Objects", [&]() -> std::optional<PrebuiltObjects> {
+    auto tm = createHostTargetMachine(options.buildProfile == BuildProfile::Release
+                                          ? llvm::CodeGenOptLevel::Aggressive
+                                          : llvm::CodeGenOptLevel::None);
+    auto shipped = shippedObjects(analysis, *tm, options);
+    if (!shipped) {
+      return std::nullopt;
+    }
+    PrebuiltObjects prebuilt{.modules = std::move(*shipped), .toBuild = {}, .fromCache = {}};
+    findOwnModuleObjects(analysis, *tm, options.buildProfile, prebuilt);
+    return prebuilt;
+  });
 }
 
 auto IrBackend::shippedObjects(const AnalysisResult& analysis, const llvm::TargetMachine& machine,
@@ -226,7 +409,7 @@ auto IrBackend::shippedObjects(const AnalysisResult& analysis, const llvm::Targe
   if (bodiesSkipped) {
     // The stdlib was analyzed for its shipped objects, which are not there for these sources:
     // the program is analyzed again with every body.
-    throw StdlibFunctionBodiesNeeded();
+    throw FunctionBodiesNeeded();
   }
   return std::nullopt;
 }
@@ -291,6 +474,11 @@ auto IrBackend::emitVerified(const ir::Program& program, llvm::LLVMContext& cont
 
 auto IrBackend::compileProgram(const AnalysisResult& analysis, const IrCompileOptions& options)
     -> int {
+  return compileProgram(analysis, options, findPrebuiltObjects(analysis, options));
+}
+
+auto IrBackend::compileProgram(const AnalysisResult& analysis, const IrCompileOptions& options,
+                               std::optional<PrebuiltObjects> prebuilt) -> int {
   initializeLlvmTargets();
   auto optLevel = options.buildProfile == BuildProfile::Release ? llvm::CodeGenOptLevel::Aggressive
                                                                 : llvm::CodeGenOptLevel::None;
@@ -302,12 +490,13 @@ auto IrBackend::compileProgram(const AnalysisResult& analysis, const IrCompileOp
   Timer scratch(/*enabled=*/false);
   Timer& timer = options.timer != nullptr ? *options.timer : scratch;
 
-  auto shipped = shippedObjects(analysis, *tm, options);
-  if (shipped) {
+  std::optional<std::map<std::string, ShippedModule>> shipped;
+  if (prebuilt) {
     // The program's own imports are objects of their own too, kept in the object cache: editing
     // the program compiles only its file again.
     timer.measure("Modules",
-                  [&] { addOwnModuleObjects(analysis, *tm, options.buildProfile, *shipped); });
+                  [&] { buildOwnModuleObjects(analysis, options.buildProfile, *prebuilt); });
+    shipped = std::move(prebuilt->modules);
   }
   ir::LowerOptions lowering;
   ir::ShippedFacts shippedFacts;

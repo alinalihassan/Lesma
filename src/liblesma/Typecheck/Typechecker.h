@@ -322,10 +322,14 @@ class Typechecker final {
   auto evalExpr(const Expression* node) -> ExprResult;
   /** Build AnalysisIndex for imported modules (LSP navigation); compiles skip it. */
   bool buildImportIndexes = true;
-  /** Leave the bodies of the stdlib's non-generic functions unchecked: the stdlib's shipped
-   *  objects supply their code, so only their signatures (and generic code, instantiated in the
-   *  program) are needed. Set by Driver::compileProgram when those objects are used. */
-  bool skipStdlibFunctionBodies = false;
+  /** Which imported modules leave the bodies of their non-generic functions unchecked, by file
+   *  and source: those whose code an object supplies (the stdlib's shipped objects, a cached
+   *  object of one of the program's own modules), so only their signatures (and generic code,
+   *  instantiated in the program) are needed. Set by Driver::compileProgram when those objects
+   *  are used; empty checks every body. */
+  std::function<bool(const std::string& path, llvm::StringRef source)> skipBodiesOf;
+  /** This unit leaves the bodies of its non-generic functions unchecked (see skipBodiesOf). */
+  bool skipsOwnBodies = false;
   /** This unit left a body unchecked (ImportedModuleAnalysis::functionBodiesSkipped). */
   bool skippedFunctionBodies = false;
   /** SourceMgr that holds every file of the program (the main unit's), so a span from any
@@ -1112,8 +1116,11 @@ public:
   auto takeImportedNameToSource() -> ImportedNameSourceMap;
   /** Whether imported modules get an AnalysisIndex (default true; the LSP needs them). */
   auto setBuildImportIndexes(bool enabled) -> void { buildImportIndexes = enabled; }
-  /** See \c skipStdlibFunctionBodies. */
-  auto setSkipStdlibFunctionBodies(bool enabled) -> void { skipStdlibFunctionBodies = enabled; }
+  /** See \c skipBodiesOf. */
+  auto setSkipBodiesOf(std::function<bool(const std::string& path, llvm::StringRef source)> which)
+      -> void {
+    skipBodiesOf = std::move(which);
+  }
   /** See \c packageGraph; imported modules' typecheckers get the same graph. */
   auto setPackageGraph(std::shared_ptr<const PackageGraph> graph) -> void {
     packageGraph = std::move(graph);

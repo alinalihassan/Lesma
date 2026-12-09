@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <llvm/ADT/StringRef.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Target/TargetMachine.h>
 
@@ -45,10 +46,49 @@ struct IrCompileOptions {
 /// edited stdlib, `-g`, `--arc-debug`, `-d ir`) all of it is the program's object.
 class IrBackend {
 public:
+  /// A module's object made apart from the program (a stdlib module's, shipped; one of the
+  /// program's own imports, cached): its file and what it holds.
+  struct ShippedModule {
+    std::string path;
+    ObjectCache::Objects objects;
+  };
+  /// The objects a program is linked with, found before it is compiled.
+  struct PrebuiltObjects {
+    /// By module file: the stdlib's and those of the program's own imports found in the cache.
+    std::map<std::string, ShippedModule> modules;
+    /// The program's own imports whose objects are not cached yet, each after those it imports:
+    /// built (and cached) when the program is compiled.
+    std::vector<std::string> toBuild;
+    /// The program's own imports whose bodies were not checked because their object was
+    /// cached: their warnings are those saved with the object (`replayModuleWarnings`).
+    std::vector<std::string> fromCache;
+  };
+
   /// Lowers \p analysis to LesmaIR, makes its reference counting explicit, emits LLVM IR, and
   /// runs the program or links an executable; the program's exit code, or 0 for a link.
   [[nodiscard]] static auto compileProgram(const AnalysisResult& analysis,
                                            const IrCompileOptions& options) -> int;
+  /// The same, linked with \p prebuilt (`findPrebuiltObjects`; none: everything is compiled
+  /// into the program's object).
+  [[nodiscard]] static auto compileProgram(const AnalysisResult& analysis,
+                                           const IrCompileOptions& options,
+                                           std::optional<PrebuiltObjects> prebuilt) -> int;
+  /// The objects \p analysis's program can be linked with: the stdlib's shipped objects and,
+  /// with the object cache on, the cached objects of its own imports. None when the stdlib's
+  /// are not all there. Throws FunctionBodiesNeeded when a module whose bodies were not checked
+  /// has no object after all: the program is analyzed again with every body.
+  [[nodiscard]] static auto findPrebuiltObjects(const AnalysisResult& analysis,
+                                                const IrCompileOptions& options)
+      -> std::optional<PrebuiltObjects>;
+  /// Puts the warnings saved with each of \p prebuilt's cached objects in place of those its
+  /// module's unchecked bodies could not give.
+  static auto replayModuleWarnings(AnalysisResult& analysis, const PrebuiltObjects& prebuilt)
+      -> void;
+  /// Whether an object of the program's own module \p path was built from exactly \p source,
+  /// for \p profile: then its bodies need not be checked (Typechecker::skipBodiesOf). A module
+  /// it imports may have changed since, which `findPrebuiltObjects` finds.
+  [[nodiscard]] static auto mayHaveModuleObject(const std::string& path, llvm::StringRef source,
+                                                BuildProfile profile) -> bool;
   /// Compiles the stdlib module at \p modulePath (which \p analysis, of a program importing
   /// it, covers) into its object in \p dir, for the baseline CPU; for a release build its
   /// optimized IR is written beside it.
@@ -56,12 +96,6 @@ public:
                                 const std::string& dir, BuildProfile profile) -> void;
 
 private:
-  /// A module's object made apart from the program (a stdlib module's, shipped; one of the
-  /// program's own imports, cached): its file and what it holds.
-  struct ShippedModule {
-    std::string path;
-    ObjectCache::Objects objects;
-  };
 
   /// The file of the object of the stdlib module \p modulePath in \p dir: named by a hash of
   /// the sources it is built from (its own, the prelude's, those of the modules it imports), the
@@ -81,11 +115,25 @@ private:
   /// each other or the program's file, which then stay one object.
   [[nodiscard]] static auto ownModulesInOrder(const AnalysisResult& analysis)
       -> std::optional<std::vector<std::string>>;
-  /// Adds to \p objects (the stdlib's, by module file) an object for each of the program's own
-  /// imports: from the object cache, or built into it.
-  static auto addOwnModuleObjects(const AnalysisResult& analysis,
-                                  const llvm::TargetMachine& machine, BuildProfile profile,
-                                  std::map<std::string, ShippedModule>& objects) -> void;
+  /// Adds to \p prebuilt the cached object of each of the program's own imports, or names it to
+  /// build.
+  static auto findOwnModuleObjects(const AnalysisResult& analysis,
+                                   const llvm::TargetMachine& machine, BuildProfile profile,
+                                   PrebuiltObjects& prebuilt) -> void;
+  /// Builds the objects \p prebuilt names to build into the cache, with the warnings their
+  /// modules gave and the marker of their sources.
+  static auto buildOwnModuleObjects(const AnalysisResult& analysis, BuildProfile profile,
+                                    PrebuiltObjects& prebuilt) -> void;
+  /// The marker that an object of the program's own module \p path was built from the source
+  /// with hash \p sourceHash (`mayHaveModuleObject`).
+  [[nodiscard]] static auto moduleSourceMarkerPath(const std::string& dir, const std::string& path,
+                                                   std::uint64_t sourceHash, BuildProfile profile)
+      -> std::string;
+  /// Where a cached module object's warnings are kept.
+  [[nodiscard]] static auto warningsPath(const std::string& objectPath) -> std::string;
+  /// Saves the warnings of the module \p modulePath that \p analysis gave beside its object.
+  static auto writeModuleWarnings(const AnalysisResult& analysis, const std::string& modulePath,
+                                  const std::string& objectPath) -> void;
   /// Compiles the module at \p modulePath alone into \p objectPath, with the facts and (for a
   /// release build) the optimized IR programs read beside it. \p isPrebuilt names the modules
   /// whose objects are at \p dependencies: every module it reaches.
