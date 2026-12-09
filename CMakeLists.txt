@@ -553,9 +553,12 @@ if (LESMA_BUILD_TESTS)
     # Debug builds (the default) through the JIT.
     set_tests_properties(test_lesma_sources PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
     # --release, in the thorough mode: also compile each success test and run the executable.
+    # Optimized compiles are the slowest step of the suite (up to ~0.3 s a program on an idle
+    # machine), and a shared CI runner stalls now and then: the default 2 s limit failed runs
+    # that were merely slow.
     add_test(test_lesma_sources_release ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_release PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-                         ENVIRONMENT "LESMA_TEST_RELEASE=1;LESMA_TEST_COMPILE=1")
+                         ENVIRONMENT "LESMA_TEST_RELEASE=1;LESMA_TEST_COMPILE=1;LESMA_TEST_TIMEOUT=10")
     # Reference counting: every success test runs with --arc-debug and must have freed every object
     # by exit.
     add_test(test_lesma_sources_arc ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
