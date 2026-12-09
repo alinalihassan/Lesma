@@ -110,7 +110,7 @@ extern "C" void __lesma_rt_str_destroy_heap(void* payload) noexcept {
 
 // The text of a float as Lesma writes it, into `out` (32 bytes): the shortest digits that read
 // back as x, in fixed-point for exponents -4 to 15 and as d.ddde±XX outside; nan, the
-// infinities and the zeros as printf's %g writes them. Codegen::getOrCreateFloatTextFunction
+// infinities and the zeros as printf's %g writes them. tools/wasm/kernels.c
 // is the same layout for targets without this runtime.
 template <typename T>
 inline auto floatText(char* out, T x) noexcept -> int64_t {
@@ -1410,7 +1410,7 @@ auto __lesma_rt_sort_f64(double* data, int64_t len) noexcept -> void {
 constexpr uint8_t SWISS_EMPTY = 0x80U;
 constexpr int64_t SWISS_GROUP_WIDTH = 16;
 
-// The hash of an integer key, as `__hash` computes it inline (Codegen::emitHashValue): the high
+// The hash of an integer key, as `__hash` computes it inline (ProgramEmitter::emitHash): the high
 // and low halves of its 128-bit product with the golden ratio, xored (wyhash's "mum").
 inline auto swissIntHash(uint64_t x) noexcept -> uint64_t {
   const __uint128_t prod = static_cast<__uint128_t>(x) * 0x9e3779b97f4a7c15ULL;

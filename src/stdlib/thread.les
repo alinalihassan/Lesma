@@ -813,7 +813,7 @@ export class Task<T> {
     self.state.join()
     return self.value[0]
   }
-  // The compiler's side of `async` and `await` (see Codegen::emitCoroutineBegin):
+  // The compiler's side of `async` and `await` (see `CoroBeginStmt` in IR/IR.h):
   // queue the task's coroutine for its first run,
   func __start(coroutine: int) {
     self.state.start(coroutine)
@@ -1176,7 +1176,7 @@ export class Channel<T> impl Iterable<T>, Iterator<T> {
     }
   }
   // The compiler's side of `await ch.send(v)`, `await ch.recv()` and `for v in ch` in an async
-  // function (see Codegen::emitAwaitOperation): start the operation for the coroutine `handle`,
+  // function (see ProgramLowerer::awaitOperation): start the operation for the coroutine `handle`,
   // true when it must suspend until something sets the word at `word`, then finish it.
   func __await_send(handle: int, word: int, value: T) -> bool {
     self.mu.lock()

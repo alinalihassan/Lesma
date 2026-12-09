@@ -338,7 +338,7 @@ function(lesma_link_executable target)
   elseif (APPLE)
     target_link_options(${target} PRIVATE LINKER:-exported_symbols_list,/dev/null)
   elseif (UNIX)
-    # Identifies the compiler build (Codegen::compilerBuildIdentity), as LC_UUID does on macOS.
+    # Identifies the compiler build (compilerBuildIdentity), as LC_UUID does on macOS.
     target_link_options(${target} PRIVATE LINKER:--build-id=sha1)
   endif ()
 endfunction()
@@ -396,10 +396,10 @@ set_property(SOURCE ${SRC_DIR}/liblesma/Common/Stdlib.cpp APPEND PROPERTY
 # The oldest macOS that compiled Lesma programs run on, unless MACOSX_DEPLOYMENT_TARGET says.
 set_property(SOURCE ${SRC_DIR}/liblesma/Backend/CodegenObjects.cpp APPEND PROPERTY
   COMPILE_DEFINITIONS "LESMA_MACOS_DEPLOYMENT_TARGET=\"${LESMA_TOOLCHAIN_LESMA_MACOS_DEPLOYMENT_TARGET}\"")
-# Debug builds reject invalid generated IR outright (see Codegen::buildObjects).
+# Debug builds reject invalid generated IR outright (see IrBackend::emitVerified).
 target_compile_definitions(${LIB_NAME} PUBLIC $<$<CONFIG:Debug>:LESMA_VERIFY_IR=1>)
 
-# Linux executables link compiler-rt's builtins instead of libgcc (see Codegen::elfStartupLinkArgs):
+# Linux executables link compiler-rt's builtins instead of libgcc (see elfStartupLinkArgs in Backend/Linker.cpp):
 # shipped beside the compiler, from the pinned toolchain.
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${LESMA_LLVM_PREFIX}/lib/lesma-runtime")
   file(GLOB LESMA_RUNTIME_LIBS "${LESMA_LLVM_PREFIX}/lib/lesma-runtime/libclang_rt.builtins-*.a")
@@ -407,7 +407,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${LESMA_LLVM_PREFIX}/lib/lesm
   install(FILES ${LESMA_RUNTIME_LIBS} DESTINATION lib/lesma/runtime)
 endif ()
 
-# WebAssembly programs link Emscripten's standalone libc (see Codegen::linkWasmExecutable), built
+# WebAssembly programs link Emscripten's standalone libc (see linkWasmExecutable in Backend/Linker.cpp), built
 # once by scripts/build-wasm-runtime.sh and shipped beside the compiler.
 # Not cached: it follows tools/llvm/toolchain.env (pass -DLESMA_WASM_RUNTIME_DIR=... to override).
 if (NOT DEFINED LESMA_WASM_RUNTIME_DIR)
@@ -431,7 +431,7 @@ if (LESMA_WASM_TARGET)
 endif ()
 
 if (LESMA_LLD_SHIM)
-  # Placed next to the compiler executables; Codegen::loadLldShim looks there, then in ../lib.
+  # Placed next to the compiler executables; loadLldShim looks there, then in ../lib.
   add_library(lesma_lld MODULE src/liblesma/Backend/LldShim.cpp)
   target_include_directories(lesma_lld PRIVATE ${LLD_INCLUDE_DIRS})
   if (APPLE)
@@ -503,7 +503,7 @@ if (LESMA_BUILD_CLI)
     target_include_directories(${CLI_NAME} PRIVATE ${lsp_framework_SOURCE_DIR})
     target_compile_definitions(${CLI_NAME} PRIVATE LESMA_HAS_LSP=1)
   endif ()
-  # The stdlib's objects ship with the compiler (Codegen::prebuiltStdlibObjectDir), as Rust's
+  # The stdlib's objects ship with the compiler (prebuiltStdlibObjectDir), as Rust's
   # and Swift's standard libraries do: built after every link, since they are only valid for the
   # compiler build that made them.
   if (LESMA_PREBUILD_STDLIB AND NOT CMAKE_CROSSCOMPILING)

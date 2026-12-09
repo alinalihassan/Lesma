@@ -2318,6 +2318,14 @@ private:
                                                  params, false);
             return checkedCall(llvm::FunctionCallee(type, method), args, span);
           } else if constexpr (std::is_same_v<T, ir::CallExtern>) {
+            llvm::FunctionType* const cType = externType(p.calleeType, p.isVarArgs);
+            llvm::Type* const real = builder.getDoubleTy();
+            if (p.cName == "fma" &&
+                cType == llvm::FunctionType::get(real, {real, real, real}, false)) {
+              // C's fma (`math.fma`): LLVM knows its meaning only as the intrinsic, which is one
+              // instruction where the CPU has it and this same library call where it has not.
+              return builder.CreateIntrinsic(llvm::Intrinsic::fma, {real}, emitArgs(p.args));
+            }
             return checkedCall(llvm::FunctionCallee(externType(p.calleeType, p.isVarArgs),
                                                     externs[p.callee].getCallee()),
                                emitArgs(p.args), span);

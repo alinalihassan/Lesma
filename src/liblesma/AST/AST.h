@@ -17,7 +17,7 @@
 #include "llvm/Support/SMLoc.h"
 #include "llvm/Support/SourceMgr.h"
 
-#include "liblesma/AST/ASTVisitor.h"
+#include "liblesma/AST/ASTForward.h"
 #include "liblesma/Common/DeclarationAttributes.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
 #include "liblesma/Symbol/Value.h"
@@ -87,8 +87,6 @@ public:
   auto operator=(const AST&) -> AST& = delete;
   AST(AST&&) = default;
   auto operator=(AST&&) -> AST& = default;
-  /** Visit this node; returns what the visitor produced for it (null for statements). */
-  virtual auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> = 0;
   [[nodiscard]] virtual auto getKind() const -> ASTKind = 0;
 
   [[nodiscard]] auto getSpan() const -> llvm::SMRange { return loc; }
@@ -100,8 +98,8 @@ public:
 };
 
 /**
- * What every concrete node repeats: its ASTKind (for \c llvm::isa / \c llvm::dyn_cast) and the
- * visitor dispatch. `class If : public Node<If, Statement, ASTKind::If>`.
+ * What every concrete node repeats: its ASTKind (for \c llvm::isa / \c llvm::dyn_cast).
+ * `class If : public Node<If, Statement, ASTKind::If>`.
  */
 template <typename Derived, typename Base, ASTKind Kind>
 class Node : public Base {
@@ -109,9 +107,6 @@ public:
   using Base::Base;
   [[nodiscard]] auto getKind() const -> ASTKind final { return Kind; }
   static auto classof(const AST* node) -> bool { return node->getKind() == Kind; }
-  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> final {
-    return visitor.visit(static_cast<const Derived*>(this));
-  }
 };
 
 /**
@@ -161,9 +156,6 @@ private:
 
 public:
   explicit Expression(llvm::SMRange loc) : AST(loc) {}
-  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
-    return visitor.visit(this);
-  }
 
   [[nodiscard]] auto getLspFlowSensitiveType() const -> Type* { return lspFlowSensitiveType; }
   auto setLspFlowSensitiveType(Type* t) const -> void { lspFlowSensitiveType = t; }
@@ -231,9 +223,6 @@ private:
 
 public:
   explicit Statement(llvm::SMRange loc) : AST(loc) {}
-  auto accept(ASTVisitor& visitor) const -> std::unique_ptr<Value> override {
-    return visitor.visit(this);
-  }
 
   [[nodiscard]] auto getLeadingComments() const -> const std::vector<CommentTrivia>& {
     static const std::vector<CommentTrivia> empty;
@@ -836,7 +825,7 @@ public:
   [[nodiscard]] auto iteratesDictEntries() const -> bool { return dictEntries; }
   auto setIteratesDictEntries(bool value) const -> void { dictEntries = value; }
   /** The iterator's `next()` is awaitable (`__await_next`, a `Channel`): in an async function
-   *  each iteration suspends instead of blocking (Codegen::emitAwaitOperation). */
+   *  each iteration suspends instead of blocking (ProgramLowerer::awaitOperation). */
   [[nodiscard]] auto awaitsNext() const -> bool { return awaitableNext; }
   auto setAwaitsNext(bool value) const -> void { awaitableNext = value; }
   [[nodiscard]] auto getIteratedBuffer() const -> Type* { return iteratedBuffer; }
@@ -891,7 +880,7 @@ class FuncDecl : public Node<FuncDecl, Statement, ASTKind::FuncDecl>, public Dec
   /** A method `@derive(...)` wrote (not warned about when unused). */
   bool writtenByDerive = false;
   /** An `async func` after Parser::lowerAsyncBody: a function returning its task, emitted as a
-   *  coroutine (Codegen::emitCoroutineBegin). */
+   *  coroutine (ir::CoroBeginStmt). */
   bool coroutine = false;
   /** Class body: no implicit `self` (`static func`). */
   bool isStatic = false;
@@ -1125,7 +1114,7 @@ class FuncCall : public Node<FuncCall, Expression, ASTKind::FuncCall> {
   mutable Type* instantiatedCalleeType = nullptr;
   /** `await recv.name(args)` in an async function, where the receiver's class implements the
    *  operation as an awaitable one (`__await_<name>` and `__await_<name>_result`): set by the
-   *  typechecker, lowered to a suspension point by codegen (Codegen::emitAwaitOperation). */
+   *  typechecker, lowered to a suspension point (ProgramLowerer::awaitOperation). */
   mutable bool awaitsOperation = false;
   /** `value.str()` in an instantiation whose type argument is `Display` without declaring a
    *  `str` (a tuple, a union, an enum without one): the text interpolation writes. */

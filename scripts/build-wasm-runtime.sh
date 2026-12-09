@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The C runtime of Lesma's WebAssembly programs: Emscripten's libc, allocator and compiler-rt
 # builtins for 64-bit WebAssembly, in the "standalone" flavour whose only link to the host is WASI. `lesma
-# compile --target wasm` links them with its own LLD (Codegen::linkWasmExecutable), so no
+# compile --target wasm` links them with its own LLD (linkWasmExecutable in Backend/Linker.cpp), so no
 # Emscripten is needed to use the compiler, only to build these once.
 #
 #   scripts/build-wasm-runtime.sh            # install emsdk if needed, build and install

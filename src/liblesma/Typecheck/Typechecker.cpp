@@ -1253,9 +1253,9 @@ auto Typechecker::keepVariableOfFirstPass(Value* declared, Type* type) -> bool {
 auto Typechecker::visitBlockInOwnScope(const Compound* block) -> void {
   // If/else and while bodies share the function's scope (lambdas declared in them are looked up
   // there), so the names a body declares are hidden when it ends: a later block may declare the
-  // same name with another type, and code after the block sees the outer binding again. Codegen
-  // rebinds per block the same way (Codegen::blockRebindings). Codegen looks the bindings up
-  // by name in these scopes too, so run() makes them visible again when checking is done.
+  // same name with another type, and code after the block sees the outer binding again. What
+  // reads these scopes after the check (the language server) finds the bindings by name, so
+  // run() makes them visible again when checking is done.
   blockDeclarations.push_back(BlockDeclarations{.scope = scope});
   auto finish = [this]() -> void {
     BlockDeclarations done = std::move(blockDeclarations.back());
@@ -1789,7 +1789,7 @@ auto Typechecker::visit(const ExternFuncDecl* node) -> void {
     if (param->defaultVal != nullptr) {
       if (nominalParamType != nullptr) {
         // Match codegen: extern params use pointer-to-class; defaults must check against that type
-        // so overload resolution agrees with Codegen::visit(ExternFuncDecl).
+        // so overload resolution agrees with how the function is called.
         defaultType =
             visitExprWithExpectedType(param->defaultVal.get(),
                                       typeAsPtrIfClassForOverload(nominalParamType))

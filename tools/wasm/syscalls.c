@@ -1,6 +1,6 @@
 // Files for Lesma's WebAssembly programs. Emscripten's standalone C library only has the three
 // standard streams: its `open` refuses everything else and it leaves the other path calls
-// undefined. These definitions (linked into every program, see Codegen::linkWasmExecutable)
+// undefined. These definitions (linked into every program, see linkWasmExecutable in Backend/Linker.cpp)
 // take their place and ask the host instead, through four imports of the `lesma` module that
 // tools/wasm/runtime.mjs implements; directories, the working directory and `system` have
 // definitions that fail as a system without them would. Reading, writing, seeking and closing a file then go through

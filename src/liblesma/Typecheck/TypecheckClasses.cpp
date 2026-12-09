@@ -671,7 +671,7 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
   for (FuncDecl* m : node->getMethods()) {
     if (m->getName() == "deinit") {
       // The class's destroy function calls it when the last reference goes away (see
-      // Codegen::emitClassDeinitCalls). Every class in a chain runs its own, so it is not
+      // LlvmTypeLayout::getOrCreateDestroyFn). Every class in a chain runs its own, so it is not
       // virtual and never overrides the base's.
       checkDeinitDeclaration(m);
       continue;

@@ -1332,7 +1332,7 @@ auto Typechecker::getOrCreateSpecializedTraitExistentialType(
   u->setDisplayName(makeSpecializedDisplayName(traitTemplate, genericParamNames, env));
   Type* ptr = cacheType(std::move(u));
   // Codegen reads the trait's arguments from the type (calls through it, see
-  // Codegen::specializedTraitExistentialEnvFor).
+  // what lowering asks through traitWitnessesForLowering).
   TypeUtils::recordSpecialization(ptr, traitTemplate, genericParamNames, env);
   specializedTraitExistentialTypes[keyStr] = ptr;
   specializedTraitExistentialEnv[ptr] = std::move(env);

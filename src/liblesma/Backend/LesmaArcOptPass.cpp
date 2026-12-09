@@ -883,7 +883,7 @@ auto LesmaArcCallOptPass::borrowLoopCarriedReferences(llvm::Function& fn) -> boo
 auto LesmaArcCallOptPass::eliminateLocalArcPairs(llvm::Function& fn) -> bool {
   // `retain(p)` ... `release(p)` in one block with nothing between that can lower a count: the
   // pair changes nothing. Call sites make such pairs around arguments read from fields and
-  // module variables (Codegen::holdArgumentReadFromSharedStorage), needed only when the callee
+  // module variables (a retained `Temporary`, see IR/ArcLower.cpp), needed only when the callee
   // can release.
   bool changed = false;
   llvm::SmallVector<llvm::CallBase*, 16> toErase;
