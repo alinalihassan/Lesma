@@ -50,6 +50,8 @@ struct HoistableBoundsCheck {
   llvm::Value* storageObjPtr = nullptr; // Loop-invariant `list<T>*` (base of `storageLoad` GEP)
   int64_t storageFieldOffset = 0;
   int64_t lenFieldOffset = 0;
+  // The buffer `lenLoad` reads is not known to exist before the loop: the guard tests it.
+  bool guardsNull = false;
 };
 
 static constexpr const char* BOUNDS_VERSIONED_MD = "lesma.bounds.versioned";
@@ -188,6 +190,21 @@ static auto isColdBoundsFailBlock(const llvm::BasicBlock* bb) -> bool {
   return true;
 }
 
+/// A buffer header of no elements, for a guard to read when the loop's own buffer is null.
+static auto emptyBufferHeader(llvm::Module& mod) -> llvm::Constant* {
+  constexpr const char* NAME = "lesma.bounds.empty";
+  if (auto* existing = mod.getNamedGlobal(NAME)) {
+    return existing;
+  }
+  auto* type = llvm::ArrayType::get(llvm::Type::getInt64Ty(mod.getContext()), 3U);
+  auto* header = new llvm::GlobalVariable(mod, type, /*isConstant=*/true,
+                                          llvm::GlobalValue::PrivateLinkage,
+                                          llvm::Constant::getNullValue(type), NAME);
+  header->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  header->setAlignment(llvm::Align(8));
+  return header;
+}
+
 static auto extractBoundsCheck(llvm::Loop& loop, llvm::BasicBlock* eb,
                                llvm::LoopStandardAnalysisResults& lar, llvm::Instruction* guardPt,
                                HoistableBoundsCheck& out) -> bool {
@@ -291,14 +308,12 @@ static auto extractBoundsCheck(llvm::Loop& loop, llvm::BasicBlock* eb,
     if (loop.isLoopInvariant(storageBase)) {
       // `storageBase` is already hoisted; since `ld` is tagged `lesma.list.header`, `storageBase`
       // is a `__buffer<T>` header (always 24 bytes when non-null). Check non-null or deref.
-      bool safeStorage =
-          hasTbaaTagName(llvm::dyn_cast<llvm::LoadInst>(storageBase), "lesma.list.storage") ||
-          llvm::isKnownNonZero(storageBase, sq) ||
-          llvm::isDereferenceableAndAlignedPointer(ld->getPointerOperand(), ld->getType(),
-                                                   ld->getAlign(), sq, /*IgnoreFree=*/true);
-      if (!safeStorage) {
-        return false;
-      }
+      // Otherwise the guard reads the length through a pointer it has tested (`guardsNull`).
+      out.guardsNull =
+          !(hasTbaaTagName(llvm::dyn_cast<llvm::LoadInst>(storageBase), "lesma.list.storage") ||
+            llvm::isKnownNonZero(storageBase, sq) ||
+            llvm::isDereferenceableAndAlignedPointer(ld->getPointerOperand(), ld->getType(),
+                                                     ld->getAlign(), sq, /*IgnoreFree=*/true));
       lenLoad = ld;
       lenFieldOffset = lenOff;
     } else {
@@ -525,6 +540,15 @@ auto LesmaLoopBoundsPass::run(llvm::Loop& loop, llvm::LoopAnalysisManager& /*lam
         int64_t unusedOff = 0;
         storageVal = stripConstByteOffset(c.lenLoad->getPointerOperand(), mod->getDataLayout(),
                                           unusedOff);
+        if (c.guardsNull) {
+          // Nothing says the buffer exists before the loop reads it (argument promotion passes
+          // `list.storage` itself, without what its load knew). A buffer that is not null is a
+          // whole header, so one that is null is read as an empty header instead: its length of
+          // zero fails the guard, and the loop with its checks runs.
+          llvm::Value* exists = builder.CreateIsNotNull(storageVal, "bounds.storage.exists");
+          storageVal = builder.CreateSelect(exists, storageVal, emptyBufferHeader(*mod),
+                                            "bounds.storage.safe");
+        }
       }
       auto lit = hoistedLenByStorage.find(storageVal);
       if (lit != hoistedLenByStorage.end()) {
