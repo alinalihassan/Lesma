@@ -128,6 +128,7 @@ private:
     for (const auto& [path, mod] : modules) {
       if (isPrebuilt(path)) {
         program.isWhole = false;
+        program.prebuiltModules.insert(path);
         // Its object calls what it declares, which this one may never name.
         if (mod.ast != nullptr) {
           for (Statement* stmt : mod.ast->getChildren()) {

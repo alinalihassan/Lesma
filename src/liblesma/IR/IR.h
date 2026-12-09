@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -543,6 +544,8 @@ struct Program {
   /// Nothing outside this program names what it defines (no other object is linked with it but
   /// the runtime): everything but `main` can be private to it.
   bool isWhole = true;
+  /// The modules whose code other objects supply (`LowerOptions::isPrebuilt`), by file.
+  std::unordered_set<std::string> prebuiltModules;
   /// Destroying an object runs only quiet code (`Function::isQuiet`): every `deinit` is.
   bool deinitsAreQuiet = false;
 

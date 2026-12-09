@@ -14,6 +14,7 @@
 #include "liblesma/Backend/ObjectCache.h"
 #include "liblesma/Common/BuildProfile.h"
 #include "liblesma/Driver/AnalysisResult.h"
+#include "liblesma/IR/Effects.h"
 #include "liblesma/IR/IR.h"
 
 namespace lesma {
@@ -76,6 +77,14 @@ private:
   /// of the stdlib modules at \p shippedPaths (their object files), so they inline.
   static auto importShippedDefinitions(llvm::Module& module,
                                        const std::vector<std::string>& shippedPaths) -> void;
+  /// What programs may assume of the functions the object at \p objectPath defines
+  /// (`ir::ShippedEffects`): a file beside it, written when it is built.
+  [[nodiscard]] static auto effectsPath(const std::string& objectPath) -> std::string;
+  /// What is known of the functions of the objects at \p objectPaths.
+  [[nodiscard]] static auto readEffects(const std::vector<std::string>& objectPaths)
+      -> ir::ShippedEffects;
+  static auto writeEffects(const std::string& objectPath, const ir::ShippedEffects& effects)
+      -> void;
   /// The LLVM module of \p program, verified.
   [[nodiscard]] static auto emitVerified(const ir::Program& program, llvm::LLVMContext& context,
                                          const llvm::TargetMachine& machine,

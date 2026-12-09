@@ -11,53 +11,6 @@ namespace lesma::ir {
 
 namespace {
 
-/// Each module holds its own copy of a class it imports, so classes are compared by what they
-/// are, not by address.
-auto isSubclassOrSame(const Type* derived, const Type* base) -> bool {
-  for (const Type* walk = derived; walk != nullptr; walk = walk->getClassSuperclass()) {
-    if (walk == base || walk->isEqual(const_cast<Type*>(base))) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/// In a closed world (`main` present), collects every function \p call can dispatch to across the
-/// program's allocated classes. Returns false when unseen subclasses could exist (e.g. a library
-/// object or a base class declared in a shipped stdlib module).
-auto collectVirtualTargets(const Program& program, const Function& fn, const CallVirtual& call,
-                           llvm::SmallVectorImpl<FuncId>& out) -> bool {
-  if (!program.functionByName.contains("main") || call.receiver == INVALID_ID) {
-    return false;
-  }
-  const Type* const recvClass = TypeUtils::classPointeeOrSelf(fn.exprs[call.receiver].type);
-  if (recvClass == nullptr || !recvClass->is(BaseType::TY_CLASS)) {
-    return false;
-  }
-  if (!program.isWhole) {
-    const std::string& declPath = recvClass->getDeclarationFilePath();
-    for (const Function& other : program.functions) {
-      if (!other.hasBody() && other.home == declPath) {
-        return false;
-      }
-    }
-  }
-  for (const auto& [name, info] : program.classes) {
-    if (!isSubclassOrSame(info.type, recvClass)) {
-      continue;
-    }
-    if (call.vtableSlot >= info.vtable.size()) {
-      return false;
-    }
-    auto found = program.functionByName.find(info.vtable[call.vtableSlot]);
-    if (found == program.functionByName.end()) {
-      return false;
-    }
-    out.push_back(found->second);
-  }
-  return !out.empty();
-}
-
 /// Finds a program's quiet functions: those that fail no rule themselves, and call only quiet
 /// functions. Every function starts quiet; one that breaks a rule takes its callers with it.
 class QuietFunctionFinder {
@@ -92,7 +45,7 @@ public:
           }
         } else if (const auto* vcall = std::get_if<CallVirtual>(&expr.payload)) {
           llvm::SmallVector<FuncId, 4> targets;
-          if (collectVirtualTargets(program, fn, *vcall, targets)) {
+          if (virtualTargets(program, fn, *vcall, targets)) {
             for (FuncId target : targets) {
               callers[target].push_back(id);
             }
@@ -142,6 +95,100 @@ public:
         }
       }
       propagateNoisy();
+    }
+  }
+
+  /// Each module holds its own copy of a class it imports, so classes are compared by what they
+  /// are, not by address.
+  static auto isSubclassOrSame(const Type* derived, const Type* base) -> bool {
+    for (const Type* walk = derived; walk != nullptr; walk = walk->getClassSuperclass()) {
+      if (walk == base || walk->isEqual(const_cast<Type*>(base))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Every function \p call can reach, in a program (which creates every object of its classes):
+  /// the method in the call's slot of each class the program creates that is the receiver's class
+  /// or one of its subclasses. False when a class this object never sees could be the receiver's.
+  static auto virtualTargets(const Program& program, const Function& fn, const CallVirtual& call,
+                             llvm::SmallVectorImpl<FuncId>& out) -> bool {
+    if (!program.functionByName.contains("main") || call.receiver == INVALID_ID) {
+      return false;
+    }
+    const Type* const recvClass = TypeUtils::classPointeeOrSelf(fn.exprs[call.receiver].type);
+    if (recvClass == nullptr || !recvClass->is(BaseType::TY_CLASS)) {
+      return false;
+    }
+    // A class of a module another object supplies may have subclasses only that object creates.
+    if (program.prebuiltModules.contains(recvClass->getDeclarationFilePath())) {
+      return false;
+    }
+    for (const auto& [name, info] : program.classes) {
+      if (!isSubclassOrSame(info.type, recvClass)) {
+        continue;
+      }
+      if (call.vtableSlot >= info.vtable.size()) {
+        return false;
+      }
+      auto found = program.functionByName.find(info.vtable[call.vtableSlot]);
+      if (found == program.functionByName.end()) {
+        return false;
+      }
+      out.push_back(found->second);
+    }
+    return !out.empty();
+  }
+
+  /// Makes a virtual call direct when every class it can reach has the same method in its slot
+  /// (a method no subclass overrides): LLVM can inline it, and the rules here see its callee.
+  static auto devirtualize(Program& program) -> void {
+    if (!program.functionByName.contains("main")) {
+      return;
+    }
+    for (Function& fn : program.functions) {
+      if (!fn.hasBody()) {
+        continue;
+      }
+      std::size_t const exprCount = fn.exprs.size();
+      for (ExprId eid = 0; eid < exprCount; ++eid) {
+        const auto* vcallPtr = std::get_if<CallVirtual>(&fn.exprs[eid].payload);
+        if (vcallPtr == nullptr) {
+          continue;
+        }
+        llvm::SmallVector<FuncId, 4> targets;
+        if (!virtualTargets(program, fn, *vcallPtr, targets)) {
+          continue;
+        }
+        FuncId const uniqueTarget = targets.front();
+        bool const monomorphic = std::ranges::all_of(
+            targets, [uniqueTarget](FuncId t) { return t == uniqueTarget; });
+        if (!monomorphic) {
+          continue;
+        }
+        const Function& targetFn = program.functions[uniqueTarget];
+        if (targetFn.takesClosureEnv || targetFn.isVarArgs ||
+            targetFn.paramCount != 1U + vcallPtr->args.size()) {
+          continue;
+        }
+        CallVirtual const vcall = *vcallPtr;
+        ExprId receiver = vcall.receiver;
+        if (targetFn.locals[0].type != nullptr &&
+            fn.exprs[receiver].type != targetFn.locals[0].type) {
+          llvm::SMRange const span = fn.exprs[receiver].span;
+          receiver = fn.addExpr(Expr{.type = targetFn.locals[0].type,
+                                     .span = span,
+                                     .ownership = fn.exprs[receiver].ownership,
+                                     .payload = Cast{.kind = CastKind::PtrToPtr, .value = receiver}});
+        }
+        CallDirect direct;
+        direct.callee = targetFn.mangledName;
+        direct.calleeType = vcall.calleeType;
+        direct.args.push_back(receiver);
+        direct.args.append(vcall.args.begin(), vcall.args.end());
+        fn.exprs[eid].payload = std::move(direct);
+      }
     }
   }
 
@@ -199,7 +246,7 @@ private:
         // Checked through caller edges.
       } else if (const auto* vcall = std::get_if<CallVirtual>(&expr.payload)) {
         llvm::SmallVector<FuncId, 4> targets;
-        if (!collectVirtualTargets(program, fn, *vcall, targets)) {
+        if (!virtualTargets(program, fn, *vcall, targets)) {
           return false;
         }
       } else if (!isQuietOperation(program, fn, id)) {
@@ -237,58 +284,6 @@ private:
         expr.payload);
   }
 };
-
-/// Rewrites monomorphic closed-world virtual calls (every reachable subclass vtable slot points
-/// to the same function, e.g. unoverridden base methods) into direct calls so LLVM can inline them
-/// and IR passes can analyze them directly.
-auto devirtualizeClosedWorldCalls(Program& program) -> void {
-  if (!program.functionByName.contains("main")) {
-    return;
-  }
-  for (Function& fn : program.functions) {
-    if (!fn.hasBody()) {
-      continue;
-    }
-    std::size_t const exprCount = fn.exprs.size();
-    for (ExprId eid = 0; eid < exprCount; ++eid) {
-      const auto* vcallPtr = std::get_if<CallVirtual>(&fn.exprs[eid].payload);
-      if (vcallPtr == nullptr) {
-        continue;
-      }
-      llvm::SmallVector<FuncId, 4> targets;
-      if (!collectVirtualTargets(program, fn, *vcallPtr, targets)) {
-        continue;
-      }
-      FuncId const uniqueTarget = targets.front();
-      bool const monomorphic = std::ranges::all_of(
-          targets, [uniqueTarget](FuncId t) { return t == uniqueTarget; });
-      if (!monomorphic) {
-        continue;
-      }
-      const Function& targetFn = program.functions[uniqueTarget];
-      if (targetFn.takesClosureEnv || targetFn.isVarArgs ||
-          targetFn.paramCount != 1U + vcallPtr->args.size()) {
-        continue;
-      }
-      CallVirtual const vcall = *vcallPtr;
-      ExprId receiver = vcall.receiver;
-      if (targetFn.locals[0].type != nullptr &&
-          fn.exprs[receiver].type != targetFn.locals[0].type) {
-        llvm::SMRange const span = fn.exprs[receiver].span;
-        receiver = fn.addExpr(Expr{.type = targetFn.locals[0].type,
-                                   .span = span,
-                                   .ownership = fn.exprs[receiver].ownership,
-                                   .payload = Cast{.kind = CastKind::PtrToPtr, .value = receiver}});
-      }
-      CallDirect direct;
-      direct.callee = targetFn.mangledName;
-      direct.calleeType = vcall.calleeType;
-      direct.args.push_back(receiver);
-      direct.args.append(vcall.args.begin(), vcall.args.end());
-      fn.exprs[eid].payload = std::move(direct);
-    }
-  }
-}
 
 } // namespace
 
@@ -337,7 +332,7 @@ auto isQuietOperation(const Program& program, const Function& fn, ExprId id) -> 
   }
   if (const auto* vcall = std::get_if<CallVirtual>(&expr.payload)) {
     llvm::SmallVector<FuncId, 4> targets;
-    if (!collectVirtualTargets(program, fn, *vcall, targets)) {
+    if (!QuietFunctionFinder::virtualTargets(program, fn, *vcall, targets)) {
       return false;
     }
     return std::ranges::all_of(targets, [&](FuncId target) {
@@ -363,7 +358,7 @@ auto isQuietExpression(const Program& program, const Function& fn, ExprId id) ->
 }
 
 auto findQuietFunctions(Program& program, const ShippedEffects& shipped) -> void {
-  devirtualizeClosedWorldCalls(program);
+  QuietFunctionFinder::devirtualize(program);
   QuietFunctionFinder(program, shipped).run();
 }
 

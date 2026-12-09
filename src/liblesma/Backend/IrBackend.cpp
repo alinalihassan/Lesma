@@ -27,32 +27,30 @@
 
 namespace lesma::backend {
 
-namespace {
-
-auto effectsSidecarPath(const std::string& objectPath) -> std::string {
+auto IrBackend::effectsPath(const std::string& objectPath) -> std::string {
   return objectPath + ".fx";
 }
 
-auto readShippedEffects(const std::vector<std::string>& objectPaths) -> ir::ShippedEffects {
+auto IrBackend::readEffects(const std::vector<std::string>& objectPaths) -> ir::ShippedEffects {
   ir::ShippedEffects effects;
   for (const std::string& objectPath : objectPaths) {
-    auto file = llvm::MemoryBuffer::getFile(effectsSidecarPath(objectPath));
-    if (file) {
+    // Without the file nothing is known of the object's functions, which is always right.
+    if (auto file = llvm::MemoryBuffer::getFile(effectsPath(objectPath))) {
       effects.parse((*file)->getBuffer());
     }
   }
   return effects;
 }
 
-auto writeShippedEffects(const std::string& objectPath, const ir::ShippedEffects& effects) -> void {
+auto IrBackend::writeEffects(const std::string& objectPath, const ir::ShippedEffects& effects)
+    -> void {
   std::error_code error;
-  llvm::raw_fd_ostream out(effectsSidecarPath(objectPath), error);
-  if (!error) {
-    out << effects.str();
+  llvm::raw_fd_ostream out(effectsPath(objectPath), error);
+  if (error) {
+    throw CodegenError({}, "Cannot write {}: {}", effectsPath(objectPath), error.message());
   }
+  out << effects.str();
 }
-
-} // namespace
 
 auto IrBackend::stdlibObjectPath(const std::string& dir, const std::string& modulePath,
                                  const AnalysisResult& analysis,
@@ -214,7 +212,7 @@ auto IrBackend::compileProgram(const AnalysisResult& analysis, const IrCompileOp
     for (const auto& [path, module] : *shipped) {
       shippedPaths.push_back(module.path);
     }
-    shippedEffects = readShippedEffects(shippedPaths);
+    shippedEffects = readEffects(shippedPaths);
   }
   ir::Program prog = timer.measureFile("Lowering", analysis.mainFilePath, [&] {
     ir::Program lowered = ir::lowerProgram(analysis, lowering);
@@ -347,7 +345,7 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
       }
     }
   }
-  ir::ShippedEffects const otherEffects = readShippedEffects(otherStdlibPaths);
+  ir::ShippedEffects const otherEffects = readEffects(otherStdlibPaths);
   ir::Program program = ir::lowerProgram(analysis, lowering);
   ir::findQuietFunctions(program, otherEffects);
   ir::lowerArcProgram(program);
@@ -362,7 +360,7 @@ auto IrBackend::buildStdlibObject(const AnalysisResult& analysis, const std::str
   }
   runOptimizationPipeline(*module, *tm, profile);
   std::string const path = stdlibObjectPath(dir, modulePath, analysis, *tm, profile);
-  writeShippedEffects(path, ir::shippedEffectsOf(program));
+  writeEffects(path, ir::shippedEffectsOf(program));
   if (profile == BuildProfile::Release) {
     // What programs read small functions from, to inline them.
     std::error_code error;
