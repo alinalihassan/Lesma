@@ -4,6 +4,7 @@ import type { Route } from './+types/playground';
 import { HomeLayout } from 'fumadocs-ui/layouts/home';
 import { HomeSiteHeader } from '@/components/site-header';
 import { baseOptions } from '@/lib/layout.shared';
+import client from '@/playground/services/api/singleton';
 
 const PlaygroundRoot = lazy(async () => {
   const { disableIndexedDbIfBroken } = await import('@/lib/indexed-db-preflight');
@@ -39,6 +40,8 @@ export default function PlaygroundRoute() {
   // page has hydrated.
   const [inBrowser, setInBrowser] = useState(false);
   useEffect(() => setInBrowser(true), []);
+  // Whoever opens the playground is about to run something: load the compiler meanwhile.
+  useEffect(() => client.warmUp(), []);
 
   return (
     <HomeLayout {...baseOptions()} slots={{ header: HomeSiteHeader }}>

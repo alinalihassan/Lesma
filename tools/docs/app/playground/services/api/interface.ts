@@ -18,4 +18,6 @@ export interface IAPIClient {
     options?: RunRequestOptions,
     onEvent?: RunEventListener,
   ) => Promise<RunResponse>
+  /** Load the compiler now: call when a run is likely soon, so it does not wait for that. */
+  warmUp: () => void
 }

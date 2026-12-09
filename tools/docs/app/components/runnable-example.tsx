@@ -13,7 +13,7 @@ const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '');
 
 /**
  * A code block with a Run button: the program is compiled and run in the page (the compiler is a
- * WebAssembly module, loaded on the first run) and its output appears under the code. Every
+ * WebAssembly module, loaded when the pointer reaches a Run button) and its output appears under the code. Every
  * ```les block in the docs is wrapped in one (lib/rehype-runnable-examples.ts).
  */
 export function RunnableExample({ code, children }: { code: string; children: ReactNode }) {
@@ -69,6 +69,9 @@ export function RunnableExample({ code, children }: { code: string; children: Re
         <button
           type="button"
           onClick={start}
+          // The compiler is loaded while the pointer travels to the click.
+          onPointerEnter={() => client.warmUp()}
+          onFocus={() => client.warmUp()}
           disabled={running}
           className={cn(
             'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',

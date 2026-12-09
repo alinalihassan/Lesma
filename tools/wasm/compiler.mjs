@@ -18,6 +18,9 @@ const WORK_DIR = '/work';
  *   default: beside this module
  * @param {(name: string) => Promise<Uint8Array>} [options.read]  how to read one of those files;
  *   default: fetch from baseUrl
+ * @param {boolean} [options.eagerSysroot]  read the compiler's virtual disk now, beside the
+ *   compiler itself, instead of when something is first compiled (the language server needs
+ *   none of it)
  * @returns {Promise<Compiler>}
  */
 export async function loadCompiler(options = {}) {
@@ -26,32 +29,90 @@ export async function loadCompiler(options = {}) {
   // yesterday's lesma.wasm beside today's sysroot fails every compile. The (small) index is
   // always asked for again and names the build; the rest is fetched under that name, so a
   // cached copy is used exactly as long as it belongs to the same build.
-  const fetchFile = async (name, init) => {
+  const request = async (name, init) => {
     const response = await fetch(new URL(name, baseUrl), init);
     if (!response.ok) {
       throw new Error(`Could not load ${name}: ${response.status}`);
     }
-    return new Uint8Array(await response.arrayBuffer());
+    return response;
   };
+  const fetchFile = async (name, init) => new Uint8Array(await (await request(name, init)).arrayBuffer());
   const read = options.read ?? ((name) => fetchFile(name, { cache: 'no-cache' }));
   const manifest = JSON.parse(new TextDecoder().decode(await read('lesma-sysroot.json')));
   const version = manifest.build ? `?v=${manifest.build}` : '';
   const readBuild = options.read ?? ((name) => fetchFile(`${name}${version}`));
   // The index names the compiler file: `lesma.wasm.gz` (gzipped) since the sysroot recorded it.
   const compiler = manifest.compiler ?? 'lesma.wasm';
-  const [{ default: createLesma }, binary] = await Promise.all([
+  // Fetched files are compiled as they arrive (and are unpacked), not after the last byte.
+  const compiled = options.read
+    ? options.read(compiler).then(gunzip).then((binary) => WebAssembly.compile(binary))
+    : request(`${compiler}${version}`).then(compileStreaming);
+  // Read when something is first compiled, unless asked for now.
+  let sysrootFiles;
+  const sysroot = () =>
+    (sysrootFiles ??= readBuild('lesma-sysroot.bin').then((data) =>
+      manifest.files.map(({ path, offset, size }) => ({
+        path,
+        bytes: data.subarray(offset, offset + size),
+      })),
+    ));
+  if (options.eagerSysroot) {
+    sysroot().catch(() => {}); // reported by the compile that needs it
+  }
+  const [{ default: createLesma }, module] = await Promise.all([
     import(/* @vite-ignore */ new URL(`lesma.js${version}`, baseUrl).href),
-    readBuild(compiler).then(gunzip),
+    compiled,
   ]);
-  // Read when something is first compiled: the language server needs none of it.
-  const sysroot = async () => {
-    const data = await readBuild('lesma-sysroot.bin');
-    return manifest.files.map(({ path, offset, size }) => ({
-      path,
-      bytes: data.subarray(offset, offset + size),
-    }));
-  };
-  return new Compiler(createLesma, await WebAssembly.compile(binary), sysroot);
+  return new Compiler(createLesma, module, sysroot);
+}
+
+/**
+ * Compiles `lesma.wasm` from a response while it downloads, unpacking it on the way when it is
+ * still gzipped (`lesma.wasm.gz`).
+ */
+async function compileStreaming(response) {
+  if (!response.body || typeof WebAssembly.compileStreaming !== 'function') {
+    return WebAssembly.compile(await gunzip(new Uint8Array(await response.arrayBuffer())));
+  }
+  // A server may have said `Content-Encoding: gzip` for a `.gz` file (Vite's dev server does),
+  // and then the browser has unpacked it already: look at the first bytes.
+  const reader = response.body.getReader();
+  let head = new Uint8Array(0);
+  let ended = false;
+  while (head.length < 2 && !ended) {
+    const { done, value } = await reader.read();
+    ended = done;
+    if (value) {
+      const joined = new Uint8Array(head.length + value.length);
+      joined.set(head);
+      joined.set(value, head.length);
+      head = joined;
+    }
+  }
+  const bytes = new ReadableStream({
+    start(controller) {
+      controller.enqueue(head);
+      if (ended) {
+        controller.close();
+      }
+    },
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+      } else {
+        controller.enqueue(value);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  const gzipped = head[0] === 0x1f && head[1] === 0x8b;
+  const wasm = gzipped ? bytes.pipeThrough(new DecompressionStream('gzip')) : bytes;
+  return WebAssembly.compileStreaming(
+    new Response(wasm, { headers: { 'Content-Type': 'application/wasm' } }),
+  );
 }
 
 /** Unpacks `lesma.wasm.gz`; bytes that are not gzip are returned as they are. */

@@ -4,6 +4,7 @@
 //
 //   to the worker:   { id, type: 'run', files: { 'main.les': '...' }, debug?: string[], timer?: boolean,
 //                      release?: boolean }
+//                    { type: 'warm' }   load the compiler now, so the first run does not wait for it
 //   from the worker: { id, type: 'output', kind: 'stdout' | 'stderr', text }   (any number, in order)
 //                    { id, type: 'done', exitCode }
 //                    { id, type: 'unavailable', reason }   the compiler's files could not be loaded
@@ -18,6 +19,35 @@ const version = new URL(import.meta.url).search;
 const modules = Promise.all([import(`./compiler.mjs${version}`), import(`./runtime.mjs${version}`)]);
 
 let compiler;
+
+/** The compiler, loaded once: its files are read and compiled side by side. */
+function load() {
+  compiler ??= modules.then(([{ loadCompiler }]) => loadCompiler({ eagerSysroot: true }));
+  // A failed load is tried again by the next message.
+  compiler.catch(() => {
+    compiler = undefined;
+  });
+  return compiler;
+}
+
+let warm;
+
+/**
+ * Does now what the first run would otherwise wait for: load the compiler, then compile and run
+ * a one-line program twice. The engine compiles the compiler's own code as it is first used,
+ * and it took two programs until one took as long as every later one (about 125, 85, then
+ * 30 ms).
+ */
+async function warmUp() {
+  const [, { runProgram }] = await modules;
+  const loaded = await load();
+  for (let round = 0; round < 2; round++) {
+    const { ok, wasm } = await loaded.compile('print("")');
+    if (ok) {
+      await runProgram(wasm, { stdout: () => {}, stderr: () => {} });
+    }
+  }
+}
 
 /** The entry file of a workspace: `main.les`, else the first `.les` file by name. */
 function entryOf(files) {
@@ -60,10 +90,10 @@ class OutputBatcher {
 async function run({ id, files, debug = [], timer = false, release = false }) {
   let runProgram;
   let MemoryFiles;
+  let loaded;
   try {
-    const [{ loadCompiler }, runtime] = await modules;
-    ({ runProgram, MemoryFiles } = runtime);
-    compiler ??= await loadCompiler();
+    ({ runProgram, MemoryFiles } = (await modules)[1]);
+    loaded = await load();
   } catch (error) {
     self.postMessage({ id, type: 'unavailable', reason: String(error?.message ?? error) });
     return;
@@ -76,7 +106,7 @@ async function run({ id, files, debug = [], timer = false, release = false }) {
   }
   const { [entry]: source, ...others } = files;
   const flags = [...(debug.length > 0 ? ['-d', ...debug] : []), ...(timer ? ['-t'] : [])];
-  const { ok, wasm, output } = await compiler.compile(source, { files: others, name: entry, flags, release });
+  const { ok, wasm, output } = await loaded.compile(source, { files: others, name: entry, flags, release });
   if (output) {
     self.postMessage({ id, type: 'output', kind: 'stderr', text: `${output}\n` });
   }
@@ -106,6 +136,11 @@ async function run({ id, files, debug = [], timer = false, release = false }) {
 }
 
 self.onmessage = ({ data }) => {
+  if (data?.type === 'warm') {
+    // Failures are the first run's to report.
+    warm ??= warmUp().catch(() => {});
+    return;
+  }
   if (data?.type === 'run') {
     run(data).catch((error) => {
       self.postMessage({ id: data.id, type: 'output', kind: 'stderr', text: `${error?.stack ?? error}\n` });

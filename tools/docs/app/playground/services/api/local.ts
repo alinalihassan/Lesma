@@ -99,6 +99,17 @@ export class LocalClient implements IAPIClient {
     })
   }
 
+  /**
+   * Starts the worker and has it load the compiler (about 10 MB, then kept by the browser's
+   * cache), so the first run is as quick as the following ones. Does nothing once a worker is up.
+   */
+  warmUp(): void {
+    if (this.worker !== null || typeof Worker === 'undefined' || !supportsPrograms()) {
+      return
+    }
+    this.start().postMessage({ type: 'warm' })
+  }
+
   private start(): Worker {
     // The worker script is small and may change with any build of the site: never from cache.
     this.worker = new Worker(`${COMPILER_DIR}playground-worker.mjs?v=${Date.now()}`, { type: 'module' })
