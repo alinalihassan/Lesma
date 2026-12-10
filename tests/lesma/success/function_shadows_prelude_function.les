@@ -1,0 +1,11 @@
+// A module's own function with a prelude function's name and parameters shadows it; a Lesma
+// function may wrap the `func extern` of its own name (math's `ceil`).
+import math
+
+func chr(byte: int) -> str {
+  return "mine"
+}
+
+if chr(65) != "mine" or math.ceil(1.5) != 2.0 {
+  exit(1)
+}

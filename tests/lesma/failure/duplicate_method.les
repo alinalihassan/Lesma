@@ -1,0 +1,14 @@
+// Two methods of one class with the same name and parameters.
+class Counter {
+  var n: int
+
+  func new() {
+    self.n = 0
+  }
+  func get() -> int {
+    return self.n
+  }
+  func get() -> int {
+    return self.n + 1
+  }
+}

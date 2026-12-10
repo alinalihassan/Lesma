@@ -1,0 +1,12 @@
+// Bounds do not tell two functions apart either: `label<T: Named>` would replace `label<T>`.
+trait Named {
+  func name() -> str
+}
+
+func label<T>(x: T) -> str {
+  return "unnamed"
+}
+
+func label<T: Named>(x: T) -> str {
+  return x.name()
+}

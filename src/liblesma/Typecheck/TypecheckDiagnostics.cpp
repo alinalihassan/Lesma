@@ -405,6 +405,36 @@ auto Typechecker::variadicElementType(Type* fnType) -> Type* {
              : nullptr;
 }
 
+auto Typechecker::rejectDuplicateFunction(const FuncDecl* node, Type* declared, Value* existing,
+                                          SymbolTable* insertScope) -> void {
+  // Only one declaration may stand for a name and its parameters in a scope: otherwise the later
+  // one silently took the earlier one's place (overloads that differ only in their bounds, too:
+  // bounds are not part of a function's identity). One in an enclosing scope (the prelude's) is
+  // shadowed instead, and a `func extern` is what a Lesma function of its name and parameters
+  // wraps (math's `ceil(x: float)` calls C's `ceil`).
+  if (existing == nullptr || existing->getFunctionDeclaration() == nullptr ||
+      existing->getFunctionDeclaration() == node || !insertScope->declares(existing)) {
+    return;
+  }
+  std::string const signature = describeCallSignature(node->getName(), existing->getType());
+  Type* const owner = existing->getMemberDeclaredInClass();
+  std::string const what = owner != nullptr
+                               ? fmt::format("{}.{}", templateOrSelf(owner)->toString(), signature)
+                               : signature;
+  Type* const earlier = existing->getType();
+  bool const differsInBounds =
+      earlier->getGenericParamTraitBounds() != declared->getGenericParamTraitBounds();
+  Type* const earlierResult = earlier->getReturnType();
+  Type* const result = declared->getReturnType();
+  bool const differsInResult = (earlierResult == nullptr) != (result == nullptr) ||
+                               (result != nullptr && !result->isEqual(earlierResult));
+  throw TypeCheckError(node->getNameSpan(), "Duplicate {} definition: {}{}",
+                       owner != nullptr ? "method" : "function", what,
+                       differsInBounds   ? " (functions are not told apart by their bounds)"
+                       : differsInResult ? " (functions are not told apart by their results)"
+                                         : "");
+}
+
 auto Typechecker::describeCallSignature(const std::string& name, Type* fnType) -> std::string {
   std::string out = name + "(";
   bool first = true;
