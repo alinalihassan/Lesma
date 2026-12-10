@@ -649,7 +649,12 @@ private:
     case BaseType::TY_BOOL:
       return "bool";
     case BaseType::TY_PTR:
-      return elementType != nullptr ? "*" + elementType->toString() : "*";
+      if (elementType == nullptr) {
+        return "Pointer";
+      }
+      // A raw pointer is written `Pointer<T>`; `*C` is how an object of class `C` is passed.
+      return isRawPointer() ? "Pointer<" + elementType->toString() + ">"
+                            : "*" + elementType->toString();
     case BaseType::TY_INOUT: {
       // An object is passed by pointer, which the source does not spell (`inout Doc`).
       Type const* spelled = elementType;

@@ -18,6 +18,7 @@ enum class IntrinsicId : std::uint8_t {
   CstrWordAt,
   CstrWordSet,
   CstrOffset,
+  PtrOffset, // `p[i]` on a `Pointer<T>`: the address of the i-th `T` from `p` (typeArgs: T)
 
   // Polymorphic __buffer<T> primitives
   BufferNew,
@@ -127,13 +128,14 @@ namespace detail {
 using P = IntrinsicParamKind;
 using R = IntrinsicReturnKind;
 
-inline constexpr std::array<IntrinsicSpec, 58> INTRINSIC_SPECS = {{
+inline constexpr std::array<IntrinsicSpec, 59> INTRINSIC_SPECS = {{
     // Raw pointer / cstr
     {"__cstr_byte_at", IntrinsicId::CstrByteAt, 2, {P::Cstr, P::Int}, R::UInt8},
     {"__cstr_byte_set", IntrinsicId::CstrByteSet, 3, {P::Cstr, P::Int, P::Int8}, R::Void},
     {"__cstr_word_at", IntrinsicId::CstrWordAt, 2, {P::Cstr, P::Int}, R::UInt64},
     {"__cstr_word_set", IntrinsicId::CstrWordSet, 3, {P::Cstr, P::Int, P::Int64}, R::Void},
     {"__cstr_offset", IntrinsicId::CstrOffset, 2, {P::Cstr, P::Int}, R::Cstr},
+    {"__ptr_offset", IntrinsicId::PtrOffset, 2, {P::Ptr, P::Int}, R::Custom},
 
     // Polymorphic __buffer<T>
     {"__buffer_new", IntrinsicId::BufferNew, 0, {}, R::Custom},

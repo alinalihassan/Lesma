@@ -9,9 +9,9 @@ func extern __lesma_arg(index: int) -> cstr
 
 func extern scanf(fmt: cstr, ...) -> int32
 
-export func extern calloc(count: int, size: int) -> *int8
+export func extern calloc(count: int, size: int) -> Pointer<int8>
 
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
 func extern free(ptr: cstr)
 
@@ -22,7 +22,7 @@ func extern atoll(s: cstr) -> int
 // atof(s) is strtod(s, NULL); strtod itself takes an end pointer it writes through.
 func extern atof(s: cstr) -> float
 
-func extern strtod(s: cstr, end: *int) -> float
+func extern strtod(s: cstr, end: Pointer<int>) -> float
 
 // C's `int` is 32 bits: a function returning one is declared `-> int32`, not `-> int`. Read as a
 // 64-bit int, a negative result (strcmp's "less", -1 for an error) is garbage on x86-64, where
@@ -36,21 +36,21 @@ func extern time(timer: int) -> int
 
 func extern memcmp(a: cstr, b: cstr, n: int) -> int32
 
-func extern memmem(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> *int8
+func extern memmem(hay: cstr, hayLen: int, needle: cstr, needleLen: int) -> Pointer<int8>
 
 func extern memcpy(dest: cstr, src: cstr, n: int) -> cstr
 
-func extern fopen(path: cstr, mode: cstr) -> *int8
+func extern fopen(path: cstr, mode: cstr) -> Pointer<int8>
 
-func extern fclose(stream: *int8) -> int32
+func extern fclose(stream: Pointer<int8>) -> int32
 
-func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+func extern fread(dest: cstr, size: int, count: int, stream: Pointer<int8>) -> int
 
-func extern fseek(stream: *int8, offset: int, whence: int) -> int32
+func extern fseek(stream: Pointer<int8>, offset: int, whence: int) -> int32
 
-func extern ftell(stream: *int8) -> int
+func extern ftell(stream: Pointer<int8>) -> int
 
-func extern fwrite(src: cstr, size: int, count: int, stream: *int8) -> int
+func extern fwrite(src: cstr, size: int, count: int, stream: Pointer<int8>) -> int
 
 func extern remove(path: cstr) -> int32
 
@@ -1938,7 +1938,7 @@ export class file {
     self.path = path
   }
   func text() -> str? {
-    var fp: *int8 = fopen(self.path.cstr(), "rb")
+    var fp: Pointer<int8> = fopen(self.path.cstr(), "rb")
     if fp == 0 {
       return null
     }
@@ -1967,7 +1967,7 @@ export class file {
     return result
   }
   static func write(path: str, data: str) {
-    var fp: *int8 = fopen(path.cstr(), "wb")
+    var fp: Pointer<int8> = fopen(path.cstr(), "wb")
     if fp == 0 {
       return
     }
@@ -1981,13 +1981,13 @@ export class file {
     if path == src.path {
       return
     }
-    var in_fp: *int8 = fopen(src.path.cstr(), "rb")
+    var in_fp: Pointer<int8> = fopen(src.path.cstr(), "rb")
     if in_fp == 0 {
       return
     }
     let temp_path: str = path + ".tmp.${time(0)}.${rand()}"
     remove(temp_path.cstr())
-    var out_fp: *int8 = fopen(temp_path.cstr(), "wb")
+    var out_fp: Pointer<int8> = fopen(temp_path.cstr(), "wb")
     if out_fp == 0 {
       fclose(in_fp)
       return

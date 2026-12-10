@@ -8,15 +8,15 @@
 import platform
 from platform import OS
 
-func extern getenv(name: cstr) -> *int8
+func extern getenv(name: cstr) -> Pointer<int8>
 
 func extern dprintf(fd: int, fmt: cstr, ...) -> int32
 
-func extern fflush(stream: *int8) -> int32
+func extern fflush(stream: Pointer<int8>) -> int32
 
-func extern clock_gettime(clockId: int32, ts: *int8) -> int32
+func extern clock_gettime(clockId: int32, ts: Pointer<int8>) -> int32
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
 // A registered test: `kind` is 0 to run it, 1 for `@test.skip` and 2 for `@test.todo`.
 class TestCase {
@@ -44,7 +44,7 @@ func countCheck() {
 // Writes one event for `lesma test`, which reads them from the program's output: the fields
 // between SOH "lesma-test" and RS, each after a US. Whatever the test printed before goes first.
 func emit(fields: list<str>) {
-  fflush(0 as *int8)
+  fflush(0 as Pointer<int8>)
   var text = ""
   text += chr(1)
   text += "lesma-test"
@@ -74,10 +74,10 @@ func monotonicNanos() -> int {
   }
   let ts = calloc(16, 1)
   clock_gettime(clock, ts)
-  let seconds: int = *(ts as *int)
-  var nanos: int = *(((ts as int) + 8) as *int)
+  let seconds: int = (ts as Pointer<int>).pointee
+  var nanos: int = (((ts as int) + 8) as Pointer<int>).pointee
   if platform.pointerSize == 4 {
-    nanos = *(((ts as int) + 8) as *int32) as int
+    nanos = (((ts as int) + 8) as Pointer<int32>).pointee as int
   }
   free(ts)
   return seconds * 1000000000 + nanos
@@ -132,7 +132,7 @@ export func fail(message: str, location: str = __caller_location()) {
   if running {
     emit(["fail", message, location, "${checks}", "${monotonicNanos() - started}"])
   } else {
-    fflush(0 as *int8)
+    fflush(0 as Pointer<int8>)
     let text = "${location}: ${message}\n"
     dprintf(2, "%s", text.cstr())
   }

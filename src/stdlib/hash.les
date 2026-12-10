@@ -3,7 +3,7 @@
 // Digests come back as lowercase hex (`hexDigest`) or as a string of their raw bytes
 // (`digest`). Input is a `str`, whose bytes may be any bytes. The hashers buffer at most one
 // block, so `update` can be fed a large input piece by piece.
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
 func extern free(ptr: cstr)
 

@@ -5,13 +5,13 @@
 // may differ between C libraries.
 // Fills a buffer of at most 256 bytes from the operating system's random source (macOS, glibc
 // 2.25+, and WASI's random_get under WebAssembly).
-func extern getentropy(buffer: *int8, length: int) -> int32
+func extern getentropy(buffer: Pointer<int8>, length: int) -> int32
 
 func extern time(timer: int) -> int
 
 func extern getpid() -> int32
 
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
 func extern free(ptr: cstr)
 
@@ -227,7 +227,7 @@ export class Random {
 // Reads a seed from the operating system; falls back to the time and process id where it fails.
 func entropySeed() -> int {
   var seed: int = 0
-  if getentropy(&seed as *int8, 8) == 0 as int32 {
+  if getentropy(&seed as Pointer<int8>, 8) == 0 as int32 {
     return seed
   }
   return time(0) * 1000003 + getpid() as int

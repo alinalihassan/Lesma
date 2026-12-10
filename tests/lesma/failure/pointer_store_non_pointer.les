@@ -1,3 +1,5 @@
-// `*` on the left of `=` needs a raw pointer.
+// `.pointee` on the left of `=` needs a pointer.
 var n = 1
-*n = 2
+unsafe {
+  n.pointee = 2
+}

@@ -187,8 +187,12 @@ class Typechecker final {
     std::unordered_map<std::string, Type*> genericTypes;
     std::unordered_map<std::string, std::vector<std::string>> traitBounds;
     std::unordered_map<std::string, Type*> boundTypeParameters;
+    unsigned unsafeDepth = 0;
   };
   std::unordered_map<const LambdaExpr*, GenericLambdaContext> genericLambdaContexts;
+  /** How many `unsafe { ... }` blocks enclose the code being checked (lambdas included, not a
+   *  function's body checked from inside one). */
+  unsigned unsafeDepth = 0;
   /** The generic lambda checkLambdaInstantiation is checking as a concrete one. */
   const LambdaExpr* instantiatingLambda = nullptr;
   /** The instantiations checked so far (no scope owns them). */
@@ -1036,6 +1040,20 @@ class Typechecker final {
                                       std::vector<Type*>& argTypes,
                                       const std::unordered_map<std::string, Type*>* env = nullptr)
       -> bool;
+  /// Whether \p node is `p.pointee` with `p` a raw pointer (a class's field `pointee` is not).
+  auto isPointeeAccess(const DotOp* node) -> bool;
+  /// `p.pointee` on a raw pointer: the pointee's type (null when \p base is not a raw pointer).
+  static auto pointeeOfPointerAccess(const DotOp* node, Type* base) -> Type*;
+  /// The pointer \p pointer, through which an assignment stores (`p.pointee = v`, `p[i] = v`):
+  /// checks it is a raw pointer to plain data and returns the pointee's type.
+  auto checkStoreThroughPointer(const Assignment* node, const Expression* rhs,
+                                const Expression* pointer, llvm::SMRange span) -> void;
+  /// Rejects \p what (reading or writing through a pointer, taking an address) outside an
+  /// `unsafe { ... }` block; the standard library's own code needs none.
+  auto requireUnsafe(llvm::SMRange span, std::string_view what) -> void;
+  /// Whether a `Pointer<T>` may point at a \p type: plain data (a number, a `bool`, a `cstr`,
+  /// another pointer), which needs no reference counting.
+  static auto isPlainPointee(Type* type) -> bool;
   /// Rejects a call that passes one place twice with `&` (`swap(&x, &x)`).
   static auto rejectPlacePassedTwice(const FuncCall* fc) -> void;
   [[nodiscard]] auto overloadArgTypesFromCall(const FuncCall* fc) -> std::vector<Type*>;

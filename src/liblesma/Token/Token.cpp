@@ -276,6 +276,9 @@ auto Token::getIdentifierType(std::string_view id, TokenType lastTokType) noexce
       if (id == "uint64") {
         return TokenType::UINT_TYPE;
       }
+      if (id == "unsafe") {
+        return TokenType::UNSAFE;
+      }
       return TokenType::IDENTIFIER;
     default:
       return TokenType::IDENTIFIER;

@@ -21,46 +21,46 @@
 import platform
 from platform import OS
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
 // The attribute arguments are always null, passed as 0 (both are a zero in an integer register on
 // every supported ABI).
-func extern pthread_mutex_init(mutex: *int8, attr: int) -> int32
+func extern pthread_mutex_init(mutex: Pointer<int8>, attr: int) -> int32
 
-func extern pthread_mutex_destroy(mutex: *int8) -> int32
+func extern pthread_mutex_destroy(mutex: Pointer<int8>) -> int32
 
-func extern pthread_mutex_lock(mutex: *int8) -> int32
+func extern pthread_mutex_lock(mutex: Pointer<int8>) -> int32
 
-func extern pthread_mutex_trylock(mutex: *int8) -> int32
+func extern pthread_mutex_trylock(mutex: Pointer<int8>) -> int32
 
-func extern pthread_mutex_unlock(mutex: *int8) -> int32
+func extern pthread_mutex_unlock(mutex: Pointer<int8>) -> int32
 
-func extern pthread_cond_init(cond: *int8, attr: int) -> int32
+func extern pthread_cond_init(cond: Pointer<int8>, attr: int) -> int32
 
-func extern pthread_cond_destroy(cond: *int8) -> int32
+func extern pthread_cond_destroy(cond: Pointer<int8>) -> int32
 
-func extern pthread_cond_wait(cond: *int8, mutex: *int8) -> int32
+func extern pthread_cond_wait(cond: Pointer<int8>, mutex: Pointer<int8>) -> int32
 
-func extern pthread_cond_signal(cond: *int8) -> int32
+func extern pthread_cond_signal(cond: Pointer<int8>) -> int32
 
-func extern pthread_cond_broadcast(cond: *int8) -> int32
+func extern pthread_cond_broadcast(cond: Pointer<int8>) -> int32
 
-func extern pthread_mutexattr_init(attr: *int8) -> int32
+func extern pthread_mutexattr_init(attr: Pointer<int8>) -> int32
 
-func extern pthread_mutexattr_destroy(attr: *int8) -> int32
+func extern pthread_mutexattr_destroy(attr: Pointer<int8>) -> int32
 
-func extern pthread_mutexattr_setpolicy_np(attr: *int8, policy: int32) -> int32
+func extern pthread_mutexattr_setpolicy_np(attr: Pointer<int8>, policy: int32) -> int32
 
-func extern pthread_key_create(key: *int8, destructor: int) -> int32
+func extern pthread_key_create(key: Pointer<int8>, destructor: int) -> int32
 
-func extern pthread_getspecific(key: int) -> *int8
+func extern pthread_getspecific(key: int) -> Pointer<int8>
 
-func extern pthread_setspecific(key: int, value: *int8) -> int32
+func extern pthread_setspecific(key: int, value: Pointer<int8>) -> int32
 
 // Per-worker local queue: a 1-slot LIFO handoff (`runNext`) plus a FIFO overflow buffer, guarded
 // by its own mutex so coroutine handoffs on a worker do not contend on the global scheduler lock.
 class WorkerQueue {
-  var lock: *int8
+  var lock: Pointer<int8>
   var runNext: int = 0
   var coroutines: list<int> = []
   var head: int = 0
@@ -82,12 +82,12 @@ class WorkerQueue {
 class Scheduler {
   static var started: bool = false
   // The pthread mutex that guards the shared queue and worker lifecycle.
-  static var lock: *int8
+  static var lock: Pointer<int8>
   // Signalled when work is queued; idle workers wait on it.
-  static var ready: *int8
+  static var ready: Pointer<int8>
   // Broadcast when a task finishes while some thread waits in `join()`, when a thread waiting on
   // a channel is woken, and when a worker exits at the end of the program.
-  static var finished: *int8
+  static var finished: Pointer<int8>
   // Suspended coroutines to resume, and closures to call (`spawn`), oldest first.
   static var coroutines: list<int> = []
   static var coroutineHead: int = 0
@@ -107,16 +107,16 @@ class Scheduler {
   static var cooperative: bool = false
   // Atomic counters (8-byte cells allocated in `start()`) so channel parks/wakes and local worker
   // handoffs do not need the global lock.
-  static var busyCell: *int8
-  static var parkedCell: *int8
-  static var localWorkCell: *int8
-  static var idleCell: *int8
-  static var searchingCell: *int8
-  static var stoppingCell: *int8
+  static var busyCell: Pointer<int8>
+  static var parkedCell: Pointer<int8>
+  static var localWorkCell: Pointer<int8>
+  static var idleCell: Pointer<int8>
+  static var searchingCell: Pointer<int8>
+  static var stoppingCell: Pointer<int8>
   // Set when the program ends (stopForExit): workers stop taking work and exit.
   static var stopping: bool = false
   // The pthread key whose value on a worker thread is its index + 1 (see currentWorker).
-  static var workerKey: *int8
+  static var workerKey: Pointer<int8>
   // Fixed-size list of per-worker queues (length = `target`, never resized after `start()`).
   static var queues: list<WorkerQueue> = []
 
@@ -196,7 +196,7 @@ class Scheduler {
     }
     let q = Scheduler.queues[w]
     q.taken = true
-    pthread_setspecific(__atomic_load(Scheduler.workerKey), (w + 1) as *int8)
+    pthread_setspecific(__atomic_load(Scheduler.workerKey), (w + 1) as Pointer<int8>)
     return w
   }
   // With the lock held: a worker exits, moving any local work to the shared queue.
@@ -207,7 +207,7 @@ class Scheduler {
     Scheduler.flushLocal(w)
     let q = Scheduler.queues[w]
     q.taken = false
-    pthread_setspecific(__atomic_load(Scheduler.workerKey), 0 as *int8)
+    pthread_setspecific(__atomic_load(Scheduler.workerKey), 0 as Pointer<int8>)
   }
   // With the global lock held: move worker `w`'s local coroutines to the shared queue.
   static func flushLocal(w: int) {
@@ -455,7 +455,7 @@ class Scheduler {
   // Without the global lock held: this thread (not a coroutine) waits until the word at `word` is
   // no longer 0 (see Channel).
   static func waitForWord(word: int, what: str) {
-    let cell = word as *int8
+    let cell = word as Pointer<int8>
     if __atomic_load(cell) != 0 {
       return
     }
@@ -480,11 +480,11 @@ class Scheduler {
   static func wakeWaiter(handle: int, word: int, how: int) {
     if handle == 0 {
       Scheduler.acquire()
-      __atomic_store(word as *int8, how)
+      __atomic_store(word as Pointer<int8>, how)
       pthread_cond_broadcast(Scheduler.finished)
       Scheduler.release()
     } else {
-      __atomic_store(word as *int8, how)
+      __atomic_store(word as Pointer<int8>, how)
       __atomic_add(Scheduler.parkedCell, -1)
       Scheduler.wakeLocal(handle)
     }
@@ -711,11 +711,11 @@ func waitForWord(word: int, what: str) {
 }
 
 func storeWord(word: int, how: int) {
-  __atomic_store(word as *int8, how)
+  __atomic_store(word as Pointer<int8>, how)
 }
 
 func loadWord(word: int) -> int {
-  return __atomic_load(word as *int8)
+  return __atomic_load(word as Pointer<int8>)
 }
 
 // What every `Task<T>` delegates to: whether it is done and what waits for it. Not generic, so
@@ -772,7 +772,7 @@ class TaskState {
     Scheduler.release()
     return true
   }
-  func wake() -> *int8 {
+  func wake() -> Pointer<int8> {
     Scheduler.start()
     Scheduler.acquire()
     self.finished = true
@@ -830,7 +830,7 @@ export class Task<T> {
   // and mark the task done, resuming everything that waits for it. Returns the scheduler's
   // lock still held: the caller drops its last references to the task and then unlocks, so
   // nothing that waited for the task runs before those are gone.
-  func __wake() -> *int8 {
+  func __wake() -> Pointer<int8> {
     return self.state.wake()
   }
   func __result() -> T {
@@ -882,7 +882,7 @@ export class ThrowingTask<T, E> {
     self.failure = error
     return self
   }
-  func __wake() -> *int8 {
+  func __wake() -> Pointer<int8> {
     return self.state.wake()
   }
   func __result() throws Error -> T {
@@ -1018,7 +1018,7 @@ export func parallelMap<T, U, E>(items: list<T>, f: func(T) throws E -> U) throw
  * Prefer `withLock`, which also unlocks on every path out of the closure.
  */
 export class Mutex {
-  var handle: *int8
+  var handle: Pointer<int8>
 
   func new() {
     // pthread_mutex_t is 64 bytes on macOS and at most 48 on Linux.
@@ -1051,7 +1051,7 @@ export class Mutex {
  * Condition variable: lets threads sleep until another thread signals that state changed.
  */
 export class Condition {
-  private var handle: *int8
+  private var handle: Pointer<int8>
   // How often the condition was signalled (what `wait` watches without worker threads).
   private var signals: int
 
@@ -1097,7 +1097,7 @@ export class Condition {
  * Integer that threads can read and update without a lock.
  */
 export class AtomicInt {
-  private var cell: *int8
+  private var cell: Pointer<int8>
 
   func new(value: int) {
     self.cell = calloc(1, 8)

@@ -68,7 +68,7 @@
         },
         {
           "name": "keyword.control.lesma",
-          "match": "\\b(if|else|match|while|for|in|break|continue|return|defer|await|let|var|operator)\\b"
+          "match": "\\b(if|else|match|while|for|in|break|continue|return|defer|await|let|var|operator|unsafe)\\b"
         },
         {
           "name": "keyword.module.lesma",

@@ -24,13 +24,6 @@ export class Bag {
     }
     return out
   }
-  func renderPtr(f: func(*Item) -> str) -> str {
-    var out = ""
-    for it in self.items {
-      out = out + f(it)
-    }
-    return out
-  }
   func total(f: func(int) -> int) -> int {
     return f(self.items.len())
   }

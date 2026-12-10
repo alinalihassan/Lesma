@@ -30,6 +30,7 @@ These words are reserved and cannot be used as names.
 | `type` | declare a type alias | [Types](/docs/language/types#type-aliases) |
 | `import`, `from`, `export` | use and share code between files | [Modules](/docs/language/modules) |
 | `extern` | declare a C function | [FFI](/docs/language/ffi) |
+| `unsafe` | a block that reads or writes through raw pointers | [FFI](/docs/language/ffi#pointers) |
 | `throws`, `throw` | declare a function that can fail, leave it with an error | [Errors](/docs/language/errors) |
 | `try`, `catch` | call code that can throw (`try`, `try?`, `try!`), handle its errors | [Errors](/docs/language/errors) |
 | `and`, `or`, `not` | logical operators | [Literals and Operators](/docs/language/literals#logical-operators) |
@@ -56,7 +57,7 @@ The built-in type names in the next section are keywords too. `self`, `new`, `st
 | `any` | any value, checked at run time | [Types](/docs/language/types#any) |
 | `func(A) -> R` | function value | [Functions](/docs/language/functions#function-types) |
 | `void` | no value | [Functions](/docs/language/functions#declaring-and-calling) |
-| `*T`, `cstr` | raw pointer, C string | [FFI](/docs/language/ffi) |
+| `Pointer<T>`, `cstr` | raw pointer, C string | [FFI](/docs/language/ffi) |
 
 ## Operators
 
@@ -65,7 +66,7 @@ From the tightest binding to the loosest. Operators on one row group left to rig
 | Operators | Meaning |
 | --- | --- |
 | `x.y` `f(x)` `x[i]` | member access, call, index |
-| `-x` `!x` `~x` `*p` `&x` `await t` | negate, logical not, bitwise complement, dereference, address of, await |
+| `-x` `!x` `~x` `&x` `await t` | negate, logical not, bitwise complement, place or address, await |
 | `as` | conversion |
 | `**` | power |
 | `*` `/` `%` | multiply, divide, remainder |

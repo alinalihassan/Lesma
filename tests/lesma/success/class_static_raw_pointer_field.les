@@ -1,9 +1,9 @@
 // Static fields of raw pointer types keep the whole address.
-func extern free(pointer: *int8)
+func extern free(pointer: Pointer<int8>)
 
 class Buffers {
-  static var bytes: *int8
-  static var words: *int
+  static var bytes: Pointer<int8>
+  static var words: Pointer<int>
   static var text: cstr
 }
 
@@ -12,13 +12,15 @@ Buffers.bytes = memory
 if Buffers.bytes as int != memory as int {
   exit(1)
 }
-Buffers.words = memory as *int
-*Buffers.words = 1234567890123
-if *Buffers.words != 1234567890123 {
-  exit(1)
-}
-if *(memory as *int) != 1234567890123 {
-  exit(1)
+Buffers.words = memory as Pointer<int>
+unsafe {
+  Buffers.words.pointee = 1234567890123
+  if Buffers.words.pointee != 1234567890123 {
+    exit(1)
+  }
+  if (memory as Pointer<int>).pointee != 1234567890123 {
+    exit(1)
+  }
 }
 Buffers.text = "hello"
 if Buffers.text as int == 0 {

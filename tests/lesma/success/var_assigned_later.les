@@ -87,7 +87,7 @@ if greet() != "hi" {
 }
 
 // A raw pointer starts as the null pointer.
-var buffer: *int8
+var buffer: Pointer<int8>
 if buffer as int != 0 {
   exit(7)
 }

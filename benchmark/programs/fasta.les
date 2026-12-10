@@ -1,18 +1,18 @@
-func extern write(fd: int32, data: *int8, n: int) -> int
+func extern write(fd: int32, data: Pointer<int8>, n: int) -> int
 
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
 // Standard output through one 64 KB buffer: `print` takes a str, and building a str per line
 // would measure the allocator.
 class Out {
-  var buffer: *int8 = malloc(65536)
+  var buffer: Pointer<int8> = malloc(65536)
   var used: int = 0
 
   func byte(b: int) {
     if self.used == 65536 {
       self.flush()
     }
-    *((self.buffer as int + self.used) as *uint8) = b as uint8
+    unsafe { ((self.buffer as int + self.used) as Pointer<uint8>).pointee = b as uint8 }
     self.used += 1
   }
 

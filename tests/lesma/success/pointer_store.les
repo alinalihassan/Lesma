@@ -1,22 +1,24 @@
-// `*p = v` stores through a raw pointer, the counterpart of the `*p` load.
-func extern calloc(count: int, size: int) -> *int8
+// `p.pointee = v` and `p[i] = v` store through a raw pointer, inside `unsafe`.
+func extern calloc(count: int, size: int) -> Pointer<int8>
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
-func setThrough(p: *int, v: int) {
-  *p = v
+func setThrough(p: Pointer<int>, v: int) {
+  unsafe { p.pointee = v }
 }
 
 var x = 5
-let p: *int = &x
-*p = 7
-if x != 7 or *p != 7 {
-  exit(1)
-}
-*p += 3
-*p *= 2
-if x != 20 {
-  exit(1)
+let p: Pointer<int> = unsafe { &x }
+unsafe {
+  p.pointee = 7
+  if x != 7 or p.pointee != 7 {
+    exit(1)
+  }
+  p.pointee += 3
+  p.pointee *= 2
+  if x != 20 {
+    exit(1)
+  }
 }
 setThrough(&x, 42)
 if x != 42 {
@@ -25,28 +27,49 @@ if x != 42 {
 
 // Narrow and floating-point pointees, into heap memory.
 let buf = calloc(16, 1)
-*buf = 65 as int8
-*((buf as int + 1) as *uint8) = 255 as uint8
-*((buf as int + 4) as *int32) = 123456 as int32
-*((buf as int + 8) as *float) = 2.5
-if *buf != 65 as int8 or *((buf as int + 1) as *uint8) != 255 as uint8 {
-  exit(1)
-}
-if *((buf as int + 4) as *int32) != 123456 as int32 {
-  exit(1)
-}
-let fp = (buf as int + 8) as *float
-*fp -= 0.5
-if *fp != 2.0 {
-  exit(1)
-}
+unsafe {
+  buf.pointee = 65 as int8
+  ((buf as int + 1) as Pointer<uint8>).pointee = 255 as uint8
+  ((buf as int + 4) as Pointer<int32>).pointee = 123456 as int32
+  ((buf as int + 8) as Pointer<float>).pointee = 2.5
+  if buf.pointee != 65 as int8 or ((buf as int + 1) as Pointer<uint8>).pointee != 255 as uint8 {
+    exit(1)
+  }
+  if ((buf as int + 4) as Pointer<int32>).pointee != 123456 as int32 {
+    exit(1)
+  }
+  let fp = (buf as int + 8) as Pointer<float>
+  fp.pointee -= 0.5
+  if fp.pointee != 2.0 {
+    exit(1)
+  }
 
-// A pointer to a pointer: `**` is two dereferences in prefix and type position.
-var target = 1
-var slot: *int = &target
-let pp: **int = &slot
-**pp = 9
-if target != 9 {
-  exit(1)
+  // A pointer to a pointer: `.pointee` twice.
+  var target = 1
+  var slot: Pointer<int> = &target
+  let pp: Pointer<Pointer<int>> = &slot
+  pp.pointee.pointee = 9
+  if target != 9 {
+    exit(1)
+  }
 }
 free(buf)
+
+// `p[i]` counts in elements from where `p` points.
+let words = calloc(4, 8) as Pointer<int>
+unsafe {
+  words[0] = 1
+  words[3] = 4
+  words[3] += 5
+  if words[0] + words[3] != 10 or words[1] != 0 or words.pointee != 1 {
+    exit(1)
+  }
+}
+let halves = words as Pointer<int32>
+unsafe {
+  halves[1] = 3 as int32
+  if halves[1] != 3 as int32 or words[0] != 1 + (3 << 32) {
+    exit(1)
+  }
+}
+free(words as Pointer<int8>)

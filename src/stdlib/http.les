@@ -26,78 +26,78 @@ import json
 from json import Json, JsonValue, JsonError, JsonConvertible
 from net import NetError
 
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
-func extern realloc(ptr: *int8, size: int) -> *int8
+func extern realloc(ptr: Pointer<int8>, size: int) -> Pointer<int8>
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
-func extern memcpy(dest: *int8, src: *int8, n: int) -> *int8
+func extern memcpy(dest: Pointer<int8>, src: Pointer<int8>, n: int) -> Pointer<int8>
 
-func extern memmove(dest: *int8, src: *int8, n: int) -> *int8
+func extern memmove(dest: Pointer<int8>, src: Pointer<int8>, n: int) -> Pointer<int8>
 
-func extern memcmp(a: *int8, b: cstr, n: int) -> int32
+func extern memcmp(a: Pointer<int8>, b: cstr, n: int) -> int32
 
-func extern memchr(s: *int8, c: int32, n: int) -> *int8
+func extern memchr(s: Pointer<int8>, c: int32, n: int) -> Pointer<int8>
 
-func extern memmem(hay: *int8, hayLen: int, needle: cstr, needleLen: int) -> *int8
+func extern memmem(hay: Pointer<int8>, hayLen: int, needle: cstr, needleLen: int) -> Pointer<int8>
 
 func extern socket(domain: int32, kind: int32, protocol: int32) -> int32
 
-func extern bind(fd: int32, addr: *int8, len: uint32) -> int32
+func extern bind(fd: int32, addr: Pointer<int8>, len: uint32) -> int32
 
 func extern listen(fd: int32, backlog: int32) -> int32
 
-func extern accept(fd: int32, addr: *int8, len: *int8) -> int32
+func extern accept(fd: int32, addr: Pointer<int8>, len: Pointer<int8>) -> int32
 
-func extern recv(fd: int32, buf: *int8, len: int, flags: int32) -> int
+func extern recv(fd: int32, buf: Pointer<int8>, len: int, flags: int32) -> int
 
-func extern send(fd: int32, buf: *int8, len: int, flags: int32) -> int
+func extern send(fd: int32, buf: Pointer<int8>, len: int, flags: int32) -> int
 
 func extern close(fd: int32) -> int32
 
-func extern setsockopt(fd: int32, level: int32, name: int32, value: *int8, len: uint32) -> int32
+func extern setsockopt(fd: int32, level: int32, name: int32, value: Pointer<int8>, len: uint32) -> int32
 
-func extern getsockname(fd: int32, addr: *int8, len: *int32) -> int32
+func extern getsockname(fd: int32, addr: Pointer<int8>, len: Pointer<int32>) -> int32
 
-func extern getaddrinfo(node: cstr, service: cstr, hints: *int8, res: *int) -> int32
+func extern getaddrinfo(node: cstr, service: cstr, hints: Pointer<int8>, res: Pointer<int>) -> int32
 
-func extern freeaddrinfo(info: *int8)
+func extern freeaddrinfo(info: Pointer<int8>)
 
 func extern gai_strerror(code: int32) -> cstr
 
 func extern fcntl(fd: int32, cmd: int32, ...) -> int32
 
-func extern pipe(fds: *int32) -> int32
+func extern pipe(fds: Pointer<int32>) -> int32
 
-func extern read(fd: int32, buf: *int8, count: int) -> int
+func extern read(fd: int32, buf: Pointer<int8>, count: int) -> int
 
-func extern write(fd: int32, buf: *int8, count: int) -> int
+func extern write(fd: int32, buf: Pointer<int8>, count: int) -> int
 
-func extern signal(sig: int32, handler: *int8) -> *int8
+func extern signal(sig: int32, handler: Pointer<int8>) -> Pointer<int8>
 
 // macOS-only syscalls (only compiled in `platform.os == OS.MacOS` branches).
 func extern kqueue() -> int32
 
 func extern kevent(
   kq: int32,
-  changelist: *int8,
+  changelist: Pointer<int8>,
   nchanges: int32,
-  eventlist: *int8,
+  eventlist: Pointer<int8>,
   nevents: int32,
-  timeout: *int8,
+  timeout: Pointer<int8>,
 ) -> int32
 
-func extern __error() -> *int32
+func extern __error() -> Pointer<int32>
 
 // Linux-only syscalls (only compiled in `platform.os == OS.Linux` branches).
 func extern epoll_create1(flags: int32) -> int32
 
-func extern epoll_ctl(epfd: int32, op: int32, fd: int32, event: *int8) -> int32
+func extern epoll_ctl(epfd: int32, op: int32, fd: int32, event: Pointer<int8>) -> int32
 
-func extern epoll_wait(epfd: int32, events: *int8, maxevents: int32, timeout: int32) -> int32
+func extern epoll_wait(epfd: int32, events: Pointer<int8>, maxevents: int32, timeout: int32) -> int32
 
-func extern __errno_location() -> *int32
+func extern __errno_location() -> Pointer<int32>
 
 let METHOD_GET = 0
 
@@ -133,17 +133,17 @@ func ignoreSigpipeOnce() {
   if not httpSigpipeIgnored {
     httpSigpipeIgnored = true
     if platform.os == OS.MacOS or platform.os == OS.Linux {
-      signal(13 as int32, 1 as *int8)
+      signal(13 as int32, 1 as Pointer<int8>)
     }
   }
 }
 
 func lastErrno() -> int {
   if platform.os == OS.MacOS {
-    return *__error() as int
+    return (__error()).pointee as int
   }
   if platform.os == OS.Linux {
-    return *__errno_location() as int
+    return (__errno_location()).pointee as int
   }
   return 0
 }
@@ -176,26 +176,26 @@ func setNonBlocking(fd: int32) -> bool {
   return false
 }
 
-func writeInt32At(base: *int8, offset: int, value: int) {
-  *((base as int + offset) as *int32) = value as int32
+func writeInt32At(base: Pointer<int8>, offset: int, value: int) {
+  ((base as int + offset) as Pointer<int32>).pointee = value as int32
 }
 
-func readInt32At(base: *int8, offset: int) -> int {
-  return *((base as int + offset) as *int32) as int
+func readInt32At(base: Pointer<int8>, offset: int) -> int {
+  return ((base as int + offset) as Pointer<int32>).pointee as int
 }
 
-func readPtrAt(base: *int8, offset: int) -> *int8 {
-  return *((base as int + offset) as *int) as *int8
+func readPtrAt(base: Pointer<int8>, offset: int) -> Pointer<int8> {
+  return ((base as int + offset) as Pointer<int>).pointee as Pointer<int8>
 }
 
-func addrinfoAddr(info: *int8) -> *int8 {
+func addrinfoAddr(info: Pointer<int8>) -> Pointer<int8> {
   if platform.os == OS.MacOS {
     return readPtrAt(info, 32)
   }
   return readPtrAt(info, 24)
 }
 
-func sockaddrPort(addr: *int8) -> int {
+func sockaddrPort(addr: Pointer<int8>) -> int {
   let hi = __cstr_byte_at(addr as cstr, 2) as int
   let lo = __cstr_byte_at(addr as cstr, 3) as int
   return hi * 256 + lo
@@ -267,11 +267,11 @@ func methodToId(method: str) -> int {
 }
 
 // Fast ASCII case-insensitive byte comparison.
-func eqIgnoreCaseBytes(a: *int8, b: cstr, n: int) -> bool {
+func eqIgnoreCaseBytes(a: Pointer<int8>, b: cstr, n: int) -> bool {
   let ab = a as int
   var i: int = 0
   while i < n {
-    var ca = *((ab + i) as *uint8) as int
+    var ca = ((ab + i) as Pointer<uint8>).pointee as int
     var cb = __cstr_byte_at(b, i) as int
     if ca >= 65 and ca <= 90 {
       ca += 32
@@ -291,7 +291,7 @@ func parsePositiveIntBytes(base: int, start: int, end: int) -> int {
   var s = start
   var e = end
   while s < e {
-    let b = *(s as *uint8) as int
+    let b = (s as Pointer<uint8>).pointee as int
     if b == 32 or b == 9 {
       s += 1
     } else {
@@ -299,7 +299,7 @@ func parsePositiveIntBytes(base: int, start: int, end: int) -> int {
     }
   }
   while e > s {
-    let b = *((e - 1) as *uint8) as int
+    let b = ((e - 1) as Pointer<uint8>).pointee as int
     if b == 32 or b == 9 {
       e -= 1
     } else {
@@ -312,7 +312,7 @@ func parsePositiveIntBytes(base: int, start: int, end: int) -> int {
   var val: int = 0
   var i = s
   while i < e {
-    let b = *(i as *uint8) as int
+    let b = (i as Pointer<uint8>).pointee as int
     if b < 48 or b > 57 {
       return -1
     }
@@ -642,24 +642,24 @@ export class Request {
     let targetCstr = name.cstr()
     var pos: int = 0
     while pos < rawLen {
-      let lineEndPtr = memchr((base + pos) as *int8, 10 as int32, rawLen - pos)
+      let lineEndPtr = memchr((base + pos) as Pointer<int8>, 10 as int32, rawLen - pos)
       var lineEnd = rawLen
       var nextPos = rawLen
       if (lineEndPtr as int) != 0 {
         lineEnd = (lineEndPtr as int) - base
         nextPos = lineEnd + 1
       }
-      if lineEnd > pos and *((base + lineEnd - 1) as *uint8) == 13 as uint8 {
+      if lineEnd > pos and ((base + lineEnd - 1) as Pointer<uint8>).pointee == 13 as uint8 {
         lineEnd -= 1
       }
-      let colonPtr = memchr((base + pos) as *int8, 58 as int32, lineEnd - pos)
+      let colonPtr = memchr((base + pos) as Pointer<int8>, 58 as int32, lineEnd - pos)
       if (colonPtr as int) != 0 {
         let colonIdx = (colonPtr as int) - base
         if colonIdx - pos == targetLen
-          and eqIgnoreCaseBytes((base + pos) as *int8, targetCstr, targetLen) {
+          and eqIgnoreCaseBytes((base + pos) as Pointer<int8>, targetCstr, targetLen) {
           var vStart = colonIdx + 1
           while vStart < lineEnd {
-            let b = *((base + vStart) as *uint8) as int
+            let b = ((base + vStart) as Pointer<uint8>).pointee as int
             if b == 32 or b == 9 {
               vStart += 1
             } else {
@@ -668,7 +668,7 @@ export class Request {
           }
           var vEnd = lineEnd
           while vEnd > vStart {
-            let b = *((base + vEnd - 1) as *uint8) as int
+            let b = ((base + vEnd - 1) as Pointer<uint8>).pointee as int
             if b == 32 or b == 9 {
               vEnd -= 1
             } else {
@@ -696,22 +696,22 @@ export class Request {
       let base = raw.cstr() as int
       var pos: int = 0
       while pos < rawLen {
-        let lineEndPtr = memchr((base + pos) as *int8, 10 as int32, rawLen - pos)
+        let lineEndPtr = memchr((base + pos) as Pointer<int8>, 10 as int32, rawLen - pos)
         var lineEnd = rawLen
         var nextPos = rawLen
         if (lineEndPtr as int) != 0 {
           lineEnd = (lineEndPtr as int) - base
           nextPos = lineEnd + 1
         }
-        if lineEnd > pos and *((base + lineEnd - 1) as *uint8) == 13 as uint8 {
+        if lineEnd > pos and ((base + lineEnd - 1) as Pointer<uint8>).pointee == 13 as uint8 {
           lineEnd -= 1
         }
-        let colonPtr = memchr((base + pos) as *int8, 58 as int32, lineEnd - pos)
+        let colonPtr = memchr((base + pos) as Pointer<int8>, 58 as int32, lineEnd - pos)
         if (colonPtr as int) != 0 {
           let colonIdx = (colonPtr as int) - base
           var vStart = colonIdx + 1
           while vStart < lineEnd {
-            let b = *((base + vStart) as *uint8) as int
+            let b = ((base + vStart) as Pointer<uint8>).pointee as int
             if b == 32 or b == 9 {
               vStart += 1
             } else {
@@ -720,7 +720,7 @@ export class Request {
           }
           var vEnd = lineEnd
           while vEnd > vStart {
-            let b = *((base + vEnd - 1) as *uint8) as int
+            let b = ((base + vEnd - 1) as Pointer<uint8>).pointee as int
             if b == 32 or b == 9 {
               vEnd -= 1
             } else {
@@ -818,7 +818,7 @@ export class Response impl Display {
 
   /** Sets a response header (replaces any existing header with the same name). Chainable. */
   func header(name: str, value: str) -> Response {
-    if name.len() == 12 and eqIgnoreCaseBytes(name.cstr() as *int8, "content-type", 12) {
+    if name.len() == 12 and eqIgnoreCaseBytes(name.cstr() as Pointer<int8>, "content-type", 12) {
       self.contentType = value
       return self
     }
@@ -839,7 +839,7 @@ export class Response impl Display {
     let n = namesList.len()
     while i < n {
       if namesList[i].len() == nameLen
-        and eqIgnoreCaseBytes(namesList[i].cstr() as *int8, nameCstr, nameLen) {
+        and eqIgnoreCaseBytes(namesList[i].cstr() as Pointer<int8>, nameCstr, nameLen) {
         valuesList[i] = value
         return self
       }
@@ -868,7 +868,7 @@ export class Response impl Display {
 
   /** Looks up a response header by name (case-insensitive). */
   func getHeader(name: str) -> str? {
-    if name.len() == 12 and eqIgnoreCaseBytes(name.cstr() as *int8, "content-type", 12) {
+    if name.len() == 12 and eqIgnoreCaseBytes(name.cstr() as Pointer<int8>, "content-type", 12) {
       if self.contentType == "" {
         return null
       }
@@ -885,7 +885,7 @@ export class Response impl Display {
     let n = names.len()
     while i < n {
       if names[i].len() == nameLen
-        and eqIgnoreCaseBytes(names[i].cstr() as *int8, nameCstr, nameLen) {
+        and eqIgnoreCaseBytes(names[i].cstr() as Pointer<int8>, nameCstr, nameLen) {
         return values[i]
       }
       i += 1
@@ -1002,7 +1002,7 @@ export class Context {
     let n = namesList.len()
     while i < n {
       if namesList[i].len() == nameLen
-        and eqIgnoreCaseBytes(namesList[i].cstr() as *int8, nameCstr, nameLen) {
+        and eqIgnoreCaseBytes(namesList[i].cstr() as Pointer<int8>, nameCstr, nameLen) {
         valuesList[i] = value
         return
       }
@@ -1141,7 +1141,7 @@ class TrieNode {
     var i: int = 0
     while i < n {
       let k = self.staticKeys[i]
-      if k.len() == len and memcmp((pathBase + start) as *int8, k.cstr(), len) == 0 as int32 {
+      if k.len() == len and memcmp((pathBase + start) as Pointer<int8>, k.cstr(), len) == 0 as int32 {
         return self.staticChildren[i]
       }
       i += 1
@@ -1316,11 +1316,11 @@ class RouterCore {
     var cur = root
     var lastWild: int = root.wildcardIdx
     var lastWildPos: int = 0
-    if n > 0 and *(base as *uint8) == 47 as uint8 {
+    if n > 0 and (base as Pointer<uint8>).pointee == 47 as uint8 {
       lastWildPos = 1
     }
     var i: int = 0
-    if n > 0 and *(base as *uint8) == 47 as uint8 {
+    if n > 0 and (base as Pointer<uint8>).pointee == 47 as uint8 {
       i = 1
     }
     // Root path "/"
@@ -1340,7 +1340,7 @@ class RouterCore {
     var pVals: list<str>? = null
     while i <= n {
       var j = i
-      while j < n and *((base + j) as *uint8) != 47 as uint8 {
+      while j < n and ((base + j) as Pointer<uint8>).pointee != 47 as uint8 {
         j += 1
       }
       let segLen = j - i
@@ -1529,7 +1529,7 @@ class RouterCore {
 
 // Reusable byte buffer for zero-allocation HTTP response serialization.
 class ByteBuffer {
-  var data: *int8
+  var data: Pointer<int8>
   var len: int = 0
   var cap: int
 
@@ -1541,7 +1541,7 @@ class ByteBuffer {
   func deinit() {
     if (self.data as int) != 0 {
       free(self.data)
-      self.data = 0 as *int8
+      self.data = 0 as Pointer<int8>
     }
   }
 
@@ -1568,7 +1568,7 @@ class ByteBuffer {
       return
     }
     self.ensure(n)
-    memcpy((self.data as int + self.len) as *int8, s.cstr() as *int8, n)
+    memcpy((self.data as int + self.len) as Pointer<int8>, s.cstr() as Pointer<int8>, n)
     self.len += n
   }
 
@@ -1576,7 +1576,7 @@ class ByteBuffer {
     self.ensure(24)
     let base = self.data as int
     if val == 0 {
-      *((base + self.len) as *uint8) = 48 as uint8
+      ((base + self.len) as Pointer<uint8>).pointee = 48 as uint8
       self.len += 1
       return
     }
@@ -1584,7 +1584,7 @@ class ByteBuffer {
     let start = self.len
     while v > 0 {
       let digit = v % 10
-      *((base + self.len) as *uint8) = (48 + digit) as uint8
+      ((base + self.len) as Pointer<uint8>).pointee = (48 + digit) as uint8
       self.len += 1
       v = v / 10
     }
@@ -1592,9 +1592,9 @@ class ByteBuffer {
     var lo = start
     var hi = self.len - 1
     while lo < hi {
-      let tmp = *((base + lo) as *uint8)
-      *((base + lo) as *uint8) = *((base + hi) as *uint8)
-      *((base + hi) as *uint8) = tmp
+      let tmp = ((base + lo) as Pointer<uint8>).pointee
+      ((base + lo) as Pointer<uint8>).pointee = ((base + hi) as Pointer<uint8>).pointee
+      ((base + hi) as Pointer<uint8>).pointee = tmp
       lo += 1
       hi -= 1
     }
@@ -1604,10 +1604,10 @@ class ByteBuffer {
 // Per-connection state in the non-blocking event loop.
 class Conn {
   var fd: int32
-  var readBuf: *int8
+  var readBuf: Pointer<int8>
   var readCap: int
   var readLen: int = 0
-  var writeBuf: *int8
+  var writeBuf: Pointer<int8>
   var writeCap: int = 0
   var writeLen: int = 0
   var writeOff: int = 0
@@ -1618,7 +1618,7 @@ class Conn {
     self.fd = fd
     self.readCap = INITIAL_READ_BUF
     self.readBuf = malloc(INITIAL_READ_BUF)
-    self.writeBuf = 0 as *int8
+    self.writeBuf = 0 as Pointer<int8>
   }
 
   func reset(fd: int32) {
@@ -1643,13 +1643,13 @@ class Conn {
     self.readCap = newCap
   }
 
-  func queueWrite(src: *int8, n: int) {
+  func queueWrite(src: Pointer<int8>, n: int) {
     let remaining = self.writeLen - self.writeOff
     if remaining == 0 {
       self.writeOff = 0
       self.writeLen = 0
     } else if self.writeOff > 0 {
-      memmove(self.writeBuf, (self.writeBuf as int + self.writeOff) as *int8, remaining)
+      memmove(self.writeBuf, (self.writeBuf as int + self.writeOff) as Pointer<int8>, remaining)
       self.writeOff = 0
       self.writeLen = remaining
     }
@@ -1669,18 +1669,18 @@ class Conn {
       }
       self.writeCap = newCap
     }
-    memcpy((self.writeBuf as int + self.writeLen) as *int8, src, n)
+    memcpy((self.writeBuf as int + self.writeLen) as Pointer<int8>, src, n)
     self.writeLen += n
   }
 
   func deinit() {
     if (self.readBuf as int) != 0 {
       free(self.readBuf)
-      self.readBuf = 0 as *int8
+      self.readBuf = 0 as Pointer<int8>
     }
     if (self.writeBuf as int) != 0 {
       free(self.writeBuf)
-      self.writeBuf = 0 as *int8
+      self.writeBuf = 0 as Pointer<int8>
     }
   }
 }
@@ -1729,7 +1729,7 @@ func parseChunkedBody(bufBase: int, bodyStart: int, bufLen: int, maxBody: int) -
     if pos >= bufLen {
       return (0, 0, "")
     }
-    let crlfPtr = memmem((bufBase + pos) as *int8, bufLen - pos, "\r\n", 2)
+    let crlfPtr = memmem((bufBase + pos) as Pointer<int8>, bufLen - pos, "\r\n", 2)
     if (crlfPtr as int) == 0 {
       return (0, 0, "")
     }
@@ -1739,7 +1739,7 @@ func parseChunkedBody(bufBase: int, bodyStart: int, bufLen: int, maxBody: int) -
     var hasDigit = false
     var k = pos
     while k < lineEnd {
-      let b = *((bufBase + k) as *uint8) as int
+      let b = ((bufBase + k) as Pointer<uint8>).pointee as int
       if b == 59 {
         break
       }
@@ -1768,13 +1768,13 @@ func parseChunkedBody(bufBase: int, bodyStart: int, bufLen: int, maxBody: int) -
     if chunkSize == 0 {
       // Trailer section ends with CRLF (or empty line immediately: dataStart + 2 <= bufLen).
       if dataStart + 2 <= bufLen
-        and *((bufBase + dataStart) as *uint8) == 13 as uint8
-        and *((bufBase + dataStart + 1) as *uint8) == 10 as uint8 {
+        and ((bufBase + dataStart) as Pointer<uint8>).pointee == 13 as uint8
+        and ((bufBase + dataStart + 1) as Pointer<uint8>).pointee == 10 as uint8 {
         let out = str(decoded.data as cstr, decoded.len)
         return (1, dataStart + 2 - bodyStart, out)
       }
       // Look for end of trailers `\r\n\r\n`.
-      let trailerEnd = memmem((bufBase + dataStart) as *int8, bufLen - dataStart, "\r\n\r\n", 4)
+      let trailerEnd = memmem((bufBase + dataStart) as Pointer<int8>, bufLen - dataStart, "\r\n\r\n", 4)
       if (trailerEnd as int) == 0 {
         return (0, 0, "")
       }
@@ -1789,7 +1789,7 @@ func parseChunkedBody(bufBase: int, bodyStart: int, bufLen: int, maxBody: int) -
       return (0, 0, "")
     }
     decoded.ensure(chunkSize)
-    memcpy((decoded.data as int + decoded.len) as *int8, (bufBase + dataStart) as *int8, chunkSize)
+    memcpy((decoded.data as int + decoded.len) as Pointer<int8>, (bufBase + dataStart) as Pointer<int8>, chunkSize)
     decoded.len += chunkSize
     pos = dataStart + chunkSize + 2
   }
@@ -1799,9 +1799,9 @@ func parseChunkedBody(bufBase: int, bodyStart: int, bufLen: int, maxBody: int) -
 // Fast inline method recognizer on raw bytes (avoids allocating method strings for standard verbs).
 func recognizeMethod(base: int, len: int) -> (str, int) {
   if len == 3 {
-    let b0 = *(base as *uint8) as int
-    let b1 = *((base + 1) as *uint8) as int
-    let b2 = *((base + 2) as *uint8) as int
+    let b0 = (base as Pointer<uint8>).pointee as int
+    let b1 = ((base + 1) as Pointer<uint8>).pointee as int
+    let b2 = ((base + 2) as Pointer<uint8>).pointee as int
     if b0 == 71 and b1 == 69 and b2 == 84 {
       return ("GET", METHOD_GET)
     }
@@ -1809,22 +1809,22 @@ func recognizeMethod(base: int, len: int) -> (str, int) {
       return ("PUT", METHOD_PUT)
     }
   } else if len == 4 {
-    if memcmp(base as *int8, "POST", 4) == 0 as int32 {
+    if memcmp(base as Pointer<int8>, "POST", 4) == 0 as int32 {
       return ("POST", METHOD_POST)
     }
-    if memcmp(base as *int8, "HEAD", 4) == 0 as int32 {
+    if memcmp(base as Pointer<int8>, "HEAD", 4) == 0 as int32 {
       return ("HEAD", METHOD_HEAD)
     }
   } else if len == 5 {
-    if memcmp(base as *int8, "PATCH", 5) == 0 as int32 {
+    if memcmp(base as Pointer<int8>, "PATCH", 5) == 0 as int32 {
       return ("PATCH", METHOD_PATCH)
     }
   } else if len == 6 {
-    if memcmp(base as *int8, "DELETE", 6) == 0 as int32 {
+    if memcmp(base as Pointer<int8>, "DELETE", 6) == 0 as int32 {
       return ("DELETE", METHOD_DELETE)
     }
   } else if len == 7 {
-    if memcmp(base as *int8, "OPTIONS", 7) == 0 as int32 {
+    if memcmp(base as Pointer<int8>, "OPTIONS", 7) == 0 as int32 {
       return ("OPTIONS", METHOD_OPTIONS)
     }
   }
@@ -1849,7 +1849,7 @@ func openListenSocket(host: str, port: int, reusePort: bool) throws NetError -> 
   if code != 0 as int32 {
     throw NetError("cannot resolve '${host}': ${str(gai_strerror(code))}")
   }
-  let info = listPtr as *int8
+  let info = listPtr as Pointer<int8>
   let fd = socket(
     readInt32At(info, 4) as int32,
     readInt32At(info, 8) as int32,
@@ -1889,14 +1889,14 @@ func openListenSocket(host: str, port: int, reusePort: bool) throws NetError -> 
 }
 
 // Platform event-loop helpers: kqueue (macOS) and epoll (Linux).
-func kqSetEvent(ev: *int8, ident: int, filter: int, flags: int) {
+func kqSetEvent(ev: Pointer<int8>, ident: int, filter: int, flags: int) {
   let base = ev as int
-  *(base as *int) = ident
-  *((base + 8) as *int16) = filter as int16
-  *((base + 10) as *uint16) = flags as uint16
-  *((base + 12) as *uint32) = 0 as uint32
-  *((base + 16) as *int) = 0
-  *((base + 24) as *int) = 0
+  (base as Pointer<int>).pointee = ident
+  ((base + 8) as Pointer<int16>).pointee = filter as int16
+  ((base + 10) as Pointer<uint16>).pointee = flags as uint16
+  ((base + 12) as Pointer<uint32>).pointee = 0 as uint32
+  ((base + 16) as Pointer<int>).pointee = 0
+  ((base + 24) as Pointer<int>).pointee = 0
 }
 
 func epollEventSize() -> int {
@@ -1906,26 +1906,26 @@ func epollEventSize() -> int {
   return 16
 }
 
-func epollWriteEvent(ev: *int8, events: int, fd: int) {
+func epollWriteEvent(ev: Pointer<int8>, events: int, fd: int) {
   let base = ev as int
-  *(base as *uint32) = events as uint32
+  (base as Pointer<uint32>).pointee = events as uint32
   if platform.arch == Arch.X86_64 {
-    *((base + 4) as *int) = fd
+    ((base + 4) as Pointer<int>).pointee = fd
   } else {
-    *((base + 8) as *int) = fd
+    ((base + 8) as Pointer<int>).pointee = fd
   }
 }
 
-func epollReadEvents(ev: *int8) -> int {
-  return *(ev as *uint32) as int
+func epollReadEvents(ev: Pointer<int8>) -> int {
+  return (ev as Pointer<uint32>).pointee as int
 }
 
-func epollReadFd(ev: *int8) -> int {
+func epollReadFd(ev: Pointer<int8>) -> int {
   let base = ev as int
   if platform.arch == Arch.X86_64 {
-    return *((base + 4) as *int)
+    return ((base + 4) as Pointer<int>).pointee
   }
-  return *((base + 8) as *int)
+  return ((base + 8) as Pointer<int>).pointee
 }
 
 // One non-blocking event-loop worker (owns its kqueue/epoll fd, connections table, and write buffer).
@@ -1966,7 +1966,7 @@ class EventLoopWorker {
       let ev = malloc(32)
       // EVFILT_READ = -1, EV_ADD | EV_ENABLE = 5
       kqSetEvent(ev, fd as int, -1, 5)
-      kevent(self.loopFd, ev, 1 as int32, 0 as *int8, 0 as int32, 0 as *int8)
+      kevent(self.loopFd, ev, 1 as int32, 0 as Pointer<int8>, 0 as int32, 0 as Pointer<int8>)
       free(ev)
     } else if platform.os == OS.Linux {
       let ev = malloc(16)
@@ -1990,7 +1990,7 @@ class EventLoopWorker {
       } else {
         kqSetEvent(ev, conn.fd as int, -2, 2)
       }
-      kevent(self.loopFd, ev, 1 as int32, 0 as *int8, 0 as int32, 0 as *int8)
+      kevent(self.loopFd, ev, 1 as int32, 0 as Pointer<int8>, 0 as int32, 0 as Pointer<int8>)
       free(ev)
     } else if platform.os == OS.Linux {
       let ev = malloc(16)
@@ -2025,7 +2025,7 @@ class EventLoopWorker {
 
   private func acceptPending() {
     while true {
-      let cfd = accept(self.listenFd, 0 as *int8, 0 as *int8)
+      let cfd = accept(self.listenFd, 0 as Pointer<int8>, 0 as Pointer<int8>)
       if cfd < 0 as int32 {
         break
       }
@@ -2047,7 +2047,7 @@ class EventLoopWorker {
   private func flushConnWrites(conn: Conn) -> bool {
     while conn.writeOff < conn.writeLen {
       let rem = conn.writeLen - conn.writeOff
-      let n = send(conn.fd, (conn.writeBuf as int + conn.writeOff) as *int8, rem, 0 as int32)
+      let n = send(conn.fd, (conn.writeBuf as int + conn.writeOff) as Pointer<int8>, rem, 0 as int32)
       if n > 0 {
         conn.writeOff += n
       } else if n < 0 and isWouldBlock(lastErrno()) {
@@ -2078,11 +2078,11 @@ class EventLoopWorker {
     let total = buf.len
     let base = buf.data as int
     while off < total {
-      let n = send(conn.fd, (base + off) as *int8, total - off, 0 as int32)
+      let n = send(conn.fd, (base + off) as Pointer<int8>, total - off, 0 as int32)
       if n > 0 {
         off += n
       } else if n < 0 and isWouldBlock(lastErrno()) {
-        conn.queueWrite((base + off) as *int8, total - off)
+        conn.queueWrite((base + off) as Pointer<int8>, total - off)
         self.setWriteInterest(conn, true)
         return true
       } else {
@@ -2100,7 +2100,7 @@ class EventLoopWorker {
     while true {
       conn.ensureReadSpace(4096)
       let avail = conn.readCap - conn.readLen
-      let got = recv(conn.fd, (conn.readBuf as int + conn.readLen) as *int8, avail, 0 as int32)
+      let got = recv(conn.fd, (conn.readBuf as int + conn.readLen) as Pointer<int8>, avail, 0 as int32)
       if got > 0 {
         conn.readLen += got
         if got < avail {
@@ -2129,7 +2129,7 @@ class EventLoopWorker {
     while consumed < totalLen {
       let remLen = totalLen - consumed
       let reqBase = base + consumed
-      let headerEndPtr = memmem(reqBase as *int8, remLen, "\r\n\r\n", 4)
+      let headerEndPtr = memmem(reqBase as Pointer<int8>, remLen, "\r\n\r\n", 4)
       if (headerEndPtr as int) == 0 {
         if remLen > MAX_HEADER_BYTES {
           writeHttpResponse(
@@ -2145,7 +2145,7 @@ class EventLoopWorker {
       }
       let headerEnd = (headerEndPtr as int) - reqBase
       // Parse request line: METHOD SP TARGET SP VERSION\r\n
-      let lineEndPtr = memmem(reqBase as *int8, headerEnd + 2, "\r\n", 2)
+      let lineEndPtr = memmem(reqBase as Pointer<int8>, headerEnd + 2, "\r\n", 2)
       if (lineEndPtr as int) == 0 {
         writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
         shouldClose = true
@@ -2153,7 +2153,7 @@ class EventLoopWorker {
         break
       }
       let lineEnd = (lineEndPtr as int) - reqBase
-      let sp1Ptr = memchr(reqBase as *int8, 32 as int32, lineEnd)
+      let sp1Ptr = memchr(reqBase as Pointer<int8>, 32 as int32, lineEnd)
       if (sp1Ptr as int) == 0 {
         writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
         shouldClose = true
@@ -2162,7 +2162,7 @@ class EventLoopWorker {
       }
       let sp1 = (sp1Ptr as int) - reqBase
       let targetStart = sp1 + 1
-      let sp2Ptr = memchr((reqBase + targetStart) as *int8, 32 as int32, lineEnd - targetStart)
+      let sp2Ptr = memchr((reqBase + targetStart) as Pointer<int8>, 32 as int32, lineEnd - targetStart)
       if (sp2Ptr as int) == 0 {
         writeHttpResponse(self.outBuf, Response.text("400 Bad Request", 400), false, false)
         shouldClose = true
@@ -2175,7 +2175,7 @@ class EventLoopWorker {
       // Default keep-alive: true for HTTP/1.1, false for HTTP/1.0.
       var keepAlive = true
       var version = "HTTP/1.1"
-      if verLen == 8 and *((reqBase + verStart + 7) as *uint8) == 48 as uint8 {
+      if verLen == 8 and ((reqBase + verStart + 7) as Pointer<uint8>).pointee == 48 as uint8 {
         keepAlive = false
         version = "HTTP/1.0"
       }
@@ -2186,25 +2186,25 @@ class EventLoopWorker {
       let headersStart = lineEnd + 2
       var hPos = headersStart
       while hPos < headerEnd {
-        let nlPtr = memchr((reqBase + hPos) as *int8, 10 as int32, headerEnd - hPos)
+        let nlPtr = memchr((reqBase + hPos) as Pointer<int8>, 10 as int32, headerEnd - hPos)
         var hEnd = headerEnd
         var nextH = headerEnd
         if (nlPtr as int) != 0 {
           hEnd = (nlPtr as int) - reqBase
           nextH = hEnd + 1
         }
-        if hEnd > hPos and *((reqBase + hEnd - 1) as *uint8) == 13 as uint8 {
+        if hEnd > hPos and ((reqBase + hEnd - 1) as Pointer<uint8>).pointee == 13 as uint8 {
           hEnd -= 1
         }
-        let colonPtr = memchr((reqBase + hPos) as *int8, 58 as int32, hEnd - hPos)
+        let colonPtr = memchr((reqBase + hPos) as Pointer<int8>, 58 as int32, hEnd - hPos)
         if (colonPtr as int) != 0 {
           let colonIdx = (colonPtr as int) - reqBase
           let nameLen = colonIdx - hPos
-          let firstByte = *((reqBase + hPos) as *uint8) as int
+          let firstByte = ((reqBase + hPos) as Pointer<uint8>).pointee as int
           // Fast filter on first letter (C/c for Content-Length & Connection, T/t for Transfer-Encoding).
           if firstByte == 67 or firstByte == 99 {
             if nameLen == 14
-              and eqIgnoreCaseBytes((reqBase + hPos) as *int8, "content-length", 14) {
+              and eqIgnoreCaseBytes((reqBase + hPos) as Pointer<int8>, "content-length", 14) {
               let parsedLen = parsePositiveIntBytes(reqBase, reqBase + colonIdx + 1, reqBase + hEnd)
               if parsedLen < 0 {
                 badRequest = true
@@ -2212,38 +2212,38 @@ class EventLoopWorker {
               }
               contentLength = parsedLen
             } else if nameLen == 10
-              and eqIgnoreCaseBytes((reqBase + hPos) as *int8, "connection", 10) {
+              and eqIgnoreCaseBytes((reqBase + hPos) as Pointer<int8>, "connection", 10) {
               var vs = colonIdx + 1
               while vs < hEnd
-                and (*((reqBase + vs) as *uint8) == 32 as uint8
-                  or *((reqBase + vs) as *uint8) == 9 as uint8) {
+                and (((reqBase + vs) as Pointer<uint8>).pointee == 32 as uint8
+                  or ((reqBase + vs) as Pointer<uint8>).pointee == 9 as uint8) {
                 vs += 1
               }
               var ve = hEnd
               while ve > vs
-                and (*((reqBase + ve - 1) as *uint8) == 32 as uint8
-                  or *((reqBase + ve - 1) as *uint8) == 9 as uint8) {
+                and (((reqBase + ve - 1) as Pointer<uint8>).pointee == 32 as uint8
+                  or ((reqBase + ve - 1) as Pointer<uint8>).pointee == 9 as uint8) {
                 ve -= 1
               }
               let vLen = ve - vs
-              if vLen == 5 and eqIgnoreCaseBytes((reqBase + vs) as *int8, "close", 5) {
+              if vLen == 5 and eqIgnoreCaseBytes((reqBase + vs) as Pointer<int8>, "close", 5) {
                 keepAlive = false
               } else if vLen == 10
-                and eqIgnoreCaseBytes((reqBase + vs) as *int8, "keep-alive", 10) {
+                and eqIgnoreCaseBytes((reqBase + vs) as Pointer<int8>, "keep-alive", 10) {
                 keepAlive = true
               }
             }
           } else if firstByte == 84 or firstByte == 116 {
             if nameLen == 17
-              and eqIgnoreCaseBytes((reqBase + hPos) as *int8, "transfer-encoding", 17) {
+              and eqIgnoreCaseBytes((reqBase + hPos) as Pointer<int8>, "transfer-encoding", 17) {
               // Check if value contains "chunked" (case-insensitive check on trimmed value).
               var vs = colonIdx + 1
               while vs < hEnd
-                and (*((reqBase + vs) as *uint8) == 32 as uint8
-                  or *((reqBase + vs) as *uint8) == 9 as uint8) {
+                and (((reqBase + vs) as Pointer<uint8>).pointee == 32 as uint8
+                  or ((reqBase + vs) as Pointer<uint8>).pointee == 9 as uint8) {
                 vs += 1
               }
-              if hEnd - vs >= 7 and eqIgnoreCaseBytes((reqBase + vs) as *int8, "chunked", 7) {
+              if hEnd - vs >= 7 and eqIgnoreCaseBytes((reqBase + vs) as Pointer<int8>, "chunked", 7) {
                 isChunked = true
               }
             }
@@ -2301,7 +2301,7 @@ class EventLoopWorker {
       }
       // Split target into path and rawQuery without intermediate allocations.
       let targetLen = sp2 - targetStart
-      let qPtr = memchr((reqBase + targetStart) as *int8, 63 as int32, targetLen)
+      let qPtr = memchr((reqBase + targetStart) as Pointer<int8>, 63 as int32, targetLen)
       var pathStr = ""
       var queryStr = ""
       var fullUrl = ""
@@ -2332,7 +2332,7 @@ class EventLoopWorker {
     if consumed > 0 {
       let leftover = totalLen - consumed
       if leftover > 0 and not shouldClose {
-        memmove(conn.readBuf, (base + consumed) as *int8, leftover)
+        memmove(conn.readBuf, (base + consumed) as Pointer<int8>, leftover)
         conn.readLen = leftover
       } else {
         conn.readLen = 0
@@ -2400,7 +2400,7 @@ class EventLoopWorker {
     let evBase = events as int
     let drainBuf = malloc(64)
     while self.stopFlag.load() == 0 {
-      let n = kevent(self.loopFd, 0 as *int8, 0 as int32, events, MAX_EVENTS as int32, 0 as *int8)
+      let n = kevent(self.loopFd, 0 as Pointer<int8>, 0 as int32, events, MAX_EVENTS as int32, 0 as Pointer<int8>)
       if n <= 0 as int32 {
         continue
       }
@@ -2408,9 +2408,9 @@ class EventLoopWorker {
       let count = n as int
       while i < count {
         let ptr = evBase + i * 32
-        let fd = *(ptr as *int) as int32
-        let filter = *((ptr + 8) as *int16) as int
-        let flags = *((ptr + 10) as *uint16) as int
+        let fd = (ptr as Pointer<int>).pointee as int32
+        let filter = ((ptr + 8) as Pointer<int16>).pointee as int
+        let flags = ((ptr + 10) as Pointer<uint16>).pointee as int
         if fd == self.listenFd {
           self.acceptPending()
         } else if fd == self.wakeReadFd {
@@ -2467,7 +2467,7 @@ class EventLoopWorker {
       var i: int = 0
       let count = n as int
       while i < count {
-        let evPtr = (evBase + i * stride) as *int8
+        let evPtr = (evBase + i * stride) as Pointer<int8>
         let mask = epollReadEvents(evPtr)
         let fd = epollReadFd(evPtr) as int32
         if fd == self.listenFd {
@@ -2554,7 +2554,7 @@ export class Server impl Display {
     self.stopped = true
     self.stopFlag.store(1)
     let ping = malloc(1)
-    *(ping as *uint8) = 1 as uint8
+    (ping as Pointer<uint8>).pointee = 1 as uint8
     for wfd in self.wakeWriteFds {
       if wfd >= 0 as int32 {
         write(wfd, ping, 1)
@@ -2573,12 +2573,12 @@ export class Server impl Display {
 
 func makeWakePipe() -> (int32, int32) {
   let fds = malloc(8)
-  if pipe(fds as *int32) != 0 as int32 {
+  if pipe(fds as Pointer<int32>) != 0 as int32 {
     free(fds)
     return (-1 as int32, -1 as int32)
   }
-  let rfd = *(fds as *int32)
-  let wfd = *((fds as int + 4) as *int32)
+  let rfd = (fds as Pointer<int32>).pointee
+  let wfd = ((fds as int + 4) as Pointer<int32>).pointee
   free(fds)
   setNonBlocking(rfd)
   setNonBlocking(wfd)

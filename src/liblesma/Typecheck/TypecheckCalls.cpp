@@ -2253,6 +2253,32 @@ auto Typechecker::typecheckDotOpMethodCall(const DotOp* node, FuncCall* fc, Type
                                           staticCall ? receiverForLookup : nullptr);
 }
 
+auto Typechecker::isPointeeAccess(const DotOp* node) -> bool {
+  const auto* member = llvm::dyn_cast_if_present<Literal>(node->getRight());
+  if (member == nullptr || member->getType() != TokenType::IDENTIFIER ||
+      member->getValue() != "pointee") {
+    return false;
+  }
+  Type* base = evalExpr(node->getLeft()).type;
+  return base != nullptr && base->is(BaseType::TY_PTR) && base->isRawPointer();
+}
+
+auto Typechecker::pointeeOfPointerAccess(const DotOp* node, Type* base) -> Type* {
+  if (base == nullptr || !base->is(BaseType::TY_PTR) || !base->isRawPointer()) {
+    return nullptr;
+  }
+  const auto* member = llvm::dyn_cast_if_present<Literal>(node->getRight());
+  if (member == nullptr || member->getType() != TokenType::IDENTIFIER ||
+      member->getValue() != "pointee") {
+    throw TypeCheckError(node->getSpan(),
+                         "A pointer has `pointee` (the value it points at) and `[i]` (the i-th "
+                         "value from it): {} has no member `{}`",
+                         base->toString(),
+                         member != nullptr ? member->getValue() : std::string{"(call)"});
+  }
+  return base->getElementType();
+}
+
 auto Typechecker::typecheckDotOpClassOrEnumMemberAccess(const DotOp* node, Type* base,
                                                         bool dotLeftDenotesTypeName) -> ExprResult {
   if (auto* fc = llvm::dyn_cast_if_present<FuncCall>(node->getRight())) {
@@ -2429,6 +2455,10 @@ auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
     return handleDotOpTyImportReceiver(left, node);
   }
   rejectExplicitDeinitCall(node);
+  if (Type* pointee = pointeeOfPointerAccess(node, base)) {
+    requireUnsafe(node->getSpan(), "Reading through a pointer");
+    return ExprResult::of(pointee); // `p.pointee`
+  }
   base = pointeeOrSelf(base);
   if (base->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     if (fc == nullptr) {

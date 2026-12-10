@@ -117,7 +117,7 @@ The check is deliberately simple, so you can predict it:
 - A named function can be called from anywhere, so it cannot use a variable of the code around
   it that was declared without a value. Give such a variable its value where it is declared.
 
-A `let` always needs its value where it is declared. Raw pointers (`*T` and `cstr`, used when
+A `let` always needs its value where it is declared. Raw pointers (`Pointer<T>` and `cstr`, used when
 [calling C](/docs/language/ffi)) are the one exception to the rule: they start as the null
 pointer.
 

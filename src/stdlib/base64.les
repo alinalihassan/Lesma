@@ -1,7 +1,7 @@
 // Base64 (RFC 4648 standard and URL-safe alphabets).
 //
 // Encoders take a `str`, whose bytes may be any bytes (binary data too); decoders return one.
-func extern malloc(size: int) -> *int8
+func extern malloc(size: int) -> Pointer<int8>
 
 func extern free(ptr: cstr)
 

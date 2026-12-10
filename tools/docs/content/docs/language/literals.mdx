@@ -218,7 +218,7 @@ Unlike C, the bitwise operators bind more tightly than comparisons, so `mode & w
 | `x is T`, `x is not T` | whether `x` holds a `T` | [Types](/docs/language/types#checking-types-with-is) |
 | `x.name`, `f(...)`, `x[i]` | member access, call, index | |
 | `await task` | the result of an async task | [Functions](/docs/language/functions#async-functions) |
-| `&x`, `*p` | address of, dereference | [FFI](/docs/language/ffi) |
+| `&x` | place passed to an `inout` parameter, or a pointer | [Functions](/docs/language/functions#inout-parameters), [FFI](/docs/language/ffi) |
 
 Assignment (`=`, `+=` and the other compound forms) is a statement, not an operator that produces a value ([Variables](/docs/language/variables#compound-assignment)).
 

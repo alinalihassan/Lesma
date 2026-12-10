@@ -723,7 +723,7 @@ private:
   /// Whether a parameter or result written as \p written, of type \p type here, is an object:
   /// never null, unlike a `*C` the program wrote or a `C?`.
   static auto isObjectAsWritten(const TypeExpr* written, Type* type) -> bool {
-    return written != nullptr && written->getType() != TokenType::PTR_TYPE &&
+    return written != nullptr && !written->isRawPointer() &&
            isClassReference(type);
   }
 
@@ -1768,6 +1768,12 @@ private:
       GlobalId const global = globalFor(symbol->getCaptureOrigin(), target->getSpan());
       return Place{.kind = PlaceKind::Global, .global = global, .type = program.globals[global].type};
     }
+    if (auto* dot = llvm::dyn_cast<DotOp>(target); dot != nullptr && isPointeeAccess(dot)) {
+      ExprId const pointer = lowerExpr(dot->getLeft());
+      return Place{.kind = PlaceKind::Deref,
+                   .base = pointer,
+                   .type = valueType(typeOfExpr(pointer)->getElementType())};
+    }
     if (auto* dot = llvm::dyn_cast<DotOp>(target)) {
       auto* member = llvm::dyn_cast<Literal>(dot->getRight());
       if (member == nullptr) {
@@ -1991,10 +1997,27 @@ private:
                       .thenBlock = copied});
   }
 
+  /// `p[i]` on a `Pointer<T>`: the address of the i-th `T` from where \p pointer points.
+  auto pointerElement(ExprId pointer, ExprId index, llvm::SMRange span) -> ExprId {
+    Type* const pointerType = typeOfExpr(pointer);
+    return makeExpr(pointerType, span,
+                    CallIntrinsic{.id = IntrinsicId::PtrOffset,
+                                  .typeArgs = {pointerType->getElementType()},
+                                  .args = {pointer, convert(index, intType(), span)}});
+  }
+
   /// `base[index] = value` for the subscript \p subscript, whose parts are evaluated.
   auto storeSubscript(const SubscriptOp* subscript, ExprId base, ExprId index, ExprId value,
                       llvm::SMRange span) -> void {
     Type* const baseType = typeOfExpr(base);
+    if (baseType->is(BaseType::TY_PTR) && baseType->isRawPointer()) {
+      Type* const element = valueType(baseType->getElementType());
+      emit(span, AssignStmt{.target = Place{.kind = PlaceKind::Deref,
+                                            .base = pointerElement(base, index, span),
+                                            .type = element},
+                            .value = convert(value, element, span)});
+      return;
+    }
     if (baseType->is(BaseType::TY_ARRAY)) {
       emit(span, ExprStmt{.value = makeExpr(
                               voidType(), span,
@@ -2058,6 +2081,14 @@ private:
       emit(span, AssignStmt{.target = target, .value = convert(value, target.type, span)});
     });
     return readPlace(at(), target->getSpan());
+  }
+
+  /// Whether \p node is `p.pointee` on a raw pointer `p` (as the typechecker decided it).
+  static auto isPointeeAccess(const DotOp* node) -> bool {
+    auto* member = llvm::dyn_cast<Literal>(node->getRight());
+    Type* const left = node->getLeft()->getCheckedType();
+    return member != nullptr && member->getValue() == "pointee" && left != nullptr &&
+           left->is(BaseType::TY_PTR) && left->isRawPointer();
   }
 
   /// The type of a call's value: what the typechecker recorded, `void` for none.
@@ -3130,6 +3161,10 @@ private:
       auto const at = static_cast<std::uint32_t>(*position);
       return makeExpr(baseType->getFields()[at]->type, span, TupleGet{.tuple = base, .index = at});
     }
+    if (baseType->is(BaseType::TY_PTR) && baseType->isRawPointer()) {
+      return makeExpr(valueType(baseType->getElementType()), span,
+                      Deref{pointerElement(base, index, span)});
+    }
     if (baseType->is(BaseType::TY_ARRAY)) {
       return makeExpr(baseType->getElementType(), span,
                       CallIntrinsic{.id = IntrinsicId::BufferGet,
@@ -3900,6 +3935,10 @@ private:
     auto* member = llvm::dyn_cast<Literal>(node->getRight());
     if (call == nullptr && member == nullptr) {
       fail(span, "this member access is not lowered yet");
+    }
+    if (isPointeeAccess(node)) {
+      ExprId const pointer = lowerExpr(node->getLeft());
+      return makeExpr(valueType(typeOfExpr(pointer)->getElementType()), span, Deref{pointer});
     }
 
     if (llvm::isa<SuperExpr>(node->getLeft())) {

@@ -8,7 +8,7 @@ from requests import Request, Session, RequestError
 
 func extern fork() -> int32
 
-func extern waitpid(pid: int32, status: *int, options: int32) -> int32
+func extern waitpid(pid: int32, status: Pointer<int>, options: int32) -> int32
 
 func extern usleep(usec: int) -> int32
 

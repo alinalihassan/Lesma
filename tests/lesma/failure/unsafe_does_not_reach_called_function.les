@@ -1,0 +1,9 @@
+// `unsafe` covers the code written inside it, not the functions it calls.
+func read(p: Pointer<int>) -> int {
+  return p.pointee
+}
+
+var x = 1
+unsafe {
+  print(read(&x))
+}

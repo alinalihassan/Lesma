@@ -1,0 +1,4 @@
+func extern calloc(count: int, size: int) -> Pointer<int8>
+
+let p = calloc(1, 8) as Pointer<int>
+print(p.pointee)

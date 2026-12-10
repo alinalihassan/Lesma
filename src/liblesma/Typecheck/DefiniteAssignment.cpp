@@ -24,7 +24,7 @@ auto DefiniteAssignment::needsValue(const VarDecl* decl) -> bool {
     return false;
   }
   const TypeExpr* type = decl->getType();
-  return type == nullptr || (type->getType() != TokenType::PTR_TYPE && type->getName() != "cstr" &&
+  return type == nullptr || (!type->isRawPointer() && type->getName() != "cstr" &&
                              type->getLookupName() != "__buffer");
 }
 

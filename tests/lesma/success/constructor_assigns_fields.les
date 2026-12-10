@@ -3,7 +3,7 @@ class Account {
   var owner: str
   var balance: int
   var note: str = "none"
-  var next: *Account
+  var scratch: Pointer<int> // a raw pointer starts null
 
   func new(owner: str) {
     self.new(owner, 0)

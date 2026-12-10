@@ -4,21 +4,21 @@
 import platform
 from platform import OS
 
-func extern getaddrinfo(node: cstr, service: cstr, hints: *int8, res: *int) -> int32
+func extern getaddrinfo(node: cstr, service: cstr, hints: Pointer<int8>, res: Pointer<int>) -> int32
 
-func extern freeaddrinfo(info: *int8)
+func extern freeaddrinfo(info: Pointer<int8>)
 
 func extern gai_strerror(code: int32) -> cstr
 
 func extern socket(domain: int32, kind: int32, protocol: int32) -> int32
 
-func extern connect(fd: int32, addr: *int8, len: uint32) -> int32
+func extern connect(fd: int32, addr: Pointer<int8>, len: uint32) -> int32
 
-func extern bind(fd: int32, addr: *int8, len: uint32) -> int32
+func extern bind(fd: int32, addr: Pointer<int8>, len: uint32) -> int32
 
 func extern listen(fd: int32, backlog: int32) -> int32
 
-func extern accept(fd: int32, addr: *int8, len: *int8) -> int32
+func extern accept(fd: int32, addr: Pointer<int8>, len: Pointer<int8>) -> int32
 
 func extern send(fd: int32, buf: cstr, len: int, flags: int32) -> int
 
@@ -28,32 +28,32 @@ func extern close(fd: int32) -> int32
 
 func extern shutdown(fd: int32, how: int32) -> int32
 
-func extern setsockopt(fd: int32, level: int32, name: int32, value: *int8, len: uint32) -> int32
+func extern setsockopt(fd: int32, level: int32, name: int32, value: Pointer<int8>, len: uint32) -> int32
 
-func extern getsockname(fd: int32, addr: *int8, len: *int32) -> int32
+func extern getsockname(fd: int32, addr: Pointer<int8>, len: Pointer<int32>) -> int32
 
-func extern getpeername(fd: int32, addr: *int8, len: *int32) -> int32
+func extern getpeername(fd: int32, addr: Pointer<int8>, len: Pointer<int32>) -> int32
 
-func extern inet_ntop(family: int32, src: *int8, dst: cstr, size: uint32) -> *int8
+func extern inet_ntop(family: int32, src: Pointer<int8>, dst: cstr, size: uint32) -> Pointer<int8>
 
-func extern signal(sig: int32, handler: *int8) -> *int8
+func extern signal(sig: int32, handler: Pointer<int8>) -> Pointer<int8>
 
-func extern free(ptr: *int8)
+func extern free(ptr: Pointer<int8>)
 
-func extern poll(fds: *int8, count: int, timeoutMs: int32) -> int32
+func extern poll(fds: Pointer<int8>, count: int, timeoutMs: int32) -> int32
 
 func extern strerror(code: int32) -> cstr
 
 // errno's address: `__error` on macOS, `__errno_location` on Linux.
-func extern __error() -> *int32
+func extern __error() -> Pointer<int32>
 
-func extern __errno_location() -> *int32
+func extern __errno_location() -> Pointer<int32>
 
 func lastErrno() -> int {
   if platform.os == OS.MacOS {
-    return *__error() as int
+    return (__error()).pointee as int
   }
-  return *__errno_location() as int
+  return (__errno_location()).pointee as int
 }
 
 // EAGAIN / EWOULDBLOCK: what a read or write that ran out of its timeout (SO_RCVTIMEO,
@@ -79,7 +79,7 @@ var sigpipeIgnored: bool = false
 func ignoreSigpipe() {
   if not sigpipeIgnored {
     sigpipeIgnored = true
-    signal(13 as int32, 1 as *int8)
+    signal(13 as int32, 1 as Pointer<int8>)
   }
 }
 
@@ -90,20 +90,20 @@ func solSocket() -> int32 {
   return 1 as int32
 }
 
-func readInt32(base: *int8, offset: int) -> int {
-  return *((base as int + offset) as *int32) as int
+func readInt32(base: Pointer<int8>, offset: int) -> int {
+  return ((base as int + offset) as Pointer<int32>).pointee as int
 }
 
-func readPointer(base: *int8, offset: int) -> *int8 {
-  return *((base as int + offset) as *int) as *int8
+func readPointer(base: Pointer<int8>, offset: int) -> Pointer<int8> {
+  return ((base as int + offset) as Pointer<int>).pointee as Pointer<int8>
 }
 
-func writeInt32(base: *int8, offset: int, value: int) {
-  *((base as int + offset) as *int32) = value as int32
+func writeInt32(base: Pointer<int8>, offset: int, value: int) {
+  ((base as int + offset) as Pointer<int32>).pointee = value as int32
 }
 
 // struct addrinfo: ai_addr is at byte 32 on macOS (after ai_canonname), 24 on Linux.
-func addrinfoAddress(info: *int8) -> *int8 {
+func addrinfoAddress(info: Pointer<int8>) -> Pointer<int8> {
   if platform.os == OS.MacOS {
     return readPointer(info, 32)
   }
@@ -111,20 +111,20 @@ func addrinfoAddress(info: *int8) -> *int8 {
 }
 
 // The numeric address in a sockaddr: "93.184.216.34" or "2606:2800::1".
-func formatAddress(family: int, addr: *int8) -> str {
+func formatAddress(family: int, addr: Pointer<int8>) -> str {
   var buf: cstr = calloc(64, 1) as cstr
   var offset: int = 4
   if family != 2 {
     offset = 8
   }
-  inet_ntop(family as int32, (addr as int + offset) as *int8, buf, 64 as uint32)
+  inet_ntop(family as int32, (addr as int + offset) as Pointer<int8>, buf, 64 as uint32)
   let out = str(buf)
-  free(buf as *int8)
+  free(buf as Pointer<int8>)
   return out
 }
 
 // Port of a sockaddr (big-endian at byte 2 for IPv4 and IPv6 on both platforms).
-func addressPort(addr: *int8) -> int {
+func addressPort(addr: Pointer<int8>) -> int {
   let hi = __cstr_byte_at(addr as cstr, 2) as int
   let lo = __cstr_byte_at(addr as cstr, 3) as int
   return hi * 256 + lo
@@ -160,8 +160,8 @@ func setTimeoutOption(fd: int32, seconds: float) -> bool {
     whole = 0
     micros = 0
   }
-  *(tv as *int) = whole
-  *((tv as int + 8) as *int) = micros
+  (tv as Pointer<int>).pointee = whole
+  ((tv as int + 8) as Pointer<int>).pointee = micros
   var receive: int32 = 20 as int32
   var sending: int32 = 21 as int32
   if platform.os == OS.MacOS {
@@ -177,7 +177,7 @@ func setTimeoutOption(fd: int32, seconds: float) -> bool {
 func openConnection(host: str, port: int, timeout: float) throws NetError -> int {
   let list = try lookup(host, port, false)
   var failure = NetError("cannot connect to ${host}:${port}: no address")
-  var info: *int8 = list as *int8
+  var info: Pointer<int8> = list as Pointer<int8>
   var fd: int32 = -1 as int32
   // Try each address (IPv6 and IPv4) until one accepts.
   while info as int != 0 {
@@ -201,7 +201,7 @@ func openConnection(host: str, port: int, timeout: float) throws NetError -> int
     }
     info = readPointer(info, 40)
   }
-  freeaddrinfo(list as *int8)
+  freeaddrinfo(list as Pointer<int8>)
   if fd < 0 as int32 {
     throw failure
   }
@@ -237,7 +237,7 @@ func textOfBytes(bytes: list<uint8>) -> str {
   let base = buffer as int
   var i: int = 0
   while i < n {
-    *((base + i) as *uint8) = bytes[i]
+    ((base + i) as Pointer<uint8>).pointee = bytes[i]
     i += 1
   }
   let text = str(buffer as cstr, n)
@@ -302,7 +302,7 @@ export class TcpStream impl Display {
     let base = buffer as int
     var i: int = 0
     while i < got {
-      self.pending.push(*((base + i) as *uint8))
+      self.pending.push(((base + i) as Pointer<uint8>).pointee)
       i += 1
     }
     free(buffer)
@@ -464,7 +464,7 @@ export class TcpListener impl Display {
     if self.seconds > 0.0 and not self.waitReadable() {
       throw NetError("cannot accept: no connection within ${self.seconds} s", true)
     }
-    let fd = accept(self.fd, 0 as *int8, 0 as *int8)
+    let fd = accept(self.fd, 0 as Pointer<int8>, 0 as Pointer<int8>)
     if fd < 0 as int32 {
       throw lastError("cannot accept")
     }
@@ -485,7 +485,7 @@ export class TcpListener impl Display {
     // struct pollfd: int fd, short events (POLLIN = 1), short revents.
     var entry = calloc(8, 1)
     writeInt32(entry, 0, self.fd as int)
-    *((entry as int + 4) as *int16) = 1 as int16
+    ((entry as int + 4) as Pointer<int16>).pointee = 1 as int16
     var ms = (self.seconds * 1000.0) as int
     if ms < 1 {
       ms = 1
@@ -520,7 +520,7 @@ export class TcpListener impl Display {
 export func resolve(host: str) throws NetError -> list<str> {
   var out: list<str> = []
   let list = try lookup(host, 0, false)
-  var info: *int8 = list as *int8
+  var info: Pointer<int8> = list as Pointer<int8>
   while info as int != 0 {
     let address = formatAddress(readInt32(info, 4), addrinfoAddress(info))
     if not out.contains(address) {
@@ -528,7 +528,7 @@ export func resolve(host: str) throws NetError -> list<str> {
     }
     info = readPointer(info, 40)
   }
-  freeaddrinfo(list as *int8)
+  freeaddrinfo(list as Pointer<int8>)
   return out
 }
 
@@ -550,7 +550,7 @@ export func connect(host: str, port: int, timeout: float = 0.0) throws NetError 
  * @throws NetError If the name does not resolve or the address cannot be bound (in use).
  */
 export func listen(host: str, port: int) throws NetError -> TcpListener {
-  let info = (try lookup(host, port, true)) as *int8
+  let info = (try lookup(host, port, true)) as Pointer<int8>
   let fd = socket(
     readInt32(info, 4) as int32,
     readInt32(info, 8) as int32,
