@@ -2,11 +2,8 @@
 // compiled in this program, still reaches the prelude's helper that quotes each string.
 import json
 
-let parsed = match json.parse("[1]") {
-  Ok(_) => true
-  Err(_) => false
-}
-if not parsed or "${["a", "b"]}" != "[\"a\", \"b\"]" {
+let parsed = try? json.parse("[1]")
+if parsed is null or "${["a", "b"]}" != "[\"a\", \"b\"]" {
   exit(1)
 }
 let bytes: list<uint8> = [1, 2]

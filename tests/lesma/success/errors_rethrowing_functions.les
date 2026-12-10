@@ -1,0 +1,123 @@
+// A function that takes a function throws what that function throws (`throws E`), and nothing
+// when it cannot throw: no `try` is needed then.
+import thread
+
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Counted {
+  static var live: int = 0
+  let n: int
+
+  func new(n: int) {
+    self.n = n
+    Counted.live += 1
+  }
+
+  func deinit() {
+    Counted.live -= 1
+  }
+}
+
+class Odd impl Error {
+  let n: int
+
+  func message() -> str {
+    return "odd ${self.n}"
+  }
+}
+
+class Negative impl Error {
+  func message() -> str {
+    return "negative"
+  }
+}
+
+func half(n: int) throws Odd -> int {
+  if n % 2 != 0 {
+    throw Odd(n)
+  }
+  return n / 2
+}
+
+func boxed(n: int) throws Odd | Negative -> Counted {
+  if n < 0 {
+    throw Negative()
+  }
+  return Counted(try half(n))
+}
+
+// A function of the program's own with an error parameter, passing it on.
+func twice<T, E>(value: T, f: func(T) throws E -> T) throws E -> T {
+  return try f(try f(value))
+}
+
+func total(items: list<int>) throws Odd -> int {
+  return try items.map(half).reduce(func(sum: int, x: int) -> int => sum + x, 0)
+}
+
+func main() {
+  // Functions that cannot throw: no `try`.
+  let doubled = [1, 2, 3].map(func(x: int) -> int => x * 2)
+  check(doubled == [2, 4, 6], 1)
+  check(twice(3, func(x: int) -> int => x + 1) == 5, 2)
+  check([1, 2, 3].filter(func(x: int) -> bool => x > 1).len() == 2, 3)
+
+  // Functions that can: the call throws exactly their errors.
+  let halves = try [2, 4, 6].map(half) catch e: Odd {
+    exit(4)
+    []
+  }
+  check(halves == [1, 2, 3], 5)
+  let failed = try [2, 5, 6].map(half) catch e: Odd {
+    [e.n]
+  }
+  check(failed == [5], 6)
+  check((try? total([2, 4])) == 3, 7)
+  check((try? total([2, 3])) is null, 8)
+  check((try? twice(8, half)) == 2, 9)
+  check((try? twice(6, half)) is null, 10)
+
+  // Two error classes through the parameter: both clauses are needed, and enough.
+  var seen: list<str> = []
+  for input in [[2, 4], [2, 3], [2, 0 - 4]] {
+    let objects = try input.map(boxed) catch e: Odd {
+      seen.push("odd")
+      continue
+    } catch e: Negative {
+      seen.push("negative")
+      continue
+    }
+    seen.push("${objects.len()}")
+  }
+  check(seen == ["2", "odd", "negative"], 11)
+
+  check((try? [1, 2, 3].find(func(x: int) -> bool => (try half(x)) == 1)) is null, 13)
+  check((try? [2, 4].every(func(x: int) -> bool => (try half(x)) > 0)) == true, 14)
+  var visited = 0
+  let finished = try? [2, 4, 5, 6].forEach(func(x: int) {
+        try half(x)
+        visited += 1
+      })
+  check(not finished and visited == 2, 15)
+
+  // `thread.blocking` and `Mutex.withLock` pass errors on, the lock released on the way.
+  check((try? thread.blocking(func() -> int => try half(7))) is null, 16)
+  check(thread.blocking(func() -> int => 7) == 7, 17)
+  let lock = thread.Mutex()
+  let locked = try? lock.withLock(func() {
+        try half(9)
+      })
+  check(not locked, 18)
+  lock.withLock(func() {
+        visited += 1
+      })
+  check(visited == 3, 19)
+}
+
+main()
+// The objects a half-built result held were released.
+check(Counted.live == 0, 20)

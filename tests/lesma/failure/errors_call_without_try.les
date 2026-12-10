@@ -1,0 +1,16 @@
+class A impl Error {
+  func message() -> str {
+    return "a"
+  }
+}
+
+func fail() throws A {
+  throw A()
+}
+
+// A call that can throw needs `try`.
+func caller() throws {
+  fail()
+}
+
+try? caller()

@@ -1,0 +1,12 @@
+// A method of `list<A>` takes an `A`: an object of an unrelated class does not fit.
+class A {
+  var x: int = 1
+}
+
+class B {
+  var name: str = "b"
+}
+
+var items: list<A> = []
+items.push(B())
+print(items.len())

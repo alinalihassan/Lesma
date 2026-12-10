@@ -51,6 +51,8 @@ auto validateProgram(const Program& program) -> std::vector<std::string> {
         checkLocalId(eid, temporary->slot);
       } else if (const auto* block = std::get_if<BlockExpr>(&expr.payload)) {
         checkBlockId(block->block);
+      } else if (const auto* check = std::get_if<ErrorCheck>(&expr.payload)) {
+        checkBlockId(check->onError);
       } else if (const auto* call = std::get_if<CallDirect>(&expr.payload)) {
         if (!program.functionByName.contains(call->callee)) {
           err(fmt::format("expr #{} calls unknown function {}", eid, call->callee));

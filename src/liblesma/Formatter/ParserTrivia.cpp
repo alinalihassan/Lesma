@@ -273,6 +273,12 @@ private:
     case ASTKind::MatchExpr:
       attachMatchExpr(llvm::cast<MatchExpr>(expression));
       break;
+    case ASTKind::TryExpr:
+      attachExpression(llvm::cast<TryExpr>(expression)->getOperand());
+      for (const CatchClause& clause : llvm::cast<TryExpr>(expression)->getClauses()) {
+        attachExpression(clause.body.get());
+      }
+      break;
     default:
       break;
     }
@@ -329,6 +335,9 @@ private:
       break;
     case ASTKind::Return:
       attachExpression(llvm::cast<Return>(statement)->getValue());
+      break;
+    case ASTKind::Throw:
+      attachExpression(llvm::cast<Throw>(statement)->getValue());
       break;
     case ASTKind::Defer:
       attachNested(llvm::cast<Defer>(statement)->getStatement());

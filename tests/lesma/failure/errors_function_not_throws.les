@@ -1,0 +1,16 @@
+class A impl Error {
+  func message() -> str {
+    return "a"
+  }
+}
+
+func fail() throws A {
+  throw A()
+}
+
+// `try` passes the error on, so the function must be declared `throws`.
+func caller() {
+  try fail()
+}
+
+caller()

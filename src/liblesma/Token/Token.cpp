@@ -78,6 +78,11 @@ auto Token::getIdentifierType(std::string_view id, TokenType lastTokType) noexce
         return TokenType::LET;
       }
       return TokenType::IDENTIFIER;
+    case 't':
+      if (id == "try") {
+        return TokenType::TRY;
+      }
+      return TokenType::IDENTIFIER;
     case 'n':
       if (id == "not") {
         return lastTokType == TokenType::IS ? TokenType::IS_NOT : TokenType::NOT;
@@ -172,6 +177,9 @@ auto Token::getIdentifierType(std::string_view id, TokenType lastTokType) noexce
       if (id == "class") {
         return TokenType::CLASS;
       }
+      if (id == "catch") {
+        return TokenType::CATCH;
+      }
       return TokenType::IDENTIFIER;
     case 'd':
       if (id == "defer") {
@@ -208,6 +216,9 @@ auto Token::getIdentifierType(std::string_view id, TokenType lastTokType) noexce
       }
       return TokenType::IDENTIFIER;
     case 't':
+      if (id == "throw") {
+        return TokenType::THROW;
+      }
       if (id == "trait") {
         return TokenType::TRAIT;
       }
@@ -248,6 +259,11 @@ auto Token::getIdentifierType(std::string_view id, TokenType lastTokType) noexce
     case 's':
       if (id == "static") {
         return TokenType::STATIC;
+      }
+      return TokenType::IDENTIFIER;
+    case 't':
+      if (id == "throws") {
+        return TokenType::THROWS;
       }
       return TokenType::IDENTIFIER;
     case 'u':

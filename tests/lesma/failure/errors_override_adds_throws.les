@@ -1,0 +1,24 @@
+class A impl Error {
+  func message() -> str {
+    return "a"
+  }
+}
+
+class Base {
+  func run() -> int {
+    return 1
+  }
+}
+
+class Derived : Base {
+  func new() {
+    super.new()
+  }
+
+  // Callers of `Base.run` do not look for an error.
+  overload func run() throws A -> int {
+    throw A()
+  }
+}
+
+print(Derived().run())

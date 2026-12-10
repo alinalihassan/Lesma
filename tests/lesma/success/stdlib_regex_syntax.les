@@ -8,7 +8,7 @@ func check(cond: bool, code: int) {
 
 // The first match's text, or "<none>".
 func found(pattern: str, text: str) -> str {
-  let m = regex.search(pattern, text)
+  let m = try! regex.search(pattern, text)
   if m is not null {
     return m.text()
   }
@@ -16,12 +16,9 @@ func found(pattern: str, text: str) -> str {
 }
 
 func foundWith(pattern: str, flags: str, text: str) -> str {
-  let compiled = regex.compile(pattern, flags).unwrap()
-  if compiled is not null {
-    let m = compiled.search(text)
-    if m is not null {
-      return m.text()
-    }
+  let m = (try! regex.compile(pattern, flags)).search(text)
+  if m is not null {
+    return m.text()
   }
   return "<none>"
 }
@@ -29,7 +26,7 @@ func foundWith(pattern: str, flags: str, text: str) -> str {
 // Every match's text joined with "|".
 func everyMatch(pattern: str, text: str) -> str {
   var parts: list<str> = []
-  for m in regex.findAll(pattern, text) {
+  for m in try! regex.findAll(pattern, text) {
     parts.push(m.text())
   }
   return "|".join(parts)
@@ -55,7 +52,7 @@ check(found("(?s)a.c", "a\nc") == "a\nc", 12)
 check(found("^abc", "abcabc") == "abc", 13)
 check(found("^abc", "xabc") == "<none>", 14)
 check(found("abc\$", "abcx") == "<none>", 15)
-check(regex.search("c\$", "abc\nc\n") is null, 16)
+check((try regex.search("c\$", "abc\nc\n")) is null, 16)
 check(everyMatch("^\\w+", "one\ntwo") == "one", 17)
 check(everyMatch("(?m)^\\w+", "one\ntwo\nthree") == "one|two|three", 18)
 check(everyMatch("(?m)\\w+\$", "one\ntwo") == "one|two", 19)
@@ -121,19 +118,13 @@ check(foundWith("ABC", "im", "x\nabc") == "abc", 66)
 check(found("a(?#ignored)b", "ab") == "ab", 67)
 
 // Pattern accessors and Display.
-let digits = regex.compile("(\\d)(\\d)?").unwrap()
-if digits is null {
-  exit(68)
-}
+let digits = try regex.compile("(\\d)(\\d)?")
 check(digits.pattern() == "(\\d)(\\d)?" and digits.str() == "(\\d)(\\d)?", 69)
 check(digits.groupCount() == 2, 70)
 check(digits.test("a1") and not digits.test("ab"), 71)
-check(regex.test("\\d", "x9") and not regex.test("\\d", "xy"), 72)
+check((try regex.test("\\d", "x9")) and not (try regex.test("\\d", "xy")), 72)
 // flags defaults to "" (no flags); passing "" explicitly is the same.
-let plain = regex.compile("^a.b\$").unwrap()
-let noFlags = regex.compile("^a.b\$", "").unwrap()
-let allFlags = regex.compile("^a.b\$", "ims").unwrap()
-if plain is null or noFlags is null or allFlags is null {
-  exit(73)
-}
+let plain = try regex.compile("^a.b\$")
+let noFlags = try regex.compile("^a.b\$", "")
+let allFlags = try regex.compile("^a.b\$", "ims")
 check(not plain.test("A\nb") and not noFlags.test("A\nb") and allFlags.test("x\nA\nb"), 74)

@@ -1,0 +1,15 @@
+class A impl Error {
+  func message() -> str {
+    return "stop"
+  }
+}
+
+func fail() throws A -> int {
+  throw A()
+}
+
+func main() -> int {
+  return try! fail()
+}
+
+print(main())

@@ -276,10 +276,10 @@ print(message)
 
 See [Enums](/docs/language/enums).
 
-## Optionals and errors
+## Optionals
 
 `T?` is a `T` or `null`. After a check such as `is not null`, the compiler treats the value as a
-plain `T`. The prelude's `Result<T, E>` enum carries either a value or an error.
+plain `T`.
 
 ```les
 func indexOf(names: list<str>, target: str) -> int? {
@@ -297,25 +297,46 @@ if found is not null {
   print("alan is at ${found}")
 }
 print(indexOf(names, "bob") ?? -1)
-
-func parsePort(text: str) -> Result<int, str> {
-  let n = text.parseInt()
-  if n is null {
-    return Result.Err("not a number: ${text}")
-  }
-  return Result.Ok(n)
-}
-
-for input in ["8080", "http"] {
-  match parsePort(input) {
-    Ok(port) => print("port ${port}")
-    Err(error) => print(error)
-  }
-}
 ```
 
 A union type such as `int | str` holds one of several types, and `is` narrows it the same way. See
 [Types](/docs/language/types).
+
+## Errors
+
+A function that can fail is declared `throws` and leaves with `throw`. An error is an object of a
+class that implements the `Error` trait. Every call that can throw is marked with `try`, and
+`catch` handles the error where you want to:
+
+```les
+class BadPort impl Error {
+  let text: str
+
+  func message() -> str {
+    return "not a port: ${self.text}"
+  }
+}
+
+func parsePort(text: str) throws BadPort -> int {
+  let n = text.parseInt()
+  if n is null or n < 1 or n > 65535 {
+    throw BadPort(text)
+  }
+  return n
+}
+
+for input in ["8080", "http"] {
+  let port = try parsePort(input) catch e {
+    print(e.message())
+    continue
+  }
+  print("port ${port}")
+}
+print((try? parsePort("http")) ?? 80)
+```
+
+A plain `try` passes the error on to the caller, and `try?` turns it into `null`. See
+[Errors](/docs/language/errors).
 
 ## Traits and generics
 

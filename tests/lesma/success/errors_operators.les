@@ -1,0 +1,85 @@
+// Arithmetic operators and `[]` of a class may throw: they are used inside a `try`.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class DivisionByZero impl Error {
+  func message() -> str {
+    return "division by zero"
+  }
+}
+
+class OutOfRange impl Error {
+  let index: int
+
+  func message() -> str {
+    return "no element ${self.index}"
+  }
+}
+
+class Fraction {
+  let top: int
+  let bottom: int
+
+  func operator +(other: Fraction) -> Fraction {
+    return Fraction(self.top * other.bottom + other.top * self.bottom, self.bottom * other.bottom)
+  }
+
+  func operator /(other: Fraction) throws DivisionByZero -> Fraction {
+    if other.top == 0 {
+      throw DivisionByZero()
+    }
+    return Fraction(self.top * other.bottom, self.bottom * other.top)
+  }
+
+  func operator -() throws DivisionByZero -> Fraction {
+    if self.bottom == 0 {
+      throw DivisionByZero()
+    }
+    return Fraction(0 - self.top, self.bottom)
+  }
+}
+
+class Row {
+  var cells: list<int> = [10, 20, 30]
+
+  func operator [](index: int) throws OutOfRange -> int {
+    if index < 0 or index >= self.cells.len() {
+      throw OutOfRange(index)
+    }
+    return self.cells[index]
+  }
+}
+
+func ratio(a: Fraction, b: Fraction) throws -> Fraction {
+  // One `try` covers the whole expression; `+` cannot throw, `/` can.
+  return try a / b + Fraction(1, 1)
+}
+
+func main() {
+  let half = Fraction(1, 2)
+  let zero = Fraction(0, 1)
+  let sum = half + half
+  check(sum.top == 4 and sum.bottom == 4, 1)
+  let quotient = try half / Fraction(1, 4) catch e: DivisionByZero {
+    exit(2)
+    half
+  }
+  check(quotient.top == 4 and quotient.bottom == 2, 3)
+  check((try? half / zero) is null, 4)
+  check((try? ratio(half, zero)) is null, 5)
+  check((try? ratio(half, half)) is not null, 6)
+  check((try? -Fraction(1, 0)) is null, 7)
+  check((try? -half) is not null, 8)
+
+  let row = Row()
+  check((try? row[1]) == 20, 9)
+  let missing = try row[7] catch e: OutOfRange {
+    0 - e.index
+  }
+  check(missing == 0 - 7, 10)
+}
+
+main()

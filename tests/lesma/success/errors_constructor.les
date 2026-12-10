@@ -1,0 +1,93 @@
+// A constructor may throw. The object it was building never existed: the fields assigned so far
+// are released, and its `deinit` does not run.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+var deinits: int = 0
+
+class Resource {
+  static var live: int = 0
+  let name: str
+
+  func new(name: str) {
+    self.name = name
+    Resource.live += 1
+  }
+
+  func deinit() {
+    Resource.live -= 1
+  }
+}
+
+class Invalid impl Error {
+  let field: str
+
+  func message() -> str {
+    return "${self.field} is invalid"
+  }
+}
+
+class Connection {
+  let host: str
+  let socket: Resource
+  let log: Resource
+  var tags: list<str> = ["new"]
+  var note: str | int | null = null
+
+  func new(host: str, port: int) throws Invalid {
+    self.host = host
+    if host.len() == 0 {
+      throw Invalid("host")
+    }
+    self.socket = Resource("socket")
+    self.note = "opening"
+    if port <= 0 {
+      throw Invalid("port")
+    }
+    self.log = Resource("log")
+  }
+
+  func deinit() {
+    deinits += 1
+  }
+}
+
+// A subclass's constructor passes the base's error on.
+class Secure : Connection {
+  let key: Resource
+
+  func new(host: str, key: str) throws Invalid {
+    self.key = Resource("key")
+    try super.new(host, 443)
+    if key.len() == 0 {
+      throw Invalid("key")
+    }
+  }
+}
+
+func open(host: str, port: int) -> str {
+  let connection = try Connection(host, port) catch e: Invalid {
+    return e.message()
+  }
+  return "${connection.host}:${connection.tags.len()}"
+}
+
+func main() {
+  check(open("example.com", 80) == "example.com:1", 1)
+  check(Resource.live == 0 and deinits == 1, 2)
+  check(open("", 80) == "host is invalid", 3)
+  check(open("example.com", 0) == "port is invalid", 4)
+  // Nothing of the two failed objects is left, and neither ran its `deinit`.
+  check(Resource.live == 0 and deinits == 1, 5)
+
+  check((try? Secure("example.com", "k")) is not null, 6)
+  check((try? Secure("", "k")) is null, 7)
+  check((try? Secure("example.com", "")) is null, 8)
+  check(Resource.live == 0, 9)
+}
+
+main()
+check(Resource.live == 0 and deinits == 2, 10)

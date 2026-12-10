@@ -259,6 +259,7 @@ set(COMMON_SOURCES
   src/liblesma/Typecheck/TypecheckCalls.cpp
   src/liblesma/Typecheck/TypecheckClasses.cpp
   src/liblesma/Typecheck/TypecheckDiagnostics.cpp
+  src/liblesma/Typecheck/TypecheckErrors.cpp
   src/liblesma/Typecheck/TypecheckImports.cpp
   src/liblesma/Typecheck/TypecheckNarrowing.cpp
   src/liblesma/Typecheck/TypecheckTypes.cpp

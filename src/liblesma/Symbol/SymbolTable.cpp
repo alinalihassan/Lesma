@@ -196,7 +196,9 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
   if (formalTy->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
     Type* cls = argPointee != nullptr && argPointee->is(BaseType::TY_CLASS) ? argPointee : argTy;
     if (cls->is(BaseType::TY_CLASS)) {
-      return cls->declaresImplOf(formalTy->getDisplayName());
+      // A subclass implements what its base class does.
+      return cls->declaresImplOf(formalTy->getDisplayName()) ||
+             SymbolTable::classOrSuperclassDeclaresTrait(cls, formalTy->getDisplayName());
     }
     return argTy->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
            formalTy->getDisplayName() == argTy->getDisplayName();
@@ -248,6 +250,10 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
     return matchFields();
   }
   if (formalTy->is(BaseType::TY_FUNCTION)) {
+    // A function that can throw is no value for a parameter whose calls are not checked.
+    if (SymbolTable::checksThrows && argTy->canThrow() && !formalTy->canThrow()) {
+      return false;
+    }
     if (!formalTy->functionGenericSignatureEqual(argTy) ||
         !match(formalTy->getReturnType(), argTy->getReturnType())) {
       return false;
@@ -361,6 +367,12 @@ auto SymbolTable::typeContainsGeneric(Type* type) -> bool {
 }
 
 auto SymbolTable::rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> int {
+  // A function that cannot throw goes rather where nothing is thrown: `spawn(f)` makes a `Task`,
+  // not a `ThrowingTask`, when `f` cannot throw.
+  if (formalTy != nullptr && argTy != nullptr && formalTy->is(BaseType::TY_FUNCTION) &&
+      argTy->is(BaseType::TY_FUNCTION) && formalTy->canThrow() && !argTy->canThrow()) {
+    return SymbolTable::RANK_NUMERIC_WIDENING;
+  }
   if (formalTy != nullptr && argTy != nullptr && formalTy->is(BaseType::TY_PTR) &&
       argTy->is(BaseType::TY_PTR) && formalTy->getElementType() != nullptr &&
       argTy->getElementType() != nullptr && formalTy->getElementType()->is(BaseType::TY_CLASS) &&
@@ -381,6 +393,7 @@ auto SymbolTable::rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> in
 }
 
 thread_local SymbolTable::VariadicCall* SymbolTable::VariadicCall::active = nullptr;
+thread_local bool SymbolTable::checksThrows = false;
 
 SymbolTable::VariadicCall::VariadicCall(std::string name, bool passesList)
     : name(std::move(name)), passesList(passesList), outer(active) {

@@ -416,6 +416,13 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
     const Token* closeParen = consume(TokenType::RIGHT_PAREN);
     std::string lexeme = type->str() + " (" + joinTypeNames(params, ", ") + ")";
 
+    ThrowsClause throwsClause = parseThrowsClause();
+    if (throwsClause.present) {
+      lexeme += " throws";
+      if (throwsClause.type != nullptr) {
+        lexeme += " " + throwsClause.type->getName();
+      }
+    }
     std::unique_ptr<TypeExpr> ret;
     if (advanceIfMatchAny<TokenType::ARROW>()) {
       ret = parseType();
@@ -429,9 +436,13 @@ auto Parser::parseTypePrimary() -> std::unique_ptr<TypeExpr> {
     // Function types are nominal (like classes): values are function pointers in LLVM, but the
     // type is written `func(...)` without a leading `*`. `*func(...)` is still accepted and lowers
     // to the same type.
-    return wrapOptionalType(
+    auto functionType =
         std::make_unique<TypeExpr>(llvm::SMRange{type->getStart(), ret->getEnd()}, lexeme,
-                                   TokenType::FUNC_TYPE, std::move(params), std::move(ret)));
+                                   TokenType::FUNC_TYPE, std::move(params), std::move(ret));
+    if (throwsClause.present) {
+      functionType->markThrowing(std::move(throwsClause.type));
+    }
+    return wrapOptionalType(std::move(functionType));
   }
   if (advanceIfMatchAny<TokenType::IDENTIFIER>()) {
     // `module.Type`: a type exported by an imported module, named through its alias.
@@ -526,6 +537,15 @@ auto Parser::parseTypePrimaryAt(unsigned long& off, unsigned short& pendingTypeA
       return false;
     }
     off++;
+    if (check(TokenType::THROWS, off)) {
+      off++;
+      if (!check(TokenType::ARROW, off)) {
+        unsigned long errors = off;
+        if (parseTypeAt(errors, pendingTypeArgClosers)) {
+          off = errors;
+        }
+      }
+    }
     if (check(TokenType::ARROW, off)) {
       off++;
       if (!parseTypeAt(off, pendingTypeArgClosers)) {
@@ -1009,6 +1029,10 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
 }
 
 auto Parser::parseUnary() -> std::unique_ptr<Expression> {
+  if (check(TokenType::TRY)) {
+    error(peek(), "`try` covers the whole expression, so it is written first (`try a + b()`); "
+                  "to cover only this part, put it in parentheses (`a + (try b())`)");
+  }
   // Handle unary operators recursively to allow chaining: - - x, * * ptr, etc.
   if (advanceIfMatchAny<TokenType::MINUS, TokenType::STAR, TokenType::AMPERSAND, TokenType::BANG,
                         TokenType::TILDE>()) {
@@ -1139,7 +1163,10 @@ auto Parser::parseInfix(Precedence level) -> std::unique_ptr<Expression> {
   }
 }
 
-auto Parser::parseExpression() -> std::unique_ptr<Expression> { return parseInfix(Precedence::Or); }
+auto Parser::parseExpression() -> std::unique_ptr<Expression> {
+  // `try` covers the whole expression to its right.
+  return check(TokenType::TRY) ? parseTry() : parseInfix(Precedence::Or);
+}
 
 // Statements
 auto Parser::parseVarDecl(bool fieldIsPrivate, bool fieldIsStatic) -> std::unique_ptr<VarDecl> {
@@ -1487,6 +1514,166 @@ auto Parser::parseReturn() -> std::unique_ptr<Statement> {
   return std::make_unique<Return>(span, std::move(val));
 }
 
+auto Parser::parseThrow() -> std::unique_ptr<Statement> {
+  const Token* keyword = consume(TokenType::THROW);
+  if (check(TokenType::NEWLINE) || check(TokenType::RIGHT_BRACE) ||
+      peek()->type == TokenType::EOF_TOKEN) {
+    error(keyword, "Expected the error to throw after `throw`");
+  }
+  auto value = parseExpression();
+  consumeNewlineOrBlockEnd();
+  return std::make_unique<Throw>(llvm::SMRange{keyword->getStart(), value->getEnd()},
+                                 std::move(value));
+}
+
+auto Parser::uncaughtErrorClause(llvm::SMRange at) -> CatchClause {
+  // catch __error { __uncaughtError(__error) }
+  std::vector<std::unique_ptr<Expression>> arguments;
+  arguments.push_back(std::make_unique<Literal>(at, "__error", TokenType::IDENTIFIER));
+  std::vector<std::unique_ptr<Statement>> statements;
+  statements.push_back(std::make_unique<ExpressionStatement>(
+      at,
+      std::make_unique<FuncCall>(at, "__uncaughtError", std::vector<std::unique_ptr<TypeExpr>>{},
+                                 std::move(arguments))));
+  CatchClause report;
+  report.span = at;
+  report.name = "__error";
+  report.nameSpan = at;
+  report.body = std::make_unique<BlockExpr>(
+      at, std::make_unique<Compound>(at, std::move(statements)), nullptr);
+  report.endsProgram = true;
+  return report;
+}
+
+auto Parser::stopProgramOnError(llvm::SMRange at, std::unique_ptr<Expression> covered)
+    -> std::unique_ptr<Expression> {
+  std::vector<CatchClause> clauses;
+  clauses.push_back(uncaughtErrorClause(at));
+  return std::make_unique<TryExpr>(at, TryMode::CATCH, std::move(covered), std::move(clauses));
+}
+
+auto Parser::tryStatementAssigns() -> bool {
+  // `try a[i] = v`: an assignment operator outside any brackets, before any `catch`.
+  int depth = 0;
+  for (unsigned long i = 1; !checkAny<TokenType::NEWLINE, TokenType::EOF_TOKEN>(i); ++i) {
+    if (checkAny<TokenType::LEFT_PAREN, TokenType::LEFT_SQUARE, TokenType::LEFT_BRACE>(i)) {
+      ++depth;
+    } else if (checkAny<TokenType::RIGHT_PAREN, TokenType::RIGHT_SQUARE, TokenType::RIGHT_BRACE>(
+                   i)) {
+      --depth;
+    } else if (depth == 0 && check(TokenType::CATCH, i)) {
+      return false;
+    } else if (depth == 0 && checkAssignmentOperator(i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto Parser::parseTryAssignment() -> std::unique_ptr<Statement> {
+  // `try a[i] = v`, `try? total += x`: the assignment is the code the `try` covers (its `[]=`
+  // or operator may throw).
+  const Token* keyword = consume(TokenType::TRY);
+  TryMode mode = TryMode::PROPAGATE;
+  if (checkAny<TokenType::QUESTION, TokenType::BANG>() && peek()->getStart() == keyword->getEnd()) {
+    mode = advance()->type == TokenType::QUESTION ? TryMode::OPTIONAL : TryMode::FORCE;
+  }
+  std::unique_ptr<Statement> assignment = parseAssignment();
+  llvm::SMRange const span{keyword->getStart(), assignment->getEnd()};
+  std::vector<std::unique_ptr<Statement>> statements;
+  statements.push_back(std::move(assignment));
+  auto block = std::make_unique<BlockExpr>(
+      span, std::make_unique<Compound>(span, std::move(statements)), nullptr);
+  std::vector<CatchClause> clauses;
+  if (!keepSourceSyntax &&
+      (mode == TryMode::FORCE || (mode == TryMode::PROPAGATE && functionDepth == 0U))) {
+    clauses.push_back(uncaughtErrorClause(span));
+    mode = TryMode::CATCH;
+  }
+  auto node = std::make_unique<TryExpr>(span, mode, std::move(block), std::move(clauses));
+  node->markCoversAssignment();
+  return std::make_unique<ExpressionStatement>(span, std::move(node));
+}
+
+auto Parser::parseTry() -> std::unique_ptr<Expression> {
+  const Token* keyword = consume(TokenType::TRY);
+  TryMode mode = TryMode::PROPAGATE;
+  // `try?` and `try!`: the mark is written against the keyword.
+  if (checkAny<TokenType::QUESTION, TokenType::BANG>() && peek()->getStart() == keyword->getEnd()) {
+    mode = advance()->type == TokenType::QUESTION ? TryMode::OPTIONAL : TryMode::FORCE;
+  }
+  // `try { ... } catch`, unless the brace opens a dict literal (`try {"a": f()}`).
+  bool const block = check(TokenType::LEFT_BRACE) && !matchArmOpeningBraceBeginsDictLiteral();
+  size_t const topLevelTriesBefore = topLevelTries.size();
+  std::unique_ptr<Expression> operand = block ? parseBlockExpr() : parseInfix(Precedence::Or);
+  size_t const topLevelTriesInOperand = topLevelTries.size();
+  if (operand == nullptr) {
+    error(keyword, "Expected an expression after `try`");
+  }
+  std::vector<CatchClause> clauses;
+  auto atCatch = [this]() -> bool {
+    unsigned long offset = 0;
+    skipNewlinesAt(offset);
+    return check(TokenType::CATCH, offset);
+  };
+  while (atCatch()) {
+    skipNewlines();
+    CatchClause clause;
+    const Token* catchToken = consume(TokenType::CATCH);
+    if (check(TokenType::IDENTIFIER)) {
+      const Token* name = advance();
+      clause.name = name->str();
+      clause.nameSpan = name->span;
+      if (advanceIfMatchAny<TokenType::COLON>()) {
+        clause.type = parseType();
+      }
+    }
+    if (!check(TokenType::LEFT_BRACE)) {
+      error(peek(), "Expected '{' to start the body of `catch`");
+    }
+    clause.body = parseBlockExpr();
+    clause.span = llvm::SMRange{catchToken->getStart(), clause.body->getEnd()};
+    if (!clauses.empty() && clauses.back().type == nullptr) {
+      error(catchToken, "A `catch` without a type takes every error: it is the last one");
+    }
+    clauses.push_back(std::move(clause));
+  }
+  if (!clauses.empty()) {
+    if (mode != TryMode::PROPAGATE) {
+      error(keyword, "`try?` and `try!` take no `catch`");
+    }
+    mode = TryMode::CATCH;
+  } else if (block) {
+    error(keyword, "A `try { ... }` block needs a `catch`");
+  }
+  llvm::SMLoc const end = clauses.empty() ? operand->getEnd() : clauses.back().span.End;
+  bool passesOnAtTopLevel = false;
+  // An error nothing handles stops the program: `try!`, and a `try` in the program's own
+  // statements, which no function's caller could receive it from.
+  //   try e catch __error { __uncaughtError(__error) }
+  if (!keepSourceSyntax &&
+      (mode == TryMode::FORCE || (mode == TryMode::PROPAGATE && functionDepth == 0U))) {
+    clauses.push_back(uncaughtErrorClause(llvm::SMRange{keyword->getStart(), end}));
+    passesOnAtTopLevel = mode == TryMode::PROPAGATE;
+    mode = TryMode::CATCH;
+  }
+  // The `try`s inside the code of one that handles errors hand theirs to it.
+  if (!passesOnAtTopLevel && mode != TryMode::PROPAGATE) {
+    for (size_t i = topLevelTriesBefore; i < topLevelTriesInOperand; ++i) {
+      topLevelTries[i]->passErrorOn();
+    }
+    topLevelTries.erase(topLevelTries.begin() + static_cast<std::ptrdiff_t>(topLevelTriesBefore),
+                        topLevelTries.begin() +
+                            static_cast<std::ptrdiff_t>(topLevelTriesInOperand));
+  }
+  auto node = std::make_unique<TryExpr>(llvm::SMRange{keyword->getStart(), end}, mode,
+                                        std::move(operand), std::move(clauses));
+  if (passesOnAtTopLevel) {
+    topLevelTries.push_back(node.get());
+  }
+  return node;
+}
+
 auto Parser::parseDefer() -> std::unique_ptr<Statement> {
   auto loc = peek()->span;
   consume(TokenType::DEFER);
@@ -1560,8 +1747,13 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
     return parseReturn();
   case TokenType::DEFER:
     return parseDefer();
+  case TokenType::THROW:
+    return parseThrow();
   default:
     break;
+  }
+  if (check(TokenType::TRY) && tryStatementAssigns()) {
+    return parseTryAssignment();
   }
   if (lineHasAssignmentOperatorAt(0)) {
     return parseAssignment();
@@ -1598,7 +1790,8 @@ auto Parser::parseBlock(std::unique_ptr<Expression>* tailExpr) -> std::unique_pt
     return checkAny<TokenType::FUNC, TokenType::TRAIT, TokenType::IMPORT, TokenType::FROM,
                     TokenType::CLASS, TokenType::ENUM, TokenType::EXPORT, TokenType::LET,
                     TokenType::VAR, TokenType::IF, TokenType::WHILE, TokenType::FOR,
-                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER>();
+                    TokenType::BREAK, TokenType::CONTINUE, TokenType::RETURN, TokenType::DEFER,
+                    TokenType::THROW>();
   };
 
   while (true) {
@@ -1699,6 +1892,71 @@ auto Parser::parseParameterList(bool allowVarargsEllipsis, bool allowPack)
   return result;
 }
 
+auto Parser::parseThrowsClause() -> ThrowsClause {
+  ThrowsClause clause;
+  if (!advanceIfMatchAny<TokenType::THROWS>()) {
+    return clause;
+  }
+  clause.present = true;
+  clause.span = previous()->span;
+  // `throws` alone is followed by the result, the body or the end of the declaration.
+  if (checkAny<TokenType::IDENTIFIER, TokenType::LEFT_PAREN>()) {
+    clause.type = parseType();
+    clause.span.End = clause.type->getEnd();
+  }
+  return clause;
+}
+
+auto Parser::collectThrowsNames(const TypeExpr* type, bool afterThrows,
+                                std::vector<std::string>& names, std::vector<std::string>& others)
+    -> void {
+  if (type == nullptr) {
+    return;
+  }
+  if (type->getType() == TokenType::CUSTOM_TYPE && type->getTypeArgs().empty()) {
+    (afterThrows ? names : others).push_back(type->getName());
+  }
+  bool const listOfErrors = afterThrows && type->getType() == TokenType::UNION_TYPE;
+  collectThrowsNames(type->getElementType(), false, names, others);
+  for (const TypeExpr* argument : type->getTypeArgs()) {
+    collectThrowsNames(argument, false, names, others);
+  }
+  for (const TypeExpr* part : type->getParams()) {
+    collectThrowsNames(part, listOfErrors, names, others);
+  }
+  collectThrowsNames(type->getReturnType(), false, names, others);
+  collectThrowsNames(type->getThrowsType(), true, names, others);
+}
+
+auto Parser::takeErrorParameters(std::vector<GenericParamDecl>& genericParams,
+                                 const std::vector<std::unique_ptr<Parameter>>& parameters,
+                                 const ThrowsClause& throwsClause, const TypeExpr* returnType)
+    -> std::vector<std::string> {
+  // A name used as a type too (`-> ThrowingTask<T, E>`) stays a type parameter: the function is
+  // then made once for each `E`, which its result's type needs.
+  std::vector<std::string> named;
+  std::vector<std::string> others;
+  collectThrowsNames(throwsClause.type.get(), true, named, others);
+  collectThrowsNames(returnType, false, named, others);
+  for (const auto& parameter : parameters) {
+    collectThrowsNames(parameter->type.get(), false, named, others);
+  }
+  std::vector<std::string> errorParams;
+  std::erase_if(genericParams, [&](const GenericParamDecl& param) {
+    if (!llvm::is_contained(named, param.name) || llvm::is_contained(others, param.name)) {
+      return false;
+    }
+    if (param.isPack || !param.traitBounds.empty()) {
+      error(param.span, fmt::format("`{}` stands for the errors of a function argument "
+                                    "(`throws {}`): it takes no bound and is not a pack",
+                                    param.name, param.name));
+    }
+    errorParams.push_back(param.name);
+    return true;
+  });
+  return errorParams;
+}
+
 auto Parser::parseReturnTypeOrVoid() -> std::unique_ptr<TypeExpr> {
   if (advanceIfMatchAny<TokenType::ARROW>()) {
     return parseType();
@@ -1797,6 +2055,15 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     functionName = nameTok->str();
     functionNameSpan = nameTok->span;
   }
+  // `func new?(...)`: a constructor that may give no object.
+  bool failable = false;
+  if (check(TokenType::QUESTION) && peek()->getStart() == previous()->getEnd()) {
+    if (!inClass || functionName != "new") {
+      error(peek(), "Only a constructor can be `new?` (one that may give no object)");
+    }
+    advance();
+    failable = true;
+  }
   std::vector<GenericParamDecl> genericParams = parseGenericParamList(true);
 
   auto [parameters, varargs] = parseParameterList(externFunc);
@@ -1820,6 +2087,15 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   if (asyncFunc && (inClass || inEnum) && (functionName == "new" || functionName == "deinit")) {
     error(previous(), fmt::format("`{}` cannot be `async`", functionName));
   }
+  ThrowsClause throwsClause = parseThrowsClause();
+  if (throwsClause.present) {
+    if (externFunc) {
+      error(throwsClause.span,
+            "An extern function cannot be `throws`: a C function reports an error in its result");
+    } else if ((inClass || inEnum) && functionName == "deinit") {
+      error(throwsClause.span, "`deinit` cannot be `throws`");
+    }
+  }
   size_t const returnTypeIndex = index;
   std::unique_ptr<TypeExpr> returnType = parseReturnTypeOrVoid();
   // An async function's callers get a task for its result. The declared type is parsed a
@@ -1838,7 +2114,8 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
       asyncTaskResult = parseType();
       index = resume;
     }
-    returnType = asyncTaskType(asyncReturnsValue ? std::move(returnType) : nullptr, span);
+    returnType = asyncTaskType(asyncReturnsValue ? std::move(returnType) : nullptr, span,
+                               asyncErrorType(throwsClause));
   }
 
   if (externFunc) {
@@ -1849,9 +2126,16 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
         funcExported, std::move(externLibrary));
   }
 
+  // `func f<T, E>(g: func(T) throws E) throws E`: E is not a type argument (the formatter's
+  // parse keeps the list as written).
+  std::vector<std::string> errorParams;
+  if (!keepSourceSyntax && !externFunc) {
+    errorParams = takeErrorParameters(genericParams, parameters, throwsClause, returnType.get());
+  }
   std::unique_ptr<Compound> body;
   llvm::SMLoc funcEnd;
-  bool const skipBody = skipFunctionBodies && genericParams.empty() && !inGenericTypeBody;
+  bool const skipBody =
+      skipFunctionBodies && genericParams.empty() && errorParams.empty() && !inGenericTypeBody;
   if (skipBody) {
     funcEnd = skipBlock()->getEnd();
   } else {
@@ -1879,7 +2163,10 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     isExported = savedExported;
     funcEnd = body->getEnd();
     if (lowerAsync) {
-      lowerAsyncBody(*body, std::move(asyncTaskResult));
+      lowerAsyncBody(*body, std::move(asyncTaskResult), asyncErrorType(throwsClause),
+                     throwsClause.present && throwsClause.type != nullptr
+                         ? throwsClause.type->clone()
+                         : nullptr);
     }
   }
 
@@ -1887,6 +2174,15 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
       llvm::SMRange{loc.Start, funcEnd}, functionName, functionNameSpan, overloadGlyphSpan,
       std::move(genericParams), std::move(returnType), std::move(parameters), std::move(body),
       false, funcExported, methodIsPrivate, declaresInheritanceOverload, methodIsStatic);
+  decl->setErrorParams(std::move(errorParams));
+  if (failable) {
+    decl->markFailable();
+  }
+  bool const throwing = throwsClause.present;
+  // Calling an async function never throws: its errors reach whoever awaits its task.
+  if (!lowerAsync) {
+    decl->setThrows(std::move(throwsClause));
+  }
   if (skipBody) {
     decl->markBodySkipped();
   } else if (asyncFunc && keepSourceSyntax) {
@@ -1927,12 +2223,13 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
   if (isEntryPoint) {
     entryPointDecl = decl.get();
     entryPointIsAsync = asyncFunc;
+    entryPointThrows = throwing;
   }
   if (test.has_value()) {
     if (isEntryPoint) {
       error(test->span, "A test cannot be the program's `@main` function");
     }
-    registerTest(*test, *decl, asyncFunc);
+    registerTest(*test, *decl, asyncFunc, throwing);
   }
   return decl;
 }
@@ -1941,15 +2238,32 @@ auto Parser::atFunctionDeclaration() -> bool {
   return check(TokenType::FUNC) || (check(TokenType::ASYNC) && check(TokenType::FUNC, 1));
 }
 
-auto Parser::asyncTaskType(std::unique_ptr<TypeExpr> resultType, llvm::SMRange span)
-    -> std::unique_ptr<TypeExpr> {
+auto Parser::asyncErrorType(const ThrowsClause& clause) -> std::unique_ptr<TypeExpr> {
+  if (!clause.present) {
+    return nullptr;
+  }
+  // A bare `throws` on an async function is any error: its task has to say what awaiting it
+  // can throw before the body is checked.
+  return clause.type != nullptr
+             ? clause.type->clone()
+             : std::make_unique<TypeExpr>(clause.span, "Error", TokenType::CUSTOM_TYPE);
+}
+
+auto Parser::asyncTaskType(std::unique_ptr<TypeExpr> resultType, llvm::SMRange span,
+                           std::unique_ptr<TypeExpr> errorType) -> std::unique_ptr<TypeExpr> {
   std::string const module{ASYNC_MODULE_ALIAS};
   if (resultType == nullptr) {
     resultType = std::make_unique<TypeExpr>(span, "void", TokenType::VOID_TYPE);
   }
-  std::string name = module + ".Task<" + resultType->getName() + ">";
+  bool const throws = errorType != nullptr;
+  std::string name = module + "." + std::string{throws ? ASYNC_THROWING_TASK_CLASS : "Task"} + "<" +
+                     resultType->getName() +
+                     (throws ? ", " + errorType->getName() : std::string{}) + ">";
   std::vector<std::unique_ptr<TypeExpr>> typeArgs;
   typeArgs.push_back(std::move(resultType));
+  if (throws) {
+    typeArgs.push_back(std::move(errorType));
+  }
   return std::make_unique<TypeExpr>(span, std::move(name), TokenType::CUSTOM_TYPE,
                                     std::move(typeArgs));
 }
@@ -1978,19 +2292,60 @@ auto Parser::asyncNoResult(llvm::SMRange span) -> std::unique_ptr<Expression> {
       TokenType::DOT, std::move(finished));
 }
 
-auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType) -> void {
+auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType,
+                            std::unique_ptr<TypeExpr> errorType,
+                            std::unique_ptr<TypeExpr> declaredErrors) -> void {
+  bool const throws = errorType != nullptr;
   llvm::SMRange const span = body.getSpan();
   llvm::SMRange const start{span.Start, span.Start};
   llvm::SMRange const end{span.End, span.End};
   bool const returnsValue = resultType != nullptr;
+  // Every `return x` is `return __task.__set(x)` (see parseReturn); a body without a result
+  // ends with `return __task.__set(__async.__finished())`, its void value
+  // (unless it already ends with a `return`, which the appended one would follow unreachably).
+  if (!returnsValue &&
+      (body.getChildren().empty() || !llvm::isa<Return>(body.getChildren().back()))) {
+    body.addChild(std::make_unique<Return>(end, asyncTaskResult(end, asyncNoResult(end))));
+  }
+  if (throws) {
+    // An error that leaves the body goes into the task, for whoever awaits it:
+    //   try { body } catch __error { return __task.__fail(__error) }
+    std::vector<std::unique_ptr<Expression>> failure;
+    failure.push_back(std::make_unique<Literal>(end, "__error", TokenType::IDENTIFIER));
+    auto fail = std::make_unique<FuncCall>(end, "__fail", std::vector<std::unique_ptr<TypeExpr>>{},
+                                           std::move(failure));
+    fail->markFromAsyncSyntax();
+    std::vector<std::unique_ptr<Statement>> onError;
+    onError.push_back(
+        std::make_unique<Return>(end, std::make_unique<DotOp>(end, asyncTaskReference(end),
+                                                              TokenType::DOT, std::move(fail))));
+    CatchClause clause;
+    clause.span = end;
+    clause.name = "__error";
+    clause.nameSpan = end;
+    clause.body = std::make_unique<BlockExpr>(
+        end, std::make_unique<Compound>(end, std::move(onError)), nullptr);
+    std::vector<CatchClause> clauses;
+    clauses.push_back(std::move(clause));
+    auto covered = std::make_unique<BlockExpr>(
+        span, std::make_unique<Compound>(span, body.takeChildren()), nullptr);
+    auto receive =
+        std::make_unique<TryExpr>(span, TryMode::CATCH, std::move(covered), std::move(clauses));
+    receive->markOnlyReceivesErrors(std::move(declaredErrors));
+    body.addChild(std::make_unique<ExpressionStatement>(span, std::move(receive)));
+  }
   // let __task = __async.Task<R>()   (`Task<void>` without a result)
   if (!returnsValue) {
     resultType = std::make_unique<TypeExpr>(start, "void", TokenType::VOID_TYPE);
   }
   std::vector<std::unique_ptr<TypeExpr>> typeArgs;
   typeArgs.push_back(std::move(resultType));
-  auto construct = std::make_unique<FuncCall>(start, "Task", std::move(typeArgs),
-                                              std::vector<std::unique_ptr<Expression>>{});
+  if (throws) {
+    typeArgs.push_back(std::move(errorType));
+  }
+  auto construct =
+      std::make_unique<FuncCall>(start, std::string{throws ? ASYNC_THROWING_TASK_CLASS : "Task"},
+                                 std::move(typeArgs), std::vector<std::unique_ptr<Expression>>{});
   auto task = std::make_unique<DotOp>(
       start,
       std::make_unique<Literal>(start, std::string{ASYNC_MODULE_ALIAS}, TokenType::IDENTIFIER),
@@ -2007,12 +2362,6 @@ auto Parser::lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType
       start, "__coro_begin", std::vector<std::unique_ptr<TypeExpr>>{}, std::move(args));
   begin->markFromAsyncSyntax();
   body.insertChild(1U, std::make_unique<ExpressionStatement>(start, std::move(begin)));
-  // Every `return x` is `return __task.__set(x)` (see parseReturn); a body without a result
-  // ends with `return __task.__set(__async.__finished())`, its void value
-  // (unless it already ends with a `return`, which the appended one would follow unreachably).
-  if (!returnsValue && !llvm::isa<Return>(body.getChildren().back())) {
-    body.addChild(std::make_unique<Return>(end, asyncTaskResult(end, asyncNoResult(end))));
-  }
 }
 
 auto Parser::parseExport() -> std::unique_ptr<Statement> {
@@ -2337,6 +2686,7 @@ auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
     error(peek(), "Generic parameters are not allowed on trait requirement methods");
   }
   std::vector<std::unique_ptr<Parameter>> parameters = parseParameterList(false).parameters;
+  ThrowsClause throwsClause = parseThrowsClause();
   std::unique_ptr<TypeExpr> returnType = parseReturnTypeOrVoid();
   // Requirement: signature only, or default body `{ ... }`.
   std::unique_ptr<Compound> body;
@@ -2346,10 +2696,12 @@ auto Parser::parseTraitMethodDeclaration() -> std::unique_ptr<FuncDecl> {
     body = parseBlock();
     funcEndLoc = body->getEnd();
   }
-  return std::make_unique<FuncDecl>(
+  auto requirement = std::make_unique<FuncDecl>(
       llvm::SMRange{loc.Start, funcEndLoc}, identifier->str(), identifier->span, llvm::SMRange{},
       std::vector<GenericParamDecl>{}, std::move(returnType), std::move(parameters),
       std::move(body), false, false, false, false, methodStatic);
+  requirement->setThrows(std::move(throwsClause));
+  return requirement;
 }
 
 auto Parser::parseTrait() -> std::unique_ptr<Statement> {

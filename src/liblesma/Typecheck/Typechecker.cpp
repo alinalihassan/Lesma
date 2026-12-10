@@ -27,7 +27,7 @@
 namespace lesma {
 
 auto Typechecker::isControlFlowTerminator(const Statement* stmt) -> bool {
-  return llvm::isa_and_present<Return, Break, Continue>(stmt);
+  return llvm::isa_and_present<Return, Break, Continue, Throw>(stmt);
 }
 
 auto Typechecker::expressionFallsThrough(const Expression* expr) -> bool {
@@ -46,6 +46,12 @@ auto Typechecker::expressionFallsThrough(const Expression* expr) -> bool {
     return llvm::any_of(matchExpr->getArms(), [this](const MatchArm& arm) {
       return expressionFallsThrough(arm.body.get());
     });
+  }
+  if (auto const* tryExpr = llvm::dyn_cast<TryExpr>(expr)) {
+    return expressionFallsThrough(tryExpr->getOperand()) ||
+           llvm::any_of(tryExpr->getClauses(), [this](const CatchClause& clause) {
+             return expressionFallsThrough(clause.body.get());
+           });
   }
   return true;
 }
@@ -786,10 +792,14 @@ auto Typechecker::run(const Compound* ast) -> void {
   }
   classesPendingUnusedMemberDiagnosis.clear();
   moduleBody = ast;
+  llvm::SaveAndRestore<bool> const checkingThrows(SymbolTable::checksThrows, true);
+  throwScopes.clear();
+  enterThrowScope(ThrowScope::Kind::TOP_LEVEL, nullptr, {});
   declarationPass = true;
   visit(ast);
   declarationPass = false;
   visit(ast);
+  resolveInferredThrows();
   for (auto& [blockScope, symbol] : hiddenBlockSymbols) {
     blockScope->unhideSymbol(symbol);
   }
@@ -916,6 +926,9 @@ auto Typechecker::checkStmt(const Statement* node) -> void {
   case ASTKind::Defer:
     visit(llvm::cast<Defer>(node));
     return;
+  case ASTKind::Throw:
+    visit(llvm::cast<Throw>(node));
+    return;
   case ASTKind::UnimplementedStatement:
     visit(llvm::cast<UnimplementedStatement>(node));
     return;
@@ -966,9 +979,11 @@ auto Typechecker::evalExpr(const Expression* node) -> ExprResult {
     break;
   case ASTKind::BinaryOp:
     out = visit(llvm::cast<BinaryOp>(node));
+    noteOperatorMayThrow(node);
     break;
   case ASTKind::SubscriptOp:
     out = visit(llvm::cast<SubscriptOp>(node));
+    noteOperatorMayThrow(node);
     break;
   case ASTKind::IsOp:
     out = visit(llvm::cast<IsOp>(node));
@@ -982,8 +997,12 @@ auto Typechecker::evalExpr(const Expression* node) -> ExprResult {
   case ASTKind::BlockExpr:
     out = visit(llvm::cast<BlockExpr>(node));
     break;
+  case ASTKind::TryExpr:
+    out = visit(llvm::cast<TryExpr>(node));
+    break;
   case ASTKind::UnaryOp:
     out = visit(llvm::cast<UnaryOp>(node));
+    noteOperatorMayThrow(node);
     break;
   case ASTKind::ListLiteral:
     out = visit(llvm::cast<ListLiteral>(node));
@@ -1550,6 +1569,25 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   // Set for the declaration checkInstantiation asked for, not for functions declared in its body.
   FunctionInstantiation* const instantiation = instantiating;
   SymbolTable* const genericScope = enterGenericParamScope(node->getGenericParamDecls());
+  llvm::SaveAndRestore<std::unordered_map<std::string, Type*>> const outerErrorParams(
+      currentErrorParams);
+  // `throws E` of a function argument: in the template a type parameter of its own (usable as a
+  // type in the body, `ThrowingTask<T, E>`); an instantiation has it bound to what the argument
+  // throws (`void` for nothing).
+  std::vector<GenericParamDecl> errorParamDecls;
+  for (const std::string& name : node->getErrorParams()) {
+    if (instantiation != nullptr && boundTypeParameters.contains(name)) {
+      continue;
+    }
+    currentErrorParams[name] = cacheType(std::make_unique<Type>(name));
+    if (instantiation == nullptr) {
+      currentGenericTypes[name] = currentErrorParams[name];
+      errorParamDecls.push_back(GenericParamDecl{.name = name});
+    }
+  }
+  if (!errorParamDecls.empty()) {
+    insertGenericParamSymbols(scope, errorParamDecls, currentGenericTypes, mainFilePath);
+  }
   instantiating = nullptr;
   if (instantiation == nullptr) {
     node->setGenericScope(genericScope);
@@ -1634,6 +1672,18 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   funcType->setReturnType(returnType);
   funcType->setVarArgs(node->getVarArgs());
   funcType->setVariadic(node->takesVariadic());
+  if (instantiation != nullptr && node->getResolvedSymbol() != nullptr) {
+    // An instantiation throws what its template does, with the type arguments bound.
+    funcType->setThrowsSpec(substituteThrowsSpec(
+        node->getResolvedSymbol()->getType()->getThrowsSpec(), boundTypeParameters));
+  } else if (declarationPass) {
+    try {
+      funcType->setThrowsSpec(functionThrowsSpec(node));
+    } catch (const TypeCheckError& err) {
+      reportSignatureError(err);
+      funcType->setThrowsSpec(declaredThrowsSpec(true, nullptr, false));
+    }
+  }
   Type* funcTypePtr = cacheType(std::move(funcType));
   if (instantiation == nullptr) {
     setGenericSignature(funcTypePtr, node->getGenericParamDecls());
@@ -1742,7 +1792,20 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
     bool const checkBody = !skipBody && node->getBody() != nullptr &&
                            !functionsWithSignatureErrors.contains(currentFunction);
     if (checkBody) {
+      const std::shared_ptr<ThrowsSpec>& throwsSpec = currentFunction->getType()->getThrowsSpec();
+      if (throwsSpec != nullptr && instantiation == nullptr) {
+        checkDeclaredErrorsAreErrors(node, *throwsSpec);
+      }
+      size_t const throwScope =
+          enterThrowScope(ThrowScope::Kind::FUNCTION, throwsSpec, node->getName());
+      llvm::scope_exit const leaveScope([this, throwScope] { (void) leaveThrowScope(throwScope); });
+      llvm::SaveAndRestore<unsigned> const notCovered(tryDepth, 0U);
+      llvm::SaveAndRestore<bool> const failable(inFailableConstructor, node->isFailable());
       visit(node->getBody());
+      if (throwsSpec != nullptr && throwsSpec->inferred && instantiation == nullptr) {
+        inferredThrows.push_back(
+            InferredThrows{.spec = throwsSpec, .sites = leaveThrowScope(throwScope)});
+      }
       checkUnusedBindingsInScope(scope);
     }
     currentGenericParamTraitBounds = std::move(savedTraitBounds);
@@ -1943,6 +2006,13 @@ auto Typechecker::visit(const Assignment* node) -> void {
     return;
   }
   checkAssignment(node, node->getLeftHandSide(), node->getRightHandSide());
+  // `total += x` through an operator that throws, `a[i] = v` through a `[]=` that does.
+  const auto* subscript = llvm::dyn_cast<SubscriptOp>(node->getLeftHandSide());
+  for (const Value* method :
+       {static_cast<const Value*>(node->getOperatorMethod()),
+        static_cast<const Value*>(subscript != nullptr ? subscript->getSetterMethod() : nullptr)}) {
+    noteAssignmentMayThrow(node, method);
+  }
 }
 
 auto Typechecker::checkParallelAssignment(const Assignment* node) -> void {
@@ -2251,6 +2321,13 @@ auto Typechecker::visit(const Return* node) -> void {
     throw TypeCheckError(node->getSpan(), "Return not allowed outside function");
   }
   Type* expected = currentFunction->getType()->getReturnType();
+  // `return null` in a `func new?`: no object.
+  if (const auto* nil = llvm::dyn_cast_if_present<Literal>(node->getValue());
+      inFailableConstructor && lambdaStack.empty() && nil != nullptr &&
+      nil->getType() == TokenType::NIL) {
+    (void) evalExpr(nil);
+    return;
+  }
   if (node->getValue() == nullptr) {
     if (expected == nullptr || !expected->is(BaseType::TY_VOID)) {
       throw TypeCheckError(node->getSpan(), "Return type does not match: expected {}, got void",
@@ -2274,6 +2351,9 @@ auto Typechecker::visit(const UnimplementedStatement* node) -> void {
 }
 
 auto Typechecker::visit(const ExpressionStatement* node) -> void {
+  if (const auto* tryExpr = llvm::dyn_cast<TryExpr>(node->getExpression())) {
+    tryExpr->setValueDiscarded(!node->isProgramResult());
+  }
   ExprResult const value = evalExpr(node->getExpression());
   if (node->isProgramResult()) {
     checkProgramResult(node, value.type);
@@ -2438,6 +2518,10 @@ auto Typechecker::visit(const LambdaExpr* node) -> ExprResult {
       currentGenericParamTraitBounds[p.name] = p.traitBounds;
     }
   }
+  // A lambda throws what its body lets out; a `try` around the lambda does not cover its body.
+  size_t const throwScope = enterThrowScope(ThrowScope::Kind::LAMBDA, nullptr, lambdaName);
+  llvm::scope_exit const leaveScope([this, throwScope] { (void) leaveThrowScope(throwScope); });
+  llvm::SaveAndRestore<unsigned> const notCovered(tryDepth, 0U);
   if (node->isExpressionBody()) {
     // Without a declared return type, the expected type is not the lambda's own (function) type
     // but none: the body's type is the return type.
@@ -2462,6 +2546,7 @@ auto Typechecker::visit(const LambdaExpr* node) -> ExprResult {
     funcTypePtr->setReturnType(types.primitive(BaseType::TY_VOID));
   }
 
+  funcTypePtr->setThrowsSpec(lambdaThrowsSpec(leaveThrowScope(throwScope)));
   currentGenericParamTraitBounds = std::move(savedTraitBounds);
   functionScopeStack.pop_back();
   lambdaStack.pop_back();
@@ -2491,6 +2576,7 @@ auto Typechecker::collectionLiteralComparedWith(TokenType op, Type* leftType,
 }
 
 auto Typechecker::visit(const BinaryOp* node) -> ExprResult {
+  node->setUsesThrowingOperator(false);
   if (Type* constant = node->getConstantIntegerType()) {
     return ExprResult::of(constant);
   }
@@ -2645,6 +2731,7 @@ auto Typechecker::nonNegativeIndexLiteral(const Expression* index, bool tuple)
 }
 
 auto Typechecker::visit(const SubscriptOp* node) -> ExprResult {
+  node->setUsesThrowingOperator(false);
   node->setLspFlowSensitiveType(nullptr);
   node->setOperatorMethod(nullptr);
   Type* baseType = evalExpr(node->getLeft()).type;
@@ -2713,8 +2800,15 @@ auto Typechecker::checkMatchValuePattern(const MatchPattern& pattern, Type* scru
   if (patternType == nullptr) {
     throw TypeCheckError(pattern.span, "Match pattern value has unknown type");
   }
+  Value* equality = nullptr;
   (void) typecheckBinaryOpResult(TokenType::EQUAL_EQUAL, scrutineeType, patternType,
-                                 pattern.valueExpr->getSpan());
+                                 pattern.valueExpr->getSpan(), &equality);
+  // The arm compares with `==`, which may throw: the `match` is then inside a `try`.
+  std::shared_ptr<ThrowsSpec> const thrown = equality != nullptr && equality->getType() != nullptr
+                                                 ? equality->getType()->getThrowsSpec()
+                                                 : equalityThrowsSpec(scrutineeType);
+  noteImplicitCallMayThrow(thrown, pattern.valueExpr->getSpan(), "This pattern's `==`",
+                           "`try match ...`");
   return patternType;
 }
 
@@ -2939,6 +3033,7 @@ auto Typechecker::visit(const BlockExpr* node) -> ExprResult {
 }
 
 auto Typechecker::visit(const UnaryOp* node) -> ExprResult {
+  node->setUsesThrowingOperator(false);
   if (Type* constant = node->getConstantIntegerType()) {
     return ExprResult::of(constant);
   }

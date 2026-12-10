@@ -66,6 +66,11 @@ enum class IntrinsicId : std::uint8_t {
   Hashable,
   CallerLocation,
   Describe,
+  ErrorTracePrint,
+  // Written by lowering only (no name a program can call)
+  ErrorTake,       // the error a call left in the thread's slot (the slot is empty again)
+  ErrorTraceClear, // a handler took the error: forget where it went
+  DestroyUnbuilt,  // an object whose constructor threw: its fields go, no `deinit` runs
 
   // Concurrency, atomics & coroutines
   ThreadSpawn,
@@ -121,7 +126,7 @@ namespace detail {
 using P = IntrinsicParamKind;
 using R = IntrinsicReturnKind;
 
-inline constexpr std::array<IntrinsicSpec, 56> INTRINSIC_SPECS = {{
+inline constexpr std::array<IntrinsicSpec, 57> INTRINSIC_SPECS = {{
     // Raw pointer / cstr
     {"__cstr_byte_at", IntrinsicId::CstrByteAt, 2, {P::Cstr, P::Int}, R::UInt8},
     {"__cstr_byte_set", IntrinsicId::CstrByteSet, 3, {P::Cstr, P::Int, P::Int8}, R::Void},
@@ -135,16 +140,31 @@ inline constexpr std::array<IntrinsicSpec, 56> INTRINSIC_SPECS = {{
     {"__buffer_data", IntrinsicId::BufferData, 1, {P::Buffer}, R::Cstr},
     {"__buffer_reserve", IntrinsicId::BufferReserve, 2, {P::Buffer, P::Int}, R::Void},
     {"__buffer_set_len", IntrinsicId::BufferSetLen, 2, {P::Buffer, P::Int}, R::Void},
-    {"__buffer_take_unchecked", IntrinsicId::BufferTakeUnchecked, 2, {P::Buffer, P::Int},
+    {"__buffer_take_unchecked",
+     IntrinsicId::BufferTakeUnchecked,
+     2,
+     {P::Buffer, P::Int},
      R::BufferElem},
-    {"__buffer_move_unchecked", IntrinsicId::BufferMoveUnchecked, 3, {P::Buffer, P::Int, P::Int},
+    {"__buffer_move_unchecked",
+     IntrinsicId::BufferMoveUnchecked,
+     3,
+     {P::Buffer, P::Int, P::Int},
      R::Void},
-    {"__buffer_get_unchecked", IntrinsicId::BufferGetUnchecked, 2, {P::Buffer, P::Int},
+    {"__buffer_get_unchecked",
+     IntrinsicId::BufferGetUnchecked,
+     2,
+     {P::Buffer, P::Int},
      R::BufferElem},
-    {"__buffer_init_unchecked", IntrinsicId::BufferInitUnchecked, 3,
-     {P::Buffer, P::Int, P::BufferElem}, R::Void},
-    {"__buffer_set_unchecked", IntrinsicId::BufferSetUnchecked, 3,
-     {P::Buffer, P::Int, P::BufferElem}, R::Void},
+    {"__buffer_init_unchecked",
+     IntrinsicId::BufferInitUnchecked,
+     3,
+     {P::Buffer, P::Int, P::BufferElem},
+     R::Void},
+    {"__buffer_set_unchecked",
+     IntrinsicId::BufferSetUnchecked,
+     3,
+     {P::Buffer, P::Int, P::BufferElem},
+     R::Void},
     {"__buffer_sort_numeric", IntrinsicId::BufferSortNumeric, 1, {P::Buffer}, R::Bool},
     {"__buffer_find_numeric", IntrinsicId::BufferFindNumeric, 2, {P::Buffer, P::Any}, R::Int64},
     {"__buffer_count_numeric", IntrinsicId::BufferCountNumeric, 2, {P::Buffer, P::Any}, R::Int64},
@@ -159,18 +179,30 @@ inline constexpr std::array<IntrinsicSpec, 56> INTRINSIC_SPECS = {{
     // SwissTable
     {"__swiss_init", IntrinsicId::SwissInit, 3, {P::Buffer, P::Buffer, P::Int}, R::Void},
     {"__swiss_match", IntrinsicId::SwissMatch, 3, {P::Buffer, P::Int, P::Int}, R::Int64},
-    {"__swiss_set_slot", IntrinsicId::SwissSetSlot, 6,
-     {P::Buffer, P::Buffer, P::Int, P::Int, P::Int, P::Int}, R::Void},
-    {"__swiss_find_fast", IntrinsicId::SwissFindFast, 5,
-     {P::Buffer, P::Buffer, P::Buffer, P::Int, P::Any}, R::Int64},
-    {"__swiss_rebuild_fast", IntrinsicId::SwissRebuildFast, 5,
-     {P::Buffer, P::Buffer, P::Buffer, P::Int, P::Int}, R::Bool},
+    {"__swiss_set_slot",
+     IntrinsicId::SwissSetSlot,
+     6,
+     {P::Buffer, P::Buffer, P::Int, P::Int, P::Int, P::Int},
+     R::Void},
+    {"__swiss_find_fast",
+     IntrinsicId::SwissFindFast,
+     5,
+     {P::Buffer, P::Buffer, P::Buffer, P::Int, P::Any},
+     R::Int64},
+    {"__swiss_rebuild_fast",
+     IntrinsicId::SwissRebuildFast,
+     5,
+     {P::Buffer, P::Buffer, P::Buffer, P::Int, P::Int},
+     R::Bool},
     {"__swiss_ctz", IntrinsicId::SwissCtz, 1, {P::Int}, R::Int64},
     {"__swiss_hash_h2", IntrinsicId::SwissHashH2, 1, {P::Int}, R::Int64},
 
     // Target / ARC-str-allocating runtime bridges
     {"__str_rt_is_native", IntrinsicId::StrRtIsNative, 0, {}, R::Bool},
-    {"__str_rt_split", IntrinsicId::StrRtSplit, 5, {P::Any, P::Any, P::Any, P::Any, P::Any},
+    {"__str_rt_split",
+     IntrinsicId::StrRtSplit,
+     5,
+     {P::Any, P::Any, P::Any, P::Any, P::Any},
      R::Bool},
     {"__str_rt_join", IntrinsicId::StrRtJoin, 3, {P::Any, P::Any, P::Any}, R::Str},
     {"__str_rt_concat", IntrinsicId::StrRtConcat, 4, {P::Any, P::Any, P::Any, P::Any}, R::Str},
@@ -178,14 +210,18 @@ inline constexpr std::array<IntrinsicSpec, 56> INTRINSIC_SPECS = {{
     {"__str_rt_tolower", IntrinsicId::StrRtToLower, 2, {P::Any, P::Any}, R::Str},
     {"__str_rt_toupper", IntrinsicId::StrRtToUpper, 2, {P::Any, P::Any}, R::Str},
     {"__float_text", IntrinsicId::FloatText, 2, {P::Any, P::Any}, R::Int64},
-    {"__regex_rt_replace", IntrinsicId::RegexRtReplace, 7,
-     {P::Cstr, P::Cstr, P::Int, P::Cstr, P::Buffer, P::Int, P::Buffer}, R::Str},
+    {"__regex_rt_replace",
+     IntrinsicId::RegexRtReplace,
+     7,
+     {P::Cstr, P::Cstr, P::Int, P::Cstr, P::Buffer, P::Int, P::Buffer},
+     R::Str},
 
     // Type-directed hashing & diagnostics
     {"__hash", IntrinsicId::Hash, 1, {P::Any}, R::Int64},
     {"__hashable", IntrinsicId::Hashable, 1, {P::Any}, R::Bool},
     {"__caller_location", IntrinsicId::CallerLocation, 0, {}, R::Str},
     {"__describe", IntrinsicId::Describe, 1, {P::Any}, R::Str},
+    {"__error_trace_print", IntrinsicId::ErrorTracePrint, 0, {}, R::Void},
 
     // Concurrency, atomics & coroutines
     {"__thread_spawn", IntrinsicId::ThreadSpawn, 1, {P::FuncVoid}, R::Int64},

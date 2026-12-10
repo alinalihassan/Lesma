@@ -30,6 +30,8 @@ These words are reserved and cannot be used as names.
 | `type` | declare a type alias | [Types](/docs/language/types#type-aliases) |
 | `import`, `from`, `export` | use and share code between files | [Modules](/docs/language/modules) |
 | `extern` | declare a C function | [FFI](/docs/language/ffi) |
+| `throws`, `throw` | declare a function that can fail, leave it with an error | [Errors](/docs/language/errors) |
+| `try`, `catch` | call code that can throw (`try`, `try?`, `try!`), handle its errors | [Errors](/docs/language/errors) |
 | `and`, `or`, `not` | logical operators | [Literals and Operators](/docs/language/literals#logical-operators) |
 | `is`, `as` | type test (`is`, `is not`) and conversion | [Types](/docs/language/types#converting-with-as) |
 | `true`, `false`, `null` | literal values | [Literals and Operators](/docs/language/literals#booleans-and-null) |
@@ -78,6 +80,8 @@ From the tightest binding to the loosest. Operators on one row group left to rig
 | `and` | logical and (short-circuits) |
 | `or` | logical or (short-circuits) |
 
+`try`, `try?` and `try!` go before an expression and cover all of it to their right, so `(try? f()) ?? x` needs its parentheses ([Errors](/docs/language/errors)).
+
 Assignment is a statement: `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `**=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, and `??=` (assign if `null`). Details and examples: [Literals and Operators](/docs/language/literals#precedence). Classes can define most operators for their own types ([Classes](/docs/language/classes)).
 
 ## Literals
@@ -113,7 +117,7 @@ These names are available in every file without an import. They are defined in t
 | `str`, `StringBuilder` | text, and building text piece by piece | [Strings](/docs/guides/strings) |
 | `list<T>`, `dict<K, V>` | collections | [Collections](/docs/guides/collections) |
 | `file` | read, write and delete files | [Working with Files](/docs/guides/working-with-files) |
-| `Result<T, E>` | an enum of `Ok(T)` or `Err(E)` | [Enums](/docs/language/enums) |
+| `Error` | trait for the errors functions throw (`message()`) | [Errors](/docs/language/errors) |
 | `Display` | trait for values that can be printed and interpolated | [Traits and Generics](/docs/language/traits-generics) |
 | `Iterable<T>`, `Iterator<T>` | traits for values a `for` loop can walk | [Traits and Generics](/docs/language/traits-generics) |
 

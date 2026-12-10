@@ -2,14 +2,30 @@
 // middleware chains, basePath, sub-app mounting, CORS, JSON and cookies through `app.request`.
 // stdlib_http_server.les serves the same app over TCP.
 import http
-from http import App, Context, Response
+from http import App, Context, Response, HttpError
 import json
-from json import Json
+from json import Json, JsonError
 
 @derive(Json)
 class Todo {
   var id: int
   var title: str
+}
+
+class OutOfStock impl Error {
+  func message() -> str {
+    return "out of stock"
+  }
+}
+
+func reserve(item: str) throws OutOfStock | HttpError -> str {
+  if item == "" {
+    throw HttpError(400, "no item")
+  }
+  if item == "gold" {
+    throw OutOfStock()
+  }
+  return item
 }
 
 // 1. In-process Hono-style routing, middleware, basePath, sub-app mounting, CORS, JSON.
@@ -61,10 +77,27 @@ app.get("/orgs/:org/repos/:repo", func(c: Context) -> Response {
 app.get("/files/*", func(c: Context) -> Response => c.text("file:" + c.req.wildcard()))
 
 app.post("/todos", func(c: Context) -> Response {
-      return match c.req.json<Todo>() {
-        Ok(todo) => c.json(Todo(todo.id + 1, todo.title + "!"), 201)
-        Err(err) => c.text("bad json: ${err}", 400)
+      let todo = try c.req.json<Todo>() catch e: JsonError {
+        return c.text("bad json: ${e.message()}", 400)
       }
+      return c.json(Todo(todo.id + 1, todo.title + "!"), 201)
+    })
+
+// Errors that leave a handler: an `HttpError` answers with its status, any other error goes to
+// `onError` (a 500 without it).
+app.post("/raw", func(c: Context) -> Response {
+      let doc = try c.req.json()
+      return c.text("n=${doc["n"].asInt() ?? 0}")
+    })
+app.get("/teapot", func(c: Context) -> Response {
+      throw HttpError(418, "short and stout")
+    })
+app.get("/gone", func(c: Context) -> Response {
+      throw HttpError(404)
+    })
+app.get("/reserve/:item", func(c: Context) -> Response {
+      let item = try reserve(c.req.param("item") ?? "")
+      return c.text("reserved " + item)
     })
 
 app.get("/cookies", func(c: Context) -> Response {
@@ -98,6 +131,24 @@ app.route("/admin", admin)
 
 app.notFound(func(c: Context) -> Response => c.text("nope:" + c.req.path, 404))
 
+// A sub-app whose middleware throws, and an app with an `onError` hook.
+let guarded = App()
+guarded.use(func(c: Context, next: func() -> Response) -> Response {
+      if c.req.header("authorization") is null {
+        throw HttpError(401)
+      }
+      return next()
+    })
+guarded.get("/secret", func(c: Context) -> Response => c.text("secret"))
+app.route("/guarded", guarded)
+
+let hooked = App()
+hooked.get("/fail", func(c: Context) -> Response => c.text(try reserve("gold")))
+hooked.get("/http", func(c: Context) -> Response => c.text(try reserve("")))
+hooked.onError(func(err: Error, c: Context) -> Response {
+      return c.text("handled: ${err.message()}", 503)
+    })
+
 // Verify in-process requests.
 let r1 = app.request("/")
 if r1.status != 200
@@ -121,19 +172,17 @@ let rUser = app.request("/users/42?page=7")
 if rUser.status != 200 or not rUser.contentType.startsWith("application/json") {
   exit(4)
 }
-match json.parse(rUser.body) {
-  Ok(doc) => {
-    if doc["id"].asStr() != "42" {
-      exit(5)
-    }
-    if doc["page"].asStr() != "7" {
-      exit(6)
-    }
-    if doc["reqId"].asStr() != "req-123" {
-      exit(7)
-    }
-  }
-  Err(_) => exit(8)
+let doc = try json.parse(rUser.body) catch e {
+  exit(8)
+}
+if doc["id"].asStr() != "42" {
+  exit(5)
+}
+if doc["page"].asStr() != "7" {
+  exit(6)
+}
+if doc["reqId"].asStr() != "req-123" {
+  exit(7)
 }
 
 let rRepo = app.request("/orgs/lesma/repos/compiler")
@@ -192,4 +241,68 @@ if rNf.status != 404 or rNf.body != "nope:/does-not-exist" {
 let rAny = app.request("/any", "DELETE")
 if rAny.status != 200 or rAny.body != "any:DELETE" {
   exit(19)
+}
+
+let rBadTodo = app.request("/todos", "POST", "{\"id\":")
+if rBadTodo.status != 400 or not rBadTodo.body.startsWith("bad json: ") {
+  exit(20)
+}
+
+let rRaw = app.request("/raw", "POST", "{\"n\":3}")
+if rRaw.status != 200 or rRaw.body != "n=3" {
+  exit(21)
+}
+
+// A body that is not JSON, not handled by the route: a 500, with the middleware's headers.
+let rRawBad = app.request("/raw", "POST", "not json")
+if rRawBad.status != 500
+  or rRawBad.body != "Internal Server Error"
+  or rRawBad.getHeader("x-after") ?? "" != "yes" {
+  exit(22)
+}
+
+let rTeapot = app.request("/teapot")
+if rTeapot.status != 418 or rTeapot.body != "short and stout" {
+  exit(23)
+}
+
+let rGone = app.request("/gone")
+if rGone.status != 404 or rGone.body != "Not Found" {
+  exit(24)
+}
+
+let rReserved = app.request("/reserve/tea")
+let rNoItem = app.request("/reserve/")
+let rGold = app.request("/reserve/gold")
+if rReserved.status != 200 or rReserved.body != "reserved tea" {
+  exit(25)
+}
+if rNoItem.status != 404 {
+  exit(26)
+}
+if rGold.status != 500 or rGold.body != "Internal Server Error" {
+  exit(27)
+}
+
+let rUnauthorized = app.request("/guarded/secret")
+let rAuthorized = app.request("/guarded/secret", "GET", "", {"Authorization": "Bearer x"})
+if rUnauthorized.status != 401 or rUnauthorized.body != "Unauthorized" {
+  exit(28)
+}
+if rAuthorized.status != 200 or rAuthorized.body != "secret" {
+  exit(29)
+}
+
+let rHooked = hooked.request("/fail")
+if rHooked.status != 503 or rHooked.body != "handled: out of stock" {
+  exit(30)
+}
+let rHookedHttp = hooked.request("/http")
+if rHookedHttp.status != 400 or rHookedHttp.body != "no item" {
+  exit(31)
+}
+
+let notFound = HttpError(404)
+if notFound.message() != "Not Found" or "${notFound}" != "404 Not Found" {
+  exit(32)
 }

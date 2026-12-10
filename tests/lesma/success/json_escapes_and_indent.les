@@ -2,7 +2,7 @@
 // control characters, keeps other UTF-8, writes floats in full, and nan and infinity as null;
 // `indent` puts each value on its own line.
 import json
-from json import Json, JsonValue
+from json import Json, JsonValue, JsonError
 
 func check(got: str, want: str, code: int) {
   if got != want {
@@ -12,22 +12,18 @@ func check(got: str, want: str, code: int) {
 }
 
 func firstString(text: str, code: int) -> str {
-  return match json.parse(text) {
-    Result.Ok(parsed) => parsed[0].asStr() ?? "<not a string>"
-    Result.Err(err) => {
-      print("check ${code} failed: ${err}")
-      exit(code)
-    }
+  let parsed = try json.parse(text) catch err: JsonError {
+    print("check ${code} failed: ${err}")
+    exit(code)
   }
+  return parsed[0].asStr() ?? "<not a string>"
 }
 
 func parseError(text: str, code: int) -> str {
-  return match json.parse(text) {
-    Result.Ok(_) => {
-      exit(code)
-    }
-    Result.Err(err) => "${err}"
+  let decoded = try json.parse(text) catch err: JsonError {
+    return "${err}"
   }
+  exit(code)
 }
 
 let cafe = firstString("[\"caf\\u00e9\"]", 1)
@@ -51,10 +47,11 @@ check(parseError("[\"a\nb\"]", 19), "line 1, column 4: unescaped control charact
 let texts: list<JsonValue> = ["${chr(1)}\t\n\"\\${chr(8)}${chr(12)}${chr(31)}", cafe, face]
 let encoded = json.encode(texts)
 check(encoded, "[\"\\u0001\\t\\n\\\"\\\\\\b\\f\\u001f\",\"café\",\"${face}\"]", 22)
-match json.parse(encoded) {
-  Result.Ok(back) => check(back.str(), encoded, 24)
-  Result.Err(_) => exit(25)
+let back = try? json.parse(encoded)
+if back is null {
+  exit(25)
 }
+check(back.str(), encoded, 24)
 
 let numbers: list<JsonValue> = [3.14159265, 0.1 + 0.2, 1e-7, 2.0, 1e300]
 check(json.encode(numbers), "[3.14159265,0.30000000000000004,1e-07,2,1e+300]", 27)

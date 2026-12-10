@@ -1,6 +1,7 @@
 #include "liblesma/Formatter/SourceFormatter.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <expected>
 #include <filesystem>
@@ -108,6 +109,7 @@ constexpr int INTERPOLATION_FLAT_WIDTH = 10'000;
   case ASTKind::CallExpr:
     return Precedence::Postfix;
   case ASTKind::LambdaExpr: // its body extends as far right as it can
+  case ASTKind::TryExpr:    // covers everything to its right
   case ASTKind::MatchExpr:
     return Precedence::Lowest;
   case ASTKind::UnaryOp:
@@ -679,6 +681,8 @@ private:
     }
     case ASTKind::Defer:
       return docs({docText("defer "), formatStatement(llvm::cast<Defer>(node)->getStatement())});
+    case ASTKind::Throw:
+      return docs({docText("throw "), formatExpression(llvm::cast<Throw>(node)->getValue())});
     case ASTKind::UnimplementedStatement:
       return docText(llvm::cast<UnimplementedStatement>(node)->getMessage());
     default:
@@ -894,6 +898,43 @@ private:
                                                : docs({docText(" -> "), formatType(type)});
   }
 
+  /** ` throws`, ` throws E`: between a parameter list and the result. */
+  [[nodiscard]] auto formatThrows(bool present, const TypeExpr* errors) -> Doc {
+    if (!present) {
+      return lesma::pretty::nil();
+    }
+    return errors == nullptr ? docText(" throws") : docs({docText(" throws "), formatType(errors)});
+  }
+
+  [[nodiscard]] auto formatTryExpr(const TryExpr* node) -> Doc {
+    static constexpr std::array<const char*, 4> KEYWORDS{"try ", "try? ", "try! ", "try "};
+    if (node->coversAssignment()) {
+      // `try a[i] = v`: the block holds the one assignment.
+      const auto* block = llvm::cast<BlockExpr>(node->getOperand());
+      return docs({docText(KEYWORDS.at(static_cast<size_t>(node->getMode()))),
+                   formatStatement(block->getBody()->getChildren().front())});
+    }
+    // A `try` as the code of another is written in parentheses (the inner one would take the
+    // outer one's `catch` otherwise).
+    std::vector<Doc> parts{
+        docText(KEYWORDS.at(static_cast<size_t>(node->getMode()))),
+        formatExpression(node->getOperand(), llvm::isa<TryExpr>(node->getOperand())
+                                                 ? Precedence::Or
+                                                 : Precedence::Lowest)};
+    for (const CatchClause& clause : node->getClauses()) {
+      parts.push_back(docText(clause.name.empty() ? " catch " : " catch " + clause.name));
+      if (clause.type != nullptr) {
+        parts.push_back(docText(": "));
+        parts.push_back(formatType(clause.type.get()));
+      }
+      if (!clause.name.empty()) {
+        parts.push_back(docText(" "));
+      }
+      parts.push_back(formatExpression(clause.body.get()));
+    }
+    return docs(std::move(parts));
+  }
+
   [[nodiscard]] auto formatFuncDecl(const FuncDecl* node) -> Doc {
     std::vector<Doc> parts{formatDecorators(node)};
     if (node->isExported() && nominalMemberDepth == 0) {
@@ -913,8 +954,12 @@ private:
     }
     parts.push_back(docText("func "));
     parts.push_back(formatFunctionName(node->getName(), node->getOverloadGlyphSpan().isValid()));
+    if (node->isFailable()) {
+      parts.push_back(docText("?"));
+    }
     parts.push_back(formatGenericParams(node->getGenericParamDecls()));
     parts.push_back(formatParameters(node->getParameters(), node->getVarArgs()));
+    parts.push_back(formatThrows(node->canThrow(), node->getThrowsType()));
     parts.push_back(formatReturnType(node->getReturnType()));
     if (node->getBody() != nullptr) {
       parts.push_back(docText(" "));
@@ -1017,6 +1062,7 @@ private:
     }
     case TokenType::FUNC_TYPE: {
       return docs({docText("func"), wrapDelimited("(", formatTypes(type->getParams()), ")"),
+                   formatThrows(type->isThrowing(), type->getThrowsType()),
                    formatReturnType(type->getReturnType())});
     }
     case TokenType::TUPLE_TYPE:
@@ -1144,6 +1190,8 @@ private:
       return formatMatchExpr(llvm::cast<MatchExpr>(expr));
     case ASTKind::BlockExpr:
       return formatBlockExpr(llvm::cast<BlockExpr>(expr));
+    case ASTKind::TryExpr:
+      return formatTryExpr(llvm::cast<TryExpr>(expr));
     case ASTKind::ListLiteral:
       return wrapDelimited("[", formatExpressions(llvm::cast<ListLiteral>(expr)->getElements()),
                            "]");

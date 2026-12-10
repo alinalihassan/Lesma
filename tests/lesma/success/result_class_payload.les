@@ -1,3 +1,15 @@
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+
+  func unwrap() -> T? {
+    return match self {
+      Ok(value) => value
+      Err(_) => null
+    }
+  }
+}
+
 class Box {
   var value: int
 
@@ -6,7 +18,7 @@ class Box {
   }
 }
 
-let ok: Result<Box, str> = Result.Ok(Box(4))
+let ok: Outcome<Box, str> = Outcome.Ok(Box(4))
 let maybe = ok.unwrap()
 if maybe is Box {
   let box = maybe as Box

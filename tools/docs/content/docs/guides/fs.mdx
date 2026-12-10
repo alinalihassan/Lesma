@@ -5,41 +5,71 @@ description: |
   module.
 ---
 
-`fs` covers what Python splits between `os`, `os.path`, `shutil` and `pathlib`. Functions report
-failure by returning `false` or `null`, so a missing file never stops the program.
+`fs` covers what Python splits between `os`, `os.path`, `shutil` and `pathlib`. An operation
+that fails [throws](/docs/language/errors) an **`IoError`**, so every call that touches the disk
+is written with `try`.
 
 ```les
 import fs
 
 let config = fs.join("build", "out", "config.txt")
-fs.mkdirs(fs.dirname(config))                // like mkdir -p
-fs.writeText(config, "mode=debug\n")
-fs.appendText(config, "verbose=true\n")
+try fs.mkdirs(fs.dirname(config))                // like mkdir -p
+try fs.writeText(config, "mode=debug\n")
+try fs.appendText(config, "verbose=true\n")
 
-let text = fs.readText(config) ?? ""
+let text = try fs.readText(config)
 print("${text.len()} bytes")
-let lines = fs.readLines(config)
-if lines is not null {
-    for line in lines {
-        print(line)
-    }
+for line in try fs.readLines(config) {
+    print(line)
 }
 ```
+
+## Errors
+
+An `IoError` says which path failed, what was being done and why. Its `message()` reads like
+`cannot read settings.json: No such file or directory`:
+
+| Field | Meaning |
+| --- | --- |
+| `path` | The path the operation was given (for `copy`, the file that could not be read or written) |
+| `operation` | What was being done: `"read"`, `"write"`, `"append to"`, `"create"`, `"remove"`, `"list"`, `"move"`, `"get the size of"` |
+| `reason` | The operating system's reason, such as `"Permission denied"` |
+| `code` | The C library's `errno` number for the failure |
+
+Catch it to fall back, or use `try?` when the reason does not matter:
+
+```les
+import fs
+from fs import IoError
+
+let settings = try fs.readText("settings.json") catch e: IoError {
+    print(e.message())          // cannot read settings.json: No such file or directory
+    "{}"
+}
+print(settings)
+
+let size = (try? fs.size("missing.txt")) ?? 0
+print(size)
+```
+
+To ask whether something is there without an error, use `exists`, `isFile` or `isDir`.
 
 ## Files
 
 | Function | Result |
 | --- | --- |
-| `readText(path)` | `str?`: the contents, `null` if unreadable |
-| `readLines(path)` | `list<str>?` without line endings |
-| `readBytes(path)` | `list<uint8>?`: every byte, for binary files |
-| `writeBytes(path, bytes)` | `bool`: writes a `list<uint8>` as is |
-| `writeText(path, text)`, `appendText(path, text)`, `writeLines(path, lines)` | `bool` |
-| `copy(from, to)`, `move(from, to)` | `bool` |
-| `size(path)` | `int?` bytes |
-| `exists(path)`, `isFile(path)`, `isDir(path)` | `bool` |
-| `remove(path)` | `bool`: a file or an empty directory |
-| `removeAll(path)` | `bool`: a directory and everything in it |
+| `readText(path)` | `str`: the contents |
+| `readLines(path)` | `list<str>` without line endings |
+| `readBytes(path)` | `list<uint8>`: every byte, for binary files |
+| `writeText(path, text)`, `appendText(path, text)`, `writeLines(path, lines)` | nothing; the file is created if needed |
+| `writeBytes(path, bytes)` | nothing: writes a `list<uint8>` as is |
+| `copy(from, to)`, `move(from, to)` | nothing |
+| `size(path)` | `int` bytes |
+| `remove(path)` | nothing: removes a file or an empty directory |
+| `removeAll(path)` | nothing: removes a directory and everything in it, like `rm -rf` (no error when nothing is there) |
+| `exists(path)`, `isFile(path)`, `isDir(path)` | `bool`; these never throw |
+
+Every function in the table except the last row throws an `IoError` when it fails.
 
 Text keeps every byte of a file, 0 bytes included. To work with a file's bytes one by one, use
 `readBytes` and `writeBytes`: their bytes are a `list<uint8>`, which stores one byte per element
@@ -48,29 +78,30 @@ Text keeps every byte of a file, 0 bytes included. To work with a file's bytes o
 ```les
 import fs
 
-fs.writeBytes("blob.bin", [0, 255, 10, 0])
-let bytes = fs.readBytes("blob.bin") ?? []
+try fs.writeBytes("blob.bin", [0, 255, 10, 0])
+let bytes = try fs.readBytes("blob.bin")
 print(bytes.len())                           // 4
+try fs.remove("blob.bin")
 ```
 
 ## Directories
 
+`mkdir(path)` creates one directory and throws if it already exists; `mkdirs(path)` creates the
+missing parents too and has nothing to do when the directory is there. `listDir(path)` gives the
+names in a directory, sorted, without `"."` and `".."`; `walk(dir)` every file below it.
+
 ```les
 import fs
 
-if fs.mkdir("cache") {
-    print("created")
-}
-let names = fs.listDir(".")                // sorted, without "." and ".."; null if unreadable
-if names is not null {
-    for name in names {
-        if fs.extension(name) == ".les" {
-            print(name)
-        }
+try fs.mkdirs("cache")
+for name in try fs.listDir(".") {
+    if fs.extension(name) == ".les" {
+        print(name)
     }
 }
-let everything = fs.walk("src")           // every file below src, recursively
-print("${everything.len()} files under src")
+let everything = try fs.walk("cache")     // every file below cache, recursively
+print("${everything.len()} files under cache")
+try fs.removeAll("cache")
 ```
 
 ## Paths
@@ -89,5 +120,7 @@ Path helpers only look at the text; they never touch the disk.
 `appendingPathComponent` do: `join("a/", "b")` is `"a/b"`, and `join("/a", "/b")` is `"/a/b"`.
 Unlike Python's `os.path.join`, an absolute second part does not replace the first.
 
+`read`, `write`, `append` and `delete` are async versions of `readText`, `writeText`,
+`appendText` and `remove`, for async code; see [Working with Files](/docs/guides/working-with-files#the-fs-module).
 The prelude's [`file`](/docs/guides/working-with-files) type remains available for code that
 already uses it.

@@ -215,6 +215,158 @@ class Typechecker final {
   bool declarationPass = false;
   std::unordered_map<std::string, Type*> currentGenericTypes;
   std::size_t lambdaCounter = 0U;
+
+  // Errors (TypecheckErrors.cpp)
+  /** The prelude's trait every error class implements. */
+  static constexpr std::string_view ERROR_TRAIT_NAME = "Error";
+  /** A place an error can come from: a `throw` of a known class (`error`), a call of a function
+   *  that throws (`callee`, whose errors may still be inferred), or neither for an error whose
+   *  class is not known (a rethrown `Error`). */
+  struct ThrowSite {
+    Type* error = nullptr;
+    std::shared_ptr<ThrowsSpec> callee;
+    llvm::SMRange span;
+  };
+  /** Where the errors of the code being checked go. */
+  struct ThrowScope {
+    enum class Kind : std::uint8_t {
+      /** A named function: errors leave it when it is declared `throws` (`spec`). */
+      FUNCTION,
+      /** A lambda: it throws what its body lets out. */
+      LAMBDA,
+      /** The module's own statements: an error there stops the program. */
+      TOP_LEVEL,
+      /** The code of a `try?`, a `try!` or a `try ... catch`. */
+      HANDLER,
+    };
+    Kind kind;
+    std::shared_ptr<ThrowsSpec> spec;
+    std::string name;
+    std::vector<ThrowSite> sites;
+  };
+  std::vector<ThrowScope> throwScopes;
+  /** The errors of \\p spec as the type an error parameter is bound to (`void`: none). */
+  auto errorsAsType(const ThrowsSpec* spec) -> Type*;
+  /** Binds the error parameters of \\p pattern (`func(...) throws E`) from what \\p actual
+   *  throws. */
+  auto bindErrorParameters(Type* pattern, Type* actual,
+                           std::unordered_map<std::string, Type*>& bindings) -> void;
+  static auto appendErrorsOfType(Type* type, ThrowsSpec& spec) -> void;
+  /** \\p spec with its error parameters replaced by what \\p env binds them to; null when
+   *  nothing can be thrown any more. */
+  static auto substituteThrowsSpec(const std::shared_ptr<ThrowsSpec>& spec,
+                                   const std::unordered_map<std::string, Type*>& env)
+      -> std::shared_ptr<ThrowsSpec>;
+  /** The type the typechecker gave an argument it already checked (a lambda, a name). */
+  static auto checkedTypeOfArgument(const Expression* argument) -> Type*;
+  /** What this call of a function of \\p calleeType can throw: its `throws`, with error
+   *  parameters taken from the functions the call passes. Null when it cannot throw. */
+  auto throwsSpecOfCall(const FuncCall* call, Type* calleeType) -> std::shared_ptr<ThrowsSpec>;
+  /** The type of the constructor a `C(...)` call runs, as far as `throws` goes. */
+  auto constructorTypeOfCall(const FuncCall* call, Type* classType) -> Type*;
+  auto constructorOfCall(const FuncCall* call, Type* classType) -> Value*;
+  /** The class a `C(...)` call builds an object of, else null. */
+  static auto classConstructedBy(const FuncCall* call) -> Type*;
+  /** `C(...)` of a `func new?` gives a `C?`; delegating to one (`self.new(...)`) is an error. */
+  auto finishFailableConstruction(const FuncCall* call, ExprResult result) -> ExprResult;
+  /** The constructor whose body is being checked is a `func new?`. */
+  bool inFailableConstructor = false;
+  /** What awaiting \p task (a `ThrowingTask<T, E>`) can throw: E's classes, or any error. */
+  static auto errorSpecOfTask(Type* task) -> std::shared_ptr<ThrowsSpec>;
+  /** `func() throws ...`: the type of a call that can throw \p spec. */
+  auto functionTypeThrowing(std::shared_ptr<ThrowsSpec> spec) -> Type*;
+  /** After an operator expression is checked: one whose operator `throws` needs a `try`. */
+  auto noteOperatorMayThrow(const Expression* expr) -> void;
+  /** What `==` on \p type can throw (an object's `==`, or a part's); null when nothing. */
+  auto equalityThrowsSpec(Type* type) -> std::shared_ptr<ThrowsSpec>;
+  /** A call the compiler writes (\p what, a pattern's `==`) that can throw \p thrown: it must be
+   *  inside a `try`, as \p example shows. */
+  auto noteImplicitCallMayThrow(const std::shared_ptr<ThrowsSpec>& thrown, llvm::SMRange span,
+                                std::string_view what, std::string_view example) -> void;
+  /** `a += b` / `a[i] = v` whose operator \p method throws: the statement is inside a `try`. */
+  auto noteAssignmentMayThrow(const Assignment* node, const Value* method) -> void;
+  /** The error parameters of the function being checked (`E` of `throws E`), by name. */
+  std::unordered_map<std::string, Type*> currentErrorParams;
+  /** The requirement the last method lookup on a trait value matched (resolveMethodCall). */
+  Type* lastTraitRequirementMatched = nullptr;
+  /** Inside the code a `try` covers (0 in a lambda's body until its own `try`). */
+  unsigned tryDepth = 0;
+  unsigned long throwSitesSeen = 0;
+  /** A function with a bare `throws` and what its body lets out. */
+  struct InferredThrows {
+    std::shared_ptr<ThrowsSpec> spec;
+    std::vector<ThrowSite> sites;
+  };
+  std::vector<InferredThrows> inferredThrows;
+  /** An error leaving a function that lists its errors: checked once every list is known. */
+  struct DeclaredThrowsCheck {
+    std::shared_ptr<ThrowsSpec> declared;
+    ThrowSite site;
+    std::string function;
+  };
+  std::vector<DeclaredThrowsCheck> declaredThrowsChecks;
+  /** The errors a `try ... catch` must take, checked once every list is known. */
+  struct CatchCheck {
+    const TryExpr* node;
+    std::vector<ThrowSite> sites;
+  };
+  std::vector<CatchCheck> catchChecks;
+  std::unordered_set<std::string> reportedThrowsErrors;
+  /** The class of an object type (`C` or `*C`), else null. */
+  [[nodiscard]] static auto errorClassOf(Type* type) -> Type*;
+  [[nodiscard]] static auto isErrorTraitType(Type* type) -> bool;
+  /** The prelude's `Error` trait as a type: what a `catch` without a type binds. */
+  [[nodiscard]] auto errorTraitType(llvm::SMRange span) -> Type*;
+  /** The class of \p type when it implements `Error`; an error naming \p type otherwise. */
+  auto requireErrorClass(Type* type, llvm::SMRange span) -> Type*;
+  /** The errors of a `throws` clause; \p infersFromBody for a bare one whose function has a
+   *  body the compiler reads. Null without `throws`. */
+  auto declaredThrowsSpec(bool present, const TypeExpr* written, bool infersFromBody)
+      -> std::shared_ptr<ThrowsSpec>;
+  auto functionThrowsSpec(const FuncDecl* node) -> std::shared_ptr<ThrowsSpec>;
+  auto checkDeclaredErrorsAreErrors(const FuncDecl* node, const ThrowsSpec& spec) -> void;
+  /** Whether a function of type \p from may be used as one of type \p to, as far as errors go. */
+  [[nodiscard]] static auto throwsFitsFunctionType(Type* from, Type* to) -> bool;
+  [[nodiscard]] static auto errorFitsSpec(Type* error, const ThrowsSpec& spec) -> bool;
+  /** \p error is \p allowed or one of its subclasses. */
+  [[nodiscard]] static auto errorIsA(Type* error, Type* allowed) -> bool;
+  [[nodiscard]] static auto describeErrors(const ThrowsSpec& spec) -> std::string;
+  /** Appends the error classes of \p site; false when it can be any error. */
+  static auto errorsOfSite(const ThrowSite& site, std::vector<Type*>& errors) -> bool;
+  auto enterThrowScope(ThrowScope::Kind kind, std::shared_ptr<ThrowsSpec> spec, std::string name)
+      -> size_t;
+  /** Ends the scope entered at \p index (and any left open inside it); its sites. */
+  auto leaveThrowScope(size_t index) -> std::vector<ThrowSite>;
+  auto noteThrown(ThrowSite site) -> void;
+  /** After a call is resolved: one of a function that throws must be inside a `try`. With
+   *  \p calleeType null, the type of the call's resolved symbol. */
+  auto noteCallMayThrow(const FuncCall* call, Type* calleeType = nullptr) -> void;
+  /** `T?` for the result of a `try?` (a `T?` or `void` as it is). */
+  auto optionalResultOf(Type* type) -> Type*;
+  /** What a lambda whose body let out \p sites throws; null for none. */
+  auto lambdaThrowsSpec(const std::vector<ThrowSite>& sites) -> std::shared_ptr<ThrowsSpec>;
+  /** Works out a bare `throws` now when the bodies it depends on are checked (a lambda calling
+   *  the function, or `map(f)`, then knows what it throws); else the module's end does. */
+  auto ensureThrowsResolved(const std::shared_ptr<ThrowsSpec>& spec) -> void;
+  auto resolveInferredNow(ThrowsSpec* spec, std::vector<const ThrowsSpec*>& visiting) -> bool;
+  static auto addInferredError(ThrowsSpec& spec, Type* error) -> bool;
+  /** A method that stands in for another (an override, a trait's implementation) may throw
+   *  only what that one says: checked once every list is known. */
+  struct ImplementationThrowsCheck {
+    std::shared_ptr<ThrowsSpec> implementation;
+    std::shared_ptr<ThrowsSpec> declared;
+    llvm::SMRange span;
+    std::string what;
+  };
+  std::vector<ImplementationThrowsCheck> implementationThrowsChecks;
+  /** \p implementation is called through \p declared (\p what, for the message). With
+   *  \p widensInferred, a declared bare `throws` takes any error from then on: the body it was
+   *  inferred from is no longer the only one. */
+  auto noteThrowsOfImplementation(Type* implementation, Type* declared, llvm::SMRange span,
+                                  std::string what, bool widensInferred) -> void;
+  /** Once the module is checked: the errors of every function with a bare `throws`, then the
+   *  checks that waited for them. */
+  auto resolveInferredThrows() -> void;
   std::vector<SymbolTable*> functionScopeStack;
   /** The lambdas being checked, outermost first (see lambdaCaptureShadowFor). */
   std::vector<Value*> lambdaStack;
@@ -665,7 +817,7 @@ class Typechecker final {
   auto collectUnionNarrowingForNullComparison(const Expression* subject, bool assumeNotNull,
                                               UnionNarrowingMap& out) -> bool;
   [[nodiscard]] static auto rhsTypeIsUnionMember(Type* unionTy, Type* rhs) -> bool;
-  [[nodiscard]] static auto unionCanSatisfyIsCheck(Type* unionTy, Type* rhs) -> bool;
+  [[nodiscard]] auto unionCanSatisfyIsCheck(Type* unionTy, Type* rhs) -> bool;
   void appendExcludedTypesFromPriorIsArms(const If* node, unsigned blockIndex,
                                           const UnionNarrowingStableKey& key, Type* unionTy,
                                           std::vector<Type*>& excluded);
@@ -687,6 +839,10 @@ class Typechecker final {
   auto applyNarrowingAfterIf(UnionNarrowingMap& frame) -> void;
   /** A loop's head is reached again after its body: nothing the body assigns stays narrowed. */
   auto forgetNarrowingAssignedInLoop(const Compound* body) -> void;
+  /** The trait of a trait value's type (`Tr` or `*Tr`), else null. */
+  [[nodiscard]] static auto traitOfValueType(Type* type) -> Type*;
+  /** \p candidate is a class that implements \p traitType, itself or through a base class. */
+  auto classImplementsTraitOfValue(Type* traitType, Type* candidate) -> bool;
   /** The variables an assignment in \p statements (nested blocks, `match` arms and lambdas
    * included) stores into, as far as they are in scope here. */
   auto collectAssignedRoots(const std::vector<Statement*>& statements, std::vector<Value*>& roots)
@@ -710,6 +866,13 @@ class Typechecker final {
    *  Returns nullptr if no arm was removed or no arm would remain. */
   auto narrowUnionByExcludingMembers(Type* unionTy, const std::vector<Type*>& toExclude) -> Type*;
   [[nodiscard]] auto functionTypesMatchForTraitImpl(Type* actualFn, Type* expectedFn) -> bool;
+  /** A method call on a generic class's specialization: an error when an argument would bind
+   *  one of the class's type parameters (\p fromArguments) to a type that is no value of what
+   *  the receiver binds it to (\p ofReceiver). */
+  auto rejectArgumentsAgainstReceiverTypeArguments(
+      llvm::SMRange span, const std::string& methodName, Type* receiver,
+      const std::unordered_map<std::string, Type*>& fromArguments,
+      const std::unordered_map<std::string, Type*>& ofReceiver) -> void;
   [[nodiscard]] auto wrapReturnTypeIfNominal(Type* returnType) -> Type*;
   /** Result type of a binary operator (arithmetic, comparison, logical). Throws on unsupported op.
    */
@@ -1176,6 +1339,8 @@ public:
    *  writes itself (`push` for a list literal, `iter`/`next` for a `for`, `str` for
    *  interpolation), resolved as a call in source would be; `method` is null when there is none.
    *  `traitBoundSubs` binds the type parameters of the class and the method. */
+  /** The prelude's `Error` trait, seen from this module (an error in flight is one). */
+  [[nodiscard]] auto errorTraitForLowering() -> Type*;
   [[nodiscard]] auto resolveMethodForLowering(Type* receiver, const std::string& name,
                                               const std::vector<Type*>& argTypes)
       -> ResolvedMethodCallInfo {
@@ -1258,6 +1423,7 @@ public:
   auto visit(const Continue* node) -> void;
   auto visit(const Return* node) -> void;
   auto visit(const Defer* node) -> void;
+  auto visit(const Throw* node) -> void;
   auto visit(const UnimplementedStatement* node) -> void;
   auto visit(const ExpressionStatement* node) -> void;
 
@@ -1271,6 +1437,7 @@ public:
   auto visit(const IsOp* node) -> ExprResult;
   auto visit(const MatchExpr* node) -> ExprResult;
   auto visit(const BlockExpr* node) -> ExprResult;
+  auto visit(const TryExpr* node) -> ExprResult;
   auto visit(const UnaryOp* node) -> ExprResult;
   auto visit(const Literal* node) -> ExprResult;
   auto visit(const SuperExpr* node) -> ExprResult;

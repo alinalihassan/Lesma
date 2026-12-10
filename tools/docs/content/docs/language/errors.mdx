@@ -1,0 +1,558 @@
+---
+title: Errors
+description: Functions that throw, try and its forms, catch by error type, your own error classes, and what happens to an error nothing handles.
+---
+
+A function that can fail says so with `throws`, and every call of it is marked with `try`. An error
+is an ordinary object, so it can carry whatever explains what went wrong. This page shows how to
+throw errors, pass them on, and handle them.
+
+## Throwing
+
+An error is an object of a class that implements the prelude's `Error` trait, which asks for one
+method, `message()`. `throw` leaves the function with the error instead of a result:
+
+```les
+class ParseError impl Error {
+  let text: str
+
+  func message() -> str {
+    return "not a number: ${self.text}"
+  }
+}
+
+func parseDigit(text: str) throws ParseError -> int {
+  if text.len() != 1 or not text.isDigit() {
+    throw ParseError(text)
+  }
+  return text.toInt()
+}
+
+print(try parseDigit("7"))
+```
+
+`throws` goes between the parameters and the result. After it you may list the error classes the
+function throws, separated by `|` (`throws ParseError | IoError`).
+
+## Passing errors on with `try`
+
+`try` before an expression marks that something in it can throw. If it does, the error leaves the
+enclosing function, which must be declared `throws` too:
+
+```les
+class Empty impl Error {
+  func message() -> str {
+    return "nothing to average"
+  }
+}
+
+func average(values: list<float>) throws -> float {
+  if values.len() == 0 {
+    throw Empty()
+  }
+  var total = 0.0
+  for value in values {
+    total += value
+  }
+  return total / (values.len() as float)
+}
+
+func report(values: list<float>) throws -> str {
+  let mean = try average(values)
+  return "mean ${mean}"
+}
+
+print(try report([1.0, 2.0, 6.0]))
+```
+
+One `try` covers the whole expression to its right, so `try f(g(), h())` is enough when all three
+can throw. A call that can throw and is not inside a `try` is a compile error: you can always see
+where a function may leave early.
+
+`report` and `average` are declared with a bare `throws`. The compiler works out which errors such
+a function lets out from its body, the functions it calls included. Write the list yourself when
+you want it checked: a function declared `throws Empty` that lets out any other error does not
+compile.
+
+## Handling errors with `catch`
+
+`catch` after a `try` runs a block when an error arrives. Each clause names a variable and the
+error class it takes:
+
+```les
+class NotFound impl Error {
+  let name: str
+
+  func message() -> str {
+    return "no user named ${self.name}"
+  }
+}
+
+class Banned impl Error {
+  func message() -> str {
+    return "this user is banned"
+  }
+}
+
+func age(name: str) throws -> int {
+  if name == "mallory" {
+    throw Banned()
+  }
+  if name != "ada" {
+    throw NotFound(name)
+  }
+  return 36
+}
+
+for name in ["ada", "bob", "mallory"] {
+  let years = try age(name) catch e: NotFound {
+    print("skipping ${e.name}")
+    continue
+  } catch e: Banned {
+    0
+  }
+  print("${name}: ${years}")
+}
+```
+
+The `try` is an expression: its value is the result of the code it covers, or the last expression
+of the clause that ran. A clause can also leave with `return`, `break`, `continue` or another
+`throw`.
+
+The clauses must take every error the code can throw. The compiler knows which those are, so in
+the example above leaving out `catch e: Banned` is a compile error. A clause for a class also
+takes its subclasses, and `is` tells them apart inside it (`if e is NotFound { ... }` in a
+`catch e: IoError`).
+
+A clause can take several classes at once, written `A | B`. Use it when they are handled the same
+way; `is` tells them apart where a line differs:
+
+```les
+class NotFound impl Error {
+  let path: str
+
+  func message() -> str {
+    return "no such file"
+  }
+}
+
+class Denied impl Error {
+  func message() -> str {
+    return "permission denied"
+  }
+}
+
+func open(path: str) throws -> str {
+  if path == "" {
+    throw NotFound(path)
+  }
+  if path.startsWith("/root") {
+    throw Denied()
+  }
+  return "contents"
+}
+
+for path in ["notes.txt", "/root/secret", ""] {
+  let text = try open(path) catch e: NotFound | Denied {
+    var line = "cannot open: ${e.message()}"
+    if e is NotFound {
+      line = line + " (${e.path.len()} characters in the name)"
+    }
+    print(line)
+    continue
+  }
+  print(text)
+}
+```
+
+A clause without a type takes every error that is left. Its variable is an `Error`, so you can ask
+for its `message()`. `is` works on it too, and inside `if e is Timeout { ... }` the variable is a
+`Timeout`:
+
+```les
+class Timeout impl Error {
+  func message() -> str {
+    return "timed out"
+  }
+}
+
+func fetch(url: str) throws -> str {
+  if url.startsWith("slow:") {
+    throw Timeout()
+  }
+  return "<html>"
+}
+
+let page = try fetch("slow://example.com") catch e {
+  if e is Timeout {
+    print("the server is slow today")
+  } else {
+    print("fetch failed: ${e.message()}")
+  }
+  ""
+}
+print(page.len())
+```
+
+### Covering several statements
+
+`try` followed by a block covers every statement in it, and the calls inside need no `try` of
+their own:
+
+```les
+class Invalid impl Error {
+  let field: str
+
+  func message() -> str {
+    return "${self.field} is invalid"
+  }
+}
+
+func checkName(name: str) throws Invalid {
+  if name.len() == 0 {
+    throw Invalid("name")
+  }
+}
+
+func checkAge(age: int) throws Invalid {
+  if age < 0 {
+    throw Invalid("age")
+  }
+}
+
+try {
+  checkName("Ada")
+  checkAge(0 - 3)
+  print("saved")
+} catch e: Invalid {
+  print("rejected: ${e.message()}")
+}
+```
+
+## `try?`: an optional instead of an error
+
+When the reason does not matter, `try?` gives `null` for any error, and the value otherwise:
+
+```les
+class Negative impl Error {
+  func message() -> str {
+    return "negative"
+  }
+}
+
+func root(x: float) throws Negative -> float {
+  if x < 0.0 {
+    throw Negative()
+  }
+  var guess = x
+  for step in range(20) {
+    guess = (guess + x / guess) / 2.0
+  }
+  return guess
+}
+
+let good: float? = try? root(9.0)
+let bad = try? root(0.0 - 1.0)
+print(good)
+print(bad is null)
+print((try? root(0.0 - 4.0)) ?? 0.0)
+```
+
+`try?` covers everything to its right, like `try`, so put it in parentheses before `??`.
+
+## `try!`: stop the program
+
+`try!` is for an error that cannot happen, or one the program cannot go on after. If the code
+throws, the program stops with the error's message and exit code 1. A plain `try` in the top-level
+statements of a program does the same, since no caller is left to receive the error.
+
+```les nocheck
+class ConfigError impl Error {
+  func message() -> str {
+    return "config.json is missing"
+  }
+}
+
+func loadConfig() throws ConfigError -> str {
+  throw ConfigError()
+}
+
+func start() throws -> str {
+  return try loadConfig()
+}
+
+print(try! start())
+```
+
+The report shows where the error was thrown and each `try` it passed on its way out:
+
+```text
+Error: config.json is missing
+  thrown at app.les:8:3
+         at app.les:12:14
+         at app.les:15:12
+```
+
+## Functions that throw as values
+
+A function type says `throws` too. A function that cannot throw is also a value of the type that
+can, so `withRetry` below takes either kind:
+
+```les
+class Flaky impl Error {
+  func message() -> str {
+    return "try again"
+  }
+}
+
+func withRetry(times: int, action: func() throws -> int) throws -> int {
+  for attempt in range(times - 1) {
+    let value = try? action()
+    if value is not null {
+      return value
+    }
+  }
+  return try action()
+}
+
+var calls = 0
+let result = try withRetry(3, func() -> int {
+  calls += 1
+  if calls < 3 {
+    throw Flaky()
+  }
+  return calls * 10
+})
+print(result)
+```
+
+A lambda throws whatever its body lets out; you do not declare it. The other direction is an
+error: a function that can throw cannot be passed where the type has no `throws`, because that
+caller would never look for the error.
+
+A trait requirement can be declared `throws`; a class may implement it with a method that throws
+nothing.
+
+### Throwing what a function argument throws
+
+`withRetry` above always needs `try`, even for an action that cannot fail. To throw exactly what
+the function you were given throws, name its errors with a type parameter after `throws`:
+
+```les
+class Odd impl Error {
+  let n: int
+
+  func message() -> str {
+    return "${self.n} is odd"
+  }
+}
+
+func half(n: int) throws Odd -> int {
+  if n % 2 != 0 {
+    throw Odd(n)
+  }
+  return n / 2
+}
+
+func applyTwice<T, E>(value: T, f: func(T) throws E -> T) throws E -> T {
+  return try f(try f(value))
+}
+
+// A function that cannot throw: `E` is nothing, and the call needs no `try`.
+print(applyTwice(3, func(x: int) -> int => x + 1))
+
+// A function that throws an `Odd`: so does the call, and nothing else.
+let quarter = try applyTwice(6, half) catch e: Odd {
+  print(e.message())
+  0
+}
+print(quarter)
+```
+
+You never write `E` at a call: it is what the function you pass throws, and `applyTwice<int>(...)`
+names only `T`. The list methods that take a function work this way (`map`, `filter`, `reduce`,
+`find`, `some`, `every`, `forEach`), so `try lines.map(parseLine)` stops at the first line that
+does not parse, and `numbers.map(double)` needs no `try`. So do `thread.blocking`,
+`thread.parallelMap` and `Mutex.withLock`.
+
+## Constructors and operators
+
+A constructor can throw. The object it was building never existed: the fields it had assigned are
+released, and its `deinit` does not run.
+
+```les
+class InvalidPort impl Error {
+  let port: int
+
+  func message() -> str {
+    return "${self.port} is not a port"
+  }
+}
+
+class Address {
+  let host: str
+  let port: int
+
+  func new(host: str, port: int) throws InvalidPort {
+    self.host = host
+    if port < 1 or port > 65535 {
+      throw InvalidPort(port)
+    }
+    self.port = port
+  }
+}
+
+let local = try Address("localhost", 8080)
+let broken = try? Address("localhost", 0)
+print("${local.host}:${local.port}")
+print(broken is null)
+```
+
+Any operator can throw too, comparisons included. A `try` covers the whole expression around it:
+
+```les
+class DivisionByZero impl Error {
+  func message() -> str {
+    return "division by zero"
+  }
+}
+
+class Ratio {
+  let top: int
+  let bottom: int
+
+  func operator /(other: Ratio) throws DivisionByZero -> Ratio {
+    if other.top == 0 {
+      throw DivisionByZero()
+    }
+    return Ratio(self.top * other.bottom, self.bottom * other.top)
+  }
+}
+
+let half = try Ratio(1, 2) / Ratio(1, 1)
+let nothing = try? Ratio(1, 2) / Ratio(0, 1)
+print("${half.top}/${half.bottom}")
+print(nothing is null)
+```
+
+An assignment whose `[]=` or operator throws (`a[i] = v`, `total += x`) takes its `try` in front of
+the whole statement:
+
+```les
+class Full impl Error {
+  func message() -> str {
+    return "the shelf is full"
+  }
+}
+
+class Shelf {
+  var books: list<str> = []
+
+  func operator [](index: int) -> str {
+    return self.books[index]
+  }
+
+  func operator []=(index: int, title: str) throws Full {
+    if index >= 2 {
+      throw Full()
+    }
+    if index == self.books.len() {
+      self.books.push(title)
+    } else {
+      self.books[index] = title
+    }
+  }
+}
+
+var shelf = Shelf()
+try! shelf[0] = "Dune"
+try? shelf[5] = "Emma"
+print(shelf[0])
+```
+
+Generic code that uses an operator without a `try` (a sort comparing with `<`) does not compile
+for a type whose operator throws; the error names the call that asked for it.
+
+[Decorators](/docs/language/decorators) work on functions that throw as well: a decorator declared
+over `func(A...) throws E -> R` fits both kinds.
+
+A constructor that may give no object at all is a `new?`: `return null` inside it, and the call is
+an optional. As with one that throws, the fields it assigned are released and `deinit` does not
+run:
+
+```les
+class Port {
+  let number: int
+
+  func new?(number: int) {
+    if number < 1 or number > 65535 {
+      return null
+    }
+    self.number = number
+  }
+}
+
+let http = Port(80)
+if http is not null {
+  print(http.number)
+}
+print(Port(0) is null)
+```
+
+Use `new?` when "no object" needs no explanation, and `throws` when the caller should learn why.
+
+## Async functions
+
+An `async func` can be declared `throws`. Calling it gives a task as usual; the error arrives where
+the task is awaited, so that is where `try` goes:
+
+```les
+class Refused impl Error {
+  func message() -> str {
+    return "refused"
+  }
+}
+
+async func connect(port: int) throws Refused -> int {
+  if port < 1024 {
+    throw Refused()
+  }
+  return port
+}
+
+let connected = try await connect(8080)
+let refused = try? await connect(80)
+print(connected)
+print(refused is null)
+```
+
+A lambda run with `thread.spawn` may throw too; its error arrives where the task is awaited:
+
+```les
+import thread
+
+class Odd impl Error {
+  func message() -> str {
+    return "odd"
+  }
+}
+
+let task = thread.spawn(func() -> int {
+  if 7 % 2 != 0 {
+    throw Odd()
+  }
+  return 7
+})
+let value = try await task catch e: Odd {
+  0
+}
+print(value)
+```
+
+## What cannot throw
+
+`deinit` and `extern` functions cannot be declared `throws`: a `deinit` runs when an object is
+released, where no `try` could cover it, and a C function reports a failure in its result.
+
+Indexing a list past its end, a missing dictionary key and similar mistakes are not errors in this
+sense: they are bugs, and they stop the program.

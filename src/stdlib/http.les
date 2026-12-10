@@ -8,8 +8,10 @@
 //   app.get("/users/:id", func(c: Context) -> Response {
 //     return c.json({"id": c.req.param("id") ?? ""})
 //   })
-//   app.serve(3000)
+//   try app.serve(3000)
 //
+// Handlers and middleware may throw: an `HttpError` answers with its status, any other error
+// with `app.onError`'s response (a 500 by default).
 // Routing uses a per-method static table (O(1) lookup) plus a segment trie for `:param` and `*`
 // wildcard routes, with middleware chains, sub-app mounting (`route`), scoped prefixes
 // (`basePath`), and in-process `fetch`/`request` for zero-socket testing. The server runs a
@@ -22,6 +24,7 @@ from thread import AtomicInt, Task
 import url
 import json
 from json import Json, JsonValue, JsonError, JsonConvertible
+from net import NetError
 
 func extern malloc(size: int) -> *int8
 
@@ -444,28 +447,58 @@ func bytesToStr(data: list<uint8>) -> str {
   return out
 }
 
-/**
- * An HTTP server error, with a human-readable reason.
- */
-export class HttpError impl Display {
-  var message: str
+// The reason phrase of a status code ("Not Found" for 404), "Error" for one without a known one.
+func reasonPhrase(code: int) -> str {
+  let line = statusLineFor(code)
+  if code != 200 and line.endsWith(" OK\r\n") {
+    return "Error"
+  }
+  return line.slice(13, line.len() - 2)
+}
 
-  func new(message: str) {
-    self.message = message
+/**
+ * An error that answers the request with an HTTP status: a handler or middleware that throws
+ * `HttpError(404)` or `HttpError(403, "Admins only")` makes the response, with `reason` as its
+ * body (the status's reason phrase when none is given).
+ */
+export class HttpError impl Error, Display {
+  /** The response's status code. */
+  let status: int
+  /** The response's body. */
+  let reason: str
+
+  func new(status: int, reason: str = "") {
+    self.status = status
+    if reason == "" {
+      self.reason = reasonPhrase(status)
+    } else {
+      self.reason = reason
+    }
+  }
+  func message() -> str {
+    return self.reason
   }
   func str() -> str {
-    return self.message
+    return "${self.status} ${self.reason}"
   }
+}
+
+// What an error that is not an `HttpError` answers when the app sets no `onError`.
+func internalServerError(err: Error, c: Context) -> Response {
+  eprint("http: ${c.req.method} ${c.req.path}: ${err.message()}")
+  return Response.text("Internal Server Error", 500)
+}
+
+// The body as JSON. Generic code (`Request.json<T>`) calls it: generic code is compiled where it
+// is used, where the `json` import is not.
+func parseJson(text: str) throws JsonError -> Json {
+  return try json.parse(text)
 }
 
 /**
  * An incoming HTTP request (`c.req`). Headers and query parameters are parsed lazily so routes
  * that do not inspect them pay no allocation cost.
  */
-func parseJson(text: str) -> Result<Json, JsonError> {
-  return json.parse(text)
-}
-
 export class Request {
   /** HTTP method in uppercase, e.g. `"GET"`, `"POST"`. */
   var method: str
@@ -786,18 +819,13 @@ export class Request {
   }
 
   /** The request body parsed as JSON. */
-  func json() -> Result<Json, JsonError> {
-    return json.parse(self.bodyText)
+  func json() throws JsonError -> Json {
+    return try json.parse(self.bodyText)
   }
 
   /** The request body decoded into `T` (a `@derive(Json)` class). */
-  overload func json<T: JsonConvertible>() -> Result<T, JsonError> {
-    // Through a function of this module: generic code is compiled where it is used, where the
-    // `json` import is not.
-    return match parseJson(self.bodyText) {
-      Ok(doc) => T.fromJson(doc)
-      Err(err) => Result<T, JsonError>.Err(err)
-    }
+  overload func json<T: JsonConvertible>() throws JsonError -> T {
+    return try T.fromJson(parseJson(self.bodyText))
   }
 }
 
@@ -1134,8 +1162,10 @@ export class Context {
   }
 }
 
-// Handler signature: `func(Context) -> Response`.
-// Middleware signature: `func(Context, func() -> Response) -> Response`.
+// Handler signature: `func(Context) throws -> Response`.
+// Middleware signature: `func(Context, func() -> Response) throws -> Response`. An error that
+// leaves either becomes a response where it is called (`RouterCore.runHandler`), so `next()`
+// never throws.
 
 // Segment trie node for dynamic routes (`/users/:id`, `/files/*`).
 class TrieNode {
@@ -1178,9 +1208,9 @@ class TrieNode {
 class RegisteredRoute {
   var method: str
   var path: str
-  var handler: func(Context) -> Response
+  var handler: func(Context) throws -> Response
 
-  func new(method: str, path: str, handler: func(Context) -> Response) {
+  func new(method: str, path: str, handler: func(Context) throws -> Response) {
     self.method = method
     self.path = path
     self.handler = handler
@@ -1191,9 +1221,9 @@ class RegisteredMiddleware {
   var pattern: str
   var prefix: str
   var isWildcard: bool
-  var fn: func(Context, func() -> Response) -> Response
+  var fn: func(Context, func() -> Response) throws -> Response
 
-  func new(pattern: str, fn: func(Context, func() -> Response) -> Response) {
+  func new(pattern: str, fn: func(Context, func() -> Response) throws -> Response) {
     self.pattern = pattern
     self.fn = fn
     if pattern == "*" or pattern == "/*" {
@@ -1234,7 +1264,7 @@ class RouteMatch {
 // Shared routing table owned by an `App` and any `basePath()` views created from it.
 class RouterCore {
   var staticTables: list<dict<str, int>>
-  var handlers: list<func(Context) -> Response>
+  var handlers: list<func(Context) throws -> Response>
   var dynamicTrees: list<TrieNode>
   var hasDynamic: list<bool>
   var routes: list<RegisteredRoute>
@@ -1242,6 +1272,7 @@ class RouterCore {
   var hasMiddleware: bool
   var notFoundIdx: int
   var maxBodyBytes: int
+  var errorHandler: func(Error, Context) -> Response
 
   func new() {
     self.staticTables = []
@@ -1253,6 +1284,7 @@ class RouterCore {
     self.hasMiddleware = false
     self.notFoundIdx = -1
     self.maxBodyBytes = DEFAULT_MAX_BODY
+    self.errorHandler = internalServerError
     var i: int = 0
     while i < METHOD_COUNT {
       let emptyTable: dict<str, int> = {}
@@ -1263,7 +1295,7 @@ class RouterCore {
     }
   }
 
-  func addRoute(method: str, path: str, handler: func(Context) -> Response) {
+  func addRoute(method: str, path: str, handler: func(Context) throws -> Response) {
     let up = method.toUpper()
     let normPath = joinPaths("", path)
     self.routes.push(RegisteredRoute(up, normPath, handler))
@@ -1471,9 +1503,7 @@ class RouterCore {
     if not self.hasMiddleware {
       let exactIdx = self.staticTables[methodId].get(req.path)
       if exactIdx is not null {
-        let h = self.handlers[exactIdx]
-        let c = Context(req)
-        return c.applyHeaders(h(c))
+        return self.runHandler(self.handlers[exactIdx], Context(req))
       }
       let m = RouteMatch()
       let found = self.findHandler(methodId, req.path, m)
@@ -1481,11 +1511,10 @@ class RouterCore {
       if found and m.handlerIdx >= 0 {
         let h = self.handlers[m.handlerIdx]
         req.setMatchedParams(m.paramNames, m.paramValues, m.wildcard)
-        return c.applyHeaders(h(c))
+        return self.runHandler(h, c)
       }
       if self.notFoundIdx >= 0 {
-        let nf = self.handlers[self.notFoundIdx]
-        return c.applyHeaders(nf(c))
+        return self.runHandler(self.handlers[self.notFoundIdx], c)
       }
       return c.notFound()
     }
@@ -1507,22 +1536,34 @@ class RouterCore {
       if mw.matches(c.req.path) {
         let nextIdx = idx + 1
         let selfRef = self
-        let res = mw.fn(c, func() -> Response {
+        let res = try mw.fn(c, func() -> Response {
               return selfRef.runMiddlewareAt(nextIdx, c, handlerIdx)
-            })
+            }) catch e: HttpError {
+          Response.text(e.reason, e.status)
+        } catch e {
+          self.errorHandler(e, c)
+        }
         return c.applyHeaders(res)
       }
       idx += 1
     }
     if handlerIdx >= 0 {
-      let h = self.handlers[handlerIdx]
-      return c.applyHeaders(h(c))
+      return self.runHandler(self.handlers[handlerIdx], c)
     }
     if self.notFoundIdx >= 0 {
-      let nf = self.handlers[self.notFoundIdx]
-      return c.applyHeaders(nf(c))
+      return self.runHandler(self.handlers[self.notFoundIdx], c)
     }
     return c.notFound()
+  }
+
+  // Calls a handler. An `HttpError` it throws answers with its status and reason, any other
+  // error goes to the app's `onError` (by default a 500).
+  private func runHandler(h: func(Context) throws -> Response, c: Context) -> Response {
+    return c.applyHeaders(try h(c) catch e: HttpError {
+          Response.text(e.reason, e.status)
+        } catch e {
+          self.errorHandler(e, c)
+        })
   }
 }
 
@@ -1832,7 +1873,7 @@ func recognizeMethod(base: int, len: int) -> (str, int) {
 }
 
 // Opens a non-blocking TCP listening socket bound to `host:port` with SO_REUSEADDR (+ SO_REUSEPORT).
-func openListenSocket(host: str, port: int, reusePort: bool) -> Result<(int32, int), HttpError> {
+func openListenSocket(host: str, port: int, reusePort: bool) throws NetError -> (int32, int) {
   ignoreSigpipeOnce()
   let hints = calloc(64, 1)
   // AI_PASSIVE (1) at offset 0, SOCK_STREAM (1) at offset 8.
@@ -1846,8 +1887,7 @@ func openListenSocket(host: str, port: int, reusePort: bool) -> Result<(int32, i
   let code = getaddrinfo(node, "${port}".cstr(), hints, &listPtr)
   free(hints)
   if code != 0 as int32 {
-    return Result<(int32, int), HttpError>
-      .Err(HttpError("Cannot resolve '${host}': ${str(gai_strerror(code))}"))
+    throw NetError("cannot resolve '${host}': ${str(gai_strerror(code))}")
   }
   let info = listPtr as *int8
   let fd = socket(
@@ -1857,7 +1897,7 @@ func openListenSocket(host: str, port: int, reusePort: bool) -> Result<(int32, i
   )
   if fd < 0 as int32 {
     freeaddrinfo(info)
-    return Result<(int32, int), HttpError>.Err(HttpError("Cannot create listening socket"))
+    throw NetError("cannot create a listening socket")
   }
   if platform.os == OS.MacOS {
     setSocketIntOption(fd, 65535 as int32, 4 as int32, 1)
@@ -1874,7 +1914,7 @@ func openListenSocket(host: str, port: int, reusePort: bool) -> Result<(int32, i
   freeaddrinfo(info)
   if bound != 0 as int32 or listen(fd, 4096 as int32) != 0 as int32 {
     close(fd)
-    return Result<(int32, int), HttpError>.Err(HttpError("Cannot listen on ${host}:${port}"))
+    throw NetError("cannot listen on ${host}:${port}")
   }
   setNonBlocking(fd)
   // Read back the actual bound port (supports port 0).
@@ -1885,7 +1925,7 @@ func openListenSocket(host: str, port: int, reusePort: bool) -> Result<(int32, i
     actualPort = sockaddrPort(addr)
   }
   free(addr)
-  return Result<(int32, int), HttpError>.Ok((fd, actualPort))
+  return (fd, actualPort)
 }
 
 // Platform event-loop helpers: kqueue (macOS) and epoll (Linux).
@@ -2593,7 +2633,7 @@ func makeWakePipe() -> (int32, int32) {
  *     app.get("/users/:id", func(c: Context) -> Response {
  *       return c.json({"id": c.req.param("id") ?? ""})
  *     })
- *     app.serve(3000)
+ *     try app.serve(3000)
  */
 export class App {
   private var core: RouterCore
@@ -2610,58 +2650,58 @@ export class App {
   }
 
   /** Registers a route for an explicit HTTP method (or `"ALL"` for any method). */
-  func on(method: str, path: str, handler: func(Context) -> Response) -> App {
+  func on(method: str, path: str, handler: func(Context) throws -> Response) -> App {
     self.core.addRoute(method, joinPaths(self.prefix, path), handler)
     return self
   }
 
   /** Registers a `GET` route. */
-  func get(path: str, handler: func(Context) -> Response) -> App {
+  func get(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("GET", path, handler)
   }
 
   /** Registers a `POST` route. */
-  func post(path: str, handler: func(Context) -> Response) -> App {
+  func post(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("POST", path, handler)
   }
 
   /** Registers a `PUT` route. */
-  func put(path: str, handler: func(Context) -> Response) -> App {
+  func put(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("PUT", path, handler)
   }
 
   /** Registers a `PATCH` route. */
-  func patch(path: str, handler: func(Context) -> Response) -> App {
+  func patch(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("PATCH", path, handler)
   }
 
   /** Registers a `DELETE` route. */
-  func delete(path: str, handler: func(Context) -> Response) -> App {
+  func delete(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("DELETE", path, handler)
   }
 
   /** Registers a `HEAD` route. */
-  func head(path: str, handler: func(Context) -> Response) -> App {
+  func head(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("HEAD", path, handler)
   }
 
   /** Registers an `OPTIONS` route. */
-  func options(path: str, handler: func(Context) -> Response) -> App {
+  func options(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("OPTIONS", path, handler)
   }
 
   /** Registers a route matching every HTTP method. */
-  func all(path: str, handler: func(Context) -> Response) -> App {
+  func all(path: str, handler: func(Context) throws -> Response) -> App {
     return self.on("ALL", path, handler)
   }
 
   /** Registers a middleware for all paths (or under this app's `basePath`). */
-  func use(middleware: func(Context, func() -> Response) -> Response) -> App {
+  func use(middleware: func(Context, func() -> Response) throws -> Response) -> App {
     return self.use("*", middleware)
   }
 
   /** Registers a middleware scoped to a path or wildcard prefix (e.g. `"/api/*"`). */
-  func use(path: str, middleware: func(Context, func() -> Response) -> Response) -> App {
+  func use(path: str, middleware: func(Context, func() -> Response) throws -> Response) -> App {
     let fullPattern = joinPaths(self.prefix, path)
     self.core.middlewares.push(RegisteredMiddleware(fullPattern, middleware))
     self.core.hasMiddleware = true
@@ -2692,10 +2732,19 @@ export class App {
   }
 
   /** Sets a custom handler for unmatched routes (default: `404 Not Found`). */
-  func notFound(handler: func(Context) -> Response) -> App {
+  func notFound(handler: func(Context) throws -> Response) -> App {
     let idx = self.core.handlers.len()
     self.core.handlers.push(handler)
     self.core.notFoundIdx = idx
+    return self
+  }
+
+  /**
+   * Sets what answers an error that leaves a handler or middleware and is not an `HttpError`
+   * (default: `500 Internal Server Error`, with the error's message on stderr).
+   */
+  func onError(handler: func(Error, Context) -> Response) -> App {
+    self.core.errorHandler = handler
     return self
   }
 
@@ -2735,10 +2784,9 @@ export class App {
     port: int? = null,
     host: str = "127.0.0.1",
     workers: int = 1,
-  ) -> Result<Server, HttpError> {
+  ) throws NetError -> Server {
     if platform.os != OS.MacOS and platform.os != OS.Linux {
-      return Result<Server, HttpError>
-        .Err(HttpError("HTTP server is not supported on this platform"))
+      throw NetError("the HTTP server is not supported on this platform")
     }
     var nWorkers = workers
     if nWorkers < 1 {
@@ -2746,28 +2794,17 @@ export class App {
     }
     let reusePort = nWorkers > 1
     // Port 0 asks the OS for a free one.
-    let firstBound = openListenSocket(host, port ?? 0, reusePort)
-    let firstFd, actualPort = match firstBound {
-      Ok(pair) => pair
-      Err(err) => {
-        return Result<Server, HttpError>.Err(err)
-      }
-    }
+    let firstFd, actualPort = try openListenSocket(host, port ?? 0, reusePort)
     var listenFds: list<int32> = [firstFd]
     var w: int = 1
     while w < nWorkers {
-      let nextBound = openListenSocket(host, actualPort, true)
-      match nextBound {
-        Ok(pair) => {
-          listenFds.push(pair[0])
+      let next = try openListenSocket(host, actualPort, true) catch e: NetError {
+        for fd in listenFds {
+          close(fd)
         }
-        Err(err) => {
-          for fd in listenFds {
-            close(fd)
-          }
-          return Result<Server, HttpError>.Err(err)
-        }
+        throw e
       }
+      listenFds.push(next[0])
       w += 1
     }
     let stopFlag = AtomicInt(0)
@@ -2789,52 +2826,41 @@ export class App {
       tasks.push(t)
       i += 1
     }
-    return Result<Server, HttpError>.Ok(Server(host, actualPort, stopFlag, wakeWrites, tasks))
+    return Server(host, actualPort, stopFlag, wakeWrites, tasks)
   }
 
   /**
    * Starts the server on `host:port` and blocks until stopped. Pass `workers > 1` (or `workers = 0`
    * for one worker per CPU core) to scale across multiple event-loop threads using `SO_REUSEPORT`.
    */
-  func serve(port: int = 3000, host: str = "0.0.0.0", workers: int = 1) -> Result<bool, HttpError> {
+  func serve(port: int = 3000, host: str = "0.0.0.0", workers: int = 1) throws NetError {
     if platform.os != OS.MacOS and platform.os != OS.Linux {
-      return Result<bool, HttpError>.Err(HttpError("HTTP server is not supported on this platform"))
+      throw NetError("the HTTP server is not supported on this platform")
     }
     var nWorkers = workers
     if nWorkers < 1 {
       nWorkers = thread.cpuCount()
     }
     let reusePort = nWorkers > 1
-    let firstBound = openListenSocket(host, port, reusePort)
-    let firstFd, actualPort = match firstBound {
-      Ok(pair) => pair
-      Err(err) => {
-        return Result<bool, HttpError>.Err(err)
-      }
-    }
+    let firstFd, actualPort = try openListenSocket(host, port, reusePort)
     let stopFlag = AtomicInt(0)
     if nWorkers == 1 {
       // Single-worker fast path: runs directly on the calling thread without starting worker threads
       // (keeps reference counting non-atomic for peak single-core throughput).
       let worker = EventLoopWorker(self.core, firstFd, -1 as int32, -1 as int32, stopFlag)
       worker.run()
-      return Result<bool, HttpError>.Ok(true)
+      return
     }
     var listenFds: list<int32> = [firstFd]
     var w: int = 1
     while w < nWorkers {
-      let nextBound = openListenSocket(host, actualPort, true)
-      match nextBound {
-        Ok(pair) => {
-          listenFds.push(pair[0])
+      let next = try openListenSocket(host, actualPort, true) catch e: NetError {
+        for fd in listenFds {
+          close(fd)
         }
-        Err(err) => {
-          for fd in listenFds {
-            close(fd)
-          }
-          return Result<bool, HttpError>.Err(err)
-        }
+        throw e
       }
+      listenFds.push(next[0])
       w += 1
     }
     var tasks: list<Task<void>> = []
@@ -2857,7 +2883,6 @@ export class App {
     for t in tasks {
       t.join()
     }
-    return Result<bool, HttpError>.Ok(true)
   }
 }
 

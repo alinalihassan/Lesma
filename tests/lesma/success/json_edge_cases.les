@@ -3,7 +3,7 @@
 // escapes and invalid UTF-8 in strings, duplicate keys, empty containers, deep nesting and indented
 // output. Long strings cross the runtime's 16-byte scanning blocks.
 import json
-from json import JsonValue
+from json import Json, JsonError, JsonValue
 
 var failures = 0
 
@@ -17,31 +17,29 @@ func check(got: str, want: str) {
 // A one-line summary of what the array in \p text parses to: its text written back and a letter
 // per element for its type, or the error.
 func parsed(text: str) -> str {
-  return match json.parse(text) {
-    Result.Ok(doc) => {
-      var kinds = ""
-      for item in doc.asList() {
-        let value = item.value
-        if value is int {
-          kinds += "i"
-        } else if value is float {
-          kinds += "f"
-        } else if value is str {
-          kinds += "s"
-        } else if value is null {
-          kinds += "n"
-        } else if value is bool {
-          kinds += "b"
-        } else if value is list<JsonValue> {
-          kinds += "l"
-        } else {
-          kinds += "d"
-        }
-      }
-      "${doc} ${kinds}"
-    }
-    Result.Err(err) => "error: ${err}"
+  let doc = try json.parse(text) catch err: JsonError {
+    return "error: ${err}"
   }
+  var kinds = ""
+  for item in doc.asList() {
+    let value = item.value
+    if value is int {
+      kinds += "i"
+    } else if value is float {
+      kinds += "f"
+    } else if value is str {
+      kinds += "s"
+    } else if value is null {
+      kinds += "n"
+    } else if value is bool {
+      kinds += "b"
+    } else if value is list<JsonValue> {
+      kinds += "l"
+    } else {
+      kinds += "d"
+    }
+  }
+  return "${doc} ${kinds}"
 }
 
 // Numbers.
@@ -137,15 +135,13 @@ check(
 )
 
 // Objects: a repeated key keeps its first place and its last value.
-match json.parse("{\"a\": 1, \"b\": 2, \"a\": 3}") {
-  Result.Ok(object) => check(object.str(), "{\"a\":3,\"b\":2}")
-  Result.Err(err) => check("${err}", "parsed")
-}
+let object = try json.parse("{\"a\": 1, \"b\": 2, \"a\": 3}")
+check(object.str(), "{\"a\":3,\"b\":2}")
 func objectError(text: str) -> str {
-  return match json.parse(text) {
-    Result.Ok(_) => "parsed"
-    Result.Err(err) => "${err}"
+  let decoded = try json.parse(text) catch err: JsonError {
+    return "${err}"
   }
+  return "parsed"
 }
 check(objectError("{\"a\" 1}"), "line 1, column 6: expected ':'")
 check(objectError("{\"a\": 1,}"), "line 1, column 9: trailing comma in object")
@@ -164,10 +160,11 @@ deep += "1"
 for i in range(400) {
   deep += "]"
 }
-match json.parse(deep) {
-  Result.Ok(values) => check(values.str(), deep)
-  Result.Err(err) => check("${err}", "parsed")
+let values = try json.parse(deep) catch err {
+  check(err.message(), "parsed")
+  Json()
 }
+check(values.str(), deep)
 
 // Writing: float text, ints at the ends of the range, indentation with empty containers.
 let floats: list<JsonValue> = [0.0, -0.0, 1.5, 1e21, 1e-7, 123456.789, 1e16, 1e15, 0.0001, 5e-324]

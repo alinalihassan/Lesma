@@ -1,6 +1,9 @@
 // Same-template Pair arms with different primitive fields: contextual type from `let p: Pair<str,
 // Wide>` drives generic constructor inference so literals need no `as Wide`.
-from base import Result
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
 
 type Wide = bool | int | str
 
@@ -14,7 +17,7 @@ class Pair<K, V> {
   }
 }
 
-func sample(ok: bool) -> Result<Pair<str, Wide>, int> {
+func sample(ok: bool) -> Outcome<Pair<str, Wide>, int> {
   if ok {
     return Ok(Pair("z", "s"))
   }
@@ -22,8 +25,8 @@ func sample(ok: bool) -> Result<Pair<str, Wide>, int> {
 }
 
 let p: Pair<str, Wide> = match sample(true) {
-  Result.Ok(_) => Pair("k", 1)
-  Result.Err(_) => {
+  Outcome.Ok(_) => Pair("k", 1)
+  Outcome.Err(_) => {
     exit(1)
     Pair("x", false)
   }

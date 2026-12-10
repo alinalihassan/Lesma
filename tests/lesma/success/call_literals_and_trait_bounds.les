@@ -70,15 +70,20 @@ if size(bag.value) != 3 {
   exit(4)
 }
 
-func parse(text: str) -> Result<str, int> {
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
+
+func parse(text: str) -> Outcome<str, int> {
   if text == "" {
-    return Result<str, int>.Err(1)
+    return Outcome<str, int>.Err(1)
   }
-  return Result<str, int>.Ok(text)
+  return Outcome<str, int>.Ok(text)
 }
 
 trait Decodable<T> {
-  static func decode(text: str) -> Result<T, int>
+  static func decode(text: str) -> Outcome<T, int>
 }
 
 class Word impl Decodable<Word> {
@@ -88,16 +93,16 @@ class Word impl Decodable<Word> {
     self.text = text
   }
 
-  static func decode(text: str) -> Result<Word, int> {
-    return Result<Word, int>.Ok(Word(text))
+  static func decode(text: str) -> Outcome<Word, int> {
+    return Outcome<Word, int>.Ok(Word(text))
   }
 }
 
-func decodeAs<T: Decodable>(text: str) -> Result<T, int> {
-  // The subject is a `Result<str, int>`, not the `Result<T, int>` this function returns.
+func decodeAs<T: Decodable>(text: str) -> Outcome<T, int> {
+  // The subject is an `Outcome<str, int>`, not the `Outcome<T, int>` this function returns.
   return match parse(text) {
     Ok(checked) => T.decode(checked)
-    Err(code) => Result<T, int>.Err(code)
+    Err(code) => Outcome<T, int>.Err(code)
   }
 }
 

@@ -1,0 +1,48 @@
+// `spawn` and `parallelMap` take functions that throw: the error arrives where the task is
+// awaited, and a function that cannot throw needs no `try`.
+import thread
+
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Odd impl Error {
+  let n: int
+
+  func message() -> str {
+    return "${self.n} is odd"
+  }
+}
+
+func half(n: int) throws Odd -> int {
+  if n % 2 != 0 {
+    throw Odd(n)
+  }
+  return n / 2
+}
+
+async func main() throws {
+  // Cannot throw: a plain `Task`, awaited without `try`.
+  let plain: thread.Task<int> = thread.spawn(func() -> int => 21 * 2)
+  check(await plain == 42, 1)
+
+  let good = thread.spawn(func() -> int => try half(8))
+  check((try await good) == 4, 2)
+  let bad = thread.spawn(func() -> int => try half(7))
+  let caught = try await bad catch e: Odd {
+    0 - e.n
+  }
+  check(caught == 0 - 7, 3)
+  check((try? bad.join()) is null, 4)
+
+  check(thread.parallelMap([1, 2, 3, 4], func(x: int) -> int => x * x) == [1, 4, 9, 16], 5)
+  check((try thread.parallelMap([2, 4, 6, 8], half)) == [1, 2, 3, 4], 6)
+  let failed = try thread.parallelMap([2, 4, 5, 8, 9], half) catch e: Odd {
+    [e.n]
+  }
+  check(failed == [5], 7)
+}
+
+try await main()

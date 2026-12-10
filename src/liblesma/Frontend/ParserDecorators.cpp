@@ -128,23 +128,30 @@ auto Parser::takeTestDecorator(std::vector<Decorator>& decorators, const FuncDec
   return test;
 }
 
-auto Parser::registerTest(const TestDeclaration& test, const FuncDecl& decl, bool isAsync) -> void {
+auto Parser::registerTest(const TestDeclaration& test, const FuncDecl& decl, bool isAsync,
+                          bool throws) -> void {
   if (!testMode) {
     return;
   }
   llvm::SMRange const at = test.span;
   // An async test is run to its end: `func() { f().join() }`.
   std::unique_ptr<Expression> function = identifier(at, decl.getName());
-  if (isAsync) {
-    auto call =
+  if (isAsync || throws) {
+    std::unique_ptr<Expression> run =
         std::make_unique<FuncCall>(at, decl.getName(), std::vector<std::unique_ptr<TypeExpr>>{},
                                    std::vector<std::unique_ptr<Expression>>{});
-    auto join = std::make_unique<DotOp>(
-        at, std::move(call), TokenType::DOT,
-        std::make_unique<FuncCall>(at, "join", std::vector<std::unique_ptr<TypeExpr>>{},
-                                   std::vector<std::unique_ptr<Expression>>{}));
+    if (isAsync) {
+      run = std::make_unique<DotOp>(
+          at, std::move(run), TokenType::DOT,
+          std::make_unique<FuncCall>(at, "join", std::vector<std::unique_ptr<TypeExpr>>{},
+                                     std::vector<std::unique_ptr<Expression>>{}));
+    }
+    if (throws) {
+      // A test that throws fails: `func() { try! f() }` stops it with the error and its trace.
+      run = stopProgramOnError(at, std::move(run));
+    }
     std::vector<std::unique_ptr<Statement>> statements;
-    statements.push_back(std::make_unique<ExpressionStatement>(at, std::move(join)));
+    statements.push_back(std::make_unique<ExpressionStatement>(at, std::move(run)));
     function = std::make_unique<LambdaExpr>(
         at, std::vector<GenericParamDecl>{}, std::vector<std::unique_ptr<Parameter>>{},
         std::make_unique<TypeExpr>(at, "void", TokenType::VOID_TYPE), nullptr,
@@ -296,6 +303,10 @@ auto Parser::noteEntryPoint(const Statement* statement) -> void {
     join->markFromAsyncSyntax();
     call = std::make_unique<DotOp>(at, std::move(call), TokenType::DOT, std::move(join));
   }
+  if (entryPointThrows) {
+    // An error that leaves the program stops it with the error's message, as a top-level `try`.
+    call = stopProgramOnError(at, std::move(call));
+  }
   auto statementOfCall = std::make_unique<ExpressionStatement>(at, std::move(call));
   statementOfCall->markProgramResult();
   entryPointCall = std::move(statementOfCall);
@@ -406,13 +417,31 @@ auto Parser::lowerDecoratedFunction(std::unique_ptr<FuncDecl> original,
     }
   }
   const TypeExpr* returnType = original->getReturnType();
+  // A function that `throws` stays one through its decorators: they are given, and give back,
+  // a function of the same `throws`, and the calls the parser writes are inside a `try`.
+  bool const throws = original->canThrow();
+  const TypeExpr* errors = original->getThrowsType();
+  auto passingErrorsOn = [throws,
+                          at](std::unique_ptr<Expression> call) -> std::unique_ptr<Expression> {
+    if (!throws) {
+      return call;
+    }
+    return std::make_unique<TryExpr>(at, TryMode::PROPAGATE, std::move(call),
+                                     std::vector<CatchClause>{});
+  };
   std::string functionTypeName = "func (" + joinTypeNames(signature, ", ") + ")";
+  if (throws) {
+    functionTypeName += errors != nullptr ? " throws " + errors->getName() : " throws";
+  }
   if (returnType->getType() != TokenType::VOID_TYPE) {
     functionTypeName += " -> " + returnType->getName();
   }
   auto functionType =
       std::make_unique<TypeExpr>(at, std::move(functionTypeName), TokenType::FUNC_TYPE,
                                  std::move(signature), returnType->clone());
+  if (throws) {
+    functionType->markThrowing(errors != nullptr ? errors->clone() : nullptr);
+  }
 
   // What the innermost decorator is given: the hidden function, or for a method
   // `func(__self: Owner, p: P) -> R { return __self.__undecorated_m_0(p) }`.
@@ -423,7 +452,8 @@ auto Parser::lowerDecoratedFunction(std::unique_ptr<FuncDecl> original,
     auto receiver = identifier(at, isStatic ? ownerType : std::string{receiverName});
     std::vector<std::unique_ptr<Statement>> statements;
     statements.push_back(std::make_unique<Return>(
-        at, std::make_unique<DotOp>(at, std::move(receiver), TokenType::DOT, std::move(call))));
+        at, passingErrorsOn(std::make_unique<DotOp>(at, std::move(receiver), TokenType::DOT,
+                                                    std::move(call)))));
     decorated = std::make_unique<LambdaExpr>(
         at, std::vector<GenericParamDecl>{}, std::move(adapterParameters), returnType->clone(),
         nullptr, std::make_unique<Compound>(at, std::move(statements)));
@@ -454,8 +484,9 @@ auto Parser::lowerDecoratedFunction(std::unique_ptr<FuncDecl> original,
     std::vector<std::unique_ptr<Statement>> statements;
     statements.push_back(std::make_unique<If>(at, std::move(conditions), std::move(blocks)));
     statements.push_back(std::make_unique<Return>(
-        at, std::make_unique<FuncCall>(at, decoratedName, std::vector<std::unique_ptr<TypeExpr>>{},
-                                       std::move(forwarded))));
+        at,
+        passingErrorsOn(std::make_unique<FuncCall>(
+            at, decoratedName, std::vector<std::unique_ptr<TypeExpr>>{}, std::move(forwarded)))));
     body = std::make_unique<Compound>(original->getBody()->getSpan(), std::move(statements));
   }
   auto wrapper = std::make_unique<FuncDecl>(
@@ -465,6 +496,13 @@ auto Parser::lowerDecoratedFunction(std::unique_ptr<FuncDecl> original,
       original->getDeclaresOverload(), isStatic);
   if (original->isBodySkipped()) {
     wrapper->markBodySkipped();
+  }
+  if (throws) {
+    ThrowsClause clause;
+    clause.present = true;
+    clause.span = original->getThrowsSpan();
+    clause.type = errors != nullptr ? errors->clone() : nullptr;
+    wrapper->setThrows(std::move(clause));
   }
   // Callers see the declared function: it is the deprecated or must-use one. Inlining concerns
   // the body.
@@ -649,11 +687,11 @@ auto Parser::deriveJsonMethods(llvm::SMRange span, const std::string& className,
   std::unordered_map<std::string, std::string> encoders;
   std::unordered_map<std::string, std::string> decoders;
   unsigned helperCount = 0;
-  auto result = [&](const std::string& type) { return fmt::format("Result<{}, {}>", type, error); };
 
   // The expression for `value` (of `type`) as a JsonValue, or nullopt.
   std::function<std::optional<std::string>(const TypeExpr*, const std::string&)> encode;
-  // A Result<type, JsonError> for the Json `value` at `path`, or nullopt.
+  // The expression (throwing JsonError, so written after a `try`) that decodes the Json `value`
+  // at `path` into a `type`, or nullopt.
   std::function<std::optional<std::string>(const TypeExpr*, const std::string&,
                                            const std::string&)>
       decode;
@@ -775,56 +813,42 @@ auto Parser::deriveJsonMethods(llvm::SMRange span, const std::string& className,
       if (known == decoders.end()) {
         std::string const helper = fmt::format("__decode{}", helperCount++);
         known = decoders.emplace(typeName, helper).first;
-        std::string const elementType = shape->element->getName();
-        // Each element: decoded, a failure returned, else taken.
-        auto step = [&](const std::string& itemPath,
-                        const std::string& store) -> std::optional<std::string> {
-          std::optional<std::string> inner = decode(shape->element, "__item", itemPath);
-          if (!inner.has_value()) {
-            return std::nullopt;
-          }
-          return fmt::format("      let __decoded = {0}\n      if {1}.__failed<{2}>(__decoded) {{\n"
-                             "        return {1}.__failure<{3}, {2}>(__decoded)\n      }}\n"
-                             "      {4}\n",
-                             *inner, alias, elementType, typeName,
-                             fmt::format(fmt::runtime(store),
-                                         fmt::format("{}.__take<{}>(__decoded)", alias, elementType)));
-        };
         std::string body;
         if (shape->kind == "optional") {
           std::optional<std::string> inner = decode(shape->element, "__value", "__path");
           if (!inner.has_value()) {
             return std::nullopt;
           }
-          body = fmt::format("    if __value.isNull() {{\n      return {0}.Ok(null)\n    }}\n"
-                             "    let __decoded = {1}\n    if {2}.__failed<{3}>(__decoded) {{\n"
-                             "      return {2}.__failure<{4}, {3}>(__decoded)\n    }}\n"
-                             "    return {0}.Ok({2}.__take<{3}>(__decoded))\n",
-                             result(typeName), *inner, alias, elementType, typeName);
+          body = fmt::format("    if __value.isNull() {{\n      return null\n    }}\n"
+                             "    return try {}\n",
+                             *inner);
         } else if (shape->kind == "list") {
-          std::optional<std::string> each =
-              step("\"${__path}[${__i}]\"", "__out.push({})\n      __i += 1");
-          if (!each.has_value()) {
+          std::optional<std::string> inner =
+              decode(shape->element, "__item", "\"${__path}[${__i}]\"");
+          if (!inner.has_value()) {
             return std::nullopt;
           }
-          body = fmt::format("    if not __value.isArray() {{\n      return {0}.Err({1}.typeError("
-                             "__value, __path, \"an array\"))\n    }}\n    var __out: {2} = []\n"
-                             "    var __i = 0\n    for __item in __value.asList() {{\n{3}    }}\n"
-                             "    return {0}.Ok(__out)\n",
-                             result(typeName), alias, typeName, *each);
+          body = fmt::format("    if not __value.isArray() {{\n      throw {0}.typeError(__value, "
+                             "__path, \"an array\")\n    }}\n    var __out: {1} = []\n"
+                             "    var __i = 0\n    for __item in __value.asList() {{\n"
+                             "      __out.push(try {2})\n      __i += 1\n    }}\n"
+                             "    return __out\n",
+                             alias, typeName, *inner);
         } else {
-          std::optional<std::string> each = step(alias + ".memberPath(__path, __key)", "__out[__key] = {}");
-          if (!each.has_value()) {
+          std::optional<std::string> inner =
+              decode(shape->element, "__value[__key]", alias + ".memberPath(__path, __key)");
+          if (!inner.has_value()) {
             return std::nullopt;
           }
-          body = fmt::format("    if not __value.isObject() {{\n      return {0}.Err({1}.typeError("
-                             "__value, __path, \"an object\"))\n    }}\n    var __out: {2} = {{}}\n"
-                             "    for __key in __value.keys() {{\n      let __item = __value[__key]\n{3}"
-                             "    }}\n    return {0}.Ok(__out)\n",
-                             result(typeName), alias, typeName, *each);
+          body = fmt::format("    if not __value.isObject() {{\n      throw {0}.typeError(__value, "
+                             "__path, \"an object\")\n    }}\n    var __out: {1} = {{}}\n"
+                             "    for __key in __value.keys() {{\n      __out[__key] = try {2}\n"
+                             "    }}\n    return __out\n",
+                             alias, typeName, *inner);
         }
-        helpers += fmt::format("\n  private static func {}(__value: {}.Json, __path: str) -> {} {{\n{}  }}\n",
-                               known->second, alias, result(typeName), body);
+        helpers += fmt::format("\n  private static func {}(__value: {}.Json, __path: str) throws "
+                               "{} -> {} {{\n{}  }}\n",
+                               known->second, alias, error, typeName, body);
       }
       return fmt::format("{}.{}({}, {})", className, known->second, value, path);
     }
@@ -876,30 +900,23 @@ auto Parser::deriveJsonMethods(llvm::SMRange span, const std::string& className,
     std::string const typeName = type->getName();
     encodeLines += fmt::format("    __out[{}] = {}\n", key, *encoded);
     std::string const decodedName = fmt::format("__f{}", index);
-    // A field with a default keeps it when the object does not have the key.
-    bool const hasDefault = field->getValue() != nullptr;
-    std::string const present = fmt::format("__has{}", index);
-    if (hasDefault) {
-      decodeLines += fmt::format("    let {} = __value.has({})\n", present, key);
-    }
-    decodeLines += fmt::format("    let {} = {}\n", decodedName, *decoded);
-    decodeLines += fmt::format(
-        "    if {}{}.__failed<{}>({}) {{\n      return {}.__failure<{}, {}>({})\n    }}\n",
-        hasDefault ? present + " and " : "", alias, typeName, decodedName, alias, className,
-        typeName, decodedName);
-    if (hasDefault) {
-      constructorParameters += fmt::format(", {}: bool", present);
-      constructorArguments += ", " + present;
-      constructorBody += fmt::format("    if {} {{\n      self.{} = {}.__take<{}>({})\n    }}\n",
-                                     present, name, alias, typeName, decodedName);
+    if (field->getValue() != nullptr) {
+      // A field with a default keeps it when the object does not have the key: its value
+      // arrives as a list of none or one.
+      decodeLines += fmt::format("    var {0}: list<{1}> = []\n    if __value.has({2}) {{\n"
+                                 "      {0}.push(try {3})\n    }}\n",
+                                 decodedName, typeName, key, *decoded);
+      constructorParameters += fmt::format(", {}: list<{}>", decodedName, typeName);
+      constructorBody += fmt::format("    if {0}.len() > 0 {{\n      self.{1} = {0}[0]\n    }}\n",
+                                     decodedName, name);
     } else {
-      constructorBody +=
-          fmt::format("    self.{} = {}.__take<{}>({})\n", name, alias, typeName, decodedName);
+      decodeLines += fmt::format("    let {} = try {}\n", decodedName, *decoded);
+      constructorParameters += fmt::format(", {}: {}", decodedName, typeName);
+      constructorBody += fmt::format("    self.{} = {}\n", name, decodedName);
       memberwiseParameters +=
           fmt::format("{}{}: {}", memberwiseParameters.empty() ? "" : ", ", name, typeName);
       memberwiseBody += fmt::format("    self.{} = {}\n", name, name);
     }
-    constructorParameters += fmt::format(", {}: {}", decodedName, result(typeName));
     constructorArguments += ", " + decodedName;
     ++index;
   }
@@ -910,19 +927,18 @@ auto Parser::deriveJsonMethods(llvm::SMRange span, const std::string& className,
 {1}    return {0}.Json(__out)
   }}
 
-  static func fromJson(__value: {0}.Json) -> Result<{2}, {0}.JsonError> {{
+  static func fromJson(__value: {0}.Json) throws {0}.JsonError -> {2} {{
     if not __value.isObject() {{
-      return {0}.__notObject<{2}>(__value)
+      throw {0}.typeError(__value, "", "an object")
     }}
-{3}    return {0}.__success<{2}>({2}({0}.__JsonFields(){4}))
+{3}    return {2}({0}.__JsonFields(){4})
   }}
 
   private func new(__fields: {0}.__JsonFields{5}) {{
 {6}  }}
 {7})",
-                                   alias, encodeLines, className, decodeLines,
-                                   constructorArguments, constructorParameters, constructorBody,
-                                   helpers);
+                                   alias, encodeLines, className, decodeLines, constructorArguments,
+                                   constructorParameters, constructorBody, helpers);
   if (!hasConstructor) {
     // A class without a constructor is given the memberwise one; with the one above it would
     // not be.

@@ -1,0 +1,17 @@
+class Bad impl Error {
+  func message() -> str {
+    return "bad"
+  }
+}
+
+class V {
+  var x: int = 1
+
+  func operator +(other: V) throws Bad -> V {
+    throw Bad()
+  }
+}
+
+// An operator that throws needs `try`.
+let v = V() + V()
+print(v.x)

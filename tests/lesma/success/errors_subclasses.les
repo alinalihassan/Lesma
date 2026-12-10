@@ -1,0 +1,81 @@
+// Error classes in a hierarchy: a subclass is an `Error` because its base class is, a trait value
+// calls the subclass's override, and `is` tells a subclass apart from a value typed as its base.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class IoError impl Error {
+  let path: str
+
+  func new(path: str) {
+    self.path = path
+  }
+
+  func message() -> str {
+    return "cannot read ${self.path}"
+  }
+}
+
+class NotFound : IoError {
+  func new(path: str) {
+    super.new(path)
+  }
+
+  overload func message() -> str {
+    return "no file ${self.path}"
+  }
+}
+
+class Shape {}
+
+class Square : Shape {
+  let side: float
+
+  func new(side: float) {
+    self.side = side
+  }
+}
+
+func describe(error: Error) -> str {
+  return error.message()
+}
+
+func open(path: str) throws -> str {
+  if path == "" {
+    throw IoError("<empty>")
+  }
+  throw NotFound(path)
+}
+
+func main() {
+  check(describe(NotFound("a")) == "no file a", 1)
+  let error: Error = NotFound("b")
+  check(error is IoError and error is NotFound, 2)
+
+  var notFound = 0
+  for path in ["x", "", "y"] {
+    let text = try open(path) catch e: IoError {
+      if e is NotFound {
+        notFound += 1
+        check(e.message() == "no file ${e.path}", 3)
+      }
+      ""
+    }
+    check(text == "", 4)
+  }
+  check(notFound == 2, 5)
+
+  let shapes: list<Shape> = [Shape(), Square(2.0)]
+  var squares = 0.0
+  for shape in shapes {
+    if shape is Square {
+      squares += shape.side
+    }
+  }
+  check(squares == 2.0, 6)
+  check(not (shapes[0] is Square), 7)
+}
+
+main()

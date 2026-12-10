@@ -1,0 +1,114 @@
+// `func new?` may give no object: `return null` inside it, and `C(...)` is a `C?`. The fields it
+// assigned are released, and its `deinit` does not run.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Tracked {
+  static var live: int = 0
+
+  func new() {
+    Tracked.live += 1
+  }
+
+  func deinit() {
+    Tracked.live -= 1
+  }
+}
+
+class Port {
+  static var finished: int = 0
+  let number: int
+  let note: Tracked
+
+  func new?(number: int) {
+    self.note = Tracked()
+    if number < 1 or number > 65535 {
+      return null
+    }
+    self.number = number
+  }
+
+  func new?(text: str) {
+    let parsed = text.parseInt()
+    if parsed is null {
+      return null
+    }
+    self.new(parsed, Tracked())
+  }
+
+  func new(number: int, note: Tracked) {
+    self.number = number
+    self.note = note
+  }
+
+  func deinit() {
+    Port.finished += 1
+  }
+}
+
+class Invalid impl Error {
+  func message() -> str {
+    return "invalid"
+  }
+}
+
+// One that also throws.
+class Strict {
+  let value: int
+
+  func new?(value: int) throws Invalid {
+    if value < 0 {
+      throw Invalid()
+    }
+    if value == 0 {
+      return null
+    }
+    self.value = value
+  }
+}
+
+class Box<T> {
+  let item: T
+
+  func new?(item: T, keep: bool) {
+    if not keep {
+      return null
+    }
+    self.item = item
+  }
+}
+
+func numberOf(port: Port?) -> int {
+  if port is null {
+    return 0
+  }
+  return port.number
+}
+
+func main() throws {
+  check(numberOf(Port(8080)) == 8080, 1)
+  check(Port(0) is null, 3)
+  check(Port(70000) is null, 4)
+  check(numberOf(Port("443")) == 443, 5)
+  check(Port("http") is null, 6)
+
+  let strict = try Strict(3)
+  check(strict is not null and strict.value == 3, 7)
+  check((try Strict(0)) is null, 8)
+  check((try? Strict(0 - 1)) is null, 9)
+
+  let box = Box("x", true)
+  check(box is not null and box.item == "x", 10)
+  check(Box(1, false) is null, 11)
+}
+
+try main()
+// Only the objects that were built ran their deinit (8080 and 443).
+check(Port.finished == 2, 12)
+check(Tracked.live == 0, 13)
+// At the top level too, the call is an optional.
+let topLevel = Port(22)
+check(topLevel is not null and topLevel.number == 22, 14)

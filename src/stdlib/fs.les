@@ -1,5 +1,5 @@
-// Files, directories and paths. Functions report failure with false / null instead of
-// stopping the program.
+// Files, directories and paths. An operation that fails throws an `IoError` naming the path,
+// what was being done and the operating system's reason.
 //
 // The functions below `read` hold up the program while they work. `read`, `write`, `append` and
 // `delete` are async instead, so the I/O runs while other tasks do:
@@ -8,7 +8,7 @@
 //
 //   let config = fs.read("config.json")      // starts reading
 //   let data = fs.read("data.csv")           // at the same time
-//   print((await config) ?? "{}")
+//   print(try await config)
 //
 // The operating system has no way to wait for an ordinary file as it has for a socket, so each
 // async call runs on a worker thread that another one stands in for while it waits
@@ -42,6 +42,8 @@ func extern fwrite(src: cstr, size: int, count: int, stream: *int8) -> int
 
 func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
 
+func extern ferror(stream: *int8) -> int32
+
 func extern fseek(stream: *int8, offset: int, whence: int32) -> int32
 
 func extern ftell(stream: *int8) -> int
@@ -49,6 +51,71 @@ func extern ftell(stream: *int8) -> int
 func extern free(ptr: *int8)
 
 func extern malloc(size: int) -> *int8
+
+func extern realloc(ptr: *int8, size: int) -> *int8
+
+func extern strerror(code: int32) -> cstr
+
+// errno's address: `__error` on macOS, `__errno_location` on Linux and WebAssembly.
+func extern __error() -> *int32
+
+func extern __errno_location() -> *int32
+
+// errno values: the same on macOS and Linux; Emscripten's C library (WebAssembly) numbers them
+// as WASI does.
+func noSuchFile() -> int {
+  if platform.os == OS.Wasm {
+    return 44
+  }
+  return 2
+}
+
+func isDirectoryCode() -> int {
+  if platform.os == OS.Wasm {
+    return 31
+  }
+  return 21
+}
+
+/**
+ * A file operation that failed: `message()` reads "cannot read config.json: No such file or
+ * directory".
+ */
+export class IoError impl Error, Display {
+  /** The path the operation was given (for `copy`, the file that could not be read or written). */
+  let path: str
+  /** What was being done, as a verb: "read", "write", "append to", "create", "remove", ... */
+  let operation: str
+  /** The operating system's reason, e.g. "No such file or directory". */
+  let reason: str
+  /** The C library's `errno` for the failure (ENOENT, "no such file", is 2 on macOS and Linux). */
+  let code: int
+
+  func message() -> str {
+    return "cannot ${self.operation} ${self.path}: ${self.reason}"
+  }
+
+  func str() -> str {
+    return self.message()
+  }
+}
+
+func lastErrno() -> int {
+  if platform.os == OS.MacOS {
+    return *__error() as int
+  }
+  return *__errno_location() as int
+}
+
+// The error for errno `code`.
+func errorWithCode(operation: str, path: str, code: int) -> IoError {
+  return IoError(path, operation, str(strerror(code as int32)), code)
+}
+
+// The error for the C call that just failed (read errno before anything else can change it).
+func lastError(operation: str, path: str) -> IoError {
+  return errorWithCode(operation, path, lastErrno())
+}
 
 /**
  * True if something exists at path (file, directory or other).
@@ -79,40 +146,64 @@ export func isFile(path: str) -> bool {
 /**
  * Reads a whole file as text.
  *
- * @returns Its contents, or null if it cannot be read.
+ * @throws IoError If the file does not exist, is a directory or cannot be read.
  */
-export func readText(path: str) -> str? {
+export func readText(path: str) throws IoError -> str {
   if isDir(path) {
-    return null
+    throw errorWithCode("read", path, isDirectoryCode())
   }
-  return file(path).text()
+  let stream = fopen(path.cstr(), "rb")
+  if stream as int == 0 {
+    throw lastError("read", path)
+  }
+  var capacity: int = 65536
+  var buffer = malloc(capacity)
+  var n: int = 0
+  while true {
+    let room = capacity - n
+    let got = fread((buffer as int + n) as cstr, 1, room, stream)
+    if got > 0 {
+      n += got
+    }
+    if got < room {
+      break
+    }
+    capacity = capacity * 2
+    buffer = realloc(buffer, capacity)
+  }
+  if ferror(stream) != 0 as int32 {
+    let error = lastError("read", path)
+    free(buffer)
+    fclose(stream)
+    throw error
+  }
+  fclose(stream)
+  let text = str(buffer as cstr, n)
+  free(buffer)
+  return text
 }
 
 /**
  * Reads a file's lines (without line endings).
  *
- * @returns The lines, or null if the file cannot be read.
+ * @throws IoError If the file cannot be read.
  */
-export func readLines(path: str) -> list<str>? {
-  let text = readText(path)
-  if text is null {
-    return null
-  }
-  return text.lines()
+export func readLines(path: str) throws IoError -> list<str> {
+  return (try readText(path)).lines()
 }
 
 /**
  * Reads a whole file as a list of bytes (`readText` has the same bytes as a `str`).
  *
- * @returns The bytes, or null if the file cannot be read.
+ * @throws IoError If the file cannot be read.
  */
-export func readBytes(path: str) -> list<uint8>? {
+export func readBytes(path: str) throws IoError -> list<uint8> {
   if isDir(path) {
-    return null
+    throw errorWithCode("read", path, isDirectoryCode())
   }
   let stream = fopen(path.cstr(), "rb")
   if stream as int == 0 {
-    return null
+    throw lastError("read", path)
   }
   var bytes: list<uint8> = []
   let chunk = malloc(65536)
@@ -129,22 +220,26 @@ export func readBytes(path: str) -> list<uint8>? {
     }
   }
   free(chunk)
+  if ferror(stream) != 0 as int32 {
+    let error = lastError("read", path)
+    fclose(stream)
+    throw error
+  }
   fclose(stream)
   return bytes
 }
 
 /**
- * Writes bytes to a file, replacing what was there.
+ * Writes bytes to a file, replacing what was there (the file is created if needed).
  *
- * @returns False if the file cannot be written.
+ * @throws IoError If the file cannot be written.
  */
-export func writeBytes(path: str, bytes: list<uint8>) -> bool {
+export func writeBytes(path: str, bytes: list<uint8>) throws IoError {
   let stream = fopen(path.cstr(), "wb")
   if stream as int == 0 {
-    return false
+    throw lastError("write", path)
   }
   let n = bytes.len()
-  var written: int = 0
   if n > 0 {
     let buffer = malloc(n)
     let base = buffer as int
@@ -153,178 +248,227 @@ export func writeBytes(path: str, bytes: list<uint8>) -> bool {
       *((base + i) as *uint8) = bytes[i]
       i += 1
     }
-    written = fwrite(buffer as cstr, 1, n, stream)
+    let written = fwrite(buffer as cstr, 1, n, stream)
     free(buffer)
+    if written != n {
+      let error = lastError("write", path)
+      fclose(stream)
+      throw error
+    }
   }
-  return fclose(stream) == 0 as int32 and written == n
+  if fclose(stream) != 0 as int32 {
+    throw lastError("write", path)
+  }
 }
 
-func writeWithMode(path: str, text: str, mode: cstr) -> bool {
-  let stream = fopen(path.cstr(), mode)
+func writeWithMode(path: str, text: str, mode: str, operation: str) throws IoError {
+  let stream = fopen(path.cstr(), mode.cstr())
   if stream as int == 0 {
-    return false
+    throw lastError(operation, path)
   }
   let n = text.len()
-  var written: int = 0
-  if n > 0 {
-    written = fwrite(text.cstr(), 1, n, stream)
+  if n > 0 and fwrite(text.cstr(), 1, n, stream) != n {
+    let error = lastError(operation, path)
+    fclose(stream)
+    throw error
   }
-  return fclose(stream) == 0 as int32 and written == n
+  if fclose(stream) != 0 as int32 {
+    throw lastError(operation, path)
+  }
 }
 
 /**
  * Writes text to a file, replacing what was there (the file is created if needed).
  *
- * @returns False if the file cannot be written.
+ * @throws IoError If the file cannot be written.
  */
-export func writeText(path: str, text: str) -> bool {
-  return writeWithMode(path, text, "wb")
+export func writeText(path: str, text: str) throws IoError {
+  try writeWithMode(path, text, "wb", "write")
 }
 
 /**
  * Appends text to the end of a file (created if needed).
+ *
+ * @throws IoError If the file cannot be written.
  */
-export func appendText(path: str, text: str) -> bool {
-  return writeWithMode(path, text, "ab")
+export func appendText(path: str, text: str) throws IoError {
+  try writeWithMode(path, text, "ab", "append to")
 }
 
 /**
  * Writes lines to a file, each followed by "\n".
+ *
+ * @throws IoError If the file cannot be written.
  */
-export func writeLines(path: str, lines: list<str>) -> bool {
+export func writeLines(path: str, lines: list<str>) throws IoError {
   if lines.len() == 0 {
-    return writeText(path, "")
+    try writeText(path, "")
+    return
   }
-  return writeText(path, "\n".join(lines) + "\n")
+  try writeText(path, "\n".join(lines) + "\n")
 }
 
 /**
- * The size of a file in bytes, or null if it cannot be opened.
+ * The size of a file in bytes.
+ *
+ * @throws IoError If the file does not exist, is a directory or cannot be opened.
  */
-export func size(path: str) -> int? {
+export func size(path: str) throws IoError -> int {
   if isDir(path) {
-    return null
+    throw errorWithCode("get the size of", path, isDirectoryCode())
   }
   let stream = fopen(path.cstr(), "rb")
   if stream as int == 0 {
-    return null
+    throw lastError("get the size of", path)
   }
   var n: int = -1
   if fseek(stream, 0, 2 as int32) == 0 as int32 {
     n = ftell(stream)
   }
-  fclose(stream)
   if n < 0 {
-    return null
+    let error = lastError("get the size of", path)
+    fclose(stream)
+    throw error
   }
+  fclose(stream)
   return n
 }
 
 /**
  * Copies a file's bytes to another path (overwriting it).
  *
- * @returns False if either file cannot be opened or written.
+ * @throws IoError If the source cannot be read or the destination written (the error's `path`
+ *   says which).
  */
-export func copy(source: str, destination: str) -> bool {
+export func copy(source: str, destination: str) throws IoError {
+  if isDir(source) {
+    throw errorWithCode("read", source, isDirectoryCode())
+  }
   let input = fopen(source.cstr(), "rb")
   if input as int == 0 {
-    return false
+    throw lastError("read", source)
   }
   let output = fopen(destination.cstr(), "wb")
   if output as int == 0 {
+    let error = lastError("write", destination)
     fclose(input)
-    return false
+    throw error
   }
-  var ok = true
+  var failure: IoError? = null
   var buf: cstr = calloc(65536, 1) as cstr
   while true {
     let got = fread(buf, 1, 65536, input)
     if got <= 0 {
+      if ferror(input) != 0 as int32 {
+        failure = lastError("read", source)
+      }
       break
     }
     if fwrite(buf, 1, got, output) != got {
-      ok = false
+      failure = lastError("write", destination)
       break
     }
   }
   free(buf as *int8)
   fclose(input)
-  return fclose(output) == 0 as int32 and ok
+  if fclose(output) != 0 as int32 and failure is null {
+    failure = lastError("write", destination)
+  }
+  if failure is not null {
+    throw failure
+  }
 }
 
 /**
  * Moves or renames a file or directory (replacing an existing file at the destination).
+ *
+ * @throws IoError If it cannot be moved (the error's `path` is the source).
  */
-export func move(source: str, destination: str) -> bool {
-  return rename(source.cstr(), destination.cstr()) == 0 as int32
+export func move(source: str, destination: str) throws IoError {
+  if rename(source.cstr(), destination.cstr()) != 0 as int32 {
+    throw lastError("move", source)
+  }
 }
 
 /**
  * Removes a file or an empty directory.
  *
- * @returns False if nothing was removed.
+ * @throws IoError If nothing is there, or it cannot be removed (a directory that is not empty).
  */
-export func remove(path: str) -> bool {
+export func remove(path: str) throws IoError {
   if isDir(path) {
-    return rmdir(path.cstr()) == 0 as int32
+    if rmdir(path.cstr()) != 0 as int32 {
+      throw lastError("remove", path)
+    }
+    return
   }
-  return unlink(path.cstr()) == 0 as int32
+  if unlink(path.cstr()) != 0 as int32 {
+    throw lastError("remove", path)
+  }
 }
 
 /**
- * Removes a file, or a directory with everything in it.
+ * Removes a file, or a directory with everything in it, as `rm -rf` does: when nothing is at
+ * path, there is nothing to do.
  *
- * @returns False if something could not be removed.
+ * @throws IoError If something could not be removed (it stops there).
  */
-export func removeAll(path: str) -> bool {
+export func removeAll(path: str) throws IoError {
   if not isDir(path) {
-    return unlink(path.cstr()) == 0 as int32
-  }
-  var ok = true
-  let none: list<str> = []
-  let entries = listDir(path) ?? none
-  for name in entries {
-    if not removeAll(join(path, name)) {
-      ok = false
+    if unlink(path.cstr()) != 0 as int32 {
+      let code = lastErrno()
+      if code != noSuchFile() {
+        throw errorWithCode("remove", path, code)
+      }
     }
+    return
   }
-  return rmdir(path.cstr()) == 0 as int32 and ok
+  for name in try listDir(path) {
+    try removeAll(join(path, name))
+  }
+  if rmdir(path.cstr()) != 0 as int32 {
+    throw lastError("remove", path)
+  }
 }
 
 /**
  * Creates a directory (its parent must exist).
  *
- * @returns False if it could not be created (including when it already exists).
+ * @throws IoError If it cannot be created, including when something already exists at path.
  */
-export func mkdir(path: str) -> bool {
-  return mkdir(path.cstr(), 511 as uint16) == 0 as int32
+export func mkdir(path: str) throws IoError {
+  if mkdir(path.cstr(), 511 as uint16) != 0 as int32 {
+    throw lastError("create", path)
+  }
 }
 
 /**
- * Creates a directory and any missing parents; succeeds if it already exists.
+ * Creates a directory and any missing parents; nothing to do when it already exists.
+ *
+ * @throws IoError If one of them cannot be created.
  */
-export func mkdirs(path: str) -> bool {
+export func mkdirs(path: str) throws IoError {
   if isDir(path) {
-    return true
+    return
   }
   let parent = dirname(path)
   if parent != path and parent != "" and not isDir(parent) {
-    if not mkdirs(parent) {
-      return false
-    }
+    try mkdirs(parent)
   }
-  return mkdir(path) or isDir(path)
+  if mkdir(path.cstr(), 511 as uint16) != 0 as int32 and not isDir(path) {
+    throw lastError("create", path)
+  }
 }
 
 /**
  * The names in a directory (not "." or ".."), sorted.
  *
- * @returns The names, or null if path is not a readable directory.
+ * @throws IoError If path is not a directory or cannot be read.
  */
-export func listDir(path: str) -> list<str>? {
+export func listDir(path: str) throws IoError -> list<str> {
   let dir = opendir(path.cstr())
   if dir as int == 0 {
-    return null
+    throw lastError("list", path)
   }
   // struct dirent: d_name is at byte 21 on macOS, 19 on Linux (glibc).
   var nameOffset: int = 19
@@ -349,15 +493,15 @@ export func listDir(path: str) -> list<str>? {
 
 /**
  * Every file under a directory, recursively, as paths starting with dir (sorted per directory).
+ *
+ * @throws IoError If dir, or a directory below it, cannot be listed.
  */
-export func walk(dir: str) -> list<str> {
+export func walk(dir: str) throws IoError -> list<str> {
   var out: list<str> = []
-  let entries = listDir(dir) ?? out
-  for name in entries {
+  for name in try listDir(dir) {
     let child = join(dir, name)
     if isDir(child) {
-      let nested: list<str> = walk(child)
-      out.extend(nested)
+      out.extend(try walk(child))
     } else {
       out.push(child)
     }
@@ -510,40 +654,95 @@ export func absolute(path: str) -> str {
 // ---------------------------------------------------------------------------------------------
 // Async
 // ---------------------------------------------------------------------------------------------
+//
+// `thread.blocking` takes a function that cannot throw, so the work hands its error back as a
+// value (the private `...OrError` functions) and the public function throws it. Each private
+// function returns `thread.blocking(...)` directly: a program whose imports are compiled from
+// source (`-g`, `--arc-debug`) fails to link when the result of `thread.blocking` in an imported
+// module is stored first.
+
+async func readOrError(path: str) -> str | IoError {
+  return thread.blocking(func() -> str | IoError {
+        var out: str | IoError = ""
+        try {
+          out = readText(path)
+        } catch e: IoError {
+          out = e
+        }
+        return out
+      })
+}
+
+async func writeOrError(path: str, text: str, append: bool) -> IoError? {
+  return thread.blocking(func() -> IoError? {
+        try {
+          if append {
+            appendText(path, text)
+          } else {
+            writeText(path, text)
+          }
+        } catch e: IoError {
+          return e
+        }
+        return null
+      })
+}
+
+async func removeOrError(path: str) -> IoError? {
+  return thread.blocking(func() -> IoError? {
+        try remove(path) catch e: IoError {
+          return e
+        }
+        return null
+      })
+}
 
 /**
  * Reads a whole file as text, without holding up other tasks.
  *
- * @returns Its contents, or null if it cannot be read.
+ * @throws IoError If the file cannot be read.
  */
-export async func read(path: str) -> str? {
-  return thread.blocking(func() -> str? => readText(path))
+export async func read(path: str) throws IoError -> str {
+  let got = await readOrError(path)
+  if got is IoError {
+    throw got
+  }
+  return got
 }
 
 /**
  * Replaces a file's contents with `text`, creating the file if needed, without holding up other
  * tasks.
  *
- * @returns Whether everything was written.
+ * @throws IoError If the file cannot be written.
  */
-export async func write(path: str, text: str) -> bool {
-  return thread.blocking(func() -> bool => writeText(path, text))
+export async func write(path: str, text: str) throws IoError {
+  let failure = await writeOrError(path, text, false)
+  if failure is not null {
+    throw failure
+  }
 }
 
 /**
  * Adds `text` to the end of a file, creating the file if needed, without holding up other tasks.
  *
- * @returns Whether everything was written.
+ * @throws IoError If the file cannot be written.
  */
-export async func append(path: str, text: str) -> bool {
-  return thread.blocking(func() -> bool => appendText(path, text))
+export async func append(path: str, text: str) throws IoError {
+  let failure = await writeOrError(path, text, true)
+  if failure is not null {
+    throw failure
+  }
 }
 
 /**
  * Deletes a file (or an empty directory), without holding up other tasks.
  *
- * @returns Whether it was deleted.
+ * @throws IoError If nothing is there or it cannot be deleted.
  */
-export async func delete(path: str) -> bool {
-  return thread.blocking(func() -> bool => remove(path))
+export async func delete(path: str) throws IoError {
+  let failure = await removeOrError(path)
+  if failure is not null {
+    throw failure
+  }
 }

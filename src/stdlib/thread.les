@@ -838,6 +838,62 @@ export class Task<T> {
   }
 }
 
+/**
+ * A running task that may end with an error: what calling an `async func` that `throws` gives
+ * (`E` is what it throws, `Error` for a bare `throws`). `try await` it for what the function
+ * returned.
+ */
+export class ThrowingTask<T, E> {
+  private var state: TaskState
+  // Holds the result once the task is done, unless it ended with an error.
+  private var value: list<T>
+  private var failure: Error?
+
+  func new() {
+    self.state = TaskState()
+    self.value = []
+    self.failure = null
+  }
+  /** Whether the task has finished. */
+  func isDone() -> bool {
+    return self.state.isDone()
+  }
+  /**
+   * Waits, holding this thread, for the task's result: what `await` does at the top level of a
+   * program. Throws the error the task ended with.
+   */
+  func join() throws Error -> T {
+    self.state.join()
+    return try self.__result()
+  }
+  // The compiler's side of `async` and `await`, as Task's:
+  func __start(coroutine: int) {
+    self.state.start(coroutine)
+  }
+  func __addWaiter(coroutine: int) -> bool {
+    return self.state.addWaiter(coroutine)
+  }
+  func __set(value: T) -> ThrowingTask<T, E> {
+    self.value.push(value)
+    return self
+  }
+  // an error that left the function (see Parser::lowerAsyncBody),
+  func __fail(error: Error) -> ThrowingTask<T, E> {
+    self.failure = error
+    return self
+  }
+  func __wake() -> *int8 {
+    return self.state.wake()
+  }
+  func __result() throws Error -> T {
+    let failure = self.failure
+    if failure is not null {
+      throw failure
+    }
+    return self.value[0]
+  }
+}
+
 // The result of an async function without a return type (see Parser::lowerAsyncBody).
 export func __finished() {}
 
@@ -861,14 +917,31 @@ export func spawn<T>(body: func() -> T) -> Task<T> {
 }
 
 /**
+ * Runs `body`, which may throw, as a task: `await` it (or `join()` it) for what `body` returned,
+ * or the error it threw.
+ */
+export func spawn<T, E>(body: func() throws E -> T) -> ThrowingTask<T, E> {
+  let task = ThrowingTask<T, E>()
+  __run(func() {
+      try {
+        task.__set(body())
+      } catch error {
+        task.__fail(error)
+      }
+      task.__wake()
+    })
+  return task
+}
+
+/**
  * Runs `body`, which waits for something outside the program (reading a file, a child process,
  * `sleep`), and returns its result. Meanwhile another worker thread takes this one's place, so
- * the other tasks keep running.
+ * the other tasks keep running. It throws what `body` throws.
  */
-export func blocking<T>(body: func() -> T) -> T {
+export func blocking<T, E>(body: func() throws E -> T) throws E -> T {
   __enterBlocking()
   defer __leaveBlocking()
-  return body()
+  return try body()
 }
 
 export func __enterBlocking() {
@@ -910,29 +983,29 @@ export func __takeTurn(what: str) {
 
 /**
  * Calls `f` on every item, spread over one task per processor, and returns the results in the
- * items' order.
+ * items' order. It throws what `f` throws: the first error in the items' order.
  */
-export func parallelMap<T, U>(items: list<T>, f: func(T) -> U) -> list<U> {
+export func parallelMap<T, U, E>(items: list<T>, f: func(T) throws E -> U) throws E -> list<U> {
   let n = items.len()
   var workers = cpuCount()
   if workers > n {
     workers = n
   }
-  var tasks: list<Task<list<U>>> = []
+  var tasks: list<ThrowingTask<list<U>, E>> = []
   for w in range(0, workers) {
     let first = w * n / workers
     let last = (w + 1) * n / workers
-    tasks.push(spawn(func() -> list<U> {
+    tasks.push(spawn<list<U>, E>(func() -> list<U> {
             var part: list<U> = []
             for i in range(first, last) {
-              part.push(f(items[i]))
+              part.push(try f(items[i]))
             }
             return part
           }))
   }
   var results: list<U> = []
   for task in tasks {
-    for value in task.join() {
+    for value in try task.join() {
       results.push(value)
     }
   }
@@ -962,11 +1035,11 @@ export class Mutex {
   func unlock() {
     pthread_mutex_unlock(self.handle)
   }
-  /** Runs `body` while holding the lock. */
-  func withLock(body: func()) {
+  /** Runs `body` while holding the lock; it throws what `body` throws, the lock released. */
+  func withLock<E>(body: func() throws E) throws E {
     pthread_mutex_lock(self.handle)
     defer pthread_mutex_unlock(self.handle)
-    body()
+    try body()
   }
   func deinit() {
     pthread_mutex_destroy(self.handle)

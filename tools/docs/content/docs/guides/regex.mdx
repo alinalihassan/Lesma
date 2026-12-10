@@ -11,14 +11,12 @@ the **`Regex`** for as many searches as you like.
 ```les
 import regex
 
-let date = regex.compile("(\\d{4})-(\\d\\d)-(\\d\\d)").unwrap()
-if date is not null {
-  let m = date.search("Released on 2024-05-17.")
-  if m is not null {
-    print(m.text())               // 2024-05-17
-    print(m.group(1) ?? "")       // 2024
-    print("${m.start()}..${m.end()}") // 12..22
-  }
+let date = try regex.compile("(\\d{4})-(\\d\\d)-(\\d\\d)")
+let m = date.search("Released on 2024-05-17.")
+if m is not null {
+  print(m.text())                   // 2024-05-17
+  print(m.group(1) ?? "")           // 2024
+  print("${m.start()}..${m.end()}") // 12..22
 }
 ```
 
@@ -27,16 +25,19 @@ Patterns are ordinary strings, so a regex backslash is written twice: `"\\d+"` i
 
 ## Compiling and errors
 
-`regex.compile(pattern)` returns `Result<Regex, RegexError>`. An invalid pattern gives an error
-with a message and the byte offset of the problem:
+`regex.compile(pattern)` [throws](/docs/language/errors) a **`RegexError`** for an invalid
+pattern. Its `message()` says what is wrong, `position()` is the byte offset of the problem, and
+its `str()` has both:
 
 ```les
 import regex
+from regex import RegexError
 
-match regex.compile("(\\d+") {
-  Result.Ok(re) => print("compiled ${re.pattern()}")
-  Result.Err(err) => print(err.str()) // missing ), unterminated subpattern at position 0
+let re = try regex.compile("(\\d+") catch err: RegexError {
+  print(err.str()) // missing ), unterminated subpattern at position 0
+  try regex.compile("\\d+")
 }
+print(re.pattern())
 ```
 
 `regex.compile(pattern, flags)` takes flag letters in a string (`flags` defaults to `""`, no
@@ -71,11 +72,9 @@ part), and `groupCount()`. Matches have no `==` or `<`: compare their `text()`, 
 ```les
 import regex
 
-let pair = regex.compile("(?<key>\\w+)=(?<value>\\w*)").unwrap()
-if pair is not null {
-  for m in pair.findAll("a=1 b=two c=") {
-    print("${m.group("key") ?? ""} -> '${m.group("value") ?? ""}'")
-  }
+let pair = try regex.compile("(?<key>\\w+)=(?<value>\\w*)")
+for m in pair.findAll("a=1 b=two c=") {
+  print("${m.group("key") ?? ""} -> '${m.group("value") ?? ""}'")
 }
 ```
 
@@ -90,11 +89,9 @@ can be written as is; only `${` starts interpolation.)
 ```les
 import regex
 
-let email = regex.compile("(\\w+)@(\\w+)\\.com").unwrap()
-if email is not null {
-  print(email.replace("joe@home.com, ann@work.com", "$2:$1"))    // home:joe, work:ann
-  print(email.replace("joe@home.com, ann@work.com", "$2:$1", 1)) // home:joe, ann@work.com
-}
+let email = try regex.compile("(\\w+)@(\\w+)\\.com")
+print(email.replace("joe@home.com, ann@work.com", "$2:$1"))    // home:joe, work:ann
+print(email.replace("joe@home.com, ann@work.com", "$2:$1", 1)) // home:joe, ann@work.com
 ```
 
 To compute each replacement, pass a function instead of a string:
@@ -105,13 +102,11 @@ To compute each replacement, pass a function instead of a string:
 import regex
 from regex import Match
 
-let numbers = regex.compile("\\d+").unwrap()
-if numbers is not null {
-  let doubled = numbers.replace("a1 b22 c3", func(m: Match) -> str {
-    return "${(m.text().parseInt() ?? 0) * 2}"
-  })
-  print(doubled) // a2 b44 c6
-}
+let numbers = try regex.compile("\\d+")
+let doubled = numbers.replace("a1 b22 c3", func(m: Match) -> str {
+  return "${(m.text().parseInt() ?? 0) * 2}"
+})
+print(doubled) // a2 b44 c6
 ```
 
 `re.split(text, limit = 0)` splits around the first `limit` matches, or every match when `limit`
@@ -121,11 +116,9 @@ included in the result.
 ```les
 import regex
 
-let comma = regex.compile("\\s*,\\s*").unwrap()
-if comma is not null {
-  print(" | ".join(comma.split("a , b,c ,  d")))    // a | b | c | d
-  print(" | ".join(comma.split("a , b,c ,  d", 1))) // a | b,c ,  d
-}
+let comma = try regex.compile("\\s*,\\s*")
+print(" | ".join(comma.split("a , b,c ,  d")))    // a | b | c | d
+print(" | ".join(comma.split("a , b,c ,  d", 1))) // a | b,c ,  d
 ```
 
 A pattern that can match the empty string (`x*`, `\b`, `^` with `"m"`) is fine in `findAll`,
@@ -134,16 +127,16 @@ JavaScript and Python.
 
 ## One-off helpers
 
-For a pattern used once, the module-level functions compile (and cache) it for you. An invalid
-pattern simply does not match: `false`, `null`, an empty list, or the text unchanged.
+For a pattern used once, the module-level functions compile (and cache) it for you. Like
+`regex.compile`, they throw a `RegexError` for an invalid pattern.
 
 ```les
 import regex
 
-print(regex.test("^\\d+$", "12345"))                  // true
-print(regex.replace("\\s+", "too   many  spaces", " "))    // too many spaces
-print(regex.split("[,;]", "a,b;c").len())              // 3
-print(regex.escape("1+1=2?"))                         // 1\+1=2\?
+print(try regex.test("^\\d+$", "12345"))                    // true
+print(try regex.replace("\\s+", "too   many  spaces", " ")) // too many spaces
+print((try regex.split("[,;]", "a,b;c")).len())             // 3
+print(regex.escape("1+1=2?"))                               // 1\+1=2\?
 ```
 
 `regex.replace` and `regex.split` work like Python's `re.sub` and `re.split`, and take the same
@@ -171,7 +164,7 @@ backslash-escapes every metacharacter so any text matches literally.
 | `*?` `+?` `??` `{n,m}?` | Lazy repetition: as few as possible. |
 | `(?i)`, `(?i:...)`, `(?#...)` | Inline flags, a comment. |
 
-Not supported (compiling them reports an error): back-references (`\1`), look-ahead and
+Not supported (compiling them throws a `RegexError`): back-references (`\1`), look-ahead and
 look-behind. They are what makes the matcher below safe.
 
 ## Text, characters, and offsets

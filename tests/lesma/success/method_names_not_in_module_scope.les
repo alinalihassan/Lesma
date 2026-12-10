@@ -80,7 +80,19 @@ let c: Shape = Circle(2.0)
 if c.area() != 12.0 {
   exit(1)
 }
-func divide(a: int, b: int) -> Result<int, str> {
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+
+  func unwrapOr(defaultValue: T) -> T {
+    return match self {
+      Ok(value) => value
+      Err(_) => defaultValue
+    }
+  }
+}
+
+func divide(a: int, b: int) -> Outcome<int, str> {
   if b == 0 {
     return Err("division by zero")
   }

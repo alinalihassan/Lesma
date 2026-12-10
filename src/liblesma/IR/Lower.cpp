@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -354,17 +355,28 @@ private:
     // checked for it as generic code is for its type arguments.
     const Bindings* const traitArguments = mod.checker->traitDefaultForLowering(symbol);
     bool const instantiation =
-        !decl->getGenericParams().empty() || traitArguments != nullptr ||
+        !decl->getGenericParams().empty() || !decl->getErrorParams().empty() ||
+        traitArguments != nullptr ||
         (ownerNominal != nullptr && ownerNominal->getSpecializationTemplate() != nullptr);
     Bindings bindings = callBindings;
     if (traitArguments != nullptr) {
       bindings.insert(traitArguments->begin(), traitArguments->end());
     }
+    // What a function argument throws (`throws E`): `void` for nothing, its error classes, or
+    // `Error`. Each is an instantiation of its own, which checks for errors only when it must.
+    for (const std::string& errorParam : decl->getErrorParams()) {
+      if (auto bound = bindings.find(errorParam);
+          bound == bindings.end() || bound->second == nullptr) {
+        bindings[errorParam] = errorTrait(span);
+      }
+    }
     Type* signature = symbol->getType();
     std::string suffix;
     if (instantiation) {
       signature = mod.checker->instantiatedSignature(signature, bindings);
-      for (const std::string& param : decl->getGenericParams()) {
+      std::vector<std::string> named = decl->getGenericParams();
+      named.insert(named.end(), decl->getErrorParams().begin(), decl->getErrorParams().end());
+      for (const std::string& param : named) {
         auto it = bindings.find(param);
         if (it == bindings.end() || it->second == nullptr) {
           fail(span, "no type argument for '{}' of '{}'", param, decl->getName());
@@ -398,6 +410,9 @@ private:
       }
       fn.isStaticMethod = ownerNominal != nullptr && decl->getIsStatic();
       fn.isConstructor = ownerNominal != nullptr && decl->getName() == "new";
+      if (decl->isFailable()) {
+        fn.returnType = boolType(); // whether it built the object
+      }
       fn.isDestructor = ownerNominal != nullptr && decl->getName() == "deinit";
       fn.attributes = decl->getAttributes();
       pending.push_back(Request{
@@ -458,7 +473,12 @@ private:
   struct DeferScope {
     std::vector<const Statement*> deferred;
     bool isLoopBody = false;
+    /// The body of a `try` that handles errors: a throw inside goes no further.
+    bool isTryBody = false;
   };
+
+  /// Where control goes when it leaves the statement being lowered.
+  enum class Exit : std::uint8_t { Function, Loop, Handler };
 
   struct FunctionContext {
     FuncId function = INVALID_ID;
@@ -473,6 +493,8 @@ private:
     bool isMainBody = false;
     /// The source blocks around the statement being lowered, with what each has deferred.
     std::vector<DeferScope> deferScopes;
+    /// A `func new?`: it returns whether it built the object.
+    bool failableConstructor = false;
   };
   std::vector<FunctionContext> contexts;
   std::uint32_t temporaryCount = 0;
@@ -605,13 +627,19 @@ private:
         context.locals[paramSymbol] = index;
         ++index;
       }
-      f.returnsNonNull = isObjectAsWritten(decl->getReturnType(), f.returnType);
+      // A function that throws returns a zero result along with its error.
+      f.returnsNonNull =
+          isObjectAsWritten(decl->getReturnType(), f.returnType) && !decl->canThrow();
     }
+    context.failableConstructor = decl->isFailable();
     contexts.push_back(std::move(context));
     if (fn().isConstructor) {
       storeFieldDefaults(request.owner, request.bindings, decl->getSpan());
     }
     lowerStatements(decl->getBody());
+    if (ctx().failableConstructor) {
+      emit(decl->getSpan(), ReturnStmt{makeExpr(boolType(), decl->getSpan(), ConstBool{true})});
+    }
     contexts.pop_back();
   }
 
@@ -712,7 +740,8 @@ private:
     (void) lowerModuleInitializer(mod);
     auto require = [&](const FuncDecl* decl, llvm::SMRange span) {
       Value* const symbol = decl->getResolvedSymbol();
-      if (symbol == nullptr || !decl->hasBody() || !decl->getGenericParams().empty()) {
+      if (symbol == nullptr || !decl->hasBody() || !decl->getGenericParams().empty() ||
+          !decl->getErrorParams().empty()) {
         return;
       }
       if (symbol->getExternDeclaration() != nullptr) {
@@ -849,6 +878,7 @@ private:
       return name;
     }
     program.witnessTables[name] = {};
+    program.witnessAncestry[name] = classAncestry(cls, span);
     const SourceModule& mod = moduleOf(templateOrSelf(cls)->getDeclarationFilePath(), span);
     std::vector<Value*> const witnesses = mod.checker->traitWitnessesForLowering(cls, trait);
     if (witnesses.empty()) {
@@ -870,8 +900,8 @@ private:
       Type* const owner = ownerOf(witness, cls, span);
       Callee const callee =
           calleeFor(witness, owner, specializationBindings(owner), span, /*called=*/false);
-      functions.push_back(
-          witnessAs(callee, requirements[slot], name + "." + std::to_string(slot), mod, span));
+      functions.push_back(witnessAs(callee, requirements[slot], name + "." + std::to_string(slot),
+                                    mod, span, isInHierarchy(cls) ? witness : nullptr));
     }
     program.witnessTables[name] = std::move(functions);
     return name;
@@ -881,8 +911,11 @@ private:
   /// (\p required, `self` first): the method itself when it takes and returns what a call
   /// through the trait passes and expects, else a function that converts (a method may return
   /// its own class where the requirement says a trait).
+  /// With \p virtualMethod (a class in a hierarchy), the function calls it virtually: the object a
+  /// trait value holds may be of a subclass that overrides it.
   auto witnessAs(const Callee& callee, Type* required, const std::string& name,
-                 const SourceModule& mod, llvm::SMRange span) -> std::string {
+                 const SourceModule& mod, llvm::SMRange span, Value* virtualMethod = nullptr)
+      -> std::string {
     const auto& declared = callee.signature->getFields();
     const auto& wanted = required->getFields();
     if (declared.size() != wanted.size()) {
@@ -896,7 +929,7 @@ private:
     for (std::size_t i = 1; i < declared.size() && direct; ++i) {
       direct = same(declared[i]->type, wanted[i]->type);
     }
-    if (direct) {
+    if (direct && virtualMethod == nullptr) {
       return callee.name;
     }
     // `self` as the method takes it, everything else as the requirement says.
@@ -924,7 +957,14 @@ private:
     for (LocalId param = 0; param < fn().paramCount; ++param) {
       args.push_back(readLocal(param, span));
     }
-    ExprId const result = buildCall(callee, std::move(args), span);
+    ExprId result = INVALID_ID;
+    if (virtualMethod != nullptr) {
+      ExprId const self = args.front();
+      args.erase(args.begin());
+      result = callMethod(virtualMethod, self, std::move(args), {}, span);
+    } else {
+      result = buildCall(callee, std::move(args), span);
+    }
     if (isVoid(fn().returnType)) {
       emit(span, ExprStmt{.value = result});
     } else {
@@ -978,6 +1018,7 @@ private:
     std::vector<std::string> deinits;
     const SourceModule& mod = moduleOf(templateOrSelf(cls)->getDeclarationFilePath(), span);
     if (isInHierarchy(cls)) {
+      program.classes[key].ancestry = classAncestry(cls, span);
       for (Value* method : mod.checker->vtableMethods(cls)) {
         if (method == nullptr) {
           fail(span, "a vtable slot of {} has no method", cls->toString());
@@ -1296,6 +1337,10 @@ private:
     if (source->is(BaseType::TY_ANY)) {
       return makeExpr(narrowed, span, AnyUnbox{value});
     }
+    if (source->is(BaseType::TY_TRAIT_EXISTENTIAL) && isClassReference(narrowed)) {
+      // `if e is NotFound { e.path }`: the object the trait value holds.
+      return makeExpr(narrowed, span, TraitUnbox{value});
+    }
     if (isClassReference(source) && isClassReference(narrowed)) {
       return makeExpr(narrowed, span, Cast{.kind = CastKind::ClassDowncast, .value = value});
     }
@@ -1340,9 +1385,16 @@ private:
   /// Before a jump out of the function (or, with \p toLoop, out of the nearest loop body's
   /// pass): what the scopes it leaves deferred, innermost first.
   auto runDeferredForExit(bool toLoop) -> void {
+    runDeferredForExit(toLoop ? Exit::Loop : Exit::Function);
+  }
+
+  auto runDeferredForExit(Exit exit) -> void {
     for (std::size_t index = ctx().deferScopes.size(); index-- > 0U;) {
+      if (exit == Exit::Handler && ctx().deferScopes[index].isTryBody) {
+        return;
+      }
       runDeferredOf(index);
-      if (toLoop && ctx().deferScopes[index].isLoopBody) {
+      if (exit == Exit::Loop && ctx().deferScopes[index].isLoopBody) {
         return;
       }
     }
@@ -1351,6 +1403,19 @@ private:
   auto hasDeferred() -> bool {
     return std::ranges::any_of(ctx().deferScopes,
                                [](const DeferScope& scope) { return !scope.deferred.empty(); });
+  }
+
+  /// Whether a throw from here runs something deferred on its way to its handler.
+  auto hasDeferredBeforeHandler() -> bool {
+    for (std::size_t index = ctx().deferScopes.size(); index-- > 0U;) {
+      if (ctx().deferScopes[index].isTryBody) {
+        return false;
+      }
+      if (!ctx().deferScopes[index].deferred.empty()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   auto emitBlock(BlockId block, llvm::SMRange span) -> void {
@@ -1392,6 +1457,13 @@ private:
     case ASTKind::Return: {
       auto* ret = llvm::cast<Return>(stmt);
       ExprId value = INVALID_ID;
+      if (ctx().failableConstructor) {
+        // `return null`: no object; `return`: the object is built.
+        runDeferredForExit(/*toLoop=*/false);
+        emit(stmt->getSpan(), ReturnStmt{makeExpr(boolType(), stmt->getSpan(),
+                                                  ConstBool{ret->getValue() == nullptr})});
+        return;
+      }
       if (ret->getValue() != nullptr) {
         value = lowerExpr(ret->getValue());
         if (!isVoid(fn().returnType)) {
@@ -1429,6 +1501,16 @@ private:
         runDeferredForExit(/*toLoop=*/false);
       }
       emit(stmt->getSpan(), ReturnStmt{value});
+      return;
+    }
+    case ASTKind::Throw: {
+      auto* thrown = llvm::cast<Throw>(stmt);
+      Type* const trait = thrown->getErrorTrait();
+      if (trait == nullptr) {
+        fail(stmt->getSpan(), "a `throw` the typechecker gave no error type");
+      }
+      ExprId const error = convert(lowerExpr(thrown->getValue()), trait, stmt->getSpan());
+      throwError(error, stmt->getSpan());
       return;
     }
     case ASTKind::Defer:
@@ -1764,7 +1846,10 @@ private:
                                                                      baseType->getElementType(),
                                                                      span)}})});
                   } else if (Value* setter = subscript->getSetterMethod()) {
-                    emit(span, ExprStmt{.value = callMethod(setter, base, {index, value}, {}, span)});
+                    emit(span,
+                         ExprStmt{.value = checkIfThrows(
+                                      setter, callMethod(setter, base, {index, value}, {}, span),
+                                      span)});
                   } else {
                     // The prelude's collections, whose `[]=` the typechecker knows without
                     // looking it up.
@@ -1867,7 +1952,8 @@ private:
       fail(node->getSpan(), "this assignment operator is not lowered yet");
     }
     if (Value* method = node->getOperatorMethod()) {
-      return callMethod(method, current, {value}, {}, node->getSpan());
+      return checkIfThrows(method, callMethod(method, current, {value}, {}, node->getSpan()),
+                           node->getSpan());
     }
     return lowerBuiltinBinary(*binary, current, value, typeOfExpr(current), node->getSpan());
   }
@@ -2136,15 +2222,23 @@ private:
     }
     case ASTKind::DotOp:
       value = lowerDot(llvm::cast<DotOp>(expr));
+      if (auto* call = llvm::dyn_cast<FuncCall>(llvm::cast<DotOp>(expr)->getRight())) {
+        value = checkAfterCall(call, value);
+      }
       break;
     case ASTKind::FuncCall:
-      value = lowerCall(llvm::cast<FuncCall>(expr), expr);
+      value =
+          checkAfterCall(llvm::cast<FuncCall>(expr), lowerCall(llvm::cast<FuncCall>(expr), expr));
       break;
     case ASTKind::CallExpr: {
       auto* call = llvm::cast<CallExpr>(expr);
-      value = callClosure(lowerExpr(call->getCallee()), call->getCall(), expr->getSpan());
+      value = checkAfterCall(call->getCall(), callClosure(lowerExpr(call->getCallee()),
+                                                          call->getCall(), expr->getSpan()));
       break;
     }
+    case ASTKind::TryExpr:
+      value = lowerTry(llvm::cast<TryExpr>(expr));
+      break;
     case ASTKind::LambdaExpr:
       value = lowerLambda(llvm::cast<LambdaExpr>(expr));
       break;
@@ -2171,6 +2265,10 @@ private:
       break;
     default:
       fail(expr->getSpan(), "this kind of expression is not lowered yet");
+    }
+    // `a + b` through an operator that throws.
+    if (expr->usesThrowingOperator()) {
+      value = checkForError(value, expr->getSpan());
     }
     // What was read (a variable's or field's own type, a callee's result) as the type the
     // typechecker gave the expression here: a union narrowed to a member, most often.
@@ -2594,7 +2692,9 @@ private:
       ResolvedMethodCallInfo const equal = checker().resolveMethodForLowering(
           type, std::string{*OperatorUtils::getBinaryOperatorName(TokenType::EQUAL_EQUAL)}, {type});
       return equal.method != nullptr
-                 ? callMethod(equal.method, left, {right}, equal.traitBoundSubs, span)
+                 ? checkIfThrows(
+                       equal.method,
+                       callMethod(equal.method, left, {right}, equal.traitBoundSubs, span), span)
                  : plain();
     }
     if (type->is(BaseType::TY_ENUM)) {
@@ -2862,6 +2962,11 @@ private:
       return bindings;
     }
     for (const std::string& param : decl->getGenericParams()) {
+      if (auto bound = callBindings.find(param); bound != callBindings.end()) {
+        bindings[param] = bound->second;
+      }
+    }
+    for (const std::string& param : decl->getErrorParams()) {
       if (auto bound = callBindings.find(param); bound != callBindings.end()) {
         bindings[param] = bound->second;
       }
@@ -3409,18 +3514,77 @@ private:
     Type* const reference = types.pointerTo(cls);
     LocalId const object = newLocal(reference, span, "object");
     requireClass(cls, span);
+    bool failable = false;
+    Type* const optional = optionalOf(cls);
+    LocalId result = INVALID_ID;
     BlockId const block = inNewBlock([&] {
+      std::uint64_t const checksBefore = errorChecksMade;
+      ExprId constructed =
+          callConstructor(cls, readLocal(object, span), call, symbol, span, &failable);
+      if (errorChecksMade != checksBefore) {
+        // An argument may throw: the arguments come first, so an error leaves no object behind.
+        if (auto* direct = std::get_if<CallDirect>(&fn().exprs[constructed].payload)) {
+          llvm::SmallVector<ExprId, 4> const args = direct->args;
+          for (std::size_t i = 1; i < args.size(); ++i) {
+            LocalId const held = newLocal(typeOfExpr(args[i]), span, "argument");
+            initLocal(held, args[i], span);
+            ExprId const read = readLocal(held, span);
+            std::get<CallDirect>(fn().exprs[constructed].payload).args[i] = read;
+          }
+        }
+      }
       initLocal(object, makeExpr(reference, span, AllocClass{cls}), span);
-      emit(span, ExprStmt{.value = callConstructor(cls, readLocal(object, span), call, symbol,
-                                                   span)});
+      auto destroyUnbuilt = [&] {
+        // The object was never built: what its constructor assigned goes, its `deinit` does not
+        // run.
+        emit(span,
+             ExprStmt{.value = makeExpr(
+                          voidType(), span,
+                          CallIntrinsic{.id = IntrinsicId::DestroyUnbuilt,
+                                        .typeArgs = {cls},
+                                        .args = {makeExpr(reference, span, TakeLocal{object})}})});
+      };
+      if (call != nullptr && call->buildsObjectThatMayThrow()) {
+        constructed = checkForError(constructed, span, destroyUnbuilt);
+      }
+      if (!failable) {
+        emit(span, ExprStmt{.value = constructed});
+        return;
+      }
+      // `func new?`: the object, or `null` when the constructor gave none.
+      result = fn().addLocal(Local{.name = "__built" + std::to_string(temporaryCount++),
+                                   .type = optional,
+                                   .span = span,
+                                   .isMutable = true});
+      BlockId const built = inNewBlock([&] {
+        emit(span, AssignStmt{.target = localPlace(result, optional),
+                              .value = convert(makeExpr(reference, span, TakeLocal{object}),
+                                               optional, span),
+                              .isInit = true});
+      });
+      BlockId const none = inNewBlock([&] {
+        destroyUnbuilt();
+        emit(span, AssignStmt{.target = localPlace(result, optional),
+                              .value = convert(
+                                  makeExpr(types.primitive(BaseType::TY_NULL), span, ConstNull{}),
+                                  optional, span),
+                              .isInit = true});
+      });
+      emit(span, IfStmt{.cond = constructed, .thenBlock = built, .elseBlock = none});
     });
+    if (result != INVALID_ID) {
+      fn().blocks[ctx().block].declaredLocals.push_back(result);
+      return makeExpr(
+          optional, span,
+          BlockExpr{.block = block, .tail = makeExpr(optional, span, TakeLocal{result})});
+    }
     return makeExpr(reference, span,
                     BlockExpr{.block = block, .tail = makeExpr(reference, span, TakeLocal{object})});
   }
 
   /// The call of \p cls's constructor on the new object \p self for `C(args)` (\p call).
   auto callConstructor(Type* cls, ExprId self, const FuncCall* call, Value* symbol,
-                       llvm::SMRange span) -> ExprId {
+                       llvm::SMRange span, bool* failable = nullptr) -> ExprId {
     Value* constructor = nullptr;
     if (symbol != nullptr && symbol->getFunctionDeclaration() != nullptr &&
         symbol->getName() == "new") {
@@ -3449,7 +3613,15 @@ private:
     Callee const callee = calleeFor(constructor, owner, bindings, span);
     Args all{self};
     all.append(args.begin(), args.end());
-    return buildCall(callee, std::move(all), span);
+    ExprId const built = buildCall(callee, std::move(all), span);
+    const FuncDecl* const decl = constructor->getFunctionDeclaration();
+    if (decl != nullptr && decl->isFailable()) {
+      fn().exprs[built].type = boolType(); // whether it built the object
+      if (failable != nullptr) {
+        *failable = true;
+      }
+    }
+    return built;
   }
 
   // ── Members ────────────────────────────────────────────────────────────────
@@ -4149,6 +4321,20 @@ private:
     if (type->is(BaseType::TY_ANY)) {
       return negated(anyHolds(value, tested, span));
     }
+    if (type->is(BaseType::TY_TRAIT_EXISTENTIAL) && isClassReference(tested)) {
+      return negated(traitHolds(value, tested->getElementType(), span));
+    }
+    if (isClassReference(type) && isClassReference(tested) && !sameType(type, tested) &&
+        TypeUtils::isSubclassOf(tested->getElementType(), type->getElementType())) {
+      // `error is NotFound` with `error: IoError`: the class the object is.
+      Type* const base = type->getElementType();
+      return negated(makeExpr(
+          boolType(), span,
+          ClassIs{.value = value,
+                  .needle =
+                      "|" + MangleUtils::getTypeMangledName(span, tested->getElementType()) + "|",
+                  .staticAncestry = classAncestry(base, span)}));
+    }
     // A value of one type (a union the typechecker narrowed here included): the answer is known,
     // and the value is still evaluated.
     BlockId const evaluated = inNewBlock([&] { emit(span, ExprStmt{.value = value}); });
@@ -4156,6 +4342,299 @@ private:
                     BlockExpr{.block = evaluated,
                               .tail = makeExpr(boolType(), span,
                                                ConstBool{sameType(type, tested) != negate})});
+  }
+
+  // ── Errors ─────────────────────────────────────────────────────────────────
+
+  /// The prelude's `Error` trait: what an error in flight is.
+  auto errorTrait(llvm::SMRange span) -> Type* {
+    if (errorTraitType == nullptr) {
+      for (auto& [path, mod] : modules) {
+        if (Stdlib::isPrelude(path) && mod.checker != nullptr) {
+          errorTraitType = mod.checker->errorTraitForLowering();
+        }
+      }
+      if (errorTraitType == nullptr) {
+        fail(span, "the prelude's `Error` trait is not known here");
+      }
+    }
+    return errorTraitType;
+  }
+  Type* errorTraitType = nullptr;
+  /// How many calls lowering has checked for an error so far: what lowering an expression added
+  /// says whether it can throw.
+  std::uint64_t errorChecksMade = 0;
+
+  /// \p buffer holds \p length elements from here on: the elements before one that may throw,
+  /// which an error then releases with the buffer.
+  auto bufferHolds(LocalId buffer, Type* element, std::size_t length, llvm::SMRange span) -> void {
+    emit(span,
+         ExprStmt{.value = bufferIntrinsic(
+                      IntrinsicId::BufferSetLen, voidType(), element,
+                      {readLocal(buffer, span),
+                       makeExpr(intType(), span, ConstInt{static_cast<std::uint64_t>(length)})},
+                      span)});
+  }
+
+  /// "path:line:column" of \p span, for an error's trace.
+  auto locationText(llvm::SMRange span) -> std::string {
+    const llvm::SourceMgr* const sources = analysis.sourceMgr.get();
+    unsigned const buffer = sources != nullptr && span.Start.isValid()
+                                ? sources->FindBufferContainingLoc(span.Start)
+                                : 0U;
+    if (buffer == 0U) {
+      return {};
+    }
+    auto const [line, column] = sources->getLineAndColumn(span.Start, buffer);
+    return fmt::format("{}:{}:{}", sources->getMemoryBuffer(buffer)->getBufferIdentifier().str(),
+                       line, column);
+  }
+
+  /// Hands \p error (an `Error`) to the handler around, or out of the function, running what
+  /// the blocks it leaves deferred.
+  auto throwError(ExprId error, llvm::SMRange span) -> void {
+    bool const inHandler = std::ranges::any_of(
+        ctx().deferScopes, [](const DeferScope& scope) { return scope.isTryBody; });
+    if (!inHandler && (ctx().isTopLevel || fn().isCoroutine)) {
+      // Top-level code and async bodies hand every error to a `catch` (the parser writes one
+      // where the program has none), whose classes the typechecker proved take them all.
+      emit(span, ExprStmt{.value = error});
+      emit(span, TrapStmt{"Runtime error: an error no `catch` took"});
+      return;
+    }
+    if (hasDeferredBeforeHandler()) {
+      // The error waits while the deferred statements run: they may throw and catch their own.
+      LocalId const held = newLocal(typeOfExpr(error), span, "error");
+      initLocal(held, error, span);
+      runDeferredForExit(Exit::Handler);
+      error = makeExpr(typeOfExpr(error), span, TakeLocal{held});
+    }
+    emit(span, ThrowStmt{.error = error, .location = locationText(span)});
+  }
+
+  /// \p value, a call that can leave an error: when it does, \p beforeLeaving runs (on the error
+  /// path), then the error goes on as a `throw` would.
+  template <typename BeforeLeaving>
+  auto checkForError(ExprId value, llvm::SMRange span, BeforeLeaving&& beforeLeaving) -> ExprId {
+    ++errorChecksMade;
+    BlockId const onError = inNewBlock([&] {
+      Type* const trait = errorTrait(span);
+      LocalId const held = newLocal(trait, span, "error");
+      initLocal(held,
+                makeExpr(trait, span,
+                         CallIntrinsic{.id = IntrinsicId::ErrorTake, .typeArgs = {}, .args = {}}),
+                span);
+      beforeLeaving();
+      throwError(makeExpr(trait, span, TakeLocal{held}), span);
+    });
+    return makeExpr(typeOfExpr(value), span, ErrorCheck{.value = value, .onError = onError});
+  }
+
+  auto checkForError(ExprId value, llvm::SMRange span) -> ExprId {
+    return checkForError(value, span, [] {});
+  }
+
+  /// \p value, a call of \p method the program did not write as a call (an operator of an
+  /// assignment): checked when the method throws.
+  auto checkIfThrows(const Value* method, ExprId value, llvm::SMRange span) -> ExprId {
+    Type* const type = method != nullptr ? method->getType() : nullptr;
+    return type != nullptr && type->canThrow() ? checkForError(value, span) : value;
+  }
+
+  /// \p value, the call \p call; checked for an error when the function it calls can throw (a
+  /// constructor's call checks itself: it has an object to destroy).
+  auto checkAfterCall(const FuncCall* call, ExprId value) -> ExprId {
+    if (call == nullptr || !call->canThrow() || call->buildsObjectThatMayThrow()) {
+      return value;
+    }
+    return checkForError(value, call->getSpan());
+  }
+
+  /// `|C|Base|`: the classes an object of \p cls is, which `is` looks for in a trait value.
+  auto classAncestry(Type* cls, llvm::SMRange span) -> std::string {
+    std::string text = "|";
+    for (Type* c = cls; c != nullptr && c->is(BaseType::TY_CLASS); c = c->getClassSuperclass()) {
+      text += MangleUtils::getTypeMangledName(span, c) + "|";
+    }
+    return text;
+  }
+
+  /// Whether the trait value \p value holds an object of \p cls (or a subclass of it).
+  auto traitHolds(ExprId value, Type* cls, llvm::SMRange span) -> ExprId {
+    return makeExpr(
+        boolType(), span,
+        TraitIs{.value = value, .needle = "|" + MangleUtils::getTypeMangledName(span, cls) + "|"});
+  }
+
+  /// `try e`, `try? e` and `try e catch ...` (the parser wrote `try!` and a top-level `try` as a
+  /// `catch` that stops the program).
+  auto lowerTry(const TryExpr* node) -> ExprId {
+    llvm::SMRange const span = node->getSpan();
+    if (node->getMode() == TryMode::PROPAGATE) {
+      return lowerExpr(node->getOperand());
+    }
+    Type* const trait = node->getErrorTrait() != nullptr ? node->getErrorTrait() : errorTrait(span);
+    Type* resultType = node->isValueDiscarded() || node->getResolvedType() == nullptr
+                           ? voidType()
+                           : valueType(node->getResolvedType());
+    LocalId result = INVALID_ID;
+    if (!isVoid(resultType)) {
+      result = fn().addLocal(Local{
+          .name = "__try" + std::to_string(temporaryCount++),
+          .type = resultType,
+          .span = span,
+          .isMutable = true,
+          .isClosurePair = resultType->is(BaseType::TY_FUNCTION),
+      });
+      fn().blocks[ctx().block].declaredLocals.push_back(result);
+    }
+    auto store = [&](ExprId value) {
+      if (result == INVALID_ID) {
+        emit(span, ExprStmt{.value = value});
+        return;
+      }
+      emit(span, AssignStmt{.target = localPlace(result, resultType),
+                            .value = convert(value, resultType, span),
+                            .isInit = true});
+    };
+    bool const optional = node->getMode() == TryMode::OPTIONAL;
+    // `try?` on code without a value says whether it finished.
+    bool const finished = optional && result != INVALID_ID && resultType->is(BaseType::TY_BOOL) &&
+                          isVoid(checkedTypeOrVoid(node->getOperand()));
+    BlockId const block = inNewBlock([&] {
+      BlockId const body = inNewBlock([&] {
+        ctx().deferScopes.push_back(
+            DeferScope{.deferred = {}, .isLoopBody = false, .isTryBody = true});
+        ExprId const value = lowerExpr(node->getOperand());
+        ctx().deferScopes.pop_back();
+        if (finished) {
+          emit(span, ExprStmt{.value = value});
+          store(makeExpr(boolType(), span, ConstBool{true}));
+        } else if (result != INVALID_ID && !isVoid(typeOfExpr(value))) {
+          store(value);
+        } else {
+          emit(span, ExprStmt{.value = value});
+        }
+      });
+      LocalId error = INVALID_ID;
+      BlockId const handler = inNewBlock([&] {
+        error = newLocal(trait, span, "caught");
+        if (optional) {
+          traceHandled(span);
+          if (result != INVALID_ID) {
+            store(finished ? makeExpr(boolType(), span, ConstBool{false})
+                           : makeExpr(types.primitive(BaseType::TY_NULL), span, ConstNull{}));
+          }
+          return;
+        }
+        lowerCatchClauses(node, 0U, error, result, resultType, span);
+      });
+      emit(span, TryStmt{.body = body, .error = error, .handler = handler});
+    });
+    ExprId const tail = result == INVALID_ID ? makeExpr(voidType(), span, ConstVoid{})
+                                             : makeExpr(resultType, span,
+                                                        isArcManagedType(resultType)
+                                                            ? ExprPayload{TakeLocal{result}}
+                                                            : ExprPayload{LocalRef{result}});
+    return makeExpr(isVoid(resultType) ? voidType() : resultType, span,
+                    BlockExpr{.block = block, .tail = tail});
+  }
+
+  auto checkedTypeOrVoid(const Expression* expr) -> Type* {
+    Type* const type = expr->getCheckedType();
+    return type != nullptr ? type : voidType();
+  }
+
+  /// The handler took the error: the places it passed are forgotten.
+  auto traceHandled(llvm::SMRange span) -> void {
+    emit(span, ExprStmt{.value = makeExpr(voidType(), span,
+                                          CallIntrinsic{.id = IntrinsicId::ErrorTraceClear,
+                                                        .typeArgs = {},
+                                                        .args = {}})});
+  }
+
+  /// The clauses of \p node from \p index on, in the handler whose error is the local \p error:
+  /// the first whose classes the error is runs; with none left, the error goes on.
+  auto lowerCatchClauses(const TryExpr* node, std::size_t index, LocalId error, LocalId result,
+                         Type* resultType, llvm::SMRange span) -> void {
+    const std::vector<CatchClause>& clauses = node->getClauses();
+    if (index >= clauses.size()) {
+      throwError(makeExpr(fn().locals[error].type, span, TakeLocal{error}), span);
+      return;
+    }
+    const CatchClause& clause = clauses[index];
+    auto runClause = [&] {
+      if (!clause.endsProgram) {
+        traceHandled(clause.span);
+      }
+      if (clause.binding != nullptr) {
+        bindCaughtError(clause, error);
+      }
+      ExprId const value = lowerExpr(clause.body.get());
+      if (result != INVALID_ID && clause.fallsThrough && !isVoid(typeOfExpr(value))) {
+        emit(clause.span, AssignStmt{.target = localPlace(result, resultType),
+                                     .value = convert(value, resultType, clause.span),
+                                     .isInit = true});
+      } else {
+        emit(clause.span, ExprStmt{.value = value});
+      }
+    };
+    if (clause.errorTypes.empty()) {
+      runClause();
+      return;
+    }
+    ExprId taken = INVALID_ID;
+    for (Type* cls : clause.errorTypes) {
+      ExprId const test = traitHolds(readLocal(error, clause.span), cls, clause.span);
+      taken = taken == INVALID_ID
+                  ? test
+                  : makeExpr(boolType(), clause.span,
+                             ShortCircuit{.isAnd = false, .lhs = taken, .rhs = test});
+    }
+    BlockId const thenBlock = inNewBlock(runClause);
+    BlockId const elseBlock =
+        inNewBlock([&] { lowerCatchClauses(node, index + 1U, error, result, resultType, span); });
+    emit(clause.span, IfStmt{.cond = taken, .thenBlock = thenBlock, .elseBlock = elseBlock});
+  }
+
+  /// The variable of a `catch` clause: the error, as the class it is (`catch e: A`), as their
+  /// union (`catch e: A | B`) or as an `Error`.
+  auto bindCaughtError(const CatchClause& clause, LocalId error) -> void {
+    llvm::SMRange const span = clause.nameSpan;
+    Place const place = declareVariable(clause.binding, span);
+    Type* const type = place.type;
+    ExprId const caught = readLocal(error, span);
+    if (clause.errorTypes.empty() || type->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+      emit(span, AssignStmt{.target = place, .value = convert(caught, type, span), .isInit = true});
+      return;
+    }
+    if (clause.errorTypes.size() == 1U) {
+      emit(span, AssignStmt{.target = place,
+                            .value = convert(makeExpr(types.pointerTo(clause.errorTypes.front()),
+                                                      span, TraitUnbox{caught}),
+                                             type, span),
+                            .isInit = true});
+      return;
+    }
+    // A union: the member the object is.
+    std::function<void(std::size_t)> bindFrom = [&](std::size_t i) {
+      Type* const cls = clause.errorTypes[i];
+      ExprId const object =
+          makeExpr(types.pointerTo(cls), span, TraitUnbox{readLocal(error, span)});
+      BlockId const thenBlock = inNewBlock([&] {
+        emit(span,
+             AssignStmt{.target = place, .value = convert(object, type, span), .isInit = true});
+      });
+      if (i + 1U == clause.errorTypes.size()) {
+        emitBlock(thenBlock, span);
+        return;
+      }
+      BlockId const elseBlock = inNewBlock([&] { bindFrom(i + 1U); });
+      emit(span, IfStmt{.cond = traitHolds(readLocal(error, span), cls, span),
+                        .thenBlock = thenBlock,
+                        .elseBlock = elseBlock});
+    };
+    bindFrom(0U);
   }
 
   // ── Match, blocks ──────────────────────────────────────────────────────────
@@ -4560,7 +5039,11 @@ private:
                                                        span)});
           for (std::size_t i = 0; i < elements.size(); ++i) {
             llvm::SMRange const itemSpan = elements[i]->getSpan();
+            std::uint64_t const checksBefore = errorChecksMade;
             ExprId const val = convert(lowerExpr(elements[i]), elemType, itemSpan);
+            if (i > 0U && errorChecksMade != checksBefore) {
+              bufferHolds(buf, elemType, i, itemSpan);
+            }
             ExprId const idx =
                 makeExpr(intType(), itemSpan, ConstInt{static_cast<std::uint64_t>(i)});
             emit(itemSpan,
@@ -4638,13 +5121,23 @@ private:
           for (std::size_t i = 0; i < pairCount; ++i) {
             llvm::SMRange const kSpan = keys[i]->getSpan();
             llvm::SMRange const vSpan = values[i]->getSpan();
+            std::uint64_t checksBefore = errorChecksMade;
             ExprId const keyVal = convert(lowerExpr(keys[i]), keyType, kSpan);
+            if (i > 0U && errorChecksMade != checksBefore) {
+              bufferHolds(kbuf, keyType, i, kSpan);
+              bufferHolds(vbuf, valType, i, kSpan);
+            }
             ExprId const idxK = makeExpr(intType(), kSpan, ConstInt{static_cast<std::uint64_t>(i)});
             emit(kSpan,
                  ExprStmt{.value = bufferIntrinsic(IntrinsicId::BufferInitUnchecked, voidType(),
                                                    keyType, {readLocal(kbuf, kSpan), idxK, keyVal},
                                                    kSpan)});
+            checksBefore = errorChecksMade;
             ExprId const valVal = convert(lowerExpr(values[i]), valType, vSpan);
+            if (errorChecksMade != checksBefore) {
+              bufferHolds(kbuf, keyType, i + 1U, vSpan);
+              bufferHolds(vbuf, valType, i, vSpan);
+            }
             ExprId const idxV = makeExpr(intType(), vSpan, ConstInt{static_cast<std::uint64_t>(i)});
             emit(vSpan,
                  ExprStmt{.value = bufferIntrinsic(IntrinsicId::BufferInitUnchecked, voidType(),

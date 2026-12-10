@@ -1,10 +1,15 @@
-type Payload = str | dict<str, str | int>
-
-func explicitReceiver() -> Result<Payload, int> {
-  return Result.Ok({"name": "Ada", "age": 37})
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
 }
 
-func bareVariant() -> Result<Payload, int> {
+type Payload = str | dict<str, str | int>
+
+func explicitReceiver() -> Outcome<Payload, int> {
+  return Outcome.Ok({"name": "Ada", "age": 37})
+}
+
+func bareVariant() -> Outcome<Payload, int> {
   return Ok({"name": "Ada", "age": 37})
 }
 

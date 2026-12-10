@@ -101,3 +101,23 @@ func slow() {
 
 @test.todo
 func division() {}
+
+class OddNumber impl Error {
+  func message() -> str {
+    return "odd"
+  }
+}
+
+func half(n: int) throws OddNumber -> int {
+  if n % 2 != 0 {
+    throw OddNumber()
+  }
+  return n / 2
+}
+
+// A test may be declared `throws`: an error that leaves it fails the test.
+@test
+func throwingTestThatSucceeds() throws {
+  expect(try half(8)).toBe(4)
+  expect(try? half(7)).toBe(null)
+}

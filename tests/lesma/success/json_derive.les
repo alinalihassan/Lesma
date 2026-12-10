@@ -1,7 +1,7 @@
 // `@derive(Json)`: every field shape it converts, defaults and optionals when a key is missing,
 // a class with its own constructor, the memberwise constructor of one without, and round trips.
 import json
-from json import Json, JsonValue
+from json import Json, JsonValue, JsonError
 
 @derive(Json)
 class Point {
@@ -37,12 +37,9 @@ class Account {
 }
 
 let text = "{\"name\": \"tri\", \"points\": [{\"x\": 0, \"y\": 0}, {\"x\": 3, \"y\": 4}], \"grid\": [[1, 2], [3]], \"groups\": {\"a\": [{\"x\": 1, \"y\": 1}]}, \"label\": null, \"anchor\": {\"x\": 9, \"y\": 9}, \"extra\": {\"any\": [true]}, \"raw\": [1, \"r\"]}"
-let shape = match json.decode<Shape>(text) {
-  Ok(decoded) => decoded
-  Err(err) => {
-    print(err)
-    exit(1)
-  }
+let shape = try json.decode<Shape>(text) catch err: JsonError {
+  print(err)
+  exit(1)
 }
 if shape.name != "tri" or shape.points.len() != 2 or shape.points[1].y != 4 {
   exit(2)
@@ -67,8 +64,8 @@ if raw is not list<JsonValue> or raw.len() != 2 {
 }
 
 // Round trip: encoding and decoding again gives the same JSON.
-let again = json.decode<Shape>(json.encode(shape)).unwrap()
-if again is null or json.encode(again) != json.encode(shape) {
+let again = try json.decode<Shape>(json.encode(shape))
+if json.encode(again) != json.encode(shape) {
   exit(8)
 }
 let expected = "{\"name\":\"tri\",\"points\":[{\"x\":0,\"y\":0},{\"x\":3,\"y\":4}],\"grid\":[[1,2],[3]],\"groups\":{\"a\":[{\"x\":1,\"y\":1}]},\"scale\":1,\"visible\":true,\"label\":null,\"anchor\":{\"x\":9,\"y\":9},\"tags\":null,\"extra\":{\"any\":[true]},\"raw\":[1,\"r\"]}"
@@ -78,12 +75,11 @@ if json.encode(shape) != expected {
 }
 
 // Present values replace the defaults.
-let styled = json
+let styled = try json
   .decode<Shape>(
     "{\"name\": \"s\", \"points\": [], \"grid\": [], \"groups\": {}, \"scale\": 2, \"visible\": false, \"label\": \"L\", \"tags\": [\"a\"]}",
   )
-  .unwrap()
-if styled is null or styled.scale != 2.0 or styled.visible or styled.label != "L" {
+if styled.scale != 2.0 or styled.visible or styled.label != "L" {
   exit(10)
 }
 let tags = styled.tags
@@ -101,41 +97,44 @@ let account = Account("ada")
 if account.id != 3 or account.owner != "ADA" {
   exit(13)
 }
-let stored = json.decode<Account>("{\"id\": 7, \"owner\": \"grace\"}").unwrap()
-if stored is null or stored.id != 7 or stored.owner != "grace" {
+let stored = try json.decode<Account>("{\"id\": 7, \"owner\": \"grace\"}")
+if stored.id != 7 or stored.owner != "grace" {
   exit(14)
 }
 
 // A list of objects decodes element by element, with the path in errors.
-match json
-  .decode<Shape>("{\"name\": \"x\", \"points\": [{\"x\": 1}], \"grid\": [], \"groups\": {}}") {
-  Ok(_) => exit(15)
-  Err(err) => {
-    if err.str() != "points[0].y: is missing" {
-      print(err)
-      exit(16)
-    }
+func failure(text: str) -> str {
+  let decoded = try json.decode<Shape>(text) catch err: JsonError {
+    return err.message()
   }
+  return "decoded"
 }
-match json
-  .decode<Shape>("{\"name\": \"x\", \"points\": [], \"grid\": [[1, \"2\"]], \"groups\": {}}") {
-  Ok(_) => exit(17)
-  Err(err) => {
-    if err.str() != "grid[0][1]: expected an integer, found a string" {
-      print(err)
-      exit(18)
-    }
-  }
+
+let missing = failure("{\"name\": \"x\", \"points\": [{\"x\": 1}], \"grid\": [], \"groups\": {}}")
+if missing != "points[0].y: is missing" {
+  print(missing)
+  exit(16)
 }
-match json
-  .decode<Shape>(
-    "{\"name\": \"x\", \"points\": [], \"grid\": [], \"groups\": {\"g\": [{\"x\": 1, \"y\": null}]}}",
-  ) {
-  Ok(_) => exit(19)
-  Err(err) => {
-    if err.str() != "groups.g[0].y: expected an integer, found null" {
-      print(err)
-      exit(20)
-    }
-  }
+let nested = failure("{\"name\": \"x\", \"points\": [], \"grid\": [[1, \"2\"]], \"groups\": {}}")
+if nested != "grid[0][1]: expected an integer, found a string" {
+  print(nested)
+  exit(18)
+}
+let inDict = failure(
+  "{\"name\": \"x\", \"points\": [], \"grid\": [], \"groups\": {\"g\": [{\"x\": 1, \"y\": null}]}}",
+)
+if inDict != "groups.g[0].y: expected an integer, found null" {
+  print(inDict)
+  exit(20)
+}
+// A present key with the wrong type is an error even when the field has a default.
+let badDefault = failure(
+  "{\"name\": \"x\", \"points\": [], \"grid\": [], \"groups\": {}, \"scale\": \"big\"}",
+)
+if badDefault != "scale: expected a number, found a string" {
+  print(badDefault)
+  exit(21)
+}
+if failure("[1]") != "expected an object, found an array" {
+  exit(22)
 }

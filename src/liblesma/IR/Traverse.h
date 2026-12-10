@@ -30,7 +30,9 @@ auto forEachChildExpr(ExprRef& expr, Fn&& fn) -> void {
                              std::is_same_v<T, EnumTag> || std::is_same_v<T, EnumPayload> ||
                              std::is_same_v<T, AnyBox> || std::is_same_v<T, AnyUnbox> ||
                              std::is_same_v<T, AnyIs> || std::is_same_v<T, FormatToStr> ||
-                             std::is_same_v<T, Temporary> || std::is_same_v<T, Retain>) {
+                             std::is_same_v<T, Temporary> || std::is_same_v<T, Retain> ||
+                             std::is_same_v<T, ErrorCheck> || std::is_same_v<T, TraitIs> ||
+                             std::is_same_v<T, TraitUnbox> || std::is_same_v<T, ClassIs>) {
           fn(p.value);
         } else if constexpr (std::is_same_v<T, EnumMake>) {
           for (auto& e : p.payloads) {
@@ -124,6 +126,11 @@ auto forEachStmtChild(StmtRef& stmt, ExprFn&& onExpr, BlockFn&& onBlock) -> void
           if (p.value != INVALID_ID) {
             onExpr(p.value);
           }
+        } else if constexpr (std::is_same_v<T, ThrowStmt>) {
+          onExpr(p.error);
+        } else if constexpr (std::is_same_v<T, TryStmt>) {
+          onBlock(p.body);
+          onBlock(p.handler);
         }
       },
       stmt.payload);

@@ -391,7 +391,7 @@ auto Typechecker::callDiagnosticTypeName(Type* type) -> std::string {
   }
   Type* ret = type->getReturnType();
   return fmt::format(
-      "func({}){}", llvm::join(params, ", "),
+      "func({}){}{}", llvm::join(params, ", "), type->canThrow() ? " throws" : "",
       ret == nullptr || ret->is(BaseType::TY_VOID) ? "" : " -> " + callDiagnosticTypeName(ret));
 }
 

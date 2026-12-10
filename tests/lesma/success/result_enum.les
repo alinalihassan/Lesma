@@ -1,7 +1,25 @@
-let ok: Result<int, bool> = Result.Ok(4)
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+
+  func unwrap() -> T? {
+    return match self {
+      Ok(value) => value
+      Err(_) => null
+    }
+  }
+  func unwrapOr(defaultValue: T) -> T {
+    return match self {
+      Ok(value) => value
+      Err(_) => defaultValue
+    }
+  }
+}
+
+let ok: Outcome<int, bool> = Outcome.Ok(4)
 if (match ok {
-  Result.Ok(_) => true
-  Result.Err(_) => false
+  Outcome.Ok(_) => true
+  Outcome.Err(_) => false
 }) == false {
   exit(1)
 }
@@ -12,10 +30,10 @@ if ok.unwrapOr(9) != 4 {
   exit(3)
 }
 
-let err: Result<int, bool> = Result.Err(true)
+let err: Outcome<int, bool> = Outcome.Err(true)
 if (match err {
-  Result.Err(_) => true
-  Result.Ok(_) => false
+  Outcome.Err(_) => true
+  Outcome.Ok(_) => false
 }) == false {
   exit(4)
 }
@@ -23,8 +41,8 @@ if err.unwrapOr(8) != 8 {
   exit(5)
 }
 if (match err {
-  Result.Err(value) => value
-  Result.Ok(_) => false
+  Outcome.Err(value) => value
+  Outcome.Ok(_) => false
 }) == false {
   exit(6)
 }

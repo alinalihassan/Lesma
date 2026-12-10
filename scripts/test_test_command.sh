@@ -67,7 +67,7 @@ expect() {
 # The repository's own tests of the test module pass.
 expect "passing tests" 0 "${REPO_ROOT}" "${LESMA}" test tests/lesma/testing -- \
   "tests/lesma/testing/matchers.les:" "set up" "✓ numbers [" "✓ strings [" "✓ asynchronous [" \
-  "» not yet: a slow test (skip)" "✎ division (todo)" " 0 fail" "Ran 9 tests across 1 file."
+  "» not yet: a slow test (skip)" "✎ division (todo)" " 0 fail" "Ran 10 tests across 1 file."
 
 mkdir -p "${WORK}/project/src" "${WORK}/project/build" "${WORK}/project/.hidden" \
   "${WORK}/project/node_modules/lib" "${WORK}/empty"

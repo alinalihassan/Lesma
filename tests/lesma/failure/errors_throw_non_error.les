@@ -1,0 +1,9 @@
+class NotAnError {
+  var code: int = 1
+}
+
+func fail() throws {
+  throw NotAnError()
+}
+
+try? fail()

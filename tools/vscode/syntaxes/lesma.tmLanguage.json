@@ -62,6 +62,11 @@
           "match": "\\b(let|var)\\b"
         },
         {
+          "name": "keyword.control.trycatch.lesma",
+          "comment": "try, try? and try! (the ? or ! is part of the keyword), throw and catch",
+          "match": "\\btry(?:[?!]|\\b)|\\b(throw|catch)\\b"
+        },
+        {
           "name": "keyword.control.lesma",
           "match": "\\b(if|else|match|while|for|in|break|continue|return|defer|await|let|var|operator)\\b"
         },
@@ -75,7 +80,7 @@
         },
         {
           "name": "keyword.other.lesma",
-          "match": "\\b(export|class|enum|type|extern|trait|impl|private|overload|async)\\b"
+          "match": "\\b(export|class|enum|type|extern|trait|impl|private|overload|async|throws)\\b"
         },
         {
           "name": "keyword.implicit.lesma",

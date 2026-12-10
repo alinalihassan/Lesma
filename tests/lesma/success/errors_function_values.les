@@ -1,0 +1,144 @@
+// Functions that throw as values: lambdas, function types written with `throws`, fields holding
+// them, trait requirements, methods called through a base class, and generic functions.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Missing impl Error {
+  let key: str
+
+  func message() -> str {
+    return "no ${self.key}"
+  }
+}
+
+trait Source {
+  func get(key: str) throws -> str
+  func name() -> str
+}
+
+class MapSource impl Source {
+  var data: dict<str, str> = {}
+
+  func get(key: str) throws Missing -> str {
+    if not self.data.has(key) {
+      throw Missing(key)
+    }
+    return self.data[key]
+  }
+
+  func name() -> str {
+    return "map"
+  }
+}
+
+// An implementation may throw nothing.
+class Fixed impl Source {
+  func get(key: str) -> str {
+    return "fixed:${key}"
+  }
+
+  func name() -> str {
+    return "fixed"
+  }
+}
+
+func lookup(source: Source, key: str) throws -> str {
+  return try source.get(key)
+}
+
+func lookupIn<S: Source>(source: S, key: str) throws -> str {
+  return try source.get(key)
+}
+
+class Base {
+  func run() throws -> int {
+    throw Missing("base")
+  }
+}
+
+class Derived : Base {
+  func new() {
+    super.new()
+  }
+
+  overload func run() throws -> int {
+    return 7
+  }
+}
+
+func viaBase(b: Base) -> int {
+  return try b.run() catch e {
+    0
+  }
+}
+
+func apply(f: func(int) throws -> int, x: int) throws -> int {
+  return try f(x)
+}
+
+func twice<T>(f: func(T) throws -> T, x: T) throws -> T {
+  return try f(try f(x))
+}
+
+class Holder {
+  var callback: func(int) throws -> int
+
+  func new(callback: func(int) throws -> int) {
+    self.callback = callback
+  }
+
+  func call(x: int) throws -> int {
+    return try self.callback(x)
+  }
+}
+
+func main() {
+  let map = MapSource()
+  map.data["a"] = "1"
+  let sources: list<Source> = [map, Fixed()]
+  var lines: list<str> = []
+  for source in sources {
+    let hit = try lookup(source, "a") catch e {
+      e.message()
+    }
+    let miss = try lookup(source, "zz") catch e {
+      e.message()
+    }
+    lines.push("${source.name()}: ${hit} / ${miss}")
+  }
+  check(lines[0] == "map: 1 / no zz", 1)
+  check(lines[1] == "fixed: fixed:a / fixed:zz", 2)
+  check((try? lookupIn<MapSource>(map, "zz")) is null, 3)
+  check((try? lookupIn<Fixed>(Fixed(), "zz")) == "fixed:zz", 4)
+  check(viaBase(Base()) == 0, 5)
+  check(viaBase(Derived()) == 7, 6)
+
+  // A function that cannot throw is a value of the type that can.
+  let double = func(x: int) -> int => x * 2
+  // A lambda throws what its body lets out.
+  let limited = func(x: int) -> int {
+    if x > 5 {
+      throw Missing("${x}")
+    }
+    return x + 1
+  }
+  check((try? apply(double, 4)) == 8, 7)
+  check((try? apply(limited, 4)) == 5, 8)
+  check((try? apply(limited, 9)) is null, 9)
+  check((try? twice<int>(limited, 4)) == 6, 10)
+  check((try? twice<int>(limited, 5)) is null, 11)
+
+  let holder = Holder(func(x: int) -> int {
+      if x == 0 {
+        throw Missing("zero")
+      }
+      return 10 / x
+    })
+  check((try? holder.call(2)) == 5, 12)
+  check((try? holder.call(0)) is null, 13)
+}
+
+main()

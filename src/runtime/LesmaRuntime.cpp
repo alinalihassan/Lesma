@@ -720,7 +720,43 @@ inline auto jsonInteger(const char* first, const char* last, bool negative) noex
 
 } // namespace
 
+// The error in flight on this thread and the places it passed. Plain data, so `thread_local`
+// needs no constructor or guard.
+constexpr uint32_t ERROR_TRACE_CAPACITY = 32U;
+struct ErrorState {
+  void* slot[2];
+  const char* trace[ERROR_TRACE_CAPACITY];
+  uint32_t count;
+  uint32_t dropped;
+};
+thread_local ErrorState errorState = {};
+
 extern "C" {
+
+auto __lesma_rt_error_slot() noexcept -> void* { return static_cast<void*>(errorState.slot); }
+
+auto __lesma_rt_error_trace_push(const char* location) noexcept -> void {
+  // The first entries are where the error began, which is what a report needs most.
+  if (errorState.count < ERROR_TRACE_CAPACITY) {
+    errorState.trace[errorState.count++] = location;
+  } else {
+    ++errorState.dropped;
+  }
+}
+
+auto __lesma_rt_error_trace_clear() noexcept -> void {
+  errorState.count = 0U;
+  errorState.dropped = 0U;
+}
+
+auto __lesma_rt_error_trace_print() noexcept -> void {
+  for (uint32_t i = 0; i < errorState.count; ++i) {
+    dprintf(2, "  %s %s\n", i == 0U ? "thrown at" : "       at", errorState.trace[i]);
+  }
+  if (errorState.dropped > 0U) {
+    dprintf(2, "       ... and %u more\n", errorState.dropped);
+  }
+}
 
 auto __lesma_rt_enable_mt() noexcept -> void {
   g_rt_mt.store(1U, std::memory_order_release);

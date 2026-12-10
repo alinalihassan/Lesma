@@ -1,6 +1,6 @@
 // Multi-payload variant + generic `Pair` in arms: contextual expected type drives `Pair`
 // inference; bindings use per-slot payload types. Generic enum `PairOrErr<K, V>` is used
-// concretely as `PairOrErr<int, str>` at call sites (like `Opt<int>` / `Result<...>`).
+// concretely as `PairOrErr<int, str>` at call sites.
 class Pair<K, V> {
   var first: K
   var second: V

@@ -1,5 +1,17 @@
 // Trait-bounded generic functions with generic-class parameters and results (list<T>,
-// Result<list<T>, str>), explicit and inferred, and a lambda using the enclosing T's bound.
+// Outcome<list<T>, str>), explicit and inferred, and a lambda using the enclosing T's bound.
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+
+  func unwrap() -> T? {
+    return match self {
+      Ok(value) => value
+      Err(_) => null
+    }
+  }
+}
+
 trait Codec<T> {
   static func decode(value: int) -> T
   func encode() -> int
@@ -31,11 +43,11 @@ func encodeAll<T: Codec>(xs: list<T>) -> list<int> {
   return xs.map(func(x: T) -> int => x.encode())
 }
 
-func tryDecode<T: Codec>(value: int) -> Result<list<T>, str> {
+func tryDecode<T: Codec>(value: int) -> Outcome<list<T>, str> {
   if value < 0 {
-    return Result<list<T>, str>.Err("negative")
+    return Outcome<list<T>, str>.Err("negative")
   }
-  return Result<list<T>, str>.Ok([T.decode(value)])
+  return Outcome<list<T>, str>.Ok([T.decode(value)])
 }
 let bs = decodeAll<Box>([1, 2])
 if bs[1].value != 3 {

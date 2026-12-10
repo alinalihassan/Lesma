@@ -703,6 +703,8 @@ void Typechecker::mergeClassVtableOrder(const Class* node, Type* classTy,
                                  baseTy != nullptr ? baseTy->toString() : std::string("?"),
                                  derivedTy != nullptr ? derivedTy->toString() : std::string("?"));
           }
+          noteThrowsOfImplementation(derivedTy, baseTy, m->getNameSpan(),
+                                     fmt::format("the inherited `{}`", m->getName()), true);
         }
       }
       continue;
@@ -1029,6 +1031,8 @@ auto Typechecker::buildMethodFunctionType(FuncDecl* decl, Type* classType) -> Ty
   auto funcType = std::make_unique<Type>(BaseType::TY_FUNCTION, nullptr, std::move(paramFields));
   funcType->setReturnType(wrapReturnTypeIfNominal(resolveType(decl->getReturnType())));
   funcType->setVariadic(decl->takesVariadic());
+  // A requirement's bare `throws` is any error: what an implementation throws is its own.
+  funcType->setThrowsSpec(declaredThrowsSpec(decl->canThrow(), decl->getThrowsType(), false));
   return cacheType(std::move(funcType));
 }
 
@@ -1264,6 +1268,8 @@ auto Typechecker::checkTraitImplementation(const Class* classNode, Type* classTy
             "Method '{}' has incompatible type for trait {}: expected {}, found {}", req->getName(),
             traitName, expected->toString(), methodSym->getType()->toString());
       }
+      noteThrowsOfImplementation(methodSym->getType(), expected, classNode->getNameSpan(),
+                                 fmt::format("`{}` of trait {}", req->getName(), traitName), false);
     }
   });
 }

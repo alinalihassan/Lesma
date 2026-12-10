@@ -1,0 +1,57 @@
+// The errors of functions with a bare `throws` that call each other are worked out together.
+func check(cond: bool, code: int) {
+  if not cond {
+    exit(code)
+  }
+}
+
+class Negative impl Error {
+  func message() -> str {
+    return "negative"
+  }
+}
+
+class TooDeep impl Error {
+  func message() -> str {
+    return "too deep"
+  }
+}
+
+func even(n: int) throws -> bool {
+  if n < 0 {
+    throw Negative()
+  }
+  if n == 0 {
+    return true
+  }
+  return try odd(n - 1)
+}
+
+func odd(n: int) throws -> bool {
+  if n > 100 {
+    throw TooDeep()
+  }
+  if n == 0 {
+    return false
+  }
+  return try even(n - 1)
+}
+
+// Both errors reach `classify` whichever function is called first, so these clauses are all
+// the `try` needs.
+func classify(n: int) -> str {
+  let isEven = try even(n) catch e: Negative {
+    return "negative"
+  } catch e: TooDeep {
+    return "too deep"
+  }
+  if isEven {
+    return "even"
+  }
+  return "odd"
+}
+
+check(classify(10) == "even", 1)
+check(classify(7) == "odd", 2)
+check(classify(0 - 1) == "negative", 3)
+check(classify(500) == "too deep", 4)

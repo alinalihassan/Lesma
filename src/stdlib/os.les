@@ -40,6 +40,43 @@ func extern free(ptr: *int8)
 
 func extern isatty(fd: int32) -> int32
 
+func extern strerror(code: int32) -> cstr
+
+// errno's address: `__error` on macOS, `__errno_location` on Linux and WebAssembly.
+func extern __error() -> *int32
+
+func extern __errno_location() -> *int32
+
+/**
+ * A request to the operating system that failed: `message()` reads "cannot change directory to
+ * /nowhere: No such file or directory".
+ */
+export class OsError impl Error, Display {
+  /** What was being done, with what: "change directory to /nowhere", "set variable A=B". */
+  let operation: str
+  /** The operating system's reason, e.g. "No such file or directory". */
+  let reason: str
+
+  func message() -> str {
+    return "cannot ${self.operation}: ${self.reason}"
+  }
+
+  func str() -> str {
+    return self.message()
+  }
+}
+
+// The error for the C call that just failed (read errno before anything else can change it).
+func lastError(operation: str) -> OsError {
+  var code: int32 = 0
+  if target.os == OS.MacOS {
+    code = *__error()
+  } else {
+    code = *__errno_location()
+  }
+  return OsError(operation, str(strerror(code)))
+}
+
 /**
  * What a finished command produced: its exit code and everything it wrote to standard output.
  */
@@ -118,17 +155,23 @@ export func env(name: str) -> str? {
 /**
  * Sets an environment variable for this process and the commands it runs.
  *
- * @returns False if the name is invalid.
+ * @throws OsError when the name is not a valid one (empty, or with an `=` in it).
  */
-export func setEnv(name: str, value: str) -> bool {
-  return setenv(name.cstr(), value.cstr(), 1 as int32) == (0 as int32)
+export func setEnv(name: str, value: str) throws OsError {
+  if setenv(name.cstr(), value.cstr(), 1 as int32) != (0 as int32) {
+    throw lastError("set variable ${name}")
+  }
 }
 
 /**
- * Removes an environment variable.
+ * Removes an environment variable (nothing happens when it is not set).
+ *
+ * @throws OsError when the name is not a valid one.
  */
-export func unsetEnv(name: str) -> bool {
-  return unsetenv(name.cstr()) == (0 as int32)
+export func unsetEnv(name: str) throws OsError {
+  if unsetenv(name.cstr()) != (0 as int32) {
+    throw lastError("unset variable ${name}")
+  }
 }
 
 /**
@@ -145,10 +188,12 @@ export func cwd() -> str {
 /**
  * Changes the current working directory.
  *
- * @returns False if the directory does not exist or is not accessible.
+ * @throws OsError when the directory does not exist or is not accessible.
  */
-export func chdir(path: str) -> bool {
-  return chdir(path.cstr()) == (0 as int32)
+export func chdir(path: str) throws OsError {
+  if chdir(path.cstr()) != (0 as int32) {
+    throw lastError("change directory to ${path}")
+  }
 }
 
 /** One of the program's standard streams. */

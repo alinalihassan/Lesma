@@ -264,18 +264,45 @@ struct SelfClosure {};
 /// store, a `return`, an element of a tuple).
 struct Retain { ExprId value = INVALID_ID; };
 
-using ExprPayload = std::variant<
-    ConstInt, ConstFloat, ConstBool, ConstNull, ConstVoid, ConstStr, ConstCstr,
-    LocalRef, GlobalRef, FuncRef, FuncAddress, FieldGet, TupleGet,
-    AddrOfLocal, AddrOfGlobal, AddrOfField, Deref,
-    BinOp, UnaryOp, Cast,
-    UnionWrap, UnionTag, UnionExtract,
-    EnumMake, EnumTag, EnumPayload,
-    AnyBox, AnyUnbox, AnyIs, TraitBox,
-    TupleMake, AllocClass, ClosureMake,
-    CallDirect, CallVirtual, CallTrait, CallClosure, CallExtern, CallIntrinsic,
-    FormatToStr, AwaitOp, BlockExpr, ShortCircuit, TakeLocal, Temporary, Retain, CoroHandle,
-    SelfClosure>;
+/// \c value, a call of a function that can throw, then a look at the thread's error slot: when
+/// the call left an error there, \c onError runs instead of what follows (it ends in a
+/// `ThrowStmt`). Held as \c value is.
+struct ErrorCheck {
+  ExprId value = INVALID_ID;
+  BlockId onError = INVALID_ID;
+};
+
+/// Whether the object a trait value holds is of a class whose ancestry (`|C|B|`, the first entry
+/// of every witness table) names \c needle (`|C|`): `e is C` on an `Error`.
+struct TraitIs {
+  ExprId value = INVALID_ID;
+  std::string needle;
+};
+
+/// The object a trait value holds, as the class the expression's type names (a value narrowed
+/// by `is`). Held as \c value is.
+struct TraitUnbox {
+  ExprId value = INVALID_ID;
+};
+
+/// Whether the object \c value (of a class in a hierarchy) is of the class \c needle names
+/// (`|C|`), or a subclass of it: its vtable's first entry lists its classes. An object without a
+/// vtable is of its static class, whose classes are \c staticAncestry.
+struct ClassIs {
+  ExprId value = INVALID_ID;
+  std::string needle;
+  std::string staticAncestry;
+};
+
+using ExprPayload =
+    std::variant<ConstInt, ConstFloat, ConstBool, ConstNull, ConstVoid, ConstStr, ConstCstr,
+                 LocalRef, GlobalRef, FuncRef, FuncAddress, FieldGet, TupleGet, AddrOfLocal,
+                 AddrOfGlobal, AddrOfField, Deref, BinOp, UnaryOp, Cast, UnionWrap, UnionTag,
+                 UnionExtract, EnumMake, EnumTag, EnumPayload, AnyBox, AnyUnbox, AnyIs, TraitBox,
+                 TupleMake, AllocClass, ClosureMake, CallDirect, CallVirtual, CallTrait,
+                 CallClosure, CallExtern, CallIntrinsic, FormatToStr, AwaitOp, BlockExpr,
+                 ShortCircuit, TakeLocal, Temporary, Retain, CoroHandle, SelfClosure, ErrorCheck,
+                 TraitIs, TraitUnbox, ClassIs>;
 
 struct Expr {
   Type* type = nullptr;
@@ -384,11 +411,28 @@ struct ReleaseStmt {
 };
 struct TrapStmt { std::string message; };
 
-using StmtPayload = std::variant<
-    AssignStmt, ExprStmt, IfStmt, WhileStmt, SwitchStmt,
-    BreakStmt, ContinueStmt, ReturnStmt,
-    RetainStmt, ReleaseStmt, TrapStmt, BoxStmt,
-    CoroBeginStmt, CoroSuspendStmt, CoroFinishStmt, ProgramEndStmt>;
+/// `throw`, and an error a call left: \c error (an owned `Error` trait value) goes to the handler
+/// of the innermost `TryStmt` whose body this is in, or, outside any, leaves the function (in the
+/// thread's error slot; the function returns a zero result). The trace records \c location
+/// ("path:line:column"; empty: nothing).
+struct ThrowStmt {
+  ExprId error = INVALID_ID;
+  std::string location;
+};
+
+/// Runs \c body; an error thrown in it (not in a function it calls, which hands the error back
+/// through a call's `ErrorCheck`) is stored in \c error and \c handler runs. Control goes on after
+/// the statement when either falls through.
+struct TryStmt {
+  BlockId body = INVALID_ID;
+  LocalId error = INVALID_ID;
+  BlockId handler = INVALID_ID;
+};
+
+using StmtPayload =
+    std::variant<AssignStmt, ExprStmt, IfStmt, WhileStmt, SwitchStmt, BreakStmt, ContinueStmt,
+                 ReturnStmt, RetainStmt, ReleaseStmt, TrapStmt, BoxStmt, CoroBeginStmt,
+                 CoroSuspendStmt, CoroFinishStmt, ProgramEndStmt, ThrowStmt, TryStmt>;
 
 struct Stmt {
   llvm::SMRange span{};
@@ -515,6 +559,9 @@ struct ClassInfo {
   /// The `deinit` functions an object runs when it is destroyed: its class's, then each
   /// superclass's.
   std::vector<std::string> deinits;
+  /// For a class in a hierarchy: its name and its superclasses' (`|C|Base|`), the first entry of
+  /// its vtable, which `is` reads.
+  std::string ancestry;
 };
 
 /// A whole program: every function that can run, found from `main` (see IR/Lower.cpp). Each
@@ -532,6 +579,9 @@ struct Program {
   /// For each class used as a value of a trait: the functions that meet the trait's
   /// requirements, in the trait's order.
   std::unordered_map<std::string, std::vector<std::string>> witnessTables;
+  /// For each witness table: the class's name and its superclasses' (`|m.C|m.Base|`), which a
+  /// table holds before its functions so `is` can ask a trait value for its object's class.
+  std::unordered_map<std::string, std::string> witnessAncestry;
   /// Types lowering made (none exist yet for what the typechecker never spelled).
   std::vector<std::unique_ptr<Type>> extraTypes;
   /// The C libraries (`func extern "lib"`) the program's objects may call into, each with the

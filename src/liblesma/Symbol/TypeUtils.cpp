@@ -198,7 +198,8 @@ auto specializationArgKey(Type* t, std::unordered_set<Type const*>& active) -> s
     key = "*" + specializationArgKey(t->getElementType(), active);
   } else if (t->is(BaseType::TY_FUNCTION)) {
     // Spelled from the specialization keys of its parts, like the other compound types.
-    key = "func(" + join(fieldTypes(t), ", ") + ") -> " +
+    // (`list<func() throws>` holds other functions than `list<func()>`.)
+    key = "func(" + join(fieldTypes(t), ", ") + (t->canThrow() ? ") throws -> " : ") -> ") +
           specializationArgKey(t->getReturnType(), active);
   } else if (t->is(BaseType::TY_TUPLE)) {
     key = "tuple<" + join(fieldTypes(t), ", ") + ">";
@@ -561,6 +562,8 @@ auto substituteType(Type* t, const std::unordered_map<std::string, Type*>& env,
     funcType->setGenericParamTraitBounds(t->getGenericParamTraitBounds());
     funcType->setVarArgs(t->isVarArgs());
     funcType->setVariadic(t->isVariadic());
+    funcType->setThrowsSpec(hooks.substituteThrows ? hooks.substituteThrows(t->getThrowsSpec(), env)
+                                                   : t->getThrowsSpec());
     return hooks.cacheType(std::move(funcType));
   }
   case BaseType::TY_TUPLE: {

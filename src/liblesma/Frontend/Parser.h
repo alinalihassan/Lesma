@@ -115,6 +115,8 @@ public:
   static constexpr std::string_view PARALLEL_VALUE_PREFIX = "__value";
   /** The variable holding an async function's task. */
   static constexpr std::string_view ASYNC_TASK_NAME = "__task";
+  /** The `thread` module's task of an `async func` that `throws` (`try await` it). */
+  static constexpr std::string_view ASYNC_THROWING_TASK_CLASS = "ThrowingTask";
   /** What the hidden name of a decorated function's own body starts with. */
   static constexpr std::string_view UNDECORATED_PREFIX = "__undecorated_";
   /** What the hidden name of the variable holding what its decorators returned starts with. */
@@ -214,6 +216,10 @@ private:
   llvm::SMRange entryPointSpan;
   const Statement* entryPointDecl = nullptr;
   bool entryPointIsAsync = false;
+  bool entryPointThrows = false;
+  /** The `try`s of the program's own statements lowered to stop the program (parseTry), until
+   *  an enclosing `try` that handles errors takes them over. */
+  std::vector<TryExpr*> topLevelTries;
   unsigned entryPointCount = 0;
   std::unique_ptr<Statement> entryPointCall;
   /** Methods a decorated method adds to its class or enum (its hidden implementation). */
@@ -261,10 +267,15 @@ private:
    *  `func f(a: A) -> Task<R> { let __task = Task<R>(); __coro_begin(__task); body }` on the
    *  `thread` module (`Task<void>` for a null \p resultType, when it returns nothing), in which
    *  `return x` is `return __task.__set(x)`. The type the function's callers see: */
-  auto asyncTaskType(std::unique_ptr<TypeExpr> resultType, llvm::SMRange span)
-      -> std::unique_ptr<TypeExpr>;
+  /** The type argument that says what awaiting an async function's task can throw: its `throws`
+   *  list, `Error` for a bare `throws`, null without one. */
+  static auto asyncErrorType(const ThrowsClause& clause) -> std::unique_ptr<TypeExpr>;
+  auto asyncTaskType(std::unique_ptr<TypeExpr> resultType, llvm::SMRange span,
+                     std::unique_ptr<TypeExpr> errorType) -> std::unique_ptr<TypeExpr>;
   /** the statements added to its body: */
-  auto lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType) -> void;
+  auto lowerAsyncBody(Compound& body, std::unique_ptr<TypeExpr> resultType,
+                      std::unique_ptr<TypeExpr> errorType, std::unique_ptr<TypeExpr> declaredErrors)
+      -> void;
   /** a use of its task, */
   auto asyncTaskReference(llvm::SMRange span) -> std::unique_ptr<Expression>;
   /** `__task.__set(value)`, what its `return value` becomes, */
@@ -290,6 +301,18 @@ private:
       -> ParameterListParseResult;
   /** `-> T`, or a `void` type (at the token before) when there is no arrow. */
   auto parseReturnTypeOrVoid() -> std::unique_ptr<TypeExpr>;
+  /** `throws`, `throws E`, `throws A | B` (nothing when the next token is not `throws`). */
+  auto parseThrowsClause() -> ThrowsClause;
+  /** The names written after `throws` in \p type (in the function types inside it too). */
+  static auto collectThrowsNames(const TypeExpr* type, bool afterThrows,
+                                 std::vector<std::string>& names, std::vector<std::string>& others)
+      -> void;
+  /** Takes the error parameters (the type parameters named after a `throws` of the signature)
+   *  out of \p genericParams; their names. */
+  auto takeErrorParameters(std::vector<GenericParamDecl>& genericParams,
+                           const std::vector<std::unique_ptr<Parameter>>& parameters,
+                           const ThrowsClause& throwsClause, const TypeExpr* returnType)
+      -> std::vector<std::string>;
 
   auto parseFunctionDeclaration(bool methodIsPrivate = false,
                                 bool declaresInheritanceOverload = false,
@@ -326,7 +349,8 @@ private:
   auto takeTestDecorator(std::vector<Decorator>& decorators, const FuncDecl& decl, bool isMethod,
                          bool isAsync) -> std::optional<TestDeclaration>;
   /** In test mode, `__test.__register(f, "name", line, kind)` after the declaration. */
-  auto registerTest(const TestDeclaration& test, const FuncDecl& decl, bool isAsync) -> void;
+  auto registerTest(const TestDeclaration& test, const FuncDecl& decl, bool isAsync, bool throws)
+      -> void;
   [[nodiscard]] static auto isBuiltinDecorator(std::string_view name) -> bool;
   /** The message of `@deprecated("...")` / `@mustUse("...")`: one optional string literal. */
   auto decoratorMessage(const Decorator& decorator) -> std::string;
@@ -413,6 +437,17 @@ private:
   auto parseContinue() -> std::unique_ptr<Statement>;
   auto parseReturn() -> std::unique_ptr<Statement>;
   auto parseDefer() -> std::unique_ptr<Statement>;
+  auto parseThrow() -> std::unique_ptr<Statement>;
+  /** `try e`, `try? e`, `try! e`, `try e catch ...`, `try { ... } catch ...`. */
+  auto parseTry() -> std::unique_ptr<Expression>;
+  /** Whether the statement starting at `try` is an assignment it covers (`try a[i] = v`). */
+  auto tryStatementAssigns() -> bool;
+  auto parseTryAssignment() -> std::unique_ptr<Statement>;
+  /** The clause of an error nothing handles: it reports the error and stops the program. */
+  static auto uncaughtErrorClause(llvm::SMRange at) -> CatchClause;
+  /** `try covered catch __error { __uncaughtError(__error) }`: what `try!` is lowered to. */
+  static auto stopProgramOnError(llvm::SMRange at, std::unique_ptr<Expression> covered)
+      -> std::unique_ptr<Expression>;
   auto parseType() -> std::unique_ptr<TypeExpr>;
   /** Parses `<` … `>` as a comma-separated list of types (caller ensures current token is `<`). */
   auto parseAngleBracketTypeArgList() -> std::vector<std::unique_ptr<TypeExpr>>;

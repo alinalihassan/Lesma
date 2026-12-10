@@ -1,0 +1,17 @@
+class Port {
+  let number: int
+
+  func new?(number: int) {
+    if number < 1 {
+      return null
+    }
+    self.number = number
+  }
+
+  // A `new?` may give no object: it is constructed with `Port(...)`, not delegated to.
+  func new(text: str) {
+    self.new(text.len())
+  }
+}
+
+print(Port("80").number)

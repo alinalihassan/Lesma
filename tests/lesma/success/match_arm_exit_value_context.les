@@ -1,11 +1,16 @@
 // A match arm that calls `exit` yields no value, next to arms that do, at top level and in
 // functions.
-func parse(s: str) -> Result<int, str> {
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
+
+func parse(s: str) -> Outcome<int, str> {
   let v = s.parseInt()
   if v is null {
-    return Result<int, str>.Err("bad")
+    return Outcome<int, str>.Err("bad")
   }
-  return Result<int, str>.Ok(v)
+  return Outcome<int, str>.Ok(v)
 }
 
 func orExit(s: str) -> int {

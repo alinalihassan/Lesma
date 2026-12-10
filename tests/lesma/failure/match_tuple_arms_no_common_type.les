@@ -1,14 +1,17 @@
 // Arms produce incompatible tuple types when no contextual `let` type is available.
-from base import Result
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
 
-func sample() -> Result<(int, str), int> {
+func sample() -> Outcome<(int, str), int> {
   return Err(0)
 }
 
 func main() -> int {
   let bad = match sample() {
-    Result.Ok(_) => (1, "a")
-    Result.Err(_) => ("x", 2)
+    Outcome.Ok(_) => (1, "a")
+    Outcome.Err(_) => ("x", 2)
   }
   return 0
 }

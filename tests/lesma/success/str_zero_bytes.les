@@ -2,7 +2,7 @@
 import base64
 import url
 import json
-from json import Json, JsonValue
+from json import JsonValue
 
 func check(ok: bool, code: int) {
   if not ok {
@@ -94,7 +94,7 @@ check(back.len() == 4 and back == "x\0y\0", 34)
 let values: list<JsonValue> = [ab]
 let written = json.encode(values)
 check(written == "[\"a\\u0000b\"]", 35)
-let reparsed = json.parse(written).unwrapOr(Json())
+let reparsed = try json.parse(written)
 check(reparsed.len() == 1, 36)
 check(reparsed[0].asStr() == ab, 37)
 

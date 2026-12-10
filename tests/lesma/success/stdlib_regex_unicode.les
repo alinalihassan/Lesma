@@ -7,7 +7,7 @@ func check(cond: bool, code: int) {
 }
 
 func found(pattern: str, text: str) -> str {
-  let m = regex.search(pattern, text)
+  let m = try! regex.search(pattern, text)
   if m is not null {
     return m.text()
   }
@@ -15,26 +15,23 @@ func found(pattern: str, text: str) -> str {
 }
 
 func foundWithFlags(pattern: str, flags: str, text: str) -> str {
-  let compiled = regex.compile(pattern, flags).unwrap()
-  if compiled is not null {
-    let hit = compiled.search(text)
-    if hit is not null {
-      return hit.text()
-    }
+  let hit = (try! regex.compile(pattern, flags)).search(text)
+  if hit is not null {
+    return hit.text()
   }
   return "<none>"
 }
 
 func everyMatch(pattern: str, text: str) -> str {
   var parts: list<str> = []
-  for m in regex.findAll(pattern, text) {
+  for m in try! regex.findAll(pattern, text) {
     parts.push(m.text())
   }
   return "|".join(parts)
 }
 
 // Offsets are bytes; a character is a whole UTF-8 sequence.
-let m = regex.search("é+", "aééb")
+let m = try regex.search("é+", "aééb")
 if m is null {
   exit(1)
 }
@@ -55,17 +52,14 @@ check(found("\\D+", "1é2") == "é", 13)
 check(foundWithFlags("É", "i", "é") == "<none>", 14)
 
 // Empty matches advance a whole character, so findAll / replace / split never cut one.
-check(regex.findAll("", "é€").len() == 3, 15)
-check(regex.replace("", "é€", "-") == "-é-€-", 16)
-let pieces = regex.split("", "aé")
+check((try regex.findAll("", "é€")).len() == 3, 15)
+check((try regex.replace("", "é€", "-")) == "-é-€-", 16)
+let pieces = try regex.split("", "aé")
 check(pieces.len() == 4 and pieces[1] == "a" and pieces[2] == "é", 17)
-check(regex.replace("x*", "éx€", "-") == "-é--€-", 18)
+check((try regex.replace("x*", "éx€", "-")) == "-é--€-", 18)
 
 // Non-ASCII text in groups and replacement templates.
-let pair = regex.compile("(\\w+)=(.+)").unwrap()
-if pair is null {
-  exit(19)
-}
+let pair = try regex.compile("(\\w+)=(.+)")
 check(
   pair.replace("ab=café→", "\$2←\$1") == "café→←ab"
     and pair.replace("clé=x", "\$2") == "clé=x",
@@ -73,6 +67,6 @@ check(
 )
 let kv = pair.search("name=Zoë")
 check(kv is not null and kv.group(2) ?? "" == "Zoë", 21)
-check(regex.replace("ö", "Göteborg ö", "o", 1) == "Goteborg ö", 22)
+check((try regex.replace("ö", "Göteborg ö", "o", 1)) == "Goteborg ö", 22)
 check(everyMatch("[äöü]", "Müller Öl schön") == "ü|ö", 23)
 check(found("[\\é]", "\\é") == "é" and found("\\é+", "éé") == "éé", 24)

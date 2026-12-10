@@ -1,5 +1,6 @@
 // HTTP for humans, after Python's requests: `requests.get(url)`, `requests.post(url, body)`,
-// `Request` for everything else. Built on libcurl (HTTP/1.1, HTTP/2, HTTPS, redirects,
+// `Request` for everything else. A request that gets no response (bad URL, no network, timeout)
+// throws a `RequestError`; any response, 404 and 500 included, is a `Response`. Built on libcurl (HTTP/1.1, HTTP/2, HTTPS, redirects,
 // compression, proxies from the environment), which macOS ships and Linux distributions install
 // with curl.
 import json
@@ -139,16 +140,40 @@ func parseHeaders(raw: str) -> dict<str, str> {
   return headers
 }
 
-/**
- * An HTTP response: the status, headers and body text. A request that never got a response
- * (bad URL, no network, timeout) has `status` 0 and its reason in `error`.
- */
-func parseJson(text: str) -> Result<Json, JsonError> {
-  return json.parse(text)
+// Through a function of this module: generic code is compiled where it is used, where the
+// `json` import is not.
+func parseJson(text: str) throws JsonError -> Json {
+  return try json.parse(text)
 }
 
+/**
+ * A request that got no response: a bad URL, a name that does not resolve, a refused
+ * connection, a timeout, a TLS failure, or a download whose file cannot be written.
+ */
+export class RequestError impl Error, Display {
+  /** The request's method, e.g. "GET". */
+  let method: str
+  /** The URL it was sent to. */
+  let url: str
+  /** Why it failed, in libcurl's words: "Could not resolve host: example.invalid". */
+  let reason: str
+
+  /** "GET http://127.0.0.1:1/ failed: Couldn't connect to server" */
+  func message() -> str {
+    return "${self.method} ${self.url} failed: ${self.reason}"
+  }
+
+  func str() -> str {
+    return self.message()
+  }
+}
+
+/**
+ * An HTTP response: the status, headers and body text. A request that never got a response
+ * throws a `RequestError` instead.
+ */
 export class Response impl Display {
-  /** HTTP status code, e.g. 200 or 404; 0 when no response arrived. */
+  /** HTTP status code, e.g. 200 or 404. */
   var status: int
   /** The body as text (`content` has the same bytes as a list). */
   var text: str
@@ -156,8 +181,6 @@ export class Response impl Display {
   var headers: dict<str, str>
   /** The final URL, after redirects. */
   var url: str
-  /** Why the request failed without a response, else null. */
-  var error: str?
   /** Seconds from start to finish. */
   var elapsed: float
   /**
@@ -166,9 +189,9 @@ export class Response impl Display {
    */
   var content: list<uint8>
 
-  /** True when a response arrived with a 2xx status. */
+  /** True for a 2xx status. */
   func ok() -> bool {
-    return self.error is null and self.status >= 200 and self.status < 300
+    return self.status >= 200 and self.status < 300
   }
 
   /** A header's value by name, ignoring case; null when it is absent. */
@@ -176,27 +199,26 @@ export class Response impl Display {
     return self.headers.get(name.toLower())
   }
 
-  /** The body parsed as JSON. */
-  func json() -> Result<Json, JsonError> {
-    return json.parse(self.text)
+  /**
+   * The body parsed as JSON.
+   *
+   * @throws JsonError If the body is not JSON.
+   */
+  func json() throws JsonError -> Json {
+    return try json.parse(self.text)
   }
 
-  /** The body decoded into `T` (a `@derive(Json)` class). */
-  overload func json<T: JsonConvertible>() -> Result<T, JsonError> {
-    // Through a function of this module: generic code is compiled where it is used, where the
-    // `json` import is not.
-    return match parseJson(self.text) {
-      Ok(doc) => T.fromJson(doc)
-      Err(err) => Result<T, JsonError>.Err(err)
-    }
+  /**
+   * The body decoded into `T` (a `@derive(Json)` class).
+   *
+   * @throws JsonError If the body is not JSON or does not fit `T`.
+   */
+  overload func json<T: JsonConvertible>() throws JsonError -> T {
+    return try T.fromJson(parseJson(self.text))
   }
 
-  /** "<Response [200]>", or "<Response [error: ...]>" when no response arrived. */
+  /** "<Response [200]>" */
   func str() -> str {
-    let failure = self.error
-    if failure is not null {
-      return "<Response [error: ${failure}]>"
-    }
     return "<Response [${self.status}]>"
   }
 }
@@ -345,37 +367,44 @@ export class Request {
     return self.target + separator + url.encodeQuery(self.queryParams)
   }
 
-  /** Sends the request and waits for the response. */
-  func send() -> Response {
-    return self.sendTo(null)
+  /**
+   * Sends the request and waits for the response.
+   *
+   * @throws RequestError If no response arrived.
+   */
+  func send() throws RequestError -> Response {
+    return try self.sendTo(null)
   }
 
   /**
    * Sends the request and writes the response body to the file at path as it arrives, so a
    * large or binary download never has to fit in memory. The response's `text` and `content`
    * are empty; check `ok()` before using the file (an error page is saved too).
+   *
+   * @throws RequestError If no response arrived or the file cannot be written.
    */
-  func download(path: str) -> Response {
-    return self.sendTo(path)
+  func download(path: str) throws RequestError -> Response {
+    return try self.sendTo(path)
   }
 
   // Sends the request on a handle of its own, collecting the body or writing it to savePath.
-  private func sendTo(savePath: str?) -> Response {
+  private func sendTo(savePath: str?) throws RequestError -> Response {
     let handle = curl_easy_init()
     if handle as int == 0 {
-      return failedResponse(self.target, "libcurl could not start")
+      throw RequestError(self.verb, self.fullUrl(), "libcurl could not start")
     }
-    let response = self.perform(handle, savePath)
-    curl_easy_cleanup(handle)
-    return response
+    defer curl_easy_cleanup(handle)
+    return try self.perform(handle, savePath)
   }
 
   /**
    * Configures handle for this request, performs it and collects the response (or writes its
    * body to savePath, when given). Used by Session to send over its own handle; prefer
    * `send()` or `Session.send(request)`.
+   *
+   * @throws RequestError If no response arrived or the file cannot be written.
    */
-  func perform(handle: *int8, savePath: str?) -> Response {
+  func perform(handle: *int8, savePath: str?) throws RequestError -> Response {
     let address = self.fullUrl()
     setText(handle, OPT_URL, address)
     setLong(handle, OPT_NOSIGNAL, 1)
@@ -451,7 +480,7 @@ export class Request {
         if headerList as int != 0 {
           curl_slist_free_all(headerList)
         }
-        return failedResponse(address, "cannot write ${savePath}")
+        throw RequestError(self.verb, address, "cannot write ${savePath}")
       }
     } else {
       bodySink = open_memstream(&bodyBuffer, &bodySize)
@@ -491,25 +520,17 @@ export class Request {
     if finalUrl != 0 {
       effective = str(finalUrl as cstr)
     }
-    var failure: str? = null
     if code != 0 as int32 {
       var detail = str(errorBuffer as cstr)
       if detail == "" {
         detail = str(curl_easy_strerror(code))
       }
-      failure = detail
-      status = 0
+      free(errorBuffer)
+      throw RequestError(self.verb, address, detail)
     }
     free(errorBuffer)
-    return Response(status, text, parseHeaders(rawHeaders), effective, failure, elapsed, content)
+    return Response(status, text, parseHeaders(rawHeaders), effective, elapsed, content)
   }
-}
-
-// A response for a request that never got one.
-func failedResponse(address: str, reason: str) -> Response {
-  let noHeaders: dict<str, str> = {}
-  let noContent: list<uint8> = []
-  return Response(0, "", noHeaders, address, reason, 0.0, noContent)
 }
 
 /**
@@ -556,68 +577,72 @@ export class Session {
     return Request(method, address).headers(self.defaultHeaders).timeout(self.seconds)
   }
 
-  /** Sends a request over the session's connection, keeping its cookies. */
-  func send(request: Request) -> Response {
-    return self.sendTo(request, null)
+  /**
+   * Sends a request over the session's connection, keeping its cookies.
+   *
+   * @throws RequestError If no response arrived.
+   */
+  func send(request: Request) throws RequestError -> Response {
+    return try self.sendTo(request, null)
   }
 
   /** Sends a request and writes the response body to the file at path (see Request.download). */
-  func download(request: Request, path: str) -> Response {
-    return self.sendTo(request, path)
+  func download(request: Request, path: str) throws RequestError -> Response {
+    return try self.sendTo(request, path)
   }
 
   /** GETs target and writes the body to the file at path. */
-  func download(target: str, path: str) -> Response {
-    return self.sendTo(self.request("GET", target), path)
+  func download(target: str, path: str) throws RequestError -> Response {
+    return try self.sendTo(self.request("GET", target), path)
   }
 
   // Sends request over the session's handle (or one of its own if the session has none).
-  private func sendTo(request: Request, savePath: str?) -> Response {
+  private func sendTo(request: Request, savePath: str?) throws RequestError -> Response {
     if self.handle as int == 0 {
       if savePath is not null {
-        return request.download(savePath)
+        return try request.download(savePath)
       }
-      return request.send()
+      return try request.send()
     }
     curl_easy_reset(self.handle)
     // An empty cookie file turns the cookie engine on, keeping cookies across requests.
     setText(self.handle, OPT_COOKIEFILE, "")
-    return request.perform(self.handle, savePath)
+    return try request.perform(self.handle, savePath)
   }
 
   /** Sends a GET request. */
-  func get(target: str) -> Response {
-    return self.send(self.request("GET", target))
+  func get(target: str) throws RequestError -> Response {
+    return try self.send(self.request("GET", target))
   }
 
   /** Sends a POST request with a text body. */
-  func post(target: str, body: str) -> Response {
-    return self.send(self.request("POST", target).body(body))
+  func post(target: str, body: str) throws RequestError -> Response {
+    return try self.send(self.request("POST", target).body(body))
   }
 
   /** Sends a POST request with a JSON body. */
-  func postJson(target: str, value: JsonValue) -> Response {
-    return self.send(self.request("POST", target).json(value))
+  func postJson(target: str, value: JsonValue) throws RequestError -> Response {
+    return try self.send(self.request("POST", target).json(value))
   }
 
   /** Sends a PUT request with a text body. */
-  func put(target: str, body: str) -> Response {
-    return self.send(self.request("PUT", target).body(body))
+  func put(target: str, body: str) throws RequestError -> Response {
+    return try self.send(self.request("PUT", target).body(body))
   }
 
   /** Sends a PATCH request with a text body. */
-  func patch(target: str, body: str) -> Response {
-    return self.send(self.request("PATCH", target).body(body))
+  func patch(target: str, body: str) throws RequestError -> Response {
+    return try self.send(self.request("PATCH", target).body(body))
   }
 
   /** Sends a DELETE request. */
-  func delete(target: str) -> Response {
-    return self.send(self.request("DELETE", target))
+  func delete(target: str) throws RequestError -> Response {
+    return try self.send(self.request("DELETE", target))
   }
 
   /** Sends a HEAD request (headers only). */
-  func head(target: str) -> Response {
-    return self.send(self.request("HEAD", target))
+  func head(target: str) throws RequestError -> Response {
+    return try self.send(self.request("HEAD", target))
   }
 
   /** Closes the session's connections. */
@@ -633,45 +658,46 @@ export class Session {
  * Sends a GET request.
  *
  * @param target The URL.
- * @returns The response (check `ok()`, `status` and `error`).
+ * @returns The response (check `ok()` and `status`).
+ * @throws RequestError If no response arrived (see `RequestError`).
  */
-export func get(target: str) -> Response {
-  return Request("GET", target).send()
+export func get(target: str) throws RequestError -> Response {
+  return try Request("GET", target).send()
 }
 
 /** Sends a GET request with headers. */
-export func get(target: str, headers: dict<str, str>) -> Response {
-  return Request("GET", target).headers(headers).send()
+export func get(target: str, headers: dict<str, str>) throws RequestError -> Response {
+  return try Request("GET", target).headers(headers).send()
 }
 
 /** Sends a POST request with a text body. */
-export func post(target: str, body: str) -> Response {
-  return Request("POST", target).body(body).send()
+export func post(target: str, body: str) throws RequestError -> Response {
+  return try Request("POST", target).body(body).send()
 }
 
 /** Sends a POST request with a text body and headers. */
-export func post(target: str, body: str, headers: dict<str, str>) -> Response {
-  return Request("POST", target).body(body).headers(headers).send()
+export func post(target: str, body: str, headers: dict<str, str>) throws RequestError -> Response {
+  return try Request("POST", target).body(body).headers(headers).send()
 }
 
 /** Sends a POST request with a JSON body. */
-export func postJson(target: str, value: JsonValue) -> Response {
-  return Request("POST", target).json(value).send()
+export func postJson(target: str, value: JsonValue) throws RequestError -> Response {
+  return try Request("POST", target).json(value).send()
 }
 
 /** Sends a PUT request with a text body. */
-export func put(target: str, body: str) -> Response {
-  return Request("PUT", target).body(body).send()
+export func put(target: str, body: str) throws RequestError -> Response {
+  return try Request("PUT", target).body(body).send()
 }
 
 /** Sends a PATCH request with a text body. */
-export func patch(target: str, body: str) -> Response {
-  return Request("PATCH", target).body(body).send()
+export func patch(target: str, body: str) throws RequestError -> Response {
+  return try Request("PATCH", target).body(body).send()
 }
 
 /** Sends a DELETE request. */
-export func delete(target: str) -> Response {
-  return Request("DELETE", target).send()
+export func delete(target: str) throws RequestError -> Response {
+  return try Request("DELETE", target).send()
 }
 
 /**
@@ -679,11 +705,11 @@ export func delete(target: str) -> Response {
  * files): `requests.download("https://example.com/logo.png", "logo.png")`. Check `ok()`: an error
  * page is saved too.
  */
-export func download(target: str, path: str) -> Response {
-  return Request("GET", target).download(path)
+export func download(target: str, path: str) throws RequestError -> Response {
+  return try Request("GET", target).download(path)
 }
 
 /** Sends a HEAD request (headers only). */
-export func head(target: str) -> Response {
-  return Request("HEAD", target).send()
+export func head(target: str) throws RequestError -> Response {
+  return try Request("HEAD", target).send()
 }
