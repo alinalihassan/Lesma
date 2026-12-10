@@ -1,0 +1,43 @@
+// Traits are told apart by the module that declares them, not by name: a class implements both
+// modules' `Codec` (named through import aliases), each trait value calls its own methods,
+// overloads on the two traits are different functions, and bounds name the right one.
+from "trait_same_name_a_mod.les" import Codec as ACodec, encoded, encodedValue
+from "trait_same_name_b_mod.les" import Codec as BCodec, Tagged
+
+class Both impl ACodec, BCodec {
+  func encode() -> str {
+    return "both"
+  }
+  func id() -> int {
+    return 42
+  }
+}
+
+func describe(c: ACodec) -> str {
+  return "a:${c.encode()}"
+}
+
+func describe(c: BCodec) -> str {
+  return "b:${c.id()}"
+}
+
+func idOf<T: BCodec>(x: T) -> int {
+  return x.id()
+}
+
+func check(got: str, want: str) {
+  if got != want {
+    print("got '${got}', want '${want}'")
+    exit(1)
+  }
+}
+
+let a: ACodec = Both()
+let b: BCodec = Both()
+let tagged: BCodec = Tagged()
+check(describe(a), "a:both")
+check(describe(b), "b:42")
+check(describe(tagged), "b:7")
+check(encoded(Both()), "both")
+check(encodedValue(Both()), "both")
+check("${idOf(Both())} ${idOf(Tagged())}", "42 7")

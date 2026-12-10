@@ -1,0 +1,6 @@
+// A trait value of module a's `Codec` cannot hold a class that implements module b's `Codec`
+// (it compiled, and the program crashed calling `encode` through b's witness table).
+import "../success/trait_same_name_a_mod.les" as a
+from "../success/trait_same_name_b_mod.les" import Tagged
+
+print(a.encodedValue(Tagged()))

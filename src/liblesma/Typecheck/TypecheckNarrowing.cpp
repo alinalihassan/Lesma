@@ -507,7 +507,7 @@ auto Typechecker::classImplementsTraitOfValue(Type* traitType, Type* candidate) 
     return false;
   }
   for (Type* base = cls; base != nullptr; base = base->getClassSuperclass()) {
-    if (classImplementsTraitType(base, traitType->getDisplayName())) {
+    if (classImplementsTraitType(base, traitType)) {
       return true;
     }
   }

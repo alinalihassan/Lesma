@@ -427,15 +427,18 @@ class Typechecker final {
    * fillUnionNarrowingForFollowingStatements. */
   std::optional<UnionNarrowingMap> narrowingAfterIf;
 
-  /** Registered traits (name → AST) for impl checks and existential method lookup. */
+  /** Registered traits (trait key → AST, Type::makeTraitKey) for impl checks and existential
+   *  method lookup: traits of one name from different modules are different entries. */
   std::unordered_map<std::string, const TraitDecl*> traitRegistry;
+  /** The key of each registered trait declaration. */
+  std::unordered_map<const TraitDecl*, std::string> traitDeclKeys;
   /** The root scope of the module that declares an imported trait: its requirements name types
    *  of that module, which the module implementing the trait need not import. */
   std::unordered_map<const TraitDecl*, SymbolTable*> importedTraitScopes;
   std::unordered_map<std::string, const TypeAlias*> typeAliasRegistry;
   std::unordered_set<std::string> typeAliasesResolving;
   std::unordered_set<std::string> recursiveTypeAliases;
-  /** traitName -> methodName -> overload signatures (TY_FUNCTION: self + params, return type;
+  /** trait key -> methodName -> overload signatures (TY_FUNCTION: self + params, return type;
    *  multiple entries per name preserve overloads; see declareTraitMethodSignatures). */
   std::unordered_map<std::string, std::unordered_map<std::string, std::vector<Type*>>>
       traitMethodSignatures;
@@ -443,7 +446,7 @@ class Typechecker final {
    *  or by the first call through a value of the trait before it (`let s: HasArea = ...` then
    *  `s.area()` at the top level, which is checked in the declaration pass). */
   std::unordered_set<const TraitDecl*> traitsWithMethodSignatures;
-  /** While typechecking a generic function body: generic param name -> trait bound names. */
+  /** While typechecking generic code: type parameter name -> the keys of its bounds' traits. */
   std::unordered_map<std::string, std::vector<std::string>> currentGenericParamTraitBounds;
 
   /** Declared generic param list for a class or function type (resolves to template for specialized
@@ -563,7 +566,7 @@ class Typechecker final {
   /** Bindings of finished blocks, hidden until the unit is checked (codegen needs them). */
   std::vector<std::pair<SymbolTable*, Value*>> hiddenBlockSymbols;
   /** Operators, overrides and trait methods: called without naming the method. */
-  [[nodiscard]] auto methodIsCalledImplicitly(const Class* classNode, const FuncDecl* method) const
+  [[nodiscard]] auto methodIsCalledImplicitly(const Class* classNode, const FuncDecl* method)
       -> bool;
 
   /** The program's packages (null without a project): `import name` looks in the dependencies of
@@ -776,7 +779,7 @@ class Typechecker final {
   /** What to do about a value that is not assignable, appended to the error: `as T` for a number
    *  of another numeric type, and for `null` given where a function returning an optional is
    *  expected (`func() -> int?`), how an optional function is written. Empty otherwise. */
-  [[nodiscard]] static auto notAssignableHint(Type* from, Type* to) -> std::string;
+  [[nodiscard]] auto notAssignableHint(Type* from, Type* to) -> std::string;
   /** Throws for a call of a union holding a function (`f(x)` with `f: (func(int) -> int)?`) that
    * was not narrowed to the function. */
   static auto rejectCallOfUnnarrowedFunctionUnion(llvm::SMRange span, const std::string& name,
@@ -935,7 +938,7 @@ class Typechecker final {
   /** The expected type when it is a specialization of the enum \p enumType's template. */
   [[nodiscard]] auto expectedEnumSpecialization(Type* enumType) const -> Type*;
   /** Overload signatures of \p methodName in trait \p traitName (null if none). */
-  [[nodiscard]] auto traitMethodOverloads(const std::string& traitName,
+  [[nodiscard]] auto traitMethodOverloads(const std::string& traitKey,
                                           const std::string& methodName)
       -> const std::vector<Type*>*;
   /** First non-null \p lookup result over the root scopes of the imported modules. */
@@ -1130,14 +1133,16 @@ class Typechecker final {
   void visitBranchBody(const Compound* block, const char* context);
   /** Enters a child scope declaring \p genericParams (also in \c currentGenericTypes). */
   auto enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams) -> SymbolTable*;
-  /** The trait bounds of each type parameter, by name. */
-  static auto traitBoundsOf(const std::vector<GenericParamDecl>& genericParams)
+  /** The keys of each type parameter's bounds, by name, the trait names resolved here. */
+  auto traitBoundsOf(const std::vector<GenericParamDecl>& genericParams)
       -> std::unordered_map<std::string, std::vector<std::string>>;
   /** Those a generic function's, class's or enum's type records (setGenericSignature). */
   static auto traitBoundsOf(Type* genericType)
       -> std::unordered_map<std::string, std::vector<std::string>>;
-  static auto setGenericSignature(Type* functionType,
-                                  const std::vector<GenericParamDecl>& genericParams) -> void;
+  /** Records \p genericParams on \p genericType: their names, and their bounds as written and as
+   *  trait keys (resolved in the current scope). */
+  auto setGenericSignature(Type* genericType, const std::vector<GenericParamDecl>& genericParams)
+      -> void;
   /** A variable or parameter of this unit named \p name, declared at \p span. */
   auto newStorageSymbol(const std::string& name, Type* type, ValueDeclarationKind kind,
                         llvm::SMRange span) -> std::unique_ptr<Value>;
@@ -1206,24 +1211,29 @@ class Typechecker final {
                                 const std::unordered_map<std::string, Type*>& subs,
                                 llvm::SMRange span) -> void;
   auto verifyTypeArgumentHasTrait(const std::string& paramName, Type* concrete,
-                                  const std::string& traitName, llvm::SMRange span) -> void;
-  /** Why \p concrete cannot stand for the type parameter \p paramName bounded by \p traitName,
-   *  or nothing when it can. */
-  auto traitBoundProblem(const std::string& paramName, Type* concrete, const std::string& traitName)
+                                  const std::string& traitKey, llvm::SMRange span) -> void;
+  /** Why \p concrete cannot stand for the type parameter \p paramName bounded by the trait
+   *  \p traitKey, or nothing when it can. */
+  auto traitBoundProblem(const std::string& paramName, Type* concrete, const std::string& traitKey)
       -> std::optional<std::string>;
-  /** Whether \p type has the trait a bound names (SymbolTable::traitBoundJudge). */
-  auto satisfiesTraitBound(Type* type, const std::string& traitName) -> bool;
+  /** Whether \p type has the trait a bound's key names (SymbolTable::traitBoundJudge). */
+  auto satisfiesTraitBound(Type* type, const std::string& traitKey) -> bool;
   /** Asks this checker about trait bounds during overload resolution. */
   SymbolTable::TraitBoundJudge traitBoundJudge = [this](Type* type, const std::string& trait) {
     return satisfiesTraitBound(type, trait);
   };
-  auto classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool;
-  /** Whether the type parameter \p genericTy of the code being checked is bounded by
-   *  \p traitName (`T` inside `outer<T: Named>`). */
-  auto genericParamHasTraitBound(Type* genericTy, const std::string& traitName) const -> bool;
-  /** Whether \p classTy implements the trait type \p traitDisplayName (`HasArea`,
-   *  `Store<int>`): a class converts to such a trait value. */
-  auto classImplementsTraitType(Type* classTy, const std::string& traitDisplayName) -> bool;
+  /** Whether \p classTy (or a base class) implements the trait \p traitKey (a bare name for the
+   *  prelude's: `Display`, `Iterable`). */
+  auto classDeclaresTrait(Type* classTy, const std::string& traitKey) -> bool;
+  /** Whether the type parameter \p genericTy of the code being checked is bounded by the trait
+   *  \p traitKey (`T` inside `outer<T: Named>`). */
+  auto genericParamHasTraitBound(Type* genericTy, const std::string& traitKey) const -> bool;
+  /** Whether \p classTy implements the trait type \p traitType (`HasArea`, `Store<int>`): a class
+   *  converts to such a trait value. */
+  auto classImplementsTraitType(Type* classTy, Type* traitType) -> bool;
+  /** When \p type implements a trait named like \p traitKey's but declared elsewhere: a note
+   *  for diagnostics saying so (empty otherwise). */
+  auto otherTraitOfNameHint(Type* type, const std::string& traitKey) -> std::string;
   /** An enum's text: its own `str()` when it declares one, else the variant's name and payloads
    *  (`Circle(1.5)`), which needs every payload to have text. */
   auto enumHasText(Type* enumTy) -> bool;
@@ -1233,6 +1243,21 @@ class Typechecker final {
   /** Register trait AST nodes from an imported file so `impl Trait` resolves in the importer. */
   auto registerTraitsFromImportedModule(const std::string& absolutePath) -> void;
 
+  /** The key of the trait type \p trait (a trait value's type, `Store<int>` too): what tells it
+   *  from traits of its name in other modules (Type::traitKeysMatch). */
+  [[nodiscard]] auto traitKeyOf(Type* trait) const -> std::string;
+  /** The key of the trait \p name names in the current scope (as written in an `impl` list or a
+   *  bound), or \p name itself when no trait of that name is visible. */
+  [[nodiscard]] auto traitKeyOfName(const std::string& name) -> std::string;
+  /** The key under which the trait \p key names is registered (\p key, or the registered trait
+   *  of a bare name), or empty. */
+  [[nodiscard]] auto registeredTraitKey(const std::string& key) const -> std::string;
+  /** The registered declaration of the trait \p key names, or null. */
+  [[nodiscard]] auto registeredTrait(const std::string& key) const -> const TraitDecl*;
+  /** The keys of the traits \p node's `impl` list names, resolved in the current scope. */
+  auto implTraitKeysOf(const Class* node) -> std::vector<std::string>;
+  /** The key of a registered trait declaration. */
+  [[nodiscard]] auto traitKeyOfDecl(const TraitDecl* trait) const -> std::string;
   /** `Iterator<int>` -> `Iterator` for trait registry / implTraitNames lookup. */
   [[nodiscard]] auto traitExistentialBaseName(const std::string& displayName) -> std::string;
   /** Same argument list identity as `SymbolTable::lookupFunction(name, paramTypes)` (self +

@@ -1,0 +1,13 @@
+// A trait named `Codec`, for trait_same_name_modules.les: trait_same_name_b_mod.les declares
+// another trait of the same name.
+export trait Codec {
+  func encode() -> str
+}
+
+export func encoded<T: Codec>(x: T) -> str {
+  return x.encode()
+}
+
+export func encodedValue(c: Codec) -> str {
+  return c.encode()
+}

@@ -60,6 +60,11 @@ Error: Class Circle does not implement trait method 'area' required by HasArea
 Traits are explicit. A class that happens to have an `area()` method but does not say
 `impl HasArea` is not a `HasArea`.
 
+A trait belongs to the module that declares it. Two modules may each declare a trait named
+`Codec`: they are different traits, and a class that implements one does not implement the other.
+To use both in one file, import them under different names (`from "b.les" import Codec as
+BCodec`), and a class can implement both.
+
 ### Default methods
 
 A trait method can have a body. Classes that implement the trait get it for free and can define

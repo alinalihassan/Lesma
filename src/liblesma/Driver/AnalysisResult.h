@@ -94,8 +94,8 @@ struct ImportedModuleAnalysis {
   std::unordered_map<Type*, std::unordered_map<std::string, Type*>> specializedTypeEnv;
   std::unordered_map<Type*, Type*> specializedTypeToTemplate;
   std::unordered_map<std::string, Type*> specializedClassTypes;
-  /** The requirement signatures (trait -> method -> overloads) of the traits this module declares,
-   *  as its own typecheck resolved them: an importer could not resolve the types they name. */
+  /** The requirement signatures (trait key -> method -> overloads) of this module's traits, as
+   *  its own typecheck resolved them: an importer could not resolve the types they name. */
   std::unordered_map<std::string, std::unordered_map<std::string, std::vector<Type*>>>
       traitMethodSignatures;
   /** Non-generic function bodies were left unchecked (Typechecker::skipBodiesOf):

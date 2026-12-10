@@ -71,15 +71,19 @@ auto Typechecker::expectedEnumSpecialization(Type* enumType) const -> Type* {
   return templateOrSelf(shape)->isEqual(templateOrSelf(enumType)) ? shape : nullptr;
 }
 
-auto Typechecker::traitMethodOverloads(const std::string& traitName, const std::string& methodName)
+auto Typechecker::traitMethodOverloads(const std::string& traitKey, const std::string& methodName)
     -> const std::vector<Type*>* {
-  auto traitIt = traitMethodSignatures.find(traitName);
+  std::string const key = registeredTraitKey(traitKey);
+  auto traitIt = traitMethodSignatures.find(key);
   if (traitIt == traitMethodSignatures.end()) {
-    auto declIt = traitRegistry.find(traitName);
-    if (declIt == traitRegistry.end() || !declareTraitMethodSignaturesEarly(declIt->second)) {
+    const TraitDecl* const decl = registeredTrait(key);
+    if (decl == nullptr || !declareTraitMethodSignaturesEarly(decl)) {
       return nullptr;
     }
-    traitIt = traitMethodSignatures.find(traitName);
+    traitIt = traitMethodSignatures.find(key);
+    if (traitIt == traitMethodSignatures.end()) {
+      return nullptr;
+    }
   }
   auto methodIt = traitIt->second.find(methodName);
   return methodIt != traitIt->second.end() && !methodIt->second.empty() ? &methodIt->second
@@ -212,8 +216,7 @@ auto Typechecker::resolveMethodWithTraitEnv(Type* baseType, const std::string& m
     return out;
   };
   if (base->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    const std::vector<Type*>* overloads =
-        traitMethodOverloads(traitExistentialBaseName(base->getDisplayName()), methodName);
+    const std::vector<Type*>* overloads = traitMethodOverloads(traitKeyOf(base), methodName);
     if (overloads == nullptr) {
       return {};
     }
@@ -975,7 +978,13 @@ void Typechecker::throwNoMatchingModuleFunction(const FuncCall* call, const std:
       params += (params.empty() ? "" : ", ") + param->name + ": " +
                 describe(classPointeeOrSelf(param->type));
     }
-    expected = fmt::format(": it takes ({})", params);
+    std::vector<std::string> displayed;
+    displayed.reserve(argTypes.size());
+    for (Type* argType : argTypes) {
+      displayed.push_back(callDiagnosticTypeName(argType));
+    }
+    expected = fmt::format(": it takes ({}): {}", params,
+                           describeCallMismatch(candidates.front(), false, argTypes, displayed));
   }
   throw TypeCheckError(call->getSpan(), "Function '{}' of module `{}` does not take ({}){}",
                        call->getName(), module, given, expected);
@@ -2444,8 +2453,8 @@ auto Typechecker::visitDotOp(const DotOp* node) -> ExprResult {
     if (auto bit = currentGenericParamTraitBounds.find(gname);
         bit != currentGenericParamTraitBounds.end()) {
       std::vector<Type*> argTypes = overloadArgTypesFromCall(fc);
-      for (const std::string& traitName : bit->second) {
-        const std::vector<Type*>* overloads = traitMethodOverloads(traitName, fc->getName());
+      for (const std::string& traitKey : bit->second) {
+        const std::vector<Type*>* overloads = traitMethodOverloads(traitKey, fc->getName());
         if (overloads == nullptr) {
           continue;
         }

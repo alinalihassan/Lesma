@@ -57,7 +57,7 @@ auto Typechecker::requireErrorClass(Type* type, llvm::SMRange span) -> Type* {
   Type* cls = errorClassOf(type);
   bool implements = false;
   for (Type* base = cls; base != nullptr && !implements; base = base->getClassSuperclass()) {
-    implements = classImplementsTraitType(base, std::string{ERROR_TRAIT_NAME});
+    implements = classDeclaresTrait(base, std::string{ERROR_TRAIT_NAME});
   }
   if (!implements) {
     throw TypeCheckError(span,
