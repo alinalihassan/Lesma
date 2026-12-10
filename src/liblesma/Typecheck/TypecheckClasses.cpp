@@ -103,6 +103,82 @@ auto Typechecker::traitExistentialBaseName(const std::string& displayName) -> st
   return displayName;
 }
 
+auto Typechecker::traitKeyOf(Type* trait) const -> std::string {
+  Type* const base = pointeeOrSelf(trait);
+  if (base == nullptr) {
+    return {};
+  }
+  Type* const declared =
+      base->getSpecializationTemplate() != nullptr ? base->getSpecializationTemplate() : base;
+  if (!declared->getTraitKey().empty()) {
+    return declared->getTraitKey();
+  }
+  if (!base->getTraitKey().empty()) {
+    return base->getTraitKey();
+  }
+  return Type::traitKeyName(base->getDisplayName());
+}
+
+auto Typechecker::traitKeyOfName(const std::string& name) -> std::string {
+  // As a type written in this scope resolves (resolveCustomTypeExpr): a trait declared or
+  // re-exported here, one a `from ... import` named, or one only that import's module knows.
+  if (scope == nullptr) {
+    return name;
+  }
+  Type* found = scope->lookupType(name);
+  if (found == nullptr) {
+    if (Value* sym = scope->lookupStruct(name);
+        sym != nullptr && isTypeSymbolForCustomTypeName(sym)) {
+      found = sym->getType();
+    }
+  }
+  if (found == nullptr) {
+    if (auto imported = importedNameToSource.find(name); imported != importedNameToSource.end()) {
+      if (SymbolTable* importScope = getOrTypecheckImport(imported->second.first)) {
+        found = importScope->lookupType(imported->second.second);
+      }
+    }
+  }
+  return found != nullptr && found->is(BaseType::TY_TRAIT_EXISTENTIAL) ? traitKeyOf(found) : name;
+}
+
+auto Typechecker::implTraitKeysOf(const Class* node) -> std::vector<std::string> {
+  std::vector<std::string> keys;
+  keys.reserve(node->getImplTraitNames().size());
+  for (const std::string& name : node->getImplTraitNames()) {
+    keys.push_back(traitKeyOfName(name));
+  }
+  return keys;
+}
+
+auto Typechecker::registeredTraitKey(const std::string& key) const -> std::string {
+  if (traitRegistry.contains(key)) {
+    return key;
+  }
+  // A bare name (Type::traitKeysMatch): the registered trait of that name, when only one has it
+  // (no guess between two modules' traits).
+  std::string found;
+  for (const auto& [registered, decl] : traitRegistry) {
+    if (Type::traitKeysMatch(registered, key)) {
+      if (!found.empty()) {
+        return {};
+      }
+      found = registered;
+    }
+  }
+  return found;
+}
+
+auto Typechecker::registeredTrait(const std::string& key) const -> const TraitDecl* {
+  auto it = traitRegistry.find(registeredTraitKey(key));
+  return it != traitRegistry.end() ? it->second : nullptr;
+}
+
+auto Typechecker::traitKeyOfDecl(const TraitDecl* trait) const -> std::string {
+  auto it = traitDeclKeys.find(trait);
+  return it != traitDeclKeys.end() ? it->second : trait->getIdentifier();
+}
+
 auto Typechecker::methodLookupSignatureKey(const std::string& name,
                                            const std::vector<Type*>& lookupArgs) -> std::string {
   std::string key;
@@ -133,10 +209,9 @@ auto Typechecker::vtableMethodKey(const Value* methodSymbol) -> std::string {
 }
 
 auto Typechecker::traitWitnessesForLowering(Type* cls, Type* trait) -> std::vector<Value*> {
-  std::string const traitName =
-      traitExistentialBaseName(pointeeOrSelf(trait)->getDisplayName());
+  std::string const traitKey = registeredTraitKey(traitKeyOf(trait));
   for (Type* walk = pointeeOrSelf(cls); walk != nullptr; walk = walk->getClassSuperclass()) {
-    auto it = traitWitnesses.find(templateOf(walk)->getDisplayName() + "\n" + traitName);
+    auto it = traitWitnesses.find(templateOf(walk)->getDisplayName() + "\n" + traitKey);
     if (it != traitWitnesses.end()) {
       return it->second;
     }
@@ -146,10 +221,10 @@ auto Typechecker::traitWitnessesForLowering(Type* cls, Type* trait) -> std::vect
 
 auto Typechecker::traitRequirementsForLowering(Type* trait) -> std::vector<Type*> {
   Type* const base = pointeeOrSelf(trait);
-  std::string const traitName = traitExistentialBaseName(base->getDisplayName());
+  std::string const traitKey = traitKeyOf(base);
   std::vector<Type*> signatures;
-  auto declIt = traitRegistry.find(traitName);
-  if (declIt == traitRegistry.end()) {
+  const TraitDecl* const decl = registeredTrait(traitKey);
+  if (decl == nullptr) {
     return signatures;
   }
   const auto* env = specializationEnvOf(base);
@@ -159,8 +234,8 @@ auto Typechecker::traitRequirementsForLowering(Type* trait) -> std::vector<Type*
   }
   // The overloads of a name are recorded in the order its requirements are declared.
   std::unordered_map<std::string, size_t> seen;
-  for (FuncDecl* requirement : declIt->second->getRequirements()) {
-    const std::vector<Type*>* overloads = traitMethodOverloads(traitName, requirement->getName());
+  for (FuncDecl* requirement : decl->getRequirements()) {
+    const std::vector<Type*>* overloads = traitMethodOverloads(traitKey, requirement->getName());
     size_t const nth = seen[requirement->getName()]++;
     if (overloads == nullptr || nth >= overloads->size()) {
       return {};
@@ -175,10 +250,10 @@ auto Typechecker::traitCallForLowering(Type* trait, const std::string& name,
                                        const std::vector<Type*>& argTypes)
     -> std::optional<TraitCall> {
   Type* const base = pointeeOrSelf(trait);
-  std::string const traitName = traitExistentialBaseName(base->getDisplayName());
-  auto declIt = traitRegistry.find(traitName);
-  const std::vector<Type*>* overloads = traitMethodOverloads(traitName, name);
-  if (declIt == traitRegistry.end() || overloads == nullptr) {
+  std::string const traitKey = traitKeyOf(base);
+  const TraitDecl* const decl = registeredTrait(traitKey);
+  const std::vector<Type*>* overloads = traitMethodOverloads(traitKey, name);
+  if (decl == nullptr || overloads == nullptr) {
     return std::nullopt;
   }
   // The requirements named `name`, each as this trait type declares it, against the arguments.
@@ -202,7 +277,7 @@ auto Typechecker::traitCallForLowering(Type* trait, const std::string& name,
   size_t const nth = static_cast<size_t>(std::ranges::find(candidates, matched) - candidates.begin());
   size_t seen = 0;
   size_t slot = 0;
-  for (FuncDecl* requirement : declIt->second->getRequirements()) {
+  for (FuncDecl* requirement : decl->getRequirements()) {
     if (requirement->getName() == name && seen++ == nth) {
       return TraitCall{.slot = slot, .signature = matched};
     }
@@ -441,8 +516,7 @@ void Typechecker::diagnoseUnusedNonExportedClassMembers(const Class* classNode) 
   }
 }
 
-auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDecl* method) const
-    -> bool {
+auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDecl* method) -> bool {
   // Operators run from generic code too (`list<T>.sort` uses `<`), overrides through the
   // base class, and trait methods through the trait (`str()` of Display in `"${x}"`): none of
   // those calls mark the method itself.
@@ -455,7 +529,7 @@ auto Typechecker::methodIsCalledImplicitly(const Class* classNode, const FuncDec
     return true;
   }
   for (const std::string& traitName : classNode->getImplTraitNames()) {
-    if (auto it = traitMethodSignatures.find(traitName);
+    if (auto it = traitMethodSignatures.find(registeredTraitKey(traitKeyOfName(traitName)));
         it != traitMethodSignatures.end() && it->second.contains(method->getName())) {
       return true;
     }
@@ -731,6 +805,7 @@ auto Typechecker::declareClassStub(const Class* node, SymbolTable* outerScope) -
   stub->setBuiltinStringClass(node->getIdentifier() == "str" && mainFileIsPrelude());
   setGenericSignature(stub.get(), node->getGenericParamDecls());
   stub->setImplTraitNames(node->getImplTraitNames());
+  stub->setImplTraitKeys(implTraitKeysOf(node));
   Type* classTypePtr = stub.get();
   outerScope->insertType(node->getIdentifier(), std::move(stub));
   classAstByType[classTypePtr] = node;
@@ -887,6 +962,7 @@ auto Typechecker::visit(const Class* node) -> void {
 
   setGenericSignature(classTypePtr, node->getGenericParamDecls());
   classTypePtr->setImplTraitNames(node->getImplTraitNames());
+  classTypePtr->setImplTraitKeys(implTraitKeysOf(node));
   std::vector<std::vector<Type*>> implTypeArgs;
   for (const auto& typeArgExprs : node->getImplTraitTypeArgs()) {
     std::vector<Type*>& args = implTypeArgs.emplace_back();
@@ -951,18 +1027,25 @@ auto Typechecker::visit(const Class* node) -> void {
 
 auto Typechecker::declareTraitType(const TraitDecl* node) -> void {
   const std::string& traitName = node->getIdentifier();
-  const bool typeExists = scope->lookupType(traitName) != nullptr;
+  std::string const key =
+      Type::makeTraitKey(normalizeResolvedFilesystemPath(mainFilePath), traitName);
+  Type* const existing = scope->lookupType(traitName);
+  const bool typeExists = existing != nullptr;
   // registerTraitsFromImportedModule may have pre-registered stdlib traits from a cached parse;
-  // compiling that module as main uses a fresh parse — same name, not a user duplicate.
-  if (typeExists && traitRegistry.contains(traitName)) {
+  // compiling that module as main uses a fresh parse — same name, not a user duplicate. A trait
+  // of this name this module sees (the prelude's `Display`, one it imports) is a duplicate.
+  if (typeExists && (traitRegistry.contains(key) || (existing->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
+                                                     traitKeyOf(existing) != key))) {
     throw TypeCheckError(node->getNameSpan(), "Duplicate trait '{}'", traitName);
   }
-  traitRegistry[traitName] = node;
+  traitRegistry[key] = node;
+  traitDeclKeys[node] = key;
   if (typeExists) {
     return;
   }
   auto traitType = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
   traitType->setDisplayName(traitName);
+  traitType->setTraitKey(key);
   traitType->setDeclarationSpan(node->getNameSpan());
   traitType->setDeclarationFilePath(mainFilePath);
   auto traitSym = makeSymbol(traitName, traitType.get(), ValueCategory::TYPE_SYMBOL,
@@ -996,15 +1079,15 @@ auto Typechecker::declareTraitMethodSignatures(const TraitDecl* node) -> void {
     currentGenericTypes[p.name] = cacheType(std::make_unique<Type>(p.name));
   }
 
-  traitMethodSignatures[node->getIdentifier()].clear();
+  std::string const key = traitKeyOfDecl(node);
+  traitMethodSignatures[key].clear();
   Type* traitTy = scope->lookupType(node->getIdentifier());
   for (FuncDecl* req : node->getRequirements()) {
     if (req->getName() == "new") {
       throw TypeCheckError(req->getNameSpan(), "Traits cannot declare constructor 'new'");
     }
     if (traitTy != nullptr) {
-      traitMethodSignatures[node->getIdentifier()][req->getName()].push_back(
-          buildMethodFunctionType(req, traitTy));
+      traitMethodSignatures[key][req->getName()].push_back(buildMethodFunctionType(req, traitTy));
     }
   }
 }
@@ -1017,7 +1100,7 @@ auto Typechecker::declareTraitMethodSignaturesEarly(const TraitDecl* node) -> bo
     return true;
   } catch (const TypeCheckError& /*err*/) {
     traitsWithMethodSignatures.erase(node);
-    traitMethodSignatures.erase(node->getIdentifier());
+    traitMethodSignatures.erase(traitKeyOfDecl(node));
     return false;
   }
 }
@@ -1126,16 +1209,17 @@ auto Typechecker::forEachImplementedTrait(const Class* classNode, bool requireKn
     if (Value* importStub = scope->lookupImportModuleSymbol(traitName); importStub != nullptr) {
       markValueRead(importStub);
     }
-    auto trIt = traitRegistry.find(traitName);
-    if (trIt == traitRegistry.end()) {
+    // The trait the name means here: another module's trait of that name is another trait.
+    const TraitDecl* const trait = registeredTrait(traitKeyOfName(traitName));
+    if (trait == nullptr) {
       if (requireKnownTraits) {
         throw TypeCheckError(classNode->getNameSpan(), "Unknown trait '{}'", traitName);
       }
       continue;
     }
     auto savedTraitGenerics = currentGenericTypes;
-    mergeTraitImplTypeArgsIntoCurrentGenericEnv(classNode, ti, trIt->second);
-    visitTrait(trIt->second);
+    mergeTraitImplTypeArgsIntoCurrentGenericEnv(classNode, ti, trait);
+    visitTrait(trait);
     currentGenericTypes = std::move(savedTraitGenerics);
   }
 }
@@ -1204,7 +1288,8 @@ auto Typechecker::checkTraitImplementation(const Class* classNode, Type* classTy
     auto ownScope = importedTraitScopes.find(trait);
     SymbolTable* requirementScope =
         ownScope != importedTraitScopes.end() ? ownScope->second : scope;
-    std::vector<Value*>& witnesses = traitWitnesses[classType->getDisplayName() + "\n" + traitName];
+    std::vector<Value*>& witnesses =
+        traitWitnesses[classType->getDisplayName() + "\n" + traitKeyOfDecl(trait)];
     witnesses.clear();
     for (FuncDecl* req : trait->getRequirements()) {
       Type* expected = nullptr;
@@ -1294,45 +1379,47 @@ auto Typechecker::verifyTypeArgumentBounds(Type* genericType,
                                            const std::unordered_map<std::string, Type*>& subs,
                                            llvm::SMRange span) -> void {
   const auto& names = genericType->getGenericParams();
-  const auto& boundsList = genericType->getGenericParamTraitBounds();
-  for (size_t i = 0; i < names.size() && i < boundsList.size(); ++i) {
-    auto it = subs.find(names[i]);
-    if (it == subs.end() || it->second == nullptr) {
+  auto const bounds = traitBoundsOf(genericType);
+  for (const std::string& name : names) {
+    auto it = subs.find(name);
+    auto bound = bounds.find(name);
+    if (it == subs.end() || it->second == nullptr || bound == bounds.end()) {
       continue;
     }
-    for (const std::string& traitName : boundsList[i]) {
-      verifyTypeArgumentHasTrait(names[i], it->second, traitName, span);
+    for (const std::string& traitKey : bound->second) {
+      verifyTypeArgumentHasTrait(name, it->second, traitKey, span);
     }
   }
 }
 
 auto Typechecker::verifyTypeArgumentHasTrait(const std::string& paramName, Type* concrete,
-                                             const std::string& traitName, llvm::SMRange span)
+                                             const std::string& traitKey, llvm::SMRange span)
     -> void {
-  if (std::optional<std::string> problem = traitBoundProblem(paramName, concrete, traitName)) {
+  if (std::optional<std::string> problem = traitBoundProblem(paramName, concrete, traitKey)) {
     throw TypeCheckError(span, "{}", *problem);
   }
 }
 
-auto Typechecker::satisfiesTraitBound(Type* type, const std::string& traitName) -> bool {
-  return !traitBoundProblem("T", type, traitName).has_value();
+auto Typechecker::satisfiesTraitBound(Type* type, const std::string& traitKey) -> bool {
+  return !traitBoundProblem("T", type, traitKey).has_value();
 }
 
 auto Typechecker::traitBoundProblem(const std::string& paramName, Type* concrete,
-                                    const std::string& traitName) -> std::optional<std::string> {
+                                    const std::string& traitKey) -> std::optional<std::string> {
+  std::string const traitName = Type::traitKeyName(traitKey);
   if (concrete->is(BaseType::TY_PTR) && concrete->getElementType() != nullptr &&
       concrete->getElementType()->is(BaseType::TY_CLASS)) {
     concrete = concrete->getElementType();
   }
   if (concrete->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
-      traitExistentialBaseName(concrete->toString()) == traitName) {
+      Type::traitKeysMatch(traitKeyOf(concrete), traitKey)) {
     return std::nullopt; // a `Display` value satisfies `T: Display` (calls dispatch dynamically)
   }
   if (concrete->is(BaseType::TY_GENERIC)) {
     // A type parameter of the code being checked (`inner(x)` inside `outer<T: Named>`): its
     // bounds say what every instantiation has, and each instantiation is checked again with its
     // type.
-    if (genericParamHasTraitBound(concrete, traitName)) {
+    if (genericParamHasTraitBound(concrete, traitKey)) {
       return std::nullopt;
     }
     return fmt::format("Type parameter {} needs the bound `{}: {}` to be used here",
@@ -1353,17 +1440,18 @@ auto Typechecker::traitBoundProblem(const std::string& paramName, Type* concrete
                        concrete->toString(), part);
   }
   if (concrete->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
-      classDeclaresTrait(concrete, traitName)) {
+      classDeclaresTrait(concrete, traitKey)) {
     return std::nullopt;
   }
-  return fmt::format("Type {} does not implement {}, which {} requires", concrete->toString(),
-                     traitName, paramName);
+  return fmt::format("Type {} does not implement {}, which {} requires{}", concrete->toString(),
+                     traitName, paramName, otherTraitOfNameHint(concrete, traitKey));
 }
 
-auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool {
+auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitKey) -> bool {
   if (classTy == nullptr) {
     return false;
   }
+  std::string const traitName = Type::traitKeyName(traitKey);
   if (traitName == "Display" && isStdListClassType(classTy)) {
     // A list is Display when its elements can be written (`list.str()`: `[1, 2]`), as Swift's
     // Array is CustomStringConvertible.
@@ -1385,28 +1473,61 @@ auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName
   if (traitName == "Display" && classTy->is(BaseType::TY_ENUM)) {
     return enumHasText(classTy);
   }
-  // A subclass implements the traits its base classes do.
+  // A subclass implements the traits its base classes do. A trait of this name from another
+  // module is another trait.
   for (Type* cls = pointeeOrSelf(classTy); cls != nullptr; cls = cls->getClassSuperclass()) {
-    if (llvm::is_contained(templateOf(cls)->getImplTraitNames(), traitName)) {
-      return true;
+    Type* const declared = templateOf(cls);
+    for (size_t i = 0; i < declared->getImplTraitNames().size(); ++i) {
+      if (Type::traitKeysMatch(declared->implTraitKey(i), traitKey)) {
+        return true;
+      }
     }
   }
   return false;
 }
 
-auto Typechecker::genericParamHasTraitBound(Type* genericTy, const std::string& traitName) const
-    -> bool {
-  auto it = currentGenericParamTraitBounds.find(genericTy->getGenericName());
-  return it != currentGenericParamTraitBounds.end() && llvm::is_contained(it->second, traitName);
+auto Typechecker::otherTraitOfNameHint(Type* type, const std::string& traitKey) -> std::string {
+  // `B impl Codec` of module b, where module a's `Codec` is wanted: the same name is no help.
+  std::string const name = Type::traitKeyName(traitKey);
+  auto fileOf = [](const std::string& key) -> std::string {
+    std::string::size_type const nl = key.rfind('\n');
+    return nl == std::string::npos ? std::string{}
+                                   : std::filesystem::path(key.substr(0U, nl)).filename().string();
+  };
+  for (Type* cls = pointeeOrSelf(type);
+       cls != nullptr && cls->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM});
+       cls = cls->getClassSuperclass()) {
+    Type* const declared = templateOf(cls);
+    for (size_t i = 0; i < declared->getImplTraitNames().size(); ++i) {
+      std::string const implemented = declared->implTraitKey(i);
+      if (Type::traitKeyName(implemented) == name && implemented != traitKey &&
+          !fileOf(implemented).empty() && !fileOf(traitKey).empty()) {
+        return fmt::format(" ({} implements the {} of {}, a different trait from the {} of {})",
+                           pointeeOrSelf(type)->toString(), name, fileOf(implemented), name,
+                           fileOf(traitKey));
+      }
+    }
+  }
+  return "";
 }
 
-auto Typechecker::classImplementsTraitType(Type* classTy, const std::string& traitDisplayName)
+auto Typechecker::genericParamHasTraitBound(Type* genericTy, const std::string& traitKey) const
     -> bool {
-  std::string const traitName = traitExistentialBaseName(traitDisplayName);
+  auto it = currentGenericParamTraitBounds.find(genericTy->getGenericName());
+  return it != currentGenericParamTraitBounds.end() &&
+         llvm::any_of(it->second, [&traitKey](const std::string& bound) {
+           return Type::traitKeysMatch(bound, traitKey);
+         });
+}
+
+auto Typechecker::classImplementsTraitType(Type* classTy, Type* traitType) -> bool {
+  std::string const& displayName = pointeeOrSelf(traitType)->getDisplayName();
+  std::string const traitKey = traitKeyOf(traitType);
   // A specialization's own type records its `impl` type arguments; the template's are in terms
   // of its type parameters.
-  return traitName == traitDisplayName ? classDeclaresTrait(classTy, traitName)
-                                       : classTy->declaresImplOf(traitDisplayName);
+  return displayName.find('<') == std::string::npos
+             ? classDeclaresTrait(classTy, traitKey)
+             : classTy->declaresImplOf(displayName, traitKey);
 }
 
 auto Typechecker::enumHasText(Type* enumTy) -> bool {

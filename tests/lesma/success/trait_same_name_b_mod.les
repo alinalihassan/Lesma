@@ -1,0 +1,13 @@
+// Another trait named `Codec` (see trait_same_name_a_mod.les), and a class that implements it.
+export trait Codec {
+  func id() -> int
+}
+
+export class Tagged impl Codec {
+  func id() -> int {
+    return 7
+  }
+  func encode() -> str {
+    return "tagged"
+  }
+}

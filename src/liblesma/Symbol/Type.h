@@ -134,10 +134,16 @@ class Type : public DeclarationSite {
   std::string displayName;
   /** Declared generic parameter names in order (for TY_CLASS and TY_FUNCTION). */
   std::vector<std::string> genericParams;
-  /** Parallel to genericParams: trait intersection bounds per generic parameter (TY_FUNCTION). */
+  /** Parallel to genericParams: trait intersection bounds per generic parameter, as written. */
   std::vector<std::vector<std::string>> genericParamTraitBounds;
+  /** Parallel to genericParamTraitBounds: each bound's trait key (traitKeysMatch). */
+  std::vector<std::vector<std::string>> genericParamTraitBoundKeys;
   /** For TY_CLASS: explicit `impl Trait` names from the declaration. */
   std::vector<std::string> implTraitNames;
+  /** Parallel to implTraitNames: the key of each trait the class implements. */
+  std::vector<std::string> implTraitKeys;
+  /** TY_TRAIT_EXISTENTIAL: what tells this trait from another of its name (traitKeysMatch). */
+  std::string traitKey;
   /** Parallel to implTraitNames once the class is declared: each `impl`'s type arguments
    *  (`impl Store<int>`; empty for a trait without type parameters). */
   std::vector<std::vector<Type*>> implTraitTypeArgs;
@@ -275,6 +281,48 @@ public:
   auto setGenericParamTraitBounds(std::vector<std::vector<std::string>> bounds) -> void {
     genericParamTraitBounds = std::move(bounds);
   }
+  [[nodiscard]] auto getGenericParamTraitBoundKeys() const
+      -> const std::vector<std::vector<std::string>>& {
+    return genericParamTraitBoundKeys;
+  }
+  auto setGenericParamTraitBoundKeys(std::vector<std::vector<std::string>> keys) -> void {
+    genericParamTraitBoundKeys = std::move(keys);
+  }
+  [[nodiscard]] auto getImplTraitKeys() const -> const std::vector<std::string>& {
+    return implTraitKeys;
+  }
+  auto setImplTraitKeys(std::vector<std::string> keys) -> void { implTraitKeys = std::move(keys); }
+  [[nodiscard]] auto getTraitKey() const -> const std::string& { return traitKey; }
+  auto setTraitKey(std::string key) -> void { traitKey = std::move(key); }
+  /** A trait's key: the (normalized) file that declares it and its name, `<file>\n<name>`, so
+   *  traits of one name in different modules are different traits. */
+  static auto makeTraitKey(const std::string& declaringFile, const std::string& name)
+      -> std::string {
+    return declaringFile + "\n" + name;
+  }
+  /** The trait name a key ends in (without type arguments, for a key that is a display name:
+   *  `Store<int>` is `Store`). */
+  [[nodiscard]] static auto traitKeyName(const std::string& key) -> std::string {
+    std::string::size_type const nl = key.rfind('\n');
+    std::string name = nl == std::string::npos ? key : key.substr(nl + 1U);
+    return name.substr(0U, name.find('<'));
+  }
+  /** Whether two trait keys name the same trait. A key without a file (a bare name) matches any
+   *  trait of that name: the prelude's traits are named that way (no other module can declare a
+   *  trait of their names), as are traits whose declaration was not found. */
+  [[nodiscard]] static auto traitKeysMatch(const std::string& a, const std::string& b) -> bool {
+    if (a == b) {
+      return true;
+    }
+    bool const aHasFile = a.find('\n') != std::string::npos;
+    bool const bHasFile = b.find('\n') != std::string::npos;
+    return (!aHasFile || !bHasFile) && traitKeyName(a) == traitKeyName(b);
+  }
+  /** The key of the \p i-th trait of this class's `impl` list (its name when not resolved). */
+  [[nodiscard]] auto implTraitKey(size_t i) const -> std::string {
+    return i < implTraitKeys.size() && !implTraitKeys[i].empty() ? implTraitKeys[i]
+                                                                 : implTraitNames[i];
+  }
   [[nodiscard]] auto getImplTraitNames() const -> const std::vector<std::string>& {
     return implTraitNames;
   }
@@ -287,20 +335,22 @@ public:
   auto setImplTraitTypeArgs(std::vector<std::vector<Type*>> args) -> void {
     implTraitTypeArgs = std::move(args);
   }
-  /** Whether this class's `impl` list names the trait type \p traitDisplayName: `HasArea`, or
-   *  `Store<int>` (the same type arguments). A name without type arguments matches by name. */
-  [[nodiscard]] auto declaresImplOf(const std::string& traitDisplayName) const -> bool {
+  /** Whether this class's `impl` list names the trait type \p traitDisplayName with the key
+   *  \p traitKey: `HasArea`, or `Store<int>` (the same type arguments). */
+  [[nodiscard]] auto declaresImplOf(const std::string& traitDisplayName,
+                                    const std::string& traitKey) const -> bool {
     std::string::size_type const argsStart = traitDisplayName.find('<');
-    if (argsStart == std::string::npos) {
-      return std::ranges::find(implTraitNames, traitDisplayName) != implTraitNames.end();
-    }
-    for (size_t i = 0; i < implTraitNames.size() && i < implTraitTypeArgs.size(); ++i) {
-      if (implTraitTypeArgs[i].empty() ||
-          traitDisplayName.compare(0U, argsStart, implTraitNames[i]) != 0 ||
-          implTraitNames[i].size() != argsStart) {
+    for (size_t i = 0; i < implTraitNames.size(); ++i) {
+      if (!traitKeysMatch(implTraitKey(i), traitKey)) {
         continue;
       }
-      std::string spelled = implTraitNames[i] + "<";
+      if (argsStart == std::string::npos) {
+        return true;
+      }
+      if (i >= implTraitTypeArgs.size() || implTraitTypeArgs[i].empty()) {
+        continue;
+      }
+      std::string spelled = traitDisplayName.substr(0U, argsStart) + "<";
       for (size_t j = 0; j < implTraitTypeArgs[i].size(); ++j) {
         spelled += (j > 0 ? ", " : "") + implTraitTypeArgs[i][j]->toString();
       }
@@ -376,7 +426,8 @@ public:
     return rhs != nullptr && baseType == BaseType::TY_FUNCTION &&
            rhs->baseType == BaseType::TY_FUNCTION && varArgs == rhs->varArgs &&
            genericParams == rhs->genericParams &&
-           genericParamTraitBounds == rhs->genericParamTraitBounds;
+           genericParamTraitBounds == rhs->genericParamTraitBounds &&
+           genericParamTraitBoundKeys == rhs->genericParamTraitBoundKeys;
   }
 
   [[nodiscard]] auto toString() const -> std::string {
@@ -544,7 +595,10 @@ private:
     case BaseType::TY_GENERIC:
       return genericName == rhs->genericName && packSpread == rhs->packSpread;
     case BaseType::TY_TRAIT_EXISTENTIAL:
-      return displayName == rhs->displayName && !displayName.empty();
+      // Traits of one name declared in different modules are different traits.
+      return displayName == rhs->displayName && !displayName.empty() &&
+             traitKeysMatch(traitKey.empty() ? displayName : traitKey,
+                            rhs->traitKey.empty() ? rhs->displayName : rhs->traitKey);
     case BaseType::TY_TUPLE:
       return fieldsEqual(fields, rhs->fields, false, active);
     case BaseType::TY_UNION:

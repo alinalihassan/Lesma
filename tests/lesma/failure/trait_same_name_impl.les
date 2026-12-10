@@ -1,0 +1,10 @@
+// `impl Codec` means the `Codec` this module imported (module a's), whose requirement is
+// `encode`, not module b's `id`.
+from "../success/trait_same_name_a_mod.les" import Codec
+from "../success/trait_same_name_b_mod.les" import Tagged
+
+class OnlyId impl Codec {
+  func id() -> int {
+    return 1
+  }
+}

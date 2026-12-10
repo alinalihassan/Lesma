@@ -349,6 +349,9 @@ auto Typechecker::notAssignableHint(Type* from, Type* to) -> std::string {
     return fmt::format(" (a number converts on its own only when no value is lost: write `as {}`)",
                        to->toString());
   }
+  if (from != nullptr && to != nullptr && pointeeOrSelf(to)->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
+    return otherTraitOfNameHint(from, traitKeyOf(to));
+  }
   if (from == nullptr || to == nullptr || !from->is(BaseType::TY_NULL) ||
       !to->is(BaseType::TY_FUNCTION)) {
     return "";
@@ -501,8 +504,9 @@ auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObje
   for (size_t i = 0; i < argTypes.size() && i < formals.size(); ++i) {
     if (!SymbolTable::matchGenericParameter(formals[i]->type, argTypes[i], bindings,
                                             FunctionLookupKind::VALUE)) {
-      return fmt::format("argument {} ({}) is {}, expected {}", i + 1, formals[i]->name,
-                         displayedArgTypes[i], callDiagnosticTypeName(formals[i]->type));
+      return fmt::format("argument {} ({}) is {}, expected {}{}", i + 1, formals[i]->name,
+                         displayedArgTypes[i], callDiagnosticTypeName(formals[i]->type),
+                         notAssignableHint(argTypes[i], formals[i]->type));
     }
   }
   return describeUnsatisfiedBounds(fnType, bindings);
@@ -559,15 +563,15 @@ auto Typechecker::describeVariadicCallMismatch(const std::string& name, Type* fu
 auto Typechecker::describeUnsatisfiedBounds(Type* functionType,
                                             const std::unordered_map<std::string, Type*>& bindings)
     -> std::string {
-  const auto& names = functionType->getGenericParams();
-  const auto& bounds = functionType->getGenericParamTraitBounds();
-  for (size_t i = 0; i < names.size() && i < bounds.size(); ++i) {
-    auto bound = bindings.find(names[i]);
-    if (bound == bindings.end() || bound->second == nullptr) {
+  auto const bounds = traitBoundsOf(functionType);
+  for (const std::string& name : functionType->getGenericParams()) {
+    auto bound = bindings.find(name);
+    auto traits = bounds.find(name);
+    if (bound == bindings.end() || bound->second == nullptr || traits == bounds.end()) {
       continue;
     }
-    for (const std::string& trait : bounds[i]) {
-      if (std::optional<std::string> problem = traitBoundProblem(names[i], bound->second, trait)) {
+    for (const std::string& trait : traits->second) {
+      if (std::optional<std::string> problem = traitBoundProblem(name, bound->second, trait)) {
         problem->front() = llvm::toLower(problem->front()); // it follows a colon
         return *problem;
       }
