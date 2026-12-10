@@ -1,0 +1,13 @@
+// An unbounded `T` cannot be passed to a function whose `T` needs a trait: the caller must say
+// `T: Named` too.
+trait Named {
+  func name() -> str
+}
+
+func inner<T: Named>(x: T) -> str {
+  return x.name()
+}
+
+func outer<T>(x: T) -> str {
+  return inner(x)
+}

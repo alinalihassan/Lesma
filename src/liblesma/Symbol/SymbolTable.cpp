@@ -12,6 +12,7 @@
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/ScopeExit.h>
 #include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/Support/SaveAndRestore.h>
 
 #include "liblesma/Symbol/Type.h"
 #include "liblesma/Symbol/TypeUtils.h"
@@ -394,6 +395,7 @@ auto SymbolTable::rankForMatchedOverloadParam(Type* formalTy, Type* argTy) -> in
 
 thread_local SymbolTable::VariadicCall* SymbolTable::VariadicCall::active = nullptr;
 thread_local bool SymbolTable::checksThrows = false;
+thread_local const SymbolTable::TraitBoundJudge* SymbolTable::traitBoundJudge = nullptr;
 
 SymbolTable::VariadicCall::VariadicCall(std::string name, bool passesList)
     : name(std::move(name)), passesList(passesList), outer(active) {
@@ -684,10 +686,21 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
                          BaseType::TY_ENUM, BaseType::TY_TUPLE})) {
       return false;
     }
-    // A class that does not declare the trait cannot hold it either: `encode({"a": 1})` would
-    // pick `encode<T: JsonConvertible>(value: T)` with `T = dict<str, int>` over
-    // `encode(value: JsonValue)`, which takes the literal. `Display` is also answered by what a
-    // list's or dict's elements are (the typechecker decides it).
+    // A type without the trait cannot hold it either: `encode({"a": 1})` would pick
+    // `encode<T: JsonConvertible>(value: T)` with `T = dict<str, int>` over
+    // `encode(value: JsonValue)`, which takes the literal. The typechecker's answer is the one
+    // its bound check gives (a `list<Foo>` has `Display` only if `Foo` has text), so a candidate
+    // chosen here is never rejected there.
+    if (traitBoundJudge != nullptr) {
+      // Asking may look up other functions (`str()`), which are not the call being resolved.
+      llvm::SaveAndRestore<VariadicCall*> const notTheCall(VariadicCall::active, nullptr);
+      if (!llvm::all_of(bounds[i], [bound](const std::string& trait) {
+            return (*traitBoundJudge)(bound, trait);
+          })) {
+        return false;
+      }
+      continue;
+    }
     if (bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
         !llvm::all_of(bounds[i], [bound](const std::string& trait) {
           return trait == "Display" || classOrSuperclassDeclaresTrait(bound, trait);

@@ -1,0 +1,140 @@
+// A type parameter passes its bounds on: `inner(x)` inside `outer<T: Named>` (inferred or with an
+// explicit `<T>`, through `list<T>`, lambdas, generic methods and generic classes whose own
+// parameters are bounded), and a subclass has the traits of its base class.
+from "trait_bounds_forwarded_mod.les" import Labeled, bracketed, allBracketed
+
+trait Named {
+  func name() -> str
+}
+
+trait Shape {
+  func area() -> float
+}
+
+class Dog impl Named, Labeled {
+  func new() {}
+  func name() -> str {
+    return "dog"
+  }
+  func label() -> str {
+    return "a dog"
+  }
+}
+
+class Puppy : Dog {
+  func new() {
+    super.new()
+  }
+  overload func name() -> str {
+    return "puppy"
+  }
+}
+
+class Square impl Shape, Named {
+  var side: float
+
+  func new(side: float) {
+    self.side = side
+  }
+  func area() -> float {
+    return self.side * self.side
+  }
+  func name() -> str {
+    return "square"
+  }
+}
+
+func inner<T: Named>(x: T) -> str {
+  return x.name()
+}
+
+func outer<T: Named>(x: T) -> str {
+  return inner(x)
+}
+
+func outerExplicit<T: Named>(x: T) -> str {
+  return inner<T>(x)
+}
+
+func total<T: Shape>(xs: list<T>) -> float {
+  var sum = 0.0
+  for x in xs {
+    sum += x.area()
+  }
+  return sum
+}
+
+func describe<T: Shape>(xs: list<T>) -> str {
+  return "total ${total(xs)}"
+}
+
+func both<T: Shape & Named>(x: T) -> str {
+  return "${outer(x)} ${total([x])}"
+}
+
+func names<T: Named>(xs: list<T>) -> list<str> {
+  return xs.map(func(x: T) => inner(x))
+}
+
+func later<T: Named>(x: T) -> func() -> str {
+  return func() => outer(x)
+}
+
+class Registry {
+  func new() {}
+  func get<T: Named>(x: T) -> str {
+    return x.name()
+  }
+  func pass<T: Named>(x: T) -> str {
+    return self.get(x) + self.get<T>(x)
+  }
+}
+
+func viaMethod<T: Named>(r: Registry, x: T) -> str {
+  return r.pass(x)
+}
+
+class Node<T: Named> {
+  var value: T
+  var next: Node<T>?
+
+  func new(value: T, next: Node<T>?) {
+    self.value = value
+    self.next = next
+  }
+  func names() -> str {
+    let rest = self.next
+    let mine = inner(self.value)
+    if rest != null {
+      return "${mine} ${rest.names()}"
+    }
+    return mine
+  }
+  func greet<U: Named>(other: U) -> str {
+    return "${self.value.name()} meets ${outer(other)}"
+  }
+}
+
+func chain<T: Named>(a: T, b: T) -> Node<T> {
+  return Node<T>(a, Node(b, null))
+}
+
+func check(got: str, want: str) {
+  if got != want {
+    print("got '${got}', want '${want}'")
+    exit(1)
+  }
+}
+
+check(outer(Dog()), "dog")
+check(outerExplicit(Square(1.0)), "square")
+check(outer(Puppy()), "puppy")
+check(describe([Square(2.0), Square(3.0)]), "total 13")
+check(both(Square(2.0)), "square 4")
+check("${names([Dog(), Puppy()])}", "[\"dog\", \"puppy\"]")
+check(later(Square(1.0))(), "square")
+check(viaMethod(Registry(), Dog()), "dogdog")
+check(chain(Puppy(), Puppy()).names(), "puppy puppy")
+check(Node(Square(1.0), null).greet(Dog()), "square meets dog")
+check(bracketed(Puppy()), "[a dog]")
+check("${allBracketed([Dog(), Puppy()])}", "[\"[a dog]\", \"[a dog]\"]")

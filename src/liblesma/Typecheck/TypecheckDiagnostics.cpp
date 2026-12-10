@@ -455,7 +455,7 @@ auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObje
     formals.erase(formals.begin());
   }
   if (Type* element = variadicElementType(fnType)) {
-    return describeVariadicCallMismatch(candidate->getName(), formals, element, argTypes,
+    return describeVariadicCallMismatch(candidate->getName(), fnType, formals, element, argTypes,
                                         displayedArgTypes);
   }
   size_t const required = static_cast<size_t>(
@@ -475,10 +475,10 @@ auto Typechecker::describeCallMismatch(const Value* candidate, bool calledOnObje
                          displayedArgTypes[i], callDiagnosticTypeName(formals[i]->type));
     }
   }
-  return "the arguments do not satisfy its type parameters' bounds";
+  return describeUnsatisfiedBounds(fnType, bindings);
 }
 
-auto Typechecker::describeVariadicCallMismatch(const std::string& name,
+auto Typechecker::describeVariadicCallMismatch(const std::string& name, Type* functionType,
                                                const std::vector<Field*>& formals, Type* element,
                                                const std::vector<Type*>& argTypes,
                                                const std::vector<std::string>& displayedArgTypes)
@@ -522,6 +522,26 @@ auto Typechecker::describeVariadicCallMismatch(const std::string& name,
   if (element->is(BaseType::TY_GENERIC) && !bindings.contains(element->getGenericName())) {
     return fmt::format("no argument says what `{0}` is: name it (`{1}<int>(...)`)",
                        element->getGenericName(), name);
+  }
+  return describeUnsatisfiedBounds(functionType, bindings);
+}
+
+auto Typechecker::describeUnsatisfiedBounds(Type* functionType,
+                                            const std::unordered_map<std::string, Type*>& bindings)
+    -> std::string {
+  const auto& names = functionType->getGenericParams();
+  const auto& bounds = functionType->getGenericParamTraitBounds();
+  for (size_t i = 0; i < names.size() && i < bounds.size(); ++i) {
+    auto bound = bindings.find(names[i]);
+    if (bound == bindings.end() || bound->second == nullptr) {
+      continue;
+    }
+    for (const std::string& trait : bounds[i]) {
+      if (std::optional<std::string> problem = traitBoundProblem(names[i], bound->second, trait)) {
+        problem->front() = llvm::toLower(problem->front()); // it follows a colon
+        return *problem;
+      }
+    }
   }
   return "the arguments do not satisfy its type parameters' bounds";
 }

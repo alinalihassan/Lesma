@@ -1379,6 +1379,7 @@ auto Typechecker::finishGenericClassCallWithExplicitTypeArgs(const FuncCall* cal
   llvm::SMRange const span = callSite->getSpan();
   std::unordered_map<std::string, Type*> env;
   bindExplicitTypeArgs(callSite, classType, span, env, true);
+  verifyTypeArgumentBounds(templateOrSelf(classType), env, span);
   Type* specialized =
       getOrCreateSpecializedClassType(classType, getDeclaredGenericParams(classType), env);
   Value* constructor = nullptr;
@@ -1462,6 +1463,7 @@ auto Typechecker::tryFinishGenericClassCallWithInferredTypeArgs(
   std::unordered_map<std::string, Type*> env;
   inferGenericBindingsFromArgs(constructor->getType()->getFields(), 1, argTypes, env,
                                callSite->getSpan());
+  verifyTypeArgumentBounds(templateOrSelf(classType), env, callSite->getSpan());
   Type* specialized =
       getOrCreateSpecializedClassType(classType, getDeclaredGenericParams(classType), env);
   if (markConstructorSymbolRead) {
@@ -1930,6 +1932,7 @@ auto Typechecker::completeOrdinaryFuncCallTyping(const FuncCall* node, Value* ca
   }
   ExprResult out;
   if (allocatedClass != nullptr) {
+    verifyTypeArgumentBounds(templateOrSelf(allocatedClass), bindings, span);
     Type* valueType = nullptr;
     if (explicitTypeArgs) {
       valueType = substituteInType(allocatedClass, bindings);

@@ -1,0 +1,59 @@
+// A generic enum's static constructor inside a generic function that another generic function's
+// lambda calls: `Outcome<list<T>, Problem>.Err(...)` in `each<int>` is an
+// `Outcome<list<int>, Problem>`, not one with the enclosing `opt<list<int>>`'s `T?`.
+class Problem {
+  var text: str
+
+  func new(text: str) {
+    self.text = text
+  }
+}
+
+enum Outcome<T, E> {
+  Ok(T)
+  Err(E)
+}
+
+func each<T>(docs: list<str>, f: func(str) -> T) -> Outcome<list<T>, Problem> {
+  var out: list<T> = []
+  for d in docs {
+    if d == "" {
+      return Outcome<list<T>, Problem>.Err(Problem("empty"))
+    }
+    out.push(f(d))
+  }
+  return Outcome<list<T>, Problem>.Ok(out)
+}
+
+func opt<T>(docs: list<str>, f: func(list<str>) -> Outcome<T, Problem>) -> Outcome<T?, Problem> {
+  if docs.len() == 0 {
+    return Outcome<T?, Problem>.Ok(null)
+  }
+  match f(docs) {
+    Ok(v) => {
+      return Outcome<T?, Problem>.Ok(v)
+    }
+    Err(e) => {
+      return Outcome<T?, Problem>.Err(e)
+    }
+  }
+}
+
+func describe(r: Outcome<list<int>?, Problem>) -> str {
+  match r {
+    Ok(v) => {
+      return "ok ${v ?? []}"
+    }
+    Err(e) => {
+      return "err ${e.text}"
+    }
+  }
+}
+
+let lengths = func(d: list<str>) => each<int>(d, func(s: str) => s.len())
+let failed = describe(opt<list<int>>(["a", ""], lengths))
+let passed = describe(opt<list<int>>(["a", "bb"], lengths))
+if failed != "err empty" or passed != "ok [1, 2]" {
+  print("${failed} / ${passed}")
+  exit(1)
+}

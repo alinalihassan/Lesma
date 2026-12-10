@@ -502,7 +502,7 @@ auto Typechecker::declareEnumStub(const Enum* node, SymbolTable* outerScope) -> 
   stub->setDisplayName(node->getIdentifier() + makeGenericDisplaySuffix(node->getGenericParams()));
   stub->setDeclarationSpan(node->getNameSpan());
   stub->setDeclarationFilePath(mainFilePath);
-  stub->setGenericParams(node->getGenericParams());
+  setGenericSignature(stub.get(), node->getGenericParamDecls());
   Type* enumTypePtr = stub.get();
   outerScope->insertType(node->getIdentifier(), std::move(stub));
 
@@ -517,6 +517,9 @@ auto Typechecker::declareEnumStub(const Enum* node, SymbolTable* outerScope) -> 
 
 auto Typechecker::visit(const Enum* node) -> void {
   auto savedGenerics = currentGenericTypes;
+  // Its type parameters' bounds hold in its whole body (`Node<T>?` fields, methods).
+  llvm::SaveAndRestore<decltype(currentGenericParamTraitBounds)> const savedBounds(
+      currentGenericParamTraitBounds, traitBoundsOf(node->getGenericParamDecls()));
   SymbolTable* outerScope = scope;
   node->setGenericScope(enterGenericScope(node->getGenericParamDecls()));
 
@@ -568,7 +571,7 @@ auto Typechecker::visit(const Enum* node) -> void {
     throw TypeCheckError(node->getNameSpan(), "Enum not found: {}", node->getIdentifier());
   }
 
-  enumTypePtr->setGenericParams(node->getGenericParams());
+  setGenericSignature(enumTypePtr, node->getGenericParamDecls());
   SymbolTable* savedMethodInsertScope = currentMethodInsertScope;
   Type* savedEnumType = currentEnumType;
   bool const savedNominalExported = currentClassExported;
@@ -726,7 +729,7 @@ auto Typechecker::declareClassStub(const Class* node, SymbolTable* outerScope) -
   stub->setDeclarationSpan(node->getNameSpan());
   stub->setDeclarationFilePath(mainFilePath);
   stub->setBuiltinStringClass(node->getIdentifier() == "str" && mainFileIsPrelude());
-  stub->setGenericParams(node->getGenericParams());
+  setGenericSignature(stub.get(), node->getGenericParamDecls());
   stub->setImplTraitNames(node->getImplTraitNames());
   Type* classTypePtr = stub.get();
   outerScope->insertType(node->getIdentifier(), std::move(stub));
@@ -766,6 +769,9 @@ auto Typechecker::hoistTypeDeclarations(const Compound* node) -> void {
 
 auto Typechecker::visit(const Class* node) -> void {
   auto savedGenerics = currentGenericTypes;
+  // Its type parameters' bounds hold in its whole body (`Node<T>?` fields, methods).
+  llvm::SaveAndRestore<decltype(currentGenericParamTraitBounds)> const savedBounds(
+      currentGenericParamTraitBounds, traitBoundsOf(node->getGenericParamDecls()));
   SymbolTable* outerScope = scope;
   node->setGenericScope(enterGenericScope(node->getGenericParamDecls()));
 
@@ -879,7 +885,7 @@ auto Typechecker::visit(const Class* node) -> void {
     throw TypeCheckError(node->getNameSpan(), "Class not found: {}", node->getIdentifier());
   }
 
-  classTypePtr->setGenericParams(node->getGenericParams());
+  setGenericSignature(classTypePtr, node->getGenericParamDecls());
   classTypePtr->setImplTraitNames(node->getImplTraitNames());
   std::vector<std::vector<Type*>> implTypeArgs;
   for (const auto& typeArgExprs : node->getImplTraitTypeArgs()) {
@@ -1281,52 +1287,77 @@ auto Typechecker::verifyGenericTraitBounds(Value* callee,
       !callee->getType()->is(BaseType::TY_FUNCTION)) {
     return;
   }
-  Type* ft = callee->getType();
-  const auto& names = ft->getGenericParams();
-  const auto& boundsList = ft->getGenericParamTraitBounds();
-  if (boundsList.empty()) {
-    return;
-  }
+  verifyTypeArgumentBounds(callee->getType(), subs, span);
+}
+
+auto Typechecker::verifyTypeArgumentBounds(Type* genericType,
+                                           const std::unordered_map<std::string, Type*>& subs,
+                                           llvm::SMRange span) -> void {
+  const auto& names = genericType->getGenericParams();
+  const auto& boundsList = genericType->getGenericParamTraitBounds();
   for (size_t i = 0; i < names.size() && i < boundsList.size(); ++i) {
+    auto it = subs.find(names[i]);
+    if (it == subs.end() || it->second == nullptr) {
+      continue;
+    }
     for (const std::string& traitName : boundsList[i]) {
-      auto it = subs.find(names[i]);
-      if (it == subs.end() || it->second == nullptr) {
-        continue;
-      }
-      Type* concrete = it->second;
-      if (concrete->is(BaseType::TY_PTR) && concrete->getElementType() != nullptr &&
-          concrete->getElementType()->is(BaseType::TY_CLASS)) {
-        concrete = concrete->getElementType();
-      }
-      if (concrete->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
-          traitExistentialBaseName(concrete->toString()) == traitName) {
-        continue; // a `Display` value satisfies `T: Display` (calls dispatch dynamically)
-      }
-      if (traitName == "Display" &&
-          concrete->isOneOf({BaseType::TY_TUPLE, BaseType::TY_ENUM, BaseType::TY_UNION})) {
-        // Tuples, enums and unions have text (`(1, "a")`, `Circle(1.5)`, the member a union
-        // holds) when what they hold has.
-        if (isAllowedStringInterpolationExprType(concrete)) {
-          continue;
-        }
-        const char* part = concrete->is(BaseType::TY_TUPLE)  ? "element"
-                           : concrete->is(BaseType::TY_ENUM) ? "payload"
-                                                             : "member";
-        throw TypeCheckError(span,
-                             "Type {} has no text: every {} must have one (a str, number, bool, "
-                             "or a type that implements Display)",
-                             concrete->toString(), part);
-      }
-      if (!concrete->is(BaseType::TY_CLASS)) {
-        throw TypeCheckError(span, "Generic parameter {} must be a class type to satisfy trait {}",
-                             names[i], traitName);
-      }
-      if (!classDeclaresTrait(concrete, traitName)) {
-        throw TypeCheckError(span, "Type {} does not declare impl {}", concrete->toString(),
-                             traitName);
-      }
+      verifyTypeArgumentHasTrait(names[i], it->second, traitName, span);
     }
   }
+}
+
+auto Typechecker::verifyTypeArgumentHasTrait(const std::string& paramName, Type* concrete,
+                                             const std::string& traitName, llvm::SMRange span)
+    -> void {
+  if (std::optional<std::string> problem = traitBoundProblem(paramName, concrete, traitName)) {
+    throw TypeCheckError(span, "{}", *problem);
+  }
+}
+
+auto Typechecker::satisfiesTraitBound(Type* type, const std::string& traitName) -> bool {
+  return !traitBoundProblem("T", type, traitName).has_value();
+}
+
+auto Typechecker::traitBoundProblem(const std::string& paramName, Type* concrete,
+                                    const std::string& traitName) -> std::optional<std::string> {
+  if (concrete->is(BaseType::TY_PTR) && concrete->getElementType() != nullptr &&
+      concrete->getElementType()->is(BaseType::TY_CLASS)) {
+    concrete = concrete->getElementType();
+  }
+  if (concrete->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
+      traitExistentialBaseName(concrete->toString()) == traitName) {
+    return std::nullopt; // a `Display` value satisfies `T: Display` (calls dispatch dynamically)
+  }
+  if (concrete->is(BaseType::TY_GENERIC)) {
+    // A type parameter of the code being checked (`inner(x)` inside `outer<T: Named>`): its
+    // bounds say what every instantiation has, and each instantiation is checked again with its
+    // type.
+    if (genericParamHasTraitBound(concrete, traitName)) {
+      return std::nullopt;
+    }
+    return fmt::format("Type parameter {} needs the bound `{}: {}` to be used here",
+                       concrete->getGenericName(), concrete->getGenericName(), traitName);
+  }
+  if (traitName == "Display" &&
+      concrete->isOneOf({BaseType::TY_TUPLE, BaseType::TY_ENUM, BaseType::TY_UNION})) {
+    // Tuples, enums and unions have text (`(1, "a")`, `Circle(1.5)`, the member a union
+    // holds) when what they hold has.
+    if (isAllowedStringInterpolationExprType(concrete)) {
+      return std::nullopt;
+    }
+    const char* part = concrete->is(BaseType::TY_TUPLE)  ? "element"
+                       : concrete->is(BaseType::TY_ENUM) ? "payload"
+                                                         : "member";
+    return fmt::format("Type {} has no text: every {} must have one (a str, number, bool, or a "
+                       "type that implements Display)",
+                       concrete->toString(), part);
+  }
+  if (concrete->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
+      classDeclaresTrait(concrete, traitName)) {
+    return std::nullopt;
+  }
+  return fmt::format("Type {} does not implement {}, which {} requires", concrete->toString(),
+                     traitName, paramName);
 }
 
 auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool {
@@ -1354,7 +1385,19 @@ auto Typechecker::classDeclaresTrait(Type* classTy, const std::string& traitName
   if (traitName == "Display" && classTy->is(BaseType::TY_ENUM)) {
     return enumHasText(classTy);
   }
-  return llvm::is_contained(templateOf(classTy)->getImplTraitNames(), traitName);
+  // A subclass implements the traits its base classes do.
+  for (Type* cls = pointeeOrSelf(classTy); cls != nullptr; cls = cls->getClassSuperclass()) {
+    if (llvm::is_contained(templateOf(cls)->getImplTraitNames(), traitName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+auto Typechecker::genericParamHasTraitBound(Type* genericTy, const std::string& traitName) const
+    -> bool {
+  auto it = currentGenericParamTraitBounds.find(genericTy->getGenericName());
+  return it != currentGenericParamTraitBounds.end() && llvm::is_contained(it->second, traitName);
 }
 
 auto Typechecker::classImplementsTraitType(Type* classTy, const std::string& traitDisplayName)

@@ -360,12 +360,49 @@ for v in parseAll<Version>(["1.2", "bad", "3.4"]) {
 }
 ```
 
-Only classes implement traits, so a bounded parameter accepts only classes. Passing a class that
-does not declare the trait is reported at the call:
+A bounded type parameter can be passed on to other generic code that needs the same trait, and a
+generic class can bound its own parameters, which its methods then rely on:
+
+```les
+trait Named {
+  func name() -> str
+}
+
+class Dog impl Named {
+  func name() -> str {
+    return "Rex"
+  }
+}
+
+func greeting<T: Named>(x: T) -> str {
+  return "Hello, ${x.name()}"
+}
+
+func greetAll<T: Named>(xs: list<T>) -> list<str> {
+  return xs.map(func(x: T) => greeting(x))
+}
+
+class Pack<T: Named> {
+  var members: list<T>
+
+  func roll() -> str {
+    return ", ".join(greetAll(self.members))
+  }
+}
+
+print(Pack([Dog(), Dog()]).roll())
+```
+
+Only classes implement traits, so a bounded parameter accepts only classes (and a subclass of one
+that implements the trait). Anything else is reported where the type is given, at a call or in a
+type such as `Pack<int>`:
 
 ```text
-Error: Type Dog does not declare impl Named
+Error: Type int does not implement Named, which T requires
 ```
+
+A type parameter passed on needs the bound itself: inside `func f<T>(x: T)`, `greeting(x)` is an
+error that asks for `T: Named`.
 
 ## Built-in traits
 
