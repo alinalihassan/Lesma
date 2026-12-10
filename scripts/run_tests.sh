@@ -56,9 +56,9 @@ LESMA_TEST_FILTER="${LESMA_TEST_FILTER:-}"
 [ "${LESMA_TEST_RELEASE:-0}" = 1 ] || LESMA_TEST_RELEASE=0
 
 # LESMA_TEST_WASM=1 tests the WebAssembly target instead of the host: every test is built with
-# `lesma compile --target wasm` and the module run in Node (tools/wasm/run.mjs; Node 24+ for
-# 64-bit memories). Tests named in tests/lesma/wasm-skip.txt need what a WebAssembly module does
-# not have (threads, a file system) and are skipped.
+# `lesma compile --target wasm` and the module run in Node (tools/wasm/run.mjs; Node 20+). Tests
+# named in tests/lesma/wasm-skip.txt need what a WebAssembly module does not have (sockets,
+# processes) and are skipped.
 [ "${LESMA_TEST_WASM:-0}" = 1 ] || LESMA_TEST_WASM=0
 LESMA_TEST_WASM_SKIP=" $(sed -e 's/#.*//' "${REPO_ROOT}/tests/lesma/wasm-skip.txt" 2>/dev/null | tr '\n' ' ') "
 

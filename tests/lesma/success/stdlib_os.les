@@ -51,7 +51,7 @@ if os.shell("exit 4") != 4 or os.shell("true") != 0 {
   exit(10)
 }
 let platform = os.platform()
-if platform != "macos" and platform != "linux" {
+if platform != "macos" and platform != "linux" and platform != "wasm" {
   exit(11)
 }
 if os.arch().len() == 0 or os.hostname().len() == 0 or os.cpuCount() < 1 or os.pid() <= 0 {

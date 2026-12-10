@@ -12,20 +12,6 @@ type WorkerMessage =
   | { id: number; type: 'unavailable'; reason: string }
 
 /**
- * Programs are built for 64-bit WebAssembly memories (`lesma compile --target wasm`), which
- * Safari does not have yet.
- */
-function supportsPrograms(): boolean {
-  try {
-    // `address: 'i64'` is rejected (or ignored: the buffer check) where memory64 is missing.
-    const memory = new WebAssembly.Memory({ initial: 1n, address: 'i64' } as unknown as WebAssembly.MemoryDescriptor)
-    return memory.buffer.byteLength === 65536
-  } catch {
-    return false
-  }
-}
-
-/**
  * Compiles and runs the workspace in the page: the compiler (LLVM included) is a WebAssembly
  * module in a worker (`public/lesma/playground-worker.mjs`), and so is the program it produces.
  * No server is involved.
@@ -39,11 +25,6 @@ export class LocalClient implements IAPIClient {
     options?: RunRequestOptions,
     onEvent?: RunEventListener,
   ): Promise<RunResponse> {
-    if (!supportsPrograms()) {
-      throw new Error(
-        'This browser cannot run Lesma programs: they need 64-bit WebAssembly memories (Chrome or Edge 133+, Firefox 134+).',
-      )
-    }
     const worker = this.worker ?? this.start()
     const id = this.nextId++
     const events: EvalEvent[] = []
@@ -104,7 +85,7 @@ export class LocalClient implements IAPIClient {
    * cache), so the first run is as quick as the following ones. Does nothing once a worker is up.
    */
   warmUp(): void {
-    if (this.worker !== null || typeof Worker === 'undefined' || !supportsPrograms()) {
+    if (this.worker !== null || typeof Worker === 'undefined') {
       return
     }
     this.start().postMessage({ type: 'warm' })

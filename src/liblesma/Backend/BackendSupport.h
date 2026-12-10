@@ -32,7 +32,7 @@ namespace backend {
 
 enum class TargetPlatform : std::uint8_t { Host, Wasm };
 
-static constexpr const char* WASM_TARGET_TRIPLE = "wasm64-unknown-emscripten";
+static constexpr const char* WASM_TARGET_TRIPLE = "wasm32-unknown-emscripten";
 static constexpr std::string_view STDLIB_OBJECT_DIR = "stdlib-objects";
 
 // Target & build environment

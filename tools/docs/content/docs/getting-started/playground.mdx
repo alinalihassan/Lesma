@@ -34,9 +34,9 @@ next to it opens the example in the playground, to change it.
 
 | | In the playground |
 | --- | --- |
-| Browser | Chrome or Edge 133+, or Firefox 134+. Safari cannot run the programs yet: they use 64-bit WebAssembly memories. |
 | Threads | There is one thread, so [tasks](/docs/guides/threads) take turns instead of running in parallel. |
-| Files | Files live in memory and are gone when you reload the page. |
+| Files | Files and directories live in memory and are gone when you reload the page. |
+| HTTP | [`requests`](/docs/guides/requests) works with servers that let the page read their responses (CORS). |
 | Input | `input()` sees the end of input: there is no way to type into a running program. |
 | Time limit | A program that runs longer than 30 seconds is stopped. |
 | C libraries | Only the C standard library can be called through [`func extern`](/docs/language/ffi). |

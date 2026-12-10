@@ -48,8 +48,15 @@ if os == OS.MacOS {
 if isUnix != (os == OS.MacOS or os == OS.Linux) {
   exit(5)
 }
-if (os == OS.Wasm) != (platform.arch == Arch.Wasm64) {
+if (os == OS.Wasm) != (platform.arch == Arch.Wasm32) {
   exit(6)
+}
+// Pointers are 4 bytes on WebAssembly, 8 elsewhere; a raw pointer read agrees.
+if (os == OS.Wasm) != (platform.pointerSize == 4) {
+  exit(8)
+}
+if platform.pointerSize != 4 and platform.pointerSize != 8 {
+  exit(9)
 }
 if checked != 2 {
   exit(7)

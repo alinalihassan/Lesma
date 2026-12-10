@@ -139,3 +139,8 @@ and `download`, with URLs relative to its base.
 ## Limitations
 
 - Requests are synchronous: each call waits for its response.
+- In a [WebAssembly](/docs/tooling/webassembly#what-works) build there is no libcurl: the host sends
+  the request. Under Node that is `fetch`, with everything above. In a browser it is the browser,
+  which only lets a page read responses from servers that allow it (CORS), follows redirects
+  itself, keeps cookies itself, always checks certificates and leaves out headers a page may not
+  set, such as `User-Agent`.

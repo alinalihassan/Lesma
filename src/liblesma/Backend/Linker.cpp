@@ -480,11 +480,12 @@ auto linkWasmExecutable(const LinkRequest& req) -> void {
   std::string const libraryPath = "-L" + runtime;
   std::string const hostImports =
       "--allow-undefined-file=" + (std::filesystem::path(runtime) / "host-imports.txt").string();
-  std::vector<const char*> args{"wasm-ld",           "-mwasm64",
+  // A 32-bit memory grows to its 4 GiB limit.
+  std::vector<const char*> args{"wasm-ld",           "-mwasm32",
                                 "-o",                req.output.c_str(),
                                 "--fatal-warnings",  "-z",
                                 "stack-size=8388608", "--stack-first",
-                                "--initial-memory=33554432", "--max-memory=17179869184",
+                                "--initial-memory=33554432", "--max-memory=4294967296",
                                 crt1.c_str()};
   if (!req.emitDebugInfo) {
     args.push_back("--strip-debug");
@@ -595,10 +596,11 @@ auto adaptExternsToWasmLibraries(llvm::Module& mod) -> void {
             declaredType->getNumParams() + (declaredType->isVarArg() ? 1U : 0U)) {
       continue;
     }
+    // A pointer is a pointer whatever the width of the memory: only integers are converted.
     auto cType = [&ctx](llvm::wasm::ValType wasmType, llvm::Type* declaredAs) -> llvm::Type* {
       switch (wasmType) {
       case llvm::wasm::ValType::I32:
-        return llvm::Type::getInt32Ty(ctx);
+        return declaredAs->isPointerTy() ? declaredAs : llvm::Type::getInt32Ty(ctx);
       case llvm::wasm::ValType::I64:
         return declaredAs->isPointerTy() ? declaredAs : llvm::Type::getInt64Ty(ctx);
       case llvm::wasm::ValType::F32:
@@ -676,8 +678,13 @@ auto adaptExternsToWasmLibraries(llvm::Module& mod) -> void {
     declared->setName("");
     auto* cFunction = llvm::Function::Create(llvm::FunctionType::get(returns, params, false),
                                              llvm::GlobalValue::ExternalLinkage, name, mod);
+    // One wrapper per declared signature: modules may declare a C function differently
+    // (`memcmp` returning `int` in one, `int32` in another), and every wrapper is linkonce_odr.
+    std::string wrapperName = "__lesma_c." + name;
+    llvm::raw_string_ostream signatureText(wrapperName);
+    declaredType->print(signatureText);
     auto* wrapper = llvm::Function::Create(declaredType, llvm::GlobalValue::LinkOnceODRLinkage,
-                                           "__lesma_c." + name, mod);
+                                           wrapperName, mod);
     wrapper->setVisibility(llvm::GlobalValue::HiddenVisibility);
     wrapper->addFnAttr(llvm::Attribute::AlwaysInline);
     llvm::IRBuilder<> body(llvm::BasicBlock::Create(ctx, "entry", wrapper));

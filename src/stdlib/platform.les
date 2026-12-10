@@ -26,7 +26,7 @@ export enum OS {
 export enum Arch {
   Arm64
   X86_64
-  Wasm64
+  Wasm32
 }
 
 /** The operating system the program is compiled for (`OS.Wasm` for WebAssembly modules). */
@@ -37,3 +37,9 @@ export let arch: Arch = Arch.Arm64
 
 /** Whether the target is a Unix (macOS or Linux). */
 export let isUnix: bool = true
+
+/**
+ * The size of a pointer in bytes: 8 on 64-bit targets, 4 on WebAssembly. C's `long` and `size_t`
+ * have the same size, which is what lays out the C structs a program reads through raw pointers.
+ */
+export let pointerSize: int = 8

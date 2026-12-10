@@ -9,7 +9,7 @@ description: |
 that fails [throws](/docs/language/errors) an **`IoError`**, so every call that touches the disk
 is written with `try`.
 
-```les native
+```les
 import fs
 
 let config = fs.join("build", "out", "config.txt")
@@ -90,7 +90,7 @@ try fs.remove("blob.bin")
 missing parents too and has nothing to do when the directory is there. `listDir(path)` gives the
 names in a directory, sorted, without `"."` and `".."`; `walk(dir)` every file below it.
 
-```les native
+```les
 import fs
 
 try fs.mkdirs("cache")

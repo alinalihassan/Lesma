@@ -10,6 +10,8 @@ func extern __lesma_argc() -> int
 
 func extern __lesma_argv() -> *int8
 
+func extern __lesma_arg(index: int) -> cstr
+
 func extern getenv(name: cstr) -> *int8
 
 func extern setenv(name: cstr, value: cstr, overwrite: int32) -> int32
@@ -117,11 +119,9 @@ func unameField(index: int) -> str {
 export func args() -> list<str> {
   var out: list<str> = []
   let n = __lesma_argc()
-  let argv = __lesma_argv() as int
   var i: int = 1
   while i < n {
-    let slot = (argv + i * 8) as *int
-    out.push(str(*slot as cstr))
+    out.push(str(__lesma_arg(i)))
     i += 1
   }
   return out
@@ -135,7 +135,7 @@ export func program() -> str {
   if __lesma_argc() < 1 {
     return ""
   }
-  return str(*(__lesma_argv() as *int) as cstr)
+  return str(__lesma_arg(0))
 }
 
 /**
@@ -344,9 +344,12 @@ export func quote(arg: str) -> str {
   return "'" + arg.replace("'", "'\\''") + "'"
 }
 
-// popen/system report a wait status: the exit code is its second byte.
+// popen/system report a wait status: the exit code is its second byte. -1: no command was started.
 func exitCode(status: int32) -> int {
   let s = status as int
+  if s < 0 {
+    return -1
+  }
   if s & 127 != 0 {
     // Killed by a signal: report 128 + signal, as shells do.
     return 128 + (s & 127)
@@ -394,7 +397,7 @@ export func run(argv: str...) -> ProcessResult {
 /**
  * Runs a shell command with this program's standard input and output, and waits for it.
  *
- * @returns The command's exit code.
+ * @returns The command's exit code; -1 when the command could not be started.
  */
 export func shell(command: str) -> int {
   return exitCode(system(command.cstr()))

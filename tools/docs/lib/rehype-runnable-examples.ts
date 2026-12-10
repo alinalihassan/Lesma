@@ -3,9 +3,7 @@
  * wrapped in `<RunnableExample code="...">` (app/components/runnable-example.tsx), which adds a
  * Run button that compiles and runs the program in the page. A block marked ```les nocheck is
  * not a program on its own (one file of several, code that is wrong on purpose) and is left as
- * plain code; `scripts/check-examples.py` skips those too. A block marked ```les native is a
- * program that needs what only native programs have (directories): it gets no Run button either,
- * and the native check still runs it.
+ * plain code; `scripts/check-examples.py` skips those too.
  *
  * A rehype plugin that runs before the highlighter, not a remark one: the Markdown that readers
  * copy and that `llms.txt` serves is taken from the remark tree and must stay plain code.
@@ -20,7 +18,7 @@ type Node = {
   [key: string]: unknown
 }
 
-const SKIP = /\b(?:nocheck|native)\b/
+const SKIP = /\bnocheck\b/
 const LANGUAGES = ['language-les', 'language-lesma']
 
 const text = (node: Node): string => node.value ?? (node.children ?? []).map(text).join('')
