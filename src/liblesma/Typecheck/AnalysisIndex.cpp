@@ -453,7 +453,9 @@ auto AnalysisIndexBuilder::expression(const Expression* expr) -> void {
     expression(binary->getRight());
   } else if (auto const* subscript = llvm::dyn_cast<SubscriptOp>(expr)) {
     expression(subscript->getLeft());
-    expression(subscript->getIndex());
+    for (Expression* index : subscript->getIndices()) {
+      expression(index);
+    }
   } else if (auto const* callExpr = llvm::dyn_cast<CallExpr>(expr)) {
     expression(callExpr->getCallee());
     expressions(callExpr->getArguments());
@@ -570,6 +572,11 @@ auto AnalysisIndexBuilder::statement(const Statement* stmt, bool inClass) -> voi
               : std::nullopt);
     }
     for (FuncDecl* method : enumNode->getMethods()) {
+      statement(method, true);
+    }
+  } else if (auto const* extension = llvm::dyn_cast<Extension>(stmt)) {
+    typeExpr(extension->getTarget());
+    for (FuncDecl* method : extension->getMethods()) {
       statement(method, true);
     }
   } else if (auto const* importNode = llvm::dyn_cast<Import>(stmt)) {

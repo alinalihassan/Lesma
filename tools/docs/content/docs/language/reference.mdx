@@ -38,7 +38,7 @@ These words are reserved and cannot be used as names.
 
 `@` starts a [decorator](/docs/language/decorators) (`@deprecated`, `@mustUse`, `@inline`, `@noinline`, `@derive`, or a function of yours) above a function, method, class or enum.
 
-The built-in type names in the next section are keywords too. `self`, `new`, `str`, `list` and `dict` are not keywords: `self` is the receiver inside methods, `new` is the name of a constructor, and the others are classes from the prelude.
+The built-in type names in the next section are keywords too. `self`, `new`, `extension`, `str`, `list` and `dict` are not keywords: `self` is the receiver inside methods, `new` is the name of a constructor, `extension` starts an [extension](/docs/language/types#adding-methods-with-extension) only where a declaration does (so it can still name a variable or a function), and the others are classes from the prelude.
 
 ## Built-in types
 
@@ -64,7 +64,7 @@ From the tightest binding to the loosest. Operators on one row group left to rig
 
 | Operators | Meaning |
 | --- | --- |
-| `x.y` `f(x)` `x[i]` | member access, call, index |
+| `x.y` `f(x)` `x[i]` `x[i, j]` `x[a:b:c]` | member access, call, index, slice |
 | `-x` `!x` `~x` `*p` `&x` `await t` | negate, logical not, bitwise complement, dereference, address of, await |
 | `as` | conversion |
 | `**` | power |
@@ -115,6 +115,7 @@ These names are available in every file without an import. They are defined in t
 | `random(a, b)` | a pseudorandom integer between `a` and `b`, inclusive | [Random, Time and Sleep](/docs/guides/random-time-and-sleep) |
 | `chr(byte)`, `ord(text)` | the one-byte string for a byte value, and back | [Strings](/docs/guides/strings) |
 | `str` | text, and binary data | [Strings](/docs/guides/strings) |
+| `Slice` | what `start:end:step` in brackets makes; `operator [](range: Slice)` takes it | [Classes](/docs/language/classes#indexing) |
 | `list<T>`, `dict<K, V>` | collections | [Collections](/docs/guides/collections) |
 | `file` | read, write and delete files | [Working with Files](/docs/guides/working-with-files) |
 | `Error` | trait for the errors functions throw (`message()`) | [Errors](/docs/language/errors) |
@@ -158,6 +159,7 @@ A quoted path is relative to the importing file; a bare name is a standard libra
 | `func name<A..., R>(f: func(A...) -> R)` | a generic function over any parameters ([packs](/docs/language/traits-generics#packs)) |
 | `func extern name(p: T) -> R` | a C function |
 | `class Name { ... }` | a class |
+| `extension int { func f() ... }` | methods of a number type or `bool` ([extensions](/docs/language/types#adding-methods-with-extension)) |
 | `enum Name { ... }` | an enum |
 | `trait Name { ... }` | a trait |
 | `type Name = T` | a type alias |

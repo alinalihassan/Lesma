@@ -686,6 +686,17 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
       }
       continue;
     }
+    // Numbers and `bool` are `Display` (their text) and have no other trait.
+    bool const builtinValue = bound->isOneOf(
+        {BaseType::TY_INT, BaseType::TY_FLOAT, BaseType::TY_FLOAT32, BaseType::TY_BOOL});
+    if (builtinValue) {
+      if (!llvm::all_of(bounds[i], [](const std::string& trait) {
+            return Type::traitKeyName(trait) == "Display";
+          })) {
+        return false;
+      }
+      continue;
+    }
     if (!bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_TRAIT_EXISTENTIAL, BaseType::TY_GENERIC,
                          BaseType::TY_ENUM, BaseType::TY_TUPLE})) {
       return false;

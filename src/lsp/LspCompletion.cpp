@@ -24,6 +24,7 @@
 #include "liblesma/Driver/Driver.h"
 #include "liblesma/Symbol/TypeUtils.h"
 #include "liblesma/Symbol/Value.h"
+#include "liblesma/Typecheck/Typechecker.h"
 
 namespace lesma::lsp_srv {
 namespace {
@@ -564,6 +565,25 @@ class CompletionBuilder {
     }
   }
 
+  /** A number's or `bool`'s methods: those of the extensions this file sees, and `str()`, which
+   *  every one has (see Typechecker::visitDotOp). */
+  void appendExtensionMethods(Type* builtinType, bool completingOnTypeName) {
+    if (result.checker == nullptr) {
+      return;
+    }
+    bool hasStr = false;
+    for (Value* method : result.checker->builtinTypeMethods(builtinType)) {
+      if (method->isStaticMethod() == completingOnTypeName) {
+        hasStr = hasStr || method->getName() == "str";
+        candidates.add(method->getName(), Kind::Method, symbolDetail(method, root),
+                       documentationCommentAboveDeclaration(result, method, view));
+      }
+    }
+    if (!completingOnTypeName && !hasStr) {
+      candidates.add("str", Kind::Method, "str() -> str");
+    }
+  }
+
   /** `__buffer<T>` (TY_ARRAY): same dot-call surface as `list<T>` in codegen
    * (`callListMethodByName`). */
   void appendBuiltinBufferListMethods(Type* bufferType) {
@@ -739,6 +759,10 @@ public:
     }
     if (baseType->is(BaseType::TY_ARRAY)) {
       appendBuiltinBufferListMethods(baseType);
+      return;
+    }
+    if (Typechecker::isExtensibleBuiltinType(baseType)) {
+      appendExtensionMethods(baseType, completingOnTypeName);
       return;
     }
     bool const isClass = baseType->is(BaseType::TY_CLASS);

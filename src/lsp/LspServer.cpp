@@ -1722,6 +1722,17 @@ auto collectDocumentSymbols(AnalysisResult& result) -> std::vector<::lsp::Docume
                                               funcDeclFullSpan(method), method->getIsStatic()));
       }
       symbols.push_back(std::move(symbol));
+    } else if (auto* extension = llvm::dyn_cast_if_present<Extension>(stmt)) {
+      // `extension int { ... }`: its methods under the type's name.
+      ::lsp::DocumentSymbol symbol =
+          symbolFor("extension " + extension->getTarget()->getName(), ::lsp::SymbolKind::Namespace,
+                    extension->getSpan(), extension->getTarget()->getSpan());
+      symbol.children.emplace();
+      for (FuncDecl* method : extension->getMethods()) {
+        symbol.children->push_back(funcSymbol(method, ::lsp::SymbolKind::Method,
+                                              funcDeclFullSpan(method), method->getIsStatic()));
+      }
+      symbols.push_back(std::move(symbol));
     }
   }
   return symbols;

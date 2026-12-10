@@ -884,6 +884,10 @@ auto Parser::parseTerm() -> std::unique_ptr<Expression> {
   case TokenType::SUPER:
     return std::make_unique<SuperExpr>(advance()->span);
   default:
+    // `int.parse(text)`: a static method of a built-in type (`extension int { static func ... }`).
+    if (checkBuiltinType(0) && check(TokenType::DOT, 1)) {
+      return parseTypePrimary();
+    }
     error(peek(), fmt::format("Unknown literal: {}", peek()->lexeme));
   }
 
@@ -1014,18 +1018,69 @@ auto Parser::parsePostfix() -> std::unique_ptr<Expression> {
       continue;
     }
     if (advanceIfMatchAny<TokenType::LEFT_SQUARE>()) {
-      skipNewlines();
-      auto index = parseExpression();
+      std::vector<std::unique_ptr<Expression>> indices;
+      parseCommaList(TokenType::RIGHT_SQUARE, [&] { indices.push_back(parseSubscriptIndex()); });
       skipNewlines();
       auto* end = consume(TokenType::RIGHT_SQUARE, "Expected ']' after subscript index");
+      if (indices.empty()) {
+        error(end, "Expected an index between '[' and ']'");
+      }
       left = std::make_unique<SubscriptOp>(llvm::SMRange{left->getStart(), end->getEnd()},
-                                           std::move(left), std::move(index));
+                                           std::move(left), std::move(indices));
       continue;
     }
     break;
   }
 
   return left;
+}
+
+auto Parser::parseSubscriptIndex() -> std::unique_ptr<Expression> {
+  skipNewlines();
+  llvm::SMLoc const start = peek()->getStart();
+  auto atPartEnd = [this] {
+    return checkAny<TokenType::COLON, TokenType::COMMA, TokenType::RIGHT_SQUARE,
+                    TokenType::NEWLINE>();
+  };
+  std::unique_ptr<Expression> first;
+  if (!check(TokenType::COLON)) {
+    first = parseExpression();
+    skipNewlines();
+    if (!check(TokenType::COLON)) {
+      return first;
+    }
+  }
+  // `start:end:step`, each part optional: `__slice(start, end, step)` with `null` for a part
+  // left out.
+  std::vector<std::unique_ptr<Expression>> parts;
+  parts.push_back(std::move(first));
+  llvm::SMLoc end = previous()->getEnd();
+  for (int separator = 0; separator < 2 && check(TokenType::COLON); ++separator) {
+    end = advance()->getEnd();
+    skipNewlines();
+    std::unique_ptr<Expression> part;
+    if (!atPartEnd()) {
+      part = parseExpression();
+      end = part->getEnd();
+      skipNewlines();
+    }
+    parts.push_back(std::move(part));
+  }
+  if (check(TokenType::COLON)) {
+    error(peek(), "A slice has at most three parts: `start:end:step`");
+  }
+  parts.resize(3);
+  llvm::SMRange const span{start, end};
+  for (auto& part : parts) {
+    if (part == nullptr) {
+      part = std::make_unique<Literal>(llvm::SMRange{end, end}, "null", TokenType::NIL);
+    }
+  }
+  auto call =
+      std::make_unique<FuncCall>(span, std::string{SLICE_FUNCTION},
+                                 std::vector<std::unique_ptr<TypeExpr>>{}, std::move(parts));
+  call->markSliceSyntax();
+  return call;
 }
 
 auto Parser::parseUnary() -> std::unique_ptr<Expression> {
@@ -1698,7 +1753,7 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
 
   if ((checkAny<TokenType::FUNC, TokenType::IMPORT, TokenType::CLASS, TokenType::ENUM,
                 TokenType::TYPE, TokenType::TRAIT, TokenType::EXPORT>() ||
-       atFunctionDeclaration()) &&
+       atFunctionDeclaration() || atExtensionDeclaration()) &&
       !isTopLevel) {
     error(peek(), "Statement not allowed inside a block");
   }
@@ -1730,6 +1785,11 @@ auto Parser::parseStatement(bool isTopLevel) -> std::unique_ptr<Statement> {
     return parseEnum();
   case TokenType::EXPORT:
     return parseExport();
+  case TokenType::IDENTIFIER:
+    if (atExtensionDeclaration()) {
+      return parseExtension();
+    }
+    break;
   case TokenType::LET:
   case TokenType::VAR:
     return parseLocalVarDecl();
@@ -1973,9 +2033,10 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     loc.Start = decorators.front().span.Start;
   }
   // The class or enum the function is a method of (the body below is parsed outside it).
-  std::string const ownerType = inClass || inEnum ? enclosingTypeName : std::string{};
-  if (methodIsStatic && !inClass && !inEnum) {
-    error(peek(), "`static func` is only allowed inside class or enum bodies");
+  std::string const ownerType =
+      inClass || inEnum || inExtension ? enclosingTypeName : std::string{};
+  if (methodIsStatic && !inClass && !inEnum && !inExtension) {
+    error(peek(), "`static func` is only allowed inside class, enum or extension bodies");
   }
   bool const asyncFunc = advanceIfMatchAny<TokenType::ASYNC>();
   consume(TokenType::FUNC);
@@ -2001,8 +2062,8 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     error(previous(), "An extern function cannot be `async`");
     return nullptr;
   }
-  if (externFunc && (inClass || inEnum)) {
-    error(previous(), "Extern functions are not allowed in class or enum definitions.");
+  if (externFunc && (inClass || inEnum || inExtension)) {
+    error(previous(), "Extern functions are not allowed in class, enum or extension definitions.");
   }
   if (externFunc && !decorators.empty()) {
     error(decorators.front().span, "An extern function takes no decorators");
@@ -2145,11 +2206,14 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     // and class-only rules (operators, `static`) apply again only after the body.
     bool const savedInClass = inClass;
     bool const savedInEnum = inEnum;
+    bool const savedInExtension = inExtension;
     inClass = false;
     inEnum = false;
-    llvm::scope_exit restoreMemberContext([this, savedInClass, savedInEnum] {
+    inExtension = false;
+    llvm::scope_exit restoreMemberContext([this, savedInClass, savedInEnum, savedInExtension] {
       inClass = savedInClass;
       inEnum = savedInEnum;
+      inExtension = savedInExtension;
     });
     bool const enclosingAsyncBody = inAsyncBody;
     bool const enclosingAsyncReturnsValue = asyncBodyReturnsValue;
@@ -2232,6 +2296,13 @@ auto Parser::parseFunctionDeclaration(bool methodIsPrivate, bool declaresInherit
     registerTest(*test, *decl, asyncFunc, throwing);
   }
   return decl;
+}
+
+auto Parser::atExtensionDeclaration() -> bool {
+  // `extension` is a keyword only here, so `fs.extension(path)` and a variable of that name
+  // keep working: the word, then the type it extends.
+  return check(TokenType::IDENTIFIER) && peek()->lexeme == EXTENSION_KEYWORD &&
+         (checkBuiltinType(1) || check(TokenType::IDENTIFIER, 1));
 }
 
 auto Parser::atFunctionDeclaration() -> bool {
@@ -2374,14 +2445,14 @@ auto Parser::parseExport() -> std::unique_ptr<Statement> {
   skipNewlines();
 
   // `export Name, Other as Alias`: names already in scope.
-  if (check(TokenType::IDENTIFIER) && !atFunctionDeclaration()) {
+  if (check(TokenType::IDENTIFIER) && !atFunctionDeclaration() && !atExtensionDeclaration()) {
     return parseReExport(exportToken);
   }
   if (!checkAny<TokenType::FUNC, TokenType::CLASS, TokenType::ENUM, TokenType::TRAIT,
                 TokenType::TYPE, TokenType::LET, TokenType::VAR>() &&
-      !atFunctionDeclaration()) {
-    error(peek(), "Can only export functions, classes, enums, traits, type aliases, variables, "
-                  "and names already in scope (`export Name`)");
+      !atFunctionDeclaration() && !atExtensionDeclaration()) {
+    error(peek(), "Can only export functions, classes, enums, extensions, traits, type "
+                  "aliases, variables, and names already in scope (`export Name`)");
   }
 
   if (!pendingDecorators.empty() &&
@@ -2810,6 +2881,63 @@ auto Parser::parseEnum() -> std::unique_ptr<Statement> {
   declaration->setDeclarationStart(declarationStart);
   declaration->setAttributes(std::move(attributes));
   return declaration;
+}
+
+auto Parser::parseExtension() -> std::unique_ptr<Statement> {
+  if (!pendingDecorators.empty()) {
+    error(pendingDecorators.front().span, "An extension takes no decorators");
+  }
+  auto loc = advance()->span; // `extension`
+  std::unique_ptr<TypeExpr> target = parseType();
+  enclosingTypeName = target->getName();
+  skipNewlines();
+  consume(TokenType::LEFT_BRACE);
+
+  std::vector<std::unique_ptr<FuncDecl>> methods;
+  bool const extensionExported = isExported;
+  inExtension = true;
+  while (!checkAny<TokenType::RIGHT_BRACE, TokenType::EOF_TOKEN>()) {
+    try {
+      if (advanceIfMatchAny<TokenType::NEWLINE>()) {
+        continue;
+      }
+      std::vector<Decorator> memberDecorators = parseDecorators();
+      bool memberPrivate = false;
+      bool memberStatic = false;
+      while (checkAny<TokenType::PRIVATE, TokenType::STATIC>()) {
+        bool& flag = check(TokenType::PRIVATE) ? memberPrivate : memberStatic;
+        if (flag) {
+          error(peek(), fmt::format("Duplicate `{}`", peek()->lexeme));
+        }
+        advance();
+        flag = true;
+      }
+      if (memberPrivate) {
+        error(previous(), "An extension's methods are not `private`: a helper they share is a "
+                          "function of the module");
+      }
+      if (!atFunctionDeclaration()) {
+        error(peek(), "Expected a method in an extension");
+      }
+      // Its methods are exported with the block, not one by one.
+      bool const savedExported = isExported;
+      isExported = false;
+      llvm::scope_exit restoreExported([this, savedExported] { isExported = savedExported; });
+      pendingDecorators = std::move(memberDecorators);
+      methods.push_back(
+          llvm::cast<FuncDecl>(parseFunctionDeclaration(memberPrivate, false, memberStatic)));
+      for (auto& method : trailingMethods) {
+        methods.push_back(std::move(method));
+      }
+      trailingMethods.clear();
+    } catch (const ParserError& err) {
+      recoverFromParserError(err);
+    }
+  }
+  inExtension = false;
+  auto endLoc = consume(TokenType::RIGHT_BRACE)->getEnd();
+  return std::make_unique<Extension>(llvm::SMRange{loc.Start, endLoc}, std::move(target),
+                                     std::move(methods), extensionExported);
 }
 
 auto Parser::parseCompound() -> std::unique_ptr<Compound> {

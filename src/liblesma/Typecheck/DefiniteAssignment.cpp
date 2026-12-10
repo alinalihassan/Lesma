@@ -247,6 +247,10 @@ auto DefiniteAssignment::statement(const Statement* node) -> void {
     for (const FuncDecl* method : enumeration->getMethods()) {
       function(method);
     }
+  } else if (const auto* extension = llvm::dyn_cast<Extension>(node)) {
+    for (const FuncDecl* method : extension->getMethods()) {
+      function(method);
+    }
   }
   // Imports, type aliases, traits and extern declarations hold no code.
 }
@@ -465,7 +469,9 @@ auto DefiniteAssignment::expression(const Expression* node) -> void {
     expressions(callExpr->getArguments());
   } else if (const auto* subscript = llvm::dyn_cast<SubscriptOp>(node)) {
     expression(subscript->getLeft());
-    expression(subscript->getIndex());
+    for (const Expression* index : subscript->getIndices()) {
+      expression(index);
+    }
   } else if (const auto* is = llvm::dyn_cast<IsOp>(node)) {
     expression(is->getLeft());
   } else if (const auto* cast = llvm::dyn_cast<CastOp>(node)) {

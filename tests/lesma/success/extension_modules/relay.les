@@ -1,0 +1,6 @@
+// Imports squares.les and uses its methods; its own importers get none of them.
+import "squares.les"
+
+export func area(side: int) -> int {
+  return side.squared()
+}

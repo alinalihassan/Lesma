@@ -1,0 +1,6 @@
+// A module's imports do not lend it their methods: `squared` comes from a module relay.les
+// imports, which this file does not.
+import "../success/extension_modules/relay.les"
+
+print(relay.area(2))
+print(3.squared())
