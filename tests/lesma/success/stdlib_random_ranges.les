@@ -135,6 +135,6 @@ if random.randBytes(4).len() != 4 {
 // Random() draws its seed from the OS: two such generators practically never agree.
 let e1 = Random()
 let e2 = Random()
-if e1.nextUint64() == e2.nextUint64() and e1.nextUint64() == e2.nextUint64() {
+if e1.randInt(0, 1000000000) == e2.randInt(0, 1000000000) and e1.randFloat() == e2.randFloat() {
   exit(25)
 }

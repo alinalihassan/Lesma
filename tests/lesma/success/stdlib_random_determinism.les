@@ -3,26 +3,31 @@
 from random import Random
 import random
 
+// randInt over the whole int range is one raw draw: its 64 bits as an int.
+func raw(r: Random) -> int {
+  return r.randInt(-9223372036854775807 - 1, 9223372036854775807)
+}
+
 let r = Random(42)
-if "${r.nextUint64()}" != "1546998764402558742" {
+if "${raw(r)}" != "1546998764402558742" {
   exit(1)
 }
-if "${r.nextUint64()}" != "6990951692964543102" {
+if "${raw(r)}" != "6990951692964543102" {
   exit(2)
 }
-if "${r.nextUint64()}" != "12544586762248559009" {
+if "${raw(r)}" != "-5902157311460992607" {
   exit(3)
 }
-if "${r.nextUint64()}" != "17057574109182124193" {
+if "${raw(r)}" != "-1389169964527427423" {
   exit(4)
 }
 
 // Seed 0 and negative seeds are valid (splitmix64 never leaves the state all zero).
 let z = Random(0)
-if "${z.nextUint64()}" != "11091344671253066420" or "${z.nextUint64()}" != "13793997310169335082" {
+if "${raw(z)}" != "-7355399402456485196" or "${raw(z)}" != "-4652746763540216534" {
   exit(5)
 }
-if "${Random(-1).nextUint64()}" != "10328197420357168392" {
+if "${raw(Random(-1))}" != "-8118546653352383224" {
   exit(6)
 }
 
@@ -102,20 +107,20 @@ while k < 100 {
   }
   k += 1
 }
-let firstDraw = "${a.nextUint64()}"
+let firstDraw = "${raw(a)}"
 a.seed(123)
 let replay = Random(123)
-if "${a.nextUint64()}" != "${replay.nextUint64()}" {
+if "${raw(a)}" != "${raw(replay)}" {
   exit(16)
 }
-if firstDraw == "${Random(123).nextUint64()}" {
+if firstDraw == "${raw(Random(123))}" {
   // a was 100 draws in, so its next value differs from a fresh generator's first.
   exit(17)
 }
 
 // The module-level functions share one generator that seed() makes reproducible.
 random.seed(42)
-if "${random.nextUint64()}" != "1546998764402558742" {
+if "${random.randInt(-9223372036854775807 - 1, 9223372036854775807)}" != "1546998764402558742" {
   exit(18)
 }
 random.seed(42)
