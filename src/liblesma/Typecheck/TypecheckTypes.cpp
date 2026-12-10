@@ -178,6 +178,7 @@ auto Typechecker::materializeImportedNominalType(Type* type) -> Type* {
   copy->setDisplayName(name);
   copy->setBuiltinStringClass(type->isBuiltinStringClass());
   copy->setGenericParams(type->getGenericParams());
+  copy->setGenericParamTraitBounds(type->getGenericParamTraitBounds());
   copy->setImplTraitNames(type->getImplTraitNames());
   std::vector<std::vector<Type*>> implTypeArgs;
   for (const auto& args : type->getImplTraitTypeArgs()) {
@@ -579,6 +580,7 @@ auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
   for (size_t i = 0; i < genericParamNames.size(); ++i) {
     env[genericParamNames[i]] = explicitTypeArgs[i];
   }
+  verifyTypeArgumentBounds(classTemplate, env, node->getSpan());
   return getOrCreateSpecializedClassType(classTemplate, genericParamNames, env);
 }
 
@@ -740,6 +742,8 @@ auto Typechecker::checkWithBoundTypeParameters(
   llvm::SaveAndRestore<bool> const savedTopLevel(inTopLevel, true);
   llvm::SaveAndRestore<bool> const savedPass(declarationPass, false);
   llvm::SaveAndRestore<bool> const savedChecking(checkingInstantiation, true);
+  llvm::SaveAndRestore<const SymbolTable::TraitBoundJudge*> const judging(
+      SymbolTable::traitBoundJudge, &traitBoundJudge);
   llvm::SaveAndRestore<decltype(boundTypeParameters)> const savedBound(boundTypeParameters,
                                                                        bindings);
   llvm::SaveAndRestore<std::vector<SymbolTable*>> const savedScopes(typeArgumentScopes, {});
@@ -835,6 +839,8 @@ auto Typechecker::checkLambdaInstantiation(const LambdaExpr* node,
   llvm::SaveAndRestore<decltype(boundTypeParameters)> const savedBound(boundTypeParameters, bound);
   llvm::SaveAndRestore<bool> const savedPass(declarationPass, false);
   llvm::SaveAndRestore<bool> const savedChecking(checkingInstantiation, true);
+  llvm::SaveAndRestore<const SymbolTable::TraitBoundJudge*> const judging(
+      SymbolTable::traitBoundJudge, &traitBoundJudge);
   llvm::SaveAndRestore<const LambdaExpr*> const savedLambda(instantiatingLambda, node);
   llvm::SaveAndRestore<std::vector<SymbolTable*>> const savedScopes(typeArgumentScopes, {});
   llvm::SaveAndRestore<decltype(inferredThrows)> const savedInferred(inferredThrows, {});

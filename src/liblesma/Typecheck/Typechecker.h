@@ -988,10 +988,15 @@ class Typechecker final {
   [[nodiscard]] static auto callDiagnosticTypeName(Type* type) -> std::string;
   /** Why a variadic function (its \p formals without a receiver, the last one variadic with
    *  elements of type \p element) does not take \p argTypes, given one by one. */
-  [[nodiscard]] static auto
-  describeVariadicCallMismatch(const std::string& name, const std::vector<Field*>& formals,
-                               Type* element, const std::vector<Type*>& argTypes,
-                               const std::vector<std::string>& displayedArgTypes) -> std::string;
+  auto describeVariadicCallMismatch(const std::string& name, Type* functionType,
+                                    const std::vector<Field*>& formals, Type* element,
+                                    const std::vector<Type*>& argTypes,
+                                    const std::vector<std::string>& displayedArgTypes)
+      -> std::string;
+  /** Which bound of \p functionType the type arguments \p bindings do not satisfy. */
+  auto describeUnsatisfiedBounds(Type* functionType,
+                                 const std::unordered_map<std::string, Type*>& bindings)
+      -> std::string;
   /** The element type `T` of a variadic function's last parameter (`xs: T...`), else null. */
   [[nodiscard]] static auto variadicElementType(Type* fnType) -> Type*;
   /** `name(a: int, b: str = ...)`, for diagnostics. */
@@ -1125,6 +1130,12 @@ class Typechecker final {
   void visitBranchBody(const Compound* block, const char* context);
   /** Enters a child scope declaring \p genericParams (also in \c currentGenericTypes). */
   auto enterGenericParamScope(const std::vector<GenericParamDecl>& genericParams) -> SymbolTable*;
+  /** The trait bounds of each type parameter, by name. */
+  static auto traitBoundsOf(const std::vector<GenericParamDecl>& genericParams)
+      -> std::unordered_map<std::string, std::vector<std::string>>;
+  /** Those a generic function's, class's or enum's type records (setGenericSignature). */
+  static auto traitBoundsOf(Type* genericType)
+      -> std::unordered_map<std::string, std::vector<std::string>>;
   static auto setGenericSignature(Type* functionType,
                                   const std::vector<GenericParamDecl>& genericParams) -> void;
   /** A variable or parameter of this unit named \p name, declared at \p span. */
@@ -1189,7 +1200,27 @@ class Typechecker final {
                                                    const TraitDecl* trait) -> void;
   auto verifyGenericTraitBounds(Value* callee, const std::unordered_map<std::string, Type*>& subs,
                                 llvm::SMRange span) -> void;
+  /** Every type argument in \p subs has the traits \p genericType's parameter bounds name (a
+   *  generic function's, class's or enum's). */
+  auto verifyTypeArgumentBounds(Type* genericType,
+                                const std::unordered_map<std::string, Type*>& subs,
+                                llvm::SMRange span) -> void;
+  auto verifyTypeArgumentHasTrait(const std::string& paramName, Type* concrete,
+                                  const std::string& traitName, llvm::SMRange span) -> void;
+  /** Why \p concrete cannot stand for the type parameter \p paramName bounded by \p traitName,
+   *  or nothing when it can. */
+  auto traitBoundProblem(const std::string& paramName, Type* concrete, const std::string& traitName)
+      -> std::optional<std::string>;
+  /** Whether \p type has the trait a bound names (SymbolTable::traitBoundJudge). */
+  auto satisfiesTraitBound(Type* type, const std::string& traitName) -> bool;
+  /** Asks this checker about trait bounds during overload resolution. */
+  SymbolTable::TraitBoundJudge traitBoundJudge = [this](Type* type, const std::string& trait) {
+    return satisfiesTraitBound(type, trait);
+  };
   auto classDeclaresTrait(Type* classTy, const std::string& traitName) -> bool;
+  /** Whether the type parameter \p genericTy of the code being checked is bounded by
+   *  \p traitName (`T` inside `outer<T: Named>`). */
+  auto genericParamHasTraitBound(Type* genericTy, const std::string& traitName) const -> bool;
   /** Whether \p classTy implements the trait type \p traitDisplayName (`HasArea`,
    *  `Store<int>`): a class converts to such a trait value. */
   auto classImplementsTraitType(Type* classTy, const std::string& traitDisplayName) -> bool;

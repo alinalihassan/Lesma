@@ -1,0 +1,17 @@
+// Bounded generic code used by trait_bounds_forwarded.les: one bounded function passes its `T`
+// on to another, across the module boundary too.
+export trait Labeled {
+  func label() -> str
+}
+
+func labelOf<T: Labeled>(x: T) -> str {
+  return x.label()
+}
+
+export func bracketed<T: Labeled>(x: T) -> str {
+  return "[${labelOf(x)}]"
+}
+
+export func allBracketed<T: Labeled>(xs: list<T>) -> list<str> {
+  return xs.map(func(x: T) => bracketed(x))
+}

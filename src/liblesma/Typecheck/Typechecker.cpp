@@ -793,6 +793,8 @@ auto Typechecker::run(const Compound* ast) -> void {
   classesPendingUnusedMemberDiagnosis.clear();
   moduleBody = ast;
   llvm::SaveAndRestore<bool> const checkingThrows(SymbolTable::checksThrows, true);
+  llvm::SaveAndRestore<const SymbolTable::TraitBoundJudge*> const judging(
+      SymbolTable::traitBoundJudge, &traitBoundJudge);
   throwScopes.clear();
   enterThrowScope(ThrowScope::Kind::TOP_LEVEL, nullptr, {});
   declarationPass = true;
@@ -1524,6 +1526,26 @@ auto Typechecker::enterGenericParamScope(const std::vector<GenericParamDecl>& ge
   return scope;
 }
 
+auto Typechecker::traitBoundsOf(const std::vector<GenericParamDecl>& genericParams)
+    -> std::unordered_map<std::string, std::vector<std::string>> {
+  std::unordered_map<std::string, std::vector<std::string>> bounds;
+  for (const GenericParamDecl& param : genericParams) {
+    bounds[param.name] = param.traitBounds;
+  }
+  return bounds;
+}
+
+auto Typechecker::traitBoundsOf(Type* genericType)
+    -> std::unordered_map<std::string, std::vector<std::string>> {
+  std::unordered_map<std::string, std::vector<std::string>> bounds;
+  const auto& names = genericType->getGenericParams();
+  const auto& traitBounds = genericType->getGenericParamTraitBounds();
+  for (size_t i = 0; i < names.size() && i < traitBounds.size(); ++i) {
+    bounds[names[i]] = traitBounds[i];
+  }
+  return bounds;
+}
+
 auto Typechecker::setGenericSignature(Type* functionType,
                                       const std::vector<GenericParamDecl>& genericParams) -> void {
   std::vector<std::string> names;
@@ -1569,6 +1591,17 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   // Set for the declaration checkInstantiation asked for, not for functions declared in its body.
   FunctionInstantiation* const instantiation = instantiating;
   SymbolTable* const genericScope = enterGenericParamScope(node->getGenericParamDecls());
+  // The bounds of its own type parameters and of its class's or enum's hold in its signature and
+  // body: `x.name()` and `inner(x)` for a `T: Named`.
+  std::unordered_map<std::string, std::vector<std::string>> bounds;
+  if (Type* const owner = currentClassType != nullptr ? currentClassType : currentEnumType) {
+    bounds = traitBoundsOf(templateOrSelf(owner));
+  }
+  for (const GenericParamDecl& param : node->getGenericParamDecls()) {
+    bounds[param.name] = param.traitBounds;
+  }
+  llvm::SaveAndRestore<decltype(currentGenericParamTraitBounds)> const savedBounds(
+      currentGenericParamTraitBounds, std::move(bounds));
   llvm::SaveAndRestore<std::unordered_map<std::string, Type*>> const outerErrorParams(
       currentErrorParams);
   // `throws E` of a function argument: in the template a type parameter of its own (usable as a
@@ -1775,11 +1808,6 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
     scope = currentFunction->getBodyScope();
     functionScopeStack.push_back(scope);
     inTopLevel = false;
-    auto savedTraitBounds = currentGenericParamTraitBounds;
-    currentGenericParamTraitBounds.clear();
-    for (const auto& p : node->getGenericParamDecls()) {
-      currentGenericParamTraitBounds[p.name] = p.traitBounds;
-    }
     // A function whose code comes from its module's object: its body is neither generated nor
     // checked (generic code is instantiated by the program, so it is).
     bool const skipBody =
@@ -1808,7 +1836,6 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
       }
       checkUnusedBindingsInScope(scope);
     }
-    currentGenericParamTraitBounds = std::move(savedTraitBounds);
     Type* funcReturnType = currentFunction->getType()->getReturnType();
     if (checkBody && funcReturnType != nullptr && !funcReturnType->is(BaseType::TY_VOID) &&
         !blockAlwaysReturns(node->getBody())) {

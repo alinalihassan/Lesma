@@ -1,0 +1,16 @@
+// A generic class's bounds hold for the types written for it.
+trait Named {
+  func name() -> str
+}
+
+class Box<T: Named> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+}
+
+func open(b: Box<str>) -> str {
+  return b.value
+}

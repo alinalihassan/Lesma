@@ -46,6 +46,13 @@ public:
    *  type cannot (the callee would not look for the error). Codegen resolves the overloads the
    *  typechecker accepted again, with function types of its own that do not all say `throws`. */
   static thread_local bool checksThrows;
+  /** Whether a type has a trait a type parameter's bound names (`T: Display`), as the
+   *  typechecker of the code being checked decides it (Typechecker::satisfiesTraitBound): set
+   *  while a module or an instantiation is checked, so overload resolution never chooses a
+   *  candidate whose bounds the typechecker then rejects. Without one, a class or enum must
+   *  name the trait in its (or a superclass's) `impl` clause. */
+  using TraitBoundJudge = std::function<bool(Type* type, const std::string& trait)>;
+  static thread_local const TraitBoundJudge* traitBoundJudge;
 
   class VariadicCall {
   public:
@@ -137,8 +144,8 @@ public:
   [[nodiscard]] auto functionsNamedInChain(const std::string& name) -> std::vector<Value*>;
   /** \c functionsNamedInChain without methods, as a call by bare name sees them. */
   [[nodiscard]] auto freeFunctionsNamedInChain(const std::string& name) -> std::vector<Value*>;
-  /** Whether \p bindings leave every trait-bounded generic parameter of \p functionType a type a
-   *  trait can hold (a class, enum or trait value), so the candidate may be chosen. */
+  /** Whether \p bindings leave every trait-bounded generic parameter of \p functionType a type
+   *  that has the traits its bounds name (traitBoundJudge), so the candidate may be chosen. */
   [[nodiscard]] static auto
   traitBoundsCanHold(Type* functionType, const std::unordered_map<std::string, Type*>& bindings)
       -> bool;

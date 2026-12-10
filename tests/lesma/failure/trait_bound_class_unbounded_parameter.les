@@ -1,0 +1,16 @@
+// `Box<T>` with an unbounded `T` does not satisfy `class Box<T: Named>`.
+trait Named {
+  func name() -> str
+}
+
+class Box<T: Named> {
+  var value: T
+
+  func new(value: T) {
+    self.value = value
+  }
+}
+
+func wrap<T>(x: T) -> Box<T> {
+  return Box<T>(x)
+}
