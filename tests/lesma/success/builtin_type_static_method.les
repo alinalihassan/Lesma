@@ -1,5 +1,5 @@
 // Static methods on standard-library classes are called on the type name, like a user class's,
-// even though `str` is also the name of a method (`StringBuilder.str`).
+// even though `str` is also the name of a method (any `Display` class's `str()`).
 let a = str.fromByte(65)
 if a != "A" or a != chr(65) {
   exit(1)
