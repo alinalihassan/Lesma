@@ -32,7 +32,7 @@ Functions are declared at the top level of a file. They can be called from anywh
 
 ## Parameters
 
-Parameters are passed by position; there are no named arguments. Inside the function, a parameter behaves like a `let`: assigning to it is an error ("Cannot assign to immutable variable"). Copy it into a `var` if you need to change it.
+Parameters are passed by position; there are no named arguments. Inside the function, a parameter behaves like a `let`: assigning to it is an error ("Cannot assign to immutable variable"). Copy it into a `var` if you need to change it, or make it an [`inout` parameter](#inout-parameters) to change the caller's variable.
 
 Lists, dicts and objects are passed by reference, so a function can change their contents and the caller sees the change:
 
@@ -128,6 +128,45 @@ print(largest("pear", "fig", "plum"))
 ```
 
 Methods and constructors take variadic parameters too (`Vec(1, 2, 3)` for `func new(values: int...)`), and so does a function stored in a variable. The arguments have the element's type, so number literals fit it as they would a plain parameter (`bytes(1, 2, 255)` for `bytes: uint8...`), and a union element type (`items: int | str...`) takes a mix. When an overload without a variadic parameter takes the arguments as written, it is the one called. A variadic parameter has no default: without arguments it is an empty list.
+
+### `inout` parameters
+
+A parameter declared `inout` lets the function change a variable of the caller's. The call passes the variable with `&`, which shows at the call that it may change:
+
+```les
+func swap(a: inout int, b: inout int) {
+  let first = a
+  a = b
+  b = first
+}
+
+func nextWord(text: str, pos: inout int) -> str {
+  let start = pos
+  while pos < text.len() and text[pos] != " " {
+    pos += 1
+  }
+  let word = text.slice(start, pos)
+  pos += 1
+  return word
+}
+
+var x = 1
+var y = 2
+swap(&x, &y)
+print("${x} ${y}")
+
+let sentence = "lesma is fast"
+var pos = 0
+while pos < sentence.len() {
+  print(nextWord(sentence, &pos))
+}
+```
+
+Inside the function an `inout` parameter is a variable of its type. The function gets the variable's value, and when it returns, the variable gets the parameter's final value, after anything the function deferred has run. If the function throws, the variable keeps its old value.
+
+`&` takes any place an assignment could change: a `var`, a field (`&counter.count`), or a list or dict element (`&scores[i]`, `&totals["a"]`). The place must have exactly the parameter's type, since the function may store any value of it there: an `inout int` does not take a `uint8` variable. One call cannot pass the same place twice (`swap(&x, &x)` is an error).
+
+A function with an `inout` parameter is called directly; it cannot be stored in a variable or passed as a value. Lambdas, `extern` functions, operators, constructors, `async` functions and trait requirements take no `inout` parameters.
 
 ## Return values
 

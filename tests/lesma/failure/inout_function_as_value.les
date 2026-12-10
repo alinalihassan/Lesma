@@ -1,0 +1,5 @@
+// A function with an `inout` parameter can only be called, not used as a value.
+func bump(n: inout int) {
+  n += 1
+}
+let f = bump
