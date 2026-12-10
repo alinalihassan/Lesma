@@ -996,6 +996,10 @@ class Typechecker final {
                                     const std::vector<Type*>& argTypes,
                                     const std::vector<std::string>& displayedArgTypes)
       -> std::string;
+  /** Rejects \p node (of type \p declared) when \p existing, the function its name and
+   *  parameters found, is another declaration in the scope \p node is declared in. */
+  auto rejectDuplicateFunction(const FuncDecl* node, Type* declared, Value* existing,
+                               SymbolTable* insertScope) -> void;
   /** Which bound of \p functionType the type arguments \p bindings do not satisfy. */
   auto describeUnsatisfiedBounds(Type* functionType,
                                  const std::unordered_map<std::string, Type*>& bindings)

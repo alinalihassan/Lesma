@@ -1,0 +1,8 @@
+// The result does not tell two functions apart: a call could not choose between them.
+func f(x: int) -> int {
+  return 1
+}
+
+func f(x: int) -> str {
+  return "one"
+}

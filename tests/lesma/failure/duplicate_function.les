@@ -1,0 +1,10 @@
+// A second function with the same name and parameters is an error, not a replacement.
+func f(x: int) -> int {
+  return 1
+}
+
+func f(x: int) -> int {
+  return 2
+}
+
+print(f(0))

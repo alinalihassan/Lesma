@@ -1778,6 +1778,7 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   }
 
   if (declarationPass && instantiation == nullptr) {
+    rejectDuplicateFunction(node, funcTypePtr, funcSymbol, insertScope);
     // This exact overload (a lookup could find a same-signature function of another owner).
     if (funcSymbol == nullptr) {
       auto declaredFunc = std::make_unique<Value>(node->getName(), funcTypePtr);
