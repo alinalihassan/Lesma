@@ -2392,18 +2392,21 @@ private:
     fail(span, "'{}' is not a value lowering knows how to read", node->getValue());
   }
 
-  /// `platform.os`, `platform.arch` and `platform.isUnix` are the target's, known while
-  /// compiling: a condition on them picks its branch here (see constantCondition), so a branch
-  /// may call a C function only its platform has.
+  /// `platform.os`, `platform.arch`, `platform.isUnix` and `platform.pointerSize` are the
+  /// target's, known while compiling: a condition on them picks its branch here (see
+  /// constantCondition), so a branch may call a C function only its platform has.
   auto platformConstant(const Value* symbol, llvm::SMRange span) -> std::optional<ExprId> {
     const std::string& name = symbol->getName();
-    if ((name != "os" && name != "arch" && name != "isUnix") ||
+    if ((name != "os" && name != "arch" && name != "isUnix" && name != "pointerSize") ||
         symbol->getDeclarationFilePath() != platformModulePath()) {
       return std::nullopt;
     }
     const llvm::Triple& triple = backend::targetTriple();
     if (name == "isUnix") {
       return makeExpr(boolType(), span, ConstBool{triple.isOSDarwin() || triple.isOSLinux()});
+    }
+    if (name == "pointerSize") {
+      return makeExpr(intType(), span, ConstInt{triple.isArch32Bit() ? 4U : 8U});
     }
     Type* const type = symbol->getType();
     if (type == nullptr || !type->is(BaseType::TY_ENUM)) {
@@ -2416,7 +2419,7 @@ private:
                 : triple.isOSWindows() ? "Windows"
                                        : "Linux";
     } else {
-      variant = triple.isWasm()                            ? "Wasm64"
+      variant = triple.isWasm()                            ? "Wasm32"
                 : triple.getArch() == llvm::Triple::x86_64 ? "X86_64"
                                                            : "Arm64";
     }

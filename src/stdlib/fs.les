@@ -470,7 +470,7 @@ export func listDir(path: str) throws IoError -> list<str> {
   if dir as int == 0 {
     throw lastError("list", path)
   }
-  // struct dirent: d_name is at byte 21 on macOS, 19 on Linux (glibc).
+  // struct dirent: d_name is at byte 21 on macOS, 19 on Linux (glibc) and WebAssembly.
   var nameOffset: int = 19
   if platform.os == OS.MacOS {
     nameOffset = 21

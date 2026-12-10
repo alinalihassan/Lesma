@@ -7,6 +7,16 @@ func extern localtime_r(timer: *int, result: *int8) -> *int8
 
 func extern free(ptr: *int8)
 
+import platform
+
+// C's `long` at an address: as wide as a pointer (4 bytes on WebAssembly).
+func readLong(address: int) -> int {
+  if platform.pointerSize == 4 {
+    return *(address as *int32) as int
+  }
+  return *(address as *int)
+}
+
 let NANOS_PER_SECOND: int = 1000000000
 let SECONDS_PER_DAY: int = 86400
 
@@ -88,19 +98,22 @@ func civilFromDays(days: int) -> (int, int, int) {
 func realtimeNow() -> (int, int) {
   let ts = calloc(16, 1)
   clock_gettime(0 as int32, ts)
+  // struct timespec: a 64-bit time_t, then a long.
   let secs: int = *(ts as *int)
-  let ns: int = *((ts as int + 8) as *int)
+  let ns = readLong(ts as int + 8)
   free(ts)
   return (secs, ns)
 }
 
-// The local UTC offset in seconds at a Unix time (struct tm's tm_gmtoff, byte 40 on macOS and glibc).
+// The local UTC offset in seconds at a Unix time: struct tm's tm_gmtoff, the long after its nine
+// ints (byte 40 with 8-byte longs, 36 on WebAssembly).
 func localOffsetAt(unixSeconds: int) -> int {
   var t: int = unixSeconds
   let tm = calloc(128, 1)
   var off: int = 0
   if localtime_r(&t, tm) as int != 0 {
-    off = *((tm as int + 40) as *int)
+    let size = platform.pointerSize
+    off = readLong(tm as int + (36 + size - 1) / size * size)
   }
   free(tm)
   return off

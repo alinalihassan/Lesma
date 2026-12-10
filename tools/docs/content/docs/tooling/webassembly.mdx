@@ -20,13 +20,15 @@ The host side is two JavaScript modules with no dependencies, `run.mjs` and `run
 are in `lib/lesma/wasm/` in a [release](/docs/getting-started/install) (`~/.lesma/lib/lesma/wasm/`
 when installed with the script), and in `tools/wasm/` in the repository.
 
-In Node (24 or newer):
+In Node (20 or newer):
 
 ```bash
 node ~/.lesma/lib/lesma/wasm/run.mjs app.wasm arg1 arg2
 ```
 
-The program's `args()` returns `["arg1", "arg2"]`.
+The program's `args()` returns `["arg1", "arg2"]`. It sees the machine as a native program would:
+its files and current directory, the environment, the local time zone, commands run by the shell,
+and the network through [`requests`](/docs/guides/requests).
 
 In a page or a worker, import `runtime.mjs` and hand it the module's bytes:
 
@@ -46,15 +48,40 @@ The first entry of `args` is the program's name, which `args()` leaves out. `run
 when the program ends. A program runs to completion on the thread that
 called it, so run long programs in a worker.
 
+The rest of what the program sees is the host's to give, through more options of `runProgram`
+(each is described in `runtime.mjs`):
+
+| Option | What the program gets | Default |
+|-|-|-|
+| `files`, `cwd` | Its files and directories, and the directory it starts in | A `MemoryFiles`: files in memory, with `/tmp` and the time zone (`/etc/localtime`); `/` |
+| `env` | Environment variables (`os.env`) | None |
+| `stdin`, `isTerminal` | Its input, and which standard streams are terminals | No input; none |
+| `httpRequest` | HTTP requests (`requests`) | Synchronous `XMLHttpRequest` where there is one: in a worker or a page |
+| `runCommand` | Commands (`os.run`, `os.shell`) | None: commands cannot start, as on a system without a shell |
+
+Fill a `MemoryFiles` before the program starts, and read what it wrote afterwards:
+
+```js
+import { MemoryFiles, runProgram } from './runtime.mjs'
+
+const files = new MemoryFiles({ 'data/input.csv': 'a,b\n1,2\n' })
+await runProgram(bytes, { files, stdout: (chunk) => console.log(decoder.decode(chunk)) })
+console.log(files.list('/data'))   // what the program left there
+```
+
 ## What works
 
 Programs behave as they do natively, with these differences:
 
 | | In a WebAssembly module |
 |-|-|
-| **Browsers** | The module uses a 64-bit memory: Chrome and Edge 133+, Firefox 134+, Node 24+. Safari does not run it yet. |
+| **Browsers** | Every current browser runs the module, Safari included, and Node 20+. Its memory is 32-bit, so a program has at most 4 GB. Numbers are not: `int` is 64 bits here too, so a program computes the same values as natively. |
 | **Threads** | There is one thread. `async`, `await`, `spawn`, channels and mutexes work, but tasks take turns instead of running in parallel: a task runs when something waits for it. See [Threads and Async](/docs/guides/threads). |
-| **Files** | `file(...)` and the `fs` module read and write the files the host provides: in Node (`run.mjs`) the real disk, in a browser an in-memory store you can fill before the program starts (`files` option of `runProgram`). |
+| **Files** | `file(...)` and the `fs` module work on the host's files and directories: in Node (`run.mjs`) the real disk, in a browser an in-memory store (`files` option of `runProgram`). `os.chdir` changes the program's own working directory. |
+| **Time zone** | Local times use the host's zone: Node's (`/etc/localtime`, or `TZ`), or the browser's. |
+| **Commands** | `os.run` and `os.shell` run commands in Node. A browser has no shell: `os.run` gives code -1. |
+| **HTTP** | `requests` works: Node sends requests with `fetch`; a browser with its own HTTP, so only servers that allow the page (CORS) answer, and it follows redirects and keeps cookies itself. |
+| **Sockets** | `net` and the `http` server are not available: browsers cannot open sockets. |
 | **Input** | `input()` reads what the host's `stdin` callback returns; with none, it sees the end of input. |
 | **C libraries** | `func extern` works for the C standard library. A library named with `func extern "lib"` is not available. |
 | **`lesma run`** | Cannot run a WebAssembly build: compile, then run the module. |

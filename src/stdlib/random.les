@@ -72,8 +72,8 @@ export class Random {
     self.s3 = Random.mix(x)
   }
 
-  /** Returns the next 64 random bits. */
-  func nextUint64() -> uint64 {
+  // The next 64 random bits: the xoshiro256** step everything else draws from.
+  private func nextBits() -> uint64 {
     let result: uint64 = Random.rotl(self.s1 * 5 as uint64, 7 as uint64) * 9 as uint64
     let t: uint64 = self.s1 << 17 as uint64
     self.s2 = self.s2 ^ self.s0
@@ -87,7 +87,7 @@ export class Random {
 
   /** Returns a float in [0, 1), with 53 random bits (every value is a multiple of 2^-53). */
   func randFloat() -> float {
-    return (self.nextUint64() >> 11 as uint64) as float * (1.0 / 9007199254740992.0)
+    return (self.nextBits() >> 11 as uint64) as float * (1.0 / 9007199254740992.0)
   }
 
   /** Returns a float in [low, high). */
@@ -119,7 +119,7 @@ export class Random {
     let span: uint64 = b as uint64 - a as uint64 + 1 as uint64
     if span == 0 as uint64 {
       // The whole int range.
-      return self.nextUint64() as int
+      return self.nextBits() as int
     }
     return (a as uint64 + self.below(span)) as int
   }
@@ -182,7 +182,7 @@ export class Random {
     var i = 0
     while i < count {
       if i % 8 == 0 {
-        word = self.nextUint64()
+        word = self.nextBits()
       }
       out.push(word as uint8)
       word = word >> 8 as uint64
@@ -195,9 +195,9 @@ export class Random {
   // residue is hit equally often.
   private func below(n: uint64) -> uint64 {
     let threshold: uint64 = (0 as uint64 - n) % n
-    var r = self.nextUint64()
+    var r = self.nextBits()
     while r < threshold {
-      r = self.nextUint64()
+      r = self.nextBits()
     }
     return r % n
   }
@@ -240,11 +240,6 @@ func generator() -> Random {
 /** Reseeds the generator behind the module-level functions, making their results reproducible. */
 export func seed(n: int) {
   generator().seed(n)
-}
-
-/** Returns the next 64 random bits. */
-export func nextUint64() -> uint64 {
-  return generator().nextUint64()
 }
 
 /** Returns a float in [0, 1). */

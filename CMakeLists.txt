@@ -566,16 +566,20 @@ if (LESMA_BUILD_TESTS)
     add_test(test_lesma_sources_embedded_stdlib ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
     set_tests_properties(test_lesma_sources_embedded_stdlib PROPERTIES
                          WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" ENVIRONMENT "LESMA_STDLIB=embedded")
-    # The WebAssembly target: every test compiled with --target wasm and run in Node (24 or
-    # newer, for 64-bit memories).
+    # The WebAssembly target: every test compiled with --target wasm and run in Node (20 or
+    # newer).
     find_program(NODE_PROGRAM node)
     if (LESMA_WASM_TARGET AND LESMA_WASM_RUNTIME AND NODE_PROGRAM)
       execute_process(COMMAND ${NODE_PROGRAM} -p "process.versions.node.split('.')[0]"
                       OUTPUT_VARIABLE NODE_MAJOR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-      if (NODE_MAJOR GREATER_EQUAL 24)
+      if (NODE_MAJOR GREATER_EQUAL 20)
         add_test(test_lesma_sources_wasm ${BASH_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_tests.sh ${CMAKE_CURRENT_BINARY_DIR}/lesma)
         set_tests_properties(test_lesma_sources_wasm PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
                              ENVIRONMENT "LESMA_TEST_WASM=1")
+        # What the hosts give a program (tools/wasm/runtime.mjs): HTTP, files, commands, time zones.
+        add_test(NAME test_lesma_wasm_host
+                 COMMAND ${NODE_PROGRAM} ${CMAKE_CURRENT_SOURCE_DIR}/tools/wasm/test-host.mjs ${CMAKE_CURRENT_BINARY_DIR}/lesma
+                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
       endif ()
     endif ()
     # `lesma run` / `lesma compile` on a project (les.jsonc).

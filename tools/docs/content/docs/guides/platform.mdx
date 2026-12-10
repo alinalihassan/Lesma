@@ -31,8 +31,9 @@ The output depends on where the program is compiled for. Run in this page it say
 | Name | Type | Values |
 | --- | --- | --- |
 | `platform.os` | `OS` | `OS.MacOS`, `OS.Linux`, `OS.Windows`, `OS.Wasm` |
-| `platform.arch` | `Arch` | `Arch.Arm64`, `Arch.X86_64`, `Arch.Wasm64` |
+| `platform.arch` | `Arch` | `Arch.Arm64`, `Arch.X86_64`, `Arch.Wasm32` |
 | `platform.isUnix` | `bool` | `true` on macOS and Linux |
+| `platform.pointerSize` | `int` | `8` on 64-bit targets, `4` on WebAssembly: also the size of C's `long` and `size_t`, for reading C structs through [raw pointers](/docs/language/ffi) |
 
 `from platform import os` works too. Lesma does not compile for Windows yet; `OS.Windows` is there so code can name it.
 

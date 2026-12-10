@@ -46,18 +46,18 @@ source "${EMSDK}/emsdk_env.sh" >/dev/null 2>&1
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK}"' EXIT
 printf '#include <stdio.h>\nint main(void) { puts("ok"); return 0; }\n' >"${WORK}/probe.c"
-emcc -O2 -m64 -sSTANDALONE_WASM -sALLOW_MEMORY_GROWTH "${WORK}/probe.c" -o "${WORK}/probe.wasm"
+emcc -O2 -sSTANDALONE_WASM -sALLOW_MEMORY_GROWTH "${WORK}/probe.c" -o "${WORK}/probe.wasm"
 
-SYSROOT_LIB="$(em-config CACHE)/sysroot/lib/wasm64-emscripten"
+SYSROOT_LIB="$(em-config CACHE)/sysroot/lib/wasm32-emscripten"
 rm -rf "${PREFIX}"
 mkdir -p "${PREFIX}/wasm"
 for lib in crt1.o libstandalonewasm-nocatch-memgrow.a libstubs.a libc.a libdlmalloc.a libclang_rt.builtins.a; do
   cp "${SYSROOT_LIB}/${lib}" "${PREFIX}/wasm/${lib}"
 done
-# Lesma's own part of the runtime: files (tools/wasm/syscalls.c), and what compiled code calls
-# of the native runtime (tools/wasm/kernels.c).
-emcc -O2 -m64 -c "${REPO_ROOT}/tools/wasm/syscalls.c" -o "${PREFIX}/wasm/lesma-syscalls.o"
-emcc -O2 -m64 -c "${REPO_ROOT}/tools/wasm/kernels.c" -o "${PREFIX}/wasm/lesma-kernels.o"
+# Lesma's own part of the runtime: what the host gives a program, such as files, commands and HTTP
+# (tools/wasm/syscalls.c), and what compiled code calls of the native runtime (tools/wasm/kernels.c).
+emcc -O2 -c "${REPO_ROOT}/tools/wasm/syscalls.c" -o "${PREFIX}/wasm/lesma-syscalls.o"
+emcc -O2 -c "${REPO_ROOT}/tools/wasm/kernels.c" -o "${PREFIX}/wasm/lesma-kernels.o"
 # What the C library asks of the host besides WASI: told when the memory has grown (the linker
 # is given this list of symbols that may stay undefined, as imports).
 printf 'emscripten_notify_memory_growth\n' >"${PREFIX}/wasm/host-imports.txt"

@@ -2,9 +2,12 @@
 // `Request` for everything else. A request that gets no response (bad URL, no network, timeout)
 // throws a `RequestError`; any response, 404 and 500 included, is a `Response`. Built on libcurl (HTTP/1.1, HTTP/2, HTTPS, redirects,
 // compression, proxies from the environment), which macOS ships and Linux distributions install
-// with curl.
+// with curl. A WebAssembly program has no libcurl: its host sends the request (`httpRequest` in
+// tools/wasm/runtime.mjs: `fetch` in Node, XMLHttpRequest in a browser).
 import json
 from json import Json, JsonValue, JsonError, JsonConvertible
+import platform
+from platform import OS
 import url
 
 func extern "curl" curl_easy_init() -> *int8
@@ -34,6 +37,30 @@ func extern malloc(size: int) -> *int8
 func extern fclose(stream: *int8) -> int32
 
 func extern free(ptr: *int8)
+
+func extern fread(dest: cstr, size: int, count: int, stream: *int8) -> int
+
+func extern realloc(ptr: *int8, size: int) -> *int8
+
+// WebAssembly only (tools/wasm/syscalls.c): the host sends the request and gives a stream of its
+// outcome (see `sendThroughHost`), or null when it cannot send requests. "" is none for
+// credentials and savePath, -1 for bodyLength; flags: 1 follow redirects, 2 verify TLS. `session`
+// numbers the Session whose cookies the host keeps (0: none).
+func extern __lesma_http_send(
+  method: cstr,
+  url: cstr,
+  headers: cstr,
+  credentials: cstr,
+  body: *int8,
+  bodyLength: int,
+  timeoutMs: int,
+  flags: int32,
+  savePath: cstr,
+  session: int,
+) -> *int8
+
+// The last number given to a Session on WebAssembly.
+var hostSessions: int = 0
 
 // libcurl option and info numbers (curl.h: CURLOPTTYPE_LONG 0, OBJECTPOINT 10000,
 // OFF_T 30000; CURLINFO_STRING 0x100000, LONG 0x200000, DOUBLE 0x300000).
@@ -389,12 +416,126 @@ export class Request {
 
   // Sends the request on a handle of its own, collecting the body or writing it to savePath.
   private func sendTo(savePath: str?) throws RequestError -> Response {
-    let handle = curl_easy_init()
-    if handle as int == 0 {
-      throw RequestError(self.verb, self.fullUrl(), "libcurl could not start")
+    if platform.os == OS.Wasm {
+      return try self.sendThroughHost(savePath, 0)
+    } else {
+      let handle = curl_easy_init()
+      if handle as int == 0 {
+        throw RequestError(self.verb, self.fullUrl(), "libcurl could not start")
+      }
+      defer curl_easy_cleanup(handle)
+      return try self.perform(handle, savePath)
     }
-    defer curl_easy_cleanup(handle)
-    return try self.perform(handle, savePath)
+  }
+
+  /**
+   * WebAssembly: has the host send this request, keeping the cookies of the Session numbered
+   * `session` (0: none). Used by Session; prefer `send()` or `Session.send(request)`.
+   *
+   * @throws RequestError If no response arrived or the file cannot be written.
+   */
+  func sendThroughHost(savePath: str?, session: int) throws RequestError -> Response {
+    // The host answers with a stream of
+    //   "ok <status> <seconds>\n<final url>\n<name>: <value>\n...\n\n<body>"
+    // (no body after a download, which the host writes to savePath), or "error\n<reason>".
+    let address = self.fullUrl()
+    var headerLines = "User-Agent: lesma-requests/1.0\n"
+    var i: int = 0
+    while i < self.headerNames.len() {
+      headerLines = headerLines + self.headerNames[i] + ": " + self.headerValues[i] + "\n"
+      i += 1
+    }
+    var bodyBuffer = 0 as *int8
+    var bodyLength: int = -1
+    let bytes = self.binaryPayload
+    let payload = self.payload ?? ""
+    if bytes is not null {
+      bodyLength = bytes.len()
+      bodyBuffer = malloc(bodyLength + 1)
+      let base = bodyBuffer as int
+      var b: int = 0
+      while b < bodyLength {
+        *((base + b) as *uint8) = bytes[b]
+        b += 1
+      }
+    } else if self.payload is not null {
+      bodyLength = payload.len()
+    } else if self.verb == "POST" {
+      bodyLength = 0
+    }
+    var flags: int32 = 0
+    if self.redirects {
+      flags = flags | 1 as int32
+    }
+    if self.verifyTls {
+      flags = flags | 2 as int32
+    }
+    var timeoutMs: int = 0
+    if self.seconds > 0.0 {
+      timeoutMs = (self.seconds * 1000.0) as int
+    }
+    var body = bodyBuffer
+    if bytes is null {
+      body = payload.cstr() as *int8
+    }
+    let stream = __lesma_http_send(
+      self.verb.cstr(),
+      address.cstr(),
+      headerLines.cstr(),
+      (self.credentials ?? "").cstr(),
+      body,
+      bodyLength,
+      timeoutMs,
+      flags,
+      (savePath ?? "").cstr(),
+      session,
+    )
+    if bodyBuffer as int != 0 {
+      free(bodyBuffer)
+    }
+    if stream as int == 0 {
+      throw RequestError(self.verb, address, "this host cannot send HTTP requests")
+    }
+    var capacity: int = 65536
+    var buffer = malloc(capacity)
+    var n: int = 0
+    while true {
+      let room = capacity - n
+      let got = fread((buffer as int + n) as cstr, 1, room, stream)
+      if got > 0 {
+        n += got
+      }
+      if got < room {
+        break
+      }
+      capacity = capacity * 2
+      buffer = realloc(buffer, capacity)
+    }
+    fclose(stream)
+    let record = str(buffer as cstr, n)
+    if record.startsWith("error\n") {
+      free(buffer)
+      throw RequestError(self.verb, address, record.slice(6))
+    }
+    let headEnd = record.indexOf("\n\n") ?? n
+    let lines = record.slice(0, headEnd).split("\n")
+    let first = lines[0].split(" ")
+    let status = first[1].parseInt() ?? 0
+    let elapsed = first[2].parseFloat() ?? 0.0
+    var effective = address
+    if lines.len() > 1 and lines[1] != "" {
+      effective = lines[1]
+    }
+    let rawHeaders = "\n".join(lines.slice(2))
+    var text = ""
+    var content: list<uint8> = []
+    let bodyStart = headEnd + 2
+    if savePath is null and bodyStart < n {
+      content = streamBytes(buffer as int + bodyStart, n - bodyStart)
+      text = str((buffer as int + bodyStart) as cstr, n - bodyStart)
+    }
+    free(buffer)
+    return Response(status, text, parseHeaders(rawHeaders), effective, elapsed, content)
   }
 
   /**
@@ -533,27 +674,49 @@ export class Request {
   }
 }
 
+// A libcurl handle for a Session; none on WebAssembly, whose host sends each request.
+func newHandle() -> *int8 {
+  if platform.os == OS.Wasm {
+    return 0 as *int8
+  } else {
+    return curl_easy_init()
+  }
+}
+
+// A Session's number on WebAssembly, under which the host keeps its cookies (0 elsewhere).
+func newHostSession() -> int {
+  if platform.os != OS.Wasm {
+    return 0
+  }
+  hostSessions += 1
+  return hostSessions
+}
+
 /**
  * Sends requests that share settings: headers (e.g. an API key) and a base URL that relative
  * paths are resolved against. It keeps cookies the server sets and reuses connections.
  */
 export class Session {
   private var handle: *int8
+  // WebAssembly: the number the host keeps this session's cookies under.
+  private var hostSession: int = 0
   private var baseUrl: str
   private var defaultHeaders: dict<str, str>
   private var seconds: float = 30.0
 
   func new() {
-    self.handle = curl_easy_init()
+    self.handle = newHandle()
     self.baseUrl = ""
     self.defaultHeaders = {}
+    self.hostSession = newHostSession()
   }
 
   /** A session whose relative URLs ("/users") are resolved against baseUrl. */
   func new(baseUrl: str) {
-    self.handle = curl_easy_init()
+    self.handle = newHandle()
     self.baseUrl = baseUrl
     self.defaultHeaders = {}
+    self.hostSession = newHostSession()
   }
 
   /** Sends this header with every request. */
@@ -598,16 +761,20 @@ export class Session {
 
   // Sends request over the session's handle (or one of its own if the session has none).
   private func sendTo(request: Request, savePath: str?) throws RequestError -> Response {
-    if self.handle as int == 0 {
-      if savePath is not null {
-        return try request.download(savePath)
+    if platform.os == OS.Wasm {
+      return try request.sendThroughHost(savePath, self.hostSession)
+    } else {
+      if self.handle as int == 0 {
+        if savePath is not null {
+          return try request.download(savePath)
+        }
+        return try request.send()
       }
-      return try request.send()
+      curl_easy_reset(self.handle)
+      // An empty cookie file turns the cookie engine on, keeping cookies across requests.
+      setText(self.handle, OPT_COOKIEFILE, "")
+      return try request.perform(self.handle, savePath)
     }
-    curl_easy_reset(self.handle)
-    // An empty cookie file turns the cookie engine on, keeping cookies across requests.
-    setText(self.handle, OPT_COOKIEFILE, "")
-    return try request.perform(self.handle, savePath)
   }
 
   /** Sends a GET request. */
@@ -647,7 +814,9 @@ export class Session {
 
   /** Closes the session's connections. */
   func close() {
-    if self.handle as int != 0 {
+    if platform.os == OS.Wasm {
+      return
+    } else if self.handle as int != 0 {
       curl_easy_cleanup(self.handle)
       self.handle = 0 as *int8
     }

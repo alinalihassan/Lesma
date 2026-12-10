@@ -1,0 +1,203 @@
+// The `requests` module in a WebAssembly program, through the host's HTTP (tools/wasm/run.mjs):
+// the checks of tests/lesma/success/stdlib_requests_local.les, against the server that
+// tools/wasm/test-host.mjs starts and passes as the first argument.
+import requests
+import fs
+import os
+from requests import Request, Session, RequestError
+
+func sameBytes(a: list<uint8>, b: list<uint8>) -> bool {
+  if a.len() != b.len() {
+    return false
+  }
+  var i: int = 0
+  while i < a.len() {
+    if a[i] != b[i] {
+      return false
+    }
+    i += 1
+  }
+  return true
+}
+
+let BINARY: list<uint8> = [0, 1, 2, 255, 0, 65]
+
+let base = os.args()[0]
+
+let hello = try requests.get(base + "/hello")
+if not hello.ok() or hello.status != 200 or hello.text != "hello" {
+  exit(1)
+}
+if hello.header("x-test") ?? "" != "one, two"
+  or hello.header("Content-Type") ?? "" != "text/plain" {
+  exit(2)
+}
+if hello.str() != "<Response [200]>" or hello.elapsed < 0.0 {
+  exit(3)
+}
+
+let posted = try requests.post(base + "/echo", "payload body", {"Content-Type": "text/plain"})
+if posted.status != 201
+  or posted.text != "payload body"
+  or posted.header("x-method") ?? "" != "POST" {
+  exit(4)
+}
+if posted.header("x-content-type") ?? "" != "text/plain" {
+  exit(5)
+}
+
+let sentJson = try requests.postJson(base + "/echo", {"name": "lesma", "count": 2})
+if sentJson.text != "{\"name\":\"lesma\",\"count\":2}"
+  or sentJson.header("x-content-type") ?? "" != "application/json" {
+  exit(6)
+}
+
+let form = try Request("POST", base + "/echo").form({"q": "a b", "x": "1&2"}).send()
+if form.text != "q=a+b&x=1%262"
+  or form.header("x-content-type") ?? "" != "application/x-www-form-urlencoded" {
+  exit(7)
+}
+
+let doc = try requests.get(base + "/json").json()
+if not doc.isObject() {
+  exit(8)
+}
+if doc["name"].asStr() != "Lesma" {
+  exit(9)
+}
+// A body that is not JSON throws a JsonError.
+let notJson = try? requests.get(base + "/hello").json()
+if notJson is not null {
+  exit(10)
+}
+
+let redirected = try requests.get(base + "/redirect")
+if redirected.status != 200 or redirected.text != "hello" or not redirected.url.endsWith("/hello") {
+  exit(11)
+}
+let notFollowed = try Request("GET", base + "/redirect").followRedirects(false).send()
+if notFollowed.status != 302 or notFollowed.header("location") ?? "" != "/hello" {
+  exit(12)
+}
+
+let missing = try requests.get(base + "/missing")
+if missing.ok() or missing.status != 404 or missing.text != "nope" {
+  exit(13)
+}
+
+let queried = try Request("GET", base + "/query?fixed=1")
+  .param("q", "hello world")
+  .param("n", "2")
+  .send()
+if queried.text != "fixed=1&q=hello+world&n=2" {
+  exit(14)
+}
+
+let put = try requests.put(base + "/echo", "new")
+let patched = try requests.patch(base + "/echo", "diff")
+let deleted = try requests.delete(base + "/echo")
+if put.header("x-method") ?? "" != "PUT" or patched.header("x-method") ?? "" != "PATCH" {
+  exit(15)
+}
+if deleted.header("x-method") ?? "" != "DELETE" or deleted.text != "" {
+  exit(16)
+}
+let headOnly = try requests.head(base + "/hello")
+if headOnly.status != 200 or headOnly.text != "" or headOnly.header("content-length") ?? "" != "5" {
+  exit(17)
+}
+
+let authed = try Request("GET", base + "/auth")
+  .auth("ada", "secret")
+  .header("X-Api-Key", "k1")
+  .send()
+if authed.text != "Basic YWRhOnNlY3JldA==|k1" {
+  exit(18)
+}
+let bearer = try Request("GET", base + "/auth").header("Authorization", "Bearer tok").send()
+if not bearer.text.startsWith("Bearer tok|") {
+  exit(19)
+}
+
+let session = Session(base).header("X-Api-Key", "session-key")
+let fromSession = try session.get("/auth")
+if fromSession.text != "-|session-key" {
+  exit(20)
+}
+// (Results are bound to a name: a discarded result of `try` is not released.)
+let cookieSet = try session.get("/setcookie")
+if cookieSet.text != "set" {
+  exit(35)
+}
+let withCookie = try session.get("/cookie")
+if withCookie.text != "sid=abc123" {
+  exit(21)
+}
+let sessionPatch = try session.patch("/echo", "change")
+if sessionPatch.status != 201
+  or sessionPatch.text != "change"
+  or sessionPatch.header("x-method") ?? "" != "PATCH" {
+  exit(32)
+}
+let sessionHead = try session.head("/hello")
+if sessionHead.status != 200
+  or sessionHead.text != ""
+  or sessionHead.header("content-length") ?? "" != "5" {
+  exit(33)
+}
+// The session's handle is reset per request: a GET after a HEAD has a body again.
+if try session.get("/hello").text != "hello" {
+  exit(34)
+}
+session.close()
+if try requests.get(base + "/cookie").text != "-" {
+  exit(22)
+}
+
+// No response: the request throws a RequestError.
+let slow = try? Request("GET", base + "/slow").timeout(0.1).send()
+if slow is not null {
+  exit(23)
+}
+
+var refusedMessage = ""
+try {
+  requests.get("http://127.0.0.1:1/")
+  exit(24)
+} catch e: RequestError {
+  if e.method != "GET" or e.url != "http://127.0.0.1:1/" or e.reason == "" {
+    exit(24)
+  }
+  refusedMessage = "${e}"
+}
+if not refusedMessage.startsWith("GET http://127.0.0.1:1/ failed: ") {
+  exit(24)
+}
+let badUrl = try? requests.get("notaurl://x")
+if badUrl is not null {
+  exit(25)
+}
+
+// Binary bodies: zero bytes survive in `content`, `text`, `download` and `body(bytes)`.
+let binary = try requests.get(base + "/binary")
+if not binary.ok()
+  or not sameBytes(binary.content, BINARY)
+  or binary.text != "\0${chr(1)}${chr(2)}${chr(255)}\0A" {
+  exit(27)
+}
+let saved = fs.join(os.tempDir(), "lesma_requests_download_${os.pid()}.bin")
+let downloaded = try requests.download(base + "/binary", saved)
+if not downloaded.ok() or downloaded.content.len() != 0 {
+  exit(28)
+}
+if not sameBytes(try fs.readBytes(saved), BINARY) {
+  exit(29)
+}
+try fs.remove(saved)
+let uploaded = try Request("POST", base + "/upload").body([0, 200, 0, 7]).send()
+if uploaded.text != "n=4 sum=207" {
+  exit(30)
+}
+if (try? requests.download(base + "/binary", "/nonexistent-dir/x.bin")) is not null {
+  exit(31)
+}

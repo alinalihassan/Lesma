@@ -80,14 +80,16 @@ print(listing.ok())
 ```
 
 Quote untrusted text yourself with `os.quote(arg)` when you build a command string. `os.shell(cmd)`
-runs a command attached to the terminal and returns its exit code.
+runs a command attached to the terminal and returns its exit code. A command that cannot be started
+at all gives code -1, as in a browser, which has no shell (see
+[WebAssembly](/docs/tooling/webassembly#what-works)).
 
 ## The machine
 
 | Function | Example |
 | --- | --- |
 | `os.cwd()` / `os.chdir(path)` | current directory / change it (throws an `OsError` if it cannot) |
-| `os.platform()` | `"macos"`, `"linux"` |
-| `os.arch()` | `"arm64"`, `"x86_64"` |
+| `os.platform()` | `"macos"`, `"linux"`, `"wasm"` |
+| `os.arch()` | `"arm64"`, `"x86_64"`, `"wasm32"` |
 | `os.hostname()`, `os.pid()`, `os.cpuCount()` | |
 | `os.homeDir()`, `os.tempDir()` | `$HOME`, `$TMPDIR` or `/tmp` |

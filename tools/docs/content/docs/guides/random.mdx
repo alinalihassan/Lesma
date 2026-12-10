@@ -51,7 +51,6 @@ the same for the shared generator. `Random()` without a seed draws one from the 
 | `randFloat()` | float in `[0, 1)`, a multiple of 2^-53 |
 | `uniform(low, high)` | float in `[low, high)` |
 | `gauss(mean, stddev)` | normally distributed float |
-| `nextUint64()` | the raw 64 random bits |
 
 Bounded ints are **unbiased**: `randInt` and `randBelow` reject the few raw values that would make
 some results more likely than others (as `rand() % n` does), so every value in the range is
