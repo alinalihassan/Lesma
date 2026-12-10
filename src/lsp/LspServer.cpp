@@ -30,6 +30,7 @@
 
 #include "liblesma/AST/AST.h"
 #include "liblesma/Common/IntegerLiteralParse.h"
+#include "liblesma/Common/LesmaVersion.h"
 #include "liblesma/Common/OperatorUtils.h"
 #include "liblesma/Common/Stdlib.h"
 #include "liblesma/Common/Utils.h"
@@ -1487,20 +1488,22 @@ auto collectSemanticTokens(AnalysisResult& result) -> std::vector<std::uint32_t>
   auto appendToken = [&](llvm::SMRange span, IndexedTokenKind kind, unsigned modifiers) -> void {
     auto [line, startCol] = srcMgr->getLineAndColumn(span.Start, analysis.bufferId);
     auto [endLine, endCol] = srcMgr->getLineAndColumn(span.End, analysis.bufferId);
-    unsigned length = 0U;
+    size_t const startOffset = analysis.offsetOf(span.Start);
+    size_t lengthBytes = 0U;
     if (endLine == line && endCol >= startCol) {
-      length = endCol - startCol;
+      lengthBytes = endCol - startCol;
     } else {
       // A token cannot span lines: end it at the end of its first line.
-      size_t const startOffset = analysis.offsetOf(span.Start);
       size_t const lineEnd = std::min(text.find('\n', startOffset), text.size());
-      length = lineEnd > startOffset ? static_cast<unsigned>(lineEnd - startOffset) : 0U;
+      lengthBytes = lineEnd > startOffset ? lineEnd - startOffset : 0U;
     }
-    if (length != 0U) {
+    if (lengthBytes != 0U) {
+      size_t const bytesBefore = startCol > 0U ? startCol - 1U : 0U;
       rawTokens.push_back(RawSemanticToken{
           .line = line > 0U ? line - 1U : 0U,
-          .startChar = startCol > 0U ? startCol - 1U : 0U,
-          .length = length,
+          .startChar =
+              PositionEncoding::unitsIn(text.slice(startOffset - bytesBefore, startOffset)),
+          .length = PositionEncoding::unitsIn(text.substr(startOffset, lengthBytes)),
           .typeIndex = static_cast<unsigned>(kind),
           .modifiers = modifiers,
       });
@@ -1928,9 +1931,9 @@ struct DocumentRequests {
   }
 };
 
-auto serverCapabilities() -> ::lsp::ServerCapabilities {
+auto serverCapabilities(::lsp::PositionEncodingKind positionEncoding) -> ::lsp::ServerCapabilities {
   ::lsp::ServerCapabilities caps;
-  caps.positionEncoding = ::lsp::PositionEncodingKind::UTF8;
+  caps.positionEncoding = positionEncoding;
   caps.textDocumentSync = ::lsp::TextDocumentSyncOptions{
       .openClose = true, .change = ::lsp::TextDocumentSyncKind::Full};
   caps.hoverProvider = true;
@@ -1980,6 +1983,7 @@ struct lesma::lsp_srv::LanguageServer::State {
   DocumentRequests requests{
       .messageHandler = messageHandler, .docStore = docStore, .analysisCache = analysisCache};
   bool running = true;
+  bool shutdownRequested = false;
 };
 
 lesma::lsp_srv::LanguageServer::~LanguageServer() = default;
@@ -1987,6 +1991,10 @@ lesma::lsp_srv::LanguageServer::~LanguageServer() = default;
 auto lesma::lsp_srv::LanguageServer::processMessage() -> bool {
   state->messageHandler.processIncomingMessages();
   return state->running;
+}
+
+auto lesma::lsp_srv::LanguageServer::exitCode() const -> int {
+  return state->shutdownRequested ? 0 : 1;
 }
 
 lesma::lsp_srv::LanguageServer::LanguageServer(::lsp::io::Stream& stream)
@@ -2001,13 +2009,21 @@ lesma::lsp_srv::LanguageServer::LanguageServer(::lsp::io::Stream& stream)
   namespace req = ::lsp::requests;
   namespace note = ::lsp::notifications;
 
-  messageHandler.add<req::Initialize>(
-      [](const req::Initialize::Params&) -> req::Initialize::Result {
-        return req::Initialize::Result{
-            .capabilities = serverCapabilities(),
-            .serverInfo = ::lsp::InitializeResultServerInfo{.name = "lesma", .version = "0.1.0"},
-        };
-      });
+  messageHandler.add<req::Initialize>([](const req::Initialize::Params& params)
+                                          -> req::Initialize::Result {
+    ::lsp::PositionEncodingKind const encoding = PositionEncoding::negotiate(
+        params.capabilities.general ? params.capabilities.general->positionEncodings
+                                    : ::lsp::Opt<::lsp::Array<::lsp::PositionEncodingKindEnum>>{});
+    PositionEncoding::use(encoding);
+    return req::Initialize::Result{
+        .capabilities = serverCapabilities(encoding),
+        .serverInfo = ::lsp::InitializeResultServerInfo{.name = "lesma", .version = LESMA_VERSION},
+    };
+  });
+  messageHandler.add<req::Shutdown>([this]() -> req::Shutdown::Result {
+    state->shutdownRequested = true;
+    return {};
+  });
   messageHandler.add<note::Exit>([this]() { state->running = false; });
   messageHandler.add<note::Initialized>([](const note::Initialized::Params&) -> void {});
 
@@ -2175,7 +2191,7 @@ auto lesma::lsp_srv::runLanguageServer() -> int {
     while (running) {
       running = server.processMessage();
     }
-    return 0;
+    return server.exitCode();
   } catch (const std::exception& e) {
     std::cerr << "lesma lsp: " << e.what() << '\n';
     return 1;

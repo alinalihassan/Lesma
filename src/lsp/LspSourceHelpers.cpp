@@ -62,8 +62,67 @@ namespace {
 
 } // namespace
 
-auto bufferByteOffsetFromLspUtf8Position(llvm::StringRef utf8Text, unsigned line,
-                                         unsigned characterUtf8) -> std::size_t {
+auto PositionEncoding::slot() -> ::lsp::PositionEncodingKind& {
+  static ::lsp::PositionEncodingKind encoding = ::lsp::PositionEncodingKind::UTF16;
+  return encoding;
+}
+
+auto PositionEncoding::negotiate(
+    const ::lsp::Opt<::lsp::Array<::lsp::PositionEncodingKindEnum>>& offered)
+    -> ::lsp::PositionEncodingKind {
+  if (offered) {
+    for (::lsp::PositionEncodingKindEnum const& encoding : *offered) {
+      if (!encoding.hasCustomValue()) {
+        return encoding.index();
+      }
+    }
+  }
+  return ::lsp::PositionEncodingKind::UTF16;
+}
+
+auto PositionEncoding::use(::lsp::PositionEncodingKind encoding) -> void { slot() = encoding; }
+
+auto PositionEncoding::unitsIn(llvm::StringRef utf8) -> unsigned {
+  if (slot() == ::lsp::PositionEncodingKind::UTF8) {
+    return static_cast<unsigned>(utf8.size());
+  }
+  bool const utf16 = slot() == ::lsp::PositionEncodingKind::UTF16;
+  unsigned units = 0U;
+  for (char const c : utf8) {
+    auto const byte = static_cast<unsigned char>(c);
+    if ((byte & 0xC0U) != 0x80U) { // not a continuation byte: a code point starts here
+      // Code points past the BMP (4-byte sequences) are a surrogate pair in UTF-16.
+      units += utf16 && byte >= 0xF0U ? 2U : 1U;
+    }
+  }
+  return units;
+}
+
+auto PositionEncoding::bytesForUnits(llvm::StringRef utf8Line, unsigned units) -> std::size_t {
+  if (slot() == ::lsp::PositionEncodingKind::UTF8) {
+    return std::min<std::size_t>(units, utf8Line.size());
+  }
+  bool const utf16 = slot() == ::lsp::PositionEncodingKind::UTF16;
+  unsigned counted = 0U;
+  std::size_t i = 0U;
+  while (i < utf8Line.size()) {
+    auto const byte = static_cast<unsigned char>(utf8Line[i]);
+    unsigned const width = utf16 && byte >= 0xF0U ? 2U : 1U;
+    // A position inside a surrogate pair means the code point's start.
+    if (counted + width > units) {
+      break;
+    }
+    counted += width;
+    ++i;
+    while (i < utf8Line.size() && (static_cast<unsigned char>(utf8Line[i]) & 0xC0U) == 0x80U) {
+      ++i;
+    }
+  }
+  return i;
+}
+
+auto bufferByteOffsetFromLspPosition(llvm::StringRef utf8Text, unsigned line, unsigned character)
+    -> std::size_t {
   std::size_t lineStart = 0U;
   for (unsigned i = 0U; i < line; ++i) {
     std::size_t const newline = utf8Text.find('\n', lineStart);
@@ -73,8 +132,8 @@ auto bufferByteOffsetFromLspUtf8Position(llvm::StringRef utf8Text, unsigned line
     lineStart = newline + 1U;
   }
   // A character past the end of the line means its end.
-  return std::min(lineStart + characterUtf8,
-                  std::min(utf8Text.find('\n', lineStart), utf8Text.size()));
+  std::size_t const lineEnd = std::min(utf8Text.find('\n', lineStart), utf8Text.size());
+  return lineStart + PositionEncoding::bytesForUnits(utf8Text.slice(lineStart, lineEnd), character);
 }
 
 auto getOffsetFromSMLoc(llvm::SourceMgr* srcMgr, unsigned bufferId, llvm::SMLoc loc) -> unsigned {
@@ -109,7 +168,7 @@ auto lspPositionAtBufferOffset(llvm::StringRef utf8Text, std::size_t offset) -> 
   std::size_t const lineStart = before.rfind('\n') + 1U; // npos + 1 == 0: the first line
   return ::lsp::Position{
       .line = static_cast<unsigned>(before.count('\n')),
-      .character = static_cast<unsigned>(before.size() - lineStart),
+      .character = PositionEncoding::unitsIn(before.drop_front(lineStart)),
   };
 }
 

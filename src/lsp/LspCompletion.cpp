@@ -879,7 +879,7 @@ auto completionItems(AnalysisResult& result, unsigned line, unsigned character)
   }
   llvm::StringRef const text = result.sourceMgr->getMemoryBuffer(result.mainBufferId)->getBuffer();
   auto const offset =
-      static_cast<unsigned>(bufferByteOffsetFromLspUtf8Position(text, line, character));
+      static_cast<unsigned>(bufferByteOffsetFromLspPosition(text, line, character));
   if (std::optional<unsigned> openQuote = importPathStringStart(text, offset)) {
     return CompletionOutcome{
         .items = importPathCompletionItems(text, *openQuote, offset, result.mainFilePath),
