@@ -179,7 +179,9 @@ auto Typechecker::materializeImportedNominalType(Type* type) -> Type* {
   copy->setBuiltinStringClass(type->isBuiltinStringClass());
   copy->setGenericParams(type->getGenericParams());
   copy->setGenericParamTraitBounds(type->getGenericParamTraitBounds());
+  copy->setGenericParamTraitBoundKeys(type->getGenericParamTraitBoundKeys());
   copy->setImplTraitNames(type->getImplTraitNames());
+  copy->setImplTraitKeys(type->getImplTraitKeys());
   std::vector<std::vector<Type*>> implTypeArgs;
   for (const auto& args : type->getImplTraitTypeArgs()) {
     std::vector<Type*>& copied = implTypeArgs.emplace_back();
@@ -258,6 +260,7 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
     copy->setReturnType(materializeImportedType(type->getReturnType()));
     copy->setGenericParams(type->getGenericParams());
     copy->setGenericParamTraitBounds(type->getGenericParamTraitBounds());
+    copy->setGenericParamTraitBoundKeys(type->getGenericParamTraitBoundKeys());
     copy->setVarArgs(type->isVarArgs());
     copy->setVariadic(type->isVariadic());
     copy->setThrowsSpec(type->getThrowsSpec());
@@ -290,6 +293,7 @@ auto Typechecker::materializeImportedType(Type* type) -> Type* {
   case BaseType::TY_TRAIT_EXISTENTIAL:
     copy = cacheType(std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr));
     copy->setDisplayName(type->getDisplayName());
+    copy->setTraitKey(traitKeyOf(type));
     copy->setDeclarationSpan(type->getDeclarationSpan());
     copy->setDeclarationFilePath(type->getDeclarationFilePath());
     importedTypeCopies[type] = copy;
@@ -555,17 +559,17 @@ auto Typechecker::resolveCustomTypeExpr(const TypeExpr* node) -> Type* {
     return resolvedType;
   }
   if (resolvedType != nullptr && resolvedType->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    auto trIt = traitRegistry.find(memberName);
-    if (trIt == traitRegistry.end()) {
+    const TraitDecl* const trait = registeredTrait(traitKeyOf(resolvedType));
+    if (trait == nullptr) {
       throw TypeCheckError(node->getSpan(), "Unknown trait '{}'", lookupName);
     }
-    const auto& traitGen = trIt->second->getGenericParamDecls();
+    const auto& traitGen = trait->getGenericParamDecls();
     if (traitGen.size() != explicitTypeArgs.size()) {
       throw TypeCheckError(node->getSpan(), "Trait {} expects {} type argument(s), got {}",
                            lookupName, traitGen.size(), explicitTypeArgs.size());
     }
-    return getOrCreateSpecializedTraitExistentialType(
-        resolvedType, lookupName, trIt->second->getGenericParams(), explicitTypeArgs);
+    return getOrCreateSpecializedTraitExistentialType(resolvedType, lookupName,
+                                                      trait->getGenericParams(), explicitTypeArgs);
   }
   if (resolvedType == nullptr || !resolvedType->isNominal()) {
     throw TypeCheckError(node->getSpan(), "Type {} is not a generic nominal type", node->getName());
@@ -660,7 +664,10 @@ auto Typechecker::finalizeRecursiveTypeAlias(Type* aliasStub, Type* resolvedType
   aliasStub->setPackSpread(resolvedType->isPackSpread());
   aliasStub->setGenericParams(resolvedType->getGenericParams());
   aliasStub->setGenericParamTraitBounds(resolvedType->getGenericParamTraitBounds());
+  aliasStub->setGenericParamTraitBoundKeys(resolvedType->getGenericParamTraitBoundKeys());
   aliasStub->setImplTraitNames(resolvedType->getImplTraitNames());
+  aliasStub->setImplTraitKeys(resolvedType->getImplTraitKeys());
+  aliasStub->setTraitKey(resolvedType->getTraitKey());
   aliasStub->setImplTraitTypeArgs(resolvedType->getImplTraitTypeArgs());
   aliasStub->setClassSuperclass(resolvedType->getClassSuperclass());
   aliasStub->setClassHasDerivedClass(resolvedType->getClassHasDerivedClass());
@@ -959,8 +966,8 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
               return ty;
             }
             std::string const baseName = traitExistentialBaseName(ty->getDisplayName());
-            auto trait = traitRegistry.find(baseName);
-            if (trait == traitRegistry.end()) {
+            const TraitDecl* const trait = registeredTrait(traitKeyOf(ty));
+            if (trait == nullptr) {
               return ty;
             }
             std::vector<Type*> args;
@@ -970,9 +977,9 @@ auto Typechecker::substituteInType(Type* t, const std::unordered_map<std::string
               changed = changed || args.back() != arg;
             }
             return changed
-                       ? getOrCreateSpecializedTraitExistentialType(
-                             ty->getSpecializationTemplate(), baseName,
-                             trait->second->getGenericParams(), args)
+                       ? getOrCreateSpecializedTraitExistentialType(ty->getSpecializationTemplate(),
+                                                                    baseName,
+                                                                    trait->getGenericParams(), args)
                        : ty;
           },
           .onNominal = [this](Type* ty, const std::unordered_map<std::string, Type*>& subEnv,
@@ -1256,6 +1263,7 @@ void Typechecker::registerSpecializedClassType(Type* specialized, Type* classTem
   specializedTypeToTemplate[specialized] = classTemplate;
   specialized->setGenericParams(genericParamNames);
   specialized->setImplTraitNames(classTemplate->getImplTraitNames());
+  specialized->setImplTraitKeys(classTemplate->getImplTraitKeys());
   // `class Box<T> impl Store<T>`: `Box<int>` implements `Store<int>`.
   std::vector<std::vector<Type*>> implTypeArgs;
   for (const auto& args : classTemplate->getImplTraitTypeArgs()) {
@@ -1358,6 +1366,7 @@ auto Typechecker::getOrCreateSpecializedTraitExistentialType(
   }
   auto u = std::make_unique<Type>(BaseType::TY_TRAIT_EXISTENTIAL, nullptr);
   u->setDisplayName(makeSpecializedDisplayName(traitTemplate, genericParamNames, env));
+  u->setTraitKey(traitKeyOf(traitTemplate));
   Type* ptr = cacheType(std::move(u));
   // Codegen reads the trait's arguments from the type (calls through it, see
   // what lowering asks through traitWitnessesForLowering).
@@ -1564,18 +1573,17 @@ auto Typechecker::isAssignableTo(Type* from, Type* to) -> bool {
     return nullptr;
   };
   if (Type* toTrait = traitOf(to); toTrait != nullptr) {
-    const std::string& want = toTrait->getDisplayName();
     if (Type* cls = classOf(from); cls != nullptr) {
       // A subclass implements what its base class does.
       for (Type* c = cls; c != nullptr; c = c->getClassSuperclass()) {
-        if (classImplementsTraitType(c, want)) {
+        if (classImplementsTraitType(c, toTrait)) {
           return true;
         }
       }
       return false;
     }
     Type* fromTrait = traitOf(from);
-    return fromTrait != nullptr && fromTrait->getDisplayName() == want;
+    return fromTrait != nullptr && fromTrait->isEqual(toTrait);
   }
   // Void is only assignable to Void, and to the `void?` a type argument makes of a `T?`.
   if (from->is(BaseType::TY_VOID)) {

@@ -198,11 +198,11 @@ auto SymbolTable::matchGenericParameter(Type* formalTy, Type* argTy,
     Type* cls = argPointee != nullptr && argPointee->is(BaseType::TY_CLASS) ? argPointee : argTy;
     if (cls->is(BaseType::TY_CLASS)) {
       // A subclass implements what its base class does.
-      return cls->declaresImplOf(formalTy->getDisplayName()) ||
-             SymbolTable::classOrSuperclassDeclaresTrait(cls, formalTy->getDisplayName());
+      std::string const key = SymbolTable::traitKeyOf(formalTy);
+      return cls->declaresImplOf(formalTy->getDisplayName(), key) ||
+             SymbolTable::classOrSuperclassDeclaresTrait(cls, key);
     }
-    return argTy->is(BaseType::TY_TRAIT_EXISTENTIAL) &&
-           formalTy->getDisplayName() == argTy->getDisplayName();
+    return argTy->is(BaseType::TY_TRAIT_EXISTENTIAL) && formalTy->isEqual(argTy);
   }
   if (formalTy->is(BaseType::TY_PTR) && formalTy->getElementType() != nullptr &&
       formalTy->getElementType()->is(BaseType::TY_CLASS) && argPointee != nullptr &&
@@ -658,7 +658,11 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
   // `print<T: Display>(value: T)` for a `P?` argument would bind T to an optional, which no trait
   // bound accepts: leave the call to an overload that fits (`print<T: Display>(value: T?)`).
   const auto& names = functionType->getGenericParams();
-  const auto& bounds = functionType->getGenericParamTraitBounds();
+  // Keys tell traits of one name apart; a type made without them has the names.
+  const auto& bounds = functionType->getGenericParamTraitBoundKeys().size() ==
+                               functionType->getGenericParamTraitBounds().size()
+                           ? functionType->getGenericParamTraitBoundKeys()
+                           : functionType->getGenericParamTraitBounds();
   for (size_t i = 0; i < names.size() && i < bounds.size(); ++i) {
     if (bounds[i].empty()) {
       continue;
@@ -703,7 +707,8 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
     }
     if (bound->isOneOf({BaseType::TY_CLASS, BaseType::TY_ENUM}) &&
         !llvm::all_of(bounds[i], [bound](const std::string& trait) {
-          return trait == "Display" || classOrSuperclassDeclaresTrait(bound, trait);
+          return Type::traitKeyName(trait) == "Display" ||
+                 classOrSuperclassDeclaresTrait(bound, trait);
         })) {
       return false;
     }
@@ -711,17 +716,33 @@ auto SymbolTable::traitBoundsCanHold(Type* functionType,
   return true;
 }
 
-auto SymbolTable::classOrSuperclassDeclaresTrait(Type* classType, const std::string& trait)
+auto SymbolTable::classOrSuperclassDeclaresTrait(Type* classType, const std::string& traitKey)
     -> bool {
+  auto implements = [&traitKey](const Type* cls) -> bool {
+    for (size_t i = 0; i < cls->getImplTraitNames().size(); ++i) {
+      if (Type::traitKeysMatch(cls->implTraitKey(i), traitKey)) {
+        return true;
+      }
+    }
+    return false;
+  };
   for (Type* cls = classType; cls != nullptr; cls = cls->getClassSuperclass()) {
     Type* declared =
         cls->getSpecializationTemplate() != nullptr ? cls->getSpecializationTemplate() : cls;
-    if (llvm::is_contained(declared->getImplTraitNames(), trait) ||
-        llvm::is_contained(cls->getImplTraitNames(), trait)) {
+    if (implements(declared) || implements(cls)) {
       return true;
     }
   }
   return false;
+}
+
+auto SymbolTable::traitKeyOf(Type* traitType) -> std::string {
+  Type* const declared = traitType->getSpecializationTemplate() != nullptr
+                             ? traitType->getSpecializationTemplate()
+                             : traitType;
+  return !declared->getTraitKey().empty()    ? declared->getTraitKey()
+         : !traitType->getTraitKey().empty() ? traitType->getTraitKey()
+                                             : traitType->getDisplayName();
 }
 
 auto SymbolTable::lookupSuperClassMethod(

@@ -560,6 +560,7 @@ auto substituteType(Type* t, const std::unordered_map<std::string, Type*>& env,
     funcType->setReturnType(hooks.wrapNominalReturn(sub(t->getReturnType())));
     funcType->setGenericParams(t->getGenericParams());
     funcType->setGenericParamTraitBounds(t->getGenericParamTraitBounds());
+    funcType->setGenericParamTraitBoundKeys(t->getGenericParamTraitBoundKeys());
     funcType->setVarArgs(t->isVarArgs());
     funcType->setVariadic(t->isVariadic());
     funcType->setThrowsSpec(hooks.substituteThrows ? hooks.substituteThrows(t->getThrowsSpec(), env)

@@ -1,0 +1,5 @@
+// `Tagged` implements module b's `Codec`; `encoded` needs module a's, another trait of that name.
+import "../success/trait_same_name_a_mod.les" as a
+from "../success/trait_same_name_b_mod.les" import Tagged
+
+print(a.encoded(Tagged()))

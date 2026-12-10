@@ -872,8 +872,8 @@ private:
   /// The witness table of \p cls for \p trait, its functions lowered like any callee; returns
   /// the table's name.
   auto requireWitnessTable(Type* cls, Type* trait, llvm::SMRange span) -> std::string {
-    std::string const name =
-        MangleUtils::getTypeMangledName(span, cls) + "." + trait->getDisplayName();
+    std::string const name = MangleUtils::getTypeMangledName(span, cls) + "." +
+                             MangleUtils::getTypeMangledName(span, trait);
     if (program.witnessTables.contains(name)) {
       return name;
     }

@@ -61,7 +61,9 @@ auto getTypeMangledName(llvm::SMRange span, Type* type) -> std::string {
     return "(gen_" + type->getGenericName() + ")";
   }
   if (type->is(BaseType::TY_TRAIT_EXISTENTIAL)) {
-    return "(exist_" + type->getDisplayName() + ")";
+    // Qualified by its module like a class: traits of one name in different modules differ.
+    std::string const nominal = getNominalMangledName(type); // `(struct_<module>.<name>)`
+    return "(exist_" + nominal.substr(std::string_view{"(struct_"}.size());
   }
   switch (type->getBaseType()) {
   case BaseType::TY_BOOL:

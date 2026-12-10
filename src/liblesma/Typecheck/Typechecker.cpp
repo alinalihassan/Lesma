@@ -1530,7 +1530,10 @@ auto Typechecker::traitBoundsOf(const std::vector<GenericParamDecl>& genericPara
     -> std::unordered_map<std::string, std::vector<std::string>> {
   std::unordered_map<std::string, std::vector<std::string>> bounds;
   for (const GenericParamDecl& param : genericParams) {
-    bounds[param.name] = param.traitBounds;
+    std::vector<std::string>& keys = bounds[param.name];
+    for (const std::string& trait : param.traitBounds) {
+      keys.push_back(traitKeyOfName(trait));
+    }
   }
   return bounds;
 }
@@ -1539,25 +1542,35 @@ auto Typechecker::traitBoundsOf(Type* genericType)
     -> std::unordered_map<std::string, std::vector<std::string>> {
   std::unordered_map<std::string, std::vector<std::string>> bounds;
   const auto& names = genericType->getGenericParams();
-  const auto& traitBounds = genericType->getGenericParamTraitBounds();
-  for (size_t i = 0; i < names.size() && i < traitBounds.size(); ++i) {
-    bounds[names[i]] = traitBounds[i];
+  const auto& written = genericType->getGenericParamTraitBounds();
+  const auto& keys = genericType->getGenericParamTraitBoundKeys();
+  for (size_t i = 0; i < names.size() && i < written.size(); ++i) {
+    // Keys are recorded with the names; a type made without them names its traits by name.
+    bounds[names[i]] =
+        i < keys.size() && keys[i].size() == written[i].size() ? keys[i] : written[i];
   }
   return bounds;
 }
 
-auto Typechecker::setGenericSignature(Type* functionType,
+auto Typechecker::setGenericSignature(Type* genericType,
                                       const std::vector<GenericParamDecl>& genericParams) -> void {
   std::vector<std::string> names;
   std::vector<std::vector<std::string>> traitBounds;
+  std::vector<std::vector<std::string>> traitBoundKeys;
   names.reserve(genericParams.size());
   traitBounds.reserve(genericParams.size());
+  traitBoundKeys.reserve(genericParams.size());
   for (const GenericParamDecl& param : genericParams) {
     names.push_back(param.name);
     traitBounds.push_back(param.traitBounds);
+    std::vector<std::string>& keys = traitBoundKeys.emplace_back();
+    for (const std::string& trait : param.traitBounds) {
+      keys.push_back(traitKeyOfName(trait));
+    }
   }
-  functionType->setGenericParams(std::move(names));
-  functionType->setGenericParamTraitBounds(std::move(traitBounds));
+  genericType->setGenericParams(std::move(names));
+  genericType->setGenericParamTraitBounds(std::move(traitBounds));
+  genericType->setGenericParamTraitBoundKeys(std::move(traitBoundKeys));
 }
 
 auto Typechecker::newStorageSymbol(const std::string& name, Type* type, ValueDeclarationKind kind,
@@ -1597,8 +1610,8 @@ auto Typechecker::visit(const FuncDecl* node) -> void {
   if (Type* const owner = currentClassType != nullptr ? currentClassType : currentEnumType) {
     bounds = traitBoundsOf(templateOrSelf(owner));
   }
-  for (const GenericParamDecl& param : node->getGenericParamDecls()) {
-    bounds[param.name] = param.traitBounds;
+  for (auto& [name, keys] : traitBoundsOf(node->getGenericParamDecls())) {
+    bounds[name] = std::move(keys);
   }
   llvm::SaveAndRestore<decltype(currentGenericParamTraitBounds)> const savedBounds(
       currentGenericParamTraitBounds, std::move(bounds));
@@ -2541,8 +2554,8 @@ auto Typechecker::visit(const LambdaExpr* node) -> ExprResult {
   // parameters shadow them.
   auto savedTraitBounds = currentGenericParamTraitBounds;
   if (generic) {
-    for (const auto& p : node->getGenericParamDecls()) {
-      currentGenericParamTraitBounds[p.name] = p.traitBounds;
+    for (auto& [name, keys] : traitBoundsOf(node->getGenericParamDecls())) {
+      currentGenericParamTraitBounds[name] = std::move(keys);
     }
   }
   // A lambda throws what its body lets out; a `try` around the lambda does not cover its body.

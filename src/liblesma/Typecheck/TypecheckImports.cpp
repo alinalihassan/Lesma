@@ -241,9 +241,10 @@ auto Typechecker::getOrTypecheckImport(const std::string& absolutePath) -> Symbo
   imported->specializedClassTypes = sub.takeSpecializedClassTypes();
   for (Statement* stmt : ast->getChildren()) {
     if (auto* trait = llvm::dyn_cast_if_present<TraitDecl>(stmt)) {
-      if (auto sigIt = sub.traitMethodSignatures.find(trait->getIdentifier());
+      std::string const key = sub.traitKeyOfDecl(trait);
+      if (auto sigIt = sub.traitMethodSignatures.find(key);
           sigIt != sub.traitMethodSignatures.end()) {
-        imported->traitMethodSignatures[trait->getIdentifier()] = sigIt->second;
+        imported->traitMethodSignatures[key] = sigIt->second;
       }
     }
   }
@@ -288,7 +289,7 @@ auto Typechecker::adoptDeclaringModule(const std::string& declarationFilePath) -
 
 auto Typechecker::registerTraitOfType(Type* traitType) -> void {
   if (traitType == nullptr || !traitType->is(BaseType::TY_TRAIT_EXISTENTIAL) ||
-      traitRegistry.contains(traitExistentialBaseName(traitType->getDisplayName()))) {
+      !registeredTraitKey(traitKeyOf(traitType)).empty()) {
     return;
   }
   Type* declared = traitType->getSpecializationTemplate() != nullptr
@@ -364,16 +365,23 @@ auto Typechecker::registerTraitsFromImportedModule(const std::string& absolutePa
   llvm::SaveAndRestore<SymbolTable*> const moduleScope(scope, imported->rootScope.get());
   for (Statement* stmt : ast->getChildren()) {
     auto* tr = llvm::dyn_cast_if_present<TraitDecl>(stmt);
-    if (tr == nullptr || traitRegistry.contains(tr->getIdentifier())) {
+    if (tr == nullptr) {
       continue;
     }
-    traitRegistry[tr->getIdentifier()] = tr;
+    // Keyed by the module that declares it: another module's trait of this name is another one.
+    std::string const key = Type::makeTraitKey(
+        normalizeResolvedFilesystemPath(imported->mainFilePath), tr->getIdentifier());
+    if (traitRegistry.contains(key)) {
+      continue;
+    }
+    traitRegistry[key] = tr;
+    traitDeclKeys[tr] = key;
     importedTraitScopes[tr] = imported->rootScope.get();
-    auto& signatures = traitMethodSignatures[tr->getIdentifier()];
+    auto& signatures = traitMethodSignatures[key];
     signatures.clear();
     // Resolved by the module itself: its requirements may name types only it imports. The
     // program's modules share their types.
-    if (auto ownIt = imported->traitMethodSignatures.find(tr->getIdentifier());
+    if (auto ownIt = imported->traitMethodSignatures.find(key);
         ownIt != imported->traitMethodSignatures.end()) {
       signatures = ownIt->second;
       continue;

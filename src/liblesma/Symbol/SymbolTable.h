@@ -149,8 +149,11 @@ public:
   [[nodiscard]] static auto
   traitBoundsCanHold(Type* functionType, const std::unordered_map<std::string, Type*>& bindings)
       -> bool;
-  /** Whether \p classType or one of its superclasses lists \p trait in its `impl` clause. */
-  static auto classOrSuperclassDeclaresTrait(Type* classType, const std::string& trait) -> bool;
+  /** Whether \p classType or one of its superclasses lists the trait \p traitKey in its `impl`
+   *  clause (Type::traitKeysMatch). */
+  static auto classOrSuperclassDeclaresTrait(Type* classType, const std::string& traitKey) -> bool;
+  /** The key of the trait type \p traitType (its template's, for `Store<int>`). */
+  static auto traitKeyOf(Type* traitType) -> std::string;
   auto lookupStruct(const std::string& name) -> Value*;
   auto lookupType(const std::string& symbolName) -> Type*;
   /** Whether \p symbol was inserted into this table itself (not a parent or a child). */
